@@ -238,3 +238,39 @@ describe("Sandbox shutdown cleanup", () => {
     }));
   });
 });
+
+// 回归基线：冻结旧版（SRT）按权限档位的文件系统映射，后续严格沙箱的改动不能悄悄改变它。
+describe("Legacy permission-level contract baseline", () => {
+  it.each([
+    {
+      level: "read-only" as const,
+      session: (_root: string) => ({ allowWrite: [] as string[], denyRead: [], denyWrite: [] }),
+      perExec: { filesystem: { denyRead: [], denyWrite: [] } },
+    },
+    {
+      level: "per-action" as const,
+      session: (root: string) => ({ allowWrite: [root], denyRead: [], denyWrite: [] }),
+      perExec: { filesystem: { disabled: true } },
+    },
+  ])("$level maps to its session grants and per-call policy", async ({ level, session, perExec }) => {
+    const root = workspace(); await sandbox.initSandbox();
+    expect(await sandbox.wrapWithSandbox("echo baseline", root, undefined, level, root)).toEqual({ ok: true, ...wrapped });
+    expect(host.initialize.mock.calls.map((call) => call[0].filesystem)).toEqual([session(root)]);
+    expect(host.wrap.mock.calls).toEqual([["echo baseline", undefined, perExec, undefined, root, undefined]]);
+  });
+
+  it("full never touches the sandbox runtime and reports the direct lane", async () => {
+    await sandbox.initSandbox();
+    expect(sandbox.resolveSandboxSessionFilesystem("full", "E:\\root")).toEqual({ allowWrite: [], denyRead: [], denyWrite: [], disabled: true });
+    expect(await sandbox.wrapWithSandbox("echo baseline", workspace(), undefined, "full")).toEqual({ ok: false, reason: "disabled", detail: "full level" });
+    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
+  });
+
+  it.each(["0", "false"])("FIREFLY_SRT=%s keeps wrapping disabled for every restricted level", async (setting) => {
+    process.env.FIREFLY_SRT = setting; await sandbox.initSandbox();
+    for (const level of ["read-only", "per-action"] as const) {
+      expect(await sandbox.wrapWithSandbox("echo baseline", workspace(), undefined, level)).toMatchObject({ ok: false, reason: "disabled" });
+    }
+    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
+  });
+});
