@@ -1,4 +1,3 @@
-import { parseCronExpression } from "./cron";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -7,10 +6,14 @@ import { app } from "electron";
 import type { PluginPromptMode } from "../../../shared/plugin-host-events";
 import { AtomicJsonStore } from "../../base/storage/atomic-json-store";
 import { computeInitialNextFireAt, normalizeOverdueNextFireAt } from "./schedule-calculator";
-import type { NewScheduledTaskInput, ScheduledTask, ScheduledTaskHistoryEntry, ScheduledTaskPatch, ScheduleConfig, SchedulerToolMode, } from "../../platform/schedule/schedule-types";
+import { cleanToolIds, readConversationMode, readToolScope, validateSchedule } from "./schedule-validation";
+import { createWorkspaceAutoStore } from "./workspace-auto-store";
+import type { NewScheduledTaskInput, RunReservationRequest, RunReservationResult, ScheduledTask, ScheduledTaskHistoryEntry, ScheduledTaskPatch, WorkspaceAutoTaskRow } from "../../platform/schedule/schedule-types";
+export { validateSchedule };
 interface StoreDeps {
     tasksFile: string;
     historyFile: string;
+    workspaceAutoFile?: string;
     now: () => Date;
     id: () => string;
 }
@@ -18,9 +21,11 @@ const PROCESS_INSTANCE = `${process.pid}:${performance.timeOrigin}`;
 const MAX_HISTORY_PER_JOB = 50;
 const MAX_HISTORY_TOTAL = 1000;
 function systemPorts(): StoreDeps {
+    const userDataDir = app.getPath("userData");
     return {
-        tasksFile: path.join(app.getPath("userData"), "scheduled-tasks.json"),
-        historyFile: path.join(app.getPath("userData"), "scheduled-tasks-history.jsonl"),
+        tasksFile: path.join(userDataDir, "scheduled-tasks.json"),
+        historyFile: path.join(userDataDir, "scheduled-tasks-history.jsonl"),
+        workspaceAutoFile: path.join(userDataDir, "scheduled-tasks-workspace-auto.json"),
         now: () => new Date(),
         id: () => `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     };
@@ -28,67 +33,20 @@ function systemPorts(): StoreDeps {
 function prepareDirectory(filename: string): void {
     fs.mkdirSync(path.dirname(filename), { recursive: true });
 }
-function cleanToolIds(toolIds: string[]): string[] {
-    const trimmedIds = toolIds.map((v) => String(v).trim()).filter(Boolean);
-    return Array.from(new Set(trimmedIds));
-}
-function assertClockText(clockText: string, fieldLabel: string): void {
-    const digits = /^(\d{2}):(\d{2})$/.exec(clockText);
-    if (!digits)
-        throw new Error(`${fieldLabel}格式必须是 HH:mm`);
-    const hour = Number(digits[1]);
-    const minute = Number(digits[2]);
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59)
-        throw new Error(`${fieldLabel}必须是有效时间`);
-}
-export function validateSchedule(plan: ScheduleConfig): void {
-    if (!plan || typeof plan !== "object")
-        throw new Error("缺少调度配置");
-    switch (plan.kind) {
-        case "cron":
-            parseCronExpression(plan.expression, plan.timezone);
-            return;
-        case "daily":
-            assertClockText(plan.timeOfDay, "每日时间");
-            return;
-        case "weekly": {
-            const weekday = plan.dayOfWeek;
-            if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6)
-                throw new Error("星期必须是 0-6");
-            assertClockText(plan.timeOfDay, "每周时间");
-            return;
-        }
-        case "interval": {
-            const { every: count, unit: period } = plan;
-            if (!Number.isInteger(count) || count <= 0)
-                throw new Error("间隔必须是正整数");
-            if (period === "minutes" && count > 1440)
-                throw new Error("分钟间隔不能超过 1440");
-            if (period === "hours" && count > 168)
-                throw new Error("小时间隔不能超过 168");
-            if (period !== "minutes" && period !== "hours")
-                throw new Error("间隔单位无效");
-            return;
-        }
-        case "once":
-            if (Number.isNaN(new Date(plan.runAt).getTime()))
-                throw new Error("一次性运行时间无效");
-            return;
-        default:
-            throw new Error("未知调度类型");
-    }
-}
-function readToolScope(candidate: unknown): SchedulerToolMode {
-    return candidate === "allow-list" ? "allow-list" : "all-enabled";
-}
-function readConversationMode(candidate: unknown): PluginPromptMode | undefined {
-    if (candidate === "chat" || candidate === "work" || candidate === "code")
-        return candidate;
-    return undefined;
-}
 function decodeJob(candidate: unknown): ScheduledTask | null {
-    if (!candidate || typeof candidate !== "object")
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate))
         return null;
+    const raw = candidate as Record<string, unknown>;
+    if (
+        raw.tier !== undefined
+        || raw.grant !== undefined
+        || raw.workspaceGrant !== undefined
+        || raw.staged !== undefined
+        || raw.workspaceCanonicalPath !== undefined
+        || (typeof raw.schemaVersion === "number" && raw.schemaVersion > 1)
+    ) {
+        return null;
+    }
     const job = candidate as Partial<ScheduledTask>;
     if (typeof job.id !== "string" || !job.id.trim())
         return null;
@@ -129,6 +87,9 @@ export function createSchedulerStore(ports: StoreDeps) {
     let taskReadFailure: Error | undefined;
     let recoveryFailure: Error | undefined;
     let observers: Array<(upcoming: ScheduledTask[]) => void> = [];
+    const workspaceAuto = createWorkspaceAutoStore(
+        ports.workspaceAutoFile ?? path.join(path.dirname(ports.tasksFile), "scheduled-tasks-workspace-auto.json"),
+    );
     const taskFile = new AtomicJsonStore<{
         tasks: unknown[];
     }>(ports.tasksFile, (candidate) => candidate !== null && typeof candidate === "object" && Array.isArray((candidate as {
@@ -145,10 +106,17 @@ export function createSchedulerStore(ports: StoreDeps) {
         if (recoveryFailure)
             throw recoveryFailure;
     }
+    function listMergedTasks(): ScheduledTask[] {
+        const activeWa = workspaceAuto.getActiveTasks();
+        const waIds = new Set(activeWa.map((task) => task.id));
+        const legacy = jobs.filter((job) => !waIds.has(job.id)).map(cloneJob);
+        return [...legacy, ...activeWa.map(cloneJob)];
+    }
     function publishJobs(): void {
+        const snapshot = listMergedTasks();
         for (const observer of observers) {
             try {
-                observer(jobs.map(cloneJob));
+                observer(snapshot.map(cloneJob));
             }
             catch (failure) {
                 console.warn("[SchedulerStore] listener failed:", failure);
@@ -237,14 +205,15 @@ export function createSchedulerStore(ports: StoreDeps) {
         catch (failure) {
             taskReadFailure = new Error("SCHEDULER_TASKS_UNAVAILABLE", { cause: failure });
         }
+        workspaceAuto.load();
         reconcileJournal();
     }
     function getTasks(): ScheduledTask[] {
         requireTaskFile();
-        return jobs.map(cloneJob);
+        return listMergedTasks();
     }
     function allocateJobId(): string {
-        const usedIds = new Set(jobs.map((job) => job.id));
+        const usedIds = new Set(listMergedTasks().map((job) => job.id));
         let candidate = ports.id();
         for (let attempt = 1; usedIds.has(candidate); attempt++) {
             candidate = `${ports.id()}-${attempt}`;
@@ -290,12 +259,7 @@ export function createSchedulerStore(ports: StoreDeps) {
         persistJobs([...jobs, newJob]);
         return cloneJob(newJob);
     }
-    function updateTask(jobId: string, changes: ScheduledTaskPatch): ScheduledTask {
-        requireTaskFile();
-        const position = jobs.findIndex((candidate) => candidate.id === jobId);
-        if (position < 0)
-            throw new Error("任务不存在");
-        const previous = jobs[position];
+    function buildUpdatedReplacement(previous: ScheduledTask, changes: ScheduledTaskPatch): ScheduledTask {
         const pluginManaged = previous.ownerPluginId !== undefined;
         const instant = ports.now();
         const plan = changes.schedule ?? previous.schedule;
@@ -337,7 +301,7 @@ export function createSchedulerStore(ports: StoreDeps) {
             if (plan.kind === "once" && (!upcoming || upcoming.getTime() <= instant.getTime()))
                 upcoming = null;
         }
-        const replacement: ScheduledTask = {
+        return {
             ...previous,
             ...changes,
             title: cleanTitle,
@@ -349,25 +313,50 @@ export function createSchedulerStore(ports: StoreDeps) {
             allowedToolIds: changes.allowedToolIds ? cleanToolIds(changes.allowedToolIds) : [...previous.allowedToolIds],
             updatedAt: instant.toISOString(),
         };
+    }
+    function updateTask(jobId: string, changes: ScheduledTaskPatch): ScheduledTask {
+        requireTaskFile();
+        const waRow = workspaceAuto.findRowByTaskId(jobId);
+        if (waRow && !waRow.staged) {
+            const replacement = buildUpdatedReplacement(waRow.task, changes);
+            workspaceAuto.updateRowTask(jobId, replacement);
+            publishJobs();
+            return cloneJob(replacement);
+        }
+        const position = jobs.findIndex((candidate) => candidate.id === jobId);
+        if (position < 0)
+            throw new Error("任务不存在");
+        const replacement = buildUpdatedReplacement(jobs[position], changes);
         persistJobs([...jobs.slice(0, position), replacement, ...jobs.slice(position + 1)]);
         return cloneJob(replacement);
     }
     function deleteTask(jobId: string): boolean {
         requireTaskFile();
+        const removedWa = workspaceAuto.deleteRow(jobId);
         const survivors = jobs.filter((candidate) => candidate.id !== jobId);
-        if (survivors.length === jobs.length)
-            return false;
-        persistJobs(survivors);
-        return true;
+        if (survivors.length !== jobs.length) {
+            persistJobs(survivors);
+            return true;
+        }
+        if (removedWa) {
+            publishJobs();
+            return true;
+        }
+        return false;
     }
     function deleteTasksByOwner(ownerId: string): number {
         requireTaskFile();
+        const removedWa = workspaceAuto.deleteRowsByOwner(ownerId);
         const originalCount = jobs.length;
         const survivors = jobs.filter((candidate) => candidate.ownerPluginId !== ownerId);
-        if (survivors.length === originalCount)
-            return 0;
-        persistJobs(survivors);
-        return originalCount - survivors.length;
+        if (survivors.length !== originalCount) {
+            persistJobs(survivors);
+            return Math.max(originalCount - survivors.length, removedWa);
+        }
+        if (removedWa > 0) {
+            publishJobs();
+        }
+        return removedWa;
     }
     function toggleTask(jobId: string, active: boolean): ScheduledTask {
         return updateTask(jobId, { enabled: active });
@@ -401,6 +390,42 @@ export function createSchedulerStore(ports: StoreDeps) {
             observers = observers.filter((candidate) => candidate !== observer);
         };
     }
+    function reserveRun(req: RunReservationRequest): RunReservationResult {
+        requireHistory();
+        const result = workspaceAuto.reserveRun({
+            ...req,
+            runId: req.runId ?? ports.id(),
+            reservedAt: ports.now().toISOString(),
+        });
+        if (!result.reserved) {
+            return result;
+        }
+        const canonicalUtc = new Date(req.appointmentAt).toISOString();
+        recordHistory({
+            id: result.runId,
+            taskId: req.taskId,
+            taskTitle: req.taskTitle,
+            firedAt: canonicalUtc,
+            appointmentAt: canonicalUtc,
+            executionGeneration: req.executionGeneration,
+            ...(req.grantId ? { grantId: req.grantId, grantGeneration: req.grantGeneration } : {}),
+            status: "running",
+            ...(req.reason ? { reason: req.reason } : {}),
+            effectiveToolIds: [...req.effectiveToolIds],
+        });
+        return result;
+    }
+    function stageWorkspaceAutoTask(row: WorkspaceAutoTaskRow): WorkspaceAutoTaskRow {
+        return workspaceAuto.stageRow(row);
+    }
+    function activateWorkspaceAutoTask(taskId: string, transactionId: string | undefined, nextFireAt: string | null): WorkspaceAutoTaskRow {
+        const activated = workspaceAuto.activateRow(taskId, transactionId, nextFireAt);
+        publishJobs();
+        return activated;
+    }
+    function rollbackWorkspaceAutoTask(transactionId: string): boolean {
+        return workspaceAuto.rollbackStaged(transactionId);
+    }
     return {
         load,
         getTasks,
@@ -412,6 +437,14 @@ export function createSchedulerStore(ports: StoreDeps) {
         recordHistory,
         getHistory,
         assertHistoryReady: requireHistory,
+        reserveRun,
+        stageWorkspaceAutoTask,
+        activateWorkspaceAutoTask,
+        rollbackWorkspaceAutoTask,
+        findWorkspaceAutoByTransaction: (txId: string) => workspaceAuto.findRowByTransaction(txId),
+        findWorkspaceAutoByTaskId: (taskId: string) => workspaceAuto.findRowByTaskId(taskId),
+        listStagedWorkspaceAutoTasks: () => workspaceAuto.getStagedRows(),
+        getWorkspaceAutoRows: () => workspaceAuto.getRows(),
         onChange,
     };
 }

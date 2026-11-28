@@ -1,10 +1,13 @@
 import type {
   NewScheduledTaskInput,
+  RunReservationRequest,
+  RunReservationResult,
   ScheduledRunContext,
   ScheduledRunResult,
   ScheduledTask,
   ScheduledTaskHistoryEntry,
   ScheduledTaskPatch,
+  WorkspaceAutoTaskRow,
 } from "../../../main/platform/schedule/schedule-types";
 
 export type Mode = "chat" | "work" | "code";
@@ -129,6 +132,12 @@ export interface PluginSchedulesClient {
  * Port to the existing scheduler store layer (`src/main/features/scheduler/scheduler-store.ts`).
  * `SchedulerEngine` observes changes on this store via `onChange` to rearm timers.
  */
+export interface WorkspaceAutoCapabilityInput {
+  workspaceCanonicalPath: string;
+  grantId?: string;
+  grantGeneration?: number;
+}
+
 export interface PluginSchedulerStorePort {
   getTasks(): ScheduledTask[];
   addTask(input: NewScheduledTaskInput): ScheduledTask;
@@ -138,6 +147,13 @@ export interface PluginSchedulerStorePort {
   recordHistory(entry: ScheduledTaskHistoryEntry): void;
   getHistory(taskId: string, limit?: number): ScheduledTaskHistoryEntry[];
   onChange?(listener: (tasks: ScheduledTask[]) => void): () => void;
+  reserveRun?(request: RunReservationRequest): RunReservationResult;
+  stageWorkspaceAutoTask?(row: WorkspaceAutoTaskRow): WorkspaceAutoTaskRow;
+  activateWorkspaceAutoTask?(taskId: string, transactionId: string | undefined, nextFireAt: string | null): WorkspaceAutoTaskRow;
+  rollbackWorkspaceAutoTask?(transactionId: string): boolean;
+  findWorkspaceAutoByTransaction?(transactionId: string): WorkspaceAutoTaskRow | undefined;
+  findWorkspaceAutoByTaskId?(taskId: string): WorkspaceAutoTaskRow | undefined;
+  listStagedWorkspaceAutoTasks?(): WorkspaceAutoTaskRow[];
 }
 
 export interface PluginScheduleServiceOptions {
@@ -149,6 +165,7 @@ export interface PluginScheduleServiceOptions {
     task: ScheduledTask,
     appointment: Date,
     requestedByUser: boolean,
+    context?: ScheduledRunContext,
   ) => Promise<ScheduledRunResult>;
   /** Optional hook to notify `SchedulerEngine.refreshPluginTasks()` after bulk uninstall cleanup. */
   refreshEngine?: () => void;

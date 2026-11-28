@@ -1589,4 +1589,225 @@ describe("PluginSchedulesService (v2)", () => {
       expect(runAgentMock.mock.calls.map(([job]) => job.title).sort()).toEqual(["Safe once", "Safe recurring"]);
     });
   });
+
+  describe("G58 persistent workspace-auto grants, crash recovery, and reservations", () => {
+    const PLUGIN = "dev.firefly.wa";
+
+    function failSpecificAtomicWrite(filenameSuffix: string) {
+      const original = AtomicJsonStore.prototype.write;
+      let armed = true;
+      return vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+        if (armed && String((this as unknown as { file: string }).file).endsWith(filenameSuffix)) {
+          armed = false;
+          throw new Error(`injected write failure: ${filenameSuffix}`);
+        }
+        return original.call(this, value);
+      });
+    }
+
+    it.each([1, 2, 3, 4] as const)(
+      "recovers cleanly without duplicates or half-enabled tasks when crash happens at confirmation step %i",
+      async (failStep) => {
+        const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+        const client = service.forPlugin(PLUGIN);
+        // Existing legacy task to exercise the full 4-step migration order (Step 1 disables old row).
+        const created = await client.propose(runSpec({ title: "Legacy task", schedule: { kind: "interval", minutes: 15 } }));
+        service.confirmProposal(created.taskId);
+        const [legacyTask] = store.getTasks();
+        expect(legacyTask.pluginUserEnabled).toBe(true);
+
+        await client.update(created.taskId, {
+          title: "Upgraded workspace task",
+          allowedToolIds: ["read_file", "write_file"],
+          requiredRisks: ["fs-write"],
+        });
+
+        let spy: ReturnType<typeof vi.spyOn> | undefined;
+        try {
+          if (failStep === 1) {
+            spy = failSpecificAtomicWrite("scheduled-tasks.json");
+          } else if (failStep === 2) {
+            spy = failSpecificAtomicWrite("scheduled-tasks-workspace-auto.json");
+          } else if (failStep === 3) {
+            spy = failSpecificAtomicWrite("plugin-schedules-state.json");
+          } else {
+            // Fail the 2nd write to scheduled-tasks-workspace-auto.json (Step 4 activation), letting Step 2 stage succeed.
+            const original = AtomicJsonStore.prototype.write;
+            let hits = 0;
+            spy = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+              if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json")) {
+                hits += 1;
+                if (hits === 2) throw new Error("injected Step 4 activation crash");
+              }
+              return original.call(this, value);
+            });
+          }
+
+          expect(() =>
+            service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+              workspaceCanonicalPath: "E:/Workspaces/App",
+              grantId: "grant-upgrade",
+              grantGeneration: 1,
+            }),
+          ).toThrow();
+        } finally {
+          spy?.mockRestore();
+        }
+
+        // Simulate host restart by re-opening store and schedule service on the same directory.
+        const store2 = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `reopen-${idCounter++}`,
+        });
+        store2.load();
+        const service2 = createPluginScheduleService({
+          store: store2,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `svc2-${idCounter++}`,
+        });
+
+        // No duplicate rows and no half-enabled workspace-auto task after restart recovery.
+        expect(store2.getTasks()).toHaveLength(1);
+        expect(store2.listStagedWorkspaceAutoTasks()).toEqual([]);
+        expect(store2.getWorkspaceAutoRows()).toEqual([]);
+
+        // Production confirmProposal STILL refuses the risky update!
+        expect(() => service2.confirmProposal(created.taskId)).toThrowError(
+          expect.objectContaining({ code: "ERR_PERMISSION", reason: "unattended_approval_unsupported" }),
+        );
+
+        // Retrying workspace-auto confirmation succeeds idempotently with 1 active row & 1 active grant.
+        const record = service2.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-upgrade",
+          grantGeneration: 1,
+        });
+        expect(record.status).toBe("active");
+        expect(store2.getTasks()).toHaveLength(1);
+        expect(store2.getWorkspaceAutoRows()).toEqual([
+          expect.objectContaining({
+            staged: false,
+            task: expect.objectContaining({
+              id: legacyTask.id,
+              pluginUserEnabled: true,
+              allowedToolIds: ["read_file", "write_file"],
+              executionGeneration: expect.any(String),
+            }),
+            grant: expect.objectContaining({
+              grantId: "grant-upgrade",
+              generation: 1,
+              tier: "workspace-auto",
+              state: "active",
+              workspaceCanonicalPath: "E:/Workspaces/App",
+            }),
+          }),
+        ]);
+
+        // Legacy scheduled-tasks.json has no enabled row for this task on downgrade.
+        if (failStep !== 1) {
+          const legacyDisk = JSON.parse(readFileSync(join(workdir, "scheduled-tasks.json"), "utf8")) as {
+            tasks: ScheduledTask[];
+          };
+          expect(legacyDisk.tasks.every((t) => t.pluginUserEnabled === false && t.nextFireAt === null)).toBe(true);
+        }
+      },
+    );
+
+    it("persists one-shot executionGeneration, reserves one run before invocation, and keeps production refusal closed", async () => {
+      const { store, service, runAgentMock } = setupHarness({ resolveTaskRisks: () => ["shell"] });
+      const client = service.forPlugin(PLUGIN);
+      const proposed = await client.propose(runSpec({
+        title: "One-shot workspace",
+        schedule: { kind: "once", at: BASE_TIME.getTime() + 10 * 60_000 },
+        allowedToolIds: ["run_shell"],
+        requiredRisks: ["shell"],
+      }));
+
+      // Production confirmProposal remains refused.
+      expect(() => service.confirmProposal(proposed.taskId)).toThrowError(
+        expect.objectContaining({ code: "ERR_PERMISSION", reason: "unattended_approval_unsupported" }),
+      );
+
+      // Test-injected workspace-auto confirmation creates a non-expiring, unlimited-run row with generation.
+      service.confirmWorkspaceAutoProposal(proposed.taskId, undefined, {
+        workspaceCanonicalPath: "E:/Workspaces/OneShot",
+        grantId: "grant-once",
+        grantGeneration: 1,
+      });
+      const [waRow] = store.getWorkspaceAutoRows();
+      expect(waRow.grant).not.toHaveProperty("expiresAt");
+      expect(waRow.grant).not.toHaveProperty("maxRuns");
+      expect(waRow.task.executionGeneration).toEqual(expect.any(String));
+
+      // Verify run reservation is deduplicated per (task, executionGeneration, scheduled UTC instant),
+      // and respects G57 refusal in production execute path without calling runAgentMock.
+      const appointment = new Date("2032-03-10T10:10:00.000Z");
+      const r1 = store.reserveRun({
+        taskId: waRow.task.id,
+        taskTitle: waRow.task.title,
+        executionGeneration: waRow.task.executionGeneration!,
+        appointmentAt: appointment.toISOString(),
+        kind: "scheduled",
+        effectiveToolIds: waRow.task.allowedToolIds,
+        grantId: waRow.grant.grantId,
+        grantGeneration: waRow.grant.generation,
+      });
+      const r2 = store.reserveRun({
+        taskId: waRow.task.id,
+        taskTitle: waRow.task.title,
+        executionGeneration: waRow.task.executionGeneration!,
+        appointmentAt: appointment.toISOString(),
+        kind: "scheduled",
+        effectiveToolIds: waRow.task.allowedToolIds,
+        grantId: waRow.grant.grantId,
+        grantGeneration: waRow.grant.generation,
+      });
+      expect(r1.reserved).toBe(true);
+      expect(r2).toEqual({ reserved: false, existingRunId: r1.reserved ? r1.runId : "", reservationKey: r1.reservationKey });
+
+      // Advance timer to one-shot fire: production admission still refuses shell risk!
+      currentNow = appointment;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(runAgentMock).not.toHaveBeenCalled();
+    });
+
+    it("prevents duplicate execution for the same scheduled instant and blocks runner on reservation write failure", async () => {
+      const { store, service, runAgentMock } = setupHarness({ resolveTaskRisks: () => [] });
+      const client = service.forPlugin(PLUGIN);
+      const proposed = await client.propose(runSpec({ title: "Reserved safe run", schedule: { kind: "interval", minutes: 30 } }));
+      service.confirmProposal(proposed.taskId);
+      const [task] = store.getTasks();
+      const slot = new Date("2032-03-10T10:30:00.000Z");
+
+      const first = await service.runScheduledTask(task, slot, false);
+      const duplicate = await service.runScheduledTask(task, slot, false);
+      expect(first.ok).toBe(true);
+      const [reservedEntry] = store.getHistory(task.id);
+      expect(reservedEntry).toMatchObject({ status: "running", executionGeneration: expect.any(String) });
+      expect(duplicate).toEqual({
+        ok: false,
+        error: "run already reserved",
+        historyId: reservedEntry.id,
+        effectiveToolIds: [],
+      });
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+
+      const failHistory = failSpecificAtomicWrite("scheduled-tasks-history.jsonl");
+      const spyReserve = vi.spyOn(store, "reserveRun").mockImplementationOnce(() => {
+        throw new Error("SCHEDULER_HISTORY_WRITE_FAILED");
+      });
+      try {
+        await expect(service.runScheduledTask(task, new Date("2032-03-10T11:00:00.000Z"), false)).rejects.toThrow(
+          "SCHEDULER_HISTORY_WRITE_FAILED",
+        );
+      } finally {
+        spyReserve.mockRestore();
+        failHistory.mockRestore();
+      }
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+    });
+  });
 });

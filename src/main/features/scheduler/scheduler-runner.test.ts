@@ -105,3 +105,47 @@ it("aborts on shutdown and waits for the actual agent subscription to settle", a
   await closing;
   expect(closed).toBe(true);
 });
+
+it("blocks execution with zero model/hook/tool calls when run reservation is a duplicate or throws", async () => {
+  const prepareBackgroundRun = vi.fn();
+  const buildOptions = vi.fn(async () => ({
+    messages: [{ role: "user", content: "Review" }],
+    settings: { provider: "p", baseUrl: "", model: "m", apiKey: "" },
+    timeoutMs: 1000,
+    modelProfileId: "prof-1",
+  }));
+  const publishLifecycle = publisher();
+
+  const dupRunner = createSchedulerRunner({
+    ...dependencies(),
+    buildOptions,
+    publishLifecycle,
+    memoryHost: { prepareBackgroundRun },
+    reserveRun: () => ({ reserved: false, existingRunId: "existing-run-1", reservationKey: "k-1" }),
+  } as never);
+  const dupResult = await dupRunner.runScheduledTask(task(), new Date("2026-10-21T06:00:00Z"), false);
+  expect(dupResult).toEqual({
+    ok: false,
+    error: "run already reserved",
+    historyId: "existing-run-1",
+    effectiveToolIds: [],
+  });
+  expect(buildOptions).not.toHaveBeenCalled();
+  expect(prepareBackgroundRun).not.toHaveBeenCalled();
+  expect(publishLifecycle.publishTurnStarted).not.toHaveBeenCalled();
+  expect(agent.options).toBeUndefined();
+
+  const failingRunner = createSchedulerRunner({
+    ...dependencies(),
+    buildOptions,
+    publishLifecycle,
+    memoryHost: { prepareBackgroundRun },
+    reserveRun: () => { throw new Error("SCHEDULER_HISTORY_WRITE_FAILED"); },
+  } as never);
+  const failResult = await failingRunner.runScheduledTask(task(), new Date("2026-10-21T06:00:00Z"), false);
+  expect(failResult).toMatchObject({ ok: false, error: "SCHEDULER_HISTORY_WRITE_FAILED" });
+  expect(buildOptions).not.toHaveBeenCalled();
+  expect(prepareBackgroundRun).not.toHaveBeenCalled();
+  expect(publishLifecycle.publishTurnStarted).not.toHaveBeenCalled();
+  expect(agent.options).toBeUndefined();
+});

@@ -52,6 +52,10 @@ export type ScheduledTaskHistoryEntry = {
   reason?: string;
   durationMs?: number;
   finishedAt?: string;
+  appointmentAt?: string;
+  executionGeneration?: string;
+  grantId?: string;
+  grantGeneration?: number;
   effectiveToolIds: string[];
   status: "running" | "success" | "failed" | "skipped" | "interrupted";
   firedAt: string;
@@ -62,7 +66,41 @@ export type ScheduledTaskHistoryEntry = {
 export type ScheduledRunContext = {
   capturedExecutionGeneration?: string;
   oneShotDispatched?: boolean;
+  reservedRunId?: string;
 };
+export type WorkspaceAutoTier = "workspace-auto";
+export type WorkspaceAutoGrantState = "active" | "paused_for_review" | "revoked";
+export type WorkspaceAutoGrant = {
+  grantId: string;
+  generation: number;
+  issuedAt: string;
+  tier: WorkspaceAutoTier;
+  state: WorkspaceAutoGrantState;
+  workspaceCanonicalPath: string;
+  reviewedExecutionFingerprint: string;
+};
+export type WorkspaceAutoTaskRow = {
+  task: ScheduledTask;
+  grant: WorkspaceAutoGrant;
+  staged: boolean;
+  transactionId?: string;
+};
+export type RunReservationRequest = {
+  taskId: string;
+  taskTitle: string;
+  executionGeneration: string;
+  appointmentAt: string;
+  kind: "scheduled" | "manual";
+  manualInvocationId?: string;
+  runId?: string;
+  effectiveToolIds: string[];
+  reason?: string;
+  grantId?: string;
+  grantGeneration?: number;
+};
+export type RunReservationResult =
+  | { reserved: true; runId: string; reservationKey: string }
+  | { reserved: false; existingRunId: string; reservationKey: string };
 export type ScheduledRunResult = {
   error?: string;
   reply?: string;

@@ -12,7 +12,7 @@ import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { RETIRED_MEMORY_TOOL_IDS } from "../../tooling/registry/retired-memory-tools";
 import { toastEvents } from "../../platform/interaction/toast-events";
 import { filterToolsForTask } from "./tool-filter";
-import type { ScheduledRunResult, ScheduledTask, ScheduledTaskHistoryEntry } from "../../platform/schedule/schedule-types";
+import type { RunReservationRequest, RunReservationResult, ScheduledRunContext, ScheduledRunResult, ScheduledTask, ScheduledTaskHistoryEntry } from "../../platform/schedule/schedule-types";
 
 /**
  * 第一期：scheduler 的 buildOptions 返回"传统"形式（包含 system 消息）。
@@ -30,6 +30,7 @@ type RunnerDeps = {
   now: () => Date;
   id: () => string;
   recordHistory: (entry: ScheduledTaskHistoryEntry) => void;
+  reserveRun?: (request: RunReservationRequest) => RunReservationResult;
   getChatWebContents: () => WebContents | null;
   buildOptions: (task: ScheduledTask) => Promise<LegacyRunOptions>;
   memoryHost?: BackgroundMemoryHost;
@@ -58,14 +59,14 @@ export function createSchedulerRunner(deps: RunnerDeps) {
       catch { /* Delivery and logging cannot rewrite the execution outcome. */ }
     }
   }
-  function runScheduledTask(task: ScheduledTask, scheduledFireAt: Date, manual: boolean): Promise<ScheduledRunResult> {
+  function runScheduledTask(task: ScheduledTask, scheduledFireAt: Date, manual: boolean, context?: ScheduledRunContext): Promise<ScheduledRunResult> {
     if (closed) return Promise.reject(Error("MEMORY_CONTEXT_RUNTIME_CLOSED"));
     const source = {}, controller = new AbortController(); active.set(source, controller);
-    const operation = execute(task, scheduledFireAt, manual, source, controller.signal).finally(() => { active.delete(source); pending.delete(operation); });
+    const operation = execute(task, scheduledFireAt, manual, source, controller.signal, context).finally(() => { active.delete(source); pending.delete(operation); });
     pending.add(operation); return operation;
   }
-  async function execute(task: ScheduledTask, _scheduledFireAt: Date, manual: boolean, source: object, signal: AbortSignal): Promise<ScheduledRunResult> {
-    const historyId = deps.id();
+  async function execute(task: ScheduledTask, scheduledFireAt: Date, manual: boolean, source: object, signal: AbortSignal, context?: ScheduledRunContext): Promise<ScheduledRunResult> {
+    const historyId = context?.reservedRunId ?? deps.id();
     const startedAt = deps.now();
     const allTools = toolRegistry.getAllTools();
     const effectiveTools = filterToolsForTask(task, deps.memoryHost ? allTools.filter(tool => !RETIRED_MEMORY_TOOL_IDS.has(tool.id)) : allTools);
@@ -83,10 +84,34 @@ export function createSchedulerRunner(deps: RunnerDeps) {
     let status: PluginTurnStatus = "success", reply = "", failure: string | undefined, errorCode: string | undefined;
     let historyWritable = true;
     try {
-      try {
-        deps.recordHistory({ id: historyId, taskId: task.id, taskTitle: task.title, firedAt: startedAt.toISOString(),
-          status: "running", reason: manual ? "manual fireNow" : undefined, effectiveToolIds });
-      } catch (error) { historyWritable = false; throw error; }
+      let reservedAlready = Boolean(context?.reservedRunId);
+      if (!reservedAlready && deps.reserveRun) {
+        const executionGeneration = task.executionGeneration ?? task.approvalFingerprint ?? "legacy";
+        let reservation: RunReservationResult;
+        try {
+          reservation = deps.reserveRun({
+            taskId: task.id,
+            taskTitle: task.title,
+            executionGeneration,
+            appointmentAt: (scheduledFireAt ?? startedAt).toISOString(),
+            kind: manual ? "manual" : "scheduled",
+            ...(manual ? { manualInvocationId: historyId } : {}),
+            runId: historyId,
+            effectiveToolIds,
+            ...(manual ? { reason: "manual fireNow" } : {}),
+          });
+        } catch (error) { historyWritable = false; throw error; }
+        if (!reservation.reserved) {
+          return { ok: false, error: "run already reserved", historyId: reservation.existingRunId, effectiveToolIds: [] };
+        }
+        reservedAlready = true;
+      }
+      if (!reservedAlready) {
+        try {
+          deps.recordHistory({ id: historyId, taskId: task.id, taskTitle: task.title, firedAt: startedAt.toISOString(),
+            status: "running", reason: manual ? "manual fireNow" : undefined, effectiveToolIds });
+        } catch (error) { historyWritable = false; throw error; }
+      }
       send({ type: "CUSTOM", name: "scheduler.started", schedulerRunId: historyId, schedulerTaskId: task.id,
         value: { taskId: task.id, title: task.title, manual, firedAt: startedAt.toISOString(), runId: historyId } });
       // Scheduler turns have no desktop conversation; publish only their real task/run identity.
