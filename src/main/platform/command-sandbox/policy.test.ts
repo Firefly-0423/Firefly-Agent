@@ -99,6 +99,16 @@ describe("refusals never produce a policy", () => {
     expect(deriveCommandSandboxPolicy(request(patch))).toEqual({ ok: false, code, detail: expect.any(String) });
   });
 
+  it.each(["NUL", "con", "COM1", "Lpt9", "aux", "prn"])("execution id %s is a Windows reserved device name -> invalid-execution-id", (executionId) => {
+    expect(deriveCommandSandboxPolicy(request({ executionId }))).toEqual({ ok: false, code: "invalid-execution-id", detail: expect.any(String) });
+  });
+
+  it("a normal execution id still derives the unchanged scratch directory", () => {
+    expect(deriveCommandSandboxPolicy(request({ executionId: "exec-01" }))).toMatchObject({
+      ok: true, policy: { scratchDir: "D:\\Work\\Project\\.firefly-sandbox-tmp\\exec-01" },
+    });
+  });
+
   it("an empty domain list is the same as no request: still offline", () => {
     expect(deriveCommandSandboxPolicy(request({ requestedDomains: [] }))).toMatchObject({ ok: true, policy: { network: { mode: "deny-all" } } });
   });
