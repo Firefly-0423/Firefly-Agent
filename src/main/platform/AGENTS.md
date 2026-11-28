@@ -18,7 +18,7 @@
 | 目录 | 职责 |
 |---|---|
 | `browser/` | 浏览器控制与代理。 |
-| `command-sandbox/` | 命令沙箱的严格通道：每次执行的策略推导（`policy.ts`，纯函数，暂无调用方）；协议、收据与后端随后续步骤加入，设计见 `docs/design/command-sandbox.md`。 |
+| `command-sandbox/` | 命令沙箱的严格通道：每次执行的策略推导（`policy.ts`，纯函数）、辅助进程线协议与结果分类（`protocol.ts`）、持久收据（`receipts.ts`）、串行客户端（`client.ts`）；目前只有测试调用，真实辅助进程与后端随后续步骤加入，设计见 `docs/design/command-sandbox.md`。 |
 | `git/` | Code 模式的 Git 服务与 IPC。 |
 | `interaction/` | 向用户提问（`user-choice.ts`、`ask-card.ts`）、提醒事件（`toast-events.ts`）和当前聊天目标（`active-chat-target.ts`）。 |
 | `lsp/` | 语言服务客户端。 |

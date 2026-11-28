@@ -1,0 +1,220 @@
+// 命令沙箱客户端：与受信任辅助进程通信，一次只执行一条受限命令。
+// 许可（permit）只在终态收据落盘且清理已验证之后才释放；任何拿不准的情况都按 unknown 处理，绝不重放。
+// 本步骤没有真实辅助进程：通过 HelperChannel 注入，测试用替身。生产 shell 派发不经过这里。
+import {
+  COMMAND_SANDBOX_PROTOCOL_VERSION, DEFAULT_MAX_FRAME_BYTES, HelperFrameDecoder, ProtocolError, classifyOutcome, encodeHostFrame,
+  type CommandOutcome, type DenialCategory, type DenialCoverage, type HelperFrame, type OutcomeEvidence, type OutcomeStopReason, type StopReason,
+} from "./protocol";
+import { COMMAND_SANDBOX_POLICY_VERSION, type CommandSandboxPolicy } from "./policy";
+import type { ReceiptStore } from "./receipts";
+
+/** 与辅助进程之间的双向字节通道。真实实现包装子进程的 stdio；EOF 即 onClose。 */
+export interface HelperChannel {
+  send(data: string): void;
+  onData(listener: (chunk: string | Uint8Array) => void): void;
+  onClose(listener: () => void): void;
+  /** 关闭通道并终止辅助进程（辅助进程见控制通道 EOF 会自行停止工作负载）。 */
+  terminate(): void;
+}
+
+/** 调用方持有的执行许可；客户端只在确认终态后调用 release。 */
+export interface ExecutionPermit { release(): void }
+
+export type ClientReceipts = Pick<ReceiptStore, "read" | "writeIntent" | "writeStarted" | "writeTerminal">;
+
+export interface CommandSandboxClientOptions {
+  spawnHelper: (info: { executionId: string }) => HelperChannel;
+  receipts: ClientReceipts;
+  /** 每个输出流保留的最大字节数，超出部分丢弃并标记 truncated。 */
+  maxOutputBytes?: number;
+  maxFrameBytes?: number;
+  /** 发出停止请求后等待辅助进程确认清理的时间。 */
+  stopGraceMs?: number;
+  /** 等待执行的队列上限，不含正在运行的那一条。 */
+  maxQueued?: number;
+}
+
+export interface CommandRunInput {
+  policy: CommandSandboxPolicy;
+  argv: readonly string[];
+  timeoutMs: number;
+  signal?: AbortSignal;
+  permit: ExecutionPermit;
+}
+
+export interface CommandRunResult {
+  outcome: CommandOutcome;
+  output: { stdout: string; stderr: string; truncated: boolean };
+  /** 终态收据是否成功落盘。 */
+  receiptPersisted: boolean;
+  /** 许可是否已经释放；未释放时调用方必须继续持有（隔离该工作区）。 */
+  permitReleased: boolean;
+}
+
+export class CommandSandboxQueueError extends Error {
+  constructor(readonly code: "queue-full" | "cancelled-while-queued", message: string) { super(message); this.name = "CommandSandboxQueueError"; }
+}
+
+const DEFAULT_MAX_OUTPUT = 1024 * 1024;
+const DEFAULT_STOP_GRACE_MS = 5000;
+const DEFAULT_MAX_QUEUED = 8;
+
+export class CommandSandboxClient {
+  private tail: Promise<unknown> = Promise.resolve();
+  private pending = 0;
+  constructor(private readonly options: CommandSandboxClientOptions) {}
+
+  /** 串行执行：同一时间只有一条受限命令，其余在有界队列中等待，等待中可取消。 */
+  run(input: CommandRunInput): Promise<CommandRunResult> {
+    const maxQueued = this.options.maxQueued ?? DEFAULT_MAX_QUEUED;
+    // pending 含正在运行的那一条，所以等待者最多 maxQueued 个。
+    if (this.pending > maxQueued) return Promise.reject(new CommandSandboxQueueError("queue-full", "沙箱命令等待队列已满"));
+    this.pending += 1;
+    const result = this.tail.then(() => {
+      if (input.signal?.aborted) {
+        input.permit.release(); // 还没有启动任何东西，许可原样归还。
+        throw new CommandSandboxQueueError("cancelled-while-queued", "命令在排队时被取消");
+      }
+      return this.execute(input);
+    });
+    this.tail = result.then(() => { this.pending -= 1; }, () => { this.pending -= 1; });
+    return result;
+  }
+
+  private execute(input: CommandRunInput): Promise<CommandRunResult> {
+    const { policy, argv, permit } = input;
+    const { receipts } = this.options;
+    const empty = { stdout: "", stderr: "", truncated: false };
+    const refused = (code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup"): CommandRunResult => {
+      permit.release();
+      return {
+        outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup: "verified", denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
+        output: empty, receiptPersisted: false, permitReleased: true,
+      };
+    };
+    if (policy.version !== COMMAND_SANDBOX_POLICY_VERSION || policy.lane !== "strict" || policy.fallback !== "never"
+      || !Array.isArray(argv) || argv.length === 0 || argv.some((entry) => typeof entry !== "string")
+      || !Number.isFinite(input.timeoutMs) || input.timeoutMs <= 0) {
+      return Promise.resolve(refused("invalid-request", "not_applied", "infrastructure-failure", "setup"));
+    }
+    // 重放防护：同一个 executionId 已有任何收据（哪怕损坏）就不再启动，结果保持 unknown。
+    let existing;
+    try { existing = receipts.read(policy.executionId); }
+    catch { return Promise.resolve(refused("receipt-persist-failed", "not_applied", "infrastructure-failure", "setup")); }
+    if (existing.state !== "missing") return Promise.resolve(refused("execution-already-recorded", "unknown", "unknown"));
+    try { receipts.writeIntent(policy); }
+    catch { return Promise.resolve(refused("receipt-persist-failed", "not_applied", "infrastructure-failure", "setup")); }
+    return this.drive(input);
+  }
+
+  private drive(input: CommandRunInput): Promise<CommandRunResult> {
+    const { policy, argv, permit } = input;
+    const { receipts } = this.options;
+    const maxOutput = this.options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
+    const graceMs = this.options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
+    const decoder = new HelperFrameDecoder(this.options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES);
+    const evidence: OutcomeEvidence = { requestSent: false, started: false, denialCoverage: "unavailable", stopReason: "exited" };
+    const output = { stdout: "", stderr: "", truncated: false };
+    const outputBytes = { stdout: 0, stderr: 0 };
+    let nextSeq = 0;
+    let receiptFailed = false;
+    let stopRequested = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let channel: HelperChannel | undefined;
+
+    return new Promise<CommandRunResult>((resolve) => {
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer); clearTimeout(graceTimer);
+        input.signal?.removeEventListener("abort", onAbort);
+        try { channel?.terminate(); } catch { /* 辅助进程已经退出 */ }
+        let outcome = classifyOutcome(evidence);
+        let persisted = true;
+        try { receipts.writeTerminal(policy, outcome); } catch { persisted = false; }
+        if (receiptFailed) persisted = false;
+        if (!persisted) {
+          // 没有终态收据就不能报告确定结果：降级为 unknown，并继续持有许可。
+          outcome = { ...outcome, kind: "unknown", effect: evidence.requestSent ? "unknown" : outcome.effect, code: "receipt-persist-failed" };
+        }
+        const releasable = persisted && (outcome.cleanup === "verified");
+        if (releasable) permit.release();
+        resolve({ outcome, output, receiptPersisted: persisted, permitReleased: releasable });
+      };
+      const fail = (code: string): void => { evidence.hostFailure ??= code; finish(); };
+      const requestStop = (reason: StopReason): void => {
+        if (stopRequested || finished) return;
+        stopRequested = true;
+        evidence.stopReason = reason satisfies OutcomeStopReason;
+        try { channel?.send(encodeHostFrame({ v: COMMAND_SANDBOX_PROTOCOL_VERSION, type: "stop", executionId: policy.executionId, reason })); } catch { fail("helper-write-failed"); return; }
+        graceTimer = setTimeout(() => fail("stop-timeout"), graceMs);
+      };
+      const onAbort = (): void => requestStop("cancelled");
+
+      const append = (stream: "stdout" | "stderr", data: string): void => {
+        const room = maxOutput - outputBytes[stream];
+        if (room <= 0) { output.truncated = true; return; }
+        const size = Buffer.byteLength(data);
+        if (size <= room) { output[stream] += data; outputBytes[stream] += size; return; }
+        output[stream] += Buffer.from(data).subarray(0, room).toString("utf8").replace(/�+$/, "");
+        outputBytes[stream] = maxOutput;
+        output.truncated = true;
+      };
+
+      const handle = (frame: HelperFrame): void => {
+        if (frame.executionId !== policy.executionId) throw new ProtocolError("execution-id-mismatch", "帧的 executionId 与本次执行不符");
+        switch (frame.type) {
+          case "started":
+            if (evidence.started) throw new ProtocolError("frame-out-of-order", "重复的 started 帧");
+            evidence.started = true;
+            evidence.denialCoverage = frame.denialCoverage as DenialCoverage;
+            try { receipts.writeStarted(policy, { identity: frame.identity, denialCoverage: frame.denialCoverage }); }
+            catch { receiptFailed = true; requestStop("cancelled"); }
+            return;
+          case "output":
+            if (!evidence.started || evidence.exit) throw new ProtocolError("frame-out-of-order", "output 帧出现在 started 之前或 exit 之后");
+            if (frame.seq !== nextSeq) throw new ProtocolError("output-sequence-invalid", "output 序号不连续");
+            nextSeq += 1;
+            append(frame.stream, frame.data);
+            return;
+          case "denial":
+            evidence.denialCategory = frame.category as DenialCategory;
+            return;
+          case "exit":
+            if (!evidence.started || evidence.exit) throw new ProtocolError("frame-out-of-order", "exit 帧缺少 started 或重复");
+            evidence.exit = { code: frame.code, signal: frame.signal };
+            return;
+          case "cleanup":
+            if (!evidence.exit) throw new ProtocolError("frame-out-of-order", "cleanup 帧出现在 exit 之前");
+            evidence.cleanupVerified = frame.verified;
+            finish();
+            return;
+          case "error":
+            evidence.helperError = { code: frame.code, phase: frame.phase, launched: frame.launched };
+            finish();
+            return;
+        }
+      };
+
+      try { channel = this.options.spawnHelper({ executionId: policy.executionId }); }
+      catch { evidence.helperError = { code: "backend-unavailable", phase: "launch", launched: false }; finish(); return; }
+      channel.onData((chunk) => {
+        if (finished) return;
+        try { for (const frame of decoder.push(chunk)) { if (finished) break; handle(frame); } }
+        catch (error) { fail(error instanceof ProtocolError ? error.code : "helper-protocol-error"); }
+      });
+      channel.onClose(() => { if (!finished) fail(decoder.hasPartialFrame ? "helper-eof-partial-frame" : "helper-eof"); });
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        channel.send(encodeHostFrame({
+          v: COMMAND_SANDBOX_PROTOCOL_VERSION, type: "run", executionId: policy.executionId, policy,
+          interpreter: policy.interpreter, argv,
+        }));
+        evidence.requestSent = true;
+      } catch { evidence.requestSent = true; fail("helper-write-failed"); return; }
+      timer = setTimeout(() => requestStop("timeout"), input.timeoutMs);
+    });
+  }
+}
