@@ -380,7 +380,7 @@ export function createSchedulerStore(ports: StoreDeps) {
         const survivors = jobs.filter((candidate) => candidate.ownerPluginId !== ownerId);
         if (survivors.length !== originalCount) {
             persistJobs(survivors);
-            return Math.max(originalCount - survivors.length, removedWa);
+            return originalCount - survivors.length + removedWa;
         }
         if (removedWa > 0) {
             publishJobs();

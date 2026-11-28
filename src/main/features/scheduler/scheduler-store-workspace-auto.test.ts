@@ -76,3 +76,13 @@ it("keeps an invalidated workspace-auto grant revoked and the task disabled afte
   expect(row.task.prompt).toBe("Inspect");
   expect(row.task.executionGeneration).not.toBe(generation);
 });
+
+it("sums legacy and workspace-auto rows removed by owner", () => {
+  const store = activeWorkspaceAutoStore();
+  store.addTask({ title: "L1", prompt: "p", schedule: { kind: "daily", timeOfDay: "10:00" }, ownerPluginId: "dev.firefly.alpha" });
+  store.addTask({ title: "L2", prompt: "p", schedule: { kind: "daily", timeOfDay: "10:00" }, ownerPluginId: "dev.firefly.alpha" });
+  store.addTask({ title: "Other", prompt: "p", schedule: { kind: "daily", timeOfDay: "10:00" }, ownerPluginId: "dev.firefly.other" });
+  expect(store.deleteTasksByOwner("dev.firefly.alpha")).toBe(3);
+  expect(store.getTasks().map(t => t.title)).toEqual(["Other"]);
+  expect(store.findWorkspaceAutoByTaskId("wa-1")).toBeUndefined();
+});
