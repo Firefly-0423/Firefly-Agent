@@ -204,6 +204,7 @@ export function deriveCommandSandboxPolicy(request: CommandSandboxRequest): Comm
     return refuse("domain-access-unavailable", "第一版沙箱命令完全离线，不支持域名白名单");
   }
   if (!EXECUTION_ID.test(request.executionId)) return refuse("invalid-execution-id", "executionId 只能含字母、数字、下划线和短横线");
+  if (RESERVED_DEVICE_NAME.test(request.executionId)) return refuse("invalid-execution-id", "executionId 不能是 Windows 保留设备名");
 
   const lane = interpreterLaneFor(request.interpreter.kind);
   if (lane === "full-access-only") return refuse("interpreter-full-access-only", `${request.interpreter.kind} 只能在完全访问档位使用`);
@@ -249,7 +250,9 @@ export function deriveCommandSandboxPolicy(request: CommandSandboxRequest): Comm
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
     .map((value) => value.path);
 
-  const scratchDir = `${root.path}\\${SANDBOX_SCRATCH_PARENT}\\${request.executionId}`;
+  const scratch = canonicalize(`${root.path}\\${SANDBOX_SCRATCH_PARENT}\\${request.executionId}`);
+  if (!scratch) return refuse("invalid-path", "临时目录路径不是规范的绝对路径");
+  const scratchDir = scratch.path;
   // 只读档位下工作区只读，仅临时目录可写。
   const readWritePaths = profile.access === "read-write" ? [root.path, scratchDir] : [scratchDir];
   const policy: CommandSandboxPolicy = {
