@@ -121,6 +121,7 @@ it("blocks execution with zero model/hook/tool calls when run reservation is a d
     buildOptions,
     publishLifecycle,
     memoryHost: { prepareBackgroundRun },
+    usesRunReservation: () => true,
     reserveRun: () => ({ reserved: false, existingRunId: "existing-run-1", reservationKey: "k-1" }),
   } as never);
   const dupResult = await dupRunner.runScheduledTask(task(), new Date("2026-10-21T06:00:00Z"), false);
@@ -140,6 +141,7 @@ it("blocks execution with zero model/hook/tool calls when run reservation is a d
     buildOptions,
     publishLifecycle,
     memoryHost: { prepareBackgroundRun },
+    usesRunReservation: () => true,
     reserveRun: () => { throw new Error("SCHEDULER_HISTORY_WRITE_FAILED"); },
   } as never);
   const failResult = await failingRunner.runScheduledTask(task(), new Date("2026-10-21T06:00:00Z"), false);

@@ -379,6 +379,12 @@ export function createWorkspaceAutoStore(filePath: string) {
     return found ? cloneRow(found) : undefined;
   }
 
+  /** True for an active (non-staged) workspace-auto row; never throws, so ordinary tasks do not depend on this file. */
+  function hasActiveRow(taskId: string): boolean {
+    if (readFailure) return false;
+    return doc.rows.some((row) => row.task.id === taskId && !row.staged);
+  }
+
   function findRowByTransaction(transactionId: string): WorkspaceAutoTaskRow | undefined {
     requireReadable();
     const found = doc.rows.find((row) => row.transactionId === transactionId);
@@ -517,6 +523,7 @@ export function createWorkspaceAutoStore(filePath: string) {
     getActiveTasks,
     getStagedRows,
     findRowByTaskId,
+    hasActiveRow,
     findRowByTransaction,
     stageRow,
     activateRow,

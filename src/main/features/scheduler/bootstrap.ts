@@ -56,6 +56,7 @@ export function createSchedulerSubsystem(services: SchedulerSubsystemDeps): Sche
     },
     recordHistory: (row) => repository.recordHistory(row),
     ...(typeof repository.reserveRun === "function" ? { reserveRun: (req) => repository.reserveRun(req) } : {}),
+    ...(typeof repository.isWorkspaceAutoTask === "function" ? { usesRunReservation: (task: ScheduledTask) => repository.isWorkspaceAutoTask(task.id) } : {}),
     id: () => `hist-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     now: () => new Date(),
     ...(services.publishLifecycle ? { publishLifecycle: services.publishLifecycle } : {}),

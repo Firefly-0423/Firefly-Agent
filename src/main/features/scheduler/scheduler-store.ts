@@ -106,8 +106,18 @@ export function createSchedulerStore(ports: StoreDeps) {
         if (recoveryFailure)
             throw recoveryFailure;
     }
+    /** An unreadable workspace-auto file hides only workspace-auto rows; ordinary tasks must not depend on it. */
+    function waReadable(): boolean {
+        try {
+            workspaceAuto.requireReadable();
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
     function listMergedTasks(): ScheduledTask[] {
-        const activeWa = workspaceAuto.getActiveTasks();
+        const activeWa = waReadable() ? workspaceAuto.getActiveTasks() : [];
         const waIds = new Set(activeWa.map((task) => task.id));
         const legacy = jobs.filter((job) => !waIds.has(job.id)).map(cloneJob);
         return [...legacy, ...activeWa.map(cloneJob)];
@@ -316,7 +326,7 @@ export function createSchedulerStore(ports: StoreDeps) {
     }
     function updateTask(jobId: string, changes: ScheduledTaskPatch): ScheduledTask {
         requireTaskFile();
-        const waRow = workspaceAuto.findRowByTaskId(jobId);
+        const waRow = workspaceAuto.hasActiveRow(jobId) ? workspaceAuto.findRowByTaskId(jobId) : undefined;
         if (waRow && !waRow.staged) {
             const replacement = buildUpdatedReplacement(waRow.task, changes);
             workspaceAuto.updateRowTask(jobId, replacement);
@@ -332,7 +342,7 @@ export function createSchedulerStore(ports: StoreDeps) {
     }
     function deleteTask(jobId: string): boolean {
         requireTaskFile();
-        const removedWa = workspaceAuto.deleteRow(jobId);
+        const removedWa = waReadable() && workspaceAuto.deleteRow(jobId);
         const survivors = jobs.filter((candidate) => candidate.id !== jobId);
         if (survivors.length !== jobs.length) {
             persistJobs(survivors);
@@ -346,7 +356,7 @@ export function createSchedulerStore(ports: StoreDeps) {
     }
     function deleteTasksByOwner(ownerId: string): number {
         requireTaskFile();
-        const removedWa = workspaceAuto.deleteRowsByOwner(ownerId);
+        const removedWa = waReadable() ? workspaceAuto.deleteRowsByOwner(ownerId) : 0;
         const originalCount = jobs.length;
         const survivors = jobs.filter((candidate) => candidate.ownerPluginId !== ownerId);
         if (survivors.length !== originalCount) {
@@ -442,6 +452,7 @@ export function createSchedulerStore(ports: StoreDeps) {
         activateWorkspaceAutoTask,
         rollbackWorkspaceAutoTask,
         findWorkspaceAutoByTransaction: (txId: string) => workspaceAuto.findRowByTransaction(txId),
+        isWorkspaceAutoTask: (taskId: string) => workspaceAuto.hasActiveRow(taskId),
         findWorkspaceAutoByTaskId: (taskId: string) => workspaceAuto.findRowByTaskId(taskId),
         listStagedWorkspaceAutoTasks: () => workspaceAuto.getStagedRows(),
         getWorkspaceAutoRows: () => workspaceAuto.getRows(),

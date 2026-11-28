@@ -31,6 +31,8 @@ type RunnerDeps = {
   id: () => string;
   recordHistory: (entry: ScheduledTaskHistoryEntry) => void;
   reserveRun?: (request: RunReservationRequest) => RunReservationResult;
+  /** Only workspace-auto tasks take the durable reservation path; every other task keeps the plain `running` history row. */
+  usesRunReservation?: (task: ScheduledTask) => boolean;
   getChatWebContents: () => WebContents | null;
   buildOptions: (task: ScheduledTask) => Promise<LegacyRunOptions>;
   memoryHost?: BackgroundMemoryHost;
@@ -85,7 +87,7 @@ export function createSchedulerRunner(deps: RunnerDeps) {
     let historyWritable = true;
     try {
       let reservedAlready = Boolean(context?.reservedRunId);
-      if (!reservedAlready && deps.reserveRun) {
+      if (!reservedAlready && deps.reserveRun && deps.usesRunReservation?.(task) === true) {
         const executionGeneration = task.executionGeneration ?? task.approvalFingerprint ?? "legacy";
         let reservation: RunReservationResult;
         try {
