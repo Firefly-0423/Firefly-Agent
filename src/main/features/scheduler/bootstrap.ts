@@ -9,7 +9,7 @@ import { getSchedulerStore } from "./scheduler-store";
 import { createSchedulerRunner } from "./scheduler-runner";
 import { registerSchedulerIpc, type PluginTaskEnableGuard } from "./scheduler-ipc";
 import { SchedulerEngine, type SchedulerEngineDeps } from "./scheduler-engine";
-import type { ScheduledRunResult, ScheduledTask } from "../../platform/schedule/schedule-types";
+import type { ScheduledRunContext, ScheduledRunResult, ScheduledTask } from "../../platform/schedule/schedule-types";
 
 /** Sent to the chat window after the plugin host finished a scheduled run; the task panel re-reads that task and its history. */
 export const PLUGIN_TASK_FINISHED_EVENT = "scheduler.plugin_task_finished";
@@ -18,8 +18,13 @@ type StoreHandle = ReturnType<typeof getSchedulerStore>;
 export type SchedulerSubsystemDeps = {
   publishLifecycle?: LifecyclePublisher;
   canRunTask?: (task: ScheduledTask) => boolean;
-  /** Runs a task a plugin host owns; returns undefined when the host does not own it so the agent runner takes it. */
-  runPluginTask?: (task: ScheduledTask, scheduledFireAt: Date, manual: boolean) => Promise<ScheduledRunResult> | undefined;
+  /** Runs a task a plugin host owns; plugin-owned tasks never fall back to the generic agent runner. */
+  runPluginTask?: (
+    task: ScheduledTask,
+    scheduledFireAt: Date,
+    manual: boolean,
+    context?: ScheduledRunContext,
+  ) => Promise<ScheduledRunResult> | undefined;
   /** Refuses to save an enabled plugin task the plugin host cannot run unattended (see PluginTaskEnableGuard). */
   guardPluginTaskEnable?: PluginTaskEnableGuard;
   ipc?: IpcScope;
@@ -63,10 +68,29 @@ export function createSchedulerSubsystem(services: SchedulerSubsystemDeps): Sche
   };
   const wiring: SchedulerEngineDeps = {
     store: repository,
-    runTask: (task, scheduledFireAt, manual) => {
-      const delegated = services.runPluginTask?.(task, scheduledFireAt, manual);
-      if (!delegated) return executor.runScheduledTask(task, scheduledFireAt, manual);
-      return delegated.finally(() => announcePluginTaskFinished(task.id));
+    runTask: (task, scheduledFireAt, manual, context) => {
+      if (task.ownerPluginId) {
+        const delegated = services.runPluginTask?.(task, scheduledFireAt, manual, context);
+        if (!delegated) {
+          const historyId = `skip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          try {
+            repository.recordHistory({
+              id: historyId,
+              taskId: task.id,
+              taskTitle: task.title,
+              firedAt: scheduledFireAt.toISOString(),
+              status: "skipped",
+              reason: "plugin host unavailable",
+              effectiveToolIds: [],
+            });
+          } catch (failure) {
+            console.error("[SchedulerBootstrap] failed to record plugin host skip:", failure);
+          }
+          return Promise.resolve({ ok: false, error: "plugin host unavailable", historyId, effectiveToolIds: [] });
+        }
+        return delegated.finally(() => announcePluginTaskFinished(task.id));
+      }
+      return executor.runScheduledTask(task, scheduledFireAt, manual);
     },
     ...(services.canRunTask ? { canRunTask: services.canRunTask } : {}),
   };

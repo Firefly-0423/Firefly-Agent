@@ -1,5 +1,6 @@
 import type {
   NewScheduledTaskInput,
+  ScheduledRunContext,
   ScheduledRunResult,
   ScheduledTask,
   ScheduledTaskHistoryEntry,
@@ -157,6 +158,8 @@ export interface PluginScheduleServiceOptions {
   notifyApprovalRequired?: (notification: UnattendedApprovalNotification) => void;
   /** Resolves additional tool risks for a scheduled task (e.g., from tool registry metadata). */
   resolveTaskRisks?: (task: ScheduledTask) => ToolRisk[];
+  /** Optional live check confirming the owning plugin host instance is still running at admission time. */
+  isPluginRunnable?: (pluginId: string) => boolean;
   /** Optional clock override for deterministic tests. */
   now?: () => Date;
   /** Optional id generator override for deterministic tests. */

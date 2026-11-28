@@ -62,6 +62,7 @@ describe("PluginSchedulesService (v2)", () => {
     ) => Promise<ScheduledRunResult>;
     notifyApprovalRequired?: (notification: UnattendedApprovalNotification) => void;
     resolveTaskRisks?: (task: ScheduledTask) => ToolRisk[];
+    isPluginRunnable?: (pluginId: string) => boolean;
   }) {
     const store = createSchedulerStore({
       tasksFile: join(workdir, "scheduled-tasks.json"),
@@ -94,6 +95,7 @@ describe("PluginSchedulesService (v2)", () => {
         options?.notifyApprovalRequired?.(note);
       },
       resolveTaskRisks: options?.resolveTaskRisks,
+      isPluginRunnable: options?.isPluginRunnable,
     });
 
     const engine = new SchedulerEngine({
@@ -1437,6 +1439,154 @@ describe("PluginSchedulesService (v2)", () => {
       expect(settled.approval.status).toBe("failed");
       expect(settled.approval.error).toBe("callback boom");
       expect(settled.result.ok).toBe(false);
+    });
+  });
+
+  describe("G57 unified admission sealing", () => {
+    const PLUGIN = "dev.firefly.sealed";
+    const blockedAdmissionCases = [
+      {
+        name: "timer fire with shell risk",
+        mode: "timer" as const,
+        postConfirmRisks: ["shell"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "fireNow (requestedByUser=true) with fs-write risk",
+        mode: "fireNow" as const,
+        postConfirmRisks: ["fs-write"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "fireNow (requestedByUser=true) with input-control risk",
+        mode: "fireNow" as const,
+        postConfirmRisks: ["input-control"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "fireNow (requestedByUser=true) when risk resolver throws (unknown tool fail-closed)",
+        mode: "fireNow" as const,
+        postConfirmRisks: "throw" as const,
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "approveRun when task requires shell risk",
+        mode: "approveRun" as const,
+        postConfirmRisks: ["shell"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "timer fire when plugin metadata is missing",
+        mode: "missingMetaTimer" as const,
+        postConfirmRisks: [] as ToolRisk[],
+        expectedReason: "plugin task metadata missing",
+      },
+      {
+        name: "fireNow when plugin host becomes unavailable mid-flight",
+        mode: "hostLostFireNow" as const,
+        postConfirmRisks: [] as ToolRisk[],
+        expectedReason: "plugin not running",
+      },
+    ];
+
+    it.each(blockedAdmissionCases)(
+      "blocks $name without invoking runAgentTask and records skipped history",
+      async ({ mode, postConfirmRisks, expectedReason }) => {
+        let activeRisks: ToolRisk[] | "throw" = [];
+        let runnable = true;
+        const { store, service, engine, runAgentMock } = setupHarness({
+          resolveTaskRisks: () => {
+            if (activeRisks === "throw") throw new Error("unknown tool risk");
+            return activeRisks;
+          },
+          isPluginRunnable: () => runnable,
+        });
+        const client = service.forPlugin(PLUGIN);
+        const proposed = await client.propose(runSpec({ schedule: { kind: "interval", minutes: 10 }, allowedToolIds: ["reader"] }));
+        service.confirmProposal(proposed.taskId);
+        const [task] = store.getTasks();
+
+        if (mode === "approveRun") {
+          const pending = service.suspendUnattendedRun(proposed.taskId, ["shell"]);
+          activeRisks = postConfirmRisks;
+          await expect(service.approveRun(pending.runId)).rejects.toMatchObject({
+            code: "ERR_PERMISSION",
+            reason: "unattended_approval_unsupported",
+          });
+          expect(service.getRunApproval(pending.runId)?.status).toBe("cancelled");
+        } else if (mode === "missingMetaTimer") {
+          const reopenedStore = createSchedulerStore({
+            tasksFile: join(workdir, "scheduled-tasks.json"),
+            historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+            now: () => currentNow,
+            id: () => `reopen-${idCounter++}`,
+          });
+          reopenedStore.load();
+          const bareService = createPluginScheduleService({
+            store: reopenedStore,
+            stateFile: join(workdir, "empty-state.json"),
+            now: () => currentNow,
+            id: () => `bare-${idCounter++}`,
+            runAgentTask: runAgentMock,
+          });
+          await expect(bareService.runScheduledTask(task, currentNow, false)).resolves.toMatchObject({
+            ok: false,
+            error: expectedReason,
+          });
+          const history = reopenedStore.getHistory(task.id);
+          expect(history[0]).toMatchObject({ status: "skipped", reason: expectedReason });
+          expect(runAgentMock).not.toHaveBeenCalled();
+          return;
+        } else if (mode === "hostLostFireNow") {
+          runnable = false;
+          const res = await engine.fireNow(task.id);
+          expect(res).toEqual({ ok: false, reason: expectedReason });
+        } else if (mode === "fireNow") {
+          activeRisks = postConfirmRisks;
+          const res = await engine.fireNow(task.id);
+          expect(res).toEqual({ ok: false, reason: expectedReason });
+        } else {
+          activeRisks = postConfirmRisks;
+          currentNow = new Date("2032-03-10T10:10:00.000Z");
+          await vi.advanceTimersByTimeAsync(10 * 60_000);
+        }
+
+        expect(runAgentMock).not.toHaveBeenCalled();
+        expect(store.getHistory(task.id)).toContainEqual(
+          expect.objectContaining({ status: "skipped", reason: expectedReason }),
+        );
+      },
+    );
+
+    it("preserves safe plugin execution via timer and fireNow, and enforces captured generation on one-shot tasks", async () => {
+      const { store, service, engine, runAgentMock } = setupHarness({
+        resolveTaskRisks: () => [],
+        isPluginRunnable: () => true,
+      });
+      const client = service.forPlugin(PLUGIN);
+
+      const safeRecurring = await client.propose(runSpec({ title: "Safe recurring", schedule: { kind: "interval", minutes: 10 }, allowedToolIds: ["reader"] }));
+      service.confirmProposal(safeRecurring.taskId);
+      const recurringTask = store.getTasks().find((t) => t.title === "Safe recurring")!;
+      expect(await engine.fireNow(recurringTask.id)).toEqual({ ok: true });
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+
+      const oneShot = await client.propose(runSpec({ title: "Safe once", schedule: { kind: "once", at: BASE_TIME.getTime() + 10 * 60_000 } }));
+      service.confirmProposal(oneShot.taskId);
+      const oneShotTask = store.getTasks().find((t) => t.title === "Safe once")!;
+      expect(oneShotTask.executionGeneration).toEqual(expect.any(String));
+
+      // Mismatched captured generation is skipped cleanly even with safe tools.
+      await expect(
+        service.runScheduledTask(oneShotTask, currentNow, false, { capturedExecutionGeneration: "stale-gen", oneShotDispatched: true }),
+      ).resolves.toMatchObject({ ok: false, error: "execution generation mismatch" });
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+
+      runAgentMock.mockClear();
+      // Engine-dispatched one-shot carries captured generation and succeeds even though engine cleared pluginUserEnabled.
+      currentNow = new Date("2032-03-10T10:10:00.000Z");
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(runAgentMock.mock.calls.map(([job]) => job.title).sort()).toEqual(["Safe once", "Safe recurring"]);
     });
   });
 });

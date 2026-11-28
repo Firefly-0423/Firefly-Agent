@@ -1032,14 +1032,17 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
             canRunTask: (task) => isPluginTaskRunnable(task, undefined, pluginV2),
             // v2 插件任务若每次运行都要审批，1.2.0 没有无人值守审批入口，不允许保存为启用
             guardPluginTaskEnable: (task) => {
-              if (task.ownerPluginId && pluginV2?.status(task.ownerPluginId) === "enabled") {
+              if (task.ownerPluginId) {
+                if (!pluginV2 || pluginV2.status(task.ownerPluginId) !== "enabled") {
+                  throw new Error("plugin host unavailable");
+                }
                 pluginV2.scheduleService.assertTaskCanRunUnattended(task);
               }
             },
-            // v2 插件的任务（回调动作、待批准暂停）由 v2 调度服务执行，其余交给 agent 运行器
-            runPluginTask: (task, scheduledFireAt, manual) =>
+            // v2 插件任务统一走 v2 调度服务准入门控，绝不回落到通用智能体运行器
+            runPluginTask: (task, scheduledFireAt, manual, context) =>
               task.ownerPluginId && pluginV2?.status(task.ownerPluginId) === "enabled"
-                ? pluginV2.scheduleService.runScheduledTask(task, scheduledFireAt, manual)
+                ? pluginV2.scheduleService.runScheduledTask(task, scheduledFireAt, manual, context)
                 : undefined,
           }),
 

@@ -120,6 +120,7 @@ function decodeJob(candidate: unknown): ScheduledTask | null {
             pluginUserEnabled: job.pluginUserEnabled === true,
             mode: (job.mode as unknown) === "learn" ? "work" : readConversationMode(job.mode),
             approvalFingerprint: typeof job.approvalFingerprint === "string" ? job.approvalFingerprint : "",
+            ...(typeof job.executionGeneration === "string" && job.executionGeneration ? { executionGeneration: job.executionGeneration } : {}),
         } : {}),
     };
 }
@@ -283,6 +284,7 @@ export function createSchedulerStore(ports: StoreDeps) {
                 pluginUserEnabled: request.pluginUserEnabled === true,
                 mode: readConversationMode(request.mode),
                 approvalFingerprint: typeof request.approvalFingerprint === "string" ? request.approvalFingerprint : "",
+                ...(typeof request.executionGeneration === "string" && request.executionGeneration ? { executionGeneration: request.executionGeneration } : {}),
             } : {}),
         };
         persistJobs([...jobs, newJob]);

@@ -11,6 +11,7 @@ export type SchedulerToolMode = "all-enabled" | "allow-list";
 
 type ExecutionFields = {
   approvalFingerprint?: string;
+  executionGeneration?: string;
   pluginUserEnabled?: boolean;
   mode?: PluginPromptMode;
   schedule: ScheduleConfig;
@@ -57,6 +58,10 @@ export type ScheduledTaskHistoryEntry = {
   taskTitle: string;
   taskId: string;
   id: string;
+};
+export type ScheduledRunContext = {
+  capturedExecutionGeneration?: string;
+  oneShotDispatched?: boolean;
 };
 export type ScheduledRunResult = {
   error?: string;

@@ -4,9 +4,11 @@ import { AtomicJsonStore } from "../../../main/base/storage/atomic-json-store";
 import {
   computeExecutionSpecFingerprint,
   isPluginTaskEffectivelyEnabled,
+  taskExecutionSpec,
 } from "../../../main/features/scheduler/execution-spec";
 import type {
   NewScheduledTaskInput,
+  ScheduledRunContext,
   ScheduledRunResult,
   ScheduledTask,
   ScheduledTaskPatch,
@@ -913,6 +915,8 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       },
     );
 
+    const executionGeneration = nextId();
+
     if (proposal.kind === "create") {
       const input: NewScheduledTaskInput = {
         title: proposal.spec.title,
@@ -924,6 +928,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         ownerPluginId: proposal.pluginId,
         pluginUserEnabled: true,
         approvalFingerprint: fingerprint,
+        executionGeneration,
         mode,
       };
       const created = store.addTask(input);
@@ -969,6 +974,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       allowedToolIds,
       pluginUserEnabled: true,
       approvalFingerprint: fingerprint,
+      executionGeneration,
     };
     const previous: ScheduledTaskPatch = {
       title: existingTask.title,
@@ -978,6 +984,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       allowedToolIds: existingTask.allowedToolIds,
       pluginUserEnabled: existingTask.pluginUserEnabled,
       approvalFingerprint: existingTask.approvalFingerprint,
+      executionGeneration: existingTask.executionGeneration,
       nextFireAt: existingTask.nextFireAt,
     };
     const updated = store.updateTask(existingTask.id, patch);
@@ -1040,6 +1047,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     task: ScheduledTask,
     appointment: Date,
     requestedByUser: boolean,
+    context?: ScheduledRunContext,
   ): Promise<ScheduledRunResult> {
     if (runningTasks.has(task.id)) {
       const historyId = `skip-${nextId()}`;
@@ -1048,7 +1056,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     }
     runningTasks.add(task.id);
     try {
-      return await runScheduledTaskOnce(task, appointment, requestedByUser);
+      return await runScheduledTaskOnce(task, appointment, requestedByUser, context);
     } finally {
       runningTasks.delete(task.id);
     }
@@ -1058,6 +1066,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     task: ScheduledTask,
     appointment: Date,
     requestedByUser: boolean,
+    context?: ScheduledRunContext,
   ): Promise<ScheduledRunResult> {
     if (!task.ownerPluginId) {
       if (!options.runAgentTask) {
@@ -1066,14 +1075,59 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       return options.runAgentTask(task, appointment, requestedByUser);
     }
 
-    const meta = findMetadataByAnyId(task.id);
-    const v2TaskId = meta?.taskId ?? task.id;
+    const recordAdmissionSkip = (reason: string): ScheduledRunResult => {
+      const historyId = `skip-${nextId()}`;
+      store.recordHistory({
+        id: historyId,
+        taskId: task.id,
+        taskTitle: task.title,
+        firedAt: appointment.toISOString(),
+        status: "skipped",
+        reason,
+        effectiveToolIds: [],
+      });
+      return { ok: false, error: reason, historyId, effectiveToolIds: [] };
+    };
 
-    if (!requestedByUser && blockingRisksOf(task, meta).length > 0) {
-      return refuseUnattendedRun(task, v2TaskId, appointment);
+    // Reload authoritative record and metadata inside the exclusive slot.
+    const authoritative = store.getTasks().find((entry) => entry.id === task.id);
+    if (!authoritative || authoritative.ownerPluginId !== task.ownerPluginId) {
+      return recordAdmissionSkip("task not found");
     }
 
-    return executeConfirmedAction(v2TaskId, task, meta, appointment, requestedByUser, `run-${nextId()}`);
+    if (options.isPluginRunnable && !options.isPluginRunnable(authoritative.ownerPluginId)) {
+      return recordAdmissionSkip("plugin not running");
+    }
+
+    const currentGeneration = authoritative.executionGeneration ?? authoritative.approvalFingerprint;
+    if (context?.capturedExecutionGeneration !== undefined && currentGeneration !== context.capturedExecutionGeneration) {
+      return recordAdmissionSkip("execution generation mismatch");
+    }
+
+    const isDueOneShot = Boolean(context?.oneShotDispatched && !requestedByUser && authoritative.schedule.kind === "once");
+    if (isDueOneShot) {
+      const hasValidFingerprint = Boolean(
+        authoritative.approvalFingerprint
+          && authoritative.approvalFingerprint === computeExecutionSpecFingerprint(taskExecutionSpec(authoritative)),
+      );
+      if (!hasValidFingerprint) {
+        return recordAdmissionSkip("task is disabled");
+      }
+    } else if (!isPluginTaskEffectivelyEnabled(authoritative)) {
+      return recordAdmissionSkip("task is disabled");
+    }
+
+    const meta = findMetadataByAnyId(authoritative.id);
+    if (!meta || meta.pluginId !== authoritative.ownerPluginId) {
+      return recordAdmissionSkip("plugin task metadata missing");
+    }
+
+    // Enforce the same unattended risk gate on scheduled fires and manual fireNow.
+    if (blockingRisksOf(authoritative, meta).length > 0) {
+      return refuseUnattendedRun(authoritative, meta.taskId, appointment);
+    }
+
+    return executeConfirmedAction(meta.taskId, authoritative, meta, appointment, requestedByUser, `run-${nextId()}`);
   }
 
   function suspendUnattendedRun(
@@ -1150,7 +1204,47 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       throw new PluginError("ERR_UNAVAILABLE", `Task "${record.taskId}" is running; approve again when it finishes`, true);
     }
     const meta = findMetadataByAnyId(record.taskId);
-    if (meta?.action.type === "callback") {
+    if (!meta || meta.pluginId !== task.ownerPluginId) {
+      record.status = "cancelled";
+      record.reason = "plugin task metadata missing";
+      record.settledAt = clock().toISOString();
+      persistState();
+      store.recordHistory({
+        id: `skip-${nextId()}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        firedAt: record.appointmentAt,
+        status: "skipped",
+        reason: "plugin task metadata missing",
+        effectiveToolIds: [],
+      });
+      throw new PluginError(
+        "ERR_CANCELLED",
+        `Plugin task "${record.taskId}" is missing its schedule metadata`,
+      );
+    }
+    if (options.isPluginRunnable && !options.isPluginRunnable(task.ownerPluginId)) {
+      store.recordHistory({
+        id: `skip-${nextId()}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        firedAt: record.appointmentAt,
+        status: "skipped",
+        reason: "plugin not running",
+        effectiveToolIds: [],
+      });
+      throw new PluginError(
+        "ERR_UNAVAILABLE",
+        `Plugin "${task.ownerPluginId}" is not running`,
+        true,
+      );
+    }
+    const blocking = blockingRisksOf(task, meta);
+    if (blocking.length > 0) {
+      refuseUnattendedRun(task, meta.taskId, new Date(record.appointmentAt));
+      throw new UnattendedApprovalUnsupportedError(blocking);
+    }
+    if (meta.action.type === "callback") {
       const listeners = triggerListeners.get(record.pluginId);
       if (!listeners || !Array.from(listeners).some(listener => !listenerSignals.get(listener)?.aborted)) {
         throw new PluginError(

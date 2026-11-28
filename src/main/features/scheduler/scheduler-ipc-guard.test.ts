@@ -55,6 +55,7 @@ const refuse = () => { throw new UnattendedApprovalUnsupportedError(["shell"]); 
 
 beforeEach(() => {
   guard.mockReset();
+  store.addTask.mockReset();
   store.updateTask.mockReset();
   store.getTasks.mockReset();
 });
@@ -107,5 +108,33 @@ describe("scheduler IPC unattended-approval guard for plugin tasks", () => {
     expect(invoke(IPC.SCHEDULER_TOGGLE, "task-1", true)).toMatchObject({ ok: true });
     expect(guard).toHaveBeenCalledTimes(1);
     expect(store.updateTask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "ownerPluginId",
+    "pluginUserEnabled",
+    "approvalFingerprint",
+    "executionGeneration",
+    "workspaceGrant",
+    "grantId",
+    "grantGeneration",
+    "nextFireAt",
+  ])("rejects forged host field %s on SCHEDULER_ADD and SCHEDULER_UPDATE without mutating the store", (forgedField) => {
+    store.getTasks.mockReturnValue([pluginTask()]);
+    const addRes = invoke(IPC.SCHEDULER_ADD, {
+      title: "Injected",
+      prompt: "p",
+      schedule: { kind: "daily", timeOfDay: "09:00" },
+      [forgedField]: "evil",
+    });
+    const updateRes = invoke(IPC.SCHEDULER_UPDATE, "task-1", {
+      title: "Edited",
+      [forgedField]: "evil",
+    });
+
+    expect(addRes).toMatchObject({ ok: false });
+    expect(updateRes).toMatchObject({ ok: false });
+    expect(store.addTask).not.toHaveBeenCalled();
+    expect(store.updateTask).not.toHaveBeenCalled();
   });
 });
