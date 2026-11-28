@@ -78,6 +78,8 @@ export type WorkspaceAutoGrant = {
   state: WorkspaceAutoGrantState;
   workspaceCanonicalPath: string;
   reviewedExecutionFingerprint: string;
+  /** Set when a main-side check invalidated the grant; the grant stays revoked until fresh consent. */
+  invalidatedReason?: "unattended_grant_invalidated";
 };
 export type WorkspaceAutoTaskRow = {
   task: ScheduledTask;

@@ -115,7 +115,10 @@ function assertIsoTimestamp(value: unknown, label: string): string {
 /** Strictly decodes a versioned workspace-auto grant with no expiry or run count. */
 export function decodeWorkspaceAutoGrant(raw: unknown): WorkspaceAutoGrant {
   const obj = assertPlainObject(raw, "grant");
-  assertExactKeys(obj, ALLOWED_GRANT_KEYS, new Set(), "grant");
+  assertExactKeys(obj, ALLOWED_GRANT_KEYS, new Set(["invalidatedReason"]), "grant");
+  if (obj.invalidatedReason !== undefined && obj.invalidatedReason !== "unattended_grant_invalidated") {
+    throw new Error("INVALID_WORKSPACE_AUTO_STORE: grant.invalidatedReason is invalid");
+  }
 
   const grantId = assertNonEmptyString(obj.grantId, "grant.grantId");
   if (typeof obj.generation !== "number" || !Number.isInteger(obj.generation) || obj.generation <= 0) {
@@ -150,6 +153,7 @@ export function decodeWorkspaceAutoGrant(raw: unknown): WorkspaceAutoGrant {
     state: obj.state as WorkspaceAutoGrantState,
     workspaceCanonicalPath,
     reviewedExecutionFingerprint,
+    ...(obj.invalidatedReason !== undefined ? { invalidatedReason: obj.invalidatedReason } : {}),
   };
 }
 
@@ -447,7 +451,7 @@ export function createWorkspaceAutoStore(filePath: string) {
     return true;
   }
 
-  function updateRowTask(taskId: string, nextTask: ScheduledTask): WorkspaceAutoTaskRow {
+  function updateRowTask(taskId: string, nextTask: ScheduledTask, nextGrant?: WorkspaceAutoGrant): WorkspaceAutoTaskRow {
     requireReadable();
     const index = doc.rows.findIndex((row) => row.task.id === taskId && !row.staged);
     if (index < 0) {
@@ -456,6 +460,7 @@ export function createWorkspaceAutoStore(filePath: string) {
     const updated: WorkspaceAutoTaskRow = {
       ...cloneRow(doc.rows[index]),
       task: decodeWorkspaceAutoTask(nextTask),
+      ...(nextGrant ? { grant: decodeWorkspaceAutoGrant(nextGrant) } : {}),
     };
     const nextRows = [...doc.rows.slice(0, index), updated, ...doc.rows.slice(index + 1)];
     persist({ ...doc, rows: nextRows });

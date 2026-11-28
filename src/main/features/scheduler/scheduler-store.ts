@@ -8,6 +8,7 @@ import { AtomicJsonStore } from "../../base/storage/atomic-json-store";
 import { computeInitialNextFireAt, normalizeOverdueNextFireAt } from "./schedule-calculator";
 import { cleanToolIds, readConversationMode, readToolScope, validateSchedule } from "./schedule-validation";
 import { createWorkspaceAutoStore } from "./workspace-auto-store";
+import { computeExecutionSpecFingerprint, taskExecutionSpec } from "./execution-spec";
 import type { NewScheduledTaskInput, RunReservationRequest, RunReservationResult, ScheduledTask, ScheduledTaskHistoryEntry, ScheduledTaskPatch, WorkspaceAutoTaskRow } from "../../platform/schedule/schedule-types";
 export { validateSchedule };
 interface StoreDeps {
@@ -328,8 +329,26 @@ export function createSchedulerStore(ports: StoreDeps) {
         requireTaskFile();
         const waRow = workspaceAuto.hasActiveRow(jobId) ? workspaceAuto.findRowByTaskId(jobId) : undefined;
         if (waRow && !waRow.staged) {
-            const replacement = buildUpdatedReplacement(waRow.task, changes);
-            workspaceAuto.updateRowTask(jobId, replacement);
+            const edited = buildUpdatedReplacement(waRow.task, changes);
+            const executionChanged = computeExecutionSpecFingerprint(taskExecutionSpec(waRow.task)) !== computeExecutionSpecFingerprint(taskExecutionSpec(edited));
+            // An execution edit must not run under the old consent, and a grant that is no longer active can never be revived by an edit.
+            const grantActive = waRow.grant.state === "active";
+            if (!executionChanged && grantActive) {
+                workspaceAuto.updateRowTask(jobId, edited);
+                publishJobs();
+                return cloneJob(edited);
+            }
+            const replacement: ScheduledTask = {
+                ...edited,
+                pluginUserEnabled: false,
+                // The new spec is a new execution; keep the reviewed fingerprint so it never matches the unreviewed spec.
+                approvalFingerprint: waRow.task.approvalFingerprint,
+                executionGeneration: executionChanged ? randomUUID() : waRow.task.executionGeneration,
+            };
+            const grant = grantActive
+                ? { ...waRow.grant, state: "revoked" as const, invalidatedReason: "unattended_grant_invalidated" as const }
+                : waRow.grant;
+            workspaceAuto.updateRowTask(jobId, replacement, grant);
             publishJobs();
             return cloneJob(replacement);
         }
