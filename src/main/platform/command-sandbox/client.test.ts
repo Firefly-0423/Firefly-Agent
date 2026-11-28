@@ -314,22 +314,39 @@ describe("receipt persistence guards the permit", () => {
     expect(store.read("w1")).toMatchObject({ receipt: { phase: "started" } });
   });
 
-  it("started receipt write failure stops the helper and keeps the permit", async () => {
-    vi.spyOn(store, "writeStarted").mockImplementation(() => { throw new Error("ATOMIC_JSON_WRITE_FAILED"); });
+  it("started receipt write failure persists the same unknown outcome returned after verified cleanup and keeps the permit", async () => {
+    const writeStarted = vi.spyOn(store, "writeStarted").mockImplementation(() => { throw new Error("ATOMIC_JSON_WRITE_FAILED"); });
     const pending = makeClient().run(input("w2"));
     await tick();
     helpers[0].started("w2");
-    expect(helpers[0].sent.at(-1)).toMatchObject({ type: "stop" });
-    helpers[0].finish("w2", null);
+    expect(writeStarted).toHaveBeenCalledExactlyOnceWith(makePolicy("w2"), { identity: { pid: 100, startTime: "t0" }, denialCoverage: "trusted" });
+    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 1, type: "stop", executionId: "w2", reason: "cancelled" }]);
+    helpers[0].finish("w2", 0);
     const result = await pending;
-    expect(result.outcome).toMatchObject({ kind: "unknown", code: "receipt-persist-failed" });
+    expect(result).toEqual({
+      outcome: { kind: "unknown", effect: "unknown", stopReason: "cancelled", exitCode: 0, signal: null, cleanup: "verified", denialCoverage: "trusted", code: "receipt-persist-failed" },
+      output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased: false,
+    });
+    const recovered = new ReceiptStore(dir, key).recover();
+    expect(recovered).toEqual([{
+      executionId: "w2", outcome: "recorded", replay: false,
+      terminal: { outcome: "unknown", effect: "unknown", stopReason: "cancelled", exitCode: 0, cleanup: "verified", denialCoverage: "trusted", denialObserved: false, code: "receipt-persist-failed" },
+    }]);
+    if (recovered[0].outcome !== "recorded") throw new Error("Expected a persisted terminal receipt");
+    // TerminalRecord 用 outcome 命名 kind，且不保存 signal；本场景 signal 为 null。
+    const { outcome: kind, denialObserved: _denialObserved, ...terminal } = recovered[0].terminal;
+    expect(result.outcome).toEqual({ kind, ...terminal, signal: null });
     expect(permit.released).toBe(0);
+    expect(helpers[0].terminated).toBe(true);
   });
 
   it("intent write failure launches nothing and reports a setup failure with no effect", async () => {
     vi.spyOn(store, "writeIntent").mockImplementation(() => { throw new Error("ATOMIC_JSON_WRITE_FAILED"); });
     const result = await makeClient().run(input("w3"));
     expect(result.outcome).toMatchObject({ kind: "infrastructure-failure", effect: "not_applied", code: "receipt-persist-failed", phase: "setup" });
+    expect({ cleanup: result.outcome.cleanup, permitReleased: result.permitReleased }).toEqual({ cleanup: "verified", permitReleased: true });
+    expect(permit.released).toBe(1);
+    expect(store.read("w3")).toEqual({ state: "missing" });
     expect(helpers).toHaveLength(0);
   });
 
@@ -344,6 +361,74 @@ describe("receipt persistence guards the permit", () => {
 });
 
 describe("replay prevention", () => {
+  it("a receipt read error leaves the previous execution unknown, keeps the permit and writes nothing", async () => {
+    const read = vi.spyOn(store, "read").mockImplementation(() => { throw new Error("RECEIPT_READ_FAILED"); });
+    const writeIntent = vi.spyOn(store, "writeIntent");
+    const writeStarted = vi.spyOn(store, "writeStarted");
+    const writeTerminal = vi.spyOn(store, "writeTerminal");
+    expect(await makeClient().run(input("unreadable"))).toEqual({
+      outcome: { kind: "unknown", effect: "unknown", stopReason: "exited", exitCode: null, signal: null, cleanup: "unverified", denialCoverage: "unavailable", code: "receipt-persist-failed" },
+      output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased: false,
+    });
+    expect(read).toHaveBeenCalledExactlyOnceWith("unreadable");
+    expect(writeIntent).not.toHaveBeenCalled();
+    expect(writeStarted).not.toHaveBeenCalled();
+    expect(writeTerminal).not.toHaveBeenCalled();
+    expect(permit.released).toBe(0);
+    expect(helpers).toEqual([]);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it.each([
+    { state: "missing", kind: "infrastructure-failure", cleanup: "verified", permitReleased: true },
+    { state: "intent", kind: "unknown", cleanup: "unverified", permitReleased: false },
+    { state: "started", kind: "unknown", cleanup: "unverified", permitReleased: false },
+    { state: "terminal-verified", kind: "unknown", cleanup: "verified", permitReleased: true },
+    { state: "terminal-unverified", kind: "unknown", cleanup: "unverified", permitReleased: false },
+    { state: "corrupt", kind: "unknown", cleanup: "unverified", permitReleased: false },
+    { state: "forged", kind: "unknown", cleanup: "unverified", permitReleased: false },
+    { state: "stale", kind: "unknown", cleanup: "unverified", permitReleased: false },
+  ] as const)("$state receipt: refusal returns $kind with $cleanup cleanup, permitReleased=$permitReleased and unchanged receipt", async ({ state, kind, cleanup, permitReleased }) => {
+    const policy = makePolicy("guard");
+    const file = path.join(dir, "guard.json");
+    if (state === "corrupt") fs.writeFileSync(file, "{");
+    else if (state !== "missing") {
+      store.writeIntent(state === "stale" ? { ...policy, version: 0 as unknown as 1 } : policy);
+      if (state === "started") store.writeStarted(policy, { identity: { pid: 42, startTime: "old" }, denialCoverage: "trusted" });
+      if (state === "terminal-verified" || state === "terminal-unverified") store.writeTerminal(policy, {
+        kind: "completed", effect: "applied", stopReason: "exited", exitCode: 0, signal: null,
+        cleanup: state === "terminal-verified" ? "verified" : "unverified", denialCoverage: "trusted",
+      });
+      if (state === "forged") {
+        const receipt = JSON.parse(fs.readFileSync(file, "utf8"));
+        receipt.mac = "00".repeat(32);
+        fs.writeFileSync(file, JSON.stringify(receipt));
+      }
+    }
+    const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    const restarted = new ReceiptStore(dir, key);
+    if (state === "corrupt" || state === "forged" || state === "stale") expect(restarted.read("guard")).toEqual({ state: "invalid", reason: state });
+    const writeIntent = vi.spyOn(restarted, "writeIntent");
+    const writeStarted = vi.spyOn(restarted, "writeStarted");
+    const writeTerminal = vi.spyOn(restarted, "writeTerminal");
+    const client = makeClient({ receipts: restarted });
+    // 无收据时用无效请求验证启动前拒绝；已有收据也必须在请求无效时保持隔离。
+    for (const argv of state === "missing" ? [[]] : [["/c", "echo hi"], []]) {
+      const result = await client.run(input("guard", { argv }));
+      expect(result).toEqual({
+        outcome: { kind, effect: state === "missing" ? "not_applied" : "unknown", stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable",
+          code: state === "missing" ? "invalid-request" : "execution-already-recorded", ...(state === "missing" ? { phase: "setup" } : {}) },
+        output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased,
+      });
+      expect(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null).toBe(before);
+    }
+    expect(permit.released).toBe(permitReleased ? (state === "missing" ? 1 : 2) : 0);
+    expect(helpers).toEqual([]);
+    expect(writeIntent).not.toHaveBeenCalled();
+    expect(writeStarted).not.toHaveBeenCalled();
+    expect(writeTerminal).not.toHaveBeenCalled();
+  });
+
   it.each([
     { name: "an intent left by a crashed run", setup: (policy: CommandSandboxPolicy) => store.writeIntent(policy) },
     { name: "a forged receipt", setup: (policy: CommandSandboxPolicy) => { store.writeIntent(policy); const f = path.join(dir, `${policy.executionId}.json`); const v = JSON.parse(fs.readFileSync(f, "utf8")); v.mac = "00".repeat(32); fs.writeFileSync(f, JSON.stringify(v)); } },

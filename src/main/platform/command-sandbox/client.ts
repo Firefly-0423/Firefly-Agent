@@ -85,23 +85,28 @@ export class CommandSandboxClient {
     const { policy, argv, permit } = input;
     const { receipts } = this.options;
     const empty = { stdout: "", stderr: "", truncated: false };
-    const refused = (code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup"): CommandRunResult => {
-      permit.release();
+    const refused = (code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup", cleanup: "verified" | "unverified" = "verified"): CommandRunResult => {
+      const releasable = cleanup === "verified";
+      if (releasable) permit.release();
       return {
-        outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup: "verified", denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
-        output: empty, receiptPersisted: false, permitReleased: true,
+        outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
+        output: empty, receiptPersisted: false, permitReleased: releasable,
       };
     };
+    // 先核对旧执行；本次请求无效也不能证明旧进程已经退出。
+    let existing;
+    try { existing = receipts.read(policy.executionId); }
+    catch { return Promise.resolve(refused("receipt-persist-failed", "unknown", "unknown", undefined, "unverified")); }
+    if (existing.state !== "missing") {
+      const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
+        ? "verified" : "unverified";
+      return Promise.resolve(refused("execution-already-recorded", "unknown", "unknown", undefined, cleanup));
+    }
     if (policy.version !== COMMAND_SANDBOX_POLICY_VERSION || policy.lane !== "strict" || policy.fallback !== "never"
       || !Array.isArray(argv) || argv.length === 0 || argv.some((entry) => typeof entry !== "string")
       || !Number.isFinite(input.timeoutMs) || input.timeoutMs <= 0) {
       return Promise.resolve(refused("invalid-request", "not_applied", "infrastructure-failure", "setup"));
     }
-    // 重放防护：同一个 executionId 已有任何收据（哪怕损坏）就不再启动，结果保持 unknown。
-    let existing;
-    try { existing = receipts.read(policy.executionId); }
-    catch { return Promise.resolve(refused("receipt-persist-failed", "not_applied", "infrastructure-failure", "setup")); }
-    if (existing.state !== "missing") return Promise.resolve(refused("execution-already-recorded", "unknown", "unknown"));
     try { receipts.writeIntent(policy); }
     catch { return Promise.resolve(refused("receipt-persist-failed", "not_applied", "infrastructure-failure", "setup")); }
     return this.drive(input);
@@ -132,13 +137,18 @@ export class CommandSandboxClient {
         input.signal?.removeEventListener("abort", onAbort);
         try { channel?.terminate(); } catch { /* 辅助进程已经退出 */ }
         let outcome = classifyOutcome(evidence);
+        const downgrade = (): void => {
+          outcome = { ...outcome, kind: "unknown", effect: evidence.requestSent ? "unknown" : outcome.effect, code: "receipt-persist-failed" };
+        };
+        // 中间收据失败也会使执行结果不确定，终态必须保存同一个降级结果。
+        if (receiptFailed) downgrade();
         let persisted = true;
         try { receipts.writeTerminal(policy, outcome); } catch { persisted = false; }
-        if (receiptFailed) persisted = false;
         if (!persisted) {
           // 没有终态收据就不能报告确定结果：降级为 unknown，并继续持有许可。
-          outcome = { ...outcome, kind: "unknown", effect: evidence.requestSent ? "unknown" : outcome.effect, code: "receipt-persist-failed" };
+          downgrade();
         }
+        if (receiptFailed) persisted = false;
         const releasable = persisted && (outcome.cleanup === "verified");
         if (releasable) permit.release();
         resolve({ outcome, output, receiptPersisted: persisted, permitReleased: releasable });
