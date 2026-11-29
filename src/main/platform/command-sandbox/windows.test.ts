@@ -66,7 +66,7 @@ describe("interpreter selection", () => {
     { name: "unknown kind", choice: "other" as const, code: "interpreter-unsupported" },
     { name: "WindowsApps alias path", choice: { executable: "C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe" }, code: "interpreter-full-access-only" },
     { name: "Program Files WindowsApps path", choice: { executable: "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.5_x64__8wekyb3d8bbwe\\pwsh.exe" }, code: "interpreter-full-access-only" },
-    { name: "Git Bash path", choice: { executable: "E:\\Git\\usr\\bin\\bash.exe" }, code: "interpreter-full-access-only" },
+    { name: "Git Bash path", choice: { executable: "C:\\Program Files\\Git\\usr\\bin\\bash.exe" }, code: "interpreter-full-access-only" },
     { name: "copied pwsh outside the official location", choice: { executable: "D:\\tools\\pwsh.exe" }, code: "interpreter-not-official-install" },
     { name: "unrelated executable", choice: { executable: "C:\\Windows\\System32\\notepad.exe" }, code: "interpreter-unsupported" },
   ])("$name is refused with $code", ({ choice, code }) => {

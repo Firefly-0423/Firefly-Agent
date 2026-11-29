@@ -207,7 +207,7 @@ describe("Windows strict execution with a fake helper", () => {
 
   it.each([
     { name: "Store PowerShell", patch: { interpreter: "powershell7-store" as const }, code: "interpreter-full-access-only" },
-    { name: "Git Bash path", patch: { interpreter: { executable: "E:\\Git\\usr\\bin\\bash.exe" } }, code: "interpreter-full-access-only" },
+    { name: "Git Bash path", patch: { interpreter: { executable: "C:\\Program Files\\Git\\usr\\bin\\bash.exe" } }, code: "interpreter-full-access-only" },
     { name: "full-access profile", patch: { profile: { kind: "level", level: "full" } as const }, code: "full-access-is-direct" },
     { name: "a drive-root workspace", patch: { workspaceRoot: "D:\\" }, code: "workspace-too-broad" },
     { name: "cwd outside the workspace", patch: { cwd: "D:\\Work\\Other" }, code: "cwd-outside-workspace" },
