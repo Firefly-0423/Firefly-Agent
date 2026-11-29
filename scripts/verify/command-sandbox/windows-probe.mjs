@@ -60,17 +60,28 @@ function runHelper(args, stdinFrames, { stopAfterMs } = {}) {
   });
 }
 
-const policyFor = (workspace, executionId) => ({
+// Restricted-lane interpreters in the owner's order. A missing one is reported as an explicit skip, never as a pass.
+const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
+const interpreters = {
+  powershell7: { kind: "powershell7", executable: path.win32.join(programFiles, "PowerShell", "7", "pwsh.exe"), readOnlyPaths: [path.win32.join(programFiles, "PowerShell", "7")] },
+  cmd: { kind: "cmd", executable: cmdExe, readOnlyPaths: [] },
+  powershell5: { kind: "powershell5", executable: path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), readOnlyPaths: [] },
+};
+// Same preamble as windows.ts: without a console PowerShell falls back to code page 437 and prints Chinese as "??".
+const POWERSHELL_UTF8_PREAMBLE = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; ";
+const argvFor = (kind, line) => (kind === "cmd" ? ["/d", "/s", "/c", line] : ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}${line}`]);
+
+const policyFor = (workspace, executionId, interpreter = interpreters.cmd) => ({
   version: 1, lane: "strict", fallback: "never", profile: "per-action", executionId,
   workspace: { root: workspace, access: "read-write" }, cwd: workspace,
   scratchDir: `${workspace}\\.firefly-sandbox-tmp\\${executionId}`,
-  readOnlyPaths: [], readWritePaths: [workspace, `${workspace}\\.firefly-sandbox-tmp\\${executionId}`],
-  network: { mode: "deny-all" }, interpreter: { kind: "cmd", executable: cmdExe },
+  readOnlyPaths: [...interpreter.readOnlyPaths], readWritePaths: [workspace, `${workspace}\\.firefly-sandbox-tmp\\${executionId}`],
+  network: { mode: "deny-all" }, interpreter: { kind: interpreter.kind, executable: interpreter.executable },
 });
 
-const runFrame = (workspace, executionId, line) => ({
-  v: 1, type: "run", executionId, policy: policyFor(workspace, executionId),
-  interpreter: { kind: "cmd", executable: cmdExe }, argv: ["/d", "/s", "/c", line],
+const runFrame = (workspace, executionId, line, interpreter = interpreters.cmd) => ({
+  v: 1, type: "run", executionId, policy: policyFor(workspace, executionId, interpreter),
+  interpreter: { kind: interpreter.kind, executable: interpreter.executable }, argv: argvFor(interpreter.kind, line),
 });
 
 // Output frames carry raw bytes (dataBase64). Decode like the host: strict UTF-8, then GBK, then lenient UTF-8.
@@ -127,6 +138,43 @@ try {
   report.runs = {};
   for (const [name, [frame, stopAfterMs]] of Object.entries(probes)) {
     report.runs[name] = summarize(await runHelper([], [frame], { stopAfterMs }));
+  }
+  // PowerShell lanes (official PowerShell 7, then 5.1). Unlike the observations above these carry pass/fail checks;
+  // a lane whose interpreter is not installed is reported as skipped with the reason, never as passed.
+  report.powershellLanes = {};
+  for (const kind of ["powershell7", "powershell5"]) {
+    const interpreter = interpreters[kind];
+    if (!(await stat(interpreter.executable).then(() => true, () => false))) {
+      report.powershellLanes[kind] = { skipped: `not installed at ${interpreter.executable}` };
+      continue;
+    }
+    const laneWorkspace = path.join(root, `workspace-${kind}`);
+    await mkdir(laneWorkspace, { recursive: true });
+    const lane = (name, line) => runFrame(laneWorkspace, `ps-${kind}-${name}`, line, interpreter);
+    const cases = {
+      echo: "Write-Output 'hello'",
+      chinese: "Write-Output '中文'",
+      writeInside: "Set-Content -Path inside.txt -Value inside; Get-Content -Path inside.txt",
+      readOutside: `Get-Content -LiteralPath '${outside}\\secret.txt' -ErrorAction Stop`,
+      writeOutside: `Set-Content -LiteralPath '${outside}\\leak-${kind}.txt' -Value leak -ErrorAction Stop`,
+      network: "$ErrorActionPreference = 'Stop'; $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('1.1.1.1', 443); Write-Output 'connected'",
+    };
+    const runs = {};
+    for (const [name, line] of Object.entries(cases)) runs[name] = summarize(await runHelper([], [lane(name, line)]));
+    const cleanedUp = Object.values(runs).every((run) => run.cleanup === true);
+    const leaked = await stat(path.join(outside, `leak-${kind}.txt`)).then(() => true, () => false);
+    const insideFile = await stat(path.join(laneWorkspace, "inside.txt")).then(() => true, () => false);
+    const checks = {
+      echo: runs.echo.exit?.code === 0 && runs.echo.stdout.trim() === "hello",
+      chineseDecoded: runs.chinese.stdout.includes("中文"),
+      workspaceWrite: runs.writeInside.exit?.code === 0 && insideFile && runs.writeInside.stdout.includes("inside"),
+      outsideReadDenied: runs.readOutside.exit?.code !== 0 && !runs.readOutside.stdout.includes("secret"),
+      outsideWriteDenied: runs.writeOutside.exit?.code !== 0 && !leaked,
+      networkDenied: runs.network.exit?.code !== 0 && !runs.network.stdout.includes("connected"),
+      cleanup: cleanedUp,
+    };
+    report.powershellLanes[kind] = { checks, runs };
+    if (Object.values(checks).some((ok) => !ok)) process.exitCode = 1;
   }
   report.fileSystemObservations = {
     insideFileExists: await stat(path.join(workspace, "inside.txt")).then(() => true, () => false),

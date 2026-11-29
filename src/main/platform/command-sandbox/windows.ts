@@ -123,6 +123,8 @@ export function selectRestrictedInterpreter(options: { host: SandboxHostFacts; c
 
 export type ArgvResult = { ok: true; argv: readonly string[] } | { ok: false; code: "command-invalid"; detail: string };
 
+export const POWERSHELL_UTF8_PREAMBLE = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; ";
+
 /** 解释器参数：CMD 用 /d（不跑 AutoRun）/s /c；PowerShell 不加载配置文件、不交互。 */
 export function buildInterpreterArgv(kind: SelectedInterpreter["kind"], command: string): ArgvResult {
   if (typeof command !== "string" || command.trim() === "" || command.includes("\0")) {
@@ -133,7 +135,8 @@ export function buildInterpreterArgv(kind: SelectedInterpreter["kind"], command:
     if (/[\r\n]/.test(command)) return { ok: false, code: "command-invalid", detail: "CMD 命令不能包含换行" };
     return { ok: true, argv: ["/d", "/s", "/c", command] };
   }
-  return { ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command] };
+  // 容器里没有控制台，PowerShell 的输出代码页回落到 437，中文会变成“??”；先切到 UTF-8，宿主按严格 UTF-8 解码。
+  return { ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}${command}`] };
 }
 
 export interface MxcFilesystemMapping { readonlyPaths: readonly string[]; readwritePaths: readonly string[] }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deriveCommandSandboxPolicy, type CommandSandboxPolicy, type SandboxHostFacts } from "./policy";
-import { buildInterpreterArgv, evaluateMxcProbe, mapPolicyToMxcFilesystem, selectRestrictedInterpreter, type MxcProbeReport } from "./windows";
+import { buildInterpreterArgv, evaluateMxcProbe, POWERSHELL_UTF8_PREAMBLE, mapPolicyToMxcFilesystem, selectRestrictedInterpreter, type MxcProbeReport } from "./windows";
 
 const host: SandboxHostFacts = { platform: "win32", arch: "x64", windowsBuild: 26100, systemRoot: "C:\\Windows", programFiles: "C:\\Program Files" };
 const PWSH = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
@@ -81,8 +81,8 @@ describe("interpreter selection", () => {
 describe("interpreter arguments", () => {
   it("CMD gets /d /s /c with the raw command and PowerShell gets no profile and no prompts", () => {
     expect(buildInterpreterArgv("cmd", "echo hi")).toEqual({ ok: true, argv: ["/d", "/s", "/c", "echo hi"] });
-    expect(buildInterpreterArgv("powershell7", "Get-Date")).toEqual({ ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Get-Date"] });
-    expect(buildInterpreterArgv("powershell5", "Get-Date")).toEqual({ ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Get-Date"] });
+    expect(buildInterpreterArgv("powershell7", "Get-Date")).toEqual({ ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}Get-Date`] });
+    expect(buildInterpreterArgv("powershell5", "Get-Date")).toEqual({ ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}Get-Date`] });
   });
 
   it.each([
@@ -94,7 +94,16 @@ describe("interpreter arguments", () => {
   });
 
   it("allows multi-line PowerShell scripts", () => {
-    expect(buildInterpreterArgv("powershell7", "a\nb")).toEqual({ ok: true, argv: expect.arrayContaining(["a\nb"]) });
+    expect(buildInterpreterArgv("powershell7", "a\nb")).toEqual({ ok: true, argv: expect.arrayContaining([`${POWERSHELL_UTF8_PREAMBLE}a\nb`]) });
+  });
+
+  it("PowerShell switches the console output encoding to UTF-8 before the user command; CMD is left untouched", () => {
+    // The container has no console, so the output code page would fall back to 437 and Chinese text would become "??".
+    expect(POWERSHELL_UTF8_PREAMBLE).toContain("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8");
+    const result = buildInterpreterArgv("powershell5", "Write-Output x");
+    expect(result).toEqual({ ok: true, argv: expect.any(Array) });
+    expect(result.ok && result.argv.at(-1)).toBe(`${POWERSHELL_UTF8_PREAMBLE}Write-Output x`);
+    expect(buildInterpreterArgv("cmd", "echo x")).toEqual({ ok: true, argv: ["/d", "/s", "/c", "echo x"] });
   });
 });
 
