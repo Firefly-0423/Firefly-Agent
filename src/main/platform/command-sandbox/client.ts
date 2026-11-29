@@ -59,6 +59,29 @@ const DEFAULT_MAX_OUTPUT = 1024 * 1024;
 const DEFAULT_STOP_GRACE_MS = 5000;
 const DEFAULT_MAX_QUEUED = 8;
 
+function refusalResult(permit: ExecutionPermit, code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase: "setup" | undefined, cleanup: "verified" | "unverified"): CommandRunResult {
+  const releasable = cleanup === "verified";
+  if (releasable) permit.release();
+  return {
+    outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
+    output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased: releasable,
+  };
+}
+
+/**
+ * 同一 executionId 已有回执或回执不可读时返回拒绝结果；旧执行状态不明时保留许可，仅在旧回执为已验证清理的终态时释放。
+ * 没有旧执行时返回 null（不触碰许可）。所有在启动前拒绝请求的路径（含适配层的早期拒绝）都必须先经过这里。
+ */
+export function checkPriorExecution(receipts: Pick<ReceiptStore, "read">, executionId: string, permit: ExecutionPermit): CommandRunResult | null {
+  let existing;
+  try { existing = receipts.read(executionId); }
+  catch { return refusalResult(permit, "receipt-persist-failed", "unknown", "unknown", undefined, "unverified"); }
+  if (existing.state === "missing") return null;
+  const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
+    ? "verified" : "unverified";
+  return refusalResult(permit, "execution-already-recorded", "unknown", "unknown", undefined, cleanup);
+}
+
 export class CommandSandboxClient {
   private tail: Promise<unknown> = Promise.resolve();
   private pending = 0;
@@ -84,24 +107,12 @@ export class CommandSandboxClient {
     return result;
   }
 
-  private refuse(input: CommandRunInput, code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup", cleanup: "verified" | "unverified" = "verified"): CommandRunResult {
-    const releasable = cleanup === "verified";
-    if (releasable) input.permit.release();
-    return {
-      outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
-      output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased: releasable,
-    };
+  private refuse(input: CommandRunInput, code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup"): CommandRunResult {
+    return refusalResult(input.permit, code, effect, kind, phase, "verified");
   }
 
-  /** 同一 executionId 已有回执或回执不可读时返回拒绝结果；旧执行状态不明时保留许可。没有旧执行时返回 null。 */
   private checkPriorExecution(input: CommandRunInput): CommandRunResult | null {
-    let existing;
-    try { existing = this.options.receipts.read(input.policy.executionId); }
-    catch { return this.refuse(input, "receipt-persist-failed", "unknown", "unknown", undefined, "unverified"); }
-    if (existing.state === "missing") return null;
-    const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
-      ? "verified" : "unverified";
-    return this.refuse(input, "execution-already-recorded", "unknown", "unknown", undefined, cleanup);
+    return checkPriorExecution(this.options.receipts, input.policy.executionId, input.permit);
   }
 
   private execute(input: CommandRunInput): Promise<CommandRunResult> {

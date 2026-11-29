@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { deriveCommandSandboxPolicy, type CommandSandboxRefusalCode, type CommandSandboxRequest, type SandboxProfile, type SandboxHostFacts, type SandboxProtectedPaths } from "./policy";
-import { CommandSandboxClient, type CommandRunResult, type ClientReceipts, type ExecutionPermit, type HelperChannel } from "./client";
+import { CommandSandboxClient, checkPriorExecution, type CommandRunResult, type ClientReceipts, type ExecutionPermit, type HelperChannel } from "./client";
 import {
   buildInterpreterArgv, evaluateMxcProbe, selectRestrictedInterpreter,
   type InterpreterChoice, type InterpreterRefusalCode, type MxcProbeReport, type WindowsBackendRefusalCode,
@@ -192,7 +192,16 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
       return result.ok ? { ok: true, mxcVersion: result.mxcVersion } : result;
     },
     async run(input) {
-      const refuse = (code: WindowsSandboxRefusalCode, detail: string): WindowsRunResult => { input.permit.release(); return { ok: false, code, detail }; };
+      // 早期拒绝也要先核对同一 executionId 的旧回执：旧执行状态不明时保留许可并报告 unknown，不能因为本次请求无效就归还。
+      // 无法寻址回执的 executionId 不可能有旧回执，直接释放。
+      const refuse = (code: WindowsSandboxRefusalCode, detail: string): WindowsRunResult => {
+        if (code !== "invalid-execution-id") {
+          const prior = checkPriorExecution(options.receipts, input.executionId, input.permit);
+          if (prior) return prior.permitReleased ? { ok: false, code, detail } : { ok: true, result: prior };
+        }
+        input.permit.release();
+        return { ok: false, code, detail };
+      };
       const selection = selectRestrictedInterpreter({ host: options.host, choice: input.interpreter ?? "auto", exists });
       if (!selection.ok) return refuse(selection.code, selection.detail);
       const argv = buildInterpreterArgv(selection.interpreter.kind, input.command);

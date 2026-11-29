@@ -10,7 +10,7 @@ import {
   createWindowsCommandSandbox, helperEnvironment, openHelperChannel, probeHelper, verifyHelperArtifacts,
   type ExecFileProcess, type SpawnProcess, type WindowsCommandSandboxOptions,
 } from "./mxc-host";
-import type { SandboxHostFacts } from "./policy";
+import { deriveCommandSandboxPolicy, type CommandSandboxPolicy, type SandboxHostFacts } from "./policy";
 import { ReceiptStore } from "./receipts";
 
 const host: SandboxHostFacts = { platform: "win32", arch: "x64", windowsBuild: 26100, systemRoot: "C:\\Windows", programFiles: "C:\\Program Files" };
@@ -18,6 +18,15 @@ const protectedPaths = { dataDir: "C:\\Data", installDir: "C:\\Install", helperP
 const CMD = "C:\\Windows\\System32\\cmd.exe";
 const PWSH = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
 const sha = (data: string) => createHash("sha256").update(data).digest("hex");
+
+function strictPolicyFor(executionId: string): CommandSandboxPolicy {
+  const decision = deriveCommandSandboxPolicy({
+    profile: { kind: "level", level: "per-action" }, host, workspaceRoot: "D:\\Work\\Project", executionId, runtimeReadOnlyPaths: [],
+    interpreter: { kind: "cmd", executable: CMD }, protectedPaths,
+  });
+  if (!decision.ok) throw new Error(decision.code);
+  return decision.policy;
+}
 
 let dir: string;
 let artifacts: string;
@@ -218,6 +227,51 @@ describe("Windows strict execution with a fake helper", () => {
     expect(result).toEqual(expect.objectContaining({ ok: false, code }));
     expect(spawned).toHaveLength(0);
     expect(released).toBe(1);
+  });
+
+  describe("early refusals consult the prior receipt for the same execution id", () => {
+    const writeReceipt = (phase: "intent" | "started" | "terminal" | "terminal-unverified"): void => {
+      const policy = strictPolicyFor("exec-1");
+      store.writeIntent(policy);
+      if (phase === "intent") return;
+      if (phase === "started") { store.writeStarted(policy, { identity: { pid: 7, startTime: "1" }, denialCoverage: "unavailable" }); return; }
+      store.writeTerminal(policy, { kind: "completed", effect: "applied", stopReason: "exited", exitCode: 0, signal: null, cleanup: phase === "terminal" ? "verified" : "unverified", denialCoverage: "unavailable" });
+    };
+    const refusals = [
+      { name: "empty argv", patch: { command: "" }, code: "command-invalid", prepare: () => {} },
+      { name: "interpreter missing", patch: {}, code: "interpreter-unavailable", prepare: () => { present.delete(PWSH); present.delete(CMD); } },
+      { name: "capability check failed", patch: {}, code: "backend-dacl-augmentation-required", prepare: () => {} },
+    ];
+    const priors = [
+      { prior: "intent", retained: true }, { prior: "started", retained: true }, { prior: "terminal-unverified", retained: true },
+      { prior: "corrupt", retained: true }, { prior: "unreadable", retained: true }, { prior: "terminal", retained: false },
+    ] as const;
+    const cases = refusals.flatMap((refusal) => priors.map((prior) => ({ ...refusal, ...prior })));
+
+    it.each(cases)("$name with a $prior receipt: permit retained = $retained, helper never spawned, receipt untouched", async ({ patch, code, prepare, prior, retained }) => {
+      const file = path.join(dir, "receipts", "exec-1.json");
+      let receipts: any = store;
+      if (prior === "corrupt") { fs.mkdirSync(path.join(dir, "receipts"), { recursive: true }); fs.writeFileSync(file, "garbage"); }
+      else if (prior === "unreadable") receipts = { ...store, read: () => { throw new Error("EIO"); }, writeIntent: () => { throw new Error("must not write"); } };
+      else writeReceipt(prior);
+      const before = prior === "unreadable" ? undefined : fs.readFileSync(file);
+      const exec = code === "backend-dacl-augmentation-required" ? execProbe({ ...goodProbe, probe: { ...goodProbe.probe, needsDaclAugmentation: true } }) : execProbe(goodProbe);
+      try {
+        prepare();
+        const result = await make({ receipts, exec }).run({ ...base, ...patch, permit: permit() });
+        if (retained) {
+          expect(result).toEqual({ ok: true, result: expect.objectContaining({
+            outcome: expect.objectContaining({ kind: "unknown", effect: "unknown", cleanup: "unverified" }), permitReleased: false,
+          }) });
+          expect(released).toBe(0);
+        } else {
+          expect(result).toEqual({ ok: false, code, detail: expect.any(String) });
+          expect(released).toBe(1);
+        }
+      } finally { present.add(PWSH); present.add(CMD); }
+      expect(spawned).toHaveLength(0);
+      if (before) expect(fs.readFileSync(file).equals(before)).toBe(true);
+    });
   });
 
   it("read-only profile reaches the helper with the workspace read-only and only scratch writable", async () => {
