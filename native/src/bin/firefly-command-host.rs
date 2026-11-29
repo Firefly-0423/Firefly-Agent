@@ -333,6 +333,24 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// One step of an output reader: MXC reports end-of-stream as a successful zero-byte read and an I/O error as a
+/// non-zero status. A failure after the host closed the streams on purpose is that cut-off, not lost output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadStep {
+    Data,
+    End,
+    Failed,
+}
+
+fn classify_read(status: i32, read: usize, cut_off: bool) -> ReadStep {
+    match (status, read) {
+        (0, 0) => ReadStep::End,
+        (0, _) => ReadStep::Data,
+        _ if cut_off => ReadStep::End,
+        _ => ReadStep::Failed,
+    }
+}
+
 /// Per-stream forwarding budget. Bytes past the cap are dropped; the first drop is reported
 /// exactly once so the host can mark the output as truncated.
 struct OutputCap {
@@ -580,14 +598,17 @@ mod host {
         }
     }
 
-    fn pump(ffi: Ffi, stream: SendHandle, emitter: Arc<Emitter>, name: &'static str) {
+    /// Returns true when a read failed before the host cut the streams off; the output is then incomplete.
+    fn pump(ffi: Ffi, stream: SendHandle, emitter: Arc<Emitter>, name: &'static str, cut_off: Arc<AtomicBool>) -> bool {
         let mut buf = vec![0u8; OUTPUT_CHUNK_BYTES];
         let mut cap = OutputCap::new(MAX_OUTPUT_BYTES_PER_STREAM);
         loop {
             let mut read = 0usize;
             let status = unsafe { (ffi.stream_read)(stream.0, buf.as_mut_ptr(), buf.len(), &mut read) };
-            if status != 0 || read == 0 {
-                break;
+            match classify_read(status, read, cut_off.load(Ordering::SeqCst)) {
+                ReadStep::Data => {}
+                ReadStep::End => return false,
+                ReadStep::Failed => return true,
             }
             let (take, truncated) = cap.admit(read);
             if take > 0 {
@@ -744,12 +765,13 @@ mod host {
         emitter.frame(json!({ "type": "started", "identity": { "pid": pid, "startTime": start_time }, "denialCoverage": "unavailable" }));
 
         let mut pumps = Vec::new();
+        let cut_off = Arc::new(AtomicBool::new(false));
         for (stream, name) in [(out_stream, "stdout"), (err_stream, "stderr")] {
             if stream.is_null() {
                 continue;
             }
-            let (ffi, emitter, stream) = (ffi, emitter.clone(), SendHandle(stream));
-            pumps.push(thread::spawn(move || pump(ffi, stream, emitter, name)));
+            let (ffi, emitter, stream, cut_off) = (ffi, emitter.clone(), SendHandle(stream), cut_off.clone());
+            pumps.push(thread::spawn(move || pump(ffi, stream, emitter, name, cut_off)));
         }
 
         // Single control thread: try_wait and kill share the sandbox handle, as MXC requires.
@@ -807,6 +829,8 @@ mod host {
         while pumps.iter().any(|p| !p.is_finished()) && Instant::now() < drain_deadline {
             thread::sleep(Duration::from_millis(10));
         }
+        // From here a failed read is the cut-off we asked for, not lost output.
+        cut_off.store(true, Ordering::SeqCst);
         for closer in [out_closer, err_closer] {
             if !closer.is_null() {
                 unsafe { (ffi.closer_close)(closer) };
@@ -818,10 +842,17 @@ mod host {
         }
         let readers_done = pumps.iter().all(|p| p.is_finished());
         let mut joined = true;
+        let mut read_failed = false;
         for pump in pumps {
             if pump.is_finished() {
-                joined &= pump.join().is_ok();
+                match pump.join() {
+                    Ok(failed) => read_failed |= failed,
+                    Err(_) => joined = false,
+                }
             }
+        }
+        if read_failed && failure.is_none() {
+            failure = Some("reading the command output failed; the output is incomplete");
         }
 
         match (exit, failure) {
@@ -954,6 +985,21 @@ mod tests {
         frame["argv"] = json!(["/d", "/s", "/c", "echo hi"]);
         let request = mxc_request(&prepare_run(&frame).expect("valid"), "abc");
         assert!(request.get("ui").is_none(), "cmd keeps MXC's default of no GUI system calls");
+    }
+
+    #[test]
+    fn a_read_error_before_the_cut_off_is_a_failure_and_after_it_is_the_end() {
+        let cases = [
+            (0, 5, false, ReadStep::Data),
+            (0, 0, false, ReadStep::End),
+            (0, 0, true, ReadStep::End),
+            (2, 0, false, ReadStep::Failed),
+            (2, 0, true, ReadStep::End),
+            (-1, 0, false, ReadStep::Failed),
+        ];
+        for (status, read, cut_off, expected) in cases {
+            assert_eq!(classify_read(status, read, cut_off), expected, "status={status} read={read} cut_off={cut_off}");
+        }
     }
 
     #[test]
