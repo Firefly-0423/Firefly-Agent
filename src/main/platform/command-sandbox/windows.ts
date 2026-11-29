@@ -2,6 +2,7 @@
 // 没有 I/O（文件是否存在由调用方注入），所以在任何宿主上都可测试。启动辅助进程见 mxc-host.ts。
 // 设计见 docs/design/command-sandbox.md。
 import { win32 } from "path";
+import { insertPowershellPreamble } from "./powershell-preamble";
 import {
   interpreterLaneFor,
   type CommandSandboxPolicy, type CommandSandboxRefusalCode, type SandboxHostFacts, type SandboxInterpreterKind,
@@ -135,8 +136,9 @@ export function buildInterpreterArgv(kind: SelectedInterpreter["kind"], command:
     if (/[\r\n]/.test(command)) return { ok: false, code: "command-invalid", detail: "CMD 命令不能包含换行" };
     return { ok: true, argv: ["/d", "/s", "/c", command] };
   }
-  // 容器里没有控制台，PowerShell 的输出代码页回落到 437，中文会变成“??”；先切到 UTF-8，宿主按严格 UTF-8 解码。
-  return { ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}${command}`] };
+  // 无控制台时输出代码页回落到 437；在 using/param 后或最早执行的命名块内切到 UTF-8。
+  // 保持顶层 -Command，避免脚本块包装改变最后一条失败语句的退出码；不确定的头部沿用位置 0。
+  return { ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", insertPowershellPreamble(command, POWERSHELL_UTF8_PREAMBLE)] };
 }
 
 export interface MxcFilesystemMapping { readonlyPaths: readonly string[]; readwritePaths: readonly string[] }

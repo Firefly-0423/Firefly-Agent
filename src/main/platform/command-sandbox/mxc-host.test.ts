@@ -167,8 +167,12 @@ describe("Windows strict execution with a fake helper", () => {
     behaviour = completes();
   });
 
-  it("runs the first official interpreter offline with exact path mapping and releases the permit after verified cleanup", async () => {
-    const result = await make().run({ ...base, permit: permit() });
+  it.each([
+    { name: "ordinary command", command: "echo hi", built: `${POWERSHELL_UTF8_PREAMBLE}echo hi` },
+    { name: "using header", command: "using namespace System.Text\n'hi'", built: `using namespace System.Text\n${POWERSHELL_UTF8_PREAMBLE}'hi'` },
+    { name: "attributed param header", command: "[CmdletBinding()] param($x='hi')\n$x", built: `[CmdletBinding()] param($x='hi')\n${POWERSHELL_UTF8_PREAMBLE}$x` },
+  ])("sends $name through the first official interpreter with exact path mapping and releases the permit after verified cleanup", async ({ command, built }) => {
+    const result = await make().run({ ...base, command, permit: permit() });
     expect(result).toEqual({ ok: true, result: expect.objectContaining({
       outcome: expect.objectContaining({ kind: "completed", effect: "applied", cleanup: "verified", denialCoverage: "unavailable" }),
       output: { stdout: "hi\n", stderr: "", truncated: false }, permitReleased: true,
@@ -178,7 +182,7 @@ describe("Windows strict execution with a fake helper", () => {
     expect(run).toEqual(expect.objectContaining({
       type: "run", executionId: "exec-1",
       interpreter: { kind: "powershell7", executable: PWSH },
-      argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}echo hi`],
+      argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", built],
     }));
     expect(run.policy).toEqual(expect.objectContaining({
       lane: "strict", fallback: "never", network: { mode: "deny-all" },
