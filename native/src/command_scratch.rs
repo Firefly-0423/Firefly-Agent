@@ -75,21 +75,18 @@ fn is_missing(error: &HandleError) -> bool {
     matches!(error, HandleError::OpenFailed(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND))
 }
 
-const SHARE_RW: FILE_SHARE_MODE = FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0);
 const SHARE_ALL: FILE_SHARE_MODE = FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0);
 
 /// Opens (or FILE_CREATEs, per `disposition`) a directory relative to `parent`, refusing links, and
-/// returns it with its identity. The handle is not shared for delete, so nobody else can rename or
-/// remove the directory while it is held.
+/// returns it with its identity.
 fn open_dir(
     parent: Option<&OwnedHandle>,
     name: &str,
     access: FILE_ACCESS_RIGHTS,
     disposition: NTCREATEFILE_CREATE_DISPOSITION,
-    share: FILE_SHARE_MODE,
     volume: Option<u32>,
 ) -> Result<(OwnedHandle, FileIdentity), ScratchError> {
-    let handle = handle_fs::open_entry(parent, name, Some(true), access | FILE_READ_ATTRIBUTES | SYNCHRONIZE, disposition, share, false)
+    let handle = handle_fs::open_entry(parent, name, Some(true), access | FILE_READ_ATTRIBUTES | SYNCHRONIZE, disposition, SHARE_ALL, false)
         .map_err(map)?;
     let meta = inspect(&handle).map_err(map)?;
     if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
@@ -101,16 +98,22 @@ fn open_dir(
     Ok((handle, meta.identity))
 }
 
-/// Holds the per-execution scratch directory for the whole execution.
+/// Records the per-execution scratch directory for the whole execution.
+///
+/// Share mode trade-off: MXC opens these directories itself while granting access, and a held handle
+/// whose access (list/add/delete) its share mode forbids fails the launch with a sharing violation. So
+/// only an attribute-only anchor handle (no data or delete access, full sharing) stays open during the
+/// run; it conflicts with nothing and pins the file identity. Cleanup re-resolves the names by handle
+/// with no-follow opens, requires every identity to match the recorded one, and deletes only through
+/// those verified handles. A moved or swapped name makes cleanup refuse (unverified), never redirect.
 pub struct ScratchDir {
-    root: OwnedHandle,
-    parent: OwnedHandle,
-    dir: OwnedHandle,
+    root_path: String,
     parent_name: String,
     name: String,
     root_identity: FileIdentity,
     parent_identity: FileIdentity,
     identity: FileIdentity,
+    _anchor: OwnedHandle,
 }
 
 impl ScratchDir {
@@ -127,51 +130,40 @@ impl ScratchDir {
         }
         // OBJ_DONT_REPARSE covers the whole absolute path, ancestors included.
         let root_path = if text.len() == 2 { format!("\\??\\{text}\\") } else { format!("\\??\\{text}") };
-        let (root, root_identity) = open_dir(None, &root_path, FILE_LIST_DIRECTORY | FILE_ADD_SUBDIRECTORY, FILE_OPEN, SHARE_RW, None)?;
+        let (root, root_identity) = open_dir(None, &root_path, FILE_LIST_DIRECTORY | FILE_ADD_SUBDIRECTORY, FILE_OPEN, None)?;
         validate_local_ntfs(&root).map_err(map)?;
         let volume = Some(root_identity.volume_serial);
         // FILE_OPEN_IF keeps this race free: an existing real directory is opened, a link is refused.
         let (parent, parent_identity) =
-            open_dir(Some(&root), parent_name, FILE_LIST_DIRECTORY | FILE_ADD_SUBDIRECTORY, FILE_OPEN_IF, SHARE_RW, volume)?;
-        let (dir, identity) =
-            open_dir(Some(&parent), execution_id, FILE_LIST_DIRECTORY | DELETE | FILE_WRITE_ATTRIBUTES, FILE_CREATE, SHARE_RW, volume)?;
+            open_dir(Some(&root), parent_name, FILE_LIST_DIRECTORY | FILE_ADD_SUBDIRECTORY, FILE_OPEN_IF, volume)?;
+        let (anchor, identity) = open_dir(Some(&parent), execution_id, FILE_ACCESS_RIGHTS(0), FILE_CREATE, volume)?;
+        // root and parent handles close here, before MXC opens anything.
         Ok(Self {
-            root,
-            parent,
-            dir,
+            root_path,
             parent_name: parent_name.to_owned(),
             name: execution_id.to_owned(),
             root_identity,
             parent_identity,
             identity,
+            _anchor: anchor,
         })
     }
 
-    /// Verifies the recorded identities, then deletes the tree through handles. Any doubt returns an
-    /// error before or during deletion; links inside are removed as links.
+    /// Re-resolves root, parent and scratch dir without following links, requires the recorded
+    /// identities, then deletes the tree through the verified handles. Links inside are removed as links.
     pub fn remove(self) -> Result<(), ScratchError> {
+        let changed = |e: ScratchError| if matches!(e, ScratchError::Io | ScratchError::InvalidPath) { ScratchError::IdentityChanged } else { e };
+        let (root, root_identity) = open_dir(None, &self.root_path, FILE_LIST_DIRECTORY, FILE_OPEN, None).map_err(changed)?;
         let volume = Some(self.identity.volume_serial);
-        let current = inspect(&self.dir).map_err(map)?;
-        if current.identity != self.identity || current.attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err(ScratchError::IdentityChanged);
-        }
-        // The held handles prevent renames; re-resolving the names proves they still lead here.
-        let root = inspect(&self.root).map_err(map)?;
-        let held_parent = inspect(&self.parent).map_err(map)?;
-        let (parent_again, parent_identity) = open_dir(Some(&self.root), &self.parent_name, FILE_LIST_DIRECTORY, FILE_OPEN, SHARE_ALL, volume)?;
-        let (dir_again, dir_identity) = open_dir(Some(&parent_again), &self.name, FILE_LIST_DIRECTORY, FILE_OPEN, SHARE_ALL, volume)?;
-        // Release the verification handles: they do not share delete.
-        drop((dir_again, parent_again));
-        if root.identity != self.root_identity
-            || held_parent.identity != self.parent_identity
-            || parent_identity != self.parent_identity
-            || dir_identity != self.identity
-        {
+        let (parent, parent_identity) = open_dir(Some(&root), &self.parent_name, FILE_LIST_DIRECTORY, FILE_OPEN, volume).map_err(changed)?;
+        let (dir, identity) =
+            open_dir(Some(&parent), &self.name, FILE_LIST_DIRECTORY | DELETE | FILE_WRITE_ATTRIBUTES, FILE_OPEN, volume).map_err(changed)?;
+        if root_identity != self.root_identity || parent_identity != self.parent_identity || identity != self.identity {
             return Err(ScratchError::IdentityChanged);
         }
         let mut budget = MAX_ENTRIES;
-        delete_contents(&self.dir, self.identity.volume_serial, 0, &mut budget)?;
-        dispose(&self.dir).map_err(|_| ScratchError::Incomplete)
+        delete_contents(&dir, identity.volume_serial, 0, &mut budget)?;
+        dispose(&dir).map_err(|_| ScratchError::Incomplete)
     }
 }
 
@@ -417,6 +409,34 @@ mod tests {
         assert!(!dir.exists());
         assert_victim_intact(&victim);
         assert!(sb.outside().is_dir());
+    }
+
+    #[test]
+    fn held_anchor_blocks_nothing_and_a_moved_or_swapped_name_makes_cleanup_refuse() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let sb = Sandbox::new("swap");
+        let victim = outside_with_victim(&sb, "victim");
+        let scratch = ScratchDir::create(&sb.ws_str(), PARENT, "exec-1").expect("create");
+        let dir = sb.ws().join(PARENT).join("exec-1");
+        fs::write(dir.join("own.txt"), "x").unwrap();
+        // What MXC does while launching: open the directories with read access and an exclusive share
+        // mode (0). The state held between create and remove must not conflict with that.
+        for held in [sb.ws().join(PARENT), dir.clone()] {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS: open a directory
+                .open(&held)
+                .expect("an exclusive open of a held directory must not hit a sharing violation");
+        }
+        // A moved directory (names are not trusted) makes cleanup refuse and delete nothing.
+        let moved = sb.ws().join(PARENT).join("moved");
+        fs::rename(&dir, &moved).expect("the anchor must share delete");
+        if !junction(&dir, &victim) { return; }
+        let error = scratch.remove().expect_err("must refuse");
+        assert!(matches!(error, ScratchError::ReparsePoint | ScratchError::IdentityChanged), "{error:?}");
+        assert!(moved.join("own.txt").exists(), "nothing was deleted");
+        assert_victim_intact(&victim);
     }
 
     #[test]
