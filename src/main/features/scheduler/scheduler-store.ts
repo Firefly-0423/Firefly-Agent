@@ -392,8 +392,21 @@ export function createSchedulerStore(ports: StoreDeps) {
     }
     function recordHistory(row: ScheduledTaskHistoryEntry): void {
         requireHistory();
-        const journal = readJournal().filter((historicalRow) => historicalRow.id !== row.id);
-        journal.push(row.status === "running" ? { ...row, hostEpoch: PROCESS_INSTANCE } : row);
+        const existing = readJournal();
+        const reserved = existing.find((historicalRow) => historicalRow.id === row.id && historicalRow.appointmentAt !== undefined);
+        // A terminal write replaces the whole row; keep the identity the reservation stamped so dedupe still sees the run.
+        const merged: ScheduledTaskHistoryEntry = reserved
+            ? {
+                ...row,
+                firedAt: reserved.firedAt,
+                appointmentAt: row.appointmentAt ?? reserved.appointmentAt,
+                ...(row.executionGeneration ?? reserved.executionGeneration ? { executionGeneration: row.executionGeneration ?? reserved.executionGeneration } : {}),
+                ...(row.grantId ?? reserved.grantId ? { grantId: row.grantId ?? reserved.grantId } : {}),
+                ...(row.grantGeneration ?? reserved.grantGeneration ? { grantGeneration: row.grantGeneration ?? reserved.grantGeneration } : {}),
+            }
+            : row;
+        const journal = existing.filter((historicalRow) => historicalRow.id !== row.id);
+        journal.push(merged.status === "running" ? { ...merged, hostEpoch: PROCESS_INSTANCE } : merged);
         const grouped = new Map<string, ScheduledTaskHistoryEntry[]>();
         for (const row of journal) {
             const perJob = grouped.get(row.taskId);
