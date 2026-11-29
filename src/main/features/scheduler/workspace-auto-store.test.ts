@@ -36,6 +36,9 @@ describe("workspace-auto grant codec and durable store (G58)", () => {
       state: "active",
       workspaceCanonicalPath: "E:/Workspaces/Project",
       reviewedExecutionFingerprint: "a".repeat(64),
+      pluginId: "dev.firefly.alpha",
+      pluginInstallationId: "install-uuid-1",
+      grantedPermissionsDigest: "b".repeat(64),
       ...overrides,
     } as WorkspaceAutoGrant;
   }
@@ -111,6 +114,10 @@ describe("workspace-auto grant codec and durable store (G58)", () => {
     { name: "wrong tier", mutate: (g: Record<string, unknown>) => { g.tier = "full"; } },
     { name: "unknown state", mutate: (g: Record<string, unknown>) => { g.state = "pending"; } },
     { name: "short fingerprint", mutate: (g: Record<string, unknown>) => { g.reviewedExecutionFingerprint = "abc"; } },
+    { name: "missing pluginId (legacy format)", mutate: (g: Record<string, unknown>) => { delete g.pluginId; } },
+    { name: "missing pluginInstallationId (legacy format)", mutate: (g: Record<string, unknown>) => { delete g.pluginInstallationId; } },
+    { name: "missing grantedPermissionsDigest (legacy format)", mutate: (g: Record<string, unknown>) => { delete g.grantedPermissionsDigest; } },
+    { name: "short grantedPermissionsDigest", mutate: (g: Record<string, unknown>) => { g.grantedPermissionsDigest = "deadbeef"; } },
     { name: "extra expiresAt field", mutate: (g: Record<string, unknown>) => { g.expiresAt = "2033-01-01T00:00:00.000Z"; } },
     { name: "extra maxRuns field", mutate: (g: Record<string, unknown>) => { g.maxRuns = 5; } },
     { name: "extra unknown field", mutate: (g: Record<string, unknown>) => { g.unexpected = true; } },

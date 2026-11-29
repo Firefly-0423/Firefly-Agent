@@ -202,4 +202,67 @@ describe("PluginStateStore", () => {
     expect(reloaded.confirmations.get(v1.id, "sessions.read")).toBe(restored.revision);
     expect(reloaded.confirmations.get(v1.id, "model.run")).toBeUndefined();
   });
+
+  it("rotates installationId on same-version overwrite, upgrade, rollback, and uninstall+reinstall while keeping legacy records valid (G59)", () => {
+    const root = createTempDir();
+    const stateFile = path.join(root, "plugin-state.json");
+    const store = createPluginStateStore({ stateFile });
+    const manifest = makeManifest({ version: "1.0.0" });
+
+    const first = store.install({ manifest, installDir: path.join(root, "plugins", manifest.id, "1.0.0") });
+    expect(typeof first.installationId).toBe("string");
+    expect(first.installationId!.length).toBeGreaterThan(0);
+    const id1 = first.installationId!;
+
+    // Same-version overwrite rotates installationId even though revision stays 1.
+    const overwritten = store.install({ manifest, installDir: path.join(root, "plugins", manifest.id, "1.0.0") });
+    expect(overwritten.revision).toBe(first.revision);
+    expect(overwritten.installationId).toBeDefined();
+    expect(overwritten.installationId).not.toBe(id1);
+    const id2 = overwritten.installationId!;
+
+    // Enable, revoke, grant, disable preserve installationId while incrementing revision.
+    const enabled = store.enable(manifest.id);
+    expect(enabled.installationId).toBe(id2);
+    const revoked = store.revokePermission(manifest.id, "sessions.read");
+    expect(revoked.installationId).toBe(id2);
+    expect(revoked.revision).toBeGreaterThan(enabled.revision);
+    const snapshotV1 = store.get(manifest.id)!;
+
+    // Upgrade rotates installationId.
+    const upgraded = store.install({ manifest: makeManifest({ version: "2.0.0" }) });
+    expect(upgraded.installationId).toBeDefined();
+    expect(upgraded.installationId).not.toBe(id2);
+    const id3 = upgraded.installationId!;
+
+    // Rollback (restoreSnapshot) rotates installationId instead of reusing snapshot's installationId.
+    const rolledBack = store.restoreSnapshot(snapshotV1);
+    expect(rolledBack.installationId).toBeDefined();
+    expect(rolledBack.installationId).not.toBe(id2);
+    expect(rolledBack.installationId).not.toBe(id3);
+    const id4 = rolledBack.installationId!;
+
+    // Uninstall + fresh install of same version rotates installationId.
+    expect(store.uninstall(manifest.id)).toBe(true);
+    const reinstalled = store.install({ manifest });
+    expect(reinstalled.installationId).toBeDefined();
+    expect(reinstalled.installationId).not.toBe(id1);
+    expect(reinstalled.installationId).not.toBe(id2);
+    expect(reinstalled.installationId).not.toBe(id4);
+
+    // Persists across restart.
+    const reloaded = createPluginStateStore({ stateFile });
+    expect(reloaded.get(manifest.id)?.installationId).toBe(reinstalled.installationId);
+
+    // Legacy 1.2.0 plugin-state.json without installationId remains valid.
+    const raw = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+      schemaVersion: 1;
+      plugins: Record<string, Record<string, unknown>>;
+    };
+    delete raw.plugins[manifest.id].installationId;
+    fs.writeFileSync(stateFile, JSON.stringify(raw), "utf8");
+    const legacyReloaded = createPluginStateStore({ stateFile });
+    expect(legacyReloaded.getReadStatus()).toBe("ok");
+    expect(legacyReloaded.get(manifest.id)?.installationId).toBeUndefined();
+  });
 });
