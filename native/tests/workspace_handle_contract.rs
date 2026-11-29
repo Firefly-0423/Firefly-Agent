@@ -1,6 +1,14 @@
 #![cfg(all(windows, feature = "workspace-handle"))]
-use firefly_screenshot::workspace_access::{WorkspaceRoot, WorkspaceBackend, WorkspaceFile, WriteMode};
-use std::{fs, path::PathBuf};
+use firefly_screenshot::workspace_access::{
+    encode_hex, Identity, WorkspaceBackend, WorkspaceFile, WorkspaceRoot, WriteMode,
+};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+};
 #[path = "support/workspace_links.rs"]
 mod links;
 
@@ -124,4 +132,232 @@ fn names_ads_devices_trailing_characters_and_long_prefixed_paths() {
     let prefixed = PathBuf::from(format!("\\\\?\\{}", long.display()));
     let root = WorkspaceRoot::open(&prefixed).unwrap();
     assert_eq!(root.read(&parts(&["FILE"]), 8).unwrap().bytes.unwrap(), b"long");
+}
+
+struct HelperProc {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+impl HelperProc {
+    fn spawn(root: &Path, strict: Option<Identity>) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_firefly-workspace"));
+        cmd.args([
+            "--root",
+            root.to_str().unwrap(),
+            "--parent-pid",
+            &std::process::id().to_string(),
+            "--deadline-ms",
+            "15000",
+        ]);
+        if let Some(id) = strict {
+            cmd.args([
+                "--strict",
+                "--expected-device-id",
+                &format!("{:032x}", id.device_id.0),
+                "--expected-file-id",
+                &format!("{:032x}", id.file_id.0),
+            ]);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn firefly-workspace");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Self { child, stdin, stdout }
+    }
+    fn send(&mut self, value: Value) {
+        let line = format!("{}\n", serde_json::to_string(&value).unwrap());
+        self.stdin.write_all(line.as_bytes()).unwrap();
+        self.stdin.flush().unwrap();
+    }
+    fn recv(&mut self) -> Value {
+        let mut line = String::new();
+        let n = self.stdout.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF from helper");
+        serde_json::from_str(line.trim_end()).unwrap()
+    }
+    fn wait_code(mut self) -> i32 {
+        drop(self.stdin);
+        self.child.wait().unwrap().code().unwrap_or(-1)
+    }
+}
+
+#[test]
+fn binary_v1_protocol_remains_unchanged() {
+    let f = Fixture::new();
+    fs::write(f.0.join("hello.txt"), b"v1 bytes").unwrap();
+    let mut proc = HelperProc::spawn(&f.0, None);
+    assert_eq!(proc.recv(), json!({"type":"ready", "version":1}));
+    proc.send(json!({"type":"read", "version":1, "components":["hello.txt"], "maxBytes":64}));
+    let snap = proc.recv();
+    assert_eq!(snap["type"], "snapshot");
+    assert_eq!(snap["version"], 1);
+    assert_eq!(snap["snapshot"]["bytesHex"], encode_hex(b"v1 bytes"));
+    proc.send(json!({"type":"release", "version":1}));
+    assert_eq!(proc.recv(), json!({"type":"released", "version":1}));
+    assert_eq!(proc.wait_code(), 0);
+}
+
+#[test]
+fn binary_strict_handshake_rejects_mismatch_missing_and_replaced_root() {
+    let f = Fixture::new();
+    fs::write(f.0.join("secret.txt"), b"do not touch").unwrap();
+    let expected = WorkspaceRoot::open(&f.0).unwrap().root_identity();
+
+    // 1. Wrong expected identity -> exact error frame, exit 78, refuses further commands.
+    let wrong = Identity { device_id: expected.device_id, file_id: firefly_screenshot::workspace_access::OpaqueId(expected.file_id.0 ^ 1) };
+    let mut proc = HelperProc::spawn(&f.0, Some(wrong));
+    assert_eq!(
+        proc.recv(),
+        json!({"type":"error", "version":2, "code":"workspace-root-mismatch", "reason":"root-identity-mismatch"})
+    );
+    assert_eq!(proc.wait_code(), 78);
+
+    // 2. Root removed -> root-missing, exit 78, root not recreated.
+    fs::remove_dir_all(&f.0).unwrap();
+    let mut proc = HelperProc::spawn(&f.0, Some(expected));
+    assert_eq!(
+        proc.recv(),
+        json!({"type":"error", "version":2, "code":"workspace-root-missing", "reason":"root-missing"})
+    );
+    assert_eq!(proc.wait_code(), 78);
+    assert!(!f.0.exists());
+
+    // 3. Root replaced by same-name dir -> root-identity-mismatch, exit 78, replacement untouched.
+    fs::create_dir(&f.0).unwrap();
+    fs::write(f.0.join("secret.txt"), b"replacement content").unwrap();
+    let mut proc = HelperProc::spawn(&f.0, Some(expected));
+    assert_eq!(
+        proc.recv(),
+        json!({"type":"error", "version":2, "code":"workspace-root-mismatch", "reason":"root-identity-mismatch"})
+    );
+    assert_eq!(proc.wait_code(), 78);
+    assert_eq!(fs::read(f.0.join("secret.txt")).unwrap(), b"replacement content");
+}
+
+#[test]
+fn binary_strict_batch_wire_protocol_commits_and_reports_receipts() {
+    let f = Fixture::new();
+    fs::write(f.0.join("edit.txt"), b"before edit").unwrap();
+    fs::write(f.0.join("drop.txt"), b"before drop").unwrap();
+    fs::write(f.0.join("mv.txt"), b"before mv").unwrap();
+    let expected = WorkspaceRoot::open(&f.0).unwrap().root_identity();
+
+    let mut proc = HelperProc::spawn(&f.0, Some(expected));
+    let ready = proc.recv();
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(ready["version"], 2);
+    assert_eq!(ready["mode"], "strict");
+    assert_eq!(ready["rootIdentity"]["deviceId"], format!("{:032x}", expected.device_id.0));
+    assert_eq!(ready["rootIdentity"]["fileId"], format!("{:032x}", expected.file_id.0));
+
+    proc.send(json!({
+        "type": "prepare-batch",
+        "version": 2,
+        "items": [
+            {"op": "add", "components": ["sub", "created.txt"], "createParents": true},
+            {"op": "update", "components": ["edit.txt"]},
+            {"op": "delete", "components": ["drop.txt"]},
+            {"op": "move", "components": ["mv.txt"], "destinationComponents": ["sub", "moved.txt"], "createParents": true}
+        ]
+    }));
+    let prepared = proc.recv();
+    assert_eq!(prepared["type"], "batch-prepared");
+    assert_eq!(prepared["version"], 2);
+    assert_eq!(prepared["items"].as_array().unwrap().len(), 4);
+    assert!(!f.0.join("sub").exists(), "prepare-batch must not create parent dirs");
+
+    proc.send(json!({"type": "commit-batch-item", "version": 2, "index": 0, "bytesHex": encode_hex(b"created body")}));
+    let r0 = proc.recv();
+    assert_eq!(r0["type"], "batch-item-receipt");
+    assert_eq!(r0["status"], "committed");
+    assert_eq!(r0["after"]["bytesHex"], encode_hex(b"created body"));
+
+    proc.send(json!({"type": "commit-batch-item", "version": 2, "index": 1, "bytesHex": encode_hex(b"after edit")}));
+    let r1 = proc.recv();
+    assert_eq!(r1["status"], "committed");
+    assert_eq!(r1["after"]["bytesHex"], encode_hex(b"after edit"));
+
+    proc.send(json!({"type": "commit-batch-item", "version": 2, "index": 2, "bytesHex": null}));
+    let r2 = proc.recv();
+    assert_eq!(r2["status"], "committed");
+    assert_eq!(r2["after"]["exists"], false);
+
+    proc.send(json!({"type": "commit-batch-item", "version": 2, "index": 3, "bytesHex": encode_hex(b"after mv")}));
+    let r3 = proc.recv();
+    assert_eq!(r3["status"], "committed");
+    assert_eq!(r3["after"]["bytesHex"], encode_hex(b"after mv"));
+    assert_eq!(r3["after"]["identity"], r3["before"]["identity"]);
+
+    proc.send(json!({"type": "release", "version": 2}));
+    assert_eq!(proc.recv(), json!({"type":"released", "version":2}));
+    assert_eq!(proc.wait_code(), 0);
+
+    assert_eq!(fs::read(f.0.join("sub/created.txt")).unwrap(), b"created body");
+    assert_eq!(fs::read(f.0.join("edit.txt")).unwrap(), b"after edit");
+    assert!(!f.0.join("drop.txt").exists());
+    assert!(!f.0.join("mv.txt").exists());
+    assert_eq!(fs::read(f.0.join("sub/moved.txt")).unwrap(), b"after mv");
+}
+
+#[test]
+fn binary_strict_batch_handles_early_release_and_mid_batch_collision() {
+    // 1. Early release (simulating grant revocation before item 1) leaves item 1 uncommitted.
+    let f = Fixture::new();
+    fs::write(f.0.join("a.txt"), b"a0").unwrap();
+    fs::write(f.0.join("b.txt"), b"b0").unwrap();
+    let expected = WorkspaceRoot::open(&f.0).unwrap().root_identity();
+
+    let mut proc = HelperProc::spawn(&f.0, Some(expected));
+    assert_eq!(proc.recv()["type"], "ready");
+    proc.send(json!({
+        "type": "prepare-batch",
+        "version": 2,
+        "items": [
+            {"op": "update", "components": ["a.txt"]},
+            {"op": "update", "components": ["b.txt"]}
+        ]
+    }));
+    assert_eq!(proc.recv()["type"], "batch-prepared");
+    proc.send(json!({"type": "commit-batch-item", "version": 2, "index": 0, "bytesHex": encode_hex(b"a1")}));
+    assert_eq!(proc.recv()["status"], "committed");
+    proc.send(json!({"type": "release", "version": 2}));
+    assert_eq!(proc.recv(), json!({"type":"released", "version":2}));
+    assert_eq!(proc.wait_code(), 0);
+    assert_eq!(fs::read(f.0.join("a.txt")).unwrap(), b"a1");
+    assert_eq!(fs::read(f.0.join("b.txt")).unwrap(), b"b0");
+
+    // 2. Racing move collision returns not-applied receipt and seals batch.
+    let mut proc2 = HelperProc::spawn(&f.0, Some(expected));
+    assert_eq!(proc2.recv()["type"], "ready");
+    proc2.send(json!({
+        "type": "prepare-batch",
+        "version": 2,
+        "items": [
+            {"op": "update", "components": ["a.txt"]},
+            {"op": "move", "components": ["b.txt"], "destinationComponents": ["dst.txt"], "createParents": false}
+        ]
+    }));
+    assert_eq!(proc2.recv()["type"], "batch-prepared");
+    proc2.send(json!({"type": "commit-batch-item", "version": 2, "index": 0, "bytesHex": encode_hex(b"a2")}));
+    assert_eq!(proc2.recv()["status"], "committed");
+
+    fs::write(f.0.join("dst.txt"), b"colliding").unwrap();
+    proc2.send(json!({"type": "commit-batch-item", "version": 2, "index": 1, "bytesHex": encode_hex(b"b2")}));
+    let r1 = proc2.recv();
+    assert_eq!(r1["type"], "batch-item-receipt");
+    assert_eq!(r1["status"], "not-applied");
+    assert_eq!(r1["after"], Value::Null);
+    assert_eq!(r1["error"], json!({"code": "workspace-conflict", "reason": "already-exists"}));
+
+    proc2.send(json!({"type": "release", "version": 2}));
+    assert_eq!(proc2.recv(), json!({"type":"released", "version":2}));
+    assert_eq!(proc2.wait_code(), 0);
+    assert_eq!(fs::read(f.0.join("a.txt")).unwrap(), b"a2");
+    assert_eq!(fs::read(f.0.join("b.txt")).unwrap(), b"b0");
+    assert_eq!(fs::read(f.0.join("dst.txt")).unwrap(), b"colliding");
 }
