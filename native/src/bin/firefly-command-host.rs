@@ -108,6 +108,7 @@ impl InterpreterKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreparedRun {
     execution_id: String,
+    workspace: String,
     scratch_dir: String,
     cwd: String,
     command_line: String,
@@ -233,6 +234,7 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
     };
     Ok(PreparedRun {
         execution_id: execution_id.to_owned(),
+        workspace: workspace.to_owned(),
         scratch_dir: scratch.to_owned(),
         cwd: cwd.to_owned(),
         command_line,
@@ -373,6 +375,7 @@ mod host {
     };
     use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::core::{PCSTR, PCWSTR};
+    use firefly_screenshot::command_scratch::ScratchDir;
 
     #[repr(C)]
     struct ErrorDetail {
@@ -600,10 +603,14 @@ mod host {
         emitter.output(name, chunker.finish());
     }
 
-    fn remove_scratch(path: &str) -> bool {
-        match std::fs::remove_dir_all(path) {
+    /// Handle-based, link-safe removal; false means cleanup is unverified (nothing is guessed).
+    fn remove_scratch(scratch: ScratchDir) -> bool {
+        match scratch.remove() {
             Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Err(error) => {
+                eprintln!("scratch cleanup unverified: {}", error.code());
+                false
+            }
         }
     }
 
@@ -674,10 +681,14 @@ mod host {
                 return 1;
             }
         }
-        if std::fs::create_dir_all(&run.scratch_dir).is_err() {
-            emitter.error("launch-failed", "setup", false, "cannot create the scratch directory");
-            return 1;
-        }
+        // Created fresh by handle (never reused, never through a link); the handles live until cleanup.
+        let scratch = match ScratchDir::create(&run.workspace, SCRATCH_PARENT, &run.execution_id) {
+            Ok(scratch) => scratch,
+            Err(error) => {
+                emitter.error("launch-failed", "setup", false, &format!("cannot create the scratch directory ({})", error.code()));
+                return 1;
+            }
+        };
 
         let Ok(request_text) = CString::new(request.to_string()) else {
             emitter.error("internal", "setup", false, "request contains NUL");
@@ -689,7 +700,7 @@ mod host {
         let status = unsafe { (ffi.spawn)(request_text.as_ptr(), 0, &mut sandbox, &mut detail) };
         if status != 0 || sandbox.is_null() {
             let message = detail_message(&ffi, &mut detail);
-            remove_scratch(&run.scratch_dir);
+            remove_scratch(scratch);
             emitter.error("launch-failed", "launch", false, &message);
             return 1;
         }
@@ -731,7 +742,7 @@ mod host {
             unsafe { (ffi.kill)(sandbox) };
             emitter.error("internal", "runtime", true, "cannot establish the process identity");
             finish_handles(&ffi, sandbox, [out_stream, err_stream], [out_closer, err_closer]);
-            remove_scratch(&run.scratch_dir);
+            remove_scratch(scratch);
             return 1;
         };
         emitter.frame(json!({ "type": "started", "identity": { "pid": pid, "startTime": start_time }, "denialCoverage": "unavailable" }));
@@ -830,7 +841,7 @@ mod host {
         // Streams are only freed when no read can still be in flight.
         let free_streams: Vec<Handle> = if readers_done && joined { vec![out_stream, err_stream] } else { Vec::new() };
         finish_handles(&ffi, sandbox, free_streams, [out_closer, err_closer]);
-        let cleaned = remove_scratch(&run.scratch_dir) && readers_done && joined && exit.is_some();
+        let cleaned = remove_scratch(scratch) && readers_done && joined && exit.is_some();
         emitter.frame(json!({ "type": "cleanup", "verified": cleaned }));
         if cleaned { 0 } else { 1 }
     }

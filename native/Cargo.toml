@@ -19,7 +19,7 @@ serial_test = "3.5.0"
 history-read = ["windows/Wdk_Foundation", "windows/Wdk_Storage_FileSystem", "windows/Wdk_System_SystemServices", "windows/Win32_Security", "windows/Win32_System_IO"]
 workspace-handle = ["history-read"]
 # Trusted per-execution helper for the command sandbox; loads the pinned mxc_ffi.dll at run time, so no MXC crate is linked.
-command-host = ["windows/Win32_System_LibraryLoader", "windows/Win32_Foundation", "windows/Win32_System_Threading"]
+command-host = ["history-read", "windows/Win32_System_LibraryLoader", "windows/Win32_Foundation", "windows/Win32_System_Threading"]
 
 [[bin]]
 name = "firefly-history-read"
