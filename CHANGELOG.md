@@ -1,6 +1,6 @@
 # 更新日志 / Changelog
 
-- 适用版本：`v1.2.0`（仅涵盖 `v1.1.4` 之后合入 `dev/firefly-1.2.0` 的更新；截至 #154 的条目均已合入并核对；不包含此前已归入 1.1.x 阶段或未合入 `dev` 的历史条目）。
+- 适用版本：`v1.2.0`（仅涵盖 `v1.1.4` 之后合入 `dev/firefly-1.2.0` 的更新；截至 #156 的条目均已合入并核对；不包含此前已归入 1.1.x 阶段或未合入 `dev` 的历史条目）。
 
 ---
 
@@ -63,6 +63,7 @@
 - **长附件阅读提示更清楚（#118）**：Chat 无法完整读取长附件时，提示改用 Work。
 - **文档索引恢复可用（#116）**：修复文档检索服务因为无法启动而不能建立索引的问题。
 - **设置页可用 Esc 关闭模型候选，放弃编辑会重置提示（#120）**。
+- **发布前修复插件定时回调与插件停止（#156）**：插件定时提醒（`schedules.onTrigger`）现在要等插件通过 `schedules.triggerResult` 报告处理完成才记为成功；流中止、宿主停止、取消或超时（默认 10 分钟）都记为失败，不会留住运行锁。插件仍启用但没有注册监听器时，不再记为成功，而是记一条“跳过”；一次性提醒在原定时间后 10 分钟内每分钟重试一次，窗口按原定时间计算，不会无限重试。停止插件时会等旧进程真正退出（750 毫秒后强制结束，仍未退出则报错并标记故障），升级或快速停用再启用时不会新旧两个实例同时运行。清单 `main` 写成 `dist\index.mjs` 这类反斜杠路径时，在 Linux/macOS 上也能正常启用。
 
 ### 插件 SDK
 
@@ -153,6 +154,7 @@
 - **Clearer long attachment guidance (#118).** Chat recommends Work when it cannot read a long attachment in full.
 - **Document indexing works again (#116).** Fixes a startup failure that prevented document indexes from being built.
 - **Model picker and discard behavior in Settings (#120).** Escape closes the picker, and discarding edits resets the status.
+- **Pre-release fixes for plugin scheduled callbacks and plugin stop (#156)**: A plugin's scheduled reminder (`schedules.onTrigger`) is recorded as done only after the plugin reports completion through `schedules.triggerResult`; a stream abort, host stop, cancellation or timeout (10 minutes by default) counts as a failure and releases the run lock. When the plugin is enabled but has no listener registered, the run is recorded as skipped instead of done; a one-time reminder is retried every minute for up to 10 minutes after its original time, and the window counts from that original time, so it no longer retries forever. Stopping a plugin waits for the old process to exit (forced after 750 ms; if it still has not exited, stop reports an error and marks the plugin faulted), so an upgrade or a quick disable and re-enable never runs two instances at once. A manifest `main` written with backslashes, such as `dist\index.mjs`, now enables on Linux and macOS too.
 
 ### Plugin SDK
 
