@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { buildInterpreterArgv, POWERSHELL_UTF8_PREAMBLE as preamble } from "./windows";
-import { powershellPreamblePosition } from "./powershell-preamble";
+import { powershellPreamblePositions } from "./powershell-preamble";
 
 // Each pair is the exact prefix and suffix of the original user text.
-const cases: { name: string; prefix: string; rest: string; separator?: string }[] = [
+// A named-block case lists the text between block starts: every block gets the preamble, since which ones run depends
+// on pipeline input.
+const cases: { name: string; prefix: string; rest: string; separator?: string; blocks?: string[] }[] = [
   { name: "ordinary command", prefix: "", rest: "Write-Output hi" },
   { name: "comments without a header retain position zero", prefix: "", rest: "\n# comment\n<# block #>\nWrite-Output hi" },
   { name: "requires without a header retains position zero", prefix: "", rest: "#requires -Version 5\nWrite-Output hi" },
@@ -23,27 +25,29 @@ const cases: { name: string; prefix: string; rest: string; separator?: string }[
   { name: "line continuation", prefix: "using namespace `\r\nSystem.Text\r\nparam($x = `\n'p')\n", rest: "$x" },
   { name: "nested comments and scriptblock defaults", prefix: "<# outer <# inner #> outer #>\nparam($x = @{ a = { param($y) $y } }, $y = @(1, (2)))\n", rest: "$x" },
   { name: "using module specification", prefix: "using module @{ ModuleName = 'Example'; RequiredVersion = '1.0' }\n", rest: "'ok'" },
-  { name: "begin precedes process and end", prefix: "param()\nend { 'e' }\nbegin {", rest: " 'b' }\nprocess { 'p' }" },
-  { name: "dynamicparam precedes begin", prefix: "begin {}\ndynamicparam {", rest: " }\nend {}" },
-  { name: "process precedes end", prefix: "end {} process {", rest: " 'p' }" },
+  { name: "every named block after param", prefix: "", rest: "", blocks: ["param()\nend {", " 'e' }\nbegin {", " 'b' }\nprocess {", " 'p' }"] },
+  { name: "dynamicparam begin and end", prefix: "", rest: "", blocks: ["begin {", "}\ndynamicparam {", " }\nend {", "}"] },
+  { name: "process and end", prefix: "", rest: "", blocks: ["end {", "} process {", " 'p' }"] },
   { name: "end only", prefix: "end {", rest: " 'e' }" },
   { name: "clean only", prefix: "clean {", rest: " 'c' }" },
-  { name: "nested blocks and comments do not count as top level blocks", prefix: "begin {", rest: " & { process { 'nested' } }; '# end {' } end {}" },
+  { name: "nested blocks and comments do not count as top level blocks", prefix: "", rest: "", blocks: ["begin {", " & { process { 'nested' } }; '# end {' } end {", "}"] },
   { name: "identifier usingFoo", prefix: "", rest: "usingFoo hi" },
   { name: "quoted keywords", prefix: "", rest: "'using namespace X; param()'" },
   ...["param($x", "[CmdletBinding()] nonsense", "using nonsense X\n'x'", "using namespace X\nparam($x = 'unterminated)", "param() begin {", "param() begin {} garbage", "using namespace\n'x'", "<# missing", "param($x = @'\nmissing)", "param([)]", "param() begin {} begin {}", "param`X()", "using`X namespace Y\n'hi'"].map((rest) => ({ name: `uncertain header falls back: ${rest}`, prefix: "", rest })),
 ];
 
 describe("PowerShell preamble insertion", () => {
-  it.each(cases)("$name preserves the full command and inserts at the legal boundary", ({ prefix, rest, separator = "" }) => {
-    const command = prefix + rest;
-    expect(powershellPreamblePosition(command)).toBe(prefix.length);
+  it.each(cases)("$name preserves the full command and inserts at the legal boundary", ({ prefix, rest, separator = "", blocks }) => {
+    const parts = blocks ?? [prefix, rest];
+    const command = parts.join("");
+    const positions = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("").length);
+    expect(powershellPreamblePositions(command)).toEqual(positions);
+    const expected = blocks ? parts.join(preamble) : prefix + separator + preamble + rest;
     for (const kind of ["powershell5", "powershell7"] as const) {
       const result = buildInterpreterArgv(kind, command);
-      expect(result).toEqual({ ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", prefix + separator + preamble + rest] });
+      expect(result).toEqual({ ok: true, argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", expected] });
       if (!result.ok) throw new Error(result.code);
-      const built = result.argv[4];
-      expect(built.slice(0, prefix.length) + built.slice(prefix.length + separator.length + preamble.length)).toBe(command);
+      expect(result.argv[4].split(separator + preamble).join("")).toBe(command);
     }
   });
 });
@@ -79,8 +83,11 @@ describe("real Windows PowerShell 5.1", () => {
     expect(run(built.argv)).toEqual(original);
   });
 
-  it.skipIf(process.platform !== "win32")("prints Chinese as exact UTF-8 bytes (Windows PowerShell requires Windows)", () => {
-    const built = buildInterpreterArgv("powershell5", "Write-Output '中文'");
+  it.skipIf(process.platform !== "win32").each([
+    { name: "a plain command", command: "Write-Output '中文'" },
+    { name: "an end block after a process block that is skipped without pipeline input", command: "process { 'p' } end { Write-Output '中文' }" },
+  ])("prints Chinese as exact UTF-8 bytes for $name (Windows PowerShell requires Windows)", ({ command }) => {
+    const built = buildInterpreterArgv("powershell5", command);
     if (!built.ok) throw new Error(built.code);
     const result = spawnSync("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", [...built.argv], { windowsHide: true, timeout: 15_000 });
     expect({ error: result.error, signal: result.signal, code: result.status, stdout: result.stdout, stderr: result.stderr }).toEqual({

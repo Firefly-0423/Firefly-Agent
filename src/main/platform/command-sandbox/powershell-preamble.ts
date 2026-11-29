@@ -98,7 +98,7 @@ function tokenize(source: string): Token[] | undefined {
 const blockOrder = ["dynamicparam", "begin", "process", "end", "clean"];
 
 // EOF terminates a using statement, but the inserted next statement then needs its own separator.
-type Insertion = number | { position: number; separator: "\n" };
+type Insertion = number | { position: number; separator: "\n" } | { positions: number[] };
 
 function findInsertion(command: string): Insertion {
   const tokens = tokenize(command);
@@ -159,10 +159,9 @@ function findInsertion(command: string): Insertion {
       i++;
       skipTrivia();
     }
-    for (const name of blockOrder) {
-      const position = blocks.get(name);
-      if (position !== undefined) return position;
-    }
+    // Which blocks run depends on the call: process is skipped without pipeline input, so set the encoding at the
+    // start of every named block. Setting it again is harmless.
+    return { positions: [...blocks.values()].sort((a, b) => a - b) };
   }
   if (!hasHeader) return 0;
   if (tokens[i]) return tokens[i].start;
@@ -171,15 +170,23 @@ function findInsertion(command: string): Insertion {
   return last?.kind === "comment" && last.text.startsWith("#") ? last.start : command.length;
 }
 
-/** Slicing at this offset never changes, drops or reorders user text. */
-export function powershellPreamblePosition(command: string): number {
+/** Ascending offsets; slicing at them never changes, drops or reorders user text. */
+export function powershellPreamblePositions(command: string): number[] {
   const insertion = findInsertion(command);
-  return typeof insertion === "number" ? insertion : insertion.position;
+  if (typeof insertion === "number") return [insertion];
+  return "positions" in insertion ? insertion.positions : [insertion.position];
 }
 
 export function insertPowershellPreamble(command: string, preamble: string): string {
   const insertion = findInsertion(command);
-  const position = typeof insertion === "number" ? insertion : insertion.position;
-  if (typeof insertion !== "number") preamble = insertion.separator + preamble;
-  return command.slice(0, position) + preamble + command.slice(position);
+  if (typeof insertion !== "number" && "separator" in insertion) {
+    return command.slice(0, insertion.position) + insertion.separator + preamble + command.slice(insertion.position);
+  }
+  let out = "";
+  let from = 0;
+  for (const position of powershellPreamblePositions(command)) {
+    out += command.slice(from, position) + preamble;
+    from = position;
+  }
+  return out + command.slice(from);
 }
