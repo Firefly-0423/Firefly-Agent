@@ -295,43 +295,22 @@ fn probe_is_acceptable(probe: &Value) -> bool {
         && probe.pointer("/probes/baseContainerApiPresent").and_then(Value::as_bool) == Some(true)
 }
 
-/// Splits a byte stream into valid UTF-8 text, carrying an incomplete tail to the next chunk.
-#[derive(Default)]
-struct Utf8Chunker {
-    carry: Vec<u8>,
-}
-
-impl Utf8Chunker {
-    fn push(&mut self, bytes: &[u8]) -> String {
-        self.carry.extend_from_slice(bytes);
-        let mut out = String::new();
-        let mut rest = std::mem::take(&mut self.carry);
-        loop {
-            match std::str::from_utf8(&rest) {
-                Ok(text) => {
-                    out.push_str(text);
-                    return out;
-                }
-                Err(error) => {
-                    let valid = error.valid_up_to();
-                    out.push_str(std::str::from_utf8(&rest[..valid]).unwrap_or_default());
-                    match error.error_len() {
-                        Some(len) => {
-                            out.push('\u{fffd}');
-                            rest.drain(..valid + len);
-                        }
-                        None => {
-                            self.carry = rest[valid..].to_vec();
-                            return out;
-                        }
-                    }
-                }
-            }
-        }
+/// Standard base64 with padding. Output is forwarded as raw bytes: the host decodes each stream, because the
+/// workload may print in a non-UTF-8 code page (for example CP936) and replacing bytes here would be irreversible.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { ALPHABET[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { ALPHABET[n as usize & 63] as char } else { '=' });
     }
-    fn finish(&mut self) -> String {
-        if self.carry.is_empty() { String::new() } else { self.carry.clear(); "\u{fffd}".to_owned() }
-    }
+    out
 }
 
 /// Per-stream forwarding budget. Bytes past the cap are dropped; the first drop is reported
@@ -521,13 +500,13 @@ mod host {
             }
         }
         /// Sequence numbers are assigned under the writer lock so frames stay ordered.
-        fn output(&self, stream: &str, data: String) {
+        fn output(&self, stream: &str, data: &[u8]) {
             if data.is_empty() {
                 return;
             }
             let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
             let seq = self.seq.fetch_add(1, Ordering::SeqCst);
-            let mut line = json!({ "v": PROTOCOL_VERSION, "executionId": self.execution_id, "type": "output", "stream": stream, "seq": seq, "data": data }).to_string();
+            let mut line = json!({ "v": PROTOCOL_VERSION, "executionId": self.execution_id, "type": "output", "stream": stream, "seq": seq, "dataBase64": base64_encode(data) }).to_string();
             line.push('\n');
             if out.write_all(line.as_bytes()).and_then(|_| out.flush()).is_err() {
                 self.broken.store(true, Ordering::SeqCst);
@@ -582,7 +561,6 @@ mod host {
     }
 
     fn pump(ffi: Ffi, stream: SendHandle, emitter: Arc<Emitter>, name: &'static str) {
-        let mut chunker = Utf8Chunker::default();
         let mut buf = vec![0u8; OUTPUT_CHUNK_BYTES];
         let mut cap = OutputCap::new(MAX_OUTPUT_BYTES_PER_STREAM);
         loop {
@@ -593,14 +571,12 @@ mod host {
             }
             let (take, truncated) = cap.admit(read);
             if take > 0 {
-                let text = chunker.push(&buf[..take]);
-                emitter.output(name, text);
+                emitter.output(name, &buf[..take]);
             }
             if truncated {
                 emitter.output_truncated(name);
             }
         }
-        emitter.output(name, chunker.finish());
     }
 
     /// Handle-based, link-safe removal; false means cleanup is unverified (nothing is guessed).
@@ -1001,14 +977,17 @@ mod tests {
     }
 
     #[test]
-    fn utf8_chunker_never_splits_a_character_and_replaces_garbage() {
-        let mut chunker = Utf8Chunker::default();
-        let bytes = "a好b".as_bytes();
-        assert_eq!(chunker.push(&bytes[..2]), "a");
-        assert_eq!(chunker.push(&bytes[2..]), "好b");
-        assert_eq!(chunker.push(&[0xff, b'x']), "\u{fffd}x");
-        assert_eq!(chunker.push(&[0xe5]), "");
-        assert_eq!(chunker.finish(), "\u{fffd}");
+    fn base64_forwards_raw_bytes_losslessly_including_non_utf8() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        // CP936 bytes of two Chinese characters, and bytes that are invalid in any UTF-8 reading.
+        assert_eq!(base64_encode(&[0xd6, 0xd0, 0xce, 0xc4]), "1tDOxA==");
+        assert_eq!(base64_encode(&[0xff, 0x00, 0xfe]), "/wD+");
+        let every: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(base64_encode(&every).len(), 344);
     }
 
     #[test]
@@ -1033,4 +1012,18 @@ mod tests {
         assert_eq!(quote_windows_arg("end\\ "), "\"end\\ \"");
         assert_eq!(quote_windows_arg("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
     }
-}
+}    #[test]
+    fn base64_forwards_raw_bytes_losslessly_including_non_utf8() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        // CP936 bytes of two Chinese characters, and bytes that are invalid in any UTF-8 reading.
+        assert_eq!(base64_encode(&[0xd6, 0xd0, 0xce, 0xc4]), "1tDOxA==");
+        assert_eq!(base64_encode(&[0xff, 0x00, 0xfe]), "/wD+");
+        let every: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(base64_encode(&every).len(), 344);
+    }
+
+

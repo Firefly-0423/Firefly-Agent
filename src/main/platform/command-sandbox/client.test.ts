@@ -19,6 +19,8 @@ const makePolicy = (executionId: string): CommandSandboxPolicy => {
   return decision.policy;
 };
 
+const b64 = (value: string | Uint8Array): string => Buffer.from(value).toString("base64");
+
 class FakeHelper implements HelperChannel {
   sent: any[] = [];
   terminated = false;
@@ -63,7 +65,7 @@ describe("normal execution", () => {
     await tick();
     expect(helpers[0].sent).toEqual([expect.objectContaining({ v: 1, type: "run", executionId: "e1", argv: ["/c", "echo hi"], policy: expect.objectContaining({ version: 1, executionId: "e1" }), interpreter: { kind: "cmd", executable: "C:\\Windows\\System32\\cmd.exe" } })]);
     helpers[0].started("e1");
-    helpers[0].emit("e1", { type: "output", stream: "stdout", seq: 0, data: "hi\n" });
+    helpers[0].emit("e1", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("hi\n") });
     helpers[0].finish("e1");
     const result = await pending;
     expect(result).toEqual({
@@ -145,7 +147,7 @@ describe("denial classification relies on trusted frames only", () => {
     const pending = makeClient().run(input("d2"));
     await tick();
     helpers[0].started("d2");
-    helpers[0].emit("d2", { type: "output", stream, seq: 0, data: text });
+    helpers[0].emit("d2", { type: "output", stream, seq: 0, dataBase64: b64(text) });
     helpers[0].finish("d2", 1);
     const result = await pending;
     expect(result.outcome.kind).toBe("command-failure");
@@ -169,9 +171,9 @@ describe("protocol violations and helper loss end as unknown with the permit kep
     { name: "malformed JSON", send: (h: FakeHelper) => h.raw("not json\n"), code: "frame-malformed" },
     { name: "wrong protocol version", send: (h: FakeHelper) => h.raw('{"v":9,"executionId":"p","type":"cleanup","verified":true}\n'), code: "protocol-version-unsupported" },
     { name: "frame for another execution", send: (h: FakeHelper) => h.emit("other", { type: "started", identity: { pid: 1, startTime: "t" }, denialCoverage: "trusted" }), code: "execution-id-mismatch" },
-    { name: "output before started", send: (h: FakeHelper) => h.emit("p", { type: "output", stream: "stdout", seq: 0, data: "x" }), code: "frame-out-of-order" },
+    { name: "output before started", send: (h: FakeHelper) => h.emit("p", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("x") }), code: "frame-out-of-order" },
     { name: "cleanup before exit", send: (h: FakeHelper) => { h.started("p"); h.emit("p", { type: "cleanup", verified: true }); }, code: "frame-out-of-order" },
-    { name: "skipped output sequence", send: (h: FakeHelper) => { h.started("p"); h.emit("p", { type: "output", stream: "stdout", seq: 1, data: "x" }); }, code: "output-sequence-invalid" },
+    { name: "skipped output sequence", send: (h: FakeHelper) => { h.started("p"); h.emit("p", { type: "output", stream: "stdout", seq: 1, dataBase64: b64("x") }); }, code: "output-sequence-invalid" },
     { name: "oversized unterminated frame", send: (h: FakeHelper) => h.raw("x".repeat(200)), code: "frame-too-large" },
   ])("$name", async ({ send, code }) => {
     const pending = makeClient({ maxFrameBytes: 128 }).run(input("p"));
@@ -189,7 +191,7 @@ describe("protocol violations and helper loss end as unknown with the permit kep
     const pending = makeClient().run(input("eof"));
     await tick();
     helpers[0].started("eof");
-    helpers[0].emit("eof", { type: "output", stream: "stdout", seq: 0, data: "partial" });
+    helpers[0].emit("eof", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("partial") });
     helpers[0].eof();
     const result = await pending;
     expect(result.outcome).toMatchObject({ kind: "unknown", effect: "unknown", code: "helper-eof", cleanup: "unverified" });
@@ -238,11 +240,54 @@ describe("output bounds", () => {
     const pending = makeClient({ maxOutputBytes: 5 }).run(input("o1"));
     await tick();
     helpers[0].started("o1");
-    helpers[0].emit("o1", { type: "output", stream: "stdout", seq: 0, data: "abcd" });
-    helpers[0].emit("o1", { type: "output", stream: "stdout", seq: 1, data: "efgh" });
-    helpers[0].emit("o1", { type: "output", stream: "stderr", seq: 2, data: "zz" });
+    helpers[0].emit("o1", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("abcd") });
+    helpers[0].emit("o1", { type: "output", stream: "stdout", seq: 1, dataBase64: b64("efgh") });
+    helpers[0].emit("o1", { type: "output", stream: "stderr", seq: 2, dataBase64: b64("zz") });
     helpers[0].finish("o1");
     expect((await pending).output).toEqual({ stdout: "abcde", stderr: "zz", truncated: true });
+  });
+});
+
+describe("output decoding", () => {
+  const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]); // CP936 bytes of the two characters zhong-wen
+  const utf8 = Buffer.from("中文");
+  const run = async (id: string, chunks: Array<{ stream: "stdout" | "stderr"; bytes: Uint8Array }>, options: { maxOutputBytes?: number } = {}) => {
+    const pending = makeClient(options).run(input(id));
+    await tick();
+    helpers[0].started(id);
+    chunks.forEach((chunk, seq) => helpers[0].emit(id, { type: "output", stream: chunk.stream, seq, dataBase64: b64(chunk.bytes) }));
+    helpers[0].finish(id);
+    return pending;
+  };
+
+  it.each([
+    { name: "CP936 bytes decode to the original text", bytes: [gbk], stdout: "中文" },
+    { name: "UTF-8 bytes decode to the original text", bytes: [utf8], stdout: "中文" },
+    { name: "a UTF-8 character split across two frames is not broken", bytes: [utf8.subarray(0, 2), utf8.subarray(2)], stdout: "中文" },
+    { name: "a CP936 character split across two frames is not broken", bytes: [gbk.subarray(0, 1), gbk.subarray(1)], stdout: "中文" },
+  ])("$name", async ({ bytes, stdout }) => {
+    const result = await run("dec", bytes.map((chunk) => ({ stream: "stdout" as const, bytes: chunk })));
+    expect(result.output).toEqual({ stdout, stderr: "", truncated: false });
+  });
+
+  it("decodes each stream on its own, so a UTF-8 stdout and a CP936 stderr both survive", async () => {
+    const result = await run("dec2", [{ stream: "stdout", bytes: utf8 }, { stream: "stderr", bytes: gbk }]);
+    expect(result.output).toEqual({ stdout: "中文", stderr: "中文", truncated: false });
+  });
+
+  it("cutting a UTF-8 character at the byte cap drops the partial character, flags truncation, and does not fall back to CP936", async () => {
+    const result = await run("dec3", [{ stream: "stdout", bytes: Buffer.from("ab中文") }], { maxOutputBytes: 6 });
+    expect(result.output).toEqual({ stdout: "ab中", stderr: "", truncated: true });
+  });
+
+  it("CP936 output cut at the byte cap stays truncated and is counted in bytes", async () => {
+    const result = await run("dec4", [{ stream: "stdout", bytes: Buffer.concat([gbk, gbk]) }], { maxOutputBytes: 4 });
+    expect(result.output).toEqual({ stdout: "中文", stderr: "", truncated: true });
+  });
+
+  it("bytes dropped after the cap is full are flagged even when the earlier text is whole", async () => {
+    const result = await run("dec5", [{ stream: "stdout", bytes: Buffer.from("abcd") }, { stream: "stdout", bytes: Buffer.from("e") }], { maxOutputBytes: 4 });
+    expect(result.output).toEqual({ stdout: "abcd", stderr: "", truncated: true });
   });
 });
 
@@ -253,7 +298,7 @@ describe("native output truncation signal", () => {
     const pending = makeClient({ maxOutputBytes: 8 * MIB }).run(input("n1"));
     await tick();
     helpers[0].started("n1");
-    helpers[0].emit("n1", { type: "output", stream: "stdout", seq: 0, data: "abc" });
+    helpers[0].emit("n1", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("abc") });
     helpers[0].emit("n1", { type: "output-truncated", stream: "stdout" });
     helpers[0].finish("n1");
     const result = await pending;
@@ -265,7 +310,7 @@ describe("native output truncation signal", () => {
     const pending = makeClient({ maxOutputBytes: 8 * MIB }).run(input("n2"));
     await tick();
     helpers[0].started("n2");
-    helpers[0].emit("n2", { type: "output", stream: "stdout", seq: 0, data: "abc" });
+    helpers[0].emit("n2", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("abc") });
     helpers[0].finish("n2");
     expect((await pending).output).toEqual({ stdout: "abc", stderr: "", truncated: false });
   });

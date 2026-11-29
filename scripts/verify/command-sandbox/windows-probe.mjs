@@ -73,9 +73,18 @@ const runFrame = (workspace, executionId, line) => ({
   interpreter: { kind: "cmd", executable: cmdExe }, argv: ["/d", "/s", "/c", line],
 });
 
+// Output frames carry raw bytes (dataBase64). Decode like the host: strict UTF-8, then GBK, then lenient UTF-8.
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+function decodeBytes(bytes) {
+  try { return strictUtf8.decode(bytes); } catch { /* fall through */ }
+  try { return new TextDecoder("gbk").decode(bytes); } catch { return Buffer.from(bytes).toString("utf8"); }
+}
+
 function summarize(result) {
-  const output = { stdout: "", stderr: "" };
-  for (const frame of result.frames) if (frame.type === "output") output[frame.stream] += frame.data;
+  const raw = { stdout: [], stderr: [] };
+  for (const frame of result.frames) if (frame.type === "output") raw[frame.stream].push(Buffer.from(frame.dataBase64, "base64"));
+  const bytes = { stdout: Buffer.concat(raw.stdout), stderr: Buffer.concat(raw.stderr) };
+  const output = { stdout: decodeBytes(bytes.stdout), stderr: decodeBytes(bytes.stderr) };
   return {
     exitCode: result.code, elapsedMs: result.elapsedMs,
     frameTypes: result.frames.map((frame) => frame.type),
@@ -83,7 +92,7 @@ function summarize(result) {
     exit: result.frames.find((frame) => frame.type === "exit") ?? null,
     cleanup: result.frames.find((frame) => frame.type === "cleanup")?.verified ?? null,
     error: result.frames.find((frame) => frame.type === "error") ?? null,
-    stdout: output.stdout.slice(0, 600), stderr: output.stderr.slice(0, 600), helperStderr: result.stderr.slice(0, 300),
+    stdoutHex: bytes.stdout.subarray(0, 64).toString("hex"), stdout: output.stdout.slice(0, 600), stderr: output.stderr.slice(0, 600), helperStderr: result.stderr.slice(0, 300),
   };
 }
 
@@ -99,6 +108,8 @@ try {
   await mkdir(workspace, { recursive: true });
   await mkdir(outside, { recursive: true });
   await writeFile(path.join(outside, "secret.txt"), "secret");
+  await writeFile(path.join(workspace, "gbk.txt"), Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0d, 0x0a])); // CP936 bytes of the two characters zhong-wen
+  await writeFile(path.join(workspace, "utf8.txt"), "中文\r\n", "utf8");
 
   const probes = {
     echo: [runFrame(workspace, "probe-echo", "echo hello"), undefined],
@@ -107,6 +118,11 @@ try {
     writeOutside: [runFrame(workspace, "probe-write-out", `echo leak> "${outside}\\leak.txt"`), undefined],
     cancel: [runFrame(workspace, "probe-cancel", "for /l %i in (1,1,2000000000) do @rem"), 1500],
     network: [runFrame(workspace, "probe-net", "ping -n 1 -w 1500 1.1.1.1"), undefined],
+    // cmd's own "echo 中文" prints "??" even outside the sandbox (no console, code page 437), so it cannot show decoding;
+    // the type cases make an external program emit raw CP936 / UTF-8 bytes, which the host must decode.
+    cmdChineseEcho: [runFrame(workspace, "probe-zh-cmd", "echo 中文"), undefined],
+    typeCp936File: [runFrame(workspace, "probe-zh-gbk", "type gbk.txt"), undefined],
+    typeUtf8File: [runFrame(workspace, "probe-zh-utf8", "type utf8.txt"), undefined],
   };
   report.runs = {};
   for (const [name, [frame, stopAfterMs]] of Object.entries(probes)) {

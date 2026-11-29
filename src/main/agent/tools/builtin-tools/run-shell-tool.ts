@@ -8,6 +8,7 @@ import { policyFor, type AgentFileAccessLevel } from "../../../platform/permissi
 import { isPlanReadOnly } from "../plan-mode";
 import { ToolExecutionError, type ToolErrorCategory, type ToolEffectState } from "../../../tooling/registry/tool-execution-error";
 import { classifyShellEffect, isCatastrophicCommand, type ShellEffect } from "../shell-execution-policy";
+import { decodeShellOutputBytes } from "../../../base/utils/shell-output-decoding";
 import { logger, LogTag } from "../../../base/logging/logger";
 import { buildDirectShellInvocation, resolveShellExecutable, type ResolvedShellExecutable, type ShellKind } from "../shell-runtime";
 import { killTree, startShellJob, type ShellSpawnSpec } from "./shell-job-manager";
@@ -19,18 +20,10 @@ const SHELL_TIMEOUT_MS_MIN = 1_000;
 const SHELL_TIMEOUT_MS_MAX = SHELL_TOTAL_TIMEOUT_MS;
 const SHELL_KILL_GRACE_MS = 2_000;
 const SHELL_CAPTURE_LIMIT_PER_STREAM = 2 * 1024 * 1024;
-const utf8StrictDecoder = new TextDecoder("utf-8", { fatal: true });
-let gbkDecoder: typeof utf8StrictDecoder | null = null;
-try { gbkDecoder = new TextDecoder("gbk"); } catch { /* 精简 ICU 环境保留 UTF-8 回退。 */ }
 
 function decodeShellOutput(parts: Buffer[]): string {
   if (parts.length === 0) return "";
-  const bytes = Buffer.concat(parts).subarray(0, SHELL_CAPTURE_LIMIT_PER_STREAM);
-  try { return utf8StrictDecoder.decode(bytes); }
-  catch {
-    if (gbkDecoder) { try { return gbkDecoder.decode(bytes); } catch { /* 最后宽松解码。 */ } }
-    return bytes.toString("utf8");
-  }
+  return decodeShellOutputBytes(Buffer.concat(parts).subarray(0, SHELL_CAPTURE_LIMIT_PER_STREAM));
 }
 export interface ShellTimeoutPolicy {
   idleMs: number | undefined; totalMs: number; explicitDeadline: boolean;

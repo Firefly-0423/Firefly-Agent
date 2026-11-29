@@ -154,7 +154,7 @@ describe("Windows strict execution with a fake helper", () => {
   const completes = (output: string[] = ["hi\n"]) => (frame: any, child: FakeChild) => {
     if (frame.type !== "run") return;
     child.frame(frame.executionId, { type: "started", identity: { pid: 7, startTime: "1" }, denialCoverage: "unavailable" });
-    output.forEach((data, seq) => child.frame(frame.executionId, { type: "output", stream: "stdout", seq, data }));
+    output.forEach((data, seq) => child.frame(frame.executionId, { type: "output", stream: "stdout", seq, dataBase64: Buffer.from(data).toString("base64") }));
     child.frame(frame.executionId, { type: "exit", code: 0, signal: null });
     child.frame(frame.executionId, { type: "cleanup", verified: true });
   };
