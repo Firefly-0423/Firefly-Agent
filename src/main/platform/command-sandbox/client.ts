@@ -143,6 +143,7 @@ export class CommandSandboxClient {
     const output = { stdout: "", stderr: "", truncated: false };
     const outputBytes = { stdout: 0, stderr: 0 };
     let nextSeq = 0;
+    const nativeTruncated = new Set<"stdout" | "stderr">();
     let receiptFailed = false;
     let stopRequested = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -209,6 +210,12 @@ export class CommandSandboxClient {
             if (frame.seq !== nextSeq) throw new ProtocolError("output-sequence-invalid", "output 序号不连续");
             nextSeq += 1;
             append(frame.stream, frame.data);
+            return;
+          case "output-truncated":
+            if (!evidence.started || evidence.exit) throw new ProtocolError("frame-out-of-order", "output-truncated 帧出现在 started 之前或 exit 之后");
+            if (nativeTruncated.has(frame.stream)) throw new ProtocolError("frame-out-of-order", "同一输出流重复的 output-truncated 帧");
+            nativeTruncated.add(frame.stream);
+            output.truncated = true;
             return;
           case "denial":
             evidence.denialCategory = frame.category as DenialCategory;

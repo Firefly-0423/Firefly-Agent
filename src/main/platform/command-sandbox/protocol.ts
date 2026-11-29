@@ -40,6 +40,8 @@ interface FrameBase { v: number; executionId: string }
 export type HelperFrame =
   | (FrameBase & { type: "started"; identity: ProcessIdentity; denialCoverage: DenialCoverage })
   | (FrameBase & { type: "output"; stream: "stdout" | "stderr"; seq: number; data: string })
+  /** 辅助进程在原生每流上限处丢弃了字节；每个流最多一次，出现在 exit 之前。 */
+  | (FrameBase & { type: "output-truncated"; stream: "stdout" | "stderr" })
   | (FrameBase & { type: "denial"; category: DenialCategory })
   | (FrameBase & { type: "exit"; code: number | null; signal: string | null })
   | (FrameBase & { type: "cleanup"; verified: boolean })
@@ -83,6 +85,10 @@ export function parseHelperFrame(line: string): HelperFrame {
       const seq = int(raw.seq, "seq");
       if (seq < 0) invalid("seq 不能为负");
       return { ...base, type: "output", stream: raw.stream as "stdout" | "stderr", seq, data: str(raw.data, "data") };
+    }
+    case "output-truncated": {
+      if (raw.stream !== "stdout" && raw.stream !== "stderr") invalid("stream 取值无效");
+      return { ...base, type: "output-truncated", stream: raw.stream as "stdout" | "stderr" };
     }
     case "denial": {
       const category = str(raw.category, "category");

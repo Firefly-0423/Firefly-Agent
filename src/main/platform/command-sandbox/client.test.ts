@@ -246,6 +246,45 @@ describe("output bounds", () => {
   });
 });
 
+describe("native output truncation signal", () => {
+  const MIB = 1024 * 1024;
+
+  it("marks the output truncated when the helper reports dropping bytes, even below the host limit", async () => {
+    const pending = makeClient({ maxOutputBytes: 8 * MIB }).run(input("n1"));
+    await tick();
+    helpers[0].started("n1");
+    helpers[0].emit("n1", { type: "output", stream: "stdout", seq: 0, data: "abc" });
+    helpers[0].emit("n1", { type: "output-truncated", stream: "stdout" });
+    helpers[0].finish("n1");
+    const result = await pending;
+    expect(result.output).toEqual({ stdout: "abc", stderr: "", truncated: true });
+    expect(result.outcome).toMatchObject({ kind: "completed", cleanup: "verified" });
+  });
+
+  it("stays untruncated when neither side dropped bytes", async () => {
+    const pending = makeClient({ maxOutputBytes: 8 * MIB }).run(input("n2"));
+    await tick();
+    helpers[0].started("n2");
+    helpers[0].emit("n2", { type: "output", stream: "stdout", seq: 0, data: "abc" });
+    helpers[0].finish("n2");
+    expect((await pending).output).toEqual({ stdout: "abc", stderr: "", truncated: false });
+  });
+
+  it.each([
+    { name: "before started", frames: (id: string, h: FakeHelper) => { h.emit(id, { type: "output-truncated", stream: "stdout" }); } },
+    { name: "twice for the same stream", frames: (id: string, h: FakeHelper) => { h.started(id); h.emit(id, { type: "output-truncated", stream: "stdout" }); h.emit(id, { type: "output-truncated", stream: "stdout" }); } },
+    { name: "after exit", frames: (id: string, h: FakeHelper) => { h.started(id); h.emit(id, { type: "exit", code: 0, signal: null }); h.emit(id, { type: "output-truncated", stream: "stderr" }); } },
+  ])("treats output-truncated $name as a protocol violation: unknown outcome, permit kept", async ({ frames }) => {
+    const pending = makeClient().run(input("n3"));
+    await tick();
+    frames("n3", helpers[0]);
+    const result = await pending;
+    expect(result.outcome).toMatchObject({ kind: "unknown", code: "frame-out-of-order" });
+    expect(result.permitReleased).toBe(false);
+    expect(permit.released).toBe(0);
+  });
+});
+
 describe("timeout and cancellation", () => {
   it("timeout asks the helper to stop, then reports a command failure with stop reason timeout once cleanup is verified", async () => {
     vi.useFakeTimers();

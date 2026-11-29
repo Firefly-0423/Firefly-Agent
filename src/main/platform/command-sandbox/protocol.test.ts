@@ -9,6 +9,8 @@ describe("helper frame parsing", () => {
   it.each([
     { name: "started", line: frame({ type: "started", identity: { pid: 7, startTime: "t0" }, denialCoverage: "trusted" }), type: "started" },
     { name: "output", line: frame({ type: "output", stream: "stderr", seq: 0, data: "x" }), type: "output" },
+    { name: "output-truncated for stdout", line: frame({ type: "output-truncated", stream: "stdout" }), type: "output-truncated" },
+    { name: "output-truncated for stderr", line: frame({ type: "output-truncated", stream: "stderr" }), type: "output-truncated" },
     { name: "denial", line: frame({ type: "denial", category: "network" }), type: "denial" },
     { name: "exit with signal", line: frame({ type: "exit", code: null, signal: "SIGTERM" }), type: "exit" },
     { name: "cleanup", line: frame({ type: "cleanup", verified: true }), type: "cleanup" },
@@ -26,6 +28,8 @@ describe("helper frame parsing", () => {
     { name: "missing execution id", line: JSON.stringify({ v, type: "cleanup", verified: true }), code: "frame-invalid" },
     { name: "non-boolean verified", line: frame({ type: "cleanup", verified: "yes" }), code: "frame-invalid" },
     { name: "negative output seq", line: frame({ type: "output", stream: "stdout", seq: -1, data: "" }), code: "frame-invalid" },
+    { name: "output-truncated without a stream", line: frame({ type: "output-truncated" }), code: "frame-invalid" },
+    { name: "output-truncated with an unknown stream", line: frame({ type: "output-truncated", stream: "stdin" }), code: "frame-invalid" },
     { name: "unknown stream", line: frame({ type: "output", stream: "stdin", seq: 0, data: "" }), code: "frame-invalid" },
     { name: "denial with free-text category", line: frame({ type: "denial", category: "access denied" }), code: "frame-invalid" },
     { name: "error code outside the stable table", line: frame({ type: "error", code: "oops", phase: "setup", launched: false, message: "" }), code: "frame-invalid" },

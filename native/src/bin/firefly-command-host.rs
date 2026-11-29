@@ -332,6 +332,30 @@ impl Utf8Chunker {
     }
 }
 
+/// Per-stream forwarding budget. Bytes past the cap are dropped; the first drop is reported
+/// exactly once so the host can mark the output as truncated.
+struct OutputCap {
+    limit: usize,
+    forwarded: usize,
+    reported: bool,
+}
+
+impl OutputCap {
+    fn new(limit: usize) -> Self {
+        Self { limit, forwarded: 0, reported: false }
+    }
+    /// Returns how many of `read` bytes to forward and whether this call must signal truncation.
+    fn admit(&mut self, read: usize) -> (usize, bool) {
+        let take = read.min(self.limit.saturating_sub(self.forwarded));
+        self.forwarded += take;
+        let signal = take < read && !self.reported;
+        if signal {
+            self.reported = true;
+        }
+        (take, signal)
+    }
+}
+
 #[cfg(windows)]
 mod host {
     use super::*;
@@ -506,6 +530,9 @@ mod host {
                 self.broken.store(true, Ordering::SeqCst);
             }
         }
+        fn output_truncated(&self, stream: &str) {
+            self.frame(json!({ "type": "output-truncated", "stream": stream }));
+        }
         fn error(&self, code: &str, phase: &str, launched: bool, message: &str) {
             self.frame(json!({ "type": "error", "code": code, "phase": phase, "launched": launched, "message": message }));
         }
@@ -554,19 +581,20 @@ mod host {
     fn pump(ffi: Ffi, stream: SendHandle, emitter: Arc<Emitter>, name: &'static str) {
         let mut chunker = Utf8Chunker::default();
         let mut buf = vec![0u8; OUTPUT_CHUNK_BYTES];
-        let mut forwarded = 0usize;
+        let mut cap = OutputCap::new(MAX_OUTPUT_BYTES_PER_STREAM);
         loop {
             let mut read = 0usize;
             let status = unsafe { (ffi.stream_read)(stream.0, buf.as_mut_ptr(), buf.len(), &mut read) };
             if status != 0 || read == 0 {
                 break;
             }
-            let room = MAX_OUTPUT_BYTES_PER_STREAM.saturating_sub(forwarded);
-            let take = read.min(room);
-            forwarded += take;
+            let (take, truncated) = cap.admit(read);
             if take > 0 {
                 let text = chunker.push(&buf[..take]);
                 emitter.output(name, text);
+            }
+            if truncated {
+                emitter.output_truncated(name);
             }
         }
         emitter.output(name, chunker.finish());
@@ -970,6 +998,19 @@ mod tests {
         assert_eq!(chunker.push(&[0xff, b'x']), "\u{fffd}x");
         assert_eq!(chunker.push(&[0xe5]), "");
         assert_eq!(chunker.finish(), "\u{fffd}");
+    }
+
+    #[test]
+    fn output_cap_reports_truncation_exactly_once_and_stops_forwarding() {
+        let mut cap = OutputCap::new(10);
+        assert_eq!(cap.admit(4), (4, false));
+        assert_eq!(cap.admit(6), (6, false), "filling the cap exactly drops nothing");
+        assert_eq!(cap.admit(3), (0, true), "first dropped bytes are reported");
+        assert_eq!(cap.admit(5), (0, false), "later drops are not reported again");
+        let mut straddle = OutputCap::new(10);
+        assert_eq!(straddle.admit(7), (7, false));
+        assert_eq!(straddle.admit(8), (3, true), "a chunk crossing the cap forwards the remainder and reports once");
+        assert_eq!(straddle.admit(1), (0, false));
     }
 
     #[test]
