@@ -1716,6 +1716,93 @@ describe("PluginSchedulesService (v2)", () => {
       },
     );
 
+    it.each([3, 4] as const)(
+      "restores the original workspace-auto row and grant when re-confirming an update fails at step %i",
+      async (failStep) => {
+        const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+        const client = service.forPlugin(PLUGIN);
+        const created = await client.propose(runSpec({ title: "Direct workspace task", schedule: { kind: "interval", minutes: 15 } }));
+        service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-original",
+          grantGeneration: 3,
+        });
+        const [original] = store.getWorkspaceAutoRows();
+        expect(original).toMatchObject({ staged: false, grant: { grantId: "grant-original", generation: 3, state: "active" } });
+
+        await client.update(created.taskId, { title: "Changed title", allowedToolIds: ["read_file", "write_file"], requiredRisks: ["fs-write"] });
+
+        let spy: ReturnType<typeof vi.spyOn> | undefined;
+        try {
+          if (failStep === 3) {
+            spy = failSpecificAtomicWrite("plugin-schedules-state.json");
+          } else {
+            // Writes to the grant file during re-confirmation: step 1 row disable, step 2 stage, step 4 activate.
+            const originalWrite = AtomicJsonStore.prototype.write;
+            let hits = 0;
+            spy = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+              if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json")) {
+                hits += 1;
+                if (hits === 3) throw new Error("injected Step 4 activation crash");
+              }
+              return originalWrite.call(this, value);
+            });
+          }
+          expect(() =>
+            service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+              workspaceCanonicalPath: "E:/Workspaces/App",
+              grantId: "grant-update",
+              grantGeneration: 4,
+            }),
+          ).toThrow();
+        } finally {
+          spy?.mockRestore();
+        }
+
+        const store2 = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `reopen-${idCounter++}`,
+        });
+        store2.load();
+        const service2 = createPluginScheduleService({
+          store: store2,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `svc2-${idCounter++}`,
+        });
+
+        // The original task and its grant survive; step 1 only paused scheduling until re-confirmation.
+        expect(store2.listStagedWorkspaceAutoTasks()).toEqual([]);
+        const rows = store2.getWorkspaceAutoRows();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          staged: false,
+          task: { id: original.task.id, title: original.task.title, executionGeneration: original.task.executionGeneration },
+          grant: original.grant,
+        });
+        expect(rows[0]).not.toHaveProperty("previousRow");
+        expect(store2.getTasks().map((task) => task.id)).toEqual([original.task.id]);
+
+        // A retried confirmation succeeds and replaces the row atomically with the new grant.
+        const record = service2.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-update",
+          grantGeneration: 4,
+        });
+        expect(record.status).toBe("active");
+        expect(store2.getWorkspaceAutoRows()).toEqual([
+          expect.objectContaining({
+            staged: false,
+            task: expect.objectContaining({ id: original.task.id, title: "Changed title", pluginUserEnabled: true }),
+            grant: expect.objectContaining({ grantId: "grant-update", generation: 4, state: "active" }),
+          }),
+        ]);
+        expect(store2.getWorkspaceAutoRows()[0]).not.toHaveProperty("previousRow");
+      },
+    );
+
     it("persists one-shot executionGeneration, reserves one run before invocation, and keeps production refusal closed", async () => {
       const { store, service, runAgentMock } = setupHarness({ resolveTaskRisks: () => ["shell"] });
       const client = service.forPlugin(PLUGIN);

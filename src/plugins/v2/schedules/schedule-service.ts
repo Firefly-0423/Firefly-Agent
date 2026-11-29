@@ -1209,6 +1209,20 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     // Step 4: atomically enable both the new row and the grant together.
     const nextFireAt = computeInitialNextFireAt(storeSchedule, now)?.toISOString() ?? null;
     const activated = store.activateWorkspaceAutoTask(storeTaskId, transactionId, nextFireAt);
+    // The transaction is complete; leaving it pending would let a later restart "recover" it against a newer staged row.
+    // Best effort: if this save fails, restart reconciliation sees the active row and clears it.
+    if (state.pendingTransactions?.[transactionId]) {
+      delete state.pendingTransactions[transactionId];
+      if (Object.keys(state.pendingTransactions).length === 0) delete state.pendingTransactions;
+      if (state.metadata[proposal.taskId]?.transactionId === transactionId) {
+        delete state.metadata[proposal.taskId].transactionId;
+      }
+      try {
+        persistState();
+      } catch {
+        // persistState restored the on-disk state, which still carries the pending record.
+      }
+    }
     return toTaskRecordFromStore(activated.task, meta);
   }
 
@@ -1601,6 +1615,12 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         if (state.metadata[tx.taskId]?.transactionId === tx.transactionId) {
           delete state.metadata[tx.taskId].transactionId;
         }
+        reconciledTransactions = true;
+        continue;
+      }
+      if (waRow?.staged && waRow.transactionId !== tx.transactionId) {
+        // A newer confirmation owns the staged row; this transaction already finished earlier.
+        delete state.pendingTransactions[tx.transactionId];
         reconciledTransactions = true;
         continue;
       }

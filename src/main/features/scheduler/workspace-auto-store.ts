@@ -38,7 +38,7 @@ const ALLOWED_GRANT_KEYS = new Set([
   "workspaceCanonicalPath",
   "reviewedExecutionFingerprint",
 ]);
-const ALLOWED_ROW_KEYS = new Set(["task", "grant", "staged", "transactionId"]);
+const ALLOWED_ROW_KEYS = new Set(["task", "grant", "staged", "transactionId", "previousRow"]);
 const ALLOWED_TASK_KEYS = new Set([
   "id",
   "title",
@@ -237,10 +237,10 @@ function decodeWorkspaceAutoTask(raw: unknown): ScheduledTask {
   };
 }
 
-function decodeWorkspaceAutoRow(raw: unknown): WorkspaceAutoTaskRow {
+function decodeWorkspaceAutoRow(raw: unknown, allowPreviousRow = true): WorkspaceAutoTaskRow {
   const obj = assertPlainObject(raw, "row");
   const required = new Set(["task", "grant", "staged"]);
-  const optional = new Set(["transactionId"]);
+  const optional = new Set(allowPreviousRow ? ["transactionId", "previousRow"] : ["transactionId"]);
   assertExactKeys(obj, required, optional, "row");
   for (const key of Object.keys(obj)) {
     if (!ALLOWED_ROW_KEYS.has(key)) {
@@ -258,11 +258,22 @@ function decodeWorkspaceAutoRow(raw: unknown): WorkspaceAutoTaskRow {
   if (obj.staged && (task.pluginUserEnabled || grant.state !== "paused_for_review" || !transactionId)) {
     throw new Error("INVALID_WORKSPACE_AUTO_STORE: staged row must be disabled, paused_for_review, and carry transactionId");
   }
+  let previousRow: WorkspaceAutoTaskRow | undefined;
+  if (obj.previousRow !== undefined) {
+    if (!obj.staged) {
+      throw new Error("INVALID_WORKSPACE_AUTO_STORE: only a staged row may carry previousRow");
+    }
+    previousRow = decodeWorkspaceAutoRow(obj.previousRow, false);
+    if (previousRow.staged || previousRow.task.id !== task.id) {
+      throw new Error("INVALID_WORKSPACE_AUTO_STORE: previousRow must be the active row of the same task");
+    }
+  }
   return {
     task,
     grant,
     staged: obj.staged,
     ...(transactionId !== undefined ? { transactionId } : {}),
+    ...(previousRow ? { previousRow } : {}),
   };
 }
 
@@ -294,7 +305,7 @@ export function decodeWorkspaceAutoStoreDocument(raw: unknown): WorkspaceAutoSto
   if (!Array.isArray(obj.reservations)) {
     throw new Error("INVALID_WORKSPACE_AUTO_STORE: reservations must be an array");
   }
-  const rows = obj.rows.map(decodeWorkspaceAutoRow);
+  const rows = obj.rows.map((row) => decodeWorkspaceAutoRow(row));
   const reservations = obj.reservations.map(decodeRunReservationRecord);
   return { version: WORKSPACE_AUTO_STORE_VERSION, rows, reservations };
 }
@@ -400,10 +411,20 @@ export function createWorkspaceAutoStore(filePath: string) {
     if (!candidate.staged || candidate.task.pluginUserEnabled || candidate.grant.state !== "paused_for_review" || !candidate.transactionId) {
       throw new Error("INVALID_STAGE_ROW: staged row must be disabled with paused_for_review grant and transactionId");
     }
-    const decoded = decodeWorkspaceAutoRow(candidate);
+    const incoming = decodeWorkspaceAutoRow(candidate);
     const existingIndex = doc.rows.findIndex(
-      (row) => row.transactionId === decoded.transactionId || row.task.id === decoded.task.id,
+      (row) => row.transactionId === incoming.transactionId || row.task.id === incoming.task.id,
     );
+    // Keep the active row being replaced so a failed confirmation can restore it exactly.
+    const existing = existingIndex >= 0 ? doc.rows[existingIndex] : undefined;
+    let previousRow: WorkspaceAutoTaskRow | undefined;
+    if (existing?.staged) {
+      previousRow = existing.previousRow;
+    } else if (existing) {
+      const { previousRow: _nested, ...active } = structuredClone(existing);
+      previousRow = active;
+    }
+    const decoded: WorkspaceAutoTaskRow = previousRow ? { ...incoming, previousRow } : incoming;
     const nextRows = existingIndex >= 0
       ? [...doc.rows.slice(0, existingIndex), decoded, ...doc.rows.slice(existingIndex + 1)]
       : [...doc.rows, decoded];
@@ -443,10 +464,14 @@ export function createWorkspaceAutoStore(filePath: string) {
 
   function rollbackStaged(transactionId: string): boolean {
     requireReadable();
-    const nextRows = doc.rows.filter((row) => !(row.staged && row.transactionId === transactionId));
-    if (nextRows.length === doc.rows.length) {
+    const index = doc.rows.findIndex((row) => row.staged && row.transactionId === transactionId);
+    if (index < 0) {
       return false;
     }
+    const restored = doc.rows[index].previousRow;
+    const nextRows = restored
+      ? [...doc.rows.slice(0, index), structuredClone(restored), ...doc.rows.slice(index + 1)]
+      : [...doc.rows.slice(0, index), ...doc.rows.slice(index + 1)];
     persist({ ...doc, rows: nextRows });
     return true;
   }

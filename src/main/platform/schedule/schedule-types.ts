@@ -86,6 +86,8 @@ export type WorkspaceAutoTaskRow = {
   grant: WorkspaceAutoGrant;
   staged: boolean;
   transactionId?: string;
+  /** Only on a staged row: the active row it replaced, restored if the confirmation is rolled back. */
+  previousRow?: WorkspaceAutoTaskRow;
 };
 export type RunReservationRequest = {
   taskId: string;

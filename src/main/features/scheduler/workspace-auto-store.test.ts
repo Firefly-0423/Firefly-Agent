@@ -154,6 +154,33 @@ describe("workspace-auto grant codec and durable store (G58)", () => {
     expect(() => decodeWorkspaceAutoStoreDocument(doc())).toThrow(/INVALID_WORKSPACE_AUTO_STORE/);
   });
 
+  it("restores the replaced active row on rollback, survives reload, and drops it on activation", () => {
+    const file = join(workdir, "scheduled-tasks-workspace-auto.json");
+    const original = validRow();
+    const staged = validRow({
+      staged: true,
+      transactionId: "tx-1",
+      grant: validGrant({ grantId: "grant-2", generation: 2, state: "paused_for_review" }),
+      task: { ...original.task, title: "Edited", pluginUserEnabled: false },
+    });
+    // An active row only reaches the file through activation; seed it directly.
+    writeFileSync(file, JSON.stringify({ version: WORKSPACE_AUTO_STORE_VERSION, rows: [original], reservations: [] }));
+    const seeded = createWorkspaceAutoStore(file);
+    seeded.load();
+    seeded.stageRow(staged);
+
+    const reloaded = createWorkspaceAutoStore(file);
+    reloaded.load();
+    expect(reloaded.getRows()).toEqual([{ ...staged, previousRow: original }]);
+    expect(reloaded.rollbackStaged("tx-1")).toBe(true);
+    expect(reloaded.getRows()).toEqual([original]);
+
+    reloaded.stageRow(staged);
+    const activated = reloaded.activateRow(original.task.id, "tx-1", null);
+    expect(activated).not.toHaveProperty("previousRow");
+    expect(reloaded.getRows()).toEqual([activated]);
+  });
+
   it("reserves one run ID per generation and UTC instant across store reloads and blocks duplicates", () => {
     const open = () => {
       const store = createSchedulerStore({
