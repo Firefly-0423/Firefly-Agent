@@ -18,6 +18,7 @@
 | 目录 | 职责 |
 |---|---|
 | `browser/` | 浏览器控制与代理。 |
+| `command-sandbox/` | 命令沙箱的严格通道：每次执行的策略推导（`policy.ts`，纯函数，暂无调用方）；协议、收据与后端随后续步骤加入，设计见 `docs/design/command-sandbox.md`。 |
 | `git/` | Code 模式的 Git 服务与 IPC。 |
 | `interaction/` | 向用户提问（`user-choice.ts`、`ask-card.ts`）、提醒事件（`toast-events.ts`）和当前聊天目标（`active-chat-target.ts`）。 |
 | `lsp/` | 语言服务客户端。 |
@@ -44,3 +45,4 @@
 - 分层设计：`docs/design/main-process-layering.md`
 - 施工计划与进度：`docs/superpowers/plans/main-process-layering.md` 及同名 `-progress.md`
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
+- 命令沙箱：[施工计划](../../../docs/superpowers/plans/command-sandbox.md)、[施工进度](../../../docs/superpowers/plans/command-sandbox-progress.md)。
