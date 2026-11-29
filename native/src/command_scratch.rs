@@ -322,13 +322,20 @@ mod tests {
         }
         found
     }
-    /// Junctions need no privilege; returns false (reason on stderr) if the platform refuses.
-    fn junction(link: &Path, target: &Path) -> bool {
-        match Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output() {
-            Ok(out) if out.status.success() => true,
-            Ok(out) => { eprintln!("SKIPPED: mklink /J refused: {}", String::from_utf8_lossy(&out.stdout)); false }
-            Err(e) => { eprintln!("SKIPPED: cannot run cmd.exe: {e}"); false }
+    /// Junctions need no privilege. If one cannot be created the security assertions cannot run, so the
+    /// test fails, unless FIREFLY_SKIP_JUNCTION_TESTS=1 opts out; then it prints a visible SKIPPED line
+    /// and returns false (Rust has no runtime skip).
+    fn junction(test: &str, link: &Path, target: &Path) -> bool {
+        let reason = match Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output() {
+            Ok(out) if out.status.success() => return true,
+            Ok(out) => format!("mklink /J refused: {}", String::from_utf8_lossy(&out.stdout).trim()),
+            Err(e) => format!("cannot run cmd.exe: {e}"),
+        };
+        if std::env::var("FIREFLY_SKIP_JUNCTION_TESTS").as_deref() == Ok("1") {
+            eprintln!("SKIPPED: {test}: {reason}");
+            return false;
         }
+        panic!("{test}: junction creation unavailable ({reason}); set FIREFLY_SKIP_JUNCTION_TESTS=1 to skip explicitly");
     }
     fn outside_with_victim(sb: &Sandbox, id: &str) -> PathBuf {
         let victim = sb.outside().join(id);
@@ -364,7 +371,7 @@ mod tests {
     fn scratch_parent_junction_to_an_outside_dir_is_refused_and_the_outside_data_is_untouched() {
         let sb = Sandbox::new("parent-link");
         let victim = outside_with_victim(&sb, "exec-1");
-        if !junction(&sb.ws().join(PARENT), &sb.outside()) { return; }
+        if !junction("scratch_parent_junction_to_an_outside_dir_is_refused_and_the_outside_data_is_untouched", &sb.ws().join(PARENT), &sb.outside()) { return; }
         let error = ScratchDir::create(&sb.ws_str(), PARENT, "exec-1").err().expect("must refuse");
         assert_eq!(error, ScratchError::ReparsePoint);
         assert_victim_intact(&victim);
@@ -377,7 +384,7 @@ mod tests {
         let real = sb.outside().join("real-ws");
         fs::create_dir_all(&real).unwrap();
         let via = sb.0.join("via");
-        if !junction(&via, &real) { return; }
+        if !junction("workspace_root_below_a_junction_is_refused", &via, &real) { return; }
         let error = ScratchDir::create(&via.to_string_lossy(), PARENT, "exec-1").err().expect("must refuse");
         assert_eq!(error, ScratchError::ReparsePoint);
         assert!(!real.join(PARENT).exists(), "nothing was created through the link");
@@ -402,7 +409,7 @@ mod tests {
         let dir = sb.ws().join(PARENT).join("exec-1");
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("sub").join("own.txt"), "x").unwrap();
-        if !junction(&dir.join("link"), &victim) || !junction(&dir.join("sub").join("deeper"), &sb.outside()) {
+        if !junction("a_junction_inside_scratch_is_removed_as_a_link_and_its_target_survives", &dir.join("link"), &victim) || !junction("a_junction_inside_scratch_is_removed_as_a_link_and_its_target_survives", &dir.join("sub").join("deeper"), &sb.outside()) {
             return;
         }
         scratch.remove().expect("remove");
@@ -432,7 +439,7 @@ mod tests {
         // A moved directory (names are not trusted) makes cleanup refuse and delete nothing.
         let moved = sb.ws().join(PARENT).join("moved");
         fs::rename(&dir, &moved).expect("the anchor must share delete");
-        if !junction(&dir, &victim) { return; }
+        if !junction("held_anchor_blocks_nothing_and_a_moved_or_swapped_name_makes_cleanup_refuse", &dir, &victim) { return; }
         let error = scratch.remove().expect_err("must refuse");
         assert!(matches!(error, ScratchError::ReparsePoint | ScratchError::IdentityChanged), "{error:?}");
         assert!(moved.join("own.txt").exists(), "nothing was deleted");
