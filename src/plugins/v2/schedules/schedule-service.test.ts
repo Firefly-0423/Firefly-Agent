@@ -1803,6 +1803,138 @@ describe("PluginSchedulesService (v2)", () => {
       },
     );
 
+    describe("recovery of an interrupted workspace-auto update across restarts", () => {
+      const capability = { workspaceCanonicalPath: "E:/Workspaces/App", grantId: "grant-update", grantGeneration: 4 };
+      const OLD_PAYLOAD = { note: "old" };
+      const NEW_PAYLOAD = { note: "new" };
+
+      function readPluginState() {
+        return JSON.parse(readFileSync(join(workdir, "plugin-schedules-state.json"), "utf8")) as {
+          proposals: Record<string, { status: string; kind: string }>;
+          metadata: Record<string, { action: { payload?: unknown }; executionGeneration?: string; transactionId?: string }>;
+          pendingTransactions?: Record<string, unknown>;
+        };
+      }
+
+      function reopen() {
+        const reopened = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `reopen-${idCounter++}`,
+        });
+        reopened.load();
+        const reopenedService = createPluginScheduleService({
+          store: reopened,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `svc-${idCounter++}`,
+        });
+        return { store: reopened, service: reopenedService };
+      }
+
+      async function activeCallbackTaskWithPendingUpdate() {
+        const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+        const client = service.forPlugin(PLUGIN);
+        const created = await client.propose({
+          title: "Callback task",
+          schedule: { kind: "interval", minutes: 15 },
+          action: { type: "callback", payload: OLD_PAYLOAD },
+        });
+        service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-original",
+          grantGeneration: 3,
+        });
+        const [original] = store.getWorkspaceAutoRows();
+        await client.update(created.taskId, { action: { type: "callback", payload: NEW_PAYLOAD } });
+        return { store, service, taskId: created.taskId, original };
+      }
+
+      it("a rollback whose state save failed is finished by the next restart and the update can be confirmed again", async () => {
+        const { service, taskId, original } = await activeCallbackTaskWithPendingUpdate();
+        const stateBefore = readPluginState();
+        const originalMetadata = stateBefore.metadata[taskId];
+        const proposalStatusBefore = Object.values(stateBefore.proposals).find((p) => p.kind === "update")!.status;
+        expect(proposalStatusBefore).toBe("pending_approval");
+
+        // Step 4 activation fails (writes to the grant file: disable, stage, activate).
+        const realWrite = AtomicJsonStore.prototype.write;
+        let hits = 0;
+        const step4 = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+          if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json") && ++hits === 3) {
+            throw new Error("injected Step 4 activation crash");
+          }
+          return realWrite.call(this, value);
+        });
+        try {
+          expect(() => service.confirmWorkspaceAutoProposal(taskId, undefined, capability)).toThrow();
+        } finally {
+          step4.mockRestore();
+        }
+        expect(readPluginState().pendingTransactions).toBeDefined();
+
+        // First restart: the store rollback restores the old active row, but saving the plugin state fails.
+        const failRecoverySave = failNextPluginStateSave();
+        try {
+          expect(() => reopen()).toThrow();
+        } finally {
+          failRecoverySave.mockRestore();
+        }
+        const afterFailedRecovery = readPluginState();
+        expect(afterFailedRecovery.pendingTransactions).toBeDefined();
+        expect(afterFailedRecovery.metadata[taskId].action.payload).toEqual(NEW_PAYLOAD);
+
+        // Second, clean restart finishes the rollback instead of treating the old active row as a commit.
+        const second = reopen();
+        const finalState = readPluginState();
+        expect(finalState.pendingTransactions).toBeUndefined();
+        expect(finalState.metadata[taskId]).toEqual(originalMetadata);
+        expect(finalState.metadata[taskId].action.payload).toEqual(OLD_PAYLOAD);
+        expect(Object.values(finalState.proposals).find((p) => p.kind === "update")!.status).toBe("pending_approval");
+        expect(second.store.listStagedWorkspaceAutoTasks()).toEqual([]);
+        const rows = second.store.getWorkspaceAutoRows();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].task.executionGeneration).toBe(original.task.executionGeneration);
+        expect(rows[0].grant).toEqual(original.grant);
+
+        const record = second.service.confirmWorkspaceAutoProposal(taskId, undefined, capability);
+        expect(record.status).toBe("active");
+        expect(readPluginState().metadata[taskId].action.payload).toEqual(NEW_PAYLOAD);
+        expect(second.store.getWorkspaceAutoRows()[0].task.executionGeneration).not.toBe(original.task.executionGeneration);
+      });
+
+      it("a committed update whose pending record could not be cleared is recognised as committed on restart and keeps its new metadata", async () => {
+        const { service, taskId, original } = await activeCallbackTaskWithPendingUpdate();
+        // The second state save of a confirmation is the best-effort clearing of the pending record.
+        const realWrite = AtomicJsonStore.prototype.write;
+        let stateWrites = 0;
+        const failClearing = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+          if (String((this as unknown as { file: string }).file).endsWith("plugin-schedules-state.json") && ++stateWrites === 2) {
+            throw new Error("injected clearing save failure");
+          }
+          return realWrite.call(this, value);
+        });
+        try {
+          expect(service.confirmWorkspaceAutoProposal(taskId, undefined, capability).status).toBe("active");
+        } finally {
+          failClearing.mockRestore();
+        }
+        expect(readPluginState().pendingTransactions).toBeDefined();
+
+        const restarted = reopen();
+        const finalState = readPluginState();
+        expect(finalState.pendingTransactions).toBeUndefined();
+        expect(finalState.metadata[taskId].action.payload).toEqual(NEW_PAYLOAD);
+        expect(finalState.metadata[taskId].transactionId).toBeUndefined();
+        expect(Object.values(finalState.proposals).find((p) => p.kind === "update")!.status).toBe("confirmed");
+        const rows = restarted.store.getWorkspaceAutoRows();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].task.executionGeneration).not.toBe(original.task.executionGeneration);
+        expect(rows[0].grant).toMatchObject({ grantId: "grant-update", state: "active" });
+      });
+    });
+
     it("starts with an unreadable grant file, keeps ordinary schedules working without admitting workspace-auto tasks, and recovers once readable", async () => {
       const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
       const client = service.forPlugin(PLUGIN);

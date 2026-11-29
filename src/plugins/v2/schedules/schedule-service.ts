@@ -1624,7 +1624,10 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
   if (grantFileReadable && state.pendingTransactions) {
     for (const tx of Object.values(state.pendingTransactions)) {
       const waRow = store.findWorkspaceAutoByTaskId?.(tx.storeTaskId);
-      if (waRow && !waRow.staged && waRow.grant.state === "active") {
+      // An active row only proves this transaction committed when it carries this transaction's generation; an update
+      // that failed at Step 4 and was already rolled back leaves the OLD active row (previous generation) behind.
+      if (waRow && !waRow.staged && waRow.grant.state === "active"
+        && waRow.task.executionGeneration === tx.executionGeneration) {
         delete state.pendingTransactions[tx.transactionId];
         if (state.metadata[tx.taskId]?.transactionId === tx.transactionId) {
           delete state.metadata[tx.taskId].transactionId;
@@ -1638,6 +1641,15 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         reconciledTransactions = true;
         continue;
       }
+      const currentMeta = state.metadata[tx.taskId];
+      if (currentMeta && currentMeta.transactionId !== tx.transactionId
+        && currentMeta.executionGeneration !== tx.executionGeneration) {
+        // Metadata already belongs to a later confirmation; this stale record must not overwrite it.
+        delete state.pendingTransactions[tx.transactionId];
+        reconciledTransactions = true;
+        continue;
+      }
+      // Idempotent: a no-op when an earlier recovery already restored the previous row.
       store.rollbackWorkspaceAutoTask?.(tx.transactionId);
       if (state.proposals[tx.proposalId]) {
         state.proposals[tx.proposalId].status = tx.previousProposalStatus;
