@@ -11,7 +11,7 @@
 - 分支：`feat/command-sandbox`（步骤 1，提交 `a2ce66ca`，PR #159）；步骤 2 在 `feat/command-sandbox-helper`（基于步骤 1）
 - 分支：步骤 3 在 `feat/command-sandbox-mxc`（基于步骤 2 的最新提交）
 - 进行到：步骤 3 已实现（仅开发构建与探针），等待审查；下一步是步骤 4（负责人机器上的原生验收）
-- 工作区：干净（提交后）
+- 当前修复分支：`fix/sandbox-powershell`；PowerShell 前导插入修复留在工作树，未提交。
 
 ## 2. 已完成项
 
@@ -69,3 +69,10 @@
 - 辅助进程死亡时容器是否被清理、拒绝信号覆盖（`denialCoverage` 目前恒为 `unavailable`）、签名与清单认证、打包均留给步骤 4 与 8。
 - 清单只证明“与构建时一致”，哈希核对与启动之间存在时间差；打包后的受保护目录与签名属于步骤 8。
 - 收据密钥的生成与存放仍由调用方负责：步骤 2 把它记在步骤 3，但步骤 3 只接受注入的 `ClientReceipts`，没有创建密钥或受保护目录；留给接入步骤（6）。
+
+## PowerShell 前导插入修复
+
+- 保留顶层 `-Command`；纯词法扫描器在 `using`、脚本属性和 `param` 后插入 UTF-8 前导，命名块按 dynamicparam → begin → process → end → clean 选择。原文仅切片拼接；普通命令字节不变，不确定或不平衡的头部仍在位置 0 插入。独立审查补齐未加引号的 using 路径及 EOF 终止的 using；后者的插入前导带必要换行，防止语句融合或被行注释吞掉。
+- 回归表覆盖注释、`#requires`、嵌套括号、字符串、here-string、续行、命名块、未知头部及宿主传参；真实 PowerShell 5.1 比较退出码与 stdout，并断言中文 UTF-8 字节。无管道输入的顶层 begin/process/end 在 5.1 只输出 begin/end，基准按实测保留。
+- 验证：`node_modules/.bin/tsc --noEmit -p tsconfig.main.json` 通过；`NODE_OPTIONS=--no-experimental-webstorage node_modules/.bin/vitest run --configLoader runner src/main/platform/command-sandbox src/main/base/utils src/main/layering.test.ts` 通过（10 个文件、354 个测试，含真实 5.1 的 13 项退出码/stdout 比较与中文字节断言）。六个改动文件均为 LF，`git diff --check` 通过。默认 config loader 写 `node_modules/.vite-temp` 被拒绝，使用 runner 绕过，不改配置。
+- 原生构建：`node scripts/build/command-sandbox.mjs` 失败，`source-verification-failed: MXC rev-parse failed (128)`；直接核查缓存目录返回 `Permission denied`。因此未运行 `node scripts/verify/command-sandbox/windows-probe.mjs`，容器内新增 using/param 用例尚未验证；PowerShell 7 未安装。

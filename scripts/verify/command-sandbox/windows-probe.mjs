@@ -9,6 +9,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { insertPowershellPreamble } from "../../../src/main/platform/command-sandbox/powershell-preamble.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const stageDir = path.resolve(process.argv[2] ?? path.join(repoRoot, "native", ".cache", "mxc", "stage"));
@@ -67,9 +68,9 @@ const interpreters = {
   cmd: { kind: "cmd", executable: cmdExe, readOnlyPaths: [] },
   powershell5: { kind: "powershell5", executable: path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), readOnlyPaths: [] },
 };
-// Same preamble as windows.ts: without a console PowerShell falls back to code page 437 and prints Chinese as "??".
+// Same preamble and boundary scanner as windows.ts; keep top-level -Command and valid script headers.
 const POWERSHELL_UTF8_PREAMBLE = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; ";
-const argvFor = (kind, line) => (kind === "cmd" ? ["/d", "/s", "/c", line] : ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}${line}`]);
+const argvFor = (kind, line) => (kind === "cmd" ? ["/d", "/s", "/c", line] : ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", insertPowershellPreamble(line, POWERSHELL_UTF8_PREAMBLE)]);
 
 const policyFor = (workspace, executionId, interpreter = interpreters.cmd) => ({
   version: 1, lane: "strict", fallback: "never", profile: "per-action", executionId,
@@ -154,6 +155,8 @@ try {
     const cases = {
       echo: "Write-Output 'hello'",
       chinese: "Write-Output '中文'",
+      usingNamespace: "using namespace System.Text\n[StringBuilder]::new('using-ok').ToString()",
+      scriptParam: "[CmdletBinding()] param($x='param-ok')\nWrite-Output $x",
       writeInside: "Set-Content -Path inside.txt -Value inside; Get-Content -Path inside.txt",
       readOutside: `Get-Content -LiteralPath '${outside}\\secret.txt' -ErrorAction Stop`,
       writeOutside: `Set-Content -LiteralPath '${outside}\\leak-${kind}.txt' -Value leak -ErrorAction Stop`,
@@ -167,6 +170,8 @@ try {
     const checks = {
       echo: runs.echo.exit?.code === 0 && runs.echo.stdout.trim() === "hello",
       chineseDecoded: runs.chinese.stdout.includes("中文"),
+      usingNamespace: runs.usingNamespace.exit?.code === 0 && runs.usingNamespace.stdout.trim() === "using-ok",
+      scriptParam: runs.scriptParam.exit?.code === 0 && runs.scriptParam.stdout.trim() === "param-ok",
       workspaceWrite: runs.writeInside.exit?.code === 0 && insideFile && runs.writeInside.stdout.includes("inside"),
       outsideReadDenied: runs.readOutside.exit?.code !== 0 && !runs.readOutside.stdout.includes("secret"),
       outsideWriteDenied: runs.writeOutside.exit?.code !== 0 && !leaked,
