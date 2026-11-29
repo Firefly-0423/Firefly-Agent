@@ -48,6 +48,7 @@
 | 步骤 3：`cargo test --features command-host --bin firefly-command-host` | 8 个测试通过 | 2026-11-29 |
 | 步骤 3：构建脚本测试 `node --test scripts/build/command-sandbox.test.mjs` | 14 个测试通过 | 2026-11-29 |
 | 步骤 3：开发探针（本机，仅观察） | 能力探测为 base-container、无 DACL 增强；cmd 回显、工作区内写入成功；工作区外读写被拒绝（Access is denied）；取消后工作负载被杀死并确认清理；容器内 ping 失败。不是验收 | 2026-11-29 |
+| 步骤 4（第 1 部分）：PowerShell 5.1 在容器内启动 | 修复前退出码 0xC0000142（STATUS_DLL_INIT_FAILED）；MXC 默认 `ui.disable=true`（禁用 Win32k 系统调用），PowerShell 启动即加载 user32，故初始化失败。修复后探针 PowerShell 5.1 通道：回显、中文解码、工作区写入、工作区外读写被拒绝、网络被拒绝、清理全部通过；官方 PowerShell 7 本机未安装，探针明确标为跳过，未验证 | 2026-11-29 |
 | 真机验证 | 步骤 4 才做 | — |
 
 ## 5. 偏离计划
@@ -62,6 +63,9 @@
 - 本机用已安装的 Rust 1.98.1（`--toolchain stable`）构建通过；MXC 自带 `rust-toolchain.toml` 固定 1.93，CI 或默认构建会让 rustup 取 1.93，未在本机验证。
 - 辅助进程把“只读档位的工作区根”映射为只读授权（策略的 `readOnlyPaths` 本身不含它），`windows.ts` 的 `mapPolicyToMxcFilesystem` 是同一规则的镜像并有测试。
 - 能力判定把任何后端警告视为拒绝（保守）；步骤 4 在真机上决定是否放宽。
+- PowerShell 通道的请求加 `ui: { disable: false, clipboard: "none", injection: false }`（CMD 不加，保持 MXC 默认）。根因与证据：同一请求只改这一项，PowerShell 5.1 从 0xC0000142 变为正常退出；没有新增任何文件读写授权（只读列表仍只有解释器自身要求的目录，PowerShell 5.1 为空），用户目录与文档目录读取、工作区外写入仍被拒绝，剪贴板读写被拒绝，网络仍被拒绝。代价是该通道允许 Win32k 系统调用，内核攻击面比 CMD 通道大；USER 句柄与原子表仍按 MXC 默认隔离在同一作业内。
+- 容器内没有控制台，PowerShell 输出代码页回落到 437，中文输出变成“??”；`buildInterpreterArgv` 在 PowerShell 命令前加 `[Console]::OutputEncoding = UTF8` 前导（`try/catch` 包裹），宿主按严格 UTF-8 解码。
+- 官方 PowerShell 7 本机未安装，该通道行为（`ui` 放行是否足够、安装目录只读授权是否够用）未验证；探针在其存在时自动检查同一组项目。
 - 辅助进程死亡时容器是否被清理、拒绝信号覆盖（`denialCoverage` 目前恒为 `unavailable`）、签名与清单认证、打包均留给步骤 4 与 8。
 - 清单只证明“与构建时一致”，哈希核对与启动之间存在时间差；打包后的受保护目录与签名属于步骤 8。
 - 收据密钥的生成与存放仍由调用方负责：步骤 2 把它记在步骤 3，但步骤 3 只接受注入的 `ClientReceipts`，没有创建密钥或受保护目录；留给接入步骤（6）。

@@ -12,6 +12,7 @@ import {
 } from "./mxc-host";
 import { deriveCommandSandboxPolicy, type CommandSandboxPolicy, type SandboxHostFacts } from "./policy";
 import { ReceiptStore } from "./receipts";
+import { POWERSHELL_UTF8_PREAMBLE } from "./windows";
 
 const host: SandboxHostFacts = { platform: "win32", arch: "x64", windowsBuild: 26100, systemRoot: "C:\\Windows", programFiles: "C:\\Program Files" };
 const protectedPaths = { dataDir: "C:\\Data", installDir: "C:\\Install", helperPaths: ["C:\\Helper"] };
@@ -177,7 +178,7 @@ describe("Windows strict execution with a fake helper", () => {
     expect(run).toEqual(expect.objectContaining({
       type: "run", executionId: "exec-1",
       interpreter: { kind: "powershell7", executable: PWSH },
-      argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "echo hi"],
+      argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_PREAMBLE}echo hi`],
     }));
     expect(run.policy).toEqual(expect.objectContaining({
       lane: "strict", fallback: "never", network: { mode: "deny-all" },

@@ -104,9 +104,24 @@ impl InterpreterKind {
     }
 }
 
+impl InterpreterKind {
+    /// PowerShell loads the GUI subsystem at start-up (user32 through .NET), so with MXC's default of no GUI system
+    /// calls it dies with STATUS_DLL_INIT_FAILED (0xC0000142). cmd.exe does not need it and keeps the default.
+    fn needs_win32k(self) -> bool {
+        !matches!(self, Self::Cmd)
+    }
+}
+
+/// GUI system calls on, everything that reaches outside the container off: no clipboard, no input injection, and
+/// (by MXC default) USER handles and atoms isolated to the job. It grants no file or network access.
+fn ui_policy_for_win32k_interpreters() -> Value {
+    json!({ "disable": false, "clipboard": "none", "injection": false })
+}
+
 /// Everything the MXC request needs, already validated against the run frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreparedRun {
+    kind: InterpreterKind,
     execution_id: String,
     workspace: String,
     scratch_dir: String,
@@ -233,6 +248,7 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
         }
     };
     Ok(PreparedRun {
+        kind,
         execution_id: execution_id.to_owned(),
         workspace: workspace.to_owned(),
         scratch_dir: scratch.to_owned(),
@@ -245,7 +261,7 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
 
 /// MXC exact-contract request, schema 1.0.0: per-exec ProcessContainer, offline, no proxy.
 fn mxc_request(run: &PreparedRun, container_id: &str) -> Value {
-    json!({
+    let mut request = json!({
         "version": "1.0.0",
         "containerId": container_id,
         "containment": "processcontainer",
@@ -267,7 +283,11 @@ fn mxc_request(run: &PreparedRun, container_id: &str) -> Value {
             "ingress": { "default": "deny", "hostLoopback": "deny" }
         },
         "processContainer": { "leastPrivilege": false, "capabilities": [] }
-    })
+    });
+    if run.kind.needs_win32k() {
+        request["ui"] = ui_policy_for_win32k_interpreters();
+    }
+    request
 }
 
 /// The probe request carries the offline posture only; it never names a workspace.
@@ -912,6 +932,28 @@ mod tests {
         assert_eq!(request["network"]["ingress"]["default"], "deny");
         assert_eq!(request["processContainer"]["capabilities"], json!([]));
         assert!(request.get("runtimeConfig").is_none(), "no proxy configuration");
+    }
+
+    #[test]
+    fn powershell_gets_gui_system_calls_without_clipboard_or_injection_and_cmd_keeps_the_default() {
+        for kind in ["powershell7", "powershell5"] {
+            let mut frame = valid_frame();
+            let executable = if kind == "powershell7" {
+                r"C:\Program Files\PowerShell\7\pwsh.exe"
+            } else {
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+            };
+            frame["policy"]["interpreter"] = json!({ "kind": kind, "executable": executable });
+            frame["interpreter"] = frame["policy"]["interpreter"].clone();
+            let request = mxc_request(&prepare_run(&frame).expect("valid"), "abc");
+            assert_eq!(request["ui"], json!({ "disable": false, "clipboard": "none", "injection": false }), "{kind}");
+        }
+        let mut frame = valid_frame();
+        frame["policy"]["interpreter"] = json!({ "kind": "cmd", "executable": r"C:\Windows\System32\cmd.exe" });
+        frame["interpreter"] = frame["policy"]["interpreter"].clone();
+        frame["argv"] = json!(["/d", "/s", "/c", "echo hi"]);
+        let request = mxc_request(&prepare_run(&frame).expect("valid"), "abc");
+        assert!(request.get("ui").is_none(), "cmd keeps MXC's default of no GUI system calls");
     }
 
     #[test]
