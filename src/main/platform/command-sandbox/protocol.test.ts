@@ -8,7 +8,10 @@ const protocolCode = (run: () => unknown) => { try { run(); } catch (error) { re
 describe("helper frame parsing", () => {
   it.each([
     { name: "started", line: frame({ type: "started", identity: { pid: 7, startTime: "t0" }, denialCoverage: "trusted" }), type: "started" },
-    { name: "output", line: frame({ type: "output", stream: "stderr", seq: 0, data: "x" }), type: "output" },
+    { name: "output", line: frame({ type: "output", stream: "stderr", seq: 0, dataBase64: "eA==" }), type: "output" },
+    { name: "output with empty data", line: frame({ type: "output", stream: "stdout", seq: 1, dataBase64: "" }), type: "output" },
+    { name: "output-truncated for stdout", line: frame({ type: "output-truncated", stream: "stdout" }), type: "output-truncated" },
+    { name: "output-truncated for stderr", line: frame({ type: "output-truncated", stream: "stderr" }), type: "output-truncated" },
     { name: "denial", line: frame({ type: "denial", category: "network" }), type: "denial" },
     { name: "exit with signal", line: frame({ type: "exit", code: null, signal: "SIGTERM" }), type: "exit" },
     { name: "cleanup", line: frame({ type: "cleanup", verified: true }), type: "cleanup" },
@@ -25,8 +28,15 @@ describe("helper frame parsing", () => {
     { name: "unknown type", line: frame({ type: "shell" }), code: "frame-type-unknown" },
     { name: "missing execution id", line: JSON.stringify({ v, type: "cleanup", verified: true }), code: "frame-invalid" },
     { name: "non-boolean verified", line: frame({ type: "cleanup", verified: "yes" }), code: "frame-invalid" },
-    { name: "negative output seq", line: frame({ type: "output", stream: "stdout", seq: -1, data: "" }), code: "frame-invalid" },
-    { name: "unknown stream", line: frame({ type: "output", stream: "stdin", seq: 0, data: "" }), code: "frame-invalid" },
+    { name: "negative output seq", line: frame({ type: "output", stream: "stdout", seq: -1, dataBase64: "" }), code: "frame-invalid" },
+    { name: "output-truncated without a stream", line: frame({ type: "output-truncated" }), code: "frame-invalid" },
+    { name: "output-truncated with an unknown stream", line: frame({ type: "output-truncated", stream: "stdin" }), code: "frame-invalid" },
+    { name: "unknown stream", line: frame({ type: "output", stream: "stdin", seq: 0, dataBase64: "" }), code: "frame-invalid" },
+    { name: "output with the legacy text data field", line: frame({ type: "output", stream: "stdout", seq: 0, data: "x" }), code: "frame-invalid" },
+    { name: "output with non-string dataBase64", line: frame({ type: "output", stream: "stdout", seq: 0, dataBase64: 7 }), code: "frame-invalid" },
+    { name: "output with unpadded base64", line: frame({ type: "output", stream: "stdout", seq: 0, dataBase64: "eA" }), code: "frame-invalid" },
+    { name: "output with non-alphabet base64", line: frame({ type: "output", stream: "stdout", seq: 0, dataBase64: "e!==" }), code: "frame-invalid" },
+    { name: "output with whitespace inside base64", line: frame({ type: "output", stream: "stdout", seq: 0, dataBase64: "eA==\n" }), code: "frame-invalid" },
     { name: "denial with free-text category", line: frame({ type: "denial", category: "access denied" }), code: "frame-invalid" },
     { name: "error code outside the stable table", line: frame({ type: "error", code: "oops", phase: "setup", launched: false, message: "" }), code: "frame-invalid" },
     { name: "non-positive pid", line: frame({ type: "started", identity: { pid: 0, startTime: "t" }, denialCoverage: "trusted" }), code: "frame-invalid" },
@@ -49,12 +59,18 @@ describe("frame decoder", () => {
     expect(decoder.hasPartialFrame).toBe(false);
   });
 
+  it("decodes the raw bytes of an output frame without altering non-UTF-8 content", () => {
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xff, 0x00]);
+    const parsed = parseHelperFrame(frame({ type: "output", stream: "stdout", seq: 0, dataBase64: gbk.toString("base64") }));
+    expect(parsed).toMatchObject({ type: "output", data: gbk });
+  });
+
   it("decodes a multi-byte character split across byte chunks", () => {
     const decoder = new HelperFrameDecoder();
-    const bytes = Buffer.from(`${frame({ type: "output", stream: "stdout", seq: 0, data: "你好" })}\n`);
+    const bytes = Buffer.from(`${frame({ type: "error", code: "internal", phase: "runtime", launched: true, message: "你好" })}\n`);
     const cut = bytes.indexOf(Buffer.from("你")) + 1;
     expect(decoder.push(bytes.subarray(0, cut))).toEqual([]);
-    expect(decoder.push(bytes.subarray(cut))).toEqual([expect.objectContaining({ type: "output", data: "你好" })]);
+    expect(decoder.push(bytes.subarray(cut))).toEqual([expect.objectContaining({ type: "error", message: "你好" })]);
   });
 
   it("rejects an unterminated frame that grows past the bound", () => {

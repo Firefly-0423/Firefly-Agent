@@ -12,6 +12,8 @@
 | `pnpm run test:plugin-examples` | scripts/plugin-sdk/test-examples.mjs 从打包 SDK 编译和冒烟示例 | check:plugin-sdk 生成可用包 | plugin-sdk.yml 的 Compile and smoke-test plugin examples |
 | 两条 workspace Cargo 测试 | workspace_handle_contract、lib workspace_access | Windows，本地 NTFS，FF_WORKSPACE_TEST_ROOT | test.yml 的 Build workspace helper and run its native tests |
 
+原生 `command_scratch` 的四个 junction 用例在无法创建 junction（`mklink /J` 被拒或 CMD 无法启动）时失败而不是静默通过；确需跳过时设置 `FIREFLY_SKIP_JUNCTION_TESTS=1`，用例会向 stderr 输出 `SKIPPED: <用例名>: <原因>` 后返回。命令（在 `native/` 下）：`cargo test --features command-host --lib command_scratch`。
+
 默认 Vitest 路径为 `src/plugins/**/*.test.ts`、`src/main/**/*.test.ts`、`src/renderer/**/*.test.ts`、`src/shared/**/*.test.ts`、`src/cli/**/*.test.ts`、`skills/**/tests/**/*.test.ts`、`plugin-sdk/src/**/*.test.ts`。独立 acceptance 使用 `scripts/testing/vitest.memory-history-zero-write.config.mts`，不匹配这些默认路径。
 
 Node 24 官方测试运行器文档提供带引号的 glob 示例，本次命令直接传给 Node，避免 Shell 展开差异。本机 Node 26.13.1 实际发现下表 26 个文件。CI 仍固定 Node 24，Node 24 的实跑发现集合尚待远端验证。本机不据此声称 Node 24 已通过。

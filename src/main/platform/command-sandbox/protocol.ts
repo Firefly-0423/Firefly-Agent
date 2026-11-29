@@ -39,7 +39,10 @@ export type HostFrame = RunRequestFrame | StopRequestFrame;
 interface FrameBase { v: number; executionId: string }
 export type HelperFrame =
   | (FrameBase & { type: "started"; identity: ProcessIdentity; denialCoverage: DenialCoverage })
-  | (FrameBase & { type: "output"; stream: "stdout" | "stderr"; seq: number; data: string })
+  | (FrameBase & { type: "output"; stream: "stdout" | "stderr"; seq: number; data: Buffer })
+  /** output 帧的 dataBase64 是工作负载写出的原始字节（标准 base64，规范填充）；解码留给宿主按流处理。 */
+  /** 辅助进程在原生每流上限处丢弃了字节；每个流最多一次，出现在 exit 之前。 */
+  | (FrameBase & { type: "output-truncated"; stream: "stdout" | "stderr" })
   | (FrameBase & { type: "denial"; category: DenialCategory })
   | (FrameBase & { type: "exit"; code: number | null; signal: string | null })
   | (FrameBase & { type: "cleanup"; verified: boolean })
@@ -49,11 +52,18 @@ const HELPER_ERROR_CODES: readonly string[] = ["invalid-request", "policy-versio
 const HELPER_ERROR_PHASES: readonly string[] = ["setup", "launch", "runtime", "cleanup"];
 const DENIAL_CATEGORIES: readonly string[] = ["filesystem", "network", "process"];
 
+const BASE64_CANONICAL = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const invalid = (detail: string): never => { throw new ProtocolError("frame-invalid", detail); };
 const str = (value: unknown, field: string): string => (typeof value === "string" ? value : invalid(`字段 ${field} 必须是字符串`));
 const int = (value: unknown, field: string): number => (typeof value === "number" && Number.isInteger(value) ? value : invalid(`字段 ${field} 必须是整数`));
 const bool = (value: unknown, field: string): boolean => (typeof value === "boolean" ? value : invalid(`字段 ${field} 必须是布尔值`));
+
+function parseBase64(value: unknown, field: string): Buffer {
+  const text = str(value, field);
+  if (!BASE64_CANONICAL.test(text)) invalid(`字段 ${field} 必须是规范的 base64`);
+  return Buffer.from(text, "base64");
+}
 
 function parseIdentity(value: unknown): ProcessIdentity {
   if (!isRecord(value)) return invalid("identity 必须是对象");
@@ -82,7 +92,11 @@ export function parseHelperFrame(line: string): HelperFrame {
       if (raw.stream !== "stdout" && raw.stream !== "stderr") invalid("stream 取值无效");
       const seq = int(raw.seq, "seq");
       if (seq < 0) invalid("seq 不能为负");
-      return { ...base, type: "output", stream: raw.stream as "stdout" | "stderr", seq, data: str(raw.data, "data") };
+      return { ...base, type: "output", stream: raw.stream as "stdout" | "stderr", seq, data: parseBase64(raw.dataBase64, "dataBase64") };
+    }
+    case "output-truncated": {
+      if (raw.stream !== "stdout" && raw.stream !== "stderr") invalid("stream 取值无效");
+      return { ...base, type: "output-truncated", stream: raw.stream as "stdout" | "stderr" };
     }
     case "denial": {
       const category = str(raw.category, "category");

@@ -1,6 +1,7 @@
 // 命令沙箱客户端：与受信任辅助进程通信，一次只执行一条受限命令。
 // 许可（permit）只在终态收据落盘且清理已验证之后才释放；任何拿不准的情况都按 unknown 处理，绝不重放。
 // 本步骤没有真实辅助进程：通过 HelperChannel 注入，测试用替身。生产 shell 派发不经过这里。
+import { decodeShellOutputBytes, decodeTruncatedShellOutputBytes } from "../../base/utils/shell-output-decoding";
 import {
   COMMAND_SANDBOX_PROTOCOL_VERSION, DEFAULT_MAX_FRAME_BYTES, HelperFrameDecoder, ProtocolError, classifyOutcome, encodeHostFrame,
   type CommandOutcome, type DenialCategory, type DenialCoverage, type HelperFrame, type OutcomeEvidence, type OutcomeStopReason, type StopReason,
@@ -59,6 +60,29 @@ const DEFAULT_MAX_OUTPUT = 1024 * 1024;
 const DEFAULT_STOP_GRACE_MS = 5000;
 const DEFAULT_MAX_QUEUED = 8;
 
+function refusalResult(permit: ExecutionPermit, code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase: "setup" | undefined, cleanup: "verified" | "unverified"): CommandRunResult {
+  const releasable = cleanup === "verified";
+  if (releasable) permit.release();
+  return {
+    outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
+    output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased: releasable,
+  };
+}
+
+/**
+ * 同一 executionId 已有回执或回执不可读时返回拒绝结果；旧执行状态不明时保留许可，仅在旧回执为已验证清理的终态时释放。
+ * 没有旧执行时返回 null（不触碰许可）。所有在启动前拒绝请求的路径（含适配层的早期拒绝）都必须先经过这里。
+ */
+export function checkPriorExecution(receipts: Pick<ReceiptStore, "read">, executionId: string, permit: ExecutionPermit): CommandRunResult | null {
+  let existing;
+  try { existing = receipts.read(executionId); }
+  catch { return refusalResult(permit, "receipt-persist-failed", "unknown", "unknown", undefined, "unverified"); }
+  if (existing.state === "missing") return null;
+  const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
+    ? "verified" : "unverified";
+  return refusalResult(permit, "execution-already-recorded", "unknown", "unknown", undefined, cleanup);
+}
+
 export class CommandSandboxClient {
   private tail: Promise<unknown> = Promise.resolve();
   private pending = 0;
@@ -84,24 +108,12 @@ export class CommandSandboxClient {
     return result;
   }
 
-  private refuse(input: CommandRunInput, code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup", cleanup: "verified" | "unverified" = "verified"): CommandRunResult {
-    const releasable = cleanup === "verified";
-    if (releasable) input.permit.release();
-    return {
-      outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
-      output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased: releasable,
-    };
+  private refuse(input: CommandRunInput, code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup"): CommandRunResult {
+    return refusalResult(input.permit, code, effect, kind, phase, "verified");
   }
 
-  /** 同一 executionId 已有回执或回执不可读时返回拒绝结果；旧执行状态不明时保留许可。没有旧执行时返回 null。 */
   private checkPriorExecution(input: CommandRunInput): CommandRunResult | null {
-    let existing;
-    try { existing = this.options.receipts.read(input.policy.executionId); }
-    catch { return this.refuse(input, "receipt-persist-failed", "unknown", "unknown", undefined, "unverified"); }
-    if (existing.state === "missing") return null;
-    const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
-      ? "verified" : "unverified";
-    return this.refuse(input, "execution-already-recorded", "unknown", "unknown", undefined, cleanup);
+    return checkPriorExecution(this.options.receipts, input.policy.executionId, input.permit);
   }
 
   private execute(input: CommandRunInput): Promise<CommandRunResult> {
@@ -131,7 +143,10 @@ export class CommandSandboxClient {
     const evidence: OutcomeEvidence = { requestSent: false, started: false, denialCoverage: "unavailable", stopReason: "exited" };
     const output = { stdout: "", stderr: "", truncated: false };
     const outputBytes = { stdout: 0, stderr: 0 };
+    const outputParts: Record<"stdout" | "stderr", Buffer[]> = { stdout: [], stderr: [] };
+    const streamCapped = { stdout: false, stderr: false };
     let nextSeq = 0;
+    const nativeTruncated = new Set<"stdout" | "stderr">();
     let receiptFailed = false;
     let stopRequested = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -146,6 +161,11 @@ export class CommandSandboxClient {
         clearTimeout(timer); clearTimeout(graceTimer);
         input.signal?.removeEventListener("abort", onAbort);
         try { channel?.terminate(); } catch { /* 辅助进程已经退出 */ }
+        // 原始字节在这里一次性解码：多字节字符跨帧也不会被拆开；编码规则与传统 Shell 通道一致。
+        for (const stream of ["stdout", "stderr"] as const) {
+          const bytes = Buffer.concat(outputParts[stream]);
+          output[stream] = streamCapped[stream] ? decodeTruncatedShellOutputBytes(bytes) : decodeShellOutputBytes(bytes);
+        }
         let outcome = classifyOutcome(evidence);
         const downgrade = (): void => {
           outcome = { ...outcome, kind: "unknown", effect: evidence.requestSent ? "unknown" : outcome.effect, code: "receipt-persist-failed" };
@@ -173,14 +193,13 @@ export class CommandSandboxClient {
       };
       const onAbort = (): void => requestStop("cancelled");
 
-      const append = (stream: "stdout" | "stderr", data: string): void => {
+      const append = (stream: "stdout" | "stderr", data: Buffer): void => {
         const room = maxOutput - outputBytes[stream];
-        if (room <= 0) { output.truncated = true; return; }
-        const size = Buffer.byteLength(data);
-        if (size <= room) { output[stream] += data; outputBytes[stream] += size; return; }
-        output[stream] += Buffer.from(data).subarray(0, room).toString("utf8").replace(/�+$/, "");
-        outputBytes[stream] = maxOutput;
-        output.truncated = true;
+        if (room <= 0) { if (data.length > 0) { output.truncated = true; streamCapped[stream] = true; } return; }
+        const kept = data.length <= room ? data : data.subarray(0, room);
+        outputParts[stream].push(kept);
+        outputBytes[stream] += kept.length;
+        if (kept.length < data.length) { output.truncated = true; streamCapped[stream] = true; }
       };
 
       const handle = (frame: HelperFrame): void => {
@@ -198,6 +217,13 @@ export class CommandSandboxClient {
             if (frame.seq !== nextSeq) throw new ProtocolError("output-sequence-invalid", "output 序号不连续");
             nextSeq += 1;
             append(frame.stream, frame.data);
+            return;
+          case "output-truncated":
+            if (!evidence.started || evidence.exit) throw new ProtocolError("frame-out-of-order", "output-truncated 帧出现在 started 之前或 exit 之后");
+            if (nativeTruncated.has(frame.stream)) throw new ProtocolError("frame-out-of-order", "同一输出流重复的 output-truncated 帧");
+            nativeTruncated.add(frame.stream);
+            streamCapped[frame.stream] = true;
+            output.truncated = true;
             return;
           case "denial":
             evidence.denialCategory = frame.category as DenialCategory;
