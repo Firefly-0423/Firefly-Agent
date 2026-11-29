@@ -18,6 +18,9 @@ describe("shell output decoding", () => {
     { name: "a UTF-8 character cut after two bytes", bytes: Buffer.from("ab中").subarray(0, 4), expected: "ab" },
     { name: "whole UTF-8 text", bytes: Buffer.from("ab中"), expected: "ab中" },
     { name: "CP936 text", bytes: cp936, expected: "中文" },
+    { name: "ASCII text", bytes: Buffer.from("hello"), expected: "hello" },
+    { name: "CP936 text cut at a character boundary", bytes: Buffer.concat([Buffer.from("prefix"), cp936]).subarray(0, 8), expected: "prefix中" },
+    { name: "a trailing byte that is not a UTF-8 lead", bytes: Buffer.concat([Buffer.from("ab"), Buffer.from([0xb0])]), expected: "ab�" },
   ])("truncated output keeps $name without falling back to CP936", ({ bytes, expected }) => {
     expect(decodeTruncatedShellOutputBytes(bytes)).toBe(expected);
   });

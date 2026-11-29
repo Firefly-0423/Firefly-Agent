@@ -13,13 +13,31 @@ export function decodeShellOutputBytes(bytes: Uint8Array): string {
   }
 }
 
+function utf8SequenceLength(lead: number): number {
+  if (lead >= 0xc2 && lead <= 0xdf) return 2;
+  if (lead >= 0xe0 && lead <= 0xef) return 3;
+  if (lead >= 0xf0 && lead <= 0xf4) return 4;
+  return 0;
+}
+
 /**
- * 输出在字节上限处被截断时使用：上限可能落在一个多字节字符中间，
- * 先尝试去掉末尾至多 3 个不完整的 UTF-8 字节，使严格 UTF-8 解码成功，避免误判成 GBK。
+ * 输出在字节上限处被截断时使用：上限可能落在一个多字节字符中间。
+ * 仅当末尾恰好是一个有效但不完整的 UTF-8 序列（起始字节后跟少于其声明数量的有效续字节），
+ * 且其前面的内容能严格按 UTF-8 解码时，才去掉这段不完整字节；
+ * 其他情况（含 GBK 等完整字符）原样交给 decodeShellOutputBytes，不裁剪。
  */
 export function decodeTruncatedShellOutputBytes(bytes: Uint8Array): string {
-  for (let trim = 0; trim <= 3 && trim <= bytes.length; trim += 1) {
-    try { return utf8StrictDecoder.decode(bytes.subarray(0, bytes.length - trim)); } catch { /* 继续裁剪 */ }
+  try { return utf8StrictDecoder.decode(bytes); } catch { /* 检查末尾是否为被截断的 UTF-8 序列 */ }
+  for (let tail = 1; tail <= 3 && tail <= bytes.length; tail += 1) {
+    const start = bytes.length - tail;
+    const needed = utf8SequenceLength(bytes[start]);
+    if (needed <= tail) continue;
+    let continuationsValid = true;
+    for (let index = start + 1; index < bytes.length; index += 1) {
+      if ((bytes[index] & 0xc0) !== 0x80) { continuationsValid = false; break; }
+    }
+    if (!continuationsValid) continue;
+    try { return utf8StrictDecoder.decode(bytes.subarray(0, start)); } catch { break; }
   }
   return decodeShellOutputBytes(bytes);
 }
