@@ -58,6 +58,34 @@ Firefly releases up to and including 1.1.x, and the repository history that hold
 
 Retired design notes identified BiliNote (`https://github.com/JefferyHcool/BiliNote`, recorded there as MIT), moesnow/March7thAssistant (recorded there as GPL-3.0), and SnowLuma as external research or integration references. Removing those obsolete plans does not claim authorship of these projects or grant redistribution rights. The original GameBot research boundary prohibited copying March7thAssistant code, templates, images, configuration and artwork. The SnowLuma proposal did not include its binary and left its distribution license for separate verification. No such implementation or binary is added by this documentation cleanup. These are provenance records, not a new license audit or a claim that a proposed integration is available.
 
+## Microsoft MXC (command sandbox, Windows)
+
+The command sandbox's Windows backend uses [Microsoft MXC](https://github.com/microsoft/mxc) (MIT, `Copyright (c) Microsoft Corporation`) at the pinned commit `28fbad40e17415c3c08eed8a4bbba0aac48725f5`. Firefly builds `mxc_ffi.dll` unmodified from a clean checkout of exactly that commit (`scripts/build/command-sandbox.mjs` fails closed on any other commit, local change or origin) and loads it from its own trusted helper `firefly-command-host.exe`, which is Firefly code. No MXC source is copied into this repository; the Node SDK is not used or shipped. The DLL statically contains the Rust crates in MXC's `src/Cargo.lock` at that commit (104 third-party crates when checked on 2026-11-29: MIT, Apache-2.0, Unicode-3.0 and Unlicense-or-MIT licences only). The full per-crate licence list must be generated and shipped with the installer when the helper is packaged (step 8 of the command-sandbox plan); until then the helper is a developer build and is not distributed. MXC's licence, copied verbatim from `LICENSE.md` at the pin (blob `79656060de00aa4659ad2c276d5be8830664d544`):
+
+```text
+    MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
+```
+
 ## Git for Windows MinGit 2.55.0.3
 
 Simple-git 4 uses `@simple-git/argv-parser@2.0.1`, MIT, Copyright (c) 2025 Steve King. Firefly maintains a narrow Windows null-device compatibility adaptation, documented with exact input/output hashes and its complete license in [vendor/security/argv-parser](https://github.com/Firefly-0423/Firefly-Agent/blob/main/vendor/security/argv-parser/SOURCE.md). This preserves bundled Git's configuration isolation without enabling unsafe configuration paths or inherited pager execution; it is not an upstream release. The package's original identity and license remain unchanged.

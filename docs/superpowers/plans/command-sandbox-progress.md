@@ -1,29 +1,31 @@
 # 命令沙箱施工进度
 
 日期：2026-11-28
-状态：施工中（第 1 步已完成，待审查）
+状态：施工中（第 1 步已完成，第 2 步待审查，第 3 步已实现待审查）
 施工计划：[command-sandbox.md](./command-sandbox.md)
 
 本文是交接入口。每完成一个任务就更新下面各节；换会话或换人时先读这里，再读施工计划。
 
 ## 1. 当前状态
 
-- 分支：`feat/command-sandbox`（基于 `dev/firefly-1.2.0` 的 `e256a508`）
-- 进行到：步骤 1 完成，等待审查；下一步是步骤 2
+- 分支：`feat/command-sandbox`（步骤 1，提交 `a2ce66ca`，PR #159）；步骤 2 在 `feat/command-sandbox-helper`（基于步骤 1）
+- 分支：步骤 3 在 `feat/command-sandbox-mxc`（基于步骤 2 的最新提交）
+- 进行到：步骤 3 已实现（仅开发构建与探针），等待审查；下一步是步骤 4（负责人机器上的原生验收）
 - 工作区：干净（提交后）
 
 ## 2. 已完成项
 
 | 步骤 | 内容 | 提交 | 验证 |
 |---|---|---|---|
-| 1 | 设计文档、计划与进度、`policy.ts` 及表驱动测试、旧版回归基线 | 见分支最新提交 | 见第 4 节 |
+| 1 | 设计文档、计划与进度、`policy.ts` 及表驱动测试、旧版回归基线 | `a2ce66ca` | 见第 4 节 |
+| 2 | 辅助进程协议（`protocol.ts`）、持久收据（`receipts.ts`）、串行客户端（`client.ts`）及测试；仅测试可达，生产 shell 派发未改 | 见分支最新提交 | 见第 4 节 |
+| 3 | Windows 离线 MXC：`windows.ts`、`mxc-host.ts`、辅助程序 `firefly-command-host.rs`、构建脚本、探针脚本、许可记录；开发构建只由探针启动 | 见分支提交（`feat/command-sandbox-mxc`） | 见第 4 节 |
 
 ## 3. 未完成项
 
 | 步骤 | 状态 |
 |---|---|
-| 2 辅助进程协议与持久收据 | 未开始 |
-| 3 Windows 离线 MXC | 未开始（依赖 2） |
+| 3 Windows 离线 MXC | 已实现，待审查（依赖 2） |
 | 4 Windows 原生验收 | 未开始（依赖 3） |
 | 5 域名代理 | 后续版本 |
 | 6 交互式 Shell 接入 | 未开始（依赖 3） |
@@ -37,12 +39,29 @@
 
 | 项 | 最后一次结果 | 日期 |
 |---|---|---|
-| 平台、沙箱、内置工具、分层测试（步骤 1） | 见提交说明与审查报告 | 2026-11-28 |
-| `tsc --noEmit -p tsconfig.main.json` 与 `tsc --noEmit` | 见提交说明与审查报告 | 2026-11-28 |
-| 存储边界检查 | 见提交说明与审查报告 | 2026-11-28 |
-| 真机验证 | 未到该步骤 | — |
+| 步骤 1：全量测试 | 1884 个测试通过，123 个文件 | 2026-11-28 |
+| 步骤 1：`tsc --noEmit -p tsconfig.main.json` 与 `tsc --noEmit` | 通过 | 2026-11-28 |
+| 步骤 1：存储边界检查 | 通过 | 2026-11-28 |
+| 步骤 2：平台、应用、分层测试 | 122 个文件、1720 个测试通过 | 2026-11-28 |
+| 步骤 2：两项 `tsc` 与存储边界检查 | 均通过（存储边界：75 项登记、42 个文件） | 2026-11-28 |
+| 步骤 3：平台、沙箱、内置工具、分层测试 | 见提交说明 | 2026-11-29 |
+| 步骤 3：`cargo test --features command-host --bin firefly-command-host` | 8 个测试通过 | 2026-11-29 |
+| 步骤 3：构建脚本测试 `node --test scripts/build/command-sandbox.test.mjs` | 14 个测试通过 | 2026-11-29 |
+| 步骤 3：开发探针（本机，仅观察） | 能力探测为 base-container、无 DACL 增强；cmd 回显、工作区内写入成功；工作区外读写被拒绝（Access is denied）；取消后工作负载被杀死并确认清理；容器内 ping 失败。不是验收 | 2026-11-29 |
+| 真机验证 | 步骤 4 才做 | — |
 
 ## 5. 偏离计划
 
 - 设计来源中的“无人值守拒绝信号是启用条件”已按负责人 2026-11-28 的决定改为围堵合同：检测尽力而为，不作为门槛（设计文档第 2 节）。
 - 步骤 1 的旧版基线放在现有 `sandbox-exec.test.ts` 与新增的 `run-shell-legacy-plan-baseline.test.ts`，没有改动 `run-shell-tool.ts`（`resolveExecutionPlan` 未导出，通过工具入口间接冻结）。
+- 步骤 2 没有改动 `app/core-bootstrap.ts`：设计要求严格通道只能由测试与探针到达，客户端用注入的 `HelperChannel` 和 `ReceiptStore`，不在启动时注册。
+- 许可（permit）在平台层用调用方传入的 `ExecutionPermit.release()` 表达，因为平台层不能引用 `tooling` 的 `ExecutionCoordinator`；步骤 6 接入时由上层把 `retainUntil` 与它对接。
+- 收据完整性用宿主持有的密钥做 HMAC。密钥的生成、存放与保护目录属于步骤 3，本步骤由调用方传入。
+- 步骤 3 不链接 MXC 的 Rust crate，也不使用 Node SDK（koffi、node-pty）：辅助程序运行时加载同一固定提交构建出的 `mxc_ffi.dll`，避免 `native/Cargo.toml` 依赖被忽略的缓存目录，并把原生加载留在受信任的辅助进程内。设计原文写“构建 Node SDK 与 mxc_ffi.dll”，这里只构建 DLL。
+- MXC 源码缓存在 `native/.cache/mxc/checkout`（忽略，不提交），构建输出在 `native/.cache/mxc/target` 与 `stage`。缺失时从官方仓库克隆；构建前后都核对固定提交、干净、官方 origin 与 LICENSE 的 blob。
+- 本机用已安装的 Rust 1.98.1（`--toolchain stable`）构建通过；MXC 自带 `rust-toolchain.toml` 固定 1.93，CI 或默认构建会让 rustup 取 1.93，未在本机验证。
+- 辅助进程把“只读档位的工作区根”映射为只读授权（策略的 `readOnlyPaths` 本身不含它），`windows.ts` 的 `mapPolicyToMxcFilesystem` 是同一规则的镜像并有测试。
+- 能力判定把任何后端警告视为拒绝（保守）；步骤 4 在真机上决定是否放宽。
+- 辅助进程死亡时容器是否被清理、拒绝信号覆盖（`denialCoverage` 目前恒为 `unavailable`）、签名与清单认证、打包均留给步骤 4 与 8。
+- 清单只证明“与构建时一致”，哈希核对与启动之间存在时间差；打包后的受保护目录与签名属于步骤 8。
+- 收据密钥的生成与存放仍由调用方负责：步骤 2 把它记在步骤 3，但步骤 3 只接受注入的 `ClientReceipts`，没有创建密钥或受保护目录；留给接入步骤（6）。

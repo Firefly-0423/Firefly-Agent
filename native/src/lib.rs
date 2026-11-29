@@ -20,3 +20,6 @@ use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 pub const WM_APP_COMMAND: u32 = WM_APP + 1;
 pub const WM_APP_SHUTDOWN: u32 = WM_APP + 2;
+
+#[cfg(all(windows, feature = "command-host"))]
+pub mod command_scratch;
