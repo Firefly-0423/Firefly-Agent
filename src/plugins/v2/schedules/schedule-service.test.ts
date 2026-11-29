@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { AtomicJsonStore } from "../../../main/base/storage/atomic-json-store";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1802,6 +1802,84 @@ describe("PluginSchedulesService (v2)", () => {
         expect(store2.getWorkspaceAutoRows()[0]).not.toHaveProperty("previousRow");
       },
     );
+
+    it("starts with an unreadable grant file, keeps ordinary schedules working without admitting workspace-auto tasks, and recovers once readable", async () => {
+      const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+      const client = service.forPlugin(PLUGIN);
+      const capability = (grantId: string) => ({ workspaceCanonicalPath: "E:/Workspaces/App", grantId, grantGeneration: 1 });
+      const active = await client.propose(runSpec({ title: "Active workspace task", schedule: { kind: "interval", minutes: 15 } }));
+      service.confirmWorkspaceAutoProposal(active.taskId, undefined, capability("grant-active"));
+      const [activeRow] = store.getWorkspaceAutoRows();
+      const interrupted = await client.propose(runSpec({ title: "Interrupted workspace task", schedule: { kind: "interval", minutes: 20 } }));
+      const original = AtomicJsonStore.prototype.write;
+      let hits = 0;
+      const spy = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+        if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json")) {
+          hits += 1;
+          if (hits === 2) throw new Error("injected Step 4 activation crash");
+        }
+        return original.call(this, value);
+      });
+      try {
+        expect(() => service.confirmWorkspaceAutoProposal(interrupted.taskId, undefined, capability("grant-interrupted"))).toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+
+      const grantFile = join(workdir, "scheduled-tasks-workspace-auto.json");
+      const goodBytes = readFileSync(grantFile, "utf8");
+      writeFileSync(grantFile, "{ not json");
+      writeFileSync(`${grantFile}.bak`, "{ not json either");
+      const reopen = (prefix: string) => {
+        const reopened = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `${prefix}-${idCounter++}`,
+        });
+        reopened.load();
+        const reopenedService = createPluginScheduleService({
+          store: reopened,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `${prefix}-svc-${idCounter++}`,
+          runAgentTask: async () => ({ ok: true, historyId: `${prefix}-run-${idCounter++}`, effectiveToolIds: [] }),
+          resolveTaskRisks: () => [],
+        });
+        return { reopened, reopenedService };
+      };
+
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let broken: ReturnType<typeof reopen>;
+      try {
+        broken = reopen("broken");
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("grant file is unreadable"), expect.any(Error));
+      } finally {
+        warn.mockRestore();
+      }
+
+      // Ordinary plugin schedules keep working.
+      const ordinary = await broken.reopenedService.forPlugin(PLUGIN).propose(runSpec({ title: "Ordinary", schedule: { kind: "interval", minutes: 30 } }));
+      broken.reopenedService.confirmProposal(ordinary.taskId);
+      const ordinaryTask = broken.reopened.getTasks().find((task) => task.title === "Ordinary")!;
+      await expect(broken.reopenedService.runScheduledTask(ordinaryTask, currentNow, false)).resolves.toMatchObject({ ok: true });
+
+      // Workspace-auto tasks are not runnable while the grant file is unreadable, and no recovery write happens.
+      expect(broken.reopened.getTasks().map((task) => task.id)).toEqual([ordinaryTask.id]);
+      const skipped = await broken.reopenedService.runScheduledTask(activeRow.task, currentNow, false);
+      expect(skipped).toMatchObject({ ok: false, error: "task not found" });
+      expect(broken.reopened.getHistory(activeRow.task.id)).toEqual([
+        expect.objectContaining({ id: skipped.historyId, status: "skipped", reason: "task not found" }),
+      ]);
+      expect(readFileSync(grantFile, "utf8")).toBe("{ not json");
+
+      // Once the file is readable again, the next start rolls back the interrupted confirmation.
+      writeFileSync(grantFile, goodBytes);
+      rmSync(`${grantFile}.bak`, { force: true });
+      const healed = reopen("healed");
+      expect(healed.reopened.listStagedWorkspaceAutoTasks()).toEqual([]);
+      expect(healed.reopened.getWorkspaceAutoRows()).toEqual([activeRow]);
+    });
 
     it("persists one-shot executionGeneration, reserves one run before invocation, and keeps production refusal closed", async () => {
       const { store, service, runAgentMock } = setupHarness({ resolveTaskRisks: () => ["shell"] });

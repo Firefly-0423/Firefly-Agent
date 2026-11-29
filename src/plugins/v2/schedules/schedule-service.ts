@@ -1607,7 +1607,21 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
 
   // Reconcile any incomplete workspace-auto confirmation transactions left by a crash at Step 3 or Step 4.
   let reconciledTransactions = false;
-  if (state.pendingTransactions) {
+  // An unreadable grant file must never block host init: skip recovery (pending transactions stay recorded for the
+  // next start) and leave workspace-auto tasks non-runnable, since the store hides them while the file is unreadable.
+  const grantFileReadable = (() => {
+    try {
+      store.listStagedWorkspaceAutoTasks?.();
+      return true;
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === "WORKSPACE_AUTO_STORE_UNAVAILABLE") {
+        console.warn("[plugin-schedules] workspace-auto grant file is unreadable; skipping staged-transaction recovery", cause);
+        return false;
+      }
+      throw cause;
+    }
+  })();
+  if (grantFileReadable && state.pendingTransactions) {
     for (const tx of Object.values(state.pendingTransactions)) {
       const waRow = store.findWorkspaceAutoByTaskId?.(tx.storeTaskId);
       if (waRow && !waRow.staged && waRow.grant.state === "active") {
@@ -1640,7 +1654,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       delete state.pendingTransactions;
     }
   }
-  for (const orphanStaged of store.listStagedWorkspaceAutoTasks?.() ?? []) {
+  for (const orphanStaged of grantFileReadable ? store.listStagedWorkspaceAutoTasks?.() ?? [] : []) {
     if (orphanStaged.transactionId) {
       store.rollbackWorkspaceAutoTask?.(orphanStaged.transactionId);
     }

@@ -7,7 +7,7 @@ import type { PluginPromptMode } from "../../../shared/plugin-host-events";
 import { AtomicJsonStore } from "../../base/storage/atomic-json-store";
 import { computeInitialNextFireAt, normalizeOverdueNextFireAt } from "./schedule-calculator";
 import { cleanToolIds, readConversationMode, readToolScope, validateSchedule } from "./schedule-validation";
-import { createWorkspaceAutoStore } from "./workspace-auto-store";
+import { buildRunReservationKey, createWorkspaceAutoStore } from "./workspace-auto-store";
 import { computeExecutionSpecFingerprint, taskExecutionSpec } from "./execution-spec";
 import type { NewScheduledTaskInput, RunReservationRequest, RunReservationResult, ScheduledTask, ScheduledTaskHistoryEntry, ScheduledTaskPatch, WorkspaceAutoTaskRow } from "../../platform/schedule/schedule-types";
 export { validateSchedule };
@@ -421,15 +421,29 @@ export function createSchedulerStore(ports: StoreDeps) {
     }
     function reserveRun(req: RunReservationRequest): RunReservationResult {
         requireHistory();
-        const result = workspaceAuto.reserveRun({
-            ...req,
-            runId: req.runId ?? ports.id(),
-            reservedAt: ports.now().toISOString(),
-        });
+        const canonicalUtc = new Date(req.appointmentAt).toISOString();
+        let result: RunReservationResult;
+        if (!req.grantId && !waReadable()) {
+            // The unreadable grant file cannot dedupe runs; an ordinary task falls back to its own history rows.
+            const key = buildRunReservationKey(req);
+            const prior = readJournal().find((row) => row.taskId === req.taskId
+                && row.executionGeneration === req.executionGeneration
+                && row.appointmentAt === canonicalUtc
+                && (req.kind === "scheduled" || row.id === req.runId));
+            result = prior
+                ? { reserved: false, existingRunId: prior.id, reservationKey: key }
+                : { reserved: true, runId: req.runId ?? ports.id(), reservationKey: key };
+        }
+        else {
+            result = workspaceAuto.reserveRun({
+                ...req,
+                runId: req.runId ?? ports.id(),
+                reservedAt: ports.now().toISOString(),
+            });
+        }
         if (!result.reserved) {
             return result;
         }
-        const canonicalUtc = new Date(req.appointmentAt).toISOString();
         recordHistory({
             id: result.runId,
             taskId: req.taskId,
@@ -472,7 +486,7 @@ export function createSchedulerStore(ports: StoreDeps) {
         rollbackWorkspaceAutoTask,
         findWorkspaceAutoByTransaction: (txId: string) => workspaceAuto.findRowByTransaction(txId),
         isWorkspaceAutoTask: (taskId: string) => workspaceAuto.hasActiveRow(taskId),
-        findWorkspaceAutoByTaskId: (taskId: string) => workspaceAuto.findRowByTaskId(taskId),
+        findWorkspaceAutoByTaskId: (taskId: string) => (waReadable() ? workspaceAuto.findRowByTaskId(taskId) : undefined),
         listStagedWorkspaceAutoTasks: () => workspaceAuto.getStagedRows(),
         getWorkspaceAutoRows: () => workspaceAuto.getRows(),
         onChange,
