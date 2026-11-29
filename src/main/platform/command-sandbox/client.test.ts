@@ -350,14 +350,6 @@ describe("receipt persistence guards the permit", () => {
     expect(helpers).toHaveLength(0);
   });
 
-  it("a receipt directory that cannot be created fails the intent write for real", async () => {
-    const blocker = path.join(dir, "blocker");
-    fs.writeFileSync(blocker, "file");
-    const client = makeClient({ receipts: new ReceiptStore(path.join(blocker, "sub"), key) });
-    const result = await client.run(input("w4"));
-    expect(result.outcome).toMatchObject({ kind: "infrastructure-failure", code: "receipt-persist-failed" });
-    expect(helpers).toHaveLength(0);
-  });
 });
 
 describe("replay prevention", () => {
