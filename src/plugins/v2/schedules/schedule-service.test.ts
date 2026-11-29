@@ -83,6 +83,13 @@ describe("PluginSchedulesService (v2)", () => {
     );
 
     let engineRef: SchedulerEngine | undefined;
+    const defaultPluginIdentity = (pluginId: string) => ({
+      pluginId,
+      installationId: `install-${pluginId}`,
+      pluginVersion: "1.0.0",
+      authorizationRevision: 1,
+      grantedPermissionsDigest: "c".repeat(64),
+    });
     const service = createPluginScheduleService({
       store,
       stateFile: join(workdir, "plugin-schedules-state.json"),
@@ -96,6 +103,7 @@ describe("PluginSchedulesService (v2)", () => {
       },
       resolveTaskRisks: options?.resolveTaskRisks,
       isPluginRunnable: options?.isPluginRunnable,
+      resolvePluginGrantIdentity: defaultPluginIdentity,
     });
 
     const engine = new SchedulerEngine({
@@ -1667,6 +1675,13 @@ describe("PluginSchedulesService (v2)", () => {
           stateFile: join(workdir, "plugin-schedules-state.json"),
           now: () => currentNow,
           id: () => `svc2-${idCounter++}`,
+          resolvePluginGrantIdentity: (pluginId) => ({
+            pluginId,
+            installationId: `install-${pluginId}`,
+            pluginVersion: "1.0.0",
+            authorizationRevision: 1,
+            grantedPermissionsDigest: "c".repeat(64),
+          }),
         });
 
         // No duplicate rows and no half-enabled workspace-auto task after restart recovery.
@@ -1771,6 +1786,13 @@ describe("PluginSchedulesService (v2)", () => {
           stateFile: join(workdir, "plugin-schedules-state.json"),
           now: () => currentNow,
           id: () => `svc2-${idCounter++}`,
+          resolvePluginGrantIdentity: (pluginId) => ({
+            pluginId,
+            installationId: `install-${pluginId}`,
+            pluginVersion: "1.0.0",
+            authorizationRevision: 1,
+            grantedPermissionsDigest: "c".repeat(64),
+          }),
         });
 
         // The original task and its grant survive; step 1 only paused scheduling until re-confirmation.
@@ -1829,6 +1851,13 @@ describe("PluginSchedulesService (v2)", () => {
           stateFile: join(workdir, "plugin-schedules-state.json"),
           now: () => currentNow,
           id: () => `svc-${idCounter++}`,
+          resolvePluginGrantIdentity: (pluginId) => ({
+            pluginId,
+            installationId: `install-${pluginId}`,
+            pluginVersion: "1.0.0",
+            authorizationRevision: 1,
+            grantedPermissionsDigest: "c".repeat(64),
+          }),
         });
         return { store: reopened, service: reopenedService };
       }

@@ -70,6 +70,13 @@ export type ScheduledRunContext = {
 };
 export type WorkspaceAutoTier = "workspace-auto";
 export type WorkspaceAutoGrantState = "active" | "paused_for_review" | "revoked";
+export type PluginGrantIdentity = {
+  pluginId: string;
+  installationId: string;
+  pluginVersion: string;
+  authorizationRevision: number;
+  grantedPermissionsDigest: string;
+};
 export type WorkspaceAutoGrant = {
   grantId: string;
   generation: number;
@@ -78,6 +85,9 @@ export type WorkspaceAutoGrant = {
   state: WorkspaceAutoGrantState;
   workspaceCanonicalPath: string;
   reviewedExecutionFingerprint: string;
+  pluginId: string;
+  pluginInstallationId: string;
+  grantedPermissionsDigest: string;
   /** Set when a main-side check invalidated the grant; the grant stays revoked until fresh consent. */
   invalidatedReason?: "unattended_grant_invalidated";
 };

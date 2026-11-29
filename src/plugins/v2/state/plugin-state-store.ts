@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { AtomicJsonStore } from "../../../main/base/storage/atomic-json-store";
 import { getStorageContext } from "../../../main/base/storage/storage-context";
@@ -33,6 +34,8 @@ export interface StoredPluginState {
   enabled: boolean;
   grantedPermissions: string[];
   revision: number;
+  /** Unique per-install identity rotated on every install, overwrite, upgrade, and rollback; ignored by 1.2.0 validators. */
+  installationId?: string;
   confirmations: Partial<Record<ConfirmationPermission, number>>;
   modelRateLimit: number;
   origin?: PluginOrigin;
@@ -98,6 +101,7 @@ function isValidStoredPluginState(id: string, value: unknown): value is StoredPl
   if (typeof value.enabled !== "boolean") return false;
   if (!Array.isArray(value.grantedPermissions) || value.grantedPermissions.some((item) => typeof item !== "string" || item.length === 0)) return false;
   if (!isValidRevision(value.revision)) return false;
+  if (value.installationId !== undefined && (typeof value.installationId !== "string" || value.installationId.trim().length === 0)) return false;
   if (!isPlainRecord(value.confirmations)) return false;
   for (const [key, rev] of Object.entries(value.confirmations)) {
     if (!CONFIRMATION_PERMISSIONS.has(key) || !isValidRevision(rev)) return false;
@@ -305,6 +309,7 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
           enabled: nextEnabled,
           grantedPermissions: granted,
           revision: nextRevision,
+          installationId: randomUUID(),
           confirmations: upgraded ? {} : structuredClone(existing?.confirmations ?? {}),
           modelRateLimit: existing?.modelRateLimit ?? DEFAULT_MODEL_RATE_LIMIT,
           ...(input.origin !== undefined
@@ -359,6 +364,7 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
           enabled: snapshot.enabled,
           grantedPermissions,
           revision: nextRevision,
+          installationId: randomUUID(),
           confirmations: restoredConfirmations,
           modelRateLimit: isValidRateLimit(snapshot.modelRateLimit)
             ? snapshot.modelRateLimit
