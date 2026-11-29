@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { AtomicJsonStore } from "../../../main/base/storage/atomic-json-store";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,6 +62,7 @@ describe("PluginSchedulesService (v2)", () => {
     ) => Promise<ScheduledRunResult>;
     notifyApprovalRequired?: (notification: UnattendedApprovalNotification) => void;
     resolveTaskRisks?: (task: ScheduledTask) => ToolRisk[];
+    isPluginRunnable?: (pluginId: string) => boolean;
   }) {
     const store = createSchedulerStore({
       tasksFile: join(workdir, "scheduled-tasks.json"),
@@ -94,6 +95,7 @@ describe("PluginSchedulesService (v2)", () => {
         options?.notifyApprovalRequired?.(note);
       },
       resolveTaskRisks: options?.resolveTaskRisks,
+      isPluginRunnable: options?.isPluginRunnable,
     });
 
     const engine = new SchedulerEngine({
@@ -1437,6 +1439,672 @@ describe("PluginSchedulesService (v2)", () => {
       expect(settled.approval.status).toBe("failed");
       expect(settled.approval.error).toBe("callback boom");
       expect(settled.result.ok).toBe(false);
+    });
+  });
+
+  describe("G57 unified admission sealing", () => {
+    const PLUGIN = "dev.firefly.sealed";
+    const blockedAdmissionCases = [
+      {
+        name: "timer fire with shell risk",
+        mode: "timer" as const,
+        postConfirmRisks: ["shell"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "fireNow (requestedByUser=true) with fs-write risk",
+        mode: "fireNow" as const,
+        postConfirmRisks: ["fs-write"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "fireNow (requestedByUser=true) with input-control risk",
+        mode: "fireNow" as const,
+        postConfirmRisks: ["input-control"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "fireNow (requestedByUser=true) when risk resolver throws (unknown tool fail-closed)",
+        mode: "fireNow" as const,
+        postConfirmRisks: "throw" as const,
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "approveRun when task requires shell risk",
+        mode: "approveRun" as const,
+        postConfirmRisks: ["shell"] as ToolRisk[],
+        expectedReason: "unattended run needs approval (not supported in 1.2.0)",
+      },
+      {
+        name: "timer fire when plugin metadata is missing",
+        mode: "missingMetaTimer" as const,
+        postConfirmRisks: [] as ToolRisk[],
+        expectedReason: "plugin task metadata missing",
+      },
+      {
+        name: "fireNow when plugin host becomes unavailable mid-flight",
+        mode: "hostLostFireNow" as const,
+        postConfirmRisks: [] as ToolRisk[],
+        expectedReason: "plugin not running",
+      },
+    ];
+
+    it.each(blockedAdmissionCases)(
+      "blocks $name without invoking runAgentTask and records skipped history",
+      async ({ mode, postConfirmRisks, expectedReason }) => {
+        let activeRisks: ToolRisk[] | "throw" = [];
+        let runnable = true;
+        const { store, service, engine, runAgentMock } = setupHarness({
+          resolveTaskRisks: () => {
+            if (activeRisks === "throw") throw new Error("unknown tool risk");
+            return activeRisks;
+          },
+          isPluginRunnable: () => runnable,
+        });
+        const client = service.forPlugin(PLUGIN);
+        const proposed = await client.propose(runSpec({ schedule: { kind: "interval", minutes: 10 }, allowedToolIds: ["reader"] }));
+        service.confirmProposal(proposed.taskId);
+        const [task] = store.getTasks();
+
+        if (mode === "approveRun") {
+          const pending = service.suspendUnattendedRun(proposed.taskId, ["shell"]);
+          activeRisks = postConfirmRisks;
+          await expect(service.approveRun(pending.runId)).rejects.toMatchObject({
+            code: "ERR_PERMISSION",
+            reason: "unattended_approval_unsupported",
+          });
+          expect(service.getRunApproval(pending.runId)?.status).toBe("cancelled");
+        } else if (mode === "missingMetaTimer") {
+          const reopenedStore = createSchedulerStore({
+            tasksFile: join(workdir, "scheduled-tasks.json"),
+            historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+            now: () => currentNow,
+            id: () => `reopen-${idCounter++}`,
+          });
+          reopenedStore.load();
+          const bareService = createPluginScheduleService({
+            store: reopenedStore,
+            stateFile: join(workdir, "empty-state.json"),
+            now: () => currentNow,
+            id: () => `bare-${idCounter++}`,
+            runAgentTask: runAgentMock,
+          });
+          await expect(bareService.runScheduledTask(task, currentNow, false)).resolves.toMatchObject({
+            ok: false,
+            error: expectedReason,
+          });
+          const history = reopenedStore.getHistory(task.id);
+          expect(history[0]).toMatchObject({ status: "skipped", reason: expectedReason });
+          expect(runAgentMock).not.toHaveBeenCalled();
+          return;
+        } else if (mode === "hostLostFireNow") {
+          runnable = false;
+          const res = await engine.fireNow(task.id);
+          expect(res).toEqual({ ok: false, reason: expectedReason });
+        } else if (mode === "fireNow") {
+          activeRisks = postConfirmRisks;
+          const res = await engine.fireNow(task.id);
+          expect(res).toEqual({ ok: false, reason: expectedReason });
+        } else {
+          activeRisks = postConfirmRisks;
+          currentNow = new Date("2032-03-10T10:10:00.000Z");
+          await vi.advanceTimersByTimeAsync(10 * 60_000);
+        }
+
+        expect(runAgentMock).not.toHaveBeenCalled();
+        expect(store.getHistory(task.id)).toContainEqual(
+          expect.objectContaining({ status: "skipped", reason: expectedReason }),
+        );
+      },
+    );
+
+    it("preserves safe plugin execution via timer and fireNow, and enforces captured generation on one-shot tasks", async () => {
+      const { store, service, engine, runAgentMock } = setupHarness({
+        resolveTaskRisks: () => [],
+        isPluginRunnable: () => true,
+      });
+      const client = service.forPlugin(PLUGIN);
+
+      const safeRecurring = await client.propose(runSpec({ title: "Safe recurring", schedule: { kind: "interval", minutes: 10 }, allowedToolIds: ["reader"] }));
+      service.confirmProposal(safeRecurring.taskId);
+      const recurringTask = store.getTasks().find((t) => t.title === "Safe recurring")!;
+      expect(await engine.fireNow(recurringTask.id)).toEqual({ ok: true });
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+
+      const oneShot = await client.propose(runSpec({ title: "Safe once", schedule: { kind: "once", at: BASE_TIME.getTime() + 10 * 60_000 } }));
+      service.confirmProposal(oneShot.taskId);
+      const oneShotTask = store.getTasks().find((t) => t.title === "Safe once")!;
+      expect(oneShotTask.executionGeneration).toEqual(expect.any(String));
+
+      // Mismatched captured generation is skipped cleanly even with safe tools.
+      await expect(
+        service.runScheduledTask(oneShotTask, currentNow, false, { capturedExecutionGeneration: "stale-gen", oneShotDispatched: true }),
+      ).resolves.toMatchObject({ ok: false, error: "execution generation mismatch" });
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+
+      runAgentMock.mockClear();
+      // Engine-dispatched one-shot carries captured generation and succeeds even though engine cleared pluginUserEnabled.
+      currentNow = new Date("2032-03-10T10:10:00.000Z");
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(runAgentMock.mock.calls.map(([job]) => job.title).sort()).toEqual(["Safe once", "Safe recurring"]);
+    });
+  });
+
+  describe("G58 persistent workspace-auto grants, crash recovery, and reservations", () => {
+    const PLUGIN = "dev.firefly.wa";
+
+    function failSpecificAtomicWrite(filenameSuffix: string) {
+      const original = AtomicJsonStore.prototype.write;
+      let armed = true;
+      return vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+        if (armed && String((this as unknown as { file: string }).file).endsWith(filenameSuffix)) {
+          armed = false;
+          throw new Error(`injected write failure: ${filenameSuffix}`);
+        }
+        return original.call(this, value);
+      });
+    }
+
+    it.each([1, 2, 3, 4] as const)(
+      "recovers cleanly without duplicates or half-enabled tasks when crash happens at confirmation step %i",
+      async (failStep) => {
+        const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+        const client = service.forPlugin(PLUGIN);
+        // Existing legacy task to exercise the full 4-step migration order (Step 1 disables old row).
+        const created = await client.propose(runSpec({ title: "Legacy task", schedule: { kind: "interval", minutes: 15 } }));
+        service.confirmProposal(created.taskId);
+        const [legacyTask] = store.getTasks();
+        expect(legacyTask.pluginUserEnabled).toBe(true);
+
+        await client.update(created.taskId, {
+          title: "Upgraded workspace task",
+          allowedToolIds: ["read_file", "write_file"],
+          requiredRisks: ["fs-write"],
+        });
+
+        let spy: ReturnType<typeof vi.spyOn> | undefined;
+        try {
+          if (failStep === 1) {
+            spy = failSpecificAtomicWrite("scheduled-tasks.json");
+          } else if (failStep === 2) {
+            spy = failSpecificAtomicWrite("scheduled-tasks-workspace-auto.json");
+          } else if (failStep === 3) {
+            spy = failSpecificAtomicWrite("plugin-schedules-state.json");
+          } else {
+            // Fail the 2nd write to scheduled-tasks-workspace-auto.json (Step 4 activation), letting Step 2 stage succeed.
+            const original = AtomicJsonStore.prototype.write;
+            let hits = 0;
+            spy = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+              if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json")) {
+                hits += 1;
+                if (hits === 2) throw new Error("injected Step 4 activation crash");
+              }
+              return original.call(this, value);
+            });
+          }
+
+          expect(() =>
+            service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+              workspaceCanonicalPath: "E:/Workspaces/App",
+              grantId: "grant-upgrade",
+              grantGeneration: 1,
+            }),
+          ).toThrow();
+        } finally {
+          spy?.mockRestore();
+        }
+
+        // Simulate host restart by re-opening store and schedule service on the same directory.
+        const store2 = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `reopen-${idCounter++}`,
+        });
+        store2.load();
+        const service2 = createPluginScheduleService({
+          store: store2,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `svc2-${idCounter++}`,
+        });
+
+        // No duplicate rows and no half-enabled workspace-auto task after restart recovery.
+        expect(store2.getTasks()).toHaveLength(1);
+        expect(store2.listStagedWorkspaceAutoTasks()).toEqual([]);
+        expect(store2.getWorkspaceAutoRows()).toEqual([]);
+
+        // Production confirmProposal STILL refuses the risky update!
+        expect(() => service2.confirmProposal(created.taskId)).toThrowError(
+          expect.objectContaining({ code: "ERR_PERMISSION", reason: "unattended_approval_unsupported" }),
+        );
+
+        // Retrying workspace-auto confirmation succeeds idempotently with 1 active row & 1 active grant.
+        const record = service2.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-upgrade",
+          grantGeneration: 1,
+        });
+        expect(record.status).toBe("active");
+        expect(store2.getTasks()).toHaveLength(1);
+        expect(store2.getWorkspaceAutoRows()).toEqual([
+          expect.objectContaining({
+            staged: false,
+            task: expect.objectContaining({
+              id: legacyTask.id,
+              pluginUserEnabled: true,
+              allowedToolIds: ["read_file", "write_file"],
+              executionGeneration: expect.any(String),
+            }),
+            grant: expect.objectContaining({
+              grantId: "grant-upgrade",
+              generation: 1,
+              tier: "workspace-auto",
+              state: "active",
+              workspaceCanonicalPath: "E:/Workspaces/App",
+            }),
+          }),
+        ]);
+
+        // Legacy scheduled-tasks.json has no enabled row for this task on downgrade.
+        if (failStep !== 1) {
+          const legacyDisk = JSON.parse(readFileSync(join(workdir, "scheduled-tasks.json"), "utf8")) as {
+            tasks: ScheduledTask[];
+          };
+          expect(legacyDisk.tasks.every((t) => t.pluginUserEnabled === false && t.nextFireAt === null)).toBe(true);
+        }
+      },
+    );
+
+    it.each([3, 4] as const)(
+      "restores the original workspace-auto row and grant when re-confirming an update fails at step %i",
+      async (failStep) => {
+        const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+        const client = service.forPlugin(PLUGIN);
+        const created = await client.propose(runSpec({ title: "Direct workspace task", schedule: { kind: "interval", minutes: 15 } }));
+        service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-original",
+          grantGeneration: 3,
+        });
+        const [original] = store.getWorkspaceAutoRows();
+        expect(original).toMatchObject({ staged: false, grant: { grantId: "grant-original", generation: 3, state: "active" } });
+
+        await client.update(created.taskId, { title: "Changed title", allowedToolIds: ["read_file", "write_file"], requiredRisks: ["fs-write"] });
+
+        let spy: ReturnType<typeof vi.spyOn> | undefined;
+        try {
+          if (failStep === 3) {
+            spy = failSpecificAtomicWrite("plugin-schedules-state.json");
+          } else {
+            // Writes to the grant file during re-confirmation: step 1 row disable, step 2 stage, step 4 activate.
+            const originalWrite = AtomicJsonStore.prototype.write;
+            let hits = 0;
+            spy = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+              if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json")) {
+                hits += 1;
+                if (hits === 3) throw new Error("injected Step 4 activation crash");
+              }
+              return originalWrite.call(this, value);
+            });
+          }
+          expect(() =>
+            service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+              workspaceCanonicalPath: "E:/Workspaces/App",
+              grantId: "grant-update",
+              grantGeneration: 4,
+            }),
+          ).toThrow();
+        } finally {
+          spy?.mockRestore();
+        }
+
+        const store2 = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `reopen-${idCounter++}`,
+        });
+        store2.load();
+        const service2 = createPluginScheduleService({
+          store: store2,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `svc2-${idCounter++}`,
+        });
+
+        // The original task and its grant survive; step 1 only paused scheduling until re-confirmation.
+        expect(store2.listStagedWorkspaceAutoTasks()).toEqual([]);
+        const rows = store2.getWorkspaceAutoRows();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          staged: false,
+          task: { id: original.task.id, title: original.task.title, executionGeneration: original.task.executionGeneration },
+          grant: original.grant,
+        });
+        expect(rows[0]).not.toHaveProperty("previousRow");
+        expect(store2.getTasks().map((task) => task.id)).toEqual([original.task.id]);
+
+        // A retried confirmation succeeds and replaces the row atomically with the new grant.
+        const record = service2.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-update",
+          grantGeneration: 4,
+        });
+        expect(record.status).toBe("active");
+        expect(store2.getWorkspaceAutoRows()).toEqual([
+          expect.objectContaining({
+            staged: false,
+            task: expect.objectContaining({ id: original.task.id, title: "Changed title", pluginUserEnabled: true }),
+            grant: expect.objectContaining({ grantId: "grant-update", generation: 4, state: "active" }),
+          }),
+        ]);
+        expect(store2.getWorkspaceAutoRows()[0]).not.toHaveProperty("previousRow");
+      },
+    );
+
+    describe("recovery of an interrupted workspace-auto update across restarts", () => {
+      const capability = { workspaceCanonicalPath: "E:/Workspaces/App", grantId: "grant-update", grantGeneration: 4 };
+      const OLD_PAYLOAD = { note: "old" };
+      const NEW_PAYLOAD = { note: "new" };
+
+      function readPluginState() {
+        return JSON.parse(readFileSync(join(workdir, "plugin-schedules-state.json"), "utf8")) as {
+          proposals: Record<string, { status: string; kind: string }>;
+          metadata: Record<string, { action: { payload?: unknown }; executionGeneration?: string; transactionId?: string }>;
+          pendingTransactions?: Record<string, unknown>;
+        };
+      }
+
+      function reopen() {
+        const reopened = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `reopen-${idCounter++}`,
+        });
+        reopened.load();
+        const reopenedService = createPluginScheduleService({
+          store: reopened,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `svc-${idCounter++}`,
+        });
+        return { store: reopened, service: reopenedService };
+      }
+
+      async function activeCallbackTaskWithPendingUpdate() {
+        const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+        const client = service.forPlugin(PLUGIN);
+        const created = await client.propose({
+          title: "Callback task",
+          schedule: { kind: "interval", minutes: 15 },
+          action: { type: "callback", payload: OLD_PAYLOAD },
+        });
+        service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
+          workspaceCanonicalPath: "E:/Workspaces/App",
+          grantId: "grant-original",
+          grantGeneration: 3,
+        });
+        const [original] = store.getWorkspaceAutoRows();
+        await client.update(created.taskId, { action: { type: "callback", payload: NEW_PAYLOAD } });
+        return { store, service, taskId: created.taskId, original };
+      }
+
+      it("a rollback whose state save failed is finished by the next restart and the update can be confirmed again", async () => {
+        const { service, taskId, original } = await activeCallbackTaskWithPendingUpdate();
+        const stateBefore = readPluginState();
+        const originalMetadata = stateBefore.metadata[taskId];
+        const proposalStatusBefore = Object.values(stateBefore.proposals).find((p) => p.kind === "update")!.status;
+        expect(proposalStatusBefore).toBe("pending_approval");
+
+        // Step 4 activation fails (writes to the grant file: disable, stage, activate).
+        const realWrite = AtomicJsonStore.prototype.write;
+        let hits = 0;
+        const step4 = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+          if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json") && ++hits === 3) {
+            throw new Error("injected Step 4 activation crash");
+          }
+          return realWrite.call(this, value);
+        });
+        try {
+          expect(() => service.confirmWorkspaceAutoProposal(taskId, undefined, capability)).toThrow();
+        } finally {
+          step4.mockRestore();
+        }
+        expect(readPluginState().pendingTransactions).toBeDefined();
+
+        // First restart: the store rollback restores the old active row, but saving the plugin state fails.
+        const failRecoverySave = failNextPluginStateSave();
+        try {
+          expect(() => reopen()).toThrow();
+        } finally {
+          failRecoverySave.mockRestore();
+        }
+        const afterFailedRecovery = readPluginState();
+        expect(afterFailedRecovery.pendingTransactions).toBeDefined();
+        expect(afterFailedRecovery.metadata[taskId].action.payload).toEqual(NEW_PAYLOAD);
+
+        // Second, clean restart finishes the rollback instead of treating the old active row as a commit.
+        const second = reopen();
+        const finalState = readPluginState();
+        expect(finalState.pendingTransactions).toBeUndefined();
+        expect(finalState.metadata[taskId]).toEqual(originalMetadata);
+        expect(finalState.metadata[taskId].action.payload).toEqual(OLD_PAYLOAD);
+        expect(Object.values(finalState.proposals).find((p) => p.kind === "update")!.status).toBe("pending_approval");
+        expect(second.store.listStagedWorkspaceAutoTasks()).toEqual([]);
+        const rows = second.store.getWorkspaceAutoRows();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].task.executionGeneration).toBe(original.task.executionGeneration);
+        expect(rows[0].grant).toEqual(original.grant);
+
+        const record = second.service.confirmWorkspaceAutoProposal(taskId, undefined, capability);
+        expect(record.status).toBe("active");
+        expect(readPluginState().metadata[taskId].action.payload).toEqual(NEW_PAYLOAD);
+        expect(second.store.getWorkspaceAutoRows()[0].task.executionGeneration).not.toBe(original.task.executionGeneration);
+      });
+
+      it("a committed update whose pending record could not be cleared is recognised as committed on restart and keeps its new metadata", async () => {
+        const { service, taskId, original } = await activeCallbackTaskWithPendingUpdate();
+        // The second state save of a confirmation is the best-effort clearing of the pending record.
+        const realWrite = AtomicJsonStore.prototype.write;
+        let stateWrites = 0;
+        const failClearing = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+          if (String((this as unknown as { file: string }).file).endsWith("plugin-schedules-state.json") && ++stateWrites === 2) {
+            throw new Error("injected clearing save failure");
+          }
+          return realWrite.call(this, value);
+        });
+        try {
+          expect(service.confirmWorkspaceAutoProposal(taskId, undefined, capability).status).toBe("active");
+        } finally {
+          failClearing.mockRestore();
+        }
+        expect(readPluginState().pendingTransactions).toBeDefined();
+
+        const restarted = reopen();
+        const finalState = readPluginState();
+        expect(finalState.pendingTransactions).toBeUndefined();
+        expect(finalState.metadata[taskId].action.payload).toEqual(NEW_PAYLOAD);
+        expect(finalState.metadata[taskId].transactionId).toBeUndefined();
+        expect(Object.values(finalState.proposals).find((p) => p.kind === "update")!.status).toBe("confirmed");
+        const rows = restarted.store.getWorkspaceAutoRows();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].task.executionGeneration).not.toBe(original.task.executionGeneration);
+        expect(rows[0].grant).toMatchObject({ grantId: "grant-update", state: "active" });
+      });
+    });
+
+    it("starts with an unreadable grant file, keeps ordinary schedules working without admitting workspace-auto tasks, and recovers once readable", async () => {
+      const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
+      const client = service.forPlugin(PLUGIN);
+      const capability = (grantId: string) => ({ workspaceCanonicalPath: "E:/Workspaces/App", grantId, grantGeneration: 1 });
+      const active = await client.propose(runSpec({ title: "Active workspace task", schedule: { kind: "interval", minutes: 15 } }));
+      service.confirmWorkspaceAutoProposal(active.taskId, undefined, capability("grant-active"));
+      const [activeRow] = store.getWorkspaceAutoRows();
+      const interrupted = await client.propose(runSpec({ title: "Interrupted workspace task", schedule: { kind: "interval", minutes: 20 } }));
+      const original = AtomicJsonStore.prototype.write;
+      let hits = 0;
+      const spy = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, value: unknown) {
+        if (String((this as unknown as { file: string }).file).endsWith("scheduled-tasks-workspace-auto.json")) {
+          hits += 1;
+          if (hits === 2) throw new Error("injected Step 4 activation crash");
+        }
+        return original.call(this, value);
+      });
+      try {
+        expect(() => service.confirmWorkspaceAutoProposal(interrupted.taskId, undefined, capability("grant-interrupted"))).toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+
+      const grantFile = join(workdir, "scheduled-tasks-workspace-auto.json");
+      const goodBytes = readFileSync(grantFile, "utf8");
+      writeFileSync(grantFile, "{ not json");
+      writeFileSync(`${grantFile}.bak`, "{ not json either");
+      const reopen = (prefix: string) => {
+        const reopened = createSchedulerStore({
+          tasksFile: join(workdir, "scheduled-tasks.json"),
+          historyFile: join(workdir, "scheduled-tasks-history.jsonl"),
+          now: () => currentNow,
+          id: () => `${prefix}-${idCounter++}`,
+        });
+        reopened.load();
+        const reopenedService = createPluginScheduleService({
+          store: reopened,
+          stateFile: join(workdir, "plugin-schedules-state.json"),
+          now: () => currentNow,
+          id: () => `${prefix}-svc-${idCounter++}`,
+          runAgentTask: async () => ({ ok: true, historyId: `${prefix}-run-${idCounter++}`, effectiveToolIds: [] }),
+          resolveTaskRisks: () => [],
+        });
+        return { reopened, reopenedService };
+      };
+
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let broken: ReturnType<typeof reopen>;
+      try {
+        broken = reopen("broken");
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("grant file is unreadable"), expect.any(Error));
+      } finally {
+        warn.mockRestore();
+      }
+
+      // Ordinary plugin schedules keep working.
+      const ordinary = await broken.reopenedService.forPlugin(PLUGIN).propose(runSpec({ title: "Ordinary", schedule: { kind: "interval", minutes: 30 } }));
+      broken.reopenedService.confirmProposal(ordinary.taskId);
+      const ordinaryTask = broken.reopened.getTasks().find((task) => task.title === "Ordinary")!;
+      await expect(broken.reopenedService.runScheduledTask(ordinaryTask, currentNow, false)).resolves.toMatchObject({ ok: true });
+
+      // Workspace-auto tasks are not runnable while the grant file is unreadable, and no recovery write happens.
+      expect(broken.reopened.getTasks().map((task) => task.id)).toEqual([ordinaryTask.id]);
+      const skipped = await broken.reopenedService.runScheduledTask(activeRow.task, currentNow, false);
+      expect(skipped).toMatchObject({ ok: false, error: "task not found" });
+      expect(broken.reopened.getHistory(activeRow.task.id)).toEqual([
+        expect.objectContaining({ id: skipped.historyId, status: "skipped", reason: "task not found" }),
+      ]);
+      expect(readFileSync(grantFile, "utf8")).toBe("{ not json");
+
+      // Once the file is readable again, the next start rolls back the interrupted confirmation.
+      writeFileSync(grantFile, goodBytes);
+      rmSync(`${grantFile}.bak`, { force: true });
+      const healed = reopen("healed");
+      expect(healed.reopened.listStagedWorkspaceAutoTasks()).toEqual([]);
+      expect(healed.reopened.getWorkspaceAutoRows()).toEqual([activeRow]);
+    });
+
+    it("persists one-shot executionGeneration, reserves one run before invocation, and keeps production refusal closed", async () => {
+      const { store, service, runAgentMock } = setupHarness({ resolveTaskRisks: () => ["shell"] });
+      const client = service.forPlugin(PLUGIN);
+      const proposed = await client.propose(runSpec({
+        title: "One-shot workspace",
+        schedule: { kind: "once", at: BASE_TIME.getTime() + 10 * 60_000 },
+        allowedToolIds: ["run_shell"],
+        requiredRisks: ["shell"],
+      }));
+
+      // Production confirmProposal remains refused.
+      expect(() => service.confirmProposal(proposed.taskId)).toThrowError(
+        expect.objectContaining({ code: "ERR_PERMISSION", reason: "unattended_approval_unsupported" }),
+      );
+
+      // Test-injected workspace-auto confirmation creates a non-expiring, unlimited-run row with generation.
+      service.confirmWorkspaceAutoProposal(proposed.taskId, undefined, {
+        workspaceCanonicalPath: "E:/Workspaces/OneShot",
+        grantId: "grant-once",
+        grantGeneration: 1,
+      });
+      const [waRow] = store.getWorkspaceAutoRows();
+      expect(waRow.grant).not.toHaveProperty("expiresAt");
+      expect(waRow.grant).not.toHaveProperty("maxRuns");
+      expect(waRow.task.executionGeneration).toEqual(expect.any(String));
+
+      // Verify run reservation is deduplicated per (task, executionGeneration, scheduled UTC instant),
+      // and respects G57 refusal in production execute path without calling runAgentMock.
+      const appointment = new Date("2032-03-10T10:10:00.000Z");
+      const r1 = store.reserveRun({
+        taskId: waRow.task.id,
+        taskTitle: waRow.task.title,
+        executionGeneration: waRow.task.executionGeneration!,
+        appointmentAt: appointment.toISOString(),
+        kind: "scheduled",
+        effectiveToolIds: waRow.task.allowedToolIds,
+        grantId: waRow.grant.grantId,
+        grantGeneration: waRow.grant.generation,
+      });
+      const r2 = store.reserveRun({
+        taskId: waRow.task.id,
+        taskTitle: waRow.task.title,
+        executionGeneration: waRow.task.executionGeneration!,
+        appointmentAt: appointment.toISOString(),
+        kind: "scheduled",
+        effectiveToolIds: waRow.task.allowedToolIds,
+        grantId: waRow.grant.grantId,
+        grantGeneration: waRow.grant.generation,
+      });
+      expect(r1.reserved).toBe(true);
+      expect(r2).toEqual({ reserved: false, existingRunId: r1.reserved ? r1.runId : "", reservationKey: r1.reservationKey });
+
+      // Advance timer to one-shot fire: production admission still refuses shell risk!
+      currentNow = appointment;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(runAgentMock).not.toHaveBeenCalled();
+    });
+
+    it("prevents duplicate execution for the same scheduled instant and blocks runner on reservation write failure", async () => {
+      const { store, service, runAgentMock } = setupHarness({ resolveTaskRisks: () => [] });
+      const client = service.forPlugin(PLUGIN);
+      const proposed = await client.propose(runSpec({ title: "Reserved safe run", schedule: { kind: "interval", minutes: 30 } }));
+      service.confirmProposal(proposed.taskId);
+      const [task] = store.getTasks();
+      const slot = new Date("2032-03-10T10:30:00.000Z");
+
+      const first = await service.runScheduledTask(task, slot, false);
+      const duplicate = await service.runScheduledTask(task, slot, false);
+      expect(first.ok).toBe(true);
+      const [reservedEntry] = store.getHistory(task.id);
+      expect(reservedEntry).toMatchObject({ status: "running", executionGeneration: expect.any(String) });
+      expect(duplicate).toEqual({
+        ok: false,
+        error: "run already reserved",
+        historyId: reservedEntry.id,
+        effectiveToolIds: [],
+      });
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+
+      const failHistory = failSpecificAtomicWrite("scheduled-tasks-history.jsonl");
+      const spyReserve = vi.spyOn(store, "reserveRun").mockImplementationOnce(() => {
+        throw new Error("SCHEDULER_HISTORY_WRITE_FAILED");
+      });
+      try {
+        await expect(service.runScheduledTask(task, new Date("2032-03-10T11:00:00.000Z"), false)).rejects.toThrow(
+          "SCHEDULER_HISTORY_WRITE_FAILED",
+        );
+      } finally {
+        spyReserve.mockRestore();
+        failHistory.mockRestore();
+      }
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
     });
   });
 });

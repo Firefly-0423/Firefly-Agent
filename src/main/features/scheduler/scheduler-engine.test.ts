@@ -139,3 +139,23 @@ it("refreshes overdue plugin tasks and executes their next future slot", async (
   await vi.advanceTimersByTimeAsync(3600000);
   expect(run).toHaveBeenCalledTimes(1);
 });
+
+it("captures executionGeneration and oneShotDispatched before clearing one-shot enabled state", async () => {
+  const store = memoryStore([plugin({
+    schedule: { kind: "once", runAt: at("06:00").toISOString() },
+    nextFireAt: at("06:00").toISOString(),
+    executionGeneration: "gen-once-1",
+  })]);
+  let now = at("05:59");
+  const run = vi.fn(success);
+  engine({ store, now: () => now, runTask: run, canRunTask: () => true }).start();
+  now = at("06:00");
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(run).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "garden-task", executionGeneration: "gen-once-1" }),
+    at("06:00"),
+    false,
+    { capturedExecutionGeneration: "gen-once-1", oneShotDispatched: true },
+  );
+  expect(store.getTasks()[0].pluginUserEnabled).toBe(false);
+});

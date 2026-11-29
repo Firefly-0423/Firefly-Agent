@@ -1,15 +1,20 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { AtomicJsonStore } from "../../../main/base/storage/atomic-json-store";
+import { computeInitialNextFireAt } from "../../../main/features/scheduler/schedule-calculator";
 import {
   computeExecutionSpecFingerprint,
+  computeReviewedExecutionFingerprint,
   isPluginTaskEffectivelyEnabled,
+  taskExecutionSpec,
 } from "../../../main/features/scheduler/execution-spec";
 import type {
   NewScheduledTaskInput,
+  ScheduledRunContext,
   ScheduledRunResult,
   ScheduledTask,
   ScheduledTaskPatch,
+  WorkspaceAutoTaskRow,
 } from "../../../main/platform/schedule/schedule-types";
 import { validateAndConvertSchedule } from "./cron";
 import { computeProposalRevision } from "./proposal-revision";
@@ -29,10 +34,12 @@ import {
   type ScheduleAction,
   type ScheduleProposal,
   type ScheduleProposalSpec,
+  type ScheduleProposalStatus,
   type TaskRecord,
   type ToolRisk,
   type TriggerEvent,
   type UnattendedApprovalRecord,
+  type WorkspaceAutoCapabilityInput,
 } from "./types";
 
 const ALLOWED_MODES: ReadonlySet<Mode> = new Set<Mode>(["chat", "work", "code"]);
@@ -56,12 +63,25 @@ interface PluginTaskMetadata {
   schedule: Schedule;
   action: ScheduleAction;
   requiredRisks: ToolRisk[];
+  executionGeneration?: string;
+  transactionId?: string;
+}
+
+interface PendingWorkspaceAutoTransaction {
+  transactionId: string;
+  proposalId: string;
+  taskId: string;
+  storeTaskId: string;
+  executionGeneration: string;
+  previousMetadata?: PluginTaskMetadata;
+  previousProposalStatus: ScheduleProposalStatus;
 }
 
 interface PersistedScheduleState {
   proposals: Record<string, ScheduleProposal>;
   metadata: Record<string, PluginTaskMetadata>;
   approvals: Record<string, UnattendedApprovalRecord>;
+  pendingTransactions?: Record<string, PendingWorkspaceAutoTransaction>;
 }
 
 function emptyState(): PersistedScheduleState {
@@ -505,11 +525,39 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       mode: task.mode ?? "work",
     };
 
+    const workspaceAutoRow = store.findWorkspaceAutoByTaskId?.(task.id);
+    const shouldReserveRun = (action.type === "run" || Boolean(workspaceAutoRow)) && typeof store.reserveRun === "function";
+    let effectiveRunId = runId;
+    if (shouldReserveRun && store.reserveRun) {
+      const executionGeneration = task.executionGeneration ?? task.approvalFingerprint ?? "legacy";
+      const reservation = store.reserveRun({
+        taskId: task.id,
+        taskTitle: task.title,
+        executionGeneration,
+        appointmentAt: appointment.toISOString(),
+        kind: requestedByUser ? "manual" : "scheduled",
+        ...(requestedByUser ? { manualInvocationId: runId } : {}),
+        runId,
+        effectiveToolIds: [...task.allowedToolIds],
+        ...(workspaceAutoRow ? { grantId: workspaceAutoRow.grant.grantId, grantGeneration: workspaceAutoRow.grant.generation } : {}),
+        ...(requestedByUser ? { reason: "manual fireNow" } : {}),
+      });
+      if (!reservation.reserved) {
+        return {
+          ok: false,
+          error: "run already reserved",
+          historyId: reservation.existingRunId,
+          effectiveToolIds: [],
+        };
+      }
+      effectiveRunId = reservation.runId;
+    }
+
     if (action.type === "callback") {
       const listeners = Array.from(triggerListeners.get(task.ownerPluginId ?? "") ?? [])
         .filter(listener => !listenerSignals.get(listener)?.aborted);
       if (listeners.length === 0) {
-        return settleCallbackWithoutListener(task, appointment, requestedByUser, runId);
+        return settleCallbackWithoutListener(task, appointment, requestedByUser, effectiveRunId);
       }
       const controller = new AbortController();
       const pluginControllers = activeTriggerControllers.get(task.ownerPluginId ?? "") ?? new Set();
@@ -530,7 +578,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         }
         const finishedAt = clock();
         store.recordHistory({
-          id: runId,
+          id: effectiveRunId,
           taskId: task.id,
           taskTitle: task.title,
           firedAt: startedAt.toISOString(),
@@ -541,14 +589,14 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         });
         return {
           ok: true,
-          historyId: runId,
+          historyId: effectiveRunId,
           effectiveToolIds: [...task.allowedToolIds],
         };
       } catch (failure) {
         const finishedAt = clock();
         const message = failure instanceof Error ? failure.message : String(failure);
         store.recordHistory({
-          id: runId,
+          id: effectiveRunId,
           taskId: task.id,
           taskTitle: task.title,
           firedAt: startedAt.toISOString(),
@@ -561,7 +609,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         return {
           ok: false,
           error: message,
-          historyId: runId,
+          historyId: effectiveRunId,
           effectiveToolIds: [...task.allowedToolIds],
         };
       } finally {
@@ -575,7 +623,12 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     if (!options.runAgentTask) {
       throw new PluginError("ERR_UNAVAILABLE", "No agent run delegate configured for schedule execution");
     }
-    return options.runAgentTask(task, appointment, requestedByUser);
+    return options.runAgentTask(
+      task,
+      appointment,
+      requestedByUser,
+      shouldReserveRun ? { reservedRunId: effectiveRunId } : undefined,
+    );
   }
 
   function refreshEngine(): void {
@@ -913,6 +966,8 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       },
     );
 
+    const executionGeneration = nextId();
+
     if (proposal.kind === "create") {
       const input: NewScheduledTaskInput = {
         title: proposal.spec.title,
@@ -924,6 +979,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         ownerPluginId: proposal.pluginId,
         pluginUserEnabled: true,
         approvalFingerprint: fingerprint,
+        executionGeneration,
         mode,
       };
       const created = store.addTask(input);
@@ -937,6 +993,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         schedule: cloneValue(proposal.spec.schedule),
         action: cloneValue(proposal.spec.action),
         requiredRisks,
+        executionGeneration,
       };
       state.metadata[proposal.taskId] = meta;
       state.proposals[proposal.proposalId] = {
@@ -969,6 +1026,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       allowedToolIds,
       pluginUserEnabled: true,
       approvalFingerprint: fingerprint,
+      executionGeneration,
     };
     const previous: ScheduledTaskPatch = {
       title: existingTask.title,
@@ -978,6 +1036,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       allowedToolIds: existingTask.allowedToolIds,
       pluginUserEnabled: existingTask.pluginUserEnabled,
       approvalFingerprint: existingTask.approvalFingerprint,
+      executionGeneration: existingTask.executionGeneration,
       nextFireAt: existingTask.nextFireAt,
     };
     const updated = store.updateTask(existingTask.id, patch);
@@ -996,6 +1055,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       schedule: cloneValue(proposal.spec.schedule),
       action: cloneValue(proposal.spec.action),
       requiredRisks,
+      executionGeneration,
     };
     state.metadata[proposal.taskId] = meta;
     state.proposals[proposal.proposalId] = {
@@ -1010,6 +1070,160 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       throw failure;
     }
     return toTaskRecordFromStore(updated, meta);
+  }
+
+  /**
+   * 4-step crash-recoverable confirmation for workspace-auto grants:
+   * (1) disable legacy row -> (2) stage new row disabled -> (3) persist metadata & generation ->
+   * (4) atomically enable both row and grant. Not exposed to production confirmProposal in 1.2.x G58.
+   */
+  function confirmWorkspaceAutoProposal(
+    taskId: string,
+    expectedRevision: string | undefined,
+    capability: WorkspaceAutoCapabilityInput,
+  ): TaskRecord {
+    ensureNonEmptyId(taskId, "taskId");
+    ensureNonEmptyId(capability?.workspaceCanonicalPath ?? "", "workspaceCanonicalPath");
+    if (
+      typeof store.stageWorkspaceAutoTask !== "function"
+      || typeof store.activateWorkspaceAutoTask !== "function"
+    ) {
+      throw new PluginError("ERR_UNAVAILABLE", "Workspace-auto store port is not configured");
+    }
+
+    const proposal = findPendingProposalForTask(taskId);
+    if (!proposal) {
+      const latest = findLatestProposalForTask(taskId);
+      if (latest?.status === "rejected") {
+        throw new PluginError("ERR_REJECTED", `Proposal for task "${taskId}" was already rejected`);
+      }
+      throw new PluginError("ERR_INVALID_ARGUMENT", `No pending proposal found for task "${taskId}"`);
+    }
+    const proposalRevision = computeProposalRevision(proposal);
+    if (expectedRevision !== undefined && expectedRevision !== proposalRevision) {
+      throw new PluginError("ERR_UNAVAILABLE", `Proposal for task "${taskId}" changed since it was reviewed`, true);
+    }
+
+    const now = clock();
+    const timestamp = now.toISOString();
+    const { storeSchedule } = validateAndConvertSchedule(proposal.spec.schedule, now, { checkOnceInFuture: true });
+    const { prompt, mode } = buildStorePromptAndMode(proposal.pluginId, proposal.spec.title, proposal.spec.action);
+    const allowedToolIds = normalizeToolIds(proposal.spec.allowedToolIds);
+    const requiredRisks = normalizeRisks(proposal.spec.requiredRisks);
+    const execution = { schedule: storeSchedule, prompt, mode, allowedToolIds };
+    const approvalFingerprint = computeExecutionSpecFingerprint(execution);
+    const reviewedExecutionFingerprint = computeReviewedExecutionFingerprint({
+      ownerPluginId: proposal.pluginId,
+      actionType: proposal.spec.action.type,
+      execution,
+      requiredRisks,
+    });
+    const transactionId = `tx-${createHash("sha256").update(`${proposal.proposalId}:${proposalRevision}`).digest("hex").slice(0, 24)}`;
+    const existingStaged = store.findWorkspaceAutoByTransaction?.(transactionId);
+    const existingTask = proposal.kind === "update" ? findStoreTaskByAnyId(proposal.taskId) : undefined;
+    if (proposal.kind === "update" && (!existingTask || existingTask.ownerPluginId !== proposal.pluginId)) {
+      throw new PluginError("ERR_INVALID_ARGUMENT", `Target task "${proposal.taskId}" no longer exists for update confirmation`);
+    }
+
+    const priorPendingTx = state.pendingTransactions?.[transactionId];
+    const executionGeneration = existingStaged?.task.executionGeneration ?? priorPendingTx?.executionGeneration ?? nextId();
+    const storeTaskId = existingStaged?.task.id ?? existingTask?.id ?? `wa-${proposal.taskId}-${executionGeneration}`;
+
+    // Step 1: disable old row first (no-op if creating or already disabled).
+    if (existingTask && (existingTask.pluginUserEnabled || existingTask.nextFireAt !== null)) {
+      store.updateTask(existingTask.id, { pluginUserEnabled: false, nextFireAt: null });
+    }
+
+    // Step 2: stage new workspace-auto row in disabled state with idempotent transactionId.
+    const stagedRow: WorkspaceAutoTaskRow = {
+      task: {
+        id: storeTaskId,
+        title: proposal.spec.title,
+        prompt,
+        enabled: false,
+        schedule: cloneValue(storeSchedule),
+        nextFireAt: null,
+        toolMode: "allow-list",
+        allowedToolIds,
+        createdAt: existingTask?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        ownerPluginId: proposal.pluginId,
+        pluginUserEnabled: false,
+        mode,
+        approvalFingerprint,
+        executionGeneration,
+      },
+      grant: {
+        grantId: capability.grantId ?? `grant-${nextId()}`,
+        generation: capability.grantGeneration ?? 1,
+        issuedAt: timestamp,
+        tier: "workspace-auto",
+        state: "paused_for_review",
+        workspaceCanonicalPath: capability.workspaceCanonicalPath,
+        reviewedExecutionFingerprint,
+      },
+      staged: true,
+      transactionId,
+    };
+    store.stageWorkspaceAutoTask(stagedRow);
+
+    // Step 3: persist matching metadata and executionGeneration in plugin-schedules-state.json.
+    for (const approval of Object.values(state.approvals)) {
+      if (approval.taskId === proposal.taskId && approval.status === "pending_approval") {
+        approval.status = "cancelled";
+        approval.reason = "task updated";
+        approval.settledAt = timestamp;
+      }
+    }
+    const previousMetadata = state.metadata[proposal.taskId] ? cloneValue(state.metadata[proposal.taskId]) : undefined;
+    const meta: PluginTaskMetadata = {
+      taskId: proposal.taskId,
+      storeTaskId,
+      pluginId: proposal.pluginId,
+      schedule: cloneValue(proposal.spec.schedule),
+      action: cloneValue(proposal.spec.action),
+      requiredRisks,
+      executionGeneration,
+      transactionId,
+    };
+    state.metadata[proposal.taskId] = meta;
+    state.proposals[proposal.proposalId] = {
+      ...proposal,
+      status: "confirmed",
+      updatedAt: timestamp,
+    };
+    state.pendingTransactions = {
+      ...(state.pendingTransactions ?? {}),
+      [transactionId]: {
+        transactionId,
+        proposalId: proposal.proposalId,
+        taskId: proposal.taskId,
+        storeTaskId,
+        executionGeneration,
+        ...(previousMetadata ? { previousMetadata } : {}),
+        previousProposalStatus: proposal.status,
+      },
+    };
+    persistState();
+
+    // Step 4: atomically enable both the new row and the grant together.
+    const nextFireAt = computeInitialNextFireAt(storeSchedule, now)?.toISOString() ?? null;
+    const activated = store.activateWorkspaceAutoTask(storeTaskId, transactionId, nextFireAt);
+    // The transaction is complete; leaving it pending would let a later restart "recover" it against a newer staged row.
+    // Best effort: if this save fails, restart reconciliation sees the active row and clears it.
+    if (state.pendingTransactions?.[transactionId]) {
+      delete state.pendingTransactions[transactionId];
+      if (Object.keys(state.pendingTransactions).length === 0) delete state.pendingTransactions;
+      if (state.metadata[proposal.taskId]?.transactionId === transactionId) {
+        delete state.metadata[proposal.taskId].transactionId;
+      }
+      try {
+        persistState();
+      } catch {
+        // persistState restored the on-disk state, which still carries the pending record.
+      }
+    }
+    return toTaskRecordFromStore(activated.task, meta);
   }
 
   function rejectProposal(taskId: string): ScheduleProposal {
@@ -1040,6 +1254,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     task: ScheduledTask,
     appointment: Date,
     requestedByUser: boolean,
+    context?: ScheduledRunContext,
   ): Promise<ScheduledRunResult> {
     if (runningTasks.has(task.id)) {
       const historyId = `skip-${nextId()}`;
@@ -1048,7 +1263,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     }
     runningTasks.add(task.id);
     try {
-      return await runScheduledTaskOnce(task, appointment, requestedByUser);
+      return await runScheduledTaskOnce(task, appointment, requestedByUser, context);
     } finally {
       runningTasks.delete(task.id);
     }
@@ -1058,6 +1273,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     task: ScheduledTask,
     appointment: Date,
     requestedByUser: boolean,
+    context?: ScheduledRunContext,
   ): Promise<ScheduledRunResult> {
     if (!task.ownerPluginId) {
       if (!options.runAgentTask) {
@@ -1066,14 +1282,59 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       return options.runAgentTask(task, appointment, requestedByUser);
     }
 
-    const meta = findMetadataByAnyId(task.id);
-    const v2TaskId = meta?.taskId ?? task.id;
+    const recordAdmissionSkip = (reason: string): ScheduledRunResult => {
+      const historyId = `skip-${nextId()}`;
+      store.recordHistory({
+        id: historyId,
+        taskId: task.id,
+        taskTitle: task.title,
+        firedAt: appointment.toISOString(),
+        status: "skipped",
+        reason,
+        effectiveToolIds: [],
+      });
+      return { ok: false, error: reason, historyId, effectiveToolIds: [] };
+    };
 
-    if (!requestedByUser && blockingRisksOf(task, meta).length > 0) {
-      return refuseUnattendedRun(task, v2TaskId, appointment);
+    // Reload authoritative record and metadata inside the exclusive slot.
+    const authoritative = store.getTasks().find((entry) => entry.id === task.id);
+    if (!authoritative || authoritative.ownerPluginId !== task.ownerPluginId) {
+      return recordAdmissionSkip("task not found");
     }
 
-    return executeConfirmedAction(v2TaskId, task, meta, appointment, requestedByUser, `run-${nextId()}`);
+    if (options.isPluginRunnable && !options.isPluginRunnable(authoritative.ownerPluginId)) {
+      return recordAdmissionSkip("plugin not running");
+    }
+
+    const currentGeneration = authoritative.executionGeneration ?? authoritative.approvalFingerprint;
+    if (context?.capturedExecutionGeneration !== undefined && currentGeneration !== context.capturedExecutionGeneration) {
+      return recordAdmissionSkip("execution generation mismatch");
+    }
+
+    const isDueOneShot = Boolean(context?.oneShotDispatched && !requestedByUser && authoritative.schedule.kind === "once");
+    if (isDueOneShot) {
+      const hasValidFingerprint = Boolean(
+        authoritative.approvalFingerprint
+          && authoritative.approvalFingerprint === computeExecutionSpecFingerprint(taskExecutionSpec(authoritative)),
+      );
+      if (!hasValidFingerprint) {
+        return recordAdmissionSkip("task is disabled");
+      }
+    } else if (!isPluginTaskEffectivelyEnabled(authoritative)) {
+      return recordAdmissionSkip("task is disabled");
+    }
+
+    const meta = findMetadataByAnyId(authoritative.id);
+    if (!meta || meta.pluginId !== authoritative.ownerPluginId) {
+      return recordAdmissionSkip("plugin task metadata missing");
+    }
+
+    // Enforce the same unattended risk gate on scheduled fires and manual fireNow.
+    if (blockingRisksOf(authoritative, meta).length > 0) {
+      return refuseUnattendedRun(authoritative, meta.taskId, appointment);
+    }
+
+    return executeConfirmedAction(meta.taskId, authoritative, meta, appointment, requestedByUser, `run-${nextId()}`);
   }
 
   function suspendUnattendedRun(
@@ -1150,7 +1411,47 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       throw new PluginError("ERR_UNAVAILABLE", `Task "${record.taskId}" is running; approve again when it finishes`, true);
     }
     const meta = findMetadataByAnyId(record.taskId);
-    if (meta?.action.type === "callback") {
+    if (!meta || meta.pluginId !== task.ownerPluginId) {
+      record.status = "cancelled";
+      record.reason = "plugin task metadata missing";
+      record.settledAt = clock().toISOString();
+      persistState();
+      store.recordHistory({
+        id: `skip-${nextId()}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        firedAt: record.appointmentAt,
+        status: "skipped",
+        reason: "plugin task metadata missing",
+        effectiveToolIds: [],
+      });
+      throw new PluginError(
+        "ERR_CANCELLED",
+        `Plugin task "${record.taskId}" is missing its schedule metadata`,
+      );
+    }
+    if (options.isPluginRunnable && !options.isPluginRunnable(task.ownerPluginId)) {
+      store.recordHistory({
+        id: `skip-${nextId()}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        firedAt: record.appointmentAt,
+        status: "skipped",
+        reason: "plugin not running",
+        effectiveToolIds: [],
+      });
+      throw new PluginError(
+        "ERR_UNAVAILABLE",
+        `Plugin "${task.ownerPluginId}" is not running`,
+        true,
+      );
+    }
+    const blocking = blockingRisksOf(task, meta);
+    if (blocking.length > 0) {
+      refuseUnattendedRun(task, meta.taskId, new Date(record.appointmentAt));
+      throw new UnattendedApprovalUnsupportedError(blocking);
+    }
+    if (meta.action.type === "callback") {
       const listeners = triggerListeners.get(record.pluginId);
       if (!listeners || !Array.from(listeners).some(listener => !listenerSignals.get(listener)?.aborted)) {
         throw new PluginError(
@@ -1304,6 +1605,76 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     };
   }
 
+  // Reconcile any incomplete workspace-auto confirmation transactions left by a crash at Step 3 or Step 4.
+  let reconciledTransactions = false;
+  // An unreadable grant file must never block host init: skip recovery (pending transactions stay recorded for the
+  // next start) and leave workspace-auto tasks non-runnable, since the store hides them while the file is unreadable.
+  const grantFileReadable = (() => {
+    try {
+      store.listStagedWorkspaceAutoTasks?.();
+      return true;
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === "WORKSPACE_AUTO_STORE_UNAVAILABLE") {
+        console.warn("[plugin-schedules] workspace-auto grant file is unreadable; skipping staged-transaction recovery", cause);
+        return false;
+      }
+      throw cause;
+    }
+  })();
+  if (grantFileReadable && state.pendingTransactions) {
+    for (const tx of Object.values(state.pendingTransactions)) {
+      const waRow = store.findWorkspaceAutoByTaskId?.(tx.storeTaskId);
+      // An active row only proves this transaction committed when it carries this transaction's generation; an update
+      // that failed at Step 4 and was already rolled back leaves the OLD active row (previous generation) behind.
+      if (waRow && !waRow.staged && waRow.grant.state === "active"
+        && waRow.task.executionGeneration === tx.executionGeneration) {
+        delete state.pendingTransactions[tx.transactionId];
+        if (state.metadata[tx.taskId]?.transactionId === tx.transactionId) {
+          delete state.metadata[tx.taskId].transactionId;
+        }
+        reconciledTransactions = true;
+        continue;
+      }
+      if (waRow?.staged && waRow.transactionId !== tx.transactionId) {
+        // A newer confirmation owns the staged row; this transaction already finished earlier.
+        delete state.pendingTransactions[tx.transactionId];
+        reconciledTransactions = true;
+        continue;
+      }
+      const currentMeta = state.metadata[tx.taskId];
+      if (currentMeta && currentMeta.transactionId !== tx.transactionId
+        && currentMeta.executionGeneration !== tx.executionGeneration) {
+        // Metadata already belongs to a later confirmation; this stale record must not overwrite it.
+        delete state.pendingTransactions[tx.transactionId];
+        reconciledTransactions = true;
+        continue;
+      }
+      // Idempotent: a no-op when an earlier recovery already restored the previous row.
+      store.rollbackWorkspaceAutoTask?.(tx.transactionId);
+      if (state.proposals[tx.proposalId]) {
+        state.proposals[tx.proposalId].status = tx.previousProposalStatus;
+      }
+      if (tx.previousMetadata) {
+        state.metadata[tx.taskId] = cloneValue(tx.previousMetadata);
+      } else {
+        delete state.metadata[tx.taskId];
+      }
+      delete state.pendingTransactions[tx.transactionId];
+      reconciledTransactions = true;
+    }
+    if (Object.keys(state.pendingTransactions).length === 0) {
+      delete state.pendingTransactions;
+    }
+  }
+  for (const orphanStaged of grantFileReadable ? store.listStagedWorkspaceAutoTasks?.() ?? [] : []) {
+    if (orphanStaged.transactionId) {
+      store.rollbackWorkspaceAutoTask?.(orphanStaged.transactionId);
+    }
+  }
+  if (reconciledTransactions) {
+    persistState();
+  }
+
   // These approvals were persisted before execution, so the previous host may have already produced side effects.
   const interruptedApprovals = Object.values(state.approvals).filter(
     (approval) => approval.status === "approved",
@@ -1324,6 +1695,7 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     listPendingProposals,
     getTaskRecord,
     confirmProposal,
+    confirmWorkspaceAutoProposal,
     rejectProposal,
     runScheduledTask,
     assertTaskCanRunUnattended,

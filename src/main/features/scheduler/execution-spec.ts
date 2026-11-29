@@ -25,6 +25,23 @@ export function computeExecutionSpecFingerprint(execution: PluginScheduledExecut
   return digest.digest("hex");
 }
 
+export function computeReviewedExecutionFingerprint(input: {
+  ownerPluginId: string;
+  actionType: "run" | "callback";
+  execution: PluginScheduledExecutionSpec;
+  requiredRisks: readonly string[];
+}): string {
+  const digest = createHash("sha256");
+  digest.update(JSON.stringify({
+    version: 1,
+    ownerPluginId: input.ownerPluginId,
+    actionType: input.actionType,
+    executionFingerprint: computeExecutionSpecFingerprint(input.execution),
+    requiredRisks: Array.from(new Set(input.requiredRisks)).sort(),
+  }), "utf8");
+  return digest.digest("hex");
+}
+
 export function taskExecutionSpec(job: ScheduledTask): PluginScheduledExecutionSpec {
   return { schedule: job.schedule, prompt: job.prompt, mode: job.mode ?? "work", allowedToolIds: job.allowedToolIds };
 }

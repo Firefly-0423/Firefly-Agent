@@ -1,6 +1,6 @@
 import { isTaskEnabled } from "./execution-spec";
 import { computeNextFireAtAfter, normalizeOverdueNextFireAt } from "./schedule-calculator";
-import type { ScheduledRunResult, ScheduledTask, ScheduledTaskHistoryEntry } from "../../platform/schedule/schedule-types";
+import type { ScheduledRunContext, ScheduledRunResult, ScheduledTask, ScheduledTaskHistoryEntry } from "../../platform/schedule/schedule-types";
 const MAX_WAKE_INTERVAL = 60 * 60 * 1000;
 interface SchedulerStoreLike {
     assertHistoryReady?(): void;
@@ -11,7 +11,7 @@ interface SchedulerStoreLike {
 }
 export interface SchedulerEngineDeps {
     store: SchedulerStoreLike;
-    runTask: (job: ScheduledTask, appointment: Date, requestedByUser: boolean) => Promise<ScheduledRunResult>;
+    runTask: (job: ScheduledTask, appointment: Date, requestedByUser: boolean, context?: ScheduledRunContext) => Promise<ScheduledRunResult>;
     canRunTask?: (job: ScheduledTask) => boolean;
     now?: () => Date;
     id?: () => string;
@@ -77,7 +77,11 @@ export class SchedulerEngine {
             return { ok: false, reason: "plugin not running" };
         if (this.activeJobs.has(job.id))
             return { ok: false, reason: "task already running" };
-        const outcome = await this.executeExclusively(job, this.instant(), true);
+        const runContext: ScheduledRunContext = {
+            capturedExecutionGeneration: job.executionGeneration ?? job.approvalFingerprint,
+            oneShotDispatched: false,
+        };
+        const outcome = await this.executeExclusively(job, this.instant(), true, runContext);
         if (outcome?.ok)
             return { ok: true };
         return { ok: false, reason: outcome?.error ?? "task already running" };
@@ -197,6 +201,10 @@ export class SchedulerEngine {
                     break;
                 repository.assertHistoryReady?.();
                 const appointment = job.nextFireAt ? new Date(job.nextFireAt) : instant;
+                const runContext: ScheduledRunContext = {
+                    capturedExecutionGeneration: job.executionGeneration ?? job.approvalFingerprint,
+                    oneShotDispatched: job.schedule.kind === "once",
+                };
                 const permitted = this.hostAllows(job);
                 const successor = computeNextFireAtAfter(job.schedule, appointment);
                 const upcoming = successor && successor.getTime() <= instant.getTime()
@@ -226,7 +234,7 @@ export class SchedulerEngine {
                     this.appendSkip(job, appointment, "plugin not running");
                 }
                 else {
-                    void this.executeExclusively(job, appointment, false).catch((failure) => this.logSchedulingFailure(failure));
+                    void this.executeExclusively(job, appointment, false, runContext).catch((failure) => this.logSchedulingFailure(failure));
                 }
             }
         }
@@ -237,7 +245,12 @@ export class SchedulerEngine {
             this.rearmWakeup();
         }
     }
-    private async executeExclusively(job: ScheduledTask, appointment: Date, requestedByUser: boolean): Promise<ScheduledRunResult | undefined> {
+    private async executeExclusively(
+        job: ScheduledTask,
+        appointment: Date,
+        requestedByUser: boolean,
+        context?: ScheduledRunContext,
+    ): Promise<ScheduledRunResult | undefined> {
         if (this.activeJobs.has(job.id)) {
             if (!requestedByUser)
                 this.appendSkip(job, appointment, "previous run still active");
@@ -245,7 +258,7 @@ export class SchedulerEngine {
         }
         this.activeJobs.add(job.id);
         try {
-            return await this.services.runTask(job, appointment, requestedByUser);
+            return await this.services.runTask(job, appointment, requestedByUser, context);
         }
         finally {
             this.activeJobs.delete(job.id);
