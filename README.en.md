@@ -50,8 +50,6 @@ This is an unofficial fan project. What we want to build is a companion you woul
   <b>You can see what she remembers. Review it, edit it, or ask her to forget.</b>
 </p>
 
-<!-- More screenshots (Live2D desktop pet, plugin windows, approval prompts) will be added after the 1.2.0 real-machine test. -->
-
 ## What she can do
 
 **Three modes**
@@ -73,7 +71,7 @@ This is an unofficial fan project. What we want to build is a companion you woul
 **Online, and extensible**
 - A built-in browser that you can use yourself or authorize Firefly to operate.
 - Connect several compatible model services and switch between them whenever you like.
-- Local plugins, Skills, MCP tools and scheduled reminders.
+- Local plugins, Skills, MCP tools and scheduled tasks.
 
 ## Download and install
 
@@ -81,24 +79,28 @@ This is an unofficial fan project. What we want to build is a companion you woul
 2. Install and open it, go to Settings, and add at least one model profile with your own model endpoint and key.
 3. Go back to the chat page and say hello.
 
-Version 1.2.0 keeps conversations, settings and logs in a separate `%APPDATA%\Firefly-1.2.0` folder. It never reads, changes or migrates data from 1.1.x. If you only want a look at the interface first, try the [online demo](https://hotarufirefly.online).
+No model service is bundled; you bring your own.
 
-Please read the [disclaimer](./legal/disclaimer.en.md) before use. Notes on external chat channels and the data folder are in the [user guide](./docs/user-guide/index.md) (in Chinese).
+Version 1.2.0 keeps conversations, settings and logs in a separate `%APPDATA%\Firefly-1.2.0` folder. It never reads, changes or migrates data from 1.1.x, and the old folder is left untouched. Later 1.2.x patch releases keep using the same folder. If you only want a look at the interface first, try the [online demo](https://hotarufirefly.online).
+
+Please read the [disclaimer](./legal/disclaimer.en.md) before use. Notes on external chat channels are in the [user guide](./docs/user-guide/index.md) (in Chinese).
 
 ## What's new in 1.2.0 and known limitations
 
 **What's new**
-- A new dark theme: near-black surfaces with an emerald accent, with consistent depth across chat, settings and reminder toasts.
+- A new dark theme in neutral grey-black layers; emerald is used only for actions such as send, confirm and switches.
 - A new plugin system: plugins run in separate processes, with local import, a capability and trust prompt before enabling, per-permission revocation, model rate limits and isolated plugin windows. Legacy 0.x plugins are no longer supported.
-- Scheduled tasks proposed by plugins are enabled only after you confirm them, with time-zone-aware schedules and a "Run now" option.
-- Work and Code runs keep finishing in the background after you switch chats or refresh, you can answer approvals from the reminder toast, and you can add new instructions mid-run with "Send now".
-- Permissions are simplified to three levels: read-only, ask for approval, full access.
+- Scheduled tasks proposed by plugins are enabled only after you confirm them in the scheduled-tasks panel, with time-zone-aware cron schedules and a "Run now" option.
+- Work and Code runs keep finishing in the background after you switch chats or refresh the page, and the task and final reply are recovered afterwards. You can answer approvals from the reminder toast and add new instructions mid-run with "Send now".
+- File access is simplified to three levels: read-only, ask for approval, full access.
+- Streamed answers now appear at an even pace in all three modes, and rate-limit or gateway hiccups are retried automatically with backoff.
 
-Full release notes are on [GitHub Releases](https://github.com/Firefly-0423/Firefly-Agent/releases) and in `CHANGELOG.md` on the release branch.
+Full release notes are in [CHANGELOG.md](./CHANGELOG.md) (bilingual) and on [GitHub Releases](https://github.com/Firefly-0423/Firefly-Agent/releases).
 
 **Known limitations**
 - 1.2.0 has no unattended approval yet. A plugin schedule that would use the command line, write files, or control the keyboard and mouse is refused at confirmation. Tasks of that kind confirmed earlier are skipped when due and their recurring schedule is paused. Unattended approval is planned for 1.2.x.
-- The desktop setup screen for external chat channels also arrives in 1.2.x.
+- The desktop setup screen for external chat channels arrives in 1.2.x.
+- The command sandbox is still in development and is not enabled in 1.2.0; it is planned for 1.2.x.
 
 ## Plugin development
 
@@ -118,7 +120,7 @@ pnpm exec install-electron
 pnpm run dev
 ```
 
-For environment setup, packaging and commit conventions, see the [development guide](./docs/contributing/development.md) (in Chinese) and the [development workflow](./docs/contributing/development-workflow.md). The full documentation index is the [docs directory](./docs/README.md).
+Build the installer with `pnpm run package:win` and run the tests with `pnpm test`. For environment setup and commit conventions, see the [development guide](./docs/contributing/development.md) (in Chinese) and the [development workflow](./docs/contributing/development-workflow.md). The full documentation index is the [docs directory](./docs/README.md).
 
 ## Feedback and links
 
