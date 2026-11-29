@@ -292,6 +292,26 @@ describe("timeout and cancellation", () => {
     expect(permit.released).toBe(1);
   });
 
+  it.each([
+    { name: "an intent left by a crashed run", permitReleased: false, cleanup: "unverified" },
+    { name: "a terminal receipt with verified cleanup", permitReleased: true, cleanup: "verified" },
+  ] as const)("cancelled before launch with $name for the same id: checks the old receipt before returning the permit", async ({ name, permitReleased, cleanup }) => {
+    const policy = makePolicy("x3");
+    store.writeIntent(policy);
+    if (name.startsWith("a terminal")) store.writeTerminal(policy, { kind: "completed", effect: "applied", stopReason: "exited", exitCode: 0, signal: null, cleanup: "verified", denialCoverage: "trusted" });
+    const before = fs.readFileSync(path.join(dir, "x3.json"), "utf8");
+    const controller = new AbortController();
+    controller.abort();
+    const result = await makeClient().run(input("x3", { signal: controller.signal }));
+    expect(result).toEqual({
+      outcome: { kind: "unknown", effect: "unknown", stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code: "execution-already-recorded" },
+      output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased,
+    });
+    expect(permit.released).toBe(permitReleased ? 1 : 0);
+    expect(helpers).toHaveLength(0);
+    expect(fs.readFileSync(path.join(dir, "x3.json"), "utf8")).toBe(before);
+  });
+
   it("an already-aborted signal never launches: nothing spawned, no receipt, permit returned", async () => {
     const controller = new AbortController();
     controller.abort();

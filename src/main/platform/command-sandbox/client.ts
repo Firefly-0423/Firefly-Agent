@@ -72,7 +72,10 @@ export class CommandSandboxClient {
     this.pending += 1;
     const result = this.tail.then(() => {
       if (input.signal?.aborted) {
-        input.permit.release(); // 还没有启动任何东西，许可原样归还。
+        // 本次请求虽未启动，但同一 executionId 的旧执行可能仍在运行：先核对旧回执再决定能否归还许可。
+        const prior = this.checkPriorExecution(input);
+        if (prior) return prior;
+        input.permit.release();
         throw new CommandSandboxQueueError("cancelled-while-queued", "命令在排队时被取消");
       }
       return this.execute(input);
@@ -81,27 +84,34 @@ export class CommandSandboxClient {
     return result;
   }
 
-  private execute(input: CommandRunInput): Promise<CommandRunResult> {
-    const { policy, argv, permit } = input;
-    const { receipts } = this.options;
-    const empty = { stdout: "", stderr: "", truncated: false };
-    const refused = (code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup", cleanup: "verified" | "unverified" = "verified"): CommandRunResult => {
-      const releasable = cleanup === "verified";
-      if (releasable) permit.release();
-      return {
-        outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
-        output: empty, receiptPersisted: false, permitReleased: releasable,
-      };
+  private refuse(input: CommandRunInput, code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup", cleanup: "verified" | "unverified" = "verified"): CommandRunResult {
+    const releasable = cleanup === "verified";
+    if (releasable) input.permit.release();
+    return {
+      outcome: { kind, effect, stopReason: "exited", exitCode: null, signal: null, cleanup, denialCoverage: "unavailable", code, ...(phase ? { phase } : {}) },
+      output: { stdout: "", stderr: "", truncated: false }, receiptPersisted: false, permitReleased: releasable,
     };
-    // 先核对旧执行；本次请求无效也不能证明旧进程已经退出。
+  }
+
+  /** 同一 executionId 已有回执或回执不可读时返回拒绝结果；旧执行状态不明时保留许可。没有旧执行时返回 null。 */
+  private checkPriorExecution(input: CommandRunInput): CommandRunResult | null {
     let existing;
-    try { existing = receipts.read(policy.executionId); }
-    catch { return Promise.resolve(refused("receipt-persist-failed", "unknown", "unknown", undefined, "unverified")); }
-    if (existing.state !== "missing") {
-      const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
-        ? "verified" : "unverified";
-      return Promise.resolve(refused("execution-already-recorded", "unknown", "unknown", undefined, cleanup));
-    }
+    try { existing = this.options.receipts.read(input.policy.executionId); }
+    catch { return this.refuse(input, "receipt-persist-failed", "unknown", "unknown", undefined, "unverified"); }
+    if (existing.state === "missing") return null;
+    const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
+      ? "verified" : "unverified";
+    return this.refuse(input, "execution-already-recorded", "unknown", "unknown", undefined, cleanup);
+  }
+
+  private execute(input: CommandRunInput): Promise<CommandRunResult> {
+    const { policy, argv } = input;
+    const { receipts } = this.options;
+    const refused = (code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup"): CommandRunResult =>
+      this.refuse(input, code, effect, kind, phase);
+    // 先核对旧执行；本次请求无效也不能证明旧进程已经退出。
+    const prior = this.checkPriorExecution(input);
+    if (prior) return Promise.resolve(prior);
     if (policy.version !== COMMAND_SANDBOX_POLICY_VERSION || policy.lane !== "strict" || policy.fallback !== "never"
       || !Array.isArray(argv) || argv.length === 0 || argv.some((entry) => typeof entry !== "string")
       || !Number.isFinite(input.timeoutMs) || input.timeoutMs <= 0) {
