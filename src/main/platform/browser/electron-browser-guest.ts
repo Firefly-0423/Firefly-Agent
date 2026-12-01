@@ -35,6 +35,8 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   const offRouting = registerBrowserGuestRouting(contents, url => !destroying && !contents.isDestroyed() && callbacks.allowsNavigation(url));
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp"); // Control, not a claim of complete cross-protocol egress proof.
+  contents.on("before-mouse-event", (_event, input) => { if (input.type === "mouseDown") callbacks.manualInput?.(); });
+  contents.on("before-input-event", (_event, input) => { if (input.type === "keyDown") callbacks.manualInput?.(); });
   contents.on("will-navigate", (event, legacyUrl) => { if (!callbacks.allowsNavigation(event.url ?? legacyUrl)) event.preventDefault(); });
   contents.on("will-frame-navigate", event => { if (!callbacks.allowsNavigation(event.url)) event.preventDefault(); });
   contents.on("will-redirect", (event, legacyUrl) => { if (!callbacks.allowsNavigation(event.url ?? legacyUrl)) event.preventDefault(); });

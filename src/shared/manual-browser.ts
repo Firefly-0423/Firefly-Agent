@@ -7,10 +7,11 @@ export interface BrowserPageDto { browserId: string; conversationId: string; req
   /** Main-only discovery, bounded and non-authorizing. Navigation contains origin only. */
   blockedResourceHosts?: readonly string[]; blockedNavigationUrl?: string; blockedRequest?: boolean;
   /** Set when an Agent mutation/navigation was rejected in background/stale state and requires a fresh foreground observe. */
+  pausedByUser?: boolean;
   agentBlockedReason?: "observe_required" | null;
 }
 export type BrowserReply<T> = { ok: true; value: T } | { ok: false; code: BrowserErrorCode };
-export type ManualBrowserCommand = { kind: "get" } | { kind: "open"; url: string } | { kind: "navigate"; browserId: string; url: string } | { kind: "history"; browserId: string; action: "back" | "forward" | "reload" } | { kind: "layout"; browserId: string; bounds: BrowserBounds | null } | { kind: "stop"; browserId: string } | { kind: "close"; browserId: string };
+export type ManualBrowserCommand = { kind: "get" } | { kind: "open"; url: string } | { kind: "navigate"; browserId: string; url: string } | { kind: "history"; browserId: string; action: "back" | "forward" | "reload" } | { kind: "layout"; browserId: string; bounds: BrowserBounds | null } | { kind: "stop"; browserId: string } | { kind: "close"; browserId: string } | { kind: "resume-agent"; browserId: string };
 export interface ManualBrowserApi {
   getPermission(): Promise<BrowserReply<BrowserPermissionDto>>;
   requestPermission(scope: BrowserPermissionScope): Promise<BrowserReply<BrowserPermissionDto>>;
