@@ -175,6 +175,7 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
     });
     harness.controller.scheduleService.confirmWorkspaceAutoProposal(created.taskId, undefined, {
       workspaceCanonicalPath: WORKSPACE_PATH,
+      workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
       grantId: opts?.grantId ?? `grant-${pluginId}-1`,
       grantGeneration: 1,
     });
@@ -332,6 +333,8 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
         tier: "workspace-auto",
         state: "active",
         workspaceCanonicalPath: WORKSPACE_PATH,
+        workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+        policyVersion: "workspace-auto-v1",
         reviewedExecutionFingerprint: originalRow.grant.reviewedExecutionFingerprint,
         pluginId: PLUGIN_A,
         pluginInstallationId: v1Snapshot.installationId,
@@ -446,6 +449,7 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
     expect(() =>
       harness.controller.scheduleService.confirmWorkspaceAutoProposal(v2TaskId, undefined, {
         workspaceCanonicalPath: WORKSPACE_PATH,
+        workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
         grantId: "grant-gen-1",
         grantGeneration: 2,
       }),
@@ -453,6 +457,7 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
     expect(() =>
       harness.controller.scheduleService.confirmWorkspaceAutoProposal(v2TaskId, undefined, {
         workspaceCanonicalPath: WORKSPACE_PATH,
+        workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
         grantId: "grant-gen-2",
         grantGeneration: 1,
       }),
@@ -461,6 +466,7 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
     // Full 4-step re-confirmation issues a fresh grantId and strictly higher generation.
     const record = harness.controller.scheduleService.confirmWorkspaceAutoProposal(v2TaskId, undefined, {
       workspaceCanonicalPath: WORKSPACE_PATH,
+      workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
     });
     expect(record.status).toBe("active");
 
@@ -539,6 +545,7 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
     });
     scheduleService.confirmWorkspaceAutoProposal(created.taskId, undefined, {
       workspaceCanonicalPath: WORKSPACE_PATH,
+      workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
       grantId: "grant-lost-notify",
       grantGeneration: 1,
     });

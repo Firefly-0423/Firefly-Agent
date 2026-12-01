@@ -44,6 +44,8 @@ function decodeJob(candidate: unknown): ScheduledTask | null {
         || raw.workspaceGrant !== undefined
         || raw.staged !== undefined
         || raw.workspaceCanonicalPath !== undefined
+        || raw.workspaceRootIdentity !== undefined
+        || raw.policyVersion !== undefined
         || (typeof raw.schemaVersion === "number" && raw.schemaVersion > 1)
     ) {
         return null;

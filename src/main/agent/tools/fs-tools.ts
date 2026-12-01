@@ -160,16 +160,20 @@ toolRegistry.register({
   execute: executeListDir,
 });
 
-function resolveWritePath(rawPath: string, workspaceRoot?: string): string | null {
+function resolveWritePath(rawPath: string, workspaceRoot?: string, strict = false): string | null {
   if (path.isAbsolute(rawPath)) return path.normalize(rawPath);
   const relativeName = path.normalize(rawPath).replace(/\\/g, "/");
   if (relativeName.includes("..")) return null;
+  if (strict && !workspaceRoot) return null;
   const root = path.resolve(workspaceRoot || app.getPath("desktop"));
   const location = path.resolve(root, relativeName), relative = path.relative(root, location);
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? null : location;
 }
 async function executeWriteFile(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
-  const supplied = String(args.path || "").trim(), location = resolveWritePath(supplied, ctx?.resolvedWorkspaceRoot);
+  const supplied = String(args.path || "").trim();
+  const strict = Boolean(ctx?.strictWorkspacePolicy);
+  const effectiveRoot = strict ? ctx?.strictWorkspacePolicy?.rootPath : ctx?.resolvedWorkspaceRoot;
+  const location = resolveWritePath(supplied, effectiveRoot, strict);
   if (!location) throw new ToolExecutionError("E_PATH_NOT_ABSOLUTE", "path 必须是绝对路径，或不含 .. 的相对文件名（相对路径以工作区/桌面为根）", "invalid_arguments");
   const text = typeof args.content === "string" ? args.content : "";
   return withWorkspaceWrite(location, ctx, args.createDirs !== false, lease => lease

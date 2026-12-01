@@ -9,6 +9,7 @@ import type {
   ScheduledTaskHistoryEntry,
   ScheduledTaskPatch,
   WorkspaceAutoTaskRow,
+  WorkspaceRootIdentity,
 } from "../../../main/platform/schedule/schedule-types";
 
 export type Mode = "chat" | "work" | "code";
@@ -135,6 +136,8 @@ export interface PluginSchedulesClient {
  */
 export interface WorkspaceAutoCapabilityInput {
   workspaceCanonicalPath: string;
+  workspaceRootIdentity: WorkspaceRootIdentity;
+  policyVersion?: string;
   grantId?: string;
   grantGeneration?: number;
   /** Test-only fallback identity when `resolvePluginGrantIdentity` is not wired on the service. */

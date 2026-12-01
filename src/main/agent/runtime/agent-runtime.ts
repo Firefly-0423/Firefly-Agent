@@ -94,8 +94,12 @@ export type AgentRunFinishedContext = {
   source: PluginTurnCompletedEvent["source"];
 };
 
+export type SchedulerOptionsContext = {
+  strictWorkspaceAuto?: boolean;
+};
+
 export type AgentRuntime = {
-  buildSchedulerOptions(task: ScheduledTask): Promise<SchedulerRunOptions>;
+  buildSchedulerOptions(task: ScheduledTask, options?: SchedulerOptionsContext): Promise<SchedulerRunOptions>;
   onRunFinished(result: FireflyRunResult, latestUserText: string, context: AgentRunFinishedContext): Promise<{ sticker: string | null }>;
   buildOptions: BuildOptionsFn;
   runSContext(input:MainSRuntimeInput):Promise<MainSRuntimeResult>;
@@ -298,7 +302,8 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       void rawDeps.publishPluginHostEvent("turn:completed", event).catch((failure) => { console.warn("[plugins] 发布对话轮次完成事件失败", failure); });
       return effects;
     },
-    buildSchedulerOptions: async (task) => {
+    buildSchedulerOptions: async (task, options) => {
+      const strict = options?.strictWorkspaceAuto === true;
       const saved = rawDeps.loadModelSettings();
       const modelProfile = getDefaultModelProfile(saved);
       if (rawDeps.defaultMemory && !modelProfile) throw Error("MEMORY_RUN_PROFILE_DENIED");
@@ -307,18 +312,22 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const general = rawDeps.loadGeneralSettings();
       const mode = task.mode ?? "work";
       const history = [{ role: "user" as const, content: task.prompt }];
-      const skills = mode === "chat" ? [] : rawDeps.skillRegistry.getEnabledForMode(mode, general.skillModeOverrides);
-      const v2Context = rawDeps.collectTurnPluginContext
+      const skills = strict || mode === "chat" ? [] : rawDeps.skillRegistry.getEnabledForMode(mode, general.skillModeOverrides);
+      const v2Context = !strict && rawDeps.collectTurnPluginContext
         ? await rawDeps.collectTurnPluginContext({ source: "schedule", mode, sessionId: `scheduler-${task.id}` }).catch(() => "")
         : "";
+      const pluginPromptContext = strict
+        ? ""
+        : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
       const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
-        buildSkillCatalog(skills), await (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(task.prompt, history),
-        await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt }), v2Context].filter(Boolean).join("\n\n---\n\n");
+        strict ? "" : buildSkillCatalog(skills), await (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(task.prompt, history),
+        pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
           explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: configuration.contextWindowTokens },
-        messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0, onToolFinished: toolFinished,
+        messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0,
+        ...(strict ? {} : { onToolFinished: toolFinished }),
       };
     },
   };

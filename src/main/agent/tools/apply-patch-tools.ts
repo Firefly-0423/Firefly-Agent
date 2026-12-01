@@ -6,8 +6,11 @@ import { toolRegistry } from "../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { ToolDiffLine, ToolFileChange } from "../../../shared/chat-types";
 import { buildFullFileDiff, finalizeFileChanges } from "../../tooling/registry/tool-evidence";
+import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { reviewTrackerFor } from "../review/review-tracker-access";
 import { logger, LogTag } from "../../base/logging/logger";
+import { assertWorkspacePathFallback } from "./workspace-boundary";
+import { withWorkspacePatchBatch, type WorkspaceBatchItemSpec, type WorkspaceSnapshot } from "./workspace-handle";
 
 const LOG_PREFIX = "[ApplyPatch]";
 interface UpdateChunkLine { type: "context" | "removal" | "addition"; content: string; }
@@ -15,7 +18,26 @@ interface UpdateChunk { lines: UpdateChunkLine[]; }
 type PatchHunk = { type: "add"; path: string; content: string } | { type: "delete"; path: string } |
   { type: "update"; path: string; movePath?: string; chunks: UpdateChunk[] };
 interface ParseResult { hunks: PatchHunk[]; errors: string[]; }
-interface ApplyResult { success: boolean; applied: string[]; errors: string[]; changes?: ToolFileChange[]; }
+export interface StrictPatchReceipt {
+  index: number;
+  op: "add" | "update" | "delete" | "move";
+  path: string;
+  movePath?: string;
+  status: "committed" | "not_applied" | "unknown" | "uncommitted";
+  errorCode?: string;
+  errorReason?: string;
+}
+interface ApplyResult {
+  success: boolean;
+  applied: string[];
+  errors: string[];
+  changes?: ToolFileChange[];
+  receipts?: StrictPatchReceipt[];
+  errorCode?: string;
+  category?: string;
+  effectState?: "not_applied" | "unknown";
+  retryable?: boolean;
+}
 
 function withinRoot(candidate: string, root: string): boolean {
   return resolveContainedPath(root, candidate) !== null;
@@ -206,16 +228,360 @@ export function applyPatchHunks(hunks: PatchHunk[], workspaceRoot: string, ctx?:
   return { success: problems.length === 0, applied: completed, errors: problems, changes: finalizeFileChanges(evidence) };
 }
 
+function strictResolvePath(root: string, rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  const candidate = path.isAbsolute(trimmed) ? path.normalize(trimmed) : path.resolve(root, trimmed);
+  const rel = path.relative(root, candidate);
+  if (!rel || rel === "." || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  return candidate;
+}
+
+function normalizeTargetKey(absPath: string): string {
+  return path.resolve(absPath).toLowerCase();
+}
+
+function buildStrictSpecs(hunks: PatchHunk[], root: string): { specs?: WorkspaceBatchItemSpec[]; resolvedPaths?: Array<{ src: string; dst?: string }>; error?: ApplyResult } {
+  const specs: WorkspaceBatchItemSpec[] = [];
+  const resolvedPaths: Array<{ src: string; dst?: string }> = [];
+  const seenTargets = new Set<string>();
+  const errors: string[] = [];
+
+  for (const hunk of hunks) {
+    const src = strictResolvePath(root, hunk.path);
+    if (!src) {
+      errors.push(`路径逃逸或非法: ${hunk.path}`);
+      continue;
+    }
+    const srcKey = normalizeTargetKey(src);
+    if (seenTargets.has(srcKey)) {
+      errors.push(`补丁包含重复或重叠目标: ${hunk.path}`);
+      continue;
+    }
+    seenTargets.add(srcKey);
+
+    if (hunk.type === "add") {
+      specs.push({ op: "add", path: src, createParents: true });
+      resolvedPaths.push({ src });
+    } else if (hunk.type === "delete") {
+      specs.push({ op: "delete", path: src });
+      resolvedPaths.push({ src });
+    } else if (hunk.movePath) {
+      const dst = strictResolvePath(root, hunk.movePath);
+      if (!dst) {
+        errors.push(`移动目标路径逃逸或非法: ${hunk.movePath}`);
+        continue;
+      }
+      const dstKey = normalizeTargetKey(dst);
+      if (seenTargets.has(dstKey)) {
+        errors.push(`移动目标与补丁内其他操作重叠: ${hunk.movePath}`);
+        continue;
+      }
+      seenTargets.add(dstKey);
+      specs.push({ op: "move", path: src, destinationPath: dst, createParents: true });
+      resolvedPaths.push({ src, dst });
+    } else {
+      specs.push({ op: "update", path: src });
+      resolvedPaths.push({ src });
+    }
+  }
+
+  if (errors.length > 0) {
+    const isOverlap = errors.some(msg => msg.includes("重叠") || msg.includes("重复"));
+    return {
+      error: {
+        success: false,
+        errorCode: isOverlap ? "E_WORKSPACE_CONFLICT" : "E_WORKSPACE_BOUNDARY",
+        category: "permission_denied",
+        effectState: "not_applied",
+        retryable: false,
+        applied: [],
+        receipts: [],
+        errors,
+      },
+    };
+  }
+  return { specs, resolvedPaths };
+}
+
+export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: string, ctx: ToolContext): Promise<ApplyResult> {
+  const built = buildStrictSpecs(hunks, workspaceRoot);
+  if (built.error) return built.error;
+  const specs = built.specs!;
+  const resolvedPaths = built.resolvedPaths!;
+
+  return withWorkspacePatchBatch(specs, ctx, async (lease) => {
+    if (!lease) {
+      assertWorkspacePathFallback(workspaceRoot, "write", ctx);
+      throw new ToolExecutionError("E_WORKSPACE_PATH_FALLBACK_DENIED", "严格工作区模式禁止回退到路径补丁", "permission_denied", false, "not_applied");
+    }
+
+    // Whole-patch preflight against native before-snapshots before ANY commit.
+    type PlannedOp = {
+      bytes: Buffer | null;
+      change: ToolFileChange;
+      summary: string;
+    };
+    const planned: PlannedOp[] = [];
+    const preflightErrors: string[] = [];
+
+    for (let i = 0; i < hunks.length; i++) {
+      const hunk = hunks[i];
+      const prepared = lease.items[i];
+      if (hunk.type === "add") {
+        if (prepared.before.exists) {
+          preflightErrors.push(`文件已存在，无法新增: ${hunk.path}`);
+          continue;
+        }
+        const rows = hunk.content.split("\n");
+        planned.push({
+          bytes: Buffer.from(hunk.content, "utf8"),
+          summary: `新增文件: ${hunk.path}`,
+          change: { file: hunk.path, kind: "added", insertions: rows.length, deletions: 0, diff: buildFullFileDiff(rows, "add") },
+        });
+      } else if (hunk.type === "delete") {
+        if (!prepared.before.exists || prepared.before.bytes === null) {
+          preflightErrors.push(`文件不存在，无法删除: ${hunk.path}`);
+          continue;
+        }
+        const rows = prepared.before.bytes.toString("utf8").split("\n");
+        planned.push({
+          bytes: null,
+          summary: `删除文件: ${hunk.path}`,
+          change: { file: hunk.path, kind: "deleted", insertions: 0, deletions: rows.length, diff: buildFullFileDiff(rows, "remove") },
+        });
+      } else {
+        if (!prepared.before.exists || prepared.before.bytes === null) {
+          preflightErrors.push(`文件不存在，无法更新: ${hunk.path}`);
+          continue;
+        }
+        const original = prepared.before.bytes.toString("utf8");
+        const newline = original.includes("\r\n") ? "\r\n" : "\n";
+        let rows = original.split(/\r?\n/), position = 0, added = 0, removed = 0, failed = false;
+        const diff: ToolDiffLine[] = [];
+        for (let chunkIdx = 0; chunkIdx < hunk.chunks.length; chunkIdx++) {
+          const block = hunk.chunks[chunkIdx];
+          const modified = spliceBlock(rows, block, position);
+          if (modified.error) {
+            preflightErrors.push(`${hunk.path}: 第 ${chunkIdx + 1} 个编辑块未找到匹配的上下文`);
+            failed = true;
+            break;
+          }
+          rows = modified.lines;
+          position = modified.nextSearch;
+          for (const row of block.lines) {
+            if (row.type === "addition") { diff.push({ type: "add", text: row.content }); added++; }
+            else if (row.type === "removal") { diff.push({ type: "remove", text: row.content }); removed++; }
+            else diff.push({ type: "context", text: row.content });
+          }
+        }
+        if (failed) continue;
+        const nextBytes = Buffer.from(rows.join(newline), "utf8");
+        if (hunk.movePath) {
+          planned.push({
+            bytes: nextBytes,
+            summary: `更新并移动: ${hunk.path} → ${hunk.movePath}`,
+            change: { file: hunk.movePath, kind: "renamed", insertions: added, deletions: removed, diff },
+          });
+        } else {
+          planned.push({
+            bytes: nextBytes,
+            summary: `更新文件: ${hunk.path}`,
+            change: { file: hunk.path, kind: "modified", insertions: added, deletions: removed, diff },
+          });
+        }
+      }
+    }
+
+    if (preflightErrors.length > 0) {
+      return {
+        success: false,
+        errorCode: "E_PATCH_PREFLIGHT_FAILED",
+        category: "semantic_failure",
+        effectState: "not_applied",
+        retryable: false,
+        applied: [],
+        receipts: hunks.map((hunk, index) => ({
+          index,
+          op: specs[index].op,
+          path: hunk.path,
+          ...(hunk.type === "update" && hunk.movePath ? { movePath: hunk.movePath } : {}),
+          status: "uncommitted" as const,
+        })),
+        errors: preflightErrors,
+      };
+    }
+
+    const beforeMap = new Map<string, WorkspaceSnapshot>();
+    const afterMap = new Map<string, WorkspaceSnapshot | undefined>();
+    const allTargets: string[] = [];
+    for (let i = 0; i < hunks.length; i++) {
+      const { src, dst } = resolvedPaths[i];
+      const prepared = lease.items[i];
+      const srcKey = path.resolve(src);
+      allTargets.push(srcKey);
+      beforeMap.set(srcKey, prepared.before);
+      afterMap.set(srcKey, prepared.before);
+      if (dst) {
+        const dstKey = path.resolve(dst);
+        allTargets.push(dstKey);
+        const absentDest: WorkspaceSnapshot = Object.freeze({
+          exists: false, kind: "missing", size: 0, identity: null,
+          canonicalPath: prepared.destinationCanonicalPath ?? dstKey, bytes: null,
+        });
+        beforeMap.set(dstKey, absentDest);
+        afterMap.set(dstKey, absentDest);
+      }
+    }
+
+    const batch = beginWriteBatch(ctx, allTargets, {
+      before: (file) => beforeMap.get(path.resolve(file)),
+      after: (file) => afterMap.get(path.resolve(file)),
+    });
+    const review = ctx.runId ? reviewTrackerFor() : undefined;
+    if (review && ctx.runId) {
+      for (let i = 0; i < hunks.length; i++) {
+        const hunk = hunks[i];
+        const { src, dst } = resolvedPaths[i];
+        review.captureBefore(ctx.runId, src, hunk.path, lease.items[i].before, ctx);
+        if (dst && hunk.type === "update" && hunk.movePath) {
+          review.recordRename(ctx.runId, src, dst, hunk.path, hunk.movePath);
+        }
+      }
+    }
+
+    const completed: string[] = [];
+    const evidence: ToolFileChange[] = [];
+    const receipts: StrictPatchReceipt[] = [];
+    const errors: string[] = [];
+
+    const appendUncommitted = (fromIndex: number) => {
+      for (let j = fromIndex; j < hunks.length; j++) {
+        const remaining = hunks[j];
+        receipts.push({
+          index: j,
+          op: specs[j].op,
+          path: remaining.path,
+          ...(remaining.type === "update" && remaining.movePath ? { movePath: remaining.movePath } : {}),
+          status: "uncommitted",
+        });
+      }
+    };
+
+    for (let i = 0; i < hunks.length; i++) {
+      const hunk = hunks[i];
+      const op = specs[i].op;
+      const { src, dst } = resolvedPaths[i];
+      const itemPaths = dst ? [src, dst] : [src];
+      const plan = planned[i];
+
+      try {
+        let failedReceipt: { status: "not_applied" | "unknown"; code: string; reason: string } | undefined;
+        await batch.run(itemPaths, async () => {
+          for (const targetFile of itemPaths) {
+            afterMap.set(path.resolve(targetFile), undefined);
+            if (review && ctx.runId) review.recordHandleAfter(ctx.runId, targetFile);
+          }
+          const receipt = await lease.commitItem(i, plan.bytes);
+          if (receipt.status === "committed") {
+            if (dst) {
+              afterMap.set(path.resolve(src), Object.freeze({
+                exists: false, kind: "missing", size: 0, identity: null,
+                canonicalPath: lease.items[i].before.canonicalPath, bytes: null,
+              }));
+              afterMap.set(path.resolve(dst), receipt.after ?? undefined);
+            } else {
+              afterMap.set(path.resolve(src), receipt.after ?? undefined);
+            }
+            return;
+          }
+          if (receipt.status === "not-applied") {
+            afterMap.set(path.resolve(src), receipt.after ?? beforeMap.get(path.resolve(src)));
+            if (dst) afterMap.set(path.resolve(dst), beforeMap.get(path.resolve(dst)));
+          }
+          failedReceipt = {
+            status: receipt.status === "unknown" ? "unknown" : "not_applied",
+            code: receipt.status === "unknown" ? "E_WORKSPACE_UNKNOWN_EFFECTS" : (receipt.error?.code ?? "E_WORKSPACE_IO"),
+            reason: receipt.error?.reason ?? "io",
+          };
+          throw new ToolExecutionError(
+            failedReceipt.code,
+            `${hunk.path}: 补丁提交失败 (${failedReceipt.reason})`,
+            failedReceipt.status === "unknown" ? "partial_failure" : "permission_denied",
+            false,
+            failedReceipt.status === "unknown" ? "unknown" : "not_applied",
+          );
+        });
+
+        completed.push(plan.summary);
+        evidence.push(plan.change);
+        receipts.push({
+          index: i,
+          op,
+          path: hunk.path,
+          ...(hunk.type === "update" && hunk.movePath ? { movePath: hunk.movePath } : {}),
+          status: "committed",
+        });
+      } catch (failure) {
+        const isToolErr = failure instanceof ToolExecutionError;
+        const code = isToolErr ? failure.code : "E_WORKSPACE_IO";
+        const reason = typeof (failure as { reason?: unknown })?.reason === "string"
+          ? String((failure as { reason: string }).reason) : undefined;
+        const itemStatus: "not_applied" | "unknown" = isToolErr && failure.effectState === "unknown" ? "unknown" : "not_applied";
+        receipts.push({
+          index: i,
+          op,
+          path: hunk.path,
+          ...(hunk.type === "update" && hunk.movePath ? { movePath: hunk.movePath } : {}),
+          status: itemStatus,
+          errorCode: code,
+          ...(reason ? { errorReason: reason } : {}),
+        });
+        errors.push(`${hunk.path}: ${failure instanceof Error ? failure.message : String(failure)}`);
+        appendUncommitted(i + 1);
+        const hasEffectsOrUnknown = itemStatus === "unknown" || completed.length > 0;
+        return {
+          success: false,
+          errorCode: itemStatus === "unknown" ? "E_WORKSPACE_UNKNOWN_EFFECTS" : code,
+          category: hasEffectsOrUnknown ? "partial_failure" : (isToolErr ? failure.category : "permission_denied"),
+          effectState: hasEffectsOrUnknown ? "unknown" : "not_applied",
+          retryable: false,
+          applied: completed,
+          receipts,
+          errors,
+          changes: finalizeFileChanges(evidence),
+        };
+      }
+    }
+
+    return {
+      success: true,
+      applied: completed,
+      receipts,
+      errors: [],
+      changes: finalizeFileChanges(evidence),
+    };
+  });
+}
+
 async function executeApplyPatch(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
   const input = String(args.patch || "").trim();
   if (!input) return JSON.stringify({ success: false, applied: [], errors: ["patch 参数不能为空"] });
-  const root = ctx?.resolvedWorkspaceRoot;
-  if (!root) return JSON.stringify({ success: false, applied: [], errors: ["未绑定工作区，无法执行文件编辑"] });
+  const strict = ctx?.strictWorkspacePolicy;
+  const root = strict ? strict.rootPath : ctx?.resolvedWorkspaceRoot;
+  if (!root) {
+    if (strict) {
+      throw new ToolExecutionError("E_WORKSPACE_BOUNDARY", "严格工作区缺少授权根目录", "permission_denied", false, "not_applied");
+    }
+    return JSON.stringify({ success: false, applied: [], errors: ["未绑定工作区，无法执行文件编辑"] });
+  }
   const parsed = parsePatch(input);
   if (parsed.errors.length) return JSON.stringify({ success: false, applied: [], errors: parsed.errors });
   if (!parsed.hunks.length) return JSON.stringify({ success: false, applied: [], errors: ["patch 不包含任何操作"] });
   logger.info(LogTag.BuiltinTools, `解析到 ${parsed.hunks.length} 个 hunk`);
-  const response = applyPatchHunks(parsed.hunks, root, ctx);
+  const response = strict
+    ? await applyStrictPatchHunks(parsed.hunks, root, ctx)
+    : applyPatchHunks(parsed.hunks, root, ctx);
   if (response.success) logger.info(LogTag.BuiltinTools, `成功: ${response.applied.length} 个操作`);
   else console.warn(LOG_PREFIX, `失败: ${response.errors.length} 个错误`);
   return JSON.stringify(response);

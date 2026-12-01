@@ -49,7 +49,7 @@ export function createSchedulerSubsystem(services: SchedulerSubsystemDeps): Sche
   const repository = services.store ?? getSchedulerStore();
   const executor = createSchedulerRunner({
     memoryHost: services.memoryHost,
-    buildOptions: (job) => services.agentRuntime.buildSchedulerOptions(job),
+    buildOptions: (job, options) => services.agentRuntime.buildSchedulerOptions(job, options),
     getChatWebContents: () => {
       const chat = services.getReactChatWindow();
       return chat && !chat.isDestroyed() ? chat.webContents : null;

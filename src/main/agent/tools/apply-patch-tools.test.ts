@@ -4,8 +4,9 @@ import { join, dirname, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execution-coordinator";
-import { parsePatch, applyPatchHunks } from "./apply-patch-tools";
-import type { ToolContext } from "../../tooling/registry/tool-context";
+import { parsePatch, applyPatchHunks, applyStrictPatchHunks } from "./apply-patch-tools";
+import type { StrictWorkspacePolicy, ToolContext } from "../../tooling/registry/tool-context";
+import * as workspaceHandle from "./workspace-handle";
 
 const fault = vi.hoisted(() => ({ target: "", redirectFrom: "", redirectTo: "", collideOnCopy: false }));
 vi.mock("fs", async original => {
@@ -298,5 +299,182 @@ describe("trusted patch claims and actual write evidence", () => {
     expect(writes.find(record => record.path === alias)).toMatchObject({ state: "applied", after: { version: "absent" } });
     expect(writes.find(record => record.path === real)).toMatchObject({ state: "applied", after: { version: "present", sha256: createHash("sha256").update("current observation\n").digest("hex") } });
     expect(writes.every(record => record.canonicalPath === real)).toBe(true);
+  });
+});
+
+describe("strict workspace-auto handle-backed apply_patch (G61)", () => {
+  const ROOT_ID = { deviceId: "1".repeat(32), fileId: "2".repeat(32) };
+  const snap = (exists: boolean, canonicalPath: string, text?: string): workspaceHandle.WorkspaceSnapshot => Object.freeze(
+    exists
+      ? { exists: true, kind: "file" as const, size: Buffer.byteLength(text ?? "", "utf8"), identity: { deviceId: "1".repeat(32), fileId: "3".repeat(32) }, canonicalPath, bytes: Buffer.from(text ?? "", "utf8") }
+      : { exists: false, kind: "missing" as const, size: 0, identity: null, canonicalPath, bytes: null },
+  );
+  function strictCtx(overrides: Partial<StrictWorkspacePolicy> = {}): ToolContext {
+    return {
+      userQuery: "strict-patch",
+      resolvedWorkspaceRoot: root,
+      fileAccessLevel: "per-action",
+      permissionMode: "normal",
+      strictWorkspacePolicy: {
+        taskId: "wa-1",
+        runId: "run-patch-1",
+        grantId: "grant-1",
+        grantGeneration: 1,
+        rootPath: root,
+        rootIdentity: ROOT_ID,
+        policyVersion: "workspace-auto-v1",
+        allowedToolIds: new Set(["read_file", "write_file", "apply_patch"]),
+        allowReplay: false,
+        isGrantActive: () => true,
+        ...overrides,
+      },
+    };
+  }
+
+  it("applies add, update, delete, and move through native batch lease with ordered receipts and zero path fallback", async () => {
+    const patch = envelope([
+      "*** Add File: created.txt",
+      "+hello world",
+      "*** Update File: edited.txt",
+      "@@",
+      "-old line",
+      "+new line",
+      "*** Delete File: removed.txt",
+      "*** Update File: src.txt",
+      "*** Move to: moved/dst.txt",
+      "@@",
+      "-before",
+      "+after",
+    ]);
+    const hunks = parsePatch(patch).hunks;
+    const commits: Array<{ index: number; bytes: string | null }> = [];
+    const spy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (specs, _ctx, run) => {
+      const prepared: workspaceHandle.WorkspacePreparedBatchItem[] = [
+        { index: 0, op: "add", before: snap(false, specs[0].path), destinationCanonicalPath: null },
+        { index: 1, op: "update", before: snap(true, specs[1].path, "old line\n"), destinationCanonicalPath: null },
+        { index: 2, op: "delete", before: snap(true, specs[2].path, "bye"), destinationCanonicalPath: null },
+        { index: 3, op: "move", before: snap(true, specs[3].path, "before\r\n"), destinationCanonicalPath: (specs[3] as { destinationPath: string }).destinationPath },
+      ];
+      return run({
+        items: prepared,
+        async commitItem(index, bytes) {
+          commits.push({ index, bytes: bytes ? bytes.toString("utf8") : null });
+          const item = prepared[index];
+          const after = item.op === "delete"
+            ? snap(false, item.before.canonicalPath!)
+            : snap(true, item.destinationCanonicalPath ?? item.before.canonicalPath!, bytes?.toString("utf8") ?? "");
+          return { index, op: item.op, status: "committed", before: item.before, after, error: null };
+        },
+      });
+    });
+    try {
+      const result = await applyStrictPatchHunks(hunks, root, strictCtx());
+      expect(result.success).toBe(true);
+      expect(result.errors).toEqual([]);
+      expect(result.applied).toEqual([
+        "新增文件: created.txt",
+        "更新文件: edited.txt",
+        "删除文件: removed.txt",
+        "更新并移动: src.txt → moved/dst.txt",
+      ]);
+      expect(result.receipts).toEqual([
+        { index: 0, op: "add", path: "created.txt", status: "committed" },
+        { index: 1, op: "update", path: "edited.txt", status: "committed" },
+        { index: 2, op: "delete", path: "removed.txt", status: "committed" },
+        { index: 3, op: "move", path: "src.txt", movePath: "moved/dst.txt", status: "committed" },
+      ]);
+      expect(commits).toEqual([
+        { index: 0, bytes: "hello world" },
+        { index: 1, bytes: "new line\n" },
+        { index: 2, bytes: null },
+        { index: 3, bytes: "after\r\n" },
+      ]);
+      // Zero path fallback writes occurred on disk.
+      expect(fs.existsSync(join(root, "created.txt"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("rejects overlapping targets and unmatched last-hunk context before any commit", async () => {
+    const overlap = parsePatch(envelope(["*** Add File: dup.txt", "+a", "*** Add File: dup.txt", "+b"])).hunks;
+    const overlapResult = await applyStrictPatchHunks(overlap, root, strictCtx());
+    expect(overlapResult).toMatchObject({
+      success: false,
+      errorCode: "E_WORKSPACE_CONFLICT",
+      effectState: "not_applied",
+      retryable: false,
+      applied: [],
+    });
+
+    const commitSpy = vi.fn();
+    const spy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (specs, _ctx, run) => {
+      const prepared: workspaceHandle.WorkspacePreparedBatchItem[] = [
+        { index: 0, op: "add", before: snap(false, specs[0].path), destinationCanonicalPath: null },
+        { index: 1, op: "update", before: snap(true, specs[1].path, "actual content"), destinationCanonicalPath: null },
+      ];
+      return run({ items: prepared, commitItem: commitSpy });
+    });
+    try {
+      const mismatch = parsePatch(envelope(["*** Add File: a.txt", "+ok", "*** Update File: b.txt", "@@", "-missing", "+new"])).hunks;
+      const result = await applyStrictPatchHunks(mismatch, root, strictCtx());
+      expect(result).toMatchObject({
+        success: false,
+        errorCode: "E_PATCH_PREFLIGHT_FAILED",
+        effectState: "not_applied",
+        retryable: false,
+        applied: [],
+      });
+      expect(result.receipts).toEqual([
+        { index: 0, op: "add", path: "a.txt", status: "uncommitted" },
+        { index: 1, op: "update", path: "b.txt", status: "uncommitted" },
+      ]);
+      expect(commitSpy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("stops on first commit failure, records confirmed + unknown + uncommitted receipts, and disables replay", async () => {
+    const hunks = parsePatch(envelope([
+      "*** Add File: first.txt",
+      "+one",
+      "*** Add File: second.txt",
+      "+two",
+      "*** Add File: third.txt",
+      "+three",
+    ])).hunks;
+    const commitCalls: number[] = [];
+    const spy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (specs, _ctx, run) => {
+      const prepared: workspaceHandle.WorkspacePreparedBatchItem[] = specs.map((s, index) => ({
+        index, op: "add", before: snap(false, s.path), destinationCanonicalPath: null,
+      }));
+      return run({
+        items: prepared,
+        async commitItem(index, bytes) {
+          commitCalls.push(index);
+          if (index === 0) {
+            return { index: 0, op: "add", status: "committed", before: prepared[0].before, after: snap(true, prepared[0].before.canonicalPath!, bytes?.toString("utf8")), error: null };
+          }
+          throw new workspaceHandle.WorkspaceError("timeout", true);
+        },
+      });
+    });
+    try {
+      const result = await applyStrictPatchHunks(hunks, root, strictCtx());
+      expect(result.success).toBe(false);
+      expect(result.errorCode).toBe("E_WORKSPACE_UNKNOWN_EFFECTS");
+      expect(result.effectState).toBe("unknown");
+      expect(result.retryable).toBe(false);
+      expect(result.applied).toEqual(["新增文件: first.txt"]);
+      expect(result.receipts).toEqual([
+        { index: 0, op: "add", path: "first.txt", status: "committed" },
+        { index: 1, op: "add", path: "second.txt", status: "unknown", errorCode: "E_WORKSPACE_UNKNOWN_EFFECTS", errorReason: "timeout" },
+        { index: 2, op: "add", path: "third.txt", status: "uncommitted" },
+      ]);
+      expect(commitCalls).toEqual([0, 1]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
