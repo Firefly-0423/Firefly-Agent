@@ -477,6 +477,36 @@ describe("strict workspace-auto handle-backed apply_patch (G61)", () => {
     } finally { bridgeSpy.mockRestore(); settleSpy.mockRestore(); }
   });
 
+  it.each([
+    { name: "at the limit", extra: 0, rejected: false },
+    { name: "one byte over the limit", extra: 1, rejected: true },
+  ])("preflights an update result $name before committing any earlier item", async ({ extra, rejected }) => {
+    // Result is "x", the inserted "y" and the filler joined by LF: filler + 4 bytes.
+    const filler = "a".repeat(workspaceHandle.WORKSPACE_MAX_FILE_BYTES - 4 + extra);
+    const commitItem = vi.fn(async (index: number, bytes: Buffer | null) => ({ index, op: index === 0 ? "add" : "update", status: "committed",
+      before: snap(index !== 0, "p", "x"), after: snap(true, "p", bytes?.toString()), error: null }));
+    const spy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (specs, _ctx, run) => run({
+      items: [
+        { index: 0, op: "add", before: snap(false, specs[0].path), destinationCanonicalPath: null },
+        { index: 1, op: "update", before: snap(true, specs[1].path, "x\n" + filler), destinationCanonicalPath: null },
+      ],
+      commitItem,
+    }));
+    try {
+      const hunks = parsePatch(envelope(["*** Add File: small.txt", "+ok", "*** Update File: big.txt", "@@", " x", "+y"])).hunks;
+      const result = await applyStrictPatchHunks(hunks, root, strictCtx());
+      if (rejected) {
+        expect(result).toMatchObject({ success: false, errorCode: "E_PATCH_PREFLIGHT_FAILED", effectState: "not_applied", applied: [] });
+        expect(result.errors).toEqual([`big.txt: 结果超过 ${workspaceHandle.WORKSPACE_MAX_FILE_BYTES} 字节上限`]);
+        expect(commitItem).not.toHaveBeenCalled();
+      } else {
+        expect(result).toMatchObject({ success: true });
+        expect(commitItem).toHaveBeenCalledTimes(2);
+        expect(commitItem.mock.calls[1][1]).toHaveLength(workspaceHandle.WORKSPACE_MAX_FILE_BYTES);
+      }
+    } finally { spy.mockRestore(); }
+  });
+
   it("reports committed edits as unknown effects when the helper fails to release afterwards", async () => {
     const hunks = parsePatch(envelope(["*** Add File: first.txt", "+one"])).hunks;
     const spy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (specs, _ctx, run) => {

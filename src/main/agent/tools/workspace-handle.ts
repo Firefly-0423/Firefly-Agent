@@ -6,6 +6,8 @@ import { ToolExecutionError } from "../../tooling/registry/tool-execution-error"
 import { assertWorkspaceBoundary, workspaceRestriction } from "./workspace-boundary";
 
 const MAX_BYTES = 32 * 1024 * 1024;
+/** Largest file body one strict commit may carry; callers preflight against it. */
+export const WORKSPACE_MAX_FILE_BYTES = MAX_BYTES;
 const MAX_FRAME = MAX_BYTES * 2 + 128 * 1024;
 export interface WorkspaceIdentity { readonly deviceId: string; readonly fileId: string }
 export interface WorkspaceSnapshot {
