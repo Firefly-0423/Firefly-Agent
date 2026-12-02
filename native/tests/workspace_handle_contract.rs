@@ -270,6 +270,11 @@ fn binary_strict_batch_wire_protocol_commits_and_reports_receipts() {
     assert_eq!(prepared["version"], 2);
     assert_eq!(prepared["items"].as_array().unwrap().len(), 4);
     assert!(!f.0.join("sub").exists(), "prepare-batch must not create parent dirs");
+    for (index, body) in [None, Some(b"before edit".as_slice()), Some(b"before drop".as_slice()), Some(b"before mv".as_slice())].into_iter().enumerate() {
+        assert_eq!(prepared["items"][index]["before"]["bytesHex"], Value::Null);
+        proc.send(json!({"type":"read-batch-before", "version":2, "index":index}));
+        assert_eq!(proc.recv(), json!({"type":"batch-item-before", "version":2, "index":index, "bytesHex":body.map(encode_hex)}));
+    }
 
     proc.send(json!({"type": "commit-batch-item", "version": 2, "index": 0, "bytesHex": encode_hex(b"created body")}));
     let r0 = proc.recv();
@@ -309,18 +314,23 @@ fn binary_strict_batch_wire_protocol_commits_and_reports_receipts() {
 }
 
 #[test]
-fn binary_strict_large_update_receipt_fits_frame_budget() {
+fn binary_strict_two_large_preimages_and_update_receipts_fit_frame_budget() {
     let f = Fixture::new();
     let mut bytes = vec![b'a'; 17 * 1024 * 1024];
     assert!(bytes.len() * 4 > firefly_screenshot::workspace_access::MAX_BYTES * 2 + 128 * 1024);
     fs::write(f.0.join("large.txt"), &bytes).unwrap();
+    fs::write(f.0.join("second.txt"), &bytes).unwrap();
     let expected = WorkspaceRoot::open(&f.0).unwrap().root_identity();
     let mut proc = HelperProc::spawn(&f.0, Some(expected));
     assert_eq!(proc.recv()["type"], "ready");
-    proc.send(json!({"type":"prepare-batch", "version":2, "items":[{"op":"update", "components":["large.txt"]}]}));
+    proc.send(json!({"type":"prepare-batch", "version":2, "items":[{"op":"update", "components":["large.txt"]}, {"op":"update", "components":["second.txt"]}]}));
     let prepared = proc.recv();
     assert_eq!(prepared["type"], "batch-prepared");
-    assert_eq!(prepared["items"][0]["before"]["bytesHex"].as_str().unwrap().len(), bytes.len() * 2);
+    for index in 0..2 {
+        assert_eq!(prepared["items"][index]["before"]["bytesHex"], Value::Null);
+        proc.send(json!({"type":"read-batch-before", "version":2, "index":index}));
+        assert_eq!(proc.recv(), json!({"type":"batch-item-before", "version":2, "index":index, "bytesHex":encode_hex(&bytes)}));
+    }
     bytes[0] = b'b';
     proc.send(json!({"type":"commit-batch-item", "version":2, "index":0, "bytesHex":encode_hex(&bytes)}));
     let receipt = proc.recv();
@@ -329,9 +339,53 @@ fn binary_strict_large_update_receipt_fits_frame_budget() {
     assert_eq!(receipt["before"]["bytesHex"], Value::Null);
     assert_eq!(receipt["after"]["bytesHex"], Value::Null);
     assert_eq!(receipt["after"]["size"], bytes.len());
+    proc.send(json!({"type":"commit-batch-item", "version":2, "index":1, "bytesHex":encode_hex(&bytes)}));
+    assert_eq!(proc.recv()["status"], "committed");
     proc.send(json!({"type":"release", "version":2}));
     assert_eq!(proc.recv(), json!({"type":"released", "version":2}));
     assert_eq!(proc.wait_code(), 0);
+    assert_eq!(fs::read(f.0.join("large.txt")).unwrap(), bytes);
+    assert_eq!(fs::read(f.0.join("second.txt")).unwrap(), bytes);
+}
+
+#[test]
+fn binary_strict_preimage_reads_reject_out_of_order_duplicate_and_after_commit() {
+    for misuse in ["out-of-order", "duplicate", "after-commit"] {
+        let f = Fixture::new();
+        fs::write(f.0.join("file.txt"), b"before").unwrap();
+        fs::write(f.0.join("second.txt"), b"second").unwrap();
+        let expected = WorkspaceRoot::open(&f.0).unwrap().root_identity();
+        let mut proc = HelperProc::spawn(&f.0, Some(expected));
+        assert_eq!(proc.recv()["type"], "ready");
+        proc.send(json!({"type":"prepare-batch", "version":2, "items":[{"op":"update", "components":["file.txt"]}, {"op":"update", "components":["second.txt"]}]}));
+        assert_eq!(proc.recv()["type"], "batch-prepared");
+        if misuse != "out-of-order" {
+            proc.send(json!({"type":"read-batch-before", "version":2, "index":0}));
+            assert_eq!(proc.recv(), json!({"type":"batch-item-before", "version":2, "index":0, "bytesHex":encode_hex(b"before")}));
+        }
+        if misuse == "after-commit" {
+            proc.send(json!({"type":"commit-batch-item", "version":2, "index":0, "bytesHex":encode_hex(b"after")}));
+            assert_eq!(proc.recv()["status"], "committed");
+        }
+        proc.send(json!({"type":"read-batch-before", "version":2, "index":if misuse == "duplicate" { 0 } else { 1 }}));
+        assert_eq!(proc.recv(), json!({"type":"error", "version":2, "code":"workspace-protocol", "reason":"protocol"}));
+        assert_eq!(proc.wait_code(), 78);
+        assert_eq!(fs::read(f.0.join("file.txt")).unwrap(), if misuse == "after-commit" { b"after".as_slice() } else { b"before".as_slice() });
+        assert_eq!(fs::read(f.0.join("second.txt")).unwrap(), b"second");
+    }
+}
+
+#[test]
+fn binary_strict_batch_rejects_single_oversize_preimage_before_commit() {
+    let f = Fixture::new();
+    let bytes = vec![b'a'; firefly_screenshot::workspace_access::MAX_BYTES + 1];
+    fs::write(f.0.join("large.txt"), &bytes).unwrap();
+    let expected = WorkspaceRoot::open(&f.0).unwrap().root_identity();
+    let mut proc = HelperProc::spawn(&f.0, Some(expected));
+    assert_eq!(proc.recv()["type"], "ready");
+    proc.send(json!({"type":"prepare-batch", "version":2, "items":[{"op":"update", "components":["large.txt"]}]}));
+    assert_eq!(proc.recv(), json!({"type":"error", "version":2, "code":"workspace-budget", "reason":"budget"}));
+    assert_eq!(proc.wait_code(), 78);
     assert_eq!(fs::read(f.0.join("large.txt")).unwrap(), bytes);
 }
 
@@ -354,6 +408,10 @@ fn binary_strict_batch_handles_early_release_and_mid_batch_collision() {
         ]
     }));
     assert_eq!(proc.recv()["type"], "batch-prepared");
+    for (index, body) in [b"a0", b"b0"].into_iter().enumerate() {
+        proc.send(json!({"type":"read-batch-before", "version":2, "index":index}));
+        assert_eq!(proc.recv(), json!({"type":"batch-item-before", "version":2, "index":index, "bytesHex":encode_hex(body)}));
+    }
     proc.send(json!({"type": "commit-batch-item", "version": 2, "index": 0, "bytesHex": encode_hex(b"a1")}));
     assert_eq!(proc.recv()["status"], "committed");
     proc.send(json!({"type": "release", "version": 2}));
@@ -374,6 +432,10 @@ fn binary_strict_batch_handles_early_release_and_mid_batch_collision() {
         ]
     }));
     assert_eq!(proc2.recv()["type"], "batch-prepared");
+    for (index, body) in [b"a1", b"b0"].into_iter().enumerate() {
+        proc2.send(json!({"type":"read-batch-before", "version":2, "index":index}));
+        assert_eq!(proc2.recv(), json!({"type":"batch-item-before", "version":2, "index":index, "bytesHex":encode_hex(body)}));
+    }
     proc2.send(json!({"type": "commit-batch-item", "version": 2, "index": 0, "bytesHex": encode_hex(b"a2")}));
     assert_eq!(proc2.recv()["status"], "committed");
 

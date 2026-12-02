@@ -49,6 +49,7 @@ enum Command {
     PrepareWrite { version: u8, components: Vec<String>, create_parents: bool },
     Commit { version: u8, mode: WriteMode, bytes_hex: String },
     PrepareBatch { version: u8, items: Vec<BatchItemSpec> },
+    ReadBatchBefore { version: u8, index: usize },
     CommitBatchItem { version: u8, index: usize, bytes_hex: Option<String> },
     Release { version: u8 },
 }
@@ -56,7 +57,7 @@ impl Command {
     fn version(&self) -> u8 { match self {
         Self::Read { version, .. } | Self::Stat { version, .. } | Self::List { version, .. } |
         Self::PrepareWrite { version, .. } | Self::Commit { version, .. } |
-        Self::PrepareBatch { version, .. } | Self::CommitBatchItem { version, .. } |
+        Self::PrepareBatch { version, .. } | Self::ReadBatchBefore { version, .. } | Self::CommitBatchItem { version, .. } |
         Self::Release { version } => *version,
     } }
 }
@@ -147,13 +148,39 @@ fn run_session(version: u8, root: WorkspaceRoot) -> Result<(), Failure> {
         Command::PrepareBatch { items, .. } if version == 2 => {
             let mut batch = root.prepare_batch(&items)?;
             let total = batch.prepared().len();
-            emit(json!({"type":"batch-prepared", "version":2, "items":batch.prepared()}))?;
+            let mut metadata = Vec::with_capacity(total);
+            for item in batch.prepared() {
+                let before = &item.before;
+                if before.bytes.as_ref().is_some_and(|bytes| bytes.len() > workspace_access::MAX_BYTES) {
+                    return Err("workspace-budget".into());
+                }
+                metadata.push(json!({
+                    "index":item.index, "op":item.op,
+                    "before":{
+                        "exists":before.exists, "kind":before.kind, "size":before.size,
+                        "identity":before.identity, "canonicalPath":before.canonical_path, "bytesHex":null,
+                    },
+                    "destinationCanonicalPath":item.destination_canonical_path,
+                }));
+            }
+            emit(json!({"type":"batch-prepared", "version":2, "items":metadata}))?;
+            let mut next_before_index = 0usize;
+            let mut commit_started = false;
             let mut expected_index = 0usize;
             let mut sealed = false;
             loop {
                 match command(&mut reader, 2)? {
                     Command::Release { .. } => break,
+                    Command::ReadBatchBefore { index, .. } => {
+                        if commit_started || index != next_before_index || index >= total {
+                            return Err("workspace-protocol".into());
+                        }
+                        let bytes_hex = batch.prepared()[index].before.bytes.as_deref().map(workspace_access::encode_hex);
+                        emit(json!({"type":"batch-item-before", "version":2, "index":index, "bytesHex":bytes_hex}))?;
+                        next_before_index += 1;
+                    }
                     Command::CommitBatchItem { index, bytes_hex, .. } => {
+                        commit_started = true;
                         if sealed || index != expected_index || index >= total {
                             return Err("workspace-protocol".into());
                         }
