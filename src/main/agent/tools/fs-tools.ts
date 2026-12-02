@@ -231,14 +231,21 @@ async function executeHandleWriteFile(args: Record<string, unknown>, ctx: ToolCo
   let after: WorkspaceSnapshot | undefined = lease.before;
   const batch = beginWriteBatch(ctx, [location], { before: () => lease.before, after: () => after });
   const review = ctx?.runId ? reviewTrackerFor() : undefined;
-  await batch.run([location], async () => {
-    review?.captureBefore(ctx!.runId!, location, undefined, lease.before, ctx);
-    const separator = append && previous !== null && previous.length > 0 && !previous.endsWith("\n");
-    // Once commit starts, a missing native after-image stays unknown.
-    after = undefined;
-    review?.recordHandleAfter(ctx!.runId!, location);
-    after = await lease.commit(Buffer.from((separator ? "\n" : "") + text, "utf8"), append ? "append" : "replace");
-  });
+  let nativeCommitted = false;
+  try {
+    await batch.run([location], async () => {
+      review?.captureBefore(ctx!.runId!, location, undefined, lease.before, ctx);
+      const separator = append && previous !== null && previous.length > 0 && !previous.endsWith("\n");
+      // Once commit starts, a missing native after-image stays unknown.
+      after = undefined;
+      review?.recordHandleAfter(ctx!.runId!, location);
+      after = await lease.commit(Buffer.from((separator ? "\n" : "") + text, "utf8"), append ? "append" : "replace");
+      nativeCommitted = true;
+    });
+  } catch (failure) {
+    if (!nativeCommitted) throw failure;
+    throw new ToolExecutionError("E_WRITE_EVIDENCE_FAILED", "写入已完成但发布写入证据失败: " + errorText(failure), "partial_failure", false, "unknown");
+  }
   return writeFileResult(location, text, append, lease.before.exists, previous, { size: after!.size, isFile: () => after!.kind === "file" });
 }
 function writeFileResult(location: string, text: string, append: boolean, existed: boolean, previous: string | null, written: { size: number; isFile(): boolean }): string {

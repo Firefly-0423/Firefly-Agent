@@ -161,8 +161,12 @@ fn run_session(version: u8, root: WorkspaceRoot) -> Result<(), Failure> {
                             Some(hex) => Some(workspace_access::decode_hex(&hex).map_err(|_| "workspace-protocol")?),
                             None => None,
                         };
-                        let receipt = batch.commit_item(index, bytes.as_deref())?;
+                        let mut receipt = batch.commit_item(index, bytes.as_deref())?;
                         let committed = receipt.status == BatchCommitStatus::Committed;
+                        // Preimages were prepared already; callers retain the sent after-bytes.
+                        // Two bodies can exceed MAX_FRAME after a successful mutation.
+                        receipt.before.bytes = None;
+                        if let Some(after) = receipt.after.as_mut() { after.bytes = None; }
                         emit(json!({
                             "type": "batch-item-receipt",
                             "version": 2,

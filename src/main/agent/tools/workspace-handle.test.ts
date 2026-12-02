@@ -266,7 +266,7 @@ describe("strict workspace-auto v2 protocol bridge (G61)", () => {
           op: "add",
           status: "committed",
           before: { exists: false, kind: "missing", size: 0, identity: null, canonicalPath: fileA, bytesHex: null },
-          after: { exists: true, kind: "file", size: 2, identity: FILE_ID, canonicalPath: fileA, bytesHex: Buffer.from("ok").toString("hex") },
+          after: { exists: true, kind: "file", size: 2, identity: FILE_ID, canonicalPath: fileA, bytesHex: null },
           error: null,
         });
       }
@@ -282,11 +282,43 @@ describe("strict workspace-auto v2 protocol bridge (G61)", () => {
       await lease!.commitItem(1, Buffer.from("no"));
     })).rejects.toMatchObject({ code: "E_WORKSPACE_GRANT_REVOKED", effectState: "not_applied" });
     expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({ index: 0, op: "add", status: "committed" });
+    expect(receipts[0]).toMatchObject({ index: 0, op: "add", status: "committed", after: { bytes: Buffer.from("ok") } });
     expect(helper.sent.map(c => c.type)).toEqual(["prepare-batch", "commit-batch-item", "release"]);
     expect(helper.spawnArgs[0]).toContain("--strict");
     expect(helper.spawnArgs[0]).toContain(ROOT_ID.deviceId);
     expect(helper.spawnArgs[0]).toContain(ROOT_ID.fileId);
     expect(WorkspaceError).toBeDefined();
+  });
+
+  it.each([
+    { name: "metadata only", beforeHex: null, afterHex: null, size: 2, rejected: false },
+    { name: "before body", beforeHex: "6f6c64", afterHex: null, size: 2, rejected: true },
+    { name: "after body", beforeHex: null, afterHex: "6f6b", size: 2, rejected: true },
+    { name: "wrong after size", beforeHex: null, afterHex: null, size: 3, rejected: true },
+  ])("validates update receipt $name and reconstructs bytes from the sent buffer", async ({ beforeHex, afterHex, size, rejected }) => {
+    const before = { exists: true, kind: "file", size: 3, identity: FILE_ID, canonicalPath: file, bytesHex: "6f6c64" };
+    const helper = scriptedHelper((cmd, emit) => {
+      if (cmd.type === "prepare-batch") {
+        emit({ type: "batch-prepared", version: 2, items: [{ index: 0, op: "update", before, destinationCanonicalPath: null }] });
+      } else if (cmd.type === "commit-batch-item") {
+        emit({ type: "batch-item-receipt", version: 2, index: 0, op: "update", status: "committed",
+          before: { ...before, bytesHex: beforeHex }, after: { ...before, size, bytesHex: afterHex }, error: null });
+      }
+    });
+    await helper.bridge.withPatchBatch([{ op: "update", path: file }], strictCtx(), async lease => {
+      const sent = Buffer.from("ok");
+      const pending = lease!.commitItem(0, sent);
+      sent.fill(0); // Mutating the caller's buffer cannot change the sent after-image.
+      if (rejected) {
+        await expect(pending).rejects.toMatchObject({ code: "E_WORKSPACE_UNKNOWN_EFFECTS", reason: "protocol", effectState: "unknown" });
+        await expect(lease!.commitItem(0, Buffer.from("no"))).rejects.toMatchObject({ code: "E_WORKSPACE_BOUNDARY" });
+      } else {
+        const receipt = await pending;
+        expect(receipt.before.bytes).toBeNull();
+        expect(receipt.after!.bytes).toEqual(Buffer.from("ok"));
+      }
+    });
+    expect(helper.sent.map(c => c.type)).toEqual(["prepare-batch", "commit-batch-item", "release"]);
+    expect(helper.sent[1].bytesHex).toBe("6f6b");
   });
 });

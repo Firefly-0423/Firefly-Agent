@@ -474,6 +474,7 @@ export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: s
       const { src, dst } = resolvedPaths[i];
       const itemPaths = dst ? [src, dst] : [src];
       const plan = planned[i];
+      let nativeCommitted = false;
 
       try {
         let failedReceipt: { status: "not_applied" | "unknown"; code: string; reason: string } | undefined;
@@ -484,6 +485,7 @@ export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: s
           }
           const receipt = await lease.commitItem(i, plan.bytes);
           if (receipt.status === "committed") {
+            nativeCommitted = true;
             if (dst) {
               afterMap.set(path.resolve(src), Object.freeze({
                 exists: false, kind: "missing", size: 0, identity: null,
@@ -524,18 +526,21 @@ export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: s
         });
       } catch (failure) {
         const isToolErr = failure instanceof ToolExecutionError;
-        const code = isToolErr ? failure.code : "E_WORKSPACE_IO";
+        const code = nativeCommitted ? "E_WRITE_EVIDENCE_FAILED" : isToolErr ? failure.code : "E_WORKSPACE_IO";
         const reason = typeof (failure as { reason?: unknown })?.reason === "string"
           ? String((failure as { reason: string }).reason) : undefined;
-        const itemStatus: "not_applied" | "unknown" = isToolErr && failure.effectState === "unknown" ? "unknown" : "not_applied";
+        const itemStatus = nativeCommitted ? "committed" : isToolErr && failure.effectState === "unknown" ? "unknown" : "not_applied";
+        if (nativeCommitted) {
+          completed.push(plan.summary);
+          evidence.push(plan.change);
+        }
         receipts.push({
           index: i,
           op,
           path: hunk.path,
           ...(hunk.type === "update" && hunk.movePath ? { movePath: hunk.movePath } : {}),
           status: itemStatus,
-          errorCode: code,
-          ...(reason ? { errorReason: reason } : {}),
+          ...(!nativeCommitted ? { errorCode: code, ...(reason ? { errorReason: reason } : {}) } : {}),
         });
         errors.push(`${hunk.path}: ${failure instanceof Error ? failure.message : String(failure)}`);
         appendUncommitted(i + 1);

@@ -7,7 +7,9 @@ import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execut
 import { parsePatch, applyPatchHunks, applyStrictPatchHunks } from "./apply-patch-tools";
 import type { StrictWorkspacePolicy, ToolContext } from "../../tooling/registry/tool-context";
 import * as workspaceHandle from "./workspace-handle";
+import { reviewTrackerFor } from "../review/review-tracker-access";
 
+vi.mock("electron", () => ({ app: { getPath: () => root } }));
 const fault = vi.hoisted(() => ({ target: "", redirectFrom: "", redirectTo: "", collideOnCopy: false }));
 vi.mock("fs", async original => {
   const native = await original<typeof import("fs")>();
@@ -433,6 +435,46 @@ describe("strict workspace-auto handle-backed apply_patch (G61)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it.each([
+    { op: "add", lines: ["*** Add File: first.txt", "+one"], summary: "新增文件: first.txt", kind: "added" },
+    { op: "update", lines: ["*** Update File: first.txt", "@@", "-old", "+one"], summary: "更新文件: first.txt", kind: "modified" },
+    { op: "delete", lines: ["*** Delete File: first.txt"], summary: "删除文件: first.txt", kind: "deleted" },
+    { op: "move", lines: ["*** Update File: first.txt", "*** Move to: moved.txt", "@@", "-old", "+one"], summary: "更新并移动: first.txt → moved.txt", kind: "renamed" },
+  ] as const)("preserves committed $op when evidence settlement fails and stops later commits", async ({ op, lines, summary, kind }) => {
+    const hunks = parsePatch(envelope([...lines, "*** Add File: later.txt", "+later"])).hunks;
+    const commitItem = vi.fn();
+    const bridgeSpy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (specs, _ctx, run) => {
+      const items = specs.map((s, index) => ({ index, op: s.op, before: snap(s.op !== "add", s.path, "old"),
+        destinationCanonicalPath: s.op === "move" ? s.destinationPath : null }));
+      commitItem.mockImplementation(async (index: number, bytes: Buffer | null) => {
+        const item = items[index];
+        return { index, op: item.op, status: "committed", before: item.before,
+          after: snap(item.op !== "delete", item.destinationCanonicalPath ?? specs[index].path, bytes?.toString()), error: null };
+      });
+      return run({ items, commitItem });
+    });
+    const settleSpy = vi.spyOn(reviewTrackerFor(), "recordAfterBatch").mockImplementation(() => { throw new Error("ENOSPC evidence"); });
+    try {
+      const result = await applyStrictPatchHunks(hunks, root, { ...strictCtx(), runId: "evidence-failure" });
+      expect(result).toMatchObject({ success: false, errorCode: "E_WRITE_EVIDENCE_FAILED", category: "partial_failure",
+        effectState: "unknown", retryable: false, applied: [summary] });
+      expect(result.receipts).toEqual([
+        { index: 0, op, path: "first.txt",
+          ...(kind === "renamed" ? { movePath: "moved.txt" } : {}), status: "committed" },
+        { index: 1, op: "add", path: "later.txt", status: "uncommitted" },
+      ]);
+      expect(result.changes).toHaveLength(1);
+      expect(result.changes![0]).toMatchObject({ file: kind === "renamed" ? "moved.txt" : "first.txt", kind });
+      expect(commitItem).toHaveBeenCalledExactlyOnceWith(0, kind === "deleted" ? null : Buffer.from("one"));
+      expect(settleSpy.mock.calls.map(([, file, read]) => ({ file, snapshot: read() }))).toMatchObject(
+        kind === "renamed"
+          ? [{ file: join(root, "first.txt"), snapshot: { exists: false, bytes: null } },
+            { file: join(root, "moved.txt"), snapshot: { exists: true, bytes: Buffer.from("one") } }]
+          : [{ file: join(root, "first.txt"), snapshot: { exists: kind !== "deleted", bytes: kind === "deleted" ? null : Buffer.from("one") } }],
+      );
+    } finally { bridgeSpy.mockRestore(); settleSpy.mockRestore(); }
   });
 
   it("stops on first commit failure, records confirmed + unknown + uncommitted receipts, and disables replay", async () => {

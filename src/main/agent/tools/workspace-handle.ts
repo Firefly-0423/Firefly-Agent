@@ -14,7 +14,7 @@ export interface WorkspaceSnapshot {
   readonly size: number;
   readonly identity: WorkspaceIdentity | null;
   readonly canonicalPath: string | null;
-  /** Null for missing/directory/over-budget read snapshots. */
+  /** Null for missing/directory/over-budget reads and receipt metadata. */
   readonly bytes: Buffer | null;
 }
 export interface WorkspaceEntry { readonly name: string; readonly kind: "file" | "directory"; readonly size: number; readonly identity: WorkspaceIdentity }
@@ -171,8 +171,8 @@ function batchItemReceipt(value: unknown, expectedIndex: number, expectedOp: Wor
   if (v.index !== expectedIndex || v.op !== expectedOp || typeof v.status !== "string" || !BATCH_STATUSES.has(v.status)) {
     throw boundary(true);
   }
-  const before = snapshot(v.before, MAX_BYTES, false);
-  const after = v.after === null ? null : snapshot(v.after, MAX_BYTES, false);
+  const before = snapshot(v.before, -1);
+  const after = v.after === null ? null : snapshot(v.after, -1);
   let error: { readonly code: string; readonly reason: string } | null = null;
   if (v.error !== null) {
     const e = fields(v.error, ["code", "reason"]);
@@ -488,6 +488,7 @@ export function createWorkspaceHandleBridge(options: {
             }
             const currentRoot = scopeStrictRoot("write", context);
             if (!currentRoot || currentRoot.root.toLowerCase() !== scopedRoot.root.toLowerCase()) throw boundary();
+            const sentBytes = bytes === null ? null : Buffer.from(bytes);
             nextIndex += 1;
             let frame: Record<string, unknown>;
             try {
@@ -495,7 +496,7 @@ export function createWorkspaceHandleBridge(options: {
                 type: "commit-batch-item",
                 version: 2,
                 index,
-                bytesHex: bytes === null ? null : bytes.toString("hex"),
+                bytesHex: sentBytes === null ? null : sentBytes.toString("hex"),
               }, "batch-item-receipt");
             } catch (error) {
               sealed = true;
@@ -505,10 +506,14 @@ export function createWorkspaceHandleBridge(options: {
             try {
               const receipt = batchItemReceipt(frame, index, expected.op);
               if (receipt.status !== "committed") sealed = true;
+              if (receipt.status === "committed" && sentBytes !== null) {
+                if (!receipt.after?.exists || receipt.after.kind !== "file" || receipt.after.size !== sentBytes.length) throw boundary(true);
+                return Object.freeze({ ...receipt, after: Object.freeze({ ...receipt.after, bytes: sentBytes }) });
+              }
               return receipt;
             } catch (error) {
               sealed = true;
-              throw error instanceof WorkspaceError ? error : boundary(true);
+              throw boundary(true, error instanceof WorkspaceError ? error.reason : "protocol");
             }
           },
         });
