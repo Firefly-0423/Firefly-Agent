@@ -140,7 +140,8 @@ struct HelperProc {
     stdout: BufReader<ChildStdout>,
 }
 impl HelperProc {
-    fn spawn(root: &Path, strict: Option<Identity>) -> Self {
+    fn spawn(root: &Path, strict: Option<Identity>) -> Self { Self::spawn_with_deadline(root, strict, 15000) }
+    fn spawn_with_deadline(root: &Path, strict: Option<Identity>, deadline_ms: u32) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_firefly-workspace"));
         cmd.args([
             "--root",
@@ -148,7 +149,7 @@ impl HelperProc {
             "--parent-pid",
             &std::process::id().to_string(),
             "--deadline-ms",
-            "15000",
+            &deadline_ms.to_string(),
         ]);
         if let Some(id) = strict {
             cmd.args([
@@ -321,7 +322,8 @@ fn binary_strict_two_large_preimages_and_update_receipts_fit_frame_budget() {
     fs::write(f.0.join("large.txt"), &bytes).unwrap();
     fs::write(f.0.join("second.txt"), &bytes).unwrap();
     let expected = WorkspaceRoot::open(&f.0).unwrap().root_identity();
-    let mut proc = HelperProc::spawn(&f.0, Some(expected));
+    // Two 17 MiB bodies hex-encoded both ways take over 15 s on slow CI runners; use the CLI maximum.
+    let mut proc = HelperProc::spawn_with_deadline(&f.0, Some(expected), 30000);
     assert_eq!(proc.recv()["type"], "ready");
     proc.send(json!({"type":"prepare-batch", "version":2, "items":[{"op":"update", "components":["large.txt"]}, {"op":"update", "components":["second.txt"]}]}));
     let prepared = proc.recv();
