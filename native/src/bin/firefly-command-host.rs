@@ -10,8 +10,8 @@
 
 use serde_json::{Value, json};
 
-const PROTOCOL_VERSION: u64 = 1;
-const POLICY_VERSION: u64 = 1;
+const PROTOCOL_VERSION: u64 = 2;
+const POLICY_VERSION: u64 = 2;
 const SCRATCH_PARENT: &str = ".firefly-sandbox-tmp";
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 /// Largest payload per output frame; keeps every frame far below the host's frame limit.
@@ -124,6 +124,7 @@ struct PreparedRun {
     kind: InterpreterKind,
     execution_id: String,
     workspace: String,
+    root_identity: Option<(String, String)>,
     scratch_dir: String,
     cwd: String,
     command_line: String,
@@ -177,6 +178,11 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
     if !is_plain_windows_path(workspace_root) {
         return refuse("invalid-request", "workspace root is not a plain drive path");
     }
+    let root_identity = if policy.get("profile").and_then(Value::as_str) == Some("unattended-workspace") {
+        let ids = ["deviceId", "fileId"].map(|key| policy["workspace"]["identity"][key].as_str().unwrap_or_default());
+        if ids.iter().any(|id| id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) { return refuse("invalid-request", "grant root identity missing or malformed"); }
+        Some((ids[0].to_owned(), ids[1].to_owned()))
+    } else { None };
     let workspace_granted_rw = read_write.iter().any(|rw| path_key(rw) == path_key(workspace_root));
     match policy.pointer("/workspace/access").and_then(Value::as_str) {
         // Read-write: the root is granted writable; it must not also be listed read-only.
@@ -193,9 +199,10 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
         return refuse("invalid-request", "a path is listed both read-only and read-write");
     }
     let workspace = workspace_root;
-    let cwd = policy.get("cwd").and_then(Value::as_str).unwrap_or_default();
+    let cwd = policy.get("cwd").and_then(Value::as_str).unwrap_or(workspace);
     let scratch = policy.get("scratchDir").and_then(Value::as_str).unwrap_or_default();
-    if ![workspace, cwd, scratch].iter().all(|p| is_plain_windows_path(p)) || !path_within(workspace, cwd) {
+    if !path_within(workspace, cwd) { return refuse("cwd-outside-workspace", "cwd outside grant root"); }
+    if ![workspace, cwd, scratch].iter().all(|p| is_plain_windows_path(p)) {
         return refuse("invalid-request", "workspace, cwd or scratch directory is not acceptable");
     }
     let expected_scratch = format!("{}\\{SCRATCH_PARENT}\\{execution_id}", workspace.trim_end_matches('\\'));
@@ -251,6 +258,7 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
         kind,
         execution_id: execution_id.to_owned(),
         workspace: workspace.to_owned(),
+        root_identity,
         scratch_dir: scratch.to_owned(),
         cwd: cwd.to_owned(),
         command_line,
@@ -392,7 +400,7 @@ mod host {
     };
     use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::core::{PCSTR, PCWSTR};
-    use firefly_screenshot::command_scratch::ScratchDir;
+    use firefly_screenshot::{command_scratch::ScratchDir, command_root::CommandRoot};
 
     #[repr(C)]
     struct ErrorDetail {
@@ -647,7 +655,7 @@ mod host {
         if arg.as_deref() == Some("--probe") {
             let version = unsafe { CStr::from_ptr((ffi.version)()) }.to_string_lossy().into_owned();
             let line = match run_probe(&ffi, &probe_request()) {
-                Ok(probe) => json!({ "v": PROTOCOL_VERSION, "type": "probe", "ok": true, "mxcVersion": version, "probe": probe }),
+                Ok(probe) => json!({ "v": PROTOCOL_VERSION, "type": "probe", "ok": true, "policyVersion": POLICY_VERSION, "rootBindingVersion": 1, "rootBindingMxcCompatible": false, "mxcVersion": version, "probe": probe }),
                 Err(error) => json!({ "v": PROTOCOL_VERSION, "type": "probe", "ok": false, "mxcVersion": version, "error": error }),
             };
             println!("{line}");
@@ -676,7 +684,7 @@ mod host {
         let execution_id = frame.get("executionId").and_then(Value::as_str).unwrap_or("invalid").to_owned();
         let emitter = Arc::new(Emitter { out: Mutex::new(std::io::stdout()), broken: AtomicBool::new(false), seq: AtomicU64::new(0), execution_id });
         if frame.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) || frame.get("type").and_then(Value::as_str) != Some("run") {
-            emitter.error("invalid-request", "setup", false, "first frame must be a v1 run frame");
+            emitter.error("invalid-request", "setup", false, "first frame must be a v2 run frame");
             return 2;
         }
         let run = match prepare_run(&frame) {
@@ -686,6 +694,24 @@ mod host {
                 return 2;
             }
         };
+        let expected = run.root_identity.clone();
+        let launch = || run_workload(ffi, &run, emitter.clone(), reader, expected.is_some());
+        // No scratch or workload request reaches MXC before this boundary succeeds.
+        match &expected {
+            Some((device, file)) => match CommandRoot::with_launch(&run.workspace, &run.cwd, device, file, launch) {
+                Ok(code) => code,
+                Err(error) => { emitter.error(error.0, "setup", false, error.0); 2 }
+            },
+            None => launch(),
+        }
+    }
+
+    fn run_workload(ffi: Ffi, run: &PreparedRun, emitter: Arc<Emitter>, mut reader: std::io::BufReader<std::io::Stdin>, strict_binding: bool) -> i32 {
+        if strict_binding {
+            // No pinned-MXC acceptance is bundled yet. Never relax handle sharing to launch.
+            emitter.error("root-binding-unavailable", "setup", false, "held-directory compatibility with pinned MXC is not accepted");
+            return 1;
+        }
         let request = mxc_request(&run, &container_id());
         match run_probe(&ffi, &request) {
             Ok(probe) if probe_is_acceptable(&probe) => {}
@@ -906,9 +932,9 @@ mod tests {
 
     fn valid_frame() -> Value {
         json!({
-            "v": 1, "type": "run", "executionId": "exec-1",
+            "v": 2, "type": "run", "executionId": "exec-1",
             "policy": {
-                "version": 1, "lane": "strict", "fallback": "never", "profile": "per-action", "executionId": "exec-1",
+                "version": 2, "lane": "strict", "fallback": "never", "profile": "per-action", "executionId": "exec-1",
                 "workspace": { "root": "C:\\Work", "access": "read-write" },
                 "cwd": "C:\\Work\\sub",
                 "scratchDir": "C:\\Work\\.firefly-sandbox-tmp\\exec-1",
@@ -1014,6 +1040,27 @@ mod tests {
     }
 
     #[test]
+    fn unattended_launch_requires_two_lowercase_opaque_ids() {
+        for identity in [Value::Null, json!({ "deviceId": "0".repeat(32) }), json!({ "deviceId": "0".repeat(32), "fileId": "A".repeat(32) }), json!({ "deviceId": "0".repeat(31), "fileId": "1".repeat(32) })] {
+            let mut frame = valid_frame();
+            frame["policy"]["profile"] = json!("unattended-workspace");
+            frame["policy"]["workspace"]["identity"] = identity;
+            assert_eq!(refusal_code(&frame), "invalid-request");
+        }
+    }
+
+    #[test]
+    fn unattended_launch_preserves_the_grant_ids_and_defaults_cwd_to_root() {
+        let mut frame = valid_frame();
+        frame["policy"]["profile"] = json!("unattended-workspace");
+        frame["policy"]["workspace"]["identity"] = json!({ "deviceId": "0".repeat(32), "fileId": "1".repeat(32) });
+        frame["policy"].as_object_mut().unwrap().remove("cwd");
+        let run = prepare_run(&frame).unwrap();
+        assert_eq!(run.root_identity, Some(("0".repeat(32), "1".repeat(32))));
+        assert_eq!(run.cwd, run.workspace);
+    }
+
+    #[test]
     fn refuses_frames_that_are_not_strict_offline_for_this_execution() {
         let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
             ("network", Box::new(|f| f["policy"]["network"]["mode"] = json!("allow"))),
@@ -1040,10 +1087,10 @@ mod tests {
         for (name, mutate) in cases {
             let mut frame = valid_frame();
             mutate(&mut frame);
-            assert_eq!(refusal_code(&frame), "invalid-request", "case {name}");
+            assert_eq!(refusal_code(&frame), if name == "cwd-outside" { "cwd-outside-workspace" } else { "invalid-request" }, "case {name}");
         }
         let mut frame = valid_frame();
-        frame["policy"]["version"] = json!(2);
+        frame["policy"]["version"] = json!(99);
         assert_eq!(refusal_code(&frame), "policy-version-unsupported");
     }
 
@@ -1100,7 +1147,8 @@ mod tests {
         assert_eq!(quote_windows_arg("end\\ "), "\"end\\ \"");
         assert_eq!(quote_windows_arg("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
     }
-}    #[test]
+}
+    #[test]
     fn base64_forwards_raw_bytes_losslessly_including_non_utf8() {
         assert_eq!(base64_encode(b""), "");
         assert_eq!(base64_encode(b"f"), "Zg==");

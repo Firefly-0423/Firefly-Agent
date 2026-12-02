@@ -4,7 +4,15 @@
 import { win32 } from "path";
 import type { AgentFileAccessLevel } from "../permission/permission-policy";
 
-export const COMMAND_SANDBOX_POLICY_VERSION = 1;
+export const COMMAND_SANDBOX_POLICY_VERSION = 2;
+
+export interface SandboxRootIdentity { readonly deviceId: string; readonly fileId: string }
+export function validRootIdentity(value: unknown): value is SandboxRootIdentity {
+  if (typeof value !== "object" || value === null) return false;
+  const id = value as SandboxRootIdentity;
+  return typeof id.deviceId === "string" && /^[0-9a-f]{32}$/.test(id.deviceId)
+    && typeof id.fileId === "string" && /^[0-9a-f]{32}$/.test(id.fileId);
+}
 
 /** 受限通道可能遇到的解释器类别。 */
 export type SandboxInterpreterKind =
@@ -48,6 +56,7 @@ export interface CommandSandboxRequest {
   host: SandboxHostFacts;
   /** 主进程持有的、已规范化的可信工作区根目录。 */
   workspaceRoot: string;
+  workspaceIdentity?: SandboxRootIdentity;
   /** 命令工作目录；省略时取工作区根目录。 */
   cwd?: string;
   /** 本次执行的标识，用作临时目录名，只能含字母、数字、下划线和短横线。 */
@@ -61,6 +70,7 @@ export interface CommandSandboxRequest {
 }
 
 export type CommandSandboxRefusalCode =
+  | "workspace-identity-required"
   | "full-access-is-direct"
   | "unknown-profile"
   | "host-platform-unsupported"
@@ -91,7 +101,7 @@ export interface CommandSandboxPolicy {
   readonly fallback: "never";
   readonly profile: "read-only" | "per-action" | "unattended-workspace";
   readonly executionId: string;
-  readonly workspace: { readonly root: string; readonly access: "read-only" | "read-write" };
+  readonly workspace: { readonly root: string; readonly access: "read-only" | "read-write"; readonly identity?: SandboxRootIdentity };
   readonly cwd: string;
   /** 每次执行独立的临时目录，位于工作区内。 */
   readonly scratchDir: string;
@@ -219,6 +229,7 @@ export function deriveCommandSandboxPolicy(request: CommandSandboxRequest): Comm
   const root = canonicalize(request.workspaceRoot);
   if (!root) return refuse("invalid-path", "工作区根目录不是规范的绝对路径");
   if (isDriveRoot(root)) return refuse("workspace-too-broad", "不能把整个磁盘根目录作为工作区");
+  if (profile.name === "unattended-workspace" && !validRootIdentity(request.workspaceIdentity)) return refuse("workspace-identity-required", "Native grant root identity required");
   const cwd = canonicalize(request.cwd ?? request.workspaceRoot);
   if (!cwd) return refuse("invalid-path", "cwd 不是规范的绝对路径");
   if (!contains(root, cwd)) return refuse("cwd-outside-workspace", "cwd 必须位于工作区内");
@@ -261,7 +272,7 @@ export function deriveCommandSandboxPolicy(request: CommandSandboxRequest): Comm
     fallback: "never",
     profile: profile.name,
     executionId: request.executionId,
-    workspace: { root: root.path, access: profile.access },
+    workspace: { root: root.path, access: profile.access, ...(profile.name === "unattended-workspace" && request.workspaceIdentity ? { identity: Object.freeze({ ...request.workspaceIdentity }) } : {}) },
     cwd: cwd.path,
     scratchDir,
     readOnlyPaths: Object.freeze(kept),

@@ -39,9 +39,9 @@ describe("strict policy derivation for permitted profiles", () => {
     },
     {
       name: "unattended workspace tier is read-write and offline",
-      patch: { profile: { kind: "unattended-workspace" } as const },
+      patch: { profile: { kind: "unattended-workspace" } as const, workspaceIdentity: { deviceId: "0".repeat(32), fileId: "1".repeat(32) } },
       expected: {
-        profile: "unattended-workspace", workspace: { root: "D:\\Work\\Project", access: "read-write" },
+        profile: "unattended-workspace", workspace: { root: "D:\\Work\\Project", access: "read-write", identity: { deviceId: "0".repeat(32), fileId: "1".repeat(32) } },
         readWritePaths: ["D:\\Work\\Project", "D:\\Work\\Project\\.firefly-sandbox-tmp\\exec-1"],
       },
     },
@@ -49,7 +49,7 @@ describe("strict policy derivation for permitted profiles", () => {
     expect(deriveCommandSandboxPolicy(request(patch))).toEqual({
       ok: true,
       policy: {
-        version: 1, lane: "strict", fallback: "never", executionId: "exec-1",
+        version: 2, lane: "strict", fallback: "never", executionId: "exec-1",
         cwd: "D:\\Work\\Project", scratchDir: "D:\\Work\\Project\\.firefly-sandbox-tmp\\exec-1",
         readOnlyPaths: [], network: { mode: "deny-all" },
         interpreter: { kind: "cmd", executable: "C:\\Windows\\System32\\cmd.exe" },

@@ -30,7 +30,7 @@ class FakeHelper implements HelperChannel {
   onData(listener: (chunk: string | Uint8Array) => void): void { this.data.push(listener); }
   onClose(listener: () => void): void { this.close.push(listener); }
   terminate(): void { this.terminated = true; }
-  emit(id: string, frame: Record<string, unknown>): void { this.raw(`${JSON.stringify({ v: 1, executionId: id, ...frame })}\n`); }
+  emit(id: string, frame: Record<string, unknown>): void { this.raw(`${JSON.stringify({ v: 2, executionId: id, ...frame })}\n`); }
   raw(text: string): void { for (const listener of this.data) listener(text); }
   eof(): void { for (const listener of this.close) listener(); }
   started(id: string, coverage: "trusted" | "unavailable" = "trusted"): void { this.emit(id, { type: "started", identity: { pid: 100, startTime: "t0" }, denialCoverage: coverage }); }
@@ -63,7 +63,7 @@ describe("normal execution", () => {
     const client = makeClient();
     const pending = client.run(input("e1"));
     await tick();
-    expect(helpers[0].sent).toEqual([expect.objectContaining({ v: 1, type: "run", executionId: "e1", argv: ["/c", "echo hi"], policy: expect.objectContaining({ version: 1, executionId: "e1" }), interpreter: { kind: "cmd", executable: "C:\\Windows\\System32\\cmd.exe" } })]);
+    expect(helpers[0].sent).toEqual([expect.objectContaining({ v: 2, type: "run", executionId: "e1", argv: ["/c", "echo hi"], policy: expect.objectContaining({ version: 2, executionId: "e1" }), interpreter: { kind: "cmd", executable: "C:\\Windows\\System32\\cmd.exe" } })]);
     helpers[0].started("e1");
     helpers[0].emit("e1", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("hi\n") });
     helpers[0].finish("e1");
@@ -339,7 +339,7 @@ describe("timeout and cancellation", () => {
     await vi.advanceTimersByTimeAsync(999);
     expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 1, type: "stop", executionId: "t1", reason: "timeout" }]);
+    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 2, type: "stop", executionId: "t1", reason: "timeout" }]);
     helpers[0].emit("t1", { type: "exit", code: null, signal: "SIGKILL" });
     helpers[0].emit("t1", { type: "cleanup", verified: true });
     const result = await pending;
@@ -368,7 +368,7 @@ describe("timeout and cancellation", () => {
     await tick();
     helpers[0].started("x1");
     controller.abort();
-    expect(helpers[0].sent.at(-1)).toEqual({ v: 1, type: "stop", executionId: "x1", reason: "cancelled" });
+    expect(helpers[0].sent.at(-1)).toEqual({ v: 2, type: "stop", executionId: "x1", reason: "cancelled" });
     helpers[0].emit("x1", { type: "exit", code: null, signal: "SIGKILL" });
     helpers[0].emit("x1", { type: "cleanup", verified: true });
     const result = await pending;
@@ -424,7 +424,7 @@ describe("receipt persistence guards the permit", () => {
     await tick();
     helpers[0].started("w2");
     expect(writeStarted).toHaveBeenCalledExactlyOnceWith(makePolicy("w2"), { identity: { pid: 100, startTime: "t0" }, denialCoverage: "trusted" });
-    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 1, type: "stop", executionId: "w2", reason: "cancelled" }]);
+    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 2, type: "stop", executionId: "w2", reason: "cancelled" }]);
     helpers[0].finish("w2", 0);
     const result = await pending;
     expect(result).toEqual({
@@ -489,7 +489,7 @@ describe("replay prevention", () => {
     const file = path.join(dir, "guard.json");
     if (state === "corrupt") fs.writeFileSync(file, "{");
     else if (state !== "missing") {
-      store.writeIntent(state === "stale" ? { ...policy, version: 0 as unknown as 1 } : policy);
+      store.writeIntent(state === "stale" ? { ...policy, version: 0 as unknown as 2 } : policy);
       if (state === "started") store.writeStarted(policy, { identity: { pid: 42, startTime: "old" }, denialCoverage: "trusted" });
       if (state === "terminal-verified" || state === "terminal-unverified") store.writeTerminal(policy, {
         kind: "completed", effect: "applied", stopReason: "exited", exitCode: 0, signal: null,
@@ -546,7 +546,7 @@ describe("replay prevention", () => {
     const bad = [
       input("v1", { argv: [] }),
       input("v2", { timeoutMs: 0 }),
-      input("v3", { policy: { ...makePolicy("v3"), version: 2 as unknown as 1 } }),
+      input("v3", { policy: { ...makePolicy("v3"), version: 99 as unknown as 2 } }),
       input("v4", { policy: { ...makePolicy("v4"), fallback: "direct" as unknown as "never" } }),
     ];
     for (const request of bad) {

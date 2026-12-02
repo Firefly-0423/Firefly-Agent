@@ -10,6 +10,7 @@ import {
 
 /** 辅助进程 `--probe` 返回的原生探测结果（MXC 请求探测的 JSON，只取本模块关心的字段）。 */
 export interface MxcProbeReport {
+  v?: unknown; policyVersion?: unknown; rootBindingVersion?: unknown; rootBindingMxcCompatible?: unknown;
   ok: boolean;
   mxcVersion?: string;
   error?: string;

@@ -6,7 +6,7 @@ import {
   COMMAND_SANDBOX_PROTOCOL_VERSION, DEFAULT_MAX_FRAME_BYTES, HelperFrameDecoder, ProtocolError, classifyOutcome, encodeHostFrame,
   type CommandOutcome, type DenialCategory, type DenialCoverage, type HelperFrame, type OutcomeEvidence, type OutcomeStopReason, type StopReason,
 } from "./protocol";
-import { COMMAND_SANDBOX_POLICY_VERSION, type CommandSandboxPolicy } from "./policy";
+import { COMMAND_SANDBOX_POLICY_VERSION, validRootIdentity, type CommandSandboxPolicy } from "./policy";
 import type { ReceiptStore } from "./receipts";
 
 /** 与辅助进程之间的双向字节通道。真实实现包装子进程的 stdio；EOF 即 onClose。 */
@@ -36,6 +36,10 @@ export interface CommandSandboxClientOptions {
 }
 
 export interface CommandRunInput {
+  /** Repeat artifact/capability preflight after the serial queue. */
+  preflight?: () => Promise<string | undefined>;
+  /** Synchronous grant/permission check immediately before release. */
+  recheckBeforeLaunch?: () => string | undefined;
   policy: CommandSandboxPolicy;
   argv: readonly string[];
   timeoutMs: number;
@@ -116,19 +120,24 @@ export class CommandSandboxClient {
     return checkPriorExecution(this.options.receipts, input.policy.executionId, input.permit);
   }
 
-  private execute(input: CommandRunInput): Promise<CommandRunResult> {
+  private async execute(input: CommandRunInput): Promise<CommandRunResult> {
     const { policy, argv } = input;
     const { receipts } = this.options;
     const refused = (code: string, effect: "not_applied" | "unknown", kind: "infrastructure-failure" | "unknown", phase?: "setup"): CommandRunResult =>
       this.refuse(input, code, effect, kind, phase);
     // 先核对旧执行；本次请求无效也不能证明旧进程已经退出。
     const prior = this.checkPriorExecution(input);
-    if (prior) return Promise.resolve(prior);
+    if (prior) return prior;
+    if (policy.profile === "unattended-workspace" && (!validRootIdentity(policy.workspace.identity) || !input.recheckBeforeLaunch)) return refused("workspace-identity-required", "not_applied", "infrastructure-failure", "setup");
     if (policy.version !== COMMAND_SANDBOX_POLICY_VERSION || policy.lane !== "strict" || policy.fallback !== "never"
       || !Array.isArray(argv) || argv.length === 0 || argv.some((entry) => typeof entry !== "string")
       || !Number.isFinite(input.timeoutMs) || input.timeoutMs <= 0) {
       return Promise.resolve(refused("invalid-request", "not_applied", "infrastructure-failure", "setup"));
     }
+    try {
+      const failure = await input.preflight?.();
+      if (failure) return refused(failure, "not_applied", "infrastructure-failure", "setup");
+    } catch { return refused("launch-preflight-failed", "not_applied", "infrastructure-failure", "setup"); }
     try { receipts.writeIntent(policy); }
     catch { return Promise.resolve(refused("receipt-persist-failed", "not_applied", "infrastructure-failure", "setup")); }
     return this.drive(input);
@@ -252,6 +261,10 @@ export class CommandSandboxClient {
         catch (error) { fail(error instanceof ProtocolError ? error.code : "helper-protocol-error"); }
       });
       channel.onClose(() => { if (!finished) fail(decoder.hasPartialFrame ? "helper-eof-partial-frame" : "helper-eof"); });
+      try {
+        const failure = input.signal?.aborted ? "cancelled-before-launch" : input.recheckBeforeLaunch?.();
+        if (failure || input.signal?.aborted) { evidence.cleanupVerified = true; fail(failure ?? "cancelled-before-launch"); return; }
+      } catch { evidence.cleanupVerified = true; fail("launch-recheck-failed"); return; }
       input.signal?.addEventListener("abort", onAbort, { once: true });
       try {
         channel.send(encodeHostFrame({

@@ -5,6 +5,8 @@ import { spawn as nodeSpawn, execFile as nodeExecFile, type ChildProcess } from 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { COMMAND_SANDBOX_PROTOCOL_VERSION } from "./protocol";
+import { COMMAND_SANDBOX_POLICY_VERSION, type SandboxRootIdentity } from "./policy";
 import { deriveCommandSandboxPolicy, type CommandSandboxRefusalCode, type CommandSandboxRequest, type SandboxProfile, type SandboxHostFacts, type SandboxProtectedPaths } from "./policy";
 import { CommandSandboxClient, checkPriorExecution, type CommandRunResult, type ClientReceipts, type ExecutionPermit, type HelperChannel } from "./client";
 import {
@@ -111,6 +113,7 @@ export function probeHelper(artifacts: HelperArtifacts, host: SandboxHostFacts, 
         if (!isRecord(parsed) || parsed.type !== "probe" || typeof parsed.ok !== "boolean") { resolve({ ok: false, error: "probe output is not a probe object" }); return; }
         resolve({
           ok: parsed.ok,
+          v: parsed.v, policyVersion: parsed.policyVersion, rootBindingVersion: parsed.rootBindingVersion, rootBindingMxcCompatible: parsed.rootBindingMxcCompatible,
           ...(typeof parsed.mxcVersion === "string" ? { mxcVersion: parsed.mxcVersion } : {}),
           ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
           ...(parsed.probe !== undefined ? { probe: parsed.probe } : {}),
@@ -120,7 +123,7 @@ export function probeHelper(artifacts: HelperArtifacts, host: SandboxHostFacts, 
   });
 }
 
-export type WindowsSandboxRefusalCode = CommandSandboxRefusalCode | HelperArtifactCode | WindowsBackendRefusalCode | InterpreterRefusalCode | "command-invalid";
+export type WindowsSandboxRefusalCode = CommandSandboxRefusalCode | HelperArtifactCode | WindowsBackendRefusalCode | InterpreterRefusalCode | "command-invalid" | "helper-binding-unavailable" | "launch-recheck-required";
 
 export interface WindowsCommandSandboxOptions {
   /** 暂存目录：含辅助程序、mxc_ffi.dll 与清单。 */
@@ -137,6 +140,8 @@ export interface WindowsCommandSandboxOptions {
 }
 
 export interface WindowsRunInput {
+  workspaceIdentity?: SandboxRootIdentity;
+  recheckBeforeLaunch?: () => string | undefined;
   profile: SandboxProfile;
   workspaceRoot: string;
   cwd?: string;
@@ -155,7 +160,7 @@ export type WindowsRunResult =
 
 export interface WindowsCommandSandbox {
   /** 核对产物并做原生能力探测。 */
-  checkReady(): Promise<{ ok: true; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }>;
+  checkReady(profile?: SandboxProfile): Promise<{ ok: true; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }>;
   run(input: WindowsRunInput): Promise<WindowsRunResult>;
 }
 
@@ -175,20 +180,22 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
     current = { artifacts, client };
     return client;
   };
-  const ready = async (): Promise<{ ok: true; artifacts: HelperArtifacts; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }> => {
+  const ready = async (binding = false): Promise<{ ok: true; artifacts: HelperArtifacts; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }> => {
     let artifacts: HelperArtifacts;
     try { artifacts = verifyHelperArtifacts(options.artifactsDirectory); }
     catch (error) {
       if (error instanceof MxcHostError && error.code !== "helper-spawn-failed") return { ok: false, code: error.code, detail: error.message };
       throw error;
     }
-    const capability = evaluateMxcProbe(await probeHelper(artifacts, options.host, options.exec));
+    const report = await probeHelper(artifacts, options.host, options.exec);
+    if (binding && (report.v !== COMMAND_SANDBOX_PROTOCOL_VERSION || report.policyVersion !== COMMAND_SANDBOX_POLICY_VERSION || report.rootBindingVersion !== 1 || report.rootBindingMxcCompatible !== true)) return { ok: false, code: "helper-binding-unavailable", detail: "Helper root binding version/compatibility unavailable" };
+    const capability = evaluateMxcProbe(report);
     if (!capability.ok) return capability;
     return { ok: true, artifacts, mxcVersion: capability.mxcVersion };
   };
   return {
-    async checkReady() {
-      const result = await ready();
+    async checkReady(profile) {
+      const result = await ready(profile?.kind === "unattended-workspace");
       return result.ok ? { ok: true, mxcVersion: result.mxcVersion } : result;
     },
     async run(input) {
@@ -208,6 +215,7 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
       if (!argv.ok) return refuse(argv.code, argv.detail);
       const request: CommandSandboxRequest = {
         profile: input.profile, host: options.host, workspaceRoot: input.workspaceRoot,
+        ...(input.workspaceIdentity ? { workspaceIdentity: input.workspaceIdentity } : {}),
         ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
         executionId: input.executionId,
         runtimeReadOnlyPaths: selection.interpreter.runtimeReadOnlyPaths,
@@ -216,9 +224,13 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
       };
       const decision = deriveCommandSandboxPolicy(request);
       if (!decision.ok) return refuse(decision.code, decision.detail);
-      const backend = await ready();
+      const binding = input.profile.kind === "unattended-workspace";
+      if (binding && !input.recheckBeforeLaunch) return refuse("launch-recheck-required", "Launch recheck callback required");
+      const backend = await ready(binding);
       if (!backend.ok) return refuse(backend.code, backend.detail);
-      const result = await clientFor(backend.artifacts).run({ policy: decision.policy, argv: argv.argv, timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}), permit: input.permit });
+      const result = await clientFor(backend.artifacts).run({ policy: decision.policy, argv: argv.argv,
+        preflight: async () => { const result = await ready(binding); return result.ok ? undefined : result.code; },
+        ...(input.recheckBeforeLaunch ? { recheckBeforeLaunch: input.recheckBeforeLaunch } : {}), timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}), permit: input.permit });
       return { ok: true, result };
     },
   };

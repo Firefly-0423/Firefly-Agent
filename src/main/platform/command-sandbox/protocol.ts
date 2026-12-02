@@ -4,7 +4,7 @@
 import { StringDecoder } from "node:string_decoder";
 import type { CommandSandboxPolicy, SandboxInterpreterKind } from "./policy";
 
-export const COMMAND_SANDBOX_PROTOCOL_VERSION = 1;
+export const COMMAND_SANDBOX_PROTOCOL_VERSION = 2;
 export const DEFAULT_MAX_FRAME_BYTES = 256 * 1024;
 
 export type ProtocolErrorCode =
@@ -22,6 +22,7 @@ export interface ProcessIdentity { pid: number; startTime: string; bootId?: stri
 export type DenialCoverage = "unavailable" | "trusted";
 export type HelperErrorPhase = "setup" | "launch" | "runtime" | "cleanup";
 export type HelperErrorCode =
+  | "workspace-root-missing" | "workspace-root-mismatch" | "workspace-root-redirected" | "cwd-outside-workspace" | "cwd-redirected" | "cwd-missing" | "root-binding-unavailable"
   | "invalid-request" | "policy-version-unsupported" | "backend-unavailable"
   | "launch-failed" | "cleanup-failed" | "internal";
 export type DenialCategory = "filesystem" | "network" | "process";
@@ -48,7 +49,7 @@ export type HelperFrame =
   | (FrameBase & { type: "cleanup"; verified: boolean })
   | (FrameBase & { type: "error"; code: HelperErrorCode; phase: HelperErrorPhase; launched: boolean; message: string });
 
-const HELPER_ERROR_CODES: readonly string[] = ["invalid-request", "policy-version-unsupported", "backend-unavailable", "launch-failed", "cleanup-failed", "internal"];
+const HELPER_ERROR_CODES: readonly string[] = ["workspace-root-missing", "workspace-root-mismatch", "workspace-root-redirected", "cwd-outside-workspace", "cwd-redirected", "cwd-missing", "root-binding-unavailable", "invalid-request", "policy-version-unsupported", "backend-unavailable", "launch-failed", "cleanup-failed", "internal"];
 const HELPER_ERROR_PHASES: readonly string[] = ["setup", "launch", "runtime", "cleanup"];
 const DENIAL_CATEGORIES: readonly string[] = ["filesystem", "network", "process"];
 
