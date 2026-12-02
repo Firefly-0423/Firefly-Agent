@@ -1510,6 +1510,28 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     } finally { binding.dispose(); f.targets.dispose(); await f.service.dispose(); }
   });
 
+  it("lets the leased run close a page the user took over, without resuming the agent first", async () => {
+    const f = leasedFixture();
+    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
+    try {
+      f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
+      binding.refresh();
+      await f.service.dispatchPermission(f.sender, { kind: "request", scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate", "observe", "click", "type"] } });
+      const lease = binding.retainRunLease(binding.getCurrentOwner()!, { conversationId: "a", runId: "run-1" })!;
+      const run = { conversationId: "a", runId: "run-1", signal: new AbortController().signal, isCurrent: () => true };
+      const opened = await f.service.executeAgent(lease, { operation: "open", url: "https://example.com/" }, run);
+      if (!opened.ok || !opened.value || !("browserId" in opened.value)) throw new Error("page missing");
+      await f.service.dispatch(f.sender, { kind: "layout", browserId: opened.value.browserId, bounds: { x: 0, y: 0, width: 400, height: 300 } });
+      f.callbacks[0]?.manualInput?.();
+      expect(await f.service.dispatch(f.sender, { kind: "get" })).toMatchObject({ ok: true, value: { pausedByUser: true } });
+      expect(await f.service.executeAgent(lease, { operation: "observe" }, run)).toEqual({ ok: false, code: "observe_required" });
+      // A leased close consumes its lease, so the reply is not ok even without a takeover; the cleanup itself is the contract here.
+      expect(await f.service.executeAgent(lease, { operation: "close" }, run)).not.toEqual({ ok: false, code: "observe_required" });
+      expect(await f.service.dispatch(f.sender, { kind: "get" })).toEqual({ ok: true, value: null });
+    } finally { binding.dispose(); f.targets.dispose(); await f.service.dispose(); }
+  });
+
   it("denies background open before first open (Q8) and invalidates observation on any 1px viewport width or height change (Q7-1)", async () => {
     const f = leasedFixture();
     const { registerBrowserHostOwner } = await import("./browser-host-owner");

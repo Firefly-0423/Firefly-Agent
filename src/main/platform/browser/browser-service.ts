@@ -811,7 +811,8 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     if (command.operation !== "open" && (!cell || cell.closing)) return fail("closed");
     if (cell && cell.owner !== owner) return fail("owner_mismatch");
     if (command.operation !== "open" && (!cell || !usable(cell) || !cell.guest)) return fail("owner_mismatch");
-    if (cell?.page.pausedByUser) return fail("observe_required");
+    // close stays a cleanup path while the user holds the page (browser-owner-and-session §2.3).
+    if (cell?.page.pausedByUser && command.operation !== "close") return fail("observe_required");
     const allowBgObserve = lease !== null && backgroundObserveAllowed(owner!);
     if (command.operation !== "close") {
       if (command.operation === "open") {
@@ -829,7 +830,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       }
     }
     const grant = owner!.grant;
-    const stillCurrent = () => runCurrent() && owner!.grant === grant && !cell?.page.pausedByUser;
+    const stillCurrent = () => runCurrent() && owner!.grant === grant && (command.operation === "close" || !cell?.page.pausedByUser);
     const cancel = () => { detachLeaseFromOwner(owner!, true); clearPermission(owner!); for (const owned of owner!.cells) { terminate(owned); void cleanup(owned); } };
     run.signal.addEventListener("abort", cancel, { once: true });
     let onAbort!: () => void;
