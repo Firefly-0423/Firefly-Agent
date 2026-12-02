@@ -477,6 +477,33 @@ describe("strict workspace-auto handle-backed apply_patch (G61)", () => {
     } finally { bridgeSpy.mockRestore(); settleSpy.mockRestore(); }
   });
 
+  it("reports committed edits as unknown effects when the helper fails to release afterwards", async () => {
+    const hunks = parsePatch(envelope(["*** Add File: first.txt", "+one"])).hunks;
+    const spy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (specs, _ctx, run) => {
+      const items = specs.map((s, index) => ({ index, op: s.op, before: snap(false, s.path, undefined), destinationCanonicalPath: null }));
+      await run({ items, commitItem: async (index: number, bytes: Buffer | null) => ({ index, op: items[index].op, status: "committed",
+        before: items[index].before, after: snap(true, specs[index].path, bytes?.toString()), error: null }) });
+      throw new workspaceHandle.WorkspaceError("io", false);
+    });
+    try {
+      const result = await applyStrictPatchHunks(hunks, root, strictCtx());
+      expect(result).toMatchObject({ success: false, errorCode: "E_WORKSPACE_UNKNOWN_EFFECTS", category: "partial_failure",
+        effectState: "unknown", retryable: false, applied: ["新增文件: first.txt"] });
+      expect(result.receipts).toEqual([{ index: 0, op: "add", path: "first.txt", status: "committed" }]);
+      expect(result.errors.at(-1)).toContain("工作区辅助进程未能确认释放");
+    } finally { spy.mockRestore(); }
+  });
+
+  it("rethrows a helper release failure when nothing was committed", async () => {
+    const hunks = parsePatch(envelope(["*** Add File: first.txt", "+one"])).hunks;
+    const spy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async () => {
+      throw new workspaceHandle.WorkspaceError("io", false);
+    });
+    try {
+      await expect(applyStrictPatchHunks(hunks, root, strictCtx())).rejects.toMatchObject({ effectState: "not_applied" });
+    } finally { spy.mockRestore(); }
+  });
+
   it("stops on first commit failure, records confirmed + unknown + uncommitted receipts, and disables replay", async () => {
     const hunks = parsePatch(envelope([
       "*** Add File: first.txt",

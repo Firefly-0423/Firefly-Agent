@@ -258,7 +258,7 @@ export function createWorkspaceHandleBridge(options: {
       });
     } catch (error) { throw boundary(false, (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "io"); }
     let pending: { type: string; resolve(v: Record<string, unknown>): void; reject(error: unknown): void } | undefined;
-    let failure: WorkspaceError | undefined, fragments: Buffer[] = [], buffered = 0, closed = false, releasing = false, uncertain = false;
+    let failure: WorkspaceError | undefined, fragments: Buffer[] = [], buffered = 0, closed = false, releasing = false, uncertain = false, committedEffects = false;
     let resolveExit!: () => void;
     const exited = new Promise<void>(resolve => { resolveExit = resolve; });
     const fail = (error = boundary(uncertain)) => {
@@ -324,8 +324,10 @@ export function createWorkspaceHandleBridge(options: {
               : ["type", "version"];
             fields(v, expectedFields);
           }
-          if (pending.type === "batch-item-receipt" && v.status !== "unknown") {
-            uncertain = false;
+          // A committed receipt is a known effect: later helper failures stay uncertain, never not_applied.
+          if (pending.type === "batch-item-receipt") {
+            if (v.status === "committed") committedEffects = true;
+            if (v.status === "not-applied") uncertain = committedEffects;
           }
           const waiter = pending; pending = undefined; waiter.resolve(v);
         } catch (error) { fail(error instanceof WorkspaceError ? error : boundary(uncertain)); return; }

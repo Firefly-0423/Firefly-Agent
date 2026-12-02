@@ -10,7 +10,7 @@ import { ToolExecutionError } from "../../tooling/registry/tool-execution-error"
 import { reviewTrackerFor } from "../review/review-tracker-access";
 import { logger, LogTag } from "../../base/logging/logger";
 import { assertWorkspacePathFallback } from "./workspace-boundary";
-import { withWorkspacePatchBatch, type WorkspaceBatchItemSpec, type WorkspaceSnapshot } from "./workspace-handle";
+import { withWorkspacePatchBatch, type WorkspaceBatchItemSpec, type WorkspaceBatchLease, type WorkspaceSnapshot } from "./workspace-handle";
 
 const LOG_PREFIX = "[ApplyPatch]";
 interface UpdateChunkLine { type: "context" | "removal" | "addition"; content: string; }
@@ -310,7 +310,8 @@ export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: s
   const specs = built.specs!;
   const resolvedPaths = built.resolvedPaths!;
 
-  return withWorkspacePatchBatch(specs, ctx, async (lease) => {
+  let settled: ApplyResult | undefined;
+  const run = async (lease: WorkspaceBatchLease | undefined): Promise<ApplyResult> => {
     if (!lease) {
       assertWorkspacePathFallback(workspaceRoot, "write", ctx);
       throw new ToolExecutionError("E_WORKSPACE_PATH_FALLBACK_DENIED", "严格工作区模式禁止回退到路径补丁", "permission_denied", false, "not_applied");
@@ -566,7 +567,22 @@ export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: s
       errors: [],
       changes: finalizeFileChanges(evidence),
     };
-  });
+  };
+  try {
+    return await withWorkspacePatchBatch(specs, ctx, async (lease) => (settled = await run(lease)));
+  } catch (failure) {
+    // Helper cleanup failed after receipts were settled: committed writes stay reported, never as not applied.
+    if (!settled?.receipts?.some(receipt => receipt.status === "committed")) throw failure;
+    return {
+      ...settled,
+      success: false,
+      errorCode: "E_WORKSPACE_UNKNOWN_EFFECTS",
+      category: "partial_failure",
+      effectState: "unknown",
+      retryable: false,
+      errors: [...settled.errors, `工作区辅助进程未能确认释放: ${failure instanceof Error ? failure.message : String(failure)}`],
+    };
+  }
 }
 
 async function executeApplyPatch(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {

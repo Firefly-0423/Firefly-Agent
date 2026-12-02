@@ -91,7 +91,7 @@ describe("strict workspace-auto v2 protocol bridge (G61)", () => {
 
   function scriptedHelper(
     onRequest: (cmd: Record<string, unknown>, emit: (frame: object | string) => void, close: (code: number) => void) => void,
-    options: { readyFrame?: object | string | null; timeoutMs?: number } = {},
+    options: { readyFrame?: object | string | null; timeoutMs?: number; crashOnRelease?: boolean } = {},
   ) {
     const sent: Record<string, unknown>[] = [];
     const spawnArgs: string[][] = [];
@@ -123,6 +123,7 @@ describe("strict workspace-auto v2 protocol bridge (G61)", () => {
             const parsed = JSON.parse(line) as Record<string, unknown>;
             sent.push(parsed);
             if (parsed.type === "release") {
+              if (options.crashOnRelease) { close(1); continue; }
               emit({ type: "released", version: parsed.version });
               close(0);
             } else {
@@ -288,6 +289,25 @@ describe("strict workspace-auto v2 protocol bridge (G61)", () => {
     expect(helper.spawnArgs[0]).toContain(ROOT_ID.deviceId);
     expect(helper.spawnArgs[0]).toContain(ROOT_ID.fileId);
     expect(WorkspaceError).toBeDefined();
+  });
+
+  it("keeps a committed batch uncertain when the helper exits before confirming release", async () => {
+    const helper = scriptedHelper((cmd, emit) => {
+      if (cmd.type === "prepare-batch") {
+        emit({ type: "batch-prepared", version: 2, items: [{ index: 0, op: "add", before: { exists: false, kind: "missing", size: 0, identity: null, canonicalPath: file, bytesHex: null }, destinationCanonicalPath: null }] });
+      } else if (cmd.type === "commit-batch-item") {
+        emit({ type: "batch-item-receipt", version: 2, index: 0, op: "add", status: "committed",
+          before: { exists: false, kind: "missing", size: 0, identity: null, canonicalPath: file, bytesHex: null },
+          after: { exists: true, kind: "file", size: 2, identity: FILE_ID, canonicalPath: file, bytesHex: null }, error: null });
+      }
+    }, { crashOnRelease: true });
+    let receipt: unknown;
+    await expect(helper.bridge.withPatchBatch([{ op: "add", path: file, createParents: true }], strictCtx(), async lease => {
+      receipt = await lease!.commitItem(0, Buffer.from("ok"));
+      return "settled";
+    })).rejects.toMatchObject({ code: "E_WORKSPACE_UNKNOWN_EFFECTS", effectState: "unknown" });
+    expect(receipt).toMatchObject({ status: "committed" });
+    expect(helper.sent.map(c => c.type)).toEqual(["prepare-batch", "commit-batch-item", "release"]);
   });
 
   it.each([
