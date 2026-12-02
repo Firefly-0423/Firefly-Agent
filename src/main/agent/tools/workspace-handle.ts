@@ -6,6 +6,8 @@ import { ToolExecutionError } from "../../tooling/registry/tool-execution-error"
 import { assertWorkspaceBoundary, workspaceRestriction } from "./workspace-boundary";
 
 const MAX_BYTES = 32 * 1024 * 1024;
+/** Largest file body one strict commit may carry; callers preflight against it. */
+export const WORKSPACE_MAX_FILE_BYTES = MAX_BYTES;
 const MAX_FRAME = MAX_BYTES * 2 + 128 * 1024;
 export interface WorkspaceIdentity { readonly deviceId: string; readonly fileId: string }
 export interface WorkspaceSnapshot {
@@ -151,7 +153,7 @@ const BATCH_STATUSES = new Set(["committed", "not-applied", "unknown"]);
 function preparedBatchItem(value: unknown, expectedIndex: number): WorkspacePreparedBatchItem {
   const v = fields(value, ["index", "op", "before", "destinationCanonicalPath"]);
   if (v.index !== expectedIndex || typeof v.op !== "string" || !BATCH_OPS.has(v.op)) throw boundary();
-  const before = snapshot(v.before, MAX_BYTES, v.op !== "add");
+  const before = snapshot(v.before, -1);
   if (before.kind === "directory") throw boundary();
   const destinationCanonicalPath = v.destinationCanonicalPath === null
     ? null
@@ -195,7 +197,7 @@ function batchItemReceipt(value: unknown, expectedIndex: number, expectedOp: Wor
 }
 
 interface Session {
-  request(command: object, type: "snapshot" | "entries" | "batch-prepared" | "batch-item-receipt"): Promise<Record<string, unknown>>;
+  request(command: object, type: "snapshot" | "entries" | "batch-prepared" | "batch-item-before" | "batch-item-receipt"): Promise<Record<string, unknown>>;
   release(): Promise<void>;
 }
 /** Main-only dependency injection, used by mock-process tests. Production exports use fixed defaults. */
@@ -320,6 +322,7 @@ export function createWorkspaceHandleBridge(options: {
             const expectedFields = pending.type === "snapshot" ? ["type", "version", "snapshot"]
               : pending.type === "entries" ? ["type", "version", "entries"]
               : pending.type === "batch-prepared" ? ["type", "version", "items"]
+              : pending.type === "batch-item-before" ? ["type", "version", "index", "bytesHex"]
               : pending.type === "batch-item-receipt" ? ["type", "version", "index", "op", "status", "before", "after", "error"]
               : ["type", "version"];
             fields(v, expectedFields);
@@ -476,6 +479,14 @@ export function createWorkspaceHandleBridge(options: {
           if (parsed.op !== items[index].op) throw boundary();
           return parsed;
         });
+        for (let index = 0; index < preparedItems.length; index++) {
+          const item = preparedItems[index];
+          const frame = await s.request({ type: "read-batch-before", version: 2, index }, "batch-item-before");
+          if (frame.index !== index || item.before.size > MAX_BYTES) throw boundary();
+          const { bytes: _bytes, ...metadata } = item.before;
+          const before = snapshot({ ...metadata, bytesHex: frame.bytesHex }, MAX_BYTES, item.op !== "add");
+          preparedItems[index] = Object.freeze({ ...item, before });
+        }
         let nextIndex = 0;
         let sealed = false;
         return run({

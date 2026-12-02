@@ -10,7 +10,7 @@ import { ToolExecutionError } from "../../tooling/registry/tool-execution-error"
 import { reviewTrackerFor } from "../review/review-tracker-access";
 import { logger, LogTag } from "../../base/logging/logger";
 import { assertWorkspacePathFallback } from "./workspace-boundary";
-import { withWorkspacePatchBatch, type WorkspaceBatchItemSpec, type WorkspaceBatchLease, type WorkspaceSnapshot } from "./workspace-handle";
+import { withWorkspacePatchBatch, WORKSPACE_MAX_FILE_BYTES, type WorkspaceBatchItemSpec, type WorkspaceBatchLease, type WorkspaceSnapshot } from "./workspace-handle";
 
 const LOG_PREFIX = "[ApplyPatch]";
 interface UpdateChunkLine { type: "context" | "removal" | "addition"; content: string; }
@@ -391,6 +391,13 @@ export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: s
             change: { file: hunk.path, kind: "modified", insertions: added, deletions: removed, diff },
           });
         }
+      }
+    }
+
+    // The bridge rejects oversized bodies only at commit; check every result first so no earlier item commits.
+    for (const plan of planned) {
+      if (plan.bytes !== null && plan.bytes.length > WORKSPACE_MAX_FILE_BYTES) {
+        preflightErrors.push(`${plan.change.file}: 结果超过 ${WORKSPACE_MAX_FILE_BYTES} 字节上限`);
       }
     }
 
