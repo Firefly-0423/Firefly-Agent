@@ -245,6 +245,37 @@ describe("strict workspace-auto v2 protocol bridge (G61)", () => {
     expect(guard).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: "missing snapshot field", reply: { type: "snapshot", version: 2 } },
+    { name: "extra field", reply: { type: "snapshot", version: 2, snapshot: { exists: true, kind: "file", size: 3, identity: FILE_ID, canonicalPath: file, bytesHex: null }, extra: true } },
+  ])("reports a sent write commit as unknown effects when the reply has a $name", async ({ reply }) => {
+    const helper = scriptedHelper((cmd, emit) => {
+      if (cmd.type === "prepare-write") {
+        emit({ type: "snapshot", version: 2, snapshot: { exists: true, kind: "file", size: 3, identity: FILE_ID, canonicalPath: file, bytesHex: Buffer.from("old").toString("hex") } });
+      } else if (cmd.type === "commit") {
+        emit(reply);
+      }
+    });
+    await expect(helper.bridge.withWrite(file, strictCtx(), false, async lease => lease!.commit(Buffer.from("new"), "replace")))
+      .rejects.toMatchObject({ code: "E_WORKSPACE_UNKNOWN_EFFECTS", reason: "protocol", effectState: "unknown" });
+    expect(helper.sent.map(c => c.type)).toEqual(["prepare-write", "commit"]);
+  });
+
+  it("keeps a batch item unknown when its commit receipt has a missing field", async () => {
+    const helper = scriptedHelper((cmd, emit) => {
+      if (cmd.type === "prepare-batch") {
+        emit({ type: "batch-prepared", version: 2, items: [{ index: 0, op: "add", before: { exists: false, kind: "missing", size: 0, identity: null, canonicalPath: file, bytesHex: null }, destinationCanonicalPath: null }] });
+      } else if (cmd.type === "read-batch-before") {
+        emit({ type: "batch-item-before", version: 2, index: cmd.index, bytesHex: null });
+      } else if (cmd.type === "commit-batch-item") {
+        emit({ type: "batch-item-receipt", version: 2, index: 0, op: "add", status: "committed", before: null, after: null });
+      }
+    });
+    await expect(helper.bridge.withPatchBatch([{ op: "add", path: file, createParents: true }], strictCtx(), async lease => lease!.commitItem(0, Buffer.from("ok"))))
+      .rejects.toMatchObject({ code: "E_WORKSPACE_UNKNOWN_EFFECTS", reason: "protocol", effectState: "unknown" });
+    expect(helper.sent.map(c => c.type)).toEqual(["prepare-batch", "read-batch-before", "commit-batch-item"]);
+  });
+
   it("supports strict v2 batch prepare and sequential commit receipts, stopping on failure or revocation", async () => {
     const fileA = root + "\\a.txt";
     const fileB = root + "\\b.txt";
