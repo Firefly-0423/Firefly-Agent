@@ -41,7 +41,7 @@ export interface BrowserGuestPort<S extends object> extends BrowserViewPort<S> {
   tools?: BrowserGuestTools;
   snapshot(): { url: string; canGoBack: boolean; canGoForward: boolean };
   stop(): void; attach(host: BrowserHostPort): void; detach(): void; setBounds(bounds: BrowserBounds): void;
-  installCallbacks(callbacks: { allowsNavigation(url: string): boolean; started(url: string, redirect?: boolean): void; changed(): void; failed(code?: number, url?: string): void; destroyed(): void }): void;
+  installCallbacks(callbacks: { allowsNavigation(url: string): boolean; started(url: string, redirect?: boolean): void; changed(): void; failed(code?: number, url?: string): void; destroyed(): void; manualInput?(): void }): void;
 }
 export interface BrowserServiceOptions<S extends object> extends Omit<BrowserNetworkDependencies<S>, "createView" | "onDownload"> {
   profile: object; gateOpen?: boolean;
@@ -75,7 +75,7 @@ function parseCommand(value: unknown): ManualBrowserCommand | null {
   if (v.kind === "get") return { kind: "get" };
   if (v.kind === "open") return typeof v.url === "string" ? { kind: "open", url: v.url } : null;
   if (typeof v.browserId !== "string" || !v.browserId || v.browserId.length > 128) return null;
-  if (v.kind === "close" || v.kind === "stop") return { kind: v.kind, browserId: v.browserId };
+  if (v.kind === "close" || v.kind === "stop" || v.kind === "resume-agent") return { kind: v.kind, browserId: v.browserId };
   if (v.kind === "navigate") return typeof v.url === "string" ? { kind: "navigate", browserId: v.browserId, url: v.url } : null;
   if (v.kind === "history" && ["back", "forward", "reload"].includes(String(v.action))) return { kind: "history", browserId: v.browserId, action: v.action as "back" | "forward" | "reload" };
   if (v.kind === "layout") {
@@ -323,6 +323,13 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       publish(cell);
     }
   }
+  function pauseForHuman(cell: Cell): void {
+    if (!usable(cell) || !presented(cell) || !currentPage(cell.owner)
+        || !hasLiveLease(cell.owner) || cell.owner.grant?.mode !== "agent" || cell.page.pausedByUser) return;
+    invalidateObservation(cell);
+    cell.page = { ...cell.page, pausedByUser: true, agentBlockedReason: "observe_required" };
+    publish(cell);
+  }
   function presented(cell: Cell): boolean { return cell.attached && hostInteractive(cell.owner); }
   function detach(cell: Cell): void {
     // A later attach must never revive an observation made before the user hid the page.
@@ -374,6 +381,12 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       owner.leaseOnAbort = undefined;
     }
     owner.lease = undefined;
+    for (const cell of owner.cells) {
+      if (!cell.page.pausedByUser) continue;
+      invalidateObservation(cell);
+      cell.page = { ...cell.page, pausedByUser: false };
+      publish(cell);
+    }
     if (owner.value.conversationId && leasedSlots.get(owner.value.conversationId) === owner) {
       leasedSlots.delete(owner.value.conversationId);
     }
@@ -559,6 +572,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       }
       registered.add(cell.guest.contents); byContents.set(cell.guest.contents, cell);
       cell.guest.installCallbacks({ allowsNavigation: target => { const allowed = usable(cell) && allowedUrl(owner, target) !== null; if (!allowed) blockedNavigation(cell, target); return allowed; },
+        manualInput: () => pauseForHuman(cell),
         started: (target, redirect) => {
           if (!usable(cell) || !allowedUrl(owner, target)) return;
           if (cell.manualRequestId !== undefined || redirect) {
@@ -584,6 +598,16 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       const closed = await cleanup(cell); return closed.ok ? { ok: true, value: Object.freeze({ ...cell.page }) } : closed;
     }
     if (!usable(cell) || !cell.guest) return fail("owner_mismatch");
+    if (command.kind === "resume-agent") {
+      if (awaitGuard || !currentPage(owner) || !presented(cell) || !hasLiveLease(owner) || owner.grant?.mode !== "agent") return fail("permission_denied");
+      if (cell.page.pausedByUser) {
+        invalidateObservation(cell);
+        cell.page = { ...cell.page, pausedByUser: false, agentBlockedReason: "observe_required" };
+        publish(cell);
+      }
+      return { ok: true, value: Object.freeze({ ...cell.page }) };
+    }
+    if (!awaitGuard && (command.kind === "navigate" || command.kind === "history" || command.kind === "stop")) pauseForHuman(cell);
     if (command.kind === "stop") {
       if (!permits(owner, "navigate")) return fail("permission_denied");
       if (!cell.page.loading) return { ok: true, value: Object.freeze({ ...cell.page }) };
@@ -787,6 +811,8 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     if (command.operation !== "open" && (!cell || cell.closing)) return fail("closed");
     if (cell && cell.owner !== owner) return fail("owner_mismatch");
     if (command.operation !== "open" && (!cell || !usable(cell) || !cell.guest)) return fail("owner_mismatch");
+    // close stays a cleanup path while the user holds the page (browser-owner-and-session §2.3).
+    if (cell?.page.pausedByUser && command.operation !== "close") return fail("observe_required");
     const allowBgObserve = lease !== null && backgroundObserveAllowed(owner!);
     if (command.operation !== "close") {
       if (command.operation === "open") {
@@ -804,7 +830,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       }
     }
     const grant = owner!.grant;
-    const stillCurrent = () => runCurrent() && owner!.grant === grant;
+    const stillCurrent = () => runCurrent() && owner!.grant === grant && (command.operation === "close" || !cell?.page.pausedByUser);
     const cancel = () => { detachLeaseFromOwner(owner!, true); clearPermission(owner!); for (const owned of owner!.cells) { terminate(owned); void cleanup(owned); } };
     run.signal.addEventListener("abort", cancel, { once: true });
     let onAbort!: () => void;
