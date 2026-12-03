@@ -333,7 +333,11 @@ export function createWorkspaceHandleBridge(options: {
             if (v.status === "not-applied") uncertain = committedEffects;
           }
           const waiter = pending; pending = undefined; waiter.resolve(v);
-        } catch (error) { fail(error instanceof WorkspaceError ? error : boundary(uncertain)); return; }
+        } catch (error) {
+          // Once a commit is on the wire, a malformed reply cannot downgrade the effect to not_applied.
+          fail(error instanceof WorkspaceError && (!uncertain || error.effectState === "unknown") ? error : boundary(uncertain, error instanceof WorkspaceError ? error.reason : "protocol"));
+          return;
+        }
         offset = end + 1;
       }
     });

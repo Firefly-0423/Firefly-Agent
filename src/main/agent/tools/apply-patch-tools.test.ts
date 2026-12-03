@@ -8,6 +8,8 @@ import { parsePatch, applyPatchHunks, applyStrictPatchHunks } from "./apply-patc
 import type { StrictWorkspacePolicy, ToolContext } from "../../tooling/registry/tool-context";
 import * as workspaceHandle from "./workspace-handle";
 import { reviewTrackerFor } from "../review/review-tracker-access";
+import { toolRegistry } from "../../tooling/registry/tool-registry";
+import "./fs-tools";
 
 vi.mock("electron", () => ({ app: { getPath: () => root } }));
 const fault = vi.hoisted(() => ({ target: "", redirectFrom: "", redirectTo: "", collideOnCopy: false }));
@@ -332,6 +334,51 @@ describe("strict workspace-auto handle-backed apply_patch (G61)", () => {
       },
     };
   }
+
+  it("reviews a strict patch move and write_file recreation as two independent changes", async () => {
+    const from = put("a.txt", "original\n"), to = join(root, "b.txt");
+    const ctx = { ...strictCtx(), runId: "move-recreate" };
+    const patchSpy = vi.spyOn(workspaceHandle, "withWorkspacePatchBatch").mockImplementation(async (_specs, _ctx, run) => {
+      const before = snap(true, from, contents("a.txt"));
+      return run({ items: [{ index: 0, op: "move", before, destinationCanonicalPath: to }],
+        commitItem: async (index, bytes) => {
+          fs.renameSync(from, to);
+          fs.writeFileSync(to, bytes!);
+          return { index, op: "move", status: "committed", before, after: snap(true, to, contents("b.txt")), error: null };
+        },
+      });
+    });
+    const writeSpy = vi.spyOn(workspaceHandle, "withWorkspaceWrite").mockImplementation(async (_file, _ctx, _parents, run) => run({
+      before: snap(false, from),
+      commit: async bytes => {
+        fs.writeFileSync(from, bytes);
+        return { ...snap(true, from, contents("a.txt")), identity: { deviceId: "1".repeat(32), fileId: "4".repeat(32) } };
+      },
+    }));
+    try {
+      const result = await applyStrictPatchHunks(parsePatch(envelope([
+        "*** Update File: a.txt", "*** Move to: b.txt", "@@", "-original", "+moved",
+      ])).hunks, root, ctx);
+      expect(result.success).toBe(true);
+      expect(JSON.parse(await toolRegistry.getById("write_file")!.execute({ path: from, content: "recreated\n" }, ctx)).success).toBe(true);
+      expect(reviewTrackerFor().finalizeReview(ctx.runId, 1, "completed")?.files).toEqual([
+        { kind: "renamed", oldPath: "a.txt", newPath: "b.txt", additions: 1, deletions: 1,
+          hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [
+            { type: "remove", oldLine: 1, newLine: null, text: "original" },
+            { type: "add", oldLine: null, newLine: 1, text: "moved" },
+          ] }] },
+        { kind: "modified", oldPath: "a.txt", newPath: "a.txt", additions: 1, deletions: 1,
+          hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [
+            { type: "remove", oldLine: 1, newLine: null, text: "original" },
+            { type: "add", oldLine: null, newLine: 1, text: "recreated" },
+          ] }] },
+      ]);
+      expect([contents("a.txt"), contents("b.txt")]).toEqual(["recreated\n", "moved\n"]);
+      expect(reviewTrackerFor().readJournal(ctx.runId).filter(event => event.type === "capture").map(({ displayPath, exists }) => ({ displayPath, exists }))).toEqual([
+        { displayPath: "a.txt", exists: true }, { displayPath: "b.txt", exists: false },
+      ]);
+    } finally { patchSpy.mockRestore(); writeSpy.mockRestore(); }
+  });
 
   it("applies add, update, delete, and move through native batch lease with ordered receipts and zero path fallback", async () => {
     const patch = envelope([

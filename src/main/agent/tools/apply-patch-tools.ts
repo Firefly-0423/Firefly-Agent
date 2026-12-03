@@ -454,6 +454,7 @@ export async function applyStrictPatchHunks(hunks: PatchHunk[], workspaceRoot: s
         review.captureBefore(ctx.runId, src, hunk.path, lease.items[i].before, ctx);
         if (dst && hunk.type === "update" && hunk.movePath) {
           review.recordRename(ctx.runId, src, dst, hunk.path, hunk.movePath);
+          review.captureBefore(ctx.runId, dst, hunk.movePath, beforeMap.get(path.resolve(dst)), ctx);
         }
       }
     }
