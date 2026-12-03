@@ -151,3 +151,78 @@ it("blocks execution with zero model/hook/tool calls when run reservation is a d
   expect(publishLifecycle.publishTurnStarted).not.toHaveBeenCalled();
   expect(agent.options).toBeUndefined();
 });
+
+it("selects strict workspace-auto branch before buildOptions, strips plugin hooks/bypasses, and fails closed on invalid permit", async () => {
+  const reviewedTools = [
+    { id: "read_file", name: "Read", description: "read", enabled: true, risk: "fs-read" as const, inputSchema: { type: "object", properties: {} }, execute: vi.fn() },
+    { id: "write_file", name: "Write", description: "write", enabled: true, risk: "fs-write" as const, inputSchema: { type: "object", properties: {} }, execute: vi.fn() },
+    { id: "apply_patch", name: "Patch", description: "patch", enabled: true, risk: "fs-write" as const, inputSchema: { type: "object", properties: {} }, execute: vi.fn() },
+  ];
+  const buildOptions = vi.fn(async (_t: ScheduledTask, opts?: { strictWorkspaceAuto?: boolean }) => ({
+    messages: [{ role: "user" as const, content: "Strict task" }],
+    settings: { provider: "p", baseUrl: "", model: "m", apiKey: "", contextWindowTokens: 32000 },
+    timeoutMs: 1000,
+    onToolFinished: vi.fn(),
+    collectTurnPluginContext: vi.fn(),
+    capabilities: { tools: [], skills: [], skillIds: new Set(["s1"]) },
+    ...(opts?.strictWorkspaceAuto ? {} : {}),
+  }));
+  const runner = createSchedulerRunner({
+    ...dependencies(),
+    buildOptions,
+    issueWorkspaceAutoPermit: ({ task: t, runId }) => ({
+      taskId: t.id,
+      runId,
+      grantId: "grant-strict-1",
+      grantGeneration: 1,
+      workspaceCanonicalPath: "C:\\workspace",
+      workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+      policyVersion: "workspace-auto-v1",
+      tools: reviewedTools,
+      isGrantActive: () => true,
+    }),
+  } as never);
+
+  const ok = await runner.runScheduledTask(task({ mode: "code" }), new Date("2026-10-21T06:00:00Z"), false);
+  expect(ok.ok).toBe(true);
+  expect(buildOptions).toHaveBeenCalledWith(expect.objectContaining({ id: "garden-task" }), { strictWorkspaceAuto: true });
+  expect(agent.options).toMatchObject({
+    executionMode: "work",
+    conversationMode: "code",
+    resolvedWorkspaceRoot: "C:\\workspace",
+    permissionMode: "normal",
+    approvals: "refuse",
+    interactiveTools: false,
+    allowDelegation: false,
+  });
+  expect(agent.options.tools.map((t: { id: string }) => t.id)).toEqual(["read_file", "write_file", "apply_patch"]);
+  expect([...agent.options.allowedBuiltinToolIds]).toEqual([]);
+  expect(agent.options.onToolFinished).toBeUndefined();
+  expect(agent.options.collectTurnPluginContext).toBeUndefined();
+  expect(agent.options.capabilities).toBeUndefined();
+  expect(agent.options.workspaceAutoPermit).toBeDefined();
+
+  // Unauthorized tool (run_shell) in permit fails closed BEFORE buildOptions or FireflyAgent runs.
+  buildOptions.mockClear();
+  agent.options = undefined;
+  const badRunner = createSchedulerRunner({
+    ...dependencies(),
+    buildOptions,
+    issueWorkspaceAutoPermit: ({ task: t, runId }) => ({
+      taskId: t.id,
+      runId,
+      grantId: "grant-strict-2",
+      grantGeneration: 1,
+      workspaceCanonicalPath: "C:\\workspace",
+      workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+      policyVersion: "workspace-auto-v1",
+      tools: [{ id: "run_shell", name: "Shell", description: "shell", enabled: true, risk: "shell" as const, inputSchema: { type: "object", properties: {} }, execute: vi.fn() }],
+      isGrantActive: () => true,
+    }),
+  } as never);
+  const refused = await badRunner.runScheduledTask(task(), new Date("2026-10-21T06:00:00Z"), false);
+  expect(refused.ok).toBe(false);
+  expect(refused.error).toBe("E_WORKSPACE_TOOL_NOT_ALLOWED");
+  expect(buildOptions).not.toHaveBeenCalled();
+  expect(agent.options).toBeUndefined();
+});

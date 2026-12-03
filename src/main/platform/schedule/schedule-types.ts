@@ -70,6 +70,11 @@ export type ScheduledRunContext = {
 };
 export type WorkspaceAutoTier = "workspace-auto";
 export type WorkspaceAutoGrantState = "active" | "paused_for_review" | "revoked";
+export type WorkspaceRootIdentity = {
+  readonly deviceId: string;
+  readonly fileId: string;
+};
+export const WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION = "workspace-auto-v1" as const;
 export type PluginGrantIdentity = {
   pluginId: string;
   installationId: string;
@@ -84,6 +89,8 @@ export type WorkspaceAutoGrant = {
   tier: WorkspaceAutoTier;
   state: WorkspaceAutoGrantState;
   workspaceCanonicalPath: string;
+  workspaceRootIdentity: WorkspaceRootIdentity;
+  policyVersion: string;
   reviewedExecutionFingerprint: string;
   pluginId: string;
   pluginInstallationId: string;

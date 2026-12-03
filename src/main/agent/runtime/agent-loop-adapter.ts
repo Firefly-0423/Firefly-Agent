@@ -25,16 +25,18 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const runtime = prepareToolRuntime({ options, signal, prepared: preparation, sendBaseEvent });
   const { toolContext: context, checkPermission: permission, toolOutputStore: outputStore, agentExecutor: executeAgent, agentDefinitions: agents } = runtime;
   let deliveredInsertions = 0;
+  const strict = Boolean(options.workspaceAutoPermit);
   const invocation: AgentLoopInput = {
     systemPrompt: prefix,
     promptLayers: requestLayers,
-    ...(options.collectTurnPluginContext ? { collectTurnPluginContext: options.collectTurnPluginContext } : {}),
+    ...(!strict && options.collectTurnPluginContext ? { collectTurnPluginContext: options.collectTurnPluginContext } : {}),
     usageParts: layers.usageParts,
     messages: history,
     runId: run,
     ...(resume ? { initialState: resume.state } : {}),
     ...(resume ? { initialCache: resume.cache } : {}),
     tools: enabled,
+    ...(options.allowedBuiltinToolIds ? { allowedBuiltinToolIds: options.allowedBuiltinToolIds } : {}),
     vendorConfig: vendor,
     config: {
       ...(options.maxParallelToolCalls !== undefined ? { maxParallelToolCalls: options.maxParallelToolCalls } : {}),
@@ -58,10 +60,10 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     onToolsPlanned: (events) => { journal.recordTools(run, events.map((event) => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }))); },
     onToolLifecycle: (event) => { journal.recordTool(run, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }); },
     onCompactionLifecycle: (event) => journal.recordCompaction(run, event),
-    ...(options.onToolFinished ? { onToolFinished: options.onToolFinished } : {}),
+    ...(!strict && options.onToolFinished ? { onToolFinished: options.onToolFinished } : {}),
     ...(options.pollRunAdjustments ? { pollRunAdjustments: options.pollRunAdjustments } : {}),
-    requestUserClarification: options.requestUserClarification ? (card) => options.requestUserClarification!(card as never, runtime.signal) : undefined,
-    includeInteractiveTools: options.interactiveTools,
+    requestUserClarification: !strict && options.requestUserClarification ? (card) => options.requestUserClarification!(card as never, runtime.signal) : undefined,
+    includeInteractiveTools: strict ? false : options.interactiveTools,
     planState: plan,
     toolContext: context,
     toolOutputStore: outputStore,

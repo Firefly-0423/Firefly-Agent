@@ -8,13 +8,14 @@ import {
   isPluginTaskEffectivelyEnabled,
   taskExecutionSpec,
 } from "../../../main/features/scheduler/execution-spec";
-import type {
-  NewScheduledTaskInput,
-  ScheduledRunContext,
-  ScheduledRunResult,
-  ScheduledTask,
-  ScheduledTaskPatch,
-  WorkspaceAutoTaskRow,
+import {
+  WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION,
+  type NewScheduledTaskInput,
+  type ScheduledRunContext,
+  type ScheduledRunResult,
+  type ScheduledTask,
+  type ScheduledTaskPatch,
+  type WorkspaceAutoTaskRow,
 } from "../../../main/platform/schedule/schedule-types";
 import { validateAndConvertSchedule } from "./cron";
 import { computeProposalRevision } from "./proposal-revision";
@@ -1084,6 +1085,20 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
   ): TaskRecord {
     ensureNonEmptyId(taskId, "taskId");
     ensureNonEmptyId(capability?.workspaceCanonicalPath ?? "", "workspaceCanonicalPath");
+    const rootIdentity = capability?.workspaceRootIdentity;
+    if (
+      !rootIdentity
+      || typeof rootIdentity.deviceId !== "string"
+      || !/^[0-9a-f]{32}$/.test(rootIdentity.deviceId)
+      || typeof rootIdentity.fileId !== "string"
+      || !/^[0-9a-f]{32}$/.test(rootIdentity.fileId)
+    ) {
+      throw new PluginError("ERR_INVALID_ARGUMENT", "workspaceRootIdentity must contain 32-char lowercase hex deviceId and fileId");
+    }
+    const policyVersion = capability?.policyVersion ?? WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION;
+    if (policyVersion !== WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION) {
+      throw new PluginError("ERR_INVALID_ARGUMENT", `Unsupported workspace containment policyVersion "${policyVersion}"`);
+    }
     if (
       typeof store.stageWorkspaceAutoTask !== "function"
       || typeof store.activateWorkspaceAutoTask !== "function"
@@ -1195,6 +1210,11 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         tier: "workspace-auto",
         state: "paused_for_review",
         workspaceCanonicalPath: capability.workspaceCanonicalPath,
+        workspaceRootIdentity: {
+          deviceId: rootIdentity.deviceId,
+          fileId: rootIdentity.fileId,
+        },
+        policyVersion,
         reviewedExecutionFingerprint,
         pluginId: pluginIdentity.pluginId,
         pluginInstallationId: pluginIdentity.installationId,
@@ -1362,8 +1382,15 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       if (grant.state !== "active") {
         return recordGrantInvalidated();
       }
+      const hasValidWorkspaceBinding =
+        typeof grant.workspaceRootIdentity?.deviceId === "string"
+        && /^[0-9a-f]{32}$/.test(grant.workspaceRootIdentity.deviceId)
+        && typeof grant.workspaceRootIdentity?.fileId === "string"
+        && /^[0-9a-f]{32}$/.test(grant.workspaceRootIdentity.fileId)
+        && grant.policyVersion === WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION;
       const hasBoundIdentity =
-        typeof grant.pluginId === "string"
+        hasValidWorkspaceBinding
+        && typeof grant.pluginId === "string"
         && grant.pluginId === authoritative.ownerPluginId
         && typeof grant.pluginInstallationId === "string"
         && grant.pluginInstallationId.trim().length > 0
@@ -1675,6 +1702,11 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
       const matches = Boolean(
         liveIdentity
         && row.grant.state === "active"
+        && typeof row.grant.workspaceRootIdentity?.deviceId === "string"
+        && /^[0-9a-f]{32}$/.test(row.grant.workspaceRootIdentity.deviceId)
+        && typeof row.grant.workspaceRootIdentity?.fileId === "string"
+        && /^[0-9a-f]{32}$/.test(row.grant.workspaceRootIdentity.fileId)
+        && row.grant.policyVersion === WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION
         && row.grant.pluginId === ownerPluginId
         && row.grant.pluginId === liveIdentity.pluginId
         && row.grant.pluginInstallationId === liveIdentity.installationId

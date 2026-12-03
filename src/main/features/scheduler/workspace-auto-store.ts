@@ -8,6 +8,7 @@ import type {
   WorkspaceAutoGrant,
   WorkspaceAutoGrantState,
   WorkspaceAutoTaskRow,
+  WorkspaceRootIdentity,
 } from "../../platform/schedule/schedule-types";
 
 export const WORKSPACE_AUTO_STORE_VERSION = 1 as const;
@@ -36,11 +37,14 @@ const ALLOWED_GRANT_KEYS = new Set([
   "tier",
   "state",
   "workspaceCanonicalPath",
+  "workspaceRootIdentity",
+  "policyVersion",
   "reviewedExecutionFingerprint",
   "pluginId",
   "pluginInstallationId",
   "grantedPermissionsDigest",
 ]);
+const ALLOWED_ROOT_IDENTITY_KEYS = new Set(["deviceId", "fileId"]);
 const ALLOWED_ROW_KEYS = new Set(["task", "grant", "staged", "transactionId", "previousRow"]);
 const ALLOWED_TASK_KEYS = new Set([
   "id",
@@ -138,6 +142,15 @@ export function decodeWorkspaceAutoGrant(raw: unknown): WorkspaceAutoGrant {
     obj.workspaceCanonicalPath,
     "grant.workspaceCanonicalPath",
   );
+  const rawRootIdentity = assertPlainObject(obj.workspaceRootIdentity, "grant.workspaceRootIdentity");
+  assertExactKeys(rawRootIdentity, ALLOWED_ROOT_IDENTITY_KEYS, new Set(), "grant.workspaceRootIdentity");
+  const deviceId = assertNonEmptyString(rawRootIdentity.deviceId, "grant.workspaceRootIdentity.deviceId");
+  const fileId = assertNonEmptyString(rawRootIdentity.fileId, "grant.workspaceRootIdentity.fileId");
+  if (!/^[0-9a-f]{32}$/.test(deviceId) || !/^[0-9a-f]{32}$/.test(fileId)) {
+    throw new Error("INVALID_WORKSPACE_AUTO_STORE: grant.workspaceRootIdentity fields must be 32-char lowercase hex");
+  }
+  const workspaceRootIdentity: WorkspaceRootIdentity = { deviceId, fileId };
+  const policyVersion = assertNonEmptyString(obj.policyVersion, "grant.policyVersion");
   const reviewedExecutionFingerprint = assertNonEmptyString(
     obj.reviewedExecutionFingerprint,
     "grant.reviewedExecutionFingerprint",
@@ -169,6 +182,8 @@ export function decodeWorkspaceAutoGrant(raw: unknown): WorkspaceAutoGrant {
     tier: "workspace-auto",
     state: obj.state as WorkspaceAutoGrantState,
     workspaceCanonicalPath,
+    workspaceRootIdentity,
+    policyVersion,
     reviewedExecutionFingerprint,
     pluginId,
     pluginInstallationId,
