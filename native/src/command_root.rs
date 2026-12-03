@@ -38,6 +38,14 @@ fn open(parent: Option<&OwnedHandle>, name: &str, missing: &'static str, redirec
 }
 
 impl CommandRoot {
+    /// Acceptance fixture identity, using the same no-reparse native identity as launch.
+    pub fn acceptance_identity(root: &str) -> Result<(String, String), BindingError> {
+        let h = open(None, &format!("\\??\\{root}"), "workspace-root-missing", "workspace-root-redirected")?;
+        validate_local_ntfs(&h).map_err(|_| BindingError("root-binding-unavailable"))?;
+        let identity = inspect(&h).map_err(|_| BindingError("root-binding-unavailable"))?.identity;
+        Ok((format!("{:032x}", identity.volume_serial), format!("{:032x}", identity.file_index)))
+    }
+
     /// The launch continuation cannot create scratch or call MXC until binding succeeds.
     /// The guard outlives the entire continuation, including tree teardown and cleanup.
     pub fn with_launch<T>(root: &str, cwd: &str, device: &str, file: &str, launch: impl FnOnce() -> T) -> Result<T, BindingError> {

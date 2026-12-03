@@ -30,7 +30,8 @@ function validResult(value: WindowsRunResult): boolean {
   const r = value.result, o = r?.outcome;
   return !!o && ["completed", "command-failure", "policy-denial", "infrastructure-failure", "unknown"].includes(o.kind)
     && ["not_applied", "applied", "unknown"].includes(o.effect)
-    && ["verified", "unverified"].includes(o.cleanup)
+    && ["verified", "verified-by-recovery", "unverified"].includes(o.cleanup)
+    && (o.cleanup !== "verified-by-recovery" || (o.kind === "unknown" && o.effect === "unknown" && o.exitCode === null && o.signal === null))
     && ["unavailable", "trusted"].includes(o.denialCoverage)
     && ["exited", "timeout", "cancelled"].includes(o.stopReason)
     && (o.exitCode === null || Number.isInteger(o.exitCode)) && (o.signal === null || typeof o.signal === "string")
@@ -87,7 +88,7 @@ export async function runWorkspaceAutoShell(input: {
     throw new WorkspaceAutoShellError(codeFor(result.code), result.detail, "not_applied", executionId);
   }
   const r = result.result, o = r.outcome;
-  const released = releaseRequested && r.permitReleased && o.cleanup === "verified"
+  const released = releaseRequested && r.permitReleased && ["verified", "verified-by-recovery"].includes(o.cleanup)
     && (r.receiptPersisted || (o.effect === "not_applied" && o.kind === "infrastructure-failure"));
   if (released) complete();
   const trustedDenial = o.denialCoverage === "trusted" && o.denialCategory !== undefined;

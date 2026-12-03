@@ -44,11 +44,11 @@ class Helper implements HelperChannel {
   started(id: string, coverage = "unavailable") { this.emit(id, { type: "started", identity: { pid: 100, startTime: "t0" }, denialCoverage: coverage }); }
   exit(id: string, code = 0) { this.emit(id, { type: "exit", code, signal: null }); }
 }
-function platform() {
+function platform(recoverScratch?: ConstructorParameters<typeof CommandSandboxClient>[0]["recoverScratch"]) {
   const helper = new Helper();
   const receipts: ClientReceipts = { read: vi.fn(() => ({ state: "missing" as const })), writeIntent: vi.fn(), writeStarted: vi.fn(), writeTerminal: vi.fn() };
   const spawn = vi.fn(() => helper);
-  const client = new CommandSandboxClient({ spawnHelper: spawn, receipts });
+  const client = new CommandSandboxClient({ spawnHelper: spawn, receipts, recoverScratch });
   let launch!: WindowsRunInput;
   let releases = 0;
   const run = vi.fn(async (input: WindowsRunInput) => {
@@ -90,6 +90,28 @@ it("strict_shell_spawns_only_mxc_with_the_permit_root", async () => {
   const id = p.launch.executionId; p.helper.started(id); p.helper.exit(id); p.helper.emit(id, { type: "cleanup", verified: true });
   expect(JSON.parse(await pending)).toMatchObject({ success: true, shell: "cmd", cwd: root, sandboxed: true });
   expect(p.releases).toBe(1);
+});
+
+it("recovered scratch releases coordinator isolation once while the tool effect stays unknown", async () => {
+  let complete!: () => void;
+  const recoverScratch = vi.fn(() => new Promise<void>(resolve => { complete = resolve; }));
+  const p = platform(recoverScratch), l = leaf();
+  const pending = l.run().catch(error => error);
+  await tick();
+  const id = p.launch.executionId; p.helper.started(id); p.helper.close!();
+  const later = vi.fn(async () => "next");
+  const abort = new AbortController();
+  const next = l.coordinator.runLeaf({ ...l.scope, toolCallId: "later" }, "exclusive", abort.signal, later).catch(error => error);
+  await tick(); expect(later).not.toHaveBeenCalled(); expect(p.releases).toBe(0);
+  complete();
+  const result = await pending; await tick();
+  expect(result).toMatchObject({ effectState: "unknown", retryable: false, sandboxResult: { outcome: { cleanup: "verified-by-recovery", effect: "unknown" } } });
+  expect(p.receipts.writeTerminal).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ cleanup: "verified-by-recovery", effect: "unknown" }));
+  expect(p.releases).toBe(1); expect(recoverScratch).toHaveBeenCalledTimes(1); expect(p.spawn).toHaveBeenCalledTimes(1);
+  // Abort a blocked successor before asserting, so a regression cannot leave a hanging test.
+  if (later.mock.calls.length === 0) abort.abort();
+  expect(await next).toBe("next"); expect(later).toHaveBeenCalledTimes(1);
+  await l.coordinator.closeGroup(l.scope.groupId);
 });
 
 it.each([

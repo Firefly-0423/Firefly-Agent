@@ -556,3 +556,57 @@ describe("replay prevention", () => {
     expect(helpers).toHaveLength(0);
   });
 });
+
+
+describe("scratch recovery after helper death", () => {
+  it("helper_death_after_start_recovers_scratch_then_releases_permit_once", async () => {
+    let recovered!: () => void;
+    const recoverScratch = vi.fn(() => new Promise<void>(resolve => { recovered = resolve; }));
+    const run = input("recover-ok");
+    const pending = makeClient({ recoverScratch }).run(run);
+    await tick(); helpers[0].started("recover-ok"); helpers[0].eof(); helpers[0].eof();
+    expect(recoverScratch).toHaveBeenCalledExactlyOnceWith({ v: 2, type: "run", executionId: "recover-ok", policy: run.policy, interpreter: run.policy.interpreter, argv: run.argv, recoverIdentities: [{ pid: 100, startTime: "t0" }] });
+    expect(permit.released).toBe(0);
+    recovered();
+    const result = await pending;
+    expect(result).toMatchObject({ outcome: { kind: "unknown", effect: "unknown", cleanup: "verified-by-recovery", exitCode: null, signal: null }, receiptPersisted: true, permitReleased: true });
+    expect(store.read("recover-ok")).toMatchObject({ state: "valid", receipt: { phase: "terminal", terminal: { outcome: "unknown", effect: "unknown", cleanup: "verified-by-recovery", exitCode: null } } });
+    expect(permit.released).toBe(1);
+  });
+  it("failed_recovery_keeps_permit_held_and_effect_unknown", async () => {
+    const recoverScratch = vi.fn().mockRejectedValue(new Error("refused"));
+    const pending = makeClient({ recoverScratch }).run(input("recover-fail"));
+    await tick(); helpers[0].started("recover-fail"); helpers[0].eof();
+    expect(await pending).toMatchObject({ outcome: { effect: "unknown", cleanup: "unverified" }, permitReleased: false });
+    expect(recoverScratch).toHaveBeenCalledTimes(1); expect(permit.released).toBe(0);
+  });
+  it("recovery timeout keeps the permit even if the recovery later resolves", async () => {
+    let recovered!: () => void;
+    const recoverScratch = vi.fn(() => new Promise<void>(resolve => { recovered = resolve; }));
+    const pending = makeClient({ recoverScratch, recoveryTimeoutMs: 10 }).run(input("recover-timeout"));
+    await tick(); helpers[0].started("recover-timeout"); helpers[0].eof();
+    expect(await pending).toMatchObject({ outcome: { effect: "unknown", cleanup: "unverified" }, permitReleased: false });
+    recovered(); await tick();
+    expect(permit.released).toBe(0); expect(recoverScratch).toHaveBeenCalledTimes(1);
+  });
+  it("recovery cannot release the permit if terminal persistence fails", async () => {
+    const recoverScratch = vi.fn().mockResolvedValue(undefined);
+    const pending = makeClient({ recoverScratch, receipts: { read: id => store.read(id), writeIntent: p => store.writeIntent(p), writeStarted: (p, value) => store.writeStarted(p, value), writeTerminal: () => { throw new Error("disk-full"); } } }).run(input("recover-disk"));
+    await tick(); helpers[0].started("recover-disk"); helpers[0].eof();
+    expect(await pending).toMatchObject({ outcome: { effect: "unknown", code: "receipt-persist-failed", cleanup: "verified-by-recovery" }, receiptPersisted: false, permitReleased: false });
+    expect(permit.released).toBe(0);
+  });
+  it("helper_death_before_start_runs_no_recovery", async () => {
+    const recoverScratch = vi.fn();
+    const pending = makeClient({ recoverScratch }).run(input("no-start"));
+    await tick(); helpers[0].eof(); await pending;
+    expect(recoverScratch).not.toHaveBeenCalled();
+  });
+  it("normal cleanup runs no recovery", async () => {
+    const recoverScratch = vi.fn();
+    const pending = makeClient({ recoverScratch }).run(input("normal-clean"));
+    await tick(); helpers[0].started("normal-clean"); helpers[0].finish("normal-clean"); helpers[0].eof();
+    expect((await pending).outcome.cleanup).toBe("verified");
+    expect(recoverScratch).not.toHaveBeenCalled(); expect(permit.released).toBe(1);
+  });
+});

@@ -4,7 +4,7 @@
 import { decodeShellOutputBytes, decodeTruncatedShellOutputBytes } from "../../base/utils/shell-output-decoding";
 import {
   COMMAND_SANDBOX_PROTOCOL_VERSION, DEFAULT_MAX_FRAME_BYTES, HelperFrameDecoder, ProtocolError, classifyOutcome, encodeHostFrame,
-  type CommandOutcome, type DenialCategory, type DenialCoverage, type HelperFrame, type OutcomeEvidence, type OutcomeStopReason, type StopReason,
+  type CommandOutcome, type DenialCategory, type DenialCoverage, type HelperFrame, type OutcomeEvidence, type OutcomeStopReason, type StopReason, type ProcessIdentity, type RunRequestFrame,
 } from "./protocol";
 import { COMMAND_SANDBOX_POLICY_VERSION, validRootIdentity, type CommandSandboxPolicy } from "./policy";
 import type { ReceiptStore } from "./receipts";
@@ -26,6 +26,9 @@ export type ClientReceipts = Pick<ReceiptStore, "read" | "writeIntent" | "writeS
 export interface CommandSandboxClientOptions {
   spawnHelper: (info: { executionId: string }) => HelperChannel;
   receipts: ClientReceipts;
+  /** 仅在收到 started 且 helper 已退出、没有已验证清理时调用；成功只证明清理。 */
+  recoverScratch?: (frame: RunRequestFrame & { recoverIdentities: ProcessIdentity[] }) => Promise<void>;
+  recoveryTimeoutMs?: number;
   /** 每个输出流保留的最大字节数，超出部分丢弃并标记 truncated。 */
   maxOutputBytes?: number;
   maxFrameBytes?: number;
@@ -82,7 +85,7 @@ export function checkPriorExecution(receipts: Pick<ReceiptStore, "read">, execut
   try { existing = receipts.read(executionId); }
   catch { return refusalResult(permit, "receipt-persist-failed", "unknown", "unknown", undefined, "unverified"); }
   if (existing.state === "missing") return null;
-  const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && existing.receipt.terminal?.cleanup === "verified"
+  const cleanup = existing.state === "valid" && existing.receipt.phase === "terminal" && ["verified", "verified-by-recovery"].includes(existing.receipt.terminal?.cleanup ?? "")
     ? "verified" : "unverified";
   return refusalResult(permit, "execution-already-recorded", "unknown", "unknown", undefined, cleanup);
 }
@@ -161,11 +164,26 @@ export class CommandSandboxClient {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
     let channel: HelperChannel | undefined;
+    let startedIdentity: ProcessIdentity | undefined;
+    let helperClosed = false;
+    let awaitingClose = false;
+    let recoveryAttempted = false;
+    let recovered = false;
+    let closeWaitExpired = false;
 
     return new Promise<CommandRunResult>((resolve) => {
       let finished = false;
       const finish = (): void => {
         if (finished) return;
+        if (startedIdentity && this.options.recoverScratch && evidence.cleanupVerified !== true && !helperClosed && !closeWaitExpired) {
+          if (!awaitingClose) {
+            awaitingClose = true;
+            clearTimeout(timer); clearTimeout(graceTimer);
+            graceTimer = setTimeout(() => { closeWaitExpired = true; finish(); }, graceMs);
+            try { channel?.terminate(); } catch { /* wait for close evidence */ }
+          }
+          return;
+        }
         finished = true;
         clearTimeout(timer); clearTimeout(graceTimer);
         input.signal?.removeEventListener("abort", onAbort);
@@ -176,6 +194,7 @@ export class CommandSandboxClient {
           output[stream] = streamCapped[stream] ? decodeTruncatedShellOutputBytes(bytes) : decodeShellOutputBytes(bytes);
         }
         let outcome = classifyOutcome(evidence);
+        if (recovered) outcome = { ...outcome, kind: "unknown", effect: "unknown", cleanup: "verified-by-recovery", exitCode: null, signal: null };
         const downgrade = (): void => {
           outcome = { ...outcome, kind: "unknown", effect: evidence.requestSent ? "unknown" : outcome.effect, code: "receipt-persist-failed" };
         };
@@ -188,7 +207,7 @@ export class CommandSandboxClient {
           downgrade();
         }
         if (receiptFailed) persisted = false;
-        const releasable = persisted && (outcome.cleanup === "verified");
+        const releasable = persisted && (["verified", "verified-by-recovery"].includes(outcome.cleanup));
         if (releasable) permit.release();
         resolve({ outcome, output, receiptPersisted: persisted, permitReleased: releasable });
       };
@@ -217,6 +236,7 @@ export class CommandSandboxClient {
           case "started":
             if (evidence.started) throw new ProtocolError("frame-out-of-order", "重复的 started 帧");
             evidence.started = true;
+            startedIdentity = frame.identity;
             evidence.denialCoverage = frame.denialCoverage as DenialCoverage;
             try { receipts.writeStarted(policy, { identity: frame.identity, denialCoverage: frame.denialCoverage }); }
             catch { receiptFailed = true; requestStop("cancelled"); }
@@ -256,11 +276,25 @@ export class CommandSandboxClient {
       try { channel = this.options.spawnHelper({ executionId: policy.executionId }); }
       catch { evidence.helperError = { code: "backend-unavailable", phase: "launch", launched: false }; finish(); return; }
       channel.onData((chunk) => {
-        if (finished) return;
+        if (finished || helperClosed || awaitingClose) return;
         try { for (const frame of decoder.push(chunk)) { if (finished) break; handle(frame); } }
         catch (error) { fail(error instanceof ProtocolError ? error.code : "helper-protocol-error"); }
       });
-      channel.onClose(() => { if (!finished) fail(decoder.hasPartialFrame ? "helper-eof-partial-frame" : "helper-eof"); });
+      channel.onClose(() => {
+        if (finished || recoveryAttempted) return;
+        helperClosed = true;
+        evidence.hostFailure ??= decoder.hasPartialFrame ? "helper-eof-partial-frame" : "helper-eof";
+        clearTimeout(timer); clearTimeout(graceTimer);
+        input.signal?.removeEventListener("abort", onAbort);
+        if (!startedIdentity || evidence.cleanupVerified === true || !this.options.recoverScratch) { finish(); return; }
+        recoveryAttempted = true;
+        const recoveryFrame = { v: COMMAND_SANDBOX_PROTOCOL_VERSION, type: "run" as const, executionId: policy.executionId, policy, interpreter: policy.interpreter, argv, recoverIdentities: [startedIdentity] };
+        let recoveryTimer: ReturnType<typeof setTimeout>;
+        const timeout = new Promise<never>((_, reject) => { recoveryTimer = setTimeout(() => reject(new Error("recovery-timeout")), this.options.recoveryTimeoutMs ?? 10_000); });
+        let recovery: Promise<void>;
+        try { recovery = this.options.recoverScratch(recoveryFrame); } catch { recovery = Promise.reject(new Error("recovery-failed")); }
+        void Promise.race([recovery, timeout]).then(() => { recovered = true; }, () => { /* uncertain cleanup retains the permit */ }).finally(() => { clearTimeout(recoveryTimer); finish(); });
+      });
       try {
         const failure = input.signal?.aborted ? "cancelled-before-launch" : input.recheckBeforeLaunch?.();
         if (failure || input.signal?.aborted) { evidence.cleanupVerified = true; fail(failure ?? "cancelled-before-launch"); return; }

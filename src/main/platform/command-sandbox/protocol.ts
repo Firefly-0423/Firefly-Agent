@@ -149,7 +149,7 @@ export class HelperFrameDecoder {
 export type OutcomeKind = "completed" | "command-failure" | "policy-denial" | "infrastructure-failure" | "unknown";
 export type OutcomeEffect = "not_applied" | "applied" | "unknown";
 export type OutcomeStopReason = "exited" | StopReason;
-export type OutcomeCleanup = "verified" | "unverified";
+export type OutcomeCleanup = "verified" | "verified-by-recovery" | "unverified";
 
 export interface CommandOutcome {
   kind: OutcomeKind;

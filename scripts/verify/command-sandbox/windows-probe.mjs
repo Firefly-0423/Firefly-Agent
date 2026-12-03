@@ -108,6 +108,10 @@ function summarize(result) {
   };
 }
 
+if (process.argv.includes("--unattended-acceptance")) {
+  const { runAcceptance } = await import("./unattended-acceptance.mjs");
+  await runAcceptance({ stageDir, interpreters, runFrame, summarize, verifyStage });
+} else {
 const root = await mkdtemp(path.join(os.tmpdir(), "firefly-sandbox-probe-"));
 const report = { stageDir, tempRoot: root };
 try {
@@ -194,3 +198,5 @@ try {
 }
 console.log(JSON.stringify(report, null, 2));
 console.log("\nObservations only: this probe does not claim acceptance (step 4 runs the native acceptance matrix).");
+
+}

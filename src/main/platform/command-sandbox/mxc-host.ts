@@ -5,7 +5,7 @@ import { spawn as nodeSpawn, execFile as nodeExecFile, type ChildProcess } from 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { COMMAND_SANDBOX_PROTOCOL_VERSION } from "./protocol";
+import { COMMAND_SANDBOX_PROTOCOL_VERSION, type RunRequestFrame, type ProcessIdentity } from "./protocol";
 import { COMMAND_SANDBOX_POLICY_VERSION, type SandboxRootIdentity } from "./policy";
 import { deriveCommandSandboxPolicy, type CommandSandboxRefusalCode, type CommandSandboxRequest, type SandboxProfile, type SandboxHostFacts, type SandboxProtectedPaths } from "./policy";
 import { CommandSandboxClient, checkPriorExecution, type CommandRunResult, type ClientReceipts, type ExecutionPermit, type HelperChannel } from "./client";
@@ -103,6 +103,35 @@ export function openHelperChannel(artifacts: HelperArtifacts, host: SandboxHostF
   };
 }
 
+/** 一次有界恢复调用；收到完整恢复帧并确认进程成功退出后才返回。 */
+export function recoverHelperScratch(artifacts: HelperArtifacts, host: SandboxHostFacts, frame: RunRequestFrame & { recoverIdentities: ProcessIdentity[] }, spawnProcess: SpawnProcess = nodeSpawn as unknown as SpawnProcess): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawnProcess(artifacts.helperPath, ["--recover-scratch"], { cwd: path.dirname(artifacts.helperPath), env: helperEnvironment(host), windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    let output = ""; let failed = false;
+    const fail = (error: Error): void => { failed = true; clearTimeout(timer); try { child.kill(); } catch { /* already dead */ } reject(error); };
+    const timer = setTimeout(() => fail(new Error("recovery-timeout")), 10_000);
+    child.on("error", fail);
+    child.stdin?.on("error", fail);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+      if (Buffer.byteLength(output) > 256 * 1024) fail(new Error("recovery-frame-too-large"));
+    });
+    child.on("close", code => {
+      clearTimeout(timer);
+      if (failed) return;
+      try {
+        const lines = output.split(/\r?\n/);
+        if (code !== 0 || lines.length !== 2 || lines[1] !== "") throw new Error("recovery-failed");
+        const result: unknown = JSON.parse(lines[0]);
+        if (!isRecord(result) || result.v !== 2 || result.type !== "scratch-recovered" || result.executionId !== frame.executionId || typeof result.removed !== "boolean") throw new Error("recovery-invalid-frame");
+        resolve();
+      } catch (error) { reject(error); }
+    });
+    if (!child.stdin || !child.stdout) { fail(new Error("recovery-pipes-missing")); return; }
+    child.stdin.end(`${JSON.stringify(frame)}\n`);
+  });
+}
+
 /** 运行 `firefly-command-host --probe`：带超时，输出必须是单个 JSON 对象。 */
 export function probeHelper(artifacts: HelperArtifacts, host: SandboxHostFacts, exec: ExecFileProcess = nodeExecFile as unknown as ExecFileProcess, timeoutMs = 10_000): Promise<MxcProbeReport> {
   return new Promise((resolve) => {
@@ -113,7 +142,7 @@ export function probeHelper(artifacts: HelperArtifacts, host: SandboxHostFacts, 
         if (!isRecord(parsed) || parsed.type !== "probe" || typeof parsed.ok !== "boolean") { resolve({ ok: false, error: "probe output is not a probe object" }); return; }
         resolve({
           ok: parsed.ok,
-          v: parsed.v, policyVersion: parsed.policyVersion, rootBindingVersion: parsed.rootBindingVersion, rootBindingMxcCompatible: parsed.rootBindingMxcCompatible,
+          v: parsed.v, policyVersion: parsed.policyVersion, rootBindingVersion: parsed.rootBindingVersion, rootBindingMxcCompatible: parsed.rootBindingMxcCompatible, windowsBuild: parsed.windowsBuild,
           ...(typeof parsed.mxcVersion === "string" ? { mxcVersion: parsed.mxcVersion } : {}),
           ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
           ...(parsed.probe !== undefined ? { probe: parsed.probe } : {}),
@@ -121,6 +150,22 @@ export function probeHelper(artifacts: HelperArtifacts, host: SandboxHostFacts, 
       } catch { resolve({ ok: false, error: "probe output is not JSON" }); }
     });
   });
+}
+
+/** Helper reports the current registry build; Main independently checks the on-disk record and bytes. */
+function acceptedInterpreter(directory: string, report: MxcProbeReport, host: SandboxHostFacts, kind: string): boolean {
+  try {
+    const record: unknown = JSON.parse(fs.readFileSync(path.join(directory, "unattended-acceptance.json"), "utf8"));
+    if (!isRecord(record) || record.schema !== 1 || record.mxcCommit !== MXC_COMMIT || record.policyVersion !== COMMAND_SANDBOX_POLICY_VERSION || record.rootBindingVersion !== 1
+      || typeof record.timestamp !== "string" || !Number.isFinite(Date.parse(record.timestamp))
+      || typeof report.windowsBuild !== "string" || !/^10\.0\.\d+\.\d+$/.test(report.windowsBuild)
+      || Number(report.windowsBuild.split(".")[2]) !== host.windowsBuild || record.windowsBuild !== report.windowsBuild
+      || !isRecord(record.artifacts) || !isRecord(record.interpreters)) return false;
+    for (const required of ["cmd", "powershell5"]) if (!isRecord(record.interpreters[required]) || record.interpreters[required].status !== "qualified") return false;
+    if (!isRecord(record.interpreters.powershell7) || !["qualified", "skipped"].includes(String(record.interpreters.powershell7.status))) return false;
+    for (const name of [HELPER_FILE, MXC_LIBRARY_FILE]) if (record.artifacts[name] !== sha256(path.join(directory, name))) return false;
+    return isRecord(record.interpreters[kind]) && record.interpreters[kind].status === "qualified";
+  } catch { return false; }
 }
 
 export type WindowsSandboxRefusalCode = CommandSandboxRefusalCode | HelperArtifactCode | WindowsBackendRefusalCode | InterpreterRefusalCode | "command-invalid" | "helper-binding-unavailable" | "launch-recheck-required";
@@ -160,7 +205,7 @@ export type WindowsRunResult =
 
 export interface WindowsCommandSandbox {
   /** 核对产物并做原生能力探测。 */
-  checkReady(profile?: SandboxProfile): Promise<{ ok: true; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }>;
+  checkReady(profile?: SandboxProfile, interpreter?: InterpreterChoice): Promise<{ ok: true; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }>;
   run(input: WindowsRunInput): Promise<WindowsRunResult>;
 }
 
@@ -170,9 +215,15 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
   let current: { artifacts: HelperArtifacts; client: CommandSandboxClient } | undefined;
   const clientFor = (artifacts: HelperArtifacts): CommandSandboxClient => {
     if (current && current.artifacts.helperPath === artifacts.helperPath) return current.client;
+    const artifactHashes = { helper: sha256(artifacts.helperPath), library: sha256(artifacts.libraryPath) };
     const client = new CommandSandboxClient({
       spawnHelper: () => openHelperChannel(artifacts, options.host, options.spawnProcess),
       receipts: options.receipts,
+      recoverScratch: async frame => {
+        const verified = verifyHelperArtifacts(options.artifactsDirectory);
+        if (sha256(verified.helperPath) !== artifactHashes.helper || sha256(verified.libraryPath) !== artifactHashes.library) throw new Error("recovery-artifacts-changed");
+        await recoverHelperScratch(verified, options.host, frame, options.spawnProcess);
+      },
       ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
       ...(options.stopGraceMs !== undefined ? { stopGraceMs: options.stopGraceMs } : {}),
       ...(options.maxQueued !== undefined ? { maxQueued: options.maxQueued } : {}),
@@ -180,7 +231,7 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
     current = { artifacts, client };
     return client;
   };
-  const ready = async (binding = false): Promise<{ ok: true; artifacts: HelperArtifacts; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }> => {
+  const ready = async (binding = false, interpreter = "cmd"): Promise<{ ok: true; artifacts: HelperArtifacts; mxcVersion: string } | { ok: false; code: WindowsSandboxRefusalCode; detail: string }> => {
     let artifacts: HelperArtifacts;
     try { artifacts = verifyHelperArtifacts(options.artifactsDirectory); }
     catch (error) {
@@ -188,14 +239,16 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
       throw error;
     }
     const report = await probeHelper(artifacts, options.host, options.exec);
-    if (binding && (report.v !== COMMAND_SANDBOX_PROTOCOL_VERSION || report.policyVersion !== COMMAND_SANDBOX_POLICY_VERSION || report.rootBindingVersion !== 1 || report.rootBindingMxcCompatible !== true)) return { ok: false, code: "helper-binding-unavailable", detail: "Helper root binding version/compatibility unavailable" };
+    if (binding && (report.v !== COMMAND_SANDBOX_PROTOCOL_VERSION || report.policyVersion !== COMMAND_SANDBOX_POLICY_VERSION || report.rootBindingVersion !== 1 || report.rootBindingMxcCompatible !== true || !acceptedInterpreter(options.artifactsDirectory, report, options.host, interpreter))) return { ok: false, code: "helper-binding-unavailable", detail: "Helper root binding version/compatibility unavailable" };
     const capability = evaluateMxcProbe(report);
     if (!capability.ok) return capability;
     return { ok: true, artifacts, mxcVersion: capability.mxcVersion };
   };
   return {
-    async checkReady(profile) {
-      const result = await ready(profile?.kind === "unattended-workspace");
+    async checkReady(profile, interpreter = "cmd") {
+      const selection = selectRestrictedInterpreter({ host: options.host, choice: interpreter, exists });
+      if (profile?.kind === "unattended-workspace" && !selection.ok) return selection;
+      const result = await ready(profile?.kind === "unattended-workspace", selection.ok ? selection.interpreter.kind : "cmd");
       return result.ok ? { ok: true, mxcVersion: result.mxcVersion } : result;
     },
     async run(input) {
@@ -226,10 +279,10 @@ export function createWindowsCommandSandbox(options: WindowsCommandSandboxOption
       if (!decision.ok) return refuse(decision.code, decision.detail);
       const binding = input.profile.kind === "unattended-workspace";
       if (binding && !input.recheckBeforeLaunch) return refuse("launch-recheck-required", "Launch recheck callback required");
-      const backend = await ready(binding);
+      const backend = await ready(binding, selection.interpreter.kind);
       if (!backend.ok) return refuse(backend.code, backend.detail);
       const result = await clientFor(backend.artifacts).run({ policy: decision.policy, argv: argv.argv,
-        preflight: async () => { const result = await ready(binding); return result.ok ? undefined : result.code; },
+        preflight: async () => { const result = await ready(binding, selection.interpreter.kind); return result.ok ? undefined : result.code; },
         ...(input.recheckBeforeLaunch ? { recheckBeforeLaunch: input.recheckBeforeLaunch } : {}), timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}), permit: input.permit });
       return { ok: true, result };
     },

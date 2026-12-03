@@ -133,24 +133,36 @@ async function describeArtifact(file, name, dll) {
 /** Builds from the verified pin and stages helper, DLL and manifest. Returns the manifest. */
 export async function buildCommandSandbox({
   repoRoot = defaultRepoRoot, platform = process.platform, arch = process.arch, run = spawnSync, seed, toolchain = process.env.FIREFLY_MXC_TOOLCHAIN,
+  // Offline refresh reuses the verified staged DLL and never touches the MXC build.
+  helperOnly = process.env.CARGO_NET_OFFLINE === "true",
 } = {}) {
   if (platform !== "win32" || arch !== "x64") {
     throw new CommandSandboxBuildError("host-unsupported", `command-sandbox helper builds only on Windows x64 (current: ${platform}/${arch})`);
   }
   const paths = cachePaths(repoRoot);
-  await ensureMxcSource({ repoRoot, run, seed });
+  if (!helperOnly) await ensureMxcSource({ repoRoot, run, seed });
   const source = await verifyMxcSource({ repoRoot, run });
 
   // MXC's own rust-toolchain.toml selects its toolchain unless one is passed explicitly.
   const cargoEnv = { ...process.env, ...(toolchain ? { RUSTUP_TOOLCHAIN: toolchain } : {}) };
   const rustc = runChecked(run, "rustc", ["-V"], { cwd: path.join(source.checkout, "src"), env: cargoEnv }, "toolchain-failed", "rustc version").trim();
 
-  await rm(path.join(paths.mxcTarget, MXC_TARGET, "release", MXC_LIBRARY_FILE), { force: true });
-  runChecked(run, "cargo", ["build", "--locked", "--release", "-p", "mxc_ffi", "--target", MXC_TARGET], {
-    cwd: path.join(source.checkout, "src"), stdio: "inherit", env: { ...cargoEnv, CARGO_TARGET_DIR: paths.mxcTarget },
-  }, "mxc-build-failed", "MXC mxc_ffi build");
-  // The build must not have touched the pinned tree.
-  await verifyMxcSource({ repoRoot, run });
+  if (helperOnly) {
+    const staged = await readManifest(paths.stage);
+    const library = staged.artifacts.find(a => a.name === MXC_LIBRARY_FILE);
+    if (staged.schema !== MANIFEST_SCHEMA || staged.mxc.commit !== source.commit || !library
+        || library.sha256 !== await sha256File(path.join(paths.stage, MXC_LIBRARY_FILE))
+        || library.size !== await verifyPe(path.join(paths.stage, MXC_LIBRARY_FILE), { dll: true })) {
+      throw new CommandSandboxBuildError("artifact-invalid", "offline helper rebuild requires a verified staged MXC DLL");
+    }
+  } else {
+    await rm(path.join(paths.mxcTarget, MXC_TARGET, "release", MXC_LIBRARY_FILE), { force: true });
+    runChecked(run, "cargo", ["build", "--locked", "--release", "-p", "mxc_ffi", "--target", MXC_TARGET], {
+      cwd: path.join(source.checkout, "src"), stdio: "inherit", env: { ...cargoEnv, CARGO_TARGET_DIR: paths.mxcTarget },
+    }, "mxc-build-failed", "MXC mxc_ffi build");
+    // The build must not have touched the pinned tree.
+    await verifyMxcSource({ repoRoot, run });
+  }
 
   await rm(path.join(paths.nativeTarget, "release", HELPER_FILE), { force: true });
   runChecked(run, "cargo", ["build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", "--features", "command-host", "--bin", "firefly-command-host"], {
@@ -159,10 +171,11 @@ export async function buildCommandSandbox({
 
   const helperBuilt = path.join(paths.nativeTarget, "release", HELPER_FILE);
   const libraryBuilt = path.join(paths.mxcTarget, MXC_TARGET, "release", MXC_LIBRARY_FILE);
-  await rm(paths.stage, { recursive: true, force: true });
+  if (!helperOnly) await rm(paths.stage, { recursive: true, force: true });
+  else await rm(path.join(paths.stage, "unattended-acceptance.json"), { force: true });
   await mkdir(paths.stage, { recursive: true });
   await copyFile(helperBuilt, path.join(paths.stage, HELPER_FILE));
-  await copyFile(libraryBuilt, path.join(paths.stage, MXC_LIBRARY_FILE));
+  if (!helperOnly) await copyFile(libraryBuilt, path.join(paths.stage, MXC_LIBRARY_FILE));
   const manifest = {
     schema: MANIFEST_SCHEMA,
     mxc: { repository: MXC_REPO_URL, commit: source.commit, licenseBlob: source.licenseBlob, licenseSha256: source.licenseSha256, target: MXC_TARGET },
