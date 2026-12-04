@@ -3,8 +3,6 @@
 
   <p><strong>Firefly-Agent</strong></p>
 
-  <p>有个人住在你的桌面上，陪你说话，也帮你把事做完。</p>
-
   <p>Someone lives on your desktop. She keeps you company, and she helps you finish the work.</p>
 
   <p>
@@ -86,6 +84,7 @@ Two sample plugins, weather lookup and a daily reminder, live in [plugin-sdk/exa
 - Bug reports and feature requests: [GitHub Issues](https://github.com/Firefly-0423/Firefly-Agent/issues). Please remove API keys, private chats and local paths first.
 - Skills: [firefly-skills](https://github.com/Firefly-0423/firefly-skills).
 - Plugin catalog: [firefly-plugins](https://github.com/Firefly-0423/firefly-plugins).
+- Email: <hotarufirefly0217@gmail.com>.
 
 ## <img src="./readme-assets/icons/compass.svg" width="20" height="20" alt=""> About
 
