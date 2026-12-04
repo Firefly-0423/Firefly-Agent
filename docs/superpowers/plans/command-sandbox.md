@@ -52,8 +52,9 @@
 **验收：** 开发构建只经探测脚本启动。
 
 ### 步骤 4：Windows 原生验收（容器、生命周期、归因）
-文件：`scripts/verify/command-sandbox/windows.mjs`、原生夹具。
-**验收：** 逐构建、逐解释器记录；越界信号缺失只影响无人值守资格。
+文件：`scripts/verify/command-sandbox/{windows-probe,unattended-acceptance}.mjs`、原生 helper 夹具、`platform/command-sandbox/mxc-host.ts` 及测试。
+**验收：** 按负责人 2026-11-28 的围堵合同，围堵已验收、进程树退出与清理已确认时，`denialCoverage: "unavailable"` 按普通结果结算；可信拒绝即使退出码为 0 仍失败并暂停周期任务。资格逐 Windows 完整构建（含 UBR）、逐解释器，绑定 MXC 提交、helper/DLL 哈希与策略/根绑定版本。必测失败、缺证据不生成 `unattended-acceptance.json`，删除旧记录并非零退出；跳过的解释器不合格。
+**入口：** `node scripts/verify/command-sandbox/windows-probe.mjs native/.cache/mxc/stage --unattended-acceptance`。独立验收 CLI 在 CommandRoot 持有无删除共享句柄时启动；普通 helper 只接受匹配记录与合格解释器，Main 不传验收参数。打包与标准用户复验仍属步骤 8。
 
 ### 步骤 5：域名代理（后续版本）
 ### 步骤 6：交互式 Shell 入口接入（带开关）

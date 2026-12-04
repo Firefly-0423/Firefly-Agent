@@ -14,7 +14,7 @@
 | 默认协议与可选协议 | 默认 `"responses"`，支持 `["openai", "responses"]` | `src/main/model/providers/capabilities.ts`、`src/main/model/providers/transport-detector.ts` |
 | 默认 Base URL 与端点 | `https://api.openai.com/v1`；`responses` 追加 `/responses`，`openai` 追加 `/chat/completions` | `src/main/model/providers/capabilities.ts`、`src/shared/api-endpoint.ts` |
 | 认证方式 | `authStyle: "bearer"`（`Authorization: Bearer <apiKey>`） | `src/main/model/providers/auth.ts` |
-| 预设与默认模型 | `defaultModel: ""`；预设 `mainModels: ["gpt-6-astra", "gpt-5.6", "gpt-5.6-terra", "gpt-5.6-luna"]` | `src/main/model/providers/capabilities.ts`、`src/renderer/settings/api/presets.ts` |
+| 预设与默认模型 | `defaultModel: ""`；预设 `mainModels: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-astra", "gpt-5.6", "gpt-5.6-terra", "gpt-5.6-luna"]` | `src/main/model/providers/capabilities.ts`、`src/renderer/settings/api/presets.ts` |
 | 推理 / 缓存特征 | `thinkingField: "reasoning_content"`、`cacheStrategy: "auto"`、`responsesEncryptedReasoning: true` | `src/main/model/providers/capabilities.ts` |
 
 ---

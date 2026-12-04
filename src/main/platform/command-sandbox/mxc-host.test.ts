@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   HELPER_FILE, MANIFEST_FILE, MXC_COMMIT, MXC_LIBRARY_FILE, MXC_REPOSITORY, MxcHostError,
-  createWindowsCommandSandbox, helperEnvironment, openHelperChannel, probeHelper, verifyHelperArtifacts,
+  createWindowsCommandSandbox, helperEnvironment, openHelperChannel, probeHelper, recoverHelperScratch, verifyHelperArtifacts,
   type ExecFileProcess, type SpawnProcess, type WindowsCommandSandboxOptions,
 } from "./mxc-host";
 import { deriveCommandSandboxPolicy, type CommandSandboxPolicy, type SandboxHostFacts } from "./policy";
@@ -37,6 +37,9 @@ beforeEach(() => {
   fs.mkdirSync(artifacts);
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+function acceptanceRecord() { return { schema: 1, mxcCommit: MXC_COMMIT, artifacts: { [HELPER_FILE]: sha("helper-bytes"), [MXC_LIBRARY_FILE]: sha("library-bytes") }, policyVersion: 2, rootBindingVersion: 1, windowsBuild: "10.0.26100.1234", timestamp: "2026-12-03T00:00:00.000Z", interpreters: { cmd: { status: "qualified" }, powershell5: { status: "qualified" }, powershell7: { status: "qualified" } } }; }
+function writeAcceptance(record = acceptanceRecord()) { fs.writeFileSync(path.join(artifacts, "unattended-acceptance.json"), JSON.stringify(record)); }
 
 function stage(overrides: { manifest?: (m: any) => void; helper?: string; library?: string } = {}): void {
   const helper = overrides.helper ?? "helper-bytes";
@@ -101,10 +104,29 @@ class FakeChild extends EventEmitter {
     this.stdin.on("end", () => setImmediate(() => this.emit("close", 0)));
   }
   kill(): boolean { this.killed = true; this.emit("close", 1); return true; }
-  frame(id: string, body: Record<string, unknown>): void { this.stdout.write(`${JSON.stringify({ v: 1, executionId: id, ...body })}\n`); }
+  frame(id: string, body: Record<string, unknown>): void { this.stdout.write(`${JSON.stringify({ v: 2, executionId: id, ...body })}\n`); }
 }
 
+describe("recovery helper frames", () => {
+  it.each(["partial", "duplicate", "wrong-id", "wrong-type", "missing-removed"])("refuses %s acknowledgement", async mode => {
+    stage();
+    const policy = strictPolicyFor("recover-frame");
+    const frame = { v: 2, type: "run" as const, executionId: policy.executionId, policy, interpreter: policy.interpreter, argv: ["/c", "unused"], recoverIdentities: [{ pid: 7, startTime: "1" }] };
+    const spawnProcess: SpawnProcess = () => new FakeChild((request, child) => {
+      const ack: Record<string, unknown> = { v: 2, type: "scratch-recovered", executionId: request.executionId, removed: false };
+      if (mode === "wrong-id") ack.executionId = "other";
+      if (mode === "wrong-type") ack.type = "cleanup";
+      if (mode === "missing-removed") delete ack.removed;
+      const line = JSON.stringify(ack);
+      child.stdout.write(mode === "partial" ? line : `${line}\n${mode === "duplicate" ? `${line}\n` : ""}`);
+    }) as any;
+    await expect(recoverHelperScratch(verifyHelperArtifacts(artifacts), host, frame, spawnProcess)).rejects.toThrow();
+  });
+});
+
 const goodProbe = { type: "probe", ok: true, mxcVersion: "1.0.0", probe: { tier: "base-container", needsDaclAugmentation: false, warnings: [], probes: { baseContainerApiPresent: true } } };
+const boundProbe = { ...goodProbe, windowsBuild: "10.0.26100.1234", v: 2, policyVersion: 2, rootBindingVersion: 1, rootBindingMxcCompatible: true };
+const rootIdentity = { deviceId: "0".repeat(32), fileId: "1".repeat(32) };
 const execProbe = (payload: unknown): ExecFileProcess => (_file, _args, _options, callback) => { callback(null, typeof payload === "string" ? payload : JSON.stringify(payload)); return undefined; };
 
 describe("helper channel and probe", () => {
@@ -116,14 +138,14 @@ describe("helper channel and probe", () => {
     const channel = openHelperChannel(verifyHelperArtifacts(artifacts), host, spawnProcess);
     const received: string[] = [];
     channel.onData((chunk) => received.push(chunk.toString()));
-    channel.send('{"v":1}\n');
+    channel.send('{"v":2}\n');
     children[0].stdout.write("frame\n");
     await new Promise((resolve) => setImmediate(resolve));
     expect(captured?.file).toBe(path.join(artifacts, HELPER_FILE));
     expect(captured?.options.env).toEqual(helperEnvironment(host));
     expect(Object.keys(captured?.options.env)).toEqual(["SystemRoot", "windir", "PATH"]);
     expect(captured?.options.stdio).toEqual(["pipe", "pipe", "ignore"]);
-    expect(children[0].written).toEqual([{ v: 1 }]);
+    expect(children[0].written).toEqual([{ v: 2 }]);
     expect(received).toEqual(["frame\n"]);
   });
 
@@ -162,9 +184,111 @@ describe("Windows strict execution with a fake helper", () => {
 
   beforeEach(() => {
     stage();
+    writeAcceptance();
     spawned = []; released = 0;
     store = new ReceiptStore(path.join(dir, "receipts"), Buffer.alloc(32, 9));
     behaviour = completes();
+  });
+
+  it.each([
+    { name: "old helper", probe: goodProbe, identity: { deviceId: "0".repeat(32), fileId: "1".repeat(32) } },
+    { name: "missing IDs", probe: { ...goodProbe, v: 2, policyVersion: 2, rootBindingVersion: 1, rootBindingMxcCompatible: true }, identity: undefined },
+    { name: "version mismatch", probe: { ...goodProbe, v: 99, policyVersion: 2, rootBindingVersion: 1, rootBindingMxcCompatible: true }, identity: { deviceId: "0".repeat(32), fileId: "1".repeat(32) } },
+    { name: "policy version mismatch", probe: { ...boundProbe, policyVersion: 1 }, identity: rootIdentity },
+    { name: "binding version mismatch", probe: { ...boundProbe, rootBindingVersion: 99 }, identity: rootIdentity },
+    { name: "unconfirmed MXC compatibility", probe: { ...boundProbe, rootBindingMxcCompatible: false }, identity: rootIdentity },
+  ])("refuses_old_or_unbound_helper_before_workload_launch: $name", async ({ probe, identity }) => {
+    const result = await make({ exec: execProbe(probe) }).run({ ...base, profile: { kind: "unattended-workspace" }, workspaceIdentity: identity, recheckBeforeLaunch: () => undefined, permit: permit() });
+    expect(result).toEqual({ ok: false, code: identity ? "helper-binding-unavailable" : "workspace-identity-required", detail: expect.any(String) });
+    expect(spawned.flatMap(child => child.written)).toEqual([]);
+    expect(released).toBe(1);
+  });
+
+  it.each([
+    { name: "no record", change: () => fs.rmSync(path.join(artifacts, "unattended-acceptance.json")) },
+    { name: "hash mismatch", change: () => { const r = acceptanceRecord(); r.artifacts[HELPER_FILE] = "0".repeat(64); writeAcceptance(r); } },
+    { name: "build mismatch", change: () => { const r = acceptanceRecord(); r.windowsBuild = "10.0.26100.1235"; writeAcceptance(r); } },
+    { name: "interpreter skipped", change: () => { const r = acceptanceRecord(); r.interpreters.cmd.status = "skipped"; writeAcceptance(r); } },
+    { name: "malformed record", change: () => fs.writeFileSync(path.join(artifacts, "unattended-acceptance.json"), "{") },
+  ])("unattended_readiness_requires_matching_containment_acceptance: $name", async ({ change }) => {
+    change();
+    expect(await make({ exec: execProbe(boundProbe) }).checkReady({ kind: "unattended-workspace" }, "cmd"))
+      .toEqual({ ok: false, code: "helper-binding-unavailable", detail: expect.any(String) });
+    expect(spawned).toEqual([]);
+  });
+
+  it.each([
+    { name: "protocol", probe: { ...boundProbe, v: 99 } },
+    { name: "policy", probe: { ...boundProbe, policyVersion: 99 } },
+    { name: "binding", probe: { ...boundProbe, rootBindingVersion: 99 } },
+  ])("record cannot override helper $name mismatch", async ({ probe }) => {
+    expect(await make({ exec: execProbe(probe) }).checkReady({ kind: "unattended-workspace" }, "cmd"))
+      .toEqual({ ok: false, code: "helper-binding-unavailable", detail: expect.any(String) });
+    expect(spawned).toEqual([]);
+  });
+
+  it("skipped requested interpreter never launches or falls back to qualified CMD", async () => {
+    const record = acceptanceRecord(); record.interpreters.powershell7.status = "skipped"; writeAcceptance(record);
+    const result = await make({ exec: execProbe(boundProbe) }).run({ ...base, profile: { kind: "unattended-workspace" }, interpreter: "powershell7", workspaceIdentity: rootIdentity, recheckBeforeLaunch: () => undefined, permit: permit() });
+    expect(result).toEqual({ ok: false, code: "helper-binding-unavailable", detail: expect.any(String) });
+    expect(spawned).toEqual([]); expect(released).toBe(1);
+  });
+
+  it("matching containment acceptance allows unavailable denial coverage", async () => {
+    expect(await make({ exec: execProbe(boundProbe) }).checkReady({ kind: "unattended-workspace" }, "cmd"))
+      .toEqual({ ok: true, mxcVersion: "1.0.0" });
+  });
+
+  it("strict_readiness_remains_unavailable_without_held_directory_MXC_acceptance", async () => {
+    expect(await make({ exec: execProbe({ ...boundProbe, rootBindingMxcCompatible: false }) }).checkReady({ kind: "unattended-workspace" }))
+      .toEqual({ ok: false, code: "helper-binding-unavailable", detail: expect.any(String) });
+    expect(spawned).toEqual([]);
+  });
+
+  it("revoked_while_queued_never_receives_launch_commit", async () => {
+    let firstChild: FakeChild | undefined;
+    let started!: () => void;
+    const waiting = new Promise<void>(resolve => { started = resolve; });
+    behaviour = (_frame, child) => { firstChild = child; started(); };
+    const strict = { ...base, profile: { kind: "unattended-workspace" } as const, workspaceIdentity: rootIdentity, recheckBeforeLaunch: () => undefined };
+    const sandbox = make({ exec: execProbe(boundProbe) });
+    const first = sandbox.run({ ...strict, permit: permit() });
+    await waiting;
+    let revoked = false;
+    const second = sandbox.run({ ...strict, executionId: "queued", recheckBeforeLaunch: () => revoked ? "grant-revoked" : undefined, permit: permit() });
+    await new Promise(resolve => setImmediate(resolve));
+    revoked = true;
+    completes()({ type: "run", executionId: base.executionId }, firstChild!);
+    await first;
+    const result = await second;
+    expect(result).toMatchObject({ ok: true, result: { outcome: { code: "grant-revoked", effect: "not_applied" }, permitReleased: true } });
+    expect(spawned.flatMap(child => child.written).filter(frame => frame.executionId === "queued")).toEqual([]);
+    expect(released).toBe(2);
+  });
+
+  it("sends_the_canonical_grant_root_and_opaque_identity_with_a_matching_helper", async () => {
+    await make({ exec: execProbe(boundProbe) }).run({ ...base, profile: { kind: "unattended-workspace" }, workspaceIdentity: rootIdentity, recheckBeforeLaunch: () => undefined, permit: permit() });
+    expect(spawned[0].written[0].policy.workspace).toEqual({ root: base.workspaceRoot, access: "read-write", identity: rootIdentity });
+    expect(spawned[0].written[0].v).toBe(2);
+    expect(released).toBe(1);
+  });
+
+  it("revoked_during_preflight_never_receives_launch_commit", async () => {
+    let revoked = false;
+    const result = await make({ exec: (_file, _args, _options, callback) => {
+      revoked = true;
+      callback(null, JSON.stringify(boundProbe));
+    } }).run({ ...base, profile: { kind: "unattended-workspace" }, workspaceIdentity: rootIdentity, recheckBeforeLaunch: () => revoked ? "grant-revoked" : undefined, permit: permit() });
+    expect(result).toMatchObject({ ok: true, result: { outcome: { code: "grant-revoked", effect: "not_applied", cleanup: "verified" }, permitReleased: true } });
+    expect(spawned.flatMap(child => child.written)).toEqual([]);
+  });
+
+  it("cancellation_during_the_final_recheck_never_sends_run_or_stop", async () => {
+    const controller = new AbortController();
+    const result = await make({ exec: execProbe(boundProbe) }).run({ ...base, profile: { kind: "unattended-workspace" }, workspaceIdentity: rootIdentity, signal: controller.signal,
+      recheckBeforeLaunch: () => { controller.abort(); return undefined; }, permit: permit() });
+    expect(result).toMatchObject({ ok: true, result: { outcome: { code: "cancelled-before-launch", effect: "not_applied" }, permitReleased: true } });
+    expect(spawned.flatMap(child => child.written)).toEqual([]);
   });
 
   it.each([
@@ -313,6 +437,31 @@ describe("Windows strict execution with a fake helper", () => {
     expect(released).toBe(1);
   });
 
+  it("recovery uses the same stage, explicit mode and run frame and persists unknown cleanup", async () => {
+    const calls: Array<{ file: string; args: readonly string[]; cwd: string }> = [];
+    const result = await make({ spawnProcess: (file, args, options) => {
+      calls.push({ file, args, cwd: options.cwd });
+      const child = new FakeChild((frame, c) => {
+        if (args.length === 0) {
+          c.frame(frame.executionId, { type: "started", identity: { pid: 7, startTime: "1" }, denialCoverage: "unavailable" });
+          c.emit("close", 1);
+        } else {
+          expect(args).toEqual(["--recover-scratch"]);
+          expect(frame).toEqual({ ...spawned[0].written[0], recoverIdentities: [{ pid: 7, startTime: "1" }] });
+          c.frame(frame.executionId, { type: "scratch-recovered", removed: true });
+        }
+      });
+      spawned.push(child); return child as any;
+    } }).run({ ...base, permit: permit() });
+    expect(calls).toEqual([
+      { file: path.join(artifacts, HELPER_FILE), args: [], cwd: artifacts },
+      { file: path.join(artifacts, HELPER_FILE), args: ["--recover-scratch"], cwd: artifacts },
+    ]);
+    expect(result).toMatchObject({ ok: true, result: { outcome: { effect: "unknown", exitCode: null, cleanup: "verified-by-recovery" }, permitReleased: true } });
+    expect(store.read(base.executionId)).toMatchObject({ state: "valid", receipt: { phase: "terminal", terminal: { effect: "unknown", cleanup: "verified-by-recovery" } } });
+    expect(released).toBe(1);
+  });
+
   it("a helper that dies after launch yields unknown, keeps the permit, and never replays", async () => {
     behaviour = (frame, child) => {
       if (frame.type === "run") { child.frame(frame.executionId, { type: "started", identity: { pid: 7, startTime: "1" }, denialCoverage: "unavailable" }); child.stdout.end(); child.emit("close", 1); }
@@ -322,7 +471,8 @@ describe("Windows strict execution with a fake helper", () => {
     expect(released).toBe(0);
     const again = await make().run({ ...base, permit: permit() });
     expect(again).toEqual({ ok: true, result: expect.objectContaining({ outcome: expect.objectContaining({ kind: "unknown", code: "execution-already-recorded" }) }) });
-    expect(spawned).toHaveLength(1);
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1].written[0].recoverIdentities).toEqual([{ pid: 7, startTime: "1" }]);
   });
 
   it("the helper's typed pre-launch refusal becomes a not_applied infrastructure failure", async () => {

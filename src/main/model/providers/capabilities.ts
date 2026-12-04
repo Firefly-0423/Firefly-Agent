@@ -48,6 +48,12 @@ export const PROVIDER_CAPABILITIES = [
     cacheStrategy: "cache_control", testStrategy: "text", supportedTransports: ["anthropic"],
   },
   {
+    id: "gemini", displayName: "Gemini（Google）", transport: "openai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", authStyle: "bearer", defaultModel: "gemini-4-neon",
+    supportsTools: true, supportsThinking: true, thinkingField: "reasoning_content",
+    cacheStrategy: "auto", testStrategy: "text", supportedTransports: ["openai"],
+  },
+  {
     id: "mimo", displayName: "MiMo（小米）", transport: "openai",
     baseUrl: "https://api.xiaomimimo.com/v1", authStyle: "bearer", defaultModel: "mimo-v2.5-pro",
     supportsTools: true, supportsThinking: true, thinkingField: "reasoning_content",

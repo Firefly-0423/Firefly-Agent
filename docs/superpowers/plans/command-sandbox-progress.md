@@ -26,7 +26,7 @@
 | 步骤 | 状态 |
 |---|---|
 | 3 Windows 离线 MXC | 已实现，待审查（依赖 2） |
-| 4 Windows 原生验收 | 未开始（依赖 3） |
+| 4 Windows 原生验收 | 已实现；开发机 Windows `10.0.26300.9974` 实测 CMD、PowerShell 5.1 合格，PowerShell 7 未安装跳过；打包版复验属步骤 8 |
 | 5 域名代理 | 后续版本 |
 | 6 交互式 Shell 接入 | 未开始（依赖 3） |
 | 7 无人值守准入与结算 | 未开始（依赖 6） |
@@ -76,3 +76,33 @@
 - 回归表覆盖注释、`#requires`、嵌套括号、字符串、here-string、续行、命名块、未知头部及宿主传参；真实 PowerShell 5.1 比较退出码与 stdout，并断言中文 UTF-8 字节。无管道输入的顶层 begin/process/end 在 5.1 只输出 begin/end，基准按实测保留。
 - 验证：`node_modules/.bin/tsc --noEmit -p tsconfig.main.json` 通过；`NODE_OPTIONS=--no-experimental-webstorage node_modules/.bin/vitest run --configLoader runner src/main/platform/command-sandbox src/main/base/utils src/main/layering.test.ts` 通过（10 个文件、354 个测试，含真实 5.1 的 13 项退出码/stdout 比较与中文字节断言）。六个改动文件均为 LF，`git diff --check` 通过。默认 config loader 写 `node_modules/.vite-temp` 被拒绝，使用 runner 绕过，不改配置。
 - 原生构建：`node scripts/build/command-sandbox.mjs` 失败，`source-verification-failed: MXC rev-parse failed (128)`；直接核查缓存目录返回 `Permission denied`。因此未运行 `node scripts/verify/command-sandbox/windows-probe.mjs`，容器内新增 using/param 用例尚未验证；PowerShell 7 未安装。
+
+## 无人值守 Shell · commit C（2026-12-03）
+
+- 范围：承接根绑定与严格工具入口，仅实现 Windows 原生验收与资格判定；不提交、不启用生产调度。
+- 决议勘误：按负责人 `hotaru` 2026-11-28 决定，围堵、进程树退出、清理均已确认后，`denialCoverage: "unavailable"` 可按普通结果结算。可信拒绝仍使退出码 0 的执行失败并暂停周期任务；协议损坏、围堵失效、身份不符或清理未知不能结算为成功。
+- 验收 CLI `--unattended-acceptance` 读取同一 v2 run 帧，在 CommandRoot 持有根/祖先/cwd 无删除共享句柄期间实际请求 MXC。普通模式在记录缺失或不匹配时仍拒绝；Main 不传验收参数。
+- stage 的 `unattended-acceptance.json` 使用 schema 1，绑定固定提交、两个产物 SHA-256、policyVersion 2、rootBindingVersion 1、注册表 CurrentBuild + UBR、逐解释器结果与 UTC 时间。helper 从自身目录找记录并现场核对；Main 再核对所请求解释器。PowerShell 7 缺失记 skipped，不构成该解释器资格；任何必测失败或缺证据删除旧记录、非零退出。
+- 网络与进程树载荷使用复制到夹具里的原生 helper，不为 CMD 开 Win32k，不依赖下载或控制台 sleep。TCP 必须得到原生权限拒绝，不能把超时/拒绝连接当成围堵；DNS 有宿主成功对照。PID/startTime 核对失败是缺证据，不冒充退出。
+- 实际验收：Windows `10.0.26300.9974`；通用探测成功，工作负载创建报 `CreateProcessSecurityEnvironment` / `0x800706D9`，junction 创建另报 EPERM。CMD 2 项通过、14 项失败；PowerShell 5.1 2 项通过、17 项失败；PowerShell 7 未安装，明确跳过。通过项仅为启动前拒绝；验收非零退出且没有生成记录，不能宣称围堵、进程树或清理验收通过。
+- 审查限制：现有 ScratchDir 没有 helper 死亡后的独立清理机制；一旦真机成功启动，`helper-killed` 必测项预计仍会因 scratch 残留失败。这是尚未关闭的生命周期缺口，不能声称换环境即可取得资格。探针不先清理 scratch 来掩盖结果。
+- 审查已修正验收前后产物/构建漂移、UTF-8 经回退解码误通过、stat 权限错误被当作不存在和身份文件半写入竞态；拒绝路径核对库内与目标目录均无启动标记。
+- 验证：Rust helper 16 项通过；构建脚本 14 项、验收纯逻辑 22 项通过；主进程 tsc 通过；指定 Vitest 范围 29 个文件、755 项通过、2 项因宿主不允许 junction 而显式跳过（使用 `--configLoader runner`，默认 loader 无法写 node_modules 缓存）；语法检查与 `git diff --check` 通过。另有 CMD/PowerShell 5.1 原生载荷的宿主语法与 PID 身份冒烟通过，不算 MXC 验收。保留历史记录。stage 仅重建并刷新 helper，未重建 MXC，DLL 哈希未变。
+
+### helper 死亡后的恢复补充
+
+- 保留 commit C 的未提交修改，继续在 `feat/unattended-shell-profile` 施工，不提交。在施工沙箱外实测确认作业清理会结束后代，但 scratch 残留；本补充修复上节所述恢复缺口，真实矩阵仍由负责人复跑。
+- Native 增加不加载 MXC 的 `--recover-scratch`，读取原 v2 run 帧；只使用 executionId、workspace/root identity、scratchDir 和可选的 `recoverIdentities`，忽略 cwd 与命令。Main 始终附带 started 的 PID/startTime。根由 CommandRoot 核验并持有；路径必须与 ScratchDir 的统一推导精确相符，复用句柄删除且不跟随重解析点。存活身份拒绝，无法核验也拒绝；成功只发 `scratch-recovered` 一行，已不存在返回 `removed:false`。
+- Main 在已启动的 helper 退出且没有已验证 cleanup 时只恢复一次，重新核对同一 stage 与原产物哈希，最多等 10 秒。恢复成功且终态落盘后许可只释放一次；`cleanup: "verified-by-recovery"`、`effect: "unknown"`、exitCode/signal 为 null。失败、超时或收据失败继续隔离，不重跑命令；未收到 started、正常 cleanup 的路径不调用恢复。
+- agent 边界同步识别恢复清理值，并只接受 unknown 效果与空退出状态；工具仍失败且不可重试，但协调器可在已验证恢复和终态收据后解除隔离。工具入口测试核对下一条同根操作在恢复前等待、恢复后放行。
+- 验收 `helper-killed` 先核对父与后代身份均退出，再调用恢复并检查 scratch 消失；新增必测 `recover-refuses-live` 检查存活身份被拒绝且哨兵不变，结束子进程后通过恢复清理，探针不自行删 scratch。DNS 有宿主成功对照时允许 11001，仍接受 10013/11003；TCP 只允许 10013。
+- 离线构建模式只重建 helper，核验并复用 stage DLL，移除旧验收记录。重建前后 DLL SHA-256 均为 `59f398eb9cbc3e94dacfe40290c2e0749d7b8a8254971d4bdcb2f989041c787a`。没有安装依赖、下载或运行真实 MXC 验收。
+- 验证：`cargo test --locked --manifest-path native/Cargo.toml --features command-host --bin firefly-command-host` 17 项通过。`cargo test --locked --manifest-path native/Cargo.toml --features command-host --lib command_scratch -- --test-threads=1` 首次 4 项通过、4 项因 mklink 被拒绝而失败；设置现有 `FIREFLY_SKIP_JUNCTION_TESTS=1` 并附加 `--nocapture` 后，4 项实际执行通过、4 项输出明确 SKIPPED 原因（Cargo 汇总仍记 8 passed），不计为 junction 断言通过。
+- `node --check scripts/verify/command-sandbox/windows-probe.mjs` 及验收模块语法检查通过；`node --test scripts/verify/command-sandbox/unattended-acceptance.test.mjs scripts/build/command-sandbox.test.mjs` 39 项通过；`node_modules/.bin/tsc --noEmit -p tsconfig.main.json` 通过。`NODE_OPTIONS=--no-experimental-webstorage node_modules/.bin/vitest run src/main/platform/command-sandbox src/main/agent/sandbox src/main/agent/tools/builtin-tools src/main/layering.test.ts --configLoader runner` 最终 29 个文件、768 项通过、2 项 junction 权限限制显式跳过；`git diff --check` 通过。
+- `CARGO_NET_OFFLINE=true node scripts/build/command-sandbox.mjs` 成功，helper SHA-256 为 `b61dc305a33c92a8eac032d5f438b20587bcd0a22083949cced9803f3c44b02d`。另将 helper 单独复制到不含 DLL 的临时目录，真实恢复 CLI 首次删除并返回 `removed:true`，再次返回 `removed:false`；未启动工作负载。这只验证恢复入口，不代替沙箱外的进程树与完整围堵验收；stage 当前没有资格记录。
+
+### 沙箱外真机复跑
+
+- 在施工沙箱外复跑 `node scripts/verify/command-sandbox/windows-probe.mjs native/.cache/mxc/stage --unattended-acceptance`，退出码 0。上文 `0x800706D9` 与 EPERM 只是施工沙箱不能创建容器和 junction，CommandRoot 持有无删除共享句柄时 MXC 可以正常启动。
+- 首次复跑 CMD、PowerShell 5.1 均只有 `network`（容器内 DNS 返回 11001）与 `helper-killed`（scratch 残留）失败，补充恢复后全部通过：CMD 17 项、PowerShell 5.1 20 项（含 UTF-8、`using`、`param`），PowerShell 7 未安装记 skipped。stage 已写入 `unattended-acceptance.json`，helper `--probe` 报告 `rootBindingMxcCompatible: true`。
+- 资格只属于这台开发机的构建与这组产物；生产调度的允许清单仍不含 `run_shell`，接入属于步骤 7。

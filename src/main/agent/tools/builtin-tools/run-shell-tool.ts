@@ -12,6 +12,7 @@ import { decodeShellOutputBytes } from "../../../base/utils/shell-output-decodin
 import { logger, LogTag } from "../../../base/logging/logger";
 import { buildDirectShellInvocation, resolveShellExecutable, type ResolvedShellExecutable, type ShellKind } from "../shell-runtime";
 import { killTree, startShellJob, type ShellSpawnSpec } from "./shell-job-manager";
+import { runWorkspaceAutoShell } from "../../sandbox/workspace-auto-shell";
 
 const LOG_PREFIX = "[BuiltinTools]";
 const SHELL_IDLE_TIMEOUT_MS = 2 * 60_000;
@@ -237,6 +238,21 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
   const command = String(args.command || "").trim();
   let cwd = args.cwd ? String(args.cwd) : undefined;
   const deadline = resolveTimeoutPolicy(args.timeout_ms);
+  if (context?.strictWorkspacePolicy) {
+    const recheck = (): string | undefined => {
+      const policy = context.strictWorkspacePolicy!;
+      if (context.signal?.aborted) return "E_ABORTED";
+      if (!policy.allowedToolIds.has("run_shell")) return "E_WORKSPACE_TOOL_NOT_ALLOWED";
+      if (!policy.isGrantActive()) return "E_WORKSPACE_GRANT_REVOKED";
+      if (context.conversationId && isPlanReadOnly(context.conversationId)) return "E_PLAN_READ_ONLY";
+      if (context.fileAccessLevel === "read-only" || getCurrentLevel() === "read-only") return "E_FILESYSTEM_READ_ONLY";
+      if (!command || command.includes("\0")) return "E_WORKSPACE_SHELL_COMMAND_INVALID";
+      if (isCatastrophicCommand(command)) return "E_SHELL_REJECTED";
+      return undefined;
+    };
+    return runWorkspaceAutoShell({ command, cwd: args.cwd, shell: args.shell, background: args.run_in_background,
+      timeoutMs: deadline.totalMs, context, recheck });
+  }
   if (deadline.explicitDeadline) logger.info(LogTag.BuiltinTools, `[run_shell] explicit deadline: raw=${String(args.timeout_ms)} → total=${deadline.totalMs}ms, idle detection disabled`);
   const shell = args.shell === undefined || args.shell === "cmd" ? "cmd" : args.shell === "bash" ? "bash" : null;
   if (!command) return "[错误] command 不能为空";

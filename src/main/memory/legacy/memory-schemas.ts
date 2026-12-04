@@ -110,83 +110,84 @@ const num = () => ({ type: "number" });
 const bool = () => ({ type: "boolean" });
 const oneOf = (values: readonly string[]) => ({ type: "string", enum: [...values] });
 const listOf = (items: Record<string, unknown>) => ({ type: "array", items });
-/** 固定的对象外壳：type → properties → required → additionalProperties */
-const strictObject = (properties: Record<string, unknown>, required: string[]) => ({
+/**
+ * strict 模式要求每个属性都列入 required，原本可缺省的值改成与 null 的联合；
+ * 模型回 null 与旧版省略字段等价，解析端会把 null 还原为“缺省”。
+ */
+const orNull = (schema: Record<string, unknown>): Record<string, unknown> => {
+  const { type, enum: values, ...rest } = schema as { type: string; enum?: string[] };
+  return { ...rest, type: [type, "null"], ...(values ? { enum: [...values, null] } : {}) };
+};
+/** 固定的对象外壳：type → properties → required（等于全部属性）→ additionalProperties */
+const strictObject = (properties: Record<string, unknown>) => ({
   type: "object",
   properties,
-  required,
+  required: Object.keys(properties),
   additionalProperties: false,
 });
 
 const judgeCandidateProps = {
   layer: oneOf(["L0", "L1", "L2"]),
-  field: str(),
-  summary: str(),
-  slug: str(),
-  sourceQuote: str(),
+  field: orNull(str()),
+  summary: orNull(str()),
+  slug: orNull(str()),
+  sourceQuote: orNull(str()),
   content: str(),
   confidence: num(),
   triggerText: str(),
-  importance: oneOf(["low", "medium", "high"]),
-  stability: oneOf(["one_off", "situational", "stable"]),
-  certainty: oneOf(["explicit", "inferred", "uncertain"]),
-  attribution: oneOf(["user_explicit", "assistant_inferred", "mixed"]),
-  evidenceQuotes: listOf(str()),
-  contextSummary: str(),
-  shouldWrite: bool(),
-  reason: str(),
-  forbiddenOverclaims: listOf(str()),
+  importance: orNull(oneOf(["low", "medium", "high"])),
+  stability: orNull(oneOf(["one_off", "situational", "stable"])),
+  certainty: orNull(oneOf(["explicit", "inferred", "uncertain"])),
+  attribution: orNull(oneOf(["user_explicit", "assistant_inferred", "mixed"])),
+  evidenceQuotes: orNull(listOf(str())),
+  contextSummary: orNull(str()),
+  shouldWrite: orNull(bool()),
+  reason: orNull(str()),
+  forbiddenOverclaims: orNull(listOf(str())),
 };
 
 const judgeEntityProps = {
   name: str(),
   type: oneOf(["person", "place", "concept", "preference", "organization"]),
-  aliases: listOf(str()),
+  aliases: orNull(listOf(str())),
 };
 
-export const MEMORY_JUDGE_JSON_SCHEMA: Record<string, unknown> = strictObject(
-  {
-    candidates: listOf(strictObject(judgeCandidateProps, ["layer", "content", "confidence", "triggerText"])),
-    entities: listOf(strictObject(judgeEntityProps, ["name", "type"])),
-  },
-  ["candidates", "entities"],
-);
+export const MEMORY_JUDGE_JSON_SCHEMA: Record<string, unknown> = strictObject({
+  candidates: listOf(strictObject(judgeCandidateProps)),
+  entities: listOf(strictObject(judgeEntityProps)),
+});
 
 const reflectionUpdateProps = {
   layer: oneOf(["L0", "L1"]),
-  field: str(),
+  field: orNull(str()),
   content: str(),
   confidence: num(),
 };
 
-export const MEMORY_REFLECTION_JSON_SCHEMA: Record<string, unknown> = strictObject(
-  { updates: listOf(strictObject(reflectionUpdateProps, ["layer", "content", "confidence"])) },
-  ["updates"],
-);
+export const MEMORY_REFLECTION_JSON_SCHEMA: Record<string, unknown> = strictObject({
+  updates: listOf(strictObject(reflectionUpdateProps)),
+});
 
-const statusChoices = oneOf([...VALID_MEMORY_STATUS]);
+const statusChoices = orNull(oneOf([...VALID_MEMORY_STATUS]));
 
 const resolveActionProps = {
   createResolvedMemory: bool(),
   oldMemoryStatus: statusChoices,
   newMemoryStatus: statusChoices,
-  shouldUpdateCoreMemory: bool(),
-  shouldAskUser: bool(),
-  clarificationNeeded: bool(),
+  shouldUpdateCoreMemory: orNull(bool()),
+  shouldAskUser: orNull(bool()),
+  clarificationNeeded: orNull(bool()),
 };
 
-export const MEMORY_RESOLVE_JSON_SCHEMA: Record<string, unknown> = strictObject(
-  {
-    resolutionType: oneOf([...VALID_RESOLUTION_TYPES]),
-    resolvedSummary: str(),
-    currentSummary: str(),
-    historicalSummary: str(),
-    reason: str(),
-    confidence: num(),
-    actions: strictObject(resolveActionProps, ["createResolvedMemory"]),
-  },
-  ["resolutionType", "reason", "confidence", "actions"],
-);
+export const MEMORY_RESOLVE_JSON_SCHEMA: Record<string, unknown> = strictObject({
+  resolutionType: oneOf([...VALID_RESOLUTION_TYPES]),
+  resolvedSummary: orNull(str()),
+  currentSummary: orNull(str()),
+  historicalSummary: orNull(str()),
+  reason: str(),
+  confidence: num(),
+  actions: strictObject(resolveActionProps),
+});
 
 // ───── Judge：候选 + 顺带抽取的实体 ─────
 

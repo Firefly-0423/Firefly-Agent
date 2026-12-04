@@ -23,3 +23,6 @@ pub const WM_APP_SHUTDOWN: u32 = WM_APP + 2;
 
 #[cfg(all(windows, feature = "command-host"))]
 pub mod command_scratch;
+
+#[cfg(all(windows, feature = "command-host"))]
+pub mod command_root;

@@ -106,7 +106,10 @@ Windows 使用微软 MXC `ProcessContainer`，从固定的源码提交 `28fbad40
 ## 7. 后端与围堵的限制
 
 - 硬链接：工作区内已存在的硬链接按工作区内处理（决定 2）。通过硬链接，命令可以读写工作区外的同一文件对象。授权界面需提示，不做受管副本。
-- 越界检测尽力而为：stdout/stderr 只作诊断，不作为越界证据；只有后端或可信预检给出的事件才能把运行记为失败。
+- 按负责人 2026-11-28 决定，围堵验收通过、整棵进程树退出和 scratch 清理均已确认时，`denialCoverage: "unavailable"` 可按普通退出结果结算；缺少拒绝检测不是启用障碍。收到同次执行的可信拒绝时，即使命令退出码为 `0`，也必须失败并暂停周期任务。stdout/stderr 只作诊断，不能伪造可信拒绝。
+- 无人值守资格绑定 Windows 完整构建（`CurrentBuild` + `UBR`）、固定 MXC 提交、helper 与 DLL 的 SHA-256、策略版本、根绑定版本和解释器。跳过的解释器不能放行，协议版本不符仍拒绝。
+- 根、祖先和 cwd 的目录数据句柄全程持有且不共享删除。仅开发验收 CLI `--unattended-acceptance` 可在相同绑定下试运行，Main 正常客户端不传该参数；不放宽句柄共享来获得兼容性。
+- `unattended-acceptance.json`（schema 1）与 helper 相邻。helper 按自身可执行文件位置查找，现场读取注册表构建并计算自身与相邻 DLL 哈希；Main 另核对记录、产物、helper 版本与所选解释器。记录只是该组合的验收证据，受保护目录与清单认证仍属于步骤 8。
 - 离线只约束沙箱内的命令；命令输出仍会作为工具结果进入模型上下文。
 
 ## 8. 验证
@@ -114,7 +117,18 @@ Windows 使用微软 MXC `ProcessContainer`，从固定的源码提交 `28fbad40
 - 策略：`pnpm test src/main/platform/command-sandbox`（档位映射、只读/读写、临时目录、解释器矩阵、宿主矩阵、路径别名、重叠、网络默认）。
 - 旧版回归基线：`src/main/agent/sandbox/sandbox-exec.test.ts` 的 “Legacy permission-level contract baseline”，以及 `src/main/agent/tools/builtin-tools/run-shell-legacy-plan-baseline.test.ts`（档位 × 沙箱结果 → 执行通道，含 `per-action` 在沙箱 disabled 时直接执行这一既有行为）。
 - 依赖方向：`pnpm test src/main/layering.test.ts`；类型检查：`pnpm exec tsc -p tsconfig.main.json --noEmit`；落盘边界：`pnpm run check:storage-boundary`。
-- 原生与打包验收（第 4、8 步）：真实容器里的越界读写、链接、后代进程、取消、辅助进程死亡；打包版在标准用户下重复。
+- 原生验收：`node scripts/verify/command-sandbox/windows-probe.mjs native/.cache/mxc/stage --unattended-acceptance`。在 `os.tmpdir()` 下创建独立 NTFS 夹具并移除：精确字节读写、三类库外哨兵、根替换、junction/outside cwd、执行中根与 cwd 改名失败、已有硬链接、IPv4/IPv6 loopback、DNS 和公网 IP literal（无需公网可达）、命令及后代网络、正常退出/父先退出/取消/超时/控制端 EOF/helper 死亡后的 PID + startTime 与 scratch。核验 cleanup 帧；helper 死亡不能靠探针先删除 scratch 来冒充通过。
+- 分别执行 CMD、PowerShell 5.1、官方 PowerShell 7；PowerShell 另验 UTF-8 原始字节、`using`、`param`。仅官方 PowerShell 7 缺失可记录 `skipped`；必测失败、缺证据或夹具清理失败均非零退出，不生成记录并删除旧记录。CMD 网络与进程夹具使用原生验收载荷，避免以 PowerShell 启动失败冒充 CMD 网络被拒绝。
+- 记录字段：`schema`、`mxcCommit`、`artifacts`（两个文件名到 SHA-256）、`policyVersion`、`rootBindingVersion`、`windowsBuild`（`10.0.CurrentBuild.UBR`）、`interpreters`（每项 `status`、`cases`；跳过项含 `reason`）、`timestamp`（UTC）。CMD/PowerShell 5.1 必须全部通过，存在的官方 PowerShell 7 同样必须通过。产物或构建变更后重新验收。
+- 纯验收逻辑：`node --test scripts/verify/command-sandbox/unattended-acceptance.test.mjs`；打包版在标准用户下重复全部原生验收（第 8 步）。
+
+### helper 死亡后的 scratch 恢复
+
+收到 `started` 后，helper 已退出且没有已验证的 `cleanup` 时，Main 只尝试一次 `--recover-scratch`，不重放命令。重新核对同一 stage 的清单及原 helper/DLL 哈希，传原 v2 `run` 帧并附加 `recoverIdentities: [{ pid, startTime }]`。恢复模式不加载 MXC、不使用 `cwd` 或 `argv`；由 CommandRoot 核对并持有根身份，只接受该 executionId 推导出的 `.firefly-sandbox-tmp/<executionId>`。先用同一进程句柄核对退出码和创建时间；存活身份返回 `recovery-process-alive`，无法核验返回 `recovery-process-unverifiable`，均不删除。路径不符返回 `invalid-request`，根绑定沿用原稳定错误码。
+
+恢复复用不跟随重解析点的句柄删除，返回唯一一行 `{v:2,type:"scratch-recovered",executionId,removed:boolean}`，已经不存在时 `removed:false`，可幂等重试。Main 仅在恢复进程成功退出、完整恢复帧匹配且终态收据落盘后释放许可；收据 `cleanup:"verified-by-recovery"`，`effect:"unknown"`，退出码和信号均为 null。失败或 10 秒超时继续隔离。没有 `started` 时沿用原路径，正常 cleanup 路径不调用恢复。
+
+验收先核对父与后代退出，再调用同一恢复模式并检查 scratch 消失；另以存活子进程验证拒绝且哨兵不变，探针不自行删除 scratch。宿主 DNS 成功对照存在时，容器 DNS 的 10013、11001、11003 均可作为隔离证据；TCP 仍只接受 10013。`CARGO_NET_OFFLINE=true node scripts/build/command-sandbox.mjs` 只重建 helper，复用已验证的 stage DLL 并使旧验收记录失效。
 
 ## 9. 十一步施工计划
 
@@ -125,7 +139,7 @@ Windows 使用微软 MXC `ProcessContainer`，从固定的源码提交 `28fbad40
 | 1 | 冻结旧版合同并定义严格策略（本文、策略模块、回归基线） | 策略表驱动测试与旧版基线通过，无调用方 |
 | 2 | 辅助进程协议与持久收据 | 假辅助进程覆盖畸形帧、伪造或过期收据、启动前持久化失败、EOF、防重放 |
 | 3 | Windows 离线 MXC | 源码与产物固定、能力拒绝、精确的只读/读写策略、解释器选择、有界 I/O、取消、无代理 |
-| 4 | Windows 离线与越界信号的原生验收 | 容器、生命周期、归因三类验收；信号缺失时只影响无人值守资格 |
+| 4 | Windows 离线与越界信号的原生验收 | 围堵、树退出、清理均确认；逐完整构建与解释器资格；可信拒绝仍失败 |
 | 5 | 逐次执行的域名代理（后续版本） | 端点强制、放行与拒绝、私有地址拦截、代理死亡清理；探测失败则能力保持关闭 |
 | 6 | 两个交互式 Shell 入口接入（带开关） | 显式与默认 CMD、方言协商、审批绑定、计划模式、超时、前后台共用启动器；生产仍用旧版 |
 | 7 | 无人值守准入与结算（带开关） | 计时器与立即运行共用关口、旧行、降级与撤销、可信越界信号使运行失败并暂停 |

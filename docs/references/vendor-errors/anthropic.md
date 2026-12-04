@@ -14,7 +14,7 @@
 | 协议支持 | 仅支持 `"anthropic"` | `src/main/model/providers/capabilities.ts` |
 | 默认 Base URL 与端点 | `https://api.anthropic.com/v1`；已 `/v1` 结尾追加 `/messages`，否则 `/v1/messages` | `src/main/model/providers/capabilities.ts`、`src/shared/api-endpoint.ts` |
 | 认证与固定版本头 | `authStyle: "x-api-key"`；请求固定附带 `anthropic-version: "2023-06-01"` | `src/main/model/providers/auth.ts`、`src/main/model/providers/anthropic-adapter.ts`、`src/main/model/config/fetch-vendor-models.ts` |
-| 预设与默认模型 | `defaultModel: "claude-sonnet-4-6"`；预设 `mainModels: ["claude-fable-5", "claude-opus-4-8", "claude-sonnet-4-6"]` | `src/main/model/providers/capabilities.ts`、`src/renderer/settings/api/presets.ts` |
+| 预设与默认模型 | `defaultModel: "claude-sonnet-4-6"`；预设 `mainModels: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-8", "claude-sonnet-4-6", "claude-fable-5"]` | `src/main/model/providers/capabilities.ts`、`src/renderer/settings/api/presets.ts` |
 | 推理 / 缓存特征 | `thinkingField: "thinking"`、`cacheStrategy: "cache_control"` | `src/main/model/providers/capabilities.ts` |
 
 ---

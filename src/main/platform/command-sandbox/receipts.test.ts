@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { deriveCommandSandboxPolicy, type CommandSandboxPolicy } from "./policy";
 import type { CommandOutcome } from "./protocol";
-import { ReceiptStore } from "./receipts";
+import { ReceiptStore, policyDigest } from "./receipts";
 
 const key = Buffer.alloc(32, 7);
 const makePolicy = (executionId: string): CommandSandboxPolicy => {
@@ -34,6 +34,17 @@ const tamper = (id: string, edit: (value: Record<string, any>) => void) => {
 };
 
 describe("receipt lifecycle", () => {
+  it("changing_the_canonical_root_or_either_native_id_changes_the_policy_digest", () => {
+    const policy = makePolicy("bound");
+    const bound: CommandSandboxPolicy = { ...policy, profile: "unattended-workspace", workspace: { ...policy.workspace, identity: { deviceId: "0".repeat(32), fileId: "1".repeat(32) } } };
+    const digest = policyDigest(bound);
+    for (const workspace of [
+      { ...bound.workspace, root: "D:\\Other" },
+      { ...bound.workspace, identity: { ...bound.workspace.identity!, deviceId: "2".repeat(32) } },
+      { ...bound.workspace, identity: { ...bound.workspace.identity!, fileId: "3".repeat(32) } },
+    ]) expect(policyDigest({ ...bound, workspace })).not.toBe(digest);
+    expect(policyDigest(JSON.parse(JSON.stringify(bound)))).toBe(digest);
+  });
   it("records intent, started identity and terminal outcome as three ordered phases", () => {
     const policy = makePolicy("e1");
     expect(store.read("e1")).toEqual({ state: "missing" });

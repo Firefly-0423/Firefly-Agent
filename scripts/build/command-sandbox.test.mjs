@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import {
   MXC_COMMIT, MXC_LICENSE_BLOB, MXC_REPO_URL, buildCommandSandbox, cachePaths, ensureMxcSource, verifyMxcSource, verifyPe,
@@ -129,4 +131,32 @@ test("PE verification checks machine type and the DLL flag and never executes th
   await assert.rejects(verifyPe(await write("arm.exe", syntheticPe({ machine: 0xaa64 })), { dll: false }), { code: "artifact-invalid" });
   await assert.rejects(verifyPe(await write("text.exe", "not a pe"), { dll: false }), { code: "artifact-invalid" });
   await assert.rejects(verifyPe(path.join(root, "absent.exe"), { dll: false }), { code: "artifact-missing" });
+});
+
+
+test("offline helper rebuild preserves staged DLL bytes and runs no MXC build or clone", async t => {
+  const root = await withCheckout(t);
+  const paths = cachePaths(root);
+  await mkdir(paths.stage, { recursive: true });
+  const bytes = syntheticPe({ dll: true });
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  await writeFile(path.join(paths.stage, "mxc_ffi.dll"), bytes);
+  await writeFile(path.join(paths.stage, "command-sandbox-manifest.json"), JSON.stringify({ schema: 1, mxc: { commit: MXC_COMMIT }, artifacts: [{ name: "mxc_ffi.dll", size: bytes.length, sha256: digest }] }));
+  await writeFile(path.join(paths.stage, "unattended-acceptance.json"), "stale");
+  const git = fakeGit();
+  const cargoCalls = [];
+  const run = (cmd, args, options) => {
+    if (cmd === "git") return git.run(cmd, args);
+    if (cmd === "rustc") return { status: 0, stdout: "rustc test" };
+    assert.equal(cmd, "cargo"); cargoCalls.push(args);
+    fs.mkdirSync(path.join(options.env.CARGO_TARGET_DIR, "release"), { recursive: true });
+    fs.writeFileSync(path.join(options.env.CARGO_TARGET_DIR, "release", "firefly-command-host.exe"), syntheticPe());
+    return { status: 0, stdout: "" };
+  };
+  await buildCommandSandbox({ repoRoot: root, platform: "win32", arch: "x64", helperOnly: true, run });
+  assert.equal(cargoCalls.length, 1);
+  assert(cargoCalls[0].includes("firefly-command-host"));
+  assert(!git.calls.some(call => call.includes("clone")));
+  assert.deepEqual(fs.readFileSync(path.join(paths.stage, "mxc_ffi.dll")), bytes);
+  assert.equal(fs.existsSync(path.join(paths.stage, "unattended-acceptance.json")), false);
 });

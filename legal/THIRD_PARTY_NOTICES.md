@@ -106,6 +106,10 @@ The icons in `assets/vscode/` are from [vscode-icons](https://github.com/vscode-
 
 The small icons in `readme-assets/icons/` are from [Lucide](https://lucide.dev), © Lucide Contributors, licensed under the [ISC License](https://github.com/lucide-icons/lucide/blob/main/LICENSE); only the stroke colour was changed. They are used in the README files and are not part of the installer.
 
+## Model provider logos
+
+The logos in `src/renderer/public/icons/providers/` identify each model provider in the settings list and remain trademarks of their owners. The Gemini icon (`gemini.svg`) is Google's Gemini sparkle as published by Google; only its size attributes, gradient id and title were changed. Using a logo does not imply endorsement by its owner.
+
 ## Additional Skill and package licenses
 
 - The Skill `tob-property-based-testing` is adapted from Trail of Bits and is licensed under CC BY-SA 4.0; see the license and notice files inside the Skill.
