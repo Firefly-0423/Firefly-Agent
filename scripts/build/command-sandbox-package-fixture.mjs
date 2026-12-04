@@ -5,6 +5,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { cachePaths, MXC_COMMIT, MXC_REPO_URL, MXC_LICENSE_SHA256, MXC_LICENSE_BLOB } from "./command-sandbox.mjs";
 import { makeRecord, REQUIRED_CASES } from "../verify/command-sandbox/unattended-acceptance.mjs";
+import { generateCommandSandboxLicenses } from "./command-sandbox-licenses.mjs";
 
 export async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), "command-package-"));
@@ -31,9 +32,21 @@ export async function fixture(t) {
       : { status: "qualified", cases: [...REQUIRED_CASES, ...(kind === "cmd" ? [] : ["utf8", "using", "param"])].map(name => ({ name, passed: true })) }])),
   });
   const calls = [], logs = [];
+  const crateDir = path.join(root, "alpha");
+  await mkdir(crateDir);
+  await writeFile(path.join(crateDir, "LICENSE"), "Full alpha licence\n");
   const run = (command, args, options) => {
     calls.push([command, args, options]);
+    if (command === "cargo") {
+      const target = args.includes("command-host") ? "firefly-command-host" : "mxc_ffi";
+      return { status: 0, stdout: JSON.stringify({
+        packages: [{ id: "root", name: "root", targets: [{ name: target }] }, { id: "alpha", name: "alpha", version: "1.0.0", license: "MIT", repository: null, manifest_path: path.join(crateDir, "Cargo.toml") }],
+        workspace_members: ["root"], resolve: { nodes: [{ id: "root", deps: [{ pkg: "alpha", dep_kinds: [{ kind: null }] }] }, { id: "alpha", deps: [] }] },
+      }) };
+    }
     return { status: 0, stdout: args.includes("show") ? license : args.includes("HEAD:LICENSE.md") ? MXC_LICENSE_BLOB : args.includes("HEAD") ? MXC_COMMIT : args.includes("origin") ? MXC_REPO_URL : "" };
   };
+  await generateCommandSandboxLicenses({ repoRoot: root, run });
+  calls.length = 0;
   return { root, stage, checkout, manifest, license, record, calls, logs, options: { repoRoot: root, run, log: line => logs.push(line) } };
 }

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cachePaths, readManifest, sha256File, MXC_COMMIT, MXC_REPO_URL, MXC_LICENSE_SHA256,
   MANIFEST_SCHEMA, HELPER_FILE, MXC_LIBRARY_FILE } from "../../build/command-sandbox.mjs";
 import { makeRecord, RECORD_FILE } from "./unattended-acceptance.mjs";
+import { verifyCommandSandboxLicenses } from "../../build/command-sandbox-licenses.mjs";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 export async function verifyArtifacts(directory) {
@@ -51,6 +52,7 @@ export async function acceptanceStatus(directory, artifacts) {
 export async function verifyCommandSandbox(directory = cachePaths().stage) {
   const verified = await verifyArtifacts(directory);
   assert.equal(await sha256File(path.join(directory, "LICENSE.md")), MXC_LICENSE_SHA256, "LICENSE.md SHA-256 mismatch");
+  await verifyCommandSandboxLicenses(directory);
   const acceptance = await acceptanceStatus(directory, verified.artifacts);
   assert.notEqual(acceptance.status, "stale", `command-sandbox acceptance: stale (${acceptance.reason})`);
   return { ...verified, acceptance };

@@ -176,13 +176,15 @@ test("command sandbox resources ship exact allowlisted files outside ASAR", asyn
     { from: "native/.cache/mxc/stage/mxc_ffi.dll", to: "bin/command-sandbox/mxc_ffi.dll" },
     { from: "native/.cache/mxc/stage/command-sandbox-manifest.json", to: "bin/command-sandbox/command-sandbox-manifest.json" },
     { from: "native/.cache/mxc/stage/LICENSE.md", to: "bin/command-sandbox/LICENSE.md" },
+    { from: "native/.cache/mxc/stage/THIRD_PARTY_LICENSES.txt", to: "bin/command-sandbox/THIRD_PARTY_LICENSES.txt" },
+    { from: "native/.cache/mxc/stage/third-party-licenses.json", to: "bin/command-sandbox/third-party-licenses.json" },
     { from: "native/.cache/mxc/stage", to: "bin/command-sandbox", filter: ["unattended-acceptance.json"] },
   ]);
   const root = await mkdtemp(path.join(os.tmpdir(), "command-resource-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const stage = path.join(root, "native/.cache/mxc/stage");
   await mkdir(stage, { recursive: true });
-  const required = ["firefly-command-host.exe", "mxc_ffi.dll", "command-sandbox-manifest.json", "LICENSE.md"];
+  const required = ["firefly-command-host.exe", "mxc_ffi.dll", "command-sandbox-manifest.json", "LICENSE.md", "THIRD_PARTY_LICENSES.txt", "third-party-licenses.json"];
   for (const name of [...required, "unrelated.txt"]) await writeFile(path.join(stage, name), name);
   for (const present of [false, true]) {
     if (present) await writeFile(path.join(stage, "unattended-acceptance.json"), "evidence");

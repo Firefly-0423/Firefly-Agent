@@ -15,7 +15,9 @@ for (const status of ["missing", "valid", "stale"]) test(`valid stage is reused 
   }
   await prepareCommandSandbox({ ...f.options, build: async () => { builds++; } });
   assert.equal(builds, 0);
-  assert(f.calls.every(([command]) => command === "git"), "reuse must not launch compilers or helper");
+  assert(f.calls.every(([command, args]) => command === "git" || (command === "cargo" && args[0] === "metadata")), "reuse must not launch compilers or helper");
+  assert.equal(f.calls.filter(([command]) => command === "cargo").length, 2);
+  assert.match(await readFile(path.join(f.stage, "THIRD_PARTY_LICENSES.txt"), "utf8"), /Crate: alpha 1.0.0/);
   assert.deepEqual(await readFile(path.join(f.stage, "LICENSE.md")), f.license);
   assert.match(f.logs.find(s => s.startsWith("command-sandbox acceptance:")), new RegExp(`^command-sandbox acceptance: ${status} \\(.+\\)$`));
   if (status === "valid") assert.deepEqual(JSON.parse(await readFile(file)), f.record);
@@ -33,6 +35,8 @@ for (const problem of ["hash mismatch", "pin mismatch", "missing manifest"]) tes
     await writeFile(path.join(f.stage, "command-sandbox-manifest.json"), JSON.stringify(f.manifest));
   } });
   assert.deepEqual(calls, [{ repoRoot: f.root, run: f.options.run, helperOnly: false }]);
+  assert.equal(f.calls.filter(([command]) => command === "cargo").length, 2);
+  assert.match(await readFile(path.join(f.stage, "THIRD_PARTY_LICENSES.txt"), "utf8"), /Crate: alpha 1.0.0/);
   assert.match(f.logs.at(-1), /^command-sandbox acceptance: missing /);
 });
 
@@ -67,4 +71,14 @@ test("failed rebuild cannot reach licence copy or claim successful preparation",
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.logs, []);
   await assert.rejects(access(path.join(f.stage, "LICENSE.md")), { code: "ENOENT" });
+});
+
+test("reuse cannot pass with stale licence evidence when a crate lacks text", async t => {
+  const f = await fixture(t);
+  const before = await readFile(path.join(f.stage, "command-sandbox-manifest.json"));
+  await rm(path.join(f.root, "alpha/LICENSE"));
+  await assert.rejects(prepareCommandSandbox({ ...f.options, build: async () => assert.fail("must reuse binaries") }), /alpha@1.0.0/);
+  await assert.rejects(access(path.join(f.stage, "third-party-licenses.json")), { code: "ENOENT" });
+  assert.deepEqual(await readFile(path.join(f.stage, "command-sandbox-manifest.json")), before);
+  assert(!f.logs.some(line => line.startsWith("command-sandbox acceptance:")));
 });

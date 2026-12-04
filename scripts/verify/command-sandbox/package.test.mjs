@@ -22,6 +22,14 @@ for (const [name, mutate, message] of [
   ["wrong artifact size", f => writeFile(path.join(f.stage, "firefly-command-host.exe"), "short"), /size mismatch/],
   ["missing LICENSE", f => rm(path.join(f.stage, "LICENSE.md")), /ENOENT/],
   ["tampered LICENSE", f => writeFile(path.join(f.stage, "LICENSE.md"), "wrong"), /LICENSE.md SHA-256 mismatch/],
+  ["missing crate licences", f => rm(path.join(f.stage, "THIRD_PARTY_LICENSES.txt")), /ENOENT/],
+  ["empty crate licences", f => writeFile(path.join(f.stage, "THIRD_PARTY_LICENSES.txt"), "  \n"), /THIRD_PARTY_LICENSES.txt is empty/],
+  ["missing crate entry", f => writeFile(path.join(f.stage, "THIRD_PARTY_LICENSES.txt"), "other crate\n"), /missing licence entry for alpha@1.0.0/],
+  ["missing crate index", f => rm(path.join(f.stage, "third-party-licenses.json")), /ENOENT/],
+  ["removed full licence text", async f => {
+    const file = path.join(f.stage, "THIRD_PARTY_LICENSES.txt");
+    await writeFile(file, (await readFile(file, "utf8")).replace("Full alpha licence", ""));
+  }, /THIRD_PARTY_LICENSES.txt SHA-256 mismatch/],
   ["wrong pin", f => { f.manifest.mxc.commit = "wrong"; }, /MXC commit mismatch/],
   ["wrong repository", f => { f.manifest.mxc.repository = "other"; }, /MXC repository mismatch/],
   ["extra artifact path", f => { f.manifest.artifacts.push({ name: "../other" }); }, /exactly the helper and DLL/],

@@ -118,6 +118,8 @@ Windows 使用微软 MXC `ProcessContainer`，从固定的源码提交 `28fbad40
 
 prepare 从已核对提交、来源、干净工作树及许可证 blob 的 checkout 读取 `LICENSE.md` 的 Git 原始字节，核对 `MXC_LICENSE_SHA256` 后写入 stage，避免工作树换行转换。stage 有效但 checkout 缺失时仅恢复源码以取得许可证，不重建产物。
 
+无论复用还是重建 stage，prepare 随后运行 `scripts/build/command-sandbox-licenses.mjs`：对 MXC 和 native manifest 执行 `cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc`（native 启用 `command-host`），从 `mxc_ffi` 和 `firefly-command-host` 所属包只遍历 normal 依赖并排除 workspace 成员。逐 crate 记录名称、版本、许可证表达式、仓库和包目录内的许可证/notice 原文；相同文本去重并保留引用。输出 `THIRD_PARTY_LICENSES.txt` 与校验索引 `third-party-licenses.json`，安装后位于 `resources/bin/command-sandbox/`，不改变二进制 manifest 哈希。源码缓存缺失或任一 crate 缺少许可证文本时失败，不联网补全或猜测；唯一例外是生成脚本内按精确 `name@version` 固定的覆盖表（flatbuffers、tracelogging、tracelogging_macros 的已发布包不含许可证文件），仅在包目录无许可证文件时使用 `legal/crate-licenses/` 中取自上游仓库对应标签的原文，校验固定 SHA-256，并在清单中标明来源；verify 拒绝缺失、空白、漏 crate 或哈希不符的清单。可单独执行 `node scripts/build/command-sandbox-licenses.mjs`，只读取离线 metadata 与文件，不构建、不运行 helper。
+
 prepare 输出 `command-sandbox acceptance: valid|missing|stale (<reason>)`。验收记录复用验收脚本 `makeRecord` 的固定提交、完整 Windows build、必测解释器与用例矩阵检查，并检查 schema、策略/根绑定版本、时间戳与两个当前产物哈希。缺失不阻止休眠功能打包；过期或格式不符的记录从 stage 删除，确保不分发不匹配的证据。打包校验不运行 helper，不替代运行时对当前 Windows 完整构建和所选解释器的核对。
 
 `package:win` 和 `package:win:dir` 均在 electron-builder 前执行 prepare 和 `verify:command-sandbox`；electron-builder 后再次对 `release/win-unpacked/resources/bin/command-sandbox` 执行 verify。安装资源位于 `bin/command-sandbox/`，必含 `firefly-command-host.exe`、`mxc_ffi.dll`、`command-sandbox-manifest.json`、`LICENSE.md`，只在存在时复制 `unattended-acceptance.json`。verify 校验固定仓库/提交、全部产物大小/哈希、许可证哈希及任何随包记录，不符时非零退出。CI 可以在没有真机验收记录的情况下打包；生产装配和无人值守 Shell 允许清单维持休眠，启用仍属步骤 11。
