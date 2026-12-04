@@ -23,10 +23,10 @@ const claudeRows = [
 ] as const;
 const gptModels = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-astra"];
 const geminiRows = [
-  ["gemini-4-neon", ["low", "medium", "high", "xhigh"], "high", "prompt_json"],
-  ["gemini-4-argon", three, "medium", "prompt_json"],
-  ["gemini-4-carbon", three, "medium", "prompt_json"],
-  ["gemini-4-hydrogen", ["low", "medium", "high", "xhigh"], "high", "prompt_json"],
+  ["gemini-4-neon", ["low", "medium", "high", "xhigh"], "high", "provider_json_schema"],
+  ["gemini-4-argon", three, "medium", "provider_json_schema"],
+  ["gemini-4-carbon", three, "medium", "provider_json_schema"],
+  ["gemini-4-hydrogen", ["low", "medium", "high", "xhigh"], "high", "provider_json_schema"],
 ] as const;
 
 function build(provider: string, model: string, reasoning: ReasoningPreference, extraBody?: Record<string, unknown>, stream = false) {
@@ -68,10 +68,9 @@ describe("1.2.1 model reasoning and wire contracts", () => {
       control: "effort", requestStyle: "openai-effort", supportedEfforts: five, defaultEffort: "medium", supportsDisable: false,
     });
     expect(resolveInputModalities({ provider: "ChatGPT（OpenAI）", model })).toEqual({ image: true, source: "catalog" });
-    // Strict schemas stay off for new GPT-6 IDs and the Responses profile until the memory schemas meet the strict contract.
     expect(resolveStructuredOutputProfile({ provider: "chatgpt", model, transport: "openai", endpointKind: "official" }).mode)
-      .toBe(/^gpt-6\./.test(model) ? "prompt_json" : "provider_json_schema");
-    expect(resolveStructuredOutputProfile({ provider: "chatgpt", model, transport: "responses", endpointKind: "official" }).mode).toBe("prompt_json");
+      .toBe("provider_json_schema");
+    expect(resolveStructuredOutputProfile({ provider: "chatgpt", model, transport: "responses", endpointKind: "official" }).mode).toBe("provider_json_schema");
     const cfg = { provider: "ChatGPT（OpenAI）", model, baseUrl: "https://api.openai.com/v1", apiKey: "test-preset-key", reasoning: { mode: "on" as const, effort: "max" as const } };
     const adapter = getAdapterForConfig(cfg);
     const schema = { type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false };
