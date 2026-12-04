@@ -106,3 +106,14 @@
 - 在施工沙箱外复跑 `node scripts/verify/command-sandbox/windows-probe.mjs native/.cache/mxc/stage --unattended-acceptance`，退出码 0。上文 `0x800706D9` 与 EPERM 只是施工沙箱不能创建容器和 junction，CommandRoot 持有无删除共享句柄时 MXC 可以正常启动。
 - 首次复跑 CMD、PowerShell 5.1 均只有 `network`（容器内 DNS 返回 11001）与 `helper-killed`（scratch 残留）失败，补充恢复后全部通过：CMD 17 项、PowerShell 5.1 20 项（含 UTF-8、`using`、`param`），PowerShell 7 未安装记 skipped。stage 已写入 `unattended-acceptance.json`，helper `--probe` 报告 `rootBindingMxcCompatible: true`。
 - 资格只属于这台开发机的构建与这组产物；生产调度的允许清单仍不含 `run_shell`，接入属于步骤 7。
+
+### 步骤 8：休眠资源打包准备
+
+- 状态：资源分发代码完成，真机打包与验收待负责人运行。分支 `feat/unattended-shell-profile`，基线 `6ce3e4ba`；本次全部修改保留工作树，未提交。
+- 新增 prepare/verify：stage 清单和产物一致时不重建；否则调用完整构建。许可证从验证过的 checkout blob 读取，校验固定 SHA-256。验收复用 `makeRecord` 的矩阵校验并检查版本、时间戳、当前产物哈希；缺失可打包，stale 删除。
+- electron-builder 精确分发 helper、DLL、manifest、LICENSE 与可选验收记录；两条 Windows package 入口均在构建安装资源前 prepare/verify，之后校验 unpacked 目录。CI 沿用 `package:win`，不增加原生验收。未修改任何 `src/` 文件、生产装配或工具允许清单。
+- 新增 30 个 Node 测试（prepare 10、verify 19、实际资源复制 1），并加强原有 package 顺序断言。相关三个测试文件 48/48 通过。
+- 指定 Node 全套：116 项，114 通过、1 个原有平台跳过、1 个原有 junction 测试失败。失败为 `scripts/packaging/validate-skills.test.mjs:61` 的 `fs.symlink` 被施工沙箱以 EPERM 拒绝；未修改该测试。
+- `node_modules/.bin/tsc --noEmit -p tsconfig.main.json` 通过。指定 Vitest 默认加载器被链接的 `node_modules/.vite-temp` 写权限阻止；保留指定环境变量并加 `--configLoader runner` 后，8 文件、378 项通过。
+- `node scripts/verify/storage-boundary.mjs` 通过：42 文件、74 项允许访问；`git diff --check` 通过。
+- 未运行真实 prepare/build、helper、MXC、electron-builder 或安装器，未改真机 stage 与验收记录。沙箱外仍需运行两个 package 入口、对 unpacked/安装目录验证、标准用户完整原生矩阵、签名及旧版升级，并处理既有逐 crate 许可发布要求。步骤 11 生产启用保持待办。

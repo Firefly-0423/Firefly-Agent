@@ -58,6 +58,19 @@ extraResources:
     to: bin/firefly-history-presence.exe
   - from: native/target/release/firefly-workspace.exe
     to: bin/firefly-workspace.exe
+  - from: native/.cache/mxc/stage/firefly-command-host.exe
+    to: bin/command-sandbox/firefly-command-host.exe
+  - from: native/.cache/mxc/stage/mxc_ffi.dll
+    to: bin/command-sandbox/mxc_ffi.dll
+  - from: native/.cache/mxc/stage/command-sandbox-manifest.json
+    to: bin/command-sandbox/command-sandbox-manifest.json
+  - from: native/.cache/mxc/stage/LICENSE.md
+    to: bin/command-sandbox/LICENSE.md
+  # Optional evidence: prepare removes stale records; the filter copies only a present record.
+  - from: native/.cache/mxc/stage
+    to: bin/command-sandbox
+    filter:
+      - "unattended-acceptance.json"
   - from: models
     to: models
     filter:
