@@ -11,8 +11,8 @@ describe("memory extraction instructions", () => {
         const prompt: string = request.mock.calls[0][0].systemPrompt;
         for (const clause of [
             "顶层 JSON 对象", '{"candidates":[],"entities":[]}', "L2 slug 抽取", "L2 片段必须输出 slug",
-            "禁止标点、引号、空格、emoji", "L0 / L1 候选不要输出 slug 字段", "L2 sourceQuote 抽取",
-            "L2 片段必须输出 sourceQuote", "允许标点、空格、emoji", "L0 / L1 候选不要输出 sourceQuote 字段",
+            "禁止标点、引号、空格、emoji", "L0 / L1 候选的 slug 填 null", "L2 sourceQuote 抽取",
+            "L2 片段必须输出 sourceQuote", "允许标点、空格、emoji", "L0 / L1 候选的 sourceQuote 填 null",
         ])
             expect(prompt).toContain(clause);
         expect(prompt).toMatch(/≤20\s*字/);

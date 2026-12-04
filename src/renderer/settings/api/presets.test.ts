@@ -35,7 +35,7 @@ describe("provider card display order", () => {
 
   it("lists vendors by first letter A to Z", () => {
     expect(visible(sortPresetsForDisplay(MODEL_PRESETS))).toEqual(
-      ["ChatGPT", "Claude", "DeepSeek", "GLM", "Kimi", "MiMo", "MiniMax", "OpenRouter", "Qwen"],
+      ["ChatGPT", "Claude", "DeepSeek", "Gemini", "GLM", "Kimi", "MiMo", "MiniMax", "OpenRouter", "Qwen"],
     );
   });
 
@@ -52,5 +52,31 @@ describe("provider card display order", () => {
     const icon = MODEL_PRESETS.find((item) => item.providerName === "OpenRouter")?.iconUrl;
 
     expect(icon).toBe("../icons/providers/openrouter.svg");
+  });
+});
+
+describe("1.2.1 preset model order", () => {
+  it("preserves the complete ordered model list for every vendor and custom endpoint", () => {
+    expect(MODEL_PRESETS.map(({ shortName, mainModels }) => [shortName, mainModels])).toEqual([
+      ["MiniMax", ["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"]],
+      ["DeepSeek", ["deepseek-flash", "deepseek-v4-pro"]],
+      ["GLM", ["glm-5.3", "glm-5.2", "glm-5.1", "glm-5-turbo", "glm-4.7"]],
+      ["Kimi", ["kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking"]],
+      ["Qwen", ["qwen4-max", "qwen-max", "qwen-plus", "qwen-turbo"]],
+      ["ChatGPT", ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-astra", "gpt-5.6", "gpt-5.6-terra", "gpt-5.6-luna"]],
+      ["Claude", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-8", "claude-sonnet-4-6", "claude-fable-5"]],
+      ["Gemini", ["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash"]],
+      ["MiMo", ["mimo-v2.5-pro"]], ["OpenRouter", []], ["自定义", []], ["本地模型", []],
+    ]);
+  });
+
+  it("uses the Google OpenAI endpoint and existing generic icon for Gemini", () => {
+    expect(MODEL_PRESETS.find(item => item.shortName === "Gemini")).toEqual({
+      providerName: "Gemini（Google）", shortName: "Gemini",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", transport: "openai",
+      mainModels: ["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash"],
+      iconUrl: "../icons/providers/gemini.svg", websiteUrl: "https://aistudio.google.com/",
+    });
+    expect(getCapability("Gemini（Google）")?.id).toBe("gemini");
   });
 });
