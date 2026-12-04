@@ -113,7 +113,7 @@ Per-release changes are in [CHANGELOG.md](./CHANGELOG.md) (bilingual) and on [Gi
 **Known limitations**
 - There is no unattended approval yet. A plugin schedule that would use the command line, write files, or control the keyboard and mouse is refused at confirmation. Tasks of that kind confirmed earlier are skipped when due and their recurring schedule is paused.
 - The desktop setup screen for external chat channels is not available yet.
-- The command sandbox is built but not yet available to scheduled tasks.
+- The new strict command sandbox is not enabled in releases yet: commands in Chat, Work and Code still run the existing way after approval, and plugin scheduled tasks cannot run commands for now.
 
 ## <img src="./readme-assets/icons/terminal.svg" width="20" height="20" alt=""> Contributing
 
