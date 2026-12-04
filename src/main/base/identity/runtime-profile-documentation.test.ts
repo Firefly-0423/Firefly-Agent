@@ -16,9 +16,13 @@ async function launcher() {
 }
 
 describe("runtime profile startup documentation", () => {
-  it.each(["README.md", "README.en.md"])("%s starts from source with plain pnpm commands", (file) => {
-    const source = fs.readFileSync(path.resolve(file), "utf8");
+  // The READMEs only point at the installer; running from source is documented in the development guide.
+  it("the development guide starts from source with plain pnpm commands", () => {
+    const source = fs.readFileSync(path.resolve("docs/contributing/development.md"), "utf8");
     expect(source).toMatch(/pnpm install\r?\npnpm exec install-electron\r?\npnpm run dev\r?\n```/);
+  });
+  it.each(["README.md", "README.en.md", "docs/contributing/development.md"])("%s does not ask the reader to set the runtime profile by hand", (file) => {
+    const source = fs.readFileSync(path.resolve(file), "utf8");
     expect(source).not.toContain("$env:FIREFLY_RUNTIME_PROFILE");
     expect(source).not.toContain("$env:FIREFLY_ISOLATION_ROOT");
     expect(source).not.toMatch(/开发与构建实例使用同一正式数据身份|Development and built instances share the production data identity/);
