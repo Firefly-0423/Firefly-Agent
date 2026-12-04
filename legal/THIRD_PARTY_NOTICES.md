@@ -102,6 +102,10 @@ Git for Windows and Git are distributed under GPL-2.0. The bundled MinGit archiv
 
 The icons in `assets/vscode/` are from [vscode-icons](https://github.com/vscode-icons/vscode-icons), © The vscode-icons Contributors, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); they came into this repository through the upstream project's copy, and any modifications are not recorded. Branded icons among them remain the property of their owners.
 
+## README icons
+
+The small icons in `readme-assets/icons/` are from [Lucide](https://lucide.dev), © Lucide Contributors, licensed under the [ISC License](https://github.com/lucide-icons/lucide/blob/main/LICENSE); only the stroke colour was changed. They are used in the README files and are not part of the installer.
+
 ## Additional Skill and package licenses
 
 - The Skill `tob-property-based-testing` is adapted from Trail of Bits and is licensed under CC BY-SA 4.0; see the license and notice files inside the Skill.
