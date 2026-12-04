@@ -54,7 +54,7 @@ function runHelper(args, stdinFrames, { stopAfterMs } = {}) {
     const startedAt = Date.now();
     for (const frame of stdinFrames) child.stdin.write(`${JSON.stringify(frame)}\n`);
     if (stopAfterMs !== undefined) {
-      setTimeout(() => child.stdin.write(`${JSON.stringify({ v: 1, type: "stop", executionId: stdinFrames[0].executionId, reason: "cancelled" })}\n`), stopAfterMs);
+      setTimeout(() => child.stdin.write(`${JSON.stringify({ v: 2, type: "stop", executionId: stdinFrames[0].executionId, reason: "cancelled" })}\n`), stopAfterMs);
     }
     const guard = setTimeout(() => child.kill(), 60_000);
     child.on("close", (code) => { clearTimeout(guard); resolve({ code, frames, stderr, elapsedMs: Date.now() - startedAt }); });
@@ -73,7 +73,7 @@ const POWERSHELL_UTF8_PREAMBLE = "try { [Console]::OutputEncoding = [System.Text
 const argvFor = (kind, line) => (kind === "cmd" ? ["/d", "/s", "/c", line] : ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", insertPowershellPreamble(line, POWERSHELL_UTF8_PREAMBLE)]);
 
 const policyFor = (workspace, executionId, interpreter = interpreters.cmd) => ({
-  version: 1, lane: "strict", fallback: "never", profile: "per-action", executionId,
+  version: 2, lane: "strict", fallback: "never", profile: "per-action", executionId,
   workspace: { root: workspace, access: "read-write" }, cwd: workspace,
   scratchDir: `${workspace}\\.firefly-sandbox-tmp\\${executionId}`,
   readOnlyPaths: [...interpreter.readOnlyPaths], readWritePaths: [workspace, `${workspace}\\.firefly-sandbox-tmp\\${executionId}`],
@@ -81,7 +81,7 @@ const policyFor = (workspace, executionId, interpreter = interpreters.cmd) => ({
 });
 
 const runFrame = (workspace, executionId, line, interpreter = interpreters.cmd) => ({
-  v: 1, type: "run", executionId, policy: policyFor(workspace, executionId, interpreter),
+  v: 2, type: "run", executionId, policy: policyFor(workspace, executionId, interpreter),
   interpreter: { kind: interpreter.kind, executable: interpreter.executable }, argv: argvFor(interpreter.kind, line),
 });
 
@@ -108,6 +108,10 @@ function summarize(result) {
   };
 }
 
+if (process.argv.includes("--unattended-acceptance")) {
+  const { runAcceptance } = await import("./unattended-acceptance.mjs");
+  await runAcceptance({ stageDir, interpreters, runFrame, summarize, verifyStage });
+} else {
 const root = await mkdtemp(path.join(os.tmpdir(), "firefly-sandbox-probe-"));
 const report = { stageDir, tempRoot: root };
 try {
@@ -194,3 +198,5 @@ try {
 }
 console.log(JSON.stringify(report, null, 2));
 console.log("\nObservations only: this probe does not claim acceptance (step 4 runs the native acceptance matrix).");
+
+}

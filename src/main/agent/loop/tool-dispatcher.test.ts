@@ -37,6 +37,25 @@ const scopeFor = (coordinator: RunExecutionCoordinator) => ({
 });
 
 describe("Dispatch facts and model-visible output", () => {
+  it.each(["not_applied", "unknown"] as const)("strict run_shell forces no_retry for %s effects and never replays uncertain execution", async effect => {
+    const execute = vi.fn(async () => { throw new ToolExecutionError("E_WORKSPACE_SHELL_TEST", "strict shell failure", "runtime_safety", true, effect); });
+    const ctx = setup(execute, "unknown");
+    ctx.tools = [{ ...ctx.tools[0], id: "run_shell", risk: "shell" }];
+    ctx.toolContext!.strictWorkspacePolicy = {
+      taskId: "task", runId: "run-pearl", grantId: "grant", grantGeneration: 1,
+      rootPath: "C:\\workspace", rootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+      policyVersion: "workspace-auto-v1", allowedToolIds: new Set(["run_shell"]), allowReplay: false, isGrantActive: () => true,
+    };
+    const call = { id: "strict-shell-1", name: "run_shell", arguments: JSON.stringify({ command: "echo hello" }) };
+    const result = await dispatchToolCall(call, ctx);
+    expect(result).toMatchObject({ outcome: effect === "unknown" ? "unknown" : "failure", retryDecision: "no_retry",
+      rawResult: { errorCode: "E_WORKSPACE_SHELL_TEST", effectState: effect } });
+    if (effect === "unknown") {
+      const replay = await dispatchToolCall({ ...call, id: "strict-shell-2" }, ctx);
+      expect(replay).toMatchObject({ outcome: "not_executed", category: "runtime_safety" });
+    }
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
   it.each(["enter_plan_mode", "write_plan"])("rejects %s in Chat without publishing a plan event", async name => {
     const onEvent = vi.fn();
     const result = await dispatchToolCall({ id: "plan-attempt", name, arguments: "{}" },

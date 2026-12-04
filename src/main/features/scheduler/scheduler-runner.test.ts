@@ -32,6 +32,20 @@ function dependencies() {
     now: () => new Date(Date.UTC(2026, 9, 21, 6) + ++tick * 1000) };
 }
 const publisher = () => ({ publishTurnStarted: vi.fn(), publishTurnFinished: vi.fn(), publishSchedulerFinished: vi.fn() });
+it("production_scheduler_refuses_workspace_auto_shell", async () => {
+  const deps = dependencies(), execute = vi.fn();
+  const runner = createSchedulerRunner({ ...deps,
+    issueWorkspaceAutoPermit: ({ task: t, runId }: { task: ScheduledTask; runId: string }) => ({
+      taskId: t.id, runId, grantId: "shell-grant", grantGeneration: 1,
+      workspaceCanonicalPath: "C:\\workspace", workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+      policyVersion: "workspace-auto-v1", isGrantActive: () => true,
+      tools: [{ id: "run_shell", name: "Shell", description: "shell", enabled: true, risk: "shell", inputSchema: { type: "object", properties: {} }, execute }],
+    }),
+  } as never);
+  const result = await runner.runScheduledTask(task({ mode: "code", allowedToolIds: ["run_shell"] }), new Date(), false);
+  expect(result).toMatchObject({ ok: false, error: "E_WORKSPACE_TOOL_NOT_ALLOWED" });
+  expect(deps.buildOptions).not.toHaveBeenCalled(); expect(agent.options).toBeUndefined(); expect(execute).not.toHaveBeenCalled();
+});
 it("applies unattended Work policy without replacing the supplied conversation messages", async () => {
   const original = await dependencies().buildOptions();
   const options = applyScheduledExecutionPolicy({ ...original, toolSystemContent: "Garden tools", soulSystemBaseContent: "Garden persona" } as never);

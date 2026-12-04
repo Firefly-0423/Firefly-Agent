@@ -117,6 +117,46 @@ pub struct ScratchDir {
 }
 
 impl ScratchDir {
+    /// The same derivation is used by launch and post-crash recovery.
+    pub fn path(workspace: &str, parent: &str, execution_id: &str) -> String {
+        format!("{}\\{parent}\\{execution_id}", workspace.trim_end_matches('\\'))
+    }
+
+    /// Caller must pin and verify the root and prove the recorded processes dead first.
+    pub fn recover(workspace: &str, parent: &str, execution_id: &str, scratch: &str) -> Result<bool, ScratchError> {
+        if !valid_component(parent) || !valid_component(execution_id)
+            || !scratch.eq_ignore_ascii_case(&Self::path(workspace, parent, execution_id)) {
+            return Err(ScratchError::InvalidPath);
+        }
+        let root_path = format!("\\??\\{}", workspace.trim_end_matches('\\'));
+        let (root, root_identity) = open_dir(None, &root_path, FILE_LIST_DIRECTORY, FILE_OPEN, None)?;
+        validate_local_ntfs(&root).map_err(map)?;
+        let volume = Some(root_identity.volume_serial);
+        let (parent_handle, _) = match open_dir(Some(&root), parent, FILE_LIST_DIRECTORY, FILE_OPEN, volume) {
+            Ok(value) => value,
+            Err(ScratchError::Io) => {
+                // Distinguish absence from access errors without creating anything.
+                return match handle_fs::open_entry(Some(&root), parent, Some(true), FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, SHARE_ALL, false) {
+                    Err(e) if is_missing(&e) => Ok(false),
+                    _ => Err(ScratchError::Io),
+                };
+            }
+            Err(e) => return Err(e),
+        };
+        let dir = match handle_fs::open_entry(Some(&parent_handle), execution_id, Some(true), FILE_LIST_DIRECTORY | DELETE | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, SHARE_ALL, false) {
+            Ok(dir) => dir,
+            Err(e) if is_missing(&e) => return Ok(false),
+            Err(e) => return Err(map(e)),
+        };
+        let meta = inspect(&dir).map_err(map)?;
+        if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 { return Err(ScratchError::ReparsePoint); }
+        if meta.identity.volume_serial != root_identity.volume_serial { return Err(ScratchError::IdentityChanged); }
+        let mut budget = MAX_ENTRIES;
+        delete_contents(&dir, meta.identity.volume_serial, 0, &mut budget)?;
+        dispose(&dir).map_err(|_| ScratchError::Incomplete)?;
+        Ok(true)
+    }
+
     /// `workspace` must be a plain drive path. Creates `<workspace>\<parent_name>` if absent and
     /// then `<parent_name>\<execution_id>`, which must not exist yet.
     pub fn create(workspace: &str, parent_name: &str, execution_id: &str) -> Result<Self, ScratchError> {
@@ -347,6 +387,23 @@ mod tests {
     fn assert_victim_intact(victim: &Path) {
         assert_eq!(fs::read_to_string(victim.join("keep.txt")).unwrap(), "precious");
         assert_eq!(fs::read_to_string(victim.join("nested").join("deep.txt")).unwrap(), "precious");
+    }
+
+    #[test]
+    fn recovery_refuses_other_paths_without_deletion_and_is_idempotent() {
+        let sb = Sandbox::new("recovery");
+        let root = sb.ws_str();
+        let target = ScratchDir::path(&root, PARENT, "exec-1");
+        drop(ScratchDir::create(&root, PARENT, "exec-1").unwrap());
+        let sentinel = Path::new(&target).join("keep");
+        fs::write(&sentinel, b"unchanged").unwrap();
+        for bad in [format!("{target}-sibling"), format!("{root}\\{PARENT}"), ScratchDir::path(&root, PARENT, "exec-2")] {
+            assert_eq!(ScratchDir::recover(&root, PARENT, "exec-1", &bad), Err(ScratchError::InvalidPath));
+            assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged");
+        }
+        assert_eq!(ScratchDir::recover(&root, PARENT, "exec-1", &target), Ok(true));
+        assert!(!Path::new(&target).exists());
+        assert_eq!(ScratchDir::recover(&root, PARENT, "exec-1", &target), Ok(false));
     }
 
     #[test]

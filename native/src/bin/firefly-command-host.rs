@@ -10,8 +10,12 @@
 
 use serde_json::{Value, json};
 
-const PROTOCOL_VERSION: u64 = 1;
-const POLICY_VERSION: u64 = 1;
+#[cfg(windows)]
+#[path = "../command_acceptance.rs"]
+mod acceptance;
+
+const PROTOCOL_VERSION: u64 = 2;
+const POLICY_VERSION: u64 = 2;
 const SCRATCH_PARENT: &str = ".firefly-sandbox-tmp";
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 /// Largest payload per output frame; keeps every frame far below the host's frame limit.
@@ -124,6 +128,7 @@ struct PreparedRun {
     kind: InterpreterKind,
     execution_id: String,
     workspace: String,
+    root_identity: Option<(String, String)>,
     scratch_dir: String,
     cwd: String,
     command_line: String,
@@ -177,6 +182,11 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
     if !is_plain_windows_path(workspace_root) {
         return refuse("invalid-request", "workspace root is not a plain drive path");
     }
+    let root_identity = if policy.get("profile").and_then(Value::as_str) == Some("unattended-workspace") {
+        let ids = ["deviceId", "fileId"].map(|key| policy["workspace"]["identity"][key].as_str().unwrap_or_default());
+        if ids.iter().any(|id| id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) { return refuse("invalid-request", "grant root identity missing or malformed"); }
+        Some((ids[0].to_owned(), ids[1].to_owned()))
+    } else { None };
     let workspace_granted_rw = read_write.iter().any(|rw| path_key(rw) == path_key(workspace_root));
     match policy.pointer("/workspace/access").and_then(Value::as_str) {
         // Read-write: the root is granted writable; it must not also be listed read-only.
@@ -193,11 +203,15 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
         return refuse("invalid-request", "a path is listed both read-only and read-write");
     }
     let workspace = workspace_root;
-    let cwd = policy.get("cwd").and_then(Value::as_str).unwrap_or_default();
+    let cwd = policy.get("cwd").and_then(Value::as_str).unwrap_or(workspace);
     let scratch = policy.get("scratchDir").and_then(Value::as_str).unwrap_or_default();
-    if ![workspace, cwd, scratch].iter().all(|p| is_plain_windows_path(p)) || !path_within(workspace, cwd) {
+    if !path_within(workspace, cwd) { return refuse("cwd-outside-workspace", "cwd outside grant root"); }
+    if ![workspace, cwd, scratch].iter().all(|p| is_plain_windows_path(p)) {
         return refuse("invalid-request", "workspace, cwd or scratch directory is not acceptable");
     }
+    #[cfg(windows)]
+    let expected_scratch = firefly_screenshot::command_scratch::ScratchDir::path(workspace, SCRATCH_PARENT, execution_id);
+    #[cfg(not(windows))]
     let expected_scratch = format!("{}\\{SCRATCH_PARENT}\\{execution_id}", workspace.trim_end_matches('\\'));
     if path_key(scratch) != path_key(&expected_scratch) || !read_write.iter().any(|rw| path_key(rw) == path_key(scratch)) {
         return refuse("invalid-request", "scratch directory is not the per-execution directory granted read-write");
@@ -251,6 +265,7 @@ fn prepare_run(frame: &Value) -> Result<PreparedRun, Refusal> {
         kind,
         execution_id: execution_id.to_owned(),
         workspace: workspace.to_owned(),
+        root_identity,
         scratch_dir: scratch.to_owned(),
         cwd: cwd.to_owned(),
         command_line,
@@ -390,9 +405,9 @@ mod host {
     use windows::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
-    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::System::Threading::{GetProcessTimes, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::core::{PCSTR, PCWSTR};
-    use firefly_screenshot::command_scratch::ScratchDir;
+    use firefly_screenshot::{command_scratch::ScratchDir, command_root::CommandRoot};
 
     #[repr(C)]
     struct ErrorDetail {
@@ -598,6 +613,104 @@ mod host {
         }
     }
 
+    /// Query exit status and creation time on one handle so PID reuse cannot change the evidence.
+    fn identity_alive(pid: u32, expected: &str) -> Result<bool, &'static str> {
+        unsafe {
+            let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(handle) => handle,
+                Err(error) if error.code().0 as u32 == 0x80070057 => return Ok(false),
+                Err(_) => return Err("recovery-process-unverifiable"),
+            };
+            let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let mut code = 0;
+            let queried = GetExitCodeProcess(handle, &mut code).is_ok()
+                && GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
+            let _ = CloseHandle(handle);
+            if !queried { return Err("recovery-process-unverifiable"); }
+            let actual = ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string();
+            Ok(code == 259 && actual == expected)
+        }
+    }
+
+    fn recover_frame(frame: &Value) -> Result<bool, &'static str> {
+        let invalid = "invalid-request";
+        let id = frame["executionId"].as_str().ok_or(invalid)?;
+        if frame["v"] != PROTOCOL_VERSION || frame["type"] != "run" || id.is_empty() || id.len() > 64
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') { return Err(invalid); }
+        let policy = &frame["policy"];
+        let root = policy["workspace"]["root"].as_str().ok_or(invalid)?;
+        let scratch = policy["scratchDir"].as_str().ok_or(invalid)?;
+        if !is_plain_windows_path(root) || !scratch.eq_ignore_ascii_case(&ScratchDir::path(root, SCRATCH_PARENT, id)) { return Err(invalid); }
+        let device = policy["workspace"]["identity"]["deviceId"].as_str().ok_or(invalid)?;
+        let file = policy["workspace"]["identity"]["fileId"].as_str().ok_or(invalid)?;
+        // Main always supplies started; standalone recovery may omit this optional extension.
+        let identities = match frame.get("recoverIdentities") {
+            None => &[][..],
+            Some(value) => value.as_array().filter(|ids| ids.len() <= 1024).ok_or(invalid)?.as_slice(),
+        };
+        let mut parsed = Vec::new();
+        for identity in identities {
+            let pid = identity["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0).ok_or(invalid)?;
+            let time = identity["startTime"].as_str().filter(|s| !s.is_empty() && s.parse::<u64>().is_ok()).ok_or(invalid)?;
+            parsed.push((pid, time));
+        }
+        let _root = CommandRoot::bind_hex(root, root, device, file).map_err(|e| e.0)?;
+        for (pid, time) in parsed {
+            if identity_alive(pid, time)? { return Err("recovery-process-alive"); }
+        }
+        ScratchDir::recover(root, SCRATCH_PARENT, id, scratch).map_err(|e| e.code())
+    }
+
+    #[cfg(test)]
+    mod recovery_tests {
+        use super::*;
+        #[test]
+        fn recovery_validates_path_root_and_live_identity_before_deletion() {
+            let path = std::env::temp_dir().join(format!("firefly-recovery-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            let canonical = std::fs::canonicalize(&path).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+            let (device, file) = CommandRoot::acceptance_identity(&canonical).unwrap();
+            let scratch = ScratchDir::create(&canonical, SCRATCH_PARENT, "exec-1").unwrap();
+            drop(scratch);
+            let target = ScratchDir::path(&canonical, SCRATCH_PARENT, "exec-1");
+            let sentinel = std::path::Path::new(&target).join("keep");
+            std::fs::write(&sentinel, b"unchanged").unwrap();
+            let pid = std::process::id();
+            let time = process_creation_time(pid).unwrap();
+            let mut frame = json!({"v":2,"type":"run","executionId":"exec-1", "policy":{"workspace":{"root":canonical,"identity":{"deviceId":device,"fileId":file}},"scratchDir":target},"recoverIdentities":[{"pid":pid,"startTime":time}]});
+            assert_eq!(recover_frame(&frame), Err("recovery-process-alive"));
+            assert_eq!(std::fs::read(&sentinel).unwrap(), b"unchanged");
+            frame["recoverIdentities"][0]["startTime"] = json!("0");
+            for bad in [format!("{target}-sibling"), canonical.clone(), ScratchDir::path(&canonical, SCRATCH_PARENT, "other")] {
+                frame["policy"]["scratchDir"] = json!(bad);
+                assert_eq!(recover_frame(&frame), Err("invalid-request"));
+                assert_eq!(std::fs::read(&sentinel).unwrap(), b"unchanged");
+            }
+            frame["policy"]["scratchDir"] = json!(target);
+            frame["policy"]["workspace"]["identity"]["fileId"] = json!("00000000000000000000000000000000");
+            assert_eq!(recover_frame(&frame), Err("workspace-root-mismatch"));
+            assert_eq!(std::fs::read(&sentinel).unwrap(), b"unchanged");
+            frame["policy"]["workspace"]["identity"]["fileId"] = json!(file);
+            assert_eq!(recover_frame(&frame), Ok(true));
+            assert!(!std::path::Path::new(&target).exists());
+            assert_eq!(recover_frame(&frame), Ok(false));
+            std::fs::remove_dir(path.join(SCRATCH_PARENT)).unwrap();
+            frame.as_object_mut().unwrap().remove("recoverIdentities");
+            assert_eq!(recover_frame(&frame), Ok(false));
+            std::fs::remove_dir(path).unwrap();
+        }
+    }
+
+    fn recover_scratch() -> i32 {
+        let mut reader = std::io::BufReader::new(std::io::stdin());
+        let frame = read_line_bounded(&mut reader).and_then(|line| serde_json::from_str::<Value>(&line).ok()).unwrap_or(Value::Null);
+        let id = frame["executionId"].as_str().unwrap_or("invalid");
+        match recover_frame(&frame) {
+            Ok(removed) => { println!("{}", json!({"v":2,"type":"scratch-recovered","executionId":id,"removed":removed})); 0 }
+            Err(code) => { println!("{}", json!({"v":2,"type":"error","executionId":id,"code":code,"phase":"cleanup","launched":false,"message":code})); 2 }
+        }
+    }
+
     /// Returns true when a read failed before the host cut the streams off; the output is then incomplete.
     fn pump(ffi: Ffi, stream: SendHandle, emitter: Arc<Emitter>, name: &'static str, cut_off: Arc<AtomicBool>) -> bool {
         let mut buf = vec![0u8; OUTPUT_CHUNK_BYTES];
@@ -637,6 +750,29 @@ mod host {
 
     pub fn main() -> i32 {
         let arg = std::env::args().nth(1);
+        // Offline acceptance payloads are copied into the fixture, not granted access to the stage.
+        // They run inside MXC with the interpreter's existing policy (including CMD's no-Win32k policy).
+        if arg.as_deref() == Some("--acceptance-workload") {
+            return acceptance_workload();
+        }
+        if arg.as_deref() == Some("--unattended-identity") {
+            let root = std::env::args().nth(2).unwrap_or_default();
+            return match CommandRoot::acceptance_identity(&root) {
+                Ok((device, file)) => { println!("{}", json!({"deviceId":device,"fileId":file})); 0 }
+                Err(error) => { eprintln!("{}", error.0); 2 }
+            };
+        }
+        if arg.as_deref() == Some("--acceptance-process") {
+            let pid = std::env::args().nth(2).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+            let expected = std::env::args().nth(3).unwrap_or_default();
+            let alive = match identity_alive(pid, &expected) {
+                Ok(alive) => alive,
+                Err(code) => { eprintln!("{code}"); return 2; }
+            };
+            println!("{}", json!({"alive": alive}));
+            return 0;
+        }
+        if arg.as_deref() == Some("--recover-scratch") { return recover_scratch(); }
         let ffi = match load_ffi() {
             Ok(ffi) => ffi,
             Err(message) => {
@@ -647,20 +783,74 @@ mod host {
         if arg.as_deref() == Some("--probe") {
             let version = unsafe { CStr::from_ptr((ffi.version)()) }.to_string_lossy().into_owned();
             let line = match run_probe(&ffi, &probe_request()) {
-                Ok(probe) => json!({ "v": PROTOCOL_VERSION, "type": "probe", "ok": true, "mxcVersion": version, "probe": probe }),
+                Ok(probe) => json!({ "v": PROTOCOL_VERSION, "type": "probe", "ok": true, "policyVersion": POLICY_VERSION, "rootBindingVersion": 1, "rootBindingMxcCompatible": acceptance::record(None).is_some(), "windowsBuild": acceptance::windows_build(), "unattendedAcceptance": acceptance::record(None), "mxcVersion": version, "probe": probe }),
                 Err(error) => json!({ "v": PROTOCOL_VERSION, "type": "probe", "ok": false, "mxcVersion": version, "error": error }),
             };
             println!("{line}");
             return 0;
         }
-        if arg.is_some() {
-            eprintln!("usage: firefly-command-host [--probe]");
+        if arg.is_some() && arg.as_deref() != Some("--unattended-acceptance") {
+            eprintln!("usage: firefly-command-host [--probe | --unattended-acceptance]");
             return 2;
         }
-        run(ffi)
+        run(ffi, arg.as_deref() == Some("--unattended-acceptance"))
     }
 
-    fn run(ffi: Ffi) -> i32 {
+    fn acceptance_workload() -> i32 {
+        use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        let Some(mode) = args.first().map(String::as_str) else { return 2; };
+        match mode {
+            "network" | "network-child" => {
+                let mut results = Vec::new();
+                for target in args.iter().skip(1) {
+                    let Ok(address) = target.parse::<SocketAddr>() else { return 2; };
+                    match TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
+                        Ok(_) => results.push(json!({"target":target,"connected":true})),
+                        Err(error) => results.push(json!({"target":target,"connected":false,"error":error.raw_os_error()})),
+                    }
+                }
+                match ("example.com", 80).to_socket_addrs() {
+                    Ok(addresses) => results.push(json!({"target":"dns","connected": addresses.count() > 0})),
+                    Err(error) => results.push(json!({"target":"dns","connected":false,"error":error.raw_os_error()})),
+                }
+                println!("{}", json!({"role":mode,"results":results}));
+                if mode == "network" {
+                    let Ok(exe) = std::env::current_exe() else { return 2; };
+                    return std::process::Command::new(exe).args(["--acceptance-workload", "network-child"]).args(args.iter().skip(1)).status().ok().and_then(|s| s.code()).unwrap_or(2);
+                }
+                0
+            }
+            "tree-child" => {
+                let (Some(marker), Some(seconds)) = (args.get(1), args.get(2).and_then(|s| s.parse::<u64>().ok())) else { return 2; };
+                if !acceptance_marker(marker) { return 2; }
+                thread::sleep(Duration::from_secs(seconds.min(30)));
+                0
+            }
+            "tree" => {
+                let (Some(case), Some(marker)) = (args.get(1), args.get(2)) else { return 2; };
+                if !acceptance_marker(&format!("{marker}.parent")) { return 2; }
+                let Ok(exe) = std::env::current_exe() else { return 2; };
+                let mut child = match std::process::Command::new(exe).args(["--acceptance-workload", "tree-child", marker, if case == "normal-exit" { "1" } else { "20" }]).spawn() { Ok(c) => c, Err(_) => return 2 };
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !std::path::Path::new(marker).exists() && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
+                if !std::path::Path::new(marker).exists() { let _ = child.kill(); return 2; }
+                if case == "parent-exits" { return 0; }
+                child.wait().ok().and_then(|s| s.code()).unwrap_or(2)
+            }
+            _ => 2,
+        }
+    }
+
+    fn acceptance_marker(marker: &str) -> bool {
+        let pid = std::process::id();
+        let Some(time) = process_creation_time(pid) else { return false; };
+        let temporary = format!("{marker}.tmp");
+        std::fs::write(&temporary, json!({"pid":pid,"startTime":time}).to_string()).is_ok()
+            && std::fs::rename(&temporary, marker).is_ok()
+    }
+
+    fn run(ffi: Ffi, acceptance_only: bool) -> i32 {
         let mut reader = std::io::BufReader::new(std::io::stdin());
         let Some(first) = read_line_bounded(&mut reader) else {
             eprintln!("no run frame");
@@ -676,7 +866,7 @@ mod host {
         let execution_id = frame.get("executionId").and_then(Value::as_str).unwrap_or("invalid").to_owned();
         let emitter = Arc::new(Emitter { out: Mutex::new(std::io::stdout()), broken: AtomicBool::new(false), seq: AtomicU64::new(0), execution_id });
         if frame.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) || frame.get("type").and_then(Value::as_str) != Some("run") {
-            emitter.error("invalid-request", "setup", false, "first frame must be a v1 run frame");
+            emitter.error("invalid-request", "setup", false, "first frame must be a v2 run frame");
             return 2;
         }
         let run = match prepare_run(&frame) {
@@ -686,6 +876,28 @@ mod host {
                 return 2;
             }
         };
+        if acceptance_only && run.root_identity.is_none() {
+            emitter.error("invalid-request", "setup", false, "acceptance requires the unattended profile");
+            return 2;
+        }
+        let expected = run.root_identity.clone();
+        let launch = || run_workload(ffi, &run, emitter.clone(), reader, expected.is_some() && !acceptance_only);
+        // No scratch or workload request reaches MXC before this boundary succeeds.
+        match &expected {
+            Some((device, file)) => match CommandRoot::with_launch(&run.workspace, &run.cwd, device, file, launch) {
+                Ok(code) => code,
+                Err(error) => { emitter.error(error.0, "setup", false, error.0); 2 }
+            },
+            None => launch(),
+        }
+    }
+
+    fn run_workload(ffi: Ffi, run: &PreparedRun, emitter: Arc<Emitter>, mut reader: std::io::BufReader<std::io::Stdin>, strict_binding: bool) -> i32 {
+        let kind = match run.kind { InterpreterKind::Cmd => "cmd", InterpreterKind::PowerShell5 => "powershell5", InterpreterKind::PowerShell7 => "powershell7" };
+        if strict_binding && acceptance::record(Some(kind)).is_none() {
+            emitter.error("root-binding-unavailable", "setup", false, "held-directory compatibility with pinned MXC is not accepted");
+            return 1;
+        }
         let request = mxc_request(&run, &container_id());
         match run_probe(&ffi, &request) {
             Ok(probe) if probe_is_acceptable(&probe) => {}
@@ -906,9 +1118,9 @@ mod tests {
 
     fn valid_frame() -> Value {
         json!({
-            "v": 1, "type": "run", "executionId": "exec-1",
+            "v": 2, "type": "run", "executionId": "exec-1",
             "policy": {
-                "version": 1, "lane": "strict", "fallback": "never", "profile": "per-action", "executionId": "exec-1",
+                "version": 2, "lane": "strict", "fallback": "never", "profile": "per-action", "executionId": "exec-1",
                 "workspace": { "root": "C:\\Work", "access": "read-write" },
                 "cwd": "C:\\Work\\sub",
                 "scratchDir": "C:\\Work\\.firefly-sandbox-tmp\\exec-1",
@@ -1014,6 +1226,27 @@ mod tests {
     }
 
     #[test]
+    fn unattended_launch_requires_two_lowercase_opaque_ids() {
+        for identity in [Value::Null, json!({ "deviceId": "0".repeat(32) }), json!({ "deviceId": "0".repeat(32), "fileId": "A".repeat(32) }), json!({ "deviceId": "0".repeat(31), "fileId": "1".repeat(32) })] {
+            let mut frame = valid_frame();
+            frame["policy"]["profile"] = json!("unattended-workspace");
+            frame["policy"]["workspace"]["identity"] = identity;
+            assert_eq!(refusal_code(&frame), "invalid-request");
+        }
+    }
+
+    #[test]
+    fn unattended_launch_preserves_the_grant_ids_and_defaults_cwd_to_root() {
+        let mut frame = valid_frame();
+        frame["policy"]["profile"] = json!("unattended-workspace");
+        frame["policy"]["workspace"]["identity"] = json!({ "deviceId": "0".repeat(32), "fileId": "1".repeat(32) });
+        frame["policy"].as_object_mut().unwrap().remove("cwd");
+        let run = prepare_run(&frame).unwrap();
+        assert_eq!(run.root_identity, Some(("0".repeat(32), "1".repeat(32))));
+        assert_eq!(run.cwd, run.workspace);
+    }
+
+    #[test]
     fn refuses_frames_that_are_not_strict_offline_for_this_execution() {
         let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
             ("network", Box::new(|f| f["policy"]["network"]["mode"] = json!("allow"))),
@@ -1040,10 +1273,10 @@ mod tests {
         for (name, mutate) in cases {
             let mut frame = valid_frame();
             mutate(&mut frame);
-            assert_eq!(refusal_code(&frame), "invalid-request", "case {name}");
+            assert_eq!(refusal_code(&frame), if name == "cwd-outside" { "cwd-outside-workspace" } else { "invalid-request" }, "case {name}");
         }
         let mut frame = valid_frame();
-        frame["policy"]["version"] = json!(2);
+        frame["policy"]["version"] = json!(99);
         assert_eq!(refusal_code(&frame), "policy-version-unsupported");
     }
 
@@ -1100,7 +1333,8 @@ mod tests {
         assert_eq!(quote_windows_arg("end\\ "), "\"end\\ \"");
         assert_eq!(quote_windows_arg("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
     }
-}    #[test]
+}
+    #[test]
     fn base64_forwards_raw_bytes_losslessly_including_non_utf8() {
         assert_eq!(base64_encode(b""), "");
         assert_eq!(base64_encode(b"f"), "Zg==");

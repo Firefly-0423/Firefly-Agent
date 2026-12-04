@@ -30,7 +30,7 @@ class FakeHelper implements HelperChannel {
   onData(listener: (chunk: string | Uint8Array) => void): void { this.data.push(listener); }
   onClose(listener: () => void): void { this.close.push(listener); }
   terminate(): void { this.terminated = true; }
-  emit(id: string, frame: Record<string, unknown>): void { this.raw(`${JSON.stringify({ v: 1, executionId: id, ...frame })}\n`); }
+  emit(id: string, frame: Record<string, unknown>): void { this.raw(`${JSON.stringify({ v: 2, executionId: id, ...frame })}\n`); }
   raw(text: string): void { for (const listener of this.data) listener(text); }
   eof(): void { for (const listener of this.close) listener(); }
   started(id: string, coverage: "trusted" | "unavailable" = "trusted"): void { this.emit(id, { type: "started", identity: { pid: 100, startTime: "t0" }, denialCoverage: coverage }); }
@@ -63,7 +63,7 @@ describe("normal execution", () => {
     const client = makeClient();
     const pending = client.run(input("e1"));
     await tick();
-    expect(helpers[0].sent).toEqual([expect.objectContaining({ v: 1, type: "run", executionId: "e1", argv: ["/c", "echo hi"], policy: expect.objectContaining({ version: 1, executionId: "e1" }), interpreter: { kind: "cmd", executable: "C:\\Windows\\System32\\cmd.exe" } })]);
+    expect(helpers[0].sent).toEqual([expect.objectContaining({ v: 2, type: "run", executionId: "e1", argv: ["/c", "echo hi"], policy: expect.objectContaining({ version: 2, executionId: "e1" }), interpreter: { kind: "cmd", executable: "C:\\Windows\\System32\\cmd.exe" } })]);
     helpers[0].started("e1");
     helpers[0].emit("e1", { type: "output", stream: "stdout", seq: 0, dataBase64: b64("hi\n") });
     helpers[0].finish("e1");
@@ -107,6 +107,7 @@ describe("normal execution", () => {
     const waiting = client.run(input("q2"));
     await expect(client.run(input("q3"))).rejects.toMatchObject({ code: "queue-full" });
     expect(store.read("q3")).toEqual({ state: "missing" });
+    expect(permit.released).toBe(1);
     await tick();
     helpers[0].started("q1"); helpers[0].finish("q1");
     await running; await tick();
@@ -339,7 +340,7 @@ describe("timeout and cancellation", () => {
     await vi.advanceTimersByTimeAsync(999);
     expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 1, type: "stop", executionId: "t1", reason: "timeout" }]);
+    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 2, type: "stop", executionId: "t1", reason: "timeout" }]);
     helpers[0].emit("t1", { type: "exit", code: null, signal: "SIGKILL" });
     helpers[0].emit("t1", { type: "cleanup", verified: true });
     const result = await pending;
@@ -368,7 +369,7 @@ describe("timeout and cancellation", () => {
     await tick();
     helpers[0].started("x1");
     controller.abort();
-    expect(helpers[0].sent.at(-1)).toEqual({ v: 1, type: "stop", executionId: "x1", reason: "cancelled" });
+    expect(helpers[0].sent.at(-1)).toEqual({ v: 2, type: "stop", executionId: "x1", reason: "cancelled" });
     helpers[0].emit("x1", { type: "exit", code: null, signal: "SIGKILL" });
     helpers[0].emit("x1", { type: "cleanup", verified: true });
     const result = await pending;
@@ -424,7 +425,7 @@ describe("receipt persistence guards the permit", () => {
     await tick();
     helpers[0].started("w2");
     expect(writeStarted).toHaveBeenCalledExactlyOnceWith(makePolicy("w2"), { identity: { pid: 100, startTime: "t0" }, denialCoverage: "trusted" });
-    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 1, type: "stop", executionId: "w2", reason: "cancelled" }]);
+    expect(helpers[0].sent.filter((frame) => frame.type === "stop")).toEqual([{ v: 2, type: "stop", executionId: "w2", reason: "cancelled" }]);
     helpers[0].finish("w2", 0);
     const result = await pending;
     expect(result).toEqual({
@@ -489,7 +490,7 @@ describe("replay prevention", () => {
     const file = path.join(dir, "guard.json");
     if (state === "corrupt") fs.writeFileSync(file, "{");
     else if (state !== "missing") {
-      store.writeIntent(state === "stale" ? { ...policy, version: 0 as unknown as 1 } : policy);
+      store.writeIntent(state === "stale" ? { ...policy, version: 0 as unknown as 2 } : policy);
       if (state === "started") store.writeStarted(policy, { identity: { pid: 42, startTime: "old" }, denialCoverage: "trusted" });
       if (state === "terminal-verified" || state === "terminal-unverified") store.writeTerminal(policy, {
         kind: "completed", effect: "applied", stopReason: "exited", exitCode: 0, signal: null,
@@ -546,7 +547,7 @@ describe("replay prevention", () => {
     const bad = [
       input("v1", { argv: [] }),
       input("v2", { timeoutMs: 0 }),
-      input("v3", { policy: { ...makePolicy("v3"), version: 2 as unknown as 1 } }),
+      input("v3", { policy: { ...makePolicy("v3"), version: 99 as unknown as 2 } }),
       input("v4", { policy: { ...makePolicy("v4"), fallback: "direct" as unknown as "never" } }),
     ];
     for (const request of bad) {
@@ -554,5 +555,59 @@ describe("replay prevention", () => {
       expect(store.read(request.policy.executionId)).toEqual({ state: "missing" });
     }
     expect(helpers).toHaveLength(0);
+  });
+});
+
+
+describe("scratch recovery after helper death", () => {
+  it("helper_death_after_start_recovers_scratch_then_releases_permit_once", async () => {
+    let recovered!: () => void;
+    const recoverScratch = vi.fn(() => new Promise<void>(resolve => { recovered = resolve; }));
+    const run = input("recover-ok");
+    const pending = makeClient({ recoverScratch }).run(run);
+    await tick(); helpers[0].started("recover-ok"); helpers[0].eof(); helpers[0].eof();
+    expect(recoverScratch).toHaveBeenCalledExactlyOnceWith({ v: 2, type: "run", executionId: "recover-ok", policy: run.policy, interpreter: run.policy.interpreter, argv: run.argv, recoverIdentities: [{ pid: 100, startTime: "t0" }] });
+    expect(permit.released).toBe(0);
+    recovered();
+    const result = await pending;
+    expect(result).toMatchObject({ outcome: { kind: "unknown", effect: "unknown", cleanup: "verified-by-recovery", exitCode: null, signal: null }, receiptPersisted: true, permitReleased: true });
+    expect(store.read("recover-ok")).toMatchObject({ state: "valid", receipt: { phase: "terminal", terminal: { outcome: "unknown", effect: "unknown", cleanup: "verified-by-recovery", exitCode: null } } });
+    expect(permit.released).toBe(1);
+  });
+  it("failed_recovery_keeps_permit_held_and_effect_unknown", async () => {
+    const recoverScratch = vi.fn().mockRejectedValue(new Error("refused"));
+    const pending = makeClient({ recoverScratch }).run(input("recover-fail"));
+    await tick(); helpers[0].started("recover-fail"); helpers[0].eof();
+    expect(await pending).toMatchObject({ outcome: { effect: "unknown", cleanup: "unverified" }, permitReleased: false });
+    expect(recoverScratch).toHaveBeenCalledTimes(1); expect(permit.released).toBe(0);
+  });
+  it("recovery timeout keeps the permit even if the recovery later resolves", async () => {
+    let recovered!: () => void;
+    const recoverScratch = vi.fn(() => new Promise<void>(resolve => { recovered = resolve; }));
+    const pending = makeClient({ recoverScratch, recoveryTimeoutMs: 10 }).run(input("recover-timeout"));
+    await tick(); helpers[0].started("recover-timeout"); helpers[0].eof();
+    expect(await pending).toMatchObject({ outcome: { effect: "unknown", cleanup: "unverified" }, permitReleased: false });
+    recovered(); await tick();
+    expect(permit.released).toBe(0); expect(recoverScratch).toHaveBeenCalledTimes(1);
+  });
+  it("recovery cannot release the permit if terminal persistence fails", async () => {
+    const recoverScratch = vi.fn().mockResolvedValue(undefined);
+    const pending = makeClient({ recoverScratch, receipts: { read: id => store.read(id), writeIntent: p => store.writeIntent(p), writeStarted: (p, value) => store.writeStarted(p, value), writeTerminal: () => { throw new Error("disk-full"); } } }).run(input("recover-disk"));
+    await tick(); helpers[0].started("recover-disk"); helpers[0].eof();
+    expect(await pending).toMatchObject({ outcome: { effect: "unknown", code: "receipt-persist-failed", cleanup: "verified-by-recovery" }, receiptPersisted: false, permitReleased: false });
+    expect(permit.released).toBe(0);
+  });
+  it("helper_death_before_start_runs_no_recovery", async () => {
+    const recoverScratch = vi.fn();
+    const pending = makeClient({ recoverScratch }).run(input("no-start"));
+    await tick(); helpers[0].eof(); await pending;
+    expect(recoverScratch).not.toHaveBeenCalled();
+  });
+  it("normal cleanup runs no recovery", async () => {
+    const recoverScratch = vi.fn();
+    const pending = makeClient({ recoverScratch }).run(input("normal-clean"));
+    await tick(); helpers[0].started("normal-clean"); helpers[0].finish("normal-clean"); helpers[0].eof();
+    expect((await pending).outcome.cleanup).toBe("verified");
+    expect(recoverScratch).not.toHaveBeenCalled(); expect(permit.released).toBe(1);
   });
 });
