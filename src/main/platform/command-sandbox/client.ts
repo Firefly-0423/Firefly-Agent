@@ -99,7 +99,13 @@ export class CommandSandboxClient {
   run(input: CommandRunInput): Promise<CommandRunResult> {
     const maxQueued = this.options.maxQueued ?? DEFAULT_MAX_QUEUED;
     // pending 含正在运行的那一条，所以等待者最多 maxQueued 个。
-    if (this.pending > maxQueued) return Promise.reject(new CommandSandboxQueueError("queue-full", "沙箱命令等待队列已满"));
+    if (this.pending > maxQueued) {
+      // Nothing was launched for this request; return the permit unless the same executionId already has a receipt.
+      const prior = this.checkPriorExecution(input);
+      if (prior) return Promise.resolve(prior);
+      input.permit.release();
+      return Promise.reject(new CommandSandboxQueueError("queue-full", "沙箱命令等待队列已满"));
+    }
     this.pending += 1;
     const result = this.tail.then(() => {
       if (input.signal?.aborted) {

@@ -75,9 +75,10 @@ export async function runWorkspaceAutoShell(input: {
       recheckBeforeLaunch: input.recheck,
     });
   } catch (error) {
-    if (error instanceof CommandSandboxQueueError && error.code === "cancelled-while-queued" && releaseRequested) {
+    if (error instanceof CommandSandboxQueueError && releaseRequested) {
+      // Refused before launch with the permit returned: settle the retained lifetime instead of isolating the workspace.
       complete();
-      throw new WorkspaceAutoShellError("E_ABORTED", error.message, "not_applied", executionId);
+      throw new WorkspaceAutoShellError(error.code === "queue-full" ? codeFor("queue-full") : "E_ABORTED", error.message, "not_applied", executionId);
     }
     throw new WorkspaceAutoShellError(codeFor("platform-failure"), "平台未能确认执行终态，工作区保持隔离", "unknown", executionId);
   }

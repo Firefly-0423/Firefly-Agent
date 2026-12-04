@@ -107,6 +107,7 @@ describe("normal execution", () => {
     const waiting = client.run(input("q2"));
     await expect(client.run(input("q3"))).rejects.toMatchObject({ code: "queue-full" });
     expect(store.read("q3")).toEqual({ state: "missing" });
+    expect(permit.released).toBe(1);
     await tick();
     helpers[0].started("q1"); helpers[0].finish("q1");
     await running; await tick();

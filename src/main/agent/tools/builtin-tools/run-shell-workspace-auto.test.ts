@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 import { RunExecutionCoordinator } from "../../../tooling/execution/execution-coordinator";
-import { CommandSandboxClient, type ClientReceipts, type HelperChannel } from "../../../platform/command-sandbox/client";
+import { CommandSandboxClient, CommandSandboxQueueError, type ClientReceipts, type HelperChannel } from "../../../platform/command-sandbox/client";
 import { deriveCommandSandboxPolicy } from "../../../platform/command-sandbox/policy";
 import type { WindowsCommandSandbox, WindowsRunInput } from "../../../platform/command-sandbox/mxc-host";
 import { setWorkspaceAutoShellSandbox } from "../../sandbox/workspace-auto-shell";
@@ -193,6 +193,30 @@ it("strict_shell_refusals_never_spawn_or_retry: malformed platform result retain
   const later = vi.fn(async () => undefined), abort = new AbortController();
   const next = l.coordinator.runLeaf({ ...l.scope, toolCallId: "later" }, "shared", abort.signal, later).catch(error => error);
   await tick(); expect(later).not.toHaveBeenCalled(); expect(run).toHaveBeenCalledTimes(1);
+  abort.abort(); await next;
+});
+
+it("strict_shell_queue_full_returns_the_permit_and_releases_isolation_once", async () => {
+  const run = vi.fn(async (input: WindowsRunInput) => {
+    input.permit.release();
+    throw new CommandSandboxQueueError("queue-full", "沙箱命令等待队列已满");
+  });
+  setWorkspaceAutoShellSandbox({ checkReady: vi.fn(), run });
+  const l = leaf();
+  await expect(l.run()).rejects.toMatchObject({ code: "E_WORKSPACE_SHELL_QUEUE_FULL", effectState: "not_applied", retryable: false });
+  const later = vi.fn(async () => "ran");
+  await expect(l.coordinator.runLeaf({ ...l.scope, toolCallId: "later" }, "exclusive", undefined, later)).resolves.toBe("ran");
+  expect(later).toHaveBeenCalledTimes(1); expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("strict_shell_queue_full_without_a_returned_permit_keeps_the_workspace_isolated", async () => {
+  const run = vi.fn(async () => { throw new CommandSandboxQueueError("queue-full", "沙箱命令等待队列已满"); });
+  setWorkspaceAutoShellSandbox({ checkReady: vi.fn(), run });
+  const l = leaf();
+  await expect(l.run()).rejects.toMatchObject({ code: "E_WORKSPACE_SHELL_PLATFORM_FAILURE", effectState: "unknown" });
+  const later = vi.fn(async () => undefined), abort = new AbortController();
+  const next = l.coordinator.runLeaf({ ...l.scope, toolCallId: "later" }, "shared", abort.signal, later).catch(error => error);
+  await tick(); expect(later).not.toHaveBeenCalled();
   abort.abort(); await next;
 });
 

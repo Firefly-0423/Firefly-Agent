@@ -99,19 +99,16 @@ mod tests {
 
     struct Fixture { base: PathBuf, parent: PathBuf }
     impl Fixture {
-        fn new() -> Option<Self> {
-            let Some(parent) = std::env::var_os("FF_WORKSPACE_TEST_ROOT") else {
-                eprintln!("SKIPPED: FF_WORKSPACE_TEST_ROOT unset; isolated NTFS directory required");
-                return None;
-            };
-            let parent = PathBuf::from(parent);
+        // These tests are #[ignore]d by default and run explicitly with --ignored; a missing root then fails loudly.
+        fn new() -> Self {
+            let parent = PathBuf::from(std::env::var_os("FF_WORKSPACE_TEST_ROOT").expect("FF_WORKSPACE_TEST_ROOT: isolated local NTFS directory required"));
             assert!(parent.is_absolute() && !parent.components().any(|c| c == std::path::Component::ParentDir));
             let canonical_parent = fs::canonicalize(&parent).unwrap();
             let base = parent.join(format!("command-root-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&base).unwrap();
             fs::create_dir(base.join("root")).unwrap();
             fs::create_dir(base.join("outside")).unwrap();
-            Some(Self { base, parent: canonical_parent })
+            Self { base, parent: canonical_parent }
         }
         fn root(&self) -> PathBuf { self.base.join("root") }
         fn identity(&self) -> FileIdentity {
@@ -130,8 +127,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs FF_WORKSPACE_TEST_ROOT on local NTFS; run with --ignored"]
     fn refuses_replaced_root_or_redirected_cwd_before_scratch_or_spawn() {
-        let Some(f) = Fixture::new() else { return };
+        let f = Fixture::new();
         let root = f.root();
         let text = root.to_str().unwrap();
         let expected = f.identity();
@@ -157,8 +155,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs FF_WORKSPACE_TEST_ROOT on local NTFS; run with --ignored"]
     fn junction_cwd_is_refused_before_any_scratch_is_created() {
-        let Some(f) = Fixture::new() else { return };
+        let f = Fixture::new();
         let root = f.root();
         let junction = root.join("junction");
         let status = std::process::Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J"]).arg(&junction).arg(f.base.join("outside")).output().unwrap();
@@ -172,8 +171,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs FF_WORKSPACE_TEST_ROOT on local NTFS; run with --ignored"]
     fn root_ancestors_and_cwd_cannot_be_renamed_while_the_binding_is_held() {
-        let Some(f) = Fixture::new() else { return };
+        let f = Fixture::new();
         let root = f.root();
         let cwd = root.join("sub").join("cwd");
         fs::create_dir_all(&cwd).unwrap();
