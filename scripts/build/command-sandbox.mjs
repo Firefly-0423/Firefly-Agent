@@ -6,7 +6,8 @@
 // 3. Build firefly-command-host.exe, which loads that DLL at run time.
 // 4. Stage both with a manifest of sizes and SHA-256 hashes; the host re-verifies it before every launch.
 //
-// Nothing here is wired into packaging yet (step 8) and the output is never committed.
+// Windows packaging calls prepare-command-sandbox.mjs to reuse verified stage bytes or build them here.
+// The output is never committed; shipping the helper does not enable the production strict lane.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";

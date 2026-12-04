@@ -112,6 +112,16 @@ Windows 使用微软 MXC `ProcessContainer`，从固定的源码提交 `28fbad40
 - `unattended-acceptance.json`（schema 1）与 helper 相邻。helper 按自身可执行文件位置查找，现场读取注册表构建并计算自身与相邻 DLL 哈希；Main 另核对记录、产物、helper 版本与所选解释器。记录只是该组合的验收证据，受保护目录与清单认证仍属于步骤 8。
 - 离线只约束沙箱内的命令；命令输出仍会作为工具结果进入模型上下文。
 
+### Windows 打包与暂存
+
+`pnpm run prepare:command-sandbox` 先校验 `native/.cache/mxc/stage` 的清单 schema、固定 MXC 仓库和提交，以及 helper/DLL 的大小与 SHA-256。匹配时复用原始字节，避免重建使真机验收失效；缺失或不匹配才调用既有构建流程，缓存缺失时从固定来源克隆。重建显式使用完整构建，不沿用离线 helper-only 模式。
+
+prepare 从已核对提交、来源、干净工作树及许可证 blob 的 checkout 读取 `LICENSE.md` 的 Git 原始字节，核对 `MXC_LICENSE_SHA256` 后写入 stage，避免工作树换行转换。stage 有效但 checkout 缺失时仅恢复源码以取得许可证，不重建产物。
+
+prepare 输出 `command-sandbox acceptance: valid|missing|stale (<reason>)`。验收记录复用验收脚本 `makeRecord` 的固定提交、完整 Windows build、必测解释器与用例矩阵检查，并检查 schema、策略/根绑定版本、时间戳与两个当前产物哈希。缺失不阻止休眠功能打包；过期或格式不符的记录从 stage 删除，确保不分发不匹配的证据。打包校验不运行 helper，不替代运行时对当前 Windows 完整构建和所选解释器的核对。
+
+`package:win` 和 `package:win:dir` 均在 electron-builder 前执行 prepare 和 `verify:command-sandbox`；electron-builder 后再次对 `release/win-unpacked/resources/bin/command-sandbox` 执行 verify。安装资源位于 `bin/command-sandbox/`，必含 `firefly-command-host.exe`、`mxc_ffi.dll`、`command-sandbox-manifest.json`、`LICENSE.md`，只在存在时复制 `unattended-acceptance.json`。verify 校验固定仓库/提交、全部产物大小/哈希、许可证哈希及任何随包记录，不符时非零退出。CI 可以在没有真机验收记录的情况下打包；生产装配和无人值守 Shell 允许清单维持休眠，启用仍属步骤 11。
+
 ## 8. 验证
 
 - 策略：`pnpm test src/main/platform/command-sandbox`（档位映射、只读/读写、临时目录、解释器矩阵、宿主矩阵、路径别名、重叠、网络默认）。
