@@ -21,7 +21,7 @@ export function createBrowserWorkspaceTool(execute: BrowserWorkspaceExecutor): T
         if (result.code === "observe_required") {
           throw new ToolExecutionError(
             "BROWSER_OBSERVE_REQUIRED",
-            "右侧浏览器：observe_required（页面已在后台、视口变化或旧快照失效）。请在页面可见时先调用 observe，用新的 snapshotId 再操作。",
+            "右侧浏览器：observe_required（页面处于后台、用户已接管或旧快照失效）。如果用户已接管，请等待对方点击「恢复代理」。页面可见且已恢复时，请先调用 observe，使用新的 snapshotId 再操作。",
             "semantic_failure",
             false,
             "not_applied",
