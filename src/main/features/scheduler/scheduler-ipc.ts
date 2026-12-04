@@ -125,6 +125,11 @@ function pickUserEditablePatch(raw: Record<string, unknown>): ScheduledTaskPatch
   };
 }
 
+function pluginEnablePatch(patch: ScheduledTaskPatch): ScheduledTaskPatch {
+  const { enabled, ...rest } = patch;
+  return typeof enabled === "boolean" ? { ...rest, pluginUserEnabled: enabled } : rest;
+}
+
 /** 注册调度相关 IPC；整个进程只注册一次，重复调用直接返回 */
 export function registerSchedulerIpc(
   store: SchedulerStoreLike,
@@ -159,8 +164,11 @@ export function registerSchedulerIpc(
     try {
       const sanitized = pickUserEditablePatch(assertNoForgedHostFields(patch));
       const current = store.getTasks().find((t) => t.id === id);
+      // The renderer sends the editor's switch as `enabled`; for a plugin task it is the user's
+      // authorization, which only the main process turns into pluginUserEnabled and a fingerprint.
+      const userPatch = current?.ownerPluginId ? pluginEnablePatch(sanitized) : sanitized;
       // 插件任务保存时按新规格重算授权指纹，并剔除宿主固定的字段
-      const effective = current?.ownerPluginId ? executionSpec.authorizePluginTaskUpdatePatch(current, sanitized) : sanitized;
+      const effective = current?.ownerPluginId ? executionSpec.authorizePluginTaskUpdatePatch(current, userPatch) : userPatch;
       // A plugin task that stays enabled must still be allowed to run unattended after the edit.
       if (current?.ownerPluginId && guardPluginTaskEnable
         && (effective.pluginUserEnabled ?? current.pluginUserEnabled) === true) {
