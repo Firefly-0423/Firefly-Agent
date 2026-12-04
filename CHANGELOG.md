@@ -29,7 +29,7 @@
 
 ### 工程与文档
 
-- 无人值守审批第 1–7 步的底层实现合入 `dev`，全部处于未启用状态（#159、#161、#163、#165、#166、#167、#169、#172、#173）：调度准入封口与授权落盘、插件安装与权限变化使授权失效、文件读写与补丁限制在授权文件夹内、Windows MXC 命令沙箱（断网、可信越界拒绝、清理恢复与真机验收记录）；安装包在 `resources/bin/command-sandbox/` 附带沙箱辅助程序、MXC 运行库、清单与许可证（#173）。
+- 无人值守审批第 1–7 步的底层实现合入 `dev`，全部处于未启用状态（#159、#161、#163、#165、#166、#167、#169、#172、#173）：调度准入封口与授权落盘、插件安装与权限变化使授权失效、文件读写与补丁限制在授权文件夹内、Windows MXC 命令沙箱（断网、可信越界拒绝、清理恢复与真机验收记录）；安装包在 `resources/bin/command-sandbox/` 附带沙箱辅助程序、MXC 运行库、清单、构建来源记录，以及 MXC 与所链接 Rust crate 的完整许可证清单（#173）。
 - 1.2.0 合并回 `dev`（#157），并补记 #156 的发布前修复（#164）。
 
 ### English
@@ -55,7 +55,7 @@
 
 ### Engineering & Docs
 
-- Steps 1–7 of unattended approval land on `dev`, all dormant (#159, #161, #163, #165, #166, #167, #169, #172, #173): sealed scheduler admission and persisted grants, grant invalidation on plugin install and permission changes, file reads, writes and patches confined to the granted folder, and the Windows MXC command sandbox (no network, trusted out-of-scope denials, cleanup recovery and a real-machine acceptance record); the installer now carries the sandbox helper, MXC library, manifest and licence in `resources/bin/command-sandbox/` (#173).
+- Steps 1–7 of unattended approval land on `dev`, all dormant (#159, #161, #163, #165, #166, #167, #169, #172, #173): sealed scheduler admission and persisted grants, grant invalidation on plugin install and permission changes, file reads, writes and patches confined to the granted folder, and the Windows MXC command sandbox (no network, trusted out-of-scope denials, cleanup recovery and a real-machine acceptance record); the installer now carries the sandbox helper, MXC library, manifest, build-input record, and the MXC licence plus full licence texts for every linked Rust crate in `resources/bin/command-sandbox/` (#173).
 - 1.2.0 merged back into `dev` (#157); the #156 pre-release fixes are recorded (#164).
 
 ---
