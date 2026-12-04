@@ -1,6 +1,6 @@
 # Firefly 已适配模型与协议参考
 
-状态：参考资料（核验日期 2026-11-16）
+状态：参考资料（型号预设及本次规则核验日期 2026-12-04；其他章节保留原记录）
 
 本文档整理 Firefly 当前代码库中实际已注册的模型服务提供商、协议适配层、能力判定规则与型录匹配机制，仅记录已在 `src/` 落地的实现。
 
@@ -34,7 +34,7 @@ Firefly 将模型通信协议抽象为三种传输类型 `Transport = "openai" |
 
 ## 2. 已注册模型提供商清单
 
-以下 9 个内置提供商在 `PROVIDER_CAPABILITIES`（`src/main/model/providers/capabilities.ts`）与 `MODEL_PRESETS`（`src/renderer/settings/api/presets.ts`）中均已注册；此外 `MODEL_PRESETS` 还提供 2 个自定义端点预设。
+以下 10 个内置提供商在 `PROVIDER_CAPABILITIES`（`src/main/model/providers/capabilities.ts`）与 `MODEL_PRESETS`（`src/renderer/settings/api/presets.ts`）中均已注册；此外 `MODEL_PRESETS` 还提供 2 个自定义端点预设。
 
 | 提供商 ID | 显示名称 (`displayName`) | 默认协议 | 可选协议 (`supportedTransports`) | 默认 Base URL / Anthropic Base URL | 认证方式 (`authStyle` / `anthropicAuthStyle`) | 预设推荐模型 (`MODEL_PRESETS.mainModels` / `defaultModel`) | 思考字段 (`thinkingField`) | 缓存策略 (`cacheStrategy`) |
 |---|---|---|---|---|---|---|---|---|
@@ -42,16 +42,17 @@ Firefly 将模型通信协议抽象为三种传输类型 `Transport = "openai" |
 | `deepseek` | `DeepSeek（深度求索）` | `openai` | `openai`, `anthropic`, `responses` | `https://api.deepseek.com` / 预设 `anthropicBaseUrl: https://api.deepseek.com/anthropic` | `bearer` / `x-api-key` | 预设 `deepseek-flash`, `deepseek-v4-pro`；能力默认 `deepseek-flash` | `reasoning_content` | `auto` |
 | `glm` | `GLM（智谱）` | `openai` | `openai`, `anthropic` | `https://open.bigmodel.cn/api/paas/v4` / 预设 `anthropicBaseUrl: https://open.bigmodel.cn/api/anthropic` | `bearer` | 预设 `glm-5.3`, `glm-5.2`, `glm-5.1`, `glm-5-turbo`, `glm-4.7`；能力默认 `glm-5.2` | `reasoning_content` | `auto` |
 | `kimi` | `Kimi（月之暗面）` | `openai` | `openai` | `https://api.moonshot.cn/v1` | `bearer` | 预设 `kimi-k2.6`, `kimi-k2.5`, `kimi-k2-thinking`；能力默认 `kimi-k2.7-code` | `thinking` | `prompt_cache_key` |
-| `qwen` | `Qwen（通义千问）` | `openai` | `openai`, `responses` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `bearer` | 预设 `qwen-max`, `qwen-plus`, `qwen-turbo`；能力默认 `qwen-max` | `reasoning_content` | `auto` |
-| `chatgpt` | `ChatGPT（OpenAI）` | `responses` | `openai`, `responses` | `https://api.openai.com/v1` | `bearer` | 预设 `gpt-6-astra`, `gpt-5.6`, `gpt-5.6-terra`, `gpt-5.6-luna`；能力默认 `""` | `reasoning_content` | `auto` |
-| `claude` | `Claude（Anthropic）` | `anthropic` | `anthropic` | `https://api.anthropic.com/v1` | `x-api-key` | 预设 `claude-fable-5`, `claude-opus-4-8`, `claude-sonnet-4-6`；能力默认 `claude-sonnet-4-6` | `thinking` | `cache_control` |
+| `qwen` | `Qwen（通义千问）` | `openai` | `openai`, `responses` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `bearer` | 预设 `qwen4-max`, `qwen-max`, `qwen-plus`, `qwen-turbo`；能力默认 `qwen-max` | `reasoning_content` | `auto` |
+| `chatgpt` | `ChatGPT（OpenAI）` | `responses` | `openai`, `responses` | `https://api.openai.com/v1` | `bearer` | 预设 `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-astra`, `gpt-5.6`, `gpt-5.6-terra`, `gpt-5.6-luna`；能力默认 `""` | `reasoning_content` | `auto` |
+| `claude` | `Claude（Anthropic）` | `anthropic` | `anthropic` | `https://api.anthropic.com/v1` | `x-api-key` | 预设 `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`, `claude-opus-4-8`, `claude-sonnet-4-6`, `claude-fable-5`；能力默认 `claude-sonnet-4-6` | `thinking` | `cache_control` |
+| `gemini` | `Gemini（Google）` | `openai` | `openai` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `bearer` | 预设 `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-3.5-flash`；能力默认 `gemini-4-neon` | `reasoning_content` | `auto` |
 | `mimo` | `MiMo（小米）` | `openai` | `openai`, `anthropic`, `responses` | `https://api.xiaomimimo.com/v1` / 预设 `anthropicBaseUrl: https://api.xiaomimimo.com/anthropic` | `bearer` | 预设/能力默认 `mimo-v2.5-pro` | `reasoning_content` | `auto` |
 | `openrouter` | `OpenRouter` | `openai` | `openai` | `https://openrouter.ai/api/v1` | `bearer` | 空列表（用户从 `/models` 获取或手填）；能力默认 `""` | `reasoning_details` | `auto` |
 
 补充说明：
 - **自定义端点**（`src/renderer/settings/api/presets.ts`）：`customPreset("cloud")` 对应 `自定义端点（云端）`（`shortName: "自定义"`，`transport: "openai"`）；`customPreset("local")` 对应 `自定义端点（本地）`（`shortName: "本地模型"`，`hiddenInPresetList: true`，`transport: "openai"`）。
 - **状态栏短名映射**（`PROVIDER_SHORT_NAMES`，`src/main/model/config/model-settings.ts`）：包含 MiniMax、DeepSeek、GLM、Kimi、Qwen、ChatGPT、Claude、OpenRouter 8 项；`MiMo（小米）` 未列入该映射时，由 `getPublicModelConfig` 回退为完整 `settings.provider` 字符串。
-- **未独立注册的模型系列**：`Gemini` 在 `PROVIDER_CAPABILITIES`、`MODEL_PRESETS` 与 `MODEL_REASONING_RULES` 中均无独立提供商条目，目前仅在 `MODEL_MODALITY_CATALOG`（`^gemini-`）中提供图片输入型录匹配，供经由 `OpenRouter`（如 `google/gemini-2.5-pro`）或自定义端点接入时识别多模态能力（`src/main/model/providers/model-modalities.catalog.ts`、`src/main/model/providers/multimodal.ts`、`src/main/model/providers/multimodal.test.ts`）。`Doubao（豆包）` 与 `Grok` 当前在代码库中没有任何适配条目。
+- **Gemini**：复用现有通用端点图标；图片输入沿用 `^gemini-` 型录。Gemini 4 的推理和 JSON Schema 规则按官方资料配置。`gemini-3.5-flash` 按要求保留；官方已将其转发至 3.6 Flash，尚未核验该别名的 OpenAI 推理及结构化契约，保留无专用推理参数和提示词 JSON 回退。`Doubao（豆包）` 与 `Grok` 仍无独立适配条目。
 
 ---
 
@@ -84,24 +85,27 @@ Firefly 将模型通信协议抽象为三种传输类型 `Transport = "openai" |
 推理能力解析由 `resolveReasoningCapability`、`resolveEffectiveReasoning`（`src/shared/reasoning.ts`）与 `applyReasoningPreference`（`src/main/model/providers/reasoning.ts`）协作完成：
 
 1. **规则匹配顺序**（`resolveReasoningCapability`，`src/shared/reasoning.ts`）：
-   - 先检查档案级 `reasoningLevels`：若非 `"auto"` 模式，直接按用户勾选的档位和当前协议默认请求风格（`anthropic` → `anthropic-adaptive`，其余 → `openai-effort`）构造能力对象。
-   - 否则按 `MODEL_REASONING_RULES` 匹配：先匹配 `entry.vendor === vendor`，若未命中且允许跨网关兜底，再匹配无 `ownProviderOnly` 标记的规则（因此未列出的自定义/网关端点也能按 `gpt-5`、`claude-` 等型号名推断能力，但不会误命中 OpenRouter 的通配规则）。
-   - 若仍无命中，回退为 `control: "toggle"`、`requestStyle: defaultStyle`（`supportsDisable: true`）。
+   - 先按 `MODEL_REASONING_RULES` 匹配 `providerId === vendor`，若未命中，再匹配无 `ownProviderOnly` 标记的规则（因此未列出的自定义/网关端点也能按 `gpt-5`、`claude-` 等型号名推断能力，但不会误命中 OpenRouter 的通配规则）。
+   - 档案级 `reasoningLevels` 可覆盖档位及默认值，但保留已知型号的请求风格、预算限制及不可关闭约束；未知型号使用当前协议默认请求风格（`anthropic` → `anthropic-adaptive`，其余 → `openai-effort`）。
+   - 未命中且没有档案级声明时，回退为 `control: "none"`、`requestStyle: "none"`、`supportsDisable: false`。
 
 2. **各提供商内置规则摘要**（`MODEL_REASONING_RULES`，`src/shared/reasoning.ts`）：
    - **OpenAI (`chatgpt`)**：`^gpt-6`（`effort`: `low/medium/high/xhigh/max`，默认 `medium`，`openai-effort`，`supportsDisable: false`）；`^gpt-5\.6`（同上但 `supportsDisable: true`）；`^gpt-5`（`minimal/low/medium/high`，默认 `medium`）；`^o1` / `^o3`（`low/medium/high`）；`^o4`（`medium/high`）。
-   - **Anthropic (`claude`)**：`^claude-fable-5`（`low/medium/high/xhigh/max`，默认 `high`，`disableRejected: true`，`supportsDisable: false`）；`^claude-opus-5-5`（默认 `medium`，`disableRejected: true`，`supportsDisable: false`）；`^claude-opus-5` / `^claude-sonnet-5-5`（`offThinking: "between_tools"`）/ `^claude-haiku-5-5` / `^claude-sonnet-5` / `^claude-opus-4-(8|7|6)`（以上均为 `anthropic-adaptive`）；`^claude-sonnet-4-6`（`low/medium/high/xhigh`，默认 `high`）。
+   - **Anthropic (`claude`)**：`^claude-fable-5`（`low/medium/high/xhigh/max`，默认 `high`，`disableRejected: true`，`supportsDisable: false`）；`^claude-opus-5-5`（默认 `medium`，`disableRejected: true`，`supportsDisable: false`）；`^claude-opus-5` / `^claude-sonnet-5-5`（`offThinking: "between_tools"`）/ `^claude-haiku-5-5` / `^claude-sonnet-5` / `^claude-opus-4-(8|7)`（以上均为 `anthropic-adaptive`）；`^claude-opus-4-6` / `^claude-sonnet-4-6`（`low/medium/high/max`，默认 `high`）。
    - **DeepSeek (`deepseek`)**：`^deepseek-(?:v4|flash)`（`toggle-effort`，`high/max`，默认 `high`，`autoEffort: "high"`，`thinking-type`，`supportsDisable: true`）；`^deepseek-(chat|reasoner)$`（`control: "none"`）。
    - **GLM (`glm`)**：`^glm-5\.3`（`toggle-effort`，`low/high/max`，`supportsDisable: false`，`thinking-type`）；`^glm-5\.2`（`low/medium/high/xhigh/max`，`supportsDisable: true`）；`^glm-5-turbo` / `^glm-5v-turbo` / `^glm-5\.1` / `^glm-5` / `^glm-(4\.5|4\.6|4\.7)`（`toggle`，`thinking-type`）。
-   - **Qwen (`qwen`)**：`-thinking$`（`fixed-on`，`requestStyle: "none"`）；`^qwen3` / `^qwen-(max|plus|turbo)`（`toggle`，`qwen-enable-thinking`）。
+   - **Qwen (`qwen`)**：`-thinking$`（`fixed-on`，`requestStyle: "none"`）；`^qwen[34]` / `^qwen-(max|plus|turbo)`（`toggle`，`qwen-enable-thinking`）。
    - **Kimi (`kimi`)**：`^kimi-k3`（`effort`，`low/high/max`，`openai-effort`，`supportsDisable: false`）；`^kimi-k2\.7-code-highspeed$` / `^kimi-k2\.7-code$` / `^kimi-k2-thinking`（`fixed-on`，`requestStyle: "none"`）；`^kimi-k2\.6`（`toggle`，`thinking-type`，`keepOnTools: true`）；`^kimi-k2\.5`（`toggle`，`thinking-type`，`keepOnTools: false`）。
    - **MiniMax (`minimax`)**：`^MiniMax-M3`（`toggle`，`anthropic-adaptive`，`supportsDisable: true`）；`^MiniMax-M2\.`（`fixed-on`，`requestStyle: "none"`）。
    - **MiMo (`mimo`)**：`^mimo-v2\.`（`toggle`，`thinking-type`，`supportsDisable: true`）。
+   - **Gemini (`gemini`)**：`^gemini-4-(?:neon|hydrogen)$`（`effort`，`low/medium/high/xhigh`，默认 `high`）；`^gemini-4-(?:argon|carbon)$`（`low/medium/high`，默认 `medium`）。均为 `openai-effort`，不可关闭，显式档位声明也不能允许关闭。其他型号保持无专用规则。
    - **OpenRouter (`openrouter`)**：`/.*/`（`ownProviderOnly: true`，`effort`，`low/medium/high/max`，默认 `medium`，`openrouter-reasoning`；`applyReasoningPreference` 将 `"max"` 映射为 `"xhigh"`、`"off"` 映射为 `"none"`、`"auto"` 不下发字段）。
+
+Claude 自适应专用型号标记 `rejectsThinkingBudget`：Fable 5 系列、Opus 5 系列、Sonnet 5 系列、Haiku 5.5、Opus 4.8/4.7。请求序列化会移除 `thinking.budget_tokens`，并将旧 `enabled` 转为 `adaptive`，包括 `auto` 模式。Opus/Sonnet 4.6 仍接受旧预算，在 `auto` 模式保留；显式开启时使用 adaptive。
 
 3. **协议请求字段序列化与覆盖**（`src/main/model/providers/reasoning.ts`、`src/main/model/providers/responses-adapter.ts`、`src/main/model/providers/runtime-settings.ts`）：
    - `resolveVendorRuntimeSettings` 仅当 `getCustomEndpointMode(source.provider) !== null` 时才允许 `thinkingOverride` / `disableMaxToken` 生效；非自定义（官方预设）提供商强制规范为 `{ thinkingOverride: 0, disableMaxToken: false }`。
-   - `ResponsesAdapter.buildRequest` 在调用 `applyReasoningPreference` 后提取 `reasoning_effort` 或 `output_config.effort` 为 `reasoning: { effort }`，或将非 `"disabled"` 的 `thinking` / `enable_thinking: true` 规范化为 `reasoning: { effort: capability.autoEffort ?? capability.defaultEffort }`，随后删除 `reasoning_effort`、`thinking`、`enable_thinking`、`output_config`（`src/main/model/providers/responses-adapter.ts`）。
+   - `ResponsesAdapter.buildRequest` 在调用 `applyReasoningPreference` 后提取 `reasoning_effort` 为 `reasoning: { effort }`；若只有 `thinking.type` 为 `adaptive` / `enabled`，则沿用 `minimal` 回退，随后删除中间思考字段。对标记 `rejectsThinkingBudget` 的型号，`extraBody` 先参与归一化，避免末尾合并重新引入旧预算。Claude 经 Responses 网关的档位映射尚未做真实 API 验证（`src/main/model/providers/responses-adapter.ts`）。
    - `ResponsesAdapter` 仅在 `capability.responsesEncryptedReasoning === true` 且 `isOfficialOpenAIEndpoint(cfg.baseUrl)` 为真时注入 `include: ["reasoning.encrypted_content"]` 并在历史消息中附带加密推理条目（`src/main/model/providers/responses-adapter.ts`）。
 
 ### 3.3 工具调用与 `tool_choice` 策略
@@ -121,3 +125,13 @@ Firefly 将模型通信协议抽象为三种传输类型 `Transport = "openai" |
 ### 3.5 多角色模型路由
 
 `agent-model-routing.ts`（`src/main/model/config/agent-model-routing.ts`）通过 `resolveAgentModelProfile` / `buildAgentRoutingView` 支持为特定角色或路由绑定独立模型档案；未显式绑定的角色全部回退到 `defaultModelProfileId`（或档案列表首项）。
+
+## 1.2.1 型号规则核验依据
+
+- [Claude thinking 配置表](https://platform.claude.com/docs/en/build-with-claude/thinking) 与 [effort 档位](https://platform.claude.com/docs/en/build-with-claude/effort)：确认 adaptive 专用范围、关闭限制及 4.6 的四档 effort。
+- [Claude 结构化输出](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)：扩展现有家族匹配至 Opus 5/5.5、Sonnet/Haiku 5.5 与 Fable 5.1/5.2，保留日期后缀边界。
+- [Gemini OpenAI 兼容](https://ai.google.dev/gemini-api/docs/openai) 与 [thinking 档位](https://ai.google.dev/gemini-api/docs/thinking)：确认端点、bearer、effort 及关闭限制。Gemini 4 四个命名型号启用 JSON Schema；不向其他型号推断。
+- [Qwen 深度思考](https://help.aliyun.com/zh/model-studio/deep-thinking)：Qwen4 沿用 `enable_thinking`；未确认的视觉及结构化输出继续保守回退。
+- [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)：沿用 GPT-6 effort 与图片输入规则；结构化匹配支持小版本号，并为官方 Responses 端点启用 GPT-6 家族的 JSON Schema。
+
+以上为资料与本地请求契约核验，未做真实 API 调用。
