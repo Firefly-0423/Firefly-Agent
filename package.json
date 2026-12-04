@@ -156,5 +156,5 @@
     "verify:screenshot-helper": "node scripts/verify/screenshot-helper.mjs resources/bin/firefly-screenshot.exe",
     "verify:workspace-helper": "node scripts/verify/workspace-helper.mjs"
   },
-  "version": "1.2.0"
+  "version": "1.2.1"
 }

@@ -29,7 +29,7 @@ export interface ScheduledTaskEditorProps {
 
 /**
  * 定时任务编辑器：字段、校验与保存口径与设置窗口的定时任务页一致。
- * 插件创建的任务：工具白名单开关锁定为开启，启用开关写入 pluginUserEnabled。
+ * 插件创建的任务：工具白名单开关锁定为开启，启用开关由主进程换算成用户授权。
  */
 export function ScheduledTaskEditor({ task, preset, api, tools, onCancel, onSaved }: ScheduledTaskEditorProps) {
   const { t } = useTranslation();
@@ -78,8 +78,8 @@ export function ScheduledTaskEditor({ task, preset, api, tools, onCancel, onSave
     const input = {
       title: trimmedTitle,
       prompt: trimmedPrompt,
-      // 插件任务没有 enabled：编辑器里的启用开关是用户授权，由主进程按新规格写入指纹
-      ...(isPlugin ? { pluginUserEnabled: enabled } : { enabled }),
+      // 插件任务的启用开关是用户授权：主进程把 enabled 换算成授权位并按新规格写入指纹
+      enabled,
       schedule: built.schedule,
       toolMode: isPlugin || toolLimit ? "allow-list" : "all-enabled",
       allowedToolIds,

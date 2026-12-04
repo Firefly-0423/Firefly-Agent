@@ -51,6 +51,8 @@ This is an unofficial fan project. What we want to build is a companion you woul
 
 No model service is bundled; you bring your own.
 
+The installer also does not include the local embedding model (bge-m3, about 570 MB) or the reranker (bge-reranker-base), and the app cannot download them yet. For local knowledge and memory retrieval, download [Xenova/bge-m3](https://huggingface.co/Xenova/bge-m3) from Hugging Face (`config.json`, `tokenizer.json`, `onnx/model_quantized.onnx` and the other files) into `modelsXenovage-m3` under the install folder; the optional reranker [Xenova/bge-reranker-base](https://huggingface.co/Xenova/bge-reranker-base) goes into `modelsge-reranker-base`. Then select the model again in Settings. Back up that folder before uninstalling.
+
 Conversations, settings and logs live in a separate `%APPDATA%\Firefly-1.2.0` folder. Firefly never reads, changes or migrates data from 1.1.x, and the old folder is left untouched. Patch releases in the 1.2.x line keep using the same folder.
 
 Please read the [disclaimer](./legal/disclaimer.en.md) before use. Notes on external chat channels (Feishu, NapCat / OneBot, the official QQ bot) are in the [user guide](./docs/user-guide/index.md) (in Chinese).

@@ -92,6 +92,45 @@ describe("scheduler IPC unattended-approval guard for plugin tasks", () => {
     expect(store.updateTask).not.toHaveBeenCalled();
   });
 
+  it("saving a plugin task from the editor with enabled=true re-authorizes the edited spec and checks it", () => {
+    store.getTasks.mockReturnValue([pluginTask()]);
+    store.updateTask.mockReturnValue({});
+
+    const result = invoke(IPC.SCHEDULER_UPDATE, "task-1", { title: "Renamed", prompt: "new prompt", enabled: true });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(store.updateTask).toHaveBeenCalledTimes(1);
+    expect(store.updateTask).toHaveBeenCalledWith("task-1", {
+      title: "Renamed",
+      prompt: "new prompt",
+      pluginUserEnabled: true,
+      approvalFingerprint: computeExecutionSpecFingerprint({
+        schedule: { kind: "daily", timeOfDay: "09:00" }, prompt: "new prompt", mode: "work", allowedToolIds: ["reader"],
+      }),
+    });
+    expect(guard).toHaveBeenCalledWith(expect.objectContaining({ id: "task-1", prompt: "new prompt", pluginUserEnabled: true }));
+  });
+
+  it("saving a plugin task from the editor with enabled=false pauses it without a fingerprint or guard", () => {
+    store.getTasks.mockReturnValue([pluginTask()]);
+    guard.mockImplementation(refuse);
+    store.updateTask.mockReturnValue({});
+
+    expect(invoke(IPC.SCHEDULER_UPDATE, "task-1", { title: "Renamed", enabled: false })).toMatchObject({ ok: true });
+    expect(store.updateTask).toHaveBeenCalledWith("task-1", { title: "Renamed", pluginUserEnabled: false });
+    expect(guard).not.toHaveBeenCalled();
+  });
+
+  it("re-enabling a plugin task from the editor is refused by the guard and writes nothing", () => {
+    store.getTasks.mockReturnValue([pluginTask({ pluginUserEnabled: false })]);
+    guard.mockImplementation(refuse);
+
+    const result = invoke(IPC.SCHEDULER_UPDATE, "task-1", { title: "Renamed", enabled: true });
+
+    expect(result).toMatchObject({ ok: false, reason: "unattended_approval_unsupported" });
+    expect(store.updateTask).not.toHaveBeenCalled();
+  });
+
   it("editing a paused plugin task that stays paused is not guarded", () => {
     store.getTasks.mockReturnValue([pluginTask({ pluginUserEnabled: false })]);
     guard.mockImplementation(refuse);
