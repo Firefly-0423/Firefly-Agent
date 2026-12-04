@@ -20,3 +20,6 @@ src/renderer/public/live2dcubismcore.min.js linguist-vendored
 # TypeScript, CSS and Rust.
 *.py linguist-detectable=false
 *.html linguist-detectable=false
+
+# Pinned upstream crate licence texts are hashed byte-for-byte by the command sandbox licence generator.
+legal/crate-licenses/** -text
