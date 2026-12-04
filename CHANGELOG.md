@@ -1,6 +1,6 @@
 # 更新日志 / Changelog
 
-- 适用版本：`v1.2.1`（1.2.1 一节涵盖 `v1.2.0` 之后合入 `dev/firefly-1.2.0` 的 #157–#172；1.2.0 一节保持原样）。
+- 适用版本：`v1.2.1`（1.2.1 一节涵盖 `v1.2.0` 之后合入 `dev/firefly-1.2.0` 的 #157–#173；1.2.0 一节保持原样）。
 
 ---
 
@@ -25,11 +25,11 @@
 
 ### 已知限制
 
-- 插件定时任务的无人值守审批仍未开放：1.2.1 已包含工作区文件围堵（#169）、授权围栏（#161、#167）与命令沙箱（#159、#163、#165、#166、#172）的底层实现，但生产环境不签发许可，安装包也不附带命令沙箱辅助程序；含命令行、写文件或键鼠控制的插件任务仍会在确认时被拒绝。
+- 插件定时任务的无人值守审批仍未开放：1.2.1 已包含工作区文件围堵（#169）、授权围栏（#161、#167）与命令沙箱（#159、#163、#165、#166、#172）的底层实现，命令沙箱辅助程序也随安装包附带（#173），但生产环境不签发许可，沙箱不会被调用；含命令行、写文件或键鼠控制的插件任务仍会在确认时被拒绝。
 
 ### 工程与文档
 
-- 无人值守审批第 1–7 步的底层实现合入 `dev`，全部处于未启用状态（#159、#161、#163、#165、#166、#167、#169、#172）：调度准入封口与授权落盘、插件安装与权限变化使授权失效、文件读写与补丁限制在授权文件夹内、Windows MXC 命令沙箱（断网、可信越界拒绝、清理恢复与真机验收记录）。
+- 无人值守审批第 1–7 步的底层实现合入 `dev`，全部处于未启用状态（#159、#161、#163、#165、#166、#167、#169、#172、#173）：调度准入封口与授权落盘、插件安装与权限变化使授权失效、文件读写与补丁限制在授权文件夹内、Windows MXC 命令沙箱（断网、可信越界拒绝、清理恢复与真机验收记录）；安装包在 `resources/bin/command-sandbox/` 附带沙箱辅助程序、MXC 运行库、清单与许可证（#173）。
 - 1.2.0 合并回 `dev`（#157），并补记 #156 的发布前修复（#164）。
 
 ### English
@@ -51,11 +51,11 @@
 
 ### Known Limitations
 
-- Unattended approval for plugin scheduled tasks is still unavailable. 1.2.1 contains the groundwork (workspace file containment #169, grant fencing #161/#167, command sandbox #159/#163/#165/#166/#172), but production issues no permits and the installer does not ship the command sandbox helper; plugin tasks that need the command line, file writes or input control are still refused at confirmation.
+- Unattended approval for plugin scheduled tasks is still unavailable. 1.2.1 contains the groundwork (workspace file containment #169, grant fencing #161/#167, command sandbox #159/#163/#165/#166/#172, whose helper now ships with the installer, #173), but production issues no permits and never calls the sandbox; plugin tasks that need the command line, file writes or input control are still refused at confirmation.
 
 ### Engineering & Docs
 
-- Steps 1–7 of unattended approval land on `dev`, all dormant (#159, #161, #163, #165, #166, #167, #169, #172): sealed scheduler admission and persisted grants, grant invalidation on plugin install and permission changes, file reads, writes and patches confined to the granted folder, and the Windows MXC command sandbox (no network, trusted out-of-scope denials, cleanup recovery and a real-machine acceptance record).
+- Steps 1–7 of unattended approval land on `dev`, all dormant (#159, #161, #163, #165, #166, #167, #169, #172, #173): sealed scheduler admission and persisted grants, grant invalidation on plugin install and permission changes, file reads, writes and patches confined to the granted folder, and the Windows MXC command sandbox (no network, trusted out-of-scope denials, cleanup recovery and a real-machine acceptance record); the installer now carries the sandbox helper, MXC library, manifest and licence in `resources/bin/command-sandbox/` (#173).
 - 1.2.0 merged back into `dev` (#157); the #156 pre-release fixes are recorded (#164).
 
 ---
