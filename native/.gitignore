@@ -1,2 +1,5 @@
 # Cargo 的编译输出（debug / release 辅助程序），打包脚本会从这里取 release 版。
 /target/
+
+# MXC 源码缓存与构建输出（由 scripts/build/command-sandbox.mjs 管理，不提交）。
+/.cache/

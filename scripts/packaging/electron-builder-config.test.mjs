@@ -81,7 +81,7 @@ test("production TypeScript entry sets exclude tests but retain application and 
 
 test("the Firefly package identity is consistent and does not publish updates", () => {
   assert.equal(packageJson.name, "firefly-agent");
-  assert.equal(packageJson.version, "1.2.0");
+  assert.equal(packageJson.version, "1.2.1");
   assert.equal(packageJson.packageManager, "pnpm@12.10.1");
   // pnpm's lock has no name or version; it must instead list exactly the dependencies package.json declares.
   const specifiers = section => Object.fromEntries(Object.entries(projectLock.importer[section] ?? {}).map(([name, entry]) => [name, entry.specifier]));
@@ -169,6 +169,33 @@ test("the workspace helper resource is copied outside ASAR and remains a valid P
   assert.equal((await verifyWorkspaceHelper(path.join(root, "resources", "bin"))).size, syntheticHistoryHelper().length);
 });
 
+test("command sandbox resources ship exact allowlisted files outside ASAR", async context => {
+  const entries = YAML.parse(source).extraResources.filter(entry => entry.from.startsWith("native/.cache/mxc/stage"));
+  assert.deepEqual(entries, [
+    { from: "native/.cache/mxc/stage/firefly-command-host.exe", to: "bin/command-sandbox/firefly-command-host.exe" },
+    { from: "native/.cache/mxc/stage/mxc_ffi.dll", to: "bin/command-sandbox/mxc_ffi.dll" },
+    { from: "native/.cache/mxc/stage/command-sandbox-manifest.json", to: "bin/command-sandbox/command-sandbox-manifest.json" },
+    { from: "native/.cache/mxc/stage/LICENSE.md", to: "bin/command-sandbox/LICENSE.md" },
+    { from: "native/.cache/mxc/stage/THIRD_PARTY_LICENSES.txt", to: "bin/command-sandbox/THIRD_PARTY_LICENSES.txt" },
+    { from: "native/.cache/mxc/stage/third-party-licenses.json", to: "bin/command-sandbox/third-party-licenses.json" },
+    { from: "native/.cache/mxc/stage/command-sandbox-build-inputs.json", to: "bin/command-sandbox/command-sandbox-build-inputs.json" },
+    { from: "native/.cache/mxc/stage", to: "bin/command-sandbox", filter: ["unattended-acceptance.json"] },
+  ]);
+  const root = await mkdtemp(path.join(os.tmpdir(), "command-resource-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const stage = path.join(root, "native/.cache/mxc/stage");
+  await mkdir(stage, { recursive: true });
+  const required = ["firefly-command-host.exe", "mxc_ffi.dll", "command-sandbox-manifest.json", "LICENSE.md", "THIRD_PARTY_LICENSES.txt", "third-party-licenses.json", "command-sandbox-build-inputs.json"];
+  for (const name of [...required, "unrelated.txt"]) await writeFile(path.join(stage, name), name);
+  for (const present of [false, true]) {
+    if (present) await writeFile(path.join(stage, "unattended-acceptance.json"), "evidence");
+    const destination = path.join(root, String(present));
+    for (const entry of entries) await copyFiles([new FileMatcher(path.join(root, entry.from), path.join(destination, entry.to), value => value, entry.filter)], undefined, false);
+    assert.deepEqual((await readdir(path.join(destination, "bin/command-sandbox"))).sort(), [...required, ...(present ? ["unattended-acceptance.json"] : [])].sort());
+    await assert.rejects(access(path.join(destination, "bin/command-sandbox/unrelated.txt")), { code: "ENOENT" });
+  }
+});
+
 test("both Windows package entrypoints build and verify both helpers before packaging", () => {
   assert.equal(packageJson.scripts["build:history-helpers"], "node scripts/build/history-helpers.mjs");
   assert.equal(packageJson.scripts["verify:history-helpers"], "node scripts/verify/history-helpers.mjs");
@@ -180,11 +207,16 @@ test("both Windows package entrypoints build and verify both helpers before pack
     const build = steps.indexOf("pnpm run build:history-helpers");
     const verify = steps.indexOf("pnpm run verify:history-helpers");
     const pack = steps.findIndex(step => step.startsWith("electron-builder --win"));
+    assert.ok(steps.indexOf("pnpm run prepare:command-sandbox") >= 0 && steps.indexOf("pnpm run prepare:command-sandbox") < pack);
+    assert.ok(steps.indexOf("pnpm run verify:command-sandbox") > steps.indexOf("pnpm run prepare:command-sandbox") && steps.indexOf("pnpm run verify:command-sandbox") < pack);
+    assert.ok(steps.indexOf("pnpm run verify:command-sandbox release/win-unpacked/resources/bin/command-sandbox") > pack);
     assert.ok(build < verify && verify < pack, `${key} must verify built helpers before electron-builder`);
     assert.ok(steps.indexOf("pnpm run build:workspace-helper") < steps.indexOf("pnpm run verify:workspace-helper") && steps.indexOf("pnpm run verify:workspace-helper") < pack);
   }
-  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin$/);
-  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:installer$/);
+  assert.equal(packageJson.scripts["prepare:command-sandbox"], "node scripts/build/prepare-command-sandbox.mjs");
+  assert.equal(packageJson.scripts["verify:command-sandbox"], "node scripts/verify/command-sandbox/package.mjs");
+  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox$/);
+  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:installer$/);
 });
 
 test("installer verification rejects missing packaged helpers before checking legacy artifacts", () => {

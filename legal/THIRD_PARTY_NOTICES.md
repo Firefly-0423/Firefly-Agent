@@ -58,6 +58,34 @@ Firefly releases up to and including 1.1.x, and the repository history that hold
 
 Retired design notes identified BiliNote (`https://github.com/JefferyHcool/BiliNote`, recorded there as MIT), moesnow/March7thAssistant (recorded there as GPL-3.0), and SnowLuma as external research or integration references. Removing those obsolete plans does not claim authorship of these projects or grant redistribution rights. The original GameBot research boundary prohibited copying March7thAssistant code, templates, images, configuration and artwork. The SnowLuma proposal did not include its binary and left its distribution license for separate verification. No such implementation or binary is added by this documentation cleanup. These are provenance records, not a new license audit or a claim that a proposed integration is available.
 
+## Microsoft MXC (command sandbox, Windows)
+
+The command sandbox's Windows backend uses [Microsoft MXC](https://github.com/microsoft/mxc) (MIT, `Copyright (c) Microsoft Corporation`) at the pinned commit `28fbad40e17415c3c08eed8a4bbba0aac48725f5`. Firefly builds `mxc_ffi.dll` unmodified from a clean checkout of exactly that commit (`scripts/build/command-sandbox.mjs` fails closed on any other commit, local change or origin) and loads it from its own trusted helper `firefly-command-host.exe`, which is Firefly code. The Windows installer ships both binaries, their integrity manifest and MXC's `LICENSE.md` under `resources/bin/command-sandbox/`; a matching `unattended-acceptance.json` is included only when available. Preparation preserves valid staged binaries, verifies the licence blob and SHA-256, and removes stale acceptance evidence. Shipping these resources does not enable the production strict lane. No MXC source is copied into this repository; the Node SDK is not used or shipped. The DLL and command host link third-party Rust crates locked in MXC's `src/Cargo.lock` and Firefly's `native/Cargo.lock`, respectively. Preparation uses locked, offline Cargo metadata for `x86_64-pc-windows-msvc`, follows normal dependencies from `mxc_ffi` and the host package with `command-host` enabled, and excludes workspace members. The generated per-crate list ships at `resources/bin/command-sandbox/THIRD_PARTY_LICENSES.txt`, with `third-party-licenses.json` alongside for verification. It records each crate's name, version, declared licence expression, repository and references to verbatim licence/notice texts. Three crates publish no licence file in their package (flatbuffers 25.12.19, tracelogging 1.2.4, tracelogging_macros 1.2.3); for exactly these versions the generator uses the verbatim root `LICENSE` of the upstream repository at the matching tag (stored under `legal/crate-licenses/`, SHA-256 pinned in `scripts/build/command-sandbox-licenses.mjs`) and marks that origin in the list. Packaging fails if any other crate lacks licence file text, offline registry sources are unavailable, or the generated list/index is missing or inconsistent. MXC's licence, copied verbatim from `LICENSE.md` at the pin (blob `79656060de00aa4659ad2c276d5be8830664d544`, SHA-256 `d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb`):
+
+```text
+    MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
+```
+
 ## Git for Windows MinGit 2.55.0.3
 
 Simple-git 4 uses `@simple-git/argv-parser@2.0.1`, MIT, Copyright (c) 2025 Steve King. Firefly maintains a narrow Windows null-device compatibility adaptation, documented with exact input/output hashes and its complete license in [vendor/security/argv-parser](https://github.com/Firefly-0423/Firefly-Agent/blob/main/vendor/security/argv-parser/SOURCE.md). This preserves bundled Git's configuration isolation without enabling unsafe configuration paths or inherited pager execution; it is not an upstream release. The package's original identity and license remain unchanged.
@@ -73,6 +101,14 @@ Git for Windows and Git are distributed under GPL-2.0. The bundled MinGit archiv
 ## File-type icons
 
 The icons in `assets/vscode/` are from [vscode-icons](https://github.com/vscode-icons/vscode-icons), © The vscode-icons Contributors, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); they came into this repository through the upstream project's copy, and any modifications are not recorded. Branded icons among them remain the property of their owners.
+
+## README icons
+
+The small icons in `readme-assets/icons/` are from [Lucide](https://lucide.dev), © Lucide Contributors, licensed under the [ISC License](https://github.com/lucide-icons/lucide/blob/main/LICENSE); only the stroke colour was changed. They are used in the README files and are not part of the installer.
+
+## Model provider logos
+
+The logos in `src/renderer/public/icons/providers/` identify each model provider in the settings list and remain trademarks of their owners. The Gemini icon (`gemini.svg`) is Google's Gemini sparkle as published by Google; only its size attributes, gradient id and title were changed. Using a logo does not imply endorsement by its owner.
 
 ## Additional Skill and package licenses
 

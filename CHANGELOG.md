@@ -1,6 +1,64 @@
 # 更新日志 / Changelog
 
-- 适用版本：`v1.2.0`（仅涵盖 `v1.1.4` 之后合入 `dev/firefly-1.2.0` 的更新；截至 #154 的条目均已合入并核对；不包含此前已归入 1.1.x 阶段或未合入 `dev` 的历史条目）。
+- 适用版本：`v1.2.1`（1.2.1 一节涵盖 `v1.2.0` 之后合入 `dev/firefly-1.2.0` 的 #157–#173；1.2.0 一节保持原样）。
+
+---
+
+## 1.2.1
+
+### 中文
+
+### 升级须知
+
+- 1.2.1 继续使用 `%APPDATA%\Firefly-1.2.0` 数据目录，直接覆盖安装即可，不迁移也不改动已有数据。
+
+### 新功能
+
+- **更新模型型号（#171）**：Claude 预设新增 Opus 5.5、Sonnet 5.5、Haiku 5.5、Fable 5.2；ChatGPT 新增 gpt-6.2（sol / astra）、gpt-6.1（sol / terra）与 gpt-6-sol；新增 Gemini 厂商（Google AI Studio 的 OpenAI 兼容接口），含 Gemini 4 的 neon、argon、carbon、hydrogen 与 3.5 Flash，并使用 Google 官方图标；通义千问新增 qwen4-max。
+- **浏览器人工接管（#170）**：代理使用右栏网页时，你点击、输入或主动导航会立即暂停代理并作废它看到的旧画面；点「恢复代理」后它必须重新观察页面才能继续，其他会话不能恢复这次运行。
+
+### 改进
+
+- **新模型的思考参数（#171）**：只支持自适应思考的 Claude 新型号会拒绝旧的思考预算，现在各条调用路径（含 Responses 接口与自定义请求体）都会去掉预算并改用自适应思考；Opus 4.6 与 Sonnet 4.6 的思考档位改为 low / medium / high / max；Gemini 4 按型号提供 effort 档位且不能关闭思考；Qwen4 沿用 `enable_thinking` 开关。
+- **记忆的结构化输出（#171）**：记忆提取、反思与冲突处理的输出格式改为符合严格 JSON Schema 的写法（原本可省略的字段改为可为 `null`），解析结果与此前一致；GPT-6 系列、默认 Responses 档案与 Gemini 4 因此可以使用接口原生的结构化输出。
+- **README 重写（#168）**：按速览、快速开始、三种模式、更多能力、插件生态的顺序重新组织中英文 README。
+
+### 已知限制
+
+- 安装包不附带本地向量模型 bge-m3 与重排模型 bge-reranker-base，应用也还不能在线下载；未放入模型时，在设置里切换本地 embedding 会提示“Local embedding model not found”。手动放置方法见 README「快速开始」，应用内下载留待后续版本。
+- 插件定时任务的无人值守审批仍未开放：1.2.1 已包含工作区文件围堵（#169）、授权围栏（#161、#167）与命令沙箱（#159、#163、#165、#166、#172）的底层实现，命令沙箱辅助程序也随安装包附带（#173），但生产环境不签发许可，沙箱不会被调用；含命令行、写文件或键鼠控制的插件任务仍会在确认时被拒绝。
+
+### 工程与文档
+
+- 无人值守审批第 1–7 步的底层实现合入 `dev`，全部处于未启用状态（#159、#161、#163、#165、#166、#167、#169、#172、#173）：调度准入封口与授权落盘、插件安装与权限变化使授权失效、文件读写与补丁限制在授权文件夹内、Windows MXC 命令沙箱（断网、可信越界拒绝、清理恢复与真机验收记录）；安装包在 `resources/bin/command-sandbox/` 附带沙箱辅助程序、MXC 运行库、清单、构建来源记录，以及 MXC 与所链接 Rust crate 的完整许可证清单（#173）。
+- 1.2.0 合并回 `dev`（#157），并补记 #156 的发布前修复（#164）。
+
+### English
+
+### Upgrade Notice
+
+- 1.2.1 keeps using the `%APPDATA%\Firefly-1.2.0` data directory. Install over 1.2.0; existing data is neither migrated nor changed.
+
+### New Features
+
+- **Updated model presets (#171)**: Claude adds Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.2; ChatGPT adds gpt-6.2 (sol / astra), gpt-6.1 (sol / terra) and gpt-6-sol; a new Gemini vendor (Google AI Studio's OpenAI-compatible endpoint) offers Gemini 4 neon, argon, carbon, hydrogen and 3.5 Flash with Google's official icon; Qwen adds qwen4-max.
+- **Browser takeover (#170)**: when the agent is using the page in the right panel, your click, typing or navigation pauses it at once and invalidates what it last saw. After "Resume agent" it must observe the page again; other chats cannot resume that run.
+
+### Improvements
+
+- **Thinking parameters for new models (#171)**: adaptive-only Claude models reject the legacy thinking budget, so every request path (including the Responses API and custom request bodies) now drops the budget and uses adaptive thinking. Opus 4.6 and Sonnet 4.6 effort tiers are low / medium / high / max. Gemini 4 exposes per-model effort tiers and cannot turn thinking off. Qwen4 uses the `enable_thinking` toggle.
+- **Structured output for memory (#171)**: the memory extraction, reflection and conflict schemas now meet strict JSON Schema (formerly optional fields are nullable) and parse exactly as before, so GPT-6 models, the default Responses profile and Gemini 4 can use native structured output.
+- **README rewrite (#168)**: the Chinese and English READMEs are reorganised into overview, quick start, the three modes, more capabilities and the plugin ecosystem.
+
+### Known Limitations
+
+- The installer does not bundle the local embedding model bge-m3 or the reranker bge-reranker-base, and the app cannot download them yet; switching to the local embedding model without the files shows "Local embedding model not found". See Quick Start in the README for placing the files by hand; in-app download is planned for a later release.
+- Unattended approval for plugin scheduled tasks is still unavailable. 1.2.1 contains the groundwork (workspace file containment #169, grant fencing #161/#167, command sandbox #159/#163/#165/#166/#172, whose helper now ships with the installer, #173), but production issues no permits and never calls the sandbox; plugin tasks that need the command line, file writes or input control are still refused at confirmation.
+
+### Engineering & Docs
+
+- Steps 1–7 of unattended approval land on `dev`, all dormant (#159, #161, #163, #165, #166, #167, #169, #172, #173): sealed scheduler admission and persisted grants, grant invalidation on plugin install and permission changes, file reads, writes and patches confined to the granted folder, and the Windows MXC command sandbox (no network, trusted out-of-scope denials, cleanup recovery and a real-machine acceptance record); the installer now carries the sandbox helper, MXC library, manifest, build-input record, and the MXC licence plus full licence texts for every linked Rust crate in `resources/bin/command-sandbox/` (#173).
+- 1.2.0 merged back into `dev` (#157); the #156 pre-release fixes are recorded (#164).
 
 ---
 
@@ -63,6 +121,7 @@
 - **长附件阅读提示更清楚（#118）**：Chat 无法完整读取长附件时，提示改用 Work。
 - **文档索引恢复可用（#116）**：修复文档检索服务因为无法启动而不能建立索引的问题。
 - **设置页可用 Esc 关闭模型候选，放弃编辑会重置提示（#120）**。
+- **发布前修复插件定时回调与插件停止（#156）**：插件定时提醒（`schedules.onTrigger`）现在要等插件通过 `schedules.triggerResult` 报告处理完成才记为成功；流中止、宿主停止、取消或超时（默认 10 分钟）都记为失败，不会留住运行锁。插件仍启用但没有注册监听器时，不再记为成功，而是记一条“跳过”；一次性提醒在原定时间后 10 分钟内每分钟重试一次，窗口按原定时间计算，不会无限重试。停止插件时会等旧进程真正退出（750 毫秒后强制结束，仍未退出则报错并标记故障），升级或快速停用再启用时不会新旧两个实例同时运行。清单 `main` 写成 `dist\index.mjs` 这类反斜杠路径时，在 Linux/macOS 上也能正常启用。
 
 ### 插件 SDK
 
@@ -153,6 +212,7 @@
 - **Clearer long attachment guidance (#118).** Chat recommends Work when it cannot read a long attachment in full.
 - **Document indexing works again (#116).** Fixes a startup failure that prevented document indexes from being built.
 - **Model picker and discard behavior in Settings (#120).** Escape closes the picker, and discarding edits resets the status.
+- **Pre-release fixes for plugin scheduled callbacks and plugin stop (#156)**: A plugin's scheduled reminder (`schedules.onTrigger`) is recorded as done only after the plugin reports completion through `schedules.triggerResult`; a stream abort, host stop, cancellation or timeout (10 minutes by default) counts as a failure and releases the run lock. When the plugin is enabled but has no listener registered, the run is recorded as skipped instead of done; a one-time reminder is retried every minute for up to 10 minutes after its original time, and the window counts from that original time, so it no longer retries forever. Stopping a plugin waits for the old process to exit (forced after 750 ms; if it still has not exited, stop reports an error and marks the plugin faulted), so an upgrade or a quick disable and re-enable never runs two instances at once. A manifest `main` written with backslashes, such as `dist\index.mjs`, now enables on Linux and macOS too.
 
 ### Plugin SDK
 

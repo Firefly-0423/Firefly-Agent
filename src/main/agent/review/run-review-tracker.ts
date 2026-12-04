@@ -121,8 +121,14 @@ export class RunReviewTracker {
     if (mapped !== requested || !this.usesCapturedAfter(runId)) return mapped;
     const spelling = (value: string): string => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
     const canonical = snapshot?.canonicalPath ?? requested, identity = reviewIdentityKey(snapshot?.identity);
-    const captures = this.readJournal(runId).filter((event): event is JournalCaptureEvent => event.type === "capture" && this.aliasTarget(runId, event.absPath) === event.absPath);
-    const identities = identity ? captures.filter(capture => (process.platform !== "win32" || path.parse(capture.absPath).root.toLowerCase() === path.parse(canonical).root.toLowerCase()) &&
+    const journal = this.readJournal(runId);
+    // A move preserves file identity but changes which path owns its contents.
+    // Its endpoints must stay independent; canonical spelling aliases still apply.
+    const movedPaths = new Set(journal.flatMap(event => event.type === "rename"
+      ? [spelling(this.aliasTarget(runId, event.fromAbsPath)), spelling(this.aliasTarget(runId, event.toAbsPath))] : []));
+    const captures = journal.filter((event): event is JournalCaptureEvent => event.type === "capture" && this.aliasTarget(runId, event.absPath) === event.absPath);
+    const identities = identity && !movedPaths.has(spelling(requested)) && !movedPaths.has(spelling(canonical)) ? captures.filter(capture => !movedPaths.has(spelling(capture.absPath)) &&
+      (process.platform !== "win32" || path.parse(capture.absPath).root.toLowerCase() === path.parse(canonical).root.toLowerCase()) &&
       identity === reviewIdentityKey(this.readHandleAfterDirect(runId, capture.absPath)?.identity ?? capture.identity)) : [];
     const spellings = captures.filter(capture => spelling(capture.absPath) === spelling(canonical) || spelling(capture.absPath) === spelling(requested));
     const target = identities[0]?.absPath ?? spellings[0]?.absPath ?? path.resolve(canonical);
@@ -215,7 +221,12 @@ export class RunReviewTracker {
       const after = capturedAfter ? this.readHandleAfter(runId, destination) : this.readFileSafe(rename.toAbsPath);
       if (!after) continue;
       const change = this.buildFileChange(capture ?? null, before, after, rename.fromDisplayPath, rename.toDisplayPath, rename.toAbsPath, "renamed");
-      if (change) { changes.push(change); handled.add(source); handled.add(destination); }
+      if (change) {
+        changes.push(change);
+        const sourceAfter = capturedAfter ? this.readHandleAfter(runId, source) : this.readFileSafe(rename.fromAbsPath);
+        if (!sourceAfter?.exists) handled.add(source);
+        handled.add(destination);
+      }
     }
     for (const [identity, capture] of captures) {
       if (handled.has(capture.absPath)) continue;

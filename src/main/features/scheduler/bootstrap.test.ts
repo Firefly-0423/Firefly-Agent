@@ -91,3 +91,28 @@ it.each([
   expect(send).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenCalledWith(IPC.SCHEDULER_EVENT, { type: "CUSTOM", name: PLUGIN_TASK_FINISHED_EVENT, schedulerTaskId: "owned" });
 });
+
+it("never falls back to the generic agent runner when plugin delegation is unavailable", async () => {
+  const runAgent = vi.fn(async () => ({ ok: true, historyId: "agent", effectiveToolIds: [] }));
+  vi.doMock("./scheduler-runner", () => ({ createSchedulerRunner: () => ({ runScheduledTask: runAgent, close: async () => {} }) }));
+  vi.resetModules();
+  const { createSchedulerSubsystem: create } = await import("./bootstrap");
+  let wiring: { runTask: (t: unknown, d: Date, m: boolean, c?: unknown) => Promise<{ ok: boolean; error?: string }> } | undefined;
+  const recordHistory = vi.fn();
+  const store = { load: vi.fn(), onChange: vi.fn(), getTasks: () => [], updateTask: vi.fn(), recordHistory };
+  create({
+    store, agentRuntime: {}, getReactChatWindow: () => null,
+    createEngine: (deps: unknown) => { wiring = deps as typeof wiring; return { start: vi.fn(), stop: vi.fn() }; },
+    runPluginTask: () => undefined,
+  } as unknown as SchedulerSubsystemDeps);
+  const at = new Date("2026-11-26T00:00:00Z");
+  const outcome = await wiring!.runTask({ id: "owned", title: "Owned", ownerPluginId: "v2" }, at, false, { capturedExecutionGeneration: "gen-1" });
+  expect(outcome).toMatchObject({ ok: false, error: "plugin host unavailable", effectiveToolIds: [] });
+  expect(runAgent).not.toHaveBeenCalled();
+  expect(recordHistory).toHaveBeenCalledWith(expect.objectContaining({
+    taskId: "owned",
+    status: "skipped",
+    reason: "plugin host unavailable",
+    effectiveToolIds: [],
+  }));
+});

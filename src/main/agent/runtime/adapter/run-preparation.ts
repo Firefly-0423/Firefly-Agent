@@ -76,7 +76,9 @@ export async function prepareAgentLoopRun(
   const { planState: plannedState, planContextBlock: approvedContext } = await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId });
   logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
   const vendor: VendorConfig = vendorConfigFromSettings(config.settings);
-  const available = [...(config.capabilities?.tools ?? config.tools ?? toolRegistry.getEnabledTools())];
+  const available = config.workspaceAutoPermit
+    ? [...config.workspaceAutoPermit.tools]
+    : [...(config.capabilities?.tools ?? config.tools ?? toolRegistry.getEnabledTools())];
   const store = getAgentRunStore(app.getPath("userData"));
   let restoration: ReturnType<typeof prepareAgentRunRecovery> | undefined;
   if (config.resumeFromRunId) {

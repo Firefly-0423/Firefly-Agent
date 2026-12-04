@@ -78,6 +78,13 @@ export function applyReasoningPreference(body: Record<string, unknown>, preferen
   capability: ReasoningCapability, context: ApplyReasoningContext): Record<string, unknown> {
   let normalized = resolveEffectiveReasoning(preference, capability, getVendorRuntimeSettings().thinkingOverride);
   const wire: Record<string, unknown> = { ...body };
+  // Adaptive-only Claude models reject legacy budgets, including extraBody in auto mode.
+  if (capability.rejectsThinkingBudget && wire.thinking && typeof wire.thinking === "object" && !Array.isArray(wire.thinking)) {
+    const thinking = { ...wire.thinking } as Record<string, unknown>;
+    delete thinking.budget_tokens;
+    if (thinking.type === "enabled") thinking.type = "adaptive";
+    wire.thinking = thinking;
+  }
   const before = `${preference.mode}/${preference.effort ?? "-"}`;
   const after = `${normalized.mode}/${normalized.effort ?? "-"}`;
   if (before !== after) {

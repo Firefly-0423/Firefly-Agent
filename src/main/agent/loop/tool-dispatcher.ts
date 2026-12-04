@@ -67,6 +67,13 @@ function revalidateToolPermission(ctx: ToolDispatchContext, tool: ToolDefinition
   const target = toolPolicyTarget(tool);
   if (ctx.toolContext?.conversationId && isPlanReadOnly(ctx.toolContext.conversationId)
     && (risk === "shell" || policyForTool("read-only", target) !== "allow")) return false;
+  const strict = ctx.toolContext?.strictWorkspacePolicy;
+  if (strict) {
+    if (!strict.allowedToolIds.has(tool.id)) return false;
+    const level = getCurrentLevel();
+    if (policyForTool(level, target) === "deny" || policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target) === "deny") return false;
+    return strict.isGrantActive();
+  }
   if (ctx.toolContext?.permissionMode === "allow_all") return true;
   if (!ctx.checkPermission) return true;
   const level = getCurrentLevel();
@@ -171,7 +178,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const coordinate = (): Promise<ToolExecutionOutcome> => {
     if (!owner || !scope) return invoke();
     const job = typeof parsed.job_id === "string" ? parsed.job_id.trim() : "";
-    const ownedControl = definition === shellJobTool && (parsed.action === undefined || parsed.action === "status" || parsed.action === "stop")
+    const ownedControl = !ctx.toolContext?.strictWorkspacePolicy
+      && definition === shellJobTool && (parsed.action === undefined || parsed.action === "status" || parsed.action === "stop")
       && isShellJobControlAuthorized(job, scope);
     if (ownedControl) return invoke();
     return owner.coordinator.runLeaf(scope, classifyToolExecutionMode(call, ctx.tools) === "parallel" ? "shared" : "exclusive", ctx.toolContext?.signal, invoke);
@@ -182,11 +190,13 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     executed = { toolId: definition.id, args: parsed, ...cached.outcome, ...(cached.cached ? { deduplicated: true } : {}) };
   } else executed = { toolId: definition.id, args: parsed, ...await coordinate() };
   const limits = ctx.truncation ?? DEFAULT_TRUNCATION;
-  const effect = resolveSideEffect(definition, parsed);
+  const strictNoReplay = Boolean(ctx.toolContext?.strictWorkspacePolicy);
+  const baseEffect = resolveSideEffect(definition, parsed);
+  const effect = strictNoReplay && baseEffect === "idempotent_mutation" ? "non_idempotent_side_effect" : baseEffect;
   const projected = truncateOutput(executed.output, limits, call.id);
   const outcome: ToolObservation["outcome"] = executed.status === "succeeded" ? "success"
     : executed.toolExecuted === false ? "not_executed"
-    : executed.effectState === "unknown" && effect === "non_idempotent_side_effect" ? "unknown" : "failure";
+    : executed.effectState === "unknown" && (strictNoReplay || effect === "non_idempotent_side_effect") ? "unknown" : "failure";
   if (outcome === "unknown") {
     const effectId = `${ctx.toolContext?.runId ?? "unknown-run"}:${call.id}`;
     if (!ctx.state.uncertainEffects.some((entry) => entry.id === effectId)) ctx.state.uncertainEffects.push({
@@ -194,7 +204,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     });
   }
   const observed: ToolDispatchResult = {
-    outcome, category: executed.category, toolSideEffect: effect, retryDecision: executed.retryable ? "retry" : "no_retry", tool: call.name,
+    outcome, category: executed.category, toolSideEffect: effect, retryDecision: strictNoReplay ? "no_retry" : (executed.retryable ? "retry" : "no_retry"), tool: call.name,
     target: (parsed.path as string | undefined) ?? (parsed.command as string | undefined) ?? (parsed.query as string | undefined),
     message: projected.preview, output: executed.output, truncated: projected.truncated, preview: projected.preview, rawResult: executed,
   };

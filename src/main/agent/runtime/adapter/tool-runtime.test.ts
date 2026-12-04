@@ -352,4 +352,87 @@ describe("approval requests carry the run id (ChatPage G2)", () => {
     await runtime.checkPermission("demo_net", {});
     expect(describeApproval).not.toHaveBeenCalled();
   });
+
+  it("enforces strict workspaceAutoPermit: only permit tools, zero approval prompts, preserves hard denials and live revocation", async () => {
+    let grantActive = true;
+    getCurrentLevel.mockReturnValue("per-action");
+    const reviewedTools = [
+      { id: "read_file", name: "Read", description: "read", enabled: true, risk: "fs-read" as const, inputSchema: { type: "object", properties: {} }, execute: vi.fn() },
+      { id: "write_file", name: "Write", description: "write", enabled: true, risk: "fs-write" as const, inputSchema: { type: "object", properties: {} }, execute: vi.fn() },
+      { id: "apply_patch", name: "Patch", description: "patch", enabled: true, risk: "fs-write" as const, inputSchema: { type: "object", properties: {} }, execute: vi.fn() },
+    ];
+    getById.mockReturnValue({ id: "run_shell", name: "Shell", description: "shell", risk: "shell" });
+
+    const runtime = prepareToolRuntime({
+      options: {
+        conversationId: "strict-runtime",
+        conversationMode: "work",
+        permissionMode: "normal",
+        approvals: "refuse",
+        interactiveTools: false,
+        allowDelegation: false,
+        resolvedWorkspaceRoot: "C:\\workspace",
+        workspaceAutoPermit: {
+          taskId: "wa-1",
+          runId: "run-strict-1",
+          grantId: "grant-1",
+          grantGeneration: 1,
+          workspaceCanonicalPath: "C:\\workspace",
+          workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+          policyVersion: "workspace-auto-v1",
+          tools: reviewedTools,
+          isGrantActive: () => grantActive,
+        },
+        settings: { provider: "synthetic", baseUrl: "", model: "model", apiKey: "" },
+        messages: [{ role: "user", content: "Run strict task" }],
+      } as never,
+      signal: new AbortController().signal,
+      prepared: {
+        threadId: "strict-runtime",
+        runId: "run-strict-1",
+        systemPrompt: "system",
+        vendorConfig: {},
+        tools: reviewedTools,
+        runStore: {},
+      } as never,
+      sendBaseEvent: vi.fn(),
+    });
+
+    // No delegation, strict policy attached, zero approval prompts.
+    expect(runtime.agentExecutor).toBeUndefined();
+    expect(runtime.agentDefinitions).toEqual([]);
+    expect(runtime.toolContext.strictWorkspacePolicy).toMatchObject({
+      taskId: "wa-1",
+      runId: "run-strict-1",
+      rootPath: "C:\\workspace",
+      allowReplay: false,
+    });
+    expect(runtime.toolContext.permissionMode).toBe("normal");
+
+    // Reviewed tools allowed without prompting; unauthorized registry tool refused with zero prompt.
+    expect(await runtime.checkPermission("read_file", { path: "C:\\workspace\\a.txt" })).toBe(true);
+    expect(await runtime.checkPermission("write_file", { path: "C:\\workspace\\a.txt", content: "hi" })).toBe(true);
+    expect(await runtime.checkPermission("apply_patch", { patch: "..." })).toBe(true);
+    expect(await runtime.checkPermission("run_shell", { command: "echo hi" })).toBe(false);
+    expect(checkPermission).not.toHaveBeenCalled();
+
+    // Live read-only hard denial blocks writes while keeping reads allowed.
+    getCurrentLevel.mockReturnValue("read-only");
+    expect(await runtime.checkPermission("write_file", {})).toBe(false);
+    expect(runtime.toolContext.revalidateToolPermission?.("write_file", {}, false)).toBe(false);
+    expect(await runtime.checkPermission("read_file", {})).toBe(true);
+    getCurrentLevel.mockReturnValue("per-action");
+
+    // Plan-mode hard denial blocks writes.
+    enterPlanDiscussing("strict-runtime");
+    expect(await runtime.checkPermission("apply_patch", {})).toBe(false);
+    expect(runtime.toolContext.revalidateToolPermission?.("apply_patch", {}, false)).toBe(false);
+    resetPlanSessionsForTest();
+
+    // Grant revocation immediately denies all tools.
+    grantActive = false;
+    expect(await runtime.checkPermission("read_file", {})).toBe(false);
+    expect(runtime.toolContext.revalidateToolPermission?.("read_file", {}, false)).toBe(false);
+    expect(checkPermission).not.toHaveBeenCalled();
+  });
 });

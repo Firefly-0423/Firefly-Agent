@@ -9,10 +9,11 @@ import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { FireflyAgent, type FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 import type { LifecyclePublisher } from "../../agent/runtime/lifecycle-publisher";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
+import { STRICT_WORKSPACE_AUTO_TOOL_IDS, type WorkspaceAutoRunPermit } from "../../tooling/registry/tool-context";
 import { RETIRED_MEMORY_TOOL_IDS } from "../../tooling/registry/retired-memory-tools";
 import { toastEvents } from "../../platform/interaction/toast-events";
 import { filterToolsForTask } from "./tool-filter";
-import type { ScheduledRunResult, ScheduledTask, ScheduledTaskHistoryEntry } from "../../platform/schedule/schedule-types";
+import { WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION, type RunReservationRequest, type RunReservationResult, type ScheduledRunContext, type ScheduledRunResult, type ScheduledTask, type ScheduledTaskHistoryEntry } from "../../platform/schedule/schedule-types";
 
 /**
  * 第一期：scheduler 的 buildOptions 返回"传统"形式（包含 system 消息）。
@@ -30,17 +31,73 @@ type RunnerDeps = {
   now: () => Date;
   id: () => string;
   recordHistory: (entry: ScheduledTaskHistoryEntry) => void;
+  reserveRun?: (request: RunReservationRequest) => RunReservationResult;
+  /** Only workspace-auto tasks take the durable reservation path; every other task keeps the plain `running` history row. */
+  usesRunReservation?: (task: ScheduledTask) => boolean;
+  /** Test-only strict run permit issuer. Production assembly MUST NOT inject this in 1.2.0. */
+  issueWorkspaceAutoPermit?: (input: { task: ScheduledTask; runId: string }) => WorkspaceAutoRunPermit | undefined;
   getChatWebContents: () => WebContents | null;
-  buildOptions: (task: ScheduledTask) => Promise<LegacyRunOptions>;
+  buildOptions: (task: ScheduledTask, options?: { strictWorkspaceAuto?: boolean }) => Promise<LegacyRunOptions>;
   memoryHost?: BackgroundMemoryHost;
 };
+
+function validateStrictPermit(permit: WorkspaceAutoRunPermit, task: ScheduledTask, runId: string): void {
+  if (permit.taskId !== task.id || permit.runId !== runId) {
+    throw new Error("E_WORKSPACE_PERMIT_MISMATCH");
+  }
+  if (!permit.workspaceCanonicalPath.trim()) {
+    throw new Error("E_WORKSPACE_BOUNDARY");
+  }
+  if (!/^[0-9a-f]{32}$/.test(permit.workspaceRootIdentity.deviceId) || !/^[0-9a-f]{32}$/.test(permit.workspaceRootIdentity.fileId)) {
+    throw new Error("E_WORKSPACE_ROOT_MISMATCH");
+  }
+  if (permit.policyVersion !== WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION) {
+    throw new Error("E_WORKSPACE_POLICY_VERSION");
+  }
+  if (!permit.tools.length || permit.tools.some(tool => !STRICT_WORKSPACE_AUTO_TOOL_IDS.has(tool.id))) {
+    throw new Error("E_WORKSPACE_TOOL_NOT_ALLOWED");
+  }
+  if (!permit.isGrantActive()) {
+    throw new Error("E_WORKSPACE_GRANT_REVOKED");
+  }
+}
 
 /**
  * 定时任务是无人值守的 Work Harness：不询问、不审批，直接执行已分配工具。
  * 会话模式来自任务冻结的 mode 字段（旧任务默认 work）；执行循环沿用现有
  * 映射：chat 走 chat loop，其余模式走 work harness。
+ * 当传入严格工作区许可时，进入独立严格分支：不使用 allow_all，不开放内建工具与委派，
+ * 仅开放许可中审阅过的工具并强制拒绝审批提示与插件钩子。
  */
-export function applyScheduledExecutionPolicy(options: FireflyRunOptions, mode: PluginPromptMode = "work"): FireflyRunOptions {
+export function applyScheduledExecutionPolicy(
+  options: FireflyRunOptions,
+  mode: PluginPromptMode = "work",
+  strictPermit?: WorkspaceAutoRunPermit,
+): FireflyRunOptions {
+  if (strictPermit) {
+    const strictMode: PluginPromptMode = mode === "code" ? "code" : "work";
+    const {
+      collectTurnPluginContext: _dropPluginContext,
+      onToolFinished: _dropToolFinished,
+      requestUserClarification: _dropClarification,
+      capabilities: _dropCapabilities,
+      workReadScopes: _dropWorkReadScopes,
+      ...rest
+    } = options;
+    return {
+      ...rest,
+      executionMode: "work",
+      conversationMode: strictMode,
+      resolvedWorkspaceRoot: strictPermit.workspaceCanonicalPath,
+      tools: [...strictPermit.tools],
+      permissionMode: "normal",
+      approvals: "refuse",
+      interactiveTools: false,
+      allowDelegation: false,
+      allowedBuiltinToolIds: new Set<string>(),
+      workspaceAutoPermit: strictPermit,
+    };
+  }
   const executionMode = mode === "chat" ? "chat" : "work";
   return { ...options, executionMode, conversationMode: mode, interactiveTools: false, permissionMode: "allow_all" };
 }
@@ -58,17 +115,21 @@ export function createSchedulerRunner(deps: RunnerDeps) {
       catch { /* Delivery and logging cannot rewrite the execution outcome. */ }
     }
   }
-  function runScheduledTask(task: ScheduledTask, scheduledFireAt: Date, manual: boolean): Promise<ScheduledRunResult> {
+  function runScheduledTask(task: ScheduledTask, scheduledFireAt: Date, manual: boolean, context?: ScheduledRunContext): Promise<ScheduledRunResult> {
     if (closed) return Promise.reject(Error("MEMORY_CONTEXT_RUNTIME_CLOSED"));
     const source = {}, controller = new AbortController(); active.set(source, controller);
-    const operation = execute(task, scheduledFireAt, manual, source, controller.signal).finally(() => { active.delete(source); pending.delete(operation); });
+    const operation = execute(task, scheduledFireAt, manual, source, controller.signal, context).finally(() => { active.delete(source); pending.delete(operation); });
     pending.add(operation); return operation;
   }
-  async function execute(task: ScheduledTask, _scheduledFireAt: Date, manual: boolean, source: object, signal: AbortSignal): Promise<ScheduledRunResult> {
-    const historyId = deps.id();
+  async function execute(task: ScheduledTask, scheduledFireAt: Date, manual: boolean, source: object, signal: AbortSignal, context?: ScheduledRunContext): Promise<ScheduledRunResult> {
+    const historyId = context?.reservedRunId ?? deps.id();
     const startedAt = deps.now();
-    const allTools = toolRegistry.getAllTools();
-    const effectiveTools = filterToolsForTask(task, deps.memoryHost ? allTools.filter(tool => !RETIRED_MEMORY_TOOL_IDS.has(tool.id)) : allTools);
+    // Select strict workspace-auto branch BEFORE building prompt or collecting plugin context.
+    const strictPermit = deps.issueWorkspaceAutoPermit?.({ task, runId: historyId });
+    const allTools = strictPermit ? [] : toolRegistry.getAllTools();
+    const effectiveTools = strictPermit
+      ? [...strictPermit.tools]
+      : filterToolsForTask(task, deps.memoryHost ? allTools.filter(tool => !RETIRED_MEMORY_TOOL_IDS.has(tool.id)) : allTools);
     const effectiveToolIds = effectiveTools.map(t => t.id);
 
     const send = (event: unknown): void => {
@@ -83,16 +144,45 @@ export function createSchedulerRunner(deps: RunnerDeps) {
     let status: PluginTurnStatus = "success", reply = "", failure: string | undefined, errorCode: string | undefined;
     let historyWritable = true;
     try {
-      try {
-        deps.recordHistory({ id: historyId, taskId: task.id, taskTitle: task.title, firedAt: startedAt.toISOString(),
-          status: "running", reason: manual ? "manual fireNow" : undefined, effectiveToolIds });
-      } catch (error) { historyWritable = false; throw error; }
+      let reservedAlready = Boolean(context?.reservedRunId);
+      if (!reservedAlready && deps.reserveRun && deps.usesRunReservation?.(task) === true) {
+        const executionGeneration = task.executionGeneration ?? task.approvalFingerprint ?? "legacy";
+        let reservation: RunReservationResult;
+        try {
+          reservation = deps.reserveRun({
+            taskId: task.id,
+            taskTitle: task.title,
+            executionGeneration,
+            appointmentAt: (scheduledFireAt ?? startedAt).toISOString(),
+            kind: manual ? "manual" : "scheduled",
+            ...(manual ? { manualInvocationId: historyId } : {}),
+            runId: historyId,
+            effectiveToolIds,
+            ...(manual ? { reason: "manual fireNow" } : {}),
+          });
+        } catch (error) { historyWritable = false; throw error; }
+        if (!reservation.reserved) {
+          return { ok: false, error: "run already reserved", historyId: reservation.existingRunId, effectiveToolIds: [] };
+        }
+        reservedAlready = true;
+      }
+      if (!reservedAlready) {
+        try {
+          deps.recordHistory({ id: historyId, taskId: task.id, taskTitle: task.title, firedAt: startedAt.toISOString(),
+            status: "running", reason: manual ? "manual fireNow" : undefined, effectiveToolIds });
+        } catch (error) { historyWritable = false; throw error; }
+      }
       send({ type: "CUSTOM", name: "scheduler.started", schedulerRunId: historyId, schedulerTaskId: task.id,
         value: { taskId: task.id, title: task.title, manual, firedAt: startedAt.toISOString(), runId: historyId } });
       // Scheduler turns have no desktop conversation; publish only their real task/run identity.
       deliver(() => deps.publishLifecycle?.publishTurnStarted({ source: "scheduler", runId: historyId,
         mode: task.mode ?? "work", taskId: task.id, schedulerRunId: historyId }));
-      const legacyOptions = await deps.buildOptions(task);
+      if (strictPermit) {
+        validateStrictPermit(strictPermit, task, historyId);
+      }
+      const legacyOptions = strictPermit
+        ? await deps.buildOptions(task, { strictWorkspaceAuto: true })
+        : await deps.buildOptions(task);
       legacyOptions.tools = effectiveTools;
 
       // 第一期兼容：把 messages 里的 system 消息拆出来，作为 soulSystemBaseContent。
@@ -115,7 +205,7 @@ export function createSchedulerRunner(deps: RunnerDeps) {
         ...legacyOptions, messages, toolSystemContent, soulSystemBaseContent, signal: runSignal, runId: historyId,
         ...(prepared ? { conversationId: prepared.sessionId, transcriptSink: prepared.transcriptSink,
           openMemoryRun: prepared.openMemoryRun, backgroundMemory: deps.memoryHost } : {}),
-      }, task.mode ?? "work");
+      }, task.mode ?? "work", strictPermit);
 
       const agent = new FireflyAgent({ threadId: `scheduler-${task.id}`, description: `Scheduled task: ${task.title}` });
 

@@ -24,6 +24,8 @@ vi.mock("fs", async original => {
 import "./fs-tools";
 import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execution-coordinator";
 import { beginWriteBatch } from "./file-write-evidence";
+import * as workspaceHandle from "./workspace-handle";
+import { reviewTrackerFor } from "../review/review-tracker-access";
 import { inspectWorkReadFile } from "../../features/sessions/work-read-scope";
 
 const tool = (id: string) => fixture.tools.get(id)!;
@@ -194,6 +196,23 @@ describe("filesystem writes and append behavior", () => {
 });
 
 describe("write-ahead review snapshots", () => {
+  it("reports handle write evidence failure with unknown effects after native commit succeeds", async () => {
+    const location = join(fixture.root, "committed.txt");
+    const before: workspaceHandle.WorkspaceSnapshot = { exists: false, kind: "missing", size: 0, identity: null, canonicalPath: location, bytes: null };
+    const commit = vi.fn(async (bytes: Buffer) => ({ exists: true, kind: "file" as const, size: bytes.length,
+      identity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) }, canonicalPath: location, bytes }));
+    const bridgeSpy = vi.spyOn(workspaceHandle, "withWorkspaceWrite").mockImplementation(async (_file, _ctx, _parents, run) => run({ before, commit }));
+    const settleSpy = vi.spyOn(reviewTrackerFor(), "recordAfterBatch").mockImplementation(() => { throw new Error("ENOSPC evidence"); });
+    try {
+      await expect(write(location, "committed", {}, { userQuery: "", runId: "handle-evidence-failure" })).rejects.toMatchObject({
+        code: "E_WRITE_EVIDENCE_FAILED", category: "partial_failure", effectState: "unknown", retryable: false,
+      });
+      expect(commit).toHaveBeenCalledExactlyOnceWith(Buffer.from("committed"), "replace");
+      expect(settleSpy).toHaveBeenCalledOnce();
+      expect(fs.existsSync(location)).toBe(false);
+    } finally { bridgeSpy.mockRestore(); settleSpy.mockRestore(); }
+  });
+
   it("captures original text before an overwrite", async () => {
     const path = prepare("earlier observation\nsecond observation\n");
     expect((await write(path, "revised observation", {}, { userQuery: "", runId: "text-review-73" })).success).toBe(true);

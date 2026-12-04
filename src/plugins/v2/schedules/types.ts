@@ -1,9 +1,15 @@
 import type {
   NewScheduledTaskInput,
+  PluginGrantIdentity,
+  RunReservationRequest,
+  RunReservationResult,
+  ScheduledRunContext,
   ScheduledRunResult,
   ScheduledTask,
   ScheduledTaskHistoryEntry,
   ScheduledTaskPatch,
+  WorkspaceAutoTaskRow,
+  WorkspaceRootIdentity,
 } from "../../../main/platform/schedule/schedule-types";
 
 export type Mode = "chat" | "work" | "code";
@@ -128,6 +134,16 @@ export interface PluginSchedulesClient {
  * Port to the existing scheduler store layer (`src/main/features/scheduler/scheduler-store.ts`).
  * `SchedulerEngine` observes changes on this store via `onChange` to rearm timers.
  */
+export interface WorkspaceAutoCapabilityInput {
+  workspaceCanonicalPath: string;
+  workspaceRootIdentity: WorkspaceRootIdentity;
+  policyVersion?: string;
+  grantId?: string;
+  grantGeneration?: number;
+  /** Test-only fallback identity when `resolvePluginGrantIdentity` is not wired on the service. */
+  pluginIdentity?: PluginGrantIdentity;
+}
+
 export interface PluginSchedulerStorePort {
   getTasks(): ScheduledTask[];
   addTask(input: NewScheduledTaskInput): ScheduledTask;
@@ -137,6 +153,16 @@ export interface PluginSchedulerStorePort {
   recordHistory(entry: ScheduledTaskHistoryEntry): void;
   getHistory(taskId: string, limit?: number): ScheduledTaskHistoryEntry[];
   onChange?(listener: (tasks: ScheduledTask[]) => void): () => void;
+  reserveRun?(request: RunReservationRequest): RunReservationResult;
+  stageWorkspaceAutoTask?(row: WorkspaceAutoTaskRow): WorkspaceAutoTaskRow;
+  activateWorkspaceAutoTask?(taskId: string, transactionId: string | undefined, nextFireAt: string | null): WorkspaceAutoTaskRow;
+  rollbackWorkspaceAutoTask?(transactionId: string): boolean;
+  invalidateWorkspaceAutoGrantsByOwner?(ownerPluginId: string): WorkspaceAutoTaskRow[];
+  invalidateWorkspaceAutoGrant?(taskId: string): WorkspaceAutoTaskRow | undefined;
+  findWorkspaceAutoByTransaction?(transactionId: string): WorkspaceAutoTaskRow | undefined;
+  findWorkspaceAutoByTaskId?(taskId: string): WorkspaceAutoTaskRow | undefined;
+  listStagedWorkspaceAutoTasks?(): WorkspaceAutoTaskRow[];
+  getWorkspaceAutoRows?(): WorkspaceAutoTaskRow[];
 }
 
 export interface PluginScheduleServiceOptions {
@@ -148,6 +174,7 @@ export interface PluginScheduleServiceOptions {
     task: ScheduledTask,
     appointment: Date,
     requestedByUser: boolean,
+    context?: ScheduledRunContext,
   ) => Promise<ScheduledRunResult>;
   /** Optional hook to notify `SchedulerEngine.refreshPluginTasks()` after bulk uninstall cleanup. */
   refreshEngine?: () => void;
@@ -157,6 +184,10 @@ export interface PluginScheduleServiceOptions {
   notifyApprovalRequired?: (notification: UnattendedApprovalNotification) => void;
   /** Resolves additional tool risks for a scheduled task (e.g., from tool registry metadata). */
   resolveTaskRisks?: (task: ScheduledTask) => ToolRisk[];
+  /** Optional live check confirming the owning plugin host instance is still running at admission time. */
+  isPluginRunnable?: (pluginId: string) => boolean;
+  /** Resolves the live plugin installation & permission identity for workspace-auto grant binding and admission. */
+  resolvePluginGrantIdentity?: (pluginId: string) => PluginGrantIdentity | undefined;
   /** Optional clock override for deterministic tests. */
   now?: () => Date;
   /** Optional id generator override for deterministic tests. */

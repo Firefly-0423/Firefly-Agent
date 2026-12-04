@@ -37,6 +37,25 @@ const scopeFor = (coordinator: RunExecutionCoordinator) => ({
 });
 
 describe("Dispatch facts and model-visible output", () => {
+  it.each(["not_applied", "unknown"] as const)("strict run_shell forces no_retry for %s effects and never replays uncertain execution", async effect => {
+    const execute = vi.fn(async () => { throw new ToolExecutionError("E_WORKSPACE_SHELL_TEST", "strict shell failure", "runtime_safety", true, effect); });
+    const ctx = setup(execute, "unknown");
+    ctx.tools = [{ ...ctx.tools[0], id: "run_shell", risk: "shell" }];
+    ctx.toolContext!.strictWorkspacePolicy = {
+      taskId: "task", runId: "run-pearl", grantId: "grant", grantGeneration: 1,
+      rootPath: "C:\\workspace", rootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+      policyVersion: "workspace-auto-v1", allowedToolIds: new Set(["run_shell"]), allowReplay: false, isGrantActive: () => true,
+    };
+    const call = { id: "strict-shell-1", name: "run_shell", arguments: JSON.stringify({ command: "echo hello" }) };
+    const result = await dispatchToolCall(call, ctx);
+    expect(result).toMatchObject({ outcome: effect === "unknown" ? "unknown" : "failure", retryDecision: "no_retry",
+      rawResult: { errorCode: "E_WORKSPACE_SHELL_TEST", effectState: effect } });
+    if (effect === "unknown") {
+      const replay = await dispatchToolCall({ ...call, id: "strict-shell-2" }, ctx);
+      expect(replay).toMatchObject({ outcome: "not_executed", category: "runtime_safety" });
+    }
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
   it.each(["enter_plan_mode", "write_plan"])("rejects %s in Chat without publishing a plan event", async name => {
     const onEvent = vi.fn();
     const result = await dispatchToolCall({ id: "plan-attempt", name, arguments: "{}" },
@@ -272,6 +291,122 @@ describe("Approval and acquired workspace ownership", () => {
     } finally {
       if (job) { stopShellJob(job.jobId); await job.completion; }
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("re-checks strict workspace grant after coordinator queue wait and refuses execution when revoked", async () => {
+    let grantActive = true;
+    const coordinator = new RunExecutionCoordinator("strict-queue-root");
+    const scope = scopeFor(coordinator);
+    const gate = latch<void>();
+    const holder = coordinator.runLeaf({ ...scope, toolCallId: "hold-1" }, "exclusive", undefined, async () => {
+      await gate.pending;
+    });
+
+    const execute = vi.fn(async () => "MUST_NOT_RUN");
+    const writeTool: ToolDefinition = {
+      id: "write_file", name: "Write", description: "write", enabled: true, risk: "fs-write",
+      effectKind: "mutation", inputSchema: { type: "object", properties: {} }, execute,
+    };
+    const context: ToolDispatchContext = {
+      state: state(),
+      tools: [writeTool],
+      checkPermission: vi.fn(async () => grantActive),
+      toolContext: {
+        userQuery: "strict write",
+        conversationId: "strict-conv",
+        runId: "strict-run",
+        fileAccessLevel: "per-action",
+        permissionMode: "normal",
+        revalidateToolPermission: () => grantActive,
+        strictWorkspacePolicy: {
+          taskId: "wa-1",
+          runId: "strict-run",
+          grantId: "grant-1",
+          grantGeneration: 1,
+          rootPath: "C:\\workspace",
+          rootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+          policyVersion: "workspace-auto-v1",
+          allowedToolIds: new Set(["write_file"]),
+          allowReplay: false,
+          isGrantActive: () => grantActive,
+        },
+        execution: { coordinator, scope },
+      },
+    };
+
+    const queued = dispatchToolCall({ id: "strict-write-1", name: "write_file", arguments: JSON.stringify({ path: "C:\\workspace\\a.txt", content: "hi" }) }, context);
+    await Promise.resolve();
+    // Revoke while queued behind holder.
+    grantActive = false;
+    gate.fulfill();
+    await holder;
+
+    const result = await queued;
+    expect(result.outcome).toBe("failure");
+    expect(result.category).toBe("permission_denied");
+    expect(result.rawResult?.errorCode).toBe("E_PERMISSION_CHANGED");
+    expect(result.retryDecision).toBe("no_retry");
+    expect(execute).not.toHaveBeenCalled();
+    await coordinator.closeGroup(scope.groupId);
+  });
+
+  it("forbids replay on strict workspace mutation with unknown effect and blocks built-ins when allowedBuiltinToolIds is empty", async () => {
+    const execute = vi.fn(async () => JSON.stringify({
+      success: false,
+      errorCode: "E_WORKSPACE_UNKNOWN_EFFECTS",
+      category: "partial_failure",
+      effectState: "unknown",
+      retryable: true,
+      applied: ["新增文件: a.txt"],
+      receipts: [{ index: 0, op: "add", path: "a.txt", status: "committed" }, { index: 1, op: "update", path: "b.txt", status: "unknown" }],
+      errors: ["b.txt: lost receipt"],
+    }));
+    const patchTool: ToolDefinition = {
+      id: "apply_patch", name: "Patch", description: "patch", enabled: true, risk: "fs-write",
+      effectKind: "mutation", inputSchema: { type: "object", properties: {} }, execute,
+    };
+    const context: ToolDispatchContext = {
+      state: state(),
+      tools: [patchTool],
+      allowedBuiltinToolIds: new Set<string>(),
+      toolContext: {
+        userQuery: "strict patch",
+        conversationId: "strict-conv",
+        runId: "strict-run",
+        revalidateToolPermission: () => true,
+        strictWorkspacePolicy: {
+          taskId: "wa-1",
+          runId: "strict-run",
+          grantId: "grant-1",
+          grantGeneration: 1,
+          rootPath: "C:\\workspace",
+          rootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+          policyVersion: "workspace-auto-v1",
+          allowedToolIds: new Set(["apply_patch"]),
+          allowReplay: false,
+          isGrantActive: () => true,
+        },
+      },
+    };
+
+    const callArgs = JSON.stringify({ patch: "*** Begin Patch\n*** End Patch" });
+    const first = await dispatchToolCall({ id: "patch-1", name: "apply_patch", arguments: callArgs }, context);
+    expect(first.outcome).toBe("unknown");
+    expect(first.retryDecision).toBe("no_retry");
+    expect(first.toolSideEffect).toBe("non_idempotent_side_effect");
+    expect(context.state.uncertainEffects).toHaveLength(1);
+
+    // Replay of the same patch is blocked with zero second invocation.
+    const replay = await dispatchToolCall({ id: "patch-2", name: "apply_patch", arguments: callArgs }, context);
+    expect(replay.outcome).toBe("not_executed");
+    expect(replay.category).toBe("runtime_safety");
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    // Empty allowedBuiltinToolIds blocks built-in tools.
+    for (const builtin of ["update_todo", "ask_user", "delegate_agent", "enter_plan_mode"]) {
+      const blocked = await dispatchToolCall({ id: `builtin-${builtin}`, name: builtin, arguments: "{}" }, context);
+      expect(blocked).toMatchObject({ outcome: "not_executed", category: "runtime_safety", tool: builtin });
     }
   });
 });

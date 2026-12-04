@@ -514,7 +514,7 @@ describe("saveSchedulerTask", () => {
     expect(scheduler.list).toHaveBeenCalledTimes(1);
   });
 
-  it("updates an existing task and keeps plugin tasks on an allow-list with a user-enable flag", async () => {
+  it("updates an existing plugin task on an allow-list and sends its switch as enabled, never as a host field", async () => {
     const scheduler = install();
     const { panel, state, dom } = await setup();
     state.tasks = [task({ id: "plugin-task", ownerPluginId: "plugin-1", toolMode: "all-enabled" })];
@@ -528,8 +528,8 @@ describe("saveSchedulerTask", () => {
 
     const input = vi.mocked(scheduler.update).mock.calls[0][1] as Record<string, unknown>;
     expect(scheduler.update).toHaveBeenCalledWith("plugin-task", expect.any(Object));
-    expect(input).toMatchObject({ pluginUserEnabled: false, toolMode: "allow-list", allowedToolIds: [] });
-    expect(input).not.toHaveProperty("enabled");
+    expect(input).toMatchObject({ enabled: false, toolMode: "allow-list", allowedToolIds: [] });
+    expect(input).not.toHaveProperty("pluginUserEnabled");
   });
 
   it("shows API and schedule errors in the save status", async () => {

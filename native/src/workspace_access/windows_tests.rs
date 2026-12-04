@@ -8,6 +8,8 @@ impl Fixture {
     fn new() -> Self {
         testing::HOOK.with(|v| *v.borrow_mut() = None);
         testing::IOS.with(|v| v.borrow_mut().clear());
+        testing::TARGET_OPENS.with(|v| v.borrow_mut().clear());
+        testing::WRITE_LIMIT.with(|v| v.set(None));
         let base = PathBuf::from(std::env::var_os("FF_WORKSPACE_TEST_ROOT").expect("isolated test root")).join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&base).unwrap();
         let root = base.join("workspace"); let outside = base.join("external");
@@ -228,4 +230,286 @@ fn canonical_name_is_queried_from_the_pinned_handle() {
     assert!(count > 0 && count < buffer.len() as u32, "handle name query failed: {:?}", std::io::Error::last_os_error());
     let name = String::from_utf16(&buffer[..count as usize]).unwrap();
     assert!(name.ends_with("\\MiXeD"), "{name}");
+}
+
+#[test]
+fn strict_root_missing_mismatch_and_replacement_fail_with_zero_target_io() {
+    let f = Fixture::new();
+    fs::write(f.root.join("target.txt"), b"original").unwrap();
+    let expected = WindowsRoot::open(&f.root).unwrap().root_identity();
+    testing::IOS.with(|v| v.borrow_mut().clear());
+    testing::TARGET_OPENS.with(|v| v.borrow_mut().clear());
+
+    // 1. Mismatched expected identity fails before any target open or I/O.
+    let wrong = Identity { device_id: expected.device_id, file_id: OpaqueId(expected.file_id.0 ^ 1) };
+    let err = WindowsRoot::open_strict(&f.root, wrong).err().unwrap();
+    assert_eq!(err.code(), "workspace-root-mismatch");
+    assert_eq!(err.reason(), ErrorReason::RootIdentityMismatch);
+    assert!(testing::IOS.with(|v| v.borrow().is_empty()));
+    assert!(testing::TARGET_OPENS.with(|v| v.borrow().is_empty()));
+
+    // 2. Removed root fails with root-missing and does not recreate the root.
+    fs::remove_dir_all(&f.root).unwrap();
+    let err = WindowsRoot::open_strict(&f.root, expected).err().unwrap();
+    assert_eq!(err.code(), "workspace-root-missing");
+    assert_eq!(err.reason(), ErrorReason::RootMissing);
+    assert!(!f.root.exists(), "strict open must never recreate a missing root");
+    assert!(testing::IOS.with(|v| v.borrow().is_empty()));
+    assert!(testing::TARGET_OPENS.with(|v| v.borrow().is_empty()));
+
+    // 3. Same-name replacement directory fails with root-identity-mismatch and zero target I/O.
+    fs::create_dir(&f.root).unwrap();
+    fs::write(f.root.join("target.txt"), b"replacement sentinel").unwrap();
+    let err = WindowsRoot::open_strict(&f.root, expected).err().unwrap();
+    assert_eq!(err.code(), "workspace-root-mismatch");
+    assert_eq!(err.reason(), ErrorReason::RootIdentityMismatch);
+    assert_eq!(fs::read(f.root.join("target.txt")).unwrap(), b"replacement sentinel");
+    assert!(testing::IOS.with(|v| v.borrow().is_empty()));
+    assert!(testing::TARGET_OPENS.with(|v| v.borrow().is_empty()));
+}
+
+#[test]
+fn strict_allows_workspace_hard_links_and_rejects_reparse_and_outside_paths() {
+    let f = Fixture::new();
+    let sentinel = f.sentinel();
+    let root_id = WindowsRoot::open(&f.root).unwrap().root_identity();
+
+    // Two hard-linked names inside workspace are allowed in strict mode (Owner Rule 1).
+    fs::write(f.root.join("alpha.txt"), b"shared v1").unwrap();
+    links::hard_link(&f.root.join("alpha.txt"), &f.root.join("beta.txt")).unwrap();
+    // Hard link whose other name is outside workspace is also allowed when accessed via workspace name.
+    fs::write(f.outside.join("shared_ext.txt"), b"ext v1").unwrap();
+    links::hard_link(&f.outside.join("shared_ext.txt"), &f.root.join("in_alias.txt")).unwrap();
+
+    let strict = WindowsRoot::open_strict(&f.root, root_id).unwrap();
+    let alpha_snap = strict.read(&names(&["alpha.txt"]), 64).unwrap();
+    let beta_snap = strict.read(&names(&["beta.txt"]), 64).unwrap();
+    assert_eq!(alpha_snap.bytes.as_deref(), Some(b"shared v1".as_slice()));
+    assert_eq!(beta_snap.identity, alpha_snap.identity);
+
+    let mut lease = strict.prepare_write(&names(&["beta.txt"]), false).unwrap();
+    let after = lease.commit(WriteMode::Replace, b"shared v2").unwrap();
+    assert_eq!(after.identity, alpha_snap.identity);
+    drop(lease);
+    assert_eq!(fs::read(f.root.join("alpha.txt")).unwrap(), b"shared v2");
+
+    let mut ext_lease = strict.prepare_write(&names(&["in_alias.txt"]), false).unwrap();
+    ext_lease.commit(WriteMode::Replace, b"ext v2").unwrap();
+    drop(ext_lease);
+    assert_eq!(fs::read(f.outside.join("shared_ext.txt")).unwrap(), b"ext v2");
+
+    // Directory listing succeeds with hard-linked entries in strict mode.
+    let mut listed: Vec<String> = strict.list(&[]).unwrap().into_iter().map(|e| e.name).collect();
+    listed.sort();
+    assert_eq!(listed, vec!["alpha.txt", "beta.txt", "in_alias.txt"]);
+
+    // Outside path traversal is still rejected.
+    let err = strict.read(&names(&["..", "external", "sentinel"]), 64).unwrap_err();
+    assert_eq!(err.code(), "workspace-boundary");
+    assert_eq!(err.reason(), ErrorReason::InvalidPath);
+
+    // Reparse points (junctions) at root, ancestor, and leaf are strictly rejected with zero external I/O.
+    fs::create_dir(f.root.join("sub")).unwrap();
+    junction(&f.root.join("leaf_junc"), &f.outside);
+    junction(&f.root.join("sub").join("mid_junc"), &f.outside);
+    testing::IOS.with(|v| v.borrow_mut().clear());
+    testing::TARGET_OPENS.with(|v| v.borrow_mut().clear());
+
+    let root_junc_err = WindowsRoot::open_strict(&f.root.join("leaf_junc"), root_id).err().unwrap();
+    assert_eq!(root_junc_err.code(), "workspace-boundary");
+    assert_eq!(root_junc_err.reason(), ErrorReason::ReparsePoint);
+
+    for bad_path in [names(&["leaf_junc"]), names(&["leaf_junc", "sentinel"]), names(&["sub", "mid_junc", "sentinel"])] {
+        let err = strict.read(&bad_path, 64).unwrap_err();
+        assert_eq!(err.code(), "workspace-boundary");
+        assert_eq!(err.reason(), ErrorReason::ReparsePoint);
+    }
+    assert!(testing::IOS.with(|v| v.borrow().is_empty()));
+    assert!(testing::TARGET_OPENS.with(|v| v.borrow().is_empty()));
+    assert_eq!(fs::read(f.outside.join("sentinel")).unwrap(), sentinel.0);
+    drop(strict);
+    fs::remove_dir(f.root.join("leaf_junc")).unwrap();
+    fs::remove_dir(f.root.join("sub").join("mid_junc")).unwrap();
+}
+
+#[test]
+fn strict_batch_add_update_delete_move_commits_with_exact_bytes_identities_and_open_counts() {
+    let f = Fixture::new();
+    fs::write(f.root.join("upd.txt"), b"old upd").unwrap();
+    fs::write(f.root.join("del.txt"), b"to delete").unwrap();
+    fs::write(f.root.join("src.txt"), b"old move").unwrap();
+    let root_id = WindowsRoot::open(&f.root).unwrap().root_identity();
+    let strict = WindowsRoot::open_strict(&f.root, root_id).unwrap();
+    let upd_id = strict.stat(&names(&["upd.txt"])).unwrap().identity.unwrap();
+    let del_id = strict.stat(&names(&["del.txt"])).unwrap().identity.unwrap();
+    let src_id = strict.stat(&names(&["src.txt"])).unwrap().identity.unwrap();
+
+    testing::TARGET_OPENS.with(|v| v.borrow_mut().clear());
+    let specs = vec![
+        BatchItemSpec::Add { components: names(&["newdir", "a.txt"]), create_parents: true },
+        BatchItemSpec::Add { components: names(&["newdir", "b.txt"]), create_parents: true },
+        BatchItemSpec::Update { components: names(&["upd.txt"]) },
+        BatchItemSpec::Delete { components: names(&["del.txt"]) },
+        BatchItemSpec::Move { components: names(&["src.txt"]), destination_components: names(&["moved", "dst.txt"]), create_parents: true },
+    ];
+    let mut batch = strict.prepare_batch(&specs).unwrap();
+    assert_eq!(batch.prepared().len(), 5);
+    assert!(!f.root.join("newdir").exists(), "prepare_batch must not create directories");
+    assert!(!f.root.join("moved").exists(), "prepare_batch must not create move destination dirs");
+    assert_eq!(testing::TARGET_OPENS.with(|v| v.borrow().clone()), vec![upd_id, del_id, src_id]);
+
+    let r0 = batch.commit_item(0, Some(b"added a")).unwrap();
+    let r1 = batch.commit_item(1, Some(b"added b")).unwrap();
+    let r2 = batch.commit_item(2, Some(b"new upd")).unwrap();
+    let r3 = batch.commit_item(3, None).unwrap();
+    let r4 = batch.commit_item(4, Some(b"new move")).unwrap();
+
+    for r in [&r0, &r1, &r2, &r3, &r4] {
+        assert_eq!(r.status, BatchCommitStatus::Committed);
+        assert!(r.error.is_none());
+    }
+    assert_eq!(r0.after.as_ref().unwrap().bytes.as_deref(), Some(b"added a".as_slice()));
+    assert_eq!(r1.after.as_ref().unwrap().bytes.as_deref(), Some(b"added b".as_slice()));
+    assert_eq!(r2.after.as_ref().unwrap().identity, Some(upd_id));
+    assert_eq!(r2.after.as_ref().unwrap().bytes.as_deref(), Some(b"new upd".as_slice()));
+    assert!(!r3.after.as_ref().unwrap().exists);
+    assert_eq!(r4.after.as_ref().unwrap().identity, Some(src_id));
+    assert_eq!(r4.after.as_ref().unwrap().bytes.as_deref(), Some(b"new move".as_slice()));
+    assert!(r4.after.as_ref().unwrap().canonical_path.as_deref().unwrap().ends_with("\\moved\\dst.txt"));
+
+    drop(batch);
+    assert_eq!(fs::read(f.root.join("newdir/a.txt")).unwrap(), b"added a");
+    assert_eq!(fs::read(f.root.join("newdir/b.txt")).unwrap(), b"added b");
+    assert_eq!(fs::read(f.root.join("upd.txt")).unwrap(), b"new upd");
+    assert!(!f.root.join("del.txt").exists());
+    assert!(!f.root.join("src.txt").exists());
+    assert_eq!(fs::read(f.root.join("moved/dst.txt")).unwrap(), b"new move");
+    // Exactly 3 source opens + 2 newly created file opens = 5 total target opens.
+    assert_eq!(testing::TARGET_OPENS.with(|v| v.borrow().len()), 5);
+}
+
+#[test]
+fn strict_batch_preflight_rejects_last_item_failure_and_overlaps_with_zero_mutations() {
+    let f = Fixture::new();
+    fs::write(f.root.join("a.txt"), b"keep a").unwrap();
+    fs::write(f.root.join("b.txt"), b"keep b").unwrap();
+    fs::write(f.root.join("taken.txt"), b"already here").unwrap();
+    links::hard_link(&f.root.join("a.txt"), &f.root.join("a_alias.txt")).unwrap();
+    let root_id = WindowsRoot::open(&f.root).unwrap().root_identity();
+    let strict = WindowsRoot::open_strict(&f.root, root_id).unwrap();
+
+    // 1. Last item fails preflight (move collision) -> zero mutations, no parent dir created.
+    testing::IOS.with(|v| v.borrow_mut().clear());
+    let err = strict.prepare_batch(&[
+        BatchItemSpec::Add { components: names(&["never_created", "x.txt"]), create_parents: true },
+        BatchItemSpec::Update { components: names(&["a.txt"]) },
+        BatchItemSpec::Move { components: names(&["b.txt"]), destination_components: names(&["taken.txt"]), create_parents: true },
+    ]).err().unwrap();
+    assert_eq!(err.code(), "workspace-conflict");
+    assert_eq!(err.reason(), ErrorReason::AlreadyExists);
+    assert!(!f.root.join("never_created").exists());
+    assert_eq!(fs::read(f.root.join("a.txt")).unwrap(), b"keep a");
+    assert_eq!(fs::read(f.root.join("b.txt")).unwrap(), b"keep b");
+    assert_eq!(fs::read(f.root.join("taken.txt")).unwrap(), b"already here");
+    assert!(testing::IOS.with(|v| v.borrow().iter().all(|(op, _)| *op == "read")));
+
+    // 2. Overlapping operations rejected in preflight with BatchOverlap.
+    let overlap_cases: Vec<Vec<BatchItemSpec>> = vec![
+        // Same file updated twice (case-insensitive)
+        vec![
+            BatchItemSpec::Update { components: names(&["a.txt"]) },
+            BatchItemSpec::Update { components: names(&["A.TXT"]) },
+        ],
+        // Chained/dependent move
+        vec![
+            BatchItemSpec::Move { components: names(&["a.txt"]), destination_components: names(&["mid.txt"]), create_parents: true },
+            BatchItemSpec::Move { components: names(&["mid.txt"]), destination_components: names(&["end.txt"]), create_parents: true },
+        ],
+        // Self move
+        vec![
+            BatchItemSpec::Move { components: names(&["a.txt"]), destination_components: names(&["a.txt"]), create_parents: true },
+        ],
+        // Ancestor/descendant path overlap
+        vec![
+            BatchItemSpec::Add { components: names(&["sub", "node"]), create_parents: true },
+            BatchItemSpec::Add { components: names(&["sub", "node", "child"]), create_parents: true },
+        ],
+        // Hard-link alias duplicate identity in same patch
+        vec![
+            BatchItemSpec::Update { components: names(&["a.txt"]) },
+            BatchItemSpec::Update { components: names(&["a_alias.txt"]) },
+        ],
+    ];
+    for case in overlap_cases {
+        let err = strict.prepare_batch(&case).err().unwrap();
+        assert_eq!(err.code(), "workspace-conflict");
+        assert_eq!(err.reason(), ErrorReason::BatchOverlap);
+    }
+    assert_eq!(fs::read(f.root.join("a.txt")).unwrap(), b"keep a");
+    assert_eq!(fs::read(f.root.join("b.txt")).unwrap(), b"keep b");
+}
+
+#[test]
+fn strict_batch_commit_failure_separates_committed_unknown_not_applied_and_uncommitted() {
+    // Case A: injected mid-write I/O failure produces Committed -> Unknown -> sealed (Uncommitted).
+    let f = Fixture::new();
+    fs::write(f.root.join("f1.txt"), b"one").unwrap();
+    fs::write(f.root.join("f2.txt"), b"original tail").unwrap();
+    fs::write(f.root.join("f3.txt"), b"three").unwrap();
+    let root_id = WindowsRoot::open(&f.root).unwrap().root_identity();
+    let strict = WindowsRoot::open_strict(&f.root, root_id).unwrap();
+
+    let mut batch = strict.prepare_batch(&[
+        BatchItemSpec::Update { components: names(&["f1.txt"]) },
+        BatchItemSpec::Update { components: names(&["f2.txt"]) },
+        BatchItemSpec::Update { components: names(&["f3.txt"]) },
+    ]).unwrap();
+
+    let r0 = batch.commit_item(0, Some(b"ONE")).unwrap();
+    assert_eq!(r0.status, BatchCommitStatus::Committed);
+
+    testing::WRITE_LIMIT.with(|v| v.set(Some(3)));
+    let r1 = batch.commit_item(1, Some(b"replacement")).unwrap();
+    testing::WRITE_LIMIT.with(|v| v.set(None));
+    assert_eq!(r1.status, BatchCommitStatus::Unknown);
+    assert!(r1.after.is_none());
+    assert_eq!(r1.error, Some(ReceiptError { code: "workspace-io", reason: ErrorReason::Io }));
+
+    // Batch is sealed; item 2 cannot commit and f3.txt remains untouched.
+    assert!(batch.commit_item(2, Some(b"THREE")).is_err());
+    drop(batch);
+    assert_eq!(fs::read(f.root.join("f1.txt")).unwrap(), b"ONE");
+    assert_eq!(fs::read(f.root.join("f2.txt")).unwrap(), b"repginal tail");
+    assert_eq!(fs::read(f.root.join("f3.txt")).unwrap(), b"three");
+
+    // Case B: racing move collision fails with NotApplied (zero damage to source or colliding dst).
+    let f2 = Fixture::new();
+    fs::write(f2.root.join("m1.txt"), b"first").unwrap();
+    fs::write(f2.root.join("m2.txt"), b"source bytes").unwrap();
+    fs::write(f2.root.join("m3.txt"), b"third").unwrap();
+    let root_id2 = WindowsRoot::open(&f2.root).unwrap().root_identity();
+    let strict2 = WindowsRoot::open_strict(&f2.root, root_id2).unwrap();
+
+    let mut batch2 = strict2.prepare_batch(&[
+        BatchItemSpec::Update { components: names(&["m1.txt"]) },
+        BatchItemSpec::Move { components: names(&["m2.txt"]), destination_components: names(&["dst.txt"]), create_parents: false },
+        BatchItemSpec::Update { components: names(&["m3.txt"]) },
+    ]).unwrap();
+
+    let c0 = batch2.commit_item(0, Some(b"FIRST")).unwrap();
+    assert_eq!(c0.status, BatchCommitStatus::Committed);
+
+    // Attacker creates dst.txt before item 1 commits.
+    fs::write(f2.root.join("dst.txt"), b"existing dst").unwrap();
+    let c1 = batch2.commit_item(1, Some(b"moved bytes")).unwrap();
+    assert_eq!(c1.status, BatchCommitStatus::NotApplied);
+    assert!(c1.after.is_none());
+    assert_eq!(c1.error, Some(ReceiptError { code: "workspace-conflict", reason: ErrorReason::AlreadyExists }));
+    assert!(batch2.commit_item(2, Some(b"THIRD")).is_err());
+    drop(batch2);
+
+    assert_eq!(fs::read(f2.root.join("m1.txt")).unwrap(), b"FIRST");
+    assert_eq!(fs::read(f2.root.join("m2.txt")).unwrap(), b"source bytes");
+    assert_eq!(fs::read(f2.root.join("dst.txt")).unwrap(), b"existing dst");
+    assert_eq!(fs::read(f2.root.join("m3.txt")).unwrap(), b"third");
 }

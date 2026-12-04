@@ -218,8 +218,8 @@ export async function saveSchedulerTask(): Promise<void> {
     const payload = {
       title: enteredTitle,
       prompt: enteredPrompt,
-      ...(owned ? { pluginUserEnabled: controls.schedulerEnabledInput?.checked ?? true }
-        : { enabled: controls.schedulerEnabledInput?.checked ?? true }),
+      // 插件任务的开关同样以 enabled 发送，由主进程换算成用户授权
+      enabled: controls.schedulerEnabledInput?.checked ?? true,
       schedule: collectSchedule(),
       toolMode: owned || controls.schedulerToolLimitInput?.checked ? "allow-list" : "all-enabled",
       allowedToolIds: collectAllowedToolIds(),

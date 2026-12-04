@@ -770,3 +770,16 @@ it("renders the observe_required banner when agentBlockedReason is set and clear
   await act(async () => changed({ ...page("b", 3), agentBlockedReason: undefined }));
   expect(host.textContent).not.toContain("browserWorkspace.observeRequired");
 });
+
+it("shows a resume button for the human-controlled page and sends only its browser ID", async () => {
+  await render();
+  await navigate();
+  await act(async () => changed({ ...page("b", 2), pausedByUser: true, agentBlockedReason: "observe_required" }));
+  const button = [...host.querySelectorAll("button")].find(item => item.textContent === "browserWorkspace.resumeAgent");
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+  expect(execute).toHaveBeenCalledWith({ kind: "resume-agent", browserId: "b" });
+  await act(async () => changed({ ...page("b", 3), pausedByUser: false, agentBlockedReason: "observe_required" }));
+  expect(host.textContent).toContain("browserWorkspace.observeRequired");
+  expect(host.textContent).not.toContain("browserWorkspace.resumeAgent");
+});

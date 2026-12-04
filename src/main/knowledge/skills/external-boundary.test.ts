@@ -39,7 +39,7 @@ const unchangedBoundaries = {
   // Also reviewed: renderer-crash cancellation and safe native failure/redirect forwarding; native preferences, routing,
   // certificate denial and fixed isolated-world scripts retain their boundaries.
   // See docs/browser-reference-audit.md (boundary preimage review).
-  "src/main/platform/browser/electron-browser-guest.ts": "bde77619d13add92b14d9754fd244bb312821ee3b7e7aaae49847672438502d7",
+  "src/main/platform/browser/electron-browser-guest.ts": "07b25a7a1d40e085c4aef4381767e3a89c254c79ed60fd192294bb4825d17a6b",
   // Three-level permissions (2026-11-21, docs/superpowers/specs/plugin-sdk-1-2-0.md §7.2): removed legacy
   // project-read-only and scoped levels from AgentFileAccessLevel, keeping read-only, per-action, and full,
   // and falling back legacy persisted values to default read-only.

@@ -91,6 +91,8 @@
     "newTabSites": "Recommended",
     "newTabTitle": "New tab",
     "newTabTools": "Tools",
+    "pausedByUser": "You took control of this page. Firefly is paused and will need a fresh observation after resuming.",
+    "resumeAgent": "Resume agent",
     "observeRequired": "The page was in the background or resized. Switch back to this page so Firefly can re-observe before continuing.",
     "open": "Open browser",
     "permission": "Browser permission",

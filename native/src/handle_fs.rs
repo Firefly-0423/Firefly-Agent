@@ -7,7 +7,7 @@ use windows::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_CREATE, FILE_OPEN_IF, FILE_SYNCHRONOUS_IO_NONALERT,
+            FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_CREATE, FILE_OPEN_IF, FILE_SYNCHRONOUS_IO_NONALERT,
             FileFsDeviceInformation, NtCreateFile, NtQueryVolumeInformationFile,
             NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
         },
@@ -20,7 +20,7 @@ use windows::{
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY,
             FILE_DEVICE_DISK, FILE_FLAGS_AND_ATTRIBUTES,
-            FILE_SHARE_READ, FILE_TYPE_DISK, GetFileInformationByHandle,
+            FILE_SHARE_MODE, FILE_SHARE_READ, FILE_TYPE_DISK, GetFileInformationByHandle,
             GetFileType, GetVolumeInformationByHandleW,
         },
         System::IO::IO_STATUS_BLOCK,
@@ -129,6 +129,20 @@ pub(crate) fn open_with_disposition(
     access: FILE_ACCESS_RIGHTS,
     disposition: NTCREATEFILE_CREATE_DISPOSITION,
 ) -> Result<OwnedHandle, HandleError> {
+    open_entry(parent, name, directory, access, disposition, FILE_SHARE_READ, false)
+}
+/// Like `open_with_disposition` with a caller-chosen share mode. With `open_link_itself`, a reparse point
+/// in the last component is opened as the link (FILE_OPEN_REPARSE_POINT) instead of being refused, which
+/// lets cleanup delete a link without ever touching its target. Callers must then inspect the attributes.
+pub(crate) fn open_entry(
+    parent: Option<&OwnedHandle>,
+    name: &str,
+    directory: Option<bool>,
+    access: FILE_ACCESS_RIGHTS,
+    disposition: NTCREATEFILE_CREATE_DISPOSITION,
+    share: FILE_SHARE_MODE,
+    open_link_itself: bool,
+) -> Result<OwnedHandle, HandleError> {
     let mut wide: Vec<u16> = name.encode_utf16().collect();
     let byte_length = wide
         .len()
@@ -144,10 +158,11 @@ pub(crate) fn open_with_disposition(
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: parent.map(raw).unwrap_or_default(),
         ObjectName: &unicode,
-        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        Attributes: if open_link_itself { OBJ_CASE_INSENSITIVE } else { OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE },
         ..Default::default()
     };
-    let options = match directory { Some(true) => FILE_DIRECTORY_FILE, Some(false) => FILE_NON_DIRECTORY_FILE, None => NTCREATEFILE_CREATE_OPTIONS(0) } | FILE_SYNCHRONOUS_IO_NONALERT;
+    let options = match directory { Some(true) => FILE_DIRECTORY_FILE, Some(false) => FILE_NON_DIRECTORY_FILE, None => NTCREATEFILE_CREATE_OPTIONS(0) } | FILE_SYNCHRONOUS_IO_NONALERT
+        | if open_link_itself { FILE_OPEN_REPARSE_POINT } else { NTCREATEFILE_CREATE_OPTIONS(0) };
     let mut output = HANDLE::default();
     let mut status = IO_STATUS_BLOCK::default();
     // RootDirectory + OBJ_DONT_REPARSE: never follow a reparse point. Only FILE_OPEN/FILE_CREATE/FILE_OPEN_IF are accepted.
@@ -160,7 +175,7 @@ pub(crate) fn open_with_disposition(
             &mut status,
             None,
             FILE_FLAGS_AND_ATTRIBUTES(0),
-            FILE_SHARE_READ,
+            share,
             disposition,
             options,
             None,

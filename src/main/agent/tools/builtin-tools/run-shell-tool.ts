@@ -8,9 +8,11 @@ import { policyFor, type AgentFileAccessLevel } from "../../../platform/permissi
 import { isPlanReadOnly } from "../plan-mode";
 import { ToolExecutionError, type ToolErrorCategory, type ToolEffectState } from "../../../tooling/registry/tool-execution-error";
 import { classifyShellEffect, isCatastrophicCommand, type ShellEffect } from "../shell-execution-policy";
+import { decodeShellOutputBytes } from "../../../base/utils/shell-output-decoding";
 import { logger, LogTag } from "../../../base/logging/logger";
 import { buildDirectShellInvocation, resolveShellExecutable, type ResolvedShellExecutable, type ShellKind } from "../shell-runtime";
 import { killTree, startShellJob, type ShellSpawnSpec } from "./shell-job-manager";
+import { runWorkspaceAutoShell } from "../../sandbox/workspace-auto-shell";
 
 const LOG_PREFIX = "[BuiltinTools]";
 const SHELL_IDLE_TIMEOUT_MS = 2 * 60_000;
@@ -19,18 +21,10 @@ const SHELL_TIMEOUT_MS_MIN = 1_000;
 const SHELL_TIMEOUT_MS_MAX = SHELL_TOTAL_TIMEOUT_MS;
 const SHELL_KILL_GRACE_MS = 2_000;
 const SHELL_CAPTURE_LIMIT_PER_STREAM = 2 * 1024 * 1024;
-const utf8StrictDecoder = new TextDecoder("utf-8", { fatal: true });
-let gbkDecoder: typeof utf8StrictDecoder | null = null;
-try { gbkDecoder = new TextDecoder("gbk"); } catch { /* 精简 ICU 环境保留 UTF-8 回退。 */ }
 
 function decodeShellOutput(parts: Buffer[]): string {
   if (parts.length === 0) return "";
-  const bytes = Buffer.concat(parts).subarray(0, SHELL_CAPTURE_LIMIT_PER_STREAM);
-  try { return utf8StrictDecoder.decode(bytes); }
-  catch {
-    if (gbkDecoder) { try { return gbkDecoder.decode(bytes); } catch { /* 最后宽松解码。 */ } }
-    return bytes.toString("utf8");
-  }
+  return decodeShellOutputBytes(Buffer.concat(parts).subarray(0, SHELL_CAPTURE_LIMIT_PER_STREAM));
 }
 export interface ShellTimeoutPolicy {
   idleMs: number | undefined; totalMs: number; explicitDeadline: boolean;
@@ -244,6 +238,21 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
   const command = String(args.command || "").trim();
   let cwd = args.cwd ? String(args.cwd) : undefined;
   const deadline = resolveTimeoutPolicy(args.timeout_ms);
+  if (context?.strictWorkspacePolicy) {
+    const recheck = (): string | undefined => {
+      const policy = context.strictWorkspacePolicy!;
+      if (context.signal?.aborted) return "E_ABORTED";
+      if (!policy.allowedToolIds.has("run_shell")) return "E_WORKSPACE_TOOL_NOT_ALLOWED";
+      if (!policy.isGrantActive()) return "E_WORKSPACE_GRANT_REVOKED";
+      if (context.conversationId && isPlanReadOnly(context.conversationId)) return "E_PLAN_READ_ONLY";
+      if (context.fileAccessLevel === "read-only" || getCurrentLevel() === "read-only") return "E_FILESYSTEM_READ_ONLY";
+      if (!command || command.includes("\0")) return "E_WORKSPACE_SHELL_COMMAND_INVALID";
+      if (isCatastrophicCommand(command)) return "E_SHELL_REJECTED";
+      return undefined;
+    };
+    return runWorkspaceAutoShell({ command, cwd: args.cwd, shell: args.shell, background: args.run_in_background,
+      timeoutMs: deadline.totalMs, context, recheck });
+  }
   if (deadline.explicitDeadline) logger.info(LogTag.BuiltinTools, `[run_shell] explicit deadline: raw=${String(args.timeout_ms)} → total=${deadline.totalMs}ms, idle detection disabled`);
   const shell = args.shell === undefined || args.shell === "cmd" ? "cmd" : args.shell === "bash" ? "bash" : null;
   if (!command) return "[错误] command 不能为空";

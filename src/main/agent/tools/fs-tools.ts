@@ -160,16 +160,20 @@ toolRegistry.register({
   execute: executeListDir,
 });
 
-function resolveWritePath(rawPath: string, workspaceRoot?: string): string | null {
+function resolveWritePath(rawPath: string, workspaceRoot?: string, strict = false): string | null {
   if (path.isAbsolute(rawPath)) return path.normalize(rawPath);
   const relativeName = path.normalize(rawPath).replace(/\\/g, "/");
   if (relativeName.includes("..")) return null;
+  if (strict && !workspaceRoot) return null;
   const root = path.resolve(workspaceRoot || app.getPath("desktop"));
   const location = path.resolve(root, relativeName), relative = path.relative(root, location);
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? null : location;
 }
 async function executeWriteFile(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
-  const supplied = String(args.path || "").trim(), location = resolveWritePath(supplied, ctx?.resolvedWorkspaceRoot);
+  const supplied = String(args.path || "").trim();
+  const strict = Boolean(ctx?.strictWorkspacePolicy);
+  const effectiveRoot = strict ? ctx?.strictWorkspacePolicy?.rootPath : ctx?.resolvedWorkspaceRoot;
+  const location = resolveWritePath(supplied, effectiveRoot, strict);
   if (!location) throw new ToolExecutionError("E_PATH_NOT_ABSOLUTE", "path 必须是绝对路径，或不含 .. 的相对文件名（相对路径以工作区/桌面为根）", "invalid_arguments");
   const text = typeof args.content === "string" ? args.content : "";
   return withWorkspaceWrite(location, ctx, args.createDirs !== false, lease => lease
@@ -227,14 +231,21 @@ async function executeHandleWriteFile(args: Record<string, unknown>, ctx: ToolCo
   let after: WorkspaceSnapshot | undefined = lease.before;
   const batch = beginWriteBatch(ctx, [location], { before: () => lease.before, after: () => after });
   const review = ctx?.runId ? reviewTrackerFor() : undefined;
-  await batch.run([location], async () => {
-    review?.captureBefore(ctx!.runId!, location, undefined, lease.before, ctx);
-    const separator = append && previous !== null && previous.length > 0 && !previous.endsWith("\n");
-    // Once commit starts, a missing native after-image stays unknown.
-    after = undefined;
-    review?.recordHandleAfter(ctx!.runId!, location);
-    after = await lease.commit(Buffer.from((separator ? "\n" : "") + text, "utf8"), append ? "append" : "replace");
-  });
+  let nativeCommitted = false;
+  try {
+    await batch.run([location], async () => {
+      review?.captureBefore(ctx!.runId!, location, undefined, lease.before, ctx);
+      const separator = append && previous !== null && previous.length > 0 && !previous.endsWith("\n");
+      // Once commit starts, a missing native after-image stays unknown.
+      after = undefined;
+      review?.recordHandleAfter(ctx!.runId!, location);
+      after = await lease.commit(Buffer.from((separator ? "\n" : "") + text, "utf8"), append ? "append" : "replace");
+      nativeCommitted = true;
+    });
+  } catch (failure) {
+    if (!nativeCommitted) throw failure;
+    throw new ToolExecutionError("E_WRITE_EVIDENCE_FAILED", "写入已完成但发布写入证据失败: " + errorText(failure), "partial_failure", false, "unknown");
+  }
   return writeFileResult(location, text, append, lease.before.exists, previous, { size: after!.size, isFile: () => after!.kind === "file" });
 }
 function writeFileResult(location: string, text: string, append: boolean, existed: boolean, previous: string | null, written: { size: number; isFile(): boolean }): string {

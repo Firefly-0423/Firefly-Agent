@@ -2,9 +2,45 @@ import type { ChatMessage } from "../../model/providers";
 import { ContextRefRegistry } from "./context-ref-registry";
 import type { ConversationMode, WorkReadScope } from "../../../shared/chat-types";
 import type { AgentFileAccessLevel } from "../../platform/permission/permission-policy";
+import type { WorkspaceRootIdentity } from "../../platform/schedule/schedule-types";
 import type { ExecutionScope, LeafPermit, RunExecutionCoordinator } from "../execution/execution-coordinator";
+import type { ToolDefinition } from "./tool-registry";
 
 export const contextRefRegistry = new ContextRefRegistry();
+
+/** Exact host-reviewed file tool IDs permitted in strict workspace-auto runs. */
+export const STRICT_WORKSPACE_AUTO_TOOL_IDS: ReadonlySet<string> = new Set([
+  "read_file",
+  "write_file",
+  "apply_patch",
+]);
+
+/** Main-only policy carrying strict handle-bound workspace containment and live grant checks. */
+export interface StrictWorkspacePolicy {
+  readonly taskId: string;
+  readonly runId: string;
+  readonly grantId: string;
+  readonly grantGeneration: number;
+  readonly rootPath: string;
+  readonly rootIdentity: WorkspaceRootIdentity;
+  readonly policyVersion: string;
+  readonly allowedToolIds: ReadonlySet<string>;
+  readonly allowReplay: false;
+  readonly isGrantActive: () => boolean;
+}
+
+/** Test-only run permit injected via scheduler runner deps; production assembly never issues one. */
+export interface WorkspaceAutoRunPermit {
+  readonly taskId: string;
+  readonly runId: string;
+  readonly grantId: string;
+  readonly grantGeneration: number;
+  readonly workspaceCanonicalPath: string;
+  readonly workspaceRootIdentity: WorkspaceRootIdentity;
+  readonly policyVersion: string;
+  readonly tools: readonly ToolDefinition[];
+  readonly isGrantActive: () => boolean;
+}
 
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
 export interface ToolContext {
@@ -25,6 +61,7 @@ export interface ToolContext {
   permissionMode?: "normal" | "allow_all";
   authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string };
   revalidateToolPermission?: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean) => boolean;
+  strictWorkspacePolicy?: StrictWorkspacePolicy;
   execution?: { scope: ExecutionScope; permit?: LeafPermit; coordinator: RunExecutionCoordinator };
 }
 
