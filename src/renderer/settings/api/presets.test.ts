@@ -75,7 +75,7 @@ describe("1.2.1 preset model order", () => {
       providerName: "Gemini（Google）", shortName: "Gemini",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", transport: "openai",
       mainModels: ["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash"],
-      iconUrl: "../icons/providers/custom-endpoint.svg", websiteUrl: "https://aistudio.google.com/",
+      iconUrl: "../icons/providers/gemini.svg", websiteUrl: "https://aistudio.google.com/",
     });
     expect(getCapability("Gemini（Google）")?.id).toBe("gemini");
   });
