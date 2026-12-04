@@ -11,11 +11,15 @@ type ProfileRow = readonly [
 ];
 
 const catalog: readonly ProfileRow[] = [
+  ["openai-responses-structured-output", "chatgpt", "responses", /^gpt-6(?:\.\d+)?(?:$|-)/i,
+    "A", "provider_json_schema", "official"],
   ["openai-structured-output", "chatgpt", "openai",
-    /^(?:gpt-6(?:$|-)|gpt-5(?:\.\d+)?(?:-(?:sol|terra|luna))?|gpt-4\.1(?:$|-)|gpt-4o-mini(?:$|-)|gpt-4o-(?:2024-08-06|2024-11-20)|o[134](?:$|-))/i,
+    /^(?:gpt-6(?:\.\d+)?(?:$|-)|gpt-5(?:\.\d+)?(?:-(?:sol|terra|luna))?|gpt-4\.1(?:$|-)|gpt-4o-mini(?:$|-)|gpt-4o-(?:2024-08-06|2024-11-20)|o[134](?:$|-))/i,
     "A", "provider_json_schema", "official"],
   ["claude-structured-output", "claude", "anthropic",
-    /^claude-(?:fable-5|mythos(?:-5|-preview)|opus-4-[5-8]|sonnet-(?:5|4-[56])|haiku-4-5)(?:$|-\d{8})/i,
+    /^claude-(?:fable-5(?:-[12])?|mythos(?:-5|-preview)|opus-(?:5(?:-5)?|4-[5-8])|sonnet-(?:5(?:-5)?|4-[56])|haiku-(?:5-5|4-5))(?:$|-\d{8})/i,
+    "A", "provider_json_schema", "official"],
+  ["gemini-structured-output", "gemini", "openai", /^gemini-4-(?:neon|argon|carbon|hydrogen)$/i,
     "A", "provider_json_schema", "official"],
   ["kimi-structured-output", "kimi", "openai",
     /^(?:kimi-for-coding|kimi-(?:k3|k2\.(?:6|7-code(?:-highspeed)?)))(?:$|-)/i,

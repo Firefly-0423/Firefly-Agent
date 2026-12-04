@@ -112,7 +112,7 @@ function renderEvidence(items: MemoryEvidence[]): string {
 
 const RESOLVER_JSON_SHAPE =
   '{"resolutionType":"unrelated|context_difference|preference_evolution|direct_conflict|uncertain",' +
-  '"resolvedSummary":"可选","currentSummary":"可选","historicalSummary":"可选","reason":"原因","confidence":0.0,' +
+  '"resolvedSummary":"没有就填 null","currentSummary":"没有就填 null","historicalSummary":"没有就填 null","reason":"原因","confidence":0.0,' +
   '"actions":{"createResolvedMemory":false,"oldMemoryStatus":"active|aging|archived|superseded|merged",' +
   '"newMemoryStatus":"active|aging|archived|superseded|merged","shouldUpdateCoreMemory":false,' +
   '"shouldAskUser":false,"clarificationNeeded":false}}'

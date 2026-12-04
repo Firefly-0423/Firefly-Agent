@@ -151,7 +151,7 @@ async function compressMemories(): Promise<number> {
 const REFLECTION_SYSTEM_PROMPT = [
   "你是一个谨慎的用户画像反思助手。\n你只能输出 JSON，不要 Markdown 代码块、不要解释、不要注释。",
   "输出必须是顶层 JSON 对象，唯一的顶层字段为 updates。\nupdates 是 JSON 数组，每个元素格式：",
-  '{ "layer": "L0" 或 "L1", "field": "字段名（可选）", "content": "新的用户画像内容", "confidence": 0.0 到 1.0 }\n没有更新时输出 {"updates":[]}。',
+  '{ "layer": "L0" 或 "L1", "field": "字段名，没有就填 null", "content": "新的用户画像内容", "confidence": 0.0 到 1.0 }\n没有更新时输出 {"updates":[]}。',
 ].join("\n");
 
 type L0Snapshot = Awaited<ReturnType<typeof memoryStore.getL0>>;
