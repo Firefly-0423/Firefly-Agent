@@ -11,6 +11,8 @@ allowBuilds:
   electron-winstaller: false
   # 安装脚本只打印版本提示，不影响运行。
   protobufjs: false
+  # 站点部署工作流临时安装 wrangler 时需要它下载 workerd 运行时；应用本身不依赖它。
+  workerd: true
 
 # 从 npm 的 package.json overrides 逐条移植，保持依赖安全修复的解析结果不变。
 overrides:
