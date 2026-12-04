@@ -3,6 +3,8 @@ export type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | 
 export type ReasoningControl = "none" | "toggle" | "effort" | "toggle-effort" | "fixed-on" | "dynamic";
 export type ReasoningRequestStyle = "openai-effort" | "openrouter-reasoning" | "thinking-type" | "anthropic-adaptive" | "qwen-enable-thinking" | "none";
 export type ReasoningCapability = {
+    /** Adaptive-only models return 400 for the legacy thinking budget. */
+    rejectsThinkingBudget?: boolean;
     /** Anthropic thinking type that turns thinking off; "disabled" when unset (Sonnet 5.5 rejects it and takes "between_tools"). */
     offThinking?: "between_tools";
     /** The API rejects every way of turning thinking off, so a declared allowOff cannot enable it either. */
@@ -51,14 +53,15 @@ export const MODEL_REASONING_RULES: readonly ModelReasoningRule[] = [
   entry("chatgpt", /.*/, unrecognizedModel),
   // Claude 5 family thinking rules (Anthropic Claude API docs, 2026-11-08): Fable 5/5.1 and Opus 5.5 cannot turn thinking off;
   // Sonnet 5.5 turns it off with between_tools; Opus 5 and Haiku 5.5 accept disabled at their default effort or below.
-  entry("claude", /^claude-fable-5/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", false], ["disableRejected", true]])),
-  entry("claude", /^claude-opus-5-5/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "medium"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", false], ["disableRejected", true]])),
-  entry("claude", /^claude-opus-5/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
-  entry("claude", /^claude-sonnet-5-5/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true], ["offThinking", "between_tools"]])),
-  entry("claude", /^claude-haiku-5-5/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "medium"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
-  entry("claude", /^claude-sonnet-5/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
-  entry("claude", /^claude-opus-4-(8|7|6)/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
-  entry("claude", /^claude-sonnet-4-6/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
+  entry("claude", /^claude-fable-5/i, policy([["rejectsThinkingBudget", true], ["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", false], ["disableRejected", true]])),
+  entry("claude", /^claude-opus-5-5/i, policy([["rejectsThinkingBudget", true], ["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "medium"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", false], ["disableRejected", true]])),
+  entry("claude", /^claude-opus-5/i, policy([["rejectsThinkingBudget", true], ["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
+  entry("claude", /^claude-sonnet-5-5/i, policy([["rejectsThinkingBudget", true], ["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true], ["offThinking", "between_tools"]])),
+  entry("claude", /^claude-haiku-5-5/i, policy([["rejectsThinkingBudget", true], ["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "medium"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
+  entry("claude", /^claude-sonnet-5/i, policy([["rejectsThinkingBudget", true], ["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
+  entry("claude", /^claude-opus-4-(8|7)/i, policy([["rejectsThinkingBudget", true], ["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
+  entry("claude", /^claude-opus-4-(6)/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
+  entry("claude", /^claude-sonnet-4-6/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["low", "medium", "high", "max"]], ["defaultEffort", "high"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
   entry("claude", /.*/, unrecognizedModel),
   entry("deepseek", /^deepseek-(?:v4|flash)/i, policy([["control", "toggle-effort"], ["supportedEfforts", ["high", "max"]], ["defaultEffort", "high"], ["requestStyle", "thinking-type"], ["supportsDisable", true], ["autoEffort", "high"]])),
   entry("deepseek", /^deepseek-(chat|reasoner)$/i, unrecognizedModel),
@@ -72,7 +75,7 @@ export const MODEL_REASONING_RULES: readonly ModelReasoningRule[] = [
   entry("glm", /^glm-(4\.5|4\.6|4\.7)/i, policy([["control", "toggle"], ["requestStyle", "thinking-type"], ["supportsDisable", true]])),
   entry("glm", /.*/, unrecognizedModel),
   entry("qwen", /-thinking$/i, policy([["control", "fixed-on"], ["requestStyle", "none"], ["supportsDisable", false]])),
-  entry("qwen", /^qwen3/i, policy([["control", "toggle"], ["requestStyle", "qwen-enable-thinking"], ["supportsDisable", true]])),
+  entry("qwen", /^qwen[34]/i, policy([["control", "toggle"], ["requestStyle", "qwen-enable-thinking"], ["supportsDisable", true]])),
   entry("qwen", /^qwen-(max|plus|turbo)/i, policy([["control", "toggle"], ["requestStyle", "qwen-enable-thinking"], ["supportsDisable", true]])),
   entry("qwen", /.*/, unrecognizedModel),
   entry("kimi", /^kimi-k3/i, policy([["control", "effort"], ["supportedEfforts", ["low", "high", "max"]], ["defaultEffort", "high"], ["requestStyle", "openai-effort"], ["supportsDisable", false], ["autoEffort", "high"]])),
@@ -85,6 +88,9 @@ export const MODEL_REASONING_RULES: readonly ModelReasoningRule[] = [
   entry("minimax", /^MiniMax-M3/i, policy([["control", "toggle"], ["requestStyle", "anthropic-adaptive"], ["supportsDisable", true]])),
   entry("minimax", /^MiniMax-M2\./i, policy([["control", "fixed-on"], ["requestStyle", "none"], ["supportsDisable", false]])),
   entry("minimax", /.*/, unrecognizedModel),
+  entry("gemini", /^gemini-4-(?:neon|hydrogen)$/i, policy([["control", "effort"], ["supportedEfforts", ["low", "medium", "high", "xhigh"]], ["defaultEffort", "high"], ["requestStyle", "openai-effort"], ["supportsDisable", false], ["disableRejected", true]])),
+  entry("gemini", /^gemini-4-(?:argon|carbon)$/i, policy([["control", "effort"], ["supportedEfforts", ["low", "medium", "high"]], ["defaultEffort", "medium"], ["requestStyle", "openai-effort"], ["supportsDisable", false], ["disableRejected", true]])),
+  entry("gemini", /.*/, unrecognizedModel),
   entry("mimo", /^mimo-v2\./i, policy([["control", "toggle"], ["requestStyle", "thinking-type"], ["supportsDisable", true]])),
   entry("mimo", /.*/, unrecognizedModel),
   entry("openrouter", /.*/, policy([["control", "effort"], ["supportedEfforts", ["low", "medium", "high", "max"]], ["defaultEffort", "medium"], ["requestStyle", "openrouter-reasoning"], ["supportsDisable", true]]), true),

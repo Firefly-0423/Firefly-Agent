@@ -150,7 +150,8 @@ export class ResponsesAdapter implements ChatVendorAdapter {
       }) === "auto") payload.tool_choice = "auto";
     }
     const rules = resolveReasoningCapability(this.capability.id, cfg.model, cfg.reasoningLevels, "openai-effort");
-    const adjusted = applyReasoningPreference({ ...payload }, cfg.reasoning ?? { mode: "auto" }, rules,
+    // Adaptive-only models must normalize legacy extraBody thinking before Responses serialization.
+    const adjusted = applyReasoningPreference({ ...payload, ...(rules.rejectsThinkingBudget ? req.extraBody : {}) }, cfg.reasoning ?? { mode: "auto" }, rules,
       { hasTools: Boolean(req.tools?.length), providerId: this.capability.id, model: cfg.model });
     const effort = adjusted.reasoning_effort;
     const thinking = adjusted.thinking as { type?: unknown } | undefined;
@@ -167,7 +168,7 @@ export class ResponsesAdapter implements ChatVendorAdapter {
       format: { type: "json_schema", name: format.name, strict: format.strict, schema: format.schema },
     };
     else if (format?.mode === "json_object" || format?.mode === "prompt_json" && format.sendJsonObjectHint) payload.text = { format: { type: "json_object" } };
-    if (req.extraBody) Object.assign(payload, req.extraBody);
+    if (req.extraBody && !rules.rejectsThinkingBudget) Object.assign(payload, req.extraBody);
     return { url: resolveApiEndpoint(cfg.baseUrl, "responses").url, method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaderFor(this.capability, cfg.apiKey, "responses") }, body: JSON.stringify(payload) };
   }

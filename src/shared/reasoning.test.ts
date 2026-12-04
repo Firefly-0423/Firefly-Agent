@@ -63,7 +63,7 @@ describe("model reasoning contracts", () => {
   );
 
   it("exports only supported provider names, boolean disable flags and stateless matchers", () => {
-    const providers = new Set(["openrouter", "mimo", "minimax", "qwen", "kimi", "glm", "deepseek", "claude", "chatgpt"]);
+    const providers = new Set(["openrouter", "mimo", "minimax", "qwen", "kimi", "glm", "deepseek", "claude", "chatgpt", "gemini"]);
     for (const rule of MODEL_REASONING_RULES) {
       expect(providers.has(rule.providerId)).toEqual(true);
       expect(typeof rule.capability.supportsDisable).toEqual("boolean");
