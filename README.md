@@ -51,6 +51,8 @@
 
 安装包不附带模型服务，需要你自己准备。
 
+安装包也不附带本地向量模型（bge-m3，约 570 MB）和重排模型（bge-reranker-base），应用暂时也不能在线下载它们。要用本地知识库与记忆检索，请从 Hugging Face 下载 [Xenova/bge-m3](https://huggingface.co/Xenova/bge-m3)（`config.json`、`tokenizer.json`、`onnx/model_quantized.onnx` 等文件），放进安装目录下的 `modelsXenovage-m3`；重排模型 [Xenova/bge-reranker-base](https://huggingface.co/Xenova/bge-reranker-base) 可选，放进 `modelsge-reranker-base`。放好后在设置里重新选择模型；卸载应用前请先备份这个目录。
+
 对话、设置和日志放在独立的 `%APPDATA%\Firefly-1.2.0` 目录，不会读取、修改或迁移 1.1.x 的旧数据，旧目录原样保留；1.2.x 的补丁版本沿用这个目录。
 
 使用前请先读[免责声明](./legal/disclaimer.zh-CN.md)；外部聊天渠道（飞书、NapCat / OneBot、官方 QQ 机器人）的说明在[用户指南](./docs/user-guide/index.md)。

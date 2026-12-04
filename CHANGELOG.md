@@ -25,6 +25,7 @@
 
 ### 已知限制
 
+- 安装包不附带本地向量模型 bge-m3 与重排模型 bge-reranker-base，应用也还不能在线下载；未放入模型时，在设置里切换本地 embedding 会提示“Local embedding model not found”。手动放置方法见 README「快速开始」，应用内下载留待后续版本。
 - 插件定时任务的无人值守审批仍未开放：1.2.1 已包含工作区文件围堵（#169）、授权围栏（#161、#167）与命令沙箱（#159、#163、#165、#166、#172）的底层实现，命令沙箱辅助程序也随安装包附带（#173），但生产环境不签发许可，沙箱不会被调用；含命令行、写文件或键鼠控制的插件任务仍会在确认时被拒绝。
 
 ### 工程与文档
@@ -51,6 +52,7 @@
 
 ### Known Limitations
 
+- The installer does not bundle the local embedding model bge-m3 or the reranker bge-reranker-base, and the app cannot download them yet; switching to the local embedding model without the files shows "Local embedding model not found". See Quick Start in the README for placing the files by hand; in-app download is planned for a later release.
 - Unattended approval for plugin scheduled tasks is still unavailable. 1.2.1 contains the groundwork (workspace file containment #169, grant fencing #161/#167, command sandbox #159/#163/#165/#166/#172, whose helper now ships with the installer, #173), but production issues no permits and never calls the sandbox; plugin tasks that need the command line, file writes or input control are still refused at confirmation.
 
 ### Engineering & Docs
