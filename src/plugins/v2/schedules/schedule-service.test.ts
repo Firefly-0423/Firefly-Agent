@@ -83,6 +83,13 @@ describe("PluginSchedulesService (v2)", () => {
     );
 
     let engineRef: SchedulerEngine | undefined;
+    const defaultPluginIdentity = (pluginId: string) => ({
+      pluginId,
+      installationId: `install-${pluginId}`,
+      pluginVersion: "1.0.0",
+      authorizationRevision: 1,
+      grantedPermissionsDigest: "c".repeat(64),
+    });
     const service = createPluginScheduleService({
       store,
       stateFile: join(workdir, "plugin-schedules-state.json"),
@@ -96,6 +103,7 @@ describe("PluginSchedulesService (v2)", () => {
       },
       resolveTaskRisks: options?.resolveTaskRisks,
       isPluginRunnable: options?.isPluginRunnable,
+      resolvePluginGrantIdentity: defaultPluginIdentity,
     });
 
     const engine = new SchedulerEngine({
@@ -1646,6 +1654,7 @@ describe("PluginSchedulesService (v2)", () => {
           expect(() =>
             service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
               workspaceCanonicalPath: "E:/Workspaces/App",
+              workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
               grantId: "grant-upgrade",
               grantGeneration: 1,
             }),
@@ -1667,6 +1676,13 @@ describe("PluginSchedulesService (v2)", () => {
           stateFile: join(workdir, "plugin-schedules-state.json"),
           now: () => currentNow,
           id: () => `svc2-${idCounter++}`,
+          resolvePluginGrantIdentity: (pluginId) => ({
+            pluginId,
+            installationId: `install-${pluginId}`,
+            pluginVersion: "1.0.0",
+            authorizationRevision: 1,
+            grantedPermissionsDigest: "c".repeat(64),
+          }),
         });
 
         // No duplicate rows and no half-enabled workspace-auto task after restart recovery.
@@ -1682,6 +1698,7 @@ describe("PluginSchedulesService (v2)", () => {
         // Retrying workspace-auto confirmation succeeds idempotently with 1 active row & 1 active grant.
         const record = service2.confirmWorkspaceAutoProposal(created.taskId, undefined, {
           workspaceCanonicalPath: "E:/Workspaces/App",
+          workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
           grantId: "grant-upgrade",
           grantGeneration: 1,
         });
@@ -1724,6 +1741,7 @@ describe("PluginSchedulesService (v2)", () => {
         const created = await client.propose(runSpec({ title: "Direct workspace task", schedule: { kind: "interval", minutes: 15 } }));
         service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
           workspaceCanonicalPath: "E:/Workspaces/App",
+          workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
           grantId: "grant-original",
           grantGeneration: 3,
         });
@@ -1751,6 +1769,7 @@ describe("PluginSchedulesService (v2)", () => {
           expect(() =>
             service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
               workspaceCanonicalPath: "E:/Workspaces/App",
+              workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
               grantId: "grant-update",
               grantGeneration: 4,
             }),
@@ -1771,6 +1790,13 @@ describe("PluginSchedulesService (v2)", () => {
           stateFile: join(workdir, "plugin-schedules-state.json"),
           now: () => currentNow,
           id: () => `svc2-${idCounter++}`,
+          resolvePluginGrantIdentity: (pluginId) => ({
+            pluginId,
+            installationId: `install-${pluginId}`,
+            pluginVersion: "1.0.0",
+            authorizationRevision: 1,
+            grantedPermissionsDigest: "c".repeat(64),
+          }),
         });
 
         // The original task and its grant survive; step 1 only paused scheduling until re-confirmation.
@@ -1788,6 +1814,7 @@ describe("PluginSchedulesService (v2)", () => {
         // A retried confirmation succeeds and replaces the row atomically with the new grant.
         const record = service2.confirmWorkspaceAutoProposal(created.taskId, undefined, {
           workspaceCanonicalPath: "E:/Workspaces/App",
+          workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
           grantId: "grant-update",
           grantGeneration: 4,
         });
@@ -1804,7 +1831,7 @@ describe("PluginSchedulesService (v2)", () => {
     );
 
     describe("recovery of an interrupted workspace-auto update across restarts", () => {
-      const capability = { workspaceCanonicalPath: "E:/Workspaces/App", grantId: "grant-update", grantGeneration: 4 };
+      const capability = { workspaceCanonicalPath: "E:/Workspaces/App", workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) }, grantId: "grant-update", grantGeneration: 4 };
       const OLD_PAYLOAD = { note: "old" };
       const NEW_PAYLOAD = { note: "new" };
 
@@ -1829,6 +1856,13 @@ describe("PluginSchedulesService (v2)", () => {
           stateFile: join(workdir, "plugin-schedules-state.json"),
           now: () => currentNow,
           id: () => `svc-${idCounter++}`,
+          resolvePluginGrantIdentity: (pluginId) => ({
+            pluginId,
+            installationId: `install-${pluginId}`,
+            pluginVersion: "1.0.0",
+            authorizationRevision: 1,
+            grantedPermissionsDigest: "c".repeat(64),
+          }),
         });
         return { store: reopened, service: reopenedService };
       }
@@ -1843,6 +1877,7 @@ describe("PluginSchedulesService (v2)", () => {
         });
         service.confirmWorkspaceAutoProposal(created.taskId, undefined, {
           workspaceCanonicalPath: "E:/Workspaces/App",
+          workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
           grantId: "grant-original",
           grantGeneration: 3,
         });
@@ -1938,7 +1973,7 @@ describe("PluginSchedulesService (v2)", () => {
     it("starts with an unreadable grant file, keeps ordinary schedules working without admitting workspace-auto tasks, and recovers once readable", async () => {
       const { store, service } = setupHarness({ resolveTaskRisks: () => [] });
       const client = service.forPlugin(PLUGIN);
-      const capability = (grantId: string) => ({ workspaceCanonicalPath: "E:/Workspaces/App", grantId, grantGeneration: 1 });
+      const capability = (grantId: string) => ({ workspaceCanonicalPath: "E:/Workspaces/App", workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) }, grantId, grantGeneration: 1 });
       const active = await client.propose(runSpec({ title: "Active workspace task", schedule: { kind: "interval", minutes: 15 } }));
       service.confirmWorkspaceAutoProposal(active.taskId, undefined, capability("grant-active"));
       const [activeRow] = store.getWorkspaceAutoRows();
@@ -2031,6 +2066,7 @@ describe("PluginSchedulesService (v2)", () => {
       // Test-injected workspace-auto confirmation creates a non-expiring, unlimited-run row with generation.
       service.confirmWorkspaceAutoProposal(proposed.taskId, undefined, {
         workspaceCanonicalPath: "E:/Workspaces/OneShot",
+        workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
         grantId: "grant-once",
         grantGeneration: 1,
       });

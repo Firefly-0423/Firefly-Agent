@@ -8,13 +8,14 @@ import {
   isPluginTaskEffectivelyEnabled,
   taskExecutionSpec,
 } from "../../../main/features/scheduler/execution-spec";
-import type {
-  NewScheduledTaskInput,
-  ScheduledRunContext,
-  ScheduledRunResult,
-  ScheduledTask,
-  ScheduledTaskPatch,
-  WorkspaceAutoTaskRow,
+import {
+  WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION,
+  type NewScheduledTaskInput,
+  type ScheduledRunContext,
+  type ScheduledRunResult,
+  type ScheduledTask,
+  type ScheduledTaskPatch,
+  type WorkspaceAutoTaskRow,
 } from "../../../main/platform/schedule/schedule-types";
 import { validateAndConvertSchedule } from "./cron";
 import { computeProposalRevision } from "./proposal-revision";
@@ -1084,6 +1085,20 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
   ): TaskRecord {
     ensureNonEmptyId(taskId, "taskId");
     ensureNonEmptyId(capability?.workspaceCanonicalPath ?? "", "workspaceCanonicalPath");
+    const rootIdentity = capability?.workspaceRootIdentity;
+    if (
+      !rootIdentity
+      || typeof rootIdentity.deviceId !== "string"
+      || !/^[0-9a-f]{32}$/.test(rootIdentity.deviceId)
+      || typeof rootIdentity.fileId !== "string"
+      || !/^[0-9a-f]{32}$/.test(rootIdentity.fileId)
+    ) {
+      throw new PluginError("ERR_INVALID_ARGUMENT", "workspaceRootIdentity must contain 32-char lowercase hex deviceId and fileId");
+    }
+    const policyVersion = capability?.policyVersion ?? WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION;
+    if (policyVersion !== WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION) {
+      throw new PluginError("ERR_INVALID_ARGUMENT", `Unsupported workspace containment policyVersion "${policyVersion}"`);
+    }
     if (
       typeof store.stageWorkspaceAutoTask !== "function"
       || typeof store.activateWorkspaceAutoTask !== "function"
@@ -1129,6 +1144,41 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     const executionGeneration = existingStaged?.task.executionGeneration ?? priorPendingTx?.executionGeneration ?? nextId();
     const storeTaskId = existingStaged?.task.id ?? existingTask?.id ?? `wa-${proposal.taskId}-${executionGeneration}`;
 
+    const pluginIdentity = options.resolvePluginGrantIdentity
+      ? options.resolvePluginGrantIdentity(proposal.pluginId)
+      : capability.pluginIdentity;
+    if (
+      !pluginIdentity
+      || pluginIdentity.pluginId !== proposal.pluginId
+      || typeof pluginIdentity.installationId !== "string"
+      || pluginIdentity.installationId.trim().length === 0
+      || typeof pluginIdentity.grantedPermissionsDigest !== "string"
+      || !/^[0-9a-f]{64}$/.test(pluginIdentity.grantedPermissionsDigest)
+    ) {
+      throw new PluginError(
+        "ERR_UNAVAILABLE",
+        `Plugin "${proposal.pluginId}" is not installed, enabled, or granted schedules permission`,
+      );
+    }
+
+    const existingWaRow = store.findWorkspaceAutoByTaskId?.(storeTaskId);
+    const baselineRow = existingWaRow?.staged ? existingWaRow.previousRow : existingWaRow;
+    const previousGeneration = baselineRow?.grant.generation ?? 0;
+    const nextGrantGeneration = capability.grantGeneration ?? (previousGeneration + 1);
+    if (!Number.isInteger(nextGrantGeneration) || nextGrantGeneration <= previousGeneration) {
+      throw new PluginError(
+        "ERR_INVALID_ARGUMENT",
+        `Re-confirmation must issue a grant generation higher than ${previousGeneration}`,
+      );
+    }
+    const nextGrantId = capability.grantId ?? `grant-${nextId()}`;
+    if (baselineRow && nextGrantId === baselineRow.grant.grantId) {
+      throw new PluginError(
+        "ERR_INVALID_ARGUMENT",
+        `Re-confirmation must issue a new grantId instead of reusing "${baselineRow.grant.grantId}"`,
+      );
+    }
+
     // Step 1: disable old row first (no-op if creating or already disabled).
     if (existingTask && (existingTask.pluginUserEnabled || existingTask.nextFireAt !== null)) {
       store.updateTask(existingTask.id, { pluginUserEnabled: false, nextFireAt: null });
@@ -1154,13 +1204,21 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
         executionGeneration,
       },
       grant: {
-        grantId: capability.grantId ?? `grant-${nextId()}`,
-        generation: capability.grantGeneration ?? 1,
+        grantId: nextGrantId,
+        generation: nextGrantGeneration,
         issuedAt: timestamp,
         tier: "workspace-auto",
         state: "paused_for_review",
         workspaceCanonicalPath: capability.workspaceCanonicalPath,
+        workspaceRootIdentity: {
+          deviceId: rootIdentity.deviceId,
+          fileId: rootIdentity.fileId,
+        },
+        policyVersion,
         reviewedExecutionFingerprint,
+        pluginId: pluginIdentity.pluginId,
+        pluginInstallationId: pluginIdentity.installationId,
+        grantedPermissionsDigest: pluginIdentity.grantedPermissionsDigest,
       },
       staged: true,
       transactionId,
@@ -1300,6 +1358,64 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     const authoritative = store.getTasks().find((entry) => entry.id === task.id);
     if (!authoritative || authoritative.ownerPluginId !== task.ownerPluginId) {
       return recordAdmissionSkip("task not found");
+    }
+
+    // Re-verify workspace-auto grant state and live plugin installation/permission identity on every admission gate.
+    const workspaceAutoRow = store.findWorkspaceAutoByTaskId?.(authoritative.id);
+    if (workspaceAutoRow && !workspaceAutoRow.staged) {
+      const grant = workspaceAutoRow.grant;
+      const recordGrantInvalidated = (): ScheduledRunResult => {
+        const historyId = `skip-${nextId()}`;
+        store.recordHistory({
+          id: historyId,
+          taskId: authoritative.id,
+          taskTitle: authoritative.title,
+          firedAt: appointment.toISOString(),
+          status: "skipped",
+          reason: "unattended_grant_invalidated",
+          effectiveToolIds: [],
+          grantId: grant.grantId,
+          grantGeneration: grant.generation,
+        });
+        return { ok: false, error: "unattended_grant_invalidated", historyId, effectiveToolIds: [] };
+      };
+      if (grant.state !== "active") {
+        return recordGrantInvalidated();
+      }
+      const hasValidWorkspaceBinding =
+        typeof grant.workspaceRootIdentity?.deviceId === "string"
+        && /^[0-9a-f]{32}$/.test(grant.workspaceRootIdentity.deviceId)
+        && typeof grant.workspaceRootIdentity?.fileId === "string"
+        && /^[0-9a-f]{32}$/.test(grant.workspaceRootIdentity.fileId)
+        && grant.policyVersion === WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION;
+      const hasBoundIdentity =
+        hasValidWorkspaceBinding
+        && typeof grant.pluginId === "string"
+        && grant.pluginId === authoritative.ownerPluginId
+        && typeof grant.pluginInstallationId === "string"
+        && grant.pluginInstallationId.trim().length > 0
+        && typeof grant.grantedPermissionsDigest === "string"
+        && /^[0-9a-f]{64}$/.test(grant.grantedPermissionsDigest);
+      const liveIdentity = options.resolvePluginGrantIdentity
+        ? options.resolvePluginGrantIdentity(authoritative.ownerPluginId)
+        : undefined;
+      const identityMatches = hasBoundIdentity && (
+        !options.resolvePluginGrantIdentity
+        || (
+          liveIdentity !== undefined
+          && liveIdentity.pluginId === grant.pluginId
+          && liveIdentity.installationId === grant.pluginInstallationId
+          && liveIdentity.grantedPermissionsDigest === grant.grantedPermissionsDigest
+        )
+      );
+      if (!identityMatches) {
+        try {
+          store.invalidateWorkspaceAutoGrant?.(authoritative.id);
+        } catch {
+          // Best-effort persistence on admission; refusal holds even if the grant file cannot be written.
+        }
+        return recordGrantInvalidated();
+      }
     }
 
     if (options.isPluginRunnable && !options.isPluginRunnable(authoritative.ownerPluginId)) {
@@ -1546,6 +1662,68 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     return cloneValue(record);
   }
 
+  function invalidateWorkspaceAutoGrants(pluginId: string): number {
+    const ownerPluginId = ensureNonEmptyId(pluginId, "pluginId");
+    if (typeof store.invalidateWorkspaceAutoGrantsByOwner !== "function") {
+      return 0;
+    }
+    const invalidated = store.invalidateWorkspaceAutoGrantsByOwner(ownerPluginId);
+    if (invalidated.length > 0) {
+      refreshEngine();
+      options.onStateChanged?.();
+    }
+    return invalidated.length;
+  }
+
+  function reconcileWorkspaceAutoGrants(pluginId: string): number {
+    const ownerPluginId = ensureNonEmptyId(pluginId, "pluginId");
+    if (
+      typeof store.getWorkspaceAutoRows !== "function"
+      || typeof store.invalidateWorkspaceAutoGrant !== "function"
+    ) {
+      return 0;
+    }
+    let rows: WorkspaceAutoTaskRow[];
+    try {
+      rows = store.getWorkspaceAutoRows();
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === "WORKSPACE_AUTO_STORE_UNAVAILABLE") {
+        return 0;
+      }
+      throw cause;
+    }
+    const liveIdentity = options.resolvePluginGrantIdentity?.(ownerPluginId);
+    let invalidatedCount = 0;
+    for (const row of rows) {
+      if (row.staged || row.task.ownerPluginId !== ownerPluginId) continue;
+      if (row.grant.state !== "active" && row.task.pluginUserEnabled === false && row.task.nextFireAt === null) {
+        continue;
+      }
+      const matches = Boolean(
+        liveIdentity
+        && row.grant.state === "active"
+        && typeof row.grant.workspaceRootIdentity?.deviceId === "string"
+        && /^[0-9a-f]{32}$/.test(row.grant.workspaceRootIdentity.deviceId)
+        && typeof row.grant.workspaceRootIdentity?.fileId === "string"
+        && /^[0-9a-f]{32}$/.test(row.grant.workspaceRootIdentity.fileId)
+        && row.grant.policyVersion === WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION
+        && row.grant.pluginId === ownerPluginId
+        && row.grant.pluginId === liveIdentity.pluginId
+        && row.grant.pluginInstallationId === liveIdentity.installationId
+        && row.grant.grantedPermissionsDigest === liveIdentity.grantedPermissionsDigest,
+      );
+      if (!matches) {
+        store.invalidateWorkspaceAutoGrant(row.task.id);
+        invalidatedCount += 1;
+      }
+    }
+    if (invalidatedCount > 0) {
+      refreshEngine();
+      options.onStateChanged?.();
+    }
+    return invalidatedCount;
+  }
+
   function uninstallPlugin(pluginId: string): {
     removedTasks: number;
     removedProposals: number;
@@ -1704,6 +1882,8 @@ export function createPluginScheduleService(options: PluginScheduleServiceOption
     getRunApproval,
     approveRun,
     rejectRun,
+    invalidateWorkspaceAutoGrants,
+    reconcileWorkspaceAutoGrants,
     uninstallPlugin,
   };
 }

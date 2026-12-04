@@ -6,7 +6,7 @@ import { toolRegistry } from "../../../tooling/registry/tool-registry";
 import { checkPermission, getCurrentLevel, type ToolRiskLevel } from "../../../platform/permission/permission";
 import { policyForTool } from "../../../platform/permission/permission-policy";
 import { isPlanReadOnly } from "../../tools/plan-mode";
-import { contextRefRegistry, extractLastUserQuery, type ToolContext } from "../../../tooling/registry/tool-context";
+import { contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
 import type { AgentLoopInput } from "../../loop/index";
 import { getTaskSessionStore } from "../../tasks/task-session-store";
 import { createAgentExecutor } from "../persistent-agent-runtime";
@@ -81,14 +81,46 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const signal = AbortSignal.any([input.signal, owner.signal]);
   const quiesceExecution = () => owner.abort();
   const { threadId, runId, systemPrompt, vendorConfig, tools } = prepared;
+  const strictPermit = options.workspaceAutoPermit;
+  const strictPolicy: StrictWorkspacePolicy | undefined = strictPermit ? Object.freeze({
+    taskId: strictPermit.taskId,
+    runId: strictPermit.runId,
+    grantId: strictPermit.grantId,
+    grantGeneration: strictPermit.grantGeneration,
+    rootPath: strictPermit.workspaceCanonicalPath,
+    rootIdentity: Object.freeze({ ...strictPermit.workspaceRootIdentity }),
+    policyVersion: strictPermit.policyVersion,
+    allowedToolIds: new Set(strictPermit.tools.map(t => t.id).filter(id => STRICT_WORKSPACE_AUTO_TOOL_IDS.has(id))),
+    allowReplay: false as const,
+    isGrantActive: strictPermit.isGrantActive,
+  }) : undefined;
   // 会话权限由可信设置捕获一次；随后全局档位只能进一步限制，不能扩大该快照。
-  const fileAccessLevel = options.permissionMode === "allow_all" ? "full" : getCurrentLevel();
+  const fileAccessLevel = !strictPolicy && options.permissionMode === "allow_all" ? "full" : getCurrentLevel();
+  const evaluateStrictToolPermission = (toolId: string): boolean => {
+    if (!strictPolicy || !strictPermit) return false;
+    if (!strictPolicy.allowedToolIds.has(toolId)) return false;
+    const tool = strictPermit.tools.find(candidate => candidate.id === toolId);
+    if (!tool) return false;
+    const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
+    const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
+    if (isPlanReadOnly(threadId) && (risk === "shell" || policyForTool("read-only", policyTarget) !== "allow")) {
+      logger.info(LogTag.Runtime, `plan: read-only enforcement blocked strict tool=${toolId} risk=${risk}`);
+      return false;
+    }
+    if (policyForTool(fileAccessLevel, policyTarget) === "deny" || policyForTool(getCurrentLevel(), policyTarget) === "deny") {
+      return false;
+    }
+    return strictPolicy.isGrantActive();
+  };
   const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
     toolId: string,
     args: Record<string, unknown>,
     invocationSignal?: AbortSignal,
     origin?: ApprovalOrigin,
   ): Promise<boolean> => {
+    if (strictPolicy) {
+      return evaluateStrictToolPermission(toolId);
+    }
     const tool = tools.find(candidate => candidate.id === toolId) ?? toolRegistry.getById(toolId);
     if (!tool) return false;
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
@@ -134,6 +166,9 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const executionCoordinator = options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
   const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, _args, approvalRequired) => {
+    if (strictPolicy) {
+      return evaluateStrictToolPermission(toolId);
+    }
     const tool = tools.find(candidate => candidate.id === toolId) ?? toolRegistry.getById(toolId);
     if (!tool) return false;
     const risk = tool.risk ?? "safe";
@@ -146,9 +181,10 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const conversationId = options.conversationId ?? "default";
   const toolContext: ToolContext = {
     userQuery: extractLastUserQuery(options.messages), conversationId, runId, caller: "firefly", contextRefs: contextRefRegistry,
-    signal, resolvedWorkspaceRoot: options.resolvedWorkspaceRoot, mode: options.conversationMode,
-    workReadScopes: options.workReadScopes, allowedSkillIds: options.capabilities?.skillIds,
-    permissionMode: options.permissionMode, fileAccessLevel, revalidateToolPermission,
+    signal, resolvedWorkspaceRoot: strictPolicy ? strictPolicy.rootPath : options.resolvedWorkspaceRoot, mode: options.conversationMode,
+    workReadScopes: strictPolicy ? undefined : options.workReadScopes, allowedSkillIds: strictPolicy ? undefined : options.capabilities?.skillIds,
+    permissionMode: strictPolicy ? "normal" : options.permissionMode, fileAccessLevel, revalidateToolPermission,
+    ...(strictPolicy ? { strictWorkspacePolicy: strictPolicy } : {}),
     ...(executionCoordinator ? { execution: { coordinator: executionCoordinator, scope: {
       workspaceId: executionCoordinator.workspaceId, parentRunId: runId, groupId: runId,
       agentId: "main", childRunId: runId, toolCallId: runId,
@@ -156,8 +192,8 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   };
   const toolOutputStore = new FileToolOutputStore(app.getPath("userData"));
   // 只有 work/code 模式允许派生任务；chat 模式不创建 TaskSession，避免出现不可见的后台执行。
-  const profiles = createSpecialistProfiles(options.conversationMode ?? "chat", tools, options.capabilities?.skills ?? []);
-  const agentExecutor = options.allowDelegation !== false && (options.conversationMode === "work" || options.conversationMode === "code")
+  const profiles = strictPolicy ? [] : createSpecialistProfiles(options.conversationMode ?? "chat", tools, options.capabilities?.skills ?? []);
+  const agentExecutor = !strictPolicy && options.allowDelegation !== false && (options.conversationMode === "work" || options.conversationMode === "code")
     ? createAgentExecutor({
       profiles,
       modelSettings: loadModelSettings(),

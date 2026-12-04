@@ -91,6 +91,8 @@
     "newTabSites": "推荐",
     "newTabTitle": "新标签页",
     "newTabTools": "工具",
+    "pausedByUser": "你已接管页面，流萤已暂停。恢复后需要重新观察页面。",
+    "resumeAgent": "恢复代理",
     "observeRequired": "页面此前处于后台或尺寸已变化，流萤需要切回当前页面重新观察后才能继续操作。",
     "open": "打开浏览器",
     "permission": "浏览器授权",

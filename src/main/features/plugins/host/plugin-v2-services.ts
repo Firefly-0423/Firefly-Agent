@@ -15,6 +15,8 @@ import type { LlmClient } from "../../../agent/services/llm/llm-client";
 import { FireflyAgent } from "../../../agent/runtime/firefly-agent";
 import type { BuildOptionsFn } from "../../../agent/runtime/run-input-types";
 import { cancelPendingApprovalsForRun } from "../../../platform/permission/permission";
+import type { PluginGrantIdentity } from "../../../platform/schedule/schedule-types";
+import { computeGrantedPermissionsDigest } from "../../scheduler/execution-spec";
 import { createPluginTaskRiskResolver } from "./plugin-task-risks";
 import type { ToolRegistry } from "../../../tooling/registry/tool-registry";
 import type { ChatSession, ChatSessionMeta, ConversationMode } from "../../../../shared/chat-types";
@@ -113,6 +115,8 @@ export interface PluginV2HostDependencies {
   onScheduleStateChanged?: () => void;
   /** Runs the `run` action of a plugin task (the agent runner). */
   runAgentTask?: PluginScheduleServiceOptions["runAgentTask"];
+  /** Optional Step-8 hook awaited during plugin lifecycle fencing after grant invalidation. */
+  fenceWorkspaceAutoRuns?: (pluginId: string) => Promise<void> | void;
   runtimeEntry?: string;
   toolRegistry?: ToolRegistry;
   safeStorage?: SafeStorageLike | null;
@@ -404,11 +408,34 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     }
   };
 
+  const resolvePluginGrantIdentity = (pluginId: string): PluginGrantIdentity | undefined => {
+    const stored = stateStore.get(pluginId);
+    if (!stored || !stored.enabled || !stored.installationId) return undefined;
+    if (!stored.grantedPermissions.includes("schedules")) return undefined;
+    return {
+      pluginId: stored.manifest.id,
+      installationId: stored.installationId,
+      pluginVersion: stored.version,
+      authorizationRevision: stored.revision,
+      grantedPermissionsDigest: computeGrantedPermissionsDigest({
+        pluginId: stored.manifest.id,
+        pluginVersion: stored.version,
+        authorizationRevision: stored.revision,
+        grantedPermissions: stored.grantedPermissions,
+      }),
+    };
+  };
+
   const unsubState = stateStore.onChange((pluginId) => {
     notifyAccessFor(pluginId);
     uiService.notifyAccessChanged(pluginId);
     if (!stateStore.isEnabled(pluginId) || !stateStore.hasPermission(pluginId, "ui.windows")) {
       uiService.closePluginWindows(pluginId);
+    }
+    try {
+      scheduleService.reconcileWorkspaceAutoGrants(pluginId);
+    } catch (err) {
+      logger.warn(LogTag.Plugins, `Failed to reconcile workspace-auto grants for ${pluginId}`, err);
     }
   });
   const unsubTarget = deps.onActiveTargetInvalidated?.(() => notifyAllContextChanged());
@@ -428,9 +455,33 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     store: deps.schedulerStore,
     stateFile: deps.scheduleStateFile ?? path.join(deps.dataRoot, "plugin-schedules-state.json"),
     resolveTaskRisks: createPluginTaskRiskResolver(deps.toolRegistry),
+    resolvePluginGrantIdentity,
     ...(deps.runAgentTask ? { runAgentTask: deps.runAgentTask } : {}),
     ...(deps.onScheduleStateChanged ? { onStateChanged: deps.onScheduleStateChanged } : {}),
   });
+
+  const invalidateWorkspaceAutoGrantsSafe = (pluginId: string): void => {
+    try {
+      scheduleService.invalidateWorkspaceAutoGrants(pluginId);
+    } catch (err) {
+      logger.warn(LogTag.Plugins, `Failed to persist workspace-auto grant invalidation for ${pluginId}`, err);
+    }
+  };
+
+  /**
+   * Fencing hook awaited before package replacement, permission change, disable, or uninstall.
+   * Step 3 (G59) persists grant invalidation; Step 8 adds active-run cancellation.
+   */
+  const fenceWorkspaceAutoRuns = async (pluginId: string): Promise<void> => {
+    invalidateWorkspaceAutoGrantsSafe(pluginId);
+    if (deps.fenceWorkspaceAutoRuns) {
+      try {
+        await deps.fenceWorkspaceAutoRuns(pluginId);
+      } catch (err) {
+        logger.warn(LogTag.Plugins, `Workspace-auto run fencing hook failed for ${pluginId}`, err);
+      }
+    }
+  };
 
   const contextService: PluginContextService = createPluginContextService();
 
@@ -995,6 +1046,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
           lastErrors.set(id, "插件进程多次异常退出，已自动停用");
         }
         if (stateStore.isEnabled(id)) {
+          void fenceWorkspaceAutoRuns(id);
           try {
             stateStore.disable(id);
           } catch {
@@ -1139,6 +1191,9 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
   async function enablePluginUnlocked(id: string, opts?: { grantedPermissions?: readonly string[] }): Promise<StoredPluginState> {
     faultedIds.delete(id);
     lastErrors.delete(id);
+    if (opts?.grantedPermissions !== undefined) {
+      await fenceWorkspaceAutoRuns(id);
+    }
     const updated = stateStore.enable(id, opts);
     startedPluginIds.add(id);
     try {
@@ -1148,6 +1203,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       faultedIds.add(id);
       lastErrors.set(id, message);
       if (stateStore.isEnabled(id)) {
+        await fenceWorkspaceAutoRuns(id);
         try {
           stateStore.disable(id);
         } catch {
@@ -1162,6 +1218,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
   }
   async function disablePluginUnlocked(id: string): Promise<StoredPluginState> {
     faultedIds.delete(id);
+    await fenceWorkspaceAutoRuns(id);
     const updated = stateStore.disable(id);
     await stopPlugin(id, "disabled");
     lastErrors.delete(id);
@@ -1177,6 +1234,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     const pluginName = existing?.manifest.name ?? pending?.name ?? id;
 
     if (existing) {
+      await fenceWorkspaceAutoRuns(id);
       await stopPlugin(id, "disabled");
       scheduleService.uninstallPlugin(id);
       await removeDirIfSafe(path.join(pluginsRoot, id), pluginsRoot);
@@ -1269,6 +1327,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     scheduleService,
     hostServices,
     uiService,
+    fenceWorkspaceAutoRuns,
     async openPluginWindow(id: string, windowId?: string): Promise<void> {
       const stored = stateStore.get(id);
       if (!stored) {
@@ -1327,6 +1386,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       return stored ? toSnapshot(stored) : undefined;
     },
     installPlugin(manifest: PluginManifestV1, installDir?: string): StoredPluginState {
+      void fenceWorkspaceAutoRuns(manifest.id);
       const stored = stateStore.install({ manifest, installDir });
       deps.onOverviewChanged?.();
       return stored;
@@ -1407,6 +1467,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         }
 
         if (!existing) {
+          await fenceWorkspaceAutoRuns(manifest.id);
           try {
             await imported.swap?.();
             stateStore.install({
@@ -1449,6 +1510,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         const wasActive = existing.enabled || hostManager.status(manifest.id) === "enabled";
 
         if (!wasActive) {
+          await fenceWorkspaceAutoRuns(manifest.id);
           try {
             await imported.swap?.();
             stateStore.install({
@@ -1487,9 +1549,10 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
           };
         }
 
-        // Upgrade while active: stop old -> activate new -> on failure transactionally roll back files + state before restarting old.
+        // Upgrade while active: fence grants -> stop old -> activate new -> on failure transactionally roll back files + state before restarting old.
         suppressingFaultSync.add(manifest.id);
         try {
+          await fenceWorkspaceAutoRuns(manifest.id);
           await stopPlugin(manifest.id, "upgrade");
           // Swap only after the old instance has stopped, so it never observes the new files.
           await imported.swap?.();
@@ -1642,11 +1705,34 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       return withPluginLock(id, () => uninstallPluginUnlocked(id, options));
     },
     grantPermission(id: string, permission: string): StoredPluginState {
+      const stored = stateStore.get(id);
+      const isDeclared = Boolean(
+        stored && (
+          (stored.manifest.permissions ?? []).includes(permission as never)
+          || (stored.manifest.tools ?? []).some((t) => t.name === permission || `tool:${t.name}` === permission)
+        ),
+      );
+      if (isDeclared) {
+        void fenceWorkspaceAutoRuns(id);
+      }
       const updated = stateStore.grantPermission(id, permission);
       deps.onOverviewChanged?.();
       return updated;
     },
     revokePermission(id: string, permission: string): StoredPluginState {
+      const stored = stateStore.get(id);
+      const isRevocable = Boolean(
+        stored && (
+          permission === "tools"
+          || (stored.manifest.permissions ?? []).includes(permission as never)
+          || (stored.manifest.tools ?? []).some((t) => t.name === permission || `tool:${t.name}` === permission)
+          || stored.grantedPermissions.includes(permission)
+          || stored.grantedPermissions.includes(`tool:${permission}`)
+        ),
+      );
+      if (isRevocable) {
+        void fenceWorkspaceAutoRuns(id);
+      }
       const updated = stateStore.revokePermission(id, permission);
       deps.onOverviewChanged?.();
       return updated;

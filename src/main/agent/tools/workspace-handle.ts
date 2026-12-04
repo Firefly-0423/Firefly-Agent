@@ -1,11 +1,13 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { app } from "electron";
-import type { ToolContext } from "../../tooling/registry/tool-context";
+import type { StrictWorkspacePolicy, ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { assertWorkspaceBoundary, workspaceRestriction } from "./workspace-boundary";
 
 const MAX_BYTES = 32 * 1024 * 1024;
+/** Largest file body one strict commit may carry; callers preflight against it. */
+export const WORKSPACE_MAX_FILE_BYTES = MAX_BYTES;
 const MAX_FRAME = MAX_BYTES * 2 + 128 * 1024;
 export interface WorkspaceIdentity { readonly deviceId: string; readonly fileId: string }
 export interface WorkspaceSnapshot {
@@ -14,7 +16,7 @@ export interface WorkspaceSnapshot {
   readonly size: number;
   readonly identity: WorkspaceIdentity | null;
   readonly canonicalPath: string | null;
-  /** Null for missing/directory/over-budget read snapshots. */
+  /** Null for missing/directory/over-budget reads and receipt metadata. */
   readonly bytes: Buffer | null;
 }
 export interface WorkspaceEntry { readonly name: string; readonly kind: "file" | "directory"; readonly size: number; readonly identity: WorkspaceIdentity }
@@ -22,31 +24,76 @@ export interface WorkspaceWriteLease {
   readonly before: WorkspaceSnapshot;
   commit(bytes: Buffer, mode: "replace" | "append"): Promise<WorkspaceSnapshot>;
 }
+export type WorkspaceBatchItemSpec =
+  | { readonly op: "add"; readonly path: string; readonly createParents: boolean }
+  | { readonly op: "update"; readonly path: string }
+  | { readonly op: "delete"; readonly path: string }
+  | { readonly op: "move"; readonly path: string; readonly destinationPath: string; readonly createParents: boolean };
+export interface WorkspacePreparedBatchItem {
+  readonly index: number;
+  readonly op: "add" | "update" | "delete" | "move";
+  readonly before: WorkspaceSnapshot;
+  readonly destinationCanonicalPath: string | null;
+}
+export interface WorkspaceBatchItemReceipt {
+  readonly index: number;
+  readonly op: "add" | "update" | "delete" | "move";
+  readonly status: "committed" | "not-applied" | "unknown";
+  readonly before: WorkspaceSnapshot;
+  readonly after: WorkspaceSnapshot | null;
+  readonly error: { readonly code: string; readonly reason: string } | null;
+}
+export interface WorkspaceBatchLease {
+  readonly items: readonly WorkspacePreparedBatchItem[];
+  commitItem(index: number, bytes: Buffer | null): Promise<WorkspaceBatchItemReceipt>;
+}
 export type WorkspaceErrorReason = "reparse-point" | "hard-link" | "outside-root" | "sharing-violation" | "missing" | "io"
-  | "invalid-path" | "unsupported-filesystem" | "unsupported-platform" | "budget" | "protocol" | "timeout" | "aborted";
+  | "invalid-path" | "unsupported-filesystem" | "unsupported-platform" | "budget" | "protocol" | "timeout" | "aborted"
+  | "root-missing" | "root-identity-mismatch" | "already-exists" | "batch-overlap" | "grant-revoked";
 /** An unknown effect means a commit may have written bytes. It must not be retried as a clean failure. */
 export class WorkspaceError extends ToolExecutionError {
   constructor(readonly reason: WorkspaceErrorReason, uncertain = false, code = "E_WORKSPACE_BOUNDARY") {
     super(uncertain ? "E_WORKSPACE_UNKNOWN_EFFECTS" : code,
-      uncertain ? "工作区写入结果未知，可能已写入部分内容" : reason === "sharing-violation" ? "工作区文件正被占用" : "无法通过工作区句柄安全访问目标",
+      uncertain ? "工作区写入结果未知，可能已写入部分内容"
+        : reason === "sharing-violation" ? "工作区文件正被占用"
+        : reason === "grant-revoked" ? "工作区自动审批授权已撤销或失效"
+        : reason === "root-missing" ? "授权工作区根目录不存在"
+        : reason === "root-identity-mismatch" ? "授权工作区根目录身份不匹配"
+        : reason === "batch-overlap" ? "补丁包含重叠或重复目标操作"
+        : reason === "already-exists" ? "目标文件已存在，拒绝覆盖"
+        : "无法通过工作区句柄安全访问目标",
       uncertain ? "partial_failure" : reason === "sharing-violation" ? "transient" : "permission_denied", false, uncertain ? "unknown" : "not_applied");
   }
 }
 function boundary(uncertain = false, reason: WorkspaceErrorReason = "protocol"): WorkspaceError {
   return new WorkspaceError(reason, uncertain);
 }
+const NATIVE_ERROR_REASONS = new Set<string>([
+  "reparse-point", "hard-link", "outside-root", "sharing-violation", "missing", "io",
+  "invalid-path", "unsupported-filesystem", "unsupported-platform", "budget", "protocol",
+  "root-missing", "root-identity-mismatch", "already-exists", "batch-overlap",
+]);
+const NATIVE_ERROR_CODES: Record<string, string> = {
+  "workspace-boundary": "E_WORKSPACE_BOUNDARY",
+  "workspace-busy": "E_WORKSPACE_BUSY",
+  "workspace-io": "E_WORKSPACE_IO",
+  "workspace-missing": "E_WORKSPACE_MISSING",
+  "workspace-budget": "E_WORKSPACE_BUDGET",
+  "workspace-unsupported-platform": "E_WORKSPACE_BOUNDARY",
+  "workspace-protocol": "E_WORKSPACE_BOUNDARY",
+  "workspace-cli": "E_WORKSPACE_BOUNDARY",
+  "workspace-input": "E_WORKSPACE_IO",
+  "workspace-output": "E_WORKSPACE_IO",
+  "workspace-parent": "E_WORKSPACE_IO",
+  "workspace-root-missing": "E_WORKSPACE_ROOT_MISSING",
+  "workspace-root-mismatch": "E_WORKSPACE_ROOT_MISMATCH",
+  "workspace-conflict": "E_WORKSPACE_CONFLICT",
+};
 function nativeError(value: unknown, uncertain: boolean): WorkspaceError {
   const v = fields(value, ["type", "version", "code", "reason"]);
-  const reasons = ["reparse-point", "hard-link", "outside-root", "sharing-violation", "missing", "io", "invalid-path", "unsupported-filesystem", "unsupported-platform", "budget", "protocol"];
-  const codes: Record<string, string> = {
-    "workspace-boundary": "E_WORKSPACE_BOUNDARY", "workspace-busy": "E_WORKSPACE_BUSY", "workspace-io": "E_WORKSPACE_IO",
-    "workspace-missing": "E_WORKSPACE_MISSING", "workspace-budget": "E_WORKSPACE_BUDGET", "workspace-unsupported-platform": "E_WORKSPACE_BOUNDARY",
-    "workspace-protocol": "E_WORKSPACE_BOUNDARY", "workspace-cli": "E_WORKSPACE_BOUNDARY", "workspace-input": "E_WORKSPACE_IO",
-    "workspace-output": "E_WORKSPACE_IO", "workspace-parent": "E_WORKSPACE_IO",
-  };
-  if (typeof v.code !== "string" || !Object.hasOwn(codes, v.code) || typeof v.reason !== "string" || !reasons.includes(v.reason)
+  if (typeof v.code !== "string" || !Object.hasOwn(NATIVE_ERROR_CODES, v.code) || typeof v.reason !== "string" || !NATIVE_ERROR_REASONS.has(v.reason)
     || (v.code === "workspace-busy") !== (v.reason === "sharing-violation")) throw boundary(uncertain);
-  return new WorkspaceError(v.reason as WorkspaceErrorReason, uncertain, codes[v.code]);
+  return new WorkspaceError(v.reason as WorkspaceErrorReason, uncertain, NATIVE_ERROR_CODES[v.code]);
 }
 function fields(value: unknown, names: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw boundary();
@@ -100,8 +147,57 @@ export function workspaceHelperPath(application: { isPackaged: boolean; getAppPa
     : path.join(application.getAppPath(), "native", "target", "release", "firefly-workspace.exe");
 }
 
+const BATCH_OPS = new Set(["add", "update", "delete", "move"]);
+const BATCH_STATUSES = new Set(["committed", "not-applied", "unknown"]);
+
+function preparedBatchItem(value: unknown, expectedIndex: number): WorkspacePreparedBatchItem {
+  const v = fields(value, ["index", "op", "before", "destinationCanonicalPath"]);
+  if (v.index !== expectedIndex || typeof v.op !== "string" || !BATCH_OPS.has(v.op)) throw boundary();
+  const before = snapshot(v.before, -1);
+  if (before.kind === "directory") throw boundary();
+  const destinationCanonicalPath = v.destinationCanonicalPath === null
+    ? null
+    : typeof v.destinationCanonicalPath === "string"
+      ? localPath(v.destinationCanonicalPath)
+      : (() => { throw boundary(); })();
+  return Object.freeze({
+    index: expectedIndex,
+    op: v.op as WorkspacePreparedBatchItem["op"],
+    before,
+    destinationCanonicalPath,
+  });
+}
+
+function batchItemReceipt(value: unknown, expectedIndex: number, expectedOp: WorkspacePreparedBatchItem["op"]): WorkspaceBatchItemReceipt {
+  const v = fields(value, ["type", "version", "index", "op", "status", "before", "after", "error"]);
+  if (v.index !== expectedIndex || v.op !== expectedOp || typeof v.status !== "string" || !BATCH_STATUSES.has(v.status)) {
+    throw boundary(true);
+  }
+  const before = snapshot(v.before, -1);
+  const after = v.after === null ? null : snapshot(v.after, -1);
+  let error: { readonly code: string; readonly reason: string } | null = null;
+  if (v.error !== null) {
+    const e = fields(v.error, ["code", "reason"]);
+    if (typeof e.code !== "string" || !Object.hasOwn(NATIVE_ERROR_CODES, e.code)
+      || typeof e.reason !== "string" || !NATIVE_ERROR_REASONS.has(e.reason)) {
+      throw boundary(true);
+    }
+    error = Object.freeze({ code: NATIVE_ERROR_CODES[e.code], reason: e.reason });
+  }
+  if (v.status === "committed" && (after === null || error !== null)) throw boundary(true);
+  if (v.status !== "committed" && error === null) throw boundary(true);
+  return Object.freeze({
+    index: expectedIndex,
+    op: expectedOp,
+    status: v.status as WorkspaceBatchItemReceipt["status"],
+    before,
+    after,
+    error,
+  });
+}
+
 interface Session {
-  request(command: object, type: "snapshot" | "entries"): Promise<Record<string, unknown>>;
+  request(command: object, type: "snapshot" | "entries" | "batch-prepared" | "batch-item-before" | "batch-item-receipt"): Promise<Record<string, unknown>>;
   release(): Promise<void>;
 }
 /** Main-only dependency injection, used by mock-process tests. Production exports use fixed defaults. */
@@ -116,27 +212,55 @@ export function createWorkspaceHandleBridge(options: {
   const timeoutMs = options.timeoutMs ?? 30000;
   const support = Object.freeze(platform === "win32" ? { supported: true as const, code: "workspace-handles" as const }
     : { supported: false as const, code: "workspace-unsupported-platform" as const });
+  function validateStrictPolicy(strict: StrictWorkspacePolicy): WorkspaceIdentity {
+    if (!strict.isGrantActive()) {
+      throw new WorkspaceError("grant-revoked", false, "E_WORKSPACE_GRANT_REVOKED");
+    }
+    return identity(strict.rootIdentity);
+  }
   function scope(file: string, access: "read" | "write", context?: ToolContext) {
+    const strict = context?.strictWorkspacePolicy;
     const root = workspaceRestriction(access, context, platform);
+    if (strict) {
+      if (!support.supported) throw boundary(false, "unsupported-platform");
+      if (!root) throw boundary(false, "root-missing");
+      const rootIdentity = validateStrictPolicy(strict);
+      return { ...target(root, file), strict, rootIdentity };
+    }
     if (!root || !support.supported) {
       // Explicit non-Windows fallback: preserves the legacy guard AND its known race.
       assertWorkspaceBoundary(file, access, context);
       return undefined;
     }
-    return target(root, file);
+    return { ...target(root, file), strict: undefined, rootIdentity: undefined };
   }
-  async function session(root: string, context?: ToolContext): Promise<Session> {
+  function scopeStrictRoot(access: "read" | "write", context?: ToolContext) {
+    const strict = context?.strictWorkspacePolicy;
+    if (!strict) return undefined;
+    const root = workspaceRestriction(access, context, platform);
+    if (!support.supported) throw boundary(false, "unsupported-platform");
+    if (!root) throw boundary(false, "root-missing");
+    const rootIdentity = validateStrictPolicy(strict);
+    return { root: localPath(root), strict, rootIdentity };
+  }
+  async function session(root: string, context?: ToolContext, strict?: StrictWorkspacePolicy): Promise<Session> {
     if (context?.signal?.aborted) throw boundary(false, "aborted");
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw boundary();
+    const expectedVersion = strict ? 2 : 1;
+    const expectedIdentity = strict ? validateStrictPolicy(strict) : undefined;
     let child: ChildProcessWithoutNullStreams;
     try {
       const binary = (options.resolveBinary ?? (() => workspaceHelperPath(app, process.resourcesPath)))();
-      child = spawn(binary, ["--root", root, "--parent-pid", String(process.pid), "--deadline-ms", String(timeoutMs)], {
+      const args = ["--root", root, "--parent-pid", String(process.pid), "--deadline-ms", String(timeoutMs)];
+      if (strict && expectedIdentity) {
+        args.push("--strict", "--expected-device-id", expectedIdentity.deviceId, "--expected-file-id", expectedIdentity.fileId);
+      }
+      child = spawn(binary, args, {
         shell: false, windowsHide: true, cwd: path.dirname(binary), stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) { throw boundary(false, (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "io"); }
     let pending: { type: string; resolve(v: Record<string, unknown>): void; reject(error: unknown): void } | undefined;
-    let failure: WorkspaceError | undefined, fragments: Buffer[] = [], buffered = 0, closed = false, releasing = false, uncertain = false;
+    let failure: WorkspaceError | undefined, fragments: Buffer[] = [], buffered = 0, closed = false, releasing = false, uncertain = false, committedEffects = false;
     let resolveExit!: () => void;
     const exited = new Promise<void>(resolve => { resolveExit = resolve; });
     const fail = (error = boundary(uncertain)) => {
@@ -156,10 +280,14 @@ export function createWorkspaceHandleBridge(options: {
     };
     const send = (command: object) => {
       if (failure || closed || context?.signal?.aborted) throw failure ?? boundary(uncertain);
+      const commandType = (command as { type?: string }).type;
+      if (strict && commandType !== "release" && !strict.isGrantActive()) {
+        throw new WorkspaceError("grant-revoked", false, "E_WORKSPACE_GRANT_REVOKED");
+      }
       const line = JSON.stringify(command) + "\n";
       if (Buffer.byteLength(line) > MAX_FRAME) throw boundary(uncertain);
       // Only a sent commit can have effects. An expired/aborted lease above is a clean failure.
-      if ((command as { type?: string }).type === "commit") uncertain = true;
+      if (commandType === "commit" || commandType === "commit-batch-item") uncertain = true;
       child.stdin.write(line, error => { if (error) fail(boundary(uncertain, "io")); });
     };
     // Register the waiter before any data listener can receive the ready frame.
@@ -178,12 +306,38 @@ export function createWorkspaceHandleBridge(options: {
         fragments = []; buffered = 0;
         try {
           const v = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line)) as Record<string, unknown>;
-          if (!pending || v.version !== 1) throw boundary();
+          if (!pending || v.version !== expectedVersion) throw boundary(uncertain);
           if (v.type === "error") { fail(nativeError(v, uncertain)); return; }
-          if (v.type !== pending.type) throw boundary();
-          fields(v, pending.type === "snapshot" ? ["type", "version", "snapshot"] : pending.type === "entries" ? ["type", "version", "entries"] : ["type", "version"]);
+          if (v.type !== pending.type) throw boundary(uncertain);
+          if (pending.type === "ready" && strict && expectedIdentity) {
+            fields(v, ["type", "version", "mode", "rootIdentity", "canonicalRoot"]);
+            if (v.mode !== "strict" || typeof v.canonicalRoot !== "string") throw boundary(uncertain);
+            localPath(v.canonicalRoot);
+            const reported = identity(v.rootIdentity);
+            if (reported.deviceId !== expectedIdentity.deviceId || reported.fileId !== expectedIdentity.fileId) {
+              fail(new WorkspaceError("root-identity-mismatch", false, "E_WORKSPACE_ROOT_MISMATCH"));
+              return;
+            }
+          } else {
+            const expectedFields = pending.type === "snapshot" ? ["type", "version", "snapshot"]
+              : pending.type === "entries" ? ["type", "version", "entries"]
+              : pending.type === "batch-prepared" ? ["type", "version", "items"]
+              : pending.type === "batch-item-before" ? ["type", "version", "index", "bytesHex"]
+              : pending.type === "batch-item-receipt" ? ["type", "version", "index", "op", "status", "before", "after", "error"]
+              : ["type", "version"];
+            fields(v, expectedFields);
+          }
+          // A committed receipt is a known effect: later helper failures stay uncertain, never not_applied.
+          if (pending.type === "batch-item-receipt") {
+            if (v.status === "committed") committedEffects = true;
+            if (v.status === "not-applied") uncertain = committedEffects;
+          }
           const waiter = pending; pending = undefined; waiter.resolve(v);
-        } catch { fail(); return; }
+        } catch (error) {
+          // Once a commit is on the wire, a malformed reply cannot downgrade the effect to not_applied.
+          fail(error instanceof WorkspaceError && (!uncertain || error.effectState === "unknown") ? error : boundary(uncertain, error instanceof WorkspaceError ? error.reason : "protocol"));
+          return;
+        }
         offset = end + 1;
       }
     });
@@ -202,14 +356,14 @@ export function createWorkspaceHandleBridge(options: {
         if (!closed && !failure) {
           releasing = true;
           const ack = next("released"); void ack.catch(() => undefined);
-          send({ type: "release", version: 1 }); await ack;
+          send({ type: "release", version: expectedVersion }); await ack;
         }
         if (failure && !closed) { try { child.kill(); } catch { /* Timeout below reports unconfirmed exit. */ } }
         let bound: ReturnType<typeof setTimeout> | undefined;
         try { await Promise.race([exited, new Promise<never>((_, reject) => { bound = setTimeout(() => reject(boundary(uncertain)), 1000); })]); }
         finally { if (bound) clearTimeout(bound); }
         if (failure) throw failure;
-      } catch { fail(); throw failure; }
+      } catch (error) { fail(error instanceof WorkspaceError ? error : boundary(uncertain)); throw failure; }
       finally { clean(); }
     };
     try { await ready; if (failure) throw failure; }
@@ -219,13 +373,13 @@ export function createWorkspaceHandleBridge(options: {
         const value = next(type);
         void value.catch(() => undefined);
         try { send(command); const result = await value; if (failure) throw failure; return result; }
-        catch { fail(); throw failure; }
+        catch (error) { fail(error instanceof WorkspaceError ? error : boundary(uncertain)); throw failure; }
       },
       release,
     };
   }
-  async function using<T>(root: string, context: ToolContext | undefined, run: (s: Session) => Promise<T>): Promise<T> {
-    const s = await session(root, context);
+  async function using<T>(root: string, context: ToolContext | undefined, strict: StrictWorkspacePolicy | undefined, run: (s: Session) => Promise<T>): Promise<T> {
+    const s = await session(root, context, strict);
     let failed = false;
     try { return await run(s); }
     catch (error) { failed = true; throw error; }
@@ -250,22 +404,25 @@ export function createWorkspaceHandleBridge(options: {
     async readFile(file: string, context?: ToolContext, maxBytes = MAX_BYTES, access: "read" | "write" = "read"): Promise<WorkspaceSnapshot | undefined> {
       const scoped = scope(file, access, context); if (!scoped) return undefined;
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BYTES) throw boundary();
+      const version = scoped.strict ? 2 : 1;
       return readWithRetry(context, () => {
         scope(file, access, context);
-        return using(scoped.root, context, async s => snapshot((await s.request({ type: "read", version: 1, components: scoped.components, maxBytes }, "snapshot")).snapshot, maxBytes));
+        return using(scoped.root, context, scoped.strict, async s => snapshot((await s.request({ type: "read", version, components: scoped.components, maxBytes }, "snapshot")).snapshot, maxBytes));
       });
     },
     async statEntry(file: string, context?: ToolContext, access: "read" | "write" = "read"): Promise<WorkspaceSnapshot | undefined> {
       const scoped = scope(file, access, context); if (!scoped) return undefined;
+      const version = scoped.strict ? 2 : 1;
       // stat has no bytes, even for a small file.
-      return using(scoped.root, context, async s => snapshot((await s.request({ type: "stat", version: 1, components: scoped.components }, "snapshot")).snapshot, -1));
+      return using(scoped.root, context, scoped.strict, async s => snapshot((await s.request({ type: "stat", version, components: scoped.components }, "snapshot")).snapshot, -1));
     },
     async listDirectory(file: string, context?: ToolContext): Promise<WorkspaceEntry[] | undefined> {
       const scoped = scope(file, "read", context); if (!scoped) return undefined;
+      const version = scoped.strict ? 2 : 1;
       return readWithRetry(context, () => {
         scope(file, "read", context);
-        return using(scoped.root, context, async s => {
-          const value = (await s.request({ type: "list", version: 1, components: scoped.components }, "entries")).entries;
+        return using(scoped.root, context, scoped.strict, async s => {
+          const value = (await s.request({ type: "list", version, components: scoped.components }, "entries")).entries;
           if (!Array.isArray(value) || value.length > 100000) throw boundary();
           const seen = new Set<string>();
           return value.map(entry => {
@@ -279,8 +436,9 @@ export function createWorkspaceHandleBridge(options: {
     },
     async withWrite<T>(file: string, context: ToolContext | undefined, createParents: boolean, run: (lease: WorkspaceWriteLease | undefined) => Promise<T>): Promise<T> {
       const scoped = scope(file, "write", context); if (!scoped) return run(undefined);
-      return using(scoped.root, context, async s => {
-        const before = snapshot((await s.request({ type: "prepare-write", version: 1, components: scoped.components, createParents }, "snapshot")).snapshot, MAX_BYTES, true);
+      const version = scoped.strict ? 2 : 1;
+      return using(scoped.root, context, scoped.strict, async s => {
+        const before = snapshot((await s.request({ type: "prepare-write", version, components: scoped.components, createParents }, "snapshot")).snapshot, MAX_BYTES, true);
         if (before.kind === "directory" || !before.canonicalPath) throw boundary();
         let committed = false;
         return run({ before, async commit(bytes, mode) {
@@ -288,13 +446,94 @@ export function createWorkspaceHandleBridge(options: {
           const current = scope(file, "write", context);
           if (current && current.root.toLowerCase() !== scoped.root.toLowerCase()) throw boundary();
           committed = true;
-          const result = await s.request({ type: "commit", version: 1, mode, bytesHex: bytes.toString("hex") }, "snapshot");
+          const result = await s.request({ type: "commit", version, mode, bytesHex: bytes.toString("hex") }, "snapshot");
           try {
             const after = snapshot(result.snapshot, MAX_BYTES, true);
             if (!after.exists || after.kind !== "file" || (before.identity && (after.identity?.fileId !== before.identity.fileId || after.identity?.deviceId !== before.identity.deviceId))) throw boundary(true);
             return after;
           } catch (error) { throw boundary(true, error instanceof WorkspaceError ? error.reason : "protocol"); }
         } });
+      });
+    },
+    async withPatchBatch<T>(items: readonly WorkspaceBatchItemSpec[], context: ToolContext | undefined, run: (lease: WorkspaceBatchLease | undefined) => Promise<T>): Promise<T> {
+      const scopedRoot = scopeStrictRoot("write", context);
+      if (!scopedRoot) return run(undefined);
+      if (!items.length) throw boundary(false, "invalid-path");
+      const nativeItems = items.map(item => {
+        const src = target(scopedRoot.root, item.path);
+        if (!src.components.length) throw boundary(false, "invalid-path");
+        if (item.op === "add") {
+          return { op: "add", components: src.components, createParents: item.createParents };
+        }
+        if (item.op === "update") {
+          return { op: "update", components: src.components };
+        }
+        if (item.op === "delete") {
+          return { op: "delete", components: src.components };
+        }
+        const dst = target(scopedRoot.root, item.destinationPath);
+        if (!dst.components.length) throw boundary(false, "invalid-path");
+        return { op: "move", components: src.components, destinationComponents: dst.components, createParents: item.createParents };
+      });
+      return using(scopedRoot.root, context, scopedRoot.strict, async s => {
+        const preparedFrame = await s.request({ type: "prepare-batch", version: 2, items: nativeItems }, "batch-prepared");
+        if (!Array.isArray(preparedFrame.items) || preparedFrame.items.length !== items.length) throw boundary();
+        const preparedItems = preparedFrame.items.map((raw, index) => {
+          const parsed = preparedBatchItem(raw, index);
+          if (parsed.op !== items[index].op) throw boundary();
+          return parsed;
+        });
+        for (let index = 0; index < preparedItems.length; index++) {
+          const item = preparedItems[index];
+          const frame = await s.request({ type: "read-batch-before", version: 2, index }, "batch-item-before");
+          if (frame.index !== index || item.before.size > MAX_BYTES) throw boundary();
+          const { bytes: _bytes, ...metadata } = item.before;
+          const before = snapshot({ ...metadata, bytesHex: frame.bytesHex }, MAX_BYTES, item.op !== "add");
+          preparedItems[index] = Object.freeze({ ...item, before });
+        }
+        let nextIndex = 0;
+        let sealed = false;
+        return run({
+          items: Object.freeze(preparedItems),
+          async commitItem(index, bytes) {
+            if (sealed || index !== nextIndex || index < 0 || index >= preparedItems.length) throw boundary();
+            const expected = preparedItems[index];
+            if (expected.op === "delete") {
+              if (bytes !== null) throw boundary();
+            } else {
+              if (!Buffer.isBuffer(bytes) || bytes.length > MAX_BYTES) throw boundary();
+            }
+            const currentRoot = scopeStrictRoot("write", context);
+            if (!currentRoot || currentRoot.root.toLowerCase() !== scopedRoot.root.toLowerCase()) throw boundary();
+            const sentBytes = bytes === null ? null : Buffer.from(bytes);
+            nextIndex += 1;
+            let frame: Record<string, unknown>;
+            try {
+              frame = await s.request({
+                type: "commit-batch-item",
+                version: 2,
+                index,
+                bytesHex: sentBytes === null ? null : sentBytes.toString("hex"),
+              }, "batch-item-receipt");
+            } catch (error) {
+              sealed = true;
+              if (error instanceof WorkspaceError) throw error;
+              throw boundary(true);
+            }
+            try {
+              const receipt = batchItemReceipt(frame, index, expected.op);
+              if (receipt.status !== "committed") sealed = true;
+              if (receipt.status === "committed" && sentBytes !== null) {
+                if (!receipt.after?.exists || receipt.after.kind !== "file" || receipt.after.size !== sentBytes.length) throw boundary(true);
+                return Object.freeze({ ...receipt, after: Object.freeze({ ...receipt.after, bytes: sentBytes }) });
+              }
+              return receipt;
+            } catch (error) {
+              sealed = true;
+              throw boundary(true, error instanceof WorkspaceError ? error.reason : "protocol");
+            }
+          },
+        });
       });
     },
   };
@@ -305,3 +544,4 @@ export const readWorkspaceFile = bridge.readFile;
 export const listWorkspaceDirectory = bridge.listDirectory;
 export const statWorkspaceEntry = bridge.statEntry;
 export const withWorkspaceWrite = bridge.withWrite;
+export const withWorkspacePatchBatch = bridge.withPatchBatch;

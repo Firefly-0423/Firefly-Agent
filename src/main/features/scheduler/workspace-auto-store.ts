@@ -8,6 +8,7 @@ import type {
   WorkspaceAutoGrant,
   WorkspaceAutoGrantState,
   WorkspaceAutoTaskRow,
+  WorkspaceRootIdentity,
 } from "../../platform/schedule/schedule-types";
 
 export const WORKSPACE_AUTO_STORE_VERSION = 1 as const;
@@ -36,8 +37,14 @@ const ALLOWED_GRANT_KEYS = new Set([
   "tier",
   "state",
   "workspaceCanonicalPath",
+  "workspaceRootIdentity",
+  "policyVersion",
   "reviewedExecutionFingerprint",
+  "pluginId",
+  "pluginInstallationId",
+  "grantedPermissionsDigest",
 ]);
+const ALLOWED_ROOT_IDENTITY_KEYS = new Set(["deviceId", "fileId"]);
 const ALLOWED_ROW_KEYS = new Set(["task", "grant", "staged", "transactionId", "previousRow"]);
 const ALLOWED_TASK_KEYS = new Set([
   "id",
@@ -135,6 +142,15 @@ export function decodeWorkspaceAutoGrant(raw: unknown): WorkspaceAutoGrant {
     obj.workspaceCanonicalPath,
     "grant.workspaceCanonicalPath",
   );
+  const rawRootIdentity = assertPlainObject(obj.workspaceRootIdentity, "grant.workspaceRootIdentity");
+  assertExactKeys(rawRootIdentity, ALLOWED_ROOT_IDENTITY_KEYS, new Set(), "grant.workspaceRootIdentity");
+  const deviceId = assertNonEmptyString(rawRootIdentity.deviceId, "grant.workspaceRootIdentity.deviceId");
+  const fileId = assertNonEmptyString(rawRootIdentity.fileId, "grant.workspaceRootIdentity.fileId");
+  if (!/^[0-9a-f]{32}$/.test(deviceId) || !/^[0-9a-f]{32}$/.test(fileId)) {
+    throw new Error("INVALID_WORKSPACE_AUTO_STORE: grant.workspaceRootIdentity fields must be 32-char lowercase hex");
+  }
+  const workspaceRootIdentity: WorkspaceRootIdentity = { deviceId, fileId };
+  const policyVersion = assertNonEmptyString(obj.policyVersion, "grant.policyVersion");
   const reviewedExecutionFingerprint = assertNonEmptyString(
     obj.reviewedExecutionFingerprint,
     "grant.reviewedExecutionFingerprint",
@@ -142,6 +158,20 @@ export function decodeWorkspaceAutoGrant(raw: unknown): WorkspaceAutoGrant {
   if (!/^[0-9a-f]{64}$/.test(reviewedExecutionFingerprint)) {
     throw new Error(
       "INVALID_WORKSPACE_AUTO_STORE: grant.reviewedExecutionFingerprint must be a 64-char sha256 hex digest",
+    );
+  }
+  const pluginId = assertNonEmptyString(obj.pluginId, "grant.pluginId");
+  const pluginInstallationId = assertNonEmptyString(
+    obj.pluginInstallationId,
+    "grant.pluginInstallationId",
+  );
+  const grantedPermissionsDigest = assertNonEmptyString(
+    obj.grantedPermissionsDigest,
+    "grant.grantedPermissionsDigest",
+  );
+  if (!/^[0-9a-f]{64}$/.test(grantedPermissionsDigest)) {
+    throw new Error(
+      "INVALID_WORKSPACE_AUTO_STORE: grant.grantedPermissionsDigest must be a 64-char sha256 hex digest",
     );
   }
 
@@ -152,7 +182,12 @@ export function decodeWorkspaceAutoGrant(raw: unknown): WorkspaceAutoGrant {
     tier: "workspace-auto",
     state: obj.state as WorkspaceAutoGrantState,
     workspaceCanonicalPath,
+    workspaceRootIdentity,
+    policyVersion,
     reviewedExecutionFingerprint,
+    pluginId,
+    pluginInstallationId,
+    grantedPermissionsDigest,
     ...(obj.invalidatedReason !== undefined ? { invalidatedReason: obj.invalidatedReason } : {}),
   };
 }
@@ -492,6 +527,80 @@ export function createWorkspaceAutoStore(filePath: string) {
     return cloneRow(updated);
   }
 
+  function invalidateGrantsByOwner(ownerPluginId: string, updatedAt?: string): WorkspaceAutoTaskRow[] {
+    requireReadable();
+    const invalidated: WorkspaceAutoTaskRow[] = [];
+    let changed = false;
+    const nextRows = doc.rows.map((row) => {
+      if (row.staged || row.task.ownerPluginId !== ownerPluginId) {
+        return row;
+      }
+      const needsUpdate =
+        row.grant.state !== "revoked"
+        || row.grant.invalidatedReason !== "unattended_grant_invalidated"
+        || row.task.pluginUserEnabled !== false
+        || row.task.nextFireAt !== null;
+      if (!needsUpdate) {
+        return row;
+      }
+      changed = true;
+      const nextRow: WorkspaceAutoTaskRow = {
+        ...cloneRow(row),
+        task: {
+          ...structuredClone(row.task),
+          pluginUserEnabled: false,
+          nextFireAt: null,
+          ...(updatedAt ? { updatedAt } : {}),
+        },
+        grant: {
+          ...structuredClone(row.grant),
+          state: "revoked",
+          invalidatedReason: "unattended_grant_invalidated",
+        },
+      };
+      invalidated.push(cloneRow(nextRow));
+      return nextRow;
+    });
+    if (changed) {
+      persist({ ...doc, rows: nextRows });
+    }
+    return invalidated;
+  }
+
+  function invalidateGrantByTaskId(taskId: string, updatedAt?: string): WorkspaceAutoTaskRow | undefined {
+    requireReadable();
+    const index = doc.rows.findIndex((row) => !row.staged && row.task.id === taskId);
+    if (index < 0) {
+      return undefined;
+    }
+    const row = doc.rows[index];
+    const needsUpdate =
+      row.grant.state !== "revoked"
+      || row.grant.invalidatedReason !== "unattended_grant_invalidated"
+      || row.task.pluginUserEnabled !== false
+      || row.task.nextFireAt !== null;
+    if (!needsUpdate) {
+      return cloneRow(row);
+    }
+    const nextRow: WorkspaceAutoTaskRow = {
+      ...cloneRow(row),
+      task: {
+        ...structuredClone(row.task),
+        pluginUserEnabled: false,
+        nextFireAt: null,
+        ...(updatedAt ? { updatedAt } : {}),
+      },
+      grant: {
+        ...structuredClone(row.grant),
+        state: "revoked",
+        invalidatedReason: "unattended_grant_invalidated",
+      },
+    };
+    const nextRows = [...doc.rows.slice(0, index), nextRow, ...doc.rows.slice(index + 1)];
+    persist({ ...doc, rows: nextRows });
+    return cloneRow(nextRow);
+  }
+
   function deleteRow(taskId: string): boolean {
     requireReadable();
     const nextRows = doc.rows.filter((row) => row.task.id !== taskId);
@@ -559,6 +668,8 @@ export function createWorkspaceAutoStore(filePath: string) {
     activateRow,
     rollbackStaged,
     updateRowTask,
+    invalidateGrantsByOwner,
+    invalidateGrantByTaskId,
     deleteRow,
     deleteRowsByOwner,
     reserveRun,

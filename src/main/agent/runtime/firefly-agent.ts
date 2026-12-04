@@ -74,6 +74,10 @@ export type FireflyRunOptions = {
   usagePluginId?: string;
   /** false keeps the run from delegating to partners: no agent executor and no delegate_agent tool. */
   allowDelegation?: boolean;
+  /** Restricts agent-loop built-in tools (empty set disables all built-ins). */
+  allowedBuiltinToolIds?: ReadonlySet<string>;
+  /** Main-only strict workspace-auto run permit (test-injected; production never sets this). */
+  workspaceAutoPermit?: import("../../tooling/registry/tool-context").WorkspaceAutoRunPermit;
   capabilities?: RunCapabilities;
   tools?: ToolDefinition[];
   timeoutMs: number;

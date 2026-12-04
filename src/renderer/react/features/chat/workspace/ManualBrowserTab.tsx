@@ -49,6 +49,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const [selectedResources, setSelectedResources] = useState<{ browserId: string; requestId: number; hosts: string[] }>({ browserId: "", requestId: 0, hosts: [] });
   const [scopeReloaded, setScopeReloaded] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [pausedByUser, setPausedByUser] = useState(false);
   const [agentBlockedReason, setAgentBlockedReason] = useState<"observe_required" | null>(null);
   // Which parts of the consent panel are unfolded; the scope details follow the grant until the user toggles them.
   const [unfolded, setUnfolded] = useState<{ details?: boolean; agentSites?: boolean; agentScope?: boolean }>({});
@@ -91,6 +92,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
         if (dto.closed && scope.permission?.scope.mode === "manual") {
           setPage(emptyPage(scope.sessionId, scope.workspaceId, scope.tabId));
         } else setPage({ ...dto, error: dto.error === null ? null : dto.error === "blocked_url" || dto.error === "network_unavailable" ? "blocked" : "load_failed" });
+        setPausedByUser(!dto.closed && dto.pausedByUser === true);
         setAgentBlockedReason(dto.closed ? null : dto.agentBlockedReason ?? null);
         if (dto.error === "cleanup_failed") { failCleanup(scope); return; }
         setFailure(dto.error);
@@ -98,6 +100,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       },
     };
     scopeRef.current = scope; setAvailable(false); setChecked(false); setAddress(""); setAgentSites(""); setAgentResources(""); setFailure(null); setAgentBlockedReason(null); setPermission(null); setPermissionBusy(false); setSelectedResources({ browserId: "", requestId: 0, hosts: [] }); setScopeReloaded(false);
+    setPausedByUser(false);
     setPage(emptyPage(ownerSessionId, workspaceId, tabId));
     setCommandPending(false); setClosing(false); setStateFailure(false); setStateBusy(false);
     const readPermission = (includePage = false) => {
@@ -283,7 +286,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       const reply = await scope.api.execute(input);
       if (isCurrent()) { scope.commandPending = false; setCommandPending(false); }
       if (reply.ok && reply.value) {
-        if ((scope.disposed || scope.closed) && !reply.value.closed) {
+        if (input.kind !== "resume-agent" && (scope.disposed || scope.closed) && !reply.value.closed) {
           void scope.api.execute({ kind: "close", browserId: reply.value.browserId }).catch(() => {});
         } else if (isCurrent()) scope.accept(reply.value);
       } else if (!reply.ok && isCurrent()) {
@@ -463,7 +466,15 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       belowToolbar={<>
         {chrome.belowToolbar}
         {/* Window-owned manual workspace tabs (workspaceId defined) never run executeAgent or hold run leases, so observe_required only occurs on conversation-scoped tabs. */}
-        {!workspaceId && !page.closed && agentBlockedReason === "observe_required" && <Note tone="info" role="status">{t("browserWorkspace.observeRequired")}</Note>}
+        {!workspaceId && !page.closed && page.browserId && pausedByUser && (
+          <Note tone="info" role="status">
+            {t("browserWorkspace.pausedByUser")}
+            <button type="button" disabled={commandPending} onClick={() => { if (page.browserId) void command({ kind: "resume-agent", browserId: page.browserId }, true); }}>
+              {t("browserWorkspace.resumeAgent")}
+            </button>
+          </Note>
+        )}
+        {!workspaceId && !page.closed && !pausedByUser && agentBlockedReason === "observe_required" && <Note tone="info" role="status">{t("browserWorkspace.observeRequired")}</Note>}
       </>}
       overlay={chrome.overlay} snapshot={chrome.snapshot}
       commandPending={commandPending}

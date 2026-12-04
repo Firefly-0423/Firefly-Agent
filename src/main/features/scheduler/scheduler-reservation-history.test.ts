@@ -82,7 +82,9 @@ describe("terminal history rows keep the run reservation identity", () => {
         approvalFingerprint: computeExecutionSpecFingerprint({ schedule, prompt: "Inspect", mode: "work", allowedToolIds: ["read_file"] }),
         executionGeneration: "gen-1" },
       grant: { grantId: "g1", generation: 1, issuedAt: "2032-03-10T10:00:00.000Z", tier: "workspace-auto", state: "paused_for_review",
-        workspaceCanonicalPath: "E:/Workspaces/Project", reviewedExecutionFingerprint: "a".repeat(64) },
+        workspaceCanonicalPath: "E:/Workspaces/Project", workspaceRootIdentity: { deviceId: "1".repeat(32), fileId: "2".repeat(32) },
+        policyVersion: "workspace-auto-v1", reviewedExecutionFingerprint: "a".repeat(64),
+        pluginId: "dev.firefly.alpha", pluginInstallationId: "install-1", grantedPermissionsDigest: "b".repeat(64) },
       staged: true, transactionId: "tx-1",
     };
     store.stageWorkspaceAutoTask(row);

@@ -42,6 +42,23 @@ export function computeReviewedExecutionFingerprint(input: {
   return digest.digest("hex");
 }
 
+export function computeGrantedPermissionsDigest(input: {
+  pluginId: string;
+  pluginVersion: string;
+  authorizationRevision: number;
+  grantedPermissions: readonly string[];
+}): string {
+  const digest = createHash("sha256");
+  digest.update(JSON.stringify({
+    version: 1,
+    pluginId: input.pluginId,
+    pluginVersion: input.pluginVersion,
+    authorizationRevision: input.authorizationRevision,
+    grantedPermissions: Array.from(new Set(input.grantedPermissions)).sort(),
+  }), "utf8");
+  return digest.digest("hex");
+}
+
 export function taskExecutionSpec(job: ScheduledTask): PluginScheduledExecutionSpec {
   return { schedule: job.schedule, prompt: job.prompt, mode: job.mode ?? "work", allowedToolIds: job.allowedToolIds };
 }

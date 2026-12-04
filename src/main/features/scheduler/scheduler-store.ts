@@ -44,6 +44,8 @@ function decodeJob(candidate: unknown): ScheduledTask | null {
         || raw.workspaceGrant !== undefined
         || raw.staged !== undefined
         || raw.workspaceCanonicalPath !== undefined
+        || raw.workspaceRootIdentity !== undefined
+        || raw.policyVersion !== undefined
         || (typeof raw.schemaVersion === "number" && raw.schemaVersion > 1)
     ) {
         return null;
@@ -341,6 +343,7 @@ export function createSchedulerStore(ports: StoreDeps) {
             const replacement: ScheduledTask = {
                 ...edited,
                 pluginUserEnabled: false,
+                nextFireAt: null,
                 // The new spec is a new execution; keep the reviewed fingerprint so it never matches the unreviewed spec.
                 approvalFingerprint: waRow.task.approvalFingerprint,
                 executionGeneration: executionChanged ? randomUUID() : waRow.task.executionGeneration,
@@ -375,7 +378,14 @@ export function createSchedulerStore(ports: StoreDeps) {
     }
     function deleteTasksByOwner(ownerId: string): number {
         requireTaskFile();
-        const removedWa = waReadable() ? workspaceAuto.deleteRowsByOwner(ownerId) : 0;
+        let removedWa = 0;
+        if (waReadable()) {
+            try {
+                removedWa = workspaceAuto.deleteRowsByOwner(ownerId);
+            } catch {
+                // Workspace-auto grant file write failure must not block deleting ordinary plugin tasks on uninstall.
+            }
+        }
         const originalCount = jobs.length;
         const survivors = jobs.filter((candidate) => candidate.ownerPluginId !== ownerId);
         if (survivors.length !== originalCount) {
@@ -482,6 +492,20 @@ export function createSchedulerStore(ports: StoreDeps) {
     function rollbackWorkspaceAutoTask(transactionId: string): boolean {
         return workspaceAuto.rollbackStaged(transactionId);
     }
+    function invalidateWorkspaceAutoGrantsByOwner(ownerPluginId: string): WorkspaceAutoTaskRow[] {
+        const invalidated = workspaceAuto.invalidateGrantsByOwner(ownerPluginId, ports.now().toISOString());
+        if (invalidated.length > 0) {
+            publishJobs();
+        }
+        return invalidated;
+    }
+    function invalidateWorkspaceAutoGrant(taskId: string): WorkspaceAutoTaskRow | undefined {
+        const invalidated = workspaceAuto.invalidateGrantByTaskId(taskId, ports.now().toISOString());
+        if (invalidated) {
+            publishJobs();
+        }
+        return invalidated;
+    }
     return {
         load,
         getTasks,
@@ -497,6 +521,8 @@ export function createSchedulerStore(ports: StoreDeps) {
         stageWorkspaceAutoTask,
         activateWorkspaceAutoTask,
         rollbackWorkspaceAutoTask,
+        invalidateWorkspaceAutoGrantsByOwner,
+        invalidateWorkspaceAutoGrant,
         findWorkspaceAutoByTransaction: (txId: string) => workspaceAuto.findRowByTransaction(txId),
         isWorkspaceAutoTask: (taskId: string) => workspaceAuto.hasActiveRow(taskId),
         findWorkspaceAutoByTaskId: (taskId: string) => (waReadable() ? workspaceAuto.findRowByTaskId(taskId) : undefined),
