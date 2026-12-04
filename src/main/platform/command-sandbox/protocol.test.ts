@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HelperFrameDecoder, ProtocolError, classifyOutcome, parseHelperFrame, type OutcomeEvidence } from "./protocol";
 
-const v = 1;
+const v = 2;
 const frame = (patch: Record<string, unknown>) => JSON.stringify({ v, executionId: "e1", ...patch });
 const protocolCode = (run: () => unknown) => { try { run(); } catch (error) { return (error as ProtocolError).code; } return "no-error"; };
 
@@ -23,7 +23,7 @@ describe("helper frame parsing", () => {
   it.each([
     { name: "not JSON", line: "{nope", code: "frame-malformed" },
     { name: "JSON array", line: "[]", code: "frame-malformed" },
-    { name: "wrong protocol version", line: JSON.stringify({ v: 2, executionId: "e1", type: "cleanup", verified: true }), code: "protocol-version-unsupported" },
+    { name: "wrong protocol version", line: JSON.stringify({ v: 99, executionId: "e1", type: "cleanup", verified: true }), code: "protocol-version-unsupported" },
     { name: "missing version", line: JSON.stringify({ executionId: "e1", type: "cleanup", verified: true }), code: "protocol-version-unsupported" },
     { name: "unknown type", line: frame({ type: "shell" }), code: "frame-type-unknown" },
     { name: "missing execution id", line: JSON.stringify({ v, type: "cleanup", verified: true }), code: "frame-invalid" },
