@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile, writeFile, access, rm } from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { prepareCommandSandbox } from "./prepare-command-sandbox.mjs";
 
 import { fixture } from "./command-sandbox-package-fixture.mjs";
@@ -15,8 +16,9 @@ for (const status of ["missing", "valid", "stale"]) test(`valid stage is reused 
   }
   await prepareCommandSandbox({ ...f.options, build: async () => { builds++; } });
   assert.equal(builds, 0);
-  assert(f.calls.every(([command, args]) => command === "git" || (command === "cargo" && args[0] === "metadata")), "reuse must not launch compilers or helper");
-  assert.equal(f.calls.filter(([command]) => command === "cargo").length, 2);
+  assert(f.calls.every(([command, args]) => command === "git" || command === "rustc" && args[0] === "-V" || (command === "cargo" && args[0] === "metadata")), "reuse must not launch compilers or helper");
+  assert(f.logs.includes("command-sandbox stage: reused"));
+  assert.equal(f.calls.filter(([command]) => command === "cargo").length, 4);
   assert.match(await readFile(path.join(f.stage, "THIRD_PARTY_LICENSES.txt"), "utf8"), /Crate: alpha 1.0.0/);
   assert.deepEqual(await readFile(path.join(f.stage, "LICENSE.md")), f.license);
   assert.match(f.logs.find(s => s.startsWith("command-sandbox acceptance:")), new RegExp(`^command-sandbox acceptance: ${status} \\(.+\\)$`));
@@ -35,7 +37,8 @@ for (const problem of ["hash mismatch", "pin mismatch", "missing manifest"]) tes
     await writeFile(path.join(f.stage, "command-sandbox-manifest.json"), JSON.stringify(f.manifest));
   } });
   assert.deepEqual(calls, [{ repoRoot: f.root, run: f.options.run, helperOnly: false }]);
-  assert.equal(f.calls.filter(([command]) => command === "cargo").length, 2);
+  assert(f.logs.some(line => /^command-sandbox stage: built [(]staged artifacts missing or invalid[)]$/.test(line)));
+  assert.equal(f.calls.filter(([command]) => command === "cargo").length, 4);
   assert.match(await readFile(path.join(f.stage, "THIRD_PARTY_LICENSES.txt"), "utf8"), /Crate: alpha 1.0.0/);
   assert.match(f.logs.at(-1), /^command-sandbox acceptance: missing /);
 });
@@ -80,5 +83,75 @@ test("reuse cannot pass with stale licence evidence when a crate lacks text", as
   await assert.rejects(prepareCommandSandbox({ ...f.options, build: async () => assert.fail("must reuse binaries") }), /alpha@1.0.0/);
   await assert.rejects(access(path.join(f.stage, "third-party-licenses.json")), { code: "ENOENT" });
   assert.deepEqual(await readFile(path.join(f.stage, "command-sandbox-manifest.json")), before);
+  assert(!f.logs.some(line => line.startsWith("command-sandbox acceptance:")));
+});
+
+// A fake helper-only build: new helper bytes, new manifest entry, and fresh evidence for the current sources.
+function fakeHelperRebuild(f, calls) {
+  return async options => {
+    calls.push(options);
+    const bytes = Buffer.from("firefly-command-host.exe rebuilt");
+    await writeFile(path.join(f.stage, "firefly-command-host.exe"), bytes);
+    f.manifest.artifacts[0] = { name: "firefly-command-host.exe", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    await writeFile(path.join(f.stage, "command-sandbox-manifest.json"), JSON.stringify(f.manifest));
+    await f.writeBuildInputs();
+  };
+}
+
+for (const [name, mutate, reason] of [
+  ["a native source blob changes", f => { f.native.listing = f.native.listing.replace("2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"); }, /^helper build inputs changed$/],
+  ["a native source file is added", f => { f.native.listing += "100644 4444444444444444444444444444444444444444 0\tnative/src/extra.rs\n"; }, /^helper build inputs changed$/],
+  ["the rustc version changes", f => { f.native.rustc = "rustc 2.0.0 (test)"; }, /^helper build inputs changed$/],
+  ["the build-inputs file is missing", f => rm(path.join(f.stage, "command-sandbox-build-inputs.json")), /record missing or invalid/],
+  ["the build-inputs file is malformed", f => writeFile(path.join(f.stage, "command-sandbox-build-inputs.json"), "{"), /record missing or invalid/],
+  ["the recorded build used a dirty tree", async f => {
+    const file = path.join(f.stage, "command-sandbox-build-inputs.json");
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), dirty: true }));
+  }, /recorded helper build used uncommitted/],
+]) test(`${name}: only the helper is rebuilt, the acceptance record goes stale and no MXC build runs`, async t => {
+  const f = await fixture(t); const calls = [];
+  const acceptance = path.join(f.stage, "unattended-acceptance.json");
+  await writeFile(acceptance, JSON.stringify(f.record));
+  const dll = await readFile(path.join(f.stage, "mxc_ffi.dll"));
+  await mutate(f);
+  await prepareCommandSandbox({ ...f.options, build: fakeHelperRebuild(f, calls) });
+  assert.deepEqual(calls, [{ repoRoot: f.root, run: f.options.run, helperOnly: true }]);
+  assert(f.logs.some(line => line.startsWith("command-sandbox stage: rebuilt helper (") && reason.test(line.slice("command-sandbox stage: rebuilt helper (".length, -1))), f.logs.join("\n"));
+  assert(!f.logs.includes("command-sandbox stage: reused"));
+  assert.match(f.logs.at(-1), /^command-sandbox acceptance: stale /);
+  await assert.rejects(access(acceptance), { code: "ENOENT" });
+  assert.deepEqual(await readFile(path.join(f.stage, "mxc_ffi.dll")), dll);
+  assert(f.calls.every(([command, args]) => command !== "cargo" || args[0] === "metadata"), "no compiler may run");
+});
+
+test("uncommitted native sources stop packaging before any build, keeping the stage and acceptance record", async t => {
+  const f = await fixture(t); const calls = [];
+  const acceptance = path.join(f.stage, "unattended-acceptance.json");
+  await writeFile(acceptance, JSON.stringify(f.record));
+  const helper = await readFile(path.join(f.stage, "firefly-command-host.exe"));
+  f.native.status = " M native/src/main.rs\n";
+  await assert.rejects(prepareCommandSandbox({ ...f.options, build: async options => { calls.push(options); } }),
+    /native helper sources have uncommitted changes; commit or stash them before packaging/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await readFile(path.join(f.stage, "firefly-command-host.exe")), helper);
+  assert.equal(await readFile(acceptance, "utf8"), JSON.stringify(f.record));
+  assert(!f.logs.some(line => line.startsWith("command-sandbox stage:")));
+});
+
+test("an invalid DLL needs a full build, never a helper-only one", async t => {
+  const f = await fixture(t); const calls = [];
+  await writeFile(path.join(f.stage, "mxc_ffi.dll"), "Xxc_ffi.dll");
+  await prepareCommandSandbox({ ...f.options, build: async options => {
+    calls.push(options);
+    await writeFile(path.join(f.stage, "mxc_ffi.dll"), "mxc_ffi.dll");
+  } });
+  assert.deepEqual(calls.map(call => call.helperOnly), [false]);
+  assert(f.logs.some(line => line.startsWith("command-sandbox stage: built (")));
+});
+
+test("a rebuild whose evidence still disagrees with the sources is rejected", async t => {
+  const f = await fixture(t);
+  f.native.listing += "100644 4444444444444444444444444444444444444444 0\tnative/src/extra.rs\n";
+  await assert.rejects(prepareCommandSandbox({ ...f.options, build: async () => {} }), /fingerprint mismatch/);
   assert(!f.logs.some(line => line.startsWith("command-sandbox acceptance:")));
 });

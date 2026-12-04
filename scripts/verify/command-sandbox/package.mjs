@@ -2,11 +2,16 @@
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { cachePaths, readManifest, sha256File, MXC_COMMIT, MXC_REPO_URL, MXC_LICENSE_SHA256,
+import { cachePaths, currentHelperInputs, readManifest, sha256File, MXC_COMMIT, MXC_REPO_URL, MXC_LICENSE_SHA256,
   MANIFEST_SCHEMA, HELPER_FILE, MXC_LIBRARY_FILE } from "../../build/command-sandbox.mjs";
 import { makeRecord, RECORD_FILE } from "./unattended-acceptance.mjs";
-import { verifyCommandSandboxLicenses } from "../../build/command-sandbox-licenses.mjs";
+import { verifyCommandSandboxLicenses, assertSameCrateSets } from "../../build/command-sandbox-licenses.mjs";
+import { crateSets, readBuildInputs, readLinkedPackages } from "../../build/command-sandbox-inputs.mjs";
+import { MXC_TARGET } from "../../build/command-sandbox.mjs";
+
+const defaultRepoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 export async function verifyArtifacts(directory) {
@@ -49,13 +54,29 @@ export async function acceptanceStatus(directory, artifacts) {
   }
 }
 
-export async function verifyCommandSandbox(directory = cachePaths().stage) {
+/**
+ * Evidence that the staged helper was built from the sources in this repository: the recorded fingerprint must equal
+ * the one computed now, and the recorded crate sets must equal the linked crates cargo reports offline.
+ */
+export async function verifyBuildInputs(directory, { repoRoot = defaultRepoRoot, run = spawnSync } = {}) {
+  const record = await readBuildInputs(directory);
+  const current = currentHelperInputs({ repoRoot, run });
+  assert.equal(record.dirty, false, "command-sandbox helper was built from uncommitted native sources");
+  assert.equal(current.dirty, false, "native helper sources have uncommitted changes");
+  assert.equal(record.fingerprint, current.fingerprint, "command-sandbox build inputs fingerprint mismatch: the helper was not built from the current native sources and toolchain");
+  const crates = crateSets(readLinkedPackages({ repoRoot, checkout: cachePaths(repoRoot).checkout, target: MXC_TARGET, run }));
+  assertSameCrateSets(record.crates, crates, "build inputs crate set");
+  return { record, current, crates };
+}
+
+export async function verifyCommandSandbox(directory = cachePaths().stage, { repoRoot = defaultRepoRoot, run = spawnSync } = {}) {
   const verified = await verifyArtifacts(directory);
   assert.equal(await sha256File(path.join(directory, "LICENSE.md")), MXC_LICENSE_SHA256, "LICENSE.md SHA-256 mismatch");
-  await verifyCommandSandboxLicenses(directory);
+  const inputs = await verifyBuildInputs(directory, { repoRoot, run });
+  await verifyCommandSandboxLicenses(directory, { repoRoot, run, expected: inputs.crates });
   const acceptance = await acceptanceStatus(directory, verified.artifacts);
   assert.notEqual(acceptance.status, "stale", `command-sandbox acceptance: stale (${acceptance.reason})`);
-  return { ...verified, acceptance };
+  return { ...verified, acceptance, buildInputs: inputs.record };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

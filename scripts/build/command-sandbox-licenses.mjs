@@ -6,6 +6,9 @@ import { mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cachePaths, MXC_TARGET } from "./command-sandbox.mjs";
+import { crateSets, linkedPackages, readLinkedPackages } from "./command-sandbox-inputs.mjs";
+
+export { linkedPackages };
 
 export const LICENSES_FILE = "THIRD_PARTY_LICENSES.txt";
 export const LICENSES_INDEX = "third-party-licenses.json";
@@ -19,25 +22,6 @@ export const UPSTREAM_LICENSE_OVERRIDES = {
   "tracelogging_macros@1.2.3": { file: "legal/crate-licenses/tracelogging-LICENSE", sha256: "7dc541691bf807a74bf7c1090662712af131571f9be8fb8a6f6c1e6dbfbe2fbb", repository: "https://github.com/microsoft/tracelogging", tag: "rust1.2.3", path: "LICENSE" },
 };
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-
-// Cargo filters platform edges, but its packages array still contains unrelated packages.
-// See https://doc.rust-lang.org/cargo/commands/cargo-metadata.html#output-format
-export function linkedPackages(metadata, targetName) {
-  const roots = metadata.packages.filter(p => metadata.workspace_members.includes(p.id)
-    && p.targets.some(target => target.name === targetName));
-  assert.equal(roots.length, 1, `expected one workspace target ${targetName}`);
-  const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
-  const seen = new Set();
-  const visit = id => {
-    if (seen.has(id)) return;
-    seen.add(id);
-    const node = nodes.get(id);
-    assert(node, `missing resolve node for ${targetName}`);
-    for (const dep of node.deps) if (dep.dep_kinds.some(kind => kind.kind === null)) visit(dep.pkg);
-  };
-  visit(roots[0].id);
-  return metadata.packages.filter(p => seen.has(p.id) && !metadata.workspace_members.includes(p.id));
-}
 
 async function licenseFiles(directory, prefix = "") {
   const files = [];
@@ -53,17 +37,9 @@ export async function generateCommandSandboxLicenses({ repoRoot = defaultRepoRoo
   const { stage, checkout } = cachePaths(repoRoot);
   // Invalidate old evidence first, so a failed refresh cannot leave a usable stale index.
   await rm(path.join(stage, LICENSES_INDEX), { force: true });
-  const sources = [
-    { binary: "mxc_ffi.dll", target: "mxc_ffi", manifest: path.join(checkout, "src/Cargo.toml"), features: [] },
-    { binary: "firefly-command-host.exe", target: "firefly-command-host", manifest: path.join(repoRoot, "native/Cargo.toml"), features: ["--features", "command-host"] },
-  ];
   const counts = {}, packages = new Map(), texts = new Map(), missing = [];
-  for (const source of sources) {
-    const args = ["metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", MXC_TARGET, "--manifest-path", source.manifest, ...source.features];
-    const result = run("cargo", args, { cwd: repoRoot, encoding: "utf8", shell: false, windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
-    if (result.error || result.status !== 0) throw new Error(`Offline cargo metadata failed for ${source.binary}; ensure Cargo and all locked cached registry sources are available locally (no network attempted).`);
-    const linked = linkedPackages(JSON.parse(result.stdout), source.target);
-    counts[source.binary] = linked.length;
+  for (const { binary, packages: linked } of readLinkedPackages({ repoRoot, checkout, target: MXC_TARGET, run })) {
+    counts[binary] = linked.length;
     for (const pkg of linked) {
       const key = JSON.stringify([pkg.name, pkg.version, pkg.license, pkg.repository]);
       let entry = packages.get(key);
@@ -71,7 +47,7 @@ export async function generateCommandSandboxLicenses({ repoRoot = defaultRepoRoo
         entry = { name: pkg.name, version: pkg.version, license: pkg.license, repository: pkg.repository, binaries: [], files: [] };
         packages.set(key, entry);
       }
-      entry.binaries.push(source.binary);
+      entry.binaries.push(binary);
       const directory = path.dirname(pkg.manifest_path);
       let files;
       try { files = await licenseFiles(directory); }
@@ -119,11 +95,30 @@ export async function generateCommandSandboxLicenses({ repoRoot = defaultRepoRoo
   return { stage, index, counts, texts: texts.size };
 }
 
-export async function verifyCommandSandboxLicenses(directory) {
+/** Crate sets the shipped index claims, per binary: { binary: sorted unique "name@version" }. */
+export function indexedCrateSets(index) {
+  const sets = {};
+  for (const pkg of index.packages) for (const binary of pkg.binaries ?? []) (sets[binary] ??= new Set()).add(`${pkg.name}@${pkg.version}`);
+  return Object.fromEntries(Object.entries(sets).map(([binary, set]) => [binary, [...set].sort(compare)]));
+}
+
+/** Throws naming the missing and extra crates when two per-binary crate sets differ. */
+export function assertSameCrateSets(actual, expected, what) {
+  for (const binary of [...new Set([...Object.keys(expected), ...Object.keys(actual)])].sort(compare)) {
+    const have = new Set(actual[binary] ?? []), want = new Set(expected[binary] ?? []);
+    const missing = [...want].filter(crate => !have.has(crate)), extra = [...have].filter(crate => !want.has(crate));
+    assert(!missing.length && !extra.length, `${what} differs for ${binary}: missing ${missing.join(", ") || "none"}; extra ${extra.join(", ") || "none"}`);
+  }
+}
+
+/** `expected` is the independently recomputed crate set; when absent it is read from offline cargo metadata. */
+export async function verifyCommandSandboxLicenses(directory, { repoRoot = defaultRepoRoot, run = spawnSync, expected } = {}) {
   const text = await readFile(path.join(directory, LICENSES_FILE), "utf8");
   assert(text.trim(), `${LICENSES_FILE} is empty`);
   const index = JSON.parse(await readFile(path.join(directory, LICENSES_INDEX), "utf8"));
   assert(index.schema === 1 && index.platform === MXC_TARGET && Array.isArray(index.packages) && index.packages.length > 0, "invalid third-party licence index");
+  const linked = expected ?? crateSets(readLinkedPackages({ repoRoot, checkout: cachePaths(repoRoot).checkout, target: MXC_TARGET, run }));
+  assertSameCrateSets(indexedCrateSets(index), linked, "third-party licence index crate set");
   for (const pkg of index.packages) {
     assert(text.includes(`Crate: ${pkg.name} ${pkg.version}\n`), `missing licence entry for ${pkg.name}@${pkg.version}`);
     assert(Array.isArray(pkg.files) && pkg.files.length > 0, `missing licence texts for ${pkg.name}@${pkg.version}`);

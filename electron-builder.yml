@@ -70,6 +70,8 @@ extraResources:
     to: bin/command-sandbox/THIRD_PARTY_LICENSES.txt
   - from: native/.cache/mxc/stage/third-party-licenses.json
     to: bin/command-sandbox/third-party-licenses.json
+  - from: native/.cache/mxc/stage/command-sandbox-build-inputs.json
+    to: bin/command-sandbox/command-sandbox-build-inputs.json
   # Optional evidence: prepare removes stale records; the filter copies only a present record.
   - from: native/.cache/mxc/stage
     to: bin/command-sandbox

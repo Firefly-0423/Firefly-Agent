@@ -4,15 +4,42 @@ import { createHash } from "node:crypto";
 import { writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildCommandSandbox, cachePaths, ensureMxcSource, verifyMxcSource, MXC_LICENSE_BLOB, MXC_LICENSE_SHA256 } from "./command-sandbox.mjs";
+import { buildCommandSandbox, cachePaths, currentHelperInputs, ensureMxcSource, verifyMxcSource, MXC_LICENSE_BLOB, MXC_LICENSE_SHA256 } from "./command-sandbox.mjs";
 import { verifyArtifacts, acceptanceStatus, verifyCommandSandbox } from "../verify/command-sandbox/package.mjs";
 import { RECORD_FILE } from "../verify/command-sandbox/unattended-acceptance.mjs";
 import { generateCommandSandboxLicenses } from "./command-sandbox-licenses.mjs";
+import { readBuildInputs } from "./command-sandbox-inputs.mjs";
+
+/**
+ * Reuse needs verified artifacts and build-input evidence equal to the repository now. Valid MXC DLL bytes are never
+ * rebuilt for a helper-only difference.
+ */
+async function stageDecision({ repoRoot, stage, run }) {
+  try { await verifyArtifacts(stage); }
+  catch { return { action: "build", reason: "staged artifacts missing or invalid" }; }
+  const current = currentHelperInputs({ repoRoot, run });
+  // Packaging must be traceable to committed sources; a dirty tree cannot be fingerprinted.
+  if (current.dirty) throw new Error("native helper sources have uncommitted changes; commit or stash them before packaging");
+  let recorded;
+  try { recorded = await readBuildInputs(stage); }
+  catch { return { action: "helper", reason: "build inputs record missing or invalid" }; }
+  if (recorded.dirty) return { action: "helper", reason: "recorded helper build used uncommitted native sources" };
+  if (recorded.fingerprint !== current.fingerprint) return { action: "helper", reason: "helper build inputs changed" };
+  return { action: "reuse" };
+}
 
 export async function prepareCommandSandbox({ repoRoot, build = buildCommandSandbox, run = spawnSync, log = console.log } = {}) {
   const { stage, checkout } = cachePaths(repoRoot);
-  try { await verifyArtifacts(stage); log("command-sandbox stage: reused"); }
-  catch { await build({ repoRoot, run, helperOnly: false }); log("command-sandbox stage: built"); }
+  const decision = await stageDecision({ repoRoot, stage, run });
+  if (decision.action === "helper") {
+    // The stage may outlive its checkout; helper-only builds still verify the pinned source.
+    await ensureMxcSource({ repoRoot, run });
+    await build({ repoRoot, run, helperOnly: true });
+    log(`command-sandbox stage: rebuilt helper (${decision.reason})`);
+  } else if (decision.action === "build") {
+    await build({ repoRoot, run, helperOnly: false });
+    log(`command-sandbox stage: built (${decision.reason})`);
+  } else log("command-sandbox stage: reused");
   const verified = await verifyArtifacts(stage);
   // A valid stage may outlive its checkout. Restore only source in that case;
   // never rebuild accepted binaries just to obtain the licence.
@@ -24,7 +51,7 @@ export async function prepareCommandSandbox({ repoRoot, build = buildCommandSand
   await generateCommandSandboxLicenses({ repoRoot, run });
   const acceptance = await acceptanceStatus(stage, verified.artifacts);
   if (acceptance.status === "stale") await rm(path.join(stage, RECORD_FILE), { force: true });
-  await verifyCommandSandbox(stage);
+  await verifyCommandSandbox(stage, { repoRoot, run });
   log(`command-sandbox acceptance: ${acceptance.status} (${acceptance.reason})`);
   return { stage, acceptance };
 }
