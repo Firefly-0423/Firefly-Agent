@@ -145,10 +145,17 @@ test("offline helper rebuild preserves staged DLL bytes and runs no MXC build or
   await writeFile(path.join(paths.stage, "unattended-acceptance.json"), "stale");
   const git = fakeGit();
   const cargoCalls = [];
+  const metadata = target => JSON.stringify({
+    packages: [{ id: "root", name: "root", targets: [{ name: target }] }, { id: "alpha", name: "alpha", version: "1.0.0" }],
+    workspace_members: ["root"], resolve: { nodes: [{ id: "root", deps: [{ pkg: "alpha", dep_kinds: [{ kind: null }] }] }, { id: "alpha", deps: [] }] },
+  });
   const run = (cmd, args, options) => {
+    if (cmd === "git" && args.includes("ls-files")) return { status: 0, stdout: "100644 3333333333333333333333333333333333333333 0\tnative/src/main.rs\n" };
     if (cmd === "git") return git.run(cmd, args);
     if (cmd === "rustc") return { status: 0, stdout: "rustc test" };
-    assert.equal(cmd, "cargo"); cargoCalls.push(args);
+    assert.equal(cmd, "cargo");
+    if (args[0] === "metadata") return { status: 0, stdout: metadata(args.includes("--features") ? "firefly-command-host" : "mxc_ffi") };
+    cargoCalls.push(args);
     fs.mkdirSync(path.join(options.env.CARGO_TARGET_DIR, "release"), { recursive: true });
     fs.writeFileSync(path.join(options.env.CARGO_TARGET_DIR, "release", "firefly-command-host.exe"), syntheticPe());
     return { status: 0, stdout: "" };
@@ -159,4 +166,13 @@ test("offline helper rebuild preserves staged DLL bytes and runs no MXC build or
   assert(!git.calls.some(call => call.includes("clone")));
   assert.deepEqual(fs.readFileSync(path.join(paths.stage, "mxc_ffi.dll")), bytes);
   assert.equal(fs.existsSync(path.join(paths.stage, "unattended-acceptance.json")), false);
+  const evidence = JSON.parse(fs.readFileSync(path.join(paths.stage, "command-sandbox-build-inputs.json"), "utf8"));
+  assert.deepEqual(evidence.helper.files, [{ path: "native/src/main.rs", mode: "100644", blob: "3333333333333333333333333333333333333333" }]);
+  assert.equal(evidence.helper.rustc, "rustc test");
+  assert.equal(evidence.helper.mxcCommit, MXC_COMMIT);
+  assert.equal(evidence.dirty, false);
+  assert.deepEqual(evidence.crates, { "mxc_ffi.dll": ["alpha@1.0.0"], "firefly-command-host.exe": ["alpha@1.0.0"] });
+  assert(!JSON.stringify(evidence).includes(root), "evidence must not contain local absolute paths");
+  // The runtime manifest schema is unchanged: no build-input fields leak into it.
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(paths.stage, "command-sandbox-manifest.json"), "utf8"))).sort(), ["artifacts", "mxc", "rustc", "schema"]);
 });

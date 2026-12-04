@@ -6,12 +6,14 @@
 // 3. Build firefly-command-host.exe, which loads that DLL at run time.
 // 4. Stage both with a manifest of sizes and SHA-256 hashes; the host re-verifies it before every launch.
 //
-// Nothing here is wired into packaging yet (step 8) and the output is never committed.
+// Windows packaging calls prepare-command-sandbox.mjs to reuse verified stage bytes or build them here.
+// The output is never committed; shipping the helper does not enable the production strict lane.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILD_INPUTS_FILE, buildInputsRecord, crateSets, helperInputs, readLinkedPackages } from "./command-sandbox-inputs.mjs";
 
 export const MXC_REPO_URL = "https://github.com/microsoft/mxc.git";
 export const MXC_COMMIT = "28fbad40e17415c3c08eed8a4bbba0aac48725f5";
@@ -130,6 +132,11 @@ async function describeArtifact(file, name, dll) {
   return { name, size, sha256: await sha256File(file) };
 }
 
+/** Fingerprint of the helper's build inputs as the repository stands now (see command-sandbox-inputs.mjs). */
+export function currentHelperInputs({ repoRoot = defaultRepoRoot, run = spawnSync } = {}) {
+  return helperInputs({ repoRoot, run, target: MXC_TARGET, mxcCommit: MXC_COMMIT });
+}
+
 /** Builds from the verified pin and stages helper, DLL and manifest. Returns the manifest. */
 export async function buildCommandSandbox({
   repoRoot = defaultRepoRoot, platform = process.platform, arch = process.arch, run = spawnSync, seed, toolchain = process.env.FIREFLY_MXC_TOOLCHAIN,
@@ -164,6 +171,8 @@ export async function buildCommandSandbox({
     await verifyMxcSource({ repoRoot, run });
   }
 
+  // Fingerprint the sources as they are when the build starts; a dirty tree is recorded as such.
+  const inputs = currentHelperInputs({ repoRoot, run });
   await rm(path.join(paths.nativeTarget, "release", HELPER_FILE), { force: true });
   runChecked(run, "cargo", ["build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", "--features", "command-host", "--bin", "firefly-command-host"], {
     cwd: repoRoot, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: paths.nativeTarget },
@@ -186,6 +195,9 @@ export async function buildCommandSandbox({
     ],
   };
   await writeFile(path.join(paths.stage, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+  // Evidence for stage reuse and packaging checks; the runtime never reads this file.
+  const crates = crateSets(readLinkedPackages({ repoRoot, checkout: paths.checkout, target: MXC_TARGET, run }));
+  await writeFile(path.join(paths.stage, BUILD_INPUTS_FILE), `${JSON.stringify(buildInputsRecord(inputs, crates), null, 2)}\n`);
   return { stage: paths.stage, manifest };
 }
 
