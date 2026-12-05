@@ -48,6 +48,10 @@ export function initApiPanel() {
       return;
     }
     const apiKey = getApiKeyForRequest();
+    const profileId = apiState.editingProfileId;
+    // The form may move to another profile or model while the test runs; a suggestion only fits the one tested.
+    const stillTesting = (): boolean => apiState.editingProfileId === profileId && apiState.activeProvider === provider
+      && baseUrlInput.value === baseUrl && getCurrentModelValue().trim() === model;
     if (!baseUrl || !model) {
       setSaveStatus(t(!baseUrl ? "settings.api.needUrlBeforeTest" : "settings.api.needModelBeforeTest"), "is-error");
       return;
@@ -65,7 +69,7 @@ export function initApiPanel() {
       if (!response.ok) {
         failed(response.error ?? t("settings.api.unknownError"));
       } else {
-        if (applySuggestedContextWindow(contextWindowInput, response.suggestedContextWindowTokens)) {
+        if (stillTesting() && applySuggestedContextWindow(contextWindowInput, response.suggestedContextWindowTokens)) {
           updateProfileDraftState();
         }
         setSaveStatus(t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" }), "is-ok");
