@@ -1,4 +1,4 @@
-import { app, dialog, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, type IpcMainInvokeEvent } from "electron";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "crypto";
 import * as fs from "fs";
@@ -15,6 +15,8 @@ import { reactChatWindow, sidebarWindow, settingsWindow } from "../../platform/w
 import type { EmbeddingIndexService } from "../../agent/services/embedding/embedding-index-service";
 import { initReranker, getRerankerInstallStatus } from "../../knowledge/rag/reranker";
 import { switchEmbeddingModel } from "../../knowledge/rag";
+import { getLocalModelDownloadService } from "../../knowledge/rag/model-download-service";
+import type { LocalModelId } from "../../../shared/model-connection-types";
 import { testVendorConnection } from "../../model/providers/test-connection";
 import { fetchVendorModels, type FetchModelsInput } from "../../model/config/fetch-vendor-models";
 import type { VendorConfig } from "../../model/providers";
@@ -80,6 +82,13 @@ function profileViews(settings: ModelSettings, includeSecrets: boolean) {
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function assertValidLocalModelId(modelId: unknown): LocalModelId {
+  if (modelId === "bge-m3" || modelId === "bge-reranker-base") {
+    return modelId;
+  }
+  throw new Error("INVALID_LOCAL_MODEL_ID");
 }
 
 /** 包装一个依赖“模型配置可读”的处理函数：先断言，再执行。 */
@@ -414,5 +423,30 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     return modelStatus.getModelInstallStatus();
   });
 
-  return unsubscribeConnections;
+  const modelDownloadService = getLocalModelDownloadService();
+  ipc.handle(IPC.MODEL_DOWNLOAD_START, (_event, modelId: unknown) => {
+    return modelDownloadService.startDownload(assertValidLocalModelId(modelId));
+  });
+  ipc.handle(IPC.MODEL_DOWNLOAD_CANCEL, (_event, modelId: unknown) => {
+    return modelDownloadService.cancelDownload(assertValidLocalModelId(modelId));
+  });
+  ipc.handle(IPC.MODEL_DOWNLOAD_GET_PROGRESS, (_event, modelId?: unknown) => {
+    if (modelId !== undefined) {
+      assertValidLocalModelId(modelId);
+    }
+    return modelDownloadService.getAllProgress();
+  });
+
+  const unsubscribeModelDownloadProgress = modelDownloadService.onProgress((progress) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(IPC.MODEL_DOWNLOAD_PROGRESS, progress);
+      }
+    }
+  });
+
+  return () => {
+    unsubscribeConnections();
+    unsubscribeModelDownloadProgress();
+  };
 }
