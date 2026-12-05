@@ -1,0 +1,78 @@
+{
+  "name": "Cua Driver (Windows x86_64)",
+  "version": "0.73.1",
+  "tag": "cua-driver-rs-v0.73.1",
+  "sourceCommit": "ae2bd1d0ffc2eedb327f4169e220c1bdb059bbc1",
+  "license": "MIT",
+  "assetName": "cua-driver-rs-0.73.1-windows-x86_64.zip",
+  "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.1/cua-driver-rs-0.73.1-windows-x86_64.zip",
+  "mirrors": [
+    "https://ghproxy.net/https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.1/cua-driver-rs-0.73.1-windows-x86_64.zip",
+    "https://gh-proxy.com/https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.1/cua-driver-rs-0.73.1-windows-x86_64.zip",
+    "https://github.moeyy.xyz/https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.1/cua-driver-rs-0.73.1-windows-x86_64.zip"
+  ],
+  "size": 33177350,
+  "sha256": "e6108a4ec08ef533cda7e579a68c697a6388e1bcc3b3363115328209f9c3cd82",
+  "sigstore": {
+    "assetName": "cua-driver-rs-0.73.1-windows-x86_64.zip.sigstore.json",
+    "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.1/cua-driver-rs-0.73.1-windows-x86_64.zip.sigstore.json",
+    "size": 8741,
+    "sha256": "8b9dad2d581e08a8ec11849307d09994cc529a4038779d94d17a1e8c28247896"
+  },
+  "checksums": {
+    "assetName": "SHA256SUMS",
+    "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.1/SHA256SUMS",
+    "size": 2111,
+    "sha256": "e68e57e1ece044bbf6ef74ecff3687c4b8cb7b624323b45920be331d699783cf"
+  },
+  "archivePrefix": "cua-driver-rs-0.73.1-windows-x86_64/",
+  "binaryPath": "cua-driver.exe",
+  "resourceDir": "bin/cua-driver",
+  "files": [
+    {
+      "path": "LICENSE",
+      "size": 1090,
+      "sha256": "d0a32419a44fa38d5023d1431dfcbedd1457eb5e7b2e6c7c87ca064facb41b41"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "size": 10006,
+      "sha256": "5b466bf3308a54f3f06494b1e2b4c2d2e0bf9a5f58508118d536649a2b378b45"
+    },
+    {
+      "path": "cua-cursor-theme.exe",
+      "size": 1824080,
+      "sha256": "650b2113471e5fcb672ca67808a87e31f98a3b8485d003d9bf2a55aad4c840e0",
+      "peArch": "x64"
+    },
+    {
+      "path": "cua-driver-uia.exe",
+      "size": 22687056,
+      "sha256": "afe7a67cd3d05809930ad573b6739b4df455205eae6bb5a4e4e7adf901ec009c",
+      "peArch": "x64"
+    },
+    {
+      "path": "cua-driver.exe",
+      "size": 33963848,
+      "sha256": "944c37c04f9d82628e5bf95f1a555e8ed0ae97c6448bee218f21427080d75aba",
+      "peArch": "x64"
+    },
+    {
+      "path": "cua_driver_abi.h",
+      "size": 7998,
+      "sha256": "c17169f41da321baa5e7e953323c3ad660b00790176ba381e93189fba3506587"
+    },
+    {
+      "path": "cua_driver_node_runtime.node",
+      "size": 637776,
+      "sha256": "4d1ea580e2c5dd43dcd42c5e6051d5608b3f4666a635d07f36838630a2a61bd0",
+      "peArch": "x64"
+    },
+    {
+      "path": "cua_driver_sdk.dll",
+      "size": 28351824,
+      "sha256": "353dc61dfc3a42bebc55f25938cfd45c01910fe2cfe802f690c06219139ed6af",
+      "peArch": "x64"
+    }
+  ]
+}
