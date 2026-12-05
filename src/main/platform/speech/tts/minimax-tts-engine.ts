@@ -155,6 +155,9 @@ export class MinimaxTtsEngine implements TtsEngine {
         clearTimeout(alarm);
         combined.removeEventListener("abort", onAbort);
         ws.removeAllListeners?.();
+        // ws reports terminating a socket that never finished its handshake as an "error" on the next tick;
+        // without a listener that would surface as an uncaught exception in main.
+        ws.on("error", () => {});
       };
 
       const closeSocket = (terminate: boolean): void => {

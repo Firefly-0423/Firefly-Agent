@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { TtsMinimaxRegion } from "../../../../shared/tts-types";
@@ -264,6 +265,34 @@ describe("MinimaxTtsEngine", () => {
     await expect(
       engine.synthesize({ text: "hello", voiceId: "v1", model: "speech-2.8-turbo", format: "mp3" }),
     ).rejects.toMatchObject({ code: "tts_format_mismatch" });
+  });
+
+  it.each([
+    { name: "the user stops", code: "tts_cancelled", abortAfterMs: 20, timeoutMs: 5_000 },
+    { name: "the request times out", code: "tts_timeout", abortAfterMs: undefined, timeoutMs: 30 },
+  ])("ends quietly when $name before the WebSocket handshake completes", async ({ code, abortAfterMs, timeoutMs }) => {
+    // A TCP server that accepts but never answers the upgrade keeps the real ws client in its handshake.
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => { sockets.push(socket); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => { uncaught.push(error); };
+    process.on("uncaughtException", onUncaught);
+    try {
+      const controller = new AbortController();
+      if (abortAfterMs !== undefined) setTimeout(() => controller.abort(), abortAfterMs);
+      const engine = new MinimaxTtsEngine({ getApiKey: () => "sk-valid", wsUrl: `ws://127.0.0.1:${port}` });
+      await expect(engine.synthesize({
+        text: "hello", voiceId: "v1", model: "speech-2.8-turbo", format: "mp3", timeoutMs, signal: controller.signal,
+      })).rejects.toMatchObject({ name: "TtsEngineError", code });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(uncaught).toStrictEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("fails with tts_timeout when server does not complete within timeoutMs", async () => {
