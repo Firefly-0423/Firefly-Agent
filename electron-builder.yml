@@ -13,6 +13,10 @@ asarUnpack:
   - "**/node_modules/playwright/**"
   - "**/node_modules/playwright-core/**"
 electronDist: node_modules/electron/dist
+# 界面只有 zh-CN / en；其余 Chromium 语言包不进安装包
+electronLanguages:
+  - en-US
+  - zh-CN
 files:
   - dist/**/*
   - "!dist/components/**/*"
@@ -28,6 +32,11 @@ files:
   - "!node_modules/pdfjs-dist/{build,web,types,image_decoders}/**/*"
   - "!node_modules/pdfjs-dist/legacy/{web,image_decoders}/**/*"
   - "!node_modules/pdfjs-dist/**/*.map"
+  # 运行时不读取 source map
+  - "!**/*.map"
+  # onnxruntime-node 只用 win32/x64；其他平台与 arm64 的原生库不进安装包
+  - "!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**/*"
+  - "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**/*"
   # prompts / skills 作为安装目录根下的独立文件夹，方便用户修改
 extraFiles:
   - from: LICENSE
