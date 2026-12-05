@@ -67,8 +67,8 @@
   .ff-activity-rail__item:active { transform: none; }
 }
 
-/* Name tip under a rail icon (not beside it): a tip to the right would cover the list sidebar next to the rail. The names are short
-   enough to sit inside the 48px column; the account tip at the foot opens upwards. */
+/* Name tip to the right of its icon, centred on it, so it never covers the next icon in the column. It floats over the list sidebar
+   (antd tooltips sit above the page layers), which is fine for a short-lived tip. The account tip at the foot opens the same way. */
 .ff-activity-rail__tip .ant-tooltip-inner {
   min-height: 0;
   padding: 5px 9px;
