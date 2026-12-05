@@ -24,9 +24,10 @@ const luminance = (hex: string) => {
 const contrast = (a: string, b: string) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
 
 describe("shared controls", () => {
-  it("loads in both the chat window and the settings window", () => {
-    expect(read("../react/index.html")).toContain('href="../ui/controls.css"');
-    expect(read("../settings/index.html")).toContain('href="../ui/controls.css"');
+  it.each(["../react/index.html", "../settings/index.html", "../web-demo/index.html"])("is loaded by %s, after the glow layer", (entry) => {
+    const html = read(entry);
+    expect(html).toContain('href="../ui/controls.css"');
+    expect(html.indexOf("../ui/controls.css")).toBeGreaterThan(html.indexOf("../ui/glow.css"));
   });
 
   it("defines the 28 / 32 / 36 height ladder", () => {

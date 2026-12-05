@@ -40,3 +40,15 @@ it("edits the dark theme's own set under the dark theme and leaves the light set
  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({accent:'#123456',dark:{accent:'#10b981',background:'#141414',foreground:'#ededed'}}));
  controls.dispose();delete document.documentElement.dataset.uiTheme;
 });
+it("shows every colour field and the reset button as disabled while custom colours are off, and enables them when switched on", async()=>{
+ const root=fixture();const save=vi.fn(async()=>{});const controls=bindUiColorControls(root,save);controls.load({enabled:false});
+ const fields=['accent','background','foreground'].flatMap(k=>[`#ui-color-${k}`,`#ui-color-${k}-hex`]).map(id=>root.querySelector<HTMLInputElement>(id)!);
+ const reset=root.querySelector<HTMLButtonElement>('#ui-colors-reset')!;
+ expect(fields.map(f=>f.disabled)).toEqual(Array(6).fill(true));
+ expect(reset.disabled).toBe(true);
+ reset.click();await controls.settled();expect(save).not.toHaveBeenCalled();
+ const toggle=root.querySelector<HTMLInputElement>('#ui-colors-enabled')!;toggle.checked=true;toggle.dispatchEvent(new Event('change'));await controls.settled();
+ expect(fields.map(f=>f.disabled)).toEqual(Array(6).fill(false));
+ expect(reset.disabled).toBe(false);
+ controls.dispose();
+});
