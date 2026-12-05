@@ -177,9 +177,10 @@ describe("bindTtsSettings", () => {
     previewBtn.click();
     expect(previewBtn.textContent).toBe("停止试听");
 
-    // Stop while synthesis is still in flight
+    // Stop while synthesis is still in flight: main is asked to cancel it even without a playbackId
     previewBtn.click();
     expect(previewBtn.textContent).toBe("试听");
+    expect(stopTtsPreview.mock.calls).toStrictEqual([[{}]]);
 
     // Late audio arrives -> must be dropped
     resolvePreview({
@@ -196,5 +197,43 @@ describe("bindTtsSettings", () => {
     expect(createdUrls).toEqual([]);
     expect(audioInstances).toHaveLength(0);
     controller.dispose();
+    expect(stopTtsPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: "pre-empted by chat reading", event: { type: "preempted" as const, playbackId: "pb-1", reason: "preempted" } },
+    { name: "stopped when TTS is switched off", event: { type: "stopped" as const, playbackId: "pb-1", reason: "cancelled" } },
+  ])("stops the playing preview when main reports it was $name", async ({ event }) => {
+    let emit!: (event: { type: "stopped" | "preempted"; playbackId?: string; reason?: string }) => void;
+    const unsubscribe = vi.fn();
+    const stopTtsPreview = vi.fn(async () => ({ ok: true }));
+    const api: TtsSettingsBridge = {
+      getTtsSettings: async () => ({ ok: true, settings: makeSnapshot({ enabled: true }) }),
+      saveTtsSettings: vi.fn(),
+      previewTts: vi.fn(async () => ({
+        ok: true, playbackId: "pb-1", generation: 1, format: "mp3", mimeType: "audio/mpeg",
+        audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+      })) as TtsSettingsBridge["previewTts"],
+      stopTtsPreview,
+      onTtsPlaybackEvent: (receive) => { emit = receive; return unsubscribe; },
+    };
+
+    const controller = bindTtsSettings(document, api);
+    await vi.waitFor(() => expect((document.querySelector("#tts-settings-form [type='submit']") as HTMLButtonElement).disabled).toBe(false));
+    const previewBtn = document.querySelector<HTMLButtonElement>("#tts-preview-btn")!;
+    previewBtn.click();
+    await vi.waitFor(() => expect(audioInstances[0]?.paused).toBe(false));
+
+    emit({ type: event.type, playbackId: "pb-other" });
+    expect(audioInstances[0].paused).toBe(false);
+
+    emit(event);
+    expect(audioInstances[0].paused).toBe(true);
+    expect(previewBtn.textContent).toBe("试听");
+    // Main already stopped it, so the window does not send its own stop.
+    expect(stopTtsPreview).not.toHaveBeenCalled();
+
+    controller.dispose();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 });

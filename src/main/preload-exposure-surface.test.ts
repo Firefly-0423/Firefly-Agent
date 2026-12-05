@@ -218,6 +218,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "onPopQuizRequest",
     "onPopQuizSettled",
     "onSwitchSection",
+    "onTtsPlaybackEvent",
     "onTtsSettingsChanged",
     "openStickerManager",
     "pickUiFont",

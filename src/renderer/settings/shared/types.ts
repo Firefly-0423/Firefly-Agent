@@ -11,6 +11,7 @@ import type { TimeoutSettings } from "../../../shared/timeout-types";
 import type {
   TtsPreviewRequest,
   TtsSettingsSaveResult,
+  TtsPlaybackEvent,
   TtsSettingsSnapshot,
   TtsSettingsUpdate,
   TtsStopRequest,
@@ -233,4 +234,6 @@ export type SettingsApi = {
   previewTts: (request: TtsPreviewRequest) => Promise<TtsSynthesizeResponse>;
   stopTtsPreview: (request?: TtsStopRequest) => Promise<TtsStopResponse>;
   onTtsSettingsChanged?: (callback: (settings: TtsSettingsSnapshot) => void) => (() => void) | void;
+  /** Main stops or pre-empts this window's preview (another window started reading, or TTS was switched off). */
+  onTtsPlaybackEvent?: (callback: (event: TtsPlaybackEvent) => void) => (() => void) | void;
 };

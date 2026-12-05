@@ -3,6 +3,7 @@ import type { ReasoningPreference } from "../../shared/reasoning";
 import type {
     TtsPreviewRequest,
     TtsSettingsSaveResult,
+    TtsPlaybackEvent,
     TtsSettingsSnapshot,
     TtsSettingsUpdate,
     TtsStopRequest,
@@ -130,6 +131,15 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
             ipcRenderer.on(IPC.SETTINGS_TTS_CHANGED, forwardEvent);
             return () => {
                 return ipcRenderer.removeListener(IPC.SETTINGS_TTS_CHANGED, forwardEvent);
+            };
+        },
+        onTtsPlaybackEvent: (receive: (event: TtsPlaybackEvent) => void) => {
+            const forwardEvent = (_ipcEvent: unknown, event: TtsPlaybackEvent) => {
+                return receive(event);
+            };
+            ipcRenderer.on(IPC.CHAT_TTS_EVENT, forwardEvent);
+            return () => {
+                return ipcRenderer.removeListener(IPC.CHAT_TTS_EVENT, forwardEvent);
             };
         },
     };

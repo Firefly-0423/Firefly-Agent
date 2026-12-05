@@ -376,12 +376,12 @@ describe("preload IPC channel and argument mapping", () => {
     expect(mapped).toHaveLength(234);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(275);
+    expect(allExposedFunctions).toHaveLength(276);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),
     );
-    expect(nonTableFunctions).toHaveLength(41);
+    expect(nonTableFunctions).toHaveLength(42);
     expect(mapped.slice().sort()).toEqual(
       allExposedFunctions.filter((methodPath) => !nonTableFunctions.includes(methodPath)),
     );
