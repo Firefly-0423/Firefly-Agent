@@ -171,6 +171,14 @@
 /* ── 行里的说明文字 ───────────────────────────────────── */
 .setting-row strong { margin-bottom: 2px; color: var(--rb-text-strong); }
 .setting-row > div > span { color: var(--rb-text-muted); }
+/* ── 行里放整行宽度的控件（选择卡、列表）：标题和说明在上，控件在下，仍是同一行、同一张卡 ── */
+.settings-shell .setting-row--stack { flex-wrap: wrap; row-gap: 12px; }
+.settings-shell .setting-row--stack > :not(:first-child) { flex: 1 1 100%; min-width: 0; }
+.settings-shell .setting-row__actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.settings-shell .setting-row > :is(input, select).agent-input { flex: 0 0 180px; width: 180px; max-width: 100%; box-sizing: border-box; }
+@media (max-width: 560px) {
+  .settings-shell .setting-row__actions { justify-content: flex-start; }
+}
 .settings-shell .plugin-card--sub,
 .settings-shell .memory-record { background: var(--st-inset-fill); border-color: var(--st-divider); border-radius: var(--st-radius-inner); }
 .settings-shell .appearance-section { margin-bottom: var(--sys-gap); }

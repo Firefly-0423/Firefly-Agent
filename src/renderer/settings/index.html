@@ -1638,68 +1638,72 @@
             </div>
           </div>
 
-          <div class="agent-settings-grid">
-            <article class="agent-setting-card agent-setting-card--full">
-              <div class="agent-setting-card__head">
-                <span
-                    aria-hidden="true">☺</span>
-                <div>
-                  <h2><span
-                        data-i18n="panel.firefly.sticker.title">表情包发送</span></h2>
-                  <p><span
-                        data-i18n="panel.firefly.sticker.desc">控制流萤是否在聊天框里发送表情包，以及表情包显示大小。</span></p>
-                </div>
+          <h2 class="settings-group-title"><span
+                data-i18n="panel.firefly.sticker.title">表情包发送</span></h2>
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong><span
+                      id="sticker-send-status"
+                      data-i18n="settings.panel.firefly.sticker.sendEnabled">发送状态：允许发送表情包</span></strong>
+                <span><span
+                      data-i18n="panel.firefly.sticker.desc">控制流萤是否在聊天框里发送表情包，以及表情包显示大小。</span></span>
               </div>
-              <label class="agent-status-row agent-status-row--switch">
-                <div>
-                  <strong><span
-                        id="sticker-send-status"
-                        data-i18n="settings.panel.firefly.sticker.sendEnabled">发送状态：允许发送表情包</span></strong>
-                </div>
-                <span class="switch"><input
-                      id="sticker-enabled"
-                      checked type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
-              </label>
-              <div class="agent-setting-subgroup">
+              <span class="switch"><input
+                    id="sticker-enabled"
+                    checked type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
+            </label>
+            <div class="setting-row">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.sticker.size.title">表情包显示大小</span></strong>
-                <div
-                    id="sticker-size" class="option-blocks" role="radiogroup"
-                    aria-label="表情包显示大小">
-                  <button
-                      class="option-block"
-                      type="button"
-                      aria-pressed="false"
-                      data-value="small"><span
-                        data-i18n="panel.firefly.sticker.size.option.small">小图</span></button>
-                  <button
-                      class="option-block is-active"
-                      type="button"
-                      aria-pressed="true"
-                      data-value="standard"><span
-                        data-i18n="panel.firefly.sticker.size.option.standard">标准</span></button>
-                  <button
-                      class="option-block"
-                      type="button"
-                      aria-pressed="false"
-                      data-value="large"><span
-                        data-i18n="panel.firefly.sticker.size.option.large">大图</span></button>
-                </div>
               </div>
-              <div class="agent-setting-subgroup">
+              <div
+                  id="sticker-size" class="option-blocks" role="radiogroup"
+                  aria-label="表情包显示大小">
+                <button
+                    class="option-block"
+                    type="button"
+                    aria-pressed="false"
+                    data-value="small"><span
+                      data-i18n="panel.firefly.sticker.size.option.small">小图</span></button>
+                <button
+                    class="option-block is-active"
+                    type="button"
+                    aria-pressed="true"
+                    data-value="standard"><span
+                      data-i18n="panel.firefly.sticker.size.option.standard">标准</span></button>
+                <button
+                    class="option-block"
+                    type="button"
+                    aria-pressed="false"
+                    data-value="large"><span
+                      data-i18n="panel.firefly.sticker.size.option.large">大图</span></button>
+              </div>
+            </div>
+            <label class="setting-row">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.sticker.threshold.title">相似度阈值</span></strong>
-                <div class="range-row">
-                  <input
-                      id="sticker-threshold"
-                      max="0.9" min="0.3" step="0.05" type="range" value="0.55" />
-                  <span
-                      id="sticker-threshold-val" class="range-val">0.55</span>
-                </div>
-                <em class="field-note"><span
-                      data-i18n="panel.firefly.sticker.threshold.desc">值越低越容易触发表情包，值越高匹配越精准</span></em>
+                <span><span
+                      data-i18n="panel.firefly.sticker.threshold.desc">值越低越容易触发表情包，值越高匹配越精准</span></span>
               </div>
-              <div class="agent-actions-row">
+              <div class="range-row">
+                <input
+                    id="sticker-threshold"
+                    max="0.9" min="0.3" step="0.05" type="range" value="0.55" />
+                <span
+                    id="sticker-threshold-val" class="range-val">0.55</span>
+              </div>
+            </label>
+            <div class="setting-row">
+              <div>
+                <strong><span
+                      data-i18n="panel.firefly.sticker.library.title">表情包库</span></strong>
+                <span><span
+                      data-i18n="panel.firefly.sticker.library.desc">查看、删除已有的表情包，或添加新的表情包。</span></span>
+              </div>
+              <div class="setting-row__actions">
                 <button
                     id="open-sticker-manager-btn" class="ghost-btn"
                     type="button"><span
@@ -1709,88 +1713,75 @@
                     type="button"><span
                       data-i18n="panel.firefly.sticker.addButton">＋ 添加表情包</span></button>
               </div>
-            </article>
+            </div>
+          </div>
 
-            <article class="agent-setting-card agent-setting-card--rag agent-setting-card--full">
-              <div class="agent-setting-card__head">
-                <span><svg
-                      fill="none" height="22" style="display:block" viewBox="0 0 48 48" width="22"
-                      aria-hidden="true"><title>RAG</title><path
-                        d="M7 37C7 29.2967 7 11 7 11C7 7.68629 9.68629 5 13 5H35V31C35 31 18.2326 31 13 31C9.7 31 7 33.6842 7 37Z"
-                        fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="4" /><path
-                        d="M35 31C35 31 14.1537 31 13 31C9.68629 31 7 33.6863 7 37C7 40.3137 9.68629 43 13 43C15.2091 43 25.8758 43 41 43V7"
-                        stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" /><path
-                        d="M14 37H34" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                        stroke-width="4" /></svg></span>
-                <div>
-                  <h2><span
-                        data-i18n="panel.firefly.embedding.title">RAG / 文档导入</span></h2>
-                  <p><span
-                        data-i18n="panel.firefly.embedding.desc">选择本地检索模型，后续用于文件导入、世界书与长期记忆召回。</span></p>
-                </div>
-              </div>
-
-              <div class="agent-setting-subgroup">
+          <h2 class="settings-group-title"><span
+                data-i18n="panel.firefly.embedding.title">RAG / 文档导入</span></h2>
+          <div class="settings-list">
+            <div class="setting-row setting-row--stack">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.embedding.modelTitle">Embedding 模型</span></strong>
-                <div class="rag-model-options">
-                  <button
-                      class="rag-model-card is-active"
-                      type="button"
-                      data-value="bgem3">
-                    <span class="rag-model-card__title"><span
-                          data-i18n="panel.firefly.embedding.bgem3Title">BGE-M3</span></span>
-                    <span class="rag-model-card__desc"><span
-                          data-i18n="panel.firefly.embedding.bgem3Desc">中文效果优秀，支持贴纸语义匹配和长期记忆召回。</span></span>
-                    <em
-                        id="embedding-bgem3-status">检测中...</em>
-                  </button>
-                </div>
+                <span><span
+                      data-i18n="panel.firefly.embedding.desc">选择本地检索模型，后续用于文件导入、世界书与长期记忆召回。</span></span>
               </div>
-
-              <div class="agent-setting-subgroup">
+              <div class="rag-model-options">
+                <button
+                    class="rag-model-card is-active"
+                    type="button"
+                    data-value="bgem3">
+                  <span class="rag-model-card__title"><span
+                        data-i18n="panel.firefly.embedding.bgem3Title">BGE-M3</span></span>
+                  <span class="rag-model-card__desc"><span
+                        data-i18n="panel.firefly.embedding.bgem3Desc">中文效果优秀，支持贴纸语义匹配和长期记忆召回。</span></span>
+                  <em
+                      id="embedding-bgem3-status">检测中...</em>
+                </button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.embedding.dimTitle">Embedding 维度</span> <span class="rag-field-tag">（仅 Cloud 模式）</span></strong>
-                <div class="rag-dim-row">
-                  <input
-                      id="embedding-dimensions-input" class="agent-input"
-                      max="65536" min="1" placeholder="留空自动探测" step="1" type="number"
-                      data-i18n-placeholder="panel.firefly.embedding.dimPlaceholder">
-                  <span
-                      class="rag-field-note"
-                      data-i18n="panel.firefly.embedding.dimHint">留空 = 首次请求自动检测；填写 = 严格校验</span>
-                </div>
+                <span><span
+                      data-i18n="panel.firefly.embedding.dimHint">留空 = 首次请求自动检测；填写 = 严格校验</span></span>
               </div>
-
-              <div class="agent-setting-subgroup">
+              <input
+                  id="embedding-dimensions-input" class="agent-input"
+                  max="65536" min="1" placeholder="留空自动探测" step="1" type="number"
+                  data-i18n-placeholder="panel.firefly.embedding.dimPlaceholder">
+            </div>
+            <div class="setting-row setting-row--stack">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.embedding.rerankTitle">Rerank 重排序</span></strong>
-                <div class="rag-model-options">
-                  <button
-                      class="rag-model-card is-active"
-                      type="button"
-                      data-reranker="1" data-value="standard">
-                    <span class="rag-model-card__title"><span
-                          data-i18n="panel.firefly.embedding.rerankBase">bge-reranker-base</span></span>
-                    <span class="rag-model-card__desc"><span
-                          data-i18n="panel.firefly.embedding.rerankBaseDesc">精准重排，适合长文档和专业检索，约 200ms/对。</span></span>
-                    <em
-                        id="reranker-standard-status">检测中...</em>
-                  </button>
-                  <button
-                      class="rag-model-card"
-                      type="button"
-                      data-reranker="1" data-value="none">
-                    <span class="rag-model-card__title"><span
-                          data-i18n="panel.firefly.embedding.rerankOff">关闭</span></span>
-                    <span class="rag-model-card__desc"><span
-                          data-i18n="panel.firefly.embedding.rerankOffDesc">不进行重排序，检索后直接使用。</span></span>
-                    <em><span
-                          data-i18n="panel.firefly.embedding.rerankOffHint">无需模型</span></em>
-                  </button>
-                </div>
               </div>
-            </article>
+              <div class="rag-model-options">
+                <button
+                    class="rag-model-card is-active"
+                    type="button"
+                    data-reranker="1" data-value="standard">
+                  <span class="rag-model-card__title"><span
+                        data-i18n="panel.firefly.embedding.rerankBase">bge-reranker-base</span></span>
+                  <span class="rag-model-card__desc"><span
+                        data-i18n="panel.firefly.embedding.rerankBaseDesc">精准重排，适合长文档和专业检索，约 200ms/对。</span></span>
+                  <em
+                      id="reranker-standard-status">检测中...</em>
+                </button>
+                <button
+                    class="rag-model-card"
+                    type="button"
+                    data-reranker="1" data-value="none">
+                  <span class="rag-model-card__title"><span
+                        data-i18n="panel.firefly.embedding.rerankOff">关闭</span></span>
+                  <span class="rag-model-card__desc"><span
+                        data-i18n="panel.firefly.embedding.rerankOffDesc">不进行重排序，检索后直接使用。</span></span>
+                  <em><span
+                        data-i18n="panel.firefly.embedding.rerankOffHint">无需模型</span></em>
+                </button>
+              </div>
+            </div>
           </div>
 
           <div class="form-actions agent-form-actions">

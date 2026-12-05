@@ -1,0 +1,49 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { JSDOM } from "jsdom";
+import { describe, expect, it } from "vitest";
+
+// 流萤设置 / 连接手机 / 子代理 三页与「常规」页同一套结构：页标题 + 副标题，分组标题，一张卡（.settings-list）里一行一项（.setting-row）。
+const page = new JSDOM(readFileSync(resolve(__dirname, "index.html"), "utf8")).window.document;
+
+const OLD_CARDS = ".agent-settings-grid, .agent-setting-card, .agent-setting-subgroup, .channels-card, .channels-card__header, .channels-card__body";
+
+/** 每个页面的控件 id：必须各自落在某张 .settings-list 直属的 .setting-row 里。 */
+const PAGES: Array<{ panel: string; ids: string[] }> = [
+  {
+    panel: "firefly-panel",
+    ids: [
+      "sticker-enabled", "sticker-size", "sticker-threshold", "sticker-threshold-val", "open-sticker-manager-btn", "add-sticker-btn",
+      "embedding-bgem3-status", "embedding-dimensions-input", "reranker-standard-status",
+    ],
+  },
+];
+
+describe.each(PAGES)("$panel 使用常规页的行结构", ({ panel: id, ids }) => {
+  const panel = page.getElementById(id)!;
+
+  it("has a page title and subtitle, and no card with its own title or nested card remains", () => {
+    expect(panel.querySelector(".panel-heading h1")?.textContent?.trim()).not.toBe("");
+    expect(panel.querySelector(".panel-heading p")?.textContent?.trim()).not.toBe("");
+    expect(panel.querySelectorAll(OLD_CARDS)).toHaveLength(0);
+    for (const list of panel.querySelectorAll(".settings-list")) expect(list.parentElement?.closest(".settings-list"), "settings-list inside settings-list").toBeNull();
+  });
+
+  it("puts every section heading directly before one card of rows, and only rows inside a card", () => {
+    const headings = [...panel.querySelectorAll(".settings-group-title")];
+    expect(headings.length).toBeGreaterThan(0);
+    for (const heading of headings) expect(heading.nextElementSibling?.classList.contains("settings-list"), heading.textContent ?? "").toBe(true);
+    for (const list of panel.querySelectorAll(".settings-list")) {
+      expect(list.children.length).toBeGreaterThan(0);
+      for (const child of list.children) expect(child.classList.contains("setting-row"), `${child.tagName}.${child.className} in a card`).toBe(true);
+    }
+  });
+
+  it.each(ids)("keeps #%s inside a setting row of a section card", (controlId) => {
+    const control = page.getElementById(controlId);
+    expect(control, controlId).not.toBeNull();
+    const row = control!.closest(".setting-row");
+    expect(row?.parentElement?.classList.contains("settings-list"), controlId).toBe(true);
+    expect(panel.contains(row)).toBe(true);
+  });
+});

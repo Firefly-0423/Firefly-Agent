@@ -390,7 +390,11 @@
           "sendDisabled": "发送状态：不发送表情包",
           "manageButton": "管理表情包",
           "desc": "控制流萤是否在聊天框里发送表情包，以及表情包显示大小。",
-          "addButton": "＋ 添加表情包"
+          "addButton": "＋ 添加表情包",
+          "library": {
+            "title": "表情包库",
+            "desc": "查看、删除已有的表情包，或添加新的表情包。"
+          }
         },
         "saveStatus": "等待保存",
         "saveButton": "保存流萤设置",
