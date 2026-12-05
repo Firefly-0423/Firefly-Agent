@@ -981,3 +981,38 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 .memory-graph.is-focusing .memory-graph__edge:not(.is-near) { opacity: .15; }
 .memory-graph.is-focusing .memory-graph__edge.is-near { stroke-width: 2.4; }
 @media (prefers-reduced-motion: reduce) { .memory-graph__node, .memory-graph__edge { transition: none; } }
+
+/* ── 统一结构：页标题 → 分区小标题 → 设置行（左标题 + 说明，右控件） ─────────────────
+ * 页标题（.panel-heading h1）和说明已在上面统一；这里把各页里不同写法的“分区小标题”和“卡片小标题”收成两档：
+ *   分区小标题（卡片外面）  16px / 600，上方留 34px、下方 12px
+ *   卡片小标题（卡片里面）  14px / 600
+ * 设置行是 .setting-row：左边 strong + 一行说明，右边放控件，行与行之间用发丝线分隔；
+ * 其它页的 .field / .agent-setting-subgroup 行沿用同样的内边距，这样所有分页读起来是同一套行。 */
+.settings-shell { --st-content-width: 840px; --st-section-gap: 34px; }
+.settings-shell .settings-panel,
+.settings-shell #api-form { max-width: var(--st-content-width); margin-inline: auto; }
+.settings-shell :is(.settings-group-title, .appearance-section__heading h2, .appearance-section > h2, .appearance-code__title) {
+  margin: var(--st-section-gap) 0 12px;
+  padding: 0;
+  color: var(--rb-text-strong);
+  font: 600 var(--ff-fs-title)/1.4 var(--rb-font-sans);
+  letter-spacing: 0;
+}
+.settings-shell .settings-group-title:first-child { margin-top: 0; }
+#appearance-form .appearance-section__heading h2 { margin-top: 0; }
+.settings-shell :is(.agent-setting-card, .channels-card__header, .plugin-panel-card__header) h2 {
+  margin: 0;
+  color: var(--rb-text-strong);
+  font: 600 var(--ff-fs-body)/1.4 var(--rb-font-sans);
+}
+.settings-shell :is(.agent-setting-subgroup, .channels-card__body > .field) { padding-block: var(--sys-row-pad); border-top: 1px solid var(--st-divider); }
+
+/* ── 导航滚动条：细条、透明轨道，鼠标移上去才显出滑块（标准属性，没有上下箭头） ── */
+.settings-shell .settings-nav__list { scrollbar-width: thin; scrollbar-color: transparent transparent; scrollbar-gutter: auto; }
+.settings-shell .settings-nav__list:is(:hover, :focus-within) { scrollbar-color: var(--rb-scroll-thumb) transparent; }
+
+/* ── 外观 → 自定义颜色关闭时：三行颜色整体是禁用态（标签变淡、色块和 hex 变成虚线灰框），不再像能编辑 ── */
+#appearance-form .ui-color-row:has(.ui-color-hex:disabled) > div:first-child { opacity: var(--ff-ctl-disabled-opacity, .5); }
+#appearance-form .ui-color-pill:has(:disabled) { border-style: dashed; background: var(--rb-hover-light); opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
+#appearance-form .ui-color-pill :is(.ui-color-hex, .ui-color-dot):disabled { opacity: 1; }
+#appearance-form .ui-color-reset-row #ui-colors-reset:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
