@@ -391,8 +391,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
   });
 
   // ---- 向量模型与重排序 ----
-  ipc.handle(IPC.EMBEDDING_SET_MODEL, async (_event, modelKey: string) => {
-    logger.info(LogTag.Firefly, "embedding model switch requested:", modelKey);
+  const applyEmbeddingModel = async (modelKey: string) => {
     try {
       const outcome = await switchEmbeddingModel(modelKey);
       if (outcome.ok) {
@@ -408,6 +407,10 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
       console.error("[Firefly] embedding model switch failed:", reason);
       return { ok: false, clearedEntries: 0, error: reason };
     }
+  };
+  ipc.handle(IPC.EMBEDDING_SET_MODEL, async (_event, modelKey: string) => {
+    logger.info(LogTag.Firefly, "embedding model switch requested:", modelKey);
+    return applyEmbeddingModel(modelKey);
   });
 
   ipc.handle(IPC.RERANKER_SET_MODE, async (_event, mode: "standard" | "none") => {
@@ -437,7 +440,18 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     return modelDownloadService.getAllProgress();
   });
 
+  // A model downloaded after startup is put to use at once, the way a restart would: the embedding model through the
+  // same switch as choosing it, the reranker only if its saved mode is "standard" (startup fell back to none without it).
+  const useDownloadedModel = async (modelId: LocalModelId) => {
+    if (modelId === "bge-m3") {
+      const outcome = await applyEmbeddingModel("bgem3");
+      if (!outcome.ok) console.warn("[Firefly] downloaded embedding model could not be applied:", outcome.error);
+    } else if (getModelSettings().rerankerMode === "standard") {
+      await initReranker("standard");
+    }
+  };
   const unsubscribeModelDownloadProgress = modelDownloadService.onProgress((progress) => {
+    if (progress.state === "completed") void useDownloadedModel(progress.modelId).catch((failure: unknown) => console.warn("[Firefly] downloaded model could not be applied:", failure));
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
         win.webContents.send(IPC.MODEL_DOWNLOAD_PROGRESS, progress);
