@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../shared/custom-endpoint-state";
 import { fetchVendorModels, parseModelList, resolveModelsUrl } from "./fetch-vendor-models";
 
 const json = (body: unknown, init: { status?: number } = {}) =>
@@ -76,7 +77,28 @@ describe("fetchVendorModels", () => {
     const fetchImpl = vi.fn();
     expect(await fetchVendorModels({ provider: "p", baseUrl: "", apiKey: "k" }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_BASE_URL" });
     expect(await fetchVendorModels({ provider: "p", baseUrl: "https://x.test", apiKey: " " }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_API_KEY" });
+    expect(await fetchVendorModels({ provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://x.test", apiKey: "" }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_API_KEY" });
+    expect(await fetchVendorModels({ provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "", apiKey: "" }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_BASE_URL" });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("allows local endpoint to fetch OpenAI /v1/models and Ollama /api/tags without an API key", async () => {
+    const fetchOpenAI = vi.fn((_url: string, _init?: RequestInit) => json({ data: [{ id: "qwen3:8b" }, { id: "qwen3-vl:8b" }] }));
+    const openAIResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "   " },
+      { fetchImpl: fetchOpenAI as unknown as typeof fetch },
+    );
+    expect(openAIResult).toEqual({ ok: true, models: [{ id: "qwen3:8b" }, { id: "qwen3-vl:8b" }] });
+    const [url, init] = fetchOpenAI.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:11434/v1/models");
+    expect(init?.headers).toStrictEqual({ Accept: "application/json" });
+
+    const fetchOllamaTags = vi.fn((_url: string, _init?: RequestInit) => json({ models: [{ name: "qwen3:14b" }] }));
+    const tagsResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/api/tags", apiKey: "" },
+      { fetchImpl: fetchOllamaTags as unknown as typeof fetch },
+    );
+    expect(tagsResult).toEqual({ ok: true, models: [{ id: "qwen3:14b" }] });
   });
 
   it("maps HTTP, network and empty-answer failures to short codes that never echo the key", async () => {
