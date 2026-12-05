@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ChatMessage, ChatSession } from "../../../shared/chat-types";
 import type {
   TtsAudioFormat,
+  TtsEngineId,
   TtsErrorCode,
   TtsPlaybackEvent,
   TtsPlayMessageRequest,
@@ -26,7 +27,7 @@ interface ActiveSeat {
 
 export interface ChatTtsServiceDeps {
   getSettings: () => TtsSettings;
-  getEngine: () => TtsEngine;
+  getEngine: (engineId: TtsEngineId) => TtsEngine;
   getSession: (sessionId: string) => ChatSession | null;
   notifyEvent?: (ownerId: number, event: TtsPlaybackEvent) => void;
   createPlaybackId?: () => string;
@@ -98,11 +99,13 @@ export class ChatTtsService {
       return toErrorResult("tts_invalid_input", "该消息没有可朗读的文本内容", undefined, generation);
     }
 
+    const engineConfig = settings[settings.engine];
     return this.synthesizeForSeat(ownerId, generation, {
+      engineId: settings.engine,
       text: speechText,
-      voiceId: settings.mossland.voiceId,
-      model: settings.mossland.model,
-      format: settings.mossland.format,
+      voiceId: engineConfig.voiceId,
+      model: engineConfig.model,
+      format: engineConfig.format,
     });
   }
 
@@ -110,14 +113,17 @@ export class ChatTtsService {
     const req = (request && typeof request === "object" ? request : {}) as Partial<TtsPreviewRequest>;
     const generation = typeof req.generation === "number" && Number.isFinite(req.generation) ? req.generation : 0;
     const settings = this.deps.getSettings();
+    const engineId: TtsEngineId =
+      req.engine === "minimax" || req.engine === "mossland" ? req.engine : settings.engine;
+    const engineConfig = settings[engineId];
 
     const rawText = typeof req.text === "string" ? req.text.trim() : "";
     const text = rawText || DEFAULT_TTS_PREVIEW_TEXT;
-    const voiceId = typeof req.voiceId === "string" && req.voiceId.trim() ? req.voiceId.trim() : settings.mossland.voiceId;
-    const model = typeof req.model === "string" && req.model.trim() ? req.model.trim() : settings.mossland.model;
-    const format: TtsAudioFormat = req.format === "mp3" || req.format === "wav" ? req.format : settings.mossland.format;
+    const voiceId = typeof req.voiceId === "string" && req.voiceId.trim() ? req.voiceId.trim() : engineConfig.voiceId;
+    const model = typeof req.model === "string" && req.model.trim() ? req.model.trim() : engineConfig.model;
+    const format: TtsAudioFormat = req.format === "mp3" || req.format === "wav" ? req.format : engineConfig.format;
 
-    return this.synthesizeForSeat(ownerId, generation, { text, voiceId, model, format });
+    return this.synthesizeForSeat(ownerId, generation, { engineId, text, voiceId, model, format });
   }
 
   stop(ownerId: number, request?: unknown): TtsStopResponse {
@@ -175,7 +181,7 @@ export class ChatTtsService {
   private async synthesizeForSeat(
     ownerId: number,
     generation: number,
-    params: { text: string; voiceId: string; model: string; format: TtsAudioFormat },
+    params: { engineId: TtsEngineId; text: string; voiceId: string; model: string; format: TtsAudioFormat },
   ): Promise<TtsSynthesizeResponse> {
     this.preemptPreviousSeat(ownerId);
 
@@ -184,7 +190,7 @@ export class ChatTtsService {
     const seat: ActiveSeat = { ownerId, playbackId, generation, abort };
     this.activeSeat = seat;
 
-    const engine = this.deps.getEngine();
+    const engine = this.deps.getEngine(params.engineId);
     const startedAt = Date.now();
 
     try {
