@@ -6,7 +6,7 @@ import { createInputModalitiesPanel, type InputModalitiesPanel } from "./input-m
 import { inputModalitiesSelect, inputModalitiesHint } from "./dom";
 import type { InputModality } from "../../../shared/input-modalities";
 import { baseUrlInput, modelInput, modelInputSuggestions, contextWindowInput, transportSelect, fetchModelsBtn, fetchModelsStatus, fetchModelsPicker, fetchModelsSearch, fetchModelsList, fetchModelsEmpty } from "./dom";
-import { applySuggestedContextWindow } from "./context-window-suggestion";
+import { applySuggestedContextWindow, suggestContextWindowForModel } from "./context-window-suggestion";
 import type { ModelPreset } from "../shared/types";
 import { t } from "../i18n";
 
@@ -62,7 +62,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
         modelInput.value = id;
         modelInput.dispatchEvent(new Event("input", { bubbles: true }));
         inputModalities.picked(id, fetchedInputModalities.get(id));
-        if (applySuggestedContextWindow(contextWindowInput, fetchedContextWindow(id))) updateProfileDraftState();
+        if (suggestContextWindowForModel(contextWindowInput, fetchedContextWindow(id))) updateProfileDraftState();
       })
       : undefined;
     closeFetchedModelPicker = () => modelPicker?.close();
@@ -73,7 +73,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       // 原生 datalist 选中（或手填成了列表里的 id）不会经过自定义选择器；
       // 只要这个 id 是刚拉取到的厂商模型，就按厂商返回的模态记录，避免图片能力被静默丢掉。
       if (fetchedInputModalities.has(typed)) inputModalities.picked(typed, fetchedInputModalities.get(typed));
-      if (fetchedContextWindows.has(typed) && applySuggestedContextWindow(contextWindowInput, fetchedContextWindow(typed))) {
+      if (suggestContextWindowForModel(contextWindowInput, fetchedContextWindow(typed))) {
         updateProfileDraftState();
       }
     });

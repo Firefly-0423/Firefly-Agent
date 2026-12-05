@@ -377,4 +377,29 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
     model.dispatchEvent(new Event("input", { bubbles: true }));
     expect(contextWindow.value).toBe("");
   });
+
+  it("clears an auto-filled context window when the model changes to one without a suggestion, but keeps a typed value", async () => {
+    const fetchModels = vi.fn().mockResolvedValue({ ok: true, models: [{ id: "qwen3:8b", contextWindowTokens: 131_072 }, { id: "phi4:14b" }] });
+    await mountSettingsPage({ settings: { fetchModels } });
+    byId<HTMLButtonElement>("add-profile-btn").click();
+    byId<HTMLInputElement>("api-key").value = "sk-test";
+    const model = byId<HTMLInputElement>("model-input");
+    const contextWindow = byId<HTMLInputElement>("context-window-input");
+    const typeModel = (id: string) => { model.value = id; model.dispatchEvent(new Event("input", { bubbles: true })); };
+
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+    typeModel("qwen3:8b");
+    expect(contextWindow.value).toBe("131072");
+    typeModel("phi4:14b");
+    expect(contextWindow.value).toBe("");
+    typeModel("qwen3:8b");
+    expect(contextWindow.value).toBe("131072");
+    typeModel("my-own-model");
+    expect(contextWindow.value).toBe("");
+
+    contextWindow.value = "8192";
+    typeModel("phi4:14b");
+    expect(contextWindow.value).toBe("8192");
+  });
 });
