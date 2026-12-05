@@ -28,8 +28,8 @@ export const MODEL_MODALITY_CATALOG: readonly ModelModalityCatalogEntry[] = [
   { pattern: "^glm-(?:\\d+(?:\\.\\d+)?v|4v)(?:$|-)", input: ["text", "image"] },
   // Kimi：k2.7-code 支持 image_url（capabilities.ts）；k2.5 / k2.6 为用户指定家族。
   { pattern: "^kimi-k2\\.[567](?:$|[-.])", input: ["text", "image"] },
-  // 通义千问：视觉版 qwen-vl 系列；默认 qwen-max 不支持。
-  { pattern: "^qwen[\\w.-]*-vl(?:$|-)", input: ["text", "image"] },
+  // 通义千问：视觉版 qwen-vl 系列（含 Ollama 的 qwen3-vl:8b 标签写法）；默认 qwen-max 不支持。
+  { pattern: "^qwen[\\w.-]*-vl(?:$|[-:])", input: ["text", "image"] },
   // OpenAI：gpt-4o / gpt-4.1 / gpt-5 / gpt-6 系列（用户指定）。
   { pattern: "^gpt-(?:4o|4\\.1|5|6)(?:$|[-.])", input: ["text", "image"] },
   // Claude：全系 image content block（capabilities.ts + 用户指定）。
@@ -38,6 +38,6 @@ export const MODEL_MODALITY_CATALOG: readonly ModelModalityCatalogEntry[] = [
   { pattern: "^gemini-", input: ["text", "image"] },
   // 小米 MiMo：mimo-v2.5 为视觉模型；mimo-v2.5-pro 不适合做视觉（presets.ts 注释）。
   { pattern: "^mimo-v2\\.5(?:$|-(?!pro))", input: ["text", "image"] },
-  // 名字里带视觉标记的型号（如 *-vision-exp、qwen-vl-*、qvq-*），跨厂商生效。
-  { pattern: "(?:^|[-_.])(?:vision|vl)(?:$|[-_.])|^qvq(?:$|[-_.])", input: ["text", "image"] },
+  // 名字里带视觉标记的型号（如 *-vision-exp、qwen-vl-*、llama3.2-vision:11b、qvq-*），跨厂商生效。
+  { pattern: "(?:^|[-_.])(?:vision|vl)(?:$|[-_.:])|^qvq(?:$|[-_.:])", input: ["text", "image"] },
 ];

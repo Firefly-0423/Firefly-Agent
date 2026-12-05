@@ -10,6 +10,7 @@ import { resolveAutomaticToolChoicePolicy, resolveToolChoicePolicy } from "./too
 import { getVendorRuntimeSettings } from "./runtime-settings";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
 import { buildStableCacheFingerprint } from "../prompt/prompt-layers";
+import { createThinkFilter } from "../text/think-filter";
 
 type WireUsage = { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
 type WireMessage = {
@@ -123,9 +124,13 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     const response = raw as WireResponse;
     const alternative = response.choices?.[0];
     const message = alternative?.message;
-    const visible = message?.content ?? "";
+    const rawContent = message?.content ?? "";
+    const filter = createThinkFilter("leading-only");
+    const filtered = filter.push(rawContent) + filter.flush();
+    const embeddedThought = filter.takeThinking();
+    const visible = embeddedThought ? filtered.trimStart() : rawContent;
     const reasoningText = typeof message?.reasoning === "string" ? message.reasoning : undefined;
-    const thought = message?.reasoning_content || message?.thinking || reasoningText || undefined;
+    const thought = message?.reasoning_content || message?.thinking || reasoningText || embeddedThought || undefined;
     const refusal = message?.refusal || undefined;
     const calls: ToolCall[] = (message?.tool_calls ?? []).map((call) => ({
       id: call.id, name: call.function.name, arguments: call.function.arguments,
@@ -154,8 +159,9 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
   }
   async testConnection(cfg: VendorConfig): Promise<TestConnectionResult> {
     const began = Date.now();
+    const timeoutMs = getTimeoutSettings().testTimeout;
     const cancellation = new AbortController();
-    const alarm = setTimeout(() => cancellation.abort(), getTimeoutSettings().testTimeout);
+    const alarm = setTimeout(() => cancellation.abort(), timeoutMs);
     try {
       const probe: ChatRequest = { model: cfg.model, messages: [{ role: "user", content: "ping，请只回复两个字符：ok" }], stream: false };
       const outgoing = this.buildRequest(probe, cfg);
@@ -163,13 +169,34 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
       const elapsed = Date.now() - began;
       if (!response.ok) {
         const detail = await response.text().catch(() => "");
-        return { ok: false, latency: elapsed, error: `HTTP ${response.status} ${detail.slice(0, 200)}` };
+        const missingV1Hint = response.status === 404 && !/\/v1(?:\/|$)/i.test(cfg.baseUrl.trim())
+          ? "（请检查 Base URL 是否缺少 /v1）"
+          : "";
+        return { ok: false, latency: elapsed, error: `HTTP ${response.status} ${detail.slice(0, 200)}${missingV1Hint}`.trim() };
       }
       const decoded = await response.json();
       const parsed = this.parseResponse(decoded);
       return { ok: true, latency: elapsed, sample: parsed.text.slice(0, 80) || "(空回复)" };
     } catch (failure) {
-      return { ok: false, latency: Date.now() - began, error: failure instanceof Error ? failure.message : String(failure) };
+      const elapsed = Date.now() - began;
+      if (cancellation.signal.aborted) {
+        return { ok: false, latency: elapsed, error: `连接超时（${Math.round(timeoutMs / 1000)}s），若本地模型正在冷启动加载可适当调大测试超时` };
+      }
+      return { ok: false, latency: elapsed, error: formatConnectionTestError(failure) };
     } finally { clearTimeout(alarm); }
   }
+}
+
+function formatConnectionTestError(failure: unknown): string {
+  let code: string | undefined;
+  for (let current: unknown = failure, depth = 0; current && typeof current === "object" && depth < 5; depth++) {
+    const candidate = (current as { code?: unknown }).code;
+    if (typeof candidate === "string" && candidate) { code = candidate; break; }
+    current = (current as { cause?: unknown }).cause;
+  }
+  const message = failure instanceof Error ? failure.message : String(failure);
+  if (code === "ECONNREFUSED") return "连接被拒绝 (ECONNREFUSED)：请确认模型服务已启动且端口正确";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `无法解析主机地址 (${code})：请检查 Base URL`;
+  if (code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") return `连接超时 (${code})：请检查服务地址与端口`;
+  return code ? `${message} (${code})` : message;
 }
