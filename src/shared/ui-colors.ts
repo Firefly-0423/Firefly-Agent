@@ -52,7 +52,9 @@ export function uiColorTokens(input: unknown, scheme: UiColorScheme = "light"): 
   set(["--ff-text", "--ff-text-primary", "--ff-pill-status", "--rb-text-strong", "--rb-text-default", "--rb-input-text", "--rb-feedback-fg"], fg);
   set(["--ff-text-muted", "--rb-text-muted", "--rb-text-faint", "--rb-input-placeholder", "--rb-feedback-muted"], muted);
   set(["--ff-border", "--ff-layer-line", "--rb-border-faint", "--rb-border-soft", "--rb-border-strong", "--rb-input-border", "--rb-feedback-border", "--rb-divider-light", "--rb-slider-track", "--rb-toggle-off"], border);
-  set(["--rb-text-on-pink"], lightness(accent) > 0.179 ? "#000000" : "#ffffff");
+  const onAccent = lightness(accent) > 0.179 ? "#000000" : "#ffffff";
+  set(["--ff-action", "--ff-primary-bg"], accent);
+  set(["--rb-text-on-pink", "--ff-on-accent", "--ff-action-fg"], onAccent);
   set(["--rb-pink-200", "--rb-pink-300", "--rb-pink-glow"], mix(accent, bg, 0.4));
   set(["--rb-pink-700"], mix(accent, fg, 0.25));
   const rgba = `rgba(${rgb(accent).join(", ")}, 0.16)`;

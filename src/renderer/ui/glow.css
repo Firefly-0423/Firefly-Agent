@@ -48,9 +48,9 @@
 :root[data-ui-theme="pearl-white"] .ff-interaction-panel__options button.is-selected { border-color: rgba(var(--ff-glow-rgb), 0.5); }
 :root[data-ui-theme="pearl-white"] :is(.ff-model-list__item > svg, .ff-effort__value) { color: var(--ff-glow); }
 
-/* The send button: the one place a button takes the glow, since sending is what lights Firefly up. */
-:root[data-ui-theme="pearl-white"] .ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-glow); color: var(--ff-white); }
-:root[data-ui-theme="pearl-white"] .ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: color-mix(in srgb, var(--ff-glow) 88%, var(--ff-black)); }
+/* The send button takes the same action colour as every other primary button (--ff-action in controls.css). */
+.ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-action); color: var(--ff-action-fg); }
+.ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: var(--ff-action-hover); color: var(--ff-action-fg); }
 
 /* Focus rings and things that are running or listening. */
 :root[data-ui-theme="pearl-white"] :focus-visible { outline-color: var(--ff-glow); }

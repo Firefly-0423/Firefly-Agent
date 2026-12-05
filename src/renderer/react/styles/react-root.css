@@ -75,7 +75,8 @@
      white label keeps 4.5:1 in the dark theme, where --ff-accent-solid is too light for text. */
   --ff-focus-ring-color: var(--ff-accent);
   --ff-focus-ring: 2px solid var(--ff-focus-ring-color);
-  --ff-primary-bg: var(--ff-accent-solid);
+  /* Same value as --ff-action in ui/controls.css (the shared action colour); written out here so contrast checks can read it. */
+  --ff-primary-bg: #2d7a5f;
   --ff-primary-bg-hover: color-mix(in srgb, var(--ff-primary-bg) 88%, black);
   --ff-primary-bg-active: color-mix(in srgb, var(--ff-primary-bg) 78%, black);
   --ff-disabled-opacity: 0.5;
