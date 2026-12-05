@@ -74,7 +74,7 @@ export function ActivityRail({ activePanel, onTogglePanel, onOpenSettings }: {
   const tabStop = moreActive ? "more" : current;
   const name = nickname || t("ui.localUser");
   const railButton = (id: "home" | ChatPagePanel, label: string, icon: ReactNode, divider = false) => (
-    <Tooltip key={id} title={label} placement="right" mouseEnterDelay={0.25} rootClassName="ff-activity-rail__tip">
+    <Tooltip key={id} title={label} placement="bottom" mouseEnterDelay={0.25} rootClassName="ff-activity-rail__tip">
       <button type="button" className="ff-activity-rail__item" data-rail-item={id}
         aria-label={label} aria-current={current === id ? "page" : undefined}
         tabIndex={tabStop === id ? 0 : -1} onClick={() => open(id)} data-divider-after={divider || undefined}>
@@ -112,7 +112,7 @@ export function ActivityRail({ activePanel, onTogglePanel, onOpenSettings }: {
         {pins.map(id => railButton(id, panel[id].label, panel[id].icon))}
         <Popover trigger="click" placement="rightTop" open={moreOpen} onOpenChange={setMoreOpen} arrow={false}
           content={moreList} rootClassName="ff-activity-rail__popover">
-          <Tooltip title={moreOpen ? undefined : t("ui.more")} placement="right" mouseEnterDelay={0.25} rootClassName="ff-activity-rail__tip">
+          <Tooltip title={moreOpen ? undefined : t("ui.more")} placement="bottom" mouseEnterDelay={0.25} rootClassName="ff-activity-rail__tip">
             <button ref={moreRef} type="button" className="ff-activity-rail__item" data-rail-item="more" aria-label={t("ui.more")}
               aria-haspopup="true" aria-expanded={moreOpen} aria-current={moreActive ? "page" : undefined} tabIndex={tabStop === "more" ? 0 : -1}>
               <Ellipsis {...ICON} aria-hidden="true" />
@@ -120,7 +120,7 @@ export function ActivityRail({ activePanel, onTogglePanel, onOpenSettings }: {
           </Tooltip>
         </Popover>
       </div>
-      <Tooltip title={`${name} · ${t("ui.settings")}`} placement="right" mouseEnterDelay={0.25} rootClassName="ff-activity-rail__tip">
+      <Tooltip title={`${name} · ${t("ui.settings")}`} placement="topLeft" mouseEnterDelay={0.25} rootClassName="ff-activity-rail__tip">
         <button type="button" className="ff-activity-rail__user" onClick={onOpenSettings} aria-label={t("ui.userMenu")} aria-description={name}>
           <span className={`ff-user-avatar-circle ${avatar ? "" : "is-placeholder"}`}>
             {avatar ? <img src={avatar} alt={t("ui.userAlt")} draggable={false} /> : <span>U</span>}

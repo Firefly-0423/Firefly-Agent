@@ -83,3 +83,15 @@ it("opens the settings from the avatar at the bottom", () => {
   expect(onOpenSettings).toHaveBeenCalledTimes(1);
   expect(host.querySelector(".ff-activity-rail__user .is-placeholder")?.textContent).toBe("U");
 });
+
+it("opens the name tip of a rail icon below it, not to the right where it would cover the list sidebar", async () => {
+  vi.useFakeTimers();
+  try {
+    render();
+    await act(async () => { item("skill").dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); await vi.advanceTimersByTimeAsync(400); });
+    const tip = document.querySelector(".ff-activity-rail__tip");
+    expect(tip?.textContent).toBe("技能");
+    expect(tip?.className).toContain("ant-tooltip-placement-bottom");
+    expect(tip?.className).not.toContain("ant-tooltip-placement-right");
+  } finally { vi.useRealTimers(); }
+});

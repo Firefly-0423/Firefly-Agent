@@ -5,6 +5,9 @@
   --ff-app-titlebar-height: 50px;
   --ff-workspace-header-height: 48px;
   --ff-workspace-gutter: 8px;
+  /* The list sidebar's heading row (the mode switch in Chat, the page title in the full-page panels): same height, same inset, same type. */
+  --ff-sidebar-head-h: 34px;
+  --ff-sidebar-head-inset: 12px;
   /* 背景 */
   /* Cool blue-grey ground with lighter cards, as in the ChatGPT/Codex desktop app. */
   /* Surface ladder, from the window frame up: frame (title bar and activity rail) < side (list sidebar) < main (the

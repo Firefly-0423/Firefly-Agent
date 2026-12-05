@@ -28,10 +28,12 @@
 
 .ff-conversation-sidebar__empty {
   padding: 18px 14px;
-  color: var(--ff-text-muted);
-  font: 400 var(--ff-fs-ui)/1.6 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text-secondary);
+  font: 500 var(--ff-fs-ui)/1.6 var(--rb-font-sans, sans-serif);
   text-align: center;
 }
+/* The one-line guide under "还没有对话": what to do next. */
+.ff-conversation-sidebar__empty-hint { display: block; margin-top: 4px; color: var(--ff-text-muted); font: 400 var(--ff-fs-caption)/1.6 var(--rb-font-sans, sans-serif); }
 
 .ff-conversation-list-wrapper {
   flex: 1 1 0;
@@ -172,6 +174,10 @@
 .ff-session-actions__button:hover { background: var(--ff-bg-active); color: var(--ff-text); }
 .ff-session-actions__button:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 .ff-session-label__pinned { flex: none; margin-left: auto; color: var(--ff-text-muted); }
+/* Relative age at the row's right end; the row's actions replace it while the row is hovered, focused or current. */
+.ff-session-label__age { flex: none; margin-left: auto; color: var(--ff-text-muted); font: 400 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif); font-variant-numeric: tabular-nums; }
+.ff-session-label__running ~ .ff-session-label__age, .ff-session-label__needs-input ~ .ff-session-label__age, .ff-session-label__pinned ~ .ff-session-label__age { margin-left: 0; }
+.ff-conversation-list .ant-conversations-item:is(:hover, :focus-within, .ant-conversations-item-active) .ff-session-label__age { display: none; }
 .ff-conversation-list .ant-conversations-item:is(:hover, :focus-within, .ant-conversations-item-active) .ff-session-actions { display: inline-flex; }
 .ff-conversation-list .ant-conversations-item:is(:hover, :focus-within, .ant-conversations-item-active) .ff-session-label__pinned,
 .ff-conversation-list .ant-conversations-item:is(:hover, :focus-within, .ant-conversations-item-active) .ff-session-label__running { display: none; }

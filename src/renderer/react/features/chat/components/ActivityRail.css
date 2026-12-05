@@ -67,7 +67,8 @@
   .ff-activity-rail__item:active { transform: none; }
 }
 
-/* Name tip to the right of a rail icon: a small dark label, like Codex. */
+/* Name tip under a rail icon (not beside it): a tip to the right would cover the list sidebar next to the rail. The names are short
+   enough to sit inside the 48px column; the account tip at the foot opens upwards. */
 .ff-activity-rail__tip .ant-tooltip-inner {
   min-height: 0;
   padding: 5px 9px;
