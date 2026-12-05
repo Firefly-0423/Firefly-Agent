@@ -142,7 +142,17 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "shadowExport",
     "shadowState",
   ],
-  modelConfig: ["get", "getConnectionSnapshot", "getModelInstallStatus", "onChanged", "onConnectionChanged"],
+  modelConfig: [
+    "cancelModelDownload",
+    "get",
+    "getConnectionSnapshot",
+    "getModelDownloadProgress",
+    "getModelInstallStatus",
+    "onChanged",
+    "onConnectionChanged",
+    "onModelDownloadProgress",
+    "startModelDownload",
+  ],
   music: ["control", "getStatus"],
   openInApp: ["listApps", "open"],
   plugins: [

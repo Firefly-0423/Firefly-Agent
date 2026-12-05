@@ -230,10 +230,13 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "stickerManager.getConfig", op: "invoke", channel: IPC.STICKERS_GET_CONFIG, callArgs: [], expectedArgs: [] },
   { path: "stickerManager.setEnabled", op: "invoke", channel: IPC.STICKERS_SET_ENABLED, callArgs: ["sticker-1", false], expectedArgs: [{ id: "sticker-1", enabled: false }] },
 
-  // modelConfig (3)
+  // modelConfig (6)
   { path: "modelConfig.getConnectionSnapshot", op: "invoke", channel: IPC.MODEL_CONNECTION_GET, callArgs: [], expectedArgs: [] },
   { path: "modelConfig.get", op: "invoke", channel: IPC.MODEL_CONFIG_GET, callArgs: [], expectedArgs: [] },
   { path: "modelConfig.getModelInstallStatus", op: "invoke", channel: IPC.MODEL_GET_INSTALL_STATUS, callArgs: [], expectedArgs: [] },
+  { path: "modelConfig.startModelDownload", op: "invoke", channel: IPC.MODEL_DOWNLOAD_START, callArgs: ["bge-m3"], expectedArgs: ["bge-m3"] },
+  { path: "modelConfig.cancelModelDownload", op: "invoke", channel: IPC.MODEL_DOWNLOAD_CANCEL, callArgs: ["bge-m3"], expectedArgs: ["bge-m3"] },
+  { path: "modelConfig.getModelDownloadProgress", op: "invoke", channel: IPC.MODEL_DOWNLOAD_GET_PROGRESS, callArgs: ["bge-m3"], expectedArgs: ["bge-m3"] },
 
   // manualBrowser & manualBrowserWorkspace (15)
   { path: "manualBrowser.getPermission", op: "invoke", channel: IPC.BROWSER_PERMISSION, callArgs: [], expectedArgs: [{ kind: "get" }] },
@@ -365,15 +368,15 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(228);
+    expect(mapped).toHaveLength(231);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(267);
+    expect(allExposedFunctions).toHaveLength(271);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),
     );
-    expect(nonTableFunctions).toHaveLength(39);
+    expect(nonTableFunctions).toHaveLength(40);
     expect(mapped.slice().sort()).toEqual(
       allExposedFunctions.filter((methodPath) => !nonTableFunctions.includes(methodPath)),
     );
