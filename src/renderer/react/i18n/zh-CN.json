@@ -659,6 +659,8 @@
   "modelEffort": {
     "reset": "恢复自动",
     "sliderLabel": "思考强度",
+    "triggerLabel": "思考：{{level}}",
+    "triggerTitle": "思考强度：{{level}}（点击调整）",
     "unsupported": "当前模型不支持调节思考强度"
   },
   "modelPanel": {

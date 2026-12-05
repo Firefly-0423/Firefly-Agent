@@ -1486,7 +1486,7 @@ export function ChatPage() {
   const navOpenApiSettings = useCallback(() => sidebarApi()?.openSettings("api"), []);
   const activeSessionTitle = sessions.find(session => session.id === activeSessionId)?.title
     || (activeSession && activeSession.id === activeSessionId ? activeSession.title : "")
-    || t("chatPage.newTaskTitle");
+    || (mode === "chat" ? t("chatPage.newChatTitle") : t("chatPage.newTaskTitle"));
   const selectedModelProfileId = activeSession?.id === activeSessionId && activeSession
     ? activeSession.modelProfileId : pendingModelProfileByMode[mode];
 

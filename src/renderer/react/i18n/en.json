@@ -659,6 +659,8 @@
   "modelEffort": {
     "reset": "Back to automatic",
     "sliderLabel": "Thinking effort",
+    "triggerLabel": "Thinking: {{level}}",
+    "triggerTitle": "Thinking effort: {{level}} (click to adjust)",
     "unsupported": "This model does not support adjusting thinking effort"
   },
   "modelPanel": {
