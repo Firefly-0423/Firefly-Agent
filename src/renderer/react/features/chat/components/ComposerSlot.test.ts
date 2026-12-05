@@ -41,14 +41,17 @@ describe("ComposerSlot approval queue", () => {
     expect(render({ interactionPending: 3, withInteraction: false })).not.toContain("ff-composer-slot__pending");
   });
 
-  it("stacks the approval card above a composer that stays rendered but inert", () => {
+  it("puts the approval card in the composer's place, with the composer still mounted but inert", () => {
     const html = render({});
 
     expect(html).toContain('aria-label="流萤正在获取审批"');
     expect(html).toContain(">composer<");
-    expect(html.indexOf("ff-composer-slot__interaction")).toBeLessThan(html.indexOf("ff-composer-slot__composer"));
+    expect(html).toMatch(/class="ff-composer-slot is-permission is-occupied"/);
     expect(html).toMatch(/ff-composer-slot__composer"[^>]*inert/);
     expect(html).not.toMatch(/ff-composer-slot__composer"[^>]*aria-hidden/);
-    expect(render({ withInteraction: false })).not.toContain("inert");
+    const idle = render({ withInteraction: false });
+    expect(idle).toContain('class="ff-composer-slot is-composer"');
+    expect(idle).not.toContain("inert");
+    expect(idle).not.toContain("ff-composer-slot__interaction");
   });
 });

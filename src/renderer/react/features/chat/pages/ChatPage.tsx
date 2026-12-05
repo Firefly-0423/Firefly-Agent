@@ -11,6 +11,7 @@ import { useBrowserWorkspaceActivation } from "../workspace/useBrowserWorkspaceA
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
 import { ComposerSlot } from "../components/ComposerSlot";
 import { FloatingComposer } from "../components/FloatingComposer";
+import { EmptyGreeting } from "../components/EmptyGreeting";
 import { usePresence } from "../components/use-presence";
 import { buildStepProgressSummary } from "../components/step-progress";
 import { CodeGitPanel } from "../components/CodeGitPanel";
@@ -27,7 +28,6 @@ import {
 import { ChatMessageList } from "../components/ChatMessageList";
 import { ChatPageNavigation, type ChatPagePanel } from "../components/ChatPageNavigation";
 import { useNavigationHistory } from "./useNavigationHistory";
-import { CodeRain } from "../components/CodeRain";
 import { sessionsNeedingInput } from "./sidebar-status";
 import {
   ContextCompressionNotice,
@@ -142,7 +142,7 @@ const OVERVIEW_OPEN_KEY = "ff.chat.overviewOpen";
 /** How long the right dock stays mounted while it collapses after its last tab closes; covers the 220ms width motion. */
 const DOCK_EXIT_MS = 240;
 /** How long the overview cards take to slide out; matches ff-chat-cards-out. */
-const CARDS_EXIT_MS = 200;
+const CARDS_EXIT_MS = 120;
 /** How long the dock takes to widen for a newly opened panel; matches the pane width transition. */
 const DOCK_WIDEN_MS = 240;
 /** The narrowest the conversation (messages + composer) may get from dragging the dock separator, in px. */
@@ -1588,8 +1588,6 @@ export function ChatPage() {
           <PanelSidebarSlotContext.Provider value={panelSlot}><ChatPagePanelHost panel={activePanel} /></PanelSidebarSlotContext.Provider>
         ) : (
         <div className="ff-workspace-body">
-        {/* The rain spans the dialog and the overview cards, so it shows through the gaps around the floating cards. */}
-        {!hasMessages && <CodeRain />}
         <div className="ff-workspace-content">
         <RunRecoveryNotices
           interruptedRun={interruptedRun}
@@ -1623,10 +1621,11 @@ export function ChatPage() {
           onStop={(id) => void window.plugins?.stopV2Borrowing?.({ id })}
         />
         <ContextCompressionNotice visible={isCompressingContext} />
-        {!hasMessages && <div className="ff-workspace-greeting">
-          <h2 className="ff-workspace-greeting__title">{t(mode === "chat" ? "chatPage.emptyGreeting" : "chatPage.emptyGreetingTask")}</h2>
-          <p className="ff-workspace-greeting__hint">{t(`chatPage.emptyHint.${mode}`)}</p>
-        </div>}
+        {!hasMessages && <EmptyGreeting mode={mode} onPick={(text) => {
+          // Only fills the composer: the user reads it, edits it if they like, and sends it themselves.
+          setDrafts((current) => ({ ...current, [scopeKey]: text }));
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".ff-workspace-composer textarea")?.focus());
+        }} />}
         {mode === "chat" && (pendingTemporary || activeSession?.temporary === true) && (
           <p className="ff-temporary-chat-banner" role="status">
             <MessageSquareDashed size={14} strokeWidth={1.8} aria-hidden="true" />

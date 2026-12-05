@@ -200,8 +200,17 @@
   "chatPage": {
     "defaultWorkspaceName": "工作文件夹",
     "dropNoFiles": "没有识别到可添加的文件。",
-    "emptyGreeting": "有什么可以帮你的吗？",
-    "emptyGreetingTask": "我们要构建什么？",
+    "greeting": {
+      "morning": { "chat": "早上好，有什么可以帮你的吗？", "task": "早上好，我们要构建什么？" },
+      "afternoon": { "chat": "下午好，有什么可以帮你的吗？", "task": "下午好，我们要构建什么？" },
+      "evening": { "chat": "晚上好，有什么可以帮你的吗？", "task": "晚上好，我们要构建什么？" }
+    },
+    "suggestionsLabel": "给输入框填入一个开头",
+    "suggestions": {
+      "chat": { "a": "陪我聊聊今天的心情", "b": "帮我想想晚饭吃什么", "c": "给我讲一个轻松的小故事" },
+      "work": { "a": "整理这个文件夹里的笔记", "b": "帮我写一份本周学习计划", "c": "总结一份文档的要点" },
+      "code": { "a": "读一遍这个项目，讲讲它的结构", "b": "找出一个失败的测试并修好它", "c": "给最近的改动写一段提交说明" }
+    },
     "emptyHint": {
       "chat": "随便聊聊，或者让我帮你查资料、写点东西。",
       "code": "选好项目文件夹，告诉我要改什么。",
@@ -309,6 +318,8 @@
     "attachmentsLabel": "准备发送的附件",
     "floatingCollapse": "折叠输入框",
     "floatingExpand": "打开输入框",
+    "floatingMenu": "输入框选项",
+    "floatingReset": "还原到默认位置",
     "floatingMove": "移动输入框（双击还原，用方向键微调）",
     "obsidianChoose": "选择 Obsidian 项目库",
     "obsidianLibrary": "Obsidian 项目库",
@@ -555,6 +566,8 @@
     "agentLabel": "来自子任务",
     "allow": "允许",
     "askingTitle": "流萤正在询问",
+    "collapse": "收起，稍后处理",
+    "expandPending": "有待处理的请求，点击展开",
     "customAnswerLabel": "其他回答",
     "customAnswerPlaceholder": "输入你的回答…",
     "deny": "拒绝",
@@ -1545,6 +1558,15 @@
       "failed": "失败",
       "running": "进行中",
       "success": "成功"
+    },
+    "resultSummary": {
+      "listed": "列出 {{count}} 个条目",
+      "read": "读取 {{count}} 个文件",
+      "changed": "修改 {{count}} 个文件",
+      "command": "命令执行完成",
+      "completed": "工具执行完成",
+      "running": "工具执行中",
+      "error": "工具执行失败"
     },
     "toolSummary": "工具返回摘要",
     "unmodifiedLines": "{{count}} 行未改动",

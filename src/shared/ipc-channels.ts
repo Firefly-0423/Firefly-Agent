@@ -144,6 +144,10 @@ export const IPC = {
   MODEL_CONFIG_GET: "model-config:get",
   MODEL_CONNECTION_CHANGED: "model-connection:changed",
   MODEL_CONNECTION_GET: "model-connection:get",
+  MODEL_DOWNLOAD_CANCEL: "model:download-cancel",
+  MODEL_DOWNLOAD_GET_PROGRESS: "model:download-get-progress",
+  MODEL_DOWNLOAD_PROGRESS: "model:download-progress",
+  MODEL_DOWNLOAD_START: "model:download-start",
   MODEL_GET_INSTALL_STATUS: "model:get-install-status",
   // ---- MUSIC ----
   MUSIC_OPEN_PLAYER: "music:open-player",

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../shared/custom-endpoint-state";
 import { fetchVendorModels, parseModelList, resolveModelsUrl } from "./fetch-vendor-models";
 
 const json = (body: unknown, init: { status?: number } = {}) =>
@@ -76,7 +77,28 @@ describe("fetchVendorModels", () => {
     const fetchImpl = vi.fn();
     expect(await fetchVendorModels({ provider: "p", baseUrl: "", apiKey: "k" }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_BASE_URL" });
     expect(await fetchVendorModels({ provider: "p", baseUrl: "https://x.test", apiKey: " " }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_API_KEY" });
+    expect(await fetchVendorModels({ provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://x.test", apiKey: "" }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_API_KEY" });
+    expect(await fetchVendorModels({ provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "", apiKey: "" }, { fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: false, error: "MISSING_BASE_URL" });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("allows local endpoint to fetch OpenAI /v1/models and Ollama /api/tags without an API key", async () => {
+    const fetchOpenAI = vi.fn((_url: string, _init?: RequestInit) => json({ data: [{ id: "qwen3:8b" }, { id: "qwen3-vl:8b" }] }));
+    const openAIResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "   " },
+      { fetchImpl: fetchOpenAI as unknown as typeof fetch },
+    );
+    expect(openAIResult).toEqual({ ok: true, models: [{ id: "qwen3:8b" }, { id: "qwen3-vl:8b" }] });
+    const [url, init] = fetchOpenAI.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:11434/v1/models");
+    expect(init?.headers).toStrictEqual({ Accept: "application/json" });
+
+    const fetchOllamaTags = vi.fn((_url: string, _init?: RequestInit) => json({ models: [{ name: "qwen3:14b" }] }));
+    const tagsResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/api/tags", apiKey: "" },
+      { fetchImpl: fetchOllamaTags as unknown as typeof fetch },
+    );
+    expect(tagsResult).toEqual({ ok: true, models: [{ id: "qwen3:14b" }] });
   });
 
   it("maps HTTP, network and empty-answer failures to short codes that never echo the key", async () => {
@@ -222,5 +244,71 @@ describe("OpenRouter model list", () => {
     const headers = init?.headers as Record<string, string>;
     expect(headers.Authorization).toBe("Bearer sk-or-v1-test");
     expect(headers["anthropic-version"]).toBeUndefined();
+  });
+});
+
+describe("loopback /api/show context window probe", () => {
+  it("probes /api/show for loopback endpoints and tolerates probe failures without failing the model list", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "http://127.0.0.1:11434/v1/models") {
+        return json({ data: [{ id: "qwen3:8b" }, { id: "llama3.2:latest" }, { id: "broken-probe" }] });
+      }
+      if (url === "http://127.0.0.1:11434/api/show") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+        if (body.model === "qwen3:8b") return json({ model_info: { "qwen3.context_length": 131_072 } });
+        if (body.model === "llama3.2:latest") return json({ parameters: "num_ctx 16384" });
+        return new Response("boom", { status: 500 });
+      }
+      if (url === "http://127.0.0.1:11434/api/ps") {
+        return json({ models: [{ name: "qwen3:8b", model: "qwen3:8b", context_length: 40_960 }] });
+      }
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const result = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    expect(result).toEqual({
+      ok: true,
+      models: [
+        { id: "qwen3:8b", contextWindowTokens: 40_960 },
+        { id: "llama3.2:latest", contextWindowTokens: 16_384 },
+        { id: "broken-probe" },
+      ],
+    });
+  });
+
+  it("never probes /api/show for cloud endpoints", async () => {
+    const fetchImpl = vi.fn(async () => json({ data: [{ id: "gpt-5" }] }));
+    const result = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://api.example.com/v1", apiKey: "sk-cloud" },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    expect(result).toEqual({ ok: true, models: [{ id: "gpt-5" }] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toBe("https://api.example.com/v1/models");
+  });
+
+  it("falls back to Ollama /api/tags when a loopback endpoint returns 404 on /v1/models, without affecting cloud 404", async () => {
+    const fetchLocal = vi.fn(async (url: string) => {
+      if (url === "http://127.0.0.1:11434/v1/models") return new Response("Not Found", { status: 404 });
+      if (url === "http://127.0.0.1:11434/api/tags") return json({ models: [{ name: "qwen3:8b" }] });
+      if (url === "http://127.0.0.1:11434/api/show") return new Response("Not Found", { status: 404 });
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const localResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" },
+      { fetchImpl: fetchLocal as unknown as typeof fetch },
+    );
+    expect(localResult).toEqual({ ok: true, models: [{ id: "qwen3:8b" }] });
+
+    const fetchCloud = vi.fn(async () => new Response("Not Found", { status: 404 }));
+    const cloudResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://api.example.com/v1", apiKey: "sk-cloud" },
+      { fetchImpl: fetchCloud as unknown as typeof fetch },
+    );
+    expect(cloudResult).toEqual({ ok: false, error: "HTTP_404" });
+    expect(fetchCloud).toHaveBeenCalledTimes(1);
   });
 });

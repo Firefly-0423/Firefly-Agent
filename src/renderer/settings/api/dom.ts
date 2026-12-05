@@ -71,6 +71,7 @@ export const transportSelect = {
 export const transportHint = control<HTMLElement>("transport-hint");
 export const endpointPreview = control<HTMLElement>("endpoint-preview");
 export const customEndpointControls = control<HTMLElement>("custom-endpoint-controls");
+export const localLlmPresets = control<HTMLElement | null>("local-llm-presets");
 export const customEndpointOverrides = control<HTMLElement>("custom-endpoint-overrides");
 export const customEndpointSummary = control<HTMLElement>("custom-endpoint-summary");
 export const customEndpointGuideBtn = control<HTMLButtonElement>("custom-endpoint-guide-btn");

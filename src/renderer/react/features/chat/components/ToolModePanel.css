@@ -86,7 +86,7 @@
 .tool-panel__title {
   color: var(--ff-text, var(--ff-text));
   font-size: var(--ff-fs-display);
-  font-weight: 700;
+  font-weight: 600;
   margin: 0;
 }
 

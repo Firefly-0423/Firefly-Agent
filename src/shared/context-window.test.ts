@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   AUTO_COMPACT_THRESHOLD,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
+  LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS,
   MAX_CONTEXT_WINDOW_TOKENS,
   autoCompactTriggerTokens,
+  defaultContextWindowTokensForEndpoint,
   formatContextWindowTokens,
   parseContextWindowTokens,
   resolveContextWindowTokens,
 } from "./context-window";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "./custom-endpoint-state";
 
 describe("context window limits", () => {
   it("defaults to 1M, caps at 1M and compacts at 85%", () => {
@@ -41,5 +44,13 @@ describe("context window limits", () => {
     expect(formatContextWindowTokens(1_000_000)).toBe("1M");
     expect(formatContextWindowTokens(256_000)).toBe("256k");
     expect(formatContextWindowTokens(128_000)).toBe("128k");
+  });
+
+  it("defaults unconfigured context window to 32K only for local endpoints and keeps cloud at 1M", () => {
+    expect(LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS).toBe(32_768);
+    expect(defaultContextWindowTokensForEndpoint({ provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1" })).toBe(32_768);
+    expect(defaultContextWindowTokensForEndpoint({ provider: "自定义", baseUrl: "http://localhost:1234/v1" })).toBe(32_768);
+    expect(defaultContextWindowTokensForEndpoint({ provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://api.example.com/v1" })).toBe(1_000_000);
+    expect(defaultContextWindowTokensForEndpoint({ provider: "GLM（智谱）", baseUrl: "https://open.bigmodel.cn/api/paas/v4" })).toBe(1_000_000);
   });
 });

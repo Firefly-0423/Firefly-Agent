@@ -554,6 +554,22 @@
                           data-custom-endpoint-mode="local"><span
                             data-i18n="panel.api.customEndpoint.mode.local">本地服务</span></button>
               </div>
+              <div
+                        id="local-llm-presets"
+                        class="custom-endpoint-mode" role="group"
+                        aria-label="本地服务快捷预设"
+                        hidden>
+                <button
+                          class="custom-endpoint-mode__btn"
+                          type="button"
+                          aria-pressed="false"
+                          data-local-preset="ollama">Ollama</button>
+                <button
+                          class="custom-endpoint-mode__btn"
+                          type="button"
+                          aria-pressed="false"
+                          data-local-preset="lmstudio">LM Studio</button>
+              </div>
               <button
                         id="custom-endpoint-guide-btn" class="custom-endpoint-guide-btn"
                         type="button">
@@ -1797,6 +1813,12 @@
                         id="embedding-bgem3-status">检测中...</em>
                   </button>
                 </div>
+                <div class="rag-dim-row" data-model-download="bge-m3" hidden>
+                  <span class="rag-field-note" data-download-status></span>
+                  <button class="ghost-btn" type="button" data-download-action="start">下载</button>
+                  <button class="ghost-btn" type="button" data-download-action="cancel" hidden>取消</button>
+                  <button class="ghost-btn" type="button" data-download-action="retry" hidden>重试</button>
+                </div>
               </div>
 
               <div class="agent-setting-subgroup">
@@ -1839,6 +1861,12 @@
                     <em><span
                           data-i18n="panel.firefly.embedding.rerankOffHint">无需模型</span></em>
                   </button>
+                </div>
+                <div class="rag-dim-row" data-model-download="bge-reranker-base" hidden>
+                  <span class="rag-field-note" data-download-status></span>
+                  <button class="ghost-btn" type="button" data-download-action="start">下载</button>
+                  <button class="ghost-btn" type="button" data-download-action="cancel" hidden>取消</button>
+                  <button class="ghost-btn" type="button" data-download-action="retry" hidden>重试</button>
                 </div>
               </div>
             </article>

@@ -38,3 +38,24 @@ describe("SDK endpoint and credential configuration", () => {
     expect(custom.fetch).toBeTypeOf("function");
   });
 });
+
+describe("OpenAI SDK credentials for a local endpoint saved without a key", () => {
+  async function sentAuthorization(apiKey: string): Promise<string | null> {
+    let seen: string | null | undefined;
+    const fetchStub = (async (_url: unknown, init?: RequestInit) => {
+      seen = new Headers(init?.headers).get("authorization");
+      return new Response(JSON.stringify({ object: "list", data: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const { default: OpenAI } = await import("openai");
+    const client = new OpenAI({ ...deriveOpenAIClientConfig("http://127.0.0.1:11434/v1/chat/completions", apiKey), fetch: fetchStub });
+    await client.models.list();
+    return seen ?? null;
+  }
+  it.each([
+    { name: "an empty key sends no Authorization header", apiKey: "", expected: null },
+    { name: "the saved no-key marker sends no Authorization header", apiKey: "__FIREFLY_LOCAL_NO_AUTH__", expected: null },
+    { name: "a real key is sent as a bearer token", apiKey: "sk-local", expected: "Bearer sk-local" },
+  ])("$name", async ({ apiKey, expected }) => {
+    expect(await sentAuthorization(apiKey)).toBe(expected);
+  });
+});

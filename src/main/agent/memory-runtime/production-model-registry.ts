@@ -6,7 +6,7 @@ import { resolveTransport } from "../../model/providers/transport-detector";
 import type { VendorConfig } from "../../model/providers/types";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { DEFAULT_AGENT_LOOP_CONFIG } from "../loop/types";
-import { autoCompactTriggerTokens } from "../../../shared/context-window";
+import { autoCompactTriggerTokens, profileContextWindowTokens } from "../../../shared/context-window";
 import type { MainMemoryModelBinding } from "./main-memory-runtime";
 import { resolveMemoryCounter } from "./model-counting";
 interface Options {
@@ -23,7 +23,7 @@ export function createProductionModelRegistry(options:Options) {
   const settings=options.settings(),matches=settings.modelProfiles?.filter(profile=>profile.id===id)??[];
   if(matches.length!==1)return null;
   const profile=matches[0],config:VendorConfig=vendorConfigFromSettings(profile);
-  const window=profile.contextWindowTokens??settings.contextWindowTokens;
+  const window=profileContextWindowTokens(profile,settings);
   const customMode=getCustomEndpointMode(config.provider),keyOptional=customMode!==null&&getCustomEndpointPresentation(customMode).apiKeyOptional;
   if(!config.provider?.trim()||!config.model?.trim()||!config.baseUrl?.trim()||(!keyOptional&&!config.apiKey?.trim())||!Number.isSafeInteger(window)||window<1)return denied();
   const fingerprint=createHash("sha256").update(salt).update(JSON.stringify({config,window,timeout:settings.chatRequestTimeoutSec,epoch})).digest("hex");
