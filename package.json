@@ -126,6 +126,7 @@
     "check:plugin-schema": "node scripts/plugin-sdk/generate-schema.mjs --check",
     "check:plugin-sdk": "node scripts/plugin-sdk/build-sdk.mjs && node scripts/plugin-sdk/verify-package.mjs",
     "check:renderer": "tsc -p tsconfig.renderer.json",
+    "check:runtime-deps": "node scripts/verify/runtime-dependencies.mjs",
     "check:storage-boundary": "node scripts/verify/storage-boundary.mjs",
     "dev": "pnpm run build:main && pnpm run build:preload && pnpm run build:cli && concurrently \"vite\" \"node scripts/dev/launch-electron.mjs --vite\"",
     "eval:memory-history": "node scripts/eval/memory-history/run.mjs",
