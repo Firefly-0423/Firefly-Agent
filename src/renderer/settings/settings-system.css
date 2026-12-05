@@ -1007,7 +1007,7 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 }
 .settings-shell :is(.agent-setting-subgroup, .channels-card__body > .field) { padding-block: var(--sys-row-pad); border-top: 1px solid var(--st-divider); }
 
-/* ── 导航滚动条：自绘，没有上下箭头；10px 透明轨道里一根 4px 圆角细条，平时透明，鼠标移上去（或键盘焦点在里面）才显出。
+/* ── 导航滚动条：自绘，没有上下箭头；10px 透明轨道里一根 4px 圆角细条，平时透明，指针在里面、键盘焦点在里面或正在滚动时才显出（由 shared/scrollbar-reveal.ts 给列表加 data-scrollbar-active：Chromium 不会因容器 :hover 重绘自绘滑块）。
    不能设 scrollbar-width / scrollbar-color：Chromium 里标准属性一设，::-webkit-scrollbar 就不生效，会退回系统滚动条。 ── */
 .settings-shell .settings-nav__list { scrollbar-width: auto; scrollbar-color: auto; scrollbar-gutter: auto; }
 .settings-shell .settings-nav__list::-webkit-scrollbar { width: 10px; height: 0; }
@@ -1015,8 +1015,8 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 .settings-shell .settings-nav__list::-webkit-scrollbar-track,
 .settings-shell .settings-nav__list::-webkit-scrollbar-corner { background: transparent; }
 .settings-shell .settings-nav__list::-webkit-scrollbar-thumb { min-height: 36px; border: 3px solid transparent; border-radius: 999px; background-color: transparent; background-clip: padding-box; }
-.settings-shell .settings-nav__list:is(:hover, :focus-within)::-webkit-scrollbar-thumb { background-color: var(--rb-scroll-thumb); }
-.settings-shell .settings-nav__list:is(:hover, :focus-within)::-webkit-scrollbar-thumb:hover { background-color: var(--rb-scroll-thumb-hover); }
+.settings-shell .settings-nav__list[data-scrollbar-active]::-webkit-scrollbar-thumb { background-color: var(--rb-scroll-thumb); }
+.settings-shell .settings-nav__list[data-scrollbar-active]::-webkit-scrollbar-thumb:hover { background-color: var(--rb-scroll-thumb-hover); }
 
 /* ── 外观 → 自定义颜色关闭时：三行颜色整体是禁用态（标签变淡、色块和 hex 变成虚线灰框），不再像能编辑 ── */
 #appearance-form .ui-color-row:has(.ui-color-hex:disabled) > div:first-child { opacity: var(--ff-ctl-disabled-opacity, .5); }

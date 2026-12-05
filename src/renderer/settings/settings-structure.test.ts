@@ -25,10 +25,10 @@ describe("settings navigation scrollbar", () => {
     expect(thumb).toContain("background-clip: padding-box;");
   });
 
-  it("shows the line only while the pointer or keyboard focus is in the list, using the theme tokens", () => {
-    const shown = rule(system, `${nav}:is(:hover, :focus-within)::-webkit-scrollbar-thumb`);
+  it("shows the line only while the list carries data-scrollbar-active (pointer, focus or scrolling), using the theme tokens", () => {
+    const shown = rule(system, `${nav}[data-scrollbar-active]::-webkit-scrollbar-thumb`);
     expect(shown).toContain("background-color: var(--rb-scroll-thumb);");
-    expect(rule(system, `${nav}:is(:hover, :focus-within)::-webkit-scrollbar-thumb:hover`)).toContain("var(--rb-scroll-thumb-hover)");
+    expect(rule(system, `${nav}[data-scrollbar-active]::-webkit-scrollbar-thumb:hover`)).toContain("var(--rb-scroll-thumb-hover)");
   });
 
   it("does not bring back the always-visible webkit thumb from the layout sheet", () => {
