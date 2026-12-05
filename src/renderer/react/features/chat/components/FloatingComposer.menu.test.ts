@@ -68,6 +68,16 @@ describe("composer options menu", () => {
     expect(store.has("ff.floatingComposer")).toBe(false);
   });
 
+  it("moves focus one item per arrow key pressed inside the menu", () => {
+    click(more());
+    const key = (el: Element, name: string) => act(() => { el.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })); });
+    items()[0].focus();
+    key(items()[0], "ArrowDown");
+    expect(document.activeElement).toBe(items()[1]);
+    key(items()[1], "ArrowUp");
+    expect(document.activeElement).toBe(items()[0]);
+  });
+
   it("keeps a move handle on the card that can be reached by keyboard", () => {
     const handle = host.querySelector<HTMLButtonElement>(".ff-floating-composer__handle")!;
     expect(handle.tagName).toBe("BUTTON");
