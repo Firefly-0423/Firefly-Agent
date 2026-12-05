@@ -1,4 +1,5 @@
 import { createContext, useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "../../../i18n";
 import "./FloatingComposer.css";
 
@@ -66,11 +67,23 @@ function ComposerOptionsMenu({ onCollapse, onReset }: { onCollapse: () => void; 
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<{ right: number; bottom: number } | null>(null);
   const menuId = useId();
+
+  // The card clips its children, so the menu is drawn on the page itself, just above the button's right edge.
+  const toggle = () => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) setAnchor({ right: Math.max(8, window.innerWidth - rect.right), bottom: window.innerHeight - rect.top + 6 });
+    setOpen((value) => !value);
+  };
 
   useEffect(() => {
     if (!open) return;
-    const away = (event: Event) => { if (!rootRef.current?.contains(event.target as Node)) setOpen(false); };
+    const away = (event: Event) => {
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
+    };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [open]);
@@ -82,7 +95,7 @@ function ComposerOptionsMenu({ onCollapse, onReset }: { onCollapse: () => void; 
       rootRef.current?.querySelector<HTMLButtonElement>(".ff-floating-composer__more")?.focus();
     } else if (open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
-      const items = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []);
+      const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []);
       const at = items.indexOf(document.activeElement as HTMLButtonElement);
       items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
     }
@@ -92,14 +105,16 @@ function ComposerOptionsMenu({ onCollapse, onReset }: { onCollapse: () => void; 
   return (
     <div ref={rootRef} className="ff-floating-composer__menu-root" onKeyDown={onKeyDown}>
       <button type="button" className="ff-floating-composer__more" aria-label={t("composer.floatingMenu")} title={t("composer.floatingMenu")}
-        aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => setOpen((value) => !value)}>
+        aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={toggle}>
         <MoreIcon />
       </button>
-      {open && (
-        <div id={menuId} role="menu" aria-label={t("composer.floatingMenu")} className="ff-floating-composer__menu">
+      {open && anchor && createPortal(
+        <div ref={menuRef} id={menuId} role="menu" aria-label={t("composer.floatingMenu")} className="ff-floating-composer__menu"
+          style={{ right: anchor.right, bottom: anchor.bottom }} onKeyDown={onKeyDown}>
           <button type="button" role="menuitem" autoFocus onClick={choose(onCollapse)}><MinusIcon /><span>{t("composer.floatingCollapse")}</span></button>
           <button type="button" role="menuitem" onClick={choose(onReset)}><ResetIcon /><span>{t("composer.floatingReset")}</span></button>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

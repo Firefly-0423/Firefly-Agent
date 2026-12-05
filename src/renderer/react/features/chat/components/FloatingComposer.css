@@ -38,10 +38,8 @@
 .ff-floating-composer__restore:focus-visible,
 .ff-floating-composer__menu button:focus-visible { outline: 2px solid rgba(var(--ff-accent-rgb), 0.45); outline-offset: 1px; }
 .ff-floating-composer__menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 30;
+  position: fixed;
+  z-index: 1000;
   display: grid;
   min-width: 168px;
   gap: 1px;
@@ -88,6 +86,8 @@
 @media (hover: none) { .ff-floating-composer__handle { opacity: .55; } }
 .ff-floating-composer__handle svg { width: 12px; height: 12px; fill: currentColor; transform: rotate(90deg); }
 .ff-floating-composer.is-dragging .ff-floating-composer__handle { cursor: grabbing; }
+/* While a folded card leaves its reopen button above the composer, the handle stays on the composer's own edge. */
+.ff-floating-composer:has(.ff-composer-slot__restore) .ff-floating-composer__handle { top: 26px; }
 
 /* 收起后：原位置右侧留一个圆按钮，点一下恢复输入框。 */
 .ff-floating-composer.is-collapsed { align-items: flex-end; }

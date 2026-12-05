@@ -21,22 +21,39 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 const more = () => host.querySelector<HTMLButtonElement>(".ff-floating-composer__more")!;
-const items = () => Array.from(host.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
+const items = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
 const click = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 
 describe("composer options menu", () => {
   it("is closed until opened, and lists fold and reset", () => {
     expect(more().getAttribute("aria-expanded")).toBe("false");
-    expect(host.querySelector("[role=menu]")).toBeNull();
+    expect(document.querySelector("[role=menu]")).toBeNull();
     click(more());
     expect(more().getAttribute("aria-expanded")).toBe("true");
     expect(items().map((item) => item.textContent)).toStrictEqual(["折叠输入框", "还原到默认位置"]);
   });
 
+  it("draws the menu on the page rather than inside the clipped card", () => {
+    click(more());
+    const menu = document.querySelector("[role=menu]")!;
+    expect(host.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    expect(more().getAttribute("aria-controls")).toBe(menu.id);
+  });
+
+  it("closes when the pointer goes down elsewhere, but not on the menu itself", () => {
+    click(more());
+    act(() => { items()[0].dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+    expect(document.querySelector("[role=menu]")).not.toBeNull();
+    act(() => { document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+    expect(document.querySelector("[role=menu]")).toBeNull();
+    expect(store.has("ff.floatingComposer")).toBe(false);
+  });
+
   it("folds the composer from the menu, keeps it mounted and remembers the choice", () => {
     click(more());
     click(items()[0]);
-    expect(host.querySelector("[role=menu]")).toBeNull();
+    expect(document.querySelector("[role=menu]")).toBeNull();
     expect(host.querySelector(".ff-floating-composer.is-collapsed")).not.toBeNull();
     expect(host.querySelector(".ff-floating-composer__body")?.hasAttribute("hidden")).toBe(true);
     expect(host.querySelector("textarea")).not.toBeNull();
@@ -46,7 +63,7 @@ describe("composer options menu", () => {
   it("closes on Escape and returns focus to the button", () => {
     click(more());
     act(() => { items()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    expect(host.querySelector("[role=menu]")).toBeNull();
+    expect(document.querySelector("[role=menu]")).toBeNull();
     expect(document.activeElement).toBe(more());
     expect(store.has("ff.floatingComposer")).toBe(false);
   });

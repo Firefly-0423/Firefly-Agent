@@ -667,7 +667,10 @@
 
 /* The workspace chip (Work and Code) sits in the card's bottom row next to the add button; a long folder name
    truncates instead of pushing the model picker and send button out. */
-.ff-composer__workspace { max-width: min(220px, 32vw); }
+.ff-composer .ant-sender-prefix { flex: 1 1 0; min-width: 0; }
+.ff-composer .ant-sender-actions-list { flex: 0 0 auto; }
+.ff-composer__prefix-actions > * { flex: 0 0 auto; }
+.ff-composer__prefix-actions > .ff-composer__workspace { flex: 0 1 auto; min-width: 56px; max-width: min(220px, 32vw); }
 .ff-composer__workspace > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-composer__workspace svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .ff-composer__workspace .ff-composer__code-folder-icon,
