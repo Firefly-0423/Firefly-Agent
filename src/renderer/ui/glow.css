@@ -199,15 +199,16 @@
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-scroll-pill:active { background: var(--ff-bg-active); }
 
 /* ===== Default dark: the two deliberate emerald spots in the conversation (as in Codex). =====
-   The user's own message takes --ff-user-bubble-* (the emerald accent with near-black text here, a pale green card in the light theme); file names and file links in
+   The user's own message is a solid emerald pill with the send button's near-black text (the same pair as --ff-user-bubble-* in this theme; the light theme uses a pale green card); file names and file links in
    messages and in the run panel are emerald text with an underline on hover. */
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message--user .ant-bubble-content,
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion { background: var(--ff-accent); color: var(--ff-on-accent); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message--user:has(.ff-message__sticker:only-child) .ant-bubble-content { background: transparent; }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion :is(.ff-message-markdown, .ff-message-markdown :is(p, li, a, span, strong, em, .ff-file-link)) { color: inherit; }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion .ff-message-markdown blockquote { color: inherit; border-left-color: rgba(0, 0, 0, 0.32); }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion .ff-message-markdown li[data-streamdown="list-item"]::marker { color: inherit; }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion .ff-message-markdown :not(pre) > code { color: inherit; background: rgba(0, 0, 0, 0.14); }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion .ff-message__file-attachment { background: rgba(0, 0, 0, 0.12); color: inherit; }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) :is(.ff-message-markdown, .ff-message-markdown :is(p, li, a, span, strong, em, .ff-file-link)) { color: inherit; }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) .ff-message-markdown blockquote { color: inherit; border-left-color: rgba(0, 0, 0, 0.32); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) .ff-message-markdown li[data-streamdown="list-item"]::marker { color: inherit; }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) .ff-message-markdown :not(pre) > code { color: inherit; background: rgba(0, 0, 0, 0.14); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) .ff-message__file-attachment { background: rgba(0, 0, 0, 0.12); color: inherit; }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-file-link,
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message-markdown .ff-file-link,
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-file-change-card__base,
