@@ -115,3 +115,9 @@ export interface TtsSettingsSaveError {
 }
 
 export type TtsSettingsSaveResult = TtsSettingsSaveResponse | TtsSettingsSaveError;
+
+export interface ChatTtsApi {
+  play: (request: TtsPlayMessageRequest) => Promise<TtsSynthesizeResponse>;
+  stop: (request?: TtsStopRequest) => Promise<TtsStopResponse>;
+  onEvent: (receive: (event: TtsPlaybackEvent) => void) => () => void;
+}

@@ -15,6 +15,7 @@ const NAV_LABELS: Record<string, { emoji: string; title: string; hint: string }>
   ["usage", "", t("settings.usage.title"), t("settings.usage.hint")],
   ["subagents", "", t("settings.subagents.title"), t("settings.subagents.hint")],
   ["asr", "🎙", t("settings.desktopAsr.title"), t("settings.desktopAsr.hint")],
+  ["tts", "🔊", "语音合成", "配置桌面聊天朗读与试听音色"],
   ["memory", `<img src="../avatars/firefly-avatar.png" width="24" height="24" alt="" aria-hidden="true" style="vertical-align:-3px" />`, t("settings.nav.memory"), t("settings.nav.memoryHint")],
   ["chat", `<svg style="vertical-align:-3px" width="24" height="24" viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M33 38H22V30H36V22H44V38H39L36 41L33 38Z" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 6H36V30H17L13 34L9 30H4V6Z" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 18H20" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><path d="M26 18H27" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><path d="M12 18H13" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>`, t("settings.nav.chat"), t("settings.nav.chatHint")],
   ["user", `<svg style="vertical-align:-3px" width="24" height="24" viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M44 8H4V38H19L24 43L29 38H44V8Z" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="19" r="5" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M33 32C33 27.5817 28.9706 24 24 24C19.0294 24 15 27.5817 15 32" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`, t("settings.nav.user"), t("settings.nav.userHint")],
@@ -46,6 +47,15 @@ async function loadSubagents(): Promise<void> {
   await loadAgentRoutingPanel(host, window.settings);
 }
 
+async function loadTts(): Promise<void> {
+  if (!window.settings?.getTtsSettings) return;
+  const { bindTtsSettings } = await import("../tts-settings");
+  const form = document.getElementById("tts-settings-form");
+  if (!form || form.dataset.ttsLoaded === "true") return;
+  form.dataset.ttsLoaded = "true";
+  bindTtsSettings(document, window.settings);
+}
+
 export interface SectionRouter {
   switchSection: (requestedSection: string) => void;
   openInitialSection: () => void;
@@ -70,6 +80,8 @@ export function createSectionRouter(): SectionRouter {
       if (panel) show(key, panel);
     };
     showId("asr", "desktop-asr-form");
+    showId("tts", "tts-settings-form");
+    if (section === "tts") void loadTts();
     const forms: [string, HTMLElement][] = [
       ["api", apiForm], ["api-advanced", apiRuntimeForm], ["appearance", appearanceForm],
       ["general", generalForm], ["preferences", preferencesForm], ["firefly", fireflyPanel],
@@ -94,7 +106,7 @@ export function createSectionRouter(): SectionRouter {
     if (section === "usage") void loadUsage();
 
     const hasPanel = forms.some(([key]) => key === section) || [
-      "asr", "memory", "user", "tasks", "plugins", "mcp", "channels", "music", "subagents", "usage",
+      "asr", "tts", "memory", "user", "tasks", "plugins", "mcp", "channels", "music", "subagents", "usage",
     ].includes(section);
     placeholderPanel.classList.toggle("is-hidden", hasPanel);
     if (!hasPanel) {

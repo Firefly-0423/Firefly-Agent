@@ -3,7 +3,7 @@ import { ScrollPill } from "./ScrollPill";
 import { isRetiredStickerId } from "../../../../../shared/retired-stickers";
 import { StickerImage } from "./StickerImage";
 import { Bubble, Think, ThoughtChain, type BubbleItemType } from "@ant-design/x";
-import { Component, createContext, createElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Component, createContext, createElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ErrorInfo, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { t, useTranslation } from "../../../i18n";
 import { normalizeModelMarkdown } from "./markdown-normalize";
 import { splitChatSegments } from "./chat-segments";
@@ -22,6 +22,7 @@ import { RunStageIndicator } from "./RunStageIndicator";
 import { TaskPlanCard } from "./TaskPlanCard";
 import type { AgentRunStage, TaskPlanPresentation } from "./run-presentation";
 import { CopyButton, copyTextToClipboard } from "./CopyButton";
+import { sharedChatTtsController, type ChatTtsController } from "./chat-tts-controller";
 
 import { LastTurnActionButton } from "./LastTurnActionButton";
 import { resolveRevisableLastTurn } from "./last-turn-actions";
@@ -86,6 +87,105 @@ export function LastTurnEditAction(props: {
   return null;
 }
 
+export function AssistantTtsControls(props: {
+  conversationId?: string;
+  messageId?: string;
+  controller?: ChatTtsController;
+}) {
+  const controller = props.controller ?? sharedChatTtsController;
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const { conversationId, messageId } = props;
+
+  useEffect(() => {
+    return () => {
+      if (messageId) {
+        controller.stop(messageId);
+      }
+    };
+  }, [controller, messageId]);
+
+  if (!conversationId || !messageId) {
+    return null;
+  }
+
+  const isThisMessage = snapshot.activeMessageId === messageId;
+  const state = isThisMessage ? snapshot.state : "idle";
+
+  return (
+    <>
+      {(state === "idle" || state === "error") && (
+        <button
+          type="button"
+          className="ff-copy-button"
+          aria-label="朗读"
+          title="朗读"
+          onClick={() => void controller.play(conversationId, messageId)}
+        >
+          🔊
+        </button>
+      )}
+      {state === "synthesizing" && (
+        <button
+          type="button"
+          className="ff-copy-button"
+          aria-label="停止合成"
+          title="停止合成"
+          onClick={() => controller.stop(messageId)}
+        >
+          ⏹
+        </button>
+      )}
+      {state === "playing" && (
+        <>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="暂停朗读"
+            title="暂停朗读"
+            onClick={() => controller.pause()}
+          >
+            ⏸
+          </button>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="停止朗读"
+            title="停止朗读"
+            onClick={() => controller.stop(messageId)}
+          >
+            ⏹
+          </button>
+        </>
+      )}
+      {state === "paused" && (
+        <>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="继续朗读"
+            title="继续朗读"
+            onClick={() => void controller.resume()}
+          >
+            ▶
+          </button>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="停止朗读"
+            title="停止朗读"
+            onClick={() => controller.stop(messageId)}
+          >
+            ⏹
+          </button>
+        </>
+      )}
+      {state === "error" && snapshot.errorMessage && (
+        <span role="status">{snapshot.errorMessage}</span>
+      )}
+    </>
+  );
+}
+
 export function AssistantMessageFooter(props: {
   content: string; messageId?: string; streaming: boolean; conversationId?: string;
   mode: ConversationMode; preferredAddress: string; revisionBusy: boolean;
@@ -101,6 +201,7 @@ export function AssistantMessageFooter(props: {
   };
   return <div className="ff-message-actions">
     {text && <CopyButton text={text} />}
+    {text && <AssistantTtsControls conversationId={props.conversationId} messageId={props.messageId} />}
     {regenerate && <LastTurnActionButton kind="regenerate" disabled={props.revisionBusy} onClick={requestAgain} />}
   </div>;
 }
