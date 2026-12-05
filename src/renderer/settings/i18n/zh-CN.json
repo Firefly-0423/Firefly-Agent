@@ -718,7 +718,10 @@
         "appTitle": "Firefly 手机 App",
         "appStatusComingSoon": "即将推出",
         "appPairButton": "开始配对",
-        "appDesc": "配对后可在手机上直接和流萤聊天、接收提醒。"
+        "appDesc": "配对后可在手机上直接和流萤聊天、接收提醒。",
+        "overviewStatus": "连接状态",
+        "wechatConnect": "登录与连接",
+        "logTitle": "消息日志"
       },
       "plugins": {
         "weather": {

@@ -2217,25 +2217,25 @@ body {
   background: var(--ff-palette-9ca3af-70);
 }
 
-.channels-card__body .form-row {
+.channels-fields .form-row {
   margin-top: 10px;
 }
 
-.channels-card__body .form-row:first-child {
+.channels-fields .form-row:first-child {
   margin-top: 0;
 }
 
-.channels-card__body .form-label {
+.channels-fields .form-label {
   display: block; margin-bottom: 4px;
   color: var(--ff-white-alpha-70); font-size: var(--ff-fs-caption);
 }
 
-.channels-card__body .form-input,
+.channels-fields .form-input,
 .btn-secondary {
   border-radius: 12px; border: 1px solid rgba(var(--rb-accent-rgb), 0.18);
 }
 
-.channels-card__body .form-input {
+.channels-fields .form-input {
   padding: 4px 8px; width: 120px;
   color: var(--ff-white-alpha-92); font-size: var(--ff-fs-ui);
   background: var(--ff-white-alpha-5);
@@ -2255,16 +2255,16 @@ body {
   opacity: 0.4; cursor: not-allowed;
 }
 
-.channels-card__body .form-input--wide {
+.channels-fields .form-input--wide {
   max-width: 380px; width: 100%;
 }
 
-.channels-card__body .form-input-with-action {
+.channels-fields .form-input-with-action {
   align-items: center; display: flex;
   gap: 6px;
 }
 
-.channels-card__body .form-input-with-action .form-input {
+.channels-fields .form-input-with-action .form-input {
   flex: 1; min-width: 0;
 }
 
@@ -2279,12 +2279,12 @@ body {
   background: var(--ff-white-alpha-12);
 }
 
-.channels-card__body .form-hint {
+.channels-fields .form-hint {
   margin: 6px 0 0 0; color: var(--ff-white-alpha-45);
   font-size: var(--ff-fs-caption);
 }
 
-.channels-card__body .form-hint code {
+.channels-fields .form-hint code {
   padding: 1px 6px; font-size: var(--ff-fs-caption);
   background: var(--ff-white-alpha-6); border-radius: 12px;
 }

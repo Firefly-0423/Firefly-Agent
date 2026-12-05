@@ -248,7 +248,10 @@
         "appStatusComingSoon": "Coming soon",
         "appDesc": "After pairing, chat with Firefly and get reminders on your phone.",
         "appPairButton": "Start pairing",
-        "thirdPartyTitle": "Other channels"
+        "thirdPartyTitle": "Other channels",
+        "overviewStatus": "Connection status",
+        "wechatConnect": "Sign-in and connection",
+        "logTitle": "Message log"
       },
       "memory": {
         "heading": "Firefly Memory",

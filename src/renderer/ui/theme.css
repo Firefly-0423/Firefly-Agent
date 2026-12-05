@@ -667,8 +667,8 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
 
 [data-ui-theme="pearl-white"] .channels-log__meta,
 [data-ui-theme="pearl-white"] .channels-feedback,
-[data-ui-theme="pearl-white"] .channels-card__body .form-hint,
-[data-ui-theme="pearl-white"] .channels-card__body .form-label,
+[data-ui-theme="pearl-white"] .channels-fields .form-hint,
+[data-ui-theme="pearl-white"] .channels-fields .form-label,
 [data-ui-theme="pearl-white"] .channels-status__text,
 [data-ui-theme="pearl-white"] .channels-status,
 [data-ui-theme="pearl-white"] .channels-card__hint {
@@ -681,27 +681,27 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
   color: var(--rb-text-default);
 }
 
-[data-ui-theme="pearl-white"] .channels-card__body .form-hint code,
+[data-ui-theme="pearl-white"] .channels-fields .form-hint code,
 [data-ui-theme="pearl-white"] .channels-card__hint a {
   color: var(--rb-pink-600);
 }
 
-[data-ui-theme="pearl-white"] .channels-card__body .form-hint code {
+[data-ui-theme="pearl-white"] .channels-fields .form-hint code {
   border: 1px solid var(--rb-pink-100);
   background: var(--rb-pink-50);
 }
 
-[data-ui-theme="pearl-white"] .channels-card__body .form-input {
+[data-ui-theme="pearl-white"] .channels-fields .form-input {
   color: var(--rb-input-text);
   border-color: var(--rb-border-strong);
   background: var(--rb-input-bg);
 }
 
-[data-ui-theme="pearl-white"] .channels-card__body .form-input::placeholder {
+[data-ui-theme="pearl-white"] .channels-fields .form-input::placeholder {
   color: var(--rb-input-placeholder);
 }
 
-[data-ui-theme="pearl-white"] .channels-card__body .form-input:focus {
+[data-ui-theme="pearl-white"] .channels-fields .form-input:focus {
   outline: none;
   box-shadow: 0 0 0 3px var(--rb-pink-100);
   border-color: var(--rb-pink-500);

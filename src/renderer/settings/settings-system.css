@@ -191,18 +191,18 @@
 
 /* ── 手机页 / 工具页里写死的白字：浅色主题下读不出来，统一改读令牌 ── */
 .settings-shell .channels-card__hint,
-.settings-shell .channels-card__body .form-hint,
+.settings-shell .channels-fields .form-hint,
 .settings-shell .channels-feedback,
 .settings-shell .channels-log__meta,
 .settings-shell .plugin-panel-card__version,
 .settings-shell .scheduler-tool-hint,
 .settings-shell .btn-reveal { color: var(--rb-text-muted); }
 .settings-shell .channels-status,
-.settings-shell .channels-card__body .form-label,
+.settings-shell .channels-fields .form-label,
 .settings-shell .channels-context-binding,
 .settings-shell .channels-log > summary,
 .settings-shell .channels-log__text { color: var(--rb-text-default); }
-.settings-shell .channels-card__body .form-input,
+.settings-shell .channels-fields .form-input,
 .settings-shell .plugin-config .tts-field input,
 .settings-shell .plugin-config .tts-field select {
   border: 1px solid var(--rb-input-border);
@@ -579,40 +579,30 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   font-size: var(--ff-fs-ui); font-variant-numeric: tabular-nums;
 }
 
-/* ── 手机页：标题放回第一位，消息日志是次要入口 ──────────────── */
-#channels-panel:not(.is-hidden) { display: flex; flex-direction: column; }
-#channels-panel > h1 { order: -3; }
-#channels-panel > h1 svg { display: none; }
-#channels-panel > .panel-hint { order: -2; margin-bottom: 20px; }
-#channels-panel > .channels-log { order: 99; margin-top: var(--sys-gap); }
-
 /* 手机页：它自己有 form-row / form-input，这里只对齐尺寸、边框和间距 */
-.channels-card__body .form-row { margin-top: 14px; }
-.channels-card__body .form-input { min-height: var(--st-ctl-h); padding: 6px 12px; font-size: var(--ff-fs-body); }
-.channels-card__body .form-input--wide { width: 100%; max-width: none; }
-.settings-shell .channels-card__body .form-input-with-action .btn-reveal { width: var(--st-ctl-h); height: var(--st-ctl-h); border-radius: var(--st-radius-ctl); }
+.channels-fields .form-row { margin-top: 14px; }
+.channels-fields .form-input { min-height: var(--st-ctl-h); padding: 6px 12px; font-size: var(--ff-fs-body); }
+.channels-fields .form-input--wide { width: 100%; max-width: none; }
+.settings-shell .channels-fields .form-input-with-action .btn-reveal { width: var(--st-ctl-h); height: var(--st-ctl-h); border-radius: var(--st-radius-ctl); }
 .channels-card__actions { margin-top: 16px; gap: 8px; }
 
-/* 连接手机：渠道卡片是折叠卡（<details>）。标题行 = 图标 + 名称 + 状态 + 开关 + 箭头，
- * 展开后才显示凭据、配对与高级项。开关的 input 覆盖整个开关，点开关不会触发折叠。 */
-#channels-panel .channels-card--fold { padding: 0; }
-#channels-panel .channels-card--fold > summary.channels-card__header {
+/* 连接手机：每个渠道是一节可折叠的分组（<details>）。标题行 = 分组标题（图标 + 名称）+ 状态 + 开关 + 箭头，
+ * 展开后是一张和其它页相同的行卡片。开关的 input 覆盖整个开关，点开关不会触发折叠。 */
+#channels-panel .channels-fold { margin: 0 0 var(--sys-gap); }
+#channels-panel .channels-fold__summary {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  margin: 0;
-  padding: 14px 18px;
+  margin: 28px 0 10px;
   cursor: pointer;
   list-style: none;
   user-select: none;
 }
-#channels-panel .channels-card--fold > summary::-webkit-details-marker { display: none; }
-#channels-panel .channels-card--fold > summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--st-primary) 55%, transparent); outline-offset: -2px; border-radius: var(--st-radius-card); }
-#channels-panel .channels-card--fold > summary h2 { flex: 1 1 auto; min-width: 0; }
-#channels-panel .channels-card--fold > summary .channels-status,
-#channels-panel .channels-card--fold > summary .switch { flex: none; }
-#channels-panel .channels-card--fold > summary::after {
+#channels-panel .channels-fold__summary::-webkit-details-marker { display: none; }
+#channels-panel .channels-fold__summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--st-primary) 55%, transparent); outline-offset: 4px; border-radius: var(--st-radius-inner); }
+#channels-panel .channels-fold__summary > .settings-group-title { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; margin: 0; }
+#channels-panel .channels-fold__summary > :is(.channels-status, .switch) { flex: none; }
+#channels-panel .channels-fold__summary::after {
   content: "";
   flex: none;
   width: 7px;
@@ -623,14 +613,32 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   transform: rotate(45deg);
   transition: transform .15s ease;
 }
-#channels-panel .channels-card--fold[open] > summary::after { transform: rotate(-135deg); }
-#channels-panel .channels-card--fold > .channels-card__body { padding: 16px 18px; border-top: 1px solid var(--st-divider); }
+#channels-panel .channels-fold[open] > .channels-fold__summary::after { transform: rotate(-135deg); }
+#channels-panel .channels-fold:not([open]) { margin-bottom: 0; }
 
-/* 连接概览 / Firefly 手机 App 接入位 */
-#channels-panel .channels-overview > .channels-card__header,
-#channels-panel .channels-app-card > .channels-card__header { flex-wrap: wrap; gap: 6px 12px; }
-#channels-panel .channels-overview__summary { color: var(--rb-text-muted); font-size: var(--ff-fs-ui); white-space: nowrap; }
-#channels-panel .channels-overview__sub { margin: 0 0 4px; font-size: var(--ff-fs-ui); font-weight: 600; color: var(--rb-text-strong); }
+/* 渠道行里的几种特殊行：说明（无标题）、反馈 + 操作、整行宽度的控件 */
+#channels-panel .setting-row--note { min-height: 0; }
+#channels-panel .setting-row--note > div:first-child > span { display: block; font-size: var(--ff-fs-ui); line-height: 1.65; }
+#channels-panel .setting-row--note strong { display: inline; margin: 0; font-size: inherit; font-weight: 600; }
+#channels-panel .setting-row--feedback { min-height: 0; padding-block: 12px; }
+#channels-panel .setting-row--feedback > .channels-feedback { margin: 0; min-height: 0; }
+#channels-panel .setting-row--feedback:not(:has(> .setting-row__actions)):has(> .channels-feedback:empty) { display: none; }
+#channels-panel .setting-row--stack > :is(.channels-senders, .channels-context-bindings) { margin: 0; padding: 0; border: 0; }
+#channels-panel .setting-row--stack > :not(:first-child).form-input { width: 100%; max-width: none; box-sizing: border-box; }
+#channels-panel .channels-context-bindings > .empty-hint { padding: 0; }
+#channels-panel .channels-log { margin: 0; padding: 0; border: 0; background: none; }
+/* 行右侧的输入：普通 140px，宽输入 280px（含按钮的组合最宽 360px）；窄窗口折到标题下面占满整行 */
+#channels-panel .setting-row > :is(input, select).form-input { flex: 0 0 140px; width: 140px; max-width: 100%; box-sizing: border-box; }
+#channels-panel .setting-row > :is(input, select).form-input--wide { flex-basis: 280px; width: 280px; }
+#channels-panel .setting-row > .form-input-with-action { flex: 0 1 360px; min-width: 0; }
+@media (max-width: 560px) {
+  #channels-panel .setting-row { flex-wrap: wrap; }
+  #channels-panel .setting-row > div:first-child { flex-basis: 100%; }
+  #channels-panel .setting-row > :is(input, select).form-input,
+  #channels-panel .setting-row > .form-input-with-action { flex: 1 1 100%; width: 100%; }
+}
+/* 连接概览：状态文字、手机 App 的状态标签 */
+#channels-panel .channels-overview__summary { color: var(--rb-text-muted); font-size: var(--ff-fs-ui); text-align: right; }
 #channels-panel .channels-badge {
   padding: 2px 8px;
   border: 1px solid var(--st-card-stroke);
@@ -754,25 +762,16 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 #memory-panel .memory-section__head { padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--st-divider); }
 #memory-panel .memory-section__head + .setting-row { border-top: 0; }
 
-/* ── 连接手机 · 连接概览 · 公共设置（紧凑布局） ── */
-/* 两个限速输入并排，各自带标签；窄窗口回退单列 */
-#channels-panel .channels-rate-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; margin-top: 14px; }
-#channels-panel .channels-rate-pair > .form-row { margin-top: 0; }
-/* 两个开关做成 .setting-row 风格的行：左标题、右开关 */
-#channels-panel .channels-overview .channels-setting-row { min-height: 0; margin-top: 0; padding: 10px 0; border-top: 1px solid var(--st-divider); border-bottom: 0; cursor: pointer; }
-#channels-panel .channels-overview .channels-setting-row strong { margin: 0; font-size: var(--ff-fs-ui); font-weight: 500; }
-/* 工具权限：两列选项卡；说明字号和间距收紧 */
-#channels-panel .channels-overview .tool-permission-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-#channels-panel .channels-overview .tool-permission-option { gap: 8px; padding: 8px 10px; background: var(--st-inset-fill); border-color: var(--st-card-stroke); }
-#channels-panel .channels-overview .tool-permission-option:hover { background: var(--st-inset-fill); border-color: color-mix(in srgb, var(--st-primary) 45%, transparent); }
-#channels-panel .channels-overview .tool-permission-option:has(input:checked) { border-color: var(--st-primary); }
-#channels-panel .channels-overview .tool-permission-option__title { font-size: var(--ff-fs-ui); }
-#channels-panel .channels-overview .tool-permission-option__desc { font-size: var(--ff-fs-caption); line-height: 1.45; }
+/* ── 连接手机 · 公共设置：工具权限是整行宽度的两列选项卡 ── */
+#channels-panel .tool-permission-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#channels-panel .tool-permission-option { gap: 8px; padding: 8px 10px; background: var(--st-inset-fill); border-color: var(--st-card-stroke); }
+#channels-panel .tool-permission-option:hover { background: var(--st-inset-fill); border-color: color-mix(in srgb, var(--st-primary) 45%, transparent); }
+#channels-panel .tool-permission-option:has(input:checked) { border-color: var(--st-primary); }
+#channels-panel .tool-permission-option__title { font-size: var(--ff-fs-ui); }
+#channels-panel .tool-permission-option__desc { font-size: var(--ff-fs-caption); line-height: 1.45; }
 @media (max-width: 560px) {
-  #channels-panel .channels-rate-pair,
-  #channels-panel .channels-overview .tool-permission-group { grid-template-columns: minmax(0, 1fr); }
+  #channels-panel .tool-permission-group { grid-template-columns: minmax(0, 1fr); }
 }
-
 /* 概览：五项做成紧凑的“小标签 + 大号值”格子，宽窗口 3 列、窄窗口 2 列；格子之间不再有横线 */
 #memory-panel #memory-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 #memory-panel #memory-overview > .memory-section__head { grid-column: 1 / -1; }
@@ -1013,7 +1012,7 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   color: var(--rb-text-strong);
   font: 600 var(--ff-fs-body)/1.4 var(--rb-font-sans);
 }
-.settings-shell :is(.agent-setting-subgroup, .channels-card__body > .field) { padding-block: var(--sys-row-pad); border-top: 1px solid var(--st-divider); }
+.settings-shell :is(.agent-setting-subgroup, .channels-fields > .field) { padding-block: var(--sys-row-pad); border-top: 1px solid var(--st-divider); }
 
 /* ── 导航滚动条：细条、透明轨道，鼠标移上去才显出滑块（标准属性，没有上下箭头） ── */
 .settings-shell .settings-nav__list { scrollbar-width: thin; scrollbar-color: transparent transparent; scrollbar-gutter: auto; }
