@@ -5,6 +5,7 @@ import { safeStorage } from "electron";
 import { logger, LogTag } from "../../base/logging/logger";
 
 export const MODEL_CREDENTIAL_FIELDS = new Set(["apiKey"]);
+export const TTS_CREDENTIAL_FIELDS = new Set(["apiKey"]);
 export const GENERAL_CREDENTIAL_FIELDS = new Set([
   "amapKey", "searchBochaKey", "searchTavilyKey", "searchMinimaxKey", "searchAnySearchKey",
   "emailSmtpUser", "emailSmtpPass", "asrMosslandKey", "ttsMosslandKey",
