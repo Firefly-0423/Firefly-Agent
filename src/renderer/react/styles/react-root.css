@@ -26,6 +26,9 @@
 
   /* 强调色 */
   --ff-accent: #4d4e69;
+  /* The user's own message: a pale green card with deep green text (about 11:1). The dark theme uses the emerald accent itself. */
+  --ff-user-bubble-bg: #dcf2e8;
+  --ff-user-bubble-fg: #14372a;
   /* Docking guide while a right-side panel is dragged: a light, clear blue on the pale ground, with a soft halo. */
   --ff-drop-guide: #4688f5;
   --ff-drop-guide-glow: rgba(70, 136, 245, 0.30);
@@ -112,6 +115,8 @@
   --ff-primary-bg: #10b981;
   --ff-accent-rgb: 16, 185, 129;
   --ff-on-accent: #0a0a0a;
+  --ff-user-bubble-bg: var(--ff-accent);
+  --ff-user-bubble-fg: var(--ff-on-accent);
   --ff-danger: #f28b82;
   --ff-success: #6fd6a4;
   --ff-warning: #e8c36a;
