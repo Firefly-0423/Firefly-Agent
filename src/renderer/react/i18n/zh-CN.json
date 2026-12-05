@@ -557,6 +557,8 @@
     "agentLabel": "来自子任务",
     "allow": "允许",
     "askingTitle": "流萤正在询问",
+    "collapse": "收起，稍后处理",
+    "expandPending": "有待处理的请求，点击展开",
     "customAnswerLabel": "其他回答",
     "customAnswerPlaceholder": "输入你的回答…",
     "deny": "拒绝",

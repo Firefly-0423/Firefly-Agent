@@ -557,6 +557,8 @@
     "agentLabel": "From sub-agent",
     "allow": "Allow",
     "askingTitle": "I need to ask you something",
+    "collapse": "Fold away and answer later",
+    "expandPending": "A request is waiting, open it",
     "customAnswerLabel": "Something else",
     "customAnswerPlaceholder": "Type your answer…",
     "deny": "Deny",
