@@ -10,6 +10,7 @@ import { resolveAutomaticToolChoicePolicy, resolveToolChoicePolicy } from "./too
 import { getVendorRuntimeSettings } from "./runtime-settings";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
 import { buildStableCacheFingerprint } from "../prompt/prompt-layers";
+import { createThinkFilter } from "../text/think-filter";
 
 type WireUsage = { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
 type WireMessage = {
@@ -123,9 +124,13 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     const response = raw as WireResponse;
     const alternative = response.choices?.[0];
     const message = alternative?.message;
-    const visible = message?.content ?? "";
+    const rawContent = message?.content ?? "";
+    const filter = createThinkFilter("leading-only");
+    const filtered = filter.push(rawContent) + filter.flush();
+    const embeddedThought = filter.takeThinking();
+    const visible = embeddedThought ? filtered.trimStart() : rawContent;
     const reasoningText = typeof message?.reasoning === "string" ? message.reasoning : undefined;
-    const thought = message?.reasoning_content || message?.thinking || reasoningText || undefined;
+    const thought = message?.reasoning_content || message?.thinking || reasoningText || embeddedThought || undefined;
     const refusal = message?.refusal || undefined;
     const calls: ToolCall[] = (message?.tool_calls ?? []).map((call) => ({
       id: call.id, name: call.function.name, arguments: call.function.arguments,

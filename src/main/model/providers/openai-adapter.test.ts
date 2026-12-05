@@ -107,6 +107,21 @@ describe("OpenRouter Chat Completions behavior", () => {
     expect(parsed.thinking).toEqual("Agenda reasoning"); expect(parsed.assistantMessage.thinking).toEqual("Agenda reasoning"); expect(parsed.text).toEqual("Agenda answer");
     expect(router.parseResponse({ choices: [{ message: { content: "Agenda answer", reasoning: { text: "private structured value" } }, finish_reason: "stop" }] }).thinking).toBeUndefined();
   });
+  it("separates leading <think> blocks from non-streaming content without touching prose", () => {
+    const qwen = adapter();
+    const separated = qwen.parseResponse({ choices: [{ message: { role: "assistant", content: "<think>step 1\nstep 2</think>\n\nFinal answer" }, finish_reason: "stop" }] });
+    expect(separated.text).toBe("Final answer");
+    expect(separated.thinking).toBe("step 1\nstep 2");
+    expect(separated.assistantMessage).toEqual({ role: "assistant", content: "Final answer", thinking: "step 1\nstep 2" });
+
+    const unclosed = qwen.parseResponse({ choices: [{ message: { role: "assistant", content: "<think>still thinking" }, finish_reason: "length" }] });
+    expect(unclosed.text).toBe("");
+    expect(unclosed.thinking).toBe("still thinking");
+
+    const prose = qwen.parseResponse({ choices: [{ message: { role: "assistant", content: "Use <think> tags carefully." }, finish_reason: "stop" }] });
+    expect(prose.text).toBe("Use <think> tags carefully.");
+    expect(prose.thinking).toBeUndefined();
+  });
 });
 
 describe("OpenAICompatAdapter.testConnection local endpoint diagnostics", () => {
