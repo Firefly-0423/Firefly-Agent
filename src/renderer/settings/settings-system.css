@@ -184,8 +184,7 @@
 .settings-shell .appearance-section { margin-bottom: var(--sys-gap); }
 .settings-shell .appearance-section__heading h2, .settings-shell .appearance-section > h2 { font-size: var(--ff-fs-title); font-weight: 600; }
 
-.agent-setting-card h2, .channels-card__header h2, .plugin-panel-card__header h2 { color: var(--rb-text-strong); }
-.settings-shell .agent-setting-card p { color: var(--rb-text-muted); }
+.plugin-panel-card__header h2 { color: var(--rb-text-strong); }
 .settings-shell .agent-form-actions { border-top-color: var(--st-divider); }
 .settings-shell .plugin-config { border-top: 1px dashed var(--st-divider); }
 
@@ -351,7 +350,7 @@
 .settings-shell .plugin-add-btn:hover:not(:disabled) { background: var(--st-nav-hover); border-color: var(--st-primary); color: var(--st-primary); transform: none; box-shadow: none; }
 
 /* ── 输入控件在设置页里统一高度和边框 ────────────────────── */
-.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), select, textarea) {
+.settings-shell :is(.field, .settings-list, .panel-body, .plugin-card, .scheduler-card, .ui-color-controls) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), select, textarea) {
   box-sizing: border-box;
   border: 1px solid var(--rb-input-border);
   border-radius: var(--st-radius-ctl);
@@ -361,18 +360,18 @@
   font: inherit;
   font-size: var(--ff-fs-body);
 }
-.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), select):not(textarea) { min-height: var(--st-ctl-h); padding: 6px 12px; }
-.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea)::placeholder { color: var(--rb-input-placeholder); }
-.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):focus {
+.settings-shell :is(.field, .settings-list, .panel-body, .plugin-card, .scheduler-card) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), select):not(textarea) { min-height: var(--st-ctl-h); padding: 6px 12px; }
+.settings-shell :is(.field, .settings-list, .panel-body, .plugin-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea)::placeholder { color: var(--rb-input-placeholder); }
+.settings-shell :is(.field, .settings-list, .panel-body, .plugin-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):focus {
   outline: none;
   border-color: var(--st-primary);
   background: var(--rb-input-bg);
   box-shadow: var(--st-focus-ring);
 }
 /* 悬停加深描边；出错用红色描边和红色光圈（aria-invalid 或 .is-invalid） */
-.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):hover:not(:disabled):not(:focus) { border-color: var(--ff-ctl-border-hover, var(--rb-border-strong)); }
-.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):is([aria-invalid="true"], .is-invalid),
-.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):is([aria-invalid="true"], .is-invalid):focus {
+.settings-shell :is(.field, .settings-list, .panel-body, .plugin-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):hover:not(:disabled):not(:focus) { border-color: var(--ff-ctl-border-hover, var(--rb-border-strong)); }
+.settings-shell :is(.field, .settings-list, .panel-body, .plugin-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):is([aria-invalid="true"], .is-invalid),
+.settings-shell :is(.field, .settings-list, .panel-body, .plugin-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):is([aria-invalid="true"], .is-invalid):focus {
   border-color: var(--ff-ctl-error, var(--st-danger));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-ctl-error, var(--st-danger)) 22%, transparent);
 }
@@ -865,7 +864,7 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   border-left-color: color-mix(in srgb, var(--rb-pink-400) 14%, transparent);
 }
 :root[data-glass="true"][data-ui-theme="firefly-dark"] .settings-shell :is(
-  .plugin-card, .agent-setting-card, .scheduler-card, .channels-card, .channels-log,
+  .plugin-card, .scheduler-card, .channels-log,
   .disclaimer-section, .panel-card, .plugin-panel-card, .ui-color-controls, .settings-list
 ) {
   box-shadow: inset 0 1px 0 var(--ff-white-alpha-5), 0 6px 22px var(--ff-black-alpha-16);
@@ -994,7 +993,7 @@ body { font-size: var(--ff-ui-font-size, 16px); }
  *   分区小标题（卡片外面）  16px / 600，上方留 34px、下方 12px
  *   卡片小标题（卡片里面）  14px / 600
  * 设置行是 .setting-row：左边 strong + 一行说明，右边放控件，行与行之间用发丝线分隔；
- * 其它页的 .field / .agent-setting-subgroup 行沿用同样的内边距，这样所有分页读起来是同一套行。 */
+ * 其它页的 .field 行沿用同样的内边距，这样所有分页读起来是同一套行。 */
 .settings-shell { --st-content-width: 840px; --st-section-gap: 34px; }
 .settings-shell .settings-panel,
 .settings-shell #api-form { max-width: var(--st-content-width); margin-inline: auto; }
@@ -1007,12 +1006,11 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 }
 .settings-shell .settings-group-title:first-child { margin-top: 0; }
 #appearance-form .appearance-section__heading h2 { margin-top: 0; }
-.settings-shell :is(.agent-setting-card, .channels-card__header, .plugin-panel-card__header) h2 {
+.settings-shell .plugin-panel-card__header h2 {
   margin: 0;
   color: var(--rb-text-strong);
   font: 600 var(--ff-fs-body)/1.4 var(--rb-font-sans);
 }
-.settings-shell :is(.agent-setting-subgroup, .channels-fields > .field) { padding-block: var(--sys-row-pad); border-top: 1px solid var(--st-divider); }
 
 /* ── 导航滚动条：细条、透明轨道，鼠标移上去才显出滑块（标准属性，没有上下箭头） ── */
 .settings-shell .settings-nav__list { scrollbar-width: thin; scrollbar-color: transparent transparent; scrollbar-gutter: auto; }

@@ -27,7 +27,7 @@ describe("settings page structure", () => {
   it("gives every section heading (outside cards) one type style and every card heading another", () => {
     const section = rule(system, ".settings-shell :is(.settings-group-title, .appearance-section__heading h2, .appearance-section > h2, .appearance-code__title)");
     expect(section).toContain("font: 600 var(--ff-fs-title)/1.4");
-    const card = rule(system, ".settings-shell :is(.agent-setting-card, .channels-card__header, .plugin-panel-card__header) h2");
+    const card = rule(system, ".settings-shell .plugin-panel-card__header h2");
     expect(card).toContain("font: 600 var(--ff-fs-body)/1.4");
   });
 

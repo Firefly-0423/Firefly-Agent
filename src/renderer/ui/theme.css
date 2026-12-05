@@ -251,9 +251,6 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
 [data-ui-theme="pearl-white"] .scheduler-empty,
 [data-ui-theme="pearl-white"] .empty-hint,
 [data-ui-theme="pearl-white"] .panel-hint,
-[data-ui-theme="pearl-white"] .agent-status-row em,
-[data-ui-theme="pearl-white"] .agent-setting-subgroup p,
-[data-ui-theme="pearl-white"] .agent-setting-card p,
 [data-ui-theme="pearl-white"] .sidebar__version,
 [data-ui-theme="pearl-white"] .settings-nav__footer,
 [data-ui-theme="pearl-white"] .user-field-hint,
@@ -405,7 +402,6 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
 
 [data-ui-theme="pearl-white"] .sticker-picker,
 [data-ui-theme="pearl-white"] .plugin-card,
-[data-ui-theme="pearl-white"] .agent-setting-card,
 [data-ui-theme="pearl-white"] .setting-row,
 [data-ui-theme="pearl-white"] .sticker-card,
 [data-ui-theme="pearl-white"] .disclaimer-section,
@@ -625,7 +621,6 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
   color: var(--rb-text-muted);
 }
 
-[data-ui-theme="pearl-white"] .channels-card,
 [data-ui-theme="pearl-white"] .sticker-add-modal {
   color: var(--rb-text-default);
   box-shadow: var(--rb-shadow-card);
@@ -633,7 +628,6 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
   background: var(--rb-card-bg);
 }
 
-[data-ui-theme="pearl-white"] .channels-card__header h2,
 [data-ui-theme="pearl-white"] .sticker-add-modal__title {
   color: var(--rb-text-strong);
 }
@@ -646,22 +640,18 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
 }
 
 [data-ui-theme="pearl-white"] .channels-log > summary,
-[data-ui-theme="pearl-white"] .channels-qr-modal__title,
-[data-ui-theme="pearl-white"] .channels-card__header h2,
-[data-ui-theme="pearl-white"] #channels-panel > h1 {
+[data-ui-theme="pearl-white"] .channels-qr-modal__title {
   color: var(--rb-text-strong);
 }
 
 [data-ui-theme="pearl-white"] .channels-log__entry,
-[data-ui-theme="pearl-white"] .channels-log,
-[data-ui-theme="pearl-white"] .channels-card {
+[data-ui-theme="pearl-white"] .channels-log {
   box-shadow: none;
   border-color: var(--rb-border-strong);
   background: var(--rb-card-bg);
 }
 
-[data-ui-theme="pearl-white"] .channels-log__entry,
-[data-ui-theme="pearl-white"] .channels-card--global {
+[data-ui-theme="pearl-white"] .channels-log__entry {
   background: var(--rb-bg-2);
 }
 

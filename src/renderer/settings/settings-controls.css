@@ -250,10 +250,7 @@ input.ff-select__source { display: none !important; }
   box-shadow: inset 0 0 0 1px var(--rb-border-soft);
 }
 :root .settings-shell .rag-model-card.is-active .rag-model-card__title { color: var(--rb-text-strong); }
-.settings-shell .agent-setting-card--rag .agent-setting-subgroup + .agent-setting-subgroup { margin-top: 12px; }
 .rag-field-tag { color: var(--rb-text-muted); font-size: var(--ff-fs-caption); font-weight: 400; }
-.rag-dim-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 6px; }
-.rag-dim-row .agent-input { width: 180px; }
 .rag-field-note { color: var(--rb-text-muted); font-size: var(--ff-fs-caption); }
 
 /* Theme, custom colours and font in one card: the colour fieldset is just a run of rows inside it. */
