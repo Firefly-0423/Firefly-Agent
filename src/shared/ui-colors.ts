@@ -57,8 +57,8 @@ export function uiColorTokens(input: unknown, scheme: UiColorScheme = "light"): 
   set(["--rb-text-on-pink", "--ff-on-accent", "--ff-action-fg"], onAccent);
   // Pressed states move away from the text colour, so the icon on the button keeps (and gains) contrast.
   const away = onAccent === "#ffffff" ? "#000000" : "#ffffff";
-  set(["--ff-action-hover"], mix(accent, away, 0.12));
-  set(["--ff-action-active"], mix(accent, away, 0.22));
+  set(["--ff-action-hover", "--ff-primary-bg-hover"], mix(accent, away, 0.12));
+  set(["--ff-action-active", "--ff-primary-bg-active"], mix(accent, away, 0.22));
   set(["--rb-pink-200", "--rb-pink-300", "--rb-pink-glow"], mix(accent, bg, 0.4));
   set(["--rb-pink-700"], mix(accent, fg, 0.25));
   const rgba = `rgba(${rgb(accent).join(", ")}, 0.16)`;
