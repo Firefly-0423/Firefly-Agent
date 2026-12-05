@@ -40,7 +40,7 @@
 2. 安装并打开，进入设置页，添加至少一个模型档案，填入你自己的模型服务地址和密钥。
 3. 回到聊天页，和她打个招呼。
 
-源码在 GitHub 与 GitCode 同步，国内网络建议从 GitCode 克隆。从源码运行需要 Windows、Node.js 24+ 和 pnpm 12.10.1：
+源码在 GitHub 与 GitCode 同步，在中国大陆建议从 GitCode 克隆。从源码运行需要 Windows、Node.js 24+ 和 pnpm 12.10.1：
 
 ```powershell
 git clone https://gitcode.com/hotaru_wu/Firefly-Agent.git
