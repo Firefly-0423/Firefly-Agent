@@ -50,7 +50,7 @@
 .skill-card__icon {
   border-radius: 12px;
   font-size: var(--ff-fs-title);
-  font-weight: 700;
+  font-weight: 600;
   height: 38px;
   justify-content: center;
   width: 38px;
@@ -84,7 +84,7 @@
 .skill-panel__title {
   color: var(--ff-text, var(--ff-text));
   font-size: var(--ff-fs-display);
-  font-weight: 700;
+  font-weight: 600;
   margin: 0;
 }
 

@@ -123,7 +123,7 @@
 .ff-task-delegation__copy { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .ff-task-delegation__assignee { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-task-delegation__lead { color: var(--ff-text-muted); }
-.ff-task-delegation__nickname { font-weight: 650; }
+.ff-task-delegation__nickname { font-weight: 600; }
 .ff-task-delegation__description { overflow: hidden; color: var(--ff-text-muted); text-overflow: ellipsis; white-space: nowrap; }
 .ff-task-delegation__status { flex: 0 0 auto; color: var(--ff-text-muted); font-size: var(--ff-fs-caption); }
 .ff-task-delegation__chevron { width: 16px; height: 16px; flex: 0 0 16px; color: var(--ff-text-muted); transition: transform .15s ease; }
@@ -206,7 +206,7 @@
   align-items: center;
   gap: 9px;
   color: var(--ff-text, var(--ff-text));
-  font: 700 var(--ff-fs-title)/1.3 var(--rb-font-sans, sans-serif);
+  font: 600 var(--ff-fs-title)/1.3 var(--rb-font-sans, sans-serif);
 }
 
 .ff-interaction-panel__status img {
@@ -463,7 +463,7 @@ button.ff-file-change-card__row:hover { background: var(--ff-bg-subtle); }
   flex: 0 1 auto;
   overflow: hidden;
   color: var(--ff-text, var(--ff-text));
-  font-weight: 650;
+  font-weight: 600;
   text-overflow: ellipsis;
 }
 

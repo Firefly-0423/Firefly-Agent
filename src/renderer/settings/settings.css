@@ -340,7 +340,7 @@ body {
 
 .range-val {
   min-width: 42px; color: rgba(var(--rb-accent-rgb), 0.95);
-  font-size: var(--ff-fs-ui); font-weight: 700;
+  font-size: var(--ff-fs-ui); font-weight: 600;
   text-align: center;
 }
 
@@ -1640,7 +1640,7 @@ body {
 
 .custom-endpoint-faq summary {
   padding: 10px 2px; color: var(--rb-text-default);
-  font-weight: 650; cursor: pointer;
+  font-weight: 600; cursor: pointer;
 }
 
 .custom-endpoint-faq details p {
@@ -1702,7 +1702,7 @@ body {
 }
 
 .work-flow-adapt-table th {
-  color: var(--rb-text-strong); font-weight: 650;
+  color: var(--rb-text-strong); font-weight: 600;
   background: rgba(var(--rb-accent-rgb), 0.08);
 }
 
@@ -2094,7 +2094,7 @@ body {
 
 .sticker-add-modal__title {
   margin-bottom: 12px; color: var(--ff-white-alpha-94);
-  font-size: var(--ff-fs-body); font-weight: 700;
+  font-size: var(--ff-fs-body); font-weight: 600;
 }
 
 .sticker-field {
