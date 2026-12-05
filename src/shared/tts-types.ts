@@ -1,0 +1,117 @@
+export type TtsEngineId = "mossland";
+
+export type TtsModeSetting = "off" | "manual";
+
+export type TtsAudioFormat = "mp3" | "wav";
+
+export type TtsErrorCode =
+  | "tts_disabled"
+  | "tts_mode_disabled"
+  | "tts_missing_config"
+  | "tts_invalid_input"
+  | "tts_auth_failed"
+  | "tts_rate_limited"
+  | "tts_format_mismatch"
+  | "tts_network_error"
+  | "tts_timeout"
+  | "tts_cancelled"
+  | "tts_forbidden"
+  | "tts_message_not_found"
+  | "tts_credential_error"
+  | "tts_engine_error";
+
+export interface TtsMosslandSettings {
+  voiceId: string;
+  model: string;
+  format: TtsAudioFormat;
+}
+
+export interface TtsModesConfig {
+  chat: TtsModeSetting;
+  work: TtsModeSetting;
+  code: TtsModeSetting;
+}
+
+export interface TtsSettingsSnapshot {
+  enabled: boolean;
+  engine: TtsEngineId;
+  modes: TtsModesConfig;
+  mossland: TtsMosslandSettings & {
+    hasKey: boolean;
+    maskedKey: string;
+  };
+}
+
+export interface TtsSettingsUpdate {
+  enabled?: boolean;
+  engine?: TtsEngineId;
+  modes?: Partial<TtsModesConfig>;
+  mossland?: Partial<TtsMosslandSettings> & {
+    apiKey?: string;
+    clearKey?: boolean;
+  };
+}
+
+export type TtsPlaybackState = "idle" | "synthesizing" | "playing" | "paused" | "error";
+
+export interface TtsPlayMessageRequest {
+  sessionId: string;
+  messageId: string;
+  generation: number;
+}
+
+export interface TtsPreviewRequest {
+  text?: string;
+  generation: number;
+  voiceId?: string;
+  model?: string;
+  format?: TtsAudioFormat;
+}
+
+export interface TtsStopRequest {
+  playbackId?: string;
+  generation?: number;
+}
+
+export interface TtsSynthesizedAudioResult {
+  ok: true;
+  playbackId: string;
+  generation: number;
+  format: TtsAudioFormat;
+  mimeType: string;
+  audioBytes: Uint8Array;
+}
+
+export interface TtsErrorResult {
+  ok: false;
+  code: TtsErrorCode;
+  message: string;
+  playbackId?: string;
+  generation?: number;
+}
+
+export type TtsSynthesizeResponse = TtsSynthesizedAudioResult | TtsErrorResult;
+
+export interface TtsStopResponse {
+  ok: boolean;
+  code?: TtsErrorCode;
+}
+
+export interface TtsPlaybackEvent {
+  type: "stopped" | "preempted";
+  playbackId?: string;
+  reason?: string;
+}
+
+export interface TtsSettingsSaveResponse {
+  ok: true;
+  settings: TtsSettingsSnapshot;
+}
+
+export interface TtsSettingsSaveError {
+  ok: false;
+  code: TtsErrorCode;
+  message: string;
+}
+
+export type TtsSettingsSaveResult = TtsSettingsSaveResponse | TtsSettingsSaveError;
