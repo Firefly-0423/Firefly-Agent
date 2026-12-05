@@ -7,12 +7,12 @@
 
 ## 类型
 
-- [ ] fix：问题修复
-- [ ] feat：新功能
-- [ ] perf：性能优化
-- [ ] refactor：重构（不改变行为）
-- [ ] test：测试
-- [ ] docs：文档
-- [ ] ci：CI/CD 变更
-- [ ] revert：回退
-- [ ] chore：其他（请说明）
+- [ ] 🐛 fix：问题修复
+- [ ] ✨ feat：新功能
+- [ ] ⚡ perf：性能优化
+- [ ] ♻️ refactor：重构（不改变行为）
+- [ ] 🧪 test：测试
+- [ ] 📝 docs：文档
+- [ ] 👷 ci：CI/CD 变更
+- [ ] ⏪ revert：回退
+- [ ] 📦 chore：依赖与版本号更新
