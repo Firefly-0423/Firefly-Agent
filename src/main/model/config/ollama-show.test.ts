@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseOllamaContextLength, probeOllamaContextWindow, resolveOllamaShowUrl } from "./ollama-show";
+import { parseOllamaContextLength, parseOllamaRunningContextLength, probeOllamaContextWindow, resolveOllamaShowUrl } from "./ollama-show";
 
 describe("ollama /api/show probe", () => {
   it("resolves /api/show only for loopback HTTP(S) URLs", () => {
@@ -10,28 +10,45 @@ describe("ollama /api/show probe", () => {
     expect(resolveOllamaShowUrl("not-a-url")).toBeUndefined();
   });
 
-  it("parses parameters num_ctx and model_info.*.context_length, preferring num_ctx", () => {
-    expect(parseOllamaContextLength({
-      model_info: { "general.architecture": "qwen2", "qwen2.context_length": 131_072 },
-    })).toBe(131_072);
+  it.each([
+    { name: "explicit num_ctx", body: { parameters: "num_ctx                        16384\ntemperature 0.7", model_info: { "llama.context_length": 131_072 } }, expected: 16_384 },
+    { name: "architecture limit only", body: { model_info: { "qwen2.context_length": 131_072 } }, expected: undefined },
+    { name: "num_ctx below the minimum", body: { parameters: "num_ctx 2048", model_info: { "llama.context_length": 32_768 } }, expected: undefined },
+    { name: "empty body", body: {}, expected: undefined },
+    { name: "null body", body: null, expected: undefined },
+  ])("reads only an explicit num_ctx from /api/show: $name", ({ body, expected }) => {
+    expect(parseOllamaContextLength(body)).toBe(expected);
+  });
 
-    expect(parseOllamaContextLength({
-      parameters: "num_ctx                        16384\ntemperature 0.7",
-      model_info: { "llama.context_length": 131_072 },
-    })).toBe(16_384);
+  it("reads the allocated context_length of the matching loaded model from /api/ps", () => {
+    const body = { models: [
+      { name: "llama3:8b", model: "llama3:8b", context_length: 8_192 },
+      { name: "qwen3:8b", model: "qwen3:8b", context_length: 4_096 },
+    ] };
+    expect(parseOllamaRunningContextLength(body, "qwen3:8b")).toBe(4_096);
+    expect(parseOllamaRunningContextLength(body, "gemma3:4b")).toBeUndefined();
+    expect(parseOllamaRunningContextLength({ models: [{ name: "qwen3:8b" }] }, "qwen3:8b")).toBeUndefined();
+    expect(parseOllamaRunningContextLength(null, "qwen3:8b")).toBeUndefined();
+  });
 
-    expect(parseOllamaContextLength({
-      parameters: "num_ctx 2048",
-      model_info: { "llama.context_length": 32_768 },
-    })).toBe(32_768);
+  it("uses /api/ps when num_ctx is not set and never saves the metadata limit", async () => {
+    const routes = (ps: unknown) => vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/api/show")
+      ? { model_info: { "qwen3.context_length": 131_072 } }
+      : ps), { status: 200 }));
+    const loaded = routes({ models: [{ name: "qwen3:8b", model: "qwen3:8b", context_length: 8_192 }] });
+    await expect(probeOllamaContextWindow({ baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" }, { fetchImpl: loaded as unknown as typeof fetch })).resolves.toBe(8_192);
+    expect(loaded.mock.calls.map(([url, init]) => [url, (init as RequestInit).method])).toStrictEqual([
+      ["http://127.0.0.1:11434/api/show", "POST"],
+      ["http://127.0.0.1:11434/api/ps", "GET"],
+    ]);
 
-    expect(parseOllamaContextLength({})).toBeUndefined();
-    expect(parseOllamaContextLength(null)).toBeUndefined();
+    const notLoaded = routes({ models: [] });
+    await expect(probeOllamaContextWindow({ baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" }, { fetchImpl: notLoaded as unknown as typeof fetch })).resolves.toBeUndefined();
   });
 
   it("probes /api/show on loopback and returns undefined on failure without throwing", async () => {
     const fetchOk = vi.fn(async () => new Response(JSON.stringify({
-      model_info: { "qwen3.context_length": 40_960 },
+      parameters: "num_ctx 40960",
     }), { status: 200 }));
     await expect(probeOllamaContextWindow(
       { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" },

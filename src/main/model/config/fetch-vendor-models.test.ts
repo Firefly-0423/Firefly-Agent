@@ -255,9 +255,12 @@ describe("loopback /api/show context window probe", () => {
       }
       if (url === "http://127.0.0.1:11434/api/show") {
         const body = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
-        if (body.model === "qwen3:8b") return json({ model_info: { "qwen3.context_length": 40_960 } });
+        if (body.model === "qwen3:8b") return json({ model_info: { "qwen3.context_length": 131_072 } });
         if (body.model === "llama3.2:latest") return json({ parameters: "num_ctx 16384" });
         return new Response("boom", { status: 500 });
+      }
+      if (url === "http://127.0.0.1:11434/api/ps") {
+        return json({ models: [{ name: "qwen3:8b", model: "qwen3:8b", context_length: 40_960 }] });
       }
       throw new Error(`unexpected url: ${url}`);
     });

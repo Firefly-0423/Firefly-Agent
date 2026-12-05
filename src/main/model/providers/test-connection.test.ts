@@ -22,11 +22,16 @@ describe("testVendorConnection /api/show probe", () => {
     testConnection: vi.fn(async () => (ok ? { ok: true, latency: 12, sample: "ok" } : { ok: false, latency: 12, error: "fail" })),
   });
 
-  it("attaches suggestedContextWindowTokens from /api/show on loopback endpoints", async () => {
+  it("attaches the allocated window from /api/ps, not the /api/show metadata limit, on loopback endpoints", async () => {
     const server = http.createServer((req, res) => {
       if (req.url === "/api/show" && req.method === "POST") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ model_info: { "qwen3.context_length": 65_536 } }));
+        res.end(JSON.stringify({ model_info: { "qwen3.context_length": 131_072 } }));
+        return;
+      }
+      if (req.url === "/api/ps" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen3:8b", model: "qwen3:8b", context_length: 65_536 }] }));
         return;
       }
       res.writeHead(404).end();
