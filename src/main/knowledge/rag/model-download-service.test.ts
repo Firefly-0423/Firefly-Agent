@@ -116,6 +116,7 @@ describe("LocalModelDownloadService", () => {
     const fileMap = new Map<string, Buffer>([
       ["tokenizer.json", Buffer.from('{"version":"1.0"}')],
       ["config.json", Buffer.from('{"model_type":"xlm-roberta"}')],
+      ["sentencepiece.bpe.model", Buffer.from("fake-sentencepiece")],
       ["onnx/model_quantized.onnx", Buffer.from("fake-onnx-binary-payload-0123456789")],
     ]);
 
@@ -145,8 +146,8 @@ describe("LocalModelDownloadService", () => {
 
     expect(result.ok).toBe(true);
     expect(result.progress.state).toBe("completed");
-    expect(result.progress.completedFiles).toBe(3);
-    expect(result.progress.totalFiles).toBe(3);
+    expect(result.progress.completedFiles).toBe(4);
+    expect(result.progress.totalFiles).toBe(4);
     expect(events.some((e) => e.state === "downloading")).toBe(true);
     expect(events.some((e) => e.state === "verifying")).toBe(true);
     expect(events[events.length - 1]?.state).toBe("completed");
@@ -165,6 +166,7 @@ describe("LocalModelDownloadService", () => {
     const fileMap = new Map<string, Buffer>([
       ["tokenizer.json", Buffer.from('{"ok":true}')],
       ["config.json", Buffer.from('{"corrupted":true}')],
+      ["sentencepiece.bpe.model", Buffer.from("fake-sentencepiece")],
       ["onnx/model_quantized.onnx", Buffer.from("onnx-bytes")],
     ]);
 
@@ -255,6 +257,7 @@ describe("LocalModelDownloadService", () => {
     const fileMap = new Map<string, Buffer>([
       ["tokenizer.json", Buffer.from('{"tok":1}')],
       ["config.json", Buffer.from('{"cfg":1}')],
+      ["sentencepiece.bpe.model", Buffer.from("fake-sentencepiece")],
       ["onnx/model_quantized.onnx", Buffer.from("mirror-onnx-data")],
     ]);
 
@@ -309,6 +312,7 @@ describe("LocalModelDownloadService", () => {
     const fileMap = new Map<string, Buffer>([
       ["tokenizer.json", Buffer.from('{"tok":true}')],
       ["config.json", Buffer.from('{"cfg":true}')],
+      ["sentencepiece.bpe.model", Buffer.from("fake-sentencepiece")],
       ["onnx/model_quantized.onnx", fullOnnx],
     ]);
 
@@ -445,6 +449,15 @@ describe("LocalModelDownloadService", () => {
       expect(listAllFilesRecursive(modelsRoot)).toEqual([]);
     },
   );
+
+  it("downloads every file the local loaders verify, with the same revision and SHA-256", async () => {
+    const { BGE_M3_PINNED_FILES } = await import("./embedding");
+    const { PINNED_RERANKER_FILES } = await import("./reranker");
+    const manifest = loadLocalModelsManifest();
+    const hashes = (id: "bge-m3" | "bge-reranker-base") => Object.fromEntries(manifest.models[id].files.map((file) => [file.path, file.sha256]));
+    expect(hashes("bge-m3")).toEqual(Object.fromEntries(BGE_M3_PINNED_FILES));
+    expect(hashes("bge-reranker-base")).toEqual(PINNED_RERANKER_FILES);
+  });
 
   it("loads the pinned vendor/local-models-manifest.json with both models", () => {
     const manifest = loadLocalModelsManifest();

@@ -48,6 +48,15 @@
           ]
         },
         {
+          "path": "sentencepiece.bpe.model",
+          "size": 5069051,
+          "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+          "url": "https://huggingface.co/Xenova/bge-m3/resolve/4de13258303883538bd53b696b452bf8099f0858/sentencepiece.bpe.model",
+          "mirrors": [
+            "https://hf-mirror.com/Xenova/bge-m3/resolve/4de13258303883538bd53b696b452bf8099f0858/sentencepiece.bpe.model"
+          ]
+        },
+        {
           "path": "onnx/model_quantized.onnx",
           "size": 569694530,
           "sha256": "0826f8c1ab9edf1801db86c61919d4d108e8bfc0b809ec823ad366882ff0b77d",
@@ -102,6 +111,15 @@
           "url": "https://huggingface.co/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101/special_tokens_map.json",
           "mirrors": [
             "https://hf-mirror.com/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101/special_tokens_map.json"
+          ]
+        },
+        {
+          "path": "sentencepiece.bpe.model",
+          "size": 5069051,
+          "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+          "url": "https://huggingface.co/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101/sentencepiece.bpe.model",
+          "mirrors": [
+            "https://hf-mirror.com/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101/sentencepiece.bpe.model"
           ]
         },
         {
