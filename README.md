@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://github.com/Firefly-0423/Firefly-Agent"><img src="https://img.shields.io/badge/GitHub-Firefly--Agent-24292f?style=flat&logo=github&logoColor=white" alt="GitHub 仓库" height="20"></a>
-    <a href="https://gitcode.com/hotaru_wu/Firefly-Agent"><img src="https://img.shields.io/badge/GitCode-Firefly--Agent-d94336?style=flat" alt="GitCode 仓库" height="20"></a>
+    <a href="https://gitcode.com/hotaru_wu/Firefly-Agent"><img src="https://img.shields.io/badge/GitCode-Firefly--Agent-d94336?style=flat&logo=gitcode&logoColor=white" alt="GitCode 仓库" height="20"></a>
   </p>
 
   <p>
@@ -39,6 +39,14 @@
 1. 到 [GitHub Releases](https://github.com/Firefly-0423/Firefly-Agent/releases/latest) 下载最新安装程序（Windows 10 / 11，64 位）。
 2. 安装并打开，进入设置页，添加至少一个模型档案，填入你自己的模型服务地址和密钥。
 3. 回到聊天页，和她打个招呼。
+
+源码在 GitHub 与 GitCode 同步，国内建议从 GitCode 克隆。从源码运行需要 Windows、Node.js 24+ 和 pnpm 12.10.1：
+
+```powershell
+pnpm install
+pnpm exec install-electron
+pnpm run dev
+```
 
 更多用法见[用户指南](./docs/user-guide/index.md)；使用前请先读[免责声明](./legal/disclaimer.zh-CN.md)。
 
@@ -77,14 +85,12 @@
 - [插件开发指南](./docs/plugins/plugin-dev-guide.md)：清单字段、接口说明和完整示例。
 - [插件作者须知](./docs/plugins/plugin-authoring.md)：隔离边界、权限分级和上架要求。
 
-[plugin-sdk/examples](./plugin-sdk/examples/) 里有天气查询和每日提醒两个示例插件。
 
 ## <img src="./readme-assets/icons/mail.svg" width="20" height="20" alt=""> 反馈与联系
 
-- 使用问题与功能建议：[GitHub Issues](https://github.com/Firefly-0423/Firefly-Agent/issues)。提交前请先去掉个人密钥、对话原文和本机路径。
-- Skills 投稿与维护：[firefly-skills](https://github.com/Firefly-0423/firefly-skills)。
-- 插件目录与投稿：[firefly-plugins](https://github.com/Firefly-0423/firefly-plugins)。
-- 邮件联系：<hotarufirefly0217@gmail.com>。
+- 使用问题与功能建议：[GitHub Issues](https://github.com/Firefly-0423/Firefly-Agent/issues)
+- 插件目录与投稿：[firefly-plugins](https://github.com/Firefly-0423/firefly-plugins)
+- 邮件联系：<hotarufirefly0217@gmail.com>
 
 ## <img src="./readme-assets/icons/compass.svg" width="20" height="20" alt=""> 关于项目
 
