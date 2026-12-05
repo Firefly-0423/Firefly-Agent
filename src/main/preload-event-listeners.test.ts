@@ -100,6 +100,7 @@ const LISTENER_CASES: readonly ListenerCase[] = [
   { path: "plugins.onV2ConfirmSettled", channel: IPC.PLUGINS_V2_CONFIRM_SETTLED, firstPayload: { id: "c-1", reason: "answered" }, secondPayload: { id: "c-2", reason: "cancelled" }, thirdPayload: { id: "c-3", reason: "answered" } },
   { path: "modelConfig.onConnectionChanged", channel: IPC.MODEL_CONNECTION_CHANGED, firstPayload: { revision: 1 }, secondPayload: { revision: 2 }, thirdPayload: { revision: 3 } },
   { path: "modelConfig.onChanged", channel: IPC.MODEL_CONFIG_CHANGED, firstPayload: { model: "gpt-4o" }, secondPayload: { model: "claude" }, thirdPayload: { model: "gemini" } },
+  { path: "modelConfig.onModelDownloadProgress", channel: IPC.MODEL_DOWNLOAD_PROGRESS, firstPayload: { modelId: "bge-m3", state: "downloading" }, secondPayload: { modelId: "bge-m3", state: "verifying" }, thirdPayload: { modelId: "bge-m3", state: "completed" } },
   { path: "manualBrowser.onChanged", channel: IPC.BROWSER_CHANGED, firstPayload: { requestId: 1 }, secondPayload: { requestId: 2 }, thirdPayload: { requestId: 3 } },
   { path: "manualBrowserWorkspace.onChanged", channel: MANUAL_BROWSER_WORKSPACE_IPC.changed, firstPayload: { tabId: "t-1" }, secondPayload: { tabId: "t-2" }, thirdPayload: { tabId: "t-3" } },
   { path: "manualBrowserWorkspace.onToolsChanged", channel: MANUAL_BROWSER_WORKSPACE_IPC.toolsChanged, firstPayload: { kind: "downloads" }, secondPayload: { kind: "zoom" }, thirdPayload: { kind: "find" } },
@@ -153,10 +154,10 @@ describe("preload event listeners, payload unwrapping, and unsubscribe isolation
     harness.removeListener.mockClear();
   });
 
-  it("covers all 38 exposed on* event listener subscriptions", () => {
+  it("covers all 39 exposed on* event listener subscriptions", () => {
     const listed = LISTENER_CASES.map((entry) => entry.path);
     expect(new Set(listed).size).toBe(listed.length);
-    expect(listed).toHaveLength(38);
+    expect(listed).toHaveLength(39);
     expect(listed.slice().sort()).toEqual(collectListenerPaths(harness.exposed));
   });
 
