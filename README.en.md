@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://github.com/Firefly-0423/Firefly-Agent"><img src="https://img.shields.io/badge/GitHub-Firefly--Agent-24292f?style=flat&logo=github&logoColor=white" alt="GitHub repository" height="20"></a>
-    <a href="https://gitcode.com/hotaru_wu/Firefly-Agent"><img src="https://img.shields.io/badge/GitCode-Firefly--Agent-d94336?style=flat" alt="GitCode repository" height="20"></a>
+    <a href="https://gitcode.com/hotaru_wu/Firefly-Agent"><img src="https://img.shields.io/badge/GitCode-Firefly--Agent-d94336?style=flat&logo=gitcode&logoColor=white" alt="GitCode repository" height="20"></a>
   </p>
 
   <p>
@@ -39,6 +39,16 @@ This is an unofficial fan project. What we want to build is a companion you woul
 1. Download the latest installer from [GitHub Releases](https://github.com/Firefly-0423/Firefly-Agent/releases/latest) (Windows 10 or 11, 64-bit).
 2. Install and open it, go to Settings, and add at least one model profile with your own model endpoint and key.
 3. Go back to the chat page and say hello.
+
+The source is mirrored on GitHub and GitCode; inside mainland China, clone from GitCode. Running from source needs Windows, Node.js 24+ and pnpm 12.10.1:
+
+```powershell
+git clone https://github.com/Firefly-0423/Firefly-Agent.git
+cd Firefly-Agent
+pnpm install
+pnpm exec install-electron
+pnpm run dev
+```
 
 For more, see the [user guide](./docs/user-guide/index.md) (in Chinese). Please read the [disclaimer](./legal/disclaimer.en.md) before use.
 
