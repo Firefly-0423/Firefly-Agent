@@ -141,7 +141,7 @@ const OVERVIEW_OPEN_KEY = "ff.chat.overviewOpen";
 /** How long the right dock stays mounted while it collapses after its last tab closes; covers the 220ms width motion. */
 const DOCK_EXIT_MS = 240;
 /** How long the overview cards take to slide out; matches ff-chat-cards-out. */
-const CARDS_EXIT_MS = 200;
+const CARDS_EXIT_MS = 120;
 /** How long the dock takes to widen for a newly opened panel; matches the pane width transition. */
 const DOCK_WIDEN_MS = 240;
 /** The narrowest the conversation (messages + composer) may get from dragging the dock separator, in px. */
