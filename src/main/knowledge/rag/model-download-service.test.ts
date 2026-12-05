@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import fsModule from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -358,6 +360,33 @@ describe("LocalModelDownloadService", () => {
     const finalOnnx = fs.readFileSync(path.join(modelsRoot, "Xenova", "bge-m3", "onnx", "model_quantized.onnx"));
     expect(finalOnnx).toEqual(fullOnnx);
     expect(getModelInstallStatusDetail("embedding", "bgem3").installed).toBe(true);
+  });
+
+  it("still reports failed and clears the running state when the staging dir cannot be removed", async () => {
+    const server = await startTestServer((_req, res) => {
+      res.statusCode = 404;
+      res.end();
+    });
+    activeServers.push(server);
+    // The service imports node:fs as an ESM namespace, which cannot be spied on; patch the CommonJS object and resync.
+    const realRmSync = fsModule.rmSync;
+    const rmSync = vi.spyOn(fsModule, "rmSync").mockImplementation((target, options) => {
+      if (String(target).includes(".downloads")) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      return realRmSync(target, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      const manifest = makeManifest(server.baseUrl, [{ path: "tokenizer.json", content: Buffer.from("{}") }]);
+      const service = new LocalModelDownloadService({ manifest, modelsRootDir: modelsRoot });
+      const result = await service.startDownload("bge-m3");
+      expect(result).toMatchObject({ ok: false, progress: { state: "failed" } });
+      expect(result.error).toMatch(/HTTP 404/);
+      expect(service.getProgress("bge-m3").state).toBe("failed");
+      expect(rmSync).toHaveBeenCalledWith(expect.stringContaining(".downloads"), expect.anything());
+    } finally {
+      rmSync.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   it("cleans up staging files and leaves model uninstalled when disk write fails", async () => {

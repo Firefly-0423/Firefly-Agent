@@ -167,8 +167,14 @@ async function closeWriteStream(stream: fs.WriteStream): Promise<void> {
   });
 }
 
+/** Never throws: a staging dir that cannot be removed must not hide the download's own result or leave it shown as running. */
 function cleanupStagingDir(stagingDir: string): void {
-  fs.rmSync(stagingDir, { recursive: true, force: true });
+  try {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  } catch (err) {
+    console.warn("[ModelDownload] Could not remove staging dir:", stagingDir, err);
+    return;
+  }
   const downloadsRoot = path.dirname(stagingDir);
   try {
     if (fs.existsSync(downloadsRoot) && fs.readdirSync(downloadsRoot).length === 0) {
