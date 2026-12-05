@@ -1,5 +1,7 @@
-import { describe, it, expect } from "vitest";
+import http from "node:http";
+import { describe, it, expect, vi } from "vitest";
 import { OpenAICompatAdapter } from "./openai-adapter";
+import * as timeoutManager from "../../platform/settings/timeout-manager";
 import type { ProviderCapability, ChatRequest, VendorConfig } from "./types";
 
 const base: ProviderCapability = { id: "agenda-openai", displayName: "Agenda gateway", transport: "openai", baseUrl: "https://agenda.invalid/v1", authStyle: "bearer", defaultModel: "agenda-model", supportsTools: true, supportsThinking: false, thinkingField: null, cacheStrategy: "none", testStrategy: "text" };
@@ -104,5 +106,79 @@ describe("OpenRouter Chat Completions behavior", () => {
     const parsed = router.parseResponse({ choices: [{ message: { content: "Agenda answer", reasoning: "Agenda reasoning" }, finish_reason: "stop" }] });
     expect(parsed.thinking).toEqual("Agenda reasoning"); expect(parsed.assistantMessage.thinking).toEqual("Agenda reasoning"); expect(parsed.text).toEqual("Agenda answer");
     expect(router.parseResponse({ choices: [{ message: { content: "Agenda answer", reasoning: { text: "private structured value" } }, finish_reason: "stop" }] }).thinking).toBeUndefined();
+  });
+});
+
+describe("OpenAICompatAdapter.testConnection local endpoint diagnostics", () => {
+  it("reports ECONNREFUSED clearly and hints about missing /v1 on 404", async () => {
+    vi.spyOn(timeoutManager, "getTimeoutSettings").mockReturnValue({
+      testTimeout: 500, chatRequestTimeout: 300_000, userChoiceTimeout: 60_000, profileMinimumRemainingBudgetMs: -1,
+    });
+    const seenAuth: Array<string | undefined> = [];
+    const server = http.createServer((req, res) => {
+      seenAuth.push(req.headers.authorization);
+      if (req.url === "/v1/chat/completions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("404 page not found");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as { port: number };
+    const closedServer = http.createServer();
+    await new Promise<void>((resolve) => closedServer.listen(0, "127.0.0.1", resolve));
+    const closedPort = (closedServer.address() as { port: number }).port;
+    await new Promise<void>((resolve) => closedServer.close(() => resolve()));
+
+    try {
+      const local = adapter({ id: "unknown", displayName: "自定义端点（本地）" });
+      const okResult = await local.testConnection({
+        provider: "自定义端点（本地）", baseUrl: `http://127.0.0.1:${address.port}/v1`, model: "qwen3:8b", apiKey: "__FIREFLY_LOCAL_NO_AUTH__",
+      });
+      expect(okResult).toMatchObject({ ok: true, sample: "ok" });
+      expect(seenAuth[0]).toBeUndefined();
+
+      const missingV1 = await local.testConnection({
+        provider: "自定义端点（本地）", baseUrl: `http://127.0.0.1:${address.port}`, model: "qwen3:8b", apiKey: "",
+      });
+      expect(missingV1.ok).toBe(false);
+      expect(missingV1.error).toContain("HTTP 404");
+      expect(missingV1.error).toContain("/v1");
+
+      const refused = await local.testConnection({
+        provider: "自定义端点（本地）", baseUrl: `http://127.0.0.1:${closedPort}/v1`, model: "qwen3:8b", apiKey: "",
+      });
+      expect(refused.ok).toBe(false);
+      expect(refused.error).toContain("ECONNREFUSED");
+    } finally {
+      vi.restoreAllMocks();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("reports a clear timeout message when testTimeout expires", async () => {
+    vi.spyOn(timeoutManager, "getTimeoutSettings").mockReturnValue({
+      testTimeout: 30, chatRequestTimeout: 300_000, userChoiceTimeout: 60_000, profileMinimumRemainingBudgetMs: -1,
+    });
+    const slowServer = http.createServer((_req, res) => {
+      setTimeout(() => {
+        if (!res.writableEnded) { res.writeHead(200); res.end("{}"); }
+      }, 200);
+    });
+    await new Promise<void>((resolve) => slowServer.listen(0, "127.0.0.1", resolve));
+    const port = (slowServer.address() as { port: number }).port;
+    try {
+      const local = adapter({ id: "unknown", displayName: "自定义端点（本地）" });
+      const timedOut = await local.testConnection({
+        provider: "自定义端点（本地）", baseUrl: `http://127.0.0.1:${port}/v1`, model: "qwen3:32b", apiKey: "",
+      });
+      expect(timedOut.ok).toBe(false);
+      expect(timedOut.error).toContain("连接超时");
+    } finally {
+      vi.restoreAllMocks();
+      await new Promise<void>((resolve) => slowServer.close(() => resolve()));
+    }
   });
 });
