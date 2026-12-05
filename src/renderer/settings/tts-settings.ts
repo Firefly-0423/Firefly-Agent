@@ -10,7 +10,7 @@ import type { SettingsApi } from "./shared/types";
 
 export type TtsSettingsBridge = Pick<
   SettingsApi,
-  "getTtsSettings" | "saveTtsSettings" | "previewTts" | "stopTtsPreview" | "onTtsSettingsChanged"
+  "getTtsSettings" | "saveTtsSettings" | "previewTts" | "stopTtsPreview" | "onTtsSettingsChanged" | "onTtsPlaybackEvent"
 >;
 
 export interface TtsSettingsController {
@@ -126,15 +126,22 @@ export function bindTtsSettings(
     }
   };
 
-  const stopPreview = (): void => {
+  /** Resets the preview locally; late audio of the old generation is dropped. */
+  const resetPreview = (): void => {
     previewGeneration += 1;
-    const oldPlaybackId = activePlaybackId;
     activePlaybackId = undefined;
     previewing = false;
     previewBtn.textContent = "试听";
     player.stop();
-    if (oldPlaybackId) {
-      void api.stopTtsPreview({ playbackId: oldPlaybackId });
+  };
+
+  const stopPreview = (): void => {
+    const wasPreviewing = previewing;
+    const oldPlaybackId = activePlaybackId;
+    resetPreview();
+    // Without a playbackId the synthesis is still running; an empty request cancels this window's current one.
+    if (wasPreviewing) {
+      void api.stopTtsPreview(oldPlaybackId ? { playbackId: oldPlaybackId } : {});
     }
   };
 
@@ -317,6 +324,12 @@ export function bindTtsSettings(
     }
   });
 
+  const unsubscribePlayback = api.onTtsPlaybackEvent?.((event) => {
+    if (!previewing) return;
+    if (activePlaybackId && event.playbackId && event.playbackId !== activePlaybackId) return;
+    resetPreview();
+  });
+
   if (!options?.deferLoad) {
     void load();
   }
@@ -327,6 +340,7 @@ export function bindTtsSettings(
       stopPreview();
       player.dispose();
       unsubscribe?.();
+      unsubscribePlayback?.();
     },
   };
 }

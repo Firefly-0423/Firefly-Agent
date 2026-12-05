@@ -28,7 +28,8 @@ interface ActiveSeat {
 export interface ChatTtsServiceDeps {
   getSettings: () => TtsSettings;
   getEngine: (engineId: TtsEngineId) => TtsEngine;
-  getSession: (sessionId: string) => ChatSession | null;
+  /** The session as the user sees it, with formal replies projected from the transcript. */
+  getSession: (sessionId: string) => ChatSession | null | Promise<ChatSession | null>;
   notifyEvent?: (ownerId: number, event: TtsPlaybackEvent) => void;
   createPlaybackId?: () => string;
 }
@@ -55,6 +56,9 @@ function toErrorResult(
 
 export class ChatTtsService {
   private activeSeat: ActiveSeat | null = null;
+  /** The newest request still looking up its session; an older one must not take the seat after it. */
+  private pendingRequest: { ticket: number; ownerId: number } | null = null;
+  private nextTicket = 0;
   private readonly createPlaybackId: () => string;
 
   constructor(private readonly deps: ChatTtsServiceDeps) {
@@ -80,7 +84,13 @@ export class ChatTtsService {
       return toErrorResult("tts_disabled", "语音合成总开关未开启", undefined, generation);
     }
 
-    const session = this.deps.getSession(sessionId);
+    const ticket = ++this.nextTicket;
+    this.pendingRequest = { ticket, ownerId };
+    const session = await this.deps.getSession(sessionId);
+    if (this.pendingRequest?.ticket !== ticket) {
+      return toErrorResult("tts_cancelled", "语音合成已取消", undefined, generation);
+    }
+    this.pendingRequest = null;
     if (!session) {
       return toErrorResult("tts_message_not_found", "找不到对应的对话记录", undefined, generation);
     }
@@ -123,11 +133,13 @@ export class ChatTtsService {
     const model = typeof req.model === "string" && req.model.trim() ? req.model.trim() : engineConfig.model;
     const format: TtsAudioFormat = req.format === "mp3" || req.format === "wav" ? req.format : engineConfig.format;
 
+    this.pendingRequest = null;
     return this.synthesizeForSeat(ownerId, generation, { engineId, text, voiceId, model, format });
   }
 
   stop(ownerId: number, request?: unknown): TtsStopResponse {
     const req = (request && typeof request === "object" ? request : {}) as Partial<TtsStopRequest>;
+    if (this.pendingRequest?.ownerId === ownerId) this.pendingRequest = null;
     const seat = this.activeSeat;
     if (!seat || seat.ownerId !== ownerId) {
       return { ok: true };
@@ -141,6 +153,7 @@ export class ChatTtsService {
   }
 
   cancelOwner(ownerId: number): void {
+    if (this.pendingRequest?.ownerId === ownerId) this.pendingRequest = null;
     const seat = this.activeSeat;
     if (!seat || seat.ownerId !== ownerId) return;
     this.activeSeat = null;
@@ -153,6 +166,7 @@ export class ChatTtsService {
   }
 
   cancelAll(): void {
+    this.pendingRequest = null;
     const seat = this.activeSeat;
     if (!seat) return;
     this.activeSeat = null;

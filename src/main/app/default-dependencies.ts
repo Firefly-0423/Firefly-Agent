@@ -68,7 +68,7 @@ import { enqueueLLMTask } from "../model/queue/llm-queue";
 import { registerPrivilegedSchemes, registerProtocolHandlers, } from "./protocols-bootstrap";
 import { memoryStore } from "../memory/legacy/memory-store";
 import { backupMemoryRagFiles, reconcileMemoryRag } from "../memory/legacy/memory-rag-reconciliation";
-import { registerChatsIpc } from "../features/sessions/chats-ipc";
+import { projectSettledMessages, registerChatsIpc } from "../features/sessions/chats-ipc";
 import { registerWorkspaceFilesIpc } from "../features/sessions/workspace-files-ipc";
 import { createElectronBrowserService } from "../platform/browser/electron-browser-service";
 import { createManualBrowserWorkspace } from "../platform/browser/manual-browser-workspace";
@@ -731,7 +731,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     const chatTtsService = new ChatTtsService({
       getSettings: loadTtsSettings,
       getEngine: (engineId) => ttsEngines[engineId],
-      getSession: (sessionId) => chatsStore.getSession(sessionId),
+      getSession: async (sessionId) => {
+        const session = chatsStore.getSession(sessionId);
+        return session ? { ...session, messages: await projectSettledMessages(sessionId, session.messages) } : null;
+      },
       notifyEvent: (ownerId, event) => {
         [reactChatWindow, settingsWindow].forEach((win) => {
           if (win && !win.isDestroyed() && win.webContents.id === ownerId) {
