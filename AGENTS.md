@@ -32,6 +32,7 @@
 ## 修改与验证
 
 - 设计、施工计划、施工进度和 PR 颗粒度按 `docs/contributing/development-workflow.md` 执行。
+- PR 说明用一句中文写清做了什么，并勾选一个类型（fix / feat / perf / refactor / test / docs / ci / revert / chore），格式见 `.github/pull_request_template.md`。
 - 只改任务涉及的文件。提交前检查改动里有没有凭据、本机配置或不该公开的资料。
 - 先跑离改动最近的测试，再按影响范围扩大到模块、类型检查和构建。新增脚本或配置时写明能复现的命令。
 - 测试围绕外部能观察到的结果来写，覆盖失败、取消、权限、持久化与恢复、进程间契约这些边界；不要把实现步骤原样再写一遍当测试。
