@@ -84,14 +84,17 @@ it("opens the settings from the avatar at the bottom", () => {
   expect(host.querySelector(".ff-activity-rail__user .is-placeholder")?.textContent).toBe("U");
 });
 
-it("opens the name tip of a rail icon below it, not to the right where it would cover the list sidebar", async () => {
+it.each([
+  ["a rail icon", () => item("skill"), "技能"],
+  ["the account avatar", () => document.querySelector<HTMLElement>(".ff-activity-rail__user")!, "本地用户 · 设置"],
+])("opens the name tip of %s to its right, centred on it, not below where it would cover the next icon", async (_name, target, text) => {
   vi.useFakeTimers();
   try {
     render();
-    await act(async () => { item("skill").dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); await vi.advanceTimersByTimeAsync(400); });
+    await act(async () => { target().dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); await vi.advanceTimersByTimeAsync(400); });
     const tip = document.querySelector(".ff-activity-rail__tip");
-    expect(tip?.textContent).toBe("技能");
-    expect(tip?.className).toContain("ant-tooltip-placement-bottom");
-    expect(tip?.className).not.toContain("ant-tooltip-placement-right");
+    expect(tip?.textContent).toBe(text);
+    expect(tip?.className).toContain("ant-tooltip-placement-right");
+    expect(tip?.className).not.toMatch(/ant-tooltip-placement-(bottom|top)/);
   } finally { vi.useRealTimers(); }
 });
