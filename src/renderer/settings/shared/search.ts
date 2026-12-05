@@ -155,6 +155,10 @@ export function mountSettingsSearch(options: SettingsSearchOptions): { refresh: 
     clear();
     select(entry.section);
     if (entry.page) return;
+    // 结果可能在收起的 <details> 里（如各渠道），先展开所在分组，否则滚过去也看不到。
+    for (let node = entry.element.parentElement; node; node = node.parentElement) {
+      if (node instanceof HTMLDetailsElement && !node.open) node.open = true;
+    }
     // 切页时显示/隐藏是同步完成的，scrollIntoView 会自己触发布局，不需要等下一帧。
     entry.element.scrollIntoView?.({ block: "center" });
     clearHit();
