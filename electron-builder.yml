@@ -94,6 +94,8 @@ extraResources:
       - "provenance/**/*"
   - from: resources/bin/firefly-screenshot.exe
     to: bin/firefly-screenshot.exe
+  - from: resources/bin/cua-driver
+    to: bin/cua-driver
   - from: src/main/platform/music/scripts/qqmusic_gsmtc.ps1
     to: music/qqmusic_gsmtc.ps1
   - from: resources/mingit

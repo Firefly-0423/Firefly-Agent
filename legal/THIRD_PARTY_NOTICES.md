@@ -121,6 +121,42 @@ The logos in `src/renderer/public/icons/providers/` identify each model provider
 - The Rust helpers depend on `serde`, `serde_json`, `thiserror`, `uuid` and the `windows` crates, which are published under MIT or Apache-2.0; check `native/Cargo.lock` for the exact versions before redistributing binaries.
 - If the BGE-M3 and bge-reranker models are bundled with an installer, record their licenses and sources there; they are not stored in this repository.
 
+## Cua Driver (Windows x64)
+
+The Windows package bundles [Cua Driver](https://github.com/trycua/cua) (`cua-driver-rs-v0.73.1`, commit `ae2bd1d0ffc2eedb327f4169e220c1bdb059bbc1`) under `resources/bin/cua-driver/`, verified against `vendor/cua-driver-manifest.json` (`scripts/build/prepare-cua-driver.mjs` and `scripts/verify/cua-driver/package.mjs`). Cua Driver is licensed under the MIT License, `Copyright (c) 2025 Cua AI, Inc.`; its `LICENSE` and `THIRD_PARTY_NOTICES.md` files are shipped verbatim alongside the binaries in `resources/bin/cua-driver/`. "Cua" and "Cua Driver" trademarks remain the property of Cua AI, Inc. and are used only for factual attribution.
+
+Upstream `THIRD_PARTY_NOTICES.md` attributes the following MIT-licensed projects used in the Windows Cua Driver build:
+
+- **trope-cua** (`https://github.com/voctory/trope-cua`) — MIT, `Copyright (c) 2026 Victor Vannara`
+- **Interface-Agent** (`https://github.com/francedot/Interface-Agent`) — MIT, `Copyright (c) 2024 Francesco Bonacci`
+- **QuickJS-ng** (`https://github.com/quickjs-ng/quickjs`) — MIT, `Copyright (c) 2017-2026 Fabrice Bellard; (c) 2017-2024 Charlie Gordon; (c) 2023-2026 Ben Noordhuis; (c) 2023-2026 Saúl Ibarra Corretgé`
+- **rquickjs** (`https://github.com/DelSkayn/rquickjs`) — MIT, `Copyright (c) 2020 Mees Delzenne; (c) 2025 Rquickjs Contributors`
+- **T3 Code** (`https://github.com/pingdotgg/t3code`) — MIT, `Copyright (c) 2026 T3 Tools Inc.`
+
+```text
+MIT License
+
+Copyright (c) 2025 Cua AI, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Non-commercial use
 
 This is an unofficial fan project. HoYoverse / miHoYo own Honkai: Star Rail and its characters, artwork, names and lore. Anything that contains the Firefly character, the Live2D model or the character artwork may not be used commercially (selling it, paid communities, advertising revenue, bundled sales). The MIT license covers the source code only.
