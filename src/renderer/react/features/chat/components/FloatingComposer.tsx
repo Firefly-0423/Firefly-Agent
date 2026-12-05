@@ -103,6 +103,7 @@ function ComposerOptionsMenu({ onCollapse, onReset }: { onCollapse: () => void; 
   const choose = (action: () => void) => () => { setOpen(false); action(); };
 
   return (
+    // Keys from the menu reach this handler too: React bubbles portal events through the component tree, so it is bound once here.
     <div ref={rootRef} className="ff-floating-composer__menu-root" onKeyDown={onKeyDown}>
       <button type="button" className="ff-floating-composer__more" aria-label={t("composer.floatingMenu")} title={t("composer.floatingMenu")}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={toggle}>
@@ -110,7 +111,7 @@ function ComposerOptionsMenu({ onCollapse, onReset }: { onCollapse: () => void; 
       </button>
       {open && anchor && createPortal(
         <div ref={menuRef} id={menuId} role="menu" aria-label={t("composer.floatingMenu")} className="ff-floating-composer__menu"
-          style={{ right: anchor.right, bottom: anchor.bottom }} onKeyDown={onKeyDown}>
+          style={{ right: anchor.right, bottom: anchor.bottom }}>
           <button type="button" role="menuitem" autoFocus onClick={choose(onCollapse)}><MinusIcon /><span>{t("composer.floatingCollapse")}</span></button>
           <button type="button" role="menuitem" onClick={choose(onReset)}><ResetIcon /><span>{t("composer.floatingReset")}</span></button>
         </div>,
