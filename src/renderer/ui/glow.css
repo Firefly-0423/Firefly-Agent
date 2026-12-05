@@ -144,7 +144,6 @@
 :root[data-ui-theme="firefly-dark"] .ant-popover { --ff-bg-hover: var(--ff-dark-main-hover); --ff-bg-active: var(--ff-dark-main-active); --ff-border: var(--ff-dark-popover-border); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-dark-main-bg); border-color: var(--ff-dark-popover-border); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell:hover { border-color: var(--ff-dark-popover-border-hover); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer__project-strip { background: var(--ff-dark-main-bg); border-color: var(--ff-dark-popover-border); }
 /* This antd version paints the popover on .ant-popover-container (not -inner): give it the same near-black and hairline. */
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-container {
   background: var(--ff-dark-main-bg);

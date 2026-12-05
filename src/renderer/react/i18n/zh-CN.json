@@ -309,6 +309,8 @@
     "attachmentsLabel": "准备发送的附件",
     "floatingCollapse": "折叠输入框",
     "floatingExpand": "打开输入框",
+    "floatingMenu": "输入框选项",
+    "floatingReset": "还原到默认位置",
     "floatingMove": "移动输入框（双击还原，用方向键微调）",
     "obsidianChoose": "选择 Obsidian 项目库",
     "obsidianLibrary": "Obsidian 项目库",

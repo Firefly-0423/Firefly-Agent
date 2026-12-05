@@ -309,6 +309,8 @@
     "attachmentsLabel": "Files ready to send",
     "floatingCollapse": "Fold the composer",
     "floatingExpand": "Open the composer",
+    "floatingMenu": "Composer options",
+    "floatingReset": "Reset position",
     "floatingMove": "Move the composer (double-click to reset; use arrow keys for fine adjustments)",
     "obsidianChoose": "Choose Obsidian vault",
     "obsidianLibrary": "Obsidian vault",
