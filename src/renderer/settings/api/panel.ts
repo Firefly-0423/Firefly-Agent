@@ -8,6 +8,7 @@ import { apiState, type SavedProfileLite } from "./state";
 import { bindReasoningLevels, readReasoningLevels, writeReasoningLevels } from "./reasoning-levels";
 import { declarationOf } from "./input-modalities";
 import { apiForm, apiRuntimeForm, presetCards, displayNameInput, baseUrlInput, contextWindowInput, apiKeyInput, testConnectionBtn, transportSelect, toggleEnableThinking, toggleDisableThinking, toggleDisableMaxToken } from "./dom";
+import { applySuggestedContextWindow } from "./context-window-suggestion";
 import type { ModelSettings, ProviderProfile } from "../shared/types";
 import { attachCardSelect } from "../shared/dropdown";
 import { setSaveStatus, setRuntimeSaveStatus } from "../shared/save-status";
@@ -64,6 +65,9 @@ export function initApiPanel() {
       if (!response.ok) {
         failed(response.error ?? t("settings.api.unknownError"));
       } else {
+        if (applySuggestedContextWindow(contextWindowInput, response.suggestedContextWindowTokens)) {
+          updateProfileDraftState();
+        }
         setSaveStatus(t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" }), "is-ok");
       }
     } catch (failure) {

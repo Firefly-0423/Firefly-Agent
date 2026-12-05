@@ -245,4 +245,39 @@ describe("settings api testActiveConnection integration (T4)", () => {
     expect(status.classList.contains("is-error")).toBe(true);
     expect(testBtn.disabled).toBe(false);
   });
+
+  it("fills suggestedContextWindowTokens from testConnection when empty and preserves manual user input", async () => {
+    const testConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      latency: 25,
+      sample: "ok",
+      suggestedContextWindowTokens: 65_536,
+    });
+    await mountSettingsPage({ settings: { testConnection } });
+
+    openCustomEndpointDraft("local");
+    byId<HTMLInputElement>("base-url").value = "http://127.0.0.1:11434/v1";
+    byId<HTMLInputElement>("model-input").value = "qwen3:8b";
+    byId<HTMLInputElement>("timeout-test").value = "15";
+
+    const contextWindow = byId<HTMLInputElement>("context-window-input");
+    const testBtn = byId<HTMLButtonElement>("test-connection-btn");
+    expect(contextWindow.value).toBe("");
+
+    testBtn.click();
+    await flushMicrotasks();
+    expect(contextWindow.value).toBe("65536");
+
+    // Manual user value is never overwritten by subsequent connection tests.
+    contextWindow.value = "24576";
+    testConnection.mockResolvedValueOnce({
+      ok: true,
+      latency: 18,
+      sample: "ok",
+      suggestedContextWindowTokens: 131_072,
+    });
+    testBtn.click();
+    await flushMicrotasks();
+    expect(contextWindow.value).toBe("24576");
+  });
 });

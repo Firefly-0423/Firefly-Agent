@@ -3,7 +3,8 @@ import { applyProviderEditorLayout } from "./provider-editor";
 import { resolveApiEndpoint, type ApiTransport } from "../../../shared/api-endpoint";
 import { CUSTOM_ENDPOINT_PROVIDERS, getCustomEndpointMode, getCustomEndpointPresentation, validateCustomEndpointConfig } from "../custom-endpoint-state";
 import { apiState } from "./state";
-import { apiForm, presetCards, presetWebsiteLink, displayNameInput, baseUrlInput, baseUrlResetBtn, modelInput, apiKeyInput, apiKeyLabel, apiKeyHint, transportSelect, transportHint, endpointPreview, customEndpointControls, customEndpointOverrides, customEndpointSummary, workFlowAdaptBtn, apiNoteText } from "./dom";
+import { apiForm, presetCards, presetWebsiteLink, displayNameInput, baseUrlInput, baseUrlResetBtn, modelInput, contextWindowInput, apiKeyInput, apiKeyLabel, apiKeyHint, transportSelect, transportHint, endpointPreview, customEndpointControls, customEndpointOverrides, customEndpointSummary, workFlowAdaptBtn, apiNoteText } from "./dom";
+import { resetSuggestedContextWindow } from "./context-window-suggestion";
 import type { ModelPreset } from "../shared/types";
 import { selectButtons } from "../shared/option-group";
 import { MODEL_PRESETS, sortPresetsForDisplay } from "./presets";
@@ -116,8 +117,10 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
       transportHint.textContent = t("settings.customEndpoint.transportHint");
       baseUrlResetBtn.title = t("settings.customEndpoint.baseUrlResetTitle");
       apiNoteText.textContent = t("settings.customEndpoint.note");
+      contextWindowInput.placeholder = mode === "local" ? "32768" : "1000000";
       return;
     }
+    contextWindowInput.placeholder = "1000000";
     apiKeyLabel.textContent = "API Key";
     apiKeyHint.textContent = t("settings.api.keyHint.default");
     apiKeyInput.placeholder = "sk-...";
@@ -154,6 +157,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     preferredExplicitTransport?: ApiTransport,
   ): void {
     const chosen = findPreset(providerName);
+    resetSuggestedContextWindow();
     setActivePresetCard(chosen.providerName);
     displayNameInput.value = preferredDisplayName && preferredDisplayName !== chosen.shortName ? preferredDisplayName : "";
     displayNameInput.placeholder = chosen.shortName;

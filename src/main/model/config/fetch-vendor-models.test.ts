@@ -246,3 +246,44 @@ describe("OpenRouter model list", () => {
     expect(headers["anthropic-version"]).toBeUndefined();
   });
 });
+
+describe("loopback /api/show context window probe", () => {
+  it("probes /api/show for loopback endpoints and tolerates probe failures without failing the model list", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "http://127.0.0.1:11434/v1/models") {
+        return json({ data: [{ id: "qwen3:8b" }, { id: "llama3.2:latest" }, { id: "broken-probe" }] });
+      }
+      if (url === "http://127.0.0.1:11434/api/show") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+        if (body.model === "qwen3:8b") return json({ model_info: { "qwen3.context_length": 40_960 } });
+        if (body.model === "llama3.2:latest") return json({ parameters: "num_ctx 16384" });
+        return new Response("boom", { status: 500 });
+      }
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const result = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    expect(result).toEqual({
+      ok: true,
+      models: [
+        { id: "qwen3:8b", contextWindowTokens: 40_960 },
+        { id: "llama3.2:latest", contextWindowTokens: 16_384 },
+        { id: "broken-probe" },
+      ],
+    });
+  });
+
+  it("never probes /api/show for cloud endpoints", async () => {
+    const fetchImpl = vi.fn(async () => json({ data: [{ id: "gpt-5" }] }));
+    const result = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://api.example.com/v1", apiKey: "sk-cloud" },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    expect(result).toEqual({ ok: true, models: [{ id: "gpt-5" }] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toBe("https://api.example.com/v1/models");
+  });
+});

@@ -309,4 +309,43 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
     expect(editor.hidden).toBe(false);
     expect(document.activeElement).toBe(fetchBtn);
   });
+
+  it("fills suggested contextWindowTokens when empty and never overwrites a user-entered value", async () => {
+    const fetchModels = vi.fn().mockResolvedValue({
+      ok: true,
+      models: [
+        { id: "qwen3:8b", contextWindowTokens: 40_960 },
+        { id: "llama3.2:latest", contextWindowTokens: 131_072 },
+      ],
+    });
+
+    await mountSettingsPage({ settings: { fetchModels } });
+    byId<HTMLButtonElement>("add-profile-btn").click();
+    byId<HTMLInputElement>("api-key").value = "sk-test";
+
+    const contextWindow = byId<HTMLInputElement>("context-window-input");
+    expect(contextWindow.value).toBe("");
+
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+
+    const pickModel = (id: string) => {
+      const btn = byId<HTMLElement>("fetch-models-list").querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`);
+      expect(btn).not.toBeNull();
+      btn!.click();
+    };
+
+    pickModel("qwen3:8b");
+    expect(contextWindow.value).toBe("40960");
+
+    // Picking another model updates an auto-suggested value.
+    pickModel("llama3.2:latest");
+    expect(contextWindow.value).toBe("131072");
+
+    // Once the user manually enters a value, picking or refetching never overwrites it.
+    contextWindow.value = "16384";
+    contextWindow.dispatchEvent(new Event("input", { bubbles: true }));
+    pickModel("qwen3:8b");
+    expect(contextWindow.value).toBe("16384");
+  });
 });
