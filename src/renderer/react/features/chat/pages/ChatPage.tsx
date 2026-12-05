@@ -27,7 +27,6 @@ import {
 import { ChatMessageList } from "../components/ChatMessageList";
 import { ChatPageNavigation, type ChatPagePanel } from "../components/ChatPageNavigation";
 import { useNavigationHistory } from "./useNavigationHistory";
-import { CodeRain } from "../components/CodeRain";
 import { sessionsNeedingInput } from "./sidebar-status";
 import {
   ContextCompressionNotice,
@@ -1588,8 +1587,6 @@ export function ChatPage() {
           <PanelSidebarSlotContext.Provider value={panelSlot}><ChatPagePanelHost panel={activePanel} /></PanelSidebarSlotContext.Provider>
         ) : (
         <div className="ff-workspace-body">
-        {/* The rain spans the dialog and the overview cards, so it shows through the gaps around the floating cards. */}
-        {!hasMessages && <CodeRain />}
         <div className="ff-workspace-content">
         <RunRecoveryNotices
           interruptedRun={interruptedRun}

@@ -58,8 +58,6 @@
 :root[data-ui-theme="pearl-white"] :is(.ff-overview-list__pulse, .ff-panel-sidebar__dot.is-on) { background: var(--ff-glow); }
 :root[data-ui-theme="pearl-white"] .ff-composer__mic[aria-pressed="true"] { background: rgba(var(--ff-glow-rgb), 0.14); color: var(--ff-glow); }
 
-/* The code rain reads this for the glyphs a ripple lights up. */
-.ff-code-rain { --ff-code-rain-glow: var(--ff-glow-soft); }
 
 /* ===== Theme switch: the window cross-fades between the two palettes (ui/theme.ts starts the view transition). */
 ::view-transition-old(root),
