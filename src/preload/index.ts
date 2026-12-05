@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { createAguiApi, createChatStoreApi } from "./agui";
 import { createFireflyAppearanceApi, createFireflyFontApi, createFireflyThemeApi, createStickerManagerApi } from "./appearance";
 import { createManualBrowserApi, createManualBrowserWorkspaceApi } from "./browser";
-import { createChatApi, createChoiceApi, createDesktopAsrApi } from "./chat-media";
+import { createChatApi, createChatTtsApi, createChoiceApi, createDesktopAsrApi } from "./chat-media";
 import { createLive2dWorkApi } from "./live2d-work-api";
 import { createSettingsApi } from "./settings";
 import { createMemoryAutomationApi, createMemoryPanelApi, createUserApi } from "./memory-user";
@@ -15,6 +15,7 @@ import { createAppUpdateApi, createSidebarApi, createToastApi } from "./window-s
 import { createCodeGitApi, createOpenInAppApi, createReviewApi, createWorkspaceFilesApi } from "./workspace";
 const pageTargetKey = crypto.randomUUID();
 contextBridge.exposeInMainWorld("desktopAsr", createDesktopAsrApi(ipcRenderer));
+contextBridge.exposeInMainWorld("chatTts", createChatTtsApi(ipcRenderer));
 contextBridge.exposeInMainWorld("firefly", createFireflyApi(ipcRenderer));
 contextBridge.exposeInMainWorld("appUpdate", createAppUpdateApi(ipcRenderer));
 contextBridge.exposeInMainWorld("chat", createChatApi(ipcRenderer, webUtils));

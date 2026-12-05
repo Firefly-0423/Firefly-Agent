@@ -60,6 +60,10 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "desktopAsr.stop", op: "invoke", channel: IPC.DESKTOP_ASR_STOP, callArgs: ["entity-1"], expectedArgs: ["entity-1"] },
   { path: "desktopAsr.cancel", op: "invoke", channel: IPC.DESKTOP_ASR_CANCEL, callArgs: ["entity-1"], expectedArgs: ["entity-1"] },
 
+  // chatTts (2)
+  { path: "chatTts.play", op: "invoke", channel: IPC.CHAT_TTS_PLAY, callArgs: [{ sessionId: "s-1", messageId: "m-1", generation: 1 }], expectedArgs: [{ sessionId: "s-1", messageId: "m-1", generation: 1 }] },
+  { path: "chatTts.stop", op: "invoke", channel: IPC.CHAT_TTS_STOP, callArgs: [{ playbackId: "pb-1", generation: 1 }], expectedArgs: [{ playbackId: "pb-1", generation: 1 }] },
+
   // firefly (5)
   { path: "firefly.minimize", op: "send", channel: IPC.WINDOW_MINIMIZE, callArgs: [], expectedArgs: [] },
   { path: "firefly.setInteractive", op: "invoke", channel: IPC.WINDOW_SET_INTERACTIVE, callArgs: [true], expectedArgs: [true] },
@@ -193,6 +197,10 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.skipPopQuiz", op: "invoke", channel: IPC.POP_QUIZ_SKIP, callArgs: ["qz-1"], expectedArgs: [{ quizId: "qz-1" }] },
   { path: "settings.beginScreenshotHotkeyCapture", op: "invoke", channel: IPC.SCREENSHOT_HOTKEY_CAPTURE_START, callArgs: [], expectedArgs: [] },
   { path: "settings.endScreenshotHotkeyCapture", op: "invoke", channel: IPC.SCREENSHOT_HOTKEY_CAPTURE_END, callArgs: [], expectedArgs: [] },
+  { path: "settings.getTtsSettings", op: "invoke", channel: IPC.SETTINGS_TTS_GET, callArgs: [], expectedArgs: [] },
+  { path: "settings.saveTtsSettings", op: "invoke", channel: IPC.SETTINGS_TTS_SAVE, callArgs: [{ enabled: true }], expectedArgs: [{ enabled: true }] },
+  { path: "settings.previewTts", op: "invoke", channel: IPC.SETTINGS_TTS_PREVIEW, callArgs: [{ generation: 1 }], expectedArgs: [{ generation: 1 }] },
+  { path: "settings.stopTtsPreview", op: "invoke", channel: IPC.SETTINGS_TTS_STOP, callArgs: [{ playbackId: "pb-1" }], expectedArgs: [{ playbackId: "pb-1" }] },
 
   // plugins (15)
   { path: "plugins.list", op: "invoke", channel: IPC.PLUGINS_LIST, callArgs: [], expectedArgs: [] },
@@ -365,15 +373,15 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(228);
+    expect(mapped).toHaveLength(234);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(267);
+    expect(allExposedFunctions).toHaveLength(275);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),
     );
-    expect(nonTableFunctions).toHaveLength(39);
+    expect(nonTableFunctions).toHaveLength(41);
     expect(mapped.slice().sort()).toEqual(
       allExposedFunctions.filter((methodPath) => !nonTableFunctions.includes(methodPath)),
     );

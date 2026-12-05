@@ -1,0 +1,237 @@
+import { randomUUID } from "node:crypto";
+import type { ChatMessage, ChatSession } from "../../../shared/chat-types";
+import type {
+  TtsAudioFormat,
+  TtsErrorCode,
+  TtsPlaybackEvent,
+  TtsPlayMessageRequest,
+  TtsPreviewRequest,
+  TtsStopRequest,
+  TtsSynthesizeResponse,
+  TtsStopResponse,
+} from "../../../shared/tts-types";
+import { logger, LogTag } from "../../base/logging/logger";
+import type { TtsSettings } from "../../platform/settings/tts-settings";
+import { TtsEngineError, type TtsEngine } from "../../platform/speech/tts/tts-engine";
+import { markdownToSpeechText } from "./tts-text";
+
+export const DEFAULT_TTS_PREVIEW_TEXT = "你好，我是流萤，很高兴见到你。";
+
+interface ActiveSeat {
+  ownerId: number;
+  playbackId: string;
+  generation: number;
+  abort: AbortController;
+}
+
+export interface ChatTtsServiceDeps {
+  getSettings: () => TtsSettings;
+  getEngine: () => TtsEngine;
+  getSession: (sessionId: string) => ChatSession | null;
+  notifyEvent?: (ownerId: number, event: TtsPlaybackEvent) => void;
+  createPlaybackId?: () => string;
+}
+
+function isFormalAssistantMessage(message: ChatMessage): boolean {
+  if (message.role !== "model") return false;
+  if (message.sSettlement) {
+    return message.sSettlement.state === "success";
+  }
+  if (message.runSnapshot) {
+    return message.runSnapshot.status === "terminal" && message.runSnapshot.terminalStatus === "success";
+  }
+  return true;
+}
+
+function toErrorResult(
+  code: TtsErrorCode,
+  message: string,
+  playbackId?: string,
+  generation?: number,
+): TtsSynthesizeResponse {
+  return { ok: false, code, message, playbackId, generation };
+}
+
+export class ChatTtsService {
+  private activeSeat: ActiveSeat | null = null;
+  private readonly createPlaybackId: () => string;
+
+  constructor(private readonly deps: ChatTtsServiceDeps) {
+    this.createPlaybackId = deps.createPlaybackId ?? (() => randomUUID());
+  }
+
+  getActivePlaybackId(): string | null {
+    return this.activeSeat?.playbackId ?? null;
+  }
+
+  async playMessage(ownerId: number, request: unknown): Promise<TtsSynthesizeResponse> {
+    const req = (request && typeof request === "object" ? request : {}) as Partial<TtsPlayMessageRequest>;
+    const sessionId = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
+    const messageId = typeof req.messageId === "string" ? req.messageId.trim() : "";
+    const generation = typeof req.generation === "number" && Number.isFinite(req.generation) ? req.generation : 0;
+
+    if (!sessionId || !messageId) {
+      return toErrorResult("tts_invalid_input", "缺少会话或消息标识", undefined, generation);
+    }
+
+    const settings = this.deps.getSettings();
+    if (!settings.enabled) {
+      return toErrorResult("tts_disabled", "语音合成总开关未开启", undefined, generation);
+    }
+
+    const session = this.deps.getSession(sessionId);
+    if (!session) {
+      return toErrorResult("tts_message_not_found", "找不到对应的对话记录", undefined, generation);
+    }
+
+    if (settings.modes[session.mode] === "off") {
+      return toErrorResult("tts_mode_disabled", "当前模式未开启语音朗读", undefined, generation);
+    }
+
+    const message = session.messages.find((entry) => entry.id === messageId);
+    if (!message || !isFormalAssistantMessage(message)) {
+      return toErrorResult("tts_message_not_found", "仅支持朗读已完成的正式助手回复", undefined, generation);
+    }
+
+    const speechText = markdownToSpeechText(message.content);
+    if (!speechText) {
+      return toErrorResult("tts_invalid_input", "该消息没有可朗读的文本内容", undefined, generation);
+    }
+
+    return this.synthesizeForSeat(ownerId, generation, {
+      text: speechText,
+      voiceId: settings.mossland.voiceId,
+      model: settings.mossland.model,
+      format: settings.mossland.format,
+    });
+  }
+
+  async preview(ownerId: number, request: unknown): Promise<TtsSynthesizeResponse> {
+    const req = (request && typeof request === "object" ? request : {}) as Partial<TtsPreviewRequest>;
+    const generation = typeof req.generation === "number" && Number.isFinite(req.generation) ? req.generation : 0;
+    const settings = this.deps.getSettings();
+
+    const rawText = typeof req.text === "string" ? req.text.trim() : "";
+    const text = rawText || DEFAULT_TTS_PREVIEW_TEXT;
+    const voiceId = typeof req.voiceId === "string" && req.voiceId.trim() ? req.voiceId.trim() : settings.mossland.voiceId;
+    const model = typeof req.model === "string" && req.model.trim() ? req.model.trim() : settings.mossland.model;
+    const format: TtsAudioFormat = req.format === "mp3" || req.format === "wav" ? req.format : settings.mossland.format;
+
+    return this.synthesizeForSeat(ownerId, generation, { text, voiceId, model, format });
+  }
+
+  stop(ownerId: number, request?: unknown): TtsStopResponse {
+    const req = (request && typeof request === "object" ? request : {}) as Partial<TtsStopRequest>;
+    const seat = this.activeSeat;
+    if (!seat || seat.ownerId !== ownerId) {
+      return { ok: true };
+    }
+    if (typeof req.playbackId === "string" && req.playbackId && req.playbackId !== seat.playbackId) {
+      return { ok: true };
+    }
+    this.activeSeat = null;
+    seat.abort.abort();
+    return { ok: true };
+  }
+
+  cancelOwner(ownerId: number): void {
+    const seat = this.activeSeat;
+    if (!seat || seat.ownerId !== ownerId) return;
+    this.activeSeat = null;
+    seat.abort.abort();
+    this.deps.notifyEvent?.(ownerId, {
+      type: "stopped",
+      playbackId: seat.playbackId,
+      reason: "owner-cancelled",
+    });
+  }
+
+  cancelAll(): void {
+    const seat = this.activeSeat;
+    if (!seat) return;
+    this.activeSeat = null;
+    seat.abort.abort();
+    this.deps.notifyEvent?.(seat.ownerId, {
+      type: "stopped",
+      playbackId: seat.playbackId,
+      reason: "cancelled",
+    });
+  }
+
+  private preemptPreviousSeat(nextOwnerId: number): void {
+    const previous = this.activeSeat;
+    if (!previous) return;
+    this.activeSeat = null;
+    previous.abort.abort();
+    if (previous.ownerId !== nextOwnerId) {
+      this.deps.notifyEvent?.(previous.ownerId, {
+        type: "preempted",
+        playbackId: previous.playbackId,
+        reason: "preempted",
+      });
+    }
+  }
+
+  private async synthesizeForSeat(
+    ownerId: number,
+    generation: number,
+    params: { text: string; voiceId: string; model: string; format: TtsAudioFormat },
+  ): Promise<TtsSynthesizeResponse> {
+    this.preemptPreviousSeat(ownerId);
+
+    const playbackId = this.createPlaybackId();
+    const abort = new AbortController();
+    const seat: ActiveSeat = { ownerId, playbackId, generation, abort };
+    this.activeSeat = seat;
+
+    const engine = this.deps.getEngine();
+    const startedAt = Date.now();
+
+    try {
+      const result = await engine.synthesize({
+        text: params.text,
+        voiceId: params.voiceId,
+        model: params.model,
+        format: params.format,
+        signal: abort.signal,
+      });
+
+      if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+        return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+      }
+
+      logger.info(LogTag.Runtime, "tts.synthesize.ok", {
+        playbackId,
+        engine: engine.id,
+        format: result.format,
+        bytes: result.audio.byteLength,
+        durationMs: Date.now() - startedAt,
+      });
+
+      return {
+        ok: true,
+        playbackId,
+        generation,
+        format: result.format,
+        mimeType: result.mimeType,
+        audioBytes: new Uint8Array(result.audio),
+      };
+    } catch (error) {
+      if (this.activeSeat?.playbackId === playbackId) {
+        this.activeSeat = null;
+      }
+
+      const code: TtsErrorCode = error instanceof TtsEngineError ? error.code : "tts_engine_error";
+      const message = error instanceof TtsEngineError ? error.message : "语音合成失败，请稍后重试";
+
+      logger.warn(LogTag.Runtime, "tts.synthesize.failed", {
+        playbackId,
+        engine: engine.id,
+        code,
+        durationMs: Date.now() - startedAt,
+      });
+
+      return toErrorResult(code, message, playbackId, generation);
+    }
+  }
+}
