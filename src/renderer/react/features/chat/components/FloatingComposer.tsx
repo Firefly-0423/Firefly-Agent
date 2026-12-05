@@ -1,4 +1,5 @@
-import { createContext, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "../../../i18n";
 import "./FloatingComposer.css";
 
@@ -8,7 +9,7 @@ type FloatingComposerState = Offset & { collapsed: boolean };
 
 const STORAGE_KEY = "ff.floatingComposer";
 
-/** Collapse and move, handed to the composer so it can show them at the right end of the row under the capsule. */
+/** The composer options menu (fold, reset position), handed to the composer so it can show it in the row inside the card. */
 export const FloatingComposerControls = createContext<ReactNode>(null);
 const EDGE_MARGIN = 8;
 const KEY_STEP = 16;
@@ -49,8 +50,75 @@ function writeState(state: FloatingComposerState): void {
   try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* the position then lasts for this window only */ }
 }
 
+function MoreIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>;
+}
+
 function MinusIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>;
+}
+
+function ResetIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4h4" /></svg>;
+}
+
+/** 输入框底部一行里的“⋯”：收起、还原位置。移动用输入框上沿的手柄（鼠标拖动，或聚焦后用方向键）。 */
+function ComposerOptionsMenu({ onCollapse, onReset }: { onCollapse: () => void; onReset: () => void }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<{ right: number; bottom: number } | null>(null);
+  const menuId = useId();
+
+  // The card clips its children, so the menu is drawn on the page itself, just above the button's right edge.
+  const toggle = () => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) setAnchor({ right: Math.max(8, window.innerWidth - rect.right), bottom: window.innerHeight - rect.top + 6 });
+    setOpen((value) => !value);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: Event) => {
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation();
+      setOpen(false);
+      rootRef.current?.querySelector<HTMLButtonElement>(".ff-floating-composer__more")?.focus();
+    } else if (open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []);
+      const at = items.indexOf(document.activeElement as HTMLButtonElement);
+      items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    }
+  };
+  const choose = (action: () => void) => () => { setOpen(false); action(); };
+
+  return (
+    // Keys from the menu reach this handler too: React bubbles portal events through the component tree, so it is bound once here.
+    <div ref={rootRef} className="ff-floating-composer__menu-root" onKeyDown={onKeyDown}>
+      <button type="button" className="ff-floating-composer__more" aria-label={t("composer.floatingMenu")} title={t("composer.floatingMenu")}
+        aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={toggle}>
+        <MoreIcon />
+      </button>
+      {open && anchor && createPortal(
+        <div ref={menuRef} id={menuId} role="menu" aria-label={t("composer.floatingMenu")} className="ff-floating-composer__menu"
+          style={{ right: anchor.right, bottom: anchor.bottom }}>
+          <button type="button" role="menuitem" autoFocus onClick={choose(onCollapse)}><MinusIcon /><span>{t("composer.floatingCollapse")}</span></button>
+          <button type="button" role="menuitem" onClick={choose(onReset)}><ResetIcon /><span>{t("composer.floatingReset")}</span></button>
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
 }
 
 function ChatIcon() {
@@ -73,7 +141,7 @@ type FloatingComposerProps = {
   children: ReactNode;
 };
 
-/** 输入框外观不变；鼠标移上去时右上角出现收起和拖动。拖动后停在工作区里的任意位置，收起后只留一个小圆按钮。 */
+/** 输入框底部一行有“⋯”菜单（收起、还原位置），移动用输入框上沿的手柄。拖动后停在工作区里的任意位置，收起后只留一个小圆按钮。 */
 export function FloatingComposer({ floating, attention = false, children }: FloatingComposerProps) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -164,18 +232,16 @@ export function FloatingComposer({ floating, attention = false, children }: Floa
     requestAnimationFrame(() => rootRef.current?.querySelector<HTMLTextAreaElement>(".ff-floating-composer__body textarea")?.focus());
   };
 
-  const controls = floating && !collapsed ? (
-    <div className="ff-floating-composer__controls">
-      <button type="button" className="ff-floating-composer__control" aria-label={t("composer.floatingCollapse")} title={t("composer.floatingCollapse")}
-        onClick={() => update({ ...state, collapsed: true })}>
-        <MinusIcon />
-      </button>
-      <button type="button" className="ff-floating-composer__control is-handle" aria-label={t("composer.floatingMove")} title={t("composer.floatingMove")}
-        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}
-        onDoubleClick={() => update({ ...state, x: 0, y: 0 })} onKeyDown={onHandleKeyDown}>
-        <GripIcon />
-      </button>
-    </div>
+  const controls = floating && !collapsed
+    ? <ComposerOptionsMenu onCollapse={() => update({ ...state, collapsed: true })} onReset={() => update({ ...state, x: 0, y: 0 })} />
+    : null;
+
+  const handle = floating && !collapsed ? (
+    <button type="button" className="ff-floating-composer__handle" aria-label={t("composer.floatingMove")} title={t("composer.floatingMove")}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}
+      onDoubleClick={() => update({ ...state, x: 0, y: 0 })} onKeyDown={onHandleKeyDown}>
+      <GripIcon />
+    </button>
   ) : null;
 
   const className = ["ff-floating-composer", floating && "is-floating", collapsed && "is-collapsed", dragging && "is-dragging"]
@@ -183,7 +249,7 @@ export function FloatingComposer({ floating, attention = false, children }: Floa
 
   return (
     <div ref={rootRef} className={className} style={floating ? { transform: `translate(${state.x}px, ${state.y}px)` } : undefined}>
-      {/* Shown by the composer in the row under the capsule, where they are always within reach. */}
+      {/* The options menu is shown by the composer in its bottom row; the move handle sits on the card's top edge. */}
       {collapsed && (
         <button type="button" className="ff-floating-composer__restore" aria-label={t("composer.floatingExpand")} title={t("composer.floatingExpand")} onClick={expand}>
           <ChatIcon />
@@ -193,6 +259,7 @@ export function FloatingComposer({ floating, attention = false, children }: Floa
       <div className="ff-floating-composer__body" hidden={collapsed}>
         <FloatingComposerControls.Provider value={controls}>{children}</FloatingComposerControls.Provider>
       </div>
+      {handle}
     </div>
   );
 }

@@ -14,41 +14,80 @@
 .ff-floating-composer.is-dragging { user-select: none; }
 .ff-floating-composer.is-dragging .ff-composer-shell { box-shadow: 0 16px 40px var(--ff-palette-1f2330-18); }
 
-/* Collapse and move sit at the right end of the row under the composer, after the model. They keep their place but
-   stay hidden until the composer is hovered or one of them has focus; on touch screens (no hover) they stay faintly visible. */
-.ff-floating-composer__controls {
-  display: flex;
-  gap: 2px;
-  margin-left: 4px;
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-.ff-floating-composer:hover .ff-floating-composer__controls,
-.ff-floating-composer__controls:focus-within,
-.ff-floating-composer.is-dragging .ff-floating-composer__controls { opacity: 1; }
-@media (hover: none) { .ff-floating-composer__controls { opacity: .55; } }
-
-.ff-floating-composer__control {
+/* The options menu lives in the composer's bottom row; the move handle is a small bar on the card's top edge that shows
+   while the composer is hovered or the handle has focus (always faintly on touch screens). */
+.ff-floating-composer__menu-root { position: relative; display: inline-flex; }
+.ff-floating-composer__more,
+.ff-floating-composer__handle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
   background: transparent;
-  color: var(--ff-text-muted);
+  color: var(--ff-text-secondary);
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease, opacity 140ms ease;
 }
-.ff-floating-composer__control:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-floating-composer__control:focus-visible,
-.ff-floating-composer__restore:focus-visible { outline: 2px solid rgba(var(--ff-accent-rgb), 0.45); outline-offset: 1px; }
-.ff-floating-composer__control svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-.ff-floating-composer__control.is-handle { cursor: grab; touch-action: none; }
-.ff-floating-composer__control.is-handle svg { fill: currentColor; stroke: none; }
-.ff-floating-composer.is-dragging .ff-floating-composer__control.is-handle { cursor: grabbing; }
+.ff-floating-composer__more { width: 30px; height: 30px; border-radius: 8px; }
+.ff-floating-composer__more:hover,
+.ff-floating-composer__more[aria-expanded="true"] { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-floating-composer__more svg { width: 16px; height: 16px; fill: currentColor; }
+.ff-floating-composer__more:focus-visible,
+.ff-floating-composer__handle:focus-visible,
+.ff-floating-composer__restore:focus-visible,
+.ff-floating-composer__menu button:focus-visible { outline: 2px solid rgba(var(--ff-accent-rgb), 0.45); outline-offset: 1px; }
+.ff-floating-composer__menu {
+  position: fixed;
+  z-index: 1000;
+  display: grid;
+  min-width: 168px;
+  gap: 1px;
+  padding: 5px;
+  border: 1px solid var(--ff-border);
+  border-radius: 12px;
+  background: var(--ff-popover);
+  box-shadow: var(--ff-shadow-popover);
+}
+.ff-floating-composer__menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ff-text);
+  font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ff-floating-composer__menu button:hover { background: var(--ff-bg-hover); }
+.ff-floating-composer__menu svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--ff-text-secondary); }
+
+.ff-floating-composer__handle {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  z-index: 2;
+  width: 40px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--ff-bg-subtle);
+  opacity: 0;
+  transform: translateX(-50%);
+  cursor: grab;
+  touch-action: none;
+}
+.ff-floating-composer:hover .ff-floating-composer__handle,
+.ff-floating-composer__handle:focus-visible,
+.ff-floating-composer.is-dragging .ff-floating-composer__handle { opacity: 1; }
+@media (hover: none) { .ff-floating-composer__handle { opacity: .55; } }
+.ff-floating-composer__handle svg { width: 12px; height: 12px; fill: currentColor; transform: rotate(90deg); }
+.ff-floating-composer.is-dragging .ff-floating-composer__handle { cursor: grabbing; }
+/* While a folded card leaves its reopen button above the composer, the handle stays on the composer's own edge. */
+.ff-floating-composer:has(.ff-composer-slot__restore) .ff-floating-composer__handle { top: 26px; }
 
 /* 收起后：原位置右侧留一个圆按钮，点一下恢复输入框。 */
 .ff-floating-composer.is-collapsed { align-items: flex-end; }
@@ -71,5 +110,5 @@
 .ff-floating-composer__restore svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ff-floating-composer__controls, .ff-floating-composer__restore { transition: none; }
+  .ff-floating-composer__more, .ff-floating-composer__handle, .ff-floating-composer__restore { transition: none; }
 }
