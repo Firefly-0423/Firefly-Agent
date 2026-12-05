@@ -7,7 +7,8 @@ import { ResponsesAdapter } from "./responses-adapter";
 import { setVendorRuntimeSettingsGetter } from "./runtime-settings";
 import * as promptDump from "./prompt-dump";
 import type { ChatRequest, ProviderCapability, Transport, VendorConfig } from "./types";
-import { dispatchPreparedModelCall, prepareModelCall, providerRetryDelayMs } from "./prepared-model-call";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../shared/custom-endpoint-state";
+import { dispatchPreparedModelCall, isLocalModelEndpoint, LOCAL_MODEL_IDLE_DEFAULTS, MODEL_IDLE_DEFAULTS, prepareModelCall, providerRetryDelayMs, resolveModelIdleDefaults } from "./prepared-model-call";
 
 const transports: Transport[] = ["openai", "responses", "anthropic"];
 function fixture(transport: Transport) {
@@ -725,4 +726,66 @@ it.each(transports)("keeps %s prepared provider error diagnostics reason-only", 
   expect(JSON.stringify(dump.mock.calls)).not.toContain(canary);
   expect(JSON.stringify(log.mock.calls)).toContain("E_MODEL_REQUEST_FAILED");
   expect(dump).toHaveBeenCalledWith("synthetic-trace", expect.objectContaining({ error: "E_MODEL_REQUEST_FAILED", raw: null }));
+});
+
+describe("Local endpoint first-token idle defaults", () => {
+  it("identifies local provider or loopback URLs and selects generous header timeout", () => {
+    expect(isLocalModelEndpoint({ provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://192.168.1.5:11434/v1" })).toBe(true);
+    expect(isLocalModelEndpoint({ provider: "自定义", baseUrl: "http://127.0.0.1:11434/v1" })).toBe(true);
+    expect(isLocalModelEndpoint({ provider: "自定义", baseUrl: "http://localhost:1234/v1" })).toBe(true);
+    expect(isLocalModelEndpoint({ provider: "自定义", baseUrl: "http://[::1]:8080/v1" })).toBe(true);
+    expect(isLocalModelEndpoint({ provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://api.example.com/v1" })).toBe(false);
+    expect(resolveModelIdleDefaults({ provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1" })).toBe(LOCAL_MODEL_IDLE_DEFAULTS);
+    expect(resolveModelIdleDefaults({ provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://api.example.com/v1" })).toBe(MODEL_IDLE_DEFAULTS);
+  });
+
+  it("allows local cold-start headers past 120s without timing out, while still timing out past 300s and respecting abort", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture("openai");
+      const localConfig: VendorConfig = { ...f.config, provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" };
+      const encoder = new TextEncoder();
+      const delayedFetch = vi.fn((input: RequestInfo | URL) => new Promise<Response>((resolve, reject) => {
+        const signal = (input as Request).signal;
+        const timer = setTimeout(() => {
+          const body = new ReadableStream({
+            start(c) {
+              c.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "本地完成" }, finish_reason: "stop" }] })}\n\n`));
+              c.enqueue(encoder.encode("data: [DONE]\n\n"));
+              c.close();
+            },
+          });
+          resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+        }, 150_000);
+        signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+      }));
+      vi.stubGlobal("fetch", delayedFetch);
+
+      const pending = dispatchPreparedModelCall({
+        prepared: prepareModelCall(f.adapter, f.request, localConfig, f.identity),
+        config: localConfig, timeoutMs: 600_000,
+      });
+      await vi.advanceTimersByTimeAsync(150_000);
+      await expect(pending).resolves.toMatchObject({ text: "本地完成" });
+      expect(delayedFetch).toHaveBeenCalledTimes(1);
+
+      const abortController = new AbortController();
+      const silentFetch = vi.fn((input: RequestInfo | URL) => new Promise<Response>((_resolve, reject) => {
+        const signal = (input as Request).signal;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }));
+      vi.stubGlobal("fetch", silentFetch);
+      const cancelled = dispatchPreparedModelCall({
+        prepared: prepareModelCall(f.adapter, f.request, localConfig, f.identity),
+        config: localConfig, timeoutMs: 600_000, signal: abortController.signal,
+      });
+      const cancelledCheck = expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(50_000);
+      abortController.abort();
+      await cancelledCheck;
+      expect(silentFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

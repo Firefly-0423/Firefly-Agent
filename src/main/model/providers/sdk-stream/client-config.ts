@@ -12,15 +12,16 @@ function sdkBase(address: string, ending: string): string | undefined {
   const route = trimSlash(parsed.pathname);
   return route.endsWith(ending) ? trimSlash(parsed.origin + route.slice(0, -ending.length)) : undefined;
 }
+const LOCAL_NO_AUTH_SDK_PLACEHOLDER = "__FIREFLY_LOCAL_NO_AUTH__";
 export function deriveOpenAIClientConfig(endpoint: string, apiKey: string): OpenAIClientConfig {
   const origin = sdkBase(endpoint, "/chat/completions");
   if (!origin) throw new Error("OpenAI SDK endpoint must end with /chat/completions");
-  return { baseURL: origin, apiKey, maxRetries: 0 };
+  return { baseURL: origin, apiKey: apiKey.trim() || LOCAL_NO_AUTH_SDK_PLACEHOLDER, maxRetries: 0 };
 }
 export function deriveResponsesClientConfig(endpoint: string, apiKey: string): OpenAIClientConfig {
   const origin = sdkBase(endpoint, "/responses");
   if (!origin) throw new Error("OpenAI SDK Responses endpoint must end with /responses");
-  return { baseURL: origin, apiKey, maxRetries: 0 };
+  return { baseURL: origin, apiKey: apiKey.trim() || LOCAL_NO_AUTH_SDK_PLACEHOLDER, maxRetries: 0 };
 }
 export function createEndpointPinnedFetch(endpoint: string, delegate: typeof fetch = fetch): typeof fetch {
   return async (resource, options) => {

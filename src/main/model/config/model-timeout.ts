@@ -1,4 +1,7 @@
+import { getCustomEndpointMode } from "../../../shared/custom-endpoint-state";
+
 export const DEFAULT_MODEL_REQUEST_TIMEOUT_MS = 60_000;
+export const DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS = 180_000;
 export const MIN_MODEL_REQUEST_TIMEOUT_MS = 10_000;
 export const MAX_MODEL_REQUEST_TIMEOUT_MS = 600_000;
 
@@ -17,9 +20,12 @@ export function normalizeModelRequestTimeoutMs(value: unknown): number {
   return Math.max(MIN_MODEL_REQUEST_TIMEOUT_MS, Math.min(MAX_MODEL_REQUEST_TIMEOUT_MS, rounded));
 }
 
-export function resolveModelRequestTimeoutMs(userSettings?: { modelRequestTimeoutSec?: number }): number {
-  return userSettings?.modelRequestTimeoutSec
-    ? normalizeModelRequestTimeoutMs(userSettings.modelRequestTimeoutSec * 1000)
+export function resolveModelRequestTimeoutMs(userSettings?: ModelTimeoutSettings, provider?: string): number {
+  if (userSettings?.modelRequestTimeoutSec) {
+    return normalizeModelRequestTimeoutMs(userSettings.modelRequestTimeoutSec * 1000);
+  }
+  return provider && getCustomEndpointMode(provider) === "local"
+    ? DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS
     : DEFAULT_MODEL_REQUEST_TIMEOUT_MS;
 }
 
@@ -28,7 +34,7 @@ export function resolveTotalBudgetMs(requestTimeoutMs: number, maxAttempts: numb
   return requestTimeoutMs * attempts;
 }
 
-export function resolveModelTimeout(userSettings: ModelTimeoutSettings | undefined, maxAttempts: number): ResolvedModelTimeout {
-  const timeout = resolveModelRequestTimeoutMs(userSettings);
+export function resolveModelTimeout(userSettings: ModelTimeoutSettings | undefined, maxAttempts: number, provider?: string): ResolvedModelTimeout {
+  const timeout = resolveModelRequestTimeoutMs(userSettings, provider);
   return { perAttemptTimeoutMs: timeout, totalBudgetMs: resolveTotalBudgetMs(timeout, maxAttempts) };
 }
