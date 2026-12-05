@@ -67,7 +67,7 @@
 .settings-shell .settings-nav {
   padding: 22px 12px 14px;
   background: transparent;
-  border-right: 0;
+  border-right: 1px solid var(--st-card-stroke);
 }
 .settings-shell .settings-nav__header { padding: 0 12px 18px; }
 .settings-shell .settings-nav__brand { gap: 8px; font: 500 var(--ff-fs-title)/24px var(--rb-font-sans); color: var(--rb-text-strong); text-shadow: none; }
