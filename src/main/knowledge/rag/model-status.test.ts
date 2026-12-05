@@ -16,7 +16,7 @@ beforeEach(() => {
   vi.stubEnv("FIREFLY_MODELS_DIR", undefined);
   vi.resetModules();
 });
-afterEach(() => { process.chdir(originalCwd); vi.unstubAllEnvs(); rmSync(locations.root, { force: true, recursive: true }); });
+afterEach(() => { vi.doUnmock("../../base/storage/storage-context"); process.chdir(originalCwd); vi.unstubAllEnvs(); rmSync(locations.root, { force: true, recursive: true }); });
 function install(folder: string, files = required) {
   for (const filename of files) { const target = join(folder, filename); mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, "{}"); }
   return folder;
@@ -83,4 +83,33 @@ it("chooses project data ahead of an equally complete HF cache", async () => {
   install(cached());
   install(project());
   expect((await api()).getModelInstallStatusDetail("embedding", "bgem3")).toMatchObject({ source: "project", matchedAt: project() });
+});
+it("prioritizes userData/models after FIREFLY_MODELS_DIR and ahead of cwd, execPath, and appPath", async () => {
+  const userDataRoot = join(locations.root, "user-data");
+  mkdirSync(userDataRoot, { recursive: true });
+  vi.doMock("../../base/storage/storage-context", () => ({
+    installedStorageContext: () => ({ dataRoot: userDataRoot }),
+  }));
+  const model = await api();
+  const userDataModels = join(userDataRoot, "models");
+  expect(model.getUserDataModelsDir()).toBe(userDataModels);
+
+  const candidates = model.getProjectModelsDirCandidates();
+  expect(candidates[0]).toBe(userDataModels);
+  expect(candidates.indexOf(userDataModels)).toBeLessThan(candidates.indexOf(join(process.cwd(), "models")));
+  expect(candidates.indexOf(userDataModels)).toBeLessThan(candidates.indexOf(join(dirname(process.execPath), "models")));
+
+  const override = join(locations.root, "override-models");
+  vi.stubEnv("FIREFLY_MODELS_DIR", override);
+  const withOverride = model.getProjectModelsDirCandidates();
+  expect(withOverride[0]).toBe(override);
+  expect(withOverride[1]).toBe(userDataModels);
+
+  install(project());
+  install(join(userDataModels, "Xenova", "bge-m3"));
+  expect(model.getModelInstallStatusDetail("embedding", "bgem3")).toMatchObject({
+    installed: true,
+    source: "project",
+    matchedAt: join(userDataModels, "Xenova", "bge-m3"),
+  });
 });
