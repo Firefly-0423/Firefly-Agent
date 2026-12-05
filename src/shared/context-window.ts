@@ -40,6 +40,19 @@ export function defaultContextWindowTokensForEndpoint(endpoint: { provider?: str
   return isLocalModelEndpoint(endpoint) ? LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS : DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
+type WindowSource = { provider?: string; baseUrl?: string; contextWindowTokens?: number };
+
+/**
+ * Window for a saved profile: its own value, else the endpoint default.
+ * A cloud profile inherits the top-level value only when the top level is itself a cloud endpoint,
+ * because a local top level carries the local default, not a choice that applies to cloud models.
+ */
+export function profileContextWindowTokens(profile: WindowSource, settings: WindowSource): number {
+  if (profile.contextWindowTokens !== undefined) return profile.contextWindowTokens;
+  if (isLocalModelEndpoint(profile)) return LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS;
+  return isLocalModelEndpoint(settings) ? DEFAULT_CONTEXT_WINDOW_TOKENS : settings.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+}
+
 export interface AutoCompactLimitOptions {
   /** 为回复预留的 Token；窗口扣除预留与余量后的可用输入是触发线的上限。 */
   reservedOutputTokens?: number;

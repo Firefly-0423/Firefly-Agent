@@ -6,8 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { RuntimeProfile } from "../../base/identity/runtime-profile";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "./";
-import { LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS, LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint, parseContextWindowTokens, resolveContextWindowTokens } from "../../../shared/context-window";
-import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
+import { profileContextWindowTokens, LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint, parseContextWindowTokens, resolveContextWindowTokens } from "../../../shared/context-window";
 import { foldReasoning, normalizeReasoningLevels, normalizeReasoningPreference, type ReasoningLevelsConfig, type ReasoningPreference } from "../../../shared/reasoning";
 import type { StickerSize } from "../../../shared/sticker-types";
 import { getSettingsPath } from "../../base/storage/settings-store";
@@ -300,10 +299,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
     provider: profile.provider, displayName: profile.displayName, baseUrl: profile.baseUrl, model: profile.model,
     apiKey: profile.apiKey, explicitTransport: profile.explicitTransport, reasoning: profile.reasoning, reasoningLevels: profile.reasoningLevels,
     // 档案级的上下文窗口覆盖顶层值；本地端点未设置时默认 32K，云端档案沿用全局值（默认 1M）。
-    contextWindowTokens: profile.contextWindowTokens
-      ?? (isLocalModelEndpoint(profile)
-        ? LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS
-        : (isLocalModelEndpoint(settings) ? DEFAULT_CONTEXT_WINDOW_TOKENS : settings.contextWindowTokens)),
+    contextWindowTokens: profileContextWindowTokens(profile, settings),
     inputModalities: profile.inputModalities,
     inputModalitiesSource: profile.inputModalitiesSource,
     multimodal,
