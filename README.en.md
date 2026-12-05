@@ -48,8 +48,6 @@ pnpm exec install-electron
 pnpm run dev
 ```
 
-The development build keeps its data in the repository's `output/development-profile` and never touches the production data folder. Building, testing and packaging: see the [development guide](./docs/contributing/development.md) (in Chinese).
-
 For more, see the [user guide](./docs/user-guide/index.md) (in Chinese). Please read the [disclaimer](./legal/disclaimer.en.md) before use.
 
 ## <img src="./readme-assets/icons/messages-square.svg" width="20" height="20" alt=""> Three modes

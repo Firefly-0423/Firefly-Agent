@@ -48,8 +48,6 @@ pnpm exec install-electron
 pnpm run dev
 ```
 
-开发版的数据放在仓库的 `output/development-profile`，不会读写正式数据目录；构建、测试和打包见[开发说明](./docs/contributing/development.md)。
-
 更多用法见[用户指南](./docs/user-guide/index.md)；使用前请先读[免责声明](./legal/disclaimer.zh-CN.md)。
 
 ## <img src="./readme-assets/icons/messages-square.svg" width="20" height="20" alt=""> 三种模式
