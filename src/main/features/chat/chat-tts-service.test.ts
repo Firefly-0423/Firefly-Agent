@@ -16,6 +16,13 @@ function makeSettings(overrides?: Partial<TtsSettings>): TtsSettings {
       model: "moss-tts-1.5-flash",
       format: "mp3",
     },
+    minimax: {
+      apiKey: "sk-minimax-secret",
+      voiceId: "mini-voice-1",
+      model: "speech-2.8-turbo",
+      format: "mp3",
+      region: "cn",
+    },
     ...overrides,
   };
 }
@@ -245,5 +252,48 @@ describe("ChatTtsService", () => {
 
     const result = await service.playMessage(1, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
     expect(result).toMatchObject({ ok: false, code: "tts_format_mismatch" });
+  });
+
+  it("dispatches chat playMessage and settings preview to the currently selected engine", async () => {
+    const audio = Buffer.from([0x49, 0x44, 0x33, 0x03]);
+    const mosslandSynthesize = vi.fn();
+    const minimaxSynthesize = vi.fn(async (req: TtsSynthesisRequest) => ({
+      audio,
+      format: req.format,
+      mimeType: "audio/mpeg",
+    }));
+
+    const service = new ChatTtsService({
+      getSettings: () => makeSettings({ engine: "minimax" }),
+      getEngine: (engineId) =>
+        engineId === "minimax"
+          ? { id: "minimax", synthesize: minimaxSynthesize }
+          : { id: "mossland", synthesize: mosslandSynthesize },
+      getSession: () => makeSession(),
+      createPlaybackId: () => "pb-mini",
+    });
+
+    const playResult = await service.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+    expect(playResult).toMatchObject({ ok: true, playbackId: "pb-mini", format: "mp3" });
+    expect(minimaxSynthesize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        voiceId: "mini-voice-1",
+        model: "speech-2.8-turbo",
+        format: "mp3",
+        region: "cn",
+      }),
+    );
+
+    const previewResult = await service.preview(20, { generation: 2, engine: "minimax", model: "speech-2.8-hd", region: "global" });
+    expect(previewResult).toMatchObject({ ok: true, playbackId: "pb-mini", generation: 2 });
+    expect(minimaxSynthesize).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        voiceId: "mini-voice-1",
+        model: "speech-2.8-hd",
+        format: "mp3",
+        region: "global",
+      }),
+    );
+    expect(mosslandSynthesize).not.toHaveBeenCalled();
   });
 });

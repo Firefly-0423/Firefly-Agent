@@ -2,7 +2,10 @@ import { createSidebarLayoutStore } from "../features/sessions/sidebar-layout-st
 import { registerSidebarLayoutIpc } from "../features/sessions/sidebar-layout-ipc";
 import { SIDEBAR_LAYOUT_IPC } from "../../shared/sidebar-layout";
 import { registerDesktopAsrIpc } from "../platform/speech/asr/desktop-asr-ipc";
+import type { TtsEngineId } from "../../shared/tts-types";
+import { MinimaxTtsEngine } from "../platform/speech/tts/minimax-tts-engine";
 import { MosslandTtsEngine } from "../platform/speech/tts/mossland-tts-engine";
+import type { TtsEngine } from "../platform/speech/tts/tts-engine";
 import { ChatTtsService } from "../features/chat/chat-tts-service";
 import { registerChatTtsIpc } from "../features/chat/chat-tts-ipc";
 import { registerTtsSettingsIpc } from "../features/settings/tts-settings-ipc";
@@ -717,12 +720,17 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     shutdown.register({ id: "model-connection-listener", phase: "quiesce", dispose: releaseSettingsConnections });
 
     const settingsContents = () => (settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null);
-    const ttsEngine = new MosslandTtsEngine({
-      getApiKey: () => loadTtsSettings().mossland.apiKey,
-    });
+    const ttsEngines: Record<TtsEngineId, TtsEngine> = {
+      mossland: new MosslandTtsEngine({
+        getApiKey: () => loadTtsSettings().mossland.apiKey,
+      }),
+      minimax: new MinimaxTtsEngine({
+        getApiKey: () => loadTtsSettings().minimax.apiKey,
+      }),
+    };
     const chatTtsService = new ChatTtsService({
       getSettings: loadTtsSettings,
-      getEngine: () => ttsEngine,
+      getEngine: (engineId) => ttsEngines[engineId],
       getSession: async (sessionId) => {
         const session = chatsStore.getSession(sessionId);
         return session ? { ...session, messages: await projectSettledMessages(sessionId, session.messages) } : null;

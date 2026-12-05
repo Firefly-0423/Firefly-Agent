@@ -408,7 +408,12 @@
               <option value="off">关闭</option>
               <option value="manual">手动点播</option>
             </select>
-            <fieldset>
+            <label class="field-label" for="tts-engine">合成引擎</label>
+            <select id="tts-engine" name="ttsEngine">
+              <option value="mossland">Mossland</option>
+              <option value="minimax">MiniMax</option>
+            </select>
+            <fieldset data-tts-engine="mossland">
               <legend>Mossland</legend>
               <label class="field-label" for="tts-mossland-key">API Key</label>
               <input id="tts-mossland-key" autocomplete="off" name="ttsMosslandKey" type="password" />
@@ -421,6 +426,28 @@
               <select id="tts-mossland-format" name="ttsMosslandFormat">
                 <option value="mp3">MP3</option>
                 <option value="wav">WAV</option>
+              </select>
+            </fieldset>
+            <fieldset hidden data-tts-engine="minimax">
+              <legend>MiniMax</legend>
+              <label class="field-label" for="tts-minimax-region">接入区域</label>
+              <select id="tts-minimax-region" name="ttsMinimaxRegion">
+                <option value="cn">中国大陆（minimaxi.com）</option>
+                <option value="global">国际（minimax.io）</option>
+              </select>
+              <label class="field-label" for="tts-minimax-key">API Key</label>
+              <input id="tts-minimax-key" autocomplete="off" name="ttsMinimaxKey" type="password" />
+              <button class="secondary-button" id="tts-minimax-clear-key-btn" type="button">清除 Key</button>
+              <label class="field-label" for="tts-minimax-voice-id">音色 ID</label>
+              <input id="tts-minimax-voice-id" autocomplete="off" name="ttsMinimaxVoiceId" type="text" />
+              <label class="field-label" for="tts-minimax-model">模型</label>
+              <select id="tts-minimax-model" name="ttsMinimaxModel">
+                <option value="speech-2.8-turbo">speech-2.8-turbo</option>
+                <option value="speech-2.8-hd">speech-2.8-hd</option>
+              </select>
+              <label class="field-label" for="tts-minimax-format">音频格式</label>
+              <select id="tts-minimax-format" name="ttsMinimaxFormat">
+                <option value="mp3">MP3</option>
               </select>
             </fieldset>
             <div>

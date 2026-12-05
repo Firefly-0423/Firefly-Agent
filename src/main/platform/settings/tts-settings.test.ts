@@ -59,6 +59,14 @@ describe("tts-settings", () => {
         hasKey: false,
         maskedKey: "",
       },
+      minimax: {
+        voiceId: "",
+        model: "speech-2.8-turbo",
+        format: "mp3",
+        region: "cn",
+        hasKey: false,
+        maskedKey: "",
+      },
     });
   });
 
@@ -93,6 +101,14 @@ describe("tts-settings", () => {
         format: "wav",
         hasKey: true,
         maskedKey: "********",
+      },
+      minimax: {
+        voiceId: "",
+        model: "speech-2.8-turbo",
+        format: "mp3",
+        region: "cn",
+        hasKey: false,
+        maskedKey: "",
       },
     });
   });
@@ -135,5 +151,79 @@ describe("tts-settings", () => {
     const reloaded = await loadFacade();
     expect(reloaded.loadGeneralSettings().asrMosslandKey).toBe("sk-asr-only");
     expect(reloaded.loadTtsSettings().mossland.apiKey).toBe("");
+  });
+
+  it("preserves both Mossland and MiniMax configs and encrypted keys independently when switching engines", async () => {
+    const facade = await loadFacade();
+    facade.saveTtsSettings({
+      engine: "mossland",
+      mossland: { apiKey: "sk-moss-1", voiceId: "moss-v1", model: "moss-tts-1.5-flash", format: "wav" },
+    });
+    facade.saveTtsSettings({
+      engine: "minimax",
+      minimax: { apiKey: "sk-mini-2", voiceId: "mini-v2", model: "speech-2.8-hd", format: "mp3" },
+    });
+    facade.saveTtsSettings({ engine: "mossland" });
+
+    const reloaded = await loadFacade();
+    const rawDisk = fs.readFileSync(path.join(state.directory, "tts-settings.json"), "utf8");
+    expect(rawDisk).not.toContain("sk-moss-1");
+    expect(rawDisk).not.toContain("sk-mini-2");
+
+    expect(reloaded.loadTtsSettings()).toMatchObject({
+      engine: "mossland",
+      mossland: { apiKey: "sk-moss-1", voiceId: "moss-v1", model: "moss-tts-1.5-flash", format: "wav" },
+      minimax: { apiKey: "sk-mini-2", voiceId: "mini-v2", model: "speech-2.8-hd", format: "mp3" },
+    });
+
+    reloaded.saveTtsSettings({ minimax: { clearKey: true } });
+    expect(reloaded.getTtsSettingsSnapshot()).toMatchObject({
+      mossland: { hasKey: true, maskedKey: "********", voiceId: "moss-v1" },
+      minimax: { hasKey: false, maskedKey: "", voiceId: "mini-v2", model: "speech-2.8-hd" },
+    });
+  });
+
+  it("defaults missing or unknown minimax region to cn and preserves key, voiceId, and model when switching region", async () => {
+    const diskPath = path.join(state.directory, "tts-settings.json");
+    fs.writeFileSync(
+      diskPath,
+      JSON.stringify({
+        enabled: true,
+        engine: "minimax",
+        minimax: { voiceId: "legacy-v", model: "speech-2.8-hd", format: "mp3" },
+      }),
+    );
+
+    const legacyLoaded = await loadFacade();
+    expect(legacyLoaded.loadTtsSettings().minimax.region).toBe("cn");
+    expect(legacyLoaded.getTtsSettingsSnapshot().minimax.region).toBe("cn");
+
+    expect(
+      legacyLoaded.normalizeTtsSettings({ minimax: { region: "invalid-zone" } }).minimax.region,
+    ).toBe("cn");
+
+    legacyLoaded.saveTtsSettings({
+      minimax: { apiKey: "sk-mini-region", voiceId: "mini-voice-keep", model: "speech-2.8-hd", region: "cn" },
+    });
+    legacyLoaded.saveTtsSettings({
+      minimax: { region: "global" },
+    });
+
+    const reloaded = await loadFacade();
+    expect(reloaded.loadTtsSettings().minimax).toEqual({
+      apiKey: "sk-mini-region",
+      voiceId: "mini-voice-keep",
+      model: "speech-2.8-hd",
+      format: "mp3",
+      region: "global",
+    });
+    expect(reloaded.getTtsSettingsSnapshot().minimax).toEqual({
+      voiceId: "mini-voice-keep",
+      model: "speech-2.8-hd",
+      format: "mp3",
+      region: "global",
+      hasKey: true,
+      maskedKey: "********",
+    });
   });
 });

@@ -19,6 +19,14 @@ function makeSnapshot(overrides?: Partial<TtsSettingsSnapshot>): TtsSettingsSnap
       hasKey: true,
       maskedKey: "********",
     },
+    minimax: {
+      voiceId: "mini-voice-1",
+      model: "speech-2.8-turbo",
+      format: "mp3",
+      region: "cn",
+      hasKey: false,
+      maskedKey: "",
+    },
     ...overrides,
   };
 }
@@ -116,6 +124,12 @@ describe("bindTtsSettings", () => {
         voiceId: "voice-1",
         model: "moss-tts-1.5-flash",
         format: "mp3",
+      },
+      minimax: {
+        voiceId: "mini-voice-1",
+        model: "speech-2.8-turbo",
+        format: "mp3",
+        region: "cn",
       },
     });
     controller.dispose();
@@ -235,5 +249,162 @@ describe("bindTtsSettings", () => {
 
     controller.dispose();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches visible engine fieldset, preserves Mossland config, and previews with MiniMax", async () => {
+    const saveTtsSettings = vi.fn(async () => ({
+      ok: true as const,
+      settings: makeSnapshot({
+        engine: "minimax",
+        minimax: {
+          voiceId: "mini-voice-2",
+          model: "speech-2.8-hd",
+          format: "mp3",
+          region: "cn",
+          hasKey: true,
+          maskedKey: "********",
+        },
+      }),
+    }));
+    const previewTts = vi.fn(async () => ({
+      ok: true as const,
+      playbackId: "pb-mini-1",
+      generation: 1,
+      format: "mp3" as const,
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+    }));
+
+    const controller = bindTtsSettings(document, {
+      getTtsSettings: async () => ({ ok: true, settings: makeSnapshot() }),
+      saveTtsSettings,
+      previewTts,
+      stopTtsPreview: vi.fn(async () => ({ ok: true })),
+    });
+
+    await vi.waitFor(() =>
+      expect((document.querySelector("#tts-settings-form [type='submit']") as HTMLButtonElement).disabled).toBe(false),
+    );
+
+    const form = document.querySelector<HTMLFormElement>("#tts-settings-form")!;
+    const engineSelect = form.elements.namedItem("ttsEngine") as HTMLSelectElement;
+    const mosslandFieldset = form.querySelector<HTMLFieldSetElement>('fieldset[data-tts-engine="mossland"]')!;
+    const minimaxFieldset = form.querySelector<HTMLFieldSetElement>('fieldset[data-tts-engine="minimax"]')!;
+    const minimaxVoiceInput = form.elements.namedItem("ttsMinimaxVoiceId") as HTMLInputElement;
+    const minimaxModelSelect = form.elements.namedItem("ttsMinimaxModel") as HTMLSelectElement;
+
+    expect(mosslandFieldset.hidden).toBe(false);
+    expect(minimaxFieldset.hidden).toBe(true);
+
+    engineSelect.value = "minimax";
+    engineSelect.dispatchEvent(new Event("change"));
+    expect(mosslandFieldset.hidden).toBe(true);
+    expect(minimaxFieldset.hidden).toBe(false);
+
+    minimaxVoiceInput.value = "mini-voice-2";
+    minimaxModelSelect.value = "speech-2.8-hd";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    await vi.waitFor(() => expect(saveTtsSettings).toHaveBeenCalledTimes(1));
+    expect(saveTtsSettings).toHaveBeenCalledWith({
+      enabled: false,
+      engine: "minimax",
+      modes: { chat: "manual", work: "off", code: "off" },
+      mossland: {
+        voiceId: "voice-1",
+        model: "moss-tts-1.5-flash",
+        format: "mp3",
+      },
+      minimax: {
+        voiceId: "mini-voice-2",
+        model: "speech-2.8-hd",
+        format: "mp3",
+        region: "cn",
+      },
+    });
+
+    document.querySelector<HTMLButtonElement>("#tts-preview-btn")!.click();
+    await vi.waitFor(() => expect(previewTts).toHaveBeenCalledTimes(1));
+    expect(previewTts).toHaveBeenCalledWith({
+      engine: "minimax",
+      generation: 1,
+      voiceId: "mini-voice-2",
+      model: "speech-2.8-hd",
+      format: "mp3",
+      region: "cn",
+    });
+
+    controller.dispose();
+  });
+
+  it("persists minimax region selection and preserves configured key when switching region", async () => {
+    const saveTtsSettings = vi.fn(async () => ({
+      ok: true as const,
+      settings: makeSnapshot({
+        engine: "minimax",
+        minimax: {
+          voiceId: "mini-voice-keep",
+          model: "speech-2.8-hd",
+          format: "mp3",
+          region: "global",
+          hasKey: true,
+          maskedKey: "********",
+        },
+      }),
+    }));
+
+    const controller = bindTtsSettings(document, {
+      getTtsSettings: async () => ({
+        ok: true,
+        settings: makeSnapshot({
+          engine: "minimax",
+          minimax: {
+            voiceId: "mini-voice-keep",
+            model: "speech-2.8-hd",
+            format: "mp3",
+            region: "cn",
+            hasKey: true,
+            maskedKey: "********",
+          },
+        }),
+      }),
+      saveTtsSettings,
+      previewTts: vi.fn(),
+      stopTtsPreview: vi.fn(async () => ({ ok: true })),
+    });
+
+    await vi.waitFor(() =>
+      expect((document.querySelector("#tts-settings-form [type='submit']") as HTMLButtonElement).disabled).toBe(false),
+    );
+
+    const form = document.querySelector<HTMLFormElement>("#tts-settings-form")!;
+    const regionSelect = form.elements.namedItem("ttsMinimaxRegion") as HTMLSelectElement;
+    const keyInput = form.elements.namedItem("ttsMinimaxKey") as HTMLInputElement;
+    const clearKeyBtn = form.querySelector<HTMLButtonElement>("#tts-minimax-clear-key-btn")!;
+
+    expect(regionSelect.value).toBe("cn");
+    expect([...regionSelect.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["cn", "中国大陆（minimaxi.com）"],
+      ["global", "国际（minimax.io）"],
+    ]);
+
+    regionSelect.value = "global";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    await vi.waitFor(() => expect(saveTtsSettings).toHaveBeenCalledTimes(1));
+    expect(saveTtsSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        minimax: {
+          voiceId: "mini-voice-keep",
+          model: "speech-2.8-hd",
+          format: "mp3",
+          region: "global",
+        },
+      }),
+    );
+    expect(keyInput.placeholder).toContain("********");
+    expect(clearKeyBtn.disabled).toBe(false);
+
+    controller.dispose();
   });
 });

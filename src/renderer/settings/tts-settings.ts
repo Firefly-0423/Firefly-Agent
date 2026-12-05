@@ -1,4 +1,11 @@
-import type { TtsAudioFormat, TtsModeSetting, TtsSettingsSnapshot } from "../../shared/tts-types";
+import type {
+  TtsAudioFormat,
+  TtsEngineId,
+  TtsMinimaxModel,
+  TtsMinimaxRegion,
+  TtsModeSetting,
+  TtsSettingsSnapshot,
+} from "../../shared/tts-types";
 import { TtsAudioPlayer } from "../shared/tts-audio-player";
 import type { SettingsApi } from "./shared/types";
 
@@ -26,15 +33,24 @@ export function bindTtsSettings(
   const submitBtn = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
   const previewBtn = form.querySelector<HTMLButtonElement>("#tts-preview-btn")!;
   const clearKeyBtn = form.querySelector<HTMLButtonElement>("#tts-clear-key-btn");
+  const minimaxClearKeyBtn = form.querySelector<HTMLButtonElement>("#tts-minimax-clear-key-btn");
+  const mosslandFieldset = form.querySelector<HTMLFieldSetElement>('fieldset[data-tts-engine="mossland"]');
+  const minimaxFieldset = form.querySelector<HTMLFieldSetElement>('fieldset[data-tts-engine="minimax"]');
 
   const enabledInput = form.elements.namedItem("ttsEnabled") as HTMLInputElement;
   const chatModeSelect = form.elements.namedItem("ttsModeChat") as HTMLSelectElement;
   const workModeSelect = form.elements.namedItem("ttsModeWork") as HTMLSelectElement;
   const codeModeSelect = form.elements.namedItem("ttsModeCode") as HTMLSelectElement;
+  const engineSelect = form.elements.namedItem("ttsEngine") as HTMLSelectElement;
   const keyInput = form.elements.namedItem("ttsMosslandKey") as HTMLInputElement;
   const voiceIdInput = form.elements.namedItem("ttsMosslandVoiceId") as HTMLInputElement;
   const modelInput = form.elements.namedItem("ttsMosslandModel") as HTMLInputElement;
   const formatSelect = form.elements.namedItem("ttsMosslandFormat") as HTMLSelectElement;
+  const minimaxKeyInput = form.elements.namedItem("ttsMinimaxKey") as HTMLInputElement;
+  const minimaxVoiceIdInput = form.elements.namedItem("ttsMinimaxVoiceId") as HTMLInputElement;
+  const minimaxModelSelect = form.elements.namedItem("ttsMinimaxModel") as HTMLSelectElement;
+  const minimaxFormatSelect = form.elements.namedItem("ttsMinimaxFormat") as HTMLSelectElement;
+  const minimaxRegionSelect = form.elements.namedItem("ttsMinimaxRegion") as HTMLSelectElement | null;
 
   const player = new TtsAudioPlayer();
   let loaded = false;
@@ -42,21 +58,55 @@ export function bindTtsSettings(
   let previewing = false;
   let previewGeneration = 0;
   let activePlaybackId: string | undefined;
+  let mosslandHasKey = false;
+  let minimaxHasKey = false;
+
+  const selectedEngine = (): TtsEngineId => (engineSelect.value === "minimax" ? "minimax" : "mossland");
+  const selectedMinimaxRegion = (): TtsMinimaxRegion =>
+    minimaxRegionSelect?.value === "global" ? "global" : "cn";
+
+  const syncEngineFieldsets = (engine: TtsEngineId): void => {
+    if (mosslandFieldset) mosslandFieldset.hidden = engine !== "mossland";
+    if (minimaxFieldset) minimaxFieldset.hidden = engine !== "minimax";
+  };
+
+  engineSelect.addEventListener("change", () => {
+    syncEngineFieldsets(selectedEngine());
+  });
 
   const applySnapshot = (snapshot: TtsSettingsSnapshot): void => {
     enabledInput.checked = snapshot.enabled;
     chatModeSelect.value = snapshot.modes.chat;
     workModeSelect.value = snapshot.modes.work;
     codeModeSelect.value = snapshot.modes.code;
+    engineSelect.value = snapshot.engine;
+    syncEngineFieldsets(snapshot.engine);
+
     voiceIdInput.value = snapshot.mossland.voiceId;
     modelInput.value = snapshot.mossland.model;
     formatSelect.value = snapshot.mossland.format;
+    mosslandHasKey = snapshot.mossland.hasKey;
     keyInput.value = "";
     keyInput.placeholder = snapshot.mossland.hasKey
       ? `${snapshot.mossland.maskedKey}（已配置，留空保持不变）`
       : "输入 Mossland API Key";
     if (clearKeyBtn) {
       clearKeyBtn.disabled = !snapshot.mossland.hasKey;
+    }
+
+    minimaxVoiceIdInput.value = snapshot.minimax.voiceId;
+    minimaxModelSelect.value = snapshot.minimax.model;
+    minimaxFormatSelect.value = snapshot.minimax.format;
+    if (minimaxRegionSelect) {
+      minimaxRegionSelect.value = snapshot.minimax.region;
+    }
+    minimaxHasKey = snapshot.minimax.hasKey;
+    minimaxKeyInput.value = "";
+    minimaxKeyInput.placeholder = snapshot.minimax.hasKey
+      ? `${snapshot.minimax.maskedKey}（已配置，留空保持不变）`
+      : "输入 MiniMax API Key";
+    if (minimaxClearKeyBtn) {
+      minimaxClearKeyBtn.disabled = !snapshot.minimax.hasKey;
     }
   };
 
@@ -66,12 +116,23 @@ export function bindTtsSettings(
     chatModeSelect.disabled = locked;
     workModeSelect.disabled = locked;
     codeModeSelect.disabled = locked;
+    engineSelect.disabled = locked;
     keyInput.disabled = locked;
     voiceIdInput.disabled = locked;
     modelInput.disabled = locked;
     formatSelect.disabled = locked;
-    if (clearKeyBtn && locked) {
-      clearKeyBtn.disabled = true;
+    minimaxKeyInput.disabled = locked;
+    minimaxVoiceIdInput.disabled = locked;
+    minimaxModelSelect.disabled = locked;
+    minimaxFormatSelect.disabled = locked;
+    if (minimaxRegionSelect) {
+      minimaxRegionSelect.disabled = locked;
+    }
+    if (clearKeyBtn) {
+      clearKeyBtn.disabled = locked || !mosslandHasKey;
+    }
+    if (minimaxClearKeyBtn) {
+      minimaxClearKeyBtn.disabled = locked || !minimaxHasKey;
     }
   };
 
@@ -118,10 +179,11 @@ export function bindTtsSettings(
     status.textContent = "正在保存语音合成设置…";
 
     const newKey = keyInput.value.trim();
+    const newMinimaxKey = minimaxKeyInput.value.trim();
     void api
       .saveTtsSettings({
         enabled: enabledInput.checked,
-        engine: "mossland",
+        engine: selectedEngine(),
         modes: {
           chat: chatModeSelect.value as TtsModeSetting,
           work: workModeSelect.value as TtsModeSetting,
@@ -132,6 +194,13 @@ export function bindTtsSettings(
           voiceId: voiceIdInput.value.trim(),
           model: modelInput.value.trim() || "moss-tts-1.5-flash",
           format: formatSelect.value as TtsAudioFormat,
+        },
+        minimax: {
+          ...(newMinimaxKey ? { apiKey: newMinimaxKey } : {}),
+          voiceId: minimaxVoiceIdInput.value.trim(),
+          model: (minimaxModelSelect.value || "speech-2.8-turbo") as TtsMinimaxModel,
+          format: "mp3",
+          region: selectedMinimaxRegion(),
         },
       })
       .then(
@@ -153,14 +222,15 @@ export function bindTtsSettings(
       });
   });
 
-  if (clearKeyBtn) {
-    clearKeyBtn.addEventListener("click", () => {
+  const bindClearKey = (button: HTMLButtonElement | null, engine: TtsEngineId): void => {
+    if (!button) return;
+    button.addEventListener("click", () => {
       if (!loaded || saving) return;
       saving = true;
       lock(true);
       status.textContent = "正在清除 API Key…";
       void api
-        .saveTtsSettings({ mossland: { clearKey: true } })
+        .saveTtsSettings(engine === "minimax" ? { minimax: { clearKey: true } } : { mossland: { clearKey: true } })
         .then(
           (res) => {
             if (!res.ok) {
@@ -179,7 +249,10 @@ export function bindTtsSettings(
           lock(false);
         });
     });
-  }
+  };
+
+  bindClearKey(clearKeyBtn, "mossland");
+  bindClearKey(minimaxClearKeyBtn, "minimax");
 
   previewBtn.addEventListener("click", () => {
     if (previewing) {
@@ -193,13 +266,27 @@ export function bindTtsSettings(
     previewBtn.textContent = "停止试听";
     status.textContent = "正在合成试听音频…";
 
+    const engine = selectedEngine();
+    const previewParams =
+      engine === "minimax"
+        ? {
+            engine,
+            generation,
+            voiceId: minimaxVoiceIdInput.value.trim() || undefined,
+            model: minimaxModelSelect.value || undefined,
+            format: (minimaxFormatSelect.value as TtsAudioFormat) || "mp3",
+            region: selectedMinimaxRegion(),
+          }
+        : {
+            engine,
+            generation,
+            voiceId: voiceIdInput.value.trim() || undefined,
+            model: modelInput.value.trim() || undefined,
+            format: formatSelect.value as TtsAudioFormat,
+          };
+
     void api
-      .previewTts({
-        generation,
-        voiceId: voiceIdInput.value.trim() || undefined,
-        model: modelInput.value.trim() || undefined,
-        format: formatSelect.value as TtsAudioFormat,
-      })
+      .previewTts(previewParams)
       .then(
         async (res) => {
           if (generation !== previewGeneration) return;
