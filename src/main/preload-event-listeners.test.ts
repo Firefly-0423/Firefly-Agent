@@ -87,6 +87,7 @@ const LISTENER_CASES: readonly ListenerCase[] = [
   { path: "settings.onSwitchSection", channel: IPC.SETTINGS_SWITCH_SECTION, firstPayload: "models", secondPayload: "channels", thirdPayload: "general" },
   { path: "settings.onChannelsInstallProgress", channel: IPC.CHANNELS_INSTALL_PROGRESS, firstPayload: { channel: "wechat", phase: "dl", pct: 40 }, secondPayload: { channel: "wechat", phase: "ok", pct: 100 }, thirdPayload: { channel: "qq", phase: "init", pct: 10 } },
   { path: "settings.onChannelsStatusChanged", channel: IPC.CHANNELS_STATUS_CHANGED, firstPayload: { wechat: "online" }, secondPayload: { wechat: "offline" }, thirdPayload: { qq: "online" } },
+  { path: "settings.onTtsSettingsChanged", channel: IPC.SETTINGS_TTS_CHANGED, firstPayload: { enabled: true }, secondPayload: { enabled: false }, thirdPayload: { enabled: true } },
   { path: "settings.onChannelsWechatQrcode", channel: IPC.CHANNELS_WECHAT_QRCODE, firstPayload: "data:image/png;base64,AAA", secondPayload: "data:image/png;base64,BBB", thirdPayload: "data:image/png;base64,CCC" },
   { path: "settings.onChannelsWechatLoginDone", channel: IPC.CHANNELS_WECHAT_LOGIN_DONE, firstPayload: { ok: true, botId: "b-1" }, secondPayload: { ok: false, error: "timeout" }, thirdPayload: { ok: true, botId: "b-2" } },
   { path: "settings.onPlanStateChanged", channel: IPC.PLAN_STATE_CHANGED, firstPayload: { conversationId: "c-1", state: "planning" }, secondPayload: { conversationId: "c-1", state: "ready" }, thirdPayload: { conversationId: "c-1", state: "done" } },
@@ -105,6 +106,7 @@ const LISTENER_CASES: readonly ListenerCase[] = [
   { path: "manualBrowserWorkspace.onToolsChanged", channel: MANUAL_BROWSER_WORKSPACE_IPC.toolsChanged, firstPayload: { kind: "downloads" }, secondPayload: { kind: "zoom" }, thirdPayload: { kind: "find" } },
   { path: "user.onProfileChanged", channel: IPC.USER_PROFILE_CHANGED, firstPayload: { name: "A" }, secondPayload: { name: "B" }, thirdPayload: { name: "C" } },
   { path: "user.onAvatarChanged", channel: IPC.USER_AVATAR_CHANGED, firstPayload: { leaked: true }, secondPayload: { leaked: true }, thirdPayload: { leaked: true }, expectDelivered: expectNoArgs },
+  { path: "chatTts.onEvent", channel: IPC.CHAT_TTS_EVENT, firstPayload: { type: "started", messageId: "m-1" }, secondPayload: { type: "ended", messageId: "m-1" }, thirdPayload: { type: "error", messageId: "m-2" } },
   { path: "chatStore.sidebarLayout.onChanged", channel: SIDEBAR_LAYOUT_IPC.changed, firstPayload: { leaked: true }, secondPayload: { leaked: true }, thirdPayload: { leaked: true }, expectDelivered: expectNoArgs },
   { path: "chatStore.onChanged", channel: IPC.CHATS_CHANGED, firstPayload: { leaked: true }, secondPayload: { leaked: true }, thirdPayload: { leaked: true }, expectDelivered: expectNoArgs },
   { path: "chatStore.onReactSwitchSession", channel: IPC.CHATS_REACT_SWITCH_SESSION, firstPayload: "s-1", secondPayload: "s-2", thirdPayload: "s-3" },
@@ -153,10 +155,10 @@ describe("preload event listeners, payload unwrapping, and unsubscribe isolation
     harness.removeListener.mockClear();
   });
 
-  it("covers all 38 exposed on* event listener subscriptions", () => {
+  it("covers all 40 exposed on* event listener subscriptions", () => {
     const listed = LISTENER_CASES.map((entry) => entry.path);
     expect(new Set(listed).size).toBe(listed.length);
-    expect(listed).toHaveLength(38);
+    expect(listed).toHaveLength(40);
     expect(listed.slice().sort()).toEqual(collectListenerPaths(harness.exposed));
   });
 
