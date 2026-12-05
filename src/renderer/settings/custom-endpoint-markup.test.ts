@@ -130,3 +130,13 @@ test("local endpoint exposes one-click Ollama and LM Studio presets without chan
   expect(document.querySelector('[data-local-preset="lmstudio"]')!.classList.contains("is-active")).toBe(true);
   expect(document.querySelector('[data-local-preset="ollama"]')!.classList.contains("is-active")).toBe(false);
 });
+
+// jsdom's own stylesheet hides [hidden] regardless of author rules, so a computed-style check cannot catch this;
+// Chromium lets the row's display: inline-flex win, which only a matching [hidden] rule prevents.
+test("the custom endpoint mode rows, including the local presets row, stay hidden in Chromium while marked hidden", () => {
+  const dom = new JSDOM(`<style>${readAsset("settings.css")}</style>`);
+  const rules = Array.from((dom.window.document.querySelector("style")!.sheet as CSSStyleSheet).cssRules) as CSSStyleRule[];
+  const hiddenRule = rules.find(rule => rule.selectorText === ".custom-endpoint-mode[hidden]");
+  expect(hiddenRule?.style.display).toBe("none");
+  expect(page.getElementById("local-llm-presets")?.classList.contains("custom-endpoint-mode")).toBe(true);
+});
