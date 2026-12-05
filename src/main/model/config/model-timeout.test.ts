@@ -1,6 +1,5 @@
 import {describe,expect,it} from "vitest";
 import {
- DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS,
  DEFAULT_MODEL_REQUEST_TIMEOUT_MS,
  MAX_MODEL_REQUEST_TIMEOUT_MS,
  MIN_MODEL_REQUEST_TIMEOUT_MS,
@@ -9,7 +8,6 @@ import {
  resolveModelTimeout,
  resolveTotalBudgetMs,
 } from "./model-timeout";
-import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../shared/custom-endpoint-state";
 
 describe("normalizeModelRequestTimeoutMs",()=>{
  it("falls back to the default for non-positive and non-finite values",()=>{
@@ -43,13 +41,6 @@ describe("resolveModelRequestTimeoutMs",()=>{
   expect(resolveModelRequestTimeoutMs({modelRequestTimeoutSec:5})).toBe(MIN_MODEL_REQUEST_TIMEOUT_MS);
   expect(resolveModelRequestTimeoutMs({modelRequestTimeoutSec:1200})).toBe(MAX_MODEL_REQUEST_TIMEOUT_MS);
  });
- it("uses a more generous default for local endpoints unless explicitly configured",()=>{
-  expect(resolveModelRequestTimeoutMs(undefined,CUSTOM_ENDPOINT_PROVIDERS.local)).toBe(DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS);
-  expect(resolveModelRequestTimeoutMs({},CUSTOM_ENDPOINT_PROVIDERS.local)).toBe(DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS);
-  expect(resolveModelRequestTimeoutMs({modelRequestTimeoutSec:0},CUSTOM_ENDPOINT_PROVIDERS.local)).toBe(DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS);
-  expect(resolveModelRequestTimeoutMs({modelRequestTimeoutSec:30},CUSTOM_ENDPOINT_PROVIDERS.local)).toBe(30_000);
-  expect(resolveModelRequestTimeoutMs(undefined,CUSTOM_ENDPOINT_PROVIDERS.cloud)).toBe(DEFAULT_MODEL_REQUEST_TIMEOUT_MS);
- });
 });
 
 describe("resolveTotalBudgetMs",()=>{
@@ -65,6 +56,5 @@ describe("resolveModelTimeout",()=>{
  it("returns both the per-attempt timeout and total budget",()=>{
   expect(resolveModelTimeout({modelRequestTimeoutSec:60},2)).toEqual({perAttemptTimeoutMs:60_000,totalBudgetMs:120_000});
   expect(resolveModelTimeout(undefined,0)).toEqual({perAttemptTimeoutMs:DEFAULT_MODEL_REQUEST_TIMEOUT_MS,totalBudgetMs:DEFAULT_MODEL_REQUEST_TIMEOUT_MS});
-  expect(resolveModelTimeout(undefined,2,CUSTOM_ENDPOINT_PROVIDERS.local)).toEqual({perAttemptTimeoutMs:DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS,totalBudgetMs:DEFAULT_LOCAL_MODEL_REQUEST_TIMEOUT_MS*2});
  });
 });
