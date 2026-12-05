@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://github.com/Firefly-0423/Firefly-Agent"><img src="https://img.shields.io/badge/GitHub-Firefly--Agent-24292f?style=flat&logo=github&logoColor=white" alt="GitHub 仓库" height="20"></a>
-    <a href="https://gitcode.com/hotaru_wu/Firefly-Agent"><img src="https://img.shields.io/badge/GitCode-Firefly--Agent-d94336?style=flat" alt="GitCode 仓库" height="20"></a>
+    <a href="https://gitcode.com/hotaru_wu/Firefly-Agent"><img src="https://img.shields.io/badge/GitCode-Firefly--Agent-d94336?style=flat&logo=gitcode&logoColor=white" alt="GitCode 仓库" height="20"></a>
   </p>
 
   <p>
@@ -39,6 +39,16 @@
 1. 到 [GitHub Releases](https://github.com/Firefly-0423/Firefly-Agent/releases/latest) 下载最新安装程序（Windows 10 / 11，64 位）。
 2. 安装并打开，进入设置页，添加至少一个模型档案，填入你自己的模型服务地址和密钥。
 3. 回到聊天页，和她打个招呼。
+
+从源码运行需要 Windows、Node.js 24+ 和 pnpm 12.10.1：
+
+```powershell
+pnpm install
+pnpm exec install-electron
+pnpm run dev
+```
+
+开发版的数据放在仓库的 `output/development-profile`，不会读写正式数据目录；构建、测试和打包见[开发说明](./docs/contributing/development.md)。
 
 更多用法见[用户指南](./docs/user-guide/index.md)；使用前请先读[免责声明](./legal/disclaimer.zh-CN.md)。
 
