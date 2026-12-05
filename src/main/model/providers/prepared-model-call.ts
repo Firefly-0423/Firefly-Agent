@@ -1,4 +1,4 @@
-import { getCustomEndpointMode } from "../../../shared/custom-endpoint-state";
+import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import {requestProviderIdentity} from "./request-provider-identity";
 import { createHash } from "node:crypto";
 import { Agent, type Dispatcher } from "undici";
@@ -42,15 +42,7 @@ export const MODEL_IDLE_DEFAULTS = Object.freeze({ headersMs: 120_000, bodyMs: 3
 /** Cold local model loads (Ollama / LM Studio / llama.cpp) can take >120s before sending headers. */
 export const LOCAL_MODEL_IDLE_DEFAULTS = Object.freeze({ headersMs: 300_000, bodyMs: 300_000 });
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
-export function isLocalModelEndpoint(config: Pick<VendorConfig, "provider" | "baseUrl">): boolean {
-  if (getCustomEndpointMode(config.provider) === "local") return true;
-  try {
-    return LOOPBACK_HOSTS.has(new URL(config.baseUrl.trim()).hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
+export { isLocalModelEndpoint };
 export function resolveModelIdleDefaults(config: Pick<VendorConfig, "provider" | "baseUrl">): Readonly<{ headersMs: number; bodyMs: number }> {
   return isLocalModelEndpoint(config) ? LOCAL_MODEL_IDLE_DEFAULTS : MODEL_IDLE_DEFAULTS;
 }

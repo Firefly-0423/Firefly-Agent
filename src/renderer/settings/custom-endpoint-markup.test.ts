@@ -109,3 +109,34 @@ test("vendor selection and cloud/local endpoint buttons update the displayed for
     expect(field<HTMLInputElement>("base-url").placeholder).toBe(mode === "local" ? "http://127.0.0.1:11434/v1" : "https://your-provider.example/v1");
   }
 });
+
+test("local endpoint exposes one-click Ollama and LM Studio presets without changing provider type", async () => {
+  await openSettings();
+  field("add-profile-btn").click();
+  document.querySelector<HTMLButtonElement>('[data-provider-tab="custom"]')!.click();
+  const presets = field("local-llm-presets");
+  expect(presets.hidden).toBe(true);
+
+  document.querySelector<HTMLButtonElement>('[data-custom-endpoint-mode="local"]')!.click();
+  expect(presets.hidden).toBe(false);
+
+  document.querySelector<HTMLButtonElement>('[data-local-preset="ollama"]')!.click();
+  expect(field<HTMLInputElement>("base-url").value).toBe("http://127.0.0.1:11434/v1");
+  expect(document.querySelector('[data-local-preset="ollama"]')!.classList.contains("is-active")).toBe(true);
+  expect(document.querySelector('[data-custom-endpoint-mode="local"]')!.classList.contains("is-active")).toBe(true);
+
+  document.querySelector<HTMLButtonElement>('[data-local-preset="lmstudio"]')!.click();
+  expect(field<HTMLInputElement>("base-url").value).toBe("http://127.0.0.1:1234/v1");
+  expect(document.querySelector('[data-local-preset="lmstudio"]')!.classList.contains("is-active")).toBe(true);
+  expect(document.querySelector('[data-local-preset="ollama"]')!.classList.contains("is-active")).toBe(false);
+});
+
+// jsdom's own stylesheet hides [hidden] regardless of author rules, so a computed-style check cannot catch this;
+// Chromium lets the row's display: inline-flex win, which only a matching [hidden] rule prevents.
+test("the custom endpoint mode rows, including the local presets row, stay hidden in Chromium while marked hidden", () => {
+  const dom = new JSDOM(`<style>${readAsset("settings.css")}</style>`);
+  const rules = Array.from((dom.window.document.querySelector("style")!.sheet as CSSStyleSheet).cssRules) as CSSStyleRule[];
+  const hiddenRule = rules.find(rule => rule.selectorText === ".custom-endpoint-mode[hidden]");
+  expect(hiddenRule?.style.display).toBe("none");
+  expect(page.getElementById("local-llm-presets")?.classList.contains("custom-endpoint-mode")).toBe(true);
+});

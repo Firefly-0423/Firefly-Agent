@@ -5,7 +5,8 @@ import { createModelPicker } from "./model-picker";
 import { createInputModalitiesPanel, type InputModalitiesPanel } from "./input-modalities";
 import { inputModalitiesSelect, inputModalitiesHint } from "./dom";
 import type { InputModality } from "../../../shared/input-modalities";
-import { baseUrlInput, modelInput, modelInputSuggestions, transportSelect, fetchModelsBtn, fetchModelsStatus, fetchModelsPicker, fetchModelsSearch, fetchModelsList, fetchModelsEmpty } from "./dom";
+import { baseUrlInput, modelInput, modelInputSuggestions, contextWindowInput, transportSelect, fetchModelsBtn, fetchModelsStatus, fetchModelsPicker, fetchModelsSearch, fetchModelsList, fetchModelsEmpty } from "./dom";
+import { applySuggestedContextWindow, suggestContextWindowForModel } from "./context-window-suggestion";
 import type { ModelPreset } from "../shared/types";
 import { t } from "../i18n";
 
@@ -22,6 +23,12 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
   });
   /** 最近一次“获取模型列表”给出的各型号输入模态；选中某个型号时记为厂商接口记录。 */
   const fetchedInputModalities = new Map<string, InputModality[] | undefined>();
+  const fetchedContextWindows = new Map<string, number | undefined>();
+  /** The endpoint the fetched context windows came from: a window only fits models served there. */
+  let fetchedEndpoint = "";
+  const currentEndpoint = (): string => `${apiState.activeProvider} ${baseUrlInput.value.trim()}`;
+  const fetchedContextWindow = (id: string): number | undefined =>
+    currentEndpoint() === fetchedEndpoint ? fetchedContextWindows.get(id) : undefined;
   let fetchModelsGeneration = 0;
   let closeFetchedModelPicker: () => void = () => {};
   function fillModelSuggestions(models: readonly { id: string; name?: string }[]): void {
@@ -37,6 +44,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
   function fillModelOptions(preset: ModelPreset, preferredModel?: string): void {
     ++fetchModelsGeneration;
     fetchedInputModalities.clear();
+    fetchedContextWindows.clear();
     closeFetchedModelPicker();
     if (fetchModelsStatus) {
       fetchModelsStatus.textContent = "";
@@ -54,6 +62,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
         modelInput.value = id;
         modelInput.dispatchEvent(new Event("input", { bubbles: true }));
         inputModalities.picked(id, fetchedInputModalities.get(id));
+        if (suggestContextWindowForModel(contextWindowInput, fetchedContextWindow(id))) updateProfileDraftState();
       })
       : undefined;
     closeFetchedModelPicker = () => modelPicker?.close();
@@ -64,6 +73,9 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       // 原生 datalist 选中（或手填成了列表里的 id）不会经过自定义选择器；
       // 只要这个 id 是刚拉取到的厂商模型，就按厂商返回的模态记录，避免图片能力被静默丢掉。
       if (fetchedInputModalities.has(typed)) inputModalities.picked(typed, fetchedInputModalities.get(typed));
+      if (suggestContextWindowForModel(contextWindowInput, fetchedContextWindow(typed))) {
+        updateProfileDraftState();
+      }
     });
     function fetchModelsErrorText(error: string): string {
       const status = /^HTTP_(\d+)$/.exec(error)?.[1];
@@ -86,6 +98,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       modelPicker?.close();
       fetchModelsBtn.disabled = true;
       const generation = fetchModelsGeneration;
+      const requestedEndpoint = currentEndpoint();
       try {
         const result = await settings.fetchModels?.({
           provider: apiState.activeProvider,
@@ -95,13 +108,24 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
         });
         // 等待期间切到了别的档案：结果属于上一个档案，丢掉，不要写进现在这个档案的候选里
         if (generation !== fetchModelsGeneration) return;
+        // The address changed while waiting: these models belong to the old endpoint.
+        if (currentEndpoint() !== requestedEndpoint) { show(""); return; }
         if (!result) { show(fetchModelsErrorText("NETWORK"), "is-error"); return; }
         if (!result.ok) { show(fetchModelsErrorText(result.error), "is-error"); return; }
         fetchedInputModalities.clear();
-        for (const model of result.models) fetchedInputModalities.set(model.id, model.inputModalities);
+        fetchedContextWindows.clear();
+        for (const model of result.models) {
+          fetchedInputModalities.set(model.id, model.inputModalities);
+          fetchedContextWindows.set(model.id, model.contextWindowTokens);
+        }
+        fetchedEndpoint = requestedEndpoint;
         fillModelSuggestions(result.models);
 
-        modelPicker?.open(result.models, modelInput.value.trim());
+        const currentModel = modelInput.value.trim();
+        if (currentModel && applySuggestedContextWindow(contextWindowInput, fetchedContextWindow(currentModel))) {
+          updateProfileDraftState();
+        }
+        modelPicker?.open(result.models, currentModel);
         show(t("settings.panel.api.field.model.fetch.done", { count: result.models.length }), "is-ok");
       } catch {
         if (generation === fetchModelsGeneration) show(fetchModelsErrorText("NETWORK"), "is-error");

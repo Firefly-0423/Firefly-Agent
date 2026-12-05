@@ -5,7 +5,7 @@ import type {
 import { authHeaderFor } from "./auth";
 import { resolveReasoningCapability } from "../../../shared/reasoning";
 import { applyReasoningPreference } from "./reasoning";
-import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
+import { resolveConnectionTestTimeoutMs, formatConnectionTestTimeoutError } from "./connection-test-timeout";
 import { resolveAutomaticToolChoicePolicy, resolveToolChoicePolicy } from "./tool-choice-policy";
 import { getVendorRuntimeSettings } from "./runtime-settings";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
@@ -159,7 +159,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
   }
   async testConnection(cfg: VendorConfig): Promise<TestConnectionResult> {
     const began = Date.now();
-    const timeoutMs = getTimeoutSettings().testTimeout;
+    const timeoutMs = resolveConnectionTestTimeoutMs(cfg);
     const cancellation = new AbortController();
     const alarm = setTimeout(() => cancellation.abort(), timeoutMs);
     try {
@@ -180,7 +180,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     } catch (failure) {
       const elapsed = Date.now() - began;
       if (cancellation.signal.aborted) {
-        return { ok: false, latency: elapsed, error: `连接超时（${Math.round(timeoutMs / 1000)}s），若本地模型正在冷启动加载可适当调大测试超时` };
+        return { ok: false, latency: elapsed, error: formatConnectionTestTimeoutError(timeoutMs, cfg) };
       }
       return { ok: false, latency: elapsed, error: formatConnectionTestError(failure) };
     } finally { clearTimeout(alarm); }
