@@ -92,6 +92,23 @@ describe("ChatTtsService", () => {
     });
   });
 
+  it("reads the reply the user sees when the session lookup resolves the formal transcript asynchronously", async () => {
+    const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({ audio: Buffer.from([0x49, 0x44, 0x33, 0x03]), format: req.format, mimeType: "audio/mpeg" }));
+    const projected = makeSession();
+    projected.messages = projected.messages.map((entry) => entry.id === "m-formal"
+      ? { ...entry, content: "Canonical answer", sSettlement: { ...entry.sSettlement!, originalText: "Canonical answer", state: "success" as const } }
+      : entry);
+    const service = new ChatTtsService({
+      getSettings: () => makeSettings(),
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: async () => projected,
+    });
+
+    await expect(service.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 1 })).resolves.toMatchObject({ ok: true });
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(synthesize.mock.calls[0][0].text).toBe("Canonical answer");
+  });
+
   it("rejects playMessage when master toggle is off or mode is off or message is not formal", async () => {
     const synthesize = vi.fn();
     const engine: TtsEngine = { id: "mossland", synthesize };
@@ -174,6 +191,7 @@ describe("ChatTtsService", () => {
     });
 
     const chatPromise = service.playMessage(101, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+    await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(1));
     const previewResult = await service.preview(202, { generation: 1 });
 
     expect(previewResult).toMatchObject({ ok: true, playbackId: "pb-2" });
@@ -186,6 +204,31 @@ describe("ChatTtsService", () => {
     resolveFirst({ audio: Buffer.from([0x49, 0x44, 0x33, 0x03]), format: "mp3", mimeType: "audio/mpeg" });
     const chatResult = await chatPromise;
     expect(chatResult).toMatchObject({ ok: false, code: "tts_cancelled", playbackId: "pb-1", generation: 1 });
+  });
+
+  it.each([
+    { name: "a newer preview", act: (service: ChatTtsService) => service.preview(202, { generation: 1 }), synthCalls: 1 },
+    { name: "a stop from the same window", act: (service: ChatTtsService) => service.stop(101), synthCalls: 0 },
+    { name: "the window closing", act: (service: ChatTtsService) => service.cancelOwner(101), synthCalls: 0 },
+  ])("drops a chat read whose session lookup is overtaken by $name", async ({ act, synthCalls }) => {
+    const events: Array<{ ownerId: number; event: TtsPlaybackEvent }> = [];
+    let releaseLookup!: () => void;
+    const lookup = new Promise<void>((resolve) => { releaseLookup = resolve; });
+    const synthesize = vi.fn(async () => ({ audio: Buffer.from([0x49, 0x44, 0x33, 0x03]), format: "mp3" as const, mimeType: "audio/mpeg" }));
+    const service = new ChatTtsService({
+      getSettings: () => makeSettings(),
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: async () => { await lookup; return makeSession(); },
+      notifyEvent: (ownerId, event) => events.push({ ownerId, event }),
+    });
+
+    const chatPromise = service.playMessage(101, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+    await act(service);
+    releaseLookup();
+
+    await expect(chatPromise).resolves.toMatchObject({ ok: false, code: "tts_cancelled" });
+    expect(synthesize).toHaveBeenCalledTimes(synthCalls);
+    expect(events).toStrictEqual([]);
   });
 
   it("propagates engine error codes without leaking secrets", async () => {
