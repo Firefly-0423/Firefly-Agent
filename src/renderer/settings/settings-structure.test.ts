@@ -13,12 +13,25 @@ const rule = (css: string, selector: string) => {
 };
 
 describe("settings navigation scrollbar", () => {
-  it("is thin with a transparent track and thumb until the pointer is over the list", () => {
-    expect(rule(system, ".settings-shell .settings-nav__list")).toMatch(/scrollbar-width: thin;\s*scrollbar-color: transparent transparent;/);
-    expect(rule(system, ".settings-shell .settings-nav__list:is(:hover, :focus-within)")).toContain("scrollbar-color: var(--rb-scroll-thumb) transparent;");
+  const nav = ".settings-shell .settings-nav__list";
+  it("is a self-drawn 4px line: no standard scrollbar properties (they would switch Chromium back to the native bar) and no arrow buttons", () => {
+    expect(rule(system, nav)).toMatch(/scrollbar-width: auto;\s*scrollbar-color: auto;/);
+    expect(rule(system, `${nav}::-webkit-scrollbar`)).toContain("width: 10px;");
+    expect(rule(system, `${nav}::-webkit-scrollbar-button`)).toMatch(/display: none;\s*width: 0;\s*height: 0;/);
+    const thumb = rule(system, `${nav}::-webkit-scrollbar-thumb`);
+    expect(thumb).toContain("border: 3px solid transparent;");
+    expect(thumb).toContain("border-radius: 999px;");
+    expect(thumb).toContain("background-color: transparent;");
+    expect(thumb).toContain("background-clip: padding-box;");
   });
 
-  it("does not bring back the always-visible webkit thumb or its arrow buttons", () => {
+  it("shows the line only while the pointer or keyboard focus is in the list, using the theme tokens", () => {
+    const shown = rule(system, `${nav}:is(:hover, :focus-within)::-webkit-scrollbar-thumb`);
+    expect(shown).toContain("background-color: var(--rb-scroll-thumb);");
+    expect(rule(system, `${nav}:is(:hover, :focus-within)::-webkit-scrollbar-thumb:hover`)).toContain("var(--rb-scroll-thumb-hover)");
+  });
+
+  it("does not bring back the always-visible webkit thumb from the layout sheet", () => {
     expect(layout).not.toMatch(/settings-nav__list::-webkit-scrollbar-thumb/);
   });
 });
