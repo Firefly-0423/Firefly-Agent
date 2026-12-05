@@ -7,7 +7,7 @@ const locations = vi.hoisted(() => ({ root: "", home: "" }));
 vi.mock("os", async () => ({ ...await vi.importActual<typeof import("os")>("os"), homedir: () => locations.home }));
 vi.mock("electron", () => ({ app: { getAppPath: () => locations.root } }));
 const originalCwd = process.cwd();
-const required = ["tokenizer.json", "config.json", "onnx/model_quantized.onnx"];
+const required = ["tokenizer.json", "config.json", "sentencepiece.bpe.model", "onnx/model_quantized.onnx"];
 beforeEach(() => {
   locations.root = mkdtempSync(join(tmpdir(), "ff-model-locations-"));
   locations.home = join(locations.root, "home");
@@ -70,7 +70,7 @@ it("reports incomplete canonical installs without masking them with a complete c
   const model = await api(), detail = model.getModelInstallStatusDetail("embedding", "bgem3");
   expect(detail).toMatchObject({ installed: false, source: null, matchedAt: null, existingProjectDir: project() });
   expect(detail.requiredFiles).toEqual(required);
-  expect(detail.missingFiles).toEqual(["config.json", "onnx/model_quantized.onnx"]);
+  expect(detail.missingFiles).toEqual(["config.json", "sentencepiece.bpe.model", "onnx/model_quantized.onnx"]);
   expect(detail.missingFiles).not.toContain("tokenizer.json");
   expect(model.getModelInstallStatus().embedding.bgem3).toBe(false);
 });
@@ -112,4 +112,16 @@ it("prioritizes userData/models after FIREFLY_MODELS_DIR and ahead of cwd, execP
     source: "project",
     matchedAt: join(userDataModels, "Xenova", "bge-m3"),
   });
+});
+it("does not report a model as installed while sentencepiece.bpe.model, which the loader verifies, is missing", async () => {
+  install(project(), required.filter((file) => file !== "sentencepiece.bpe.model"));
+  expect((await api()).getProjectModelBaseDir("embedding", "bgem3")).toBeNull();
+});
+it("lets a worker thread without a StorageContext find the models root the main thread passed it", async () => {
+  const downloaded = join(locations.root, "user-data", "models");
+  install(join(downloaded, "Xenova", "bge-m3"));
+  const model = await api();
+  expect(model.getProjectModelBaseDir("embedding", "bgem3")).toBeNull();
+  model.adoptModelsRootInWorker(downloaded);
+  expect(model.getProjectModelBaseDir("embedding", "bgem3")).toBe(downloaded);
 });

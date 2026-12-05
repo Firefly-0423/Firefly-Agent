@@ -24,7 +24,8 @@ export interface ModelInstallStatus {
 }
 
 // 这几个文件齐全才算安装完成
-const REQUIRED_FILES = ["tokenizer.json", "config.json", "onnx/model_quantized.onnx"];
+// sentencepiece.bpe.model is read by the pinned-hash check in embedding.ts and reranker.ts before loading.
+const REQUIRED_FILES = ["tokenizer.json", "config.json", "sentencepiece.bpe.model", "onnx/model_quantized.onnx"];
 
 // 各模型在不同根目录下的子路径。注意两类根目录的约定不同：
 //  - 项目 models/ 采用 transformers.js 自己拼接的 Xenova 布局，
@@ -57,7 +58,14 @@ function probeCandidates(modelId: string, baseDir: string, subPathsLookup: SubPa
 /** 用户数据目录下的 models（应用内下载的模型存放在这里，重装/更新不丢失）。 */
 export function getUserDataModelsDir(): string | undefined {
   const dataRoot = installedStorageContext()?.dataRoot;
-  return dataRoot ? path.join(dataRoot, "models") : undefined;
+  return dataRoot ? path.join(dataRoot, "models") : workerModelsRoot;
+}
+
+let workerModelsRoot: string | undefined;
+
+/** A worker thread has no StorageContext: the main thread passes it the models root it resolved, so both find the same model. */
+export function adoptModelsRootInWorker(modelsRoot: string | undefined): void {
+  workerModelsRoot = modelsRoot;
 }
 
 /**
