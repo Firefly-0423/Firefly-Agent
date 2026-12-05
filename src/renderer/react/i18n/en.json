@@ -200,8 +200,17 @@
   "chatPage": {
     "defaultWorkspaceName": "Project folder",
     "dropNoFiles": "No files were recognized to attach.",
-    "emptyGreeting": "What can I help with?",
-    "emptyGreetingTask": "What are we building?",
+    "greeting": {
+      "morning": { "chat": "Good morning. What can I help with?", "task": "Good morning. What are we building?" },
+      "afternoon": { "chat": "Good afternoon. What can I help with?", "task": "Good afternoon. What are we building?" },
+      "evening": { "chat": "Good evening. What can I help with?", "task": "Good evening. What are we building?" }
+    },
+    "suggestionsLabel": "Fill the composer with a starting point",
+    "suggestions": {
+      "chat": { "a": "Talk with me about my day", "b": "Help me decide what to cook tonight", "c": "Tell me a light little story" },
+      "work": { "a": "Organise the notes in this folder", "b": "Draft my study plan for this week", "c": "Summarise the key points of a document" },
+      "code": { "a": "Read this project and explain its structure", "b": "Find a failing test and fix it", "c": "Write a commit message for my latest changes" }
+    },
     "emptyHint": {
       "chat": "Chat about anything, or ask me to look something up or write something.",
       "code": "Pick a project folder and tell me what to change.",

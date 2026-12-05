@@ -1,0 +1,23 @@
+/* Suggestions under the empty page's greeting: quiet pills that fill the composer. No box behind them, no illustration. */
+.ff-empty-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ff-empty-suggestions__item {
+  padding: 7px 14px;
+  border: 1px solid var(--ff-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ff-text-secondary);
+  font: 400 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.ff-empty-suggestions__item:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-empty-suggestions__item:focus-visible { outline: 2px solid rgba(var(--ff-accent-rgb), 0.45); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .ff-empty-suggestions__item { transition: none; } }

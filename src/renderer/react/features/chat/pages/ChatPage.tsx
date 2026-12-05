@@ -11,6 +11,7 @@ import { useBrowserWorkspaceActivation } from "../workspace/useBrowserWorkspaceA
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
 import { ComposerSlot } from "../components/ComposerSlot";
 import { FloatingComposer } from "../components/FloatingComposer";
+import { EmptyGreeting } from "../components/EmptyGreeting";
 import { usePresence } from "../components/use-presence";
 import { buildStepProgressSummary } from "../components/step-progress";
 import { CodeGitPanel } from "../components/CodeGitPanel";
@@ -1620,10 +1621,11 @@ export function ChatPage() {
           onStop={(id) => void window.plugins?.stopV2Borrowing?.({ id })}
         />
         <ContextCompressionNotice visible={isCompressingContext} />
-        {!hasMessages && <div className="ff-workspace-greeting">
-          <h2 className="ff-workspace-greeting__title">{t(mode === "chat" ? "chatPage.emptyGreeting" : "chatPage.emptyGreetingTask")}</h2>
-          <p className="ff-workspace-greeting__hint">{t(`chatPage.emptyHint.${mode}`)}</p>
-        </div>}
+        {!hasMessages && <EmptyGreeting mode={mode} onPick={(text) => {
+          // Only fills the composer: the user reads it, edits it if they like, and sends it themselves.
+          setDrafts((current) => ({ ...current, [scopeKey]: text }));
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".ff-workspace-composer textarea")?.focus());
+        }} />}
         {mode === "chat" && (pendingTemporary || activeSession?.temporary === true) && (
           <p className="ff-temporary-chat-banner" role="status">
             <MessageSquareDashed size={14} strokeWidth={1.8} aria-hidden="true" />
