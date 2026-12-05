@@ -11,8 +11,20 @@ interface AppProvidersProps {
 
 /** antd draws its own surfaces (inputs, popovers, menus), so it needs to know which theme is active. */
 const ANTD_TOKENS = {
-  "pearl-white": { colorPrimary: "#4d4e69", colorBgBase: "#f5f6f9", colorTextBase: "#3d3e55" },
-  "firefly-dark": { colorPrimary: "#10b981", colorBgBase: "#1f1f1f", colorTextBase: "#e6e6e6" },
+  "pearl-white": { colorPrimary: "#2d7a5f", colorBgBase: "#f5f6f9", colorTextBase: "#3d3e55", colorBgContainer: "#fafbfc", colorBorder: "#cfd2dc", colorError: "#b42338" },
+  "firefly-dark": { colorPrimary: "#10b981", colorBgBase: "#202020", colorTextBase: "#e6e6e6", colorBgContainer: "#1b1b1b", colorBorder: "rgba(255, 255, 255, 0.14)", colorError: "#f28b82" },
+} as const;
+
+/** The same height ladder, radius and 13px text as the self-drawn controls (ui/controls.css), so antd controls line up with them. */
+const ANTD_SHARED_TOKEN = {
+  borderRadius: 10,
+  borderRadiusSM: 8,
+  borderRadiusLG: 12,
+  controlHeightSM: 28,
+  controlHeight: 32,
+  controlHeightLG: 36,
+  fontSize: 13,
+  fontFamily: "inherit",
 } as const;
 
 export function AppProviders({ children }: AppProvidersProps) {
@@ -24,7 +36,8 @@ export function AppProviders({ children }: AppProvidersProps) {
     <ConfigProvider
       theme={{
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-        token: { ...ANTD_TOKENS[uiTheme], borderRadius: 12, fontFamily: "inherit" },
+        token: { ...ANTD_TOKENS[uiTheme], ...ANTD_SHARED_TOKEN },
+        components: { Switch: { trackHeight: 24, trackMinWidth: 44, handleSize: 18 } },
       }}
     >
       <FeedbackProvider>{children}</FeedbackProvider>

@@ -3,8 +3,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 34px;
-  padding: 0 10px;
+  height: var(--ff-sidebar-head-h, 34px);
+  padding: 0 calc(var(--ff-sidebar-head-inset, 12px) - 2px);
   border: 0;
   border-radius: 10px;
   background: transparent;

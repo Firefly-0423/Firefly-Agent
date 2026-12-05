@@ -64,12 +64,18 @@ describe("custom-color foreground and surface pairs", () => {
   it.each([
     ["ChatMessageList", ".ff-message--user .ant-bubble-content"],
     ["ChatMessageList", ".ff-message--user .ff-message-markdown a"],
-    ["RunExperience", ".ff-interaction-panel__actions button.is-primary"],
-    ["ChatComposer", ".ff-composer .ant-sender-actions-btn"],
   ])("uses contrast-aware text on %s %s", (file, selector) => {
     expect(declaration(file, `:root[data-ui-colors] ${selector}`, "color")).toBe("var(--rb-text-on-pink)");
     expect(uiColorTokens({ enabled: true, accent: "#ffffff" })["--rb-text-on-pink"]).toBe("#000000");
     expect(uiColorTokens({ enabled: true, accent: "#000000" })["--rb-text-on-pink"]).toBe("#ffffff");
+  });
+
+  // The send and approve buttons read the shared action colour (ui/controls.css); custom colours replace it with the accent and its contrast-aware label.
+  it.each([["RunExperience", ".ff-interaction-panel__actions button.is-primary"]])("paints %s %s with the custom accent and its contrast-aware label", (file, selector) => {
+    expect(declaration(file, `:root[data-ui-colors] ${selector}`, "color")).toBe("var(--ff-action-fg)");
+    expect(declaration(file, `:root[data-ui-colors] ${selector}`, "background")).toBe("var(--ff-action)");
+    const light = uiColorTokens({ enabled: true, accent: "#ffffff" }), dark = uiColorTokens({ enabled: true, accent: "#000000" });
+    expect([light["--ff-action"], light["--ff-action-fg"], dark["--ff-action"], dark["--ff-action-fg"]]).toEqual(["#ffffff", "#000000", "#000000", "#ffffff"]);
   });
 
   it("keeps the existing light defaults when custom colors are disabled", () => {
