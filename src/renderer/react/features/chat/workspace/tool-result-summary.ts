@@ -14,8 +14,10 @@ export function toolResultSummary(tool: Pick<ToolExecutionRecord, "name" | "resu
     const parsed: unknown = JSON.parse(tool.result ?? "");
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
   } catch { /* Plain text is also a valid tool result. */ }
-  if (data.success === false || data.ok === false || data.error || data.errorCode
-    || (typeof data.exitCode === "number" && data.exitCode !== 0)) return summary("error");
+  // A tool that states success wins over a non-zero exit code: run_shell reports a search with no match as success with exitCode 1.
+  const statedSuccess = data.success === true || data.ok === true;
+  if (data.success === false || data.ok === false || (!statedSuccess && (data.error || data.errorCode
+    || (typeof data.exitCode === "number" && data.exitCode !== 0)))) return summary("error");
   switch (tool.name) {
     case "list_dir": {
       if (Array.isArray(data.entries)) return summary("listed", data.entries.length);

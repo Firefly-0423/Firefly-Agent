@@ -18,6 +18,7 @@ describe("toolResultSummary", () => {
     ["list_dir", '{"entries":12}', "completed", undefined],
     ["list_dir", '{"success":false,"entries":["a"]}', "error", undefined],
     ["run_command", '{"exitCode":2}', "error", undefined],
+    ["run_shell", '{"success":true,"noMatch":true,"exitCode":1,"stdout":""}', "command", undefined],
   ])("%s returns %s as a readable descriptor without result bytes", (name, result, kind, count) => {
     expect(toolResultSummary({ name, result, status: "success" })).toEqual({ key: `workspace.resultSummary.${kind}`, ...(count === undefined ? {} : { count }) });
   });
