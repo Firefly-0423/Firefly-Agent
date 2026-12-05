@@ -45,7 +45,7 @@ export function uiColorTokens(input: unknown, scheme: UiColorScheme = "light"): 
   const set = (keys: string[], value: string) => { for (const key of keys) out[key] = value; };
   set(["--ff-accent", "--ff-pill-border", "--rb-pink-400", "--rb-pink-500", "--rb-pink-600", "--rb-toggle-on", "--rb-slider-fill", "--rb-feedback-info", "--rb-weather-accent", "--ff-glow", "--ff-glow-soft"], accent);
   out["--ff-glow-rgb"] = rgb(accent).join(", ");
-  set(["--ff-bg-workspace", "--ff-surface", "--rb-bg-0", "--rb-bg-3", "--rb-bg-elevated", "--rb-card-bg", "--rb-input-bg", "--rb-feedback-surface"], bg);
+  set(["--ff-bg-workspace", "--ff-layer-main", "--ff-layer-raised", "--ff-layer-float", "--ff-surface", "--rb-bg-0", "--rb-bg-3", "--rb-bg-elevated", "--rb-card-bg", "--rb-input-bg", "--rb-feedback-surface"], bg);
   set(["--ff-bg-page", "--ff-layer-frame", "--ff-pill-bg", "--rb-bg-1", "--rb-pink-50"], surface);
   set(["--ff-layer-side"], mix(bg, fg, 0.02));
   set(["--ff-bg-hover", "--ff-bg-active", "--rb-bg-2", "--rb-pink-100", "--rb-hover-light", "--rb-active-light", "--rb-feedback-details-bg"], hover);

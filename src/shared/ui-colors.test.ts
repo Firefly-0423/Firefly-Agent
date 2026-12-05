@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { DEFAULT_UI_COLORS, normalizeUiColors, uiColorTokens } from "./ui-colors";
 it("keeps existing appearance until custom colors are explicitly enabled", () => {
   expect(normalizeUiColors(undefined)).toEqual(DEFAULT_UI_COLORS);
@@ -14,6 +16,15 @@ it("maps custom colors to shared legacy and React tokens", () => {
   expect(tokens["--ff-bg-workspace"]).toBe("#222222");
   expect(tokens["--rb-text-default"]).toBe("#eeeeee");
 });
+it("maps every surface layer the stylesheet defines, so no layer keeps its default colour under custom colours", () => {
+  const css = readFileSync(resolve(__dirname, "../renderer/react/styles/react-root.css"), "utf8");
+  const layers = [...new Set(css.match(/--ff-layer-[a-z]+(?=:)/g))].sort();
+  expect(layers).toStrictEqual(["--ff-layer-float", "--ff-layer-frame", "--ff-layer-line", "--ff-layer-main", "--ff-layer-raised", "--ff-layer-side"]);
+  const tokens = uiColorTokens({ enabled: true, accent: "#22c55e", background: "#1e1e1e", foreground: "#f0f0f0" });
+  expect(layers.filter((name) => !tokens[name])).toStrictEqual([]);
+  expect(tokens["--ff-layer-float"]).toBe("#1e1e1e");
+});
+
 it("derives the frame and list-sidebar layers from the custom colours so they stay a step apart from the main surface", () => {
   const tokens = uiColorTokens({ enabled: true, accent: "#123456", background: "#222222", foreground: "#eeeeee" });
   expect(tokens["--ff-layer-frame"]).toBe(tokens["--ff-bg-page"]);
