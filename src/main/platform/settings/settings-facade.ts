@@ -327,6 +327,7 @@ export function saveGeneralSettings(partial: Partial<GeneralSettings>): GeneralS
 
 export {
   assertTtsSettingsReadable,
+  DEFAULT_MINIMAX_TTS_MODEL,
   DEFAULT_TTS_MODEL,
   getTtsSettingsSnapshot,
   loadTtsSettings,

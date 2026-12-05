@@ -59,6 +59,13 @@ describe("tts-settings", () => {
         hasKey: false,
         maskedKey: "",
       },
+      minimax: {
+        voiceId: "",
+        model: "speech-2.8-turbo",
+        format: "mp3",
+        hasKey: false,
+        maskedKey: "",
+      },
     });
   });
 
@@ -93,6 +100,13 @@ describe("tts-settings", () => {
         format: "wav",
         hasKey: true,
         maskedKey: "********",
+      },
+      minimax: {
+        voiceId: "",
+        model: "speech-2.8-turbo",
+        format: "mp3",
+        hasKey: false,
+        maskedKey: "",
       },
     });
   });
@@ -135,5 +149,35 @@ describe("tts-settings", () => {
     const reloaded = await loadFacade();
     expect(reloaded.loadGeneralSettings().asrMosslandKey).toBe("sk-asr-only");
     expect(reloaded.loadTtsSettings().mossland.apiKey).toBe("");
+  });
+
+  it("preserves both Mossland and MiniMax configs and encrypted keys independently when switching engines", async () => {
+    const facade = await loadFacade();
+    facade.saveTtsSettings({
+      engine: "mossland",
+      mossland: { apiKey: "sk-moss-1", voiceId: "moss-v1", model: "moss-tts-1.5-flash", format: "wav" },
+    });
+    facade.saveTtsSettings({
+      engine: "minimax",
+      minimax: { apiKey: "sk-mini-2", voiceId: "mini-v2", model: "speech-2.8-hd", format: "mp3" },
+    });
+    facade.saveTtsSettings({ engine: "mossland" });
+
+    const reloaded = await loadFacade();
+    const rawDisk = fs.readFileSync(path.join(state.directory, "tts-settings.json"), "utf8");
+    expect(rawDisk).not.toContain("sk-moss-1");
+    expect(rawDisk).not.toContain("sk-mini-2");
+
+    expect(reloaded.loadTtsSettings()).toMatchObject({
+      engine: "mossland",
+      mossland: { apiKey: "sk-moss-1", voiceId: "moss-v1", model: "moss-tts-1.5-flash", format: "wav" },
+      minimax: { apiKey: "sk-mini-2", voiceId: "mini-v2", model: "speech-2.8-hd", format: "mp3" },
+    });
+
+    reloaded.saveTtsSettings({ minimax: { clearKey: true } });
+    expect(reloaded.getTtsSettingsSnapshot()).toMatchObject({
+      mossland: { hasKey: true, maskedKey: "********", voiceId: "moss-v1" },
+      minimax: { hasKey: false, maskedKey: "", voiceId: "mini-v2", model: "speech-2.8-hd" },
+    });
   });
 });

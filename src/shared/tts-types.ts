@@ -1,8 +1,10 @@
-export type TtsEngineId = "mossland";
+export type TtsEngineId = "mossland" | "minimax";
 
 export type TtsModeSetting = "off" | "manual";
 
 export type TtsAudioFormat = "mp3" | "wav";
+
+export type TtsMinimaxModel = "speech-2.8-turbo" | "speech-2.8-hd";
 
 export type TtsErrorCode =
   | "tts_disabled"
@@ -26,6 +28,12 @@ export interface TtsMosslandSettings {
   format: TtsAudioFormat;
 }
 
+export interface TtsMinimaxSettings {
+  voiceId: string;
+  model: TtsMinimaxModel;
+  format: "mp3";
+}
+
 export interface TtsModesConfig {
   chat: TtsModeSetting;
   work: TtsModeSetting;
@@ -40,6 +48,10 @@ export interface TtsSettingsSnapshot {
     hasKey: boolean;
     maskedKey: string;
   };
+  minimax: TtsMinimaxSettings & {
+    hasKey: boolean;
+    maskedKey: string;
+  };
 }
 
 export interface TtsSettingsUpdate {
@@ -47,6 +59,10 @@ export interface TtsSettingsUpdate {
   engine?: TtsEngineId;
   modes?: Partial<TtsModesConfig>;
   mossland?: Partial<TtsMosslandSettings> & {
+    apiKey?: string;
+    clearKey?: boolean;
+  };
+  minimax?: Partial<TtsMinimaxSettings> & {
     apiKey?: string;
     clearKey?: boolean;
   };
@@ -61,6 +77,7 @@ export interface TtsPlayMessageRequest {
 }
 
 export interface TtsPreviewRequest {
+  engine?: TtsEngineId;
   text?: string;
   generation: number;
   voiceId?: string;
