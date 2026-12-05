@@ -35,6 +35,9 @@ it.each([
   expect(tokens["--ff-action-hover"]).not.toBe(tokens["--ff-action"]);
   expect(contrast(tokens["--ff-action-hover"], tokens["--ff-action-fg"])).toBeGreaterThanOrEqual(base);
   expect(contrast(tokens["--ff-action-active"], tokens["--ff-action-fg"])).toBeGreaterThanOrEqual(base);
+  // The shared Button reads the primary tokens; they must follow the same derived states.
+  expect([tokens["--ff-primary-bg"], tokens["--ff-primary-bg-hover"], tokens["--ff-primary-bg-active"]])
+    .toStrictEqual([tokens["--ff-action"], tokens["--ff-action-hover"], tokens["--ff-action-active"]]);
 });
 
 it("derives the frame and list-sidebar layers from the custom colours so they stay a step apart from the main surface", () => {
