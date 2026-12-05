@@ -286,4 +286,26 @@ describe("loopback /api/show context window probe", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl.mock.calls[0][0]).toBe("https://api.example.com/v1/models");
   });
+
+  it("falls back to Ollama /api/tags when a loopback endpoint returns 404 on /v1/models, without affecting cloud 404", async () => {
+    const fetchLocal = vi.fn(async (url: string) => {
+      if (url === "http://127.0.0.1:11434/v1/models") return new Response("Not Found", { status: 404 });
+      if (url === "http://127.0.0.1:11434/api/tags") return json({ models: [{ name: "qwen3:8b" }] });
+      if (url === "http://127.0.0.1:11434/api/show") return new Response("Not Found", { status: 404 });
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const localResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" },
+      { fetchImpl: fetchLocal as unknown as typeof fetch },
+    );
+    expect(localResult).toEqual({ ok: true, models: [{ id: "qwen3:8b" }] });
+
+    const fetchCloud = vi.fn(async () => new Response("Not Found", { status: 404 }));
+    const cloudResult = await fetchVendorModels(
+      { provider: CUSTOM_ENDPOINT_PROVIDERS.cloud, baseUrl: "https://api.example.com/v1", apiKey: "sk-cloud" },
+      { fetchImpl: fetchCloud as unknown as typeof fetch },
+    );
+    expect(cloudResult).toEqual({ ok: false, error: "HTTP_404" });
+    expect(fetchCloud).toHaveBeenCalledTimes(1);
+  });
 });

@@ -171,7 +171,14 @@ export async function fetchVendorModels(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   try {
-    const response = await (options.fetchImpl ?? fetch)(resolveModelsUrl(baseUrl, transport), { method: "GET", headers, signal: controller.signal });
+    const modelsUrl = resolveModelsUrl(baseUrl, transport);
+    let response = await (options.fetchImpl ?? fetch)(modelsUrl, { method: "GET", headers, signal: controller.signal });
+    if (!response.ok && response.status === 404 && isLoopbackBaseUrl(baseUrl)) {
+      const tagsUrl = `${new URL(baseUrl).origin}/api/tags`;
+      if (modelsUrl !== tagsUrl) {
+        response = await (options.fetchImpl ?? fetch)(tagsUrl, { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal });
+      }
+    }
     if (!response.ok) return { ok: false, error: `HTTP_${response.status}` };
     let body: unknown;
     try {

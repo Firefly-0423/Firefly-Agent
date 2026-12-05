@@ -3,7 +3,7 @@ import { applyProviderEditorLayout } from "./provider-editor";
 import { resolveApiEndpoint, type ApiTransport } from "../../../shared/api-endpoint";
 import { CUSTOM_ENDPOINT_PROVIDERS, getCustomEndpointMode, getCustomEndpointPresentation, validateCustomEndpointConfig } from "../custom-endpoint-state";
 import { apiState } from "./state";
-import { apiForm, presetCards, presetWebsiteLink, displayNameInput, baseUrlInput, baseUrlResetBtn, modelInput, contextWindowInput, apiKeyInput, apiKeyLabel, apiKeyHint, transportSelect, transportHint, endpointPreview, customEndpointControls, customEndpointOverrides, customEndpointSummary, workFlowAdaptBtn, apiNoteText } from "./dom";
+import { apiForm, presetCards, presetWebsiteLink, displayNameInput, baseUrlInput, baseUrlResetBtn, modelInput, contextWindowInput, apiKeyInput, apiKeyLabel, apiKeyHint, transportSelect, transportHint, endpointPreview, customEndpointControls, localLlmPresets, customEndpointOverrides, customEndpointSummary, workFlowAdaptBtn, apiNoteText } from "./dom";
 import { resetSuggestedContextWindow } from "./context-window-suggestion";
 import type { ModelPreset } from "../shared/types";
 import { selectButtons } from "../shared/option-group";
@@ -11,6 +11,11 @@ import { MODEL_PRESETS, sortPresetsForDisplay } from "./presets";
 import { showHtmlModal } from "../shared/modal";
 import { setSaveStatus } from "../shared/save-status";
 import { t } from "../i18n";
+
+const LOCAL_ENDPOINT_PRESETS: Record<string, { baseUrl: string; transport: ApiTransport }> = {
+  ollama: { baseUrl: "http://127.0.0.1:11434/v1", transport: "openai" },
+  lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", transport: "openai" },
+};
 
 export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset, preferredModel?: string) => void; updateProfileDraftState: () => void }) {
   const { fillModelOptions, updateProfileDraftState } = hooks;
@@ -118,8 +123,17 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
       baseUrlResetBtn.title = t("settings.customEndpoint.baseUrlResetTitle");
       apiNoteText.textContent = t("settings.customEndpoint.note");
       contextWindowInput.placeholder = mode === "local" ? "32768" : "1000000";
+      if (localLlmPresets) {
+        localLlmPresets.hidden = mode !== "local";
+        const currentUrl = baseUrlInput.value.trim().replace(/\/+$/, "");
+        selectButtons(localLlmPresets, "[data-local-preset]", button => {
+          const preset = LOCAL_ENDPOINT_PRESETS[button.dataset.localPreset ?? ""];
+          return Boolean(preset && preset.baseUrl === currentUrl);
+        });
+      }
       return;
     }
+    if (localLlmPresets) localLlmPresets.hidden = true;
     contextWindowInput.placeholder = "1000000";
     apiKeyLabel.textContent = "API Key";
     apiKeyHint.textContent = t("settings.api.keyHint.default");
@@ -251,7 +265,30 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     setSaveStatus(t("settings.status.dirty"));
     updateProfileDraftState();
   }
-  baseUrlInput.addEventListener("input", updateEndpointPreview);
+  function syncLocalPresetSelection(): void {
+    if (!localLlmPresets) return;
+    const currentUrl = baseUrlInput.value.trim().replace(/\/+$/, "");
+    selectButtons(localLlmPresets, "[data-local-preset]", button => {
+      const preset = LOCAL_ENDPOINT_PRESETS[button.dataset.localPreset ?? ""];
+      return Boolean(preset && preset.baseUrl === currentUrl);
+    });
+  }
+
+  localLlmPresets?.addEventListener("click", (event) => {
+    const choice = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-local-preset]");
+    const preset = choice?.dataset.localPreset ? LOCAL_ENDPOINT_PRESETS[choice.dataset.localPreset] : undefined;
+    if (!preset) return;
+    baseUrlInput.value = preset.baseUrl;
+    transportSelect.value = preset.transport;
+    updateEndpointPreview();
+    syncLocalPresetSelection();
+    updateProfileDraftState();
+  });
+
+  baseUrlInput.addEventListener("input", () => {
+    updateEndpointPreview();
+    syncLocalPresetSelection();
+  });
   transportSelect.addEventListener("change", changeTransport);
 
 

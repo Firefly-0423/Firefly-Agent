@@ -109,3 +109,24 @@ test("vendor selection and cloud/local endpoint buttons update the displayed for
     expect(field<HTMLInputElement>("base-url").placeholder).toBe(mode === "local" ? "http://127.0.0.1:11434/v1" : "https://your-provider.example/v1");
   }
 });
+
+test("local endpoint exposes one-click Ollama and LM Studio presets without changing provider type", async () => {
+  await openSettings();
+  field("add-profile-btn").click();
+  document.querySelector<HTMLButtonElement>('[data-provider-tab="custom"]')!.click();
+  const presets = field("local-llm-presets");
+  expect(presets.hidden).toBe(true);
+
+  document.querySelector<HTMLButtonElement>('[data-custom-endpoint-mode="local"]')!.click();
+  expect(presets.hidden).toBe(false);
+
+  document.querySelector<HTMLButtonElement>('[data-local-preset="ollama"]')!.click();
+  expect(field<HTMLInputElement>("base-url").value).toBe("http://127.0.0.1:11434/v1");
+  expect(document.querySelector('[data-local-preset="ollama"]')!.classList.contains("is-active")).toBe(true);
+  expect(document.querySelector('[data-custom-endpoint-mode="local"]')!.classList.contains("is-active")).toBe(true);
+
+  document.querySelector<HTMLButtonElement>('[data-local-preset="lmstudio"]')!.click();
+  expect(field<HTMLInputElement>("base-url").value).toBe("http://127.0.0.1:1234/v1");
+  expect(document.querySelector('[data-local-preset="lmstudio"]')!.classList.contains("is-active")).toBe(true);
+  expect(document.querySelector('[data-local-preset="ollama"]')!.classList.contains("is-active")).toBe(false);
+});
