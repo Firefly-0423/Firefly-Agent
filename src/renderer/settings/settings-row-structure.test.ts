@@ -47,3 +47,14 @@ describe.each(PAGES)("$panel 使用常规页的行结构", ({ panel: id, ids }) 
     expect(panel.contains(row)).toBe(true);
   });
 });
+
+describe("subagents-panel 使用常规页的页标题，行由路由面板按同一结构生成", () => {
+  const panel = page.getElementById("subagents-panel")!;
+  it("has a page title and subtitle, and a single host for the role rows that is not a card itself", () => {
+    expect(panel.querySelector(".panel-heading h1")?.textContent?.trim()).not.toBe("");
+    expect(panel.querySelector(".panel-heading p")?.textContent?.trim()).not.toBe("");
+    const host = panel.querySelector("#agent-routing-panel")!;
+    expect(host.classList.contains("settings-list")).toBe(false);
+    expect(panel.querySelectorAll(OLD_CARDS)).toHaveLength(0);
+  });
+});

@@ -171,7 +171,8 @@
       "saveUnavailable": "Role configuration save interface unavailable",
       "loadUnavailable": "Role configuration read interface unavailable",
       "saveFailed": "Saving failed: {{error}}",
-      "loadFailed": "Loading role configuration failed: {{error}}"
+      "loadFailed": "Loading role configuration failed: {{error}}",
+      "group": "Specialist sub-agents"
     },
     "providerUi": {
       "draftState": {

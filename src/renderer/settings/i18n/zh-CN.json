@@ -946,7 +946,8 @@
       "inheritedModel": "跟随默认模型 · {{model}}",
       "inherited": "跟随默认模型",
       "independentModel": "单独指定 · {{model}}",
-      "independent": "单独指定"
+      "independent": "单独指定",
+      "group": "专业子代理"
     },
     "subagents": {
       "title": "子代理",

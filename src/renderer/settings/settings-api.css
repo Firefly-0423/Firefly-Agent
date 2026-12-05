@@ -312,29 +312,14 @@
 #api-form #delete-profile-btn { margin-right: 0; }
 #api-form .provider-editor__footer > .save-btn:not(#delete-profile-btn) { flex: none; }
 
-/* 子代理页：并列双列卡片，每张卡片带角色头像（没有立绘的角色用首字占位）；窄窗口退回单列。 */
-#subagents-panel #agent-routing-panel {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-#subagents-panel #agent-routing-panel > p { grid-column: 1 / -1; margin: 0; color: var(--rb-text-muted); font-size: var(--ff-fs-ui); line-height: 1.6; }
-#subagents-panel .agent-routing-row {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  grid-template-areas: "avatar identity" "avatar select" "source source";
-  gap: 8px 12px;
-  align-items: center;
-  min-width: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--api-card-line);
-  border-radius: var(--api-card-radius);
-  background: var(--api-card-fill);
-  font-size: var(--ff-fs-caption);
-}
+/* 子代理页：沿用常规页的 .settings-list > .setting-row，每个角色一行：左边头像、名字、简介和状态，右边模型下拉；
+ * 「配置来源」折叠在行内、占整行宽度。没有立绘的角色用首字占位。 */
+#subagents-panel #agent-routing-panel > p { margin: 0 0 12px; color: var(--rb-text-muted); font-size: var(--ff-fs-ui); line-height: 1.6; }
+#subagents-panel .agent-routing-row { flex-wrap: wrap; align-items: center; gap: 10px 24px; }
+#subagents-panel .agent-routing-who { display: flex; flex: 1 1 280px; align-items: center; gap: 12px; min-width: 0; }
 #subagents-panel .agent-routing-avatar {
-  grid-area: avatar;
   display: grid;
+  flex: none;
   place-items: center;
   width: 40px;
   height: 40px;
@@ -345,14 +330,13 @@
   font-size: var(--ff-fs-title);
 }
 #subagents-panel .agent-routing-avatar img { width: 100%; height: 100%; object-fit: cover; }
-#subagents-panel .agent-routing-identity { grid-area: identity; min-width: 0; }
+#subagents-panel .agent-routing-identity { min-width: 0; }
 #subagents-panel .agent-routing-identity strong { overflow-wrap: anywhere; }
 #subagents-panel .agent-routing-intro { display: block; margin-top: 2px; color: var(--rb-text-muted); font-size: var(--ff-fs-caption); line-height: 1.5; }
-#subagents-panel .agent-routing-row > select { grid-area: select; }
-#subagents-panel .agent-routing-source { grid-area: source; }
-@media (max-width: 760px) {
-  #subagents-panel #agent-routing-panel { grid-template-columns: minmax(0, 1fr); }
-}
+/* 浅色主题的 .setting-row span 会把行内所有文字压成说明色，拒绝执行的状态仍要保持警示色 */
+#subagents-panel .agent-routing-identity [data-routing-state="error"] { color: var(--ff-win-close-hover); }
+#subagents-panel .agent-routing-row > select { flex: 0 0 240px; width: 240px; max-width: 100%; }
+#subagents-panel .agent-routing-source { flex: 1 1 100%; }
 
 @media (max-width: 760px) {
   #api-form .provider-editor { padding: 14px; }
