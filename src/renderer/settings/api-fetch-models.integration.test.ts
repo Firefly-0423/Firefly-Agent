@@ -348,4 +348,33 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
     pickModel("qwen3:8b");
     expect(contextWindow.value).toBe("16384");
   });
+
+  it("does not fill a context window from a model list fetched for a different address", async () => {
+    let resolveFetch!: (value: unknown) => void;
+    const fetchModels = vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; }));
+    await mountSettingsPage({ settings: { fetchModels } });
+    byId<HTMLButtonElement>("add-profile-btn").click();
+    byId<HTMLInputElement>("api-key").value = "sk-test";
+    const baseUrl = byId<HTMLInputElement>("base-url");
+    const model = byId<HTMLInputElement>("model-input");
+    const contextWindow = byId<HTMLInputElement>("context-window-input");
+    baseUrl.value = "http://127.0.0.1:11434/v1";
+    model.value = "qwen3:8b";
+
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+    baseUrl.value = "http://127.0.0.1:1234/v1";
+    resolveFetch({ ok: true, models: [{ id: "qwen3:8b", contextWindowTokens: 40_960 }] });
+    await flushMicrotasks();
+    expect(contextWindow.value).toBe("");
+
+    // A list fetched for the current address, then the address changes: picking from the old list fills nothing.
+    fetchModels.mockResolvedValueOnce({ ok: true, models: [{ id: "llama3.2:latest", contextWindowTokens: 131_072 }] });
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+    baseUrl.value = "http://127.0.0.1:11434/v1";
+    model.value = "llama3.2:latest";
+    model.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(contextWindow.value).toBe("");
+  });
 });
