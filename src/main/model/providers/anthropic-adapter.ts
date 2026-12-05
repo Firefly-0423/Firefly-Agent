@@ -5,7 +5,7 @@ import type {
 import { authHeaderFor } from "./auth";
 import { resolveReasoningCapability } from "../../../shared/reasoning";
 import { applyReasoningPreference } from "./reasoning";
-import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
+import { resolveConnectionTestTimeoutMs, formatConnectionTestTimeoutError } from "./connection-test-timeout";
 import { resolveAutomaticToolChoicePolicy, resolveToolChoicePolicy } from "./tool-choice-policy";
 import { getVendorRuntimeSettings } from "./runtime-settings";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
@@ -225,8 +225,9 @@ export class AnthropicAdapter implements ChatVendorAdapter {
   }
   async testConnection(cfg: VendorConfig): Promise<TestConnectionResult> {
     const began = Date.now();
+    const timeoutMs = resolveConnectionTestTimeoutMs(cfg);
     const cancellation = new AbortController();
-    const alarm = setTimeout(() => cancellation.abort(), getTimeoutSettings().testTimeout);
+    const alarm = setTimeout(() => cancellation.abort(), timeoutMs);
     try {
       const probe: ChatRequest = { model: cfg.model, messages: [{ role: "user", content: "ping，请只回复两个字符：ok" }], stream: false };
       const outgoing = this.buildRequest(probe, cfg);
@@ -240,7 +241,11 @@ export class AnthropicAdapter implements ChatVendorAdapter {
       const parsed = this.parseResponse(decoded);
       return { ok: true, latency: elapsed, sample: parsed.text.slice(0, 80) || "(空回复)" };
     } catch (failure) {
-      return { ok: false, latency: Date.now() - began, error: failure instanceof Error ? failure.message : String(failure) };
+      const elapsed = Date.now() - began;
+      if (cancellation.signal.aborted) {
+        return { ok: false, latency: elapsed, error: formatConnectionTestTimeoutError(timeoutMs, cfg) };
+      }
+      return { ok: false, latency: elapsed, error: failure instanceof Error ? failure.message : String(failure) };
     } finally { clearTimeout(alarm); }
   }
 }
