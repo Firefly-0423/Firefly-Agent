@@ -1,10 +1,19 @@
 import WebSocket, { type RawData } from "ws";
-import type { TtsErrorCode, TtsMinimaxModel } from "../../../../shared/tts-types";
+import type { TtsErrorCode, TtsMinimaxModel, TtsMinimaxRegion } from "../../../../shared/tts-types";
 import { resolveTimeoutPolicy } from "../../../base/runtime-policy";
 import { TtsEngineError, type TtsEngine, type TtsSynthesisRequest, type TtsSynthesisResult } from "./tts-engine";
 
 export const DEFAULT_MINIMAX_TTS_MODEL: TtsMinimaxModel = "speech-2.8-turbo";
-export const MINIMAX_TTS_WS_URL = "wss://api.minimax.io/ws/v1/t2a_v2";
+export const DEFAULT_MINIMAX_TTS_REGION: TtsMinimaxRegion = "cn";
+export const MINIMAX_TTS_WS_URLS: Readonly<Record<TtsMinimaxRegion, string>> = {
+  cn: "wss://api.minimaxi.com/ws/v1/t2a_v2",
+  global: "wss://api.minimax.io/ws/v1/t2a_v2",
+};
+export const MINIMAX_TTS_WS_URL = MINIMAX_TTS_WS_URLS[DEFAULT_MINIMAX_TTS_REGION];
+
+export function resolveMinimaxWsUrl(region?: TtsMinimaxRegion | string): string {
+  return region === "global" ? MINIMAX_TTS_WS_URLS.global : MINIMAX_TTS_WS_URLS.cn;
+}
 
 const ALLOWED_MINIMAX_MODELS: ReadonlySet<string> = new Set<TtsMinimaxModel>([
   "speech-2.8-turbo",
@@ -88,12 +97,12 @@ function rawDataToBuffer(data: RawData): Buffer {
 
 export class MinimaxTtsEngine implements TtsEngine {
   readonly id = "minimax" as const;
-  private readonly wsUrl: string;
+  private readonly wsUrl?: string;
   private readonly createWebSocket: (url: string, headers: Record<string, string>) => MinimaxWebSocketLike;
   private readonly defaultTimeoutMs: number;
 
   constructor(private readonly options: MinimaxTtsEngineOptions) {
-    this.wsUrl = options.wsUrl ?? MINIMAX_TTS_WS_URL;
+    this.wsUrl = options.wsUrl;
     this.createWebSocket =
       options.createWebSocket ??
       ((url, headers) => new WebSocket(url, { headers }));
@@ -133,7 +142,8 @@ export class MinimaxTtsEngine implements TtsEngine {
       let taskContinueSent = false;
       const chunks: Buffer[] = [];
 
-      const ws = this.createWebSocket(this.wsUrl, {
+      const wsUrl = this.wsUrl ?? resolveMinimaxWsUrl(request.region);
+      const ws = this.createWebSocket(wsUrl, {
         Authorization: `Bearer ${apiKey}`,
       });
 

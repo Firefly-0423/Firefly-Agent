@@ -21,6 +21,7 @@ function makeSettings(overrides?: Partial<TtsSettings>): TtsSettings {
       voiceId: "mini-voice-1",
       model: "speech-2.8-turbo",
       format: "mp3",
+      region: "cn",
     },
     ...overrides,
   };
@@ -279,16 +280,18 @@ describe("ChatTtsService", () => {
         voiceId: "mini-voice-1",
         model: "speech-2.8-turbo",
         format: "mp3",
+        region: "cn",
       }),
     );
 
-    const previewResult = await service.preview(20, { generation: 2, engine: "minimax", model: "speech-2.8-hd" });
+    const previewResult = await service.preview(20, { generation: 2, engine: "minimax", model: "speech-2.8-hd", region: "global" });
     expect(previewResult).toMatchObject({ ok: true, playbackId: "pb-mini", generation: 2 });
     expect(minimaxSynthesize).toHaveBeenLastCalledWith(
       expect.objectContaining({
         voiceId: "mini-voice-1",
         model: "speech-2.8-hd",
         format: "mp3",
+        region: "global",
       }),
     );
     expect(mosslandSynthesize).not.toHaveBeenCalled();

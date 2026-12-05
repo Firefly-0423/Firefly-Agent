@@ -3,6 +3,7 @@ import type {
   TtsAudioFormat,
   TtsEngineId,
   TtsMinimaxModel,
+  TtsMinimaxRegion,
   TtsModeSetting,
   TtsSettingsSnapshot,
   TtsSettingsUpdate,
@@ -35,11 +36,13 @@ export interface TtsSettings {
     voiceId: string;
     model: TtsMinimaxModel;
     format: "mp3";
+    region: TtsMinimaxRegion;
   };
 }
 
 export const DEFAULT_TTS_MODEL = "moss-tts-1.5-flash";
 export const DEFAULT_MINIMAX_TTS_MODEL: TtsMinimaxModel = "speech-2.8-turbo";
+export const DEFAULT_MINIMAX_TTS_REGION: TtsMinimaxRegion = "cn";
 
 const FALLBACK_TTS_SETTINGS: TtsSettings = {
   enabled: false,
@@ -60,6 +63,7 @@ const FALLBACK_TTS_SETTINGS: TtsSettings = {
     voiceId: "",
     model: DEFAULT_MINIMAX_TTS_MODEL,
     format: "mp3",
+    region: DEFAULT_MINIMAX_TTS_REGION,
   },
 };
 
@@ -91,6 +95,10 @@ function asMinimaxModel(value: unknown): TtsMinimaxModel {
   return value === "speech-2.8-hd" ? "speech-2.8-hd" : DEFAULT_MINIMAX_TTS_MODEL;
 }
 
+function asMinimaxRegion(value: unknown): TtsMinimaxRegion {
+  return value === "global" || value === "cn" ? value : DEFAULT_MINIMAX_TTS_REGION;
+}
+
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -120,6 +128,7 @@ export function normalizeTtsSettings(input: unknown): TtsSettings {
       voiceId: asString(minimax.voiceId).trim(),
       model: asMinimaxModel(minimax.model),
       format: "mp3",
+      region: asMinimaxRegion(minimax.region),
     },
   };
 }
@@ -196,6 +205,7 @@ export function toTtsSettingsSnapshot(settings: TtsSettings): TtsSettingsSnapsho
       voiceId: settings.minimax.voiceId,
       model: settings.minimax.model,
       format: settings.minimax.format,
+      region: settings.minimax.region,
       hasKey: minimaxHasKey,
       maskedKey: minimaxHasKey ? "********" : "",
     },

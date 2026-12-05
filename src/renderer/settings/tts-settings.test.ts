@@ -23,6 +23,7 @@ function makeSnapshot(overrides?: Partial<TtsSettingsSnapshot>): TtsSettingsSnap
       voiceId: "mini-voice-1",
       model: "speech-2.8-turbo",
       format: "mp3",
+      region: "cn",
       hasKey: false,
       maskedKey: "",
     },
@@ -128,6 +129,7 @@ describe("bindTtsSettings", () => {
         voiceId: "mini-voice-1",
         model: "speech-2.8-turbo",
         format: "mp3",
+        region: "cn",
       },
     });
     controller.dispose();
@@ -258,6 +260,7 @@ describe("bindTtsSettings", () => {
           voiceId: "mini-voice-2",
           model: "speech-2.8-hd",
           format: "mp3",
+          region: "cn",
           hasKey: true,
           maskedKey: "********",
         },
@@ -316,6 +319,7 @@ describe("bindTtsSettings", () => {
         voiceId: "mini-voice-2",
         model: "speech-2.8-hd",
         format: "mp3",
+        region: "cn",
       },
     });
 
@@ -327,7 +331,79 @@ describe("bindTtsSettings", () => {
       voiceId: "mini-voice-2",
       model: "speech-2.8-hd",
       format: "mp3",
+      region: "cn",
     });
+
+    controller.dispose();
+  });
+
+  it("persists minimax region selection and preserves configured key when switching region", async () => {
+    const saveTtsSettings = vi.fn(async () => ({
+      ok: true as const,
+      settings: makeSnapshot({
+        engine: "minimax",
+        minimax: {
+          voiceId: "mini-voice-keep",
+          model: "speech-2.8-hd",
+          format: "mp3",
+          region: "global",
+          hasKey: true,
+          maskedKey: "********",
+        },
+      }),
+    }));
+
+    const controller = bindTtsSettings(document, {
+      getTtsSettings: async () => ({
+        ok: true,
+        settings: makeSnapshot({
+          engine: "minimax",
+          minimax: {
+            voiceId: "mini-voice-keep",
+            model: "speech-2.8-hd",
+            format: "mp3",
+            region: "cn",
+            hasKey: true,
+            maskedKey: "********",
+          },
+        }),
+      }),
+      saveTtsSettings,
+      previewTts: vi.fn(),
+      stopTtsPreview: vi.fn(async () => ({ ok: true })),
+    });
+
+    await vi.waitFor(() =>
+      expect((document.querySelector("#tts-settings-form [type='submit']") as HTMLButtonElement).disabled).toBe(false),
+    );
+
+    const form = document.querySelector<HTMLFormElement>("#tts-settings-form")!;
+    const regionSelect = form.elements.namedItem("ttsMinimaxRegion") as HTMLSelectElement;
+    const keyInput = form.elements.namedItem("ttsMinimaxKey") as HTMLInputElement;
+    const clearKeyBtn = form.querySelector<HTMLButtonElement>("#tts-minimax-clear-key-btn")!;
+
+    expect(regionSelect.value).toBe("cn");
+    expect([...regionSelect.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["cn", "中国大陆（minimaxi.com）"],
+      ["global", "国际（minimax.io）"],
+    ]);
+
+    regionSelect.value = "global";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    await vi.waitFor(() => expect(saveTtsSettings).toHaveBeenCalledTimes(1));
+    expect(saveTtsSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        minimax: {
+          voiceId: "mini-voice-keep",
+          model: "speech-2.8-hd",
+          format: "mp3",
+          region: "global",
+        },
+      }),
+    );
+    expect(keyInput.placeholder).toContain("********");
+    expect(clearKeyBtn.disabled).toBe(false);
 
     controller.dispose();
   });

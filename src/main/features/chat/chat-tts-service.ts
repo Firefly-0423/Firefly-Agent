@@ -4,6 +4,7 @@ import type {
   TtsAudioFormat,
   TtsEngineId,
   TtsErrorCode,
+  TtsMinimaxRegion,
   TtsPlaybackEvent,
   TtsPlayMessageRequest,
   TtsPreviewRequest,
@@ -116,6 +117,7 @@ export class ChatTtsService {
       voiceId: engineConfig.voiceId,
       model: engineConfig.model,
       format: engineConfig.format,
+      region: settings.engine === "minimax" ? settings.minimax.region : undefined,
     });
   }
 
@@ -132,9 +134,15 @@ export class ChatTtsService {
     const voiceId = typeof req.voiceId === "string" && req.voiceId.trim() ? req.voiceId.trim() : engineConfig.voiceId;
     const model = typeof req.model === "string" && req.model.trim() ? req.model.trim() : engineConfig.model;
     const format: TtsAudioFormat = req.format === "mp3" || req.format === "wav" ? req.format : engineConfig.format;
+    const region: TtsMinimaxRegion | undefined =
+      engineId === "minimax"
+        ? req.region === "global" || req.region === "cn"
+          ? req.region
+          : settings.minimax.region
+        : undefined;
 
     this.pendingRequest = null;
-    return this.synthesizeForSeat(ownerId, generation, { engineId, text, voiceId, model, format });
+    return this.synthesizeForSeat(ownerId, generation, { engineId, text, voiceId, model, format, region });
   }
 
   stop(ownerId: number, request?: unknown): TtsStopResponse {
@@ -195,7 +203,7 @@ export class ChatTtsService {
   private async synthesizeForSeat(
     ownerId: number,
     generation: number,
-    params: { engineId: TtsEngineId; text: string; voiceId: string; model: string; format: TtsAudioFormat },
+    params: { engineId: TtsEngineId; text: string; voiceId: string; model: string; format: TtsAudioFormat; region?: TtsMinimaxRegion },
   ): Promise<TtsSynthesizeResponse> {
     this.preemptPreviousSeat(ownerId);
 
@@ -213,6 +221,7 @@ export class ChatTtsService {
         voiceId: params.voiceId,
         model: params.model,
         format: params.format,
+        ...(params.region ? { region: params.region } : {}),
         signal: abort.signal,
       });
 

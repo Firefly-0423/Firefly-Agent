@@ -6,6 +6,8 @@ export type TtsAudioFormat = "mp3" | "wav";
 
 export type TtsMinimaxModel = "speech-2.8-turbo" | "speech-2.8-hd";
 
+export type TtsMinimaxRegion = "global" | "cn";
+
 export type TtsErrorCode =
   | "tts_disabled"
   | "tts_mode_disabled"
@@ -32,6 +34,7 @@ export interface TtsMinimaxSettings {
   voiceId: string;
   model: TtsMinimaxModel;
   format: "mp3";
+  region: TtsMinimaxRegion;
 }
 
 export interface TtsModesConfig {
@@ -83,6 +86,7 @@ export interface TtsPreviewRequest {
   voiceId?: string;
   model?: string;
   format?: TtsAudioFormat;
+  region?: TtsMinimaxRegion;
 }
 
 export interface TtsStopRequest {

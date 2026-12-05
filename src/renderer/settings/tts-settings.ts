@@ -2,6 +2,7 @@ import type {
   TtsAudioFormat,
   TtsEngineId,
   TtsMinimaxModel,
+  TtsMinimaxRegion,
   TtsModeSetting,
   TtsSettingsSnapshot,
 } from "../../shared/tts-types";
@@ -49,6 +50,7 @@ export function bindTtsSettings(
   const minimaxVoiceIdInput = form.elements.namedItem("ttsMinimaxVoiceId") as HTMLInputElement;
   const minimaxModelSelect = form.elements.namedItem("ttsMinimaxModel") as HTMLSelectElement;
   const minimaxFormatSelect = form.elements.namedItem("ttsMinimaxFormat") as HTMLSelectElement;
+  const minimaxRegionSelect = form.elements.namedItem("ttsMinimaxRegion") as HTMLSelectElement | null;
 
   const player = new TtsAudioPlayer();
   let loaded = false;
@@ -60,6 +62,8 @@ export function bindTtsSettings(
   let minimaxHasKey = false;
 
   const selectedEngine = (): TtsEngineId => (engineSelect.value === "minimax" ? "minimax" : "mossland");
+  const selectedMinimaxRegion = (): TtsMinimaxRegion =>
+    minimaxRegionSelect?.value === "global" ? "global" : "cn";
 
   const syncEngineFieldsets = (engine: TtsEngineId): void => {
     if (mosslandFieldset) mosslandFieldset.hidden = engine !== "mossland";
@@ -93,6 +97,9 @@ export function bindTtsSettings(
     minimaxVoiceIdInput.value = snapshot.minimax.voiceId;
     minimaxModelSelect.value = snapshot.minimax.model;
     minimaxFormatSelect.value = snapshot.minimax.format;
+    if (minimaxRegionSelect) {
+      minimaxRegionSelect.value = snapshot.minimax.region;
+    }
     minimaxHasKey = snapshot.minimax.hasKey;
     minimaxKeyInput.value = "";
     minimaxKeyInput.placeholder = snapshot.minimax.hasKey
@@ -118,6 +125,9 @@ export function bindTtsSettings(
     minimaxVoiceIdInput.disabled = locked;
     minimaxModelSelect.disabled = locked;
     minimaxFormatSelect.disabled = locked;
+    if (minimaxRegionSelect) {
+      minimaxRegionSelect.disabled = locked;
+    }
     if (clearKeyBtn) {
       clearKeyBtn.disabled = locked || !mosslandHasKey;
     }
@@ -190,6 +200,7 @@ export function bindTtsSettings(
           voiceId: minimaxVoiceIdInput.value.trim(),
           model: (minimaxModelSelect.value || "speech-2.8-turbo") as TtsMinimaxModel,
           format: "mp3",
+          region: selectedMinimaxRegion(),
         },
       })
       .then(
@@ -264,6 +275,7 @@ export function bindTtsSettings(
             voiceId: minimaxVoiceIdInput.value.trim() || undefined,
             model: minimaxModelSelect.value || undefined,
             format: (minimaxFormatSelect.value as TtsAudioFormat) || "mp3",
+            region: selectedMinimaxRegion(),
           }
         : {
             engine,

@@ -430,6 +430,11 @@
             </fieldset>
             <fieldset hidden data-tts-engine="minimax">
               <legend>MiniMax</legend>
+              <label class="field-label" for="tts-minimax-region">接入区域</label>
+              <select id="tts-minimax-region" name="ttsMinimaxRegion">
+                <option value="cn">中国大陆（minimaxi.com）</option>
+                <option value="global">国际（minimax.io）</option>
+              </select>
               <label class="field-label" for="tts-minimax-key">API Key</label>
               <input id="tts-minimax-key" autocomplete="off" name="ttsMinimaxKey" type="password" />
               <button class="secondary-button" id="tts-minimax-clear-key-btn" type="button">清除 Key</button>

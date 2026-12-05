@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
-import { MinimaxTtsEngine } from "./minimax-tts-engine";
+import type { TtsMinimaxRegion } from "../../../../shared/tts-types";
+import { MinimaxTtsEngine, type MinimaxWebSocketLike } from "./minimax-tts-engine";
 
 function makeMp3Chunk1(): Buffer {
   return Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00]);
@@ -279,5 +281,76 @@ describe("MinimaxTtsEngine", () => {
         timeoutMs: 30,
       }),
     ).rejects.toMatchObject({ name: "TtsEngineError", code: "tts_timeout" });
+  });
+
+  it("connects to region-specific endpoints for cn, global, and defaults unknown/missing region to cn", async () => {
+    const connectedUrls: string[] = [];
+    const createStubSocket = (url: string): MinimaxWebSocketLike => {
+      connectedUrls.push(url);
+      const emitter = new EventEmitter() as EventEmitter & MinimaxWebSocketLike;
+      emitter.send = (raw: string) => {
+        const frame = JSON.parse(raw) as { event?: string };
+        queueMicrotask(() => {
+          if (frame.event === "task_start") {
+            emitter.emit("message", Buffer.from(JSON.stringify({ event: "task_started" })), false);
+          } else if (frame.event === "task_finish") {
+            emitter.emit(
+              "message",
+              Buffer.from(JSON.stringify({ event: "task_continued", data: { audio: makeMp3Chunk1().toString("hex") } })),
+              false,
+            );
+            emitter.emit("message", Buffer.from(JSON.stringify({ event: "task_finished" })), false);
+          }
+        });
+      };
+      emitter.close = () => {};
+      emitter.terminate = () => {};
+      queueMicrotask(() => {
+        emitter.emit("open");
+        emitter.emit("message", Buffer.from(JSON.stringify({ event: "connected_success" })), false);
+      });
+      return emitter;
+    };
+
+    const engine = new MinimaxTtsEngine({
+      getApiKey: () => "sk-valid",
+      createWebSocket: (url) => createStubSocket(url),
+    });
+
+    await engine.synthesize({ text: "hi", voiceId: "v1", model: "speech-2.8-turbo", format: "mp3", region: "cn" });
+    await engine.synthesize({ text: "hi", voiceId: "v1", model: "speech-2.8-turbo", format: "mp3", region: "global" });
+    await engine.synthesize({ text: "hi", voiceId: "v1", model: "speech-2.8-turbo", format: "mp3" });
+    await engine.synthesize({
+      text: "hi",
+      voiceId: "v1",
+      model: "speech-2.8-turbo",
+      format: "mp3",
+      region: "eu-unknown" as TtsMinimaxRegion,
+    });
+
+    expect(connectedUrls).toEqual([
+      "wss://api.minimaxi.com/ws/v1/t2a_v2",
+      "wss://api.minimax.io/ws/v1/t2a_v2",
+      "wss://api.minimaxi.com/ws/v1/t2a_v2",
+      "wss://api.minimaxi.com/ws/v1/t2a_v2",
+    ]);
+
+    const injectedUrls: string[] = [];
+    const customEngine = new MinimaxTtsEngine({
+      getApiKey: () => "sk-valid",
+      wsUrl: "ws://127.0.0.1:9999/custom",
+      createWebSocket: (url) => {
+        injectedUrls.push(url);
+        return createStubSocket(url);
+      },
+    });
+    await customEngine.synthesize({
+      text: "hi",
+      voiceId: "v1",
+      model: "speech-2.8-turbo",
+      format: "mp3",
+      region: "global",
+    });
+    expect(injectedUrls).toEqual(["ws://127.0.0.1:9999/custom"]);
   });
 });

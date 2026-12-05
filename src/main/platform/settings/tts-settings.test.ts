@@ -63,6 +63,7 @@ describe("tts-settings", () => {
         voiceId: "",
         model: "speech-2.8-turbo",
         format: "mp3",
+        region: "cn",
         hasKey: false,
         maskedKey: "",
       },
@@ -105,6 +106,7 @@ describe("tts-settings", () => {
         voiceId: "",
         model: "speech-2.8-turbo",
         format: "mp3",
+        region: "cn",
         hasKey: false,
         maskedKey: "",
       },
@@ -178,6 +180,50 @@ describe("tts-settings", () => {
     expect(reloaded.getTtsSettingsSnapshot()).toMatchObject({
       mossland: { hasKey: true, maskedKey: "********", voiceId: "moss-v1" },
       minimax: { hasKey: false, maskedKey: "", voiceId: "mini-v2", model: "speech-2.8-hd" },
+    });
+  });
+
+  it("defaults missing or unknown minimax region to cn and preserves key, voiceId, and model when switching region", async () => {
+    const diskPath = path.join(state.directory, "tts-settings.json");
+    fs.writeFileSync(
+      diskPath,
+      JSON.stringify({
+        enabled: true,
+        engine: "minimax",
+        minimax: { voiceId: "legacy-v", model: "speech-2.8-hd", format: "mp3" },
+      }),
+    );
+
+    const legacyLoaded = await loadFacade();
+    expect(legacyLoaded.loadTtsSettings().minimax.region).toBe("cn");
+    expect(legacyLoaded.getTtsSettingsSnapshot().minimax.region).toBe("cn");
+
+    expect(
+      legacyLoaded.normalizeTtsSettings({ minimax: { region: "invalid-zone" } }).minimax.region,
+    ).toBe("cn");
+
+    legacyLoaded.saveTtsSettings({
+      minimax: { apiKey: "sk-mini-region", voiceId: "mini-voice-keep", model: "speech-2.8-hd", region: "cn" },
+    });
+    legacyLoaded.saveTtsSettings({
+      minimax: { region: "global" },
+    });
+
+    const reloaded = await loadFacade();
+    expect(reloaded.loadTtsSettings().minimax).toEqual({
+      apiKey: "sk-mini-region",
+      voiceId: "mini-voice-keep",
+      model: "speech-2.8-hd",
+      format: "mp3",
+      region: "global",
+    });
+    expect(reloaded.getTtsSettingsSnapshot().minimax).toEqual({
+      voiceId: "mini-voice-keep",
+      model: "speech-2.8-hd",
+      format: "mp3",
+      region: "global",
+      hasKey: true,
+      maskedKey: "********",
     });
   });
 });

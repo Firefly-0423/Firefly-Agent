@@ -1,10 +1,11 @@
-import type { TtsAudioFormat, TtsEngineId, TtsErrorCode } from "../../../../shared/tts-types";
+import type { TtsAudioFormat, TtsEngineId, TtsErrorCode, TtsMinimaxRegion } from "../../../../shared/tts-types";
 
 export interface TtsSynthesisRequest {
   text: string;
   voiceId: string;
   model: string;
   format: TtsAudioFormat;
+  region?: TtsMinimaxRegion;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
