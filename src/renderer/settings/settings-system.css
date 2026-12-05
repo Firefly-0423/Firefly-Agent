@@ -23,8 +23,9 @@
   --st-radius-win: 24px;
   --st-radius-card: 16px;
   --st-radius-inner: 12px;
-  --st-radius-ctl: 12px;
-  --st-ctl-h: 38px;
+  --st-radius-ctl: var(--ff-ctl-radius, 10px);
+  --st-ctl-h: var(--ff-ctl-h-lg, 36px);
+  --st-ctl-h-md: var(--ff-ctl-h-md, 32px);
 
   /* 底色不透明度。普通模式整窗实底；玻璃模式（Windows 11 系统亚克力，见下方 [data-glass]）才让窗口底色变薄。 */
   --st-win-alpha: 100%;
@@ -46,15 +47,15 @@
   --st-ghost-stroke: var(--rb-border-strong);
   --st-ghost-fill: color-mix(in srgb, var(--rb-card-bg) 80%, transparent);
   --st-ghost-hover: var(--rb-bg-2);
-  --st-primary: var(--rb-pink-500);
-  --st-primary-hover: var(--rb-accent-hover, var(--rb-pink-600));
-  --st-on-primary: var(--rb-text-on-pink);
+  --st-primary: var(--ff-action, var(--rb-pink-500));
+  --st-primary-hover: var(--ff-action-hover, var(--rb-accent-hover, var(--rb-pink-600)));
+  --st-on-primary: var(--ff-action-fg, var(--rb-text-on-pink));
   --st-danger: var(--rb-danger, #b42338);
   --st-dot-ok: #22c55e;
   --st-dot-warn: #f5b301;
   --st-dot-bad: #ef4444;
   --st-dot-idle: color-mix(in srgb, var(--rb-text-muted) 55%, transparent);
-  --st-focus-ring: 0 0 0 3px color-mix(in srgb, var(--st-primary) 20%, transparent);
+  --st-focus-ring: var(--ff-ctl-focus-ring, 0 0 0 3px color-mix(in srgb, var(--st-primary) 20%, transparent));
 }
 
 /* ── 窗口外壳 ─────────────────────────────────────────── */
@@ -67,7 +68,7 @@
 .settings-shell .settings-nav {
   padding: 22px 12px 14px;
   background: transparent;
-  border-right: 0;
+  border-right: 1px solid var(--st-card-stroke);
 }
 .settings-shell .settings-nav__header { padding: 0 12px 18px; }
 .settings-shell .settings-nav__brand { gap: 8px; font: 500 var(--ff-fs-title)/24px var(--rb-font-sans); color: var(--rb-text-strong); text-shadow: none; }
@@ -226,10 +227,10 @@
   align-items: center;
   justify-content: center;
   min-width: 56px;
-  min-height: 32px;
+  min-height: calc(var(--ff-ctl-h-lg, 36px) - 6px);
   padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--ff-ctl-radius-sm, 8px);
   background: transparent;
   color: var(--rb-text-muted);
   font-size: var(--ff-fs-ui);
@@ -293,13 +294,13 @@
 
 .settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button) {
   box-sizing: border-box;
-  min-height: 34px;
-  padding: 6px 18px;
+  min-height: var(--st-ctl-h-md);
+  padding: 5px 18px;
   border: 1px solid transparent;
   border-radius: var(--st-radius-ctl);
   background: var(--st-primary);
   color: var(--st-on-primary);
-  font-size: var(--ff-fs-body);
+  font-size: var(--ff-fs-ui);
   font-weight: 500;
   line-height: 1.4;
   box-shadow: none;
@@ -310,7 +311,7 @@
   box-shadow: none;
   transform: none;
 }
-.settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button):active:not(:disabled) { background: var(--rb-accent-deep, var(--st-primary)); }
+.settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button):active:not(:disabled) { background: var(--ff-action-active, var(--rb-accent-deep, var(--st-primary))); }
 .settings-shell .save-btn > span { color: inherit; }
 
 .settings-shell .save-btn--danger,
@@ -326,7 +327,7 @@
   font-size: var(--ff-fs-ui);
 }
 .settings-shell .save-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--st-danger) 8%, transparent); border-color: color-mix(in srgb, var(--st-danger) 60%, transparent); color: var(--st-danger); }
-.settings-shell .save-btn:disabled, .settings-shell .ghost-btn:disabled, .settings-shell .btn-secondary:disabled { opacity: .45; }
+.settings-shell .save-btn:disabled, .settings-shell .ghost-btn:disabled, .settings-shell .btn-secondary:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 
 /* 虚线“添加”按钮 */
 .settings-shell .plugin-add-btn {
@@ -360,8 +361,15 @@
   background: var(--rb-input-bg);
   box-shadow: var(--st-focus-ring);
 }
+/* 悬停加深描边；出错用红色描边和红色光圈（aria-invalid 或 .is-invalid） */
+.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):hover:not(:disabled):not(:focus) { border-color: var(--ff-ctl-border-hover, var(--rb-border-strong)); }
+.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):is([aria-invalid="true"], .is-invalid),
+.settings-shell :is(.field, .settings-list, .panel-body, .channels-card, .plugin-card, .agent-setting-card, .scheduler-card, .ui-color-controls) :is(input, select, textarea):is([aria-invalid="true"], .is-invalid):focus {
+  border-color: var(--ff-ctl-error, var(--st-danger));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-ctl-error, var(--st-danger)) 22%, transparent);
+}
 /* 禁用的文本框 / 下拉变淡；复选框与开关由各自组件定义，这里不把隐藏的复选框重新显示出来 */
-.settings-shell :is(.field, .panel-body) :is(input:not([type=checkbox]):not([type=radio]), select, textarea):disabled { opacity: .6; cursor: not-allowed; }
+.settings-shell :is(.field, .panel-body) :is(input:not([type=checkbox]):not([type=radio]), select, textarea):disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 
 /* 超时 / Base URL 这类“输入框 + 重置图标”一行：图标按钮与输入框同高、同圆角，悬停只换底色（不旋转） */
 .timeout-row { display: flex; align-items: center; gap: 8px; }
@@ -913,14 +921,12 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 .settings-shell .panel-heading h1,
 .settings-shell .plugin-panel-heading h1,
 .settings-shell .plugin-panel-heading__title,
-.settings-shell #channels-panel > h1 { font: 650 var(--ff-fs-hero)/34px var(--rb-font-sans); letter-spacing: -.015em; }
+.settings-shell #channels-panel > h1 { font: 600 var(--ff-fs-hero)/34px var(--rb-font-sans); letter-spacing: -.015em; }
 .settings-shell .panel-heading p,
 .settings-shell .plugin-panel-heading p,
 .settings-shell #channels-panel > .panel-hint { margin-top: 4px; font-size: var(--ff-fs-ui); line-height: 21px; }
-.settings-shell .settings-group-title { margin: 34px 0 12px; color: var(--rb-text-strong); font-size: var(--ff-fs-title); font-weight: 650; letter-spacing: 0; }
-.settings-shell .settings-group-title:first-child { margin-top: 0; }
 .settings-shell { --sys-row-pad: 18px; }
-.settings-shell .setting-row strong { font-size: var(--ff-fs-body); font-weight: 550; line-height: 22px; }
+.settings-shell .setting-row strong { font-size: var(--ff-fs-body); font-weight: 500; line-height: 22px; }
 .settings-shell .setting-row > div > span { font-size: var(--ff-fs-ui); line-height: 20px; }
 @media (max-width: 560px) {
   .settings-shell .settings-content { padding: 8px 14px 28px; }
@@ -975,3 +981,38 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 .memory-graph.is-focusing .memory-graph__edge:not(.is-near) { opacity: .15; }
 .memory-graph.is-focusing .memory-graph__edge.is-near { stroke-width: 2.4; }
 @media (prefers-reduced-motion: reduce) { .memory-graph__node, .memory-graph__edge { transition: none; } }
+
+/* ── 统一结构：页标题 → 分区小标题 → 设置行（左标题 + 说明，右控件） ─────────────────
+ * 页标题（.panel-heading h1）和说明已在上面统一；这里把各页里不同写法的“分区小标题”和“卡片小标题”收成两档：
+ *   分区小标题（卡片外面）  16px / 600，上方留 34px、下方 12px
+ *   卡片小标题（卡片里面）  14px / 600
+ * 设置行是 .setting-row：左边 strong + 一行说明，右边放控件，行与行之间用发丝线分隔；
+ * 其它页的 .field / .agent-setting-subgroup 行沿用同样的内边距，这样所有分页读起来是同一套行。 */
+.settings-shell { --st-content-width: 840px; --st-section-gap: 34px; }
+.settings-shell .settings-panel,
+.settings-shell #api-form { max-width: var(--st-content-width); margin-inline: auto; }
+.settings-shell :is(.settings-group-title, .appearance-section__heading h2, .appearance-section > h2, .appearance-code__title) {
+  margin: var(--st-section-gap) 0 12px;
+  padding: 0;
+  color: var(--rb-text-strong);
+  font: 600 var(--ff-fs-title)/1.4 var(--rb-font-sans);
+  letter-spacing: 0;
+}
+.settings-shell .settings-group-title:first-child { margin-top: 0; }
+#appearance-form .appearance-section__heading h2 { margin-top: 0; }
+.settings-shell :is(.agent-setting-card, .channels-card__header, .plugin-panel-card__header) h2 {
+  margin: 0;
+  color: var(--rb-text-strong);
+  font: 600 var(--ff-fs-body)/1.4 var(--rb-font-sans);
+}
+.settings-shell :is(.agent-setting-subgroup, .channels-card__body > .field) { padding-block: var(--sys-row-pad); border-top: 1px solid var(--st-divider); }
+
+/* ── 导航滚动条：细条、透明轨道，鼠标移上去才显出滑块（标准属性，没有上下箭头） ── */
+.settings-shell .settings-nav__list { scrollbar-width: thin; scrollbar-color: transparent transparent; scrollbar-gutter: auto; }
+.settings-shell .settings-nav__list:is(:hover, :focus-within) { scrollbar-color: var(--rb-scroll-thumb) transparent; }
+
+/* ── 外观 → 自定义颜色关闭时：三行颜色整体是禁用态（标签变淡、色块和 hex 变成虚线灰框），不再像能编辑 ── */
+#appearance-form .ui-color-row:has(.ui-color-hex:disabled) > div:first-child { opacity: var(--ff-ctl-disabled-opacity, .5); }
+#appearance-form .ui-color-pill:has(:disabled) { border-style: dashed; background: var(--rb-hover-light); opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
+#appearance-form .ui-color-pill :is(.ui-color-hex, .ui-color-dot):disabled { opacity: 1; }
+#appearance-form .ui-color-reset-row #ui-colors-reset:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }

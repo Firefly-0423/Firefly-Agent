@@ -91,7 +91,7 @@ export function isInsideSessionMenu(target: Element): boolean {
 }
 
 /** "6 天" style age of a conversation: minutes, hours or days, whichever reads shortest. */
-function sessionAge(t: (key: string, params?: Record<string, unknown>) => string, updatedAt: number, now = Date.now()): string {
+export function sessionAge(t: (key: string, params?: Record<string, unknown>) => string, updatedAt: number, now = Date.now()): string {
   const minutes = Math.max(1, Math.floor((now - updatedAt) / 60_000));
   if (minutes < 60) return t("sidebar.ageMinutes", { count: minutes });
   const hours = Math.floor(minutes / 60);
@@ -282,6 +282,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                   <LoaderCircle className="ff-session-label__running" size={14} strokeWidth={1.8} role="img" aria-label={t("sidebar.sessionRunning")} />
                 )}
                 {session.pinned && <Pin className="ff-session-label__pinned" size={12} strokeWidth={1.8} role="img" aria-label={t("sidebar.pin")} />}
+                {session.updatedAt > 0 && (
+                  <time className="ff-session-label__age" dateTime={new Date(session.updatedAt).toISOString()}>{sessionAge(t, session.updatedAt)}</time>
+                )}
                 <span className="ff-session-actions" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                   <button type="button" className="ff-session-actions__button" aria-label={session.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
                     title={session.pinned ? t("sidebar.unpin") : t("sidebar.pin")} onClick={() => { void onTogglePin(session.id, !session.pinned); }}>
@@ -572,6 +575,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
             : listStatus === "error"
               ? t("sidebar.listFailed")
               : supportsProjects ? t("sidebar.emptyProjects") : t("sidebar.emptyConversations")}
+          {listStatus === "ready" && (
+            <span className="ff-conversation-sidebar__empty-hint">{t(supportsProjects ? "sidebar.emptyProjectsHint" : "sidebar.emptyConversationsHint")}</span>
+          )}
           {listStatus === "ready" && supportsProjects && onNewProjectTask && (
             <button type="button" className="ff-conversation-sidebar__add" onClick={addProjectFolder}>
               <Plus size={14} strokeWidth={1.8} aria-hidden="true" />{t("sidebar.addProject")}

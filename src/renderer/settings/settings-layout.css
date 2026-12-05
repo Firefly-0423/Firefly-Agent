@@ -46,9 +46,7 @@
 
 .settings-nav__header { padding: 0 10px 24px; }
 .settings-nav__brand { gap: 8px; text-shadow: none; }
-.settings-nav__list { gap: 3px; scrollbar-width: thin; }
-.settings-nav__list::-webkit-scrollbar { width: 3px; }
-.settings-nav__list::-webkit-scrollbar-thumb { background: var(--rb-border-soft); }
+.settings-nav__list { gap: 3px; }
 
 .nav-item,
 [data-ui-theme="pearl-white"] .nav-item {
