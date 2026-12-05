@@ -40,9 +40,11 @@ This is an unofficial fan project. What we want to build is a companion you woul
 2. Install and open it, go to Settings, and add at least one model profile with your own model endpoint and key.
 3. Go back to the chat page and say hello.
 
-Running from source needs Windows, Node.js 24+ and pnpm 12.10.1:
+The source is mirrored on GitHub and GitCode; inside mainland China, clone from GitCode. Running from source needs Windows, Node.js 24+ and pnpm 12.10.1:
 
 ```powershell
+git clone https://github.com/Firefly-0423/Firefly-Agent.git
+cd Firefly-Agent
 pnpm install
 pnpm exec install-electron
 pnpm run dev
