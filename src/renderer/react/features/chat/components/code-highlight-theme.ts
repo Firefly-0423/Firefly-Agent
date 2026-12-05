@@ -13,7 +13,7 @@ const base: CSSProperties = {
   background: "transparent",
   textShadow: "none",
   fontFamily: "var(--rb-font-mono)",
-  fontSize: "13px",
+  fontSize: "var(--ff-code-font-size, 13px)",
   lineHeight: 1.7,
   textAlign: "left",
   whiteSpace: "pre",
