@@ -67,6 +67,11 @@
   column-gap: var(--ff-avatar-gap);
 }
 
+/* Messages sit closer: Ant Design's 16px above and below each bubble becomes 8px. Repeating the class outranks its injected rule. */
+.ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message {
+  padding-block: 8px;
+}
+
 .ff-message .ant-bubble-avatar {
   flex: 0 0 38px;
   height: 38px;
@@ -552,12 +557,14 @@
 }
 
 .ff-tool-executions {
-  padding: 3px 2px 4px;
+  padding: 1px 2px 2px;
 }
 
+/* A compact timeline: one tight row per step, the dashed connector running through the status icons. */
 .ff-tool-executions__chain .ant-thought-chain-item {
-  padding-block: 4px;
+  padding-block: 2px;
 }
+.ff-tool-executions__chain .ant-thought-chain-item-title { font-size: var(--ff-fs-ui); line-height: 1.4; }
 
 .ff-tool-executions__description {
   gap: 7px;
@@ -570,15 +577,16 @@
   flex: 0 0 auto;
 }
 
+/* File and directory names: same family and one step below the step title, so Chinese names do not look
+   shrunken next to it; a soft fill instead of an outlined box. */
 .ff-tool-executions__detail {
   white-space: nowrap;
   text-overflow: ellipsis;
-  font: var(--ff-fs-caption)/1.4 var(--rb-font-mono, monospace);
-  color: var(--ff-accent);
+  font: 400 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text-secondary);
   background: var(--ff-bg-subtle);
-  border-radius: 12px;
-  border: 1px solid var(--ff-border);
-  padding: 2px 6px;
+  border-radius: 6px;
+  padding: 0 6px;
   overflow: hidden;
   min-width: 0;
 }
@@ -1211,7 +1219,7 @@
 .ff-copy-button {
   transition: opacity 0.2s ease;
   opacity: 0;
-  margin-top: 6px;
+  margin-top: 2px;
 }
 
 .ff-message-actions {
@@ -1326,7 +1334,7 @@
   flex-direction: row;
   justify-content: flex-end;
   display: flex;
-  margin-top: 4px;
+  margin-top: 0;
 }
 
 .ff-message--assistant .ant-bubble-footer {
