@@ -67,6 +67,15 @@ it("lists every panel by name under ··· and opens the chosen one", async () =
   expect(onTogglePanel).toHaveBeenCalledExactlyOnceWith("scheduled");
 });
 
+it("mounts the ··· menu inside the sidebar so a folded sidebar stays open while the pointer is on it", async () => {
+  act(() => root.render(createElement("aside", { id: "firefly-context-sidebar" },
+    createElement(SidebarNavActions, { mode: "chat", activePanel: null, onNewTask: vi.fn(), onOpenSearch: vi.fn(), onTogglePanel: vi.fn() }))));
+  await openMore();
+  const sidebar = host.querySelector("#firefly-context-sidebar")!;
+  expect(sidebar.contains(menuItem("plugin"))).toBe(true);
+  expect(document.body.querySelector(":scope > .ff-sidebar-nav__popover, :scope > div > .ff-sidebar-nav__popover")).toBeNull();
+});
+
 it("lights ··· for an open panel that is not pinned", () => {
   render("model");
   expect(item("more").getAttribute("aria-current")).toBe("page");

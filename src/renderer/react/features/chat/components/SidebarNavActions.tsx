@@ -176,6 +176,8 @@ export function SidebarNavActions({
           arrow={false}
           content={moreList}
           rootClassName="ff-sidebar-nav__popover"
+          // Inside the sidebar, so moving onto the menu still counts as hovering the folded sidebar and keeps it open.
+          getPopupContainer={(trigger) => trigger.closest<HTMLElement>("#firefly-context-sidebar") ?? trigger.parentElement!}
         >
           <button
             ref={moreRef}
