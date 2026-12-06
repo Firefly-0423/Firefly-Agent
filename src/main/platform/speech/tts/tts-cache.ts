@@ -338,13 +338,12 @@ export class TtsAudioCache {
       lastAccessedAt: now,
     });
 
-    // Best-effort update of lastAccessedAt on disk so eviction order survives restart.
-    const gen = this.clearGeneration;
+    // The access time survives a restart through the audio file's mtime. Touching the
+    // timestamp never rewrites the sidecar, so a crash or a racing clear cannot corrupt
+    // or recreate it; a missing file (cleared meanwhile) just fails quietly.
     try {
-      if (this.clearGeneration === gen && lstatIfExists(metaPath)?.isFile()) {
-        const updatedMeta: TtsCacheMetadata = { ...meta, lastAccessedAt: now };
-        await fs.promises.writeFile(metaPath, JSON.stringify(updatedMeta), "utf8");
-      }
+      const touchedAt = new Date(now);
+      await fs.promises.utimes(audioPath, touchedAt, touchedAt);
     } catch {
       // Non-fatal: in-memory access time is already updated.
     }
@@ -414,7 +413,13 @@ export class TtsAudioCache {
       }
 
       await fs.promises.rename(audioTmpPath, audioPath);
-      await fs.promises.rename(metaTmpPath, metaPath);
+      try {
+        await fs.promises.rename(metaTmpPath, metaPath);
+      } catch (err) {
+        // The audio without its sidecar is never accepted; remove it instead of leaking it.
+        this.deleteEntryFiles(digest, audioPath, metaPath);
+        throw err;
+      }
 
       if (this.clearGeneration !== startClearGen) {
         this.deleteEntryFiles(digest, audioPath, metaPath);
@@ -530,49 +535,60 @@ export class TtsAudioCache {
     }
   }
 
+  /**
+   * Rebuilds the index and sweeps what a crash can leave behind: temp files, an audio
+   * file without a usable sidecar, or a sidecar without its audio. Such leftovers are
+   * never accepted by get(), so without the sweep they would only hold disk space
+   * outside the size cap.
+   */
   private initializeFromDisk(): void {
     const names = fs.readdirSync(this.ttsDir);
+    const digests = new Set<string>();
     for (const name of names) {
       const fullPath = path.join(this.ttsDir, name);
       const stat = lstatIfExists(fullPath);
       if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
         continue;
       }
-
       if (name.endsWith(".tmp")) {
         unlinkIfExists(fullPath);
         continue;
       }
-
-      if (!name.endsWith(".meta.json")) {
-        continue;
+      const digest = name.endsWith(".meta.json")
+        ? name.slice(0, -".meta.json".length)
+        : name.endsWith(".audio")
+          ? name.slice(0, -".audio".length)
+          : "";
+      if (DIGEST_HEX_RE.test(digest)) {
+        digests.add(digest);
       }
+    }
 
-      const digest = name.slice(0, -".meta.json".length);
-      if (!DIGEST_HEX_RE.test(digest)) {
-        continue;
-      }
-
+    for (const digest of digests) {
       const audioPath = path.join(this.ttsDir, `${digest}.audio`);
+      const metaPath = path.join(this.ttsDir, `${digest}.meta.json`);
       const audioStat = lstatIfExists(audioPath);
-      if (!audioStat || audioStat.isSymbolicLink() || !audioStat.isFile()) {
+      const metaStat = lstatIfExists(metaPath);
+      if (audioStat?.isSymbolicLink() || metaStat?.isSymbolicLink()) {
         continue;
       }
-
-      try {
-        const raw = fs.readFileSync(fullPath, "utf8");
-        const parsed = JSON.parse(raw) as unknown;
-        if (!isValidMetadata(parsed) || audioStat.size !== parsed.byteLength) {
-          continue;
+      let parsed: unknown = null;
+      if (audioStat?.isFile() && metaStat?.isFile()) {
+        try {
+          parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as unknown;
+        } catch {
+          parsed = null;
         }
-        this.entries.set(digest, {
-          digest,
-          byteLength: parsed.byteLength,
-          lastAccessedAt: parsed.lastAccessedAt,
-        });
-      } catch {
-        // Ignore unreadable/corrupt metadata on startup; get() will clean up if accessed.
       }
+      if (!audioStat?.isFile() || !isValidMetadata(parsed) || audioStat.size !== parsed.byteLength) {
+        this.deleteEntryFiles(digest, audioPath, metaPath);
+        continue;
+      }
+      this.entries.set(digest, {
+        digest,
+        byteLength: parsed.byteLength,
+        lastAccessedAt: Math.max(parsed.lastAccessedAt, audioStat.mtimeMs),
+      });
     }
   }
 }

@@ -200,6 +200,45 @@ describe("TtsAudioCache", () => {
     expect(await cache.get(input)).toBeNull();
   });
 
+  it("sweeps an audio file left without its sidecar and a sidecar left without its audio on restart (Rule 5)", async () => {
+    const ttsDir = path.join(cacheRoot, "tts");
+    const first = new TtsAudioCache({ cacheRoot });
+    const kept = baseInput({ messageId: "kept" });
+    const keptAudio = makeMp3Buffer(64, 0x11);
+    const { digest: keptDigest } = await first.put(kept, keptAudio, "audio/mpeg");
+    const { digest: audioOnly } = await first.put(baseInput({ messageId: "audio-only" }), makeMp3Buffer(64), "audio/mpeg");
+    const { digest: metaOnly } = await first.put(baseInput({ messageId: "meta-only" }), makeMp3Buffer(64), "audio/mpeg");
+    // A crash between the two renames leaves the audio without its sidecar, and vice versa.
+    fs.unlinkSync(path.join(ttsDir, `${audioOnly}.meta.json`));
+    fs.unlinkSync(path.join(ttsDir, `${metaOnly}.audio`));
+
+    const restarted = new TtsAudioCache({ cacheRoot });
+
+    expect(fs.readdirSync(ttsDir).sort()).toEqual([`${keptDigest}.audio`, `${keptDigest}.meta.json`]);
+    expect(restarted.getStats()).toEqual({ totalBytes: 64, entryCount: 1 });
+    expect((await restarted.get(kept))?.audio.equals(keptAudio)).toBe(true);
+  });
+
+  it("keeps the access order across a restart without rewriting the sidecar on a hit (Rules 7 & 9)", async () => {
+    const ttsDir = path.join(cacheRoot, "tts");
+    const first = new TtsAudioCache({ cacheRoot, maxBytes: 250 });
+    const older = baseInput({ messageId: "older" });
+    const newer = baseInput({ messageId: "newer" });
+    const { digest: olderDigest } = await first.put(older, makeMp3Buffer(100, 0x01), "audio/mpeg");
+    await new Promise((r) => setTimeout(r, 15));
+    await first.put(newer, makeMp3Buffer(100, 0x02), "audio/mpeg");
+    await new Promise((r) => setTimeout(r, 15));
+    const sidecarBefore = fs.readFileSync(path.join(ttsDir, `${olderDigest}.meta.json`), "utf8");
+    expect(await first.get(older)).not.toBeNull();
+    expect(fs.readFileSync(path.join(ttsDir, `${olderDigest}.meta.json`), "utf8")).toBe(sidecarBefore);
+
+    const restarted = new TtsAudioCache({ cacheRoot, maxBytes: 250 });
+    await restarted.put(baseInput({ messageId: "third" }), makeMp3Buffer(100, 0x03), "audio/mpeg");
+
+    expect(await restarted.get(older)).not.toBeNull();
+    expect(await restarted.get(newer)).toBeNull();
+  });
+
   it("rejects symlink or junction as the tts cache directory (Rule 1)", async (ctx) => {
     const outsideDir = path.join(tempRoot, "outside");
     fs.mkdirSync(outsideDir, { recursive: true });

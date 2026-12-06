@@ -369,6 +369,21 @@ describe("ChatTtsService", () => {
       const result = await pending;
       expect(result).toMatchObject({ ok: false, code: "tts_cancelled" });
       expect(cache.getStats().entryCount).toBe(0);
+      expect(fs.readdirSync(path.join(tmpRoot, "tts"))).toEqual([]);
+
+      // Superseded: a newer request from the same window replaces the first one mid-synthesis.
+      let resolveOld!: (val: { audio: Buffer; format: "mp3"; mimeType: string }) => void;
+      synthesize
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+        .mockImplementationOnce(() => new Promise(() => {}));
+      const superseded = service.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 2 });
+      await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
+      void service.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 3 });
+      await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(3));
+      resolveOld({ audio: Buffer.from([0x49, 0x44, 0x33, 0x03]), format: "mp3", mimeType: "audio/mpeg" });
+
+      await expect(superseded).resolves.toMatchObject({ ok: false, code: "tts_cancelled" });
+      expect(fs.readdirSync(path.join(tmpRoot, "tts"))).toEqual([]);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

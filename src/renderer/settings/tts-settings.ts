@@ -21,17 +21,14 @@ export type TtsSettingsBridge = Pick<
   | "onTtsPlaybackEvent"
 >;
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${Math.max(0, bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function formatCacheSize(totalBytes: number, entryCount: number): string {
-  if (totalBytes <= 0 || entryCount <= 0) {
-    return "语音缓存：0 B（0 项）";
-  }
-  if (totalBytes < 1024) {
-    return `语音缓存：${totalBytes} B（${entryCount} 项）`;
-  }
-  if (totalBytes < 1024 * 1024) {
-    return `语音缓存：${(totalBytes / 1024).toFixed(1)} KB（${entryCount} 项）`;
-  }
-  return `语音缓存：${(totalBytes / (1024 * 1024)).toFixed(2)} MB（${entryCount} 项）`;
+  return `语音缓存：${formatBytes(totalBytes)}（${Math.max(0, entryCount)} 项）`;
 }
 
 export interface TtsSettingsController {
@@ -310,7 +307,7 @@ export function bindTtsSettings(
           }
           status.textContent =
             res.removedEntries > 0
-              ? `已清除语音缓存（释放 ${res.freedBytes} B，${res.removedEntries} 项）`
+              ? `已清除语音缓存（释放 ${formatBytes(res.freedBytes)}，${res.removedEntries} 项）`
               : "语音缓存已清空";
         },
         () => {
