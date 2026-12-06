@@ -355,6 +355,39 @@ describe("TtsAudioCache", () => {
     expect(fs.readdirSync(path.join(cacheRoot, "tts"))).toEqual([]);
   });
 
+  it("two writes of the same key never leave one write's audio with the other's metadata", async () => {
+    const cache = new TtsAudioCache({ cacheRoot });
+    const input = baseInput({ messageId: "same-key-race" });
+    const audioA = makeMp3Buffer(96);
+    const audioB = makeId3Mp3Buffer(80);
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let releaseFirstMeta!: () => void;
+    const firstMetaHeld = new Promise<void>((resolve) => { releaseFirstMeta = resolve; });
+    let heldOnce = false;
+    // Hold write A between its audio rename and its metadata rename, the window where B could slip in.
+    const rename = vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+      if (!heldOnce && String(to).endsWith(".meta.json")) {
+        heldOnce = true;
+        await firstMetaHeld;
+      }
+      return realRename(from, to);
+    });
+    try {
+      const writeA = cache.put(input, audioA, "audio/mpeg");
+      await vi.waitFor(() => expect(heldOnce).toBe(true));
+      const writeB = cache.put(input, audioB, "audio/mpeg");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      releaseFirstMeta();
+      expect(await writeA).toMatchObject({ published: true });
+      expect(await writeB).toMatchObject({ published: true });
+    } finally {
+      rename.mockRestore();
+    }
+    const hit = await cache.get(input);
+    expect(hit?.audio.equals(audioB)).toBe(true);
+    expect(cache.getStats()).toEqual({ totalBytes: audioB.byteLength, entryCount: 1 });
+  });
+
   it("a clear that runs while a hit is being read keeps the entry out of the index (Rule 8)", async () => {
     const cache = new TtsAudioCache({ cacheRoot });
     const input = baseInput({ messageId: "read-vs-clear" });

@@ -194,6 +194,8 @@ export class TtsAudioCache {
   private readonly entries = new Map<string, IndexedCacheEntry>();
   private readonly protectedDigests = new Map<string, number>();
   private clearGeneration = 0;
+  /** Publishing one digest is serialised so two writers can never leave audio from one and metadata from the other. */
+  private readonly publishing = new Map<string, Promise<unknown>>();
 
   constructor(options: TtsAudioCacheOptions) {
     this.cacheRoot = path.resolve(options.cacheRoot);
@@ -410,6 +412,7 @@ export class TtsAudioCache {
       await this.writeAndFsyncTempFile(audioTmpPath, audio);
       await this.writeAndFsyncTempFile(metaTmpPath, Buffer.from(JSON.stringify(meta), "utf8"));
 
+      return await this.publishExclusive(digest, async () => {
       if (options?.beforeRenameHook) {
         await options.beforeRenameHook();
       }
@@ -442,10 +445,22 @@ export class TtsAudioCache {
 
       this.evictIfNeeded(digest);
       return { digest, published: true };
+      });
     } catch (err) {
       unlinkIfExists(audioTmpPath);
       unlinkIfExists(metaTmpPath);
       throw err;
+    }
+  }
+
+  private async publishExclusive<T>(digest: string, publish: () => Promise<T>): Promise<T> {
+    const previous = this.publishing.get(digest) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(publish);
+    this.publishing.set(digest, current);
+    try {
+      return await current;
+    } finally {
+      if (this.publishing.get(digest) === current) this.publishing.delete(digest);
     }
   }
 
