@@ -42,3 +42,7 @@ git diff --check
 
 - `cua-integrity.ts` 原先在模块加载时用相对路径导入 `vendor/cua-driver-manifest.json`。编译后文件位于 `dist/main/main/` 下，比源码多一层，构建产物会找不到清单。现改为由组合根传入清单路径、运行时读取并校验结构；新增 `module-boundary.test.ts`，禁止本目录导入 `src/` 之外的文件。
 - 交给 C 包：装配时传入 `{ resourcesDirectory: process.resourcesPath, manifestPath: <app 路径>/vendor/cua-driver-manifest.json }`；用户目录含 junction 时祖先目录检查会判定不可用，C 包真机验收需覆盖。
+
+## C1 接续（hotaru）
+
+- C1（租约与派发安全门、统一急停路径、Windows Job Object 进程树监督、常驻急停横幅、组合根装配）已完成并保持输入禁用，详情与 C2 待办见 `docs/superpowers/plans/computer-use-safety.md`。

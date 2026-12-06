@@ -266,6 +266,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
   sidebar: ["close", "minimize", "openSettings", "toggleAlwaysOnTop"],
   stickerManager: ["close", "getConfig", "minimize", "setEnabled"],
   toast: ["clicked", "dismissed", "getAll", "inspectApproval", "onPush", "onRemove", "reportHeight", "resolveApproval"],
+  computerUseBanner: ["getState", "onStateChanged", "requestStop"],
   tokenUsage: ["clear", "get", "history", "sessionStats"],
   user: ["getAvatar", "getProfile", "onAvatarChanged", "onProfileChanged", "saveProfile", "uploadAvatar"],
   workspaceFiles: ["list", "read", "save"],
@@ -291,9 +292,9 @@ describe("preload exposure surface", () => {
     await import("../preload/index");
   });
 
-  it("exposes the exact 31 window namespaces once each via contextBridge.exposeInMainWorld", () => {
+  it("exposes the exact 32 window namespaces once each via contextBridge.exposeInMainWorld", () => {
     const expectedNamespaces = Object.keys(EXPECTED_NAMESPACE_KEYS).sort();
-    expect(expectedNamespaces).toHaveLength(31);
+    expect(expectedNamespaces).toHaveLength(32);
     expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expectedNamespaces);
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
   });

@@ -20,7 +20,7 @@ import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/me
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { getStorageContext } from "../base/storage/storage-context";
-import { app, BrowserWindow, dialog, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -88,6 +88,15 @@ import { createApprovalReview } from "../platform/toast/approval-review";
 import { answerApproval, getPendingApproval } from "../platform/permission/permission";
 import { toastEvents } from "../platform/interaction/toast-events";
 import { createToastWindowShell } from "../platform/windows/create-toast-window";
+import { createComputerUseBannerWindowShell } from "../platform/windows/create-computer-use-banner-window";
+import { createCuaComputerUseDriver } from "../platform/computer-use/cua-driver";
+import type { ComputerUseDriver } from "../platform/computer-use/driver";
+import { ComputerUseLeaseGate } from "../platform/computer-use/lease-gate";
+import {
+  ComputerUseEmergencyStopController,
+  DEFAULT_EMERGENCY_STOP_ACCELERATOR,
+} from "../platform/computer-use/emergency-stop";
+import { createComputerUseBannerController } from "../platform/computer-use/stop-banner";
 import * as chatsStore from "../features/sessions/chats-store";
 import { flush as flushTokenUsage } from "../base/storage/token-usage-store";
 import { loadUserProfile } from "../base/storage/settings-store";
@@ -444,6 +453,43 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     beforeShutdown: () => workspaceFiles?.confirmBeforeShutdown() ?? Promise.resolve(true),
   });
 
+  // ---- 电脑操作安全门与急停（C1：总开关默认关闭，输入保持禁用） ----
+  let computerUseDriver: ComputerUseDriver | null = null;
+  const getOrCreateComputerUseDriver = (): ComputerUseDriver => {
+    if (!computerUseDriver) {
+      computerUseDriver = createCuaComputerUseDriver({
+        resourcesDirectory: process.resourcesPath,
+        manifestPath: path.join(app.getAppPath(), "vendor", "cua-driver-manifest.json"),
+      });
+    }
+    return computerUseDriver;
+  };
+  const computerUseGate = new ComputerUseLeaseGate({
+    enabled: Boolean(loadGeneralSettings().computerUseEnabled),
+    inputEnabled: false,
+  });
+  const computerUseEmergencyStop = new ComputerUseEmergencyStopController({
+    gate: computerUseGate,
+    getDriver: () => computerUseDriver,
+    shortcut: globalShortcut,
+    accelerator: DEFAULT_EMERGENCY_STOP_ACCELERATOR,
+  });
+  const computerUseBanner = createComputerUseBannerController({
+    createWindow: createComputerUseBannerWindowShell,
+    onTriggerStop: () => computerUseEmergencyStop.trigger("banner"),
+    accelerator: DEFAULT_EMERGENCY_STOP_ACCELERATOR,
+  });
+  computerUseEmergencyStop.attachBanner(computerUseBanner);
+  shutdown.register({
+    id: "computer-use-emergency-stop",
+    phase: "stopActiveWork",
+    dispose: async () => {
+      await computerUseEmergencyStop.dispose();
+      computerUseBanner.dispose();
+      computerUseDriver = null;
+    },
+  });
+
   // ---- 桌面记忆：仅由 Main 在启动时显式开启，渲染端没有开关、凭据、根目录或 actor 令牌 ----
   const memoryAdmissionMode = desktopMemoryAdmissionMode(hasSwitch, getStorageContext().profile.kind);
   const memoryEnabled = hasSwitch("firefly-memory-controlled");
@@ -690,15 +736,26 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   const registerSettingsRelatedIpc = (input: RegisterCoreIpcInput, shell: ShellResult): void => {
     const { ipc, services } = input;
     // 设置变化后联动窗口、托盘、截图热键和主动服务
-    onGeneralSettingsChanged((before, after) =>
-      handleGeneralSettingsChanged(before, after, {
+    onGeneralSettingsChanged((before, after) => {
+      if (Boolean(before.computerUseEnabled) !== Boolean(after.computerUseEnabled)) {
+        const enabled = Boolean(after.computerUseEnabled);
+        computerUseGate.updateSettings({ enabled, inputEnabled: false });
+        if (enabled) {
+          void getOrCreateComputerUseDriver;
+          computerUseEmergencyStop.registerShortcut();
+        } else {
+          computerUseEmergencyStop.unregisterShortcut();
+          void computerUseEmergencyStop.trigger("quit");
+        }
+      }
+      return handleGeneralSettingsChanged(before, after, {
         windowManager: shell.windowManager,
         tray: shell.tray,
         screenshotService: services.screenshot,
         proactiveLifecycle: services.proactive,
         broadcastToAuxWindows,
-      }),
-    );
+      });
+    });
 
     const releaseSettingsConnections = registerSettingsIpc({
       ipc,
@@ -1104,6 +1161,24 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           registerSkillAndInputIpc(input.ipc);
           registerSettingsRelatedIpc(input, shell);
           registerWorkspaceAndRunIpc(input);
+          computerUseBanner.registerIpc(input.ipc);
+          if (computerUseGate.isEnabled()) {
+            void getOrCreateComputerUseDriver;
+            computerUseEmergencyStop.registerShortcut();
+          }
+          const onLockScreen = () => {
+            void computerUseEmergencyStop.trigger("lock-screen");
+          };
+          powerMonitor?.on?.("lock-screen", onLockScreen);
+          powerMonitor?.on?.("suspend", onLockScreen);
+          shutdown.register({
+            id: "computer-use-power-monitor",
+            phase: "quiesce",
+            dispose: () => {
+              powerMonitor?.removeListener?.("lock-screen", onLockScreen);
+              powerMonitor?.removeListener?.("suspend", onLockScreen);
+            },
+          });
         },
 
         loadGeneralSettings,

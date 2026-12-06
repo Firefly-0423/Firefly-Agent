@@ -39,6 +39,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   amapKey: "",
   chatSocialContextEnabled: true,
   chatToolsEnabled: false,
+  computerUseEnabled: false,
   emailEnabled: false,
   emailFromName: "",
   emailSmtpHost: "",
@@ -258,6 +259,7 @@ export function normalizeGeneralSettings(
     ...normalizeChatAppearance(input),
     toolModeOverrides: cleanModeOverrides(src.toolModeOverrides, ["chat", "work", "code"]) as ToolModeOverrides,
     chatToolsEnabled: Boolean(src.chatToolsEnabled),
+    computerUseEnabled: Boolean(src.computerUseEnabled),
     skillModeOverrides: cleanModeOverrides(src.skillModeOverrides, ["work", "code"]) as SkillModeOverrides,
     lspServerOverrides: normalizeLspServerOverrides(src.lspServerOverrides),
   };

@@ -12,7 +12,7 @@ const m = vi.hoisted(() => ({ storage: null as any, chat: null as any, core: nul
   app: { once: vi.fn(), on: vi.fn(), removeListener: vi.fn(), quit: vi.fn(), commandLine: { hasSwitch: () => false, appendSwitch: vi.fn() }, isPackaged: false,
     requestSingleInstanceLock: vi.fn(() => true), getPath: vi.fn((name: string): string => name === "exe" ? "/tmp/firefly-test/app.exe" : "/tmp/firefly-test"), setPath: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), setAppLogsPath: vi.fn(), getAppPath: () => "/tmp/firefly-test", getVersion: () => "0.0.0-test" },
 }));
-vi.mock("electron", () => ({ app: m.app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, screen: {} }));
+vi.mock("electron", () => ({ app: m.app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, screen: {}, globalShortcut: { register: vi.fn(() => true), unregister: vi.fn() }, powerMonitor: { on: vi.fn(), removeListener: vi.fn() } }));
 vi.mock("electron-updater", () => ({ autoUpdater: {} }));
 vi.mock("../base/storage/storage-context", async load => ({ ...await load<typeof import("../base/storage/storage-context")>(), getStorageContext: () => m.storage }));
 vi.mock("../platform/windows/window-state", () => ({ get reactChatWindow() { return m.chat; }, sidebarWindow: null, settingsWindow: null, setGetCurrentAppIconPath: vi.fn(), getCurrentAppIconPath: () => "", markStartupPhaseReady: vi.fn() }));
