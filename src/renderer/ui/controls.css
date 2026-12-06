@@ -195,6 +195,7 @@
 .ff-nav-item:focus-visible {
   outline: var(--ff-focus-ring, 2px solid var(--ff-action));
   outline-offset: -2px;
+}
 
 /* Shared toggle switch for button[role="switch"] controls (44x24 pill, 18px knob). */
 .ff-switch {
