@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { segmentMarkdownForSpeech, TtsSegmenter } from "./tts-segmenter";
+
+function streamWithChunkSize(text: string, chunkSize: number, granularity: "sentence" | "paragraph" | "whole" = "sentence"): string[] {
+  const seg = new TtsSegmenter({ granularity });
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i += chunkSize) {
+    out.push(...seg.push(text.slice(i, i + chunkSize)));
+  }
+  out.push(...seg.finish());
+  return out;
+}
+
+describe("TtsSegmenter", () => {
+  it("produces identical segments regardless of delta boundaries for mixed Chinese/English text", () => {
+    const md = [
+      "你好，流萤！今天我们来测试 v1.2.0 的语音合成效果，圆周率约等于 3.14。",
+      "Please check e.g. [the docs](https://example.com/a.b?x=1) for details.",
+      "最后一句没有标点",
+    ].join(" ");
+
+    const whole = segmentMarkdownForSpeech(md, { granularity: "sentence" });
+    const by1 = streamWithChunkSize(md, 1, "sentence");
+    const by3 = streamWithChunkSize(md, 3, "sentence");
+    const by7 = streamWithChunkSize(md, 7, "sentence");
+
+    expect(by1).toEqual(whole);
+    expect(by3).toEqual(whole);
+    expect(by7).toEqual(whole);
+    expect(whole).toEqual([
+      "你好，流萤！",
+      "今天我们来测试 v1.2.0 的语音合成效果，圆周率约等于 3.14。",
+      "Please check e.g. the docs for details.",
+      "最后一句没有标点",
+    ]);
+  });
+
+  it("merges tiny intermediate fragments into the following sentence", () => {
+    const seg = new TtsSegmenter({ granularity: "sentence" });
+    expect(seg.push("好。")).toEqual([]);
+    const second = seg.push("我来帮你检查一下这段代码。下一句在这里。");
+    expect(second).toEqual(["好。我来帮你检查一下这段代码。"]);
+    expect(seg.finish()).toEqual(["下一句在这里。"]);
+  });
+
+  it("emits the last sentence without punctuation exactly once on finish", () => {
+    const seg = new TtsSegmenter({ granularity: "sentence" });
+    expect(seg.push("第一句已经结束了。")).toEqual([]);
+    expect(seg.push("最后一句没有标点")).toEqual(["第一句已经结束了。"]);
+    expect(seg.finish()).toEqual(["最后一句没有标点"]);
+    expect(seg.finish()).toEqual([]);
+  });
+
+  it("never splits inside unclosed fenced code blocks or links", () => {
+    const seg = new TtsSegmenter({ granularity: "sentence" });
+    expect(seg.push("先看这段代码：\n```ts\nconst a = 1.0;\nconsole.log('hi!');\n")).toEqual([]);
+    expect(seg.push("```\n代码之后还有一段说明。请看 [文档")).toEqual([
+      "先看这段代码：\n代码片段请查看屏幕。",
+      "代码之后还有一段说明。",
+    ]);
+    expect(seg.push("说明](https://example.com/a.b?x=1)。下一句")).toEqual([
+      "请看 文档说明。",
+    ]);
+    expect(seg.finish()).toEqual(["下一句"]);
+  });
+
+  it("summarizes small tables and prompts for large tables", () => {
+    const smallTable = [
+      "| 名称 | 状态 |",
+      "|---|---|",
+      "| 模块A | 完成 |",
+      "| 模块B | 进行中 |",
+    ].join("\n");
+    expect(segmentMarkdownForSpeech(smallTable)).toEqual([
+      "表格内容：名称为模块A，状态为完成；名称为模块B，状态为进行中。",
+    ]);
+
+    const largeTable = [
+      "| C1 | C2 | C3 | C4 | C5 |",
+      "|---|---|---|---|---|",
+      "| 1 | 2 | 3 | 4 | 5 |",
+    ].join("\n");
+    expect(segmentMarkdownForSpeech(largeTable)).toEqual([
+      "表格内容较长，请查看屏幕。",
+    ]);
+  });
+
+  it("supports paragraph and whole-message granularities", () => {
+    const md = "第一段第一句。第一段第二句。\n\n第二段在这里。\n\n第三段";
+    expect(streamWithChunkSize(md, 4, "paragraph")).toEqual([
+      "第一段第一句。第一段第二句。",
+      "第二段在这里。",
+      "第三段",
+    ]);
+
+    const segWhole = new TtsSegmenter({ granularity: "whole" });
+    expect(segWhole.push("第一段第一句。\n\n第二段在这里。")).toEqual([]);
+    expect(segWhole.finish()).toEqual(["第一段第一句。\n第二段在这里。"]);
+  });
+});
