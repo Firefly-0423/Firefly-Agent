@@ -129,4 +129,13 @@ describe("shared controls", () => {
       expect(read(file)).toContain("var(--ff-menu-radius");
     }
   });
+
+  it("unifies tabs and segmented controls on the large height step and shared radii", () => {
+    expect(controls).toMatch(/\.ff-segmented\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg\);[^}]*border-radius:\s*var\(--ff-ctl-radius\)/);
+    expect(controls).toMatch(/\.ff-segmented > button\s*\{[^}]*border-radius:\s*var\(--ff-ctl-radius-sm\)/);
+    expect(controls).toMatch(/\.ff-tabs > button\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg\)/);
+    expect(read("../settings/settings-api.css")).toMatch(/#api-form \.provider-tabs\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg/);
+    expect(read("../settings/settings-controls.css")).toMatch(/\.appearance-seg\s*\{[^}]*border-radius:\s*var\(--ff-ctl-radius/);
+    expect(read("../react/features/chat/components/ExternalSkillsPanel.tsx")).toContain("external-skills__sources ff-segmented");
+  });
 });

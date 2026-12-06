@@ -207,14 +207,29 @@ input.ff-select__source { display: none !important; }
 }
 #appearance-form .appearance-advanced__reset:hover { color: var(--rb-text-default); }
 #appearance-form .appearance-advanced > .appearance-card + .appearance-card { margin-top: 12px; }
-.appearance-seg { display: inline-flex; align-items: center; gap: 2px; }
-.appearance-seg__option {
-  min-width: 44px; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent;
-  color: var(--rb-text-muted); font: 400 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif); cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+.appearance-seg {
+  display: inline-flex;
+  align-items: stretch;
+  box-sizing: border-box;
+  gap: 2px;
+  height: var(--ff-ctl-h-md, 32px);
+  padding: 3px;
+  border-radius: var(--ff-ctl-radius, 10px);
+  background: var(--rb-hover-light);
 }
-.appearance-seg__option:hover { color: var(--rb-text-default); }
-.appearance-seg__option.is-active { background: var(--rb-hover-light, var(--ff-surface-muted)); color: var(--rb-text-strong); }
+.appearance-seg__option {
+  min-width: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ff-ctl-radius-sm, 8px);
+  background: transparent;
+  color: var(--rb-text-muted);
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.appearance-seg__option:hover:not(.is-active) { color: var(--rb-text-strong); }
+.appearance-seg__option.is-active { background: var(--rb-card-bg); color: var(--rb-text-strong); box-shadow: 0 0 0 1px var(--rb-border-soft); }
 #appearance-form #code-font-select { min-width: 150px; }
 /* ===== RAG / 文档导入 =====
    Model choices read as one-line rows like the model settings page: name and description on the left, status on the

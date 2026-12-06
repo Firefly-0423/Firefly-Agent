@@ -119,8 +119,8 @@
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
-.ff-segmented > button:hover:not(:disabled):not([aria-checked="true"]):not(.is-active) { color: var(--rb-text-strong); }
-.ff-segmented > :is([aria-checked="true"], .is-active) { background: var(--rb-card-bg); color: var(--rb-text-strong); box-shadow: 0 0 0 1px var(--rb-border-soft); }
+.ff-segmented > button:hover:not(:disabled):not([aria-checked="true"]):not([aria-selected="true"]):not([aria-pressed="true"]):not(.is-active) { color: var(--rb-text-strong); }
+.ff-segmented > :is([aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], .is-active) { background: var(--rb-card-bg); color: var(--rb-text-strong); box-shadow: 0 0 0 1px var(--rb-border-soft); }
 .ff-segmented > button:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: 1px; }
 .ff-segmented > button:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
 

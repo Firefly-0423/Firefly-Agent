@@ -221,9 +221,10 @@
   gap: 2px;
   max-width: 100%;
   min-width: 0;
+  min-height: var(--ff-ctl-h-lg, 36px);
   padding: 3px;
   border: 0;
-  border-radius: var(--st-radius-inner);
+  border-radius: var(--ff-ctl-radius, 10px);
   background: var(--st-track);
 }
 .settings-shell .setting-row > :is(.option-blocks, .language-options, .plugin-perm-capsule) { margin-left: auto; }
