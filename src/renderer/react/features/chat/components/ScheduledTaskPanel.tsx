@@ -268,7 +268,11 @@ export function ScheduledTaskPanel() {
           <PanelSidebarSection title={t("scheduledPanel.listSection")}>
             {shownTasks.map(task => (
               <PanelSidebarItem key={task.id} label={task.title} dot={task.enabled ? "on" : "off"}
-                onClick={() => { setEditor(null); requestAnimationFrame(() => document.getElementById(`scheduled-task-${task.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" })); }} />
+                onClick={() => {
+                  setEditor(null);
+                  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+                  requestAnimationFrame(() => document.getElementById(`scheduled-task-${task.id}`)?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" }));
+                }} />
             ))}
           </PanelSidebarSection>
         )}

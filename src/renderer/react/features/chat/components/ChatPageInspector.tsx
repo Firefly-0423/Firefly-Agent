@@ -34,7 +34,7 @@ function prefersReducedMotion(): boolean {
  */
 function useInspectorMotion(visible: boolean): boolean {
   const [seen, setSeen] = useState(visible);
-  const [motion, setMotion] = useState(() => ({ moving: visible, id: 0 }));
+  const [motion, setMotion] = useState(() => ({ moving: visible && !prefersReducedMotion(), id: 0 }));
   if (seen !== visible) {
     setSeen(visible);
     setMotion(current => ({ moving: !prefersReducedMotion(), id: current.id + 1 }));

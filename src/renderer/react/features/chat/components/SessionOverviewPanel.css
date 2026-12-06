@@ -13,6 +13,7 @@
 @keyframes ff-chat-cards-in { from { flex-basis: 0; padding-right: 0; opacity: 0; } }
 @keyframes ff-chat-cards-out { to { flex-basis: 0; padding-right: 0; opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .ff-chat-cards, .ff-chat-cards.is-leaving { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ff-overview-card[data-dragging] { transform: translateY(var(--ff-drag-y, 0px)); } }
 
 /* Session overview: a stack of quiet, collapsible cards beside the conversation. */
 .ff-session-overview {
