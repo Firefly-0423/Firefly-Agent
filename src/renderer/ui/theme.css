@@ -900,3 +900,12 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
 [data-ui-theme="firefly-dark"] img[src$="custom-endpoint.svg"] {
   filter: hue-rotate(-85deg) saturate(3) brightness(1.9);
 }
+
+/* First-paint guard before the saved theme is resolved: neutral dark-safe ground with body hidden so dark windows never flash white. */
+html[data-ui-theme-pending]:not(:has(#live2d-canvas)) {
+  color-scheme: dark;
+  background: var(--ff-dark-ink-bg-1, #171717);
+}
+html[data-ui-theme-pending] body {
+  visibility: hidden;
+}
