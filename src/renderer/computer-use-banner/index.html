@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-ui-theme="pearl-white">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>流萤 · 电脑操作状态</title>
+  <link rel="stylesheet" href="../ui/tokens.css" />
+  <link rel="stylesheet" href="../ui/fonts.css" />
+  <link rel="stylesheet" href="../ui/base.css" />
+  <link rel="stylesheet" href="../ui/theme.css" />
+  <link rel="stylesheet" href="./banner.css" />
+</head>
+<body>
+  <div id="cu-banner" class="cu-banner" role="status" aria-live="polite">
+    <span class="cu-banner__dot" aria-hidden="true"></span>
+    <span class="cu-banner__title">流萤正在操作</span>
+    <span class="cu-banner__sep" aria-hidden="true">·</span>
+    <span id="cu-banner-status" class="cu-banner__status">观察中</span>
+    <button id="cu-banner-stop" class="cu-banner__stop" type="button">停止</button>
+  </div>
+  <script type="module" src="./banner.ts"></script>
+</body>
+</html>

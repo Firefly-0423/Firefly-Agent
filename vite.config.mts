@@ -17,6 +17,7 @@ const PAGES: Record<string, string> = {
   stickers: "sticker-manager/index.html",
   "chat-react": "react/index.html",
   toast: "toast/index.html",
+  "computer-use-banner": "computer-use-banner/index.html",
 };
 
 /**
