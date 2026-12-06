@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_TTS_CACHE_MAX_BYTES,
   TTS_CACHE_FORMAT_VERSION,
@@ -351,6 +351,28 @@ describe("TtsAudioCache", () => {
     expect(cache.getStats()).toEqual({ totalBytes: 0, entryCount: 0 });
     expect(await cache.get(input1)).toBeNull();
     expect(await cache.get(racingInput)).toBeNull();
+    expect(fs.readdirSync(path.join(cacheRoot, "tts"))).toEqual([]);
+  });
+
+  it("a clear that runs while a hit is being read keeps the entry out of the index (Rule 8)", async () => {
+    const cache = new TtsAudioCache({ cacheRoot });
+    const input = baseInput({ messageId: "read-vs-clear" });
+    const audio = makeMp3Buffer(80, 0x21);
+    await cache.put(input, audio, "audio/mpeg");
+    const realReadFile = fs.promises.readFile;
+    const readSpy = vi.spyOn(fs.promises, "readFile").mockImplementation(async (...args: Parameters<typeof realReadFile>) => {
+      const content = await realReadFile(...args);
+      if (String(args[0]).endsWith(".audio")) cache.clear();
+      return content;
+    });
+    try {
+      const hit = await cache.get(input);
+      expect(hit?.audio.equals(audio)).toBe(true);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    expect(cache.getStats()).toEqual({ totalBytes: 0, entryCount: 0 });
     expect(fs.readdirSync(path.join(cacheRoot, "tts"))).toEqual([]);
   });
 

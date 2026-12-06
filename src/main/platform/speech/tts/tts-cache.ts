@@ -263,6 +263,7 @@ export class TtsAudioCache {
 
   async get(input: TtsCacheKeyInput): Promise<TtsCacheEntryResult | null> {
     this.assertCacheDirSafe();
+    const startClearGen = this.clearGeneration;
     const digest = this.computeKey(input);
     const audioPath = this.resolveCacheFilePath(`${digest}.audio`);
     const metaPath = this.resolveCacheFilePath(`${digest}.meta.json`);
@@ -331,6 +332,13 @@ export class TtsAudioCache {
       return null;
     }
 
+    const result: TtsCacheEntryResult = { digest, audio, format: meta.format, mimeType: meta.mimeType };
+    // A clear that ran while the files were being read already removed them: the audio
+    // read before it is still valid to play, but it must not come back into the index.
+    if (this.clearGeneration !== startClearGen) {
+      return result;
+    }
+
     const now = Date.now();
     this.entries.set(digest, {
       digest,
@@ -348,12 +356,7 @@ export class TtsAudioCache {
       // Non-fatal: in-memory access time is already updated.
     }
 
-    return {
-      digest,
-      audio,
-      format: meta.format,
-      mimeType: meta.mimeType,
-    };
+    return result;
   }
 
   async put(
@@ -370,10 +373,12 @@ export class TtsAudioCache {
     const digest = this.computeKey(input);
     const startClearGen = this.clearGeneration;
 
+    // Reject a link at the entry's own name before resolving it: resolving follows the
+    // link, so an outside target would otherwise surface as a path escape instead.
+    this.assertNotSymlink(path.join(this.ttsDir, `${digest}.audio`));
+    this.assertNotSymlink(path.join(this.ttsDir, `${digest}.meta.json`));
     const audioPath = this.resolveCacheFilePath(`${digest}.audio`);
     const metaPath = this.resolveCacheFilePath(`${digest}.meta.json`);
-    this.assertNotSymlink(audioPath);
-    this.assertNotSymlink(metaPath);
 
     const nonce = crypto.randomUUID();
     const audioTmpPath = this.resolveCacheFilePath(`.${digest}.${nonce}.audio.tmp`);

@@ -389,6 +389,31 @@ describe("ChatTtsService", () => {
     }
   });
 
+  it("a request stopped while its cache write is pending is cancelled even when the write then fails", async () => {
+    let rejectPut!: (error: Error) => void;
+    const cache = {
+      get: vi.fn(async () => null),
+      put: vi.fn(() => new Promise<never>((_resolve, reject) => { rejectPut = reject; })),
+      protect: vi.fn(),
+      unprotect: vi.fn(),
+    };
+    const synthesize = vi.fn(async () => ({ audio: Buffer.from([0x49, 0x44, 0x33, 0x03]), format: "mp3" as const, mimeType: "audio/mpeg" }));
+    const service = new ChatTtsService({
+      getSettings: () => makeSettings(),
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: () => makeSession(),
+      cache: cache as unknown as TtsAudioCache,
+    });
+
+    const pending = service.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+    await vi.waitFor(() => expect(cache.put).toHaveBeenCalledTimes(1));
+    service.stop(10);
+    rejectPut(Object.assign(new Error("gone"), { code: "ENOENT" }));
+
+    await expect(pending).resolves.toMatchObject({ ok: false, code: "tts_cancelled" });
+    expect(cache.protect).not.toHaveBeenCalled();
+  });
+
   it("never caches preview() calls (Rule 10)", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-preview-"));
     try {

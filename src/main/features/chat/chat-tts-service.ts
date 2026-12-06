@@ -317,10 +317,7 @@ export class ChatTtsService {
       if (cacheKeyInput && this.deps.cache) {
         try {
           const putResult = await this.deps.cache.put(cacheKeyInput, result.audio, result.mimeType);
-          if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
-            return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
-          }
-          if (putResult.published && this.activeSeat?.playbackId === playbackId) {
+          if (putResult.published && !abort.signal.aborted && this.activeSeat?.playbackId === playbackId) {
             this.activeSeat.protectedDigest = putResult.digest;
             this.deps.cache.protect(putResult.digest);
           }
@@ -330,6 +327,11 @@ export class ChatTtsService {
             engine: engine.id,
             error: cacheError instanceof Error ? ((cacheError as NodeJS.ErrnoException).code ?? cacheError.name) : "unknown",
           });
+        }
+        // Checked after both outcomes of the write: a request superseded while the
+        // write was pending must not play, whether the write succeeded or failed.
+        if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+          return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
         }
       }
 
