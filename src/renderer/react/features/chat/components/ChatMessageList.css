@@ -364,7 +364,6 @@
 .ff-run-activity.is-complete .ff-run-activity__header {
   font-weight: 500;
   color: var(--ff-text-muted);
-  min-height: 30px;
 }
 
 .ff-run-activity__header:hover {
@@ -385,13 +384,34 @@
 }
 
 .ff-run-activity__art {
+  --ff-run-avatar-size: clamp(24px, calc(var(--ff-ui-font-size, 16px) * 1.75), 36px);
   justify-content: center;
   align-items: center;
-  flex: 0 0 24px;
-  height: 24px;
-  width: 24px;
+  flex: 0 0 var(--ff-run-avatar-size);
+  height: var(--ff-run-avatar-size);
+  width: var(--ff-run-avatar-size);
   display: flex;
   position: relative;
+}
+
+.ff-run-activity__art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border: 0;
+  border-radius: 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+@keyframes ff-run-avatar-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+.ff-run-activity.is-processing .ff-run-activity__art-img {
+  animation: ff-run-avatar-bob 2s ease-in-out infinite;
 }
 
 .ff-run-activity__chevron {
@@ -1358,6 +1378,10 @@
   }
 
   .ff-reasoning-status-art.is-complete {
+    animation: none;
+  }
+
+  .ff-run-activity.is-processing .ff-run-activity__art-img {
     animation: none;
   }
 
