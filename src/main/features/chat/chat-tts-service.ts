@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ChatMessage, ChatSession } from "../../../shared/chat-types";
+import type { ChatMessage, ChatSession, ConversationMode } from "../../../shared/chat-types";
 import type {
   TtsAudioFormat,
   TtsEngineId,
@@ -8,6 +8,7 @@ import type {
   TtsPlaybackEvent,
   TtsPlayMessageRequest,
   TtsPreviewRequest,
+  TtsReadGranularity,
   TtsStopRequest,
   TtsSynthesizeResponse,
   TtsStopResponse,
@@ -16,6 +17,7 @@ import { logger, LogTag } from "../../base/logging/logger";
 import type { TtsSettings } from "../../platform/settings/tts-settings";
 import type { TtsAudioCache, TtsCacheKeyInput } from "../../platform/speech/tts/tts-cache";
 import { TtsEngineError, type TtsEngine } from "../../platform/speech/tts/tts-engine";
+import { TtsSegmenter } from "./tts-segmenter";
 import { markdownToSpeechText, TTS_TEXT_CONVERTER_VERSION } from "./tts-text";
 
 export const DEFAULT_TTS_PREVIEW_TEXT = "你好，我是流萤，很高兴见到你。";
@@ -26,6 +28,23 @@ interface ActiveSeat {
   generation: number;
   abort: AbortController;
   protectedDigest?: string;
+}
+
+interface ActiveAutoReadRun {
+  ownerId: number;
+  sessionId: string;
+  runId: string;
+  mode: ConversationMode;
+  playbackId: string;
+  abort: AbortController;
+  segmenter: TtsSegmenter;
+  pendingSegments: string[];
+  processing: boolean;
+  drainPromise: Promise<void> | null;
+  nextSegmentIndex: number;
+  finished: boolean;
+  failed: boolean;
+  protectedDigests: string[];
 }
 
 export interface ChatTtsServiceDeps {
@@ -60,6 +79,7 @@ function toErrorResult(
 
 export class ChatTtsService {
   private activeSeat: ActiveSeat | null = null;
+  private activeAutoRead: ActiveAutoReadRun | null = null;
   /** The newest request still looking up its session; an older one must not take the seat after it. */
   private pendingRequest: { ticket: number; ownerId: number } | null = null;
   private nextTicket = 0;
@@ -71,6 +91,296 @@ export class ChatTtsService {
 
   getActivePlaybackId(): string | null {
     return this.activeSeat?.playbackId ?? null;
+  }
+
+  getPendingSegmentCount(runId?: string): number {
+    const run = this.activeAutoRead;
+    if (!run || run.failed || run.abort.signal.aborted) return 0;
+    if (runId !== undefined && run.runId !== runId) return 0;
+    return run.pendingSegments.length;
+  }
+
+  startAutoReadRun(params: {
+    ownerId: number;
+    sessionId: string;
+    runId: string;
+    mode: ConversationMode;
+  }): boolean {
+    const settings = this.deps.getSettings();
+    if (!settings.enabled || settings.modes[params.mode] !== "auto") {
+      return false;
+    }
+
+    this.pendingRequest = null;
+    this.preemptPreviousSeat(params.ownerId);
+
+    const granularity = (settings as { granularity?: TtsReadGranularity }).granularity ?? "sentence";
+    const playbackId = this.createPlaybackId();
+    const abort = new AbortController();
+    this.activeSeat = { ownerId: params.ownerId, playbackId, generation: 0, abort };
+    this.activeAutoRead = {
+      ownerId: params.ownerId,
+      sessionId: params.sessionId,
+      runId: params.runId,
+      mode: params.mode,
+      playbackId,
+      abort,
+      segmenter: new TtsSegmenter({ granularity }),
+      pendingSegments: [],
+      processing: false,
+      drainPromise: null,
+      nextSegmentIndex: 0,
+      finished: false,
+      failed: false,
+      protectedDigests: [],
+    };
+    return true;
+  }
+
+  pushAutoReadDelta(runId: string, delta: string): void {
+    const run = this.activeAutoRead;
+    if (!run || run.runId !== runId || run.abort.signal.aborted || run.failed || run.finished) {
+      return;
+    }
+    const segments = run.segmenter.push(delta);
+    if (segments.length === 0) return;
+    run.pendingSegments.push(...segments);
+    void this.ensureAutoReadDrain(run);
+  }
+
+  async finishAutoReadRun(runId: string): Promise<void> {
+    const run = this.activeAutoRead;
+    if (!run || run.runId !== runId || run.abort.signal.aborted || run.failed || run.finished) {
+      return;
+    }
+    run.finished = true;
+    const tail = run.segmenter.finish();
+    if (tail.length > 0) {
+      run.pendingSegments.push(...tail);
+    }
+    await this.ensureAutoReadDrain(run);
+  }
+
+  abortAutoReadRun(runId: string): void {
+    const run = this.activeAutoRead;
+    if (!run || run.runId !== runId) return;
+    this.clearAutoReadRun(run, "run-aborted", true);
+  }
+
+  private clearAutoReadRun(run: ActiveAutoReadRun, reason: string, notify: boolean): void {
+    run.pendingSegments.length = 0;
+    run.failed = true;
+    this.releaseAutoReadProtections(run);
+    if (this.activeAutoRead === run) {
+      this.activeAutoRead = null;
+    }
+    if (this.activeSeat?.playbackId === run.playbackId) {
+      this.releaseSeatProtection(this.activeSeat);
+      this.activeSeat = null;
+    }
+    run.abort.abort();
+    if (notify) {
+      this.deps.notifyEvent?.(run.ownerId, {
+        type: "stopped",
+        playbackId: run.playbackId,
+        runId: run.runId,
+        reason,
+      });
+    }
+  }
+
+  private releaseAutoReadProtections(run: ActiveAutoReadRun): void {
+    if (!this.deps.cache || run.protectedDigests.length === 0) {
+      run.protectedDigests.length = 0;
+      return;
+    }
+    for (const digest of run.protectedDigests) {
+      try {
+        this.deps.cache.unprotect(digest);
+      } catch {
+        // Ignore unprotect errors during teardown/preemption
+      }
+    }
+    run.protectedDigests.length = 0;
+  }
+
+  private ensureAutoReadDrain(run: ActiveAutoReadRun): Promise<void> {
+    if (run.drainPromise) return run.drainPromise;
+    run.drainPromise = this.drainAutoReadQueue(run).finally(() => {
+      run.drainPromise = null;
+      if (
+        !run.failed &&
+        !run.abort.signal.aborted &&
+        this.activeAutoRead === run &&
+        run.pendingSegments.length > 0
+      ) {
+        void this.ensureAutoReadDrain(run);
+      }
+    });
+    return run.drainPromise;
+  }
+
+  private async drainAutoReadQueue(run: ActiveAutoReadRun): Promise<void> {
+    if (run.processing) return;
+    run.processing = true;
+    try {
+      while (run.pendingSegments.length > 0) {
+        if (run.abort.signal.aborted || run.failed || this.activeAutoRead !== run) {
+          run.pendingSegments.length = 0;
+          break;
+        }
+
+        const text = run.pendingSegments.shift()!;
+        const settings = this.deps.getSettings();
+        if (!settings.enabled || settings.modes[run.mode] !== "auto") {
+          this.clearAutoReadRun(run, "mode-disabled", true);
+          break;
+        }
+
+        const segmentIndex = run.nextSegmentIndex++;
+        const engineId = settings.engine;
+        const engineConfig = settings[engineId];
+        const region: TtsMinimaxRegion | undefined = engineId === "minimax" ? settings.minimax.region : undefined;
+        const keyInput: TtsCacheKeyInput = {
+          sessionId: run.sessionId,
+          messageId: run.runId,
+          text,
+          engineId,
+          model: engineConfig.model,
+          voiceId: engineConfig.voiceId,
+          format: engineConfig.format,
+          region: region ?? "",
+          textConversionVersion: TTS_TEXT_CONVERTER_VERSION,
+          extraParams: { segmentIndex },
+        };
+
+        if (this.deps.cache) {
+          try {
+            const hit = await this.deps.cache.get(keyInput);
+            if (run.abort.signal.aborted || run.failed || this.activeAutoRead !== run) {
+              run.pendingSegments.length = 0;
+              break;
+            }
+            if (hit) {
+              this.deps.cache.protect(hit.digest);
+              run.protectedDigests.push(hit.digest);
+              this.deps.notifyEvent?.(run.ownerId, {
+                type: "segment",
+                playbackId: run.playbackId,
+                runId: run.runId,
+                sessionId: run.sessionId,
+                segmentIndex,
+                format: hit.format,
+                mimeType: hit.mimeType,
+                audioBytes: new Uint8Array(hit.audio),
+              });
+              continue;
+            }
+          } catch (error) {
+            if (run.abort.signal.aborted || run.failed || this.activeAutoRead !== run) {
+              run.pendingSegments.length = 0;
+              break;
+            }
+            logger.warn(LogTag.Runtime, "tts.cache.read_failed", {
+              engine: engineId,
+              error: error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.name) : "unknown",
+            });
+          }
+        }
+
+        const engine = this.deps.getEngine(engineId);
+        const startedAt = Date.now();
+        try {
+          const result = await engine.synthesize({
+            text,
+            voiceId: engineConfig.voiceId,
+            model: engineConfig.model,
+            format: engineConfig.format,
+            ...(region ? { region } : {}),
+            signal: run.abort.signal,
+          });
+
+          if (run.abort.signal.aborted || run.failed || this.activeAutoRead !== run) {
+            run.pendingSegments.length = 0;
+            break;
+          }
+
+          if (this.deps.cache) {
+            try {
+              const putResult = await this.deps.cache.put(keyInput, result.audio, result.mimeType);
+              if (putResult.published && !run.abort.signal.aborted && this.activeAutoRead === run) {
+                this.deps.cache.protect(putResult.digest);
+                run.protectedDigests.push(putResult.digest);
+              }
+            } catch (cacheError) {
+              logger.warn(LogTag.Runtime, "tts.cache.write_failed", {
+                playbackId: run.playbackId,
+                engine: engine.id,
+                error: cacheError instanceof Error ? ((cacheError as NodeJS.ErrnoException).code ?? cacheError.name) : "unknown",
+              });
+            }
+            if (run.abort.signal.aborted || run.failed || this.activeAutoRead !== run) {
+              run.pendingSegments.length = 0;
+              break;
+            }
+          }
+
+          logger.info(LogTag.Runtime, "tts.synthesize.ok", {
+            playbackId: run.playbackId,
+            engine: engine.id,
+            format: result.format,
+            bytes: result.audio.byteLength,
+            durationMs: Date.now() - startedAt,
+          });
+
+          this.deps.notifyEvent?.(run.ownerId, {
+            type: "segment",
+            playbackId: run.playbackId,
+            runId: run.runId,
+            sessionId: run.sessionId,
+            segmentIndex,
+            format: result.format,
+            mimeType: result.mimeType,
+            audioBytes: new Uint8Array(result.audio),
+          });
+        } catch (error) {
+          run.pendingSegments.length = 0;
+          run.failed = true;
+          this.releaseAutoReadProtections(run);
+          if (this.activeAutoRead === run) {
+            this.activeAutoRead = null;
+          }
+          if (this.activeSeat?.playbackId === run.playbackId) {
+            this.releaseSeatProtection(this.activeSeat);
+            this.activeSeat = null;
+          }
+
+          if (run.abort.signal.aborted) {
+            break;
+          }
+
+          const code: TtsErrorCode = error instanceof TtsEngineError ? error.code : "tts_engine_error";
+          const message = error instanceof TtsEngineError ? error.message : "语音合成失败，请稍后重试";
+          logger.warn(LogTag.Runtime, "tts.synthesize.failed", {
+            playbackId: run.playbackId,
+            engine: engine.id,
+            code,
+            durationMs: Date.now() - startedAt,
+          });
+          this.deps.notifyEvent?.(run.ownerId, {
+            type: "error",
+            playbackId: run.playbackId,
+            runId: run.runId,
+            sessionId: run.sessionId,
+            code,
+            message,
+          });
+          break;
+        }
+      }
+    } finally {
+      run.processing = false;
+    }
   }
 
   async playMessage(ownerId: number, request: unknown): Promise<TtsSynthesizeResponse> {
@@ -224,9 +534,13 @@ export class ChatTtsService {
     if (typeof req.playbackId === "string" && req.playbackId && req.playbackId !== seat.playbackId) {
       return { ok: true };
     }
-    this.activeSeat = null;
-    this.releaseSeatProtection(seat);
-    seat.abort.abort();
+    if (this.activeAutoRead?.playbackId === seat.playbackId) {
+      this.clearAutoReadRun(this.activeAutoRead, "stopped", false);
+    } else {
+      this.activeSeat = null;
+      this.releaseSeatProtection(seat);
+      seat.abort.abort();
+    }
     return { ok: true };
   }
 
@@ -234,6 +548,10 @@ export class ChatTtsService {
     if (this.pendingRequest?.ownerId === ownerId) this.pendingRequest = null;
     const seat = this.activeSeat;
     if (!seat || seat.ownerId !== ownerId) return;
+    if (this.activeAutoRead?.playbackId === seat.playbackId) {
+      this.clearAutoReadRun(this.activeAutoRead, "owner-cancelled", true);
+      return;
+    }
     this.activeSeat = null;
     this.releaseSeatProtection(seat);
     seat.abort.abort();
@@ -248,6 +566,10 @@ export class ChatTtsService {
     this.pendingRequest = null;
     const seat = this.activeSeat;
     if (!seat) return;
+    if (this.activeAutoRead?.playbackId === seat.playbackId) {
+      this.clearAutoReadRun(this.activeAutoRead, "cancelled", true);
+      return;
+    }
     this.activeSeat = null;
     this.releaseSeatProtection(seat);
     seat.abort.abort();
@@ -272,6 +594,13 @@ export class ChatTtsService {
   private preemptPreviousSeat(nextOwnerId: number): void {
     const previous = this.activeSeat;
     if (!previous) return;
+    if (this.activeAutoRead?.playbackId === previous.playbackId) {
+      const autoRun = this.activeAutoRead;
+      autoRun.pendingSegments.length = 0;
+      autoRun.failed = true;
+      this.releaseAutoReadProtections(autoRun);
+      this.activeAutoRead = null;
+    }
     this.activeSeat = null;
     this.releaseSeatProtection(previous);
     previous.abort.abort();

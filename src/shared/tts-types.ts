@@ -1,6 +1,8 @@
 export type TtsEngineId = "mossland" | "minimax";
 
-export type TtsModeSetting = "off" | "manual";
+export type TtsModeSetting = "off" | "manual" | "auto";
+
+export type TtsReadGranularity = "sentence" | "paragraph" | "whole";
 
 export type TtsAudioFormat = "mp3" | "wav";
 
@@ -118,11 +120,31 @@ export interface TtsStopResponse {
   code?: TtsErrorCode;
 }
 
-export interface TtsPlaybackEvent {
-  type: "stopped" | "preempted";
-  playbackId?: string;
-  reason?: string;
-}
+export type TtsPlaybackEvent =
+  | {
+      type: "stopped" | "preempted";
+      playbackId?: string;
+      runId?: string;
+      reason?: string;
+    }
+  | {
+      type: "segment";
+      playbackId: string;
+      runId: string;
+      sessionId: string;
+      segmentIndex: number;
+      format: TtsAudioFormat;
+      mimeType: string;
+      audioBytes: Uint8Array;
+    }
+  | {
+      type: "error";
+      playbackId?: string;
+      runId?: string;
+      sessionId?: string;
+      code: TtsErrorCode;
+      message: string;
+    };
 
 export interface TtsSettingsSaveResponse {
   ok: true;

@@ -539,3 +539,133 @@ describe("ChatTtsService", () => {
     }
   });
 });
+
+describe("ChatTtsService auto-read queue", () => {
+  it("plays the first segment early while streaming, follows in order, and uses Package B cache per segment", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-autoread-"));
+    try {
+      const cache = new TtsAudioCache({ cacheRoot: tmpRoot });
+      const events: unknown[] = [];
+      const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({
+        audio: Buffer.concat([Buffer.from([0x49, 0x44, 0x33]), Buffer.from(req.text)]),
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+      }));
+
+      const settings = {
+        ...makeSettings(),
+        modes: { chat: "auto" as const, work: "off" as const, code: "off" as const },
+      };
+
+      const service = new ChatTtsService({
+        getSettings: () => settings,
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => makeSession(),
+        cache,
+        notifyEvent: (_ownerId, event) => events.push(event),
+        createPlaybackId: () => "pb-auto-1",
+      });
+
+      expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-1", mode: "chat" })).toBe(true);
+
+      // Stream first complete sentence + start of second sentence
+      service.pushAutoReadDelta("run-1", "第一句已经完成了。第二句");
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0]).toMatchObject({
+        type: "segment",
+        playbackId: "pb-auto-1",
+        runId: "run-1",
+        sessionId: "sess-1",
+        segmentIndex: 0,
+      });
+
+      // Finish streaming with unpunctuated tail
+      service.pushAutoReadDelta("run-1", "没有标点");
+      await service.finishAutoReadRun("run-1");
+      expect(events).toHaveLength(2);
+      expect(events[1]).toMatchObject({
+        type: "segment",
+        playbackId: "pb-auto-1",
+        runId: "run-1",
+        sessionId: "sess-1",
+        segmentIndex: 1,
+      });
+      expect(synthesize).toHaveBeenCalledTimes(2);
+      expect(cache.getStats().entryCount).toBe(2);
+
+      // Re-running identical text in the same runId hits cache with zero new synthesize calls
+      events.length = 0;
+      expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-1", mode: "chat" })).toBe(true);
+      service.pushAutoReadDelta("run-1", "第一句已经完成了。第二句没有标点");
+      await service.finishAutoReadRun("run-1");
+      expect(events).toHaveLength(2);
+      expect(synthesize).toHaveBeenCalledTimes(2);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("clears all pending segments on failure so no later segment is synthesized or emitted", async () => {
+    const events: Array<{ type: string; code?: string; segmentIndex?: number }> = [];
+    let rejectFirst!: (err: Error) => void;
+    const synthesize = vi.fn().mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectFirst = reject; }),
+    );
+    const settings = {
+      ...makeSettings(),
+      modes: { chat: "auto" as const, work: "off" as const, code: "off" as const },
+    };
+    const service = new ChatTtsService({
+      getSettings: () => settings,
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: () => makeSession(),
+      notifyEvent: (_ownerId, event) => events.push(event as { type: string; code?: string; segmentIndex?: number }),
+      createPlaybackId: () => "pb-fail",
+    });
+
+    service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-fail", mode: "chat" });
+    service.pushAutoReadDelta("run-fail", "第一句开始合成。第二句还在排队。第三句也在排队。尾句");
+    await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(1));
+    expect(service.getPendingSegmentCount("run-fail")).toBeGreaterThan(0);
+
+    rejectFirst(new TtsEngineError("tts_rate_limited", "rate limited"));
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+
+    expect(events[0]).toMatchObject({ type: "error", code: "tts_rate_limited" });
+    expect(service.getPendingSegmentCount("run-fail")).toBe(0);
+    await service.finishAutoReadRun("run-fail");
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(events).toHaveLength(1);
+  });
+
+  it("isolates run identities so aborted or superseded runs never synthesize or emit", async () => {
+    const events: Array<{ type: string; runId?: string }> = [];
+    const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({
+      audio: Buffer.concat([Buffer.from([0x49, 0x44, 0x33]), Buffer.from(req.text)]),
+      format: "mp3" as const,
+      mimeType: "audio/mpeg",
+    }));
+    const settings = {
+      ...makeSettings(),
+      modes: { chat: "auto" as const, work: "off" as const, code: "off" as const },
+    };
+    const service = new ChatTtsService({
+      getSettings: () => settings,
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: () => makeSession(),
+      notifyEvent: (_ownerId, event) => events.push(event as { type: string; runId?: string }),
+    });
+
+    service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-old", mode: "chat" });
+    service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-new", mode: "chat" });
+
+    service.pushAutoReadDelta("run-old", "旧运行的句子。下一句");
+    await service.finishAutoReadRun("run-old");
+    expect(synthesize).not.toHaveBeenCalled();
+
+    service.pushAutoReadDelta("run-new", "新运行的句子。");
+    await service.finishAutoReadRun("run-new");
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(events.every((e) => e.runId === "run-new")).toBe(true);
+  });
+});
