@@ -2,6 +2,10 @@ import { createSidebarLayoutStore } from "../features/sessions/sidebar-layout-st
 import { registerSidebarLayoutIpc } from "../features/sessions/sidebar-layout-ipc";
 import { SIDEBAR_LAYOUT_IPC } from "../../shared/sidebar-layout";
 import { registerDesktopAsrIpc } from "../platform/speech/asr/desktop-asr-ipc";
+import { MosslandTtsEngine } from "../platform/speech/tts/mossland-tts-engine";
+import { ChatTtsService } from "../features/chat/chat-tts-service";
+import { registerChatTtsIpc } from "../features/chat/chat-tts-ipc";
+import { registerTtsSettingsIpc } from "../features/settings/tts-settings-ipc";
 import { createMainDefaultMemory } from "../agent/memory-runtime/main-default-memory";
 import { registerMemorySettingsIpc } from "../memory/policy/memory-settings-ipc";
 import { registerMemoryAutomationSettingsIpc } from "../memory/policy/memory-automation-settings-ipc";
@@ -25,7 +29,15 @@ import { logger, LogTag } from "../base/logging/logger";
 import { renderBanner } from "../../shared/banner";
 import { IPC } from "../../shared/ipc-channels";
 import { isDev } from "../base/identity/env";
-import { loadGeneralSettings, saveGeneralSettings, onGeneralSettingsChanged, } from "../platform/settings/settings-facade";
+import {
+  loadGeneralSettings,
+  saveGeneralSettings,
+  onGeneralSettingsChanged,
+  loadTtsSettings,
+  saveTtsSettings,
+  getTtsSettingsSnapshot,
+  toTtsSettingsSnapshot,
+} from "../platform/settings/settings-facade";
 import { getCurrentAppIconPath, markStartupPhaseReady, reactChatWindow, setGetCurrentAppIconPath, sidebarWindow, settingsWindow, } from "../platform/windows/window-state";
 import { getDefaultModelProfile, getCachedSavedModelProfile, listCachedSavedModelProfileIds, loadModelSettings, saveModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
 import { registerSettingsIpc } from "../features/settings/settings-ipc";
@@ -53,7 +65,7 @@ import { enqueueLLMTask } from "../model/queue/llm-queue";
 import { registerPrivilegedSchemes, registerProtocolHandlers, } from "./protocols-bootstrap";
 import { memoryStore } from "../memory/legacy/memory-store";
 import { backupMemoryRagFiles, reconcileMemoryRag } from "../memory/legacy/memory-rag-reconciliation";
-import { registerChatsIpc } from "../features/sessions/chats-ipc";
+import { projectSettledMessages, registerChatsIpc } from "../features/sessions/chats-ipc";
 import { registerWorkspaceFilesIpc } from "../features/sessions/workspace-files-ipc";
 import { createElectronBrowserService } from "../platform/browser/electron-browser-service";
 import { createManualBrowserWorkspace } from "../platform/browser/manual-browser-workspace";
@@ -705,6 +717,40 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     shutdown.register({ id: "model-connection-listener", phase: "quiesce", dispose: releaseSettingsConnections });
 
     const settingsContents = () => (settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null);
+    const ttsEngine = new MosslandTtsEngine({
+      getApiKey: () => loadTtsSettings().mossland.apiKey,
+    });
+    const chatTtsService = new ChatTtsService({
+      getSettings: loadTtsSettings,
+      getEngine: () => ttsEngine,
+      getSession: async (sessionId) => {
+        const session = chatsStore.getSession(sessionId);
+        return session ? { ...session, messages: await projectSettledMessages(sessionId, session.messages) } : null;
+      },
+      notifyEvent: (ownerId, event) => {
+        [reactChatWindow, settingsWindow].forEach((win) => {
+          if (win && !win.isDestroyed() && win.webContents.id === ownerId) {
+            win.webContents.send(IPC.CHAT_TTS_EVENT, event);
+          }
+        });
+      },
+    });
+    const chatTtsIpc = registerChatTtsIpc({
+      ipc,
+      getChatContents: () => (reactChatWindow && !reactChatWindow.isDestroyed() ? reactChatWindow.webContents : null),
+      service: chatTtsService,
+    });
+    const ttsSettingsIpc = registerTtsSettingsIpc({
+      ipc,
+      getSettingsContents: settingsContents,
+      getTtsSettingsSnapshot,
+      saveTtsSettings,
+      toSnapshot: toTtsSettingsSnapshot,
+      service: chatTtsService,
+      broadcastChanged: (snapshot) => broadcastToAuxWindows(IPC.SETTINGS_TTS_CHANGED, snapshot),
+    });
+    shutdown.register({ id: "chat-tts", phase: "quiesce", dispose: () => chatTtsIpc.dispose() });
+    shutdown.register({ id: "tts-settings", phase: "quiesce", dispose: () => ttsSettingsIpc.dispose() });
     registerMemorySettingsIpc({ ipc, getSettingsWindow: () => settingsWindow, host:defaultMemory?.settingsHost ?? null });
     registerMemoryAutomationSettingsIpc({
       ipc,

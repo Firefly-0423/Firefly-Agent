@@ -67,6 +67,11 @@
   column-gap: var(--ff-avatar-gap);
 }
 
+/* Messages sit closer: Ant Design's 16px above and below each bubble becomes 8px. Repeating the class outranks its injected rule. */
+.ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message {
+  padding-block: 8px;
+}
+
 .ff-message .ant-bubble-avatar {
   flex: 0 0 38px;
   height: 38px;
@@ -120,10 +125,17 @@
 
 .ff-message--user .ant-bubble-content {
   box-shadow: none;
-  color: var(--ff-text);
-  background: var(--ff-bg-active);
+  color: var(--ff-user-bubble-fg);
+  background: var(--ff-user-bubble-bg);
   border-radius: 12px;
 }
+
+/* Everything inside the bubble takes the bubble's text colour, so the pair stays readable in both themes. */
+.ff-message--user :is(.ff-message-markdown, .ff-message-markdown :is(p, li, a, span, strong, em, .ff-file-link)) { color: inherit; }
+.ff-message--user .ff-message-markdown blockquote { color: inherit; border-left-color: color-mix(in srgb, currentColor 35%, transparent); }
+.ff-message--user .ff-message-markdown li[data-streamdown="list-item"]::marker { color: inherit; }
+.ff-message--user .ff-message-markdown :not(pre) > code { color: inherit; background: color-mix(in srgb, currentColor 10%, transparent); }
+.ff-message--user .ff-message__file-attachment { background: color-mix(in srgb, currentColor 10%, transparent); color: inherit; }
 
 .ff-message--user:has(.ff-message__sticker:only-child) .ant-bubble-content {
   background: transparent;
@@ -442,7 +454,7 @@
 .ff-run-activity__insertion > span {
   display: block;
   margin-block-end: 0.2rem;
-  font-size: 0.8em;
+  font-size: var(--ff-fs-caption);
   font-weight: 600;
 }
 
@@ -545,12 +557,14 @@
 }
 
 .ff-tool-executions {
-  padding: 3px 2px 4px;
+  padding: 1px 2px 2px;
 }
 
+/* A compact timeline: one tight row per step, the dashed connector running through the status icons. */
 .ff-tool-executions__chain .ant-thought-chain-item {
-  padding-block: 4px;
+  padding-block: 2px;
 }
+.ff-tool-executions__chain .ant-thought-chain-item-title { font-size: var(--ff-fs-ui); line-height: 1.4; }
 
 .ff-tool-executions__description {
   gap: 7px;
@@ -563,15 +577,16 @@
   flex: 0 0 auto;
 }
 
+/* File and directory names: same family and one step below the step title, so Chinese names do not look
+   shrunken next to it; a soft fill instead of an outlined box. */
 .ff-tool-executions__detail {
   white-space: nowrap;
   text-overflow: ellipsis;
-  font: var(--ff-fs-caption)/1.4 var(--rb-font-mono, monospace);
-  color: var(--ff-accent);
+  font: 400 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text-secondary);
   background: var(--ff-bg-subtle);
-  border-radius: 12px;
-  border: 1px solid var(--ff-border);
-  padding: 2px 6px;
+  border-radius: 6px;
+  padding: 0 6px;
   overflow: hidden;
   min-width: 0;
 }
@@ -796,13 +811,13 @@
   padding-bottom: 8px;
   border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
   font-size: var(--ff-fs-hero);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.28;
 }
 
 .ff-message--assistant .ff-message-markdown h2 {
   line-height: 1.35;
-  font-weight: 650;
+  font-weight: 600;
   font-size: var(--ff-fs-display);
   margin: 24px 0 10px;
 }
@@ -1204,7 +1219,7 @@
 .ff-copy-button {
   transition: opacity 0.2s ease;
   opacity: 0;
-  margin-top: 6px;
+  margin-top: 2px;
 }
 
 .ff-message-actions {
@@ -1319,7 +1334,7 @@
   flex-direction: row;
   justify-content: flex-end;
   display: flex;
-  margin-top: 4px;
+  margin-top: 0;
 }
 
 .ff-message--assistant .ant-bubble-footer {

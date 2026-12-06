@@ -10,6 +10,21 @@ const output: WorkspaceRunOutput = { id: "results:s:r", sessionId: "s", runId: "
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
 beforeEach(() => { globalThis.IS_REACT_ACT_ENVIRONMENT = true; host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
+it("keeps raw JSON out of collapsed tool summaries and shows the original bytes when expanded", () => {
+  const raw = '{"entries":["private-file.md"]}';
+  act(() => root.render(React.createElement(WorkspaceRunResults, { output: { ...output, files: [], tools: [
+    { id: "list", name: "list_dir", status: "success", result: raw },
+    { id: "plugin", name: "plugin.tool", status: "success", result: raw },
+  ] }, onOpenFile: vi.fn(), onOpenDiff: vi.fn() })));
+  expect([...host.querySelectorAll('.ff-run-row__preview')].map(node => node.textContent)).toEqual([
+    "workspace.resultSummary.listed", "workspace.resultSummary.completed",
+  ]);
+  const row = host.querySelector('.ff-run-row--tool')!;
+  expect(row.querySelector('.ff-run-row__body')!.hasAttribute('inert')).toBe(true);
+  act(() => row.querySelector<HTMLButtonElement>('.ff-run-row__head')!.click());
+  expect(row.querySelector('.ff-run-row__body')!.hasAttribute('inert')).toBe(false);
+  expect(row.querySelector('pre')!.textContent).toBe(raw);
+});
 it("opens exact evidence files and diffs while displaying actual full child output", () => {
   const onOpenFile = vi.fn(), onOpenDiff = vi.fn();
   act(() => root.render(React.createElement(WorkspaceRunResults, { output, workspaceRoot: "/work", onOpenFile, onOpenDiff })));

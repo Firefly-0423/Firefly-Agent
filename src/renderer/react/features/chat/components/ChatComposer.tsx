@@ -151,12 +151,6 @@ export function composerAddMenuEntries(supportsStickers: boolean): Array<"upload
   return supportsStickers ? ["upload", "screenshot", "sticker"] : ["upload", "screenshot"];
 }
 
-/** 一行胶囊放下“+”、输入、语音和发送所需的对话栏宽度（权限与模型在胶囊下面一行）。 */
-export const CAPSULE_MIN_ROOM = 440;
-export function capsuleFits(room: number): boolean {
-  return room >= CAPSULE_MIN_ROOM;
-}
-
 function PaperclipIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11.5-8.6 8.6a5.2 5.2 0 0 1-7.4-7.4l8.6-8.6a3.5 3.5 0 0 1 5 5l-8.7 8.7a1.8 1.8 0 0 1-2.5-2.5l7.9-7.9" /></svg>;
 }
@@ -322,42 +316,7 @@ export function ChatComposer(props: ChatComposerProps) {
 
   const hasComposerHeader = attachments.length > 0 || selectedStickers.length > 0;
 
-  // 运行中的会话里，输入框先是一行的胶囊。文字换行或加了附件时展开成完整卡片；只有输入框重新变空时才收回，
-  // 这样用户在换行临界点附近打字时，它不会来回切换。
-  const shellRef = useRef<HTMLDivElement>(null);
-  const [grown, setGrown] = useState(false);
-  useEffect(() => { if (!value.trim()) setGrown(false); }, [value]);
-  useEffect(() => {
-    if (!docked || grown) return;
-    const input = shellRef.current?.querySelector<HTMLTextAreaElement>("textarea");
-    if (!input || typeof ResizeObserver !== "function") return;
-    // 只有真正的文字才可能换行；输入框为空时，即便 textarea 还保留着旧高度，也维持胶囊形态。
-    const check = () => {
-      if (!input.value) return;
-      const style = getComputedStyle(input);
-      const line = parseFloat(style.lineHeight) || 22;
-      const content = input.scrollHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      if (content > line * 1.5) setGrown(true);
-    };
-    const observer = new ResizeObserver(check);
-    observer.observe(input);
-    check();
-    return () => observer.disconnect();
-  }, [docked, grown, value]);
-  // 对话栏旁边开着概览卡片时可能比胶囊还窄；放不下就用两行卡片，不伸到卡片上面去。
-  const [roomy, setRoomy] = useState(true);
-  useEffect(() => {
-    const column = shellRef.current?.closest<HTMLElement>(".ff-workspace-content");
-    if (!docked || !column || typeof ResizeObserver !== "function") return;
-    const measure = () => setRoomy(capsuleFits(column.clientWidth));
-    const observer = new ResizeObserver(measure);
-    observer.observe(column);
-    measure();
-    return () => observer.disconnect();
-  }, [docked]);
-  const capsule = Boolean(docked) && !grown && !hasComposerHeader && roomy;
-  // 对话底部的输入框把权限和模型放在框下面一行（左权限、右模型），框里只留输入和发送；欢迎页的大输入框不变。
-  const controlsBelow = Boolean(docked);
+  // 空页面和对话中是同一个输入框：文字在上，权限、工作区、模型、语音和发送都在框内底部一行；只有宽度随 docked 切换。
   const permissionControl = supportsPermission ? <PermissionControl /> : null;
   const floatingControls = useContext(FloatingComposerControls);
   const modelControl = onSelectModelProfile
@@ -412,17 +371,8 @@ export function ChatComposer(props: ChatComposerProps) {
         adjustmentAvailable={modelBusy}
         items={pendingQueue}
       />
-      {supportsWorkFiles && (
-        <div className="ff-composer__project-strip">
-          <button type="button" className="ff-composer__footer-button" aria-label={t("composer.workspaceChoose")} onClick={onChooseWorkspace}>
-            {mode === "code" ? <CodeFolderIcon /> : <FolderIcon />}
-            <span>{workspaceName ?? (docked ? t("composer.workspaceFolder") : t("composer.workspaceEnter"))}</span>
-            <ChevronIcon />
-          </button>
-        </div>
-      )}
       {slash.menu}
-      <div ref={shellRef} className={`ff-composer-shell${capsule ? " is-capsule" : ""}`}>
+      <div className="ff-composer-shell">
         <input
           ref={fileInputRef}
           className="ff-composer__file-input"
@@ -442,7 +392,7 @@ export function ChatComposer(props: ChatComposerProps) {
           // 运行中使用 Sender 自带的停止按钮；Enter 入队由 onKeyDown 在内置提交前处理。
           loading={modelBusy}
           disabled={!modelBusy && requiresWorkspace && !workspaceName}
-          autoSize={capsule ? { minRows: 1, maxRows: 1 } : { minRows: docked ? 2 : 3, maxRows: 7 }}
+          autoSize={{ minRows: 2, maxRows: 7 }}
           onChange={(next) => onChange(withStickerMarkers(
             // 智能标点（外观 → 高级）只格式化草稿末尾刚输入的内容。
             document.documentElement.hasAttribute("data-smart-punctuation") ? smartPunctuate(visibleValue, next) : next,
@@ -468,7 +418,8 @@ export function ChatComposer(props: ChatComposerProps) {
             ) : actionNode;
             return (
               <div className="ff-composer__suffix">
-                {!controlsBelow && modelControl}
+                {floatingControls}
+                {modelControl}
                 <DesktopAsrButton key={`${mode}:${conversationId ?? "new"}:${workspaceRoot ?? ""}`} onText={text => onChange(`${value}${value && !/\s$/.test(value) ? " " : ""}${text}`)} />
                 {send}
               </div>
@@ -502,7 +453,14 @@ export function ChatComposer(props: ChatComposerProps) {
                 onScreenshot={onScreenshot}
                 onChooseSticker={onChooseSticker}
               />
-              {!controlsBelow && permissionControl}
+              {supportsWorkFiles && (
+                <button type="button" className="ff-composer__footer-button ff-composer__workspace" aria-label={t("composer.workspaceChoose")} title={workspaceName ?? t("composer.workspaceChoose")} onClick={onChooseWorkspace}>
+                  {mode === "code" ? <CodeFolderIcon /> : <FolderIcon />}
+                  <span>{workspaceName ?? (docked ? t("composer.workspaceFolder") : t("composer.workspaceEnter"))}</span>
+                  <ChevronIcon />
+                </button>
+              )}
+              {permissionControl}
             </div>
           }
         />
@@ -515,12 +473,6 @@ export function ChatComposer(props: ChatComposerProps) {
           </div>
         )}
       </div>
-      {controlsBelow && (permissionControl || modelControl || floatingControls) && (
-        <div className="ff-composer__below">
-          <div className="ff-composer__below-start">{permissionControl}</div>
-          <div className="ff-composer__below-end">{modelControl}{floatingControls}</div>
-        </div>
-      )}
     </div>
   );
 }

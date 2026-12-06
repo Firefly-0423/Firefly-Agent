@@ -46,6 +46,12 @@ import { logger, LogTag } from "../../base/logging/logger";
 
 let unwatchRecoveredRuns: (() => void) | undefined;
 
+/** Messages as the user sees them: the formal transcript overrides the cached text and settlement of each reply. */
+export async function projectSettledMessages(id: string, messages: readonly ChatMessage[]): Promise<ChatMessage[]> {
+  const transcripts = getConversationTranscriptStore(getStorageContext().dataRoot);
+  return transcripts.withReadLease(id, async (read) => projectSSettlementMessages(messages, (await read()).entries));
+}
+
 function broadcastChanged(skip?: WebContents | null): void {
   BrowserWindow.getAllWindows().forEach((win) => {
     if (win.isDestroyed()) return;
@@ -260,13 +266,10 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     if (!value) return value;
     value = publicSession(value)!;
     const { dataRoot } = getStorageContext();
-    const transcripts = getConversationTranscriptStore(dataRoot);
-    return transcripts.withReadLease(id, async (read) => {
-      const messages = projectSSettlementMessages(value.messages, (await read()).entries);
-      if (value.mode !== "work" && value.mode !== "code") return { ...value, messages };
-      return { ...value, messages: projectRunInsertions(id, messages,
-        runId => getAgentRunStore(dataRoot).insertionEvidence(runId)) };
-    });
+    const messages = await projectSettledMessages(id, value.messages);
+    if (value.mode !== "work" && value.mode !== "code") return { ...value, messages };
+    return { ...value, messages: projectRunInsertions(id, messages,
+      runId => getAgentRunStore(dataRoot).insertionEvidence(runId)) };
   };
   ipc.handle(IPC.CHATS_GET, (_event, id: string) => project(id, chatsStore.getSession(id)));
 
