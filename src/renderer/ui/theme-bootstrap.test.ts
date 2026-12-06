@@ -15,7 +15,8 @@ describe("Initial window theme before JavaScript starts", () => {
 
   it("defines dark-safe pending ground and hidden body in theme.css", () => {
     const themeCss = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
-    expect(themeCss).toMatch(/html\[data-ui-theme-pending\][^{]*\{[^}]*background:\s*var\(--ff-dark-ink-bg-1,\s*#171717\)/);
+    // Transparent windows must not get a filled box while the theme is pending.
+    expect(themeCss).not.toMatch(/html\[data-ui-theme-pending\][^{]*\{[^}]*background/);
     expect(themeCss).toMatch(/html\[data-ui-theme-pending\]\s+body\s*\{[^}]*visibility:\s*hidden/);
   });
 
