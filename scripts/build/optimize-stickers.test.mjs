@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-import { checkStickers, MAX_BYTES, MAX_DIMENSION } from "./optimize-stickers.mjs";
+import { checkStickers, MAX_BYTES, MAX_DIMENSION, optimizeStickers } from "./optimize-stickers.mjs";
 
 const SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "optimize-stickers.mjs");
 
@@ -86,4 +86,25 @@ test("--check fails when a sticker exceeds 600 KB", async (t) => {
     encoding: "utf8",
   });
   assert.notEqual(cli.status, 0);
+});
+
+test("optimize shrinks an oversized sticker to 512 px and leaves an optimised one byte-for-byte unchanged", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const big = path.join(dir, "big.png");
+  const done = path.join(dir, "done.png");
+  await createSolidPng(big, 1024, 1024);
+  await createSolidPng(done, MAX_DIMENSION, MAX_DIMENSION);
+  const doneBefore = fs.readFileSync(done);
+
+  const summary = await optimizeStickers(dir);
+  assert.deepEqual({ count: summary.count, skipped: summary.skipped }, { count: 2, skipped: 1 });
+  const meta = await sharp(big).metadata();
+  assert.deepEqual({ width: meta.width, height: meta.height }, { width: MAX_DIMENSION, height: MAX_DIMENSION });
+  assert.ok(fs.readFileSync(done).equals(doneBefore), "an already optimised sticker must not be re-encoded");
+
+  const again = await optimizeStickers(dir);
+  assert.equal(again.skipped, 2);
+  assert.equal((await checkStickers(dir)).ok, true);
 });

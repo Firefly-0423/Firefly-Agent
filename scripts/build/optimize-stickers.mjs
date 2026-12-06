@@ -88,7 +88,10 @@ async function renderOptimizedPng(inputBufferOrPath, targetSize = MAX_DIMENSION)
       kernel: "lanczos3",
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
+    // Palette quantisation is lossy but invisible at the sizes stickers are shown (at most ~212 px);
+    // it is what brings a 512 px sticker from ~1 MB to ~130 KB. `effort` alone would switch it on implicitly.
     .png({
+      palette: true,
       compressionLevel: 9,
       effort: 10,
       adaptiveFiltering: true,
@@ -173,10 +176,19 @@ export async function optimizeStickers(dir = DEFAULT_STICKERS_DIR, options = {})
   let beforeBytes = 0;
   let afterBytes = 0;
 
+  let skipped = 0;
   for (const file of files) {
     const filePath = path.join(dir, file);
     const inputBuffer = fs.readFileSync(filePath);
     beforeBytes += inputBuffer.length;
+
+    // Already optimised stickers are left untouched: quantising them again would only lose quality.
+    const meta = await sharp(inputBuffer).metadata();
+    if ((meta.width ?? 0) <= targetSize && (meta.height ?? 0) <= targetSize && inputBuffer.length <= MAX_BYTES) {
+      afterBytes += inputBuffer.length;
+      skipped += 1;
+      continue;
+    }
 
     const outputBuffer = await renderOptimizedPng(inputBuffer, targetSize);
     fs.writeFileSync(filePath, outputBuffer);
@@ -192,7 +204,7 @@ export async function optimizeStickers(dir = DEFAULT_STICKERS_DIR, options = {})
     await buildCompareSheet(beforeSamples, afterSamples, compareOut);
   }
 
-  return { count: files.length, beforeBytes, afterBytes };
+  return { count: files.length, skipped, beforeBytes, afterBytes };
 }
 
 function parseArgs(argv) {
@@ -235,7 +247,7 @@ async function main() {
 
   const summary = await optimizeStickers(dir, { compareOut });
   console.log(
-    `[optimize] ${summary.count} PNGs: ${(summary.beforeBytes / 1048576).toFixed(2)} MB -> ${(summary.afterBytes / 1048576).toFixed(2)} MB`,
+    `[optimize] ${summary.count} PNGs (${summary.skipped} already optimised): ${(summary.beforeBytes / 1048576).toFixed(2)} MB -> ${(summary.afterBytes / 1048576).toFixed(2)} MB`,
   );
 }
 
