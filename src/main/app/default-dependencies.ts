@@ -758,6 +758,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       saveTtsSettings,
       toSnapshot: toTtsSettingsSnapshot,
       service: chatTtsService,
+      cache: ttsAudioCache,
       broadcastChanged: (snapshot) => broadcastToAuxWindows(IPC.SETTINGS_TTS_CHANGED, snapshot),
     });
     shutdown.register({ id: "chat-tts", phase: "quiesce", dispose: () => chatTtsIpc.dispose() });

@@ -137,6 +137,14 @@ export interface TtsSettingsSaveError {
 
 export type TtsSettingsSaveResult = TtsSettingsSaveResponse | TtsSettingsSaveError;
 
+export type TtsCacheStatsResult =
+  | { ok: true; totalBytes: number; entryCount: number }
+  | TtsErrorResult;
+
+export type TtsCacheClearResult =
+  | { ok: true; freedBytes: number; removedEntries: number }
+  | TtsErrorResult;
+
 export interface ChatTtsApi {
   play: (request: TtsPlayMessageRequest) => Promise<TtsSynthesizeResponse>;
   stop: (request?: TtsStopRequest) => Promise<TtsStopResponse>;
