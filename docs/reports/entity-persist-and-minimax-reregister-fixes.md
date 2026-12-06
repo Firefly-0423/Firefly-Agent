@@ -4,7 +4,7 @@ Date: 2026-10-20. Status: both bugs reproduced before their respective productio
 
 ## Baseline and scope
 
-- Worktree: `E:/Codex/Firefly_Agent-bgb`.
+- Worktree: `<worktree>`.
 - Branch: `codex/fix-minimax-entity-persist`.
 - Starting HEAD: `b8ebb2edbe09099ba3c37ad46bebd2d54d33c4e1`; starting worktree was clean.
 - Existing stacked case-insensitive EntityGraph and Obsidian exporter changes are retained.

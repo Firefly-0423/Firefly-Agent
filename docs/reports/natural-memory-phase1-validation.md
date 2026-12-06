@@ -8,7 +8,7 @@
 ## Provenance and scope
 
 - Repository: `https://github.com/Serendipity-wu02/Firefly_Agent.git`.
-- Worktree: `E:\Codex\2026-10-17\task\firefly-memory-phase1`.
+- Worktree: `<worktree>`.
 - Branch: `codex/natural-memory-phase1-20261017`.
 - Implementation baseline: **0539f72a5888d1453227d3f3eabef410e23fbc58**, verified against the remote `codex/inspector-cards` branch at task discovery. Both 36ade022 and research c77e094 are ancestors; implementation did not mix their files.
 - The user's `Firefly_Agent-chat-ux` checkout and ongoing renderer changes were not edited, switched or reset. At 08:23 UTC its owner had advanced HEAD to `3a8bda592cc9b1f4d36493a1b63a79282c03ced6`, with three modified renderer files and one new renderer test still present. This implementation remains pinned to its verified 0539 baseline and does not mix in that later UI work. No renderer files, Android files, dependency manifests/lockfiles, CI files or real user databases are changed by this branch.
@@ -55,7 +55,7 @@ Further tests cover all five categories, source mutation during a fake call, sta
 | Core/recall | `src/main/memory-core/fact-repository.ts`, `src/main/memory-recall/main-fact-selector.ts`: transaction clock and canonical typed selection. |
 | Desktop/context | `src/main/memory-context/main-default-memory.ts`, `main-memory-runtime.ts`, `main-s-runtime-port.ts`, `fact-context-messages.ts`: new Chat extraction lifecycle and untrusted memory data in actual requests. |
 | Regression fixtures/tests | `src/main/memory-policy/natural-memory.test.ts`, `memory-settings-ipc.test.ts`; `src/main/memory-context/main-default-memory.test.ts`, `main-memory-runtime.test.ts`, `main-s-current-turn.test.ts`, `smh-integration.test.ts`, `smh-fixture.test-support.ts`. |
-| Design/evidence | `docs/plans/natural-memory-phase1.md`, this report, preserved independent review and `docs/reports/artifacts/memory-mutation-check.cjs`. |
+| Design/evidence | `docs/plans/natural-memory-phase1.md`, this report, preserved independent review and a temporary mutation-check script (not retained in the repo). |
 
 ## Independent review and fixes
 
@@ -87,7 +87,7 @@ All commands run from the feature worktree. `TEMP`/`TMP` point to `.verification
 | `npm.cmd run build` | Frozen-source full build passed after review/full-suite fixes; final locked-dependency build also passed (`natural-locked-build.log`). |
 | `CARGO_NET_OFFLINE=true npm.cmd run build:history-helpers` | Both release helpers compiled and verified offline. |
 | `npm.cmd run test:memory-history-zero-write` (explicit synthetic root and debug/release helpers) | 12 passed, including actual native partial-read/precommit cancellation and source zero-write barriers. |
-| `node docs/reports/artifacts/memory-mutation-check.cjs` | Unmodified assertions passed; 2/2 in-memory mutants killed. |
+| Temporary mutation-check script (not retained in the repo) | Unmodified assertions passed; 2/2 in-memory mutants killed. |
 | First `npm.cmd test -- --reporter=dot` | Exit 1: 10,383 passed / 9 failed / 11 existing skips, 817.75 s. Three branch failures fixed, then 191 tests passed; six remaining failures reproduced on baseline with the same stale dependency environment. |
 | Final related suite: `node scripts/testing/run-tests.mjs src/main/memory-policy src/main/memory-core src/main/memory-recall src/main/memory-context src/main/memory-shadow --reporter=dot` | **1,730 passed, five existing platform skips, zero failures**, exit 0. Archive: `2026-10-17T08-01-02-767Z-d56723fc-3801-47b1-a3af-292c153c9778`. |
 | Final locked-environment `npm.cmd test -- --reporter=dot` | **10,392 passed / 11 existing skips / zero failures**, 847 files passed, one platform file skipped, exit 0. 08:17:26–08:31:50 UTC; 863.67 s. Log: `natural-locked-full-test.log`. Archive: `2026-10-17T08-17-26-105Z-9b821145-c2c6-4bf4-8c83-303df51dbd84/report.json`. |

@@ -5,7 +5,7 @@
 
 - 目标：`firefly-mini-v1.1.x`，基线 `271f1dd5baf4a24939fdfe9c2c5d91d718cade11`。
 - 受测整合 HEAD：`d22cff2d4ab45035c9fd89ddfdd197f90ae6df77`；本报告在验收后单独提交，不改产品代码。
-- 分支：`codex/memory-upgrades-mini-20261018`，工作树 `E:\Codex\2026-10-17\task\firefly-memory-upgrades-pr`。
+- 分支：`codex/memory-upgrades-mini-20261018`，工作树 `<工作树>`。
 - 第一阶段已由 #109 合入。此次包含第二阶段恢复与显式同意后的保守 ADD、第三阶段明确时间区间召回、H 精确失效及候选安全确认；第四阶段混合检索和 Work/Code 扩展未实施。
 
 原分支 `9f94f79b..6e60dd61` 的 22 个提交依赖顺序重放到新基线，`git range-diff` 全部为 `=`，另保留两项 H 验证文档提交。未覆盖原工作树或证据。发布前再次查询目标，仍为上述基线，未发现同名远端分支或重复开放 PR。Claude 的旧时间意图分支已包含在目标历史中，无未合入提交需要混入。
@@ -50,7 +50,7 @@ Electron 为真实应用、UI、preload、IPC、Worker、SQLite，但使用独�
 - `candidate-electron-1792306202476-ddbd9c85`（H）
 - `candidate-electron-1792306317291-c0719d1f`（候选）
 
-C 盘运行的日志、manifest、结构化报告已复制回以上证据目录；合成临时数据仍在 `C:\Users\w1558\AppData\Local\Temp\firefly-memory-pr-runs`，不纳入 PR。实际 Electron 请求和截图位于 `.verification/electron-history-precise-1792306203268-414da1a1` 与 `.verification/electron-candidate-panel-1792306317987-18152599`。
+C 盘运行的日志、manifest、结构化报告已复制回以上证据目录；合成临时数据仍在 `<临时目录>\firefly-memory-pr-runs`，不纳入 PR。实际 Electron 请求和截图位于 `.verification/electron-history-precise-1792306203268-414da1a1` 与 `.verification/electron-candidate-panel-1792306317987-18152599`。
 
 ## 迁移、回退和发布边界
 

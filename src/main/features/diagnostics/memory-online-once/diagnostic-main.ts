@@ -1,5 +1,6 @@
 /** Restricted native startup: never imports ordinary application bootstrap. */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { app, dialog, Menu, Tray } from "electron";
 import { applyElectronPaths, canonicalPath, resolveRuntimeProfile, within } from "../../../base/identity/runtime-profile";
@@ -12,8 +13,8 @@ import { inspectPreparedProfiles } from "./preparation-diagnostics";
 import { createDiagnosticController } from "./diagnostic-controller";
 import { createMainProbeEntry } from "./main-entry";
 import { ADMISSION_ROOT } from "./runner";
-const DEFAULT_BASE="E:\\Codex\\2026-10-01\\task\\firefly-memory-next-stage\\output\\memory-online-startup";
-/** 诊断输出只能写在这个根目录下。验证脚本用 FIREFLY_MEMORY_ONLINE_DIAGNOSTIC_BASE 指向自己的输出目录；没设置时用原来的目录。 */
+const DEFAULT_BASE=path.join(os.tmpdir(),"firefly-memory-online-startup");
+/** 诊断输出只能写在这个根目录下。验证脚本用 FIREFLY_MEMORY_ONLINE_DIAGNOSTIC_BASE 指向自己的输出目录；没设置时用系统临时目录下的默认子目录。 */
 const diagnosticBase=():string=>process.env.FIREFLY_MEMORY_ONLINE_DIAGNOSTIC_BASE||DEFAULT_BASE;
 export async function startDiagnosticMain():Promise<void> {
  let tray:Tray|undefined,controller:ReturnType<typeof createDiagnosticController>|undefined;

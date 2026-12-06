@@ -5,13 +5,13 @@
 
 ## 现象
 
-`src/main/features/diagnostics/memory-online-once/` 与 `src/main/features/diagnostics/memory-openrouter-once/` 两套一次性诊断入口内均将默认基础目录 `DEFAULT_BASE` 与准入目录 `ADMISSION_ROOT` 硬编码为本机早期实验目录（`E:\Codex\2026-10-01\task\...`）。在 PR `#84` 之前，若未显式匹配该历史目录且在默认输出根外运行，会直接抛出 `DIAGNOSTIC_ROOT_REFUSED` 且被 `fail()` 中的空 `catch` 静默吞掉，导致进程无输出退出 1。
+`src/main/features/diagnostics/memory-online-once/` 与 `src/main/features/diagnostics/memory-openrouter-once/` 两套一次性诊断入口内均将默认基础目录 `DEFAULT_BASE` 与准入目录 `ADMISSION_ROOT` 硬编码为本机早期实验目录（`<历史实验目录>`）。在 PR `#84` 之前，若未显式匹配该历史目录且在默认输出根外运行，会直接抛出 `DIAGNOSTIC_ROOT_REFUSED` 且被 `fail()` 中的空 `catch` 静默吞掉，导致进程无输出退出 1。
 
 ## 触发条件或复现步骤
 
 1. 检查两套诊断入口文件：
-   - `src/main/features/diagnostics/memory-online-once/diagnostic-main.ts`（`DEFAULT_BASE = "E:\\Codex\\2026-10-01\\task\\firefly-memory-next-stage\\output\\memory-online-startup"`）与 `runner.ts`（`ADMISSION_ROOT = "E:\\Codex\\2026-10-01\\task\\memory-online-once-admission-55df896"`）；
-   - `src/main/features/diagnostics/memory-openrouter-once/diagnostic-main.ts`（`DEFAULT_BASE = "E:/Codex/2026-10-01/task/firefly-memory-next-stage/output/openrouter-usd1"`）与 `runner.ts`（`ADMISSION_ROOT = "E:\\Codex\\2026-10-01\\task\\memory-openrouter-usd1-admission-20261002"`）。
+   - `src/main/features/diagnostics/memory-online-once/diagnostic-main.ts`（`DEFAULT_BASE` 硬编码为历史实验输出目录）与 `runner.ts`（`ADMISSION_ROOT` 硬编码为历史准入目录）；
+   - `src/main/features/diagnostics/memory-openrouter-once/diagnostic-main.ts`（`DEFAULT_BASE` 硬编码为历史实验输出目录）与 `runner.ts`（`ADMISSION_ROOT` 硬编码为历史准入目录）。
 2. 在未设置 `FIREFLY_MEMORY_ONLINE_DIAGNOSTIC_BASE` / `FIREFLY_OPENROUTER_DIAGNOSTIC_BASE` 的环境传入仓库内的独立临时路径（如 `FIREFLY_MEMORY_ONLINE_DIAGNOSTIC_ROOT`）执行诊断模式，由于 `within(base, resolved)` 判定输出不在 `DEFAULT_BASE` 之下，直接拒绝启动。
 
 ## 影响范围

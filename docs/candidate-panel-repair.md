@@ -4,7 +4,7 @@
 
 - 产品提交：`5f9168d68c0565976d0feaa8e2c5dd3e93ad43cb`。
 - 父提交：H 产品 `9dc082f7662f68e823d6b9896425b72abb3024bc`。
-- 独立工作树：`E:\Codex\2026-10-17\task\firefly-candidate-panel`。
+- 独立工作树：`<工作树>`。
 - 分支：`codex/candidate-panel-20261018`。
 - H 后续纯文档提交 `aa7d3bfa03bea7b2dfc6924dcd05747932d38122` 留在 H 工作树，没有合并或 cherry-pick。本报告在产品验证后单独提交。
 
@@ -51,7 +51,7 @@
 - helper SHA/源码未变：`.verification/presence-remediation.json`。presence SHA 为 `c361ad522968d87049c9ec8b28b6241ece7d056f3650575992ddaa99c061a5cd`，与 H 原编译品一致。
 - Electron 冻结：`.verification/runs/candidate-electron-1792301943050-bbae6128/`。
 - Electron 实测：`.verification/electron-candidate-panel-1792301943724-b2a4b135/{result.json,model-requests.ndjson,qa-main.cjs,process.log}`，含三张截图。
-- RED/相关测试/构建日志及调查：`E:\Codex\2026-10-17\task\candidate-investigation\`。
+- RED/相关测试/构建日志及调查：`<任务目录>\candidate-investigation\`。
 - 可复现验收脚本：`scripts/verify/candidate-panel-electron.cjs`。该脚本要求已有本地构建与 helper，不自行安装或编译 helper。
 
 Electron 实际检查：未提取记录明确且可拒绝、没有确认按钮；自然 ready 候选正文和可信时间；实际点击确认的 ID/revision/hash 等于显示 DTO；第一次冷重开后实际新会话请求使用记忆；纠错后的新值进入请求且旧值消失；遗忘后第二次冷重开，请求没有旧记忆或原始历史复活。已目视检查 reference-only 与 ready 截图。

@@ -1,7 +1,7 @@
 # Credential storage and settings IPC remediation
 
 日期：2026-10-20
-Review baseline: `codex/sec-c5` at `7f9ebdfb4491fd90d444bbe7ea8669326a66e9f9`, compared with the uncommitted working tree. The initial working tree was clean. The user-named comparison worktree was `E:\Codex\Firefly_Agent-names`, branch `codex/own-names`, HEAD `114cbe883af293ddd702c10fdfd67edf6ee9ffdc` (a different revision, not assumed identical). No commits or pushes were made.
+Review baseline: `codex/sec-c5` at `7f9ebdfb4491fd90d444bbe7ea8669326a66e9f9`, compared with the uncommitted working tree. The initial working tree was clean. The user-named comparison worktree was `<comparison-worktree>`, branch `codex/own-names`, HEAD `114cbe883af293ddd702c10fdfd67edf6ee9ffdc` (a different revision, not assumed identical). No commits or pushes were made.
 
 ## Outcome and scope
 

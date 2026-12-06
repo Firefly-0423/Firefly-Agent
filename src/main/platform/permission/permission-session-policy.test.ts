@@ -3,7 +3,7 @@ import type { AgentFileAccessLevel } from "./permission-policy";
 
 const { send, handles } = vi.hoisted(() => ({ send: vi.fn(), handles: new Map<string, (...args: any[]) => unknown>() }));
 vi.mock("electron", () => ({
-  app: { getPath: () => "E:/Codex/2026-10-03/task-10/r1-r2/permission-synthetic" },
+  app: { getPath: () => "D:/fixtures/permission-synthetic" },
   BrowserWindow: { getAllWindows: () => [{ webContents: { send } }] },
   ipcMain: { handle: (channel: string, handler: (...args: any[]) => unknown) => handles.set(channel, handler), removeHandler: vi.fn() },
 }));

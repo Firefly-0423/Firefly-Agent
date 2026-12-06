@@ -17,7 +17,7 @@
 
 ## 独立核实的有限事实
 
-读取 [integration-evidence.json](integration-evidence.json) 后，本席重新执行固定引用上的 `git rev-parse <commit>:<file>`，没有仅采信其中的布尔值：
+读取原始整合证据 JSON（不保留在仓库内）后，本席重新执行固定引用上的 `git rev-parse <commit>:<file>`，没有仅采信其中的布尔值：
 
 - **10/10 源码与测试 canonical Git blob 完全相同**，实际对象 ID 也逐项等于该 evidence 的记录：device-simulation 的 contracts/controller/journal/mcp-fixture 四个模块及四个测试，加 mcp-adapter 与 lifecycle 测试。
 - **8/8 依赖条目 canonical Git blob 完全相同**：6 个宿主文件 `atomic-json-store.ts`、`runtime-profile.ts`、`storage-context.ts`、`tool-registry.ts`、`permission-policy.ts`、`abort-utils.ts`，以及 `package.json`、`package-lock.json`。这里是 8 项合计。

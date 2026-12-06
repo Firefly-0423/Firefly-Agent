@@ -3,10 +3,10 @@
 Product baseline: `0f90f6ef27f5cd771bbd7378cda75a2bf563c898`. This is an evaluation spike; no Main entrypoint, provider activation, real migration, CI/dependency change or credentials. Run from the owned private E: clone only.
 
 ```powershell
-$env:TEMP='E:\Codex\2026-10-01\task'
+$env:TEMP='<临时目录>'
 $env:TMP=$env:TEMP
 $env:TMPDIR=$env:TEMP
-$env:npm_config_cache='E:\Codex\2026-10-01\task\npm-cache'
+$env:npm_config_cache='<临时目录>\npm-cache'
 $env:PYTHONUTF8='1'
 $env:PYTHONDONTWRITEBYTECODE='1'
 python scripts/verify/memory-history/quality-corpus.py
