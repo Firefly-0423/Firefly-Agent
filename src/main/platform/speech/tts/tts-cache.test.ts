@@ -388,6 +388,42 @@ describe("TtsAudioCache", () => {
     expect(cache.getStats()).toEqual({ totalBytes: audioB.byteLength, entryCount: 1 });
   });
 
+  it("a read while an existing entry is being overwritten waits and the new entry still hits afterwards", async () => {
+    const cache = new TtsAudioCache({ cacheRoot });
+    const input = baseInput({ messageId: "overwrite-vs-read" });
+    const oldAudio = makeMp3Buffer(96);
+    const newAudio = makeId3Mp3Buffer(80);
+    await cache.put(input, oldAudio, "audio/mpeg");
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let releaseMeta!: () => void;
+    const metaHeld = new Promise<void>((resolve) => { releaseMeta = resolve; });
+    let held = false;
+    // Hold the overwrite after its audio rename: the new audio now sits next to the old sidecar.
+    const rename = vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+      if (!held && String(to).endsWith(".meta.json")) {
+        held = true;
+        await metaHeld;
+      }
+      return realRename(from, to);
+    });
+    let readDuringOverwrite: Awaited<ReturnType<TtsAudioCache["get"]>> | undefined;
+    try {
+      const overwrite = cache.put(input, newAudio, "audio/mpeg");
+      await vi.waitFor(() => expect(held).toBe(true));
+      const read = cache.get(input);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      releaseMeta();
+      expect(await overwrite).toMatchObject({ published: true });
+      readDuringOverwrite = await read;
+    } finally {
+      rename.mockRestore();
+    }
+    expect(readDuringOverwrite?.audio.equals(newAudio)).toBe(true);
+    const hit = await cache.get(input);
+    expect(hit?.audio.equals(newAudio)).toBe(true);
+    expect(cache.getStats()).toEqual({ totalBytes: newAudio.byteLength, entryCount: 1 });
+  });
+
   it("a clear that runs while a hit is being read keeps the entry out of the index (Rule 8)", async () => {
     const cache = new TtsAudioCache({ cacheRoot });
     const input = baseInput({ messageId: "read-vs-clear" });

@@ -195,7 +195,7 @@ export class TtsAudioCache {
   private readonly protectedDigests = new Map<string, number>();
   private clearGeneration = 0;
   /** Publishing one digest is serialised so two writers can never leave audio from one and metadata from the other. */
-  private readonly publishing = new Map<string, Promise<unknown>>();
+  private readonly keyLocks = new Map<string, Promise<unknown>>();
 
   constructor(options: TtsAudioCacheOptions) {
     this.cacheRoot = path.resolve(options.cacheRoot);
@@ -265,8 +265,14 @@ export class TtsAudioCache {
 
   async get(input: TtsCacheKeyInput): Promise<TtsCacheEntryResult | null> {
     this.assertCacheDirSafe();
-    const startClearGen = this.clearGeneration;
     const digest = this.computeKey(input);
+    // Reads share the key's queue with publishing: a read that met the new audio next to
+    // the old sidecar would fail its hash check and delete the entry being published.
+    return await this.withKeyLock(digest, () => this.readEntry(input, digest));
+  }
+
+  private async readEntry(input: TtsCacheKeyInput, digest: string): Promise<TtsCacheEntryResult | null> {
+    const startClearGen = this.clearGeneration;
     const audioPath = this.resolveCacheFilePath(`${digest}.audio`);
     const metaPath = this.resolveCacheFilePath(`${digest}.meta.json`);
 
@@ -412,7 +418,7 @@ export class TtsAudioCache {
       await this.writeAndFsyncTempFile(audioTmpPath, audio);
       await this.writeAndFsyncTempFile(metaTmpPath, Buffer.from(JSON.stringify(meta), "utf8"));
 
-      return await this.publishExclusive(digest, async () => {
+      return await this.withKeyLock(digest, async () => {
       if (options?.beforeRenameHook) {
         await options.beforeRenameHook();
       }
@@ -453,14 +459,14 @@ export class TtsAudioCache {
     }
   }
 
-  private async publishExclusive<T>(digest: string, publish: () => Promise<T>): Promise<T> {
-    const previous = this.publishing.get(digest) ?? Promise.resolve();
-    const current = previous.catch(() => undefined).then(publish);
-    this.publishing.set(digest, current);
+  private async withKeyLock<T>(digest: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.keyLocks.get(digest) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(task);
+    this.keyLocks.set(digest, current);
     try {
       return await current;
     } finally {
-      if (this.publishing.get(digest) === current) this.publishing.delete(digest);
+      if (this.keyLocks.get(digest) === current) this.keyLocks.delete(digest);
     }
   }
 
