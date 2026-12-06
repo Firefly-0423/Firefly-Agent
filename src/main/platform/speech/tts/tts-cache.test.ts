@@ -376,6 +376,33 @@ describe("TtsAudioCache", () => {
     expect(fs.readdirSync(path.join(cacheRoot, "tts"))).toEqual([]);
   });
 
+  it("an entry evicted by a store while it is being read stays out of the index (Rule 7)", async () => {
+    const cache = new TtsAudioCache({ cacheRoot, maxBytes: 100 });
+    const first = baseInput({ messageId: "evicted-while-read" });
+    const second = baseInput({ messageId: "stored-meanwhile" });
+    const firstAudio = makeMp3Buffer(100, 0x31);
+    const { digest: firstDigest } = await cache.put(first, firstAudio, "audio/mpeg");
+    const secondDigest = cache.computeKey(second);
+    const realReadFile = fs.promises.readFile;
+    let stored = false;
+    const readSpy = vi.spyOn(fs.promises, "readFile").mockImplementation(async (...args: Parameters<typeof realReadFile>) => {
+      const content = await realReadFile(...args);
+      if (!stored && String(args[0]).endsWith(`${firstDigest}.audio`)) {
+        stored = true;
+        await cache.put(second, makeMp3Buffer(100, 0x32), "audio/mpeg");
+      }
+      return content;
+    });
+    try {
+      expect((await cache.get(first))?.audio.equals(firstAudio)).toBe(true);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    expect(cache.getStats()).toEqual({ totalBytes: 100, entryCount: 1 });
+    expect(fs.readdirSync(path.join(cacheRoot, "tts")).sort()).toEqual([`${secondDigest}.audio`, `${secondDigest}.meta.json`]);
+  });
+
   it("replays previously cached entries when a new TtsAudioCache instance is created (Rule 9)", async () => {
     const input = baseInput({ messageId: "replay-msg" });
     const audio = makeMp3Buffer(96, 0x42);

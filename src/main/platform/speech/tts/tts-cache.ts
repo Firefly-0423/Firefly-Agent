@@ -333,9 +333,12 @@ export class TtsAudioCache {
     }
 
     const result: TtsCacheEntryResult = { digest, audio, format: meta.format, mimeType: meta.mimeType };
-    // A clear that ran while the files were being read already removed them: the audio
-    // read before it is still valid to play, but it must not come back into the index.
-    if (this.clearGeneration !== startClearGen) {
+    // A clear or an eviction may have removed the files while they were being read: the
+    // audio read before that is still valid to play, but the entry must not come back into
+    // the index. The check and the index update run in the same tick, so nothing can
+    // remove the files in between.
+    const stillOnDisk = lstatIfExists(audioPath)?.isFile() === true && lstatIfExists(metaPath)?.isFile() === true;
+    if (this.clearGeneration !== startClearGen || !stillOnDisk) {
       return result;
     }
 
