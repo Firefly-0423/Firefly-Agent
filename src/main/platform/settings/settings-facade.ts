@@ -324,3 +324,15 @@ export function saveGeneralSettings(partial: Partial<GeneralSettings>): GeneralS
   emitChange(before, next);
   return next;
 }
+
+export {
+  assertTtsSettingsReadable,
+  DEFAULT_TTS_MODEL,
+  getTtsSettingsSnapshot,
+  loadTtsSettings,
+  normalizeTtsSettings,
+  onTtsSettingsChanged,
+  saveTtsSettings,
+  toTtsSettingsSnapshot,
+  type TtsSettings,
+} from "./tts-settings";

@@ -29,15 +29,16 @@
   --rb-violet-400: #b4befe;
   --rb-toggle-on: var(--rb-pink-500);
   --rb-toggle-off: rgba(255, 255, 255, 0.18);
-  --rb-text-title: 600 20px/1.40 var(--rb-font-sans);
+  --rb-text-title: 600 var(--ff-fs-heading)/1.40 var(--rb-font-sans);
   --rb-text-strong: #f3f7f5;
-  --rb-text-small-em: 500 14px/1.50 var(--rb-font-sans);
-  --rb-text-small: 400 14px/1.50 var(--rb-font-sans);
+  --rb-text-small-em: 500 var(--ff-fs-body)/1.50 var(--rb-font-sans);
+  --rb-text-small: 400 var(--ff-fs-body)/1.50 var(--rb-font-sans);
+  --rb-text-base: 400 var(--ff-fs-body)/1.50 var(--rb-font-sans);
   --rb-text-on-pink: #ffffff;
   --rb-text-muted: #a094c1;
-  --rb-text-mono-em: 500 13px/1.50 var(--rb-font-mono);
-  --rb-text-mono: 400 13px/1.50 var(--rb-font-mono);
-  --rb-text-micro: 400 12px/1.50 var(--rb-font-sans);
+  --rb-text-mono-em: 500 var(--ff-fs-ui)/1.50 var(--rb-font-mono);
+  --rb-text-mono: 400 var(--ff-fs-ui)/1.50 var(--rb-font-mono);
+  --rb-text-micro: 400 var(--ff-fs-caption)/1.50 var(--rb-font-sans);
   --rb-text-hero: 600 80px/1.10 var(--rb-font-sans);
   --rb-text-h3: 600 24px/1.30 var(--rb-font-sans);
   --rb-text-h2: 600 32px/1.25 var(--rb-font-sans);
@@ -45,10 +46,10 @@
   --rb-text-faint: #6b6388;
   --rb-text-display: 600 56px/1.10 var(--rb-font-sans);
   --rb-text-default: #ebe5f5;
-  --rb-text-caption: 400 13px/1.70 var(--rb-font-sans);
-  --rb-text-btn: 600 14px/1.40 var(--rb-font-sans);
-  --rb-text-body-em: 500 16px/1.50 var(--rb-font-sans);
-  --rb-text-body: 400 16px/1.50 var(--rb-font-sans);
+  --rb-text-caption: 400 var(--ff-fs-ui)/1.70 var(--rb-font-sans);
+  --rb-text-btn: 500 var(--ff-fs-body)/1.40 var(--rb-font-sans);
+  --rb-text-body-em: 500 var(--ff-fs-title)/1.50 var(--rb-font-sans);
+  --rb-text-body: 400 var(--ff-fs-title)/1.50 var(--rb-font-sans);
   --rb-space-xxxl: 40px;
   --rb-space-xxs: 4px;
   --rb-space-xxl: 32px;
@@ -104,15 +105,16 @@
                   "PingFang SC", "Microsoft YaHei", sans-serif;
   --rb-font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular,
                   Menlo, "Noto Sans SC Variable", monospace;
-  /* The type scale: every UI font size is one of these (font-scale.test.ts holds it). Reply text uses the user's own
-     --ff-chat-font-size instead. */
-  --ff-fs-caption: 12px;
-  --ff-fs-ui: 13px;
-  --ff-fs-body: 14px;
-  --ff-fs-title: 16px;
-  --ff-fs-heading: 18px;
-  --ff-fs-display: 22px;
-  --ff-fs-hero: 26px;
+  /* The type scale: every UI font size is one of these (font-scale.test.ts holds it). Each step is a fixed ratio of
+     the user's 界面字号 (--ff-ui-font-size, 16px by default), so that setting scales the whole UI; the comment gives the
+     size at the default. Reply text uses the user's own --ff-chat-font-size instead. */
+  --ff-fs-caption: max(12px, calc(var(--ff-ui-font-size, 16px) * 0.75)); /* 12px */
+  --ff-fs-ui: max(12px, calc(var(--ff-ui-font-size, 16px) * 0.8125)); /* 13px */
+  --ff-fs-body: max(12px, calc(var(--ff-ui-font-size, 16px) * 0.875)); /* 14px */
+  --ff-fs-title: max(12px, calc(var(--ff-ui-font-size, 16px) * 1)); /* 16px */
+  --ff-fs-heading: max(12px, calc(var(--ff-ui-font-size, 16px) * 1.125)); /* 18px */
+  --ff-fs-display: max(12px, calc(var(--ff-ui-font-size, 16px) * 1.375)); /* 22px */
+  --ff-fs-hero: max(12px, calc(var(--ff-ui-font-size, 16px) * 1.625)); /* 26px */
   --rb-divider-light: rgba(0, 0, 0, 0.08);
   --rb-cyan-500: #22d3ee;
   --rb-cyan-400: #67e8f9;

@@ -236,6 +236,12 @@
                   height="11" rx="3" width="6" x="9" y="3" /><path
                   d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg></span><span
               data-i18n="settings.desktopAsr.title">ASR 设置</span></button>
+        <button
+            class="nav-item"
+            type="button"
+            aria-controls="tts-settings-form"
+            data-section="tts"><span
+              aria-hidden="true">🔊</span><span>语音合成</span></button>
         <div
             class="settings-nav__group"
             data-i18n="settings.layout.about">数据与说明</div>
@@ -381,6 +387,53 @@
         </form>
 
         <form
+            id="tts-settings-form" class="settings-panel is-hidden"
+            autocomplete="off"
+            data-panel="tts">
+          <div class="panel-heading"><div><h1>语音合成 (TTS)</h1><p>配置桌面聊天朗读与试听音色。总开关默认关闭，试听可在总开关关闭时使用。</p></div></div>
+          <div class="panel-body">
+            <label class="field-label" for="tts-enabled">
+              <input id="tts-enabled" name="ttsEnabled" type="checkbox" /> 启用聊天语音朗读（总开关）
+            </label>
+            <label class="field-label" for="tts-mode-chat">Chat 模式</label>
+            <select id="tts-mode-chat" name="ttsModeChat">
+              <option value="manual">手动点播</option>
+              <option value="off">关闭</option>
+            </select>
+            <label class="field-label" for="tts-mode-work">Work 模式</label>
+            <select id="tts-mode-work" name="ttsModeWork">
+              <option value="off">关闭</option>
+              <option value="manual">手动点播</option>
+            </select>
+            <label class="field-label" for="tts-mode-code">Code 模式</label>
+            <select id="tts-mode-code" name="ttsModeCode">
+              <option value="off">关闭</option>
+              <option value="manual">手动点播</option>
+            </select>
+            <fieldset>
+              <legend>Mossland</legend>
+              <label class="field-label" for="tts-mossland-key">API Key</label>
+              <input id="tts-mossland-key" autocomplete="off" name="ttsMosslandKey" type="password" />
+              <button class="secondary-button" id="tts-clear-key-btn" type="button">清除 Key</button>
+              <label class="field-label" for="tts-mossland-voice-id">音色 ID</label>
+              <input id="tts-mossland-voice-id" autocomplete="off" name="ttsMosslandVoiceId" type="text" />
+              <label class="field-label" for="tts-mossland-model">模型</label>
+              <input id="tts-mossland-model" autocomplete="off" name="ttsMosslandModel" type="text" value="moss-tts-1.5-flash" />
+              <label class="field-label" for="tts-mossland-format">音频格式</label>
+              <select id="tts-mossland-format" name="ttsMosslandFormat">
+                <option value="mp3">MP3</option>
+                <option value="wav">WAV</option>
+              </select>
+            </fieldset>
+            <div>
+              <button class="primary-button" disabled type="submit">保存 TTS 设置</button>
+              <button class="secondary-button" id="tts-preview-btn" type="button">试听</button>
+            </div>
+            <p role="status" aria-live="polite"></p>
+          </div>
+        </form>
+
+        <form
             id="api-form" class="settings-panel is-hidden"
             data-panel="api">
           <div class="panel-heading">
@@ -502,6 +555,22 @@
                           aria-pressed="false"
                           data-custom-endpoint-mode="local"><span
                             data-i18n="panel.api.customEndpoint.mode.local">本地服务</span></button>
+              </div>
+              <div
+                        id="local-llm-presets"
+                        class="custom-endpoint-mode" role="group"
+                        aria-label="本地服务快捷预设"
+                        hidden>
+                <button
+                          class="custom-endpoint-mode__btn"
+                          type="button"
+                          aria-pressed="false"
+                          data-local-preset="ollama">Ollama</button>
+                <button
+                          class="custom-endpoint-mode__btn"
+                          type="button"
+                          aria-pressed="false"
+                          data-local-preset="lmstudio">LM Studio</button>
               </div>
               <button
                         id="custom-endpoint-guide-btn" class="custom-endpoint-guide-btn"
@@ -1739,6 +1808,12 @@
                       id="embedding-bgem3-status">检测中...</em>
                 </button>
               </div>
+              <div class="rag-dim-row" data-model-download="bge-m3" hidden>
+                <span class="rag-field-note" data-download-status></span>
+                <button class="ghost-btn" type="button" data-download-action="start">下载</button>
+                <button class="ghost-btn" type="button" data-download-action="cancel" hidden>取消</button>
+                <button class="ghost-btn" type="button" data-download-action="retry" hidden>重试</button>
+              </div>
             </div>
             <div class="setting-row">
               <div>
@@ -1780,6 +1855,12 @@
                   <em><span
                         data-i18n="panel.firefly.embedding.rerankOffHint">无需模型</span></em>
                 </button>
+              </div>
+              <div class="rag-dim-row" data-model-download="bge-reranker-base" hidden>
+                <span class="rag-field-note" data-download-status></span>
+                <button class="ghost-btn" type="button" data-download-action="start">下载</button>
+                <button class="ghost-btn" type="button" data-download-action="cancel" hidden>取消</button>
+                <button class="ghost-btn" type="button" data-download-action="retry" hidden>重试</button>
               </div>
             </div>
           </div>

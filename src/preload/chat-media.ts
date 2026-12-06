@@ -1,5 +1,12 @@
 import type { DesktopAsrApi } from "../shared/desktop-asr";
 import { IPC, type ScreenshotInsertPayload } from "../shared/ipc-channels";
+import type {
+    TtsPlaybackEvent,
+    TtsPlayMessageRequest,
+    TtsStopRequest,
+    TtsStopResponse,
+    TtsSynthesizeResponse,
+} from "../shared/tts-types";
 
 export interface ChatMediaIpcRenderer {
     invoke: (channel: string, ...args: unknown[]) => Promise<any>;
@@ -118,6 +125,26 @@ export function createChoiceApi(ipcRenderer: ChatMediaIpcRenderer) {
     return {
         resolve: (entityId: string, settingValue: unknown) => {
             return ipcRenderer.invoke(IPC.CHOICE_RESOLVE, typeof settingValue === "string" ? { id: entityId, value: settingValue } : { id: entityId, answer: settingValue });
+        },
+    };
+}
+
+export function createChatTtsApi(ipcRenderer: ChatMediaIpcRenderer) {
+    return {
+        play: (request: TtsPlayMessageRequest): Promise<TtsSynthesizeResponse> => {
+            return ipcRenderer.invoke(IPC.CHAT_TTS_PLAY, request);
+        },
+        stop: (request?: TtsStopRequest): Promise<TtsStopResponse> => {
+            return ipcRenderer.invoke(IPC.CHAT_TTS_STOP, request ?? {});
+        },
+        onEvent: (receive: (event: TtsPlaybackEvent) => void) => {
+            const forwardEvent = (_ipcEvent: unknown, event: TtsPlaybackEvent) => {
+                return receive(event);
+            };
+            ipcRenderer.on(IPC.CHAT_TTS_EVENT, forwardEvent);
+            return () => {
+                return ipcRenderer.removeListener(IPC.CHAT_TTS_EVENT, forwardEvent);
+            };
         },
     };
 }

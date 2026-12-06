@@ -58,7 +58,7 @@
   border-color: color-mix(in srgb, var(--ff-accent) 38%, var(--ff-border));
   background: color-mix(in srgb, var(--ff-accent) 16%, var(--ff-surface));
 }
-.ff-activity-rail__user .ff-user-avatar-circle.is-placeholder span { color: var(--ff-accent); font-size: var(--ff-fs-ui); font-weight: 700; }
+.ff-activity-rail__user .ff-user-avatar-circle.is-placeholder span { color: var(--ff-accent); font-size: var(--ff-fs-ui); font-weight: 600; }
 .ff-activity-rail__user:hover .ff-user-avatar-circle { box-shadow: 0 0 0 2px var(--ff-bg-hover); }
 .ff-activity-rail button:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 

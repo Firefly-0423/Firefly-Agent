@@ -252,6 +252,9 @@ input.ff-select__source { display: none !important; }
 :root .settings-shell .rag-model-card.is-active .rag-model-card__title { color: var(--rb-text-strong); }
 .rag-field-tag { color: var(--rb-text-muted); font-size: var(--ff-fs-caption); font-weight: 400; }
 .rag-field-note { color: var(--rb-text-muted); font-size: var(--ff-fs-caption); }
+/* Model download status and actions under a model choice; shown only while the model is missing or downloading. */
+.rag-dim-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.rag-dim-row[hidden] { display: none; }
 
 /* Theme, custom colours and font in one card: the colour fieldset is just a run of rows inside it. */
 #appearance-form .appearance-card__group { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }

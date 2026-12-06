@@ -1488,6 +1488,9 @@ body {
   border: 1px solid rgba(var(--rb-accent-rgb), 0.14);
 }
 
+/* display: inline-flex above would otherwise win over the hidden attribute (the local presets row in cloud mode). */
+.custom-endpoint-mode[hidden] { display: none; }
+
 .custom-endpoint-mode__btn,
 .custom-endpoint-guide-btn {
   color: var(--rb-text-muted); font: var(--rb-text-small-em);

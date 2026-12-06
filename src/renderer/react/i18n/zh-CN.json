@@ -1563,6 +1563,15 @@
       "running": "进行中",
       "success": "成功"
     },
+    "resultSummary": {
+      "listed": "列出 {{count}} 个条目",
+      "read": "读取 {{count}} 个文件",
+      "changed": "修改 {{count}} 个文件",
+      "command": "命令执行完成",
+      "completed": "工具执行完成",
+      "running": "工具执行中",
+      "error": "工具执行失败"
+    },
     "toolSummary": "工具返回摘要",
     "unmodifiedLines": "{{count}} 行未改动",
     "versionUnavailable": "不可用",

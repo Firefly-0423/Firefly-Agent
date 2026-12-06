@@ -98,6 +98,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "sidebarLayout",
     "upsert",
   ],
+  chatTts: ["onEvent", "play", "stop"],
   choice: ["resolve"],
   codeGit: ["commit", "getStatus", "onChanged", "push", "switchBranch", "unwatch", "watch"],
   desktopAsr: ["cancel", "frame", "start", "stop"],
@@ -142,7 +143,17 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "shadowExport",
     "shadowState",
   ],
-  modelConfig: ["get", "getConnectionSnapshot", "getModelInstallStatus", "onChanged", "onConnectionChanged"],
+  modelConfig: [
+    "cancelModelDownload",
+    "get",
+    "getConnectionSnapshot",
+    "getModelDownloadProgress",
+    "getModelInstallStatus",
+    "onChanged",
+    "onConnectionChanged",
+    "onModelDownloadProgress",
+    "startModelDownload",
+  ],
   music: ["control", "getStatus"],
   openInApp: ["listApps", "open"],
   plugins: [
@@ -202,6 +213,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "getTimeoutSettings",
     "getToolCatalog",
     "getToolModeOverrides",
+    "getTtsSettings",
     "importUiFont",
     "listMcpServers",
     "listModelProfiles",
@@ -216,8 +228,11 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "onPopQuizRequest",
     "onPopQuizSettled",
     "onSwitchSection",
+    "onTtsPlaybackEvent",
+    "onTtsSettingsChanged",
     "openStickerManager",
     "pickUiFont",
+    "previewTts",
     "removeMcpServer",
     "rerankerSetMode",
     "rescanSkills",
@@ -229,6 +244,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "saveGeneral",
     "saveModelProfile",
     "saveTimeoutSettings",
+    "saveTtsSettings",
     "setDefaultModelProfile",
     "setMcpServerEnabled",
     "setPermissionLevel",
@@ -242,6 +258,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "skipPopQuiz",
     "stickerAdd",
     "stickerPickFile",
+    "stopTtsPreview",
     "testConnection",
     "translateSkillDescriptions",
     "updateAgentRouting",
@@ -274,9 +291,9 @@ describe("preload exposure surface", () => {
     await import("../preload/index");
   });
 
-  it("exposes the exact 30 window namespaces once each via contextBridge.exposeInMainWorld", () => {
+  it("exposes the exact 31 window namespaces once each via contextBridge.exposeInMainWorld", () => {
     const expectedNamespaces = Object.keys(EXPECTED_NAMESPACE_KEYS).sort();
-    expect(expectedNamespaces).toHaveLength(30);
+    expect(expectedNamespaces).toHaveLength(31);
     expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expectedNamespaces);
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
   });

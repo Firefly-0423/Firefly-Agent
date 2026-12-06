@@ -13,6 +13,7 @@ import { TaskDelegationRow } from "../components/TaskDelegationRow";
 import { workspaceRelativePath, type WorkspaceChangedFile, type WorkspaceRunOutput } from "./workspace-artifacts";
 import { CodeDiff } from "./CodeDiff";
 import { findReviewFile, useReviewSnapshot } from "./review-snapshot";
+import { toolResultSummary } from "./tool-result-summary";
 import "./WorkspaceRunResults.css";
 
 type ToolRecord = WorkspaceRunOutput["tools"][number];
@@ -30,11 +31,6 @@ export function groupTools(tools: readonly ToolRecord[]): ToolGroup[] {
   }
   return groups;
 }
-
-const oneLine = (text: string, limit = 90) => {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
-};
 
 /**
  * One line per step, like a file list: a chevron, the label and its status on a single bar; the details open under it.
@@ -66,7 +62,10 @@ function ToolFold({ name, items }: { name: string; items: ToolRecord[] }) {
   const { t } = useTranslation();
   const failed = items.filter(item => item.status === "error").length;
   const status = (tool: ToolRecord) => <span className="ff-run-row__status" data-tool-status={tool.status}>{t(`workspace.toolStatus.${tool.status}`)}</span>;
-  const preview = (tool: ToolRecord) => <span className="ff-run-row__preview">{oneLine(tool.result || "") || t("workspace.emptyResult")}</span>;
+  const preview = (tool: ToolRecord) => {
+    const { key, count } = toolResultSummary(tool);
+    return <span className="ff-run-row__preview">{t(key, { count })}</span>;
+  };
   const result = (tool: ToolRecord) => <pre>{tool.result || t("workspace.emptyResult")}</pre>;
   if (items.length === 1) {
     const [tool] = items as [ToolRecord];

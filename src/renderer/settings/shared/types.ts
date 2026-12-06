@@ -8,6 +8,16 @@ import type { QqListenAuthRequirement } from "../../../shared/qq-listen";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../shared/reasoning";
 import type { AgentRoutingView, AgentRoutingUpdate } from "../../../shared/specialist-agents";
 import type { TimeoutSettings } from "../../../shared/timeout-types";
+import type {
+  TtsPreviewRequest,
+  TtsSettingsSaveResult,
+  TtsPlaybackEvent,
+  TtsSettingsSnapshot,
+  TtsSettingsUpdate,
+  TtsStopRequest,
+  TtsStopResponse,
+  TtsSynthesizeResponse,
+} from "../../../shared/tts-types";
 import type { UiColors } from "../../../shared/ui-colors";
 import type { UiFont } from "../../../shared/ui-font";
 import type { UiIcon } from "../../../shared/ui-icon";
@@ -60,6 +70,7 @@ type ContextBindingCatalog = {
 
 export type FetchedModel = {
   inputModalities?: InputModality[];
+  contextWindowTokens?: number;
   id: string; name?: string;
 };
 
@@ -159,7 +170,7 @@ export type SettingsApi = {
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
   fetchModels?: (input: { provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string }>;
+  testConnection?: (config: { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;
@@ -217,4 +228,13 @@ export type SettingsApi = {
   channelsWechatLoginStart: () => Promise<Acknowledgement>;
   channelsGetStatus: () => Promise<Record<string, ChannelPhase>>;
   onChannelsStatusChanged: (callback: (status: unknown) => void) => (() => void) | void;
+
+  // 语音合成 (TTS)。
+  getTtsSettings: () => Promise<TtsSettingsSaveResult>;
+  saveTtsSettings: (update: TtsSettingsUpdate) => Promise<TtsSettingsSaveResult>;
+  previewTts: (request: TtsPreviewRequest) => Promise<TtsSynthesizeResponse>;
+  stopTtsPreview: (request?: TtsStopRequest) => Promise<TtsStopResponse>;
+  onTtsSettingsChanged?: (callback: (settings: TtsSettingsSnapshot) => void) => (() => void) | void;
+  /** Main stops or pre-empts this window's preview (another window started reading, or TTS was switched off). */
+  onTtsPlaybackEvent?: (callback: (event: TtsPlaybackEvent) => void) => (() => void) | void;
 };

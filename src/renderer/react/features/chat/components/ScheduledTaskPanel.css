@@ -15,7 +15,7 @@
 .scheduled-panel__title {
   margin: 0;
   font-size: var(--ff-fs-display);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ff-text, var(--ff-text));
 }
 

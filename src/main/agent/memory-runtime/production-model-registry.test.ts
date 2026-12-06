@@ -50,3 +50,14 @@ it("binds the same config the chat, work and proactive paths send for a profile 
  expect(sent.reasoningLevels).toEqual({efforts:["low","high","max"]});
  expect(JSON.stringify(copyResponseJson(sent,true))).toBe(JSON.stringify(copyResponseJson(bound,true)));
 });
+it.each([
+ {name:"cloud default, unset local profile",top:{provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",contextWindowTokens:128000},profile:{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1"},window:32768},
+ {name:"local default, unset cloud profile",top:{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",contextWindowTokens:32768},profile:{provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1"},window:1_000_000},
+ {name:"cloud default, unset cloud profile",top:{provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",contextWindowTokens:128000},profile:{provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1"},window:128000},
+ {name:"local default, local profile with its own window",top:{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",contextWindowTokens:32768},profile:{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",contextWindowTokens:65536},window:65536},
+])("budgets the same window the chat path resolves: $name",async({top,profile,window})=>{
+ const {resolveModelSettingsProfile}=await import("../../model/config/model-settings");
+ const value=settings();Object.assign(value,top);Object.assign(value.modelProfiles![0],{explicitTransport:"openai",...profile});
+ expect(createProductionModelRegistry({settings:()=>value}).bind("luna").budget.maxContextTokens).toBe(window);
+ expect(resolveModelSettingsProfile(value,"luna").contextWindowTokens).toBe(window);
+});

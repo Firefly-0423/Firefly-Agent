@@ -1,5 +1,6 @@
 import type { SettingsApi } from "./settings/shared/types";
 import type { DesktopAsrApi } from "../shared/desktop-asr";
+import type { ChatTtsApi } from "../shared/tts-types";
 import type { BrowserAvailabilityApi } from "../shared/browser-availability";
 import type { ModelConfigApi } from "../shared/model-connection-types";
 import type { AppUpdateApi } from "../shared/app-update";
@@ -48,6 +49,7 @@ declare global {
     manualBrowserWorkspace?: import("../shared/manual-browser").ManualBrowserWorkspaceApi;
     manualBrowser?: BrowserAvailabilityApi;
     desktopAsr?: DesktopAsrApi;
+    chatTts?: ChatTtsApi;
   }
 }
 export {};

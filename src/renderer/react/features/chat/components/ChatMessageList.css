@@ -454,7 +454,7 @@
 .ff-run-activity__insertion > span {
   display: block;
   margin-block-end: 0.2rem;
-  font-size: 0.8em;
+  font-size: var(--ff-fs-caption);
   font-weight: 600;
 }
 
@@ -811,13 +811,13 @@
   padding-bottom: 8px;
   border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
   font-size: var(--ff-fs-hero);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.28;
 }
 
 .ff-message--assistant .ff-message-markdown h2 {
   line-height: 1.35;
-  font-weight: 650;
+  font-weight: 600;
   font-size: var(--ff-fs-display);
   margin: 24px 0 10px;
 }

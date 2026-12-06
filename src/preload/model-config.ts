@@ -1,6 +1,6 @@
 import type {} from "electron";
 import { IPC } from "../shared/ipc-channels";
-import type { ModelConnectionSnapshot } from "../shared/model-connection-types";
+import type { LocalModelDownloadProgress, LocalModelId, ModelConnectionSnapshot } from "../shared/model-connection-types";
 
 export interface ModelConfigIpcRenderer {
     invoke: (channel: string, ...args: unknown[]) => Promise<any>;
@@ -27,6 +27,26 @@ export function createModelConfigApi(ipcRenderer: ModelConfigIpcRenderer) {
         },
         getModelInstallStatus: () => {
             return ipcRenderer.invoke(IPC.MODEL_GET_INSTALL_STATUS);
+        },
+        startModelDownload: (modelId: LocalModelId) => {
+            return ipcRenderer.invoke(IPC.MODEL_DOWNLOAD_START, modelId);
+        },
+        cancelModelDownload: (modelId: LocalModelId) => {
+            return ipcRenderer.invoke(IPC.MODEL_DOWNLOAD_CANCEL, modelId);
+        },
+        getModelDownloadProgress: (modelId?: LocalModelId) => {
+            return modelId !== undefined
+                ? ipcRenderer.invoke(IPC.MODEL_DOWNLOAD_GET_PROGRESS, modelId)
+                : ipcRenderer.invoke(IPC.MODEL_DOWNLOAD_GET_PROGRESS);
+        },
+        onModelDownloadProgress: (receive: (progress: LocalModelDownloadProgress) => void) => {
+            const forwardEvent = (_ipcEvent: Electron.IpcRendererEvent, progress: LocalModelDownloadProgress) => {
+                return receive(progress);
+            };
+            ipcRenderer.on(IPC.MODEL_DOWNLOAD_PROGRESS, forwardEvent);
+            return () => {
+                return ipcRenderer.removeListener(IPC.MODEL_DOWNLOAD_PROGRESS, forwardEvent);
+            };
         },
         onChanged: (receive: (settings: unknown) => void) => {
             const forwardEvent = (_ipcEvent: Electron.IpcRendererEvent, settings: unknown) => {
