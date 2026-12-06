@@ -244,7 +244,7 @@ export const ToolModePanel: React.FC = () => {
         return <PanelSidebarItem key={item.key} label={item.label} active={tab === item.key} onClick={() => setTab(item.key)} icon={<Icon size={15} strokeWidth={1.6} />} />;
       })}</PanelSidebarSection>
     </PanelSidebar>
-    <PanelPage title={t("toolPanel.title")} className="tool-panel__page" subtitle={<span className="tool-panel__subtitle">{t("toolPanel.subtitle", { mode: tabs.find(item => item.key === tab)?.label })}</span>}>
+    <PanelPage title={t("toolPanel.title")} className="tool-panel__page" subtitle={t("toolPanel.subtitle", { mode: tabs.find(item => item.key === tab)?.label })}>
       <div className="tool-panel__master">
         <div className="tool-panel__master-text"><strong>{t("toolPanel.chatEnhanceTitle")}</strong><span>{t("toolPanel.chatEnhanceDesc")}</span></div>
         <button className={"tool-card__pill tool-panel__master-pill" + (chatToolsEnabled ? " is-on" : "")} onClick={() => toggleChatTools(!chatToolsEnabled)} type="button" role="switch" aria-label={t("toolPanel.chatEnhanceTitle")} aria-checked={chatToolsEnabled}>

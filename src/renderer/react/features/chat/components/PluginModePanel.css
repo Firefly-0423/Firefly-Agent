@@ -90,34 +90,10 @@
   padding-left: 54px;
 }
 
-.plugin-panel__heading-icon {
-  grid-row: span 3;
-  height: 38px;
-  object-fit: contain;
-  width: 38px;
-}
-
 .plugin-panel__market-icon {
   height: 20px;
   object-fit: contain;
   width: 20px;
-}
-
-.plugin-panel__title {
-  color: var(--ff-text);
-  font-size: var(--ff-fs-display);
-  font-weight: 600;
-  margin: 0;
-}
-
-.plugin-panel__subtitle {
-  color: var(--ff-text-muted);
-  font-size: var(--ff-fs-caption);
-  margin: 6px 0 0;
-}
-
-.plugin-panel__registry {
-  margin-top: 4px;
 }
 
 .plugin-panel__registry-link {

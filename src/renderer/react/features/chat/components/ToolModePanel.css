@@ -153,26 +153,6 @@
   min-width: 0;
 }
 
-.tool-panel__heading-icon {
-  grid-row: span 2;
-  height: 38px;
-  object-fit: contain;
-  width: 38px;
-}
-
-.tool-panel__title {
-  color: var(--ff-text, var(--ff-text));
-  font-size: var(--ff-fs-display);
-  font-weight: 600;
-  margin: 0;
-}
-
-.tool-panel__subtitle {
-  color: var(--ff-text-muted, var(--ff-text-muted));
-  font-size: var(--ff-fs-caption);
-  margin: 6px 0 0;
-}
-
 .tool-panel__master-text strong {
   color: var(--ff-text, var(--ff-text));
   font-size: var(--ff-fs-ui);

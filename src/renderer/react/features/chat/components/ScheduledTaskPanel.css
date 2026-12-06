@@ -12,21 +12,6 @@
   overflow-x: hidden;
 }
 
-.scheduled-panel__title {
-  margin: 0;
-  font-size: var(--ff-fs-display);
-  font-weight: 600;
-  color: var(--ff-text, var(--ff-text));
-}
-
-.scheduled-panel__subtitle {
-  margin: 6px 0 0;
-  font-size: var(--ff-fs-caption);
-  line-height: 1.5;
-  color: var(--ff-text-muted, var(--ff-text-muted));
-  overflow-wrap: anywhere;
-}
-
 .scheduled-panel__hint {
   margin: 0;
   font-size: var(--ff-fs-caption);

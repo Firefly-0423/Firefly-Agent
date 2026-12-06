@@ -273,7 +273,7 @@ export function ScheduledTaskPanel() {
           </PanelSidebarSection>
         )}
       </PanelSidebar>
-      <PanelPage className="scheduled-panel__page" title={t("scheduledPanel.title")} subtitle={<span className="scheduled-panel__subtitle">{t("scheduledPanel.subtitle")}</span>}>
+      <PanelPage className="scheduled-panel__page" title={t("scheduledPanel.title")} subtitle={t("scheduledPanel.subtitle")}>
 
       {editor ? (
         <ScheduledTaskEditor

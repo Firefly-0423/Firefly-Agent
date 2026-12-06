@@ -91,18 +91,43 @@ export function PanelIconButton({ label, children, onClick, disabled, accent }: 
   );
 }
 
-/** The main-area page: a centred column with a title, an optional subtitle and the page's own actions. */
-export function PanelPage({ className, title, subtitle, actions, children }: { className?: string; title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+export interface PanelHeaderProps {
+  title: string;
+  description?: ReactNode;
+  subtitleClassName?: string;
+  actions?: ReactNode;
+}
+
+/** Shared page header: 7-step display title, one-line description, and optional right-side actions. */
+export function PanelHeader({ title, description, subtitleClassName, actions }: PanelHeaderProps) {
+  return (
+    <header className="ff-panel-page__header">
+      <div className="ff-panel-page__heading">
+        <h1 className="ff-panel-page__title">{title}</h1>
+        {description && (
+          <p className={subtitleClassName ? `ff-panel-page__subtitle ${subtitleClassName}` : "ff-panel-page__subtitle"}>
+            {description}
+          </p>
+        )}
+      </div>
+      {actions && <div className="ff-panel-page__actions">{actions}</div>}
+    </header>
+  );
+}
+
+/** The main-area page: a centred column with a shared header and the page's content. */
+export function PanelPage({ className, title, subtitle, subtitleClassName, actions, children }: {
+  className?: string;
+  title: string;
+  subtitle?: ReactNode;
+  subtitleClassName?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <div className={`ff-panel-page ${className ?? ""}`}>
       <div className="ff-panel-page__column">
-        <header className="ff-panel-page__header">
-          <div className="ff-panel-page__heading">
-            <h1 className="ff-panel-page__title">{title}</h1>
-            {subtitle && <p className="ff-panel-page__subtitle">{subtitle}</p>}
-          </div>
-          {actions && <div className="ff-panel-page__actions">{actions}</div>}
-        </header>
+        <PanelHeader title={title} description={subtitle} subtitleClassName={subtitleClassName} actions={actions} />
         {children}
       </div>
     </div>
