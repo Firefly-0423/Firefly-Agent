@@ -764,7 +764,6 @@ body {
 /* Same scale as the run results below it: 13px text, a compact button, and the panel's 16px side padding. */
 .ff-workspace-empty { padding: 12px 16px 4px; color: var(--ff-text-muted); font: 400 var(--ff-fs-ui)/1.6 var(--rb-font-sans, sans-serif); }
 .ff-workspace-empty p { margin: 0 0 8px; }
-.ff-workspace-empty button { padding: 5px 10px; border: 1px solid var(--ff-border); border-radius: 8px; background: var(--ff-surface); color: var(--ff-text); cursor: pointer; font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif); }
 :root[data-ui-colors] .ff-compressing-context,
 :root[data-ui-colors] .ff-workspace-empty button {
   background: var(--ff-bg-workspace);

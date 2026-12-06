@@ -186,7 +186,7 @@ export function ChatPageInspector({
           onChooseWorkspace={onChooseWorkspace}
         /> : pendingWorkspaceName ? <div className="ff-workspace-empty">
           <p>{t("workspace.pendingFiles", { name: pendingWorkspaceName })}</p>
-          {onChooseWorkspace && <button type="button" data-workspace-choose="true"
+          {onChooseWorkspace && <button type="button" className="ff-btn ff-btn--secondary ff-btn--sm" data-workspace-choose="true"
             onClick={onChooseWorkspace}>{t("workspace.chooseFolder")}</button>}
         </div> : <FileTreeUnboundState onChooseWorkspace={onChooseWorkspace} />
       ),

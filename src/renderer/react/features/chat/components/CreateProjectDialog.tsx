@@ -80,14 +80,14 @@ export function CreateProjectDialog({ open, onClose, onCreate }: {
                 <strong>{folder.displayName ?? folderName(folder.path)}</strong>
                 <small title={folder.path}>{folder.path}</small>
               </span>
-              <button type="button" className="ff-create-project__ghost" disabled={picking} onClick={() => { void pick(); }}>
+              <button type="button" className="ff-create-project__ghost ff-btn ff-btn--secondary ff-btn--sm" disabled={picking} onClick={() => { void pick(); }}>
                 {t("sidebar.createProject.changeFolder")}
               </button>
             </div>
           ) : (
             <>
               <span className="ff-create-project__folder-hint">{t("sidebar.createProject.folderHint")}</span>
-              <button type="button" className="ff-create-project__ghost" disabled={picking} onClick={() => { void pick(); }}>
+              <button type="button" className="ff-create-project__ghost ff-btn ff-btn--secondary ff-btn--sm" disabled={picking} onClick={() => { void pick(); }}>
                 <FolderPlus size={15} strokeWidth={1.6} aria-hidden="true" />{t("sidebar.createProject.addFolder")}
               </button>
             </>
@@ -101,7 +101,7 @@ export function CreateProjectDialog({ open, onClose, onCreate }: {
         </p>
 
         <div className="ff-create-project__footer">
-          <button type="submit" className="ff-create-project__submit" disabled={!result}>{t("sidebar.createProject.submit")}</button>
+          <button type="submit" className="ff-create-project__submit ff-btn ff-btn--primary ff-btn--md" disabled={!result}>{t("sidebar.createProject.submit")}</button>
         </div>
       </form>
     </Modal>

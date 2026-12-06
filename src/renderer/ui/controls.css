@@ -108,7 +108,8 @@
 .ff-tabs > button:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ff-input, .ff-textarea, .ff-select-native, .ff-segmented > button, .ff-nav-item { transition: none; }
+  .ff-input, .ff-textarea, .ff-select-native, .ff-segmented > button, .ff-nav-item, .ff-btn { transition: none; }
+  .ff-btn__spinner { animation-duration: 2.4s; }
 }
 
 /* Shared navigation item tokens & base class (main sidebar nav, conversation rows, settings left nav). */
@@ -151,3 +152,73 @@
   outline: var(--ff-focus-ring, 2px solid var(--ff-action));
   outline-offset: -2px;
 }
+
+/* Shared buttons across chat and settings: primary / secondary / ghost / danger on the 28 / 32 / 36 height ladder. */
+.ff-btn {
+  --ff-btn-bg: var(--ff-surface, var(--rb-card-bg));
+  --ff-btn-bg-hover: var(--ff-bg-hover, var(--rb-hover-light));
+  --ff-btn-bg-active: var(--ff-bg-active, var(--rb-active-light));
+  --ff-btn-fg: var(--ff-text, var(--rb-text-strong));
+  --ff-btn-border: var(--ff-border, var(--rb-border-strong));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: var(--ff-ctl-h-md);
+  padding: 0 var(--ff-ctl-pad-x);
+  border: 1px solid var(--ff-btn-border);
+  border-radius: var(--ff-ctl-radius);
+  background: var(--ff-btn-bg);
+  color: var(--ff-btn-fg);
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.ff-btn--sm { min-height: var(--ff-ctl-h-sm); padding: 0 10px; font-size: var(--ff-fs-caption); }
+.ff-btn--lg { min-height: var(--ff-ctl-h-lg); padding: 0 16px; font-size: var(--ff-fs-body); }
+.ff-btn--block { display: flex; width: 100%; }
+.ff-btn--icon { width: var(--ff-ctl-h-md); padding: 0; }
+.ff-btn--icon.ff-btn--sm { width: var(--ff-ctl-h-sm); }
+.ff-btn--icon.ff-btn--lg { width: var(--ff-ctl-h-lg); }
+
+.ff-btn--primary {
+  --ff-btn-bg: var(--ff-action);
+  --ff-btn-bg-hover: var(--ff-action-hover);
+  --ff-btn-bg-active: var(--ff-action-active);
+  --ff-btn-fg: var(--ff-action-fg);
+  --ff-btn-border: transparent;
+}
+.ff-btn--ghost {
+  --ff-btn-bg: transparent;
+  --ff-btn-fg: var(--ff-text-secondary, var(--rb-text-muted));
+  --ff-btn-border: transparent;
+}
+.ff-btn--danger {
+  --ff-btn-bg: transparent;
+  --ff-btn-bg-hover: color-mix(in srgb, var(--ff-ctl-error) 12%, transparent);
+  --ff-btn-bg-active: color-mix(in srgb, var(--ff-ctl-error) 22%, transparent);
+  --ff-btn-fg: var(--ff-ctl-error);
+  --ff-btn-border: transparent;
+}
+
+.ff-btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--ff-btn-bg-hover); }
+.ff-btn:active:not(:disabled):not([aria-disabled="true"]) { background: var(--ff-btn-bg-active); }
+.ff-btn--ghost:hover:not(:disabled):not([aria-disabled="true"]),
+.ff-btn--ghost:active:not(:disabled):not([aria-disabled="true"]) { color: var(--ff-text, var(--rb-text-strong)); }
+.ff-btn:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: 2px; }
+.ff-btn:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
+.ff-btn[aria-disabled="true"] { cursor: progress; }
+.ff-btn__spinner {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ff-btn-spin 0.7s linear infinite;
+}
+@keyframes ff-btn-spin { to { transform: rotate(360deg); } }

@@ -55,23 +55,7 @@
 .ff-create-project__picked-text strong { overflow: hidden; color: var(--ff-text); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .ff-create-project__picked-text small { overflow: hidden; color: var(--ff-text-muted); font-size: var(--ff-fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 
-.ff-create-project__ghost {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--ff-bg-hover);
-  color: var(--ff-text);
-  cursor: pointer;
-  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
-}
-.ff-create-project__ghost:hover:not(:disabled) { background: var(--ff-bg-active); }
 .ff-create-project__ghost:disabled { cursor: progress; opacity: 0.6; }
-.ff-create-project__ghost:focus-visible,
-.ff-create-project__submit:focus-visible { outline: 2px solid rgba(var(--ff-accent-rgb), 0.45); outline-offset: 1px; }
 
 .ff-create-project__error { margin: 0; color: var(--ff-danger, var(--ff-palette-c4453c)); font-size: var(--ff-fs-caption); }
 
@@ -88,15 +72,4 @@
 }
 .ff-create-project__tip svg { flex: none; margin-top: 1px; }
 
-.ff-create-project__footer { display: flex; justify-content: flex-end; margin-top: 8px; }
-.ff-create-project__submit {
-  height: 34px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--ff-text);
-  color: var(--ff-bg-page);
-  cursor: pointer;
-  font: 600 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
-}
-.ff-create-project__submit:disabled { background: var(--ff-bg-active); color: var(--ff-text-muted); cursor: not-allowed; }
+.ff-create-project__footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }

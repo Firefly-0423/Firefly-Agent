@@ -181,7 +181,7 @@
   .model-card__badge, .model-card.is-default .model-card__name, .model-card__pill:hover:not(:disabled),
   .skill-card__source--builtin, .scheduled-btn:hover:not(:disabled), .scheduled-kind__option.is-selected,
   .plugin-panel__registry-link, .plugin-card-ui__downloads, .plugin-card-ui__details summary,
-  .plugin-panel__source-chip:hover:not(:disabled), .plugin-panel__source-chip.is-used, .plugin-card-ui__button:hover:not(:disabled),
+  .plugin-panel__source-chip:hover:not(:disabled), .plugin-panel__source-chip.is-used,
   .ff-code-git__toggle:hover, .ff-code-git-modal__hint code, .ff-app-update-entry
 ) { color: var(--ff-text); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-quiz-objective::before { color: var(--ff-text); }

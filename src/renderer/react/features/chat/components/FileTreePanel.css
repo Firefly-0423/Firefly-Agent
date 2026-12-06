@@ -45,18 +45,7 @@
 
 .ff-file-tree__empty-btn {
   margin-top: 4px;
-  padding: 6px 14px;
-  border: 1px solid var(--ff-accent, var(--ff-palette-6b9982));
-  border-radius: 8px;
-  background: var(--ff-accent, var(--ff-palette-6b9982));
-  color: var(--ff-white, #ffffff);
-  font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
-  cursor: pointer;
-  transition: opacity 0.15s ease;
 }
-
-.ff-file-tree__empty-btn:hover { opacity: 0.9; }
-.ff-file-tree__empty-btn:focus-visible { outline: 2px solid var(--ff-accent, var(--ff-palette-6b9982)); outline-offset: 2px; }
 
 /* ── 文件树 ── */
 

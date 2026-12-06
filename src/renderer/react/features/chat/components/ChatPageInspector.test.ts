@@ -25,7 +25,7 @@ test.each([undefined, "inspection-session"])("offers browser navigation without 
 
 test("offers workspace selection in the file tab before a session is created", () => {
   const html = display({ filesTabOpen: true, activeTabId: "files", onChooseWorkspace: vi.fn() });
-  for (const required of ['class="ff-inspector-pane"', 'class="ff-file-tree__state is-unbound"', "绑定本地文件夹后，可在此浏览与预览工作区文件。", 'class="ff-file-tree__empty-btn" data-workspace-choose="true"']) {
+  for (const required of ['class="ff-inspector-pane"', 'class="ff-file-tree__state is-unbound"', "绑定本地文件夹后，可在此浏览与预览工作区文件。", "ff-file-tree__empty-btn", 'data-workspace-choose="true"']) {
     expect(html).toContain(required);
   }
   const selected = display({ filesTabOpen: true, activeTabId: "files", pendingWorkspaceName: "Documentation vault" });

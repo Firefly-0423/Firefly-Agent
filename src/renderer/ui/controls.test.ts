@@ -67,4 +67,26 @@ describe("shared controls", () => {
   ])("gives inputs a %s state", (_state, pattern) => {
     expect(controls).toMatch(pattern);
   });
+
+  it("defines shared button sizes, variants, and states in controls.css", () => {
+    expect(controls).toMatch(/\.ff-btn\s*\{[^}]*min-height:\s*var\(--ff-ctl-h-md\);[^}]*border-radius:\s*var\(--ff-ctl-radius\)/);
+    expect(controls).toMatch(/\.ff-btn--sm\s*\{[^}]*min-height:\s*var\(--ff-ctl-h-sm\)/);
+    expect(controls).toMatch(/\.ff-btn--lg\s*\{[^}]*min-height:\s*var\(--ff-ctl-h-lg\)/);
+    for (const variant of [".ff-btn--primary", ".ff-btn--ghost", ".ff-btn--danger"]) {
+      expect(controls).toContain(variant);
+    }
+    for (const state of [":hover:not(:disabled)", ":active:not(:disabled)", ":focus-visible", ":disabled", '[aria-disabled="true"]']) {
+      expect(controls).toContain(`.ff-btn${state}`);
+    }
+  });
+
+  it.each([
+    ["PluginModePanel", "../react/features/chat/components/PluginModePanel.tsx", "ff-btn ff-btn--sm"],
+    ["FileTreePanel", "../react/features/chat/components/FileTreePanel.tsx", "ff-btn ff-btn--primary"],
+    ["ChatPageInspector", "../react/features/chat/components/ChatPageInspector.tsx", "ff-btn ff-btn--secondary"],
+    ["CreateProjectDialog", "../react/features/chat/components/CreateProjectDialog.tsx", "ff-btn ff-btn--primary"],
+    ["SidebarGroupsDialog", "../react/features/chat/components/SidebarGroupsDialog.tsx", "ff-btn ff-btn--danger"],
+  ])("migrates %s buttons to the shared ff-btn classes", (_name, file, expectedClass) => {
+    expect(read(file)).toContain(expectedClass);
+  });
 });

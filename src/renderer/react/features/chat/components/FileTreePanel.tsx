@@ -143,7 +143,7 @@ export function FileTreeUnboundState({ onChooseWorkspace }: { onChooseWorkspace?
     <p className="ff-file-tree__empty-title">{t("fileTree.errNoWorkspace")}</p>
     <p className="ff-file-tree__empty-hint">{t("fileTree.noWorkspaceHint")}</p>
     {onChooseWorkspace && (
-      <button type="button" className="ff-file-tree__empty-btn" data-workspace-choose="true" onClick={onChooseWorkspace}>
+      <button type="button" className="ff-file-tree__empty-btn ff-btn ff-btn--primary ff-btn--md" data-workspace-choose="true" onClick={onChooseWorkspace}>
         {t("workspace.chooseFolder")}
       </button>
     )}

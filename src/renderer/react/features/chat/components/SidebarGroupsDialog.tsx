@@ -150,7 +150,7 @@ export function SidebarGroupsDialog({ open, pending, rows, projectRows, onClose,
         <form className="ff-sidebar-groups__add" onSubmit={submitAdd}>
           <input autoFocus aria-label={t("sidebar.sectionName")} placeholder={t("sidebar.sectionName")} maxLength={120}
             value={name} onChange={event => setName(event.target.value)} />
-          <button type="submit" disabled={pending || !name.trim()}>{t("sidebar.addSection")}</button>
+          <button type="submit" className="ff-btn ff-btn--secondary ff-btn--sm" disabled={pending || !name.trim()}>{t("sidebar.addSection")}</button>
         </form>
         <p className="ff-sidebar-groups__hint">{t("sidebar.reorderHint")}</p>
         <ul className="ff-sidebar-groups__list" aria-label={t("sidebar.groupOrder")}>
@@ -203,9 +203,9 @@ export function SidebarGroupsDialog({ open, pending, rows, projectRows, onClose,
                     <span>
                       <strong>{t("sidebar.deleteSectionQuestion")}</strong> {t("sidebar.deleteSectionHint")}
                     </span>
-                    <button type="button" className="ff-sidebar-groups__text is-danger" disabled={pending}
+                    <button type="button" className="ff-sidebar-groups__text ff-btn ff-btn--danger ff-btn--sm is-danger" disabled={pending}
                       onClick={() => { setConfirming(null); onDelete(row.sectionId!); }}>{t("sidebar.confirmDelete")}</button>
-                    <button type="button" className="ff-sidebar-groups__text" onClick={() => setConfirming(null)}>{t("common.cancel")}</button>
+                    <button type="button" className="ff-sidebar-groups__text ff-btn ff-btn--ghost ff-btn--sm" onClick={() => setConfirming(null)}>{t("common.cancel")}</button>
                   </div>
                 )}
               </li>
