@@ -12,6 +12,7 @@ export interface BannerStopHandle {
   isAlive(): boolean;
   setStoppedConfirmed(report: StopReport): void;
   setStopping?(): void;
+  setStopManualRequired?(processName: string): void;
 }
 
 export interface EmergencyStopResult {
@@ -30,9 +31,20 @@ export interface EmergencyStopControllerOptions {
   banner?: BannerStopHandle;
   now?: () => number;
   onStopped?: (result: EmergencyStopResult) => void;
+  onRecovered?: (result: EmergencyStopResult) => void;
+  /**
+   * How long Main keeps terminating and watching an unconfirmed process tree before
+   * instructing the user to end it manually. Default 10s covers transient Windows handle
+   * rundown while surfacing genuinely stuck processes promptly.
+   */
+  recoveryTimeoutMs?: number;
+  recoveryPollIntervalMs?: number;
+  defaultProcessName?: string;
 }
 
 export const DEFAULT_EMERGENCY_STOP_ACCELERATOR = "Alt+Shift+X";
+export const DEFAULT_STOP_RECOVERY_TIMEOUT_MS = 10_000;
+export const DEFAULT_STOP_RECOVERY_POLL_MS = 250;
 
 function mapSourceToRevocationReason(source: EmergencyStopSource): GateRevocationReason {
   switch (source) {
@@ -64,9 +76,16 @@ export class ComputerUseEmergencyStopController {
   private banner?: BannerStopHandle;
   private readonly now: () => number;
   private readonly onStopped?: (result: EmergencyStopResult) => void;
+  private readonly onRecovered?: (result: EmergencyStopResult) => void;
+  private readonly recoveryTimeoutMs: number;
+  private readonly recoveryPollIntervalMs: number;
+  private readonly defaultProcessName: string;
 
   private shortcutRegistered = false;
   private inFlightStop: Promise<EmergencyStopResult> | null = null;
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private recoveryInFlight = false;
+  private disposed = false;
 
   constructor(options: EmergencyStopControllerOptions) {
     this.gate = options.gate;
@@ -76,6 +95,88 @@ export class ComputerUseEmergencyStopController {
     this.banner = options.banner;
     this.now = options.now ?? (() => performance.now());
     this.onStopped = options.onStopped;
+    this.onRecovered = options.onRecovered;
+    this.recoveryTimeoutMs = options.recoveryTimeoutMs ?? DEFAULT_STOP_RECOVERY_TIMEOUT_MS;
+    this.recoveryPollIntervalMs = options.recoveryPollIntervalMs ?? DEFAULT_STOP_RECOVERY_POLL_MS;
+    this.defaultProcessName = options.defaultProcessName ?? "cua-driver.exe";
+  }
+
+  private clearRecoveryWatch(): void {
+    if (this.recoveryTimer !== null) {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = null;
+    }
+  }
+
+  private startRecoveryWatch(
+    source: EmergencyStopSource,
+    generation: number,
+    revokedAt: number,
+    initialReport: StopReport,
+  ): void {
+    this.clearRecoveryWatch();
+    if (this.disposed) return;
+
+    let lastProcessName = initialReport.remainingProcessName ?? this.defaultProcessName;
+    const startedWatchAt = this.now();
+
+    const scheduleNext = () => {
+      if (this.disposed) return;
+      this.recoveryTimer = setTimeout(() => {
+        this.recoveryTimer = null;
+        void tick();
+      }, this.recoveryPollIntervalMs);
+    };
+
+    const tick = async () => {
+      if (this.disposed || this.recoveryInFlight) return;
+      this.recoveryInFlight = true;
+      try {
+        const driver = this.getDriver();
+        if (!driver) {
+          const confirmed: StopReport = { generation, processExited: true, processTreeReaped: true };
+          this.banner?.setStoppedConfirmed(confirmed);
+          this.onRecovered?.({
+            source,
+            generation,
+            report: confirmed,
+            revokeDurationMs: 0,
+            processExitDurationMs: Math.max(0, this.now() - revokedAt),
+          });
+          return;
+        }
+        const report = await driver.emergencyStop().catch(
+          (): StopReport => ({ generation, processExited: false, processTreeReaped: false, remainingProcessName: lastProcessName }),
+        );
+        if (report.remainingProcessName) {
+          lastProcessName = report.remainingProcessName;
+        }
+        if (report.processExited && report.processTreeReaped) {
+          this.banner?.setStoppedConfirmed(report);
+          this.onRecovered?.({
+            source,
+            generation,
+            report,
+            revokeDurationMs: 0,
+            processExitDurationMs: Math.max(0, this.now() - revokedAt),
+          });
+          return;
+        }
+        if (this.now() - startedWatchAt >= this.recoveryTimeoutMs) {
+          this.banner?.setStopManualRequired?.(lastProcessName);
+          return;
+        }
+        scheduleNext();
+      } finally {
+        this.recoveryInFlight = false;
+      }
+    };
+
+    if (this.recoveryTimeoutMs <= 0) {
+      this.banner?.setStopManualRequired?.(lastProcessName);
+      return;
+    }
+    scheduleNext();
   }
 
   attachBanner(banner: BannerStopHandle): void {
@@ -143,6 +244,7 @@ export class ComputerUseEmergencyStopController {
     if (this.inFlightStop) {
       return this.inFlightStop;
     }
+    this.clearRecoveryWatch();
     const startedAt = this.now();
     const reason = mapSourceToRevocationReason(source);
 
@@ -155,10 +257,10 @@ export class ComputerUseEmergencyStopController {
       const driver = this.getDriver();
       let report: StopReport = { generation, processExited: true, processTreeReaped: true };
       if (driver) {
-        // Step 2: Cancel in-flight request.
-        await driver.cancel().catch(() => undefined);
-        // Step 3: End lease & reap driver process tree. A cleanup that throws is reported as unconfirmed, never as stopped.
+        // Step 2 & 3: Cancel in-flight request and immediately reap driver process tree without waiting ~2s for MCP stdio EOF.
+        const cancelPromise = driver.cancel().catch(() => undefined);
         report = await driver.emergencyStop().catch((): StopReport => ({ generation, processExited: false, processTreeReaped: false }));
+        await cancelPromise;
       }
       const exitedAt = this.now();
       const result: EmergencyStopResult = {
@@ -171,6 +273,9 @@ export class ComputerUseEmergencyStopController {
       // Step 4: Only after driver confirms no further dispatch does banner show 已停止.
       this.banner?.setStoppedConfirmed(report);
       this.onStopped?.(result);
+      if ((!report.processExited || !report.processTreeReaped) && source !== "quit" && !this.disposed) {
+        this.startRecoveryWatch(source, generation, revokedAt, report);
+      }
       return result;
     })().finally(() => {
       if (this.inFlightStop === run) {
@@ -183,6 +288,8 @@ export class ComputerUseEmergencyStopController {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
+    this.clearRecoveryWatch();
     this.unregisterShortcut();
     await this.trigger("quit");
   }

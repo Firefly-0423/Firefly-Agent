@@ -25,6 +25,8 @@ export interface ComputerUseBannerSnapshot {
   appName?: string;
   stopPending: boolean;
   accelerator?: string;
+  remainingProcessName?: string;
+  manualStopHint?: string;
 }
 
 export interface ComputerUseBannerApi {

@@ -234,4 +234,135 @@ describe("ComputerUseEmergencyStopController", () => {
     expect(driver.cancel).toHaveBeenCalledTimes(1);
     expect(driver.emergencyStop).toHaveBeenCalledTimes(1);
   });
+
+  it("recovers from unconfirmed stop: keeps terminating until exit is confirmed, then switches banner to 已停止 and hides", async () => {
+    vi.useFakeTimers();
+    const { createComputerUseBannerController } = await import("./stop-banner");
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    gate.acquireLease({ conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, target: TARGET });
+
+    let attempts = 0;
+    const driver = makeFakeDriver();
+    driver.emergencyStop = vi.fn(async (): Promise<StopReport> => {
+      attempts += 1;
+      if (attempts < 3) {
+        return { generation: 1, processExited: false, processTreeReaped: false, remainingProcessName: "cua-driver.exe" };
+      }
+      return { generation: 1, processExited: true, processTreeReaped: true };
+    });
+
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      showInactive: vi.fn(),
+      moveTop: vi.fn(),
+      hide: vi.fn(),
+      close: vi.fn(),
+      webContents: { send: vi.fn() },
+    } as unknown as import("electron").BrowserWindow;
+    const banner = createComputerUseBannerController({
+      createWindow: () => win,
+      onTriggerStop: vi.fn(),
+      autoHideDelayMs: 1500,
+    });
+    banner.show("acting");
+
+    const controller = new ComputerUseEmergencyStopController({
+      gate,
+      getDriver: () => driver,
+      shortcut: { register: () => true, unregister: vi.fn() },
+      banner,
+      now: () => Date.now(),
+      recoveryPollIntervalMs: 250,
+      recoveryTimeoutMs: 10_000,
+    });
+
+    await controller.trigger("banner");
+    expect(banner.getSnapshot()).toMatchObject({
+      visible: true,
+      status: "stop-unconfirmed",
+      label: "已撤权 · 未确认退出",
+    });
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(banner.getSnapshot().status).toBe("stop-unconfirmed");
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(banner.getSnapshot()).toMatchObject({
+      visible: true,
+      status: "stopped",
+      label: "已停止",
+    });
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(banner.getSnapshot().visible).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("shows manual-stop hint naming the still-running process after recovery timeout", async () => {
+    vi.useFakeTimers();
+    const { createComputerUseBannerController } = await import("./stop-banner");
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    gate.acquireLease({ conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, target: TARGET });
+
+    const driver = makeFakeDriver();
+    driver.emergencyStop = vi.fn(async (): Promise<StopReport> => ({
+      generation: 1,
+      processExited: false,
+      processTreeReaped: false,
+      remainingProcessName: "cua-driver.exe",
+    }));
+
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      showInactive: vi.fn(),
+      moveTop: vi.fn(),
+      hide: vi.fn(),
+      close: vi.fn(),
+      webContents: { send: vi.fn() },
+    } as unknown as import("electron").BrowserWindow;
+    const banner = createComputerUseBannerController({
+      createWindow: () => win,
+      onTriggerStop: vi.fn(),
+    });
+    banner.show("acting");
+
+    const controller = new ComputerUseEmergencyStopController({
+      gate,
+      getDriver: () => driver,
+      shortcut: { register: () => true, unregister: vi.fn() },
+      banner,
+      now: () => Date.now(),
+      recoveryPollIntervalMs: 250,
+      recoveryTimeoutMs: 10_000,
+    });
+
+    await controller.trigger("banner");
+    expect(banner.getSnapshot().status).toBe("stop-unconfirmed");
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(banner.getSnapshot()).toMatchObject({
+      visible: true,
+      status: "stop-unconfirmed",
+      remainingProcessName: "cua-driver.exe",
+    });
+    expect(banner.getSnapshot().manualStopHint).toContain("cua-driver.exe");
+    expect(banner.getSnapshot().manualStopHint).toContain("手动结束");
+    vi.useRealTimers();
+  });
 });

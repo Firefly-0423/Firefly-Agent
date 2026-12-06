@@ -158,4 +158,42 @@ describe("createComputerUseBannerController", () => {
       label: "等待审批",
     });
   });
+
+  it("displays manual stop hint naming the process and recovers to 已停止 + hide once confirmed", () => {
+    vi.useFakeTimers();
+    const { win } = createFakeBannerWindow();
+    const banner = createComputerUseBannerController({
+      createWindow: () => win,
+      onTriggerStop: vi.fn(),
+      autoHideDelayMs: 1500,
+    });
+
+    banner.show("acting");
+    banner.setStoppedConfirmed({
+      generation: 1,
+      processExited: false,
+      processTreeReaped: false,
+      remainingProcessName: "cua-driver.exe",
+    });
+    expect(banner.getSnapshot()).toMatchObject({
+      visible: true,
+      status: "stop-unconfirmed",
+      label: "已撤权 · 未确认退出",
+      remainingProcessName: "cua-driver.exe",
+    });
+
+    banner.setStopManualRequired("cua-driver.exe");
+    expect(banner.getSnapshot().manualStopHint).toContain("cua-driver.exe");
+
+    banner.setStoppedConfirmed({ generation: 1, processExited: true, processTreeReaped: true });
+    expect(banner.getSnapshot()).toMatchObject({
+      visible: true,
+      status: "stopped",
+      label: "已停止",
+    });
+    expect(banner.getSnapshot().manualStopHint).toBeUndefined();
+
+    vi.advanceTimersByTime(1500);
+    expect(banner.getSnapshot().visible).toBe(false);
+  });
 });

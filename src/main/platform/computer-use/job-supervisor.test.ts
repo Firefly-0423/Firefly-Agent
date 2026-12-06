@@ -201,6 +201,8 @@ describe("Windows Job Object process-tree supervision", () => {
       expect(inFlightResult.state).toBe("unknown");
       expect(stopResult.report.processExited).toBe(true);
       expect(stopResult.report.processTreeReaped).toBe(true);
+      // Terminating the job immediately on revoke avoids the ~2s MCP stdio EOF wait.
+      expect(stopResult.processExitDurationMs).toBeLessThan(1_000);
       await waitForPidDead(mcpPids.childPid);
       await waitForPidDead(mcpPids.grandchildPid);
 

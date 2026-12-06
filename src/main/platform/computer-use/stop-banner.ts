@@ -126,6 +126,8 @@ export function createComputerUseBannerController(
         status,
         appName,
         stopPending: false,
+        remainingProcessName: undefined,
+        manualStopHint: undefined,
       });
     },
 
@@ -136,6 +138,8 @@ export function createComputerUseBannerController(
         status,
         appName: appName ?? snapshot.appName,
         stopPending: false,
+        remainingProcessName: undefined,
+        manualStopHint: undefined,
       });
     },
 
@@ -145,7 +149,13 @@ export function createComputerUseBannerController(
       clearAutoHideTimer();
       if (!report.processExited || !report.processTreeReaped) {
         // Dispatch is already revoked, but the user must not be told the driver is gone: keep it on screen.
-        updateSnapshot({ visible: true, status: "stop-unconfirmed", stopPending: false });
+        updateSnapshot({
+          visible: true,
+          status: "stop-unconfirmed",
+          stopPending: false,
+          remainingProcessName: report.remainingProcessName,
+          manualStopHint: undefined,
+        });
         return;
       }
       if (!snapshot.visible) {
@@ -154,6 +164,8 @@ export function createComputerUseBannerController(
           status: "stopped",
           label: COMPUTER_USE_BANNER_STATUS_LABELS.stopped,
           stopPending: false,
+          remainingProcessName: undefined,
+          manualStopHint: undefined,
         };
         return;
       }
@@ -161,6 +173,8 @@ export function createComputerUseBannerController(
         visible: true,
         status: "stopped",
         stopPending: false,
+        remainingProcessName: undefined,
+        manualStopHint: undefined,
       });
       autoHideTimer = setTimeout(() => {
         autoHideTimer = null;
@@ -168,6 +182,18 @@ export function createComputerUseBannerController(
           updateSnapshot({ visible: false });
         }
       }, autoHideDelayMs);
+    },
+
+    setStopManualRequired(processName: string): void {
+      clearAutoHideTimer();
+      const targetName = processName.trim() || "cua-driver.exe";
+      updateSnapshot({
+        visible: true,
+        status: "stop-unconfirmed",
+        stopPending: false,
+        remainingProcessName: targetName,
+        manualStopHint: `进程 ${targetName} 仍在运行，可手动结束`,
+      });
     },
 
     hide(): void {

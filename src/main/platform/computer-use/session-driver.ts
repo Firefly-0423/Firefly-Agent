@@ -11,7 +11,9 @@ export interface DriverBackend {
   observe(key: string, signal: AbortSignal): Promise<{ role: string; name: string }[]>;
   /** Test double only. Production backends never implement simulated delivery. */
   simulateAction?: () => DriverResult<void>;
-  close(): Promise<boolean | { processExited: boolean; processTreeReaped?: boolean }>;
+  close(options?: { immediate?: boolean }): Promise<
+    boolean | { processExited: boolean; processTreeReaped?: boolean; remainingProcessName?: string }
+  >;
 }
 export class DriverFault extends Error {
   constructor(readonly reason: DriverReason) { super(reason); }
@@ -130,15 +132,36 @@ export class SessionDriver implements ComputerUseDriver {
     return rejected(this.valid(session) ? "unsupported" : "stale-reference");
   }
   async cancel() { await this.close(); }
-  close(): Promise<StopReport> {
-    if (this.stopping) return this.stopping;
+  close(options?: { immediate?: boolean }): Promise<StopReport> {
+    if (this.stopping) {
+      if (options?.immediate) {
+        return this.backend.close({ immediate: true }).then(outcome => {
+          const processExited = typeof outcome === "boolean" ? outcome : outcome.processExited;
+          const processTreeReaped = typeof outcome === "boolean" ? false : Boolean(outcome.processTreeReaped);
+          const remainingProcessName = typeof outcome === "boolean" ? undefined : outcome.remainingProcessName;
+          return {
+            generation: this.generation,
+            processExited,
+            processTreeReaped,
+            ...(remainingProcessName ? { remainingProcessName } : {}),
+          };
+        });
+      }
+      return this.stopping;
+    }
     this.invalidate(); // Revoke synchronously, before awaiting process cleanup.
-    this.stopping = this.backend.close().then(outcome => {
+    this.stopping = this.backend.close(options).then(outcome => {
       const processExited = typeof outcome === "boolean" ? outcome : outcome.processExited;
       const processTreeReaped = typeof outcome === "boolean" ? false : Boolean(outcome.processTreeReaped);
-      return { generation: this.generation, processExited, processTreeReaped };
+      const remainingProcessName = typeof outcome === "boolean" ? undefined : outcome.remainingProcessName;
+      return {
+        generation: this.generation,
+        processExited,
+        processTreeReaped,
+        ...(remainingProcessName ? { remainingProcessName } : {}),
+      };
     }).finally(() => { this.stopping = undefined; });
     return this.stopping;
   }
-  emergencyStop() { return this.close(); }
+  emergencyStop() { return this.close({ immediate: true }); }
 }
