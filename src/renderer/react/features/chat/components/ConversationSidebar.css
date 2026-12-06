@@ -199,20 +199,21 @@
 /* Right-click menu. */
 .ff-session-context-menu {
   min-width: 140px;
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
-  background: var(--ff-surface);
-  box-shadow: var(--ff-shadow-popover);
+  padding: var(--ff-menu-pad, 6px);
+  border: 1px solid var(--ff-menu-border, var(--ff-border));
+  border-radius: var(--ff-menu-radius, 14px);
+  background: var(--ff-menu-bg, var(--ff-popover));
+  box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
 }
-.ff-session-context-menu .ant-menu { border-inline-end: none; border-radius: 12px; background: transparent; color: var(--ff-text); }
+.ff-session-context-menu .ant-menu { border-inline-end: none; border-radius: var(--ff-menu-radius, 14px); background: transparent; color: var(--ff-text); }
 .ff-session-context-menu .ant-menu-item,
 .ff-session-context-menu .ant-menu-submenu-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: var(--ff-menu-item-h, 32px);
   margin: 0;
-  border-radius: 8px;
+  border-radius: var(--ff-menu-item-radius, 8px);
   color: var(--ff-text);
   font: 400 var(--ff-fs-ui)/32px var(--rb-font-sans, sans-serif);
 }

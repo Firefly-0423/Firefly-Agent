@@ -768,7 +768,7 @@ body {
 :root[data-ui-colors] .ff-workspace-empty button {
   background: var(--ff-bg-workspace);
 }
-.ant-popover-inner, .ant-dropdown-menu, .ant-modal-content, .ant-sender, .ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-tooltip-inner { border-radius: 12px !important; }
+.ant-modal-content, .ant-sender, .ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-tooltip-inner { border-radius: 12px !important; }
 @media (max-width: 900px) { .ff-sidebar-resizer { display: none; } }
 
 .ff-right-inspector .ff-code-git--docked:not(.ff-code-git--collapsed) .ff-code-git__body { max-height: none; }
@@ -782,22 +782,27 @@ body {
 .ant-popover .ant-popover-inner,
 .ant-dropdown .ant-dropdown-menu,
 .ant-select-dropdown {
-  padding: 6px;
-  border: 1px solid rgba(var(--ff-accent-rgb), 0.08);
-  border-radius: 16px;
-  background: var(--ff-popover, var(--ff-palette-f1f2f6));
-  box-shadow: 0 10px 34px var(--ff-palette-3d3e55-14), 0 1px 3px var(--ff-palette-3d3e55-6);
+  padding: var(--ff-menu-pad, 6px);
+  border: 1px solid var(--ff-menu-border, var(--ff-border));
+  border-radius: var(--ff-menu-radius, 14px);
+  background: var(--ff-menu-bg, var(--ff-popover));
+  box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
 }
 .ant-dropdown .ant-dropdown-menu-item,
+.ant-dropdown .ant-dropdown-menu-submenu-title,
 .ant-select-dropdown .ant-select-item {
-  min-height: 34px;
-  border-radius: 10px;
+  min-height: var(--ff-menu-item-h, 32px);
+  border-radius: var(--ff-menu-item-radius, 8px);
   color: var(--ff-text-secondary, var(--ff-text));
   font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
 }
 .ant-dropdown .ant-dropdown-menu-item:hover,
+.ant-dropdown .ant-dropdown-menu-submenu-title:hover,
 .ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
 .ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) { background: var(--ff-bg-active); color: var(--ff-text); font-weight: 600; }
+.ant-dropdown .ant-dropdown-menu-item-divider { margin: 4px 6px; background: var(--ff-menu-border, var(--ff-border)); }
+.ant-dropdown .ant-dropdown-menu-item-danger { color: var(--ff-ctl-error, var(--ff-danger)); }
+.ant-dropdown .ant-dropdown-menu-item-danger:hover { background: color-mix(in srgb, var(--ff-ctl-error, var(--ff-danger)) 12%, transparent); color: var(--ff-ctl-error, var(--ff-danger)); }
 
 .ff-page button:focus-visible { outline: var(--ff-focus-ring); outline-offset: 1px; }
 

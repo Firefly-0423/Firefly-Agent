@@ -24,6 +24,15 @@
   --ff-action-active: color-mix(in srgb, var(--ff-action) 78%, black);
   --ff-ctl-focus-border: var(--ff-action);
   --ff-ctl-focus-ring: 0 0 0 3px color-mix(in srgb, var(--ff-action) 26%, transparent);
+
+  /* Shared surface & item geometry for menus, popovers, and dropdowns. */
+  --ff-menu-radius: 14px;
+  --ff-menu-pad: 6px;
+  --ff-menu-item-radius: var(--ff-ctl-radius-sm);
+  --ff-menu-item-h: var(--ff-ctl-h-md);
+  --ff-menu-bg: var(--ff-popover, var(--rb-card-bg, var(--rb-bg-elevated)));
+  --ff-menu-border: var(--ff-border, var(--rb-border-soft));
+  --ff-menu-shadow: var(--ff-shadow-popover, 0 10px 28px var(--ff-palette-141828-14));
 }
 :root[data-ui-theme="firefly-dark"] {
   --ff-action: #10b981;

@@ -109,4 +109,24 @@ describe("shared controls", () => {
     expect(read("../react/features/chat/components/PluginModePanel.tsx")).toContain("ff-input ff-input--sm");
     expect(read("../react/features/chat/components/SidebarGroupsDialog.tsx")).toContain("ff-input ff-input--sm");
   });
+
+  it("defines shared menu/popover surface tokens and applies them across menus and antd overrides", () => {
+    const root = block(controls, ":root");
+    expect(token(root, "--ff-menu-radius")).toBe("14px");
+    expect(token(root, "--ff-menu-pad")).toBe("6px");
+    expect(token(root, "--ff-menu-item-h")).toBe("var(--ff-ctl-h-md)");
+    expect(rootCss).toContain("var(--ff-menu-radius");
+    expect(rootCss).toContain(".ant-dropdown-menu-item-divider");
+    expect(rootCss).toContain(".ant-dropdown-menu-item-danger");
+    for (const file of [
+      "../react/features/chat/components/SidebarLayoutControls.css",
+      "../react/features/chat/components/OpenWorkspaceMenu.css",
+      "../react/features/chat/components/ModelEffortControl.css",
+      "../react/features/chat/components/SlashCommandMenu.css",
+      "../react/features/chat/components/ConversationSidebar.css",
+      "../settings/settings-controls.css",
+    ]) {
+      expect(read(file)).toContain("var(--ff-menu-radius");
+    }
+  });
 });
