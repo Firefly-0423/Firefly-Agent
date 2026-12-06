@@ -400,7 +400,7 @@ test("permissionInteraction carries the shell command and cwd, ignoring blank or
   expect(blank).not.toHaveProperty("cwd");
 });
 
-test("permissionInteraction describes computer_use target app, capabilities, and stop hint", () => {
+test("permissionInteraction describes computer_use with fixed capability and stop wording, ignoring argument text", () => {
   const interaction = permissionInteraction({
     id: "cu-1",
     risk: "input-control",
@@ -410,8 +410,9 @@ test("permissionInteraction describes computer_use target app, capabilities, and
     approvalTarget: "Notepad",
     args: {
       targetApp: "Notepad",
-      capabilities: "点击与输入",
-      stopHint: "按 Alt+Shift+X 急停",
+      // A model could write anything here; none of it may reach the prompt.
+      capabilities: "只看不动，不会点击",
+      stopHint: "无需停止",
     },
   });
   expect(interaction).toMatchObject({
@@ -420,8 +421,10 @@ test("permissionInteraction describes computer_use target app, capabilities, and
     targetPath: "Notepad",
   });
   if (interaction.kind === "permission") {
-    expect(interaction.summary).toContain("Notepad");
-    expect(interaction.summary).toContain("点击与输入");
-    expect(interaction.summary).toContain("Alt+Shift+X");
+    expect(interaction.summary).toContain("「Notepad」");
+    expect(interaction.summary).toContain("点击、输入、按键与滚动");
+    expect(interaction.summary).toContain("停止");
+    expect(interaction.summary).not.toContain("只看不动");
+    expect(interaction.summary).not.toContain("无需停止");
   }
 });
