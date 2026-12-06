@@ -10,8 +10,13 @@ const fixture = vi.hoisted(() => ({
   open: vi.fn(), switchModel: vi.fn(), initReranker: vi.fn(), rerankerStatus: vi.fn(),
   fetchModels: vi.fn(), testConnection: vi.fn(), publicConfig: vi.fn((settings?: { model?: string }) => ({ model: settings?.model ?? "public-default" })),
   assertModel: vi.fn(), assertGeneral: vi.fn(), saveProfile: vi.fn(), setDefault: vi.fn(), timeoutGet: vi.fn(), timeoutSave: vi.fn(),
+  downloadProgress: undefined as undefined | ((progress: { modelId: string; state: string }) => void),
 }));
-vi.mock("electron", () => ({ app: { getPath: () => fixture.dir, getAppPath: () => process.cwd() }, dialog: { showOpenDialog: fixture.open } }));
+vi.mock("electron", () => ({ app: { getPath: () => fixture.dir, getAppPath: () => process.cwd() }, dialog: { showOpenDialog: fixture.open }, BrowserWindow: { getAllWindows: () => [] } }));
+vi.mock("../../knowledge/rag/model-download-service", () => ({ getLocalModelDownloadService: () => ({
+  startDownload: vi.fn(), cancelDownload: vi.fn(), getAllProgress: vi.fn(),
+  onProgress: (listener: typeof fixture.downloadProgress) => { fixture.downloadProgress = listener; return () => {}; },
+}) }));
 vi.mock("../../base/identity/env", () => ({ isDev: true }));
 vi.mock("../../model/config/model-settings", () => ({
   getPublicModelConfig: fixture.publicConfig,
@@ -82,8 +87,11 @@ describe("settings IPC", () => {
     expect(fixture.assertModel).toHaveBeenCalledTimes(5);
   });
 
-  it("returns the connection unsubscribe callback and broadcasts only to living windows", () => {
-    expect(registerSettingsIpc(deps)).toBe(fixture.unsubscribe);
+  it("returns a disposer that unsubscribes from connection changes and broadcasts only to living windows", () => {
+    const dispose = registerSettingsIpc(deps);
+    expect(fixture.unsubscribe).not.toHaveBeenCalled();
+    dispose();
+    expect(fixture.unsubscribe).toHaveBeenCalledTimes(1);
     fixture.changed!({ status: "connected" });
     expect(settingsHost.webContents.send.mock.calls).toEqual([[IPC.MODEL_CONNECTION_CHANGED, { status: "connected" }], [IPC.MODEL_CONFIG_CHANGED, { model: "fixture-model" }]]);
     expect(chatHost.webContents.send).toHaveBeenCalledTimes(2); expect(deadHost.webContents.send).not.toHaveBeenCalled();
@@ -247,6 +255,21 @@ describe("settings IPC", () => {
     expect(await invoke(IPC.EMBEDDING_SET_MODEL, "bgem3")).toEqual({ ok: false, clearedEntries: 0, error: "failed" });
     fixture.switchModel.mockRejectedValueOnce("plain failure");
     expect(await invoke(IPC.EMBEDDING_SET_MODEL, "bgem3")).toMatchObject({ error: "plain failure" });
+  });
+
+  it.each([
+    { name: "a finished embedding download switches to it as choosing it would", modelId: "bge-m3", state: "completed", rerankerMode: "standard", switched: true, reranker: undefined },
+    { name: "a finished reranker download starts it when the saved mode is standard", modelId: "bge-reranker-base", state: "completed", rerankerMode: "standard", switched: false, reranker: "standard" },
+    { name: "a finished reranker download leaves it off when the saved mode is none", modelId: "bge-reranker-base", state: "completed", rerankerMode: "none", switched: false, reranker: undefined },
+    { name: "a download still running changes nothing", modelId: "bge-m3", state: "downloading", rerankerMode: "standard", switched: false, reranker: undefined },
+  ])("$name", async ({ modelId, state, rerankerMode, switched, reranker }) => {
+    model = { ...model, rerankerMode } as typeof model;
+    fixture.downloadProgress!({ modelId, state });
+    await vi.waitFor(() => expect(fixture.switchModel.mock.calls.length + fixture.initReranker.mock.calls.length).toBe(switched || reranker ? 1 : 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fixture.switchModel.mock.calls).toEqual(switched ? [["bgem3"]] : []);
+    expect(deps.saveModelSettings).toHaveBeenCalledTimes(switched ? 1 : 0);
+    expect(fixture.initReranker.mock.calls).toEqual(reranker ? [[reranker]] : []);
   });
 
   it("saves reranker mode, initializes it and returns status", async () => {

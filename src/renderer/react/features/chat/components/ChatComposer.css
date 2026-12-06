@@ -386,7 +386,7 @@
 
 .ff-composer__attachment button {
   cursor: pointer;
-  font: 500 var(--ff-fs-title)/18px sans-serif;
+  font: 500 var(--ff-fs-title)/1.1 var(--rb-font-sans);
   color: var(--ff-text-muted);
   background: transparent;
   border: 0;

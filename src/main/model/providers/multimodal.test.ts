@@ -41,6 +41,11 @@ describe("resolveInputModalities 内置目录回落", () => {
   it("名字里的视觉标记跨厂商生效（自定义端点托管的视觉型号）", () => {
     expect(image("自定义", "llava-vision-7b")).toBe(true);
     expect(image("自定义", "gemini-2.5-pro")).toBe(true);
+    expect(image("自定义端点（本地）", "qwen3-vl:8b")).toBe(true);
+    expect(image("自定义端点（本地）", "qwen2.5-vl:7b")).toBe(true);
+    expect(image("自定义端点（本地）", "llama3.2-vision:11b")).toBe(true);
+    expect(image("自定义端点（本地）", "qvq:72b")).toBe(true);
+    expect(image("自定义端点（本地）", "qwen3:8b")).toBe(false);
   });
 
   it("OpenRouter 风格的 \"厂商/型号\" 按裸型号名匹配", () => {

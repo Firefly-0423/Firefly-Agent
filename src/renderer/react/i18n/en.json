@@ -11,7 +11,7 @@
     "summaryEditFile": "Edited {{count}} files",
     "summaryFallback": "Completed {{count}} actions",
     "summaryListDir": "Browsed {{count}} directories",
-    "summaryReadFile": "Read {{count}} files",
+    "summaryReadFile": "Files read: {{count}}",
     "summaryReadToolResult": "Read {{count}} tool results",
     "summaryRunShell": "Ran {{count}} commands",
     "summarySearchCode": "Searched {{count}} times",
@@ -1562,6 +1562,15 @@
       "failed": "Failed",
       "running": "Running",
       "success": "Succeeded"
+    },
+    "resultSummary": {
+      "listed": "Entries listed: {{count}}",
+      "read": "Files read: {{count}}",
+      "changed": "Files changed: {{count}}",
+      "command": "Command completed",
+      "completed": "Tool completed",
+      "running": "Tool running",
+      "error": "Tool failed"
     },
     "toolSummary": "Tool result summary",
     "unmodifiedLines": "{{count}} unmodified lines",
