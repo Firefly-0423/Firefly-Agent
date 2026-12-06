@@ -53,14 +53,15 @@
 /* Rows: one line, no icon, a quiet fill on hover and a slightly stronger one when selected. */
 .ff-conversation-list .ant-conversations-item {
   display: flex;
-  height: 30px;
+  height: var(--ff-nav-item-height);
   min-height: 0;
   align-items: center;
+  gap: var(--ff-nav-item-gap);
   margin-block: 1px;
-  padding: 0 10px;
-  border-radius: 8px;
+  padding: 0 var(--ff-nav-item-pad-x);
+  border-radius: var(--ff-nav-item-radius);
   color: var(--ff-text-secondary);
-  font: 400 var(--ff-fs-ui)/1.35 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-nav-item-font-size)/1.35 var(--rb-font-sans, sans-serif);
   transition: background-color 120ms ease, color 120ms ease;
 }
 .ff-conversation-list .ant-conversations-item:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
@@ -73,10 +74,10 @@
   height: auto;
   min-height: 0;
   margin-block: 2px 1px;
-  padding: 6px 10px;
-  border-radius: 10px;
+  padding: 6px var(--ff-nav-item-pad-x);
+  border-radius: var(--ff-nav-item-radius);
   color: var(--ff-text-secondary);
-  font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-nav-item-font-size)/1.3 var(--rb-font-sans, sans-serif);
   cursor: pointer;
   align-items: center;
   justify-content: space-between;
@@ -99,20 +100,20 @@
 .ff-conversation-list .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: 33px; }
 .ff-conversation-list--flat .ant-conversations-group-title { display: none; }
 .ff-conversation-list--flat .ant-conversations-group-collapsible-list { padding-block-start: 0; }
-.ff-conversation-list--flat .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: 10px; }
+.ff-conversation-list--flat .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: var(--ff-nav-item-pad-x); }
 
 .ff-conversation-project {
   display: flex;
   width: 100%;
   min-width: 0;
   align-items: center;
-  gap: 8px;
-  font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
+  gap: var(--ff-nav-item-gap);
+  font: 500 var(--ff-nav-item-font-size)/1.3 var(--rb-font-sans, sans-serif);
 }
 .ff-conversation-project svg {
   flex: none;
-  height: 15px;
-  width: 15px;
+  height: var(--ff-nav-item-icon-size);
+  width: var(--ff-nav-item-icon-size);
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;

@@ -14,16 +14,16 @@
 .ff-sidebar-nav__row {
   display: flex;
   width: 100%;
-  height: 32px;
+  height: var(--ff-nav-item-height);
   align-items: center;
-  gap: 10px;
-  padding: 0 10px;
+  gap: var(--ff-nav-item-gap);
+  padding: 0 var(--ff-nav-item-pad-x);
   box-sizing: border-box;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--ff-nav-item-radius);
   background: transparent;
   color: var(--ff-text-secondary, var(--ff-text));
-  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-nav-item-font-size)/1.35 var(--rb-font-sans, sans-serif);
   text-align: left;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
@@ -42,16 +42,21 @@
 
 .ff-sidebar-nav__row:focus-visible {
   outline: var(--ff-focus-ring);
-  outline-offset: -1px;
+  outline-offset: -2px;
 }
 
 .ff-sidebar-nav__icon {
   display: grid;
-  width: 18px;
-  height: 18px;
+  width: var(--ff-nav-item-icon-size);
+  height: var(--ff-nav-item-icon-size);
   flex: none;
   place-items: center;
   color: var(--ff-text-muted);
+}
+
+.ff-sidebar-nav__icon svg {
+  width: var(--ff-nav-item-icon-size);
+  height: var(--ff-nav-item-icon-size);
 }
 
 .ff-sidebar-nav__row:hover .ff-sidebar-nav__icon,

@@ -108,5 +108,46 @@
 .ff-tabs > button:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ff-input, .ff-textarea, .ff-select-native, .ff-segmented > button { transition: none; }
+  .ff-input, .ff-textarea, .ff-select-native, .ff-segmented > button, .ff-nav-item { transition: none; }
+}
+
+/* Shared navigation item tokens & base class (main sidebar nav, conversation rows, settings left nav). */
+:root {
+  --ff-nav-item-height: 32px;
+  --ff-nav-item-pad-x: 10px;
+  --ff-nav-item-gap: 10px;
+  --ff-nav-item-radius: 8px;
+  --ff-nav-item-icon-size: 16px;
+  --ff-nav-item-font-size: var(--ff-fs-ui);
+}
+
+.ff-nav-item {
+  display: flex;
+  width: 100%;
+  min-height: var(--ff-nav-item-height);
+  align-items: center;
+  gap: var(--ff-nav-item-gap);
+  padding: 0 var(--ff-nav-item-pad-x);
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--ff-nav-item-radius);
+  background: transparent;
+  color: var(--ff-text-secondary, var(--rb-text-muted));
+  font: 500 var(--ff-nav-item-font-size)/1.35 var(--rb-font-sans, sans-serif);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.ff-nav-item:hover {
+  background: var(--ff-bg-hover, var(--rb-hover-light));
+  color: var(--ff-text, var(--rb-text-strong));
+}
+.ff-nav-item:is([aria-current="page"], .is-active) {
+  background: var(--ff-bg-active, var(--rb-active-light));
+  color: var(--ff-text, var(--rb-text-strong));
+  font-weight: 600;
+}
+.ff-nav-item:focus-visible {
+  outline: var(--ff-focus-ring, 2px solid var(--ff-action));
+  outline-offset: -2px;
 }
