@@ -293,3 +293,40 @@ describe("ComputerUseLeaseGate", () => {
     expect(executor).toHaveBeenCalledTimes(0);
   });
 });
+
+describe("permits and input preconditions (review)", () => {
+  it("refuses a permit the gate never minted even when its generation is current, and dispatches nothing", async () => {
+    const { gate, request } = setupForgedPermitCase();
+    const executor = vi.fn();
+    const forged = { id: "made-up", generation: gate.getGeneration() };
+    const result = await gate.dispatchAction({ ...request, permit: forged }, executor);
+    expect(result).toEqual({ ok: false, reason: "permit-invalid" });
+    expect(executor).not.toHaveBeenCalled();
+  });
+
+  it("keeps input closed while the stop shortcut, banner or supervisor precondition is not met", async () => {
+    let ready = false;
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, defaultTtlMs: 60_000, inputPreconditions: () => ready });
+    const lease = gate.acquireLease({ conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, target: TARGET_WINDOW });
+    expect(lease.ok).toBe(true);
+    gate.bindSnapshot("snap-1", gate.getGeneration());
+    const permit = gate.mintPermit()!;
+    const approval: ApprovalCoverage = { mode: "per-step", approved: true, generation: gate.getGeneration(), snapshotId: "snap-1", actionKind: "click", targetWindow: TARGET_WINDOW };
+    const request: DispatchGateRequest = { conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, currentWindow: TARGET_WINDOW, snapshotId: "snap-1", actionKind: "click", approval, permit };
+    const executor = vi.fn(async () => ({ state: "delivered" as const }));
+    expect(await gate.dispatchAction(request, executor)).toEqual({ ok: false, reason: "input-disabled" });
+    expect(executor).not.toHaveBeenCalled();
+    ready = true;
+    expect((await gate.dispatchAction(request, executor)).ok).toBe(true);
+    expect(executor).toHaveBeenCalledTimes(1);
+  });
+});
+
+function setupForgedPermitCase() {
+  const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, defaultTtlMs: 60_000 });
+  gate.acquireLease({ conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, target: TARGET_WINDOW });
+  gate.bindSnapshot("snap-1", gate.getGeneration());
+  const approval: ApprovalCoverage = { mode: "per-step", approved: true, generation: gate.getGeneration(), snapshotId: "snap-1", actionKind: "click", targetWindow: TARGET_WINDOW };
+  const request: DispatchGateRequest = { conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, currentWindow: TARGET_WINDOW, snapshotId: "snap-1", actionKind: "click", approval, permit: { id: "", generation: 0 } };
+  return { gate, request };
+}

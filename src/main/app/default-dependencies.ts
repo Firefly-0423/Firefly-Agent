@@ -90,6 +90,7 @@ import { toastEvents } from "../platform/interaction/toast-events";
 import { createToastWindowShell } from "../platform/windows/create-toast-window";
 import { createComputerUseBannerWindowShell } from "../platform/windows/create-computer-use-banner-window";
 import { createCuaComputerUseDriver } from "../platform/computer-use/cua-driver";
+import { resolveCuaSupervisorPath } from "../platform/computer-use/job-supervisor";
 import type { ComputerUseDriver } from "../platform/computer-use/driver";
 import { ComputerUseLeaseGate } from "../platform/computer-use/lease-gate";
 import {
@@ -464,9 +465,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     }
     return computerUseDriver;
   };
+  // Declared before the gate reads it; the controller is created right below.
+  let computerUseInputReady = (): boolean => false;
   const computerUseGate = new ComputerUseLeaseGate({
     enabled: Boolean(loadGeneralSettings().computerUseEnabled),
     inputEnabled: false,
+    inputPreconditions: () => computerUseInputReady(),
   });
   const computerUseEmergencyStop = new ComputerUseEmergencyStopController({
     gate: computerUseGate,
@@ -480,6 +484,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     accelerator: DEFAULT_EMERGENCY_STOP_ACCELERATOR,
   });
   computerUseEmergencyStop.attachBanner(computerUseBanner);
+  computerUseInputReady = () => computerUseEmergencyStop.isShortcutRegistered() && computerUseEmergencyStop.isBannerAlive()
+    && resolveCuaSupervisorPath({ resourcesDirectory: process.resourcesPath, appPath: app.getAppPath() }) !== null;
   shutdown.register({
     id: "computer-use-emergency-stop",
     phase: "stopActiveWork",
@@ -741,11 +747,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         const enabled = Boolean(after.computerUseEnabled);
         computerUseGate.updateSettings({ enabled, inputEnabled: false });
         if (enabled) {
-          void getOrCreateComputerUseDriver;
           computerUseEmergencyStop.registerShortcut();
         } else {
           computerUseEmergencyStop.unregisterShortcut();
-          void computerUseEmergencyStop.trigger("quit");
+          void computerUseEmergencyStop.trigger("settings");
         }
       }
       return handleGeneralSettingsChanged(before, after, {
@@ -1163,7 +1168,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           registerWorkspaceAndRunIpc(input);
           computerUseBanner.registerIpc(input.ipc);
           if (computerUseGate.isEnabled()) {
-            void getOrCreateComputerUseDriver;
             computerUseEmergencyStop.registerShortcut();
           }
           const onLockScreen = () => {

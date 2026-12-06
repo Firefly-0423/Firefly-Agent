@@ -117,6 +117,8 @@ export interface LeaseGateOptions {
   /** Default lease TTL in ms (defaults to 5 minutes). */
   defaultTtlMs?: number;
   now?: () => number;
+  /** Stop shortcut registered, stop banner alive, driver under process-tree supervision; false keeps input closed. */
+  inputPreconditions?: () => boolean;
   onRevoked?: (reason: GateRevocationReason, generation: number) => void;
 }
 
@@ -143,12 +145,15 @@ export class ComputerUseLeaseGate {
   private inputEnabled: boolean;
   private readonly defaultTtlMs: number;
   private readonly now: () => number;
+  private readonly inputPreconditions: () => boolean;
   private readonly onRevoked?: (reason: GateRevocationReason, generation: number) => void;
 
   private generation = 1;
   private activeLease: LeaseBinding | null = null;
   private activeSnapshotId: string | null = null;
   private readonly usedPermits = new Set<string>();
+  /** Only permits this gate minted can be consumed; a caller cannot make one up from the readable generation. */
+  private readonly issuedPermits = new Set<string>();
   private inFlight = false;
   private lastRevocationReason: GateRevocationReason | null = null;
 
@@ -157,6 +162,7 @@ export class ComputerUseLeaseGate {
     this.inputEnabled = options.inputEnabled ?? false;
     this.defaultTtlMs = options.defaultTtlMs ?? DEFAULT_TTL_MS;
     this.now = options.now ?? (() => Date.now());
+    this.inputPreconditions = options.inputPreconditions ?? (() => true);
     this.onRevoked = options.onRevoked;
   }
 
@@ -228,6 +234,7 @@ export class ComputerUseLeaseGate {
     this.lastRevocationReason = null;
     this.activeSnapshotId = null;
     this.usedPermits.clear();
+    this.issuedPermits.clear();
 
     const lease: LeaseBinding = {
       leaseId: randomUUID(),
@@ -254,7 +261,9 @@ export class ComputerUseLeaseGate {
 
   mintPermit(): DispatchPermit | null {
     if (!this.activeLease) return null;
-    return { id: randomUUID(), generation: this.generation };
+    const permit = { id: randomUUID(), generation: this.generation };
+    this.issuedPermits.add(permit.id);
+    return permit;
   }
 
   revoke(reason: GateRevocationReason): number {
@@ -262,6 +271,7 @@ export class ComputerUseLeaseGate {
     this.activeLease = null;
     this.activeSnapshotId = null;
     this.usedPermits.clear();
+    this.issuedPermits.clear();
     this.lastRevocationReason = reason;
     this.onRevoked?.(reason, this.generation);
     return this.generation;
@@ -270,7 +280,7 @@ export class ComputerUseLeaseGate {
   private checkRunAndLease(request: DispatchGateRequest): GateRefusalReason | null {
     if (!this.enabled) return "feature-disabled";
     if (!isTrustedRunSource(request.source)) return "untrusted-source";
-    if (!this.inputEnabled) return "input-disabled";
+    if (!this.inputEnabled || !this.inputPreconditions()) return "input-disabled";
 
     const lease = this.activeLease;
     if (!lease) {
@@ -393,6 +403,10 @@ export class ComputerUseLeaseGate {
     if (this.usedPermits.has(request.permit.id)) {
       return { ok: false, reason: "permit-already-used" };
     }
+    if (!this.issuedPermits.has(request.permit.id)) {
+      return { ok: false, reason: "permit-invalid" };
+    }
+    this.issuedPermits.delete(request.permit.id);
     this.usedPermits.add(request.permit.id);
 
     const dispatchGeneration = this.generation;

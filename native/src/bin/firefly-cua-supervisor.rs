@@ -11,8 +11,6 @@ use std::process::{Command, ExitCode, Stdio};
 #[cfg(windows)]
 mod win_job {
     use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
     use std::ptr;
 
     type Handle = *mut c_void;
@@ -69,6 +67,7 @@ mod win_job {
         fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> Bool;
         fn TerminateJobObject(h_job: Handle, u_exit_code: u32) -> Bool;
         fn CloseHandle(h_object: Handle) -> Bool;
+        fn GetCurrentProcess() -> Handle;
     }
 
     pub struct JobGuard {
@@ -99,13 +98,16 @@ mod win_job {
             Ok(Self { handle })
         }
 
-        pub fn assign(&self, child: &Child) -> Result<(), String> {
-            let ok = unsafe { AssignProcessToJobObject(self.handle, child.as_raw_handle().cast::<c_void>()) };
+        /// Puts this supervisor in the job before it starts anything, so every descendant is born inside the job
+        /// (assigning the child after spawn leaves a window in which it could start processes outside it).
+        pub fn assign_self(&self) -> Result<(), String> {
+            let ok = unsafe { AssignProcessToJobObject(self.handle, GetCurrentProcess()) };
             if ok == 0 {
-                return Err(format!("AssignProcessToJobObject failed: {}", std::io::Error::last_os_error()));
+                return Err(format!("AssignProcessToJobObject(self) failed: {}", std::io::Error::last_os_error()));
             }
             Ok(())
         }
+
 
         pub fn terminate(&self, exit_code: u32) {
             unsafe {
@@ -152,6 +154,12 @@ fn main() -> ExitCode {
         }
     };
 
+    #[cfg(windows)]
+    if let Err(err) = job.assign_self() {
+        eprintln!("firefly-cua-supervisor: {err}");
+        return ExitCode::from(1);
+    }
+
     let mut child = match Command::new(cmd)
         .args(cmd_args)
         .stdin(Stdio::inherit())
@@ -166,13 +174,6 @@ fn main() -> ExitCode {
         }
     };
 
-    #[cfg(windows)]
-    if let Err(err) = job.assign(&child) {
-        eprintln!("firefly-cua-supervisor: {err}");
-        let _ = child.kill();
-        let _ = child.wait();
-        return ExitCode::from(1);
-    }
 
     let status = match child.wait() {
         Ok(status) => status,

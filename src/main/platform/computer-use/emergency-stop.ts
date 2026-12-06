@@ -1,7 +1,7 @@
 import type { ComputerUseDriver, StopReport } from "./driver";
 import type { ComputerUseLeaseGate, GateRevocationReason } from "./lease-gate";
 
-export type EmergencyStopSource = "shortcut" | "banner" | "quit" | "lock-screen" | "session-switch" | "driver-error";
+export type EmergencyStopSource = "shortcut" | "banner" | "quit" | "lock-screen" | "session-switch" | "driver-error" | "settings";
 
 export interface ShortcutRegistrar {
   register(accelerator: string, callback: () => void): boolean;
@@ -44,6 +44,8 @@ function mapSourceToRevocationReason(source: EmergencyStopSource): GateRevocatio
       return "session-switch";
     case "driver-error":
       return "driver-error";
+    case "settings":
+      return "settings-tightened";
     case "shortcut":
     case "banner":
       return "emergency-stop";
