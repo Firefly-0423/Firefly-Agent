@@ -2,6 +2,8 @@ import * as fs from "node:fs";
 import type {
   TtsAudioFormat,
   TtsEngineId,
+  TtsMinimaxModel,
+  TtsMinimaxRegion,
   TtsModeSetting,
   TtsSettingsSnapshot,
   TtsSettingsUpdate,
@@ -29,9 +31,18 @@ export interface TtsSettings {
     model: string;
     format: TtsAudioFormat;
   };
+  minimax: {
+    apiKey: string;
+    voiceId: string;
+    model: TtsMinimaxModel;
+    format: "mp3";
+    region: TtsMinimaxRegion;
+  };
 }
 
 export const DEFAULT_TTS_MODEL = "moss-tts-1.5-flash";
+export const DEFAULT_MINIMAX_TTS_MODEL: TtsMinimaxModel = "speech-2.8-turbo";
+export const DEFAULT_MINIMAX_TTS_REGION: TtsMinimaxRegion = "cn";
 
 const FALLBACK_TTS_SETTINGS: TtsSettings = {
   enabled: false,
@@ -46,6 +57,13 @@ const FALLBACK_TTS_SETTINGS: TtsSettings = {
     voiceId: "",
     model: DEFAULT_TTS_MODEL,
     format: "mp3",
+  },
+  minimax: {
+    apiKey: "",
+    voiceId: "",
+    model: DEFAULT_MINIMAX_TTS_MODEL,
+    format: "mp3",
+    region: DEFAULT_MINIMAX_TTS_REGION,
   },
 };
 
@@ -69,6 +87,18 @@ function asFormat(value: unknown, fallback: TtsAudioFormat): TtsAudioFormat {
   return value === "mp3" || value === "wav" ? value : fallback;
 }
 
+function asEngine(value: unknown, fallback: TtsEngineId): TtsEngineId {
+  return value === "mossland" || value === "minimax" ? value : fallback;
+}
+
+function asMinimaxModel(value: unknown): TtsMinimaxModel {
+  return value === "speech-2.8-hd" ? "speech-2.8-hd" : DEFAULT_MINIMAX_TTS_MODEL;
+}
+
+function asMinimaxRegion(value: unknown): TtsMinimaxRegion {
+  return value === "global" || value === "cn" ? value : DEFAULT_MINIMAX_TTS_REGION;
+}
+
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -77,10 +107,11 @@ export function normalizeTtsSettings(input: unknown): TtsSettings {
   const src = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const modes = (src.modes && typeof src.modes === "object" ? src.modes : {}) as Record<string, unknown>;
   const mossland = (src.mossland && typeof src.mossland === "object" ? src.mossland : {}) as Record<string, unknown>;
+  const minimax = (src.minimax && typeof src.minimax === "object" ? src.minimax : {}) as Record<string, unknown>;
 
   return {
     enabled: typeof src.enabled === "boolean" ? src.enabled : FALLBACK_TTS_SETTINGS.enabled,
-    engine: src.engine === "mossland" ? "mossland" : FALLBACK_TTS_SETTINGS.engine,
+    engine: asEngine(src.engine, FALLBACK_TTS_SETTINGS.engine),
     modes: {
       chat: asMode(modes.chat, FALLBACK_TTS_SETTINGS.modes.chat),
       work: asMode(modes.work, FALLBACK_TTS_SETTINGS.modes.work),
@@ -91,6 +122,13 @@ export function normalizeTtsSettings(input: unknown): TtsSettings {
       voiceId: asString(mossland.voiceId).trim(),
       model: asString(mossland.model).trim() || DEFAULT_TTS_MODEL,
       format: asFormat(mossland.format, FALLBACK_TTS_SETTINGS.mossland.format),
+    },
+    minimax: {
+      apiKey: asString(minimax.apiKey).trim(),
+      voiceId: asString(minimax.voiceId).trim(),
+      model: asMinimaxModel(minimax.model),
+      format: "mp3",
+      region: asMinimaxRegion(minimax.region),
     },
   };
 }
@@ -130,6 +168,7 @@ function readFromDisk(): TtsSettings {
       engine: FALLBACK_TTS_SETTINGS.engine,
       modes: { ...FALLBACK_TTS_SETTINGS.modes },
       mossland: { ...FALLBACK_TTS_SETTINGS.mossland },
+      minimax: { ...FALLBACK_TTS_SETTINGS.minimax },
     };
   }
 }
@@ -149,7 +188,8 @@ export function loadTtsSettings(): TtsSettings {
 }
 
 export function toTtsSettingsSnapshot(settings: TtsSettings): TtsSettingsSnapshot {
-  const hasKey = settings.mossland.apiKey.length > 0;
+  const mosslandHasKey = settings.mossland.apiKey.length > 0;
+  const minimaxHasKey = settings.minimax.apiKey.length > 0;
   return {
     enabled: settings.enabled,
     engine: settings.engine,
@@ -158,8 +198,16 @@ export function toTtsSettingsSnapshot(settings: TtsSettings): TtsSettingsSnapsho
       voiceId: settings.mossland.voiceId,
       model: settings.mossland.model,
       format: settings.mossland.format,
-      hasKey,
-      maskedKey: hasKey ? "********" : "",
+      hasKey: mosslandHasKey,
+      maskedKey: mosslandHasKey ? "********" : "",
+    },
+    minimax: {
+      voiceId: settings.minimax.voiceId,
+      model: settings.minimax.model,
+      format: settings.minimax.format,
+      region: settings.minimax.region,
+      hasKey: minimaxHasKey,
+      maskedKey: minimaxHasKey ? "********" : "",
     },
   };
 }
@@ -168,21 +216,29 @@ export function getTtsSettingsSnapshot(): TtsSettingsSnapshot {
   return toTtsSettingsSnapshot(loadTtsSettings());
 }
 
+function resolveNextApiKey(
+  current: string,
+  incoming?: { apiKey?: string; clearKey?: boolean },
+): string {
+  if (incoming?.clearKey) {
+    return "";
+  }
+  if (typeof incoming?.apiKey === "string") {
+    const trimmed = incoming.apiKey.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return current;
+}
+
 export function saveTtsSettings(update: TtsSettingsUpdate): TtsSettings {
   assertTtsSettingsReadable();
   const before = loadTtsSettings();
   assertTtsSettingsReadable();
 
   const incomingMossland = update.mossland;
-  let nextApiKey = before.mossland.apiKey;
-  if (incomingMossland?.clearKey) {
-    nextApiKey = "";
-  } else if (typeof incomingMossland?.apiKey === "string") {
-    const trimmed = incomingMossland.apiKey.trim();
-    if (trimmed) {
-      nextApiKey = trimmed;
-    }
-  }
+  const incomingMinimax = update.minimax;
 
   const next = normalizeTtsSettings({
     enabled: update.enabled ?? before.enabled,
@@ -194,7 +250,12 @@ export function saveTtsSettings(update: TtsSettingsUpdate): TtsSettings {
     mossland: {
       ...before.mossland,
       ...(incomingMossland ?? {}),
-      apiKey: nextApiKey,
+      apiKey: resolveNextApiKey(before.mossland.apiKey, incomingMossland),
+    },
+    minimax: {
+      ...before.minimax,
+      ...(incomingMinimax ?? {}),
+      apiKey: resolveNextApiKey(before.minimax.apiKey, incomingMinimax),
     },
   });
 
