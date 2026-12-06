@@ -51,12 +51,19 @@ describe("SessionOverviewPanel", () => {
     expect(html).not.toContain("按字符估算");
   });
 
-  it("says there is no data instead of inventing any", () => {
+  it("collapses empty sections into a single quiet group at the bottom instead of showing empty cards", () => {
     const html = render();
 
-    expect(html).toContain("发送消息后显示上下文占用");
-    expect(html).toContain("暂无后台任务");
-    expect(html).toContain("本会话还没有文件变更");
+    expect(html).toContain('data-overview-card="environment"');
+    expect(html).toContain('data-overview-card="connectors"');
+    expect(html).not.toContain('data-overview-card="tasks"');
+    expect(html).not.toContain('data-overview-card="context"');
+    expect(html).not.toContain('data-overview-card="changes"');
+    expect(html).not.toContain('data-overview-card="outputs"');
+    expect(html).not.toContain('data-overview-card="usage"');
+    expect(html).toContain('data-overview-empty-group=""');
+    expect(html).toContain("暂无内容");
+    expect(html).toContain("后台任务 · 上下文 · 变更 · 产出 · 用量");
     expect(html).not.toContain("ff-overview-context__bar");
   });
 
@@ -100,11 +107,11 @@ describe("SessionOverviewPanel", () => {
     expect(entry.indexOf("ff-overview-card__chevron")).toBeLessThan(entry.indexOf("ff-overview-card__title"));
   });
 
-  it("makes every card a labelled disclosure", () => {
+  it("makes every non-empty folding card a labelled disclosure", () => {
     const html = render({ usage, outputs: [output] });
 
-    // Tasks, context, changes, outputs, memory and usage fold; environment and connectors are one-row entries.
-    expect((html.match(/aria-expanded="true"/g) ?? []).length).toBe(5);
-    expect((html.match(/aria-controls=/g) ?? []).length).toBe(5);
+    // Tasks, context, changes and outputs fold; environment and connectors are one-row entries; empty usage collapses.
+    expect((html.match(/aria-expanded="true"/g) ?? []).length).toBe(4);
+    expect((html.match(/aria-controls=/g) ?? []).length).toBe(4);
   });
 });

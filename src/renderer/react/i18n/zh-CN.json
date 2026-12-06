@@ -1140,6 +1140,7 @@
     "contextFree": "剩余空间",
     "contextUsed": "已用 {{percent}}%",
     "contextUsedUnknown": "已用",
+    "emptyGroup": "暂无内容",
     "environment": "环境",
     "environmentLocal": "本机 · 聊天",
     "environmentNoProject": "未选择项目",

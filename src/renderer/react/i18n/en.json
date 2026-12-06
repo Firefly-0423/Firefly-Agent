@@ -1140,6 +1140,7 @@
     "contextFree": "Free space",
     "contextUsed": "{{percent}}% used",
     "contextUsedUnknown": "Used",
+    "emptyGroup": "Nothing yet",
     "environment": "Environment",
     "environmentLocal": "This computer · Chat",
     "environmentNoProject": "No project chosen",
