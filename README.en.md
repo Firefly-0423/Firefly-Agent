@@ -93,7 +93,7 @@ Two sample plugins, weather lookup and a daily reminder, live in [plugin-sdk/exa
 
 - Bug reports and feature requests: [GitHub Issues](https://github.com/Firefly-0423/Firefly-Agent/issues). Please remove API keys, private chats and local paths first.
 - Skills: [firefly-skills](https://github.com/Firefly-0423/firefly-skills).
-- Plugin catalog: [firefly-plugins](https://github.com/Firefly-0423/firefly-plugins).
+- Plugin catalog: [firefly-plugins](https://github.com/Firefly-0423/firefly-plugins/tree/marketplace-v2).
 - Email: <hotarufirefly0217@gmail.com>.
 
 ## <img src="./readme-assets/icons/compass.svg" width="20" height="20" alt=""> About

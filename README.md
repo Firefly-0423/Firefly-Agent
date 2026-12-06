@@ -89,7 +89,7 @@ pnpm run dev
 ## <img src="./readme-assets/icons/mail.svg" width="20" height="20" alt=""> 反馈与联系
 
 - 使用问题与功能建议：[GitHub Issues](https://github.com/Firefly-0423/Firefly-Agent/issues)
-- 插件目录与投稿：[firefly-plugins](https://github.com/Firefly-0423/firefly-plugins)
+- 插件目录与投稿：[firefly-plugins](https://github.com/Firefly-0423/firefly-plugins/tree/marketplace-v2)
 - 邮件联系：<hotarufirefly0217@gmail.com>
 
 ## <img src="./readme-assets/icons/compass.svg" width="20" height="20" alt=""> 关于项目
