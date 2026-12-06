@@ -408,27 +408,41 @@
               </div>
               <select id="tts-mode-chat" name="ttsModeChat">
                 <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
                 <option value="off">关闭</option>
               </select>
             </div>
             <div class="setting-row">
               <div>
                 <strong>Work 模式</strong>
-                <span>任务执行模式下收到回复后的朗读方式。</span>
+                <span>任务执行模式下收到回复后的朗读方式；开启自动朗读前请注意正式回答将发送至所选引擎。</span>
               </div>
               <select id="tts-mode-work" name="ttsModeWork">
                 <option value="off">关闭</option>
                 <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
               </select>
             </div>
             <div class="setting-row">
               <div>
                 <strong>Code 模式</strong>
-                <span>代码编写模式下收到回复后的朗读方式。</span>
+                <span>代码编写模式下收到回复后的朗读方式；开启自动朗读前请注意正式回答将发送至所选引擎。</span>
               </div>
               <select id="tts-mode-code" name="ttsModeCode">
                 <option value="off">关闭</option>
                 <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>自动朗读切分</strong>
+                <span>选择自动朗读时的分段粒度；切分方式与引擎流式能力相互独立。</span>
+              </div>
+              <select id="tts-granularity" name="ttsGranularity">
+                <option value="sentence">按句</option>
+                <option value="paragraph">按段</option>
+                <option value="whole">整条</option>
               </select>
             </div>
           </div>

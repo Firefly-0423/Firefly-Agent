@@ -688,6 +688,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     registerManualBrowserWorkspaceIpc(ipc, getManualBrowserWorkspace());
   };
 
+  let chatTtsService: ChatTtsService | null = null;
   const registerSettingsRelatedIpc = (input: RegisterCoreIpcInput, shell: ShellResult): void => {
     const { ipc, services } = input;
     // 设置变化后联动窗口、托盘、截图热键和主动服务
@@ -730,7 +731,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       }),
     };
     const ttsAudioCache = new TtsAudioCache({ cacheRoot: getStorageContext().cacheRoot });
-    const chatTtsService = new ChatTtsService({
+    const service = new ChatTtsService({
       getSettings: loadTtsSettings,
       getEngine: (engineId) => ttsEngines[engineId],
       getSession: async (sessionId) => {
@@ -746,10 +747,11 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         });
       },
     });
+    chatTtsService = service;
     const chatTtsIpc = registerChatTtsIpc({
       ipc,
       getChatContents: () => (reactChatWindow && !reactChatWindow.isDestroyed() ? reactChatWindow.webContents : null),
-      service: chatTtsService,
+      service,
     });
     const ttsSettingsIpc = registerTtsSettingsIpc({
       ipc,
@@ -757,7 +759,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getTtsSettingsSnapshot,
       saveTtsSettings,
       toSnapshot: toTtsSettingsSnapshot,
-      service: chatTtsService,
+      service,
       cache: ttsAudioCache,
       broadcastChanged: (snapshot) => broadcastToAuxWindows(IPC.SETTINGS_TTS_CHANGED, snapshot),
     });
@@ -834,6 +836,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       ipc,
       pendingTurnLifecycle,
       desktopMemory ?? undefined,
+      chatTtsService ?? undefined,
     );
 
     // 应用更新：安装走受控退出；autoUpdater 的兜底路径汇入同一个协调器

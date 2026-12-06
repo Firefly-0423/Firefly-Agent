@@ -4,6 +4,7 @@ import type {
   TtsMinimaxModel,
   TtsMinimaxRegion,
   TtsModeSetting,
+  TtsReadGranularity,
   TtsSettingsSnapshot,
 } from "../../shared/tts-types";
 import { TtsAudioPlayer } from "../shared/tts-audio-player";
@@ -60,6 +61,7 @@ export function bindTtsSettings(
   const chatModeSelect = form.elements.namedItem("ttsModeChat") as HTMLSelectElement;
   const workModeSelect = form.elements.namedItem("ttsModeWork") as HTMLSelectElement;
   const codeModeSelect = form.elements.namedItem("ttsModeCode") as HTMLSelectElement;
+  const granularitySelect = form.elements.namedItem("ttsGranularity") as HTMLSelectElement | null;
   const engineSelect = form.elements.namedItem("ttsEngine") as HTMLSelectElement;
   const keyInput = form.elements.namedItem("ttsMosslandKey") as HTMLInputElement;
   const voiceIdInput = form.elements.namedItem("ttsMosslandVoiceId") as HTMLInputElement;
@@ -98,6 +100,9 @@ export function bindTtsSettings(
     chatModeSelect.value = snapshot.modes.chat;
     workModeSelect.value = snapshot.modes.work;
     codeModeSelect.value = snapshot.modes.code;
+    if (granularitySelect) {
+      granularitySelect.value = snapshot.granularity || "sentence";
+    }
     engineSelect.value = snapshot.engine;
     syncEngineFieldsets(snapshot.engine);
 
@@ -135,6 +140,9 @@ export function bindTtsSettings(
     chatModeSelect.disabled = locked;
     workModeSelect.disabled = locked;
     codeModeSelect.disabled = locked;
+    if (granularitySelect) {
+      granularitySelect.disabled = locked;
+    }
     engineSelect.disabled = locked;
     keyInput.disabled = locked;
     voiceIdInput.disabled = locked;
@@ -219,6 +227,7 @@ export function bindTtsSettings(
       .saveTtsSettings({
         enabled: enabledInput.checked,
         engine: selectedEngine(),
+        ...(granularitySelect ? { granularity: (granularitySelect.value || "sentence") as TtsReadGranularity } : {}),
         modes: {
           chat: chatModeSelect.value as TtsModeSetting,
           work: workModeSelect.value as TtsModeSetting,

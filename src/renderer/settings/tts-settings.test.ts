@@ -11,6 +11,7 @@ function makeSnapshot(overrides?: Partial<TtsSettingsSnapshot>): TtsSettingsSnap
   return {
     enabled: false,
     engine: "mossland",
+    granularity: "sentence",
     modes: { chat: "manual", work: "off", code: "off" },
     mossland: {
       voiceId: "voice-1",
@@ -119,6 +120,7 @@ describe("bindTtsSettings", () => {
     expect(saveTtsSettings).toHaveBeenCalledWith({
       enabled: true,
       engine: "mossland",
+      granularity: "sentence",
       modes: { chat: "manual", work: "manual", code: "off" },
       mossland: {
         voiceId: "voice-1",
@@ -309,6 +311,7 @@ describe("bindTtsSettings", () => {
     expect(saveTtsSettings).toHaveBeenCalledWith({
       enabled: false,
       engine: "minimax",
+      granularity: "sentence",
       modes: { chat: "manual", work: "off", code: "off" },
       mossland: {
         voiceId: "voice-1",

@@ -668,4 +668,37 @@ describe("ChatTtsService auto-read queue", () => {
     expect(synthesize).toHaveBeenCalledTimes(1);
     expect(events.every((e) => e.runId === "run-new")).toBe(true);
   });
+
+  it.each([
+    { mode: "chat" as const, setting: "off" as const, expectAuto: false },
+    { mode: "chat" as const, setting: "manual" as const, expectAuto: false },
+    { mode: "chat" as const, setting: "auto" as const, expectAuto: true },
+    { mode: "work" as const, setting: "off" as const, expectAuto: false },
+    { mode: "work" as const, setting: "manual" as const, expectAuto: false },
+    { mode: "work" as const, setting: "auto" as const, expectAuto: true },
+    { mode: "code" as const, setting: "off" as const, expectAuto: false },
+    { mode: "code" as const, setting: "manual" as const, expectAuto: false },
+    { mode: "code" as const, setting: "auto" as const, expectAuto: true },
+  ])("respects 3-mode x auto/manual/off matrix: mode=$mode setting=$setting", async ({ mode, setting, expectAuto }) => {
+    const synthesize = vi.fn(async () => ({
+      audio: Buffer.from([0x49, 0x44, 0x33, 0x03]),
+      format: "mp3" as const,
+      mimeType: "audio/mpeg",
+    }));
+    const settings = {
+      ...makeSettings(),
+      modes: { chat: "off" as const, work: "off" as const, code: "off" as const, [mode]: setting },
+    };
+    const service = new ChatTtsService({
+      getSettings: () => settings,
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: () => makeSession({ mode }),
+    });
+
+    const started = service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: `run-${mode}-${setting}`, mode });
+    expect(started).toBe(expectAuto);
+    service.pushAutoReadDelta(`run-${mode}-${setting}`, "测试句子。");
+    await service.finishAutoReadRun(`run-${mode}-${setting}`);
+    expect(synthesize).toHaveBeenCalledTimes(expectAuto ? 1 : 0);
+  });
 });

@@ -48,6 +48,7 @@ export interface TtsModesConfig {
 export interface TtsSettingsSnapshot {
   enabled: boolean;
   engine: TtsEngineId;
+  granularity: TtsReadGranularity;
   modes: TtsModesConfig;
   mossland: TtsMosslandSettings & {
     hasKey: boolean;
@@ -62,6 +63,7 @@ export interface TtsSettingsSnapshot {
 export interface TtsSettingsUpdate {
   enabled?: boolean;
   engine?: TtsEngineId;
+  granularity?: TtsReadGranularity;
   modes?: Partial<TtsModesConfig>;
   mossland?: Partial<TtsMosslandSettings> & {
     apiKey?: string;
