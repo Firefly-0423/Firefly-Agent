@@ -1,8 +1,8 @@
 # 电脑操作 C 包施工计划与进度（C1）
 
 署名：hotaru
-状态：C1 完成，C2a（审批授权、自恢复停止、租约期快捷键、监督器打包）已完成，输入仍受前置条件与 C2b 检测门约束
-分支：`feat/computer-use-c2-grant`
+状态：C1、C2a（审批授权、自恢复停止、租约期快捷键、监督器打包）、C2b（四条硬底线与目标窗口接管监听）完成；输入保持禁用，待接入电脑操作工具（C3）后真机回归
+分支：`feat/computer-use-safety`
 
 ## C1 已完成内容
 
@@ -30,6 +30,17 @@
 
 5. **组合根装配（`src/main/app/default-dependencies.ts`、`src/main/platform/settings/`）**
    - 新增默认关闭的 `computerUseEnabled` 总开关；按组合根路径装配 `createCuaComputerUseDriver({ resourcesDirectory: process.resourcesPath, manifestPath })`，保持输入禁用。
+
+## C2b 已完成内容（hotaru）
+
+1. **密码框硬底线（`src/main/platform/computer-use/password-floor.ts`）**
+   - 在观察出口与投递入口检查 UI Automation `IsPassword` 及焦点控件属性，剥离控件值、`elementRef` 与敏感名称，拒绝键入、粘贴、按键、点击及自绘未知控件；审批后普通字段转为密码框时在投递前复核拦截。
+2. **UAC / 安全桌面 / 提权目标硬底线（`src/main/platform/computer-use/elevation-floor.ts`）**
+   - 检查交互桌面是否为当前用户 `Default` 桌面、是否存在提权提示，以及目标进程完整性级别是否高于驱动；任一不满足即拒绝观察与投递并立即撤销租约，使旧租约和快照永久失效。
+3. **验证码与支付硬底线（`src/main/platform/computer-use/sensitive-flow-floor.ts`）**
+   - 仅限首版白名单已核验应用（记事本、计算器、资源管理器），不依据窗口标题或模型输出推断；无法可靠分类的控件、弹窗与未知自绘区域一律拦截并交还用户。
+4. **目标窗口原生接管监听（`native/src/bin/firefly-cua-takeover.rs`、`src/main/platform/computer-use/takeover-listener.ts`）**
+   - 在不修改 `native/Cargo.toml` 依赖与特性的前提下，通过 `user32` / `kernel32` FFI 监听目标窗口的点击、滚轮、聚焦按键、切前台、移动、最小化与关闭；鼠标经过目标窗口、其他窗口操作及驱动自身事件不触发暂停；落点不明、来源不明或监听异常均按接管处理，立即撤权并作废快照，恢复前须重新观察。
 
 ## C2 待办清单
 
