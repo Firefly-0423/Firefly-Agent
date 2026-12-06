@@ -1,8 +1,8 @@
 # 电脑操作 C 包施工计划与进度（C1）
 
 署名：hotaru
-状态：C1 完成，输入保持禁用；C2 待接续
-分支：`feat/computer-use-safety`
+状态：C1 完成，C2a（审批授权、自恢复停止、租约期快捷键、监督器打包）已完成，输入仍受前置条件与 C2b 检测门约束
+分支：`feat/computer-use-c2-grant`
 
 ## C1 已完成内容
 
@@ -45,8 +45,8 @@
 - 「急停快捷键已注册、停止横幅存活、驱动处于进程树监督下」作为输入前置条件接入派发门，任一不满足即 `input-disabled`。
 - 关闭总开关走 `settings-tightened`，不再记为应用退出。
 
-交给 C2：
-- **审批来源**：现在审批覆盖由调用方随请求传入。C2 须改为由主进程审批流程写入门内，调用方只能引用。负责人已定：电脑操作接入现有权限档位，弹出一次权限、用户同意后，在当前对话内有效；换对话、急停或重启应用后重新询问；硬底线与急停始终生效。签发租约的入口要从这次批准取得授权，而不是只看设置里的总开关。
-- **打包**：`firefly-cua-supervisor.exe` 尚未写入打包配置，打包版里找不到监督器时输入前置条件不成立，只能观察。
-- **快捷键占用**：现在总开关一打开就注册全局急停键；可改为租约生效时注册、结束时注销，减少对其他应用的占用。
-- **收尾耗时**：撤权到进程退出约 2 秒，主要在等 MCP stdio 结束；可在撤权后直接终止作业以缩短。
+交给 C2（C2a 已完成项）：
+- **审批来源**（已完成）：已移除调用方传入的 `ApprovalCoverage`，改为由主进程审批流程（`src/main/platform/computer-use/grant-flow.ts`）通过现有审批卡片向用户询问（含目标应用、可做操作、急停方式），用户同意后写入 `ComputerUseLeaseGate` 的当前对话 24 小时授权；换对话、急停、关闭总开关或重启应用后需重新询问，模型参数、`allow_all` / `full`、定时/插件/渠道/Chat/伙伴均无法授予或跳过。
+- **自恢复停止与耗时缩短**（已完成）：撤权后 `SessionDriver.emergencyStop()` 立即终止监督器进程（不再等待约 2 秒的 MCP stdio EOF），实测 `revoke -> processExit` 由约 2010ms 缩短至数毫秒；若未确认退出，主进程持续轮询并尝试终止进程树，确认退出后横幅从「已撤权 · 未确认退出」切为「已停止」并自动收起，超过 10 秒仍未退出则提示具体进程名与手动结束指引。
+- **快捷键占用**（已完成）：急停全局快捷键改为仅在活跃租约期间注册、租约结束或撤权时注销，并验证 Electron `globalShortcut` 消费语义（不向下传递）。
+- **打包**（已完成）：`firefly-cua-supervisor.exe` 已通过 `scripts/build/cua-supervisor.mjs`、`scripts/verify/cua-supervisor.mjs` 与 `electron-builder.yml`（`extraResources` → `bin/firefly-cua-supervisor.exe`）接入 Windows 打包与产物校验，同时保留无监督器时输入不可用的前置条件。

@@ -67,6 +67,8 @@ extraResources:
     to: bin/firefly-history-presence.exe
   - from: native/target/release/firefly-workspace.exe
     to: bin/firefly-workspace.exe
+  - from: native/target/release/firefly-cua-supervisor.exe
+    to: bin/firefly-cua-supervisor.exe
   - from: native/.cache/mxc/stage/firefly-command-host.exe
     to: bin/command-sandbox/firefly-command-host.exe
   - from: native/.cache/mxc/stage/mxc_ffi.dll
