@@ -17,7 +17,8 @@ vi.mock("../../../../../shared/renderer-base", () => ({ resolveAsset: (asset: st
 vi.mock("./MermaidBlock", () => ({ MermaidBlock: () => null }));
 vi.mock("./SvgCardBlock", () => ({ SvgCardBlock: () => null }));
 import { ChatMessageList, assembleMessageItems, createMessageItems, formatChannelSourceLabel, MarkdownContent, resolveChannelConversationLabel,
-  RunActivityDetail, finishedRunFacts, type ChatMessageItem, type EnabledSticker } from "./ChatMessageList";
+  RunActivityContent, RunActivityDetail, finishedRunFacts, type ChatMessageItem, type EnabledSticker } from "./ChatMessageList";
+import { RUN_AVATAR_URLS } from "../../../run-avatar";
 import { createRoot } from "react-dom/client";
 import { extractMessageStickerId, stripMessageStickerMarkers } from "./message-sticker";
 
@@ -350,6 +351,78 @@ test("gives scroll ownership solely to outer useScrollPinning without Bubble.Lis
     expect(scrollToSpy).toHaveBeenCalledTimes(1);
     const css = readFileSync("src/renderer/react/features/chat/components/ChatMessageList.css", "utf8");
     expect(css).toMatch(/\.ff-message-list \.ant-bubble-list-scroll-box\s*\{[^}]*overflow-y:\s*visible/);
+  } finally {
+    vi.useRealTimers();
+    React.act(() => root.unmount());
+    host.remove();
+  }
+});
+
+test("renders Firefly run avatar in both processing and complete headers and swaps on completion", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(13_000);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const baseProps = {
+    activityId: "act-1",
+    reasoningBlocks: [],
+    processMessages: [],
+    agentRounds: [],
+    taskDelegations: [],
+    tools: [],
+    expanded: false,
+    onExpand: () => {},
+  };
+  try {
+    React.act(() => {
+      root.render(React.createElement(RunActivityContent, {
+        ...baseProps,
+        activity: { startedAt: 1000, reasoningMs: 0 },
+      }));
+    });
+    const header = host.querySelector(".ff-run-activity__header");
+    expect(header).not.toBeNull();
+    const processingImgs = header!.querySelectorAll("img");
+    expect(processingImgs).toHaveLength(1);
+    expect(processingImgs[0].getAttribute("src")).toBe(RUN_AVATAR_URLS.working);
+    expect(processingImgs[0].getAttribute("alt")).toBe("");
+    expect(processingImgs[0].getAttribute("aria-hidden")).toBe("true");
+    expect(header!.querySelector(".ff-dot-spinner, [role='status']")).toBeNull();
+    const processingCaption = header!.querySelector(".ff-run-activity__title")?.textContent ?? "";
+    expect(processingCaption).toContain("流萤正在处理中");
+
+    React.act(() => {
+      root.render(React.createElement(RunActivityContent, {
+        ...baseProps,
+        activity: { startedAt: 1000, completedAt: 13_000, reasoningMs: 0 },
+      }));
+    });
+    const completeImgs = header!.querySelectorAll("img");
+    expect(completeImgs).toHaveLength(1);
+    expect(completeImgs[0].getAttribute("src")).toBe(RUN_AVATAR_URLS.done);
+    expect(completeImgs[0].getAttribute("alt")).toBe("");
+    expect(completeImgs[0].getAttribute("aria-hidden")).toBe("true");
+    expect(header!.querySelector(".ff-dot-spinner, [role='status']")).toBeNull();
+    const completeCaption = header!.querySelector(".ff-run-activity__title")?.textContent ?? "";
+    expect(completeCaption).toContain("流萤已处理");
+
+    React.act(() => {
+      root.render(React.createElement(RunActivityContent, {
+        ...baseProps,
+        activity: { startedAt: 1000, reasoningMs: 0 },
+        runStatusNotice: "流萤已停止",
+      }));
+    });
+    const noticeImgs = header!.querySelectorAll("img");
+    expect(noticeImgs).toHaveLength(1);
+    expect(noticeImgs[0].getAttribute("src")).toBe(RUN_AVATAR_URLS.done);
+    expect(header!.querySelector(".ff-run-activity__title")?.textContent).toBe("流萤已停止");
+
+    const css = readFileSync("src/renderer/react/features/chat/components/ChatMessageList.css", "utf8");
+    expect(style(".ff-run-activity.is-complete .ff-run-activity__header").getPropertyValue("min-height")).toBe("");
+    expect(style(".ff-run-activity__art-img").getPropertyValue("object-fit")).toBe("contain");
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.ff-run-activity\.is-processing \.ff-run-activity__art-img\s*\{\s*animation:\s*none;/);
   } finally {
     vi.useRealTimers();
     React.act(() => root.unmount());
