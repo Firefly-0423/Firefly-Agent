@@ -7,6 +7,7 @@ import { DriverFault, SessionDriver, type DriverBackend } from "./session-driver
 import { CUA_ARGS, integer, items, MAX_ITEMS, MAX_MESSAGE_BYTES, REQUEST_TIMEOUT_MS,
   structuredResult, text, validateCatalog } from "./cua-protocol";
 import { verifyBundledCuaDriver } from "./cua-integrity";
+import { resolveCuaSupervisorPath, wrapWithJobSupervisor } from "./job-supervisor";
 
 class CuaBackend implements DriverBackend {
   onInvalidated?: (reason: DriverReason) => void;
@@ -17,7 +18,8 @@ class CuaBackend implements DriverBackend {
   private retired?: { client?: Client; transport?: StdioClientTransport; pid: number | null };
   private accepted: string[] = [];
   private nativeWindows = new Map<string, { pid: number; window_id: number }>();
-  constructor(private readonly parameters: () => Promise<StdioServerParameters>) {}
+  private supervised = false;
+  constructor(private readonly parameters: () => Promise<{ parameters: StdioServerParameters; supervised: boolean }>) {}
 
   private invalidate(reason: DriverReason = "disconnected") {
     this.ready = false;
@@ -29,7 +31,9 @@ class CuaBackend implements DriverBackend {
     if (this.ready) return;
     if (this.stopping) await this.stopping;
     if (this.retired && !await this.close("unavailable")) throw new DriverFault("unavailable");
-    const parameters = await this.parameters();
+    const resolved = await this.parameters();
+    this.supervised = resolved.supervised;
+    const parameters = resolved.parameters;
     if (signal.aborted) throw new DriverFault("cancelled");
     const transport = new StdioClientTransport({ ...parameters, stderr: "ignore", maxBufferSize: MAX_MESSAGE_BYTES });
     const client = new Client({ name: "firefly-private-computer-use", version: "1" });
@@ -123,8 +127,11 @@ class CuaBackend implements DriverBackend {
     return nodes.filter(node => node.is_password !== true && (node.role !== "Edit" || node.is_password === false))
       .map(node => ({ role: text(node.role, 64), name: node.label === undefined ? "" : text(node.label) }));
   }
-  async close(reason: DriverReason = "disconnected"): Promise<boolean> {
-    if (this.stopping) return this.stopping;
+  async close(reason: DriverReason = "disconnected"): Promise<{ processExited: boolean; processTreeReaped: boolean }> {
+    if (this.stopping) {
+      const exited = await this.stopping;
+      return { processExited: exited, processTreeReaped: this.supervised && exited };
+    }
     const owner = this.retired ?? { transport: this.transport, client: this.client, pid: this.transport?.pid ?? null };
     const { transport, client, pid } = owner;
     this.retired = owner;
@@ -144,11 +151,12 @@ class CuaBackend implements DriverBackend {
       if (exited && this.retired === owner) this.retired = undefined;
       return exited;
     })().finally(() => { this.stopping = undefined; });
-    return this.stopping;
+    const exited = await this.stopping;
+    return { processExited: exited, processTreeReaped: this.supervised && exited };
   }
 }
 
-function assemble(parameters: () => Promise<StdioServerParameters>): ComputerUseDriver {
+function assemble(parameters: () => Promise<{ parameters: StdioServerParameters; supervised: boolean }>): ComputerUseDriver {
   const backend = new CuaBackend(parameters);
   return new SessionDriver(backend);
 }
@@ -157,13 +165,26 @@ function assemble(parameters: () => Promise<StdioServerParameters>): ComputerUse
  * Only a trusted app resource directory and the app's own manifest are accepted; no configurable executable or args.
  * `manifestPath` is `<app path>/vendor/cua-driver-manifest.json`, supplied by the composition root.
  */
-export function createCuaComputerUseDriver(locations: { resourcesDirectory: string; manifestPath: string }): ComputerUseDriver {
-  const { resourcesDirectory, manifestPath } = locations;
-  return assemble(async () => ({ command: await verifyBundledCuaDriver(resourcesDirectory, manifestPath), args: [...CUA_ARGS],
-    env: { CUA_TELEMETRY: "off", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" } }));
+export function createCuaComputerUseDriver(locations: {
+  resourcesDirectory: string;
+  manifestPath: string;
+  supervisorPath?: string;
+}): ComputerUseDriver {
+  const { resourcesDirectory, manifestPath, supervisorPath } = locations;
+  return assemble(async () => {
+    const command = await verifyBundledCuaDriver(resourcesDirectory, manifestPath);
+    const resolvedSupervisor = supervisorPath ?? resolveCuaSupervisorPath({ resourcesDirectory });
+    return wrapWithJobSupervisor(
+      { command, args: [...CUA_ARGS], env: { CUA_TELEMETRY: "off", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" } },
+      resolvedSupervisor,
+    );
+  });
 }
 
 /** Platform test seam, never registered with general MCP settings or tool APIs. */
-export function createCuaDriverForTesting(parameters: StdioServerParameters): ComputerUseDriver {
-  return assemble(async () => structuredClone(parameters));
+export function createCuaDriverForTesting(
+  parameters: StdioServerParameters,
+  options: { supervisorPath?: string } = {},
+): ComputerUseDriver {
+  return assemble(async () => wrapWithJobSupervisor(structuredClone(parameters), options.supervisorPath));
 }

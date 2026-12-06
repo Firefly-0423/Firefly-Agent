@@ -11,7 +11,7 @@ export interface DriverBackend {
   observe(key: string, signal: AbortSignal): Promise<{ role: string; name: string }[]>;
   /** Test double only. Production backends never implement simulated delivery. */
   simulateAction?: () => DriverResult<void>;
-  close(): Promise<boolean>;
+  close(): Promise<boolean | { processExited: boolean; processTreeReaped?: boolean }>;
 }
 export class DriverFault extends Error {
   constructor(readonly reason: DriverReason) { super(reason); }
@@ -133,9 +133,11 @@ export class SessionDriver implements ComputerUseDriver {
   close(): Promise<StopReport> {
     if (this.stopping) return this.stopping;
     this.invalidate(); // Revoke synchronously, before awaiting process cleanup.
-    this.stopping = this.backend.close().then(processExited => ({
-      generation: this.generation, processExited, processTreeReaped: false,
-    })).finally(() => { this.stopping = undefined; });
+    this.stopping = this.backend.close().then(outcome => {
+      const processExited = typeof outcome === "boolean" ? outcome : outcome.processExited;
+      const processTreeReaped = typeof outcome === "boolean" ? false : Boolean(outcome.processTreeReaped);
+      return { generation: this.generation, processExited, processTreeReaped };
+    }).finally(() => { this.stopping = undefined; });
     return this.stopping;
   }
   emergencyStop() { return this.close(); }
