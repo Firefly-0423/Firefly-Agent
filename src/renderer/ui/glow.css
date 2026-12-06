@@ -186,8 +186,8 @@
 ) { color: var(--ff-text); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-quiz-objective::before { color: var(--ff-text); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-task-delegation.is-completed .ff-task-delegation__marker { color: var(--ff-success); }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-activity-rail__user .ff-user-avatar-circle.is-placeholder { border-color: var(--ff-border); background: var(--ff-bg-active); }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-activity-rail__user .ff-user-avatar-circle.is-placeholder span { color: var(--ff-text); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-sidebar-user .ff-user-avatar-circle.is-placeholder { border-color: var(--ff-border); background: var(--ff-bg-active); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-sidebar-user .ff-user-avatar-circle.is-placeholder span { color: var(--ff-text); }
 /* Borders, dots and drag handles that lit up in emerald. */
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-plan-entry:hover, .ff-panel-empty__card:hover:not(:disabled), .ff-panel-sidebar__search:focus-within) { border-color: var(--ff-neutral-line); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-right-inspector__dot.is-review, .ff-plan-entry__dot.is-review, .ff-right-inspector__dirty, .ff-message-list__channel-dot) { background: var(--ff-text-muted); }

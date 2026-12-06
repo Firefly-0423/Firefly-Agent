@@ -1,0 +1,126 @@
+/* Unified sidebar action list: full-width rounded rows matching settings-nav density and token colours. */
+.ff-sidebar-nav {
+  flex: none;
+  padding: 2px 8px 6px;
+  app-region: no-drag;
+}
+
+.ff-sidebar-nav__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ff-sidebar-nav__row {
+  display: flex;
+  width: 100%;
+  height: 32px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ff-text-secondary, var(--ff-text));
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ff-sidebar-nav__row:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+
+.ff-sidebar-nav__row[aria-current="page"] {
+  background: var(--ff-bg-active);
+  color: var(--ff-text);
+  font-weight: 600;
+}
+
+.ff-sidebar-nav__row:focus-visible {
+  outline: var(--ff-focus-ring);
+  outline-offset: -1px;
+}
+
+.ff-sidebar-nav__icon {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  place-items: center;
+  color: var(--ff-text-muted);
+}
+
+.ff-sidebar-nav__row:hover .ff-sidebar-nav__icon,
+.ff-sidebar-nav__row[aria-current="page"] .ff-sidebar-nav__icon {
+  color: var(--ff-text);
+}
+
+.ff-sidebar-nav__label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ff-sidebar-nav__hint {
+  flex: none;
+  color: var(--ff-text-muted);
+  font: 400 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif);
+  opacity: 0.8;
+}
+
+/* "更多" popover: all panels with pin/unpin toggle on the right. */
+.ff-sidebar-nav__popover .ant-popover-inner { padding: 6px; border-radius: 14px; }
+.ff-sidebar-nav__menu { display: grid; min-width: 200px; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.ff-sidebar-nav__menu-row { display: flex; align-items: center; border-radius: 10px; }
+.ff-sidebar-nav__menu-row:hover { background: var(--ff-bg-hover); }
+.ff-sidebar-nav__menu-open {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ff-text-secondary, var(--ff-text));
+  cursor: pointer;
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  text-align: left;
+}
+.ff-sidebar-nav__menu-open svg { width: 16px; height: 16px; flex: none; color: var(--ff-text-muted); }
+.ff-sidebar-nav__menu-open[aria-current="page"] { color: var(--ff-text); font-weight: 600; }
+.ff-sidebar-nav__menu-pin {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  margin-right: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ff-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+.ff-sidebar-nav__menu-row:hover .ff-sidebar-nav__menu-pin,
+.ff-sidebar-nav__menu-pin:focus-visible,
+.ff-sidebar-nav__menu-pin[aria-pressed="true"] { opacity: 1; }
+.ff-sidebar-nav__menu-pin[aria-pressed="true"] svg { fill: currentColor; }
+.ff-sidebar-nav__menu-pin:hover { background: var(--ff-bg-active); color: var(--ff-text); }
+.ff-sidebar-nav__menu button:focus-visible { outline: var(--ff-focus-ring); outline-offset: -2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-sidebar-nav__row,
+  .ff-sidebar-nav__menu-pin { transition: none; }
+}

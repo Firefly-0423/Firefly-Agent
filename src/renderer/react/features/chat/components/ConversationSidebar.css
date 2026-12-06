@@ -48,7 +48,7 @@
   app-region: no-drag;
 }
 
-.ff-conversation-list { margin: 0; padding: 0 2px 8px; }
+.ff-conversation-list { margin: 0; padding: 0 8px 8px; }
 
 /* Rows: one line, no icon, a quiet fill on hover and a slightly stronger one when selected. */
 .ff-conversation-list .ant-conversations-item {
@@ -271,7 +271,7 @@
 /* ===== Tiers: 置顶 ›  项目 ›  (sections) ›  最近 › =====
    Each tier is a quiet caption with its chevron after the word; the chevron turns a quarter when the tier is open. The
    arrangement button rides on the first caption and shows on hover. Project folders sit under their tier. */
-.ff-tier__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 10px; padding-right: 6px; }
+.ff-tier__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 10px; padding: 0 8px; }
 .ff-tier:first-child > .ff-tier__head { margin-top: 4px; }
 .ff-tier__toggle {
   display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent;
