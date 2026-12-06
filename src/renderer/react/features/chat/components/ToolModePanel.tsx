@@ -203,13 +203,13 @@ function ToolCard({ tool, enabled, toggle, t }: {
         </button>
         <button
           onClick={toggle}
-          className={"tool-card__pill" + (enabled ? " is-on" : "")}
+          className={"tool-card__pill ff-switch" + (enabled ? " is-on" : "")}
           aria-checked={enabled}
           aria-label={tool.name}
           type="button"
           role="switch"
         >
-          <span className="tool-card__pill-knob" />
+          <span className="tool-card__pill-knob ff-switch__knob" />
         </button>
       </div>
       {expanded && (
@@ -247,8 +247,8 @@ export const ToolModePanel: React.FC = () => {
     <PanelPage title={t("toolPanel.title")} className="tool-panel__page" subtitle={t("toolPanel.subtitle", { mode: tabs.find(item => item.key === tab)?.label })}>
       <div className="tool-panel__master">
         <div className="tool-panel__master-text"><strong>{t("toolPanel.chatEnhanceTitle")}</strong><span>{t("toolPanel.chatEnhanceDesc")}</span></div>
-        <button className={"tool-card__pill tool-panel__master-pill" + (chatToolsEnabled ? " is-on" : "")} onClick={() => toggleChatTools(!chatToolsEnabled)} type="button" role="switch" aria-label={t("toolPanel.chatEnhanceTitle")} aria-checked={chatToolsEnabled}>
-          <span className="tool-card__pill-knob" />
+        <button className={"tool-card__pill ff-switch tool-panel__master-pill" + (chatToolsEnabled ? " is-on" : "")} onClick={() => toggleChatTools(!chatToolsEnabled)} type="button" role="switch" aria-label={t("toolPanel.chatEnhanceTitle")} aria-checked={chatToolsEnabled}>
+          <span className="tool-card__pill-knob ff-switch__knob" />
         </button>
       </div>
       {loading ? <div className="tool-panel__loading">{t("common.loading")}</div> : <div className="tool-panel__grid">

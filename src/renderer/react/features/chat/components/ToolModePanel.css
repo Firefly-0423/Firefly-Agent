@@ -213,43 +213,6 @@
   color: var(--ff-text-muted, var(--ff-text-muted));
 }
 
-.tool-card__pill {
-  background: var(--ff-palette-e4e4e8);
-  border: none;
-  border-radius: 12px;
-  cursor: pointer;
-  flex-shrink: 0;
-  height: 20px;
-  padding: 0;
-  position: relative;
-  transition: background 0.2s ease, box-shadow 0.2s ease;
-  width: 36px;
-}
-
-.tool-card__pill-knob {
-  background: var(--ff-surface);
-  border-radius: 50%;
-  box-shadow: 0 1px 3px var(--ff-black-alpha-18);
-  height: 16px;
-  left: 2px;
-  position: absolute;
-  top: 2px;
-  transition: transform 0.2s ease;
-  width: 16px;
-}
-
-.tool-card__pill:hover {
-  box-shadow: 0 0 0 3px rgba(var(--ff-accent-rgb), 0.08);
-}
-
-.tool-card__pill.is-on {
-  background: var(--ff-accent, var(--ff-accent-solid));
-}
-
-.tool-card__pill.is-on .tool-card__pill-knob {
-  transform: translateX(16px);
-}
-
 @media (max-width: 760px) {
   .tool-panel__grid {
     grid-template-columns: minmax(0, 1fr);

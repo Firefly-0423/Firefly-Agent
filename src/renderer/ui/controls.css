@@ -33,6 +33,15 @@
   --ff-menu-bg: var(--ff-popover, var(--rb-card-bg, var(--rb-bg-elevated)));
   --ff-menu-border: var(--ff-border, var(--rb-border-soft));
   --ff-menu-shadow: var(--ff-shadow-popover, 0 10px 28px var(--ff-palette-141828-14));
+
+  /* Shared toggle switch geometry & colours (matches antd Switch and settings toggles). */
+  --ff-switch-w: 44px;
+  --ff-switch-h: 24px;
+  --ff-switch-thumb: 18px;
+  --ff-switch-pad: 3px;
+  --ff-switch-off: var(--rb-toggle-off, rgba(0, 0, 0, 0.16));
+  --ff-switch-on: var(--ff-action);
+  --ff-switch-knob: var(--ff-white, #ffffff);
 }
 :root[data-ui-theme="firefly-dark"] {
   --ff-action: #10b981;
@@ -143,7 +152,7 @@
 .ff-tabs > button:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ff-input, .ff-textarea, .ff-select-native, .ff-segmented > button, .ff-nav-item, .ff-btn { transition: none; }
+  .ff-input, .ff-textarea, .ff-select-native, .ff-segmented > button, .ff-nav-item, .ff-btn, .ff-switch, .ff-switch__knob { transition: none; }
   .ff-btn__spinner { animation-duration: 2.4s; }
 }
 
@@ -186,6 +195,37 @@
 .ff-nav-item:focus-visible {
   outline: var(--ff-focus-ring, 2px solid var(--ff-action));
   outline-offset: -2px;
+
+/* Shared toggle switch for button[role="switch"] controls (44x24 pill, 18px knob). */
+.ff-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: var(--ff-switch-w);
+  height: var(--ff-switch-h);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ff-switch-off);
+  cursor: pointer;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+.ff-switch__knob {
+  position: absolute;
+  top: var(--ff-switch-pad);
+  left: var(--ff-switch-pad);
+  width: var(--ff-switch-thumb);
+  height: var(--ff-switch-thumb);
+  border-radius: 50%;
+  background: var(--ff-switch-knob);
+  box-shadow: 0 1px 3px var(--ff-black-alpha-24, rgba(0, 0, 0, 0.24));
+  transition: transform 150ms ease;
+}
+.ff-switch:hover:not(:disabled) { filter: brightness(0.97); }
+.ff-switch:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: 2px; }
+.ff-switch:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
+.ff-switch:is(.is-on, [aria-checked="true"]) { background: var(--ff-switch-on); }
+.ff-switch:is(.is-on, [aria-checked="true"]) .ff-switch__knob {
+  transform: translateX(calc(var(--ff-switch-w) - var(--ff-switch-thumb) - var(--ff-switch-pad) * 2));
 }
 
 /* Shared buttons across chat and settings: primary / secondary / ghost / danger on the 28 / 32 / 36 height ladder. */

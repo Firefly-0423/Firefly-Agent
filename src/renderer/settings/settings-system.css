@@ -409,18 +409,22 @@
 .settings-shell :is(.timeout-reset, .base-url-reset):hover:not(:disabled) { background: var(--st-ghost-hover); color: var(--rb-text-strong); }
 .settings-shell :is(.timeout-reset, .base-url-reset):disabled { opacity: .45; cursor: not-allowed; }
 
-/* ── 开关：小一号的药丸，开启后是实心灰蓝 ──────────────────── */
-.settings-shell .switch { width: 44px; height: 24px; }
-.settings-shell .switch__track { border: 0; border-radius: 999px; background: var(--rb-toggle-off); box-shadow: none; }
-.settings-shell .switch__thumb { top: 3px; left: 3px; width: 18px; height: 18px; background: var(--ff-white); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
-.settings-shell .switch input:checked + .switch__track { background: var(--st-primary); border-color: transparent; box-shadow: none; }
-.settings-shell .switch input:checked + .switch__track .switch__thumb { transform: translateX(20px); background: var(--ff-white); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+/* ── 开关：与聊天工具开关及 antd Switch 共用 44x24 / 18px 尺寸与令牌 ──────────────────── */
+.settings-shell .switch { width: var(--ff-switch-w, 44px); height: var(--ff-switch-h, 24px); }
+.settings-shell .switch__track { border: 0; border-radius: 999px; background: var(--ff-switch-off, var(--rb-toggle-off)); box-shadow: none; }
+.settings-shell .switch__thumb { top: var(--ff-switch-pad, 3px); left: var(--ff-switch-pad, 3px); width: var(--ff-switch-thumb, 18px); height: var(--ff-switch-thumb, 18px); background: var(--ff-switch-knob, var(--ff-white)); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+.settings-shell .switch input:checked + .switch__track { background: var(--ff-switch-on, var(--st-primary)); border-color: transparent; box-shadow: none; }
+.settings-shell .switch input:checked + .switch__track .switch__thumb { transform: translateX(calc(var(--ff-switch-w, 44px) - var(--ff-switch-thumb, 18px) - var(--ff-switch-pad, 3px) * 2)); background: var(--ff-switch-knob, var(--ff-white)); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+.settings-shell .switch input:focus-visible + .switch__track { outline: 2px solid var(--ff-ctl-focus-border, var(--st-primary)); outline-offset: 2px; }
+.settings-shell .switch input:disabled + .switch__track { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 .settings-shell .switch:hover .switch__track { border-color: transparent; filter: brightness(.97); }
-.settings-shell .plugin-switch { width: 44px; height: 24px; margin-top: 2px; }
-.settings-shell .plugin-switch span { border: 0; border-radius: 999px; background: var(--rb-toggle-off); box-shadow: none; }
-.settings-shell .plugin-switch span::after { top: 3px; left: 3px; width: 18px; height: 18px; background: var(--ff-white); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
-.settings-shell .plugin-switch input:checked + span { background: var(--st-primary); border-color: transparent; box-shadow: none; }
-.settings-shell .plugin-switch input:checked + span::after { transform: translateX(20px); background: var(--ff-white); }
+.settings-shell .plugin-switch { width: var(--ff-switch-w, 44px); height: var(--ff-switch-h, 24px); margin-top: 2px; }
+.settings-shell .plugin-switch span { border: 0; border-radius: 999px; background: var(--ff-switch-off, var(--rb-toggle-off)); box-shadow: none; }
+.settings-shell .plugin-switch span::after { top: var(--ff-switch-pad, 3px); left: var(--ff-switch-pad, 3px); width: var(--ff-switch-thumb, 18px); height: var(--ff-switch-thumb, 18px); background: var(--ff-switch-knob, var(--ff-white)); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+.settings-shell .plugin-switch input:checked + span { background: var(--ff-switch-on, var(--st-primary)); border-color: transparent; box-shadow: none; }
+.settings-shell .plugin-switch input:checked + span::after { transform: translateX(calc(var(--ff-switch-w, 44px) - var(--ff-switch-thumb, 18px) - var(--ff-switch-pad, 3px) * 2)); background: var(--ff-switch-knob, var(--ff-white)); }
+.settings-shell .plugin-switch input:focus-visible + span { outline: 2px solid var(--ff-ctl-focus-border, var(--st-primary)); outline-offset: 2px; }
+.settings-shell .plugin-switch input:disabled + span { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 .settings-shell .channels-status__dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: none; }
 .settings-shell .channels-status__dot { background: var(--st-dot-idle); }
 .settings-shell .channels-status__dot--running { background: var(--st-dot-ok); }

@@ -138,4 +138,12 @@ describe("shared controls", () => {
     expect(read("../settings/settings-controls.css")).toMatch(/\.appearance-seg\s*\{[^}]*border-radius:\s*var\(--ff-ctl-radius/);
     expect(read("../react/features/chat/components/ExternalSkillsPanel.tsx")).toContain("external-skills__sources ff-segmented");
   });
+
+  it("unifies switches across ToolModePanel, settings toggles, and antd Switch", () => {
+    const root = block(controls, ":root");
+    expect([token(root, "--ff-switch-w"), token(root, "--ff-switch-h"), token(root, "--ff-switch-thumb"), token(root, "--ff-switch-pad")]).toEqual(["44px", "24px", "18px", "3px"]);
+    expect(providers).toContain("Switch: { trackHeight: 24, trackMinWidth: 44, handleSize: 18 }");
+    expect(read("../react/features/chat/components/ToolModePanel.tsx")).toContain("tool-card__pill ff-switch");
+    expect(systemCss).toContain("var(--ff-switch-w, 44px)");
+  });
 });
