@@ -6,7 +6,29 @@ export type ForbiddenRunSource = "scheduler" | "plugin-background" | "channels" 
 export type RunSourceKind = TrustedRunSource | ForbiddenRunSource;
 
 export type ComputerUseActionKind = "click" | "typeText" | "pressKey" | "scroll" | "launch" | "focus";
-export type ApprovalMode = "per-step" | "task" | "allowlist-auto";
+
+export const CONVERSATION_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface ConversationGrant {
+  grantId: string;
+  conversationId: string;
+  source: TrustedRunSource;
+  grantedAt: number;
+  expiresAt: number;
+  targetApp?: string;
+}
+
+export interface RecordConversationGrantInput {
+  conversationId: string;
+  runId: string;
+  source: RunSourceKind;
+  /** Must be true and originate from Main's user-approval flow. */
+  approvedByUser: boolean;
+  targetApp?: string;
+  ttlMs?: number;
+  /** Only "user-prompt" can create a grant; model params and allow_all/full tool modes are rejected. */
+  grantOrigin?: "user-prompt" | "allow_all" | "full" | "model-param";
+}
 
 export interface TargetWindowIdentity {
   hwnd: string;
@@ -20,6 +42,7 @@ export interface TargetWindowIdentity {
 
 export interface LeaseBinding {
   leaseId: string;
+  grantId: string;
   conversationId: string;
   runId: string;
   source: TrustedRunSource;
@@ -28,16 +51,6 @@ export interface LeaseBinding {
   generation: number;
   issuedAt: number;
   expiresAt: number;
-}
-
-export interface ApprovalCoverage {
-  mode: ApprovalMode;
-  approved: boolean;
-  generation: number;
-  snapshotId: string;
-  actionKind: ComputerUseActionKind;
-  targetWindow: TargetWindowIdentity;
-  expiresAt?: number;
 }
 
 export type GateRevocationReason =
@@ -79,6 +92,7 @@ export interface AcquireLeaseInput {
   source: RunSourceKind;
   windowsSessionId: number;
   target: TargetWindowIdentity;
+  grantId?: string;
   ttlMs?: number;
 }
 
@@ -94,7 +108,7 @@ export interface DispatchGateRequest {
   currentWindow: TargetWindowIdentity | null;
   snapshotId: string;
   actionKind: ComputerUseActionKind;
-  approval: ApprovalCoverage | null;
+  grantId?: string;
   permit: DispatchPermit;
   hardFloorBlocked?: boolean;
   isRunActive?: () => boolean;
@@ -124,6 +138,13 @@ export interface LeaseGateOptions {
 
 const DEFAULT_TTL_MS = 5 * 60_000;
 const TRUSTED_SOURCES = new Set<RunSourceKind>(["work", "code"]);
+const GRANT_REVOKING_REASONS = new Set<GateRevocationReason>([
+  "emergency-stop",
+  "settings-tightened",
+  "app-quit",
+  "lock-screen",
+  "session-switch",
+]);
 
 export function isTrustedRunSource(source: RunSourceKind): source is TrustedRunSource {
   return TRUSTED_SOURCES.has(source);
@@ -151,6 +172,7 @@ export class ComputerUseLeaseGate {
   private generation = 1;
   private activeLease: LeaseBinding | null = null;
   private activeSnapshotId: string | null = null;
+  private readonly conversationGrants = new Map<string, ConversationGrant>();
   private readonly usedPermits = new Set<string>();
   /** Only permits this gate minted can be consumed; a caller cannot make one up from the readable generation. */
   private readonly issuedPermits = new Set<string>();
@@ -200,6 +222,57 @@ export class ComputerUseLeaseGate {
     }
   }
 
+  /**
+   * Records a 24h conversation grant inside Main after explicit user approval.
+   * Model parameters, allow_all/full modes, and forbidden sources can never create a grant.
+   */
+  recordUserApprovalGrant(
+    input: RecordConversationGrantInput,
+  ): { ok: true; grant: ConversationGrant } | { ok: false; reason: GateRefusalReason } {
+    if (!this.enabled) {
+      return { ok: false, reason: "feature-disabled" };
+    }
+    if (!isTrustedRunSource(input.source)) {
+      return { ok: false, reason: "untrusted-source" };
+    }
+    if (!input.conversationId.trim() || !input.runId.trim()) {
+      return { ok: false, reason: "run-inactive" };
+    }
+    if (!input.approvedByUser || (input.grantOrigin !== undefined && input.grantOrigin !== "user-prompt")) {
+      return { ok: false, reason: "approval-required" };
+    }
+    const ts = this.now();
+    const ttlMs = input.ttlMs ?? CONVERSATION_GRANT_TTL_MS;
+    if (ttlMs <= 0) {
+      return { ok: false, reason: "approval-required" };
+    }
+    const grant: ConversationGrant = {
+      grantId: randomUUID(),
+      conversationId: input.conversationId,
+      source: input.source,
+      grantedAt: ts,
+      expiresAt: ts + ttlMs,
+      ...(input.targetApp ? { targetApp: input.targetApp } : {}),
+    };
+    this.conversationGrants.set(input.conversationId, grant);
+    return { ok: true, grant: structuredClone(grant) };
+  }
+
+  getConversationGrant(conversationId: string): ConversationGrant | null {
+    if (!this.enabled || !conversationId.trim()) return null;
+    const grant = this.conversationGrants.get(conversationId);
+    if (!grant) return null;
+    if (this.now() >= grant.expiresAt) {
+      this.conversationGrants.delete(conversationId);
+      return null;
+    }
+    return structuredClone(grant);
+  }
+
+  hasConversationGrant(conversationId: string): boolean {
+    return this.getConversationGrant(conversationId) !== null;
+  }
+
   acquireLease(input: AcquireLeaseInput): AcquireLeaseResult {
     if (!this.enabled) {
       return { ok: false, reason: "feature-disabled" };
@@ -209,6 +282,13 @@ export class ComputerUseLeaseGate {
     }
     if (!input.conversationId.trim() || !input.runId.trim()) {
       return { ok: false, reason: "run-inactive" };
+    }
+    const grant = this.getConversationGrant(input.conversationId);
+    if (!grant) {
+      return { ok: false, reason: "approval-required" };
+    }
+    if (input.grantId !== undefined && input.grantId !== grant.grantId) {
+      return { ok: false, reason: "approval-mismatch" };
     }
     if (!input.target.hwnd.trim() || input.target.pid <= 0 || input.target.processStartTime <= 0) {
       return { ok: false, reason: "window-mismatch" };
@@ -238,6 +318,7 @@ export class ComputerUseLeaseGate {
 
     const lease: LeaseBinding = {
       leaseId: randomUUID(),
+      grantId: grant.grantId,
       conversationId: input.conversationId,
       runId: input.runId,
       source: input.source,
@@ -272,8 +353,21 @@ export class ComputerUseLeaseGate {
     this.activeSnapshotId = null;
     this.usedPermits.clear();
     this.issuedPermits.clear();
+    if (GRANT_REVOKING_REASONS.has(reason)) {
+      this.conversationGrants.clear();
+    }
     this.lastRevocationReason = reason;
     this.onRevoked?.(reason, this.generation);
+    return this.generation;
+  }
+
+  /** Ends the current lease normally (e.g. task finished) without revoking the 24h conversation grant. */
+  releaseLease(): number {
+    this.generation += 1;
+    this.activeLease = null;
+    this.activeSnapshotId = null;
+    this.usedPermits.clear();
+    this.issuedPermits.clear();
     return this.generation;
   }
 
@@ -327,22 +421,16 @@ export class ComputerUseLeaseGate {
   private checkApprovalCoverage(request: DispatchGateRequest): GateRefusalReason | null {
     const lease = this.activeLease;
     if (!lease) return "no-active-lease";
-    const approval = request.approval;
-    if (!approval || !approval.approved) {
+    // Approval is recorded inside Main only; any caller-supplied approval object is ignored.
+    const grant = this.getConversationGrant(lease.conversationId);
+    if (!grant) {
       return "approval-required";
     }
-    if (approval.generation !== lease.generation) {
-      return "stale-generation";
-    }
-    if (approval.snapshotId !== request.snapshotId || approval.actionKind !== request.actionKind) {
+    if (grant.grantId !== lease.grantId) {
       return "approval-mismatch";
     }
-    const approvalWindowDiff = sameWindowIdentity(approval.targetWindow, lease.target);
-    if (approvalWindowDiff) {
+    if (request.grantId !== undefined && request.grantId !== grant.grantId) {
       return "approval-mismatch";
-    }
-    if (approval.expiresAt !== undefined && this.now() >= approval.expiresAt) {
-      return "approval-required";
     }
     return null;
   }

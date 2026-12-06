@@ -399,3 +399,29 @@ test("permissionInteraction carries the shell command and cwd, ignoring blank or
   expect(blank).not.toHaveProperty("command");
   expect(blank).not.toHaveProperty("cwd");
 });
+
+test("permissionInteraction describes computer_use target app, capabilities, and stop hint", () => {
+  const interaction = permissionInteraction({
+    id: "cu-1",
+    risk: "input-control",
+    toolId: "computer_use",
+    toolName: "电脑操作",
+    toolDescription: "",
+    approvalTarget: "Notepad",
+    args: {
+      targetApp: "Notepad",
+      capabilities: "点击与输入",
+      stopHint: "按 Alt+Shift+X 急停",
+    },
+  });
+  expect(interaction).toMatchObject({
+    kind: "permission",
+    id: "cu-1",
+    targetPath: "Notepad",
+  });
+  if (interaction.kind === "permission") {
+    expect(interaction.summary).toContain("Notepad");
+    expect(interaction.summary).toContain("点击与输入");
+    expect(interaction.summary).toContain("Alt+Shift+X");
+  }
+});

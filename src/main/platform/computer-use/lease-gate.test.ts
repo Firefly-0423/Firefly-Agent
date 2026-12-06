@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CONVERSATION_GRANT_TTL_MS,
   ComputerUseLeaseGate,
-  type ApprovalCoverage,
   type DispatchGateRequest,
   type ForbiddenRunSource,
   type GateRevocationReason,
@@ -24,25 +24,27 @@ function setupActiveGate(options: { now?: () => number; inputEnabled?: boolean }
     defaultTtlMs: 60_000,
     now: options.now,
   });
+  const granted = gate.recordUserApprovalGrant({
+    conversationId: "conv-1",
+    runId: "run-1",
+    source: "work",
+    targetApp: "Notepad",
+    approvedByUser: true,
+    grantOrigin: "user-prompt",
+  });
+  if (!granted.ok) throw new Error(`unexpected grant failure: ${granted.reason}`);
   const acquired = gate.acquireLease({
     conversationId: "conv-1",
     runId: "run-1",
     source: "work",
     windowsSessionId: 1,
     target: TARGET_WINDOW,
+    grantId: granted.grant.grantId,
   });
   if (!acquired.ok) throw new Error(`unexpected acquire failure: ${acquired.reason}`);
   const { lease } = acquired;
   expect(gate.bindSnapshot("snap-1", lease.generation)).toBe(true);
   const permit = gate.mintPermit()!;
-  const approval: ApprovalCoverage = {
-    mode: "per-step",
-    approved: true,
-    generation: lease.generation,
-    snapshotId: "snap-1",
-    actionKind: "click",
-    targetWindow: TARGET_WINDOW,
-  };
   const request: DispatchGateRequest = {
     conversationId: "conv-1",
     runId: "run-1",
@@ -51,10 +53,10 @@ function setupActiveGate(options: { now?: () => number; inputEnabled?: boolean }
     currentWindow: TARGET_WINDOW,
     snapshotId: "snap-1",
     actionKind: "click",
-    approval,
+    grantId: granted.grant.grantId,
     permit,
   };
-  return { gate, lease, request };
+  return { gate, lease, grant: granted.grant, request };
 }
 
 describe("ComputerUseLeaseGate", () => {
@@ -75,6 +77,14 @@ describe("ComputerUseLeaseGate", () => {
 
     // Even when master switch is enabled, C1 default keeps input disabled.
     const c1Gate = new ComputerUseLeaseGate({ enabled: true });
+    const c1Grant = c1Gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "code",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    expect(c1Grant.ok).toBe(true);
     const acquired = c1Gate.acquireLease({
       conversationId: "conv-1",
       runId: "run-1",
@@ -96,14 +106,6 @@ describe("ComputerUseLeaseGate", () => {
         currentWindow: TARGET_WINDOW,
         snapshotId: "snap-1",
         actionKind: "click",
-        approval: {
-          mode: "per-step",
-          approved: true,
-          generation: acquired.lease.generation,
-          snapshotId: "snap-1",
-          actionKind: "click",
-          targetWindow: TARGET_WINDOW,
-        },
         permit,
       },
       executor,
@@ -138,6 +140,13 @@ describe("ComputerUseLeaseGate", () => {
 
   it("enforces one active lease per Windows session", () => {
     const { gate } = setupActiveGate();
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-2",
+      runId: "run-2",
+      source: "code",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
     const second = gate.acquireLease({
       conversationId: "conv-2",
       runId: "run-2",
@@ -193,17 +202,10 @@ describe("ComputerUseLeaseGate", () => {
       reason: "hard-floor-blocked",
     });
 
-    expect(await gate.dispatchAction({ ...request, approval: null }, executor)).toEqual({
+    expect(await gate.dispatchAction({ ...request, grantId: "forged-grant" }, executor)).toEqual({
       ok: false,
-      reason: "approval-required",
+      reason: "approval-mismatch",
     });
-
-    expect(
-      await gate.dispatchAction(
-        { ...request, approval: { ...request.approval!, actionKind: "typeText" } },
-        executor,
-      ),
-    ).toEqual({ ok: false, reason: "approval-mismatch" });
 
     expect(
       await gate.dispatchAction(
@@ -307,12 +309,18 @@ describe("permits and input preconditions (review)", () => {
   it("keeps input closed while the stop shortcut, banner or supervisor precondition is not met", async () => {
     let ready = false;
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, defaultTtlMs: 60_000, inputPreconditions: () => ready });
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
     const lease = gate.acquireLease({ conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, target: TARGET_WINDOW });
     expect(lease.ok).toBe(true);
     gate.bindSnapshot("snap-1", gate.getGeneration());
     const permit = gate.mintPermit()!;
-    const approval: ApprovalCoverage = { mode: "per-step", approved: true, generation: gate.getGeneration(), snapshotId: "snap-1", actionKind: "click", targetWindow: TARGET_WINDOW };
-    const request: DispatchGateRequest = { conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, currentWindow: TARGET_WINDOW, snapshotId: "snap-1", actionKind: "click", approval, permit };
+    const request: DispatchGateRequest = { conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, currentWindow: TARGET_WINDOW, snapshotId: "snap-1", actionKind: "click", permit };
     const executor = vi.fn(async () => ({ state: "delivered" as const }));
     expect(await gate.dispatchAction(request, executor)).toEqual({ ok: false, reason: "input-disabled" });
     expect(executor).not.toHaveBeenCalled();
@@ -322,11 +330,197 @@ describe("permits and input preconditions (review)", () => {
   });
 });
 
+describe("Main-recorded conversation grants (C2a)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("refuses acquireLease when no Main grant exists and ignores any caller-supplied approval object", async () => {
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, defaultTtlMs: 60_000 });
+    expect(
+      gate.acquireLease({
+        conversationId: "conv-1",
+        runId: "run-1",
+        source: "work",
+        windowsSessionId: 1,
+        target: TARGET_WINDOW,
+      }),
+    ).toEqual({ ok: false, reason: "approval-required" });
+
+    // Even if a caller smuggles a legacy C1 approval object onto dispatchAction, it is ignored.
+    const executor = vi.fn(async () => ({ state: "delivered" as const }));
+    const smuggled = {
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      windowsSessionId: 1,
+      currentWindow: TARGET_WINDOW,
+      snapshotId: "snap-1",
+      actionKind: "click",
+      permit: { id: "fake", generation: gate.getGeneration() },
+      approval: {
+        mode: "task",
+        approved: true,
+        generation: gate.getGeneration(),
+        snapshotId: "snap-1",
+        actionKind: "click",
+        targetWindow: TARGET_WINDOW,
+      },
+    } as unknown as DispatchGateRequest;
+    expect(await gate.dispatchAction(smuggled, executor)).toEqual({ ok: false, reason: "no-active-lease" });
+    expect(executor).toHaveBeenCalledTimes(0);
+  });
+
+  it("rejects grants from allow_all, full, model-param, unapproved, and forbidden sources", () => {
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+
+    expect(
+      gate.recordUserApprovalGrant({
+        conversationId: "conv-1",
+        runId: "run-1",
+        source: "work",
+        approvedByUser: false,
+      }),
+    ).toEqual({ ok: false, reason: "approval-required" });
+
+    for (const origin of ["allow_all", "full", "model-param"] as const) {
+      expect(
+        gate.recordUserApprovalGrant({
+          conversationId: "conv-1",
+          runId: "run-1",
+          source: "work",
+          approvedByUser: true,
+          grantOrigin: origin,
+        }),
+      ).toEqual({ ok: false, reason: "approval-required" });
+    }
+
+    for (const source of ["scheduler", "plugin-background", "channels", "chat", "partner-subrun"] as const) {
+      expect(
+        gate.recordUserApprovalGrant({
+          conversationId: "conv-1",
+          runId: "run-1",
+          source,
+          approvedByUser: true,
+          grantOrigin: "user-prompt",
+        }),
+      ).toEqual({ ok: false, reason: "untrusted-source" });
+    }
+
+    expect(gate.hasConversationGrant("conv-1")).toBe(false);
+  });
+
+  it("reuses grant across tasks in the same conversation, revokes on new conv / stop / restart, and expires at 24h", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
+
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, now: () => Date.now() });
+    const granted = gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      targetApp: "Notepad",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    expect(granted.ok).toBe(true);
+    if (!granted.ok) return;
+
+    // Task 1 in conv-1 acquires and finishes normally (releaseLease).
+    const lease1 = gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      windowsSessionId: 1,
+      target: TARGET_WINDOW,
+    });
+    expect(lease1.ok).toBe(true);
+    gate.releaseLease();
+
+    // Task 2 in same conversation reuses the grant without re-granting.
+    const lease2 = gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-2",
+      source: "code",
+      windowsSessionId: 1,
+      target: TARGET_WINDOW,
+    });
+    expect(lease2.ok).toBe(true);
+    gate.releaseLease();
+
+    // New conversation has no grant.
+    expect(
+      gate.acquireLease({
+        conversationId: "conv-2",
+        runId: "run-3",
+        source: "work",
+        windowsSessionId: 1,
+        target: TARGET_WINDOW,
+      }),
+    ).toEqual({ ok: false, reason: "approval-required" });
+
+    // 24h - 1ms is still valid.
+    vi.advanceTimersByTime(CONVERSATION_GRANT_TTL_MS - 1);
+    expect(gate.hasConversationGrant("conv-1")).toBe(true);
+    const beforeBoundary = gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-4",
+      source: "work",
+      windowsSessionId: 1,
+      target: TARGET_WINDOW,
+    });
+    expect(beforeBoundary.ok).toBe(true);
+    gate.releaseLease();
+
+    // At 24h boundary, grant expires and acquireLease refuses with 0 dispatches.
+    vi.advanceTimersByTime(1);
+    expect(gate.hasConversationGrant("conv-1")).toBe(false);
+    expect(
+      gate.acquireLease({
+        conversationId: "conv-1",
+        runId: "run-5",
+        source: "work",
+        windowsSessionId: 1,
+        target: TARGET_WINDOW,
+      }),
+    ).toEqual({ ok: false, reason: "approval-required" });
+
+    // Re-grant then emergency-stop revokes the grant.
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-6",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    expect(gate.hasConversationGrant("conv-1")).toBe(true);
+    gate.revoke("emergency-stop");
+    expect(gate.hasConversationGrant("conv-1")).toBe(false);
+
+    // App restart (fresh gate instance) has no grant.
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-7",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    const restartedGate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, now: () => Date.now() });
+    expect(restartedGate.hasConversationGrant("conv-1")).toBe(false);
+  });
+});
+
 function setupForgedPermitCase() {
   const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, defaultTtlMs: 60_000 });
+  gate.recordUserApprovalGrant({
+    conversationId: "conv-1",
+    runId: "run-1",
+    source: "work",
+    approvedByUser: true,
+    grantOrigin: "user-prompt",
+  });
   gate.acquireLease({ conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, target: TARGET_WINDOW });
   gate.bindSnapshot("snap-1", gate.getGeneration());
-  const approval: ApprovalCoverage = { mode: "per-step", approved: true, generation: gate.getGeneration(), snapshotId: "snap-1", actionKind: "click", targetWindow: TARGET_WINDOW };
-  const request: DispatchGateRequest = { conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, currentWindow: TARGET_WINDOW, snapshotId: "snap-1", actionKind: "click", approval, permit: { id: "", generation: 0 } };
+  const request: DispatchGateRequest = { conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, currentWindow: TARGET_WINDOW, snapshotId: "snap-1", actionKind: "click", permit: { id: "", generation: 0 } };
   return { gate, request };
 }

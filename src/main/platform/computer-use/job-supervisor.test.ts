@@ -148,6 +148,13 @@ describe("Windows Job Object process-tree supervision", () => {
         { supervisorPath },
       );
       const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+      gate.recordUserApprovalGrant({
+        conversationId: "conv-1",
+        runId: "run-1",
+        source: "work",
+        approvedByUser: true,
+        grantOrigin: "user-prompt",
+      });
       gate.acquireLease({
         conversationId: "conv-1",
         runId: "run-1",

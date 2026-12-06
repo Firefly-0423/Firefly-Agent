@@ -37,6 +37,13 @@ function makeFakeDriver(onStop?: () => void): ComputerUseDriver {
 describe("ComputerUseEmergencyStopController", () => {
   it("routes globalShortcut and banner stop through the exact same Main path and leaves 0 dispatches after revoke", async () => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
     const acquired = gate.acquireLease({
       conversationId: "conv-1",
       runId: "run-1",
@@ -95,14 +102,6 @@ describe("ComputerUseEmergencyStopController", () => {
         currentWindow: TARGET,
         snapshotId: "snap-1",
         actionKind: "click",
-        approval: {
-          mode: "per-step",
-          approved: true,
-          generation: acquired.lease.generation,
-          snapshotId: "snap-1",
-          actionKind: "click",
-          targetWindow: TARGET,
-        },
         permit,
       },
       executor,
@@ -110,7 +109,14 @@ describe("ComputerUseEmergencyStopController", () => {
     expect(afterRevoke).toEqual({ ok: false, reason: "revoked" });
     expect(executor).toHaveBeenCalledTimes(0);
 
-    // Trigger via banner uses the exact same path
+    // Trigger via banner uses the exact same path (emergency stop revoked the grant, so re-grant first)
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-2",
+      source: "code",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
     const acquired2 = gate.acquireLease({
       conversationId: "conv-1",
       runId: "run-2",
@@ -128,6 +134,7 @@ describe("ComputerUseEmergencyStopController", () => {
 
   it("revokes and reports an unconfirmed stop to the banner when driver cleanup throws", async () => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, defaultTtlMs: 60_000 });
+    gate.recordUserApprovalGrant({ conversationId: "c", runId: "r", source: "work", approvedByUser: true, grantOrigin: "user-prompt" });
     gate.acquireLease({ conversationId: "c", runId: "r", source: "work", windowsSessionId: 1, target: TARGET });
     const driver = makeFakeDriver();
     driver.emergencyStop = vi.fn(async () => { throw new Error("job handle lost"); });
@@ -181,6 +188,13 @@ describe("ComputerUseEmergencyStopController", () => {
 
   it("wires into shutdown coordinator and triggers the same emergency stop path on app quit", async () => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
     gate.acquireLease({
       conversationId: "conv-1",
       runId: "run-1",

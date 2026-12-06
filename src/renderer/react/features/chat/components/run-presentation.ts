@@ -91,6 +91,12 @@ function shortenPermissionText(text: string, limit = 48): string {
 }
 
 export function describePermissionRequest(request: PermissionRequestDescription): string {
+  if (request.toolId === "computer_use") {
+    const targetApp = readPermissionString(request.args, ["targetApp", "appName"]) ?? "目标应用";
+    const capabilities = readPermissionString(request.args, ["capabilities"]) ?? "观察并操作目标应用窗口";
+    const stopHint = readPermissionString(request.args, ["stopHint"]) ?? "可随时点击状态横幅「停止」急停";
+    return `允许在「${shortenPermissionText(targetApp, 32)}」中执行电脑操作：${capabilities}。${stopHint}`;
+  }
   if (request.toolId === "weather") {
     const place = readPermissionString(request.args, ["city"]);
     return place ? t("runPresentation.permissionWeather", { city: shortenPermissionText(place, 24) }) : t("runPresentation.permissionWeatherPlain");
