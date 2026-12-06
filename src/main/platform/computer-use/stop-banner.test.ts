@@ -126,6 +126,21 @@ describe("createComputerUseBannerController", () => {
     expect(win.hide).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { processExited: false, processTreeReaped: false },
+    { processExited: true, processTreeReaped: false },
+  ])("keeps the banner up as revoked-but-unconfirmed when the stop report is %o", (partial) => {
+    vi.useFakeTimers();
+    const { win } = createFakeBannerWindow();
+    const banner = createComputerUseBannerController({ createWindow: () => win, onTriggerStop: vi.fn(), autoHideDelayMs: 1500 });
+    banner.show("acting");
+    banner.setStoppedConfirmed({ generation: 2, ...partial });
+    expect(banner.getSnapshot()).toMatchObject({ visible: true, status: "stop-unconfirmed", label: "已撤权 · 未确认退出", stopPending: false });
+    vi.advanceTimersByTime(10_000);
+    expect(banner.getSnapshot().visible).toBe(true);
+    expect(win.hide).not.toHaveBeenCalled();
+  });
+
   it("returns current snapshot via IPC get-state", () => {
     const { win } = createFakeBannerWindow();
     const banner = createComputerUseBannerController({

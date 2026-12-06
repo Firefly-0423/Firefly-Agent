@@ -12,6 +12,7 @@ function render(snapshot: ComputerUseBannerSnapshot): void {
   bannerEl.dataset.stopPending = snapshot.stopPending ? "true" : "false";
   statusEl.textContent = snapshot.stopPending ? `${snapshot.label}（停止中）` : snapshot.label;
   stopBtn.disabled = snapshot.stopPending || snapshot.status === "stopped";
+  // "stop-unconfirmed" keeps 停止 enabled so the user can ask for the cleanup again.
   stopBtn.textContent = snapshot.stopPending ? "停止中" : "停止";
 }
 

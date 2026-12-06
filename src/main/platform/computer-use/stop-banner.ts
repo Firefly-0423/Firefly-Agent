@@ -141,8 +141,13 @@ export function createComputerUseBannerController(
 
     setStopping: markStopping,
 
-    setStoppedConfirmed(_report: StopReport): void {
+    setStoppedConfirmed(report: StopReport): void {
       clearAutoHideTimer();
+      if (!report.processExited || !report.processTreeReaped) {
+        // Dispatch is already revoked, but the user must not be told the driver is gone: keep it on screen.
+        updateSnapshot({ visible: true, status: "stop-unconfirmed", stopPending: false });
+        return;
+      }
       if (!snapshot.visible) {
         snapshot = {
           ...snapshot,

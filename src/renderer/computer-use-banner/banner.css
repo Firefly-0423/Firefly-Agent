@@ -42,7 +42,8 @@ body {
 }
 
 .cu-banner[data-status="paused"] .cu-banner__dot,
-.cu-banner[data-status="unknown-result"] .cu-banner__dot {
+.cu-banner[data-status="unknown-result"] .cu-banner__dot,
+.cu-banner[data-status="stop-unconfirmed"] .cu-banner__dot {
   background: var(--rb-weather-bolt-2);
 }
 

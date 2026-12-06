@@ -126,6 +126,21 @@ describe("ComputerUseEmergencyStopController", () => {
     expect(driver.emergencyStop).toHaveBeenCalledTimes(2);
   });
 
+  it("revokes and reports an unconfirmed stop to the banner when driver cleanup throws", async () => {
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, defaultTtlMs: 60_000 });
+    gate.acquireLease({ conversationId: "c", runId: "r", source: "work", windowsSessionId: 1, target: TARGET });
+    const driver = makeFakeDriver();
+    driver.emergencyStop = vi.fn(async () => { throw new Error("job handle lost"); });
+    const banner: BannerStopHandle = { isAlive: () => true, setStoppedConfirmed: vi.fn(), setStopping: vi.fn() };
+    const controller = new ComputerUseEmergencyStopController({
+      gate, getDriver: () => driver, shortcut: { register: () => true, unregister: vi.fn() }, banner,
+    });
+    const result = await controller.trigger("banner");
+    expect(gate.getActiveLease()).toBeNull();
+    expect(result.report).toEqual({ generation: result.generation, processExited: false, processTreeReaped: false });
+    expect(banner.setStoppedConfirmed).toHaveBeenCalledExactlyOnceWith(result.report);
+  });
+
   it("marks input unavailable when globalShortcut registration fails or banner is not alive", () => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
     let bannerAlive = true;

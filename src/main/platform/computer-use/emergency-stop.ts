@@ -157,8 +157,8 @@ export class ComputerUseEmergencyStopController {
       if (driver) {
         // Step 2: Cancel in-flight request.
         await driver.cancel().catch(() => undefined);
-        // Step 3: End lease & reap driver process tree.
-        report = await driver.emergencyStop();
+        // Step 3: End lease & reap driver process tree. A cleanup that throws is reported as unconfirmed, never as stopped.
+        report = await driver.emergencyStop().catch((): StopReport => ({ generation, processExited: false, processTreeReaped: false }));
       }
       const exitedAt = this.now();
       const result: EmergencyStopResult = {

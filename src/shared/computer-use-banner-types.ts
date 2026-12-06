@@ -4,7 +4,9 @@ export type ComputerUseBannerStatus =
   | "acting"
   | "paused"
   | "unknown-result"
-  | "stopped";
+  | "stopped"
+  /** Revoked, but the driver did not confirm that its process tree exited; stays visible. */
+  | "stop-unconfirmed";
 
 export const COMPUTER_USE_BANNER_STATUS_LABELS: Readonly<Record<ComputerUseBannerStatus, string>> = {
   observing: "观察中",
@@ -13,6 +15,7 @@ export const COMPUTER_USE_BANNER_STATUS_LABELS: Readonly<Record<ComputerUseBanne
   paused: "已暂停",
   "unknown-result": "结果未知",
   stopped: "已停止",
+  "stop-unconfirmed": "已撤权 · 未确认退出",
 };
 
 export interface ComputerUseBannerSnapshot {
