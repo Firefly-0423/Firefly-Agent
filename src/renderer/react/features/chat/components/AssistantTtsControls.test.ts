@@ -301,4 +301,27 @@ describe("AssistantTtsControls & ChatTtsController", () => {
 
     controller.dispose();
   });
+  it("starts a new run's first segment in the same window while the old run's segment is still playing", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = { play: vi.fn(), stop: vi.fn(async () => ({ ok: true })), onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+    const segment = (runId: string, playbackId: string, index: number) => ({
+      type: "segment" as const, playbackId, runId, sessionId: "sess-1", segmentIndex: index,
+      format: "mp3" as const, mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, index]),
+    });
+    emitEvent!(segment("run-1", "pb-1", 0));
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+    expect(audioInstances[0]!.paused).toBe(false);
+
+    // run-1 is still playing when run-2's first segment arrives: run-2 must start, not wait behind the stopped player.
+    emitEvent!(segment("run-2", "pb-2", 0));
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(2));
+    expect(audioInstances[1]!.play).toHaveBeenCalledTimes(1);
+    // The stopped run-1 player finishing late must not advance run-2's queue twice.
+    audioInstances[0]!.triggerEnded();
+    expect(audioInstances).toHaveLength(2);
+    controller.dispose();
+  });
 });

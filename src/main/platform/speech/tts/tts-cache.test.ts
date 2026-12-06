@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_TTS_CACHE_MAX_BYTES,
+  openTtsAudioCache,
   TTS_CACHE_FORMAT_VERSION,
   TtsAudioCache,
   type TtsCacheKeyInput,
@@ -417,5 +418,34 @@ describe("TtsAudioCache", () => {
     expect(replayed).not.toBeNull();
     expect(replayed!.audio.equals(audio)).toBe(true);
     expect(replayed!.mimeType).toBe("audio/mpeg");
+  });
+});
+
+describe("openTtsAudioCache", () => {
+  it("returns no cache and reports why when the cache root is a file, so startup continues without a cache", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-tts-cache-open-"));
+    try {
+      const fileAsRoot = path.join(base, "cache");
+      fs.writeFileSync(fileAsRoot, "not a directory");
+      const onUnavailable = vi.fn();
+      expect(openTtsAudioCache({ cacheRoot: fileAsRoot }, onUnavailable)).toBeUndefined();
+      expect(onUnavailable).toHaveBeenCalledTimes(1);
+      expect((onUnavailable.mock.calls[0]![0] as Error).message).toBe("TTS_CACHE_SYMLINK_REJECTED");
+      expect(fs.readFileSync(fileAsRoot, "utf8")).toBe("not a directory");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("opens a usable cache in a fresh directory without reporting anything", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-tts-cache-open-"));
+    try {
+      const onUnavailable = vi.fn();
+      const cache = openTtsAudioCache({ cacheRoot: path.join(base, "cache") }, onUnavailable);
+      expect(cache?.getStats().entryCount).toBe(0);
+      expect(onUnavailable).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });

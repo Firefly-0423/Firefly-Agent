@@ -600,3 +600,19 @@ export class TtsAudioCache {
     }
   }
 }
+
+/**
+ * The cache is optional: a cache root that is a link, a file, or cannot be created must not stop the app from
+ * starting. Returns undefined so speech falls back to synthesising without a cache.
+ */
+export function openTtsAudioCache(
+  options: TtsAudioCacheOptions,
+  onUnavailable: (error: unknown) => void,
+): TtsAudioCache | undefined {
+  try {
+    return new TtsAudioCache(options);
+  } catch (error) {
+    onUnavailable(error);
+    return undefined;
+  }
+}

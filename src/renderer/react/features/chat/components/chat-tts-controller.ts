@@ -96,14 +96,12 @@ export class ChatTtsController {
         if (this.activeAutoRunId && this.activeAutoRunId !== event.runId) {
           this.cancelledRunIds.add(this.activeAutoRunId);
           this.queuedSegments = [];
-          this.player.stop();
-          this.generation += 1;
+          this.replacePlayer();
         }
         if (this.activeMessageId !== null) {
           // Manual message playback is superseded if a new auto-read run starts, or vice versa
           this.activeMessageId = null;
-          this.player.stop();
-          this.generation += 1;
+          this.replacePlayer();
         }
 
         this.activeAutoRunId = event.runId;
@@ -119,6 +117,13 @@ export class ChatTtsController {
         }
       }
     });
+  }
+
+  /** Stops what is playing and forgets its state, so the next queued segment starts instead of waiting behind it. */
+  private replacePlayer(): void {
+    this.player.stop();
+    this.generation += 1;
+    this.state = "idle";
   }
 
   private async playNextQueuedSegment(): Promise<void> {

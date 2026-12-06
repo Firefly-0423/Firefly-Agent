@@ -6,7 +6,7 @@ import type { TtsEngineId } from "../../shared/tts-types";
 import { MinimaxTtsEngine } from "../platform/speech/tts/minimax-tts-engine";
 import { MosslandTtsEngine } from "../platform/speech/tts/mossland-tts-engine";
 import type { TtsEngine } from "../platform/speech/tts/tts-engine";
-import { TtsAudioCache } from "../platform/speech/tts/tts-cache";
+import { openTtsAudioCache } from "../platform/speech/tts/tts-cache";
 import { ChatTtsService } from "../features/chat/chat-tts-service";
 import { registerChatTtsIpc } from "../features/chat/chat-tts-ipc";
 import { registerTtsSettingsIpc } from "../features/settings/tts-settings-ipc";
@@ -730,7 +730,9 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         getApiKey: () => loadTtsSettings().minimax.apiKey,
       }),
     };
-    const ttsAudioCache = new TtsAudioCache({ cacheRoot: getStorageContext().cacheRoot });
+    const ttsAudioCache = openTtsAudioCache({ cacheRoot: getStorageContext().cacheRoot }, (error) => {
+      logger.warn(LogTag.Runtime, "tts.cache.unavailable", { error: error instanceof Error ? error.message : String(error) });
+    });
     const service = new ChatTtsService({
       getSettings: loadTtsSettings,
       getEngine: (engineId) => ttsEngines[engineId],
