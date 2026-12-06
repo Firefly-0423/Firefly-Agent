@@ -1,3 +1,5 @@
+export const TTS_TEXT_CONVERTER_VERSION = 1;
+
 /**
  * Convert Markdown assistant text into plain speech-friendly text.
  * Strips fenced code blocks, HTML comments/tags, URLs (keeping link/image labels),

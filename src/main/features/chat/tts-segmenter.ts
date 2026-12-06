@@ -1,0 +1,475 @@
+import { markdownToSpeechText } from "./tts-text";
+
+export type TtsSegmentGranularity = "sentence" | "paragraph" | "whole";
+
+export interface TtsSegmenterOptions {
+  granularity?: TtsSegmentGranularity;
+  minSegmentChars?: number;
+  maxSegmentChars?: number;
+}
+
+const DEFAULT_MIN_SEGMENT_CHARS = 6;
+const DEFAULT_MAX_SEGMENT_CHARS = 280;
+
+const CJK_SENTENCE_END = new Set(["。", "！", "？", "；", "…"]);
+const ASCII_SENTENCE_END = new Set([".", "!", "?", ";"]);
+const TRAILING_CLOSERS = new Set([
+  "”",
+  "’",
+  '"',
+  "'",
+  ")",
+  "）",
+  "]",
+  "】",
+  "》",
+  "」",
+  "』",
+  "。",
+  "！",
+  "？",
+  ".",
+  "!",
+  "?",
+  "…",
+]);
+const CLAUSE_BREAKS = new Set(["，", ",", "、", "：", ":", "；", ";", " ", "\t", "\n"]);
+
+const ABBREVIATIONS = new Set([
+  "mr",
+  "mrs",
+  "ms",
+  "dr",
+  "prof",
+  "sr",
+  "jr",
+  "vs",
+  "etc",
+  "eg",
+  "ie",
+  "e.g",
+  "i.e",
+  "fig",
+  "no",
+  "vol",
+  "al",
+  "u.s",
+  "u.k",
+]);
+
+function isWordChar(ch: string): boolean {
+  return /[A-Za-z0-9_/-]/.test(ch);
+}
+
+function isDigit(ch: string): boolean {
+  return ch >= "0" && ch <= "9";
+}
+
+function isAbbreviationBeforeDot(text: string, dotIndex: number): boolean {
+  let start = dotIndex - 1;
+  while (start >= 0 && /[A-Za-z.]/.test(text[start]!)) {
+    start -= 1;
+  }
+  const token = text.slice(start + 1, dotIndex).toLowerCase();
+  if (!token) return false;
+  if (ABBREVIATIONS.has(token)) return true;
+  // Single-letter initials like "J." or "A." or "U.S."
+  if (/^[a-z]$/.test(token)) return true;
+  return false;
+}
+
+function isTableLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.startsWith("|") && trimmed.includes("|", 1);
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  return /^\|[\s:-]+(?:\|[\s:-]+)*\|?$/.test(trimmed) && trimmed.includes("-");
+}
+
+function parseTableCells(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+  return trimmed.split("|").map((cell) => markdownToSpeechText(cell.trim()));
+}
+
+function summarizeTableLines(lines: string[]): string {
+  const rows = lines
+    .filter((line) => !isTableSeparatorLine(line))
+    .map(parseTableCells)
+    .filter((cells) => cells.some((c) => c.length > 0));
+
+  if (rows.length === 0) return "";
+  const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  const hasHeader = lines.length >= 2 && isTableSeparatorLine(lines[1]!);
+  const header = hasHeader ? rows[0]! : null;
+  const dataRows = hasHeader ? rows.slice(1) : rows;
+
+  if (dataRows.length > 4 || colCount > 4) {
+    return "表格内容较长，请查看屏幕。";
+  }
+
+  if (dataRows.length === 0 && header) {
+    return `表格标题：${header.filter(Boolean).join("，")}。`;
+  }
+
+  const summaries = dataRows.map((row) => {
+    if (header) {
+      const pairs = row
+        .map((val, idx) => {
+          const h = header[idx] ?? "";
+          if (!val) return "";
+          return h ? `${h}为${val}` : val;
+        })
+        .filter(Boolean);
+      return pairs.join("，");
+    }
+    return row.filter(Boolean).join("，");
+  }).filter(Boolean);
+
+  if (summaries.length === 0) return "";
+  return `表格内容：${summaries.join("；")}。`;
+}
+
+/**
+ * Convert a complete markdown chunk (with closed blocks) to speech-friendly text,
+ * replacing fenced code blocks, display math, and tables per §4.
+ */
+export function convertMarkdownBlockForSpeech(markdown: string): string {
+  if (!markdown) return "";
+  let text = markdown.replace(/\r\n?/g, "\n");
+
+  // Replace fenced code blocks with a short spoken prompt
+  text = text.replace(/^[ \t]{0,3}(```+|~~~+)[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "\n代码片段请查看屏幕。\n");
+  // Handle single-line fenced code blocks like ```code```
+  text = text.replace(/```[^`\n]*```/g, "代码片段请查看屏幕。");
+
+  // Replace display math blocks $$...$$
+  text = text.replace(/\$\$[\s\S]*?\$\$/g, "\n公式请查看屏幕。\n");
+
+  // Summarize markdown tables line by line
+  const lines = text.split("\n");
+  const outLines: string[] = [];
+  let idx = 0;
+  while (idx < lines.length) {
+    if (isTableLine(lines[idx]!)) {
+      const tableLines: string[] = [];
+      while (idx < lines.length && isTableLine(lines[idx]!)) {
+        tableLines.push(lines[idx]!);
+        idx += 1;
+      }
+      const hasSeparator = tableLines.some(isTableSeparatorLine);
+      if (hasSeparator || tableLines.length >= 2) {
+        const summary = summarizeTableLines(tableLines);
+        if (summary) outLines.push(summary);
+      } else {
+        outLines.push(...tableLines);
+      }
+      continue;
+    }
+    outLines.push(lines[idx]!);
+    idx += 1;
+  }
+
+  return markdownToSpeechText(outLines.join("\n"));
+}
+
+function splitLongSpeechSegment(text: string, maxChars: number): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxChars) return [trimmed];
+
+  const parts: string[] = [];
+  let remaining = trimmed;
+  while (remaining.length > maxChars) {
+    let splitAt = -1;
+    const minSearch = Math.max(1, Math.floor(maxChars * 0.4));
+    for (let i = maxChars; i >= minSearch; i -= 1) {
+      if (CLAUSE_BREAKS.has(remaining[i]!)) {
+        splitAt = i + 1;
+        break;
+      }
+    }
+    if (splitAt <= 0) {
+      splitAt = maxChars;
+    }
+    const head = remaining.slice(0, splitAt).trim();
+    if (head) parts.push(head);
+    remaining = remaining.slice(splitAt).trim();
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
+/**
+ * Find the next stable split offset in `raw` (relative to index 0).
+ * Returns -1 if no stable boundary is available yet (unless `isFinal` is true).
+ */
+function findStableSplitIndex(
+  raw: string,
+  granularity: TtsSegmentGranularity,
+  minSegmentChars: number,
+  isFinal: boolean,
+): number {
+  const len = raw.length;
+  if (len === 0) return -1;
+  if (granularity === "whole") {
+    return isFinal ? len : -1;
+  }
+
+  let i = 0;
+  let inFence: { marker: string; len: number } | null = null;
+  let inMath = false;
+  let inInlineCode = false;
+  let inTable = false;
+
+  while (i < len) {
+    const atLineStart = i === 0 || raw[i - 1] === "\n";
+
+    // Handle fenced code block start/end at line start
+    if (atLineStart && !inMath && !inInlineCode) {
+      const lineEnd = raw.indexOf("\n", i);
+      const line = lineEnd === -1 ? raw.slice(i) : raw.slice(i, lineEnd);
+      const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        const markerChar = fenceMatch[1]![0]!;
+        const markerLen = fenceMatch[1]!.length;
+        if (!inFence) {
+          inFence = { marker: markerChar, len: markerLen };
+          if (lineEnd === -1) return isFinal ? len : -1;
+          i = lineEnd + 1;
+          continue;
+        }
+        if (inFence.marker === markerChar && markerLen >= inFence.len && fenceMatch[2]!.trim() === "") {
+          inFence = null;
+          if (lineEnd === -1) return isFinal ? len : -1;
+          i = lineEnd + 1;
+          const converted = convertMarkdownBlockForSpeech(raw.slice(0, i));
+          if (granularity === "sentence" && converted.length >= minSegmentChars) {
+            return i;
+          }
+          continue;
+        }
+      }
+      if (inFence) {
+        if (lineEnd === -1) return isFinal ? len : -1;
+        i = lineEnd + 1;
+        continue;
+      }
+
+      // Track markdown tables
+      if (isTableLine(line)) {
+        inTable = true;
+        if (lineEnd === -1) return isFinal ? len : -1;
+        i = lineEnd + 1;
+        continue;
+      } else if (inTable) {
+        inTable = false;
+        const candidateEnd = i;
+        const converted = convertMarkdownBlockForSpeech(raw.slice(0, candidateEnd));
+        if (converted.length >= minSegmentChars || (granularity === "paragraph" && converted.length > 0)) {
+          return candidateEnd;
+        }
+      }
+    }
+
+    if (inFence) {
+      i += 1;
+      continue;
+    }
+
+    // Handle display math $$...$$
+    if (!inInlineCode && raw[i] === "$" && raw[i + 1] === "$") {
+      inMath = !inMath;
+      i += 2;
+      continue;
+    }
+    if (inMath) {
+      i += 1;
+      continue;
+    }
+
+    // Handle inline code `...`
+    if (raw[i] === "`") {
+      inInlineCode = !inInlineCode;
+      i += 1;
+      continue;
+    }
+    if (inInlineCode) {
+      i += 1;
+      continue;
+    }
+
+    // Handle markdown links/images [label](url) or ![alt](url)
+    if (raw[i] === "[" || (raw[i] === "!" && raw[i + 1] === "[")) {
+      const bracketStart = raw[i] === "!" ? i + 1 : i;
+      const closeBracket = raw.indexOf("]", bracketStart + 1);
+      if (closeBracket === -1) {
+        return isFinal ? len : -1;
+      }
+      if (raw[closeBracket + 1] === "(") {
+        const closeParen = raw.indexOf(")", closeBracket + 2);
+        if (closeParen === -1) {
+          return isFinal ? len : -1;
+        }
+        i = closeParen + 1;
+        continue;
+      }
+      if (raw[closeBracket + 1] === "[") {
+        const closeRef = raw.indexOf("]", closeBracket + 2);
+        if (closeRef === -1) {
+          return isFinal ? len : -1;
+        }
+        i = closeRef + 1;
+        continue;
+      }
+    }
+
+    // Paragraph boundary: \n\n (or \n followed by whitespace and \n)
+    if (raw[i] === "\n") {
+      let j = i + 1;
+      while (j < len && (raw[j] === " " || raw[j] === "\t")) j += 1;
+      if (j < len && raw[j] === "\n") {
+        while (j < len && (raw[j] === "\n" || raw[j] === " " || raw[j] === "\t")) j += 1;
+        // Wait for at least one non-whitespace char after paragraph break unless final
+        if (j < len || isFinal) {
+          const converted = convertMarkdownBlockForSpeech(raw.slice(0, j));
+          if (granularity === "paragraph") {
+            if (converted.length > 0) return j;
+          } else if (converted.length >= minSegmentChars) {
+            return j;
+          }
+        }
+        i = j;
+        continue;
+      }
+    }
+
+    // Sentence boundary
+    if (granularity === "sentence") {
+      const ch = raw[i]!;
+      const isCjkEnd = CJK_SENTENCE_END.has(ch);
+      const isAsciiEnd = ASCII_SENTENCE_END.has(ch);
+
+      if (isCjkEnd || isAsciiEnd) {
+        // For ASCII '.', reject decimals, abbreviations, domains, paths, ellipses
+        if (ch === ".") {
+          const prev = i > 0 ? raw[i - 1]! : "";
+          const next = i + 1 < len ? raw[i + 1]! : "";
+          if (isDigit(prev) && (isDigit(next) || (!isFinal && i + 1 >= len))) {
+            i += 1;
+            continue;
+          }
+          if (next === "." || prev === ".") {
+            i += 1;
+            continue;
+          }
+          if (next && isWordChar(next)) {
+            i += 1;
+            continue;
+          }
+          if (isAbbreviationBeforeDot(raw, i)) {
+            i += 1;
+            continue;
+          }
+        }
+
+        // Advance past trailing closers/quotes/repeated punctuation
+        let end = i + 1;
+        while (end < len && TRAILING_CLOSERS.has(raw[end]!)) {
+          end += 1;
+        }
+
+        // Require at least one char after the boundary (unless final) so delta
+        // chunking never splits before a closing quote or second digit/char.
+        if (end < len || isFinal) {
+          // For ASCII sentence punctuation, next char after closers must be whitespace or end
+          const after = end < len ? raw[end]! : "";
+          if (!isAsciiEnd || !after || /\s/.test(after)) {
+            const converted = convertMarkdownBlockForSpeech(raw.slice(0, end));
+            if (converted.length >= minSegmentChars) {
+              return end;
+            }
+          }
+        }
+        i = end;
+        continue;
+      }
+    }
+
+    i += 1;
+  }
+
+  return isFinal ? len : -1;
+}
+
+/**
+ * Streaming, delta-boundary-invariant Markdown-to-speech segmenter.
+ */
+export class TtsSegmenter {
+  private readonly granularity: TtsSegmentGranularity;
+  private readonly minSegmentChars: number;
+  private readonly maxSegmentChars: number;
+  private rawBuffer = "";
+  private finished = false;
+
+  constructor(options: TtsSegmenterOptions = {}) {
+    this.granularity = options.granularity ?? "sentence";
+    this.minSegmentChars = options.minSegmentChars ?? DEFAULT_MIN_SEGMENT_CHARS;
+    this.maxSegmentChars = options.maxSegmentChars ?? DEFAULT_MAX_SEGMENT_CHARS;
+  }
+
+  push(delta: string): string[] {
+    if (this.finished || !delta) return [];
+    this.rawBuffer += delta.replace(/\r\n?/g, "\n");
+    return this.drain(false);
+  }
+
+  finish(): string[] {
+    if (this.finished) return [];
+    this.finished = true;
+    return this.drain(true);
+  }
+
+  reset(): void {
+    this.rawBuffer = "";
+    this.finished = false;
+  }
+
+  private drain(isFinal: boolean): string[] {
+    const emitted: string[] = [];
+
+    while (this.rawBuffer.length > 0) {
+      const splitIdx = findStableSplitIndex(
+        this.rawBuffer,
+        this.granularity,
+        this.minSegmentChars,
+        isFinal,
+      );
+      if (splitIdx <= 0) break;
+
+      const chunk = this.rawBuffer.slice(0, splitIdx);
+      this.rawBuffer = this.rawBuffer.slice(splitIdx);
+
+      const converted = convertMarkdownBlockForSpeech(chunk);
+      if (!converted) continue;
+
+      const parts = splitLongSpeechSegment(converted, this.maxSegmentChars);
+      for (const part of parts) {
+        if (part) emitted.push(part);
+      }
+    }
+
+    return emitted;
+  }
+}
+
+export function segmentMarkdownForSpeech(
+  markdown: string,
+  options: TtsSegmenterOptions = {},
+): string[] {
+  const segmenter = new TtsSegmenter(options);
+  return [...segmenter.push(markdown), ...segmenter.finish()];
+}

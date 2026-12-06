@@ -277,7 +277,7 @@
 
 /* ── 按钮 ────────────────────────────────────────────────
  * 描边按钮（编辑 / 取消 / 打开配置文件）：一圈暖金细线；主按钮：实心灰蓝；危险：红字。 */
-.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn) {
+.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, .secondary-button, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn) {
   box-sizing: border-box;
   min-height: 32px;
   padding: 5px 14px;
@@ -290,13 +290,13 @@
   line-height: 1.4;
   box-shadow: none;
 }
-.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn):hover:not(:disabled) {
+.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, .secondary-button, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn):hover:not(:disabled) {
   background: var(--st-ghost-hover);
   border-color: var(--st-ghost-stroke);
   box-shadow: none;
   transform: none;
 }
-.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, #ui-colors-reset):active:not(:disabled) { background: var(--rb-active-light); }
+.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, .secondary-button, #ui-colors-reset):active:not(:disabled) { background: var(--rb-active-light); }
 .settings-shell .ghost-btn > span, .settings-shell .save-btn--ghost > span { color: inherit; }
 
 .settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button) {
@@ -334,7 +334,7 @@
   font-size: var(--ff-fs-ui);
 }
 .settings-shell .save-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--st-danger) 8%, transparent); border-color: color-mix(in srgb, var(--st-danger) 60%, transparent); color: var(--st-danger); }
-.settings-shell .save-btn:disabled, .settings-shell .ghost-btn:disabled, .settings-shell .btn-secondary:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
+.settings-shell .save-btn:disabled, .settings-shell .primary-button:disabled, .settings-shell .ghost-btn:disabled, .settings-shell .btn-secondary:disabled, .settings-shell .secondary-button:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 
 /* 虚线“添加”按钮 */
 .settings-shell .plugin-add-btn {
@@ -1028,3 +1028,63 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 #appearance-form .ui-color-pill:has(:disabled) { border-style: dashed; background: var(--rb-hover-light); opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 #appearance-form .ui-color-pill :is(.ui-color-hex, .ui-color-dot):disabled { opacity: 1; }
 #appearance-form .ui-color-reset-row #ui-colors-reset:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
+
+/* ── 语音合成 (TTS) 页：沿用 .settings-list > .setting-row 卡片行结构 ── */
+#tts-settings-form .tts-engine-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+#tts-settings-form .tts-engine-fields[hidden] { display: none; }
+#tts-settings-form .tts-engine-fields > .setting-row { border-top: 1px solid var(--st-divider); border-bottom: 0; padding: var(--sys-row-pad) 0; min-height: 64px; }
+#tts-settings-form .setting-row > :is(input:not([type=checkbox]), select, .ff-select) {
+  flex: 0 0 260px;
+  width: 260px;
+  max-width: 58%;
+  box-sizing: border-box;
+}
+#tts-settings-form .setting-row > .tts-key-control {
+  display: flex;
+  flex: 0 1 340px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+#tts-settings-form .setting-row > .tts-key-control > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#tts-settings-form .setting-row > .tts-key-control > button,
+#tts-settings-form .setting-row > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+#tts-settings-form .tts-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#tts-settings-form .tts-form-actions__buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+#tts-settings-form [role="status"] {
+  margin: 0;
+  min-height: 1.4em;
+  color: var(--rb-text-muted);
+  font-size: var(--ff-fs-ui);
+}
+@media (max-width: 560px) {
+  #tts-settings-form .setting-row { flex-wrap: wrap; }
+  #tts-settings-form .setting-row > div:first-child { flex-basis: 100%; }
+  #tts-settings-form .setting-row > :is(input:not([type=checkbox]), select, .ff-select, .tts-key-control) {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: none;
+  }
+}

@@ -51,6 +51,7 @@ describe("tts-settings", () => {
     expect(facade.getTtsSettingsSnapshot()).toEqual({
       enabled: false,
       engine: "mossland",
+      granularity: "sentence",
       modes: { chat: "manual", work: "off", code: "off" },
       mossland: {
         voiceId: "",
@@ -94,6 +95,7 @@ describe("tts-settings", () => {
     expect(reloaded.getTtsSettingsSnapshot()).toEqual({
       enabled: true,
       engine: "mossland",
+      granularity: "sentence",
       modes: { chat: "manual", work: "manual", code: "off" },
       mossland: {
         voiceId: "voice-abc",

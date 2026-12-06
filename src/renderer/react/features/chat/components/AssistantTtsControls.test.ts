@@ -211,4 +211,117 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     expect(revokedUrls).toEqual(["blob:chat-tts-1"]);
     controller.dispose();
   });
+
+  it("plays auto-read segments in order and isolates run/session identity after switching or cancelling", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    const stop = vi.fn(async () => ({ ok: true }));
+    const api: ChatTtsApi = {
+      play: vi.fn(),
+      stop,
+      onEvent: (cb) => {
+        emitEvent = cb;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    // Emit two segments for run-1 while segment 0 is still playing
+    emitEvent!({
+      type: "segment",
+      playbackId: "pb-auto-1",
+      runId: "run-1",
+      sessionId: "sess-1",
+      segmentIndex: 0,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x01]),
+    });
+    emitEvent!({
+      type: "segment",
+      playbackId: "pb-auto-1",
+      runId: "run-1",
+      sessionId: "sess-1",
+      segmentIndex: 1,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x02]),
+    });
+
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+    expect(createdUrls).toEqual(["blob:chat-tts-1"]);
+
+    // Switch conversation -> stops active playback, clears queue, ignores late segments from old session/run
+    controller.setActiveSessionId("sess-2");
+    expect(revokedUrls).toEqual(["blob:chat-tts-1"]);
+    expect(stop).toHaveBeenCalled();
+
+    // Late segment from old run-1 in sess-1 -> never plays
+    emitEvent!({
+      type: "segment",
+      playbackId: "pb-auto-1",
+      runId: "run-1",
+      sessionId: "sess-1",
+      segmentIndex: 2,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+    });
+    expect(audioInstances).toHaveLength(1);
+
+    // Even if switched back to sess-1, a late segment from cancelled run-1 never plays
+    controller.setActiveSessionId("sess-1");
+    emitEvent!({
+      type: "segment",
+      playbackId: "pb-auto-1",
+      runId: "run-1",
+      sessionId: "sess-1",
+      segmentIndex: 3,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x04]),
+    });
+    expect(audioInstances).toHaveLength(1);
+
+    // A new run-2 in sess-1 plays normally
+    emitEvent!({
+      type: "segment",
+      playbackId: "pb-auto-2",
+      runId: "run-2",
+      sessionId: "sess-1",
+      segmentIndex: 0,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x05]),
+    });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(2));
+
+    controller.dispose();
+  });
+  it("starts a new run's first segment in the same window while the old run's segment is still playing", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = { play: vi.fn(), stop: vi.fn(async () => ({ ok: true })), onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+    const segment = (runId: string, playbackId: string, index: number) => ({
+      type: "segment" as const, playbackId, runId, sessionId: "sess-1", segmentIndex: index,
+      format: "mp3" as const, mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, index]),
+    });
+    emitEvent!(segment("run-1", "pb-1", 0));
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+    expect(audioInstances[0]!.paused).toBe(false);
+
+    // run-1 is still playing when run-2's first segment arrives: run-2 must start, not wait behind the stopped player.
+    emitEvent!(segment("run-2", "pb-2", 0));
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(2));
+    expect(audioInstances[1]!.play).toHaveBeenCalledTimes(1);
+    // The stopped run-1 player finishing late must not advance run-2's queue twice.
+    audioInstances[0]!.triggerEnded();
+    expect(audioInstances).toHaveLength(2);
+    controller.dispose();
+  });
 });

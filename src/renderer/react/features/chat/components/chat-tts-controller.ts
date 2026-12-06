@@ -13,12 +13,27 @@ export class ChatTtsController {
   private generation = 0;
   private activeMessageId: string | null = null;
   private activePlaybackId: string | undefined;
+  private activeAutoRunId: string | null = null;
+  private currentSessionId: string | null = null;
+  private readonly cancelledRunIds = new Set<string>();
+  private queuedSegments: Array<{
+    runId: string;
+    playbackId: string;
+    mimeType: string;
+    audioBytes: Uint8Array;
+  }> = [];
   private state: TtsPlaybackState = "idle";
   private errorMessage: string | null = null;
   private snapshot: ChatTtsSnapshot = { activeMessageId: null, state: "idle", errorMessage: null };
   private unsubscribeEvent: (() => void) | null = null;
 
   constructor(private readonly getApi: () => ChatTtsApi | undefined = () => window.chatTts) {}
+
+  setActiveSessionId(sessionId: string | null): void {
+    if (this.currentSessionId === sessionId) return;
+    this.currentSessionId = sessionId;
+    this.stop();
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.ensureEventSubscription();
@@ -30,17 +45,135 @@ export class ChatTtsController {
 
   getSnapshot = (): ChatTtsSnapshot => this.snapshot;
 
+  ensureSubscribed(): void {
+    this.ensureEventSubscription();
+  }
+
   private ensureEventSubscription(): void {
     if (this.unsubscribeEvent) return;
     const api = this.getApi();
     if (!api?.onEvent) return;
     this.unsubscribeEvent = api.onEvent((event) => {
       if (event.type === "preempted" || event.type === "stopped") {
-        if (!event.playbackId || event.playbackId === this.activePlaybackId) {
+        if (event.runId) {
+          this.cancelledRunIds.add(event.runId);
+        }
+        if (
+          (!event.playbackId || event.playbackId === this.activePlaybackId) &&
+          (!event.runId || event.runId === this.activeAutoRunId)
+        ) {
           this.resetLocally();
+        }
+        return;
+      }
+
+      if (event.type === "error") {
+        if (event.runId) {
+          this.cancelledRunIds.add(event.runId);
+        }
+        if (
+          (!event.playbackId || event.playbackId === this.activePlaybackId) &&
+          (!event.runId || event.runId === this.activeAutoRunId)
+        ) {
+          this.queuedSegments = [];
+          this.activeAutoRunId = null;
+          this.activePlaybackId = undefined;
+          this.player.stop();
+          this.state = "error";
+          this.errorMessage = event.message;
+          this.emit();
+        }
+        return;
+      }
+
+      if (event.type === "segment") {
+        if (this.currentSessionId !== null && event.sessionId !== this.currentSessionId) {
+          return;
+        }
+        if (this.cancelledRunIds.has(event.runId)) {
+          return;
+        }
+        if (this.activeAutoRunId && this.activeAutoRunId !== event.runId) {
+          this.cancelledRunIds.add(this.activeAutoRunId);
+          this.queuedSegments = [];
+          this.replacePlayer();
+        }
+        if (this.activeMessageId !== null) {
+          // Manual message playback is superseded if a new auto-read run starts, or vice versa
+          this.activeMessageId = null;
+          this.replacePlayer();
+        }
+
+        this.activeAutoRunId = event.runId;
+        this.activePlaybackId = event.playbackId;
+        this.queuedSegments.push({
+          runId: event.runId,
+          playbackId: event.playbackId,
+          mimeType: event.mimeType,
+          audioBytes: event.audioBytes,
+        });
+        if (this.state !== "playing" && this.state !== "paused") {
+          void this.playNextQueuedSegment();
         }
       }
     });
+  }
+
+  /** Stops what is playing and forgets its state, so the next queued segment starts instead of waiting behind it. */
+  private replacePlayer(): void {
+    this.player.stop();
+    this.generation += 1;
+    this.state = "idle";
+  }
+
+  private async playNextQueuedSegment(): Promise<void> {
+    const next = this.queuedSegments.shift();
+    if (!next) {
+      if (this.activeAutoRunId) {
+        this.activeAutoRunId = null;
+        this.activePlaybackId = undefined;
+        this.state = "idle";
+        this.errorMessage = null;
+        this.emit();
+      }
+      return;
+    }
+
+    if (this.cancelledRunIds.has(next.runId)) {
+      this.queuedSegments = [];
+      return;
+    }
+
+    const expectedGeneration = this.generation;
+    this.activeAutoRunId = next.runId;
+    this.activePlaybackId = next.playbackId;
+    this.state = "playing";
+    this.errorMessage = null;
+    this.emit();
+
+    const started = await this.player.playBytes(next.audioBytes, next.mimeType, {
+      onEnded: () => {
+        if (expectedGeneration !== this.generation || this.cancelledRunIds.has(next.runId)) return;
+        void this.playNextQueuedSegment();
+      },
+      onError: () => {
+        if (expectedGeneration !== this.generation) return;
+        this.queuedSegments = [];
+        this.activeAutoRunId = null;
+        this.activePlaybackId = undefined;
+        this.state = "error";
+        this.errorMessage = "音频播放失败";
+        this.emit();
+      },
+    });
+    if (!started && expectedGeneration === this.generation && !this.cancelledRunIds.has(next.runId)) {
+      this.queuedSegments = [];
+      this.activeAutoRunId = null;
+      this.activePlaybackId = undefined;
+      this.state = "error";
+      this.errorMessage = "音频播放失败";
+      this.emit();
+    }
   }
 
   private emit(): void {
@@ -54,6 +187,11 @@ export class ChatTtsController {
 
   private resetLocally(): void {
     this.generation += 1;
+    if (this.activeAutoRunId) {
+      this.cancelledRunIds.add(this.activeAutoRunId);
+    }
+    this.activeAutoRunId = null;
+    this.queuedSegments = [];
     this.activePlaybackId = undefined;
     this.activeMessageId = null;
     this.state = "idle";
@@ -69,6 +207,11 @@ export class ChatTtsController {
 
     const previousPlaybackId = this.activePlaybackId;
     const nextGeneration = ++this.generation;
+    if (this.activeAutoRunId) {
+      this.cancelledRunIds.add(this.activeAutoRunId);
+      this.activeAutoRunId = null;
+    }
+    this.queuedSegments = [];
     this.activePlaybackId = undefined;
     this.activeMessageId = messageId;
     this.state = "synthesizing";
@@ -143,6 +286,15 @@ export class ChatTtsController {
     if (await this.player.resume()) {
       this.state = "playing";
       this.emit();
+    }
+  }
+
+  cancelRun(runId: string): void {
+    this.cancelledRunIds.add(runId);
+    if (this.activeAutoRunId === runId) {
+      this.stop();
+    } else {
+      this.queuedSegments = this.queuedSegments.filter((seg) => seg.runId !== runId);
     }
   }
 

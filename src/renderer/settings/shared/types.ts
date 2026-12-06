@@ -9,6 +9,8 @@ import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../shared
 import type { AgentRoutingView, AgentRoutingUpdate } from "../../../shared/specialist-agents";
 import type { TimeoutSettings } from "../../../shared/timeout-types";
 import type {
+  TtsCacheClearResult,
+  TtsCacheStatsResult,
   TtsPreviewRequest,
   TtsSettingsSaveResult,
   TtsPlaybackEvent,
@@ -234,6 +236,8 @@ export type SettingsApi = {
   saveTtsSettings: (update: TtsSettingsUpdate) => Promise<TtsSettingsSaveResult>;
   previewTts: (request: TtsPreviewRequest) => Promise<TtsSynthesizeResponse>;
   stopTtsPreview: (request?: TtsStopRequest) => Promise<TtsStopResponse>;
+  getTtsCacheStats?: () => Promise<TtsCacheStatsResult>;
+  clearTtsCache?: () => Promise<TtsCacheClearResult>;
   onTtsSettingsChanged?: (callback: (settings: TtsSettingsSnapshot) => void) => (() => void) | void;
   /** Main stops or pre-empts this window's preview (another window started reading, or TTS was switched off). */
   onTtsPlaybackEvent?: (callback: (event: TtsPlaybackEvent) => void) => (() => void) | void;

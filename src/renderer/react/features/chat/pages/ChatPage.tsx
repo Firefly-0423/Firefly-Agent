@@ -117,6 +117,7 @@ import {
 import { usePendingQueue } from "./use-pending-queue";
 import "../../../components/ui/SidebarToggle.css";
 import { InspectorToggle } from "../../../components/ui/InspectorToggle";
+import { sharedChatTtsController } from "../components/chat-tts-controller";
 import { OpenWorkspaceMenu } from "../components/OpenWorkspaceMenu";
 import { sameSessionList } from "./session-list-equality";
 import "./chat-page.css";
@@ -519,6 +520,15 @@ export function ChatPage() {
   }, []);
 
   useEffect(() => {
+    sharedChatTtsController.ensureSubscribed();
+    sharedChatTtsController.setActiveSessionId(activeSessionId ?? null);
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    sharedChatTtsController.stop();
+  }, [mode]);
+
+  useEffect(() => {
     const sessionId = activeSessionId;
     const api = aguiApi();
     if (!sessionId || !api?.getInterruptedRun || mode === "chat") {
@@ -661,6 +671,9 @@ export function ChatPage() {
   }
 
   async function selectSession(sessionId: string, targetMode: ConversationMode = mode, expectedGeneration?: number): Promise<SessionSelectionResult> {
+    if (sessionId !== activeSessionIdsRef.current[targetMode] || targetMode !== activeModeRef.current) {
+      sharedChatTtsController.stop();
+    }
     const generation = expectedGeneration ?? ++sessionSelectionGeneration.current;
     if (generation !== sessionSelectionGeneration.current) return "stale";
     const store = chatStore();
@@ -1069,6 +1082,7 @@ export function ChatPage() {
     const parsedMessage = parseComposerMessage(mode, content);
     const message = parsedMessage.rawContent;
     if (!message) return;
+    sharedChatTtsController.stop();
 
     const targetMode = mode;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
@@ -1108,6 +1122,7 @@ export function ChatPage() {
    */
 
   async function cancelCurrentRun() {
+    sharedChatTtsController.stop();
     const sessionId = activeSessionId;
     if (!sessionId) return;
     const run = activeRunsBySession.current[sessionId];
