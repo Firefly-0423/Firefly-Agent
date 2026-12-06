@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import JSZip from "jszip";
@@ -101,22 +101,33 @@ test("prepareCuaDriver rejects zip-slip / out-of-bounds paths and symlinks in ar
   }
 });
 
-test("prepareCuaDriver rejects unexpected extra file and missing file in archive", async t => {
+test("prepareCuaDriver extracts only listed archive members and clears stale output", async t => {
   const fExtra = await createCuaFixture(t, {
     mutateFiles: files => { files["unexpected.txt"] = Buffer.from("extra"); },
   });
-  await assert.rejects(
-    prepareCuaDriver({
+  await fExtra.populateOutputDir();
+  for (const name of ["cua_driver_sdk.dll", "cua_driver_node_runtime.node", "cua_driver_abi.h", "stale.txt"]) {
+    await writeFile(path.join(fExtra.outputDir, name), "stale");
+  }
+  await mkdir(fExtra.cacheDir, { recursive: true });
+  await writeFile(path.join(fExtra.cacheDir, fExtra.manifest.assetName), fExtra.archiveBytes);
+  assert.equal(
+    await prepareCuaDriver({
       manifest: fExtra.manifest,
       cacheDir: fExtra.cacheDir,
       outputDir: fExtra.outputDir,
-      download: async (_url, dest) => writeFile(dest, fExtra.archiveBytes),
+      download: async () => assert.fail("verified archive cache must not download"),
     }),
-    /Unexpected file in Cua Driver archive: unexpected\.txt/,
+    "prepared",
   );
+  assert.deepEqual((await readdir(fExtra.outputDir)).sort(), [
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "cua-cursor-theme.exe", "cua-driver-uia.exe", "cua-driver.exe",
+  ]);
+});
 
+test("prepareCuaDriver rejects a missing listed archive member without publishing output", async t => {
   const fMissing = await createCuaFixture(t, {
-    mutateFiles: files => { delete files["cua_driver_abi.h"]; },
+    mutateFiles: files => { delete files["LICENSE"]; },
   });
   await assert.rejects(
     prepareCuaDriver({
@@ -125,8 +136,9 @@ test("prepareCuaDriver rejects unexpected extra file and missing file in archive
       outputDir: fMissing.outputDir,
       download: async (_url, dest) => writeFile(dest, fMissing.archiveBytes),
     }),
-    /file inventory mismatch/,
+    /missing: LICENSE/,
   );
+  await assert.rejects(access(fMissing.outputDir), { code: "ENOENT" });
 });
 
 test("prepareCuaDriver rejects wrong PE architecture even when archive hash matches", async t => {
@@ -150,5 +162,5 @@ test("prepareCuaDriver rejects wrong PE architecture even when archive hash matc
     }),
     /expected x64 machine 0x8664/,
   );
-  assert.equal(await readFile(path.join(f.outputDir, "keep.txt"), "utf8"), "existing");
+  await assert.rejects(access(f.outputDir), { code: "ENOENT" });
 });

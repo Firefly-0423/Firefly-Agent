@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import YAML from "yaml";
 import { syntheticHistoryHelper } from "../verify/history-helpers-fixture.mjs";
+import { createCuaFixture } from "../build/cua-driver-fixture.mjs";
+import { verifyCuaDriverPackage } from "../verify/cua-driver/package.mjs";
 import { readProjectLock } from "../build/pnpm-lock.mjs";
 const require = createRequire(import.meta.url);
 const { FileMatcher, copyFiles } = require("app-builder-lib/out/fileMatcher.js");
@@ -196,7 +198,22 @@ test("command sandbox resources ship exact allowlisted files outside ASAR", asyn
   }
 });
 
-test("both Windows package entrypoints build and verify both helpers before packaging", () => {
+test("Cua Driver resources copy exactly the five runtime and license files outside ASAR", async context => {
+  const entry = YAML.parse(source).extraResources.find(entry => entry.from === "resources/bin/cua-driver");
+  assert.deepEqual(entry, { from: "resources/bin/cua-driver", to: "bin/cua-driver" });
+  const fixture = await createCuaFixture(context);
+  await fixture.populateOutputDir();
+  const destination = path.join(fixture.root, "win-unpacked/resources", entry.to);
+  await copyFiles([new FileMatcher(fixture.outputDir, destination, value => value, entry.filter)], undefined, false);
+  assert.deepEqual((await readdir(destination)).sort(), [
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "cua-cursor-theme.exe", "cua-driver-uia.exe", "cua-driver.exe",
+  ]);
+  assert.deepEqual(await verifyCuaDriverPackage(destination, { manifest: fixture.manifest }), {
+    directory: destination, version: "0.73.1", fileCount: 5,
+  });
+});
+
+test("both Windows package entrypoints prepare and verify helpers and Cua Driver before and after packaging", () => {
   assert.equal(packageJson.scripts["build:history-helpers"], "node scripts/build/history-helpers.mjs");
   assert.equal(packageJson.scripts["verify:history-helpers"], "node scripts/verify/history-helpers.mjs");
   for (const key of ["package:win:dir", "package:win"]) {
@@ -210,13 +227,18 @@ test("both Windows package entrypoints build and verify both helpers before pack
     assert.ok(steps.indexOf("pnpm run prepare:command-sandbox") >= 0 && steps.indexOf("pnpm run prepare:command-sandbox") < pack);
     assert.ok(steps.indexOf("pnpm run verify:command-sandbox") > steps.indexOf("pnpm run prepare:command-sandbox") && steps.indexOf("pnpm run verify:command-sandbox") < pack);
     assert.ok(steps.indexOf("pnpm run verify:command-sandbox release/win-unpacked/resources/bin/command-sandbox") > pack);
+    assert.ok(steps.indexOf("pnpm run prepare:cua-driver") >= 0 && steps.indexOf("pnpm run prepare:cua-driver") < pack);
+    assert.ok(steps.indexOf("pnpm run verify:cua-driver:package") > steps.indexOf("pnpm run prepare:cua-driver") && steps.indexOf("pnpm run verify:cua-driver:package") < pack);
+    assert.ok(steps.indexOf("pnpm run verify:cua-driver:package release/win-unpacked/resources/bin/cua-driver") > pack);
     assert.ok(build < verify && verify < pack, `${key} must verify built helpers before electron-builder`);
     assert.ok(steps.indexOf("pnpm run build:workspace-helper") < steps.indexOf("pnpm run verify:workspace-helper") && steps.indexOf("pnpm run verify:workspace-helper") < pack);
   }
   assert.equal(packageJson.scripts["prepare:command-sandbox"], "node scripts/build/prepare-command-sandbox.mjs");
   assert.equal(packageJson.scripts["verify:command-sandbox"], "node scripts/verify/command-sandbox/package.mjs");
-  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox$/);
-  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:installer$/);
+  assert.equal(packageJson.scripts["prepare:cua-driver"], "node scripts/build/prepare-cua-driver.mjs");
+  assert.equal(packageJson.scripts["verify:cua-driver:package"], "node scripts/verify/cua-driver/package.mjs");
+  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver$/);
+  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver && pnpm run verify:installer$/);
 });
 
 test("installer verification rejects missing packaged helpers before checking legacy artifacts", () => {

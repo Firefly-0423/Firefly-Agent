@@ -56,23 +56,6 @@
       "size": 33963848,
       "sha256": "944c37c04f9d82628e5bf95f1a555e8ed0ae97c6448bee218f21427080d75aba",
       "peArch": "x64"
-    },
-    {
-      "path": "cua_driver_abi.h",
-      "size": 7998,
-      "sha256": "c17169f41da321baa5e7e953323c3ad660b00790176ba381e93189fba3506587"
-    },
-    {
-      "path": "cua_driver_node_runtime.node",
-      "size": 637776,
-      "sha256": "4d1ea580e2c5dd43dcd42c5e6051d5608b3f4666a635d07f36838630a2a61bd0",
-      "peArch": "x64"
-    },
-    {
-      "path": "cua_driver_sdk.dll",
-      "size": 28351824,
-      "sha256": "353dc61dfc3a42bebc55f25938cfd45c01910fe2cfe802f690c06219139ed6af",
-      "peArch": "x64"
     }
   ]
 }

@@ -37,7 +37,9 @@ export function buildFixtureFiles() {
     "cua_driver_sdk.dll": syntheticPe({ dll: true, seed: 4 }),
     "cua_driver_node_runtime.node": syntheticPe({ dll: true, seed: 5 }),
   };
-  const entries = Object.entries(files).map(([rel, buf]) => ({
+  const entries = Object.entries(files).filter(([rel]) =>
+    rel.endsWith(".exe") || rel === "LICENSE" || rel === "THIRD_PARTY_NOTICES.md",
+  ).map(([rel, buf]) => ({
     path: rel,
     size: buf.length,
     sha256: sha256(buf),
@@ -88,7 +90,8 @@ export async function createCuaFixture(t, { mutateFiles } = {}) {
     archiveBytes,
     async populateOutputDir() {
       await mkdir(outputDir, { recursive: true });
-      for (const [rel, buf] of Object.entries(files)) {
+      for (const { path: rel } of entries) {
+        const buf = files[rel];
         const dest = path.join(outputDir, rel);
         await mkdir(path.dirname(dest), { recursive: true });
         await writeFile(dest, buf);

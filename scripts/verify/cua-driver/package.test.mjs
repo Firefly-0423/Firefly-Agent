@@ -9,8 +9,7 @@ test("verifyCuaDriverPackage accepts an intact packaged directory", async t => {
   const f = await createCuaFixture(t);
   await f.populateOutputDir();
   const result = await verifyCuaDriverPackage(f.outputDir, { manifest: f.manifest });
-  assert.equal(result.version, "0.73.1");
-  assert.equal(result.fileCount, f.manifest.files.length);
+  assert.deepEqual(result, { directory: f.outputDir, version: "0.73.1", fileCount: 5 });
 });
 
 test("verifyCuaDriverPackage rejects missing and unexpected extra files", async t => {
@@ -24,10 +23,10 @@ test("verifyCuaDriverPackage rejects missing and unexpected extra files", async 
 
   const fExtra = await createCuaFixture(t);
   await fExtra.populateOutputDir();
-  await writeFile(path.join(fExtra.outputDir, "rogue.dll"), "rogue");
+  await writeFile(path.join(fExtra.outputDir, "cua_driver_sdk.dll"), fExtra.files["cua_driver_sdk.dll"]);
   await assert.rejects(
     verifyCuaDriverPackage(fExtra.outputDir, { manifest: fExtra.manifest }),
-    /extra: rogue\.dll/,
+    /extra: cua_driver_sdk\.dll/,
   );
 });
 
@@ -54,8 +53,8 @@ test("verifyCuaDriverPackage rejects same-size tampered file and wrong-size file
 test("verifyCuaDriverPackage rejects wrong PE architecture and invalid PE headers", async t => {
   for (const [label, targetFile, badBytes, pattern] of [
     ["x86 exe", "cua-driver.exe", syntheticPe({ machine: 0x14c, magic: 0x10b, dll: false }), /expected x64 machine 0x8664/],
-    ["arm64 dll", "cua_driver_sdk.dll", syntheticPe({ machine: 0xaa64, magic: 0x20b, dll: true }), /expected x64 machine 0x8664/],
-    ["non-PE node runtime", "cua_driver_node_runtime.node", Buffer.from("not-a-pe"), /truncated header|missing MZ/],
+    ["arm64 UIA exe", "cua-driver-uia.exe", syntheticPe({ machine: 0xaa64, magic: 0x20b }), /expected x64 machine 0x8664/],
+    ["non-PE cursor exe", "cua-cursor-theme.exe", Buffer.from("not-a-pe"), /truncated header|missing MZ/],
     ["exe marked as DLL", "cua-driver.exe", syntheticPe({ machine: 0x8664, magic: 0x20b, dll: true }), /unexpected DLL characteristic/],
   ]) {
     await t.test(label, async st => {
@@ -78,7 +77,13 @@ test("verifyCuaDriverPackage rejects symlinks and reparse points (junctions)", a
   await f.populateOutputDir();
   const junctionTarget = path.join(f.root, "external-dir");
   await mkdir(junctionTarget, { recursive: true });
-  await symlink(junctionTarget, path.join(f.outputDir, "linked-dir"), "junction");
+  try {
+    await symlink(junctionTarget, path.join(f.outputDir, "linked-dir"), "junction");
+  } catch (error) {
+    if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+    t.skip(`Junction creation is unavailable in this environment: ${error.code}`);
+    return;
+  }
   await assert.rejects(
     verifyCuaDriverPackage(f.outputDir, { manifest: f.manifest }),
     /Symlink or reparse point rejected/,

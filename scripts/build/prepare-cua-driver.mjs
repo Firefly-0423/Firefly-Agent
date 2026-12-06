@@ -128,6 +128,7 @@ export async function prepareCuaDriver(options = {}) {
   const expectedFiles = new Set(manifest.files.map(entry => entry.path));
   const rawExtractDir = `${outputDir}.extract-${process.pid}`;
   const stagingDir = `${outputDir}.tmp-${process.pid}`;
+  await rm(outputDir, { recursive: true, force: true });
   await rm(rawExtractDir, { recursive: true, force: true });
   await rm(stagingDir, { recursive: true, force: true });
   await mkdir(path.dirname(outputDir), { recursive: true });
@@ -137,17 +138,13 @@ export async function prepareCuaDriver(options = {}) {
       dir: destination,
       onEntry: entry => {
         rejectZipSymlink(entry);
-        const rel = normalizeZipEntryName(entry.fileName, manifest.archivePrefix);
-        if (!rel || entry.fileName.endsWith("/")) return;
-        if (!expectedFiles.has(rel)) {
-          throw new Error(`Unexpected file in Cua Driver archive: ${rel}`);
-        }
+        normalizeZipEntryName(entry.fileName, manifest.archivePrefix);
       },
+      filter: entry => expectedFiles.has(normalizeZipEntryName(entry.fileName, manifest.archivePrefix)),
     }));
     await unpack(archive, rawExtractDir);
     await promoteExtractedPayload(rawExtractDir, stagingDir, manifest);
     await verifyCuaDriverPackage(stagingDir, { manifest });
-    await rm(outputDir, { recursive: true, force: true });
     await rename(stagingDir, outputDir);
   } finally {
     await rm(rawExtractDir, { recursive: true, force: true });
