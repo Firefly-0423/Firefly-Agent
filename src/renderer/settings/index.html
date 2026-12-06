@@ -391,74 +391,163 @@
             autocomplete="off"
             data-panel="tts">
           <div class="panel-heading"><div><h1>语音合成 (TTS)</h1><p>配置桌面聊天朗读与试听音色。总开关默认关闭，试听可在总开关关闭时使用。</p></div></div>
-          <div class="panel-body">
-            <label class="field-label" for="tts-enabled">
-              <input id="tts-enabled" name="ttsEnabled" type="checkbox" /> 启用聊天语音朗读（总开关）
+
+          <h2 class="settings-group-title">朗读</h2>
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong>聊天语音朗读（总开关）</strong>
+                <span>开启后可在对应聊天模式下朗读回复；关闭时仍可试听音色。</span>
+              </div>
+              <span class="switch"><input id="tts-enabled" name="ttsEnabled" type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </label>
-            <label class="field-label" for="tts-mode-chat">Chat 模式</label>
-            <select id="tts-mode-chat" name="ttsModeChat">
-              <option value="manual">手动点播</option>
-              <option value="off">关闭</option>
-            </select>
-            <label class="field-label" for="tts-mode-work">Work 模式</label>
-            <select id="tts-mode-work" name="ttsModeWork">
-              <option value="off">关闭</option>
-              <option value="manual">手动点播</option>
-            </select>
-            <label class="field-label" for="tts-mode-code">Code 模式</label>
-            <select id="tts-mode-code" name="ttsModeCode">
-              <option value="off">关闭</option>
-              <option value="manual">手动点播</option>
-            </select>
-            <label class="field-label" for="tts-engine">合成引擎</label>
-            <select id="tts-engine" name="ttsEngine">
-              <option value="mossland">Mossland</option>
-              <option value="minimax">MiniMax</option>
-            </select>
-            <fieldset data-tts-engine="mossland">
-              <legend>Mossland</legend>
-              <label class="field-label" for="tts-mossland-key">API Key</label>
-              <input id="tts-mossland-key" autocomplete="off" name="ttsMosslandKey" type="password" />
-              <button class="secondary-button" id="tts-clear-key-btn" type="button">清除 Key</button>
-              <label class="field-label" for="tts-mossland-voice-id">音色 ID</label>
-              <input id="tts-mossland-voice-id" autocomplete="off" name="ttsMosslandVoiceId" type="text" />
-              <label class="field-label" for="tts-mossland-model">模型</label>
-              <input id="tts-mossland-model" autocomplete="off" name="ttsMosslandModel" type="text" value="moss-tts-1.5-flash" />
-              <label class="field-label" for="tts-mossland-format">音频格式</label>
-              <select id="tts-mossland-format" name="ttsMosslandFormat">
-                <option value="mp3">MP3</option>
-                <option value="wav">WAV</option>
+            <div class="setting-row">
+              <div>
+                <strong>Chat 模式</strong>
+                <span>日常对话中收到回复后的朗读方式。</span>
+              </div>
+              <select id="tts-mode-chat" name="ttsModeChat">
+                <option value="manual">手动点播</option>
+                <option value="off">关闭</option>
               </select>
-            </fieldset>
-            <fieldset hidden data-tts-engine="minimax">
-              <legend>MiniMax</legend>
-              <label class="field-label" for="tts-minimax-region">接入区域</label>
-              <select id="tts-minimax-region" name="ttsMinimaxRegion">
-                <option value="cn">中国大陆（minimaxi.com）</option>
-                <option value="global">国际（minimax.io）</option>
-              </select>
-              <label class="field-label" for="tts-minimax-key">API Key</label>
-              <input id="tts-minimax-key" autocomplete="off" name="ttsMinimaxKey" type="password" />
-              <button class="secondary-button" id="tts-minimax-clear-key-btn" type="button">清除 Key</button>
-              <label class="field-label" for="tts-minimax-voice-id">音色 ID</label>
-              <input id="tts-minimax-voice-id" autocomplete="off" name="ttsMinimaxVoiceId" type="text" />
-              <label class="field-label" for="tts-minimax-model">模型</label>
-              <select id="tts-minimax-model" name="ttsMinimaxModel">
-                <option value="speech-2.8-turbo">speech-2.8-turbo</option>
-                <option value="speech-2.8-hd">speech-2.8-hd</option>
-              </select>
-              <label class="field-label" for="tts-minimax-format">音频格式</label>
-              <select id="tts-minimax-format" name="ttsMinimaxFormat">
-                <option value="mp3">MP3</option>
-              </select>
-            </fieldset>
-            <div>
-              <button class="primary-button" disabled type="submit">保存 TTS 设置</button>
-              <button class="secondary-button" id="tts-preview-btn" type="button">试听</button>
-              <button class="secondary-button" id="tts-clear-cache-btn" type="button">清除语音缓存</button>
-              <span class="field-hint" id="tts-cache-size"></span>
             </div>
-            <p role="status" aria-live="polite"></p>
+            <div class="setting-row">
+              <div>
+                <strong>Work 模式</strong>
+                <span>任务执行模式下收到回复后的朗读方式。</span>
+              </div>
+              <select id="tts-mode-work" name="ttsModeWork">
+                <option value="off">关闭</option>
+                <option value="manual">手动点播</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Code 模式</strong>
+                <span>代码编写模式下收到回复后的朗读方式。</span>
+              </div>
+              <select id="tts-mode-code" name="ttsModeCode">
+                <option value="off">关闭</option>
+                <option value="manual">手动点播</option>
+              </select>
+            </div>
+          </div>
+
+          <h2 class="settings-group-title">合成引擎</h2>
+          <div class="settings-list">
+            <div class="setting-row">
+              <div>
+                <strong>合成引擎</strong>
+                <span>选择用于语音合成和试听的服务商。</span>
+              </div>
+              <select id="tts-engine" name="ttsEngine">
+                <option value="mossland">Mossland</option>
+                <option value="minimax">MiniMax</option>
+              </select>
+            </div>
+            <fieldset class="tts-engine-fields" data-tts-engine="mossland">
+              <div class="setting-row">
+                <div>
+                  <strong>API Key</strong>
+                  <span>用于调用 Mossland 语音合成接口，保存后仅显示脱敏前缀。</span>
+                </div>
+                <div class="tts-key-control">
+                  <input id="tts-mossland-key" autocomplete="off" name="ttsMosslandKey" type="password" />
+                  <button class="secondary-button" id="tts-clear-key-btn" type="button">清除 Key</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音色 ID</strong>
+                  <span>指定 Mossland 合成使用的音色标识。</span>
+                </div>
+                <input id="tts-mossland-voice-id" autocomplete="off" name="ttsMosslandVoiceId" type="text" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>模型</strong>
+                  <span>Mossland 语音合成模型名称。</span>
+                </div>
+                <input id="tts-mossland-model" autocomplete="off" name="ttsMosslandModel" type="text" value="moss-tts-1.5-flash" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音频格式</strong>
+                  <span>生成与试听音频的编码格式。</span>
+                </div>
+                <select id="tts-mossland-format" name="ttsMosslandFormat">
+                  <option value="mp3">MP3</option>
+                  <option value="wav">WAV</option>
+                </select>
+              </div>
+            </fieldset>
+            <fieldset class="tts-engine-fields" hidden data-tts-engine="minimax">
+              <div class="setting-row">
+                <div>
+                  <strong>接入区域</strong>
+                  <span>选择 MiniMax 账号所属的服务区域。</span>
+                </div>
+                <select id="tts-minimax-region" name="ttsMinimaxRegion">
+                  <option value="cn">中国大陆（minimaxi.com）</option>
+                  <option value="global">国际（minimax.io）</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>API Key</strong>
+                  <span>用于调用 MiniMax 语音合成接口，保存后仅显示脱敏前缀。</span>
+                </div>
+                <div class="tts-key-control">
+                  <input id="tts-minimax-key" autocomplete="off" name="ttsMinimaxKey" type="password" />
+                  <button class="secondary-button" id="tts-minimax-clear-key-btn" type="button">清除 Key</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音色 ID</strong>
+                  <span>指定 MiniMax 合成使用的音色标识。</span>
+                </div>
+                <input id="tts-minimax-voice-id" autocomplete="off" name="ttsMinimaxVoiceId" type="text" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>模型</strong>
+                  <span>选择 MiniMax 语音合成模型版本。</span>
+                </div>
+                <select id="tts-minimax-model" name="ttsMinimaxModel">
+                  <option value="speech-2.8-turbo">speech-2.8-turbo</option>
+                  <option value="speech-2.8-hd">speech-2.8-hd</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音频格式</strong>
+                  <span>生成与试听音频的编码格式。</span>
+                </div>
+                <select id="tts-minimax-format" name="ttsMinimaxFormat">
+                  <option value="mp3">MP3</option>
+                </select>
+              </div>
+            </fieldset>
+          </div>
+
+          <h2 class="settings-group-title">缓存</h2>
+          <div class="settings-list">
+            <div class="setting-row">
+              <div>
+                <strong>语音缓存</strong>
+                <span id="tts-cache-size"></span>
+              </div>
+              <button class="secondary-button" id="tts-clear-cache-btn" type="button">清除语音缓存</button>
+            </div>
+          </div>
+
+          <div class="form-actions tts-form-actions">
+            <p class="save-status" role="status" aria-live="polite"></p>
+            <div class="tts-form-actions__buttons">
+              <button class="secondary-button" id="tts-preview-btn" type="button">试听</button>
+              <button class="primary-button" disabled type="submit">保存 TTS 设置</button>
+            </div>
           </div>
         </form>
 
