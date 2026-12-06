@@ -183,10 +183,12 @@ export function ChatPageInspector({
           workspaceRoot={workspaceRoot}
           refreshRevision={refreshRevision}
           onOpenFile={onOpenFile}
+          onChooseWorkspace={onChooseWorkspace}
         /> : <div className="ff-workspace-empty">
           <p>{pendingWorkspaceName
             ? t("workspace.pendingFiles", { name: pendingWorkspaceName })
             : t("fileTree.errNoWorkspace")}</p>
+          {!pendingWorkspaceName && <p>{t("fileTree.noWorkspaceHint")}</p>}
           {onChooseWorkspace && <button type="button" data-workspace-choose="true"
             onClick={onChooseWorkspace}>{t("workspace.chooseFolder")}</button>}
         </div>

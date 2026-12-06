@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Tree } from "antd";
 import type { DataNode, EventDataNode } from "antd/es/tree";
-import { FileText, RefreshCw } from "lucide-react";
+import { FileText, FolderOpen, RefreshCw } from "lucide-react";
 import { createHighlighter, type BundledLanguage, type Highlighter, type ThemedToken } from "shiki";
 import { useTranslation } from "../../../i18n";
 import { uiColorContrast, uiColorTokens } from "../../../../../shared/ui-colors";
@@ -139,12 +139,15 @@ export function FileTreePanel({
   sessionId,
   workspaceRoot,
   onOpenFile,
+  onChooseWorkspace,
   refreshRevision,
 }: {
   sessionId: string;
   /** 工作区根路径，仅用于判断是否已绑定；真正的访问都带 sessionId，由主进程校验。 */
   workspaceRoot?: string;
   onOpenFile: (relPath: string) => void;
+  /** 未绑定工作区时触发「选择工作区 / 打开文件夹」流程。 */
+  onChooseWorkspace?: () => void;
   /** 外部工作区变更时通知；变化后会重新读取目录，以及已展开的子目录。 */
   refreshRevision?: number | string;
 }) {
@@ -247,7 +250,18 @@ export function FileTreePanel({
           {t("fileTree.refresh")}
         </button>
       </div>
-      {stateMessage ? <div className="ff-file-tree__state" role="status">{stateMessage}</div> : (
+      {!workspaceRoot ? (
+        <div className="ff-file-tree__state is-unbound" role="status">
+          <FolderOpen className="ff-file-tree__empty-icon" size={24} strokeWidth={1.6} aria-hidden="true" />
+          <p className="ff-file-tree__empty-title">{t("fileTree.errNoWorkspace")}</p>
+          <p className="ff-file-tree__empty-hint">{t("fileTree.noWorkspaceHint")}</p>
+          {onChooseWorkspace && (
+            <button type="button" className="ff-file-tree__empty-btn" data-workspace-choose="true" onClick={onChooseWorkspace}>
+              {t("workspace.chooseFolder")}
+            </button>
+          )}
+        </div>
+      ) : stateMessage ? <div className="ff-file-tree__state" role="status">{stateMessage}</div> : (
         <Tree.DirectoryTree
           treeData={treeData}
           loadData={loadData}

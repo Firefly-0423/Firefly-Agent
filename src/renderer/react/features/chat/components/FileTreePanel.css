@@ -20,8 +20,43 @@
   justify-content: center;
   align-items: center;
   display: flex;
+  flex-direction: column;
+  gap: 8px;
   flex: 1;
 }
+
+.ff-file-tree__empty-icon {
+  color: var(--ff-text-muted);
+  opacity: 0.75;
+}
+
+.ff-file-tree__empty-title {
+  margin: 0;
+  color: var(--ff-text);
+  font: 600 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+}
+
+.ff-file-tree__empty-hint {
+  margin: 0;
+  max-width: 240px;
+  color: var(--ff-text-muted);
+  font: 400 var(--ff-fs-caption)/1.5 var(--rb-font-sans, sans-serif);
+}
+
+.ff-file-tree__empty-btn {
+  margin-top: 4px;
+  padding: 6px 14px;
+  border: 1px solid var(--ff-accent, var(--ff-palette-6b9982));
+  border-radius: 8px;
+  background: var(--ff-accent, var(--ff-palette-6b9982));
+  color: var(--ff-white, #ffffff);
+  font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.ff-file-tree__empty-btn:hover { opacity: 0.9; }
+.ff-file-tree__empty-btn:focus-visible { outline: 2px solid var(--ff-accent, var(--ff-palette-6b9982)); outline-offset: 2px; }
 
 /* ── 文件树 ── */
 

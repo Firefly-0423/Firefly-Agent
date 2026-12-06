@@ -549,6 +549,7 @@
     "errWriteFailed": "保存失败，草稿仍保留。请检查文件权限后重试。",
     "keepEditing": "继续编辑",
     "loading": "正在读取目录…",
+    "noWorkspaceHint": "绑定本地文件夹后，可在此浏览与预览工作区文件。",
     "previewLinesHint": "文件较大，仅显示前 {{count}} 行",
     "previewLoading": "正在读取文件…",
     "refresh": "刷新文件列表",
