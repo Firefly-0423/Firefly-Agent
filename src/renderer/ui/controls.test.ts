@@ -89,4 +89,24 @@ describe("shared controls", () => {
   ])("migrates %s buttons to the shared ff-btn classes", (_name, file, expectedClass) => {
     expect(read(file)).toContain(expectedClass);
   });
+
+  it("keeps field text WCAG AA (4.5:1) against field background in light and dark themes", () => {
+    const themeCss = read("./theme.css");
+    for (const selector of ['[data-ui-theme="pearl-white"]', '[data-ui-theme="firefly-dark"]']) {
+      const body = block(themeCss, selector);
+      const fg = token(body, "--rb-input-text");
+      const bg = token(body, "--rb-input-bg");
+      expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("styles antd fields and migrated native fields with shared tokens", () => {
+    expect(controls).toContain(".ant-input");
+    expect(controls).toContain(".ant-select:not(.ant-select-customize-input) .ant-select-selector");
+    expect(read("../react/features/chat/components/ScheduledTaskEditor.tsx")).toContain('className="ff-input"');
+    expect(read("../react/features/chat/components/ScheduledTaskEditor.tsx")).toContain('className="ff-textarea"');
+    expect(read("../react/features/chat/components/ScheduledTaskEditor.tsx")).toContain('className="ff-select-native"');
+    expect(read("../react/features/chat/components/PluginModePanel.tsx")).toContain("ff-input ff-input--sm");
+    expect(read("../react/features/chat/components/SidebarGroupsDialog.tsx")).toContain("ff-input ff-input--sm");
+  });
 });

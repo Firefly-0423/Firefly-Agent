@@ -62,6 +62,32 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-ctl-error) 22%, transparent);
 }
 
+/* Shared antd fields in chat: match the self-drawn input surface, border, focus ring, and error state. */
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-select:not(.ant-select-customize-input) .ant-select-selector {
+  border-color: var(--ff-ctl-border);
+  border-radius: var(--ff-ctl-radius);
+  background: var(--ff-ctl-bg);
+  color: var(--ff-ctl-fg);
+  font-size: var(--ff-fs-ui);
+}
+.ant-input::placeholder,
+.ant-input-affix-wrapper input::placeholder {
+  color: var(--ff-ctl-placeholder);
+}
+:is(.ant-input, .ant-input-affix-wrapper, .ant-select:not(.ant-select-disabled) .ant-select-selector):hover {
+  border-color: var(--ff-ctl-border-hover);
+}
+:is(.ant-input:focus, .ant-input:focus-visible, .ant-input-affix-wrapper-focused, .ant-select-focused:not(.ant-select-disabled) .ant-select-selector) {
+  border-color: var(--ff-ctl-focus-border);
+  box-shadow: var(--ff-ctl-focus-ring);
+}
+:is(.ant-input-status-error, .ant-input-affix-wrapper-status-error, .ant-select-status-error .ant-select-selector, .ant-input[aria-invalid="true"]) {
+  border-color: var(--ff-ctl-error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-ctl-error) 22%, transparent);
+}
+
 /* Segmented choice: a quiet track, the chosen option on a raised pill. */
 .ff-segmented {
   display: inline-flex;

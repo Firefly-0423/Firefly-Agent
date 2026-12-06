@@ -275,33 +275,9 @@
   padding: 0;
 }
 
-.scheduled-field input,
-.scheduled-field select,
-.scheduled-field textarea {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 8px 12px;
-  font-size: var(--ff-fs-ui);
-  font-family: inherit;
-  color: var(--ff-text, var(--ff-text));
-  background: var(--ff-bg-page, var(--ff-bg-subtle));
-  border: 1px solid var(--ff-border, var(--ff-border));
-  border-radius: 10px;
-  outline: none;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
 .scheduled-field textarea {
   resize: vertical;
   line-height: 1.5;
-}
-
-.scheduled-field input:focus,
-.scheduled-field select:focus,
-.scheduled-field textarea:focus {
-  border-color: var(--ff-pill-border, var(--ff-success));
-  box-shadow: 0 0 0 3px rgba(var(--ff-accent-rgb), 0.1);
 }
 
 .scheduled-switch-row {

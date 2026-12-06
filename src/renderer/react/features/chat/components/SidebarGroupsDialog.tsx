@@ -148,7 +148,7 @@ export function SidebarGroupsDialog({ open, pending, rows, projectRows, onClose,
       destroyOnHidden onCancel={onClose}>
       <div className="ff-sidebar-groups">
         <form className="ff-sidebar-groups__add" onSubmit={submitAdd}>
-          <input autoFocus aria-label={t("sidebar.sectionName")} placeholder={t("sidebar.sectionName")} maxLength={120}
+          <input className="ff-input ff-input--sm" autoFocus aria-label={t("sidebar.sectionName")} placeholder={t("sidebar.sectionName")} maxLength={120}
             value={name} onChange={event => setName(event.target.value)} />
           <button type="submit" className="ff-btn ff-btn--secondary ff-btn--sm" disabled={pending || !name.trim()}>{t("sidebar.addSection")}</button>
         </form>
@@ -171,7 +171,7 @@ export function SidebarGroupsDialog({ open, pending, rows, projectRows, onClose,
                   <GripVertical size={14} strokeWidth={1.8} />
                 </span>
                 {isEditing ? (
-                  <input className="ff-sidebar-groups__input" aria-label={t("sidebar.renameSection")} autoFocus maxLength={120}
+                  <input className="ff-sidebar-groups__input ff-input ff-input--sm" aria-label={t("sidebar.renameSection")} autoFocus maxLength={120}
                     value={editing.draft}
                     onChange={event => setEditing({ id, draft: event.target.value })}
                     onKeyDown={event => {

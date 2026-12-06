@@ -375,12 +375,6 @@
 }
 
 .plugin-panel__rate-input {
-  background: var(--ff-bg-page);
-  border: 1px solid var(--ff-border);
-  border-radius: 8px;
-  color: var(--ff-text);
-  font-size: var(--ff-fs-ui);
-  padding: 4px 8px;
   width: 78px;
 }
 

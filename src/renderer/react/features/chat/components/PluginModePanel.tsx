@@ -744,7 +744,7 @@ function PluginSettingsDialog({ plugin, state, onClose, t }: {
           <div className="plugin-panel__rate-row">
             <input
               id="plugin-rate-limit-input"
-              className="plugin-panel__rate-input"
+              className="plugin-panel__rate-input ff-input ff-input--sm"
               type="number"
               min={1}
               max={60}
