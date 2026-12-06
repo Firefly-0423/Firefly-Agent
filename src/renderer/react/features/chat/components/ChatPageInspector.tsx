@@ -7,7 +7,7 @@ import { changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FolderTree, LayoutList, SquareTerminal } from "lucide-react";
 import { useTranslation } from "../../../i18n";
-import { FileTreePanel, FilePreviewContent } from "./FileTreePanel";
+import { FileTreePanel, FileTreeUnboundState, FilePreviewContent } from "./FileTreePanel";
 import { requestWorkspaceEditorClose, workspaceEditorKey, useWorkspaceEditorState } from "./WorkspaceTextEditor";
 import { PlanContent, planTabDotClass, planTabLabel, type PlanReviewPhase } from "./PlanReviewPanel";
 import { ReviewDiffContent } from "./ReviewInspector";
@@ -184,14 +184,11 @@ export function ChatPageInspector({
           refreshRevision={refreshRevision}
           onOpenFile={onOpenFile}
           onChooseWorkspace={onChooseWorkspace}
-        /> : <div className="ff-workspace-empty">
-          <p>{pendingWorkspaceName
-            ? t("workspace.pendingFiles", { name: pendingWorkspaceName })
-            : t("fileTree.errNoWorkspace")}</p>
-          {!pendingWorkspaceName && <p>{t("fileTree.noWorkspaceHint")}</p>}
+        /> : pendingWorkspaceName ? <div className="ff-workspace-empty">
+          <p>{t("workspace.pendingFiles", { name: pendingWorkspaceName })}</p>
           {onChooseWorkspace && <button type="button" data-workspace-choose="true"
             onClick={onChooseWorkspace}>{t("workspace.chooseFolder")}</button>}
-        </div>
+        </div> : <FileTreeUnboundState onChooseWorkspace={onChooseWorkspace} />
       ),
     });
   }

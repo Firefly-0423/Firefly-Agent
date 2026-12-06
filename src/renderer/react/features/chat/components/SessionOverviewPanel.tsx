@@ -387,7 +387,12 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
   const reconciled = reconcileOrder(order, activeCards.map(card => card.id));
   const leading = LEADING_CARDS.filter(id => !order.includes(id) && activeCards.some(card => card.id === id));
   const ordered = [...leading, ...reconciled.filter(id => !leading.includes(id))].map(id => activeCards.find(card => card.id === id)!);
-  const commit = (next: string[]) => { setOrder(next); writeOrder(next); };
+  /** `next` orders only the visible cards; folded empty ones keep their saved place so they return there once they have content. */
+  const commit = (next: string[]) => {
+    const queue = [...next];
+    const merged = reconcileOrder(order, cards.map(card => card.id)).map(id => next.includes(id) ? queue.shift()! : id);
+    setOrder(merged); writeOrder(merged);
+  };
   /** Presses on a card's header or grip become a drag past the dead zone; listening on the window keeps it following the pointer anywhere. */
   const beginDrag = (id: string, event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;

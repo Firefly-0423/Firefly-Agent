@@ -71,7 +71,7 @@ function ToolResultBody({ tool }: { tool: ToolRecord }) {
       {detail && <span className="ff-run-row__detail">{detail}</span>}
     </div>
     {raw && <>
-      <button type="button" className="ff-run-row__raw-toggle" aria-expanded={rawOpen} aria-controls={rawId}
+      <button type="button" className="ff-run-row__raw-toggle" aria-expanded={rawOpen} aria-controls={rawOpen ? rawId : undefined}
         onClick={() => setRawOpen(open => !open)}>
         <ChevronRight className="ff-run-row__raw-chevron" size={12} aria-hidden="true" />
         <span>{t("workspace.viewRawOutput")}</span>

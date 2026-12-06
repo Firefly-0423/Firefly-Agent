@@ -135,6 +135,21 @@ function attachChildren(items: TreeItem[], parentKey: string, children: TreeItem
   });
 }
 
+/** Shown when no workspace folder is bound: what the panel is for, and the existing bind action. */
+export function FileTreeUnboundState({ onChooseWorkspace }: { onChooseWorkspace?: () => void }) {
+  const { t } = useTranslation();
+  return <div className="ff-file-tree__state is-unbound" role="status">
+    <FolderOpen className="ff-file-tree__empty-icon" size={24} strokeWidth={1.6} aria-hidden="true" />
+    <p className="ff-file-tree__empty-title">{t("fileTree.errNoWorkspace")}</p>
+    <p className="ff-file-tree__empty-hint">{t("fileTree.noWorkspaceHint")}</p>
+    {onChooseWorkspace && (
+      <button type="button" className="ff-file-tree__empty-btn" data-workspace-choose="true" onClick={onChooseWorkspace}>
+        {t("workspace.chooseFolder")}
+      </button>
+    )}
+  </div>;
+}
+
 export function FileTreePanel({
   sessionId,
   workspaceRoot,
@@ -250,18 +265,7 @@ export function FileTreePanel({
           {t("fileTree.refresh")}
         </button>
       </div>
-      {!workspaceRoot ? (
-        <div className="ff-file-tree__state is-unbound" role="status">
-          <FolderOpen className="ff-file-tree__empty-icon" size={24} strokeWidth={1.6} aria-hidden="true" />
-          <p className="ff-file-tree__empty-title">{t("fileTree.errNoWorkspace")}</p>
-          <p className="ff-file-tree__empty-hint">{t("fileTree.noWorkspaceHint")}</p>
-          {onChooseWorkspace && (
-            <button type="button" className="ff-file-tree__empty-btn" data-workspace-choose="true" onClick={onChooseWorkspace}>
-              {t("workspace.chooseFolder")}
-            </button>
-          )}
-        </div>
-      ) : stateMessage ? <div className="ff-file-tree__state" role="status">{stateMessage}</div> : (
+      {!workspaceRoot ? <FileTreeUnboundState onChooseWorkspace={onChooseWorkspace} /> : stateMessage ? <div className="ff-file-tree__state" role="status">{stateMessage}</div> : (
         <Tree.DirectoryTree
           treeData={treeData}
           loadData={loadData}

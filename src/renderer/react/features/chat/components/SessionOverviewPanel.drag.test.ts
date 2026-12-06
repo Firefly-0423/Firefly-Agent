@@ -137,7 +137,8 @@ it("drags a card down past the others, shows where it lands, and remembers the o
   // The pointer stops over the sixth slot, so the card lands there, at the end of the non-empty cards.
   const moved = ["environment", "connectors", "context", "changes", "outputs", "tasks"];
   expect(order()).toEqual(moved);
-  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!)).toEqual(moved);
+  // The folded usage card keeps its own slot in the saved order.
+  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!)).toEqual([...moved, "usage"]);
   expect(host.querySelector("[data-dragging]")).toBeNull();
 });
 
@@ -147,6 +148,15 @@ it("moves a card with the arrow keys on its grip", () => {
   expect(order()).toEqual(["environment", "connectors", "tasks", "changes", "context", "outputs"]);
   act(() => { grip("tasks").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
   expect(order()).toEqual(["environment", "connectors", "changes", "tasks", "context", "outputs"]);
+});
+
+it("keeps a folded empty card's saved place when the visible cards are reordered", () => {
+  localStorage.setItem("ff.sessionOverview.order", JSON.stringify(["environment", "connectors", "usage", "tasks", "context", "changes", "outputs"]));
+  render(populatedProps());
+  act(() => { grip("changes").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  expect(order()).toEqual(["environment", "connectors", "tasks", "changes", "context", "outputs"]);
+  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!))
+    .toEqual(["environment", "connectors", "usage", "tasks", "changes", "context", "outputs"]);
 });
 
 it("folds a card with the grid animation and keeps its body out of reach while closed", () => {
