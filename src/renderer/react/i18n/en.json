@@ -1573,6 +1573,7 @@
       "error": "Tool failed"
     },
     "toolSummary": "Tool result summary",
+    "viewRawOutput": "View raw output",
     "unmodifiedLines": "{{count}} unmodified lines",
     "versionUnavailable": "Unavailable",
     "writeEvents": "Tool events",

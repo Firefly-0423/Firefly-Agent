@@ -1573,6 +1573,7 @@
       "error": "工具执行失败"
     },
     "toolSummary": "工具返回摘要",
+    "viewRawOutput": "查看原始输出",
     "unmodifiedLines": "{{count}} 行未改动",
     "versionUnavailable": "不可用",
     "writeEvents": "工具事件",
