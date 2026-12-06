@@ -1,7 +1,12 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatSession } from "../../../shared/chat-types";
 import type { TtsPlaybackEvent } from "../../../shared/tts-types";
+import { logger } from "../../base/logging/logger";
 import type { TtsSettings } from "../../platform/settings/tts-settings";
+import { TtsAudioCache } from "../../platform/speech/tts/tts-cache";
 import { TtsEngineError, type TtsEngine, type TtsSynthesisRequest } from "../../platform/speech/tts/tts-engine";
 import { ChatTtsService } from "./chat-tts-service";
 
@@ -295,5 +300,202 @@ describe("ChatTtsService", () => {
       }),
     );
     expect(mosslandSynthesize).not.toHaveBeenCalled();
+  });
+
+  it("replays cached audio on second play with zero engine calls and across restart", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-svc-"));
+    try {
+      const audio = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x01, 0x02]);
+      const synthesize = vi.fn(async () => ({ audio, format: "mp3" as const, mimeType: "audio/mpeg" }));
+
+      const cache1 = new TtsAudioCache({ cacheRoot: tmpRoot });
+      let nextId = 0;
+      const service1 = new ChatTtsService({
+        getSettings: () => makeSettings(),
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => makeSession(),
+        cache: cache1,
+        createPlaybackId: () => `pb-${++nextId}`,
+      });
+
+      const first = await service1.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+      expect(first).toMatchObject({ ok: true, playbackId: "pb-1", audioBytes: new Uint8Array(audio) });
+      expect(synthesize).toHaveBeenCalledTimes(1);
+
+      const second = await service1.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 2 });
+      expect(second).toMatchObject({ ok: true, playbackId: "pb-2", audioBytes: new Uint8Array(audio) });
+      expect(synthesize).toHaveBeenCalledTimes(1);
+
+      // Restart: new TtsAudioCache and ChatTtsService over the same cacheRoot
+      const cache2 = new TtsAudioCache({ cacheRoot: tmpRoot });
+      const synthesizeAfterRestart = vi.fn();
+      const service2 = new ChatTtsService({
+        getSettings: () => makeSettings(),
+        getEngine: () => ({ id: "mossland", synthesize: synthesizeAfterRestart }),
+        getSession: () => makeSession(),
+        cache: cache2,
+        createPlaybackId: () => "pb-restart",
+      });
+
+      const replayed = await service2.playMessage(11, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+      expect(replayed).toMatchObject({ ok: true, playbackId: "pb-restart", audioBytes: new Uint8Array(audio) });
+      expect(synthesizeAfterRestart).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("neither stores to cache nor plays when synthesis is superseded or stopped", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-stale-"));
+    try {
+      let resolveFirst!: (val: { audio: Buffer; format: "mp3"; mimeType: string }) => void;
+      const synthesize = vi.fn().mockImplementationOnce(
+        () => new Promise((resolve) => { resolveFirst = resolve; }),
+      );
+      const cache = new TtsAudioCache({ cacheRoot: tmpRoot });
+      const service = new ChatTtsService({
+        getSettings: () => makeSettings(),
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => makeSession(),
+        cache,
+      });
+
+      const pending = service.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+      await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(1));
+
+      service.stop(10);
+      resolveFirst({ audio: Buffer.from([0x49, 0x44, 0x33, 0x03]), format: "mp3", mimeType: "audio/mpeg" });
+
+      const result = await pending;
+      expect(result).toMatchObject({ ok: false, code: "tts_cancelled" });
+      expect(cache.getStats().entryCount).toBe(0);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("never caches preview() calls (Rule 10)", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-preview-"));
+    try {
+      const synthesize = vi.fn(async () => ({
+        audio: Buffer.from([0x49, 0x44, 0x33, 0x03]),
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+      }));
+      const cache = new TtsAudioCache({ cacheRoot: tmpRoot });
+      const service = new ChatTtsService({
+        getSettings: () => makeSettings(),
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => makeSession(),
+        cache,
+      });
+
+      await expect(service.preview(20, { generation: 1 })).resolves.toMatchObject({ ok: true });
+      await expect(service.preview(20, { generation: 2 })).resolves.toMatchObject({ ok: true });
+      expect(synthesize).toHaveBeenCalledTimes(2);
+      expect(cache.getStats().entryCount).toBe(0);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("logs sanitized warnings without text, key, or voiceId and still plays on cache read/write errors (Rule 11)", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const audio = Buffer.from([0x49, 0x44, 0x33, 0x03]);
+      const synthesize = vi.fn(async () => ({ audio, format: "mp3" as const, mimeType: "audio/mpeg" }));
+      const failingCache = {
+        get: vi.fn(async () => {
+          throw new Error("disk read boom: 正式回答 sk-secret-key voice-1");
+        }),
+        put: vi.fn(async () => {
+          throw new Error("disk write boom: 正式回答 sk-secret-key voice-1");
+        }),
+        protect: vi.fn(),
+        unprotect: vi.fn(),
+      } as unknown as TtsAudioCache;
+
+      const service = new ChatTtsService({
+        getSettings: () => makeSettings(),
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => makeSession(),
+        cache: failingCache,
+        createPlaybackId: () => "pb-fallback",
+      });
+
+      const result = await service.playMessage(10, { sessionId: "sess-1", messageId: "m-formal", generation: 1 });
+      expect(result).toMatchObject({ ok: true, playbackId: "pb-fallback", audioBytes: new Uint8Array(audio) });
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+
+      const serializedLogs = JSON.stringify(warnSpy.mock.calls);
+      expect(serializedLogs).not.toContain("正式回答");
+      expect(serializedLogs).not.toContain("sk-secret-key");
+      expect(serializedLogs).not.toContain("voice-1");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("protects active playback entry from eviction until stopped or preempted", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-protect-"));
+    try {
+      const audioA = Buffer.concat([Buffer.from([0x49, 0x44, 0x33]), Buffer.alloc(60, 0xaa)]);
+      const audioB = Buffer.concat([Buffer.from([0x49, 0x44, 0x33]), Buffer.alloc(60, 0xbb)]);
+      const cache = new TtsAudioCache({ cacheRoot: tmpRoot, maxBytes: 80 });
+      const session = makeSession({
+        messages: [
+          {
+            id: "m-1",
+            role: "model",
+            content: "First message",
+            at: 1,
+            sSettlement: { assistantEntryId: "m-1", originalText: "First message", runId: "r-1", state: "success" },
+          },
+          {
+            id: "m-2",
+            role: "model",
+            content: "Second message",
+            at: 2,
+            sSettlement: { assistantEntryId: "m-2", originalText: "Second message", runId: "r-2", state: "success" },
+          },
+        ],
+      });
+
+      const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({
+        audio: req.text === "First message" ? audioA : audioB,
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+      }));
+
+      const service = new ChatTtsService({
+        getSettings: () => makeSettings(),
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => session,
+        cache,
+      });
+
+      // Play m-1 -> cached and protected while active
+      await expect(service.playMessage(10, { sessionId: "sess-1", messageId: "m-1", generation: 1 })).resolves.toMatchObject({ ok: true });
+      const key1 = {
+        sessionId: "sess-1",
+        messageId: "m-1",
+        text: "First message",
+        engineId: "mossland" as const,
+        model: "moss-tts-1.5-flash",
+        voiceId: "voice-1",
+        format: "mp3" as const,
+        region: "" as const,
+        textConversionVersion: 1,
+      };
+      expect(await cache.get(key1)).not.toBeNull();
+
+      // Preempt m-1 with m-2: m-1 is unprotected during preemption, so m-2 can evict m-1 when exceeding maxBytes
+      await expect(service.playMessage(10, { sessionId: "sess-1", messageId: "m-2", generation: 2 })).resolves.toMatchObject({ ok: true });
+      expect(await cache.get(key1)).toBeNull();
+      expect(cache.getStats().entryCount).toBe(1);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

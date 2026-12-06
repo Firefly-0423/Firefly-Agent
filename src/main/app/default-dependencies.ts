@@ -6,6 +6,7 @@ import type { TtsEngineId } from "../../shared/tts-types";
 import { MinimaxTtsEngine } from "../platform/speech/tts/minimax-tts-engine";
 import { MosslandTtsEngine } from "../platform/speech/tts/mossland-tts-engine";
 import type { TtsEngine } from "../platform/speech/tts/tts-engine";
+import { TtsAudioCache } from "../platform/speech/tts/tts-cache";
 import { ChatTtsService } from "../features/chat/chat-tts-service";
 import { registerChatTtsIpc } from "../features/chat/chat-tts-ipc";
 import { registerTtsSettingsIpc } from "../features/settings/tts-settings-ipc";
@@ -728,6 +729,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         getApiKey: () => loadTtsSettings().minimax.apiKey,
       }),
     };
+    const ttsAudioCache = new TtsAudioCache({ cacheRoot: getStorageContext().cacheRoot });
     const chatTtsService = new ChatTtsService({
       getSettings: loadTtsSettings,
       getEngine: (engineId) => ttsEngines[engineId],
@@ -735,6 +737,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         const session = chatsStore.getSession(sessionId);
         return session ? { ...session, messages: await projectSettledMessages(sessionId, session.messages) } : null;
       },
+      cache: ttsAudioCache,
       notifyEvent: (ownerId, event) => {
         [reactChatWindow, settingsWindow].forEach((win) => {
           if (win && !win.isDestroyed() && win.webContents.id === ownerId) {

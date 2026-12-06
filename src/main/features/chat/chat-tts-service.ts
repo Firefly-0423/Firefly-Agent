@@ -14,8 +14,9 @@ import type {
 } from "../../../shared/tts-types";
 import { logger, LogTag } from "../../base/logging/logger";
 import type { TtsSettings } from "../../platform/settings/tts-settings";
+import type { TtsAudioCache, TtsCacheKeyInput } from "../../platform/speech/tts/tts-cache";
 import { TtsEngineError, type TtsEngine } from "../../platform/speech/tts/tts-engine";
-import { markdownToSpeechText } from "./tts-text";
+import { markdownToSpeechText, TTS_TEXT_CONVERTER_VERSION } from "./tts-text";
 
 export const DEFAULT_TTS_PREVIEW_TEXT = "你好，我是流萤，很高兴见到你。";
 
@@ -24,6 +25,7 @@ interface ActiveSeat {
   playbackId: string;
   generation: number;
   abort: AbortController;
+  protectedDigest?: string;
 }
 
 export interface ChatTtsServiceDeps {
@@ -31,6 +33,7 @@ export interface ChatTtsServiceDeps {
   getEngine: (engineId: TtsEngineId) => TtsEngine;
   /** The session as the user sees it, with formal replies projected from the transcript. */
   getSession: (sessionId: string) => ChatSession | null | Promise<ChatSession | null>;
+  cache?: TtsAudioCache;
   notifyEvent?: (ownerId: number, event: TtsPlaybackEvent) => void;
   createPlaybackId?: () => string;
 }
@@ -91,34 +94,100 @@ export class ChatTtsService {
     if (this.pendingRequest?.ticket !== ticket) {
       return toErrorResult("tts_cancelled", "语音合成已取消", undefined, generation);
     }
-    this.pendingRequest = null;
     if (!session) {
+      this.pendingRequest = null;
       return toErrorResult("tts_message_not_found", "找不到对应的对话记录", undefined, generation);
     }
 
     if (settings.modes[session.mode] === "off") {
+      this.pendingRequest = null;
       return toErrorResult("tts_mode_disabled", "当前模式未开启语音朗读", undefined, generation);
     }
 
     const message = session.messages.find((entry) => entry.id === messageId);
     if (!message || !isFormalAssistantMessage(message)) {
+      this.pendingRequest = null;
       return toErrorResult("tts_message_not_found", "仅支持朗读已完成的正式助手回复", undefined, generation);
     }
 
     const speechText = markdownToSpeechText(message.content);
     if (!speechText) {
+      this.pendingRequest = null;
       return toErrorResult("tts_invalid_input", "该消息没有可朗读的文本内容", undefined, generation);
     }
 
     const engineConfig = settings[settings.engine];
-    return this.synthesizeForSeat(ownerId, generation, {
-      engineId: settings.engine,
+    const region: TtsMinimaxRegion | undefined = settings.engine === "minimax" ? settings.minimax.region : undefined;
+    const keyInput: TtsCacheKeyInput = {
+      sessionId,
+      messageId,
       text: speechText,
-      voiceId: engineConfig.voiceId,
+      engineId: settings.engine,
       model: engineConfig.model,
+      voiceId: engineConfig.voiceId,
       format: engineConfig.format,
-      region: settings.engine === "minimax" ? settings.minimax.region : undefined,
-    });
+      region: region ?? "",
+      textConversionVersion: TTS_TEXT_CONVERTER_VERSION,
+    };
+
+    if (this.deps.cache) {
+      try {
+        const hit = await this.deps.cache.get(keyInput);
+        if (this.pendingRequest?.ticket !== ticket) {
+          return toErrorResult("tts_cancelled", "语音合成已取消", undefined, generation);
+        }
+        if (hit) {
+          this.pendingRequest = null;
+          this.preemptPreviousSeat(ownerId);
+          const playbackId = this.createPlaybackId();
+          const abort = new AbortController();
+          const seat: ActiveSeat = { ownerId, playbackId, generation, abort, protectedDigest: hit.digest };
+          this.activeSeat = seat;
+          this.deps.cache.protect(hit.digest);
+          logger.info(LogTag.Runtime, "tts.cache.hit", {
+            playbackId,
+            engine: settings.engine,
+            format: hit.format,
+            bytes: hit.audio.byteLength,
+          });
+          return {
+            ok: true,
+            playbackId,
+            generation,
+            format: hit.format,
+            mimeType: hit.mimeType,
+            audioBytes: new Uint8Array(hit.audio),
+          };
+        }
+      } catch (error) {
+        if (this.pendingRequest?.ticket !== ticket) {
+          return toErrorResult("tts_cancelled", "语音合成已取消", undefined, generation);
+        }
+        logger.warn(LogTag.Runtime, "tts.cache.read_failed", {
+          engine: settings.engine,
+          error: error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.name) : "unknown",
+        });
+      }
+    }
+
+    if (this.pendingRequest?.ticket !== ticket) {
+      return toErrorResult("tts_cancelled", "语音合成已取消", undefined, generation);
+    }
+    this.pendingRequest = null;
+
+    return this.synthesizeForSeat(
+      ownerId,
+      generation,
+      {
+        engineId: settings.engine,
+        text: speechText,
+        voiceId: engineConfig.voiceId,
+        model: engineConfig.model,
+        format: engineConfig.format,
+        region,
+      },
+      keyInput,
+    );
   }
 
   async preview(ownerId: number, request: unknown): Promise<TtsSynthesizeResponse> {
@@ -156,6 +225,7 @@ export class ChatTtsService {
       return { ok: true };
     }
     this.activeSeat = null;
+    this.releaseSeatProtection(seat);
     seat.abort.abort();
     return { ok: true };
   }
@@ -165,6 +235,7 @@ export class ChatTtsService {
     const seat = this.activeSeat;
     if (!seat || seat.ownerId !== ownerId) return;
     this.activeSeat = null;
+    this.releaseSeatProtection(seat);
     seat.abort.abort();
     this.deps.notifyEvent?.(ownerId, {
       type: "stopped",
@@ -178,6 +249,7 @@ export class ChatTtsService {
     const seat = this.activeSeat;
     if (!seat) return;
     this.activeSeat = null;
+    this.releaseSeatProtection(seat);
     seat.abort.abort();
     this.deps.notifyEvent?.(seat.ownerId, {
       type: "stopped",
@@ -186,10 +258,22 @@ export class ChatTtsService {
     });
   }
 
+  private releaseSeatProtection(seat: ActiveSeat | null): void {
+    if (seat?.protectedDigest && this.deps.cache) {
+      try {
+        this.deps.cache.unprotect(seat.protectedDigest);
+      } catch {
+        // Ignore unprotect errors during teardown/preemption
+      }
+      seat.protectedDigest = undefined;
+    }
+  }
+
   private preemptPreviousSeat(nextOwnerId: number): void {
     const previous = this.activeSeat;
     if (!previous) return;
     this.activeSeat = null;
+    this.releaseSeatProtection(previous);
     previous.abort.abort();
     if (previous.ownerId !== nextOwnerId) {
       this.deps.notifyEvent?.(previous.ownerId, {
@@ -204,6 +288,7 @@ export class ChatTtsService {
     ownerId: number,
     generation: number,
     params: { engineId: TtsEngineId; text: string; voiceId: string; model: string; format: TtsAudioFormat; region?: TtsMinimaxRegion },
+    cacheKeyInput?: TtsCacheKeyInput,
   ): Promise<TtsSynthesizeResponse> {
     this.preemptPreviousSeat(ownerId);
 
@@ -229,6 +314,25 @@ export class ChatTtsService {
         return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
       }
 
+      if (cacheKeyInput && this.deps.cache) {
+        try {
+          const putResult = await this.deps.cache.put(cacheKeyInput, result.audio, result.mimeType);
+          if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+            return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+          }
+          if (putResult.published && this.activeSeat?.playbackId === playbackId) {
+            this.activeSeat.protectedDigest = putResult.digest;
+            this.deps.cache.protect(putResult.digest);
+          }
+        } catch (cacheError) {
+          logger.warn(LogTag.Runtime, "tts.cache.write_failed", {
+            playbackId,
+            engine: engine.id,
+            error: cacheError instanceof Error ? ((cacheError as NodeJS.ErrnoException).code ?? cacheError.name) : "unknown",
+          });
+        }
+      }
+
       logger.info(LogTag.Runtime, "tts.synthesize.ok", {
         playbackId,
         engine: engine.id,
@@ -247,6 +351,7 @@ export class ChatTtsService {
       };
     } catch (error) {
       if (this.activeSeat?.playbackId === playbackId) {
+        this.releaseSeatProtection(this.activeSeat);
         this.activeSeat = null;
       }
 
