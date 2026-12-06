@@ -75,6 +75,12 @@ const V1_VERIFIED_PACKAGES: Record<AllowListedV1AppId, readonly string[]> = {
   explorer: [],
 };
 
+function isUnderWindowsDirectory(executablePath: string): boolean {
+  const systemRoot = path.win32.resolve(process.env.SystemRoot || "C:\Windows").toLowerCase();
+  const dir = path.win32.dirname(path.win32.resolve(executablePath)).toLowerCase();
+  return dir === systemRoot || dir === path.win32.join(systemRoot, "system32");
+}
+
 /**
  * Verifies whether an app belongs to the v1 allow-list (Notepad, Calculator, Explorer)
  * using verified executable/package identity only — never window titles or model output.
@@ -90,7 +96,11 @@ export function verifyAllowListedV1App(app: VerifiedAppIdentity): { ok: true; ap
 
   const exeName = app.executablePath ? path.win32.basename(app.executablePath).toLowerCase() : "";
   const pkg = app.packageFamilyName ?? "";
-  const exeMatch = exeName !== "" && V1_VERIFIED_EXECUTABLES[candidateId].includes(exeName);
+  // A copy named notepad.exe in a user folder is not Notepad: unpackaged apps count only
+  // from the Windows directory itself; packaged ones are matched by package family.
+  const exeMatch = exeName !== ""
+    && V1_VERIFIED_EXECUTABLES[candidateId].includes(exeName)
+    && isUnderWindowsDirectory(app.executablePath ?? "");
   const pkgMatch = pkg !== "" && V1_VERIFIED_PACKAGES[candidateId].includes(pkg);
   if (!exeMatch && !pkgMatch) {
     return { ok: false, reason: "app-identity-unverified" };

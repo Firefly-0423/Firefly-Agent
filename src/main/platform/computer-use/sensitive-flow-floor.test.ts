@@ -74,6 +74,16 @@ describe("captcha and payment hard floor", () => {
       }),
     ).toEqual({ ok: false, reason: "app-identity-unverified" });
 
+    // The right file name outside the Windows directory is a look-alike, not the system app.
+    for (const [appId, lookAlike] of [
+      ["notepad", "C:\\Users\\me\\Downloads\\notepad.exe"],
+      ["notepad", "D:\\Windows\\System32\\notepad.exe"],
+      ["explorer", "C:\\Windows\\Temp\\explorer.exe"],
+    ] as const) {
+      expect(verifyAllowListedV1App({ appId, executablePath: lookAlike, identityVerified: true }), lookAlike)
+        .toEqual({ ok: false, reason: "app-identity-unverified" });
+    }
+
     expect(
       verifyAllowListedV1App({
         appId: "notepad",
