@@ -9,19 +9,26 @@ const rule = (selector: string): string => {
 };
 
 describe("message density", () => {
-  it("leaves 8px above and below each message instead of the library's 16px", () => {
-    expect(rule(".ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message")).toContain("padding-block: 8px;");
+  it("leaves 4px above and below each message while avatars mark each turn", () => {
+    expect(rule(".ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message")).toContain("padding-block: 4px;");
   });
 
   it("keeps the tool timeline rows tight", () => {
-    expect(rule(".ff-tool-executions__chain .ant-thought-chain-item")).toContain("padding-block: 2px;");
+    expect(rule(".ff-tool-executions__chain .ant-thought-chain-node")).toContain("padding-block: 4px;");
     expect(rule(".ff-tool-executions")).toContain("padding: 1px 2px 2px;");
   });
 
-  it("sets file-name chips in the body font one step below the step title, from the type scale", () => {
+  it("sets file names in the same UI font and type-scale size as the step title", () => {
     const chip = rule(".ff-tool-executions__detail");
     expect(chip).toContain("font: 400 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);");
     expect(chip).not.toMatch(/font-family:[^;]*mono|--rb-font-mono|\d+px\s*\//);
-    expect(rule(".ff-tool-executions__chain .ant-thought-chain-item-title")).toContain("font-size: var(--ff-fs-ui);");
+    expect(rule(".ff-tool-executions__chain .ant-thought-chain-node-title")).toContain("font-size: var(--ff-fs-ui);");
+  });
+
+  it("keeps titles and targets on one line and bounds expanded output", () => {
+    expect(rule(".ff-tool-executions__chain .ant-thought-chain-node-header")).toContain("flex-direction: row;");
+    expect(rule(".ff-tool-executions__expanded")).toContain("max-width: min(100%, 56ch);");
+    expect(rule(".ff-tool-executions__counts")).toContain("font-variant-numeric: tabular-nums;");
+    expect(rule(".ff-message-reasoning__preview")).toContain("text-overflow: ellipsis;");
   });
 });
