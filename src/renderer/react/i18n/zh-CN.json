@@ -549,6 +549,7 @@
     "errWriteFailed": "保存失败，草稿仍保留。请检查文件权限后重试。",
     "keepEditing": "继续编辑",
     "loading": "正在读取目录…",
+    "noWorkspaceHint": "绑定本地文件夹后，可在此浏览与预览工作区文件。",
     "previewLinesHint": "文件较大，仅显示前 {{count}} 行",
     "previewLoading": "正在读取文件…",
     "refresh": "刷新文件列表",
@@ -1140,6 +1141,7 @@
     "contextFree": "剩余空间",
     "contextUsed": "已用 {{percent}}%",
     "contextUsedUnknown": "已用",
+    "emptyGroup": "暂无内容",
     "environment": "环境",
     "environmentLocal": "本机 · 聊天",
     "environmentNoProject": "未选择项目",
@@ -1573,6 +1575,7 @@
       "error": "工具执行失败"
     },
     "toolSummary": "工具返回摘要",
+    "viewRawOutput": "查看原始输出",
     "unmodifiedLines": "{{count}} 行未改动",
     "versionUnavailable": "不可用",
     "writeEvents": "工具事件",

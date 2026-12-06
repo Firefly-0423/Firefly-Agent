@@ -279,12 +279,14 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
   const environmentSummary = !environment ? undefined
     : environment.temporary ? t("sessionOverview.environmentTemporary")
     : environment.workspaceName ?? t(environment.mode === "chat" ? "sessionOverview.environmentLocal" : "sessionOverview.environmentNoProject");
-  const cards: Array<{ id: string; title: string; summary?: ReactNode; body?: ReactNode; onActivate?: () => void }> = [
+  const hasUsage = Boolean(usageData.summary || usageData.session);
+  const cards: Array<{ id: string; title: string; empty?: boolean; summary?: ReactNode; body?: ReactNode; onActivate?: () => void }> = [
     { id: "environment", title: t("sessionOverview.environment"), summary: environmentSummary, onActivate: onOpenEnvironment },
     { id: "connectors", title: t("sessionOverview.connectors"), summary: t("sessionOverview.connectorsManage"), onActivate: onOpenConnectors },
     {
       id: "tasks",
       title: t("sessionOverview.tasks"),
+      empty: !hasTasks,
       summary: hasTasks ? t("sessionOverview.tasksRunning", { count: tasks.running.length }) : undefined,
       body: (
         <>
@@ -315,12 +317,14 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
     {
       id: "context",
       title: t("sessionOverview.context"),
+      empty: !context,
       summary: context?.usedPercent !== undefined ? `${context.usedPercent}%` : undefined,
       body: context ? <ContextCardBody overview={context} /> : <p className="ff-overview-card__empty">{t("sessionOverview.contextEmpty")}</p>,
     },
     {
       id: "changes",
       title: t("sessionOverview.changes"),
+      empty: changes.files.length === 0,
       summary: changes.files.length > 0 ? (
         <>
           <span className="ff-overview-diffstat is-add">+{changes.insertions}</span>{" "}
@@ -349,6 +353,7 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
     {
       id: "outputs",
       title: t("sessionOverview.outputs"),
+      empty: produced.length === 0,
       summary: produced.length > 0 ? String(produced.length) : undefined,
       body: produced.length === 0
         ? <p className="ff-overview-card__empty">{t("sessionOverview.outputsEmpty")}</p>
@@ -372,14 +377,22 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
     {
       id: "usage",
       title: t("sessionOverview.usage"),
+      empty: !hasUsage,
       summary: usageCardSummary(usageData),
       body: <UsageCardBody data={usageData} />,
     },
   ];
-  const reconciled = reconcileOrder(order, cards.map(card => card.id));
-  const leading = LEADING_CARDS.filter(id => !order.includes(id));
-  const ordered = [...leading, ...reconciled.filter(id => !leading.includes(id))].map(id => cards.find(card => card.id === id)!);
-  const commit = (next: string[]) => { setOrder(next); writeOrder(next); };
+  const activeCards = cards.filter(card => !card.empty);
+  const emptyCards = cards.filter(card => card.empty);
+  const reconciled = reconcileOrder(order, activeCards.map(card => card.id));
+  const leading = LEADING_CARDS.filter(id => !order.includes(id) && activeCards.some(card => card.id === id));
+  const ordered = [...leading, ...reconciled.filter(id => !leading.includes(id))].map(id => activeCards.find(card => card.id === id)!);
+  /** `next` orders only the visible cards; folded empty ones keep their saved place so they return there once they have content. */
+  const commit = (next: string[]) => {
+    const queue = [...next];
+    const merged = reconcileOrder(order, cards.map(card => card.id)).map(id => next.includes(id) ? queue.shift()! : id);
+    setOrder(merged); writeOrder(merged);
+  };
   /** Presses on a card's header or grip become a drag past the dead zone; listening on the window keeps it following the pointer anywhere. */
   const beginDrag = (id: string, event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
@@ -406,7 +419,7 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
       if (state.active) {
         justDraggedRef.current = id;
         setTimeout(() => { if (justDraggedRef.current === id) justDraggedRef.current = null; }, 0);
-        setSettling(true);
+        if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) setSettling(true);
         commit(moveId(slots.map(slot => slot.id), id, state.target));
       }
       setDrag(null);
@@ -450,6 +463,12 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
           {card.body}
         </OverviewCard>
       ))}
+      {emptyCards.length > 0 && (
+        <div className="ff-overview-empty-group" data-overview-empty-group="">
+          <span className="ff-overview-empty-group__label">{t("sessionOverview.emptyGroup")}</span>
+          <span className="ff-overview-empty-group__items">{emptyCards.map(card => card.title).join(" · ")}</span>
+        </div>
+      )}
     </div>
   );
 }

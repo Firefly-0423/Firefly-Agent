@@ -549,6 +549,7 @@
     "errWriteFailed": "Save failed. Your draft is preserved; check file permissions and try again.",
     "keepEditing": "Keep editing",
     "loading": "Reading directory…",
+    "noWorkspaceHint": "Bind a local folder to browse and preview workspace files here.",
     "previewLinesHint": "Large file, showing first {{count}} lines",
     "previewLoading": "Reading file…",
     "refresh": "Refresh files",
@@ -1140,6 +1141,7 @@
     "contextFree": "Free space",
     "contextUsed": "{{percent}}% used",
     "contextUsedUnknown": "Used",
+    "emptyGroup": "Nothing yet",
     "environment": "Environment",
     "environmentLocal": "This computer · Chat",
     "environmentNoProject": "No project chosen",
@@ -1573,6 +1575,7 @@
       "error": "Tool failed"
     },
     "toolSummary": "Tool result summary",
+    "viewRawOutput": "View raw output",
     "unmodifiedLines": "{{count}} unmodified lines",
     "versionUnavailable": "Unavailable",
     "writeEvents": "Tool events",

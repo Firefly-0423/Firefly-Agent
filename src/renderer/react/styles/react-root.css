@@ -287,11 +287,20 @@ body {
 
 .ff-page-toggle {
   position: absolute;
-  top: 9px;
-  left: 10px;
+  top: 0;
+  left: 0;
+  height: var(--ff-app-titlebar-height);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 0 8px 0 12px;
+  box-sizing: border-box;
+}
+
+.ff-page-toggle__mode {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
 }
 
 /* Caption buttons sit flush in the window's top-right corner, as on a native Windows title bar. */
@@ -299,11 +308,12 @@ body {
   position: absolute;
   top: 0;
   right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-/* 用户头像与设置按钮已移入 .ff-page-sidebar-bottom */
-
-/* 侧边栏父容器：宽度固定、内部纵向 flex，主区占剩余空间，随窗口缩放 */
+/* 侧边栏父容器：与外框同色的单一左栏，内部纵向 flex，主区占剩余空间，随窗口缩放 */
 .ff-page-sidebar {
   display: flex;
   flex-direction: column;
@@ -313,14 +323,12 @@ body {
   transition: opacity 0.2s ease;
 }
 
-/* The list reads as its own panel: a hairline on its left edge, curving at both ends, separates it from the activity rail
-   (and the workspace card's own edge closes it on the right) so the rail, the list and the conversation are three layers. */
 .ff-page-sidebar:not(.is-floating) {
   box-sizing: border-box;
-  border-left: 1px solid var(--ff-layer-line);
-  border-radius: 12px 0 0 12px;
-  background: var(--ff-layer-side);
-  padding-left: 8px;
+  border-left: 0;
+  border-radius: 0;
+  background: var(--ff-layer-frame);
+  padding-left: 0;
 }
 
 /* Folding: the docked sidebar slides out of the row (a negative margin as wide as itself) and fades before it turns
@@ -332,9 +340,9 @@ body {
   position: absolute;
   top: var(--ff-app-titlebar-height);
   bottom: 8px;
-  left: calc(var(--ff-workspace-gutter) + 48px);
+  left: var(--ff-workspace-gutter);
   z-index: 40;
-  padding: 8px;
+  padding: 8px 0 0;
   box-sizing: border-box;
   border: 1px solid var(--ff-border);
   border-radius: 12px;
@@ -465,28 +473,27 @@ body {
   background: var(--ff-accent);
 }
 
-/* "新对话" is a plain row like Codex's "新聊天": no fill until hovered, its icon and text lined up with the conversations. */
+/* "新建" action row: matches .ff-sidebar-nav__row height, radius, and padding. */
 .ff-page-newtask {
   display: flex;
   align-items: center;
-  margin-top: 2px;
-  padding: 0 2px;
+  padding: 0;
   flex-shrink: 0;
 }
 .ff-page-newtask > .ff-side-action {
   flex: 1 1 auto;
   min-width: 0;
   height: 32px;
-  gap: 8px;
+  gap: 10px;
   padding: 0 10px;
   border-radius: 8px;
   background: transparent;
-  color: var(--ff-text);
-  transition: background-color 150ms ease;
+  color: var(--ff-text-secondary, var(--ff-text));
+  transition: background-color 140ms ease, color 140ms ease;
 }
-.ff-page-newtask > .ff-side-action:hover { background: var(--ff-bg-hover); }
-.ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; }
-.ff-page-newtask .ff-side-action-label { font: 400 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif); }
+.ff-page-newtask > .ff-side-action:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-page-newtask .ff-side-action-icon { width: 18px; height: 18px; }
+.ff-page-newtask .ff-side-action-label { font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif); }
 /* Temporary chat: a quiet icon button at the right end of the "新对话" row. */
 .ff-page-newtask__temporary {
   display: grid; flex: none; width: 28px; height: 28px; margin-left: 2px; place-items: center; padding: 0;
@@ -671,13 +678,9 @@ body {
   50% { transform: translateY(-8px); }
 }
 
-/* Portrait next to the sidebar toggle, with the model connection dot. */
-.ff-page-role { position: relative; width: 30px; height: 30px; }
-.ff-page-role-avatar { display: block; width: 30px; height: 30px; border-radius: 50%; object-fit: cover; }
+/* Model connection status indicator in the title bar. */
+.ff-page-role { position: relative; display: grid; place-items: center; width: 28px; height: 28px; app-region: no-drag; }
 .ff-model-connection {
-  position: absolute;
-  right: -6px;
-  bottom: -6px;
   display: grid;
   place-items: center;
   width: 24px;
@@ -698,8 +701,7 @@ body {
 .ff-model-connection[data-state="connected"] .ff-model-connection__dot,
 .ff-model-connection[data-state="configured"] .ff-model-connection__dot { background: var(--ff-status-connected); }
 .ff-model-connection[data-state="failed"] .ff-model-connection__dot { background: var(--ff-danger); }
-/* The 24px hit area is almost empty: the visible part is the 14px status dot on the portrait's corner. Drawing the ring on the whole button
-   put a large circle off-centre over the portrait, so the ring goes on the dot instead. */
+/* The 24px hit area is almost empty: the visible part is the 10px status dot. Drawing the ring on the dot itself keeps focus clear. */
 .ff-page-role .ff-model-connection:focus-visible { outline: none; }
 .ff-page-role .ff-model-connection:focus-visible .ff-model-connection__dot { outline: var(--ff-focus-ring); outline-offset: 1px; }
 .ff-model-connection__text {
@@ -711,9 +713,8 @@ body {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* Hover strip that unfolds the hidden sidebar. */
-/* The activity rail stays put, so the strip that unfolds the hidden sidebar runs along the rail's right edge. */
-.ff-page-edge { position: absolute; top: var(--ff-app-titlebar-height); bottom: 0; left: calc(var(--ff-workspace-gutter) + 48px); z-index: 39; width: 10px; app-region: no-drag; }
+/* Hover strip that unfolds the hidden sidebar along the window's left edge. */
+.ff-page-edge { position: absolute; top: var(--ff-app-titlebar-height); bottom: 0; left: var(--ff-workspace-gutter); z-index: 39; width: 10px; app-region: no-drag; }
 .ff-page button:focus-visible {
   outline: 2px solid var(--ff-accent);
   outline-offset: 2px;
@@ -728,18 +729,18 @@ body {
 .ff-dock-separator:focus-visible::after { background: var(--ff-accent); }
 
 @media (max-width: 900px) {
-  /* The narrow overlay opens right of the activity rail, never over it: the rail holds the only panel entries. */
+  /* The narrow overlay opens from the left gutter below the title bar. */
   .ff-page-sidebar {
     position: absolute;
     top: var(--ff-app-titlebar-height);
     bottom: 8px;
-    left: calc(var(--ff-workspace-gutter) + 48px);
+    left: var(--ff-workspace-gutter);
     z-index: 40;
     box-sizing: border-box;
-    padding: 8px;
+    padding: 8px 0 0;
     border: 1px solid var(--ff-border);
     border-radius: 12px;
-    background: var(--ff-bg-page);
+    background: var(--ff-layer-frame);
     box-shadow: var(--ff-shadow-control-hover);
     app-region: no-drag;
   }
@@ -763,12 +764,11 @@ body {
 /* Same scale as the run results below it: 13px text, a compact button, and the panel's 16px side padding. */
 .ff-workspace-empty { padding: 12px 16px 4px; color: var(--ff-text-muted); font: 400 var(--ff-fs-ui)/1.6 var(--rb-font-sans, sans-serif); }
 .ff-workspace-empty p { margin: 0 0 8px; }
-.ff-workspace-empty button { padding: 5px 10px; border: 1px solid var(--ff-border); border-radius: 8px; background: var(--ff-surface); color: var(--ff-text); cursor: pointer; font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif); }
 :root[data-ui-colors] .ff-compressing-context,
 :root[data-ui-colors] .ff-workspace-empty button {
   background: var(--ff-bg-workspace);
 }
-.ant-popover-inner, .ant-dropdown-menu, .ant-modal-content, .ant-sender, .ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-tooltip-inner { border-radius: 12px !important; }
+.ant-modal-content, .ant-sender, .ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-tooltip-inner { border-radius: 12px !important; }
 @media (max-width: 900px) { .ff-sidebar-resizer { display: none; } }
 
 .ff-right-inspector .ff-code-git--docked:not(.ff-code-git--collapsed) .ff-code-git__body { max-height: none; }
@@ -782,22 +782,27 @@ body {
 .ant-popover .ant-popover-inner,
 .ant-dropdown .ant-dropdown-menu,
 .ant-select-dropdown {
-  padding: 6px;
-  border: 1px solid rgba(var(--ff-accent-rgb), 0.08);
-  border-radius: 16px;
-  background: var(--ff-popover, var(--ff-palette-f1f2f6));
-  box-shadow: 0 10px 34px var(--ff-palette-3d3e55-14), 0 1px 3px var(--ff-palette-3d3e55-6);
+  padding: var(--ff-menu-pad, 6px);
+  border: 1px solid var(--ff-menu-border, var(--ff-border));
+  border-radius: var(--ff-menu-radius, 14px);
+  background: var(--ff-menu-bg, var(--ff-popover));
+  box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
 }
 .ant-dropdown .ant-dropdown-menu-item,
+.ant-dropdown .ant-dropdown-menu-submenu-title,
 .ant-select-dropdown .ant-select-item {
-  min-height: 34px;
-  border-radius: 10px;
+  min-height: var(--ff-menu-item-h, 32px);
+  border-radius: var(--ff-menu-item-radius, 8px);
   color: var(--ff-text-secondary, var(--ff-text));
   font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
 }
 .ant-dropdown .ant-dropdown-menu-item:hover,
+.ant-dropdown .ant-dropdown-menu-submenu-title:hover,
 .ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
 .ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) { background: var(--ff-bg-active); color: var(--ff-text); font-weight: 600; }
+.ant-dropdown .ant-dropdown-menu-item-divider { margin: 4px 6px; background: var(--ff-menu-border, var(--ff-border)); }
+.ant-dropdown .ant-dropdown-menu-item-danger { color: var(--ff-ctl-error, var(--ff-danger)); }
+.ant-dropdown .ant-dropdown-menu-item-danger:hover { background: color-mix(in srgb, var(--ff-ctl-error, var(--ff-danger)) 12%, transparent); color: var(--ff-ctl-error, var(--ff-danger)); }
 
 .ff-page button:focus-visible { outline: var(--ff-focus-ring); outline-offset: 1px; }
 

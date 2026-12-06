@@ -10,7 +10,7 @@ const output: WorkspaceRunOutput = { id: "results:s:r", sessionId: "s", runId: "
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
 beforeEach(() => { globalThis.IS_REACT_ACT_ENVIRONMENT = true; host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
-it("keeps raw JSON out of collapsed tool summaries and shows the original bytes when expanded", () => {
+it("keeps raw JSON out of tool summaries by default and reveals raw output only after opening the disclosure", () => {
   const raw = '{"entries":["private-file.md"]}';
   act(() => root.render(React.createElement(WorkspaceRunResults, { output: { ...output, files: [], tools: [
     { id: "list", name: "list_dir", status: "success", result: raw },
@@ -19,10 +19,20 @@ it("keeps raw JSON out of collapsed tool summaries and shows the original bytes 
   expect([...host.querySelectorAll('.ff-run-row__preview')].map(node => node.textContent)).toEqual([
     "workspace.resultSummary.listed", "workspace.resultSummary.completed",
   ]);
+  expect(host.textContent).not.toContain(raw);
   const row = host.querySelector('.ff-run-row--tool')!;
   expect(row.querySelector('.ff-run-row__body')!.hasAttribute('inert')).toBe(true);
   act(() => row.querySelector<HTMLButtonElement>('.ff-run-row__head')!.click());
   expect(row.querySelector('.ff-run-row__body')!.hasAttribute('inert')).toBe(false);
+  expect(row.querySelector('.ff-run-row__summary-label')!.textContent).toBe("workspace.resultSummary.listed");
+  expect(row.querySelector('.ff-run-row__detail')!.textContent).toBe("private-file.md");
+  expect(row.querySelector('pre')).toBeNull();
+  expect(row.textContent).not.toContain(raw);
+  const rawToggle = row.querySelector<HTMLButtonElement>('.ff-run-row__raw-toggle')!;
+  expect(rawToggle.getAttribute('aria-expanded')).toBe("false");
+  expect(rawToggle.textContent).toContain("workspace.viewRawOutput");
+  act(() => rawToggle.click());
+  expect(rawToggle.getAttribute('aria-expanded')).toBe("true");
   expect(row.querySelector('pre')!.textContent).toBe(raw);
 });
 it("opens exact evidence files and diffs while displaying actual full child output", () => {
@@ -176,10 +186,12 @@ it("shows each call as one bar that opens onto the full return, all folded at fi
   expect(rows.some(isOpen)).toBe(false);
   const failed = rows.find(row => row.querySelector('.ff-run-row__head [data-tool-status="error"]'))!;
   expect(failed.querySelector(".ff-run-row__preview")!.textContent!.length).toBeLessThanOrEqual(91);
-  expect(failed.querySelector("pre")!.textContent).toBe("x".repeat(300));
+  expect(failed.querySelector("pre")).toBeNull();
   act(() => head(failed).click());
   expect(isOpen(failed)).toBe(true);
   expect(head(failed).getAttribute("aria-expanded")).toBe("true");
+  act(() => failed.querySelector<HTMLButtonElement>(".ff-run-row__raw-toggle")!.click());
+  expect(failed.querySelector("pre")!.textContent).toBe("x".repeat(300));
   act(() => head(failed).click());
   expect(isOpen(failed)).toBe(false);
 });

@@ -12,3 +12,15 @@ it("handles unavailable storage and rejected bridge requests", async () => { vi.
 it("cross-fades only subsequent real changes", async () => { const transition = vi.fn((update: () => void) => update()); Object.assign(document, { startViewTransition: transition }); await import("./theme"); await settle(); expect(transition).not.toHaveBeenCalled(); const changed = theme.onChanged.mock.calls[0][0]; changed("firefly-dark"); changed("firefly-dark"); expect(transition).toHaveBeenCalledOnce(); expect(document.documentElement.dataset.uiTheme).toBe("firefly-dark"); });
 it("honors reduced motion", async () => { vi.stubGlobal("matchMedia", () => ({ matches: true })); const transition = vi.fn(); Object.assign(document, { startViewTransition: transition }); await import("./theme"); theme.onChanged.mock.calls[0][0]("firefly-dark"); expect(transition).not.toHaveBeenCalled(); expect(document.documentElement.dataset.uiTheme).toBe("firefly-dark"); });
 it.each([["font.ttf", "truetype"], ["font.OTF", "opentype"]])("loads and replaces custom %s fonts then removes custom styles on reset", async (fileName, format) => { font.get.mockResolvedValue({ kind: "custom", fileName, displayName: "Font" }); await import("./theme"); await settle(); expect(document.documentElement.dataset.uiFont).toBe("custom"); expect(document.getElementById("firefly-custom-font")?.textContent).toContain(`local-font://${fileName}`); expect(document.getElementById("firefly-custom-font")?.textContent).toContain(`format("${format}")`); const changed = font.onChanged.mock.calls[0][0]; changed({ kind: "custom", fileName: "other.ttf", displayName: "Other" }); expect(document.querySelectorAll("#firefly-custom-font")).toHaveLength(1); changed({ kind: "custom", fileName: "../bad.ttf", displayName: "bad" }); expect(document.getElementById("firefly-custom-font")).toBeNull(); expect(document.documentElement.dataset.uiFont).toBe("source-han"); expect(document.documentElement.style.getPropertyValue("--rb-font-sans")).toMatch(/^"Noto Sans SC Variable", "Noto Sans SC"/); });
+it("keeps data-ui-theme-pending until fireflyTheme.get resolves, and falls back after timeout if it hangs", async () => {
+  vi.useFakeTimers();
+  document.documentElement.setAttribute("data-ui-theme-pending", "");
+  theme.get.mockReturnValue(new Promise(() => {}));
+  await import("./theme");
+  expect(document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(true);
+  expect(document.documentElement.dataset.uiTheme).toBeUndefined();
+  vi.advanceTimersByTime(250);
+  expect(document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(false);
+  expect(document.documentElement.dataset.uiTheme).toBe("pearl-white");
+  vi.useRealTimers();
+});

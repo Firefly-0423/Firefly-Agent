@@ -177,25 +177,28 @@
 #api-form .provider-tabs {
   display: inline-flex;
   align-self: flex-start;
-  align-items: center;
+  align-items: stretch;
+  box-sizing: border-box;
   gap: 2px;
+  height: var(--ff-ctl-h-lg, 36px);
   padding: 3px;
-  border-radius: var(--api-inset-radius);
-  background: color-mix(in srgb, rgb(var(--rb-accent-rgb)) 8%, transparent);
+  border-radius: var(--ff-ctl-radius, 10px);
+  background: var(--st-track, color-mix(in srgb, rgb(var(--rb-accent-rgb)) 8%, transparent));
 }
 #api-form .provider-tabs[hidden] { display: none; }
 #api-form .provider-tabs > button {
-  padding: 7px 14px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--ff-ctl-radius-sm, 8px);
   background: transparent;
   color: var(--rb-text-muted);
-  font: inherit;
-  font-size: var(--ff-fs-ui);
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-#api-form .provider-tabs > button[aria-selected="true"] { background: color-mix(in srgb, rgb(var(--rb-accent-rgb)) 16%, transparent); color: var(--rb-text-strong); font-weight: 600; }
-#api-form .provider-tabs > button:focus-visible { outline: 2px solid rgb(var(--rb-accent-rgb)); outline-offset: 1px; }
+#api-form .provider-tabs > button:hover:not(:disabled):not([aria-selected="true"]) { color: var(--rb-text-strong); }
+#api-form .provider-tabs > button[aria-selected="true"] { background: var(--rb-card-bg); color: var(--rb-text-strong); box-shadow: 0 0 0 1px var(--rb-border-soft); font-weight: 600; }
+#api-form .provider-tabs > button:focus-visible { outline: 2px solid var(--ff-ctl-focus-border, rgb(var(--rb-accent-rgb))); outline-offset: 1px; }
 
 #api-form .preset-row { margin: 0; }
 #api-form .preset-row[hidden] { display: none; }

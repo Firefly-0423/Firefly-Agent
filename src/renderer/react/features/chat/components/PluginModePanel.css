@@ -90,34 +90,10 @@
   padding-left: 54px;
 }
 
-.plugin-panel__heading-icon {
-  grid-row: span 3;
-  height: 38px;
-  object-fit: contain;
-  width: 38px;
-}
-
 .plugin-panel__market-icon {
   height: 20px;
   object-fit: contain;
   width: 20px;
-}
-
-.plugin-panel__title {
-  color: var(--ff-text);
-  font-size: var(--ff-fs-display);
-  font-weight: 600;
-  margin: 0;
-}
-
-.plugin-panel__subtitle {
-  color: var(--ff-text-muted);
-  font-size: var(--ff-fs-caption);
-  margin: 6px 0 0;
-}
-
-.plugin-panel__registry {
-  margin-top: 4px;
 }
 
 .plugin-panel__registry-link {
@@ -271,39 +247,7 @@
 }
 
 .plugin-card-ui__button {
-  background: var(--ff-bg-workspace, var(--ff-surface));
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
-  color: var(--ff-text-muted);
-  cursor: pointer;
-  font-size: var(--ff-fs-caption);
-  font-weight: 500;
   min-width: 52px;
-  padding: 5px 10px;
-  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-}
-
-.plugin-card-ui__button:hover:not(:disabled) {
-  background: var(--ff-bg-active, var(--ff-bg-hover));
-  border-color: var(--ff-bg-active, var(--ff-border));
-  color: var(--ff-accent);
-}
-
-.plugin-card-ui__button.is-enabled {
-  background: var(--ff-accent);
-  border-color: var(--ff-accent);
-  color: var(--ff-on-accent, var(--ff-surface));
-}
-
-.plugin-card-ui__button.is-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ff-danger) 10%, transparent);
-  border-color: color-mix(in srgb, var(--ff-danger) 20%, transparent);
-  color: var(--ff-del-fg, var(--ff-danger));
-}
-
-.plugin-card-ui__button:disabled {
-  cursor: not-allowed;
-  opacity: 0.42;
 }
 
 .plugin-card-ui__compatibility {
@@ -431,12 +375,6 @@
 }
 
 .plugin-panel__rate-input {
-  background: var(--ff-bg-page);
-  border: 1px solid var(--ff-border);
-  border-radius: 8px;
-  color: var(--ff-text);
-  font-size: var(--ff-fs-ui);
-  padding: 4px 8px;
   width: 78px;
 }
 
@@ -451,4 +389,11 @@
   .plugin-panel__grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* The import formats / catalog note that used to sit in the header, now one quiet line under it. */
+.plugin-panel__hint {
+  margin: 0;
+  color: var(--ff-text-muted);
+  font-size: var(--ff-fs-caption);
 }

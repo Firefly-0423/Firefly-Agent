@@ -48,19 +48,20 @@
   app-region: no-drag;
 }
 
-.ff-conversation-list { margin: 0; padding: 0 2px 8px; }
+.ff-conversation-list { margin: 0; padding: 0 8px 8px; }
 
 /* Rows: one line, no icon, a quiet fill on hover and a slightly stronger one when selected. */
 .ff-conversation-list .ant-conversations-item {
   display: flex;
-  height: 30px;
+  height: var(--ff-nav-item-height);
   min-height: 0;
   align-items: center;
+  gap: var(--ff-nav-item-gap);
   margin-block: 1px;
-  padding: 0 10px;
-  border-radius: 8px;
+  padding: 0 var(--ff-nav-item-pad-x);
+  border-radius: var(--ff-nav-item-radius);
   color: var(--ff-text-secondary);
-  font: 400 var(--ff-fs-ui)/1.35 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-nav-item-font-size)/1.35 var(--rb-font-sans, sans-serif);
   transition: background-color 120ms ease, color 120ms ease;
 }
 .ff-conversation-list .ant-conversations-item:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
@@ -73,10 +74,10 @@
   height: auto;
   min-height: 0;
   margin-block: 2px 1px;
-  padding: 6px 10px;
-  border-radius: 10px;
+  padding: 6px var(--ff-nav-item-pad-x);
+  border-radius: var(--ff-nav-item-radius);
   color: var(--ff-text-secondary);
-  font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-nav-item-font-size)/1.3 var(--rb-font-sans, sans-serif);
   cursor: pointer;
   align-items: center;
   justify-content: space-between;
@@ -99,20 +100,20 @@
 .ff-conversation-list .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: 33px; }
 .ff-conversation-list--flat .ant-conversations-group-title { display: none; }
 .ff-conversation-list--flat .ant-conversations-group-collapsible-list { padding-block-start: 0; }
-.ff-conversation-list--flat .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: 10px; }
+.ff-conversation-list--flat .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: var(--ff-nav-item-pad-x); }
 
 .ff-conversation-project {
   display: flex;
   width: 100%;
   min-width: 0;
   align-items: center;
-  gap: 8px;
-  font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
+  gap: var(--ff-nav-item-gap);
+  font: 500 var(--ff-nav-item-font-size)/1.3 var(--rb-font-sans, sans-serif);
 }
 .ff-conversation-project svg {
   flex: none;
-  height: 15px;
-  width: 15px;
+  height: var(--ff-nav-item-icon-size);
+  width: var(--ff-nav-item-icon-size);
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
@@ -198,20 +199,21 @@
 /* Right-click menu. */
 .ff-session-context-menu {
   min-width: 140px;
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
-  background: var(--ff-surface);
-  box-shadow: var(--ff-shadow-popover);
+  padding: var(--ff-menu-pad, 6px);
+  border: 1px solid var(--ff-menu-border, var(--ff-border));
+  border-radius: var(--ff-menu-radius, 14px);
+  background: var(--ff-menu-bg, var(--ff-popover));
+  box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
 }
-.ff-session-context-menu .ant-menu { border-inline-end: none; border-radius: 12px; background: transparent; color: var(--ff-text); }
+.ff-session-context-menu .ant-menu { border-inline-end: none; border-radius: var(--ff-menu-radius, 14px); background: transparent; color: var(--ff-text); }
 .ff-session-context-menu .ant-menu-item,
 .ff-session-context-menu .ant-menu-submenu-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: var(--ff-menu-item-h, 32px);
   margin: 0;
-  border-radius: 8px;
+  border-radius: var(--ff-menu-item-radius, 8px);
   color: var(--ff-text);
   font: 400 var(--ff-fs-ui)/32px var(--rb-font-sans, sans-serif);
 }
@@ -271,7 +273,7 @@
 /* ===== Tiers: 置顶 ›  项目 ›  (sections) ›  最近 › =====
    Each tier is a quiet caption with its chevron after the word; the chevron turns a quarter when the tier is open. The
    arrangement button rides on the first caption and shows on hover. Project folders sit under their tier. */
-.ff-tier__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 10px; padding-right: 6px; }
+.ff-tier__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 10px; padding: 0 8px; }
 .ff-tier:first-child > .ff-tier__head { margin-top: 4px; }
 .ff-tier__toggle {
   display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent;

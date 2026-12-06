@@ -67,4 +67,83 @@ describe("shared controls", () => {
   ])("gives inputs a %s state", (_state, pattern) => {
     expect(controls).toMatch(pattern);
   });
+
+  it("defines shared button sizes, variants, and states in controls.css", () => {
+    expect(controls).toMatch(/\.ff-btn\s*\{[^}]*min-height:\s*var\(--ff-ctl-h-md\);[^}]*border-radius:\s*var\(--ff-ctl-radius\)/);
+    expect(controls).toMatch(/\.ff-btn--sm\s*\{[^}]*min-height:\s*var\(--ff-ctl-h-sm\)/);
+    expect(controls).toMatch(/\.ff-btn--lg\s*\{[^}]*min-height:\s*var\(--ff-ctl-h-lg\)/);
+    for (const variant of [".ff-btn--primary", ".ff-btn--ghost", ".ff-btn--danger"]) {
+      expect(controls).toContain(variant);
+    }
+    for (const state of [":hover:not(:disabled)", ":active:not(:disabled)", ":focus-visible", ":disabled", '[aria-disabled="true"]']) {
+      expect(controls).toContain(`.ff-btn${state}`);
+    }
+  });
+
+  it.each([
+    ["PluginModePanel", "../react/features/chat/components/PluginModePanel.tsx", "ff-btn ff-btn--sm"],
+    ["FileTreePanel", "../react/features/chat/components/FileTreePanel.tsx", "ff-btn ff-btn--primary"],
+    ["ChatPageInspector", "../react/features/chat/components/ChatPageInspector.tsx", "ff-btn ff-btn--secondary"],
+    ["CreateProjectDialog", "../react/features/chat/components/CreateProjectDialog.tsx", "ff-btn ff-btn--primary"],
+    ["SidebarGroupsDialog", "../react/features/chat/components/SidebarGroupsDialog.tsx", "ff-btn ff-btn--danger"],
+  ])("migrates %s buttons to the shared ff-btn classes", (_name, file, expectedClass) => {
+    expect(read(file)).toContain(expectedClass);
+  });
+
+  it("keeps field text WCAG AA (4.5:1) against field background in light and dark themes", () => {
+    const themeCss = read("./theme.css");
+    for (const selector of ['[data-ui-theme="pearl-white"]', '[data-ui-theme="firefly-dark"]']) {
+      const body = block(themeCss, selector);
+      const fg = token(body, "--rb-input-text");
+      const bg = token(body, "--rb-input-bg");
+      expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("styles antd fields and migrated native fields with shared tokens", () => {
+    expect(controls).toContain(".ant-input");
+    expect(controls).toContain(".ant-select:not(.ant-select-customize-input) .ant-select-selector");
+    expect(read("../react/features/chat/components/ScheduledTaskEditor.tsx")).toContain('className="ff-input"');
+    expect(read("../react/features/chat/components/ScheduledTaskEditor.tsx")).toContain('className="ff-textarea"');
+    expect(read("../react/features/chat/components/ScheduledTaskEditor.tsx")).toContain('className="ff-select-native"');
+    expect(read("../react/features/chat/components/PluginModePanel.tsx")).toContain("ff-input ff-input--sm");
+    expect(read("../react/features/chat/components/SidebarGroupsDialog.tsx")).toContain("ff-input ff-input--sm");
+  });
+
+  it("defines shared menu/popover surface tokens and applies them across menus and antd overrides", () => {
+    const root = block(controls, ":root");
+    expect(token(root, "--ff-menu-radius")).toBe("14px");
+    expect(token(root, "--ff-menu-pad")).toBe("6px");
+    expect(token(root, "--ff-menu-item-h")).toBe("var(--ff-ctl-h-md)");
+    expect(rootCss).toContain("var(--ff-menu-radius");
+    expect(rootCss).toContain(".ant-dropdown-menu-item-divider");
+    expect(rootCss).toContain(".ant-dropdown-menu-item-danger");
+    for (const file of [
+      "../react/features/chat/components/SidebarLayoutControls.css",
+      "../react/features/chat/components/OpenWorkspaceMenu.css",
+      "../react/features/chat/components/ModelEffortControl.css",
+      "../react/features/chat/components/SlashCommandMenu.css",
+      "../react/features/chat/components/ConversationSidebar.css",
+      "../settings/settings-controls.css",
+    ]) {
+      expect(read(file)).toContain("var(--ff-menu-radius");
+    }
+  });
+
+  it("unifies tabs and segmented controls on the large height step and shared radii", () => {
+    expect(controls).toMatch(/\.ff-segmented\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg\);[^}]*border-radius:\s*var\(--ff-ctl-radius\)/);
+    expect(controls).toMatch(/\.ff-segmented > button\s*\{[^}]*border-radius:\s*var\(--ff-ctl-radius-sm\)/);
+    expect(controls).toMatch(/\.ff-tabs > button\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg\)/);
+    expect(read("../settings/settings-api.css")).toMatch(/#api-form \.provider-tabs\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg/);
+    expect(read("../settings/settings-controls.css")).toMatch(/\.appearance-seg\s*\{[^}]*border-radius:\s*var\(--ff-ctl-radius/);
+    expect(read("../react/features/chat/components/ExternalSkillsPanel.tsx")).toContain("external-skills__sources ff-segmented");
+  });
+
+  it("unifies switches across ToolModePanel, settings toggles, and antd Switch", () => {
+    const root = block(controls, ":root");
+    expect([token(root, "--ff-switch-w"), token(root, "--ff-switch-h"), token(root, "--ff-switch-thumb"), token(root, "--ff-switch-pad")]).toEqual(["44px", "24px", "18px", "3px"]);
+    expect(providers).toContain("Switch: { trackHeight: 24, trackMinWidth: 44, handleSize: 18 }");
+    expect(read("../react/features/chat/components/ToolModePanel.tsx")).toContain("tool-card__pill ff-switch");
+    expect(systemCss).toContain("var(--ff-switch-w, 44px)");
+  });
 });
