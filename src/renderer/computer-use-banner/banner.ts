@@ -1,0 +1,25 @@
+import "../ui/theme";
+import type { ComputerUseBannerSnapshot } from "../../shared/computer-use-banner-types";
+
+const bannerEl = document.getElementById("cu-banner");
+const statusEl = document.getElementById("cu-banner-status");
+const stopBtn = document.getElementById("cu-banner-stop") as HTMLButtonElement | null;
+const bridge = window.computerUseBanner;
+
+function render(snapshot: ComputerUseBannerSnapshot): void {
+  if (!bannerEl || !statusEl || !stopBtn) return;
+  bannerEl.dataset.status = snapshot.status;
+  bannerEl.dataset.stopPending = snapshot.stopPending ? "true" : "false";
+  statusEl.textContent = snapshot.stopPending ? `${snapshot.label}（停止中）` : snapshot.label;
+  stopBtn.disabled = snapshot.stopPending || snapshot.status === "stopped";
+  stopBtn.textContent = snapshot.stopPending ? "停止中" : "停止";
+}
+
+stopBtn?.addEventListener("click", () => {
+  bridge?.requestStop();
+});
+
+if (bridge) {
+  void bridge.getState().then(render).catch(() => undefined);
+  bridge.onStateChanged(render);
+}
