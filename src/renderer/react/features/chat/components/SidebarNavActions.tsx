@@ -145,14 +145,12 @@ export function SidebarNavActions({
           className="ff-sidebar-nav__row ff-sidebar-nav__roam"
           onClick={onOpenSearch}
           aria-label={t("sidebar.searchAction")}
-          title={`${t("sidebar.searchAction")} Ctrl+K`}
           aria-keyshortcuts="Control+K"
         >
           <span className="ff-sidebar-nav__icon" aria-hidden="true">
             <Search {...ICON} />
           </span>
           <span className="ff-sidebar-nav__label">{t("sidebar.searchAction")}</span>
-          <span className="ff-sidebar-nav__hint" aria-hidden="true">Ctrl+K</span>
         </button>
 
         {pins.map(id => (

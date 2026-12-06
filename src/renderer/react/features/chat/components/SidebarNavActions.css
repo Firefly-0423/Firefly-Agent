@@ -67,13 +67,6 @@
   white-space: nowrap;
 }
 
-.ff-sidebar-nav__hint {
-  flex: none;
-  color: var(--ff-text-muted);
-  font: 400 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif);
-  opacity: 0.8;
-}
-
 /* "更多" popover: all panels with pin/unpin toggle on the right. */
 .ff-sidebar-nav__popover .ant-popover-inner { padding: 6px; border-radius: 14px; }
 .ff-sidebar-nav__menu { display: grid; min-width: 200px; gap: 2px; margin: 0; padding: 0; list-style: none; }

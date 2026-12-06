@@ -46,7 +46,7 @@ it("shows the pinned panels and ··· in the action list, with accessible names
   render();
   expect(rail()).toEqual([...DEFAULT_RAIL_PINS, "more"]);
   expect(item("plugin").getAttribute("aria-label")).toBe("插件");
-  expect(host.querySelector<HTMLButtonElement>('button[aria-label="搜索"]')?.textContent).toContain("Ctrl+K");
+  expect(host.querySelector<HTMLButtonElement>('button[aria-label="搜索"]')?.textContent).toBe("搜索");
 });
 
 it("opens and toggles a panel from the action list", () => {
