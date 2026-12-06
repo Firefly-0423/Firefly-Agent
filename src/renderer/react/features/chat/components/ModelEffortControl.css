@@ -1,7 +1,8 @@
 /* Model + thinking-effort control: one trigger, one panel (slider over the supported levels, model list one step away). */
 .ff-model-effort { margin-left: auto; gap: 6px; max-width: 260px; }
 .ff-model-effort__model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ff-model-effort__effort { color: var(--ff-text-muted); font-weight: 400; white-space: nowrap; }
+.ff-model-effort__effort { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--ff-border); color: var(--ff-text-muted); font-weight: 400; white-space: nowrap; }
+.ff-model-effort__effort > svg { flex: none; }
 
 .ff-model-popover .ant-popover-inner {
   padding: 8px;

@@ -171,7 +171,8 @@
       "saveUnavailable": "Role configuration save interface unavailable",
       "loadUnavailable": "Role configuration read interface unavailable",
       "saveFailed": "Saving failed: {{error}}",
-      "loadFailed": "Loading role configuration failed: {{error}}"
+      "loadFailed": "Loading role configuration failed: {{error}}",
+      "group": "Specialist sub-agents"
     },
     "providerUi": {
       "draftState": {
@@ -247,7 +248,10 @@
         "appStatusComingSoon": "Coming soon",
         "appDesc": "After pairing, chat with Firefly and get reminders on your phone.",
         "appPairButton": "Start pairing",
-        "thirdPartyTitle": "Other channels"
+        "thirdPartyTitle": "Other channels",
+        "overviewStatus": "Connection status",
+        "wechatConnect": "Sign-in and connection",
+        "logTitle": "Message log"
       },
       "memory": {
         "heading": "Firefly Memory",
@@ -526,7 +530,11 @@
       "firefly": {
         "sticker": {
           "sendEnabled": "Send status: stickers allowed",
-          "sendDisabled": "Send status: stickers not sent"
+          "sendDisabled": "Send status: stickers not sent",
+          "library": {
+            "title": "Sticker library",
+            "desc": "Browse or delete existing stickers, or add new ones."
+          }
         }
       },
       "user": {

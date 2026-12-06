@@ -390,7 +390,11 @@
           "sendDisabled": "发送状态：不发送表情包",
           "manageButton": "管理表情包",
           "desc": "控制流萤是否在聊天框里发送表情包，以及表情包显示大小。",
-          "addButton": "＋ 添加表情包"
+          "addButton": "＋ 添加表情包",
+          "library": {
+            "title": "表情包库",
+            "desc": "查看、删除已有的表情包，或添加新的表情包。"
+          }
         },
         "saveStatus": "等待保存",
         "saveButton": "保存流萤设置",
@@ -714,7 +718,10 @@
         "appTitle": "Firefly 手机 App",
         "appStatusComingSoon": "即将推出",
         "appPairButton": "开始配对",
-        "appDesc": "配对后可在手机上直接和流萤聊天、接收提醒。"
+        "appDesc": "配对后可在手机上直接和流萤聊天、接收提醒。",
+        "overviewStatus": "连接状态",
+        "wechatConnect": "登录与连接",
+        "logTitle": "消息日志"
       },
       "plugins": {
         "weather": {
@@ -942,7 +949,8 @@
       "inheritedModel": "跟随默认模型 · {{model}}",
       "inherited": "跟随默认模型",
       "independentModel": "单独指定 · {{model}}",
-      "independent": "单独指定"
+      "independent": "单独指定",
+      "group": "专业子代理"
     },
     "subagents": {
       "title": "子代理",

@@ -81,8 +81,8 @@
 }
 
 .ff-composer .ant-sender-actions-btn {
-  background: var(--ff-accent);
-  color: var(--ff-white);
+  background: var(--ff-action);
+  color: var(--ff-action-fg);
   border-radius: 50%;
   height: 38px;
   width: 38px;
@@ -507,7 +507,6 @@
   background: var(--ff-surface);
 }
 :root[data-ui-colors] .ff-composer .ant-sender-input::placeholder { color: var(--ff-text-muted); }
-:root[data-ui-colors] .ff-composer .ant-sender-actions-btn { color: var(--rb-text-on-pink); }
 :root[data-ui-colors] .ff-composer .ant-sender-actions-btn:disabled {
   background: var(--ff-bg-hover);
   color: var(--ff-text-muted);
@@ -657,13 +656,8 @@
 .ff-add-menu .ff-sticker-picker::-webkit-scrollbar { width: 6px; }
 .ff-add-menu .ff-sticker-picker::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--ff-border); }
 
-/* Send in dark: the one emerald button on the composer, with a near-black arrow. */
-:root[data-ui-theme="firefly-dark"] .ff-composer .ant-sender-actions-btn:not(:disabled) {
-  box-shadow: none;
-  color: var(--ff-on-accent);
-  background: var(--ff-mint-400);
-}
-:root[data-ui-theme="firefly-dark"] .ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: var(--ff-mint-300); color: var(--ff-on-accent); }
+/* Send: the shared action colour (--ff-action in ui/controls.css), no extra shadow. */
+.ff-composer .ant-sender-actions-btn:not(:disabled) { box-shadow: none; }
 
 /* The workspace chip (Work and Code) sits in the card's bottom row next to the add button; a long folder name
    truncates instead of pushing the model picker and send button out. */

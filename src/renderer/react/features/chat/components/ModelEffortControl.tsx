@@ -1,6 +1,6 @@
 import { Popover } from "antd";
 import { useEffect, useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { Brain, RotateCcw } from "lucide-react";
 import { EffortBar } from "./EffortBar";
 import { useTranslation } from "../../../i18n";
 import { computeReasoningDropdown, type ReasoningDropdownView } from "../../../../lib/reasoning-dropdown";
@@ -116,6 +116,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const adjustable = Boolean(view && !view.disabled && items.length > 1);
   const shownIndex = preview ?? activeIndex;
   const shownLabel = adjustable ? items[shownIndex]?.label : view?.statusText;
+  const triggerLevel = view ? (adjustable ? items[activeIndex]?.label : view.statusText) : undefined;
 
   async function commit(index: number) {
     setPreview(null);
@@ -199,8 +200,12 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     >
       <button type="button" className={`ff-composer__agent-button ff-model-effort${open ? " is-open" : ""}`} title={t("modelSelector.switchTitle")}>
         <span key={modelName} className="ff-model-effort__model">{modelName}</span>
-        {view && (adjustable ? items[activeIndex]?.label : view.statusText) && (
-          <span className="ff-model-effort__effort">{adjustable ? items[activeIndex]?.label : view.statusText}</span>
+        {/* The level is the thinking effort, not a second model: an icon and "思考：" keep it from reading as part of the model name. */}
+        {triggerLevel && (
+          <span className="ff-model-effort__effort" title={t("modelEffort.triggerTitle", { level: triggerLevel })}>
+            <Brain size={13} strokeWidth={1.7} aria-hidden="true" />
+            {t("modelEffort.triggerLabel", { level: shortEffortLabel(triggerLevel) })}
+          </span>
         )}
         <ChevronIcon />
       </button>

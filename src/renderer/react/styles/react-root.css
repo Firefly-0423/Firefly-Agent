@@ -5,8 +5,20 @@
   --ff-app-titlebar-height: 50px;
   --ff-workspace-header-height: 48px;
   --ff-workspace-gutter: 8px;
+  /* The list sidebar's heading row (the mode switch in Chat, the page title in the full-page panels): same height, same inset, same type. */
+  --ff-sidebar-head-h: 34px;
+  --ff-sidebar-head-inset: 12px;
   /* 背景 */
   /* Cool blue-grey ground with lighter cards, as in the ChatGPT/Codex desktop app. */
+  /* Surface ladder, from the window frame up: frame (title bar and activity rail) < side (list sidebar) < main (the
+     conversation) < raised (cards, inputs) < float (menus, popovers). Each step is a visible change of lightness plus a
+     1px low-contrast --ff-layer-line stroke; areas take their colour from these names, never from a raw value. */
+  --ff-layer-frame: #eceef3;
+  --ff-layer-side: #f1f3f7;
+  --ff-layer-main: #f5f6f9;
+  --ff-layer-raised: #fafbfc;
+  --ff-layer-float: #ffffff;
+  --ff-layer-line: #dfe1e8;
   --ff-bg-page: #eff1f5;
   --ff-bg-workspace: #f5f6f9;
   --ff-bg-hover: #e6e8ee;
@@ -56,7 +68,7 @@
   --ff-shadow-control-focus: 0 0 0 3px rgba(68, 70, 79, 0.16), 2px 6px 16px rgba(31, 35, 48, 0.08);
   /* Semantic neutrals and statuses (the dark theme re-declares every one of these). */
   --ff-bg-subtle: #f0f2f6;
-  --ff-rail: #f3f3f5;
+  --ff-rail: #eceef3;
   --ff-shadow-popover: 0 8px 24px rgb(31 35 48 / 10%);
   --ff-accent-solid: #4d4e69;
   --ff-accent-rgb: 77, 78, 105;
@@ -66,7 +78,8 @@
      white label keeps 4.5:1 in the dark theme, where --ff-accent-solid is too light for text. */
   --ff-focus-ring-color: var(--ff-accent);
   --ff-focus-ring: 2px solid var(--ff-focus-ring-color);
-  --ff-primary-bg: var(--ff-accent-solid);
+  /* Same value as --ff-action in ui/controls.css (the shared action colour); written out here so contrast checks can read it. */
+  --ff-primary-bg: #2d7a5f;
   --ff-primary-bg-hover: color-mix(in srgb, var(--ff-primary-bg) 88%, black);
   --ff-primary-bg-active: color-mix(in srgb, var(--ff-primary-bg) 78%, black);
   --ff-disabled-opacity: 0.5;
@@ -90,17 +103,24 @@
 :root[data-ui-theme="firefly-dark"] {
   color-scheme: dark;
   /* Frame (rail, sidebars) darkest, the conversation panel one step up, cards and inputs one more. */
-  --ff-bg-page: #181818;
-  --ff-bg-workspace: #1f1f1f;
+  --ff-layer-frame: #0f0f0f;
+  --ff-layer-side: #171717;
+  --ff-layer-main: #202020;
+  --ff-layer-raised: #2b2b2b;
+  --ff-layer-float: #353535;
+  --ff-layer-line: rgba(255, 255, 255, 0.1);
+  /* Same values as the layer names above, written out so contrast checks can read them. */
+  --ff-bg-page: #171717;
+  --ff-bg-workspace: #202020;
   --ff-bg-subtle: #262626;
-  --ff-rail: #181818;
+  --ff-rail: #0f0f0f;
   --ff-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
   /* Hover and the current item are a faint white veil over whatever they sit on, not a tint of the accent. */
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-surface: #2a2a2a;
-  --ff-popover: #2a2a2a;
-  --ff-border: rgba(255, 255, 255, 0.08);
+  --ff-surface: #2b2b2b;
+  --ff-popover: #353535;
+  --ff-border: rgba(255, 255, 255, 0.1);
   /* Text a step below white: pure white on near-black read heavy and glared. */
   --ff-text: #e6e6e6;
   --ff-text-secondary: #b4b4b4;
@@ -186,7 +206,7 @@ body {
 .ff-page {
   height: 100vh;
   width: 100vw;
-  background: var(--ff-bg-page);
+  background: var(--ff-layer-frame);
   box-sizing: border-box;
   padding: var(--ff-app-titlebar-height) var(--ff-workspace-gutter) var(--ff-workspace-gutter) var(--ff-workspace-gutter);
   position: relative;
@@ -297,8 +317,9 @@ body {
    (and the workspace card's own edge closes it on the right) so the rail, the list and the conversation are three layers. */
 .ff-page-sidebar:not(.is-floating) {
   box-sizing: border-box;
-  border-left: 1px solid var(--ff-border);
+  border-left: 1px solid var(--ff-layer-line);
   border-radius: 12px 0 0 12px;
+  background: var(--ff-layer-side);
   padding-left: 8px;
 }
 
@@ -317,7 +338,7 @@ body {
   box-sizing: border-box;
   border: 1px solid var(--ff-border);
   border-radius: 12px;
-  background: var(--ff-bg-page);
+  background: var(--ff-layer-float);
   box-shadow: var(--ff-shadow-popover);
   opacity: 0;
   pointer-events: none;

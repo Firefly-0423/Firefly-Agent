@@ -48,9 +48,9 @@
 :root[data-ui-theme="pearl-white"] .ff-interaction-panel__options button.is-selected { border-color: rgba(var(--ff-glow-rgb), 0.5); }
 :root[data-ui-theme="pearl-white"] :is(.ff-model-list__item > svg, .ff-effort__value) { color: var(--ff-glow); }
 
-/* The send button: the one place a button takes the glow, since sending is what lights Firefly up. */
-:root[data-ui-theme="pearl-white"] .ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-glow); color: var(--ff-white); }
-:root[data-ui-theme="pearl-white"] .ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: color-mix(in srgb, var(--ff-glow) 88%, var(--ff-black)); }
+/* The send button takes the same action colour as every other primary button (--ff-action in controls.css). */
+.ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-action); color: var(--ff-action-fg); }
+.ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: var(--ff-action-hover); color: var(--ff-action-fg); }
 
 /* Focus rings and things that are running or listening. */
 :root[data-ui-theme="pearl-white"] :focus-visible { outline-color: var(--ff-glow); }
@@ -79,13 +79,13 @@
 /* Dark theme: a near-black frame (sidebar, rail, right panel) around a slightly lifted neutral panel for the
    conversation. Greys only; firefly green is kept for the send button, primary buttons and switches. */
 :root[data-ui-theme="firefly-dark"] .ff-page-main {
-  --ff-bg-workspace: #1f1f1f;
-  --ff-surface: #2a2a2a;
+  --ff-bg-workspace: var(--ff-layer-main);
+  --ff-surface: var(--ff-layer-raised);
   --ff-bg-subtle: #262626;
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-popover: #2a2a2a;
-  --ff-border: rgba(255, 255, 255, 0.08);
+  --ff-popover: var(--ff-layer-float);
+  --ff-border: var(--ff-layer-line);
   background: var(--ff-bg-workspace);
 }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-overview-card { background: var(--ff-dark-main-card); }
@@ -93,11 +93,11 @@
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { border-color: var(--ff-dark-main-composer-border); }
 /* The overview cards column is the right-hand side when the panel is closed: it shares the frame's near-black. */
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-chat-cards {
-  --ff-bg-workspace: #181818;
-  --ff-surface: #2a2a2a;
+  --ff-bg-workspace: var(--ff-layer-side);
+  --ff-surface: var(--ff-layer-raised);
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-border: rgba(255, 255, 255, 0.08);
+  --ff-border: var(--ff-layer-line);
   align-self: stretch;
   background: var(--ff-dark-ink-bg-1);
 }
@@ -140,7 +140,7 @@
 }
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-arrow::before { background: var(--ff-dark-main-bg); }
 :root[data-ui-theme="firefly-dark"] .ant-popover { --ff-bg-hover: var(--ff-dark-main-hover); --ff-bg-active: var(--ff-dark-main-active); --ff-border: var(--ff-dark-popover-border); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-dark-main-bg); border-color: var(--ff-dark-popover-border); }
+:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-layer-raised); border-color: var(--ff-dark-popover-border); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell:hover { border-color: var(--ff-dark-popover-border-hover); }
 /* This antd version paints the popover on .ant-popover-container (not -inner): give it the same near-black and hairline. */
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-container {

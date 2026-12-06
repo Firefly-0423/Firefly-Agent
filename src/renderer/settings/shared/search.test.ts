@@ -160,6 +160,24 @@ describe("search box", () => {
     expect(f.results.hidden).toBe(true);
   });
 
+  it("opens the collapsed channel group that holds the chosen row before scrolling to it", () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const f = mount();
+    f.type("App Secret");
+    const choice = items().find(item => item.dataset.section === "channels")!;
+    expect(choice).toBeDefined();
+    const groups = () => Array.from(document.querySelectorAll<HTMLDetailsElement>("#channels-panel details, [data-section='channels'] details"));
+    const before = groups().map(group => group.open);
+    choice.click();
+    const hit = document.querySelector<HTMLElement>(".is-search-hit")!;
+    expect(hit).not.toBeNull();
+    const holder = hit.closest("details")!;
+    expect(holder).not.toBeNull();
+    expect(holder.open).toBe(true);
+    // Only the group that holds the result is opened.
+    expect(groups().filter((group, i) => group.open !== before[i])).toStrictEqual([holder]);
+  });
+
   it("opens only the page when a page result is chosen", () => {
     const f = mount();
     f.type("MCP");

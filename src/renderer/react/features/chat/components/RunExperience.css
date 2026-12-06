@@ -325,7 +325,8 @@
 .ff-interaction-panel__metadata dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-interaction-panel__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .ff-interaction-panel__actions button { min-width: 64px; padding: 8px 12px; border: 1px solid var(--ff-border, var(--ff-border)); border-radius: 12px; background: var(--ff-surface); color: var(--ff-text, var(--ff-text)); font: 500 var(--ff-fs-ui)/1.2 var(--rb-font-sans, sans-serif); cursor: pointer; }
-.ff-interaction-panel__actions button.is-primary { border-color: var(--ff-accent, var(--ff-accent)); background: var(--ff-accent, var(--ff-accent-solid)); color: var(--ff-white); }
+.ff-interaction-panel__actions button.is-primary { border-color: var(--ff-action); background: var(--ff-action); color: var(--ff-action-fg); }
+.ff-interaction-panel__actions button.is-primary:hover:not(:disabled) { border-color: var(--ff-action-hover); background: var(--ff-action-hover); }
 .ff-interaction-panel__actions button:disabled { cursor: wait; opacity: .58; }
 
 /* ── pop_quiz 抽查卡片 ─────────────────────────────────── */
@@ -744,13 +745,9 @@ button.ff-file-change-card__row:hover { background: var(--ff-bg-subtle); }
   border-color: var(--ff-accent);
 }
 :root[data-ui-colors] .ff-interaction-panel__actions button.is-primary {
-  background: var(--ff-accent);
-  color: var(--rb-text-on-pink);
-  border-color: var(--ff-accent);
-}
-/* The default dark accent is a bright emerald; a white label on it falls below 3:1, so use near-black. Custom colours keep their computed --rb-text-on-pink. */
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-interaction-panel__actions button.is-primary {
-  color: #0a0a0a;
+  background: var(--ff-action);
+  color: var(--ff-action-fg);
+  border-color: var(--ff-action);
 }
 
 .ff-plan-entry__dot.is-failed { background: var(--ff-danger); }

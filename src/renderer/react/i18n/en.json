@@ -659,6 +659,8 @@
   "modelEffort": {
     "reset": "Back to automatic",
     "sliderLabel": "Thinking effort",
+    "triggerLabel": "Thinking: {{level}}",
+    "triggerTitle": "Thinking effort: {{level}} (click to adjust)",
     "unsupported": "This model does not support adjusting thinking effort"
   },
   "modelPanel": {
@@ -1192,7 +1194,9 @@
     "deleteSectionQuestion": "Delete this section?",
     "dragToReorder": "Drag to reorder",
     "emptyConversations": "No chats yet",
+    "emptyConversationsHint": "Start a new conversation or just type in the box on the right. It will be kept here.",
     "emptyProjects": "No project tasks yet",
+    "emptyProjectsHint": "Start a task and it will be grouped by project here.",
     "emptySection": "No conversations yet. Right-click one to move it here",
     "emptyTier": "Nothing here yet",
     "exportFailed": "Export failed: task is unfinished or cannot be saved",

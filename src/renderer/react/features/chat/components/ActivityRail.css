@@ -67,7 +67,8 @@
   .ff-activity-rail__item:active { transform: none; }
 }
 
-/* Name tip to the right of a rail icon: a small dark label, like Codex. */
+/* Name tip to the right of its icon, centred on it, so it never covers the next icon in the column. It floats over the list sidebar
+   (antd tooltips sit above the page layers), which is fine for a short-lived tip. The account tip at the foot opens the same way. */
 .ff-activity-rail__tip .ant-tooltip-inner {
   min-height: 0;
   padding: 5px 9px;

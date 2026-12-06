@@ -6,15 +6,15 @@
   flex: 1;
   flex-direction: column;
   gap: 6px;
-  padding: 2px 0 0;
+  padding: 0;
   app-region: no-drag;
 }
 .ff-panel-sidebar.is-inline {
   flex: none;
   padding: 12px 16px 0;
 }
-.ff-panel-sidebar__head { display: flex; min-height: 32px; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 0 8px; }
-.ff-panel-sidebar__title { margin: 0; color: var(--ff-text); font-size: var(--ff-fs-title); font-weight: 600; letter-spacing: 0; }
+.ff-panel-sidebar__head { display: flex; box-sizing: border-box; height: var(--ff-sidebar-head-h); align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; padding: 0 6px 0 var(--ff-sidebar-head-inset); }
+.ff-panel-sidebar__title { margin: 0; color: var(--ff-text); font: 600 var(--ff-fs-title)/1 var(--rb-font-sans, sans-serif); letter-spacing: 0; }
 .ff-panel-sidebar__actions { display: flex; align-items: center; gap: 2px; }
 
 .ff-panel-sidebar__search {
@@ -152,7 +152,7 @@
 .ff-panel-empty__card-desc { color: var(--ff-text-muted); font-size: var(--ff-fs-ui); line-height: 1.5; }
 
 /* The sidebar's body swaps with the conversation list while a feature page is open. */
-.ff-page-panelnav { display: flex; min-height: 0; flex: 1; flex-direction: column; margin-top: 4px; }
+.ff-page-panelnav { display: flex; min-height: 0; flex: 1; flex-direction: column; margin-top: 0; }
 .ff-page-conversational { display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .ff-page-conversational[hidden] { display: none; }
 

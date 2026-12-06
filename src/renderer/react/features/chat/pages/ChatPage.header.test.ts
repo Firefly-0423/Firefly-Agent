@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { t } from "../../../i18n";
+import { LAST_MODE_STORAGE_KEY } from "./chat-page-normalizers";
 
 // jsdom has no layout engine. Keep the page's state/actions real and replace only
 // the third-party measured panel shell; browser lifecycle has its own real tests.
@@ -37,11 +38,21 @@ describe("chat header structure", () => {
     const main = host.querySelector("main.ff-workspace")!;
     const header = main.querySelector(":scope > header");
     expect(header).not.toBeNull();
-    expect(header?.querySelector("h1")?.textContent).toBe(t("chatPage.newTaskTitle"));
+    expect(header?.querySelector("h1")?.textContent).toBe(t("chatPage.newChatTitle"));
     expect(header?.querySelector(`[aria-label="${t("browserWorkspace.open")}"]`)).not.toBeNull();
     expect(header?.querySelector(`[aria-label="${t("fileTree.title")}"]`)).not.toBeNull();
     expect(main.querySelector("textarea")).not.toBeNull();
     expect(main.querySelector(".ff-inspector-toggle-float")).toBeNull();
+  });
+  it.each([
+    ["chat", "chatPage.newChatTitle"],
+    ["work", "chatPage.newTaskTitle"],
+    ["code", "chatPage.newTaskTitle"],
+  ] as const)("titles the empty %s page with the mode's own word for a new session", (mode, key) => {
+    localStorage.setItem(LAST_MODE_STORAGE_KEY, mode);
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(FeedbackProvider, null, createElement(ChatPage)));
+    expect(host.querySelector("main.ff-workspace > header h1")?.textContent).toBe(t(key));
   });
   it("keeps composer and browser draft nodes across repeated header collapse actions", async () => {
     const host = document.createElement("div"); document.body.append(host);
