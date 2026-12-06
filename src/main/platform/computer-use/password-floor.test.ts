@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
   ComputerUseLeaseGate,
-  type ApprovalMode,
   type ComputerUseActionKind,
   type TargetWindowIdentity,
 } from "./lease-gate";
@@ -130,17 +129,17 @@ describe("password-floor hard floor", () => {
     ).toEqual({ blocked: true, reason: "focused-password-unknown" });
   });
 
-  it.each<{ mode: ApprovalMode; actionKind: ComputerUseActionKind }>([
-    { mode: "per-step", actionKind: "typeText" },
-    { mode: "task", actionKind: "click" },
-    { mode: "allowlist-auto", actionKind: "pressKey" },
-  ])("blocks dispatch ($mode / $actionKind) when normal field turns into password after approval", async ({
-    mode,
+  it.each<{ actionKind: ComputerUseActionKind }>([
+    { actionKind: "typeText" },
+    { actionKind: "click" },
+    { actionKind: "pressKey" },
+  ])("blocks dispatch ($actionKind) when normal field turns into password after the conversation grant", async ({
     actionKind,
   }) => {
     // Even with a gate where inputEnabled is simulated true for floor-verification,
     // recheckBeforeDelivery catches the post-approval password transition with dispatchCount === 0.
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({ conversationId: "conv-pw", runId: "run-pw", source: "work", approvedByUser: true, grantOrigin: "user-prompt" });
     const acquired = gate.acquireLease({
       conversationId: "conv-pw",
       runId: "run-pw",
@@ -187,14 +186,6 @@ describe("password-floor hard floor", () => {
         currentWindow: TARGET_WINDOW,
         snapshotId: "snap-1",
         actionKind,
-        approval: {
-          mode,
-          approved: true,
-          generation: acquired.lease.generation,
-          snapshotId: "snap-1",
-          actionKind,
-          targetWindow: TARGET_WINDOW,
-        },
         permit,
         hardFloorBlocked: preApproval.blocked,
         recheckBeforeDelivery: createPasswordFloorRecheck({
@@ -221,6 +212,7 @@ describe("password-floor hard floor", () => {
 
   it("keeps input disabled by default in C2b (dispatchCount === 0)", async () => {
     const gate = new ComputerUseLeaseGate({ enabled: true });
+    gate.recordUserApprovalGrant({ conversationId: "conv-c2b", runId: "run-c2b", source: "code", approvedByUser: true, grantOrigin: "user-prompt" });
     const acquired = gate.acquireLease({
       conversationId: "conv-c2b",
       runId: "run-c2b",
@@ -243,14 +235,6 @@ describe("password-floor hard floor", () => {
         currentWindow: TARGET_WINDOW,
         snapshotId: "snap-1",
         actionKind: "typeText",
-        approval: {
-          mode: "per-step",
-          approved: true,
-          generation: acquired.lease.generation,
-          snapshotId: "snap-1",
-          actionKind: "typeText",
-          targetWindow: TARGET_WINDOW,
-        },
         permit,
       },
       executor,

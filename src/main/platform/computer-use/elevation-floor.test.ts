@@ -61,6 +61,7 @@ describe("UAC / secure desktop / elevated target hard floor", () => {
     },
   ])("refuses observe and revokes lease immediately for $label", async ({ env, expectedReason }) => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({ conversationId: "conv-uac", runId: "run-uac", source: "work", approvedByUser: true, grantOrigin: "user-prompt" });
     const acquired = gate.acquireLease({
       conversationId: "conv-uac",
       runId: "run-uac",
@@ -87,6 +88,7 @@ describe("UAC / secure desktop / elevated target hard floor", () => {
 
   it("revokes lease when secure desktop appears mid-lease and invalidates old lease/snapshot after switching back", async () => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({ conversationId: "conv-mid", runId: "run-mid", source: "code", approvedByUser: true, grantOrigin: "user-prompt" });
     const acquired = gate.acquireLease({
       conversationId: "conv-mid",
       runId: "run-mid",
@@ -117,14 +119,6 @@ describe("UAC / secure desktop / elevated target hard floor", () => {
         currentWindow: TARGET_WINDOW,
         snapshotId: "snap-1",
         actionKind: "click",
-        approval: {
-          mode: "per-step",
-          approved: true,
-          generation: lease.generation,
-          snapshotId: "snap-1",
-          actionKind: "click",
-          targetWindow: TARGET_WINDOW,
-        },
         permit,
         recheckBeforeDelivery: createElevationFloorRecheck({
           gate,
@@ -151,14 +145,6 @@ describe("UAC / secure desktop / elevated target hard floor", () => {
         currentWindow: TARGET_WINDOW,
         snapshotId: "snap-1",
         actionKind: "click",
-        approval: {
-          mode: "per-step",
-          approved: true,
-          generation: lease.generation,
-          snapshotId: "snap-1",
-          actionKind: "click",
-          targetWindow: TARGET_WINDOW,
-        },
         permit,
       },
       executor,

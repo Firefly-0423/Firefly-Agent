@@ -131,6 +131,7 @@ describe("target-window takeover listener", () => {
 
   it("revokes lease, invalidates snapshot, and blocks old snapshot dispatch on takeover or listener crash", async () => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({ conversationId: "conv-takeover", runId: "run-takeover", source: "work", approvedByUser: true, grantOrigin: "user-prompt" });
     const acquired = gate.acquireLease({
       conversationId: "conv-takeover",
       runId: "run-takeover",
@@ -184,14 +185,6 @@ describe("target-window takeover listener", () => {
         currentWindow: TARGET_WINDOW,
         snapshotId: "snap-1",
         actionKind: "click",
-        approval: {
-          mode: "per-step",
-          approved: true,
-          generation: acquired.lease.generation,
-          snapshotId: "snap-1",
-          actionKind: "click",
-          targetWindow: TARGET_WINDOW,
-        },
         permit,
         recheckBeforeDelivery: monitor.createRecheck({
           getLiveWindow: () => TARGET_WINDOW,
@@ -221,6 +214,7 @@ describe("target-window takeover listener", () => {
     }
 
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({ conversationId: "conv-real-takeover", runId: "run-real-takeover", source: "code", approvedByUser: true, grantOrigin: "user-prompt" });
     const acquired = gate.acquireLease({
       conversationId: "conv-real-takeover",
       runId: "run-real-takeover",

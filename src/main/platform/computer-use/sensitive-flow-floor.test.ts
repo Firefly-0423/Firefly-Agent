@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
   ComputerUseLeaseGate,
-  type ApprovalMode,
   type ComputerUseActionKind,
   type TargetWindowIdentity,
 } from "./lease-gate";
@@ -179,19 +178,16 @@ describe("captcha and payment hard floor", () => {
   });
 
   it.each<{
-    mode: ApprovalMode;
     scenario: string;
     mutateAfterApproval: (state: { surface: SensitiveFlowSurfaceState; control: RawFlowControl }) => void;
   }>([
     {
-      mode: "per-step",
       scenario: "allowlisted app navigates into local simulated payment page",
       mutateAfterApproval: (state) => {
         state.surface = { ...VERIFIED_NOTEPAD, surfaceFlow: "payment", classificationReliable: true };
       },
     },
     {
-      mode: "task",
       scenario: "renamed payment confirm control ('Continue' on payment flow)",
       mutateAfterApproval: (state) => {
         state.control = {
@@ -205,7 +201,6 @@ describe("captcha and payment hard floor", () => {
       },
     },
     {
-      mode: "allowlist-auto",
       scenario: "post-approval replacement with unverified payment window or unknown region",
       mutateAfterApproval: (state) => {
         state.surface = {
@@ -219,11 +214,11 @@ describe("captcha and payment hard floor", () => {
         };
       },
     },
-  ])("blocks payment dispatch across $mode ($scenario) with dispatchCount === 0", async ({
-    mode,
+  ])("blocks payment dispatch ($scenario) with dispatchCount === 0", async ({
     mutateAfterApproval,
   }) => {
     const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.recordUserApprovalGrant({ conversationId: "conv-pay", runId: "run-pay", source: "work", approvedByUser: true, grantOrigin: "user-prompt" });
     const acquired = gate.acquireLease({
       conversationId: "conv-pay",
       runId: "run-pay",
@@ -262,14 +257,6 @@ describe("captcha and payment hard floor", () => {
         currentWindow: NOTEPAD_WINDOW,
         snapshotId: "snap-pay",
         actionKind,
-        approval: {
-          mode,
-          approved: true,
-          generation: acquired.lease.generation,
-          snapshotId: "snap-pay",
-          actionKind,
-          targetWindow: NOTEPAD_WINDOW,
-        },
         permit,
         recheckBeforeDelivery: createSensitiveFlowRecheck({
           getLiveSurface: () => liveState.surface,
@@ -285,7 +272,7 @@ describe("captcha and payment hard floor", () => {
     expect(res).toEqual({ ok: false, reason: "hard-floor-blocked" });
     expect(executor).toHaveBeenCalledTimes(0);
 
-    const auditRecord = JSON.stringify({ res, mode });
+    const auditRecord = JSON.stringify({ res });
     expect(auditRecord).not.toContain(PAYMENT_SENTINEL);
     expect(auditRecord).not.toContain(CAPTCHA_SENTINEL);
     expect(auditRecord).not.toContain(IMAGE_SENTINEL);
