@@ -42,7 +42,7 @@ vi.mock("../base/identity/gpu-sandbox-acl", () => ({ ensureGpuSandboxAcl: vi.fn(
 vi.mock("../base/storage/external-content-migration", () => ({ migrateStagedExternalContent: vi.fn() }));
 vi.mock("../../shared/banner", () => ({ renderBanner: vi.fn() }));
 vi.mock("../base/identity/env", () => ({ isDev: vi.fn() }));
-vi.mock("../platform/settings/settings-facade", () => ({ loadGeneralSettings: () => ({}), saveGeneralSettings: vi.fn(), onGeneralSettingsChanged: vi.fn() }));
+vi.mock("../platform/settings/settings-facade", () => ({ loadGeneralSettings: () => ({}), saveGeneralSettings: vi.fn(), onGeneralSettingsChanged: vi.fn(), loadTtsSettings: vi.fn(), saveTtsSettings: vi.fn(), getTtsSettingsSnapshot: vi.fn(), toTtsSettingsSnapshot: vi.fn() }));
 vi.mock("../features/settings/settings-ipc", () => ({ registerSettingsIpc: vi.fn() }));
 vi.mock("../features/settings/general-settings-lifecycle", () => ({ applyGeneralSettings: vi.fn(), handleGeneralSettingsChanged: vi.fn(), syncVolcanoSearchMcp: vi.fn() }));
 vi.mock("../knowledge/rag/document-index-queue", () => ({ configureDocumentIndexQueue: vi.fn() }));

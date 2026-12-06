@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatTtsApi, TtsPlaybackEvent } from "../../../../../shared/tts-types";
+import { AssistantTtsControls } from "./ChatMessageList";
+import { ChatTtsController } from "./chat-tts-controller";
+
+describe("AssistantTtsControls & ChatTtsController", () => {
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+  const audioInstances: Array<{
+    play: ReturnType<typeof vi.fn>;
+    pause: ReturnType<typeof vi.fn>;
+    paused: boolean;
+    triggerEnded: () => void;
+  }> = [];
+
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    createdUrls.length = 0;
+    revokedUrls.length = 0;
+    audioInstances.length = 0;
+
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => {
+        const url = `blob:chat-tts-${createdUrls.length + 1}`;
+        createdUrls.push(url);
+        return url;
+      }),
+      revokeObjectURL: vi.fn((url: string) => {
+        revokedUrls.push(url);
+      }),
+    });
+
+    vi.stubGlobal(
+      "Audio",
+      class MockAudio {
+        paused = true;
+        private readonly listeners = new Map<string, Array<() => void>>();
+        play = vi.fn(async () => {
+          this.paused = false;
+        });
+        pause = vi.fn(() => {
+          this.paused = true;
+        });
+        removeAttribute = vi.fn();
+        load = vi.fn();
+        addEventListener(type: string, cb: () => void) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(cb);
+          this.listeners.set(type, list);
+        }
+        triggerEnded = () => {
+          for (const cb of this.listeners.get("ended") ?? []) cb();
+        };
+        constructor() {
+          audioInstances.push(this);
+        }
+      },
+    );
+  });
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    container.remove();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("supports play, pause, resume, stop and revokes Blob URLs", async () => {
+    const api: ChatTtsApi = {
+      play: vi.fn(async ({ generation }) => ({
+        ok: true as const,
+        playbackId: "pb-1",
+        generation,
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+        audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+      })),
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: () => () => {},
+    };
+    const controller = new ChatTtsController(() => api);
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(AssistantTtsControls, { conversationId: "s1", messageId: "m1", controller }));
+    });
+
+    const playBtn = container.querySelector<HTMLButtonElement>('button[aria-label="朗读"]')!;
+    await act(async () => {
+      playBtn.click();
+    });
+
+    expect(createdUrls).toEqual(["blob:chat-tts-1"]);
+    expect(audioInstances[0].play).toHaveBeenCalledTimes(1);
+
+    const pauseBtn = container.querySelector<HTMLButtonElement>('button[aria-label="暂停朗读"]')!;
+    act(() => {
+      pauseBtn.click();
+    });
+    expect(audioInstances[0].pause).toHaveBeenCalledTimes(1);
+
+    const resumeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="继续朗读"]')!;
+    await act(async () => {
+      resumeBtn.click();
+    });
+    expect(audioInstances[0].play).toHaveBeenCalledTimes(2);
+
+    const stopBtn = container.querySelector<HTMLButtonElement>('button[aria-label="停止朗读"]')!;
+    act(() => {
+      stopBtn.click();
+    });
+    expect(revokedUrls).toEqual(["blob:chat-tts-1"]);
+    expect(api.stop).toHaveBeenCalledWith({ playbackId: "pb-1" });
+    controller.dispose();
+  });
+
+  it("enforces single-active playback and drops late audio after stop", async () => {
+    let resolveFirst!: (val: unknown) => void;
+    const play = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(async ({ generation }: { generation: number }) => ({
+        ok: true,
+        playbackId: "pb-2",
+        generation,
+        format: "mp3",
+        mimeType: "audio/mpeg",
+        audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+      }));
+    const stop = vi.fn(async () => ({ ok: true }));
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = {
+      play: play as ChatTtsApi["play"],
+      stop,
+      onEvent: (cb) => {
+        emitEvent = cb;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+
+    const p1 = controller.play("s1", "m1");
+    await controller.play("s1", "m2");
+    expect(createdUrls).toEqual(["blob:chat-tts-1"]);
+
+    // Late audio for m1 arrives -> dropped
+    resolveFirst({
+      ok: true,
+      playbackId: "pb-1",
+      generation: 1,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+    });
+    await p1;
+    expect(createdUrls).toEqual(["blob:chat-tts-1"]);
+
+    // Main preempts m2 -> stops and revokes Blob URL
+    emitEvent?.({ type: "preempted", playbackId: "pb-2", reason: "preempted" });
+    expect(revokedUrls).toEqual(["blob:chat-tts-1"]);
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, state: "idle", errorMessage: null });
+    controller.dispose();
+  });
+
+  it("cleans up Blob URLs when component unmounts", async () => {
+    const api: ChatTtsApi = {
+      play: vi.fn(async ({ generation }) => ({
+        ok: true as const,
+        playbackId: "pb-unmount",
+        generation,
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+        audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+      })),
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: () => () => {},
+    };
+    const controller = new ChatTtsController(() => api);
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(AssistantTtsControls, { conversationId: "s1", messageId: "m1", controller }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="朗读"]')!.click();
+    });
+    expect(createdUrls).toEqual(["blob:chat-tts-1"]);
+
+    act(() => {
+      root!.unmount();
+      root = null;
+    });
+    expect(revokedUrls).toEqual(["blob:chat-tts-1"]);
+    controller.dispose();
+  });
+});
