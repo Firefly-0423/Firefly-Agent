@@ -70,6 +70,7 @@ type ContextBindingCatalog = {
 
 export type FetchedModel = {
   inputModalities?: InputModality[];
+  contextWindowTokens?: number;
   id: string; name?: string;
 };
 
@@ -169,7 +170,7 @@ export type SettingsApi = {
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
   fetchModels?: (input: { provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string }>;
+  testConnection?: (config: { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;

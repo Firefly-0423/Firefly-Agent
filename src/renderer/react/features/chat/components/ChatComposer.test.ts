@@ -9,7 +9,7 @@ vi.mock("./DesktopAsrButton", () => ({ DesktopAsrButton: () => null }));
 vi.mock("./PermissionControl", () => ({ PermissionControl: () => null }));
 vi.mock("./ModelEffortControl", () => ({ ModelEffortControl: () => null }));
 vi.mock("../../../../../shared/renderer-base", () => ({ resolveAsset: (asset: string) => asset }));
-import { CAPSULE_MIN_ROOM, capsuleFits, ChatComposer, composerAddMenuEntries, parseComposerMessage, pickableStickers, splitStickerMarkers } from "./ChatComposer";
+import { ChatComposer, composerAddMenuEntries, parseComposerMessage, pickableStickers, splitStickerMarkers } from "./ChatComposer";
 
 afterEach(() => vi.unstubAllGlobals());
 const draw = (patch: Partial<React.ComponentProps<typeof ChatComposer>> = {}) => {
@@ -42,10 +42,26 @@ test("Code has an add menu but no sticker sending or plan toggle", () => {
     .toStrictEqual({ visibleContent: "review patch", rawContent: "review patch [sticker:celebrate]", userSticker: "celebrate" });
 });
 
-test("uses a capsule only for an attachment-free docked draft", () => {
-  expect(draw()).toContain("ff-composer-shell is-capsule");
-  expect(draw({ docked: false })).not.toContain("is-capsule");
-  expect(draw({ attachments: [{ kind: "document", name: "guide.txt", filePath: "guide.txt" }] })).not.toContain("is-capsule");
+test("draws the same card with the same controls in the welcome page and in a conversation", () => {
+  const welcome = draw({ docked: false, mode: "work", workspaceName: "Studio" });
+  const welcomeSender = capture.sender;
+  const conversation = draw({ docked: true, mode: "work", workspaceName: "Studio" });
+  expect(conversation.replace("is-docked", "is-centered")).toBe(welcome);
+  expect(welcome).toContain('class="ff-composer-shell"');
+  for (const html of [welcome, conversation]) {
+    expect(html).not.toMatch(/is-capsule|ff-composer__below|ff-composer__project-strip/);
+  }
+  expect(capture.sender.autoSize).toStrictEqual(welcomeSender.autoSize);
+  // The workspace chip is in the card's own row (prefix), with the add button, not in a strip above the card.
+  const prefix = renderToStaticMarkup(capture.sender.prefix);
+  expect(prefix).toContain('aria-label="添加"');
+  expect(prefix).toContain("ff-composer__workspace");
+  expect(prefix).toContain("Studio");
+  expect(renderToStaticMarkup(draw({ mode: "chat" }) && capture.sender.prefix)).not.toContain("ff-composer__workspace");
+});
+
+test("keeps an attachment-free draft in the same card as one with attachments", () => {
+  expect(draw({ attachments: [{ kind: "document", name: "guide.txt", filePath: "guide.txt" }] })).toContain('class="ff-composer-shell"');
   expect(pickableStickers([{ id: "firefly-pout" }, { id: "custom-wave" }, { id: "firefly-tea" }]))
     .toStrictEqual([{ id: "custom-wave" }, { id: "firefly-tea" }]);
 });
@@ -65,12 +81,4 @@ test("extracts known markers without losing their order or multiplicity", () => 
   for (const visible of ["Draft ", "Draft update", "", "Draft\n"]) {
     expect(splitStickerMarkers(visible + markers.join(""), known)).toStrictEqual({ visible, markers });
   }
-});
-
-test("keeps the one-line capsule only where the dialog column has room for it", () => {
-  expect(capsuleFits(CAPSULE_MIN_ROOM)).toBe(true);
-  expect(capsuleFits(1200)).toBe(true);
-  // Beside the overview cards the column can be narrower than the capsule's buttons and model picker.
-  expect(capsuleFits(CAPSULE_MIN_ROOM - 1)).toBe(false);
-  expect(capsuleFits(334)).toBe(false);
 });

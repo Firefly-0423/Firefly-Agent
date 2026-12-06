@@ -15,7 +15,7 @@ export class EmbeddingBatchDimensionInconsistencyError extends Error {
 }
 export type EmbeddingProviderIdentity = { provider: string; model: string; dimensions: number; endpoint?: string };
 export interface EmbeddingIndexMetadata { provider: string; model: string; dimensions: number; cacheIdentity: string }
-export type EmbeddingWorkerConfig = { provider: "local"; modelKey: string }
+export type EmbeddingWorkerConfig = { provider: "local"; modelKey: string; modelsRoot?: string }
   | { provider: "openai-compat"; baseUrl: string; apiKey: string; model: string };
 export interface EmbeddingProvider {
   embed(text: string): Promise<number[]>; embedBatch(texts: string[]): Promise<number[][]>;
@@ -28,7 +28,7 @@ const models: Record<string, { key: string; hfName: string; dims: number }> = {
   bgem3: { key: "bgem3", hfName: "Xenova/bge-m3", dims: 1024 },
 };
 const revision = "4de13258303883538bd53b696b452bf8099f0858";
-const pinnedFiles: Array<[string, string]> = [
+export const BGE_M3_PINNED_FILES: ReadonlyArray<readonly [string, string]> = [
   ["config.json", "734a79bf12d388c1467a4e3ab625f45de7f6906cffcfb93a1eca1787504bed95"],
   ["special_tokens_map.json", "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835"],
   ["tokenizer_config.json", "7e4c1cc848840aeccdd763458c18dd525eb0f795c992e00ebe9c28554e7db2d4"],
@@ -45,7 +45,7 @@ export function withLocalModelLoad<T>(load: () => Promise<T>): Promise<T> {
 }
 export function isLocalEmbeddingProvider(value: object): boolean { return localInstances.has(value); }
 async function checkModelFiles(directory: string): Promise<void> {
-  for (const [relative, expected] of pinnedFiles) {
+  for (const [relative, expected] of BGE_M3_PINNED_FILES) {
     const digest = createHash("sha256");
     const stream = createReadStream(path.join(directory, "Xenova/bge-m3", relative));
     for await (const bytes of stream) digest.update(bytes);
@@ -107,7 +107,7 @@ export function createLocalEmbeddingProvider(modelKey?: string): EmbeddingProvid
     name: "local-" + model.hfName.split("/").pop(), dims: model.dims,
     declaredDimensions: model.dims, resolvedDimensions: model.dims,
     cacheIdentity: { provider: "local", model: model.hfName + "@" + revision + ":cls-normalized-q8-v1", dimensions: model.dims },
-    workerConfig: { provider: "local", modelKey: key },
+    workerConfig: { provider: "local", modelKey: key, modelsRoot: getProjectModelBaseDir("embedding", key) ?? undefined },
     async embed(text: string): Promise<number[]> {
       const run = await pipelineFor(key);
       const tensor: any = await run(text, { pooling: "cls", normalize: true });
@@ -220,7 +220,7 @@ export function getEmbeddingWorkerConfig(): EmbeddingWorkerConfig {
   const instance = getEmbeddingProvider();
   if (!instance) throw new Error(EMBEDDING_PROVIDER_UNAVAILABLE);
   if (instance.workerConfig) return instance.workerConfig;
-  return { provider: "local", modelKey: selectedKey };
+  return { provider: "local", modelKey: selectedKey, modelsRoot: getProjectModelBaseDir("embedding", selectedKey) ?? undefined };
 }
 export function getCurrentModelKey(): string { return selectedKey; }
 export function getCurrentModelDims(): number { const model = models[selectedKey]; return model ? model.dims : 1024; }

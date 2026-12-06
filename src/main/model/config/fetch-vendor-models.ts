@@ -1,9 +1,11 @@
 // 从用户接入的厂商 API 拉取模型清单，供设置页的"模型名"联想使用。
 // 型号由厂商决定，不再只靠预设里写死的几个名字；拉不到时设置页仍回退到预设建议。
 import type { ApiTransport } from "../../../shared/api-endpoint";
+import { getCustomEndpointMode, getCustomEndpointPresentation, isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
 import { authHeaderFor } from "../providers/auth";
 import { getCapabilityOrOpenAI } from "../providers/capabilities";
 import type { InputModality } from "../../../shared/input-modalities";
+import { probeOllamaContextWindow } from "./ollama-show";
 
 export interface FetchModelsInput {
   provider: string;
@@ -18,6 +20,8 @@ export interface VendorModel {
   name?: string;
   /** 厂商声明的输入模态。缺省 = 厂商没说（未知），不等于“仅文本”。 */
   inputModalities?: InputModality[];
+  /** 本地端点探测到的建议上下文窗口（Token），如 Ollama /api/show。 */
+  contextWindowTokens?: number;
 }
 
 export type FetchModelsResult =
@@ -151,8 +155,10 @@ export async function fetchVendorModels(
 ): Promise<FetchModelsResult> {
   const baseUrl = typeof input.baseUrl === "string" ? input.baseUrl.trim() : "";
   const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  const customMode = getCustomEndpointMode(input.provider);
+  const apiKeyOptional = customMode !== null && getCustomEndpointPresentation(customMode).apiKeyOptional;
   if (!baseUrl) return { ok: false, error: "MISSING_BASE_URL" };
-  if (!apiKey) return { ok: false, error: "MISSING_API_KEY" };
+  if (!apiKey && !apiKeyOptional) return { ok: false, error: "MISSING_API_KEY" };
 
   const capability = getCapabilityOrOpenAI(input.provider);
   const transport: ApiTransport = input.explicitTransport ?? capability.transport;
@@ -165,7 +171,14 @@ export async function fetchVendorModels(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   try {
-    const response = await (options.fetchImpl ?? fetch)(resolveModelsUrl(baseUrl, transport), { method: "GET", headers, signal: controller.signal });
+    const modelsUrl = resolveModelsUrl(baseUrl, transport);
+    let response = await (options.fetchImpl ?? fetch)(modelsUrl, { method: "GET", headers, signal: controller.signal });
+    if (!response.ok && response.status === 404 && isLoopbackBaseUrl(baseUrl)) {
+      const tagsUrl = `${new URL(baseUrl).origin}/api/tags`;
+      if (modelsUrl !== tagsUrl) {
+        response = await (options.fetchImpl ?? fetch)(tagsUrl, { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal });
+      }
+    }
     if (!response.ok) return { ok: false, error: `HTTP_${response.status}` };
     let body: unknown;
     try {
@@ -177,7 +190,18 @@ export async function fetchVendorModels(
       return { ok: false, error: "BAD_RESPONSE" };
     }
     const models = parseModelList(body);
-    return models.length > 0 ? { ok: true, models } : { ok: false, error: "BAD_RESPONSE" };
+    if (models.length === 0) return { ok: false, error: "BAD_RESPONSE" };
+    if (isLoopbackBaseUrl(baseUrl)) {
+      const probeLimit = Math.min(models.length, 20);
+      await Promise.all(models.slice(0, probeLimit).map(async (model) => {
+        const contextWindowTokens = await probeOllamaContextWindow(
+          { baseUrl, model: model.id },
+          { fetchImpl: options.fetchImpl },
+        );
+        if (contextWindowTokens !== undefined) model.contextWindowTokens = contextWindowTokens;
+      }));
+    }
+    return { ok: true, models };
   } catch (error) {
     return { ok: false, error: (error as { name?: string })?.name === "AbortError" ? "TIMEOUT" : "NETWORK" };
   } finally {

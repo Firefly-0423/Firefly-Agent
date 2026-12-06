@@ -1,8 +1,9 @@
-import { useEffect } from "react";
-import { normalizeChatAppearance, type ChatDisplaySettings } from "../../../shared/chat-appearance";
+import { useEffect, useState } from "react";
+import { DEFAULT_CHAT_APPEARANCE, normalizeChatAppearance, type ChatDisplaySettings } from "../../../shared/chat-appearance";
 import { applyAppearancePrefs } from "../../ui/appearance-prefs";
 
-export function applyChatAppearance(input: unknown): void {
+/** Writes the appearance settings to the root CSS variables and returns the normalized UI font size. */
+export function applyChatAppearance(input: unknown): number {
   const normalized = normalizeChatAppearance(input);
   const rootStyle = document.documentElement.style;
   const properties = [
@@ -14,9 +15,12 @@ export function applyChatAppearance(input: unknown): void {
   ];
   for (const [property, value] of properties) rootStyle.setProperty(property, value);
   applyAppearancePrefs(input);
+  return normalized.uiFontSize;
 }
 
-export function useChatAppearance(): void {
+/** Applies the saved appearance and follows changes; returns the UI font size (界面字号) for components that need it as a number. */
+export function useChatAppearance(): number {
+  const [uiFontSize, setUiFontSize] = useState(DEFAULT_CHAT_APPEARANCE.uiFontSize);
   useEffect(() => {
     const bridge = window.fireflyAppearance;
     if (!bridge) return;
@@ -25,13 +29,14 @@ export function useChatAppearance(): void {
     const stop = bridge.onChanged((update: ChatDisplaySettings) => {
       if (closed) return;
       changed = true;
-      applyChatAppearance(update);
+      setUiFontSize(applyChatAppearance(update));
     });
     void bridge.get().then((initial) => {
-      if (!closed && !changed) applyChatAppearance(initial);
+      if (!closed && !changed) setUiFontSize(applyChatAppearance(initial));
     }).catch((failure: unknown) => {
       console.warn("[ChatAppearance] Failed to load settings:", failure);
     });
     return () => { closed = true; stop(); };
   }, []);
+  return uiFontSize;
 }

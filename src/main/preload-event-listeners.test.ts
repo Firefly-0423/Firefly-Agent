@@ -88,6 +88,7 @@ const LISTENER_CASES: readonly ListenerCase[] = [
   { path: "settings.onChannelsInstallProgress", channel: IPC.CHANNELS_INSTALL_PROGRESS, firstPayload: { channel: "wechat", phase: "dl", pct: 40 }, secondPayload: { channel: "wechat", phase: "ok", pct: 100 }, thirdPayload: { channel: "qq", phase: "init", pct: 10 } },
   { path: "settings.onChannelsStatusChanged", channel: IPC.CHANNELS_STATUS_CHANGED, firstPayload: { wechat: "online" }, secondPayload: { wechat: "offline" }, thirdPayload: { qq: "online" } },
   { path: "settings.onTtsSettingsChanged", channel: IPC.SETTINGS_TTS_CHANGED, firstPayload: { enabled: true }, secondPayload: { enabled: false }, thirdPayload: { enabled: true } },
+  { path: "modelConfig.onModelDownloadProgress", channel: IPC.MODEL_DOWNLOAD_PROGRESS, firstPayload: { modelId: "bge-m3", state: "downloading" }, secondPayload: { modelId: "bge-m3", state: "verifying" }, thirdPayload: { modelId: "bge-m3", state: "completed" } },
   { path: "settings.onTtsPlaybackEvent", channel: IPC.CHAT_TTS_EVENT, firstPayload: { type: "preempted", playbackId: "p-1" }, secondPayload: { type: "stopped", playbackId: "p-2" }, thirdPayload: { type: "stopped" } },
   { path: "settings.onChannelsWechatQrcode", channel: IPC.CHANNELS_WECHAT_QRCODE, firstPayload: "data:image/png;base64,AAA", secondPayload: "data:image/png;base64,BBB", thirdPayload: "data:image/png;base64,CCC" },
   { path: "settings.onChannelsWechatLoginDone", channel: IPC.CHANNELS_WECHAT_LOGIN_DONE, firstPayload: { ok: true, botId: "b-1" }, secondPayload: { ok: false, error: "timeout" }, thirdPayload: { ok: true, botId: "b-2" } },
@@ -156,10 +157,10 @@ describe("preload event listeners, payload unwrapping, and unsubscribe isolation
     harness.removeListener.mockClear();
   });
 
-  it("covers all 41 exposed on* event listener subscriptions", () => {
+  it("covers all 42 exposed on* event listener subscriptions", () => {
     const listed = LISTENER_CASES.map((entry) => entry.path);
     expect(new Set(listed).size).toBe(listed.length);
-    expect(listed).toHaveLength(41);
+    expect(listed).toHaveLength(42);
     expect(listed.slice().sort()).toEqual(collectListenerPaths(harness.exposed));
   });
 

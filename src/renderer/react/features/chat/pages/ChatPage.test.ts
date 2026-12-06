@@ -40,7 +40,6 @@ vi.mock("../components/ChatPageNavigation", () => ({ ChatPageNavigation: (props:
     element("button", { id: "schedule", onClick: () => props.onTogglePanel("scheduled") }, "Scheduled tasks"));
 } }));
 vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: ({ panel }: { panel: string }) => element("section", { "data-panel": panel }, panel) }));
-vi.mock("../components/CodeRain", () => ({ CodeRain: () => null }));
 vi.mock("../components/ChatPageInspector", () => ({ ChatPageInspector: () => null }));
 import { ChatPage } from "./ChatPage";
 

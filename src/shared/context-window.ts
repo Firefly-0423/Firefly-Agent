@@ -4,8 +4,13 @@
  * 其他模块只能从这里取默认值、上下限与压缩阈值，禁止再写 256000 / 0.7 / 0.8 这类字面量。
  */
 
-/** 默认上下文窗口（Token）：1M。档案未单独设置时使用。 */
+import { isLocalModelEndpoint } from "./custom-endpoint-state";
+
+/** 默认上下文窗口（Token）：1M。云端档案未单独设置时使用。 */
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 1_000_000;
+
+/** 本地模型默认上下文窗口（Token）：32K。本地端点未单独设置时使用。 */
+export const LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS = 32_768;
 
 /** 用户可设置的最小 / 最大上下文窗口（Token）。上限固定 1M。 */
 export const MIN_CONTEXT_WINDOW_TOKENS = 4_096;
@@ -29,6 +34,23 @@ export function parseContextWindowTokens(value: unknown): number | undefined {
 
 export function resolveContextWindowTokens(value: unknown, fallback = DEFAULT_CONTEXT_WINDOW_TOKENS): number {
   return parseContextWindowTokens(value) ?? fallback;
+}
+
+export function defaultContextWindowTokensForEndpoint(endpoint: { provider?: string; baseUrl?: string }): number {
+  return isLocalModelEndpoint(endpoint) ? LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS : DEFAULT_CONTEXT_WINDOW_TOKENS;
+}
+
+type WindowSource = { provider?: string; baseUrl?: string; contextWindowTokens?: number };
+
+/**
+ * Window for a saved profile: its own value, else the endpoint default.
+ * A cloud profile inherits the top-level value only when the top level is itself a cloud endpoint,
+ * because a local top level carries the local default, not a choice that applies to cloud models.
+ */
+export function profileContextWindowTokens(profile: WindowSource, settings: WindowSource): number {
+  if (profile.contextWindowTokens !== undefined) return profile.contextWindowTokens;
+  if (isLocalModelEndpoint(profile)) return LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS;
+  return isLocalModelEndpoint(settings) ? DEFAULT_CONTEXT_WINDOW_TOKENS : settings.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
 export interface AutoCompactLimitOptions {

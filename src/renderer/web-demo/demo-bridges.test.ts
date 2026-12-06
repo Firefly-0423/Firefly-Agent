@@ -72,6 +72,36 @@ describe("demo bridges", () => {
     expect(status.branch?.current).toBe("main");
   });
 
+  it.each([true, false])("accepts the next Code turn immediately after the previous turn finishes (approval allowed: %s)", async allowed => {
+    const events: AguiEvent[] = [];
+    const risks: string[] = [];
+    let next: ReturnType<AguiApi["run"]> | undefined;
+    const request = { sessionId: "demo-code", assistantTurnId: "a", userTurnId: "u", messages: [] };
+    demo().settings.onPermissionApprovalRequest(approval => {
+      risks.push(approval.risk);
+      void demo().settings.resolvePermissionApproval(approval.id, allowed);
+    });
+    demo().agui.onEvent(event => {
+      events.push(event);
+      if (event.type === "RUN_FINISHED" && event.runId === "demo-run-1") {
+        next = demo().agui.run({ ...request, assistantTurnId: "a2", userTurnId: "u2" });
+      }
+    });
+    expect(await demo().agui.run(request)).toEqual({ success: true, runId: "demo-run-1" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await next).toEqual({ success: true, runId: "demo-run-2" });
+    expect(risks).toEqual(allowed ? ["fs-write", "shell"] : ["fs-write"]);
+    expect(events.filter(event => event.type === "RUN_FINISHED").map(event => ({ runId: event.runId, result: event.result }))).toEqual([
+      { runId: "demo-run-1", result: { status: "success" } },
+      { runId: "demo-run-2", result: { status: "success" } },
+    ]);
+    expect(events.filter(event => event.type === "RUN_ERROR")).toEqual([]);
+    expect(events.filter(event => event.type === "TOOL_CALL_RESULT").map(event => event.toolCallId)).toEqual(allowed
+      ? ["demo-run-1-tool-0", "demo-run-1-tool-1", "demo-run-1-tool-2"] : ["demo-run-1-tool-0", "demo-run-1-tool-1"]);
+    if (!allowed) expect((await demo().codeGit.getStatus("demo-code")).files).toEqual([]);
+    expect(events.filter(event => event.type === "TEXT_MESSAGE_CONTENT" && event.runId === "demo-run-2").map(event => event.delta).join("")).toBe(demoTurn("code", 1, "zh").answer);
+  });
+
   it("stops at a declined step: the tool fails, nothing is recorded as changed, and the run still finishes", async () => {
     const events = await runToEnd("demo-code", () => false);
     expect(events.find(event => event.type === "TOOL_CALL_RESULT" && event.status === "failed")).toBeDefined();
