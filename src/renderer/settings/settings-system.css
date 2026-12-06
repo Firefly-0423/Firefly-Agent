@@ -1037,7 +1037,7 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   min-width: 0;
 }
 #tts-settings-form .tts-engine-fields[hidden] { display: none; }
-#tts-settings-form .tts-engine-fields > .setting-row { border-top: 1px solid var(--st-divider); }
+#tts-settings-form .tts-engine-fields > .setting-row { border-top: 1px solid var(--st-divider); border-bottom: 0; padding: var(--sys-row-pad) 0; min-height: 64px; }
 #tts-settings-form .setting-row > :is(input:not([type=checkbox]), select, .ff-select) {
   flex: 0 0 260px;
   width: 260px;
