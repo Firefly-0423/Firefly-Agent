@@ -429,9 +429,9 @@ export function RunActivityContent(props: ActivityContentProps) {
   return <section className={`ff-run-activity${processing ? " is-processing" : " is-complete"}`}>
     <div className="ff-run-activity__header">
       <span className="ff-run-activity__title">
-        {avatarUrl && <span className="ff-run-activity__art" aria-hidden="true">
+        {avatarUrl ? <span className="ff-run-activity__art" aria-hidden="true">
           <img className="ff-run-activity__art-img" src={avatarUrl} alt="" aria-hidden="true" draggable={false} />
-        </span>}
+        </span> : processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}
         <span>{caption}</span>{props.stage && (processing || UNSUCCESSFUL_STAGES.has(props.stage.kind)) && <RunStageIndicator stage={props.stage} dot={false} />}
       </span>
       <button type="button" className="ff-run-activity__toggle" onClick={() => props.onExpand(!props.expanded)}
