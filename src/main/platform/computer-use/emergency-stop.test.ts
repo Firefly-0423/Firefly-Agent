@@ -1,0 +1,208 @@
+import { describe, expect, it, vi } from "vitest";
+import { createShutdownCoordinator } from "../../base/lifecycle/shutdown";
+import { createStartupReadiness } from "../../base/lifecycle/readiness";
+import type { ComputerUseDriver, StopReport } from "./driver";
+import { ComputerUseEmergencyStopController, type BannerStopHandle } from "./emergency-stop";
+import { ComputerUseLeaseGate, type TargetWindowIdentity } from "./lease-gate";
+
+const TARGET: TargetWindowIdentity = {
+  hwnd: "0x1234",
+  pid: 999,
+  processStartTime: 1_700_000_000_000,
+  windowsSessionId: 1,
+};
+
+function makeFakeDriver(onStop?: () => void): ComputerUseDriver {
+  let gen = 1;
+  return {
+    probe: vi.fn(async () => ({ state: "confirmed" as const, value: { capabilities: ["observe"], limitations: [] } })),
+    listApplications: vi.fn(async () => ({ state: "confirmed" as const, value: [] })),
+    listWindows: vi.fn(async () => ({ state: "confirmed" as const, value: [] })),
+    open: vi.fn(async () => ({ state: "confirmed" as const, value: { sessionRef: "s1", generation: gen } })),
+    observe: vi.fn(async () => ({ state: "confirmed" as const, value: { snapshotId: "snap-1", nodes: [] } })),
+    captureWindow: vi.fn(async () => ({ state: "rejected-not-delivered" as const, reason: "unsupported" as const })),
+    click: vi.fn(async () => ({ state: "delivered" as const })),
+    typeText: vi.fn(async () => ({ state: "delivered" as const })),
+    pressKey: vi.fn(async () => ({ state: "delivered" as const })),
+    scroll: vi.fn(async () => ({ state: "delivered" as const })),
+    cancel: vi.fn(async () => { gen++; }),
+    close: vi.fn(async (): Promise<StopReport> => ({ generation: gen, processExited: true, processTreeReaped: true })),
+    emergencyStop: vi.fn(async (): Promise<StopReport> => {
+      onStop?.();
+      return { generation: gen, processExited: true, processTreeReaped: true };
+    }),
+  };
+}
+
+describe("ComputerUseEmergencyStopController", () => {
+  it("routes globalShortcut and banner stop through the exact same Main path and leaves 0 dispatches after revoke", async () => {
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    const acquired = gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      windowsSessionId: 1,
+      target: TARGET,
+    });
+    expect(acquired.ok).toBe(true);
+    if (!acquired.ok) return;
+    gate.bindSnapshot("snap-1", acquired.lease.generation);
+    const permit = gate.mintPermit()!;
+
+    const events: string[] = [];
+    const driver = makeFakeDriver(() => events.push("driver-stopped"));
+    let shortcutCb: (() => void) | undefined;
+    const banner: BannerStopHandle = {
+      isAlive: () => true,
+      setStopping: () => events.push("banner-stopping"),
+      setStoppedConfirmed: () => events.push("banner-stopped-confirmed"),
+    };
+
+    const controller = new ComputerUseEmergencyStopController({
+      gate,
+      getDriver: () => driver,
+      shortcut: {
+        register: (_acc, cb) => {
+          shortcutCb = cb;
+          return true;
+        },
+        unregister: vi.fn(),
+      },
+      banner,
+    });
+
+    expect(controller.registerShortcut("Alt+Shift+X")).toBe(true);
+    expect(controller.isInputAvailable()).toBe(true);
+
+    // Trigger via globalShortcut
+    shortcutCb?.();
+    await vi.waitFor(() => {
+      expect(events).toEqual(["banner-stopping", "driver-stopped", "banner-stopped-confirmed"]);
+    });
+
+    expect(gate.getActiveLease()).toBeNull();
+    expect(driver.cancel).toHaveBeenCalledTimes(1);
+    expect(driver.emergencyStop).toHaveBeenCalledTimes(1);
+
+    // Subsequent dispatch must fail with 0 dispatches
+    const executor = vi.fn(async () => ({ state: "delivered" as const }));
+    const afterRevoke = await gate.dispatchAction(
+      {
+        conversationId: "conv-1",
+        runId: "run-1",
+        source: "work",
+        windowsSessionId: 1,
+        currentWindow: TARGET,
+        snapshotId: "snap-1",
+        actionKind: "click",
+        approval: {
+          mode: "per-step",
+          approved: true,
+          generation: acquired.lease.generation,
+          snapshotId: "snap-1",
+          actionKind: "click",
+          targetWindow: TARGET,
+        },
+        permit,
+      },
+      executor,
+    );
+    expect(afterRevoke).toEqual({ ok: false, reason: "revoked" });
+    expect(executor).toHaveBeenCalledTimes(0);
+
+    // Trigger via banner uses the exact same path
+    const acquired2 = gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-2",
+      source: "code",
+      windowsSessionId: 1,
+      target: TARGET,
+    });
+    expect(acquired2.ok).toBe(true);
+    const bannerStop = await controller.trigger("banner");
+    expect(bannerStop.source).toBe("banner");
+    expect(gate.getActiveLease()).toBeNull();
+    expect(driver.cancel).toHaveBeenCalledTimes(2);
+    expect(driver.emergencyStop).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks input unavailable when globalShortcut registration fails or banner is not alive", () => {
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    let bannerAlive = true;
+    const controller = new ComputerUseEmergencyStopController({
+      gate,
+      getDriver: () => null,
+      shortcut: {
+        register: () => false,
+        unregister: vi.fn(),
+      },
+      banner: {
+        isAlive: () => bannerAlive,
+        setStoppedConfirmed: vi.fn(),
+      },
+    });
+
+    expect(controller.registerShortcut("Alt+Shift+X")).toBe(false);
+    expect(controller.isInputAvailable()).toBe(false);
+
+    // Even if shortcut succeeds, dead banner blocks input
+    const controller2 = new ComputerUseEmergencyStopController({
+      gate,
+      getDriver: () => null,
+      shortcut: {
+        register: () => true,
+        unregister: vi.fn(),
+      },
+      banner: {
+        isAlive: () => bannerAlive,
+        setStoppedConfirmed: vi.fn(),
+      },
+    });
+    expect(controller2.registerShortcut("Alt+Shift+X")).toBe(true);
+    expect(controller2.isInputAvailable()).toBe(true);
+    bannerAlive = false;
+    expect(controller2.isInputAvailable()).toBe(false);
+  });
+
+  it("wires into shutdown coordinator and triggers the same emergency stop path on app quit", async () => {
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      windowsSessionId: 1,
+      target: TARGET,
+    });
+    const driver = makeFakeDriver();
+    const unregister = vi.fn();
+    const controller = new ComputerUseEmergencyStopController({
+      gate,
+      getDriver: () => driver,
+      shortcut: { register: () => true, unregister },
+    });
+    controller.registerShortcut("Alt+Shift+X");
+
+    const readiness = createStartupReadiness();
+    readiness.transition("shell-ready");
+    readiness.transition("core-ready");
+    readiness.transition("background-starting");
+    readiness.transition("ready");
+    const shutdown = createShutdownCoordinator({ readiness, timeoutMs: 2000 });
+    shutdown.register({
+      id: "computer-use-emergency-stop",
+      phase: "stopActiveWork",
+      dispose: () => controller.dispose(),
+    });
+
+    const ok = await shutdown.requestControlledShutdown({
+      reason: "app-quit",
+      finalAction: vi.fn(),
+    });
+    expect(ok).toBe(true);
+    expect(unregister).toHaveBeenCalledWith("Alt+Shift+X");
+    expect(gate.getActiveLease()).toBeNull();
+    expect(gate.getLastRevocationReason()).toBe("app-quit");
+    expect(driver.cancel).toHaveBeenCalledTimes(1);
+    expect(driver.emergencyStop).toHaveBeenCalledTimes(1);
+  });
+});
