@@ -365,4 +365,100 @@ describe("ComputerUseEmergencyStopController", () => {
     expect(banner.getSnapshot().manualStopHint).toContain("手动结束");
     vi.useRealTimers();
   });
+
+  it("registers stop shortcut only while a lease is active and consumes it without passing it on", async () => {
+    const registeredHandlers = new Map<string, () => void>();
+    const registerSpy = vi.fn((acc: string, cb: () => void) => {
+      registeredHandlers.set(acc, cb);
+      return true;
+    });
+    const unregisterSpy = vi.fn((acc: string) => {
+      registeredHandlers.delete(acc);
+    });
+    const downstreamKeyListener = vi.fn();
+
+    // Models Electron globalShortcut consumption: if an accelerator is registered, it consumes
+    // the key event and does not propagate it to focused window / downstream listeners.
+    const dispatchOsKey = (acc: string) => {
+      const handler = registeredHandlers.get(acc);
+      if (handler) {
+        handler();
+        return;
+      }
+      downstreamKeyListener(acc);
+    };
+
+    let controller!: ComputerUseEmergencyStopController;
+    const gate = new ComputerUseLeaseGate({
+      enabled: true,
+      inputEnabled: true,
+      onLeaseAcquired: () => controller.registerShortcut(),
+      onLeaseEnded: () => controller.unregisterShortcut(),
+    });
+    const driver = makeFakeDriver();
+    controller = new ComputerUseEmergencyStopController({
+      gate,
+      getDriver: () => driver,
+      shortcut: { register: registerSpy, unregister: unregisterSpy },
+    });
+
+    // Before lease starts: shortcut is NOT registered; key passes through.
+    expect(controller.isShortcutRegistered()).toBe(false);
+    expect(registerSpy).not.toHaveBeenCalled();
+    dispatchOsKey("Alt+Shift+X");
+    expect(downstreamKeyListener).toHaveBeenCalledTimes(1);
+
+    // Grant & acquire lease -> shortcut IS registered and consumes the keystroke.
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    const lease1 = gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-1",
+      source: "work",
+      windowsSessionId: 1,
+      target: TARGET,
+    });
+    expect(lease1.ok).toBe(true);
+    expect(controller.isShortcutRegistered()).toBe(true);
+    expect(registerSpy).toHaveBeenCalledTimes(1);
+
+    dispatchOsKey("Alt+Shift+X");
+    // Consumed by globalShortcut -> downstream listener NOT called, emergency stop triggered, lease ended & shortcut unregistered.
+    expect(downstreamKeyListener).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(driver.emergencyStop).toHaveBeenCalledTimes(1);
+    });
+    expect(controller.isShortcutRegistered()).toBe(false);
+    expect(unregisterSpy).toHaveBeenCalledTimes(1);
+
+    // Re-grant & acquire lease 2, then releaseLease normally -> shortcut unregistered on lease end.
+    gate.recordUserApprovalGrant({
+      conversationId: "conv-1",
+      runId: "run-2",
+      source: "code",
+      approvedByUser: true,
+      grantOrigin: "user-prompt",
+    });
+    const lease2 = gate.acquireLease({
+      conversationId: "conv-1",
+      runId: "run-2",
+      source: "code",
+      windowsSessionId: 1,
+      target: TARGET,
+    });
+    expect(lease2.ok).toBe(true);
+    expect(controller.isShortcutRegistered()).toBe(true);
+    gate.releaseLease();
+    expect(controller.isShortcutRegistered()).toBe(false);
+    expect(unregisterSpy).toHaveBeenCalledTimes(2);
+
+    // After lease ends, shortcut is no longer intercepted.
+    dispatchOsKey("Alt+Shift+X");
+    expect(downstreamKeyListener).toHaveBeenCalledTimes(2);
+  });
 });

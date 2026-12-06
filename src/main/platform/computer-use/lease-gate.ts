@@ -133,6 +133,8 @@ export interface LeaseGateOptions {
   now?: () => number;
   /** Stop shortcut registered, stop banner alive, driver under process-tree supervision; false keeps input closed. */
   inputPreconditions?: () => boolean;
+  onLeaseAcquired?: (lease: LeaseBinding) => void;
+  onLeaseEnded?: (reason: GateRevocationReason | "released", generation: number) => void;
   onRevoked?: (reason: GateRevocationReason, generation: number) => void;
 }
 
@@ -167,6 +169,8 @@ export class ComputerUseLeaseGate {
   private readonly defaultTtlMs: number;
   private readonly now: () => number;
   private readonly inputPreconditions: () => boolean;
+  private readonly onLeaseAcquired?: (lease: LeaseBinding) => void;
+  private readonly onLeaseEnded?: (reason: GateRevocationReason | "released", generation: number) => void;
   private readonly onRevoked?: (reason: GateRevocationReason, generation: number) => void;
 
   private generation = 1;
@@ -185,6 +189,8 @@ export class ComputerUseLeaseGate {
     this.defaultTtlMs = options.defaultTtlMs ?? DEFAULT_TTL_MS;
     this.now = options.now ?? (() => Date.now());
     this.inputPreconditions = options.inputPreconditions ?? (() => true);
+    this.onLeaseAcquired = options.onLeaseAcquired;
+    this.onLeaseEnded = options.onLeaseEnded;
     this.onRevoked = options.onRevoked;
   }
 
@@ -329,6 +335,7 @@ export class ComputerUseLeaseGate {
       expiresAt: ts + ttlMs,
     };
     this.activeLease = lease;
+    this.onLeaseAcquired?.(structuredClone(lease));
     return { ok: true, lease: structuredClone(lease) };
   }
 
@@ -358,16 +365,21 @@ export class ComputerUseLeaseGate {
     }
     this.lastRevocationReason = reason;
     this.onRevoked?.(reason, this.generation);
+    this.onLeaseEnded?.(reason, this.generation);
     return this.generation;
   }
 
   /** Ends the current lease normally (e.g. task finished) without revoking the 24h conversation grant. */
   releaseLease(): number {
+    const hadLease = this.activeLease !== null;
     this.generation += 1;
     this.activeLease = null;
     this.activeSnapshotId = null;
     this.usedPermits.clear();
     this.issuedPermits.clear();
+    if (hadLease) {
+      this.onLeaseEnded?.("released", this.generation);
+    }
     return this.generation;
   }
 

@@ -467,10 +467,14 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   };
   // Declared before the gate reads it; the controller is created right below.
   let computerUseInputReady = (): boolean => false;
+  let onComputerUseLeaseAcquired: (() => void) | undefined;
+  let onComputerUseLeaseEnded: (() => void) | undefined;
   const computerUseGate = new ComputerUseLeaseGate({
     enabled: Boolean(loadGeneralSettings().computerUseEnabled),
     inputEnabled: false,
     inputPreconditions: () => computerUseInputReady(),
+    onLeaseAcquired: () => onComputerUseLeaseAcquired?.(),
+    onLeaseEnded: () => onComputerUseLeaseEnded?.(),
   });
   const computerUseEmergencyStop = new ComputerUseEmergencyStopController({
     gate: computerUseGate,
@@ -478,6 +482,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     shortcut: globalShortcut,
     accelerator: DEFAULT_EMERGENCY_STOP_ACCELERATOR,
   });
+  onComputerUseLeaseAcquired = () => {
+    computerUseEmergencyStop.registerShortcut();
+  };
+  onComputerUseLeaseEnded = () => {
+    computerUseEmergencyStop.unregisterShortcut();
+  };
   const computerUseBanner = createComputerUseBannerController({
     createWindow: createComputerUseBannerWindowShell,
     onTriggerStop: () => computerUseEmergencyStop.trigger("banner"),
@@ -746,9 +756,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       if (Boolean(before.computerUseEnabled) !== Boolean(after.computerUseEnabled)) {
         const enabled = Boolean(after.computerUseEnabled);
         computerUseGate.updateSettings({ enabled, inputEnabled: false });
-        if (enabled) {
-          computerUseEmergencyStop.registerShortcut();
-        } else {
+        if (!enabled) {
           computerUseEmergencyStop.unregisterShortcut();
           void computerUseEmergencyStop.trigger("settings");
         }
@@ -1167,9 +1175,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           registerSettingsRelatedIpc(input, shell);
           registerWorkspaceAndRunIpc(input);
           computerUseBanner.registerIpc(input.ipc);
-          if (computerUseGate.isEnabled()) {
-            computerUseEmergencyStop.registerShortcut();
-          }
           const onLockScreen = () => {
             void computerUseEmergencyStop.trigger("lock-screen");
           };
