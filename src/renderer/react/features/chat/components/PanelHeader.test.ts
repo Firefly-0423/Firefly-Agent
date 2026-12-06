@@ -99,6 +99,11 @@ describe("PanelHeader", () => {
       expect(subtitle?.textContent?.trim().length, panel.name).toBeGreaterThan(0);
       // Subtitle must be a single one-line description without nested multi-line wrappers.
       expect(subtitle?.children.length, panel.name).toBe(0);
+      expect(subtitle?.getAttribute("title"), panel.name).toBe(subtitle?.textContent);
+      if (panel.name === "PluginModePanel") {
+        // The import-format note moved out of the header but stays on the page.
+        expect(container.querySelector(".plugin-panel__hint")?.textContent).toContain(".ffplugin");
+      }
       if (panel.expectActions) {
         expect(actions, panel.name).not.toBeNull();
       } else {

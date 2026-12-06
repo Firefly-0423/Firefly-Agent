@@ -105,7 +105,8 @@ export function PanelHeader({ title, description, subtitleClassName, actions }: 
       <div className="ff-panel-page__heading">
         <h1 className="ff-panel-page__title">{title}</h1>
         {description && (
-          <p className={subtitleClassName ? `ff-panel-page__subtitle ${subtitleClassName}` : "ff-panel-page__subtitle"}>
+          <p className={subtitleClassName ? `ff-panel-page__subtitle ${subtitleClassName}` : "ff-panel-page__subtitle"}
+            title={typeof description === "string" ? description : undefined}>
             {description}
           </p>
         )}

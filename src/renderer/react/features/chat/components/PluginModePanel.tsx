@@ -850,6 +850,7 @@ export function PluginModePanel({ api: providedApi }: PluginModePanelProps) {
       actions={!inMarket && api?.importFolder ? <button type="button" className="plugin-card-ui__button" disabled={!api || state.anyBusy} onClick={() => void state.importFolderPlugin()}>{t("pluginPanel.importFolder")}</button> : undefined}
       subtitle={inMarket ? t("pluginPanel.market.subtitle") : t("pluginPanel.subtitle")}
       subtitleClassName="plugin-panel__subtitle">
+      <p className="plugin-panel__hint">{inMarket ? t("pluginPanel.market.catalogHint") : t("pluginPanel.registryLink")}</p>
       {inMarket ? renderMarketView({ state, api, t }) : renderInstalledView({ state, api, t })}
     </PanelPage>
     {state.pendingEnablePlugin && (

@@ -59,7 +59,7 @@ export interface ToolIconEntry {
 }
 
 const TOOL_GROUP_ICONS: Array<{ group: string; icon: LucideIcon; ids: string[] }> = [
-  { group: "file-read", icon: FileText, ids: ["read_file", "read_tool_result", "import_document"] },
+  { group: "file-read", icon: FileText, ids: ["read_file", "read_tool_result"] },
   { group: "file-dir", icon: FolderOpen, ids: ["list_dir"] },
   { group: "file-write", icon: FilePlus, ids: ["write_file", "write_word", "write_excel", "write_pdf"] },
   { group: "file-edit", icon: FileEdit, ids: ["apply_patch", "str_replace", "ast_grep_replace"] },
@@ -75,7 +75,7 @@ const TOOL_GROUP_ICONS: Array<{ group: string; icon: LucideIcon; ids: string[] }
   { group: "image", icon: Image, ids: ["read_image", "read_image_url"] },
   { group: "mcp", icon: Plug, ids: ["install_mcp_server"] },
   { group: "skill", icon: Sparkles, ids: ["invoke_skill", "read_skill_reference"] },
-  { group: "plan", icon: ListChecks, ids: ["enter_plan_mode", "exit_plan_mode", "update_plan"] },
+  { group: "plan", icon: ListChecks, ids: ["enter_plan_mode", "exit_plan_mode"] },
   { group: "music", icon: Music, ids: ["music_control", "music_get_playback_status"] },
   { group: "weather", icon: CloudSun, ids: ["weather"] },
   { group: "translate", icon: Languages, ids: ["translate"] },
