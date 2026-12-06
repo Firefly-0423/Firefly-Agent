@@ -31,9 +31,9 @@ let host: HTMLDivElement, root: ReturnType<typeof createRoot>, snapshot: Sidebar
 const DAY = 24 * 60 * 60 * 1000;
 const sessions = [
   { id: "a", title: "Check harness", mode: "work" as const, createdAt: 1, updatedAt: Date.now() - 6 * DAY, messageCount: 4,
-    workspaceRoot: "E:\\Codex\\Firefly_Agent-skills-layout", workspaceDisplayName: "Backend", pinned: false },
+    workspaceRoot: "C:\\work\\demo-project", workspaceDisplayName: "Backend", pinned: false },
   { id: "b", title: "Pinned one", mode: "work" as const, createdAt: 2, updatedAt: Date.now() - 5 * 60 * 1000, messageCount: 1,
-    workspaceRoot: "E:\\Codex\\Firefly_Agent-skills-layout", workspaceDisplayName: "Backend", pinned: true },
+    workspaceRoot: "C:\\work\\demo-project", workspaceDisplayName: "Backend", pinned: true },
 ];
 const onSelect = vi.fn();
 const onTogglePin = vi.fn();
@@ -43,7 +43,7 @@ const pickWorkspaceFolder = vi.fn();
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const state = () => ({ viewMode: "project" as const, sortMode: "recent" as const, hiddenProjectIds: [], sections: [], collapsedGroupIds: [], membership: {}, manualOrders: {}, groupOrder: [] });
-  snapshot = { layout: { schemaVersion: 1, revision: 0, projects: [{ id: "p1", workspaceRoot: "E:\\Codex\\Firefly_Agent-skills-layout", displayName: "Backend" }],
+  snapshot = { layout: { schemaVersion: 1, revision: 0, projects: [{ id: "p1", workspaceRoot: "C:\\work\\demo-project", displayName: "Backend" }],
     modes: { chat: { ...state(), viewMode: "merged" }, work: state(), code: state() } }, sessionProjectIds: { a: "p1", b: "p1" }, notices: [] };
   const api: SidebarLayoutApi = { get: vi.fn(async () => ({ ok: true, snapshot })), mutate: vi.fn(async () => ({ ok: true, snapshot })), onChanged: () => () => {} };
   window.chatStore = { sidebarLayout: api, pickWorkspaceFolder } as unknown as ChatStoreApi;
@@ -93,7 +93,7 @@ it("describes a conversation in its hover card: title, age, project, folder name
   expect(card.querySelector(".ff-session-card__title")!.textContent).toBe("Check harness");
   expect(card.querySelector(".ff-session-card__age")!.textContent).toBe("sidebar.ageDays");
   const lines = [...card.querySelectorAll(".ff-session-card__rows li span")].map(node => node.textContent);
-  expect(lines).toEqual(["Backend", "Firefly_Agent-skills-layout"]);
+  expect(lines).toEqual(["Backend", "demo-project"]);
   expect(row("b").querySelector(".ff-session-card__age")!.textContent).toBe("sidebar.ageMinutes");
 });
 

@@ -1,7 +1,7 @@
 # MCP client and external-content audit
 
 日期：2026-10-20
-Scope: the working diff on `codex/imp-a` against `982899b992235883ad8ba1dc3ae86382e0eea7ac`. No commit, push, dependency installation, approval-policy change or renderer change. The comparison checkout is `E:\Codex\Firefly_Agent-names`, reported by the worktree inventory at `114cbe883af293ddd702c10fdfd67edf6ee9ffdc`; it is a different revision, so it is an environment control rather than an identical source baseline.
+Scope: the working diff on `codex/imp-a` against `982899b992235883ad8ba1dc3ae86382e0eea7ac`. No commit, push, dependency installation, approval-policy change or renderer change. The comparison checkout is `<comparison-worktree>`, reported by the worktree inventory at `114cbe883af293ddd702c10fdfd67edf6ee9ffdc`; it is a different revision, so it is an environment control rather than an identical source baseline.
 
 This is a focused source audit and synthetic regression verification, not a live OAuth/server or model-resistance acceptance test. Remaining credential and OAuth questions prevent claiming that all four principles are fully satisfied. Existing quality gates and thresholds were retained.
 

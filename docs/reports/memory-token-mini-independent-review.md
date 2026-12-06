@@ -1,6 +1,6 @@
 # Independent mini whole-branch security and quality review
 
-Reviewed baseline: `7cecb37528a336f6d1df574e4d6fc5e64ebf8ed0` (`firefly-mini-v1.1.x`). Reviewed head: `fdce10837af7ccc09b706717d9ae62888d9bf3b0`. Date: 2026-10-17. Scope: `E:/Codex/2026-10-17/task/firefly-memory-mini-pr` only.
+Reviewed baseline: `7cecb37528a336f6d1df574e4d6fc5e64ebf8ed0` (`firefly-mini-v1.1.x`). Reviewed head: `fdce10837af7ccc09b706717d9ae62888d9bf3b0`. Date: 2026-10-17. Scope: `<worktree>` only.
 
 **Verdict: requires fixes. Critical: 0. Important: 3. Minor: 0.** The pending/confirmation separation, canonical-store recall, and deletion barriers are substantial strengths. Three independently reproduced input-validation gaps still violate the approved pre-confirmation low-sensitive, user-only fact contract. They do not bypass explicit activation confirmation or grant tool/system authority.
 

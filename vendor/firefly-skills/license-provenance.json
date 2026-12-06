@@ -315,7 +315,7 @@
     "newBundleFiles": 9,
     "historicalGrant": "Ten old remake files still lack a proved grant; superseded for current distribution, not retroactively licensed. Prior selfImprovingCoveredFiles/unresolved records are historical. Existing user copies and backups are not deleted.",
     "historicalEvidence": {
-      "receiptLocationAtReview": "E:\\Codex\\Firefly-doc-security-review-20260926\\isolated-ci-20260926\\vendor\\firefly-upstream\\staging-20260927T033035Z-9a03593e6635\\receipt.json"
+      "receiptLocationAtReview": "<review-staging>/vendor/firefly-upstream/staging-20260927T033035Z-9a03593e6635/receipt.json"
     },
     "notice": "self-improving-agent/NOTICE.md and LICENSE inside snapshot",
     "intermediateAdaptedArchiveSha256": "20c165e83b4b167fc48efc67aef31ea871364865a8e1bd23ba19a475e66bff91"

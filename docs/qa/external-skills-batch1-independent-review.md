@@ -2,7 +2,7 @@
 
 Date: 2026-10-18. Reviewer: the single independent review agent, using the requested Critical / Important / Minor code-reviewer template.
 
-**Reviewed range:** `88443aa28a184ea3f7cec17b698fce1a2ca8b547..b131aaa9ef87bea9866cc8f94dd3431a10cd18af`, branch `codex/external-skills-batch1-20261018`, worktree `E:/Codex/2026-10-18/task-2/firefly-external-batch1`.
+**Reviewed range:** `88443aa28a184ea3f7cec17b698fce1a2ca8b547..b131aaa9ef87bea9866cc8f94dd3431a10cd18af`, branch `codex/external-skills-batch1-20261018`, worktree `<worktree>`.
 
 **Recommendation: With fixes; do not merge this head yet.** Found **0 Critical, 3 Important, 2 Minor** issues. The important issues are in format adaptation, not a demonstrated bypass of fixed-commit approval or a demonstrated code-execution path. Each was checked with concrete synthetic input rather than inferred from test names.
 
@@ -134,7 +134,7 @@ Production call-site counts from `git grep`, excluding tests and definitions: ma
 - Invocation 1 observed: nested fallback hooks `approved / []`; selected and unlisted Claude root skills both `verified`; bundle version `entry-9` for a manifest version `manifest-3`.
 - Invocation 2 observed: documented fallback onboarding `approved / []`; strict-false conflict `verified / [REVIEW_REQUIRED]`; shadowed Proprietary license `MIT / approved / []`; disjoint root catalog `CATALOG_INVALID`; executable manifest `DEPENDENCY_BLOCKED` with only the generic error.
 - Independently ran `git diff --check BASE HEAD`: exit **0**. Verified HEAD is the requested `b131aaa`, branch name is as above, and tracked/untracked Git status was clean before writing this report outside the checkout. A final readback still showed HEAD `b131aaa` and a concurrent author modification to `external-manifests.test.ts`; that uncommitted repair work is excluded from this fixed-commit review.
-- Inspected author-produced `E:/Codex/2026-10-18/task-2/audit/batch1/task3-regression.log`: **736 passed, 1 skipped, 19 test files passed**. The recorded skip is the existing Windows symlink privilege case (`ERROR_PRIVILEGE_NOT_HELD (1314)`), not a newly introduced skip. These are the author's results, not a fresh reviewer suite run.
+- Inspected author-produced `<task-dir>/audit/batch1/task3-regression.log`: **736 passed, 1 skipped, 19 test files passed**. The recorded skip is the existing Windows symlink privilege case (`ERROR_PRIVILEGE_NOT_HELD (1314)`), not a newly introduced skip. These are the author's results, not a fresh reviewer suite run.
 - Inspected `audit/batch1/real-remotion-result.json`: the compiled-review check records **58 original files / 561339 bytes**, digest `be1b704d0941cf8537a91753714e54705a74e6b88245d3c314b21aeb474e614d`, and `DEPENDENCY_BLOCKED + REVIEW_REQUIRED`. I did not execute or import Remotion.
 - Did not rerun the full project suite or build, mutate code for mutation testing, install dependencies, or run packaging/SDK checks. The parent is responsible for the ongoing full verification; no full-suite success is claimed here. The one-condition mutation experiment in the general quality skill was superseded by the task's explicit read-only restriction.
 

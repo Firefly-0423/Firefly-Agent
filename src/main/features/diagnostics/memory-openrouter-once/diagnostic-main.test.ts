@@ -1,7 +1,8 @@
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const BASE = "E:/Codex/2026-10-01/task/firefly-memory-next-stage/output/openrouter-usd1";
+const BASE = path.join(os.tmpdir(), "firefly-openrouter-usd1");
 
 const m = vi.hoisted(() => {
   const state: any = {
@@ -201,8 +202,8 @@ describe("root isolation", () => {
 
   it.each([
     ["a relative path", "relative/runtime"],
-    ["a sibling outside the base", "E:/Codex/other"],
-    ["the parent of the base", "E:/Codex/2026-10-01/task/firefly-memory-next-stage/output"],
+    ["a sibling outside the base", path.join(os.tmpdir(), "firefly-other")],
+    ["the parent of the base", path.dirname(BASE)],
   ])("refuses %s", async (_label, root) => {
     process.env.FIREFLY_OPENROUTER_DIAGNOSTIC_ROOT = root;
     await startOpenRouterDiagnosticMain();

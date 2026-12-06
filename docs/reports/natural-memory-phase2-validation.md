@@ -4,7 +4,7 @@ Status: implementation, actual Electron closure and final full suite pass. SDK b
 
 ## Scope and baseline
 
-The task-owned worktree is `E:/Codex/2026-10-17/task/firefly-memory-phase2`, branch `codex/memory-phase2-post-ui-20261018`. The merged mini baseline is `9f94f79b8ad12777d23bf432fe0f8f33bc99c4fc` (PR112), verified on resume. Nine task commits were replayed with an equal range-diff; the original branch `codex/memory-phase2-mini-20261017` remains at `8c7c0891`. Earlier dirty drafts and hashes remain in `.verification/resume-20261018-ab7bd9d3`.
+The task-owned worktree is `<worktree>`, branch `codex/memory-phase2-post-ui-20261018`. The merged mini baseline is `9f94f79b8ad12777d23bf432fe0f8f33bc99c4fc` (PR112), verified on resume. Nine task commits were replayed with an equal range-diff; the original branch `codex/memory-phase2-mini-20261017` remains at `8c7c0891`. Earlier dirty drafts and hashes remain in `.verification/resume-20261018-ab7bd9d3`.
 
 The frozen product, tests and Electron acceptance script are commit `cafd21197838f843fe9f783ab4e2e5ba33e2c8c8`. Any later validation-only commit is identified separately; it must not change product/test code. The user switched the continuation to `gpt-6-astra / medium`; the narrow final reviewer was explicitly dispatched with that configuration. Earlier full reviews used the previously requested `gpt-6.1-sol / max`.
 

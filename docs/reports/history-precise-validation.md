@@ -5,7 +5,7 @@
 ## 版本与范围
 
 - 基线：`a38c34829b5d6265b6f6f03b2d642f584ec05340`，保留之前全部提交与报告。
-- 工作树：`E:\Codex\2026-10-17\task\firefly-history-precise`。
+- 工作树：`<工作树>`。
 - 分支：`codex/history-precise-invalidation-20261018`。
 - 实现提交：`9dc082f7662f68e823d6b9896425b72abb3024bc`；产品源码树 `src`：`e69880099c32b2b5c83ae8f206ed8c2bb677b8fb`。
 - 验收时 HEAD 尚为基线，但全部新增实现、测试和验收脚本已暂存。以运行前后文件哈希、随后提交的 Git blob/tree 绑定准确内容，不能只按旧 HEAD 判断验收版本。最终报告提交仅变更文档，保留上述产品源码树。

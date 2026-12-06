@@ -26,7 +26,7 @@ Windows references: [Job Objects](https://learn.microsoft.com/en-us/windows/win3
 - Regression sensitivity: temporarily restored the original manager from `git show HEAD:<path>` without changing the index; both natural-completion descendant cases failed their liveness checks. Restored the fixed source in `finally`. The RED run additionally encountered sandbox cleanup permission/time-limit errors; the fixed implementation passes the same real-process cases. New NUL cases were also observed failing before input validation was added.
 - `npx tsc -p tsconfig.main.json --noEmit`: exit 0, including a final run after the final source changes.
 - `npx vitest run src/main/orchestrator src/main/skills`: exit 1; **203 files passed, 15 failed; 2936 cases passed, 240 failed, 2 skipped; zero unhandled errors**.
-- Same command on `E:\Codex\Firefly_Agent-names`: **193 files passed, 23 failed; 2874 cases passed, 286 failed, 2 skipped; zero unhandled errors**. Every current failing case also failed on the base worktree, matched by relative file and full test name. **Zero new failing cases.** These runs are not represented as a green full suite.
+- Same command on `<base-worktree>`: **193 files passed, 23 failed; 2874 cases passed, 286 failed, 2 skipped; zero unhandled errors**. Every current failing case also failed on the base worktree, matched by relative file and full test name. **Zero new failing cases.** These runs are not represented as a green full suite.
 
 Both runs used the existing `.verification/realpath-fallback.cjs` as an absolute `NODE_OPTIONS` preload and workspace-local TEMP/TMP/report directories. Relative preload paths break child-process startup when fixtures change cwd. These are test-process settings, not product or dependency changes.
 

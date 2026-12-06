@@ -9,7 +9,7 @@ This supplements [the phase-1 implementation report](natural-memory-phase1-valid
 
 ## Exact candidate and scope
 
-- Repository/worktree: `E:/Codex/2026-10-17/task/firefly-memory-phase1`.
+- Repository/worktree: `<worktree>`.
 - Branch: `codex/natural-memory-phase1-20261017`.
 - Product implementation tested: `7d454a795c52e1aef11b328c28c17bbaa6bba4d8`.
 - Original feature base: `0539f72a5888d1453227d3f3eabef410e23fbc58`.
@@ -55,7 +55,7 @@ The successful run is retained locally at `.verification/electron-memory-ui-1792
 - `result.json`: full per-step states, four session/turn/run identities and three launch boundaries. SHA-256 `fda28456d11b76bd411465c8b33cfcb48295737766b8a07ccd846a6afb774585`.
 - `model-requests.ndjson`: four main requests and four separate natural-extraction requests, containing only the controlled conversations and this candidate's normal prompt/environment metadata. No request headers are recorded.
 - `01-pending-candidate.png`, `02-confirmed.png`, `03-new-session-recall.png`, `04-corrected.png`, `05-forgotten.png`: actual rendered windows. These were visually inspected; the local diagnostic folder is intentionally not committed.
-- [Compact portable evidence](artifacts/natural-memory-electron-ui-evidence.json): exact session/run identities, same-fact revisions, actual memory messages, all-role absence checks and per-launch boundary records without absolute machine paths.
+- Compact portable evidence JSON (not retained in the repo): exact session/run identities, same-fact revisions, actual memory messages, all-role absence checks and per-launch boundary records without absolute machine paths.
 
 ## Independent review and diagnostic iterations
 
@@ -80,8 +80,8 @@ Compatibility checks use the feature patch `0539f72a..7d454a7`. Historical commi
 | Local candidate snapshot | Status and check |
 | --- | --- |
 | Historical daily snapshots `4b07528`, `7c454ed`, and historical preview snapshots `defce257`, `f152a89` | Their earlier patch checks passed. They are retained as historical evidence; they are no longer the recommended current target. Earlier uncommitted UI/settings changes were never edited or overwritten here. |
-| Current daily development `E:/Codex/Firefly_Agent-chat-ux`, `codex/usage-history`, `507c532961488ffdd54bb8ad9d6d9068e06f9558` | Clean at the `10:44 UTC` resumption check. Latest read-only feature-patch check passed. Memory-core/context/policy/recall contracts and model-settings are unchanged relative to the feature base. The newer usage-attribution fixes are on this development line. |
-| Current preview `E:/Codex/Firefly_Agent-preview`, detached `8ff702f503a7bdd6afa149813c3e79a549b0e079` | Clean at the resumption check. Latest read-only feature-patch check passed. It contains the page/rail UI plus merged usage-page work; memory-core/context/policy/recall contracts and model-settings are unchanged relative to the feature base. It was never launched, stopped or restarted by this task. |
+| Current daily development `<other-worktree>`, `codex/usage-history`, `507c532961488ffdd54bb8ad9d6d9068e06f9558` | Clean at the `10:44 UTC` resumption check. Latest read-only feature-patch check passed. Memory-core/context/policy/recall contracts and model-settings are unchanged relative to the feature base. The newer usage-attribution fixes are on this development line. |
+| Current preview `<preview-worktree>`, detached `8ff702f503a7bdd6afa149813c3e79a549b0e079` | Clean at the resumption check. Latest read-only feature-patch check passed. It contains the page/rail UI plus merged usage-page work; memory-core/context/policy/recall contracts and model-settings are unchanged relative to the feature base. It was never launched, stopped or restarted by this task. |
 
 The recommendation is a **new isolated integration worktree based on preview commit `8ff702f`**, preserving its current page/rail design and merged usage page. The phase-1 patch has no textual conflict with that exact target or with daily-development commit `507c532`. This recommendation supersedes the pre-pause `defce257` recommendation. Integration itself remains a separate authorized action; this task did not create that integration checkout or change either target.
 

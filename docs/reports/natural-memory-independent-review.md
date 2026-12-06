@@ -3,7 +3,7 @@
 # 阶段一自然语言低敏记忆：独立只读审查
 
 日期：2026-10-17
-审查时间：2026-10-17 07:35 UTC。工作树：`E:\Codex\2026-10-17\task\firefly-memory-phase1`；分支：`codex/natural-memory-phase1-20261017`；基线及未提交改动所在 HEAD：`0539f72a5888d1453227d3f3eabef410e23fbc58`。
+审查时间：2026-10-17 07:35 UTC。工作树：`<工作树>`；分支：`codex/natural-memory-phase1-20261017`；基线及未提交改动所在 HEAD：`0539f72a5888d1453227d3f3eabef410e23fbc58`。
 
 ## 结论
 
