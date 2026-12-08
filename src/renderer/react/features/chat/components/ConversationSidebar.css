@@ -207,7 +207,9 @@
   background: var(--ff-menu-bg, var(--ff-popover));
   box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
 }
-.ff-session-context-menu .ant-menu { border-inline-end: none; border-radius: var(--ff-menu-radius, 14px); background: transparent; color: var(--ff-text); }
+/* The wrapper is the one visible surface; the menu inside draws no box of its own. */
+.ff-session-context-menu .ant-menu,
+:root[data-ui-colors] .ff-session-context-menu .ant-menu { border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ff-text); }
 .ff-session-context-menu .ant-menu-item,
 .ff-session-context-menu .ant-menu-submenu-title {
   display: flex;
@@ -229,8 +231,7 @@
 :root[data-ui-colors] .ff-session-rename-input,
 :root[data-ui-colors] .ff-session-rename-input input,
 :root[data-ui-colors] .ff-session-popover .ant-popover-inner,
-:root[data-ui-colors] .ff-session-context-menu,
-:root[data-ui-colors] .ff-session-context-menu .ant-menu {
+:root[data-ui-colors] .ff-session-context-menu {
   background: var(--ff-bg-workspace);
   color: var(--ff-text);
   border-color: var(--ff-border);
