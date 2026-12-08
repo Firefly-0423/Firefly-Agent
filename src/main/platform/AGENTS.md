@@ -47,3 +47,4 @@
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
 - 命令沙箱：[施工计划](../../../docs/superpowers/plans/command-sandbox.md)、[施工进度](../../../docs/superpowers/plans/command-sandbox-progress.md)。
 - 电脑操作 B 包：[施工计划](../../../docs/superpowers/plans/computer-use-driver.md)、[施工进度](../../../docs/superpowers/plans/computer-use-driver-progress.md)。
+- 电脑操作 C 包：[安全与停机进度（C1）](../../../docs/superpowers/plans/computer-use-safety.md)。

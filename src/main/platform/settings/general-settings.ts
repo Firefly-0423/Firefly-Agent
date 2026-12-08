@@ -24,6 +24,8 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   /** 社交上下文抽取，默认关闭，开启后每轮多一次异步抽取。 */
   chatSocialContextEnabled: boolean;
   chatToolsEnabled: boolean;
+  /** 电脑操作总开关，默认关闭。 */
+  computerUseEnabled: boolean;
   /** 邮件发送插件开关。 */
   emailEnabled: boolean;
   emailFromName: string;

@@ -2,11 +2,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, type StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import type { ComputerUseDriver, DriverProbe, DriverReason } from "./driver";
 import { DriverFault, SessionDriver, type DriverBackend } from "./session-driver";
 import { CUA_ARGS, integer, items, MAX_ITEMS, MAX_MESSAGE_BYTES, REQUEST_TIMEOUT_MS,
   structuredResult, text, validateCatalog } from "./cua-protocol";
 import { verifyBundledCuaDriver } from "./cua-integrity";
+import { resolveCuaSupervisorPath, wrapWithJobSupervisor } from "./job-supervisor";
 
 class CuaBackend implements DriverBackend {
   onInvalidated?: (reason: DriverReason) => void;
@@ -14,10 +16,12 @@ class CuaBackend implements DriverBackend {
   private transport?: StdioClientTransport;
   private ready = false;
   private stopping?: Promise<boolean>;
-  private retired?: { client?: Client; transport?: StdioClientTransport; pid: number | null };
+  private retired?: { client?: Client; transport?: StdioClientTransport; pid: number | null; processName?: string };
   private accepted: string[] = [];
   private nativeWindows = new Map<string, { pid: number; window_id: number }>();
-  constructor(private readonly parameters: () => Promise<StdioServerParameters>) {}
+  private supervised = false;
+  private processName?: string;
+  constructor(private readonly parameters: () => Promise<{ parameters: StdioServerParameters; supervised: boolean }>) {}
 
   private invalidate(reason: DriverReason = "disconnected") {
     this.ready = false;
@@ -29,7 +33,10 @@ class CuaBackend implements DriverBackend {
     if (this.ready) return;
     if (this.stopping) await this.stopping;
     if (this.retired && !await this.close("unavailable")) throw new DriverFault("unavailable");
-    const parameters = await this.parameters();
+    const resolved = await this.parameters();
+    this.supervised = resolved.supervised;
+    const parameters = resolved.parameters;
+    this.processName = path.basename(parameters.command) || "cua-driver";
     if (signal.aborted) throw new DriverFault("cancelled");
     const transport = new StdioClientTransport({ ...parameters, stderr: "ignore", maxBufferSize: MAX_MESSAGE_BYTES });
     const client = new Client({ name: "firefly-private-computer-use", version: "1" });
@@ -123,18 +130,58 @@ class CuaBackend implements DriverBackend {
     return nodes.filter(node => node.is_password !== true && (node.role !== "Edit" || node.is_password === false))
       .map(node => ({ role: text(node.role, 64), name: node.label === undefined ? "" : text(node.label) }));
   }
-  async close(reason: DriverReason = "disconnected"): Promise<boolean> {
-    if (this.stopping) return this.stopping;
-    const owner = this.retired ?? { transport: this.transport, client: this.client, pid: this.transport?.pid ?? null };
-    const { transport, client, pid } = owner;
+  async close(
+    reasonOrOptions: DriverReason | { immediate?: boolean } = "disconnected",
+    maybeOptions?: { immediate?: boolean },
+  ): Promise<{ processExited: boolean; processTreeReaped: boolean; remainingProcessName?: string }> {
+    const reason: DriverReason = typeof reasonOrOptions === "string" ? reasonOrOptions : "disconnected";
+    const immediate = typeof reasonOrOptions === "object" ? Boolean(reasonOrOptions.immediate) : Boolean(maybeOptions?.immediate);
+    if (this.stopping) {
+      const existing = this.retired;
+      if (immediate && existing?.pid) {
+        try { process.kill(existing.pid, "SIGKILL"); } catch { /* already dead */ }
+      }
+      const exited = await this.stopping;
+      return {
+        processExited: exited,
+        processTreeReaped: this.supervised && exited,
+        ...(!exited && (existing?.processName ?? this.processName) ? { remainingProcessName: existing?.processName ?? this.processName } : {}),
+      };
+    }
+    const owner = this.retired ?? {
+      transport: this.transport,
+      client: this.client,
+      pid: this.transport?.pid ?? null,
+      processName: this.processName,
+    };
+    const { transport, client, pid, processName } = owner;
     this.retired = owner;
     this.client = undefined;
     this.transport = undefined;
     this.invalidate(reason);
     this.stopping = (async () => {
       let cleanupFailed = false;
-      try { await client?.close(); } catch { cleanupFailed = true; }
-      try { await transport?.close(); } catch { cleanupFailed = true; }
+      if (immediate && pid) {
+        // Terminate the supervisor/driver job right after revoke instead of waiting ~2s for MCP stdio EOF.
+        try { process.kill(pid, "SIGKILL"); } catch { /* may have already exited */ }
+        const deadline = Date.now() + 200;
+        while (Date.now() < deadline) {
+          try {
+            process.kill(pid, 0);
+            await new Promise(resolve => setTimeout(resolve, 5));
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") break;
+            break;
+          }
+        }
+        await Promise.race([
+          Promise.allSettled([client?.close(), transport?.close()]),
+          new Promise(resolve => setTimeout(resolve, 50)),
+        ]);
+      } else {
+        try { await client?.close(); } catch { cleanupFailed = true; }
+        try { await transport?.close(); } catch { cleanupFailed = true; }
+      }
       let exited = !cleanupFailed && !pid;
       if (pid) {
         try { process.kill(pid, 0); } catch (error) {
@@ -144,11 +191,16 @@ class CuaBackend implements DriverBackend {
       if (exited && this.retired === owner) this.retired = undefined;
       return exited;
     })().finally(() => { this.stopping = undefined; });
-    return this.stopping;
+    const exited = await this.stopping;
+    return {
+      processExited: exited,
+      processTreeReaped: this.supervised && exited,
+      ...(!exited && processName ? { remainingProcessName: processName } : {}),
+    };
   }
 }
 
-function assemble(parameters: () => Promise<StdioServerParameters>): ComputerUseDriver {
+function assemble(parameters: () => Promise<{ parameters: StdioServerParameters; supervised: boolean }>): ComputerUseDriver {
   const backend = new CuaBackend(parameters);
   return new SessionDriver(backend);
 }
@@ -157,13 +209,26 @@ function assemble(parameters: () => Promise<StdioServerParameters>): ComputerUse
  * Only a trusted app resource directory and the app's own manifest are accepted; no configurable executable or args.
  * `manifestPath` is `<app path>/vendor/cua-driver-manifest.json`, supplied by the composition root.
  */
-export function createCuaComputerUseDriver(locations: { resourcesDirectory: string; manifestPath: string }): ComputerUseDriver {
-  const { resourcesDirectory, manifestPath } = locations;
-  return assemble(async () => ({ command: await verifyBundledCuaDriver(resourcesDirectory, manifestPath), args: [...CUA_ARGS],
-    env: { CUA_TELEMETRY: "off", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" } }));
+export function createCuaComputerUseDriver(locations: {
+  resourcesDirectory: string;
+  manifestPath: string;
+  supervisorPath?: string;
+}): ComputerUseDriver {
+  const { resourcesDirectory, manifestPath, supervisorPath } = locations;
+  return assemble(async () => {
+    const command = await verifyBundledCuaDriver(resourcesDirectory, manifestPath);
+    const resolvedSupervisor = supervisorPath ?? resolveCuaSupervisorPath({ resourcesDirectory });
+    return wrapWithJobSupervisor(
+      { command, args: [...CUA_ARGS], env: { CUA_TELEMETRY: "off", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" } },
+      resolvedSupervisor,
+    );
+  });
 }
 
 /** Platform test seam, never registered with general MCP settings or tool APIs. */
-export function createCuaDriverForTesting(parameters: StdioServerParameters): ComputerUseDriver {
-  return assemble(async () => structuredClone(parameters));
+export function createCuaDriverForTesting(
+  parameters: StdioServerParameters,
+  options: { supervisorPath?: string } = {},
+): ComputerUseDriver {
+  return assemble(async () => wrapWithJobSupervisor(structuredClone(parameters), options.supervisorPath));
 }

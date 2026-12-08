@@ -4,6 +4,7 @@ import type { ChatTtsApi } from "../shared/tts-types";
 import type { BrowserAvailabilityApi } from "../shared/browser-availability";
 import type { ModelConfigApi } from "../shared/model-connection-types";
 import type { AppUpdateApi } from "../shared/app-update";
+import type { ComputerUseBannerApi } from "../shared/computer-use-banner-types";
 import type { ReviewRestoreOutcome, ReviewSnapshot } from "../shared/review-types";
 import type { StickerManagerApi } from "../shared/sticker-types";
 import type { PluginManagementApi } from "../shared/plugin-management";
@@ -40,6 +41,7 @@ declare global {
     stickerManager?: StickerManagerApi;
     chat?: ChatWindowApi;
     toast?: ToastRendererApi;
+    computerUseBanner?: ComputerUseBannerApi;
     plugins?: PluginManagementApi;
     appUpdate?: AppUpdateApi;
     openInApp?: OpenInAppApi;

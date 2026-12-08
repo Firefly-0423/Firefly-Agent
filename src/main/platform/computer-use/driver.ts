@@ -28,6 +28,8 @@ export interface StopReport {
   processExited: boolean;
   /** B owns the direct child only; C must provide native process-tree supervision. */
   processTreeReaped: boolean;
+  /** Process name when exit could not be confirmed, for manual recovery guidance. */
+  remainingProcessName?: string;
 }
 export interface ComputerUseDriver {
   probe(signal?: AbortSignal): Promise<DriverResult<DriverProbe>>;

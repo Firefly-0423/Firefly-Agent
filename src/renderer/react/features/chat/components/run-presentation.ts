@@ -91,6 +91,12 @@ function shortenPermissionText(text: string, limit = 48): string {
 }
 
 export function describePermissionRequest(request: PermissionRequestDescription): string {
+  if (request.toolId === "computer_use") {
+    // Only the app name comes from the request; what it may do and how to stop it are fixed
+    // here, so arguments a model wrote can never soften the wording of this prompt.
+    const targetApp = readPermissionString(request.args, ["targetApp", "appName"]) ?? "目标应用";
+    return `允许在「${shortenPermissionText(targetApp, 32)}」中执行电脑操作：观察窗口，并点击、输入、按键与滚动。可随时点状态横幅「停止」或按急停快捷键停下；同意后当前对话 24 小时内有效。`;
+  }
   if (request.toolId === "weather") {
     const place = readPermissionString(request.args, ["city"]);
     return place ? t("runPresentation.permissionWeather", { city: shortenPermissionText(place, 24) }) : t("runPresentation.permissionWeatherPlain");
