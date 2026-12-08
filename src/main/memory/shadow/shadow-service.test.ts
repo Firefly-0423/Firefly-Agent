@@ -4,7 +4,7 @@ import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {afterEach,describe,expect,it} from 'vitest';
 import {openMemoryRepository} from '../database/repository';
-import type {ShadowModel,ShadowSendResult} from './shadow-model-call';
+import type {ExtractionModel,ExtractionSendResult} from '../core/extraction-model-call';
 import {createShadowService,type ShadowTask} from './shadow-service';
 
 const SCOPE='scope-a',ACTOR='actor-a';
@@ -34,10 +34,10 @@ function fixture(maxQueue?:number){
  return {service,direct,publish,edit,enable,errors};
 }
 
-interface FakeOptions {answer?:ShadowSendResult|(()=>Promise<ShadowSendResult>);noLimit?:boolean;current?:()=>void}
+interface FakeOptions {answer?:ExtractionSendResult|(()=>Promise<ExtractionSendResult>);noLimit?:boolean;current?:()=>void}
 function fakeModel(options:FakeOptions={}){
  const state={prepared:0,sent:0,signal:undefined as AbortSignal|undefined};
- const model:ShadowModel={
+ const model:ExtractionModel={
   profile:{id:'profile-a',revision:1},
   assertCurrent:options.current??(()=>undefined),
   prepare(){
@@ -52,18 +52,18 @@ function fakeModel(options:FakeOptions={}){
  };
  return {model,state};
 }
-const taskFor=(ref:any,model:ShadowModel,text='我平时用 VS Code',sessionId='session-a'):ShadowTask=>({sessionId,sourceRef:ref,model,turn:{user:{id:ref.binding.messageId,text}}});
+const taskFor=(ref:any,model:ExtractionModel,text='我平时用 VS Code',sessionId='session-a'):ShadowTask=>({sessionId,sourceRef:ref,model,turn:{user:{id:ref.binding.messageId,text}}});
 /** 一个可手动放行的在途请求，遇到取消立即返回 cancelled。 */
 function gate(text=goodAnswer()){
  let release!:()=>void;let started!:()=>void;const startedPromise=new Promise<void>(r=>{started=r});
  const wait=new Promise<void>(r=>{release=r});
- const send=(signal:AbortSignal):Promise<ShadowSendResult>=>{started();return new Promise(resolve=>{
+ const send=(signal:AbortSignal):Promise<ExtractionSendResult>=>{started();return new Promise(resolve=>{
   signal.addEventListener('abort',()=>resolve({ok:false,kind:'cancelled'}),{once:true});
   void wait.then(()=>resolve({ok:true,text}));
  })};
  return {release,started:startedPromise,send};
 }
-function gatedModel(g:ReturnType<typeof gate>):ShadowModel {
+function gatedModel(g:ReturnType<typeof gate>):ExtractionModel {
  return {profile:{id:'profile-a',revision:1},assertCurrent:()=>undefined,prepare:()=>({ok:true,send:g.send})};
 }
 

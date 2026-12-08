@@ -5,7 +5,7 @@ import {
   SHADOW_STOP_REASONS,
   SHADOW_STORE_LIMITS,
 } from "./shadow-store-contracts";
-import { SHADOW_DROP_REASONS } from "./shadow-contracts";
+import { EXTRACTION_DROP_REASONS } from "../core/extraction-contracts";
 
 describe("shadow store contracts", () => {
   it("publishes the frozen storage limits", () => {
@@ -33,7 +33,7 @@ describe("shadow store contracts", () => {
   });
 
   it("derives one counter for every drop and refusal outcome", () => {
-    for (const reason of SHADOW_DROP_REASONS) {
+    for (const reason of EXTRACTION_DROP_REASONS) {
       expect(SHADOW_COUNTERS).toContain(`drop:${reason}`);
     }
     for (const refusal of SHADOW_REFUSALS) {

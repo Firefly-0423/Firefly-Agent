@@ -47,7 +47,7 @@ import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import { createDefaultRunCapture } from "./default-run-capture";
 import { createTemporaryRunCapture } from "./temporary-run-capture";
 import { createShadowService, type ShadowService } from "../../memory/shadow/shadow-service";
-import { createShadowModel, type ShadowModel } from "../../memory/shadow/shadow-model-call";
+import { createExtractionModel, type ExtractionModel } from "../../memory/core/extraction-model-call";
 import {createNaturalExtractionRunner} from "../../memory/policy/natural-extraction-runner";
 import {NATURAL_JOB_LIMITS} from "../../memory/policy/natural-automation";
 import type {NaturalModelProfile, MemoryAutomationState} from "../../../shared/memory-automation-contracts";
@@ -425,11 +425,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     return state;
   }
   async function record(id: string) {return recordOwned(await resources(),id)}
-  async function naturalModel(core:Core,actor:object,id:string,liveRevision?:number):Promise<ShadowModel> {
+  async function naturalModel(core:Core,actor:object,id:string,liveRevision?:number):Promise<ExtractionModel> {
     const binding=core.models.bind(id);if(liveRevision!==undefined&&binding.revision!==liveRevision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
     const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId:id,definition:{...binding.config,window:binding.budget.maxContextTokens,timeout:options.settings().chatRequestTimeoutSec??0}},ownerLifetime.signal);
     binding.assertCurrent();
-    return createShadowModel({profile,config:binding.config,adapter:binding.adapter,assertCurrent:()=>binding.assertCurrent(),
+    return createExtractionModel({profile,config:binding.config,adapter:binding.adapter,assertCurrent:()=>binding.assertCurrent(),
       verifiedLimits:{requestBytes:NATURAL_JOB_LIMITS.requestBytes,outputTokens:NATURAL_JOB_LIMITS.outputTokens,responseBytes:NATURAL_JOB_LIMITS.resultBytes},
       onDispatch:name=>recordRequest(name),onUsage:(name,usage)=>recordUsage(usage.input,usage.output,1,usage.cachedInput,name,usage.cacheCreation)});
   }
@@ -1085,10 +1085,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         if (!session || session.mode !== "chat" || !owned(input.sessionId) || isTemporary(input.sessionId)) return;
         const core = await resources();
         // Fixed to the model this run was admitted with; a later profile change cancels the task.
-        let model: ShadowModel;
+        let model: ExtractionModel;
         try {
           const binding = core.models.bind(item.profile.id);
-          model = createShadowModel({ profile: item.profile, config: binding.config, adapter: binding.adapter,
+          model = createExtractionModel({ profile: item.profile, config: binding.config, adapter: binding.adapter,
             assertCurrent: () => { binding.assertCurrent(); if (binding.revision !== item.profile.revision) throw new Error("MEMORY_RUN_PROFILE_CHANGED"); },
             onDispatch: name => recordRequest(name),
             onUsage: (name, usage) => recordUsage(usage.input, usage.output, 1, usage.cachedInput, name, usage.cacheCreation) });

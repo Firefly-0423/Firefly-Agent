@@ -9,7 +9,7 @@ import {canonicalJson} from '../core/repository-types';
 import {SourceLedger} from '../core/source-ledger';
 import {Suppression} from '../core/suppression';
 import {transactionNow} from '../core/transaction-clock';
-import {SHADOW_ATTRIBUTES,SHADOW_LIMITS,type ShadowAttribute,type ShadowCandidate} from './shadow-contracts';
+import {EXTRACTION_ATTRIBUTES,EXTRACTION_LIMITS,type ExtractionAttribute,type ExtractionCandidate} from '../core/extraction-contracts';
 import {SHADOW_COUNTERS,SHADOW_STOP_REASONS,SHADOW_STORE_LIMITS,type ShadowCounter,type ShadowExportRecord,type ShadowRecordResult,type ShadowRefusal,type ShadowReserveResult,type ShadowStatus,type ShadowStopReason} from './shadow-store-contracts';
 
 type Kind='control'|'record'|'attempt'|'stats';
@@ -26,12 +26,12 @@ const natural=(v:unknown):number=>{if(!Number.isSafeInteger(v)||(v as number)<0)
 export function shadowDay(now:number):string {const d=new Date(now);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
 
 function boundRef(v:unknown):BoundSourceRef {const r=parseSourceRef(v);if(!r.binding||r.span)fail();return r as BoundSourceRef}
-function candidate(v:unknown,ref:BoundSourceRef):ShadowCandidate {
+function candidate(v:unknown,ref:BoundSourceRef):ExtractionCandidate {
  const c=objectFields(v,['attribute','value','polarity','status','evidence','reason']),e=objectFields(c.evidence,['messageId','quote']);
- if(!SHADOW_ATTRIBUTES.includes(c.attribute as ShadowAttribute)||!['positive','negative'].includes(c.polarity as string)||!['asserted','needs-confirmation'].includes(c.status as string))fail();
+ if(!EXTRACTION_ATTRIBUTES.includes(c.attribute as ExtractionAttribute)||!['positive','negative'].includes(c.polarity as string)||!['asserted','needs-confirmation'].includes(c.status as string))fail();
  if(e.messageId!==ref.binding.messageId)fail('MEMORY_SHADOW_SOURCE_MISMATCH');
- return {attribute:c.attribute as ShadowAttribute,value:short(c.value,SHADOW_LIMITS.maxValueChars),polarity:c.polarity as ShadowCandidate['polarity'],status:c.status as ShadowCandidate['status'],
-  evidence:{messageId:e.messageId as string,quote:short(e.quote,SHADOW_LIMITS.maxQuoteChars)},reason:short(c.reason,SHADOW_LIMITS.maxReasonChars)};
+ return {attribute:c.attribute as ExtractionAttribute,value:short(c.value,EXTRACTION_LIMITS.maxValueChars),polarity:c.polarity as ExtractionCandidate['polarity'],status:c.status as ExtractionCandidate['status'],
+  evidence:{messageId:e.messageId as string,quote:short(e.quote,EXTRACTION_LIMITS.maxQuoteChars)},reason:short(c.reason,EXTRACTION_LIMITS.maxReasonChars)};
 }
 function counters(v:unknown):Partial<Record<ShadowCounter,number>> {
  const raw=objectFields(v,[],SHADOW_COUNTERS),out:Partial<Record<ShadowCounter,number>>={};
@@ -128,7 +128,7 @@ export class ShadowRepository {
   });
  }
  /** 写回校验后的候选。事务里重新核对：开关、清空版本、来源、确有预占。 */
- record(scope:string,commandId:string,actorKey:string,body:{clearGeneration:number;sourceRef:BoundSourceRef;profile:{id:string;revision:number};promptVersion:string;candidates:ShadowCandidate[];tally:Partial<Record<ShadowCounter,number>>}):ShadowRecordResult {
+ record(scope:string,commandId:string,actorKey:string,body:{clearGeneration:number;sourceRef:BoundSourceRef;profile:{id:string;revision:number};promptVersion:string;candidates:ExtractionCandidate[];tally:Partial<Record<ShadowCounter,number>>}):ShadowRecordResult {
   return this.transaction(scope,commandId,{kind:'record',actorKey,body},now=>{
    const c=this.control(scope,actorKey),day=shadowDay(now),s=this.stats(scope,actorKey,day);
    const attemptId=this.attemptId(scope,actorKey,body.sourceRef,body.promptVersion),attempt=this.get<Attempt>(scope,'attempt',attemptId);
@@ -186,7 +186,7 @@ export class ShadowRepository {
     return this.stop(scope,write(),parseInternalId(b.actorKey),b.reason as ShadowStopReason)}
    case 'tally':{const b=objectFields(cmd.body,['actorKey','counters']);return this.tally(scope,write(),parseInternalId(b.actorKey),counters(b.counters))}
    case 'record':{const b=objectFields(cmd.body,['actorKey','clearGeneration','sourceRef','profile','promptVersion','candidates','tally']),ref=boundRef(b.sourceRef),p=objectFields(b.profile,['id','revision']);
-    if(!Array.isArray(b.candidates)||b.candidates.length>SHADOW_LIMITS.maxCandidates)fail();
+    if(!Array.isArray(b.candidates)||b.candidates.length>EXTRACTION_LIMITS.maxCandidates)fail();
     return this.record(scope,write(),parseInternalId(b.actorKey),{clearGeneration:natural(b.clearGeneration),sourceRef:ref,profile:{id:parseInternalId(p.id),revision:positiveRevision(p.revision)},
      promptVersion:parseInternalId(b.promptVersion),candidates:b.candidates.map(v=>candidate(v,ref)),tally:counters(b.tally)})}
    case 'clear':{const b=objectFields(cmd.body,['actorKey']);return this.clear(scope,write(),parseInternalId(b.actorKey))}

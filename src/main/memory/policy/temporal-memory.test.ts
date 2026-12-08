@@ -4,14 +4,14 @@ import path from "node:path";
 import {randomUUID} from "node:crypto";
 import {afterEach,expect,it} from "vitest";
 import {createSmhFixture} from "../context/smh-fixture.test-support";
-import type {ShadowModel} from "../shadow/shadow-model-call";
+import type {ExtractionModel} from "../core/extraction-model-call";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 const now=Date.parse("2026-03-09T12:00:00Z"),owned:ReturnType<typeof createSmhFixture>[]=[];
 afterEach(()=>{for(const f of owned.splice(0)){f.close();fs.rmSync(f.root,{recursive:true,force:true})}});
 function fixture(){const f=createSmhFixture(fs.mkdtempSync(path.join(os.tmpdir(),"temporal-memory-")),{clock:()=>now,includeFactSupportMetadata:true});owned.push(f);return f}
 async function candidate(f:ReturnType<typeof fixture>,text:string,value="English"){
  const source=await f.source(text,{occurredAt:now,timeZone:"UTC"});
- const model:ShadowModel={profile:{id:"fake",revision:1},assertCurrent(){},prepare(){return {ok:true,async send(){return {ok:true,text:JSON.stringify({facts:[{subject:"user",attribute:"language",value,polarity:"positive",status:"asserted",quote:text,reason:"direct statement"}]})}}}}};
+ const model:ExtractionModel={profile:{id:"fake",revision:1},assertCurrent(){},prepare(){return {ok:true,async send(){return {ok:true,text:JSON.stringify({facts:[{subject:"user",attribute:"language",value,polarity:"positive",status:"asserted",quote:text,reason:"direct statement"}]})}}}}};
  const result=await f.policy.extractNatural(f.actor,source.ref,model);expect(result.items).toHaveLength(1);expect(result.items[0].status).toBe("candidate");return result.items[0];
 }
 async function confirm(f:ReturnType<typeof fixture>,c:Awaited<ReturnType<typeof candidate>>){const proof=await f.source("Confirm this exact candidate",{occurredAt:now,timeZone:"UTC"});return f.policy.act(f.actor,await f.policy.event(f.actor,{kind:"confirm",nonce:randomUUID(),candidateId:c.candidateId,revision:c.candidateRevision,sourceRef:proof.ref}))}

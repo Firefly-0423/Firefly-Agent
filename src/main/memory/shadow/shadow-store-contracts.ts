@@ -1,6 +1,6 @@
 // M2a：影子记录的存储契约。记录只追加、加密保存，来源失效即不可见；开关、清空版本、每日用量都持久化。
 import type {BoundSourceRef} from '../../../shared/memory-contracts';
-import {SHADOW_DROP_REASONS,type ShadowCandidate} from './shadow-contracts';
+import {EXTRACTION_DROP_REASONS,type ExtractionCandidate} from '../core/extraction-contracts';
 
 export const SHADOW_STORE_LIMITS=Object.freeze({defaultDailyCap:50,maxDailyCap:1000,maxRecordsPerActor:5000,statsRetentionDays:90});
 
@@ -21,7 +21,7 @@ export const SHADOW_COUNTERS=Object.freeze([
  'skip:empty','skip:too-long','skip:secret','skip:no-output-limit',
  'error:timeout','error:network','error:http','error:quota','error:rate-limit',
  'cancel:turn-failed','cancel:profile-changed','cancel:disabled','cancel:cleared','cancel:source-changed','cancel:queue-full','cancel:restart',
- ...SHADOW_DROP_REASONS.map(r=>`drop:${r}`),
+ ...EXTRACTION_DROP_REASONS.map(r=>`drop:${r}`),
  ...SHADOW_REFUSALS.map(r=>`refuse:${r}`),
  ...SHADOW_REFUSALS.map(r=>`discard:${r}`),
 ] as const);
@@ -37,7 +37,7 @@ export interface ShadowStatus {
 }
 
 export interface ShadowExportRecord {
- candidate:ShadowCandidate;sourceRef:BoundSourceRef;
+ candidate:ExtractionCandidate;sourceRef:BoundSourceRef;
  profile:{id:string;revision:number};promptVersion:string;recordedAt:number;
 }
 

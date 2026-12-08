@@ -2,11 +2,11 @@
 // 核对开关 → 构造请求 → 预占额度 → 发送 → 校验 → 写回。所有状态判断都以存储为准，这里不缓存开关。
 import {randomUUID} from 'node:crypto';
 import type {BoundSourceRef} from '../../../shared/memory-contracts';
-import type {ShadowTurn} from './shadow-contracts';
-import {prepareShadowRequest} from './shadow-prompt';
-import type {ShadowModel} from './shadow-model-call';
+import type {ExtractionTurn} from '../core/extraction-contracts';
+import {prepareExtractionRequest} from '../core/extraction-prompt';
+import type {ExtractionModel} from '../core/extraction-model-call';
 import type {ShadowCounter,ShadowExportRecord,ShadowStatus} from './shadow-store-contracts';
-import {validateShadowResponse} from './shadow-validate';
+import {validateExtractionResponse} from '../core/extraction-validate';
 
 export type ShadowCancelReason='disabled'|'cleared'|'source-changed'|'restart';
 
@@ -15,9 +15,9 @@ export interface ShadowTask {
  sessionId:string;
  /** 已核验的用户消息来源。 */
  sourceRef:BoundSourceRef;
- turn:ShadowTurn;
+ turn:ExtractionTurn;
  /** 这一轮聊天实际绑定的模型配置快照。 */
- model:ShadowModel;
+ model:ExtractionModel;
 }
 
 export interface ShadowServiceOptions {
@@ -54,7 +54,7 @@ export function createShadowService(options:ShadowServiceOptions) {
   const status=await command<ShadowStatus>('status',{});
   if(!status.enabled)return;
   try{task.model.assertCurrent()}catch{return void await tally({'cancel:profile-changed':1})}
-  const request=prepareShadowRequest(task.turn);
+  const request=prepareExtractionRequest(task.turn);
   if(!request.send)return void await tally({[`skip:${request.reason}`]:1});
   const call=task.model.prepare(request.system,request.user);
   if(!call.ok)return void await tally({'skip:no-output-limit':1});
@@ -69,7 +69,7 @@ export function createShadowService(options:ShadowServiceOptions) {
    if(result.kind==='quota'||result.kind==='rate-limit')return void await command('stop',{reason:result.kind},true);
    return void await tally({[`error:${result.kind}`]:1});
   }
-  const validation=validateShadowResponse(result.text,task.turn);
+  const validation=validateExtractionResponse(result.text,task.turn);
   const counters:Record_={};
   for(const [reason,n] of Object.entries(validation.dropped))if(n)counters[`drop:${reason}` as ShadowCounter]=n;
   if(validation.downgraded)counters.downgraded=validation.downgraded;
