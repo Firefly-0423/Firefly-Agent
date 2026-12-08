@@ -97,11 +97,18 @@ export class ChatTtsController {
         if (this.cancelledRunIds.has(event.runId)) {
           return;
         }
-        const isManualSegment =
-          event.messageId !== undefined &&
-          event.messageId === this.activeMessageId &&
-          (event.generation === undefined || event.generation === this.generation);
-        if (isManualSegment) {
+        // Only manual replay tags segments with a messageId; one that no longer matches the
+        // message or generation being played was stopped or superseded and must never fall
+        // through to the auto-read path.
+        if (event.messageId !== undefined) {
+          const current =
+            event.messageId === this.activeMessageId &&
+            (event.generation === undefined || event.generation === this.generation);
+          if (!current) {
+            this.cancelledRunIds.add(event.runId);
+            return;
+          }
+
           this.manualSegmentsReceived = true;
           this.activePlaybackId = event.playbackId;
           this.queuedSegments.push({

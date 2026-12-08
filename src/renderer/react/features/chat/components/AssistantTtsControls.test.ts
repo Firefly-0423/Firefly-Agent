@@ -511,4 +511,59 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     });
     controller.dispose();
   });
+
+  it("drops a manual replay segment that arrives after the user stopped it instead of playing it as auto-read", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    let receivedGen = 0;
+    const play = vi.fn(({ generation }: { generation: number }) => {
+      receivedGen = generation;
+      return new Promise(() => {});
+    });
+    const api: ChatTtsApi = {
+      play: play as unknown as ChatTtsApi["play"],
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (cb) => {
+        emitEvent = cb;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    await act(async () => {
+      void controller.play("sess-1", "m-1");
+    });
+    act(() => {
+      controller.stop("m-1");
+    });
+
+    const lateSegment = (segmentIndex: number): TtsPlaybackEvent => ({
+      type: "segment",
+      playbackId: "pb-manual-late",
+      runId: "pb-manual-late",
+      sessionId: "sess-1",
+      messageId: "m-1",
+      generation: receivedGen,
+      segmentIndex,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, segmentIndex]),
+    });
+    await act(async () => {
+      emitEvent!(lateSegment(0));
+      emitEvent!(lateSegment(1));
+    });
+
+    expect(audioInstances).toHaveLength(0);
+    expect(controller.getSnapshot()).toEqual({
+      activeMessageId: null,
+      autoReading: false,
+      state: "idle",
+      errorMessage: null,
+    });
+    controller.dispose();
+  });
 });
