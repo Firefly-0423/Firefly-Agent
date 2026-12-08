@@ -96,6 +96,21 @@ describe("TtsSegmenter", () => {
     expect(unclosed.join("")).not.toContain("hidden");
   });
 
+  it("never speaks HTML attribute text, whatever the delta boundaries", () => {
+    const md = '<span title="internal secret. must not speak.">正常可见正文。</span>后面还有一句话。';
+    const whole = segmentMarkdownForSpeech(md);
+    expect(whole.join("")).toBe("正常可见正文。后面还有一句话。");
+    for (const chunk of [1, 4, 9]) {
+      const out = streamWithChunkSize(md, chunk);
+      expect(out, `chunk ${chunk}`).toEqual(whole);
+      expect(out.join(""), `chunk ${chunk}`).not.toMatch(/secret|must not|<|title=/);
+    }
+    // Plain "<" comparisons are still read.
+    expect(segmentMarkdownForSpeech("如果 a < b 就返回。").join("")).toContain("a < b");
+    // A tag left open at the end is dropped, not read.
+    expect(segmentMarkdownForSpeech('可见的句子。<a href="x. y. z').join("")).toBe("可见的句子。");
+  });
+
   it("reads a table the same whether it arrives whole or one character at a time", () => {
     const table = [
       "| Name | Description |",

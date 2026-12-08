@@ -143,6 +143,8 @@ export function convertMarkdownBlockForSpeech(markdown: string): string {
 
   // HTML comments are never spoken, including one the stream has not closed yet.
   text = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  // A tag the stream never closed is dropped with its attributes.
+  text = text.replace(/<\/?[A-Za-z][\w-]*(?:\s[^>]*)?$/, "");
 
   // Replace fenced code blocks with a short spoken prompt
   text = text.replace(/^[ \t]{0,3}(```+|~~~+)[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "\n代码片段请查看屏幕。\n");
@@ -204,6 +206,25 @@ function splitLongSpeechSegment(text: string, maxChars: number): string[] {
   }
   if (remaining) parts.push(remaining);
   return parts;
+}
+
+/** Index of the `>` that closes a tag, skipping quoted attribute values; -1 while it is still open. */
+function findTagEnd(raw: string, from: number): number {
+  let quote: string | null = null;
+  for (let j = from; j < raw.length; j += 1) {
+    const ch = raw[j]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return j;
+    } else if (ch === "\n" && raw[j + 1] === "\n") {
+      // A blank line ends any real tag; treat the "<" as plain text instead of waiting forever.
+      return j - 1;
+    }
+  }
+  return -1;
 }
 
 /**
@@ -294,6 +315,19 @@ function findStableSplitIndex(
       if (close === -1) return isFinal ? len : -1;
       i = close + 3;
       continue;
+    }
+
+    // Same for an HTML tag: its attributes are not visible text, so never split inside one.
+    if (!inMath && !inInlineCode && raw[i] === "<") {
+      const opening = /^<\/?[A-Za-z][\w-]*/.exec(raw.slice(i, i + 64));
+      const mayStillBeTag = !isFinal && /^<\/?[A-Za-z]?[\w-]*$/.test(raw.slice(i));
+      if (mayStillBeTag) return -1;
+      if (opening) {
+        const close = findTagEnd(raw, i + opening[0].length);
+        if (close === -1) return isFinal ? len : -1;
+        i = close + 1;
+        continue;
+      }
     }
 
     // Handle display math $$...$$
