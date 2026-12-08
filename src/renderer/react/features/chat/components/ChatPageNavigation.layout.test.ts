@@ -277,10 +277,12 @@ describe("workspace navigation layout", () => {
     act(() => button(t("ui.userMenu")).click());
     expect(props.onOpenSettings).toHaveBeenCalledOnce();
   });
-  it.each([true, false])("shows Firefly's portrait with the model connection dot at the top left (collapsed: %s)", (collapsed) => {
+  it.each([true, false])("shows Firefly's portrait with the model connection dot as the last item of the sidebar strip (collapsed: %s)", (collapsed) => {
     render({ collapsed });
     const role = host.querySelector<HTMLElement>(".ff-page-toggle .ff-page-role")!;
     expect(role).toBeTruthy();
+    expect(host.querySelector(".ff-page-toggle")!.lastElementChild).toBe(role);
+    expect(role.previousElementSibling?.classList.contains("ff-page-toggle__mode")).toBe(true);
     expect(role.querySelector("img.ff-page-role-avatar")?.getAttribute("alt")).toBe("Firefly");
     expect(role.querySelector(".ff-model-connection")).toBeTruthy();
     expect(host.querySelector(".ff-page-windows .ff-model-connection")).toBeNull();

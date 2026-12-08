@@ -298,7 +298,6 @@ body {
 }
 
 .ff-page-toggle__mode {
-  margin-left: auto;
   display: flex;
   align-items: center;
 }
@@ -679,7 +678,8 @@ body {
 }
 
 /* Firefly's portrait beside the sidebar toggle, with the model connection dot on its corner. */
-.ff-page-role { position: relative; flex: none; width: 28px; height: 28px; app-region: no-drag; }
+/* Sits at the far right of the sidebar's title-bar strip, after the mode switch. */
+.ff-page-role { position: relative; flex: none; width: 28px; height: 28px; margin-left: auto; margin-right: 4px; app-region: no-drag; }
 .ff-page-role-avatar { display: block; width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
 .ff-model-connection {
   position: absolute;

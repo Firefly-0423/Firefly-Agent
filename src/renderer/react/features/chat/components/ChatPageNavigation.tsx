@@ -172,12 +172,12 @@ export const ChatPageNavigation = React.memo(function ChatPageNavigation({
         <div className="ff-page-toggle" style={dockedWidth ? { width: sidebar.width } : undefined}>
           <SidebarToggle collapsed={collapsed} onToggle={onToggleCollapsed} />
           {navHistory && <NavigationArrows canBack={navHistory.canBack} canForward={navHistory.canForward} onBack={navHistory.onBack} onForward={navHistory.onForward} />}
+          <div className="ff-page-toggle__mode">
+            <ModeMenu variant={dockedWidth ? "sidebar" : "compact"} value={mode} onChange={onModeChange} />
+          </div>
           <div className="ff-page-role">
             <img className="ff-page-role-avatar" src={resolveAsset("avatars/firefly-avatar.png")} alt="Firefly" draggable={false} />
             <ModelConnectionIndicator activeProfileId={activeModelProfileId} onOpenSettings={onOpenApiSettings ?? onOpenSettings} />
-          </div>
-          <div className="ff-page-toggle__mode">
-            <ModeMenu variant={dockedWidth ? "sidebar" : "compact"} value={mode} onChange={onModeChange} />
           </div>
         </div>
         <div className="ff-page-windows">
