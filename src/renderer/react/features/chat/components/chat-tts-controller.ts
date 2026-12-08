@@ -100,8 +100,15 @@ export class ChatTtsController {
           this.queuedSegments = [];
           this.replacePlayer();
         }
+        if (this.activeMessageId !== null && this.state === "synthesizing") {
+          // A manual request is still on its way to Main: that run began before the click, and
+          // Main hands the seat to the click once it arrives, so the click wins over its segments.
+          this.cancelledRunIds.add(event.runId);
+          return;
+        }
         if (this.activeMessageId !== null) {
-          // Manual message playback is superseded if a new auto-read run starts, or vice versa
+          // Once the manual audio is playing, Main has the seat, so a segment now comes from a
+          // run that started afterwards and supersedes the manual playback.
           this.activeMessageId = null;
           this.replacePlayer();
         }

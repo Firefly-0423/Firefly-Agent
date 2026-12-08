@@ -360,4 +360,38 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     expect(buttonsAfterRule()).toEqual(["朗读"]);
     controller.dispose();
   });
+
+  it("a manual request wins over a late segment from the auto-read run that started before it", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    let resolvePlay!: (value: unknown) => void;
+    const play = vi.fn(() => new Promise((resolve) => { resolvePlay = resolve; }));
+    const api: ChatTtsApi = {
+      play: play as unknown as ChatTtsApi["play"],
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    // The user clicks an older message before the auto-read run has sent its first segment.
+    const manual = controller.play("sess-1", "m-history");
+    emitEvent!({ type: "segment", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1", segmentIndex: 0,
+      format: "mp3", mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x01]) });
+    expect(audioInstances).toHaveLength(0);
+    expect(controller.getSnapshot()).toMatchObject({ activeMessageId: "m-history", autoReading: false, state: "synthesizing" });
+
+    resolvePlay({ ok: true, playbackId: "pb-manual", generation: 1, format: "mp3", mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x02]) });
+    await manual;
+    expect(audioInstances).toHaveLength(1);
+    expect(controller.getSnapshot()).toMatchObject({ activeMessageId: "m-history", state: "playing" });
+
+    // More segments from that older run stay dropped.
+    emitEvent!({ type: "segment", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1", segmentIndex: 1,
+      format: "mp3", mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]) });
+    expect(audioInstances).toHaveLength(1);
+    expect(controller.getSnapshot()).toMatchObject({ activeMessageId: "m-history", state: "playing" });
+    controller.dispose();
+  });
 });
