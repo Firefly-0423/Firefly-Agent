@@ -95,8 +95,8 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const [panel, setPanel] = useState<"effort" | "models">("effort");
   const [preview, setPreview] = useState<number | null>(null);
 
-  async function loadProfiles() {
-    setLoadState("loading");
+  async function loadProfiles(quiet = false) {
+    if (!quiet) setLoadState("loading");
     try {
       const result = await ((window as typeof window & { settings?: ModelCatalogApi }).settings?.listModelProfiles?.());
       if (!result) throw new Error("MODEL_CATALOG_UNAVAILABLE");
@@ -104,7 +104,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
       setDefaultProfileId(result.defaultModelProfileId);
       setLoadState("ready");
     } catch {
-      setLoadState("error");
+      if (!quiet) setLoadState("error");
     }
   }
 
@@ -123,6 +123,22 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
 
   useEffect(() => { void loadProfiles(); }, []);
   useEffect(() => { void refreshReasoning(); }, [sessionId, activeProfileId]);
+  // Model profiles are saved in the separate settings window, which sends no change event:
+  // reload quietly whenever this window regains focus, so a newly added model replaces the
+  // add-model button without a restart.
+  useEffect(() => {
+    const reload = () => {
+      if (document.visibilityState === "hidden") return;
+      void loadProfiles(true);
+      void refreshReasoning();
+    };
+    window.addEventListener("focus", reload);
+    document.addEventListener("visibilitychange", reload);
+    return () => {
+      window.removeEventListener("focus", reload);
+      document.removeEventListener("visibilitychange", reload);
+    };
+  }, [sessionId, activeProfileId]);
 
   const active = profiles.find((item) => item.id === activeProfileId)
     ?? profiles.find((item) => item.id === defaultProfileId)

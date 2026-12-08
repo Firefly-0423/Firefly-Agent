@@ -93,6 +93,34 @@ test("when no profile is saved, shows an add-model CTA that opens model settings
   }
 });
 
+test("after a model is saved in the settings window, returning to the chat window replaces the add-model CTA with that model", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const getReasoningState = vi.fn().mockResolvedValue({ providerKey: "", providerId: "", model: "" });
+  Object.defineProperty(window, "chat", { configurable: true, value: { getReasoningState, setReasoning: vi.fn() } });
+  const listModelProfiles = vi.fn()
+    .mockResolvedValueOnce({ profiles: [] })
+    .mockResolvedValue({ profiles: [{ id: "ds", provider: "DeepSeek", model: "deepseek-chat" }], defaultModelProfileId: "ds" });
+  Object.defineProperty(window, "settings", { configurable: true, value: { listModelProfiles } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(React.createElement(ModelEffortControl, {})));
+    await vi.waitFor(() => expect(host.querySelector(".ff-model-effort--empty")).not.toBeNull());
+    const reasoningCallsBefore = getReasoningState.mock.calls.length;
+
+    await React.act(async () => { window.dispatchEvent(new Event("focus")); });
+
+    await vi.waitFor(() => expect(host.querySelector(".ff-model-effort__model")?.textContent).toBe("deepseek-chat"));
+    expect(host.querySelector(".ff-model-effort--empty")).toBeNull();
+    expect(listModelProfiles).toHaveBeenCalledTimes(2);
+    expect(getReasoningState.mock.calls.length).toBeGreaterThan(reasoningCallsBefore);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
 test("when profile has reasoning levels, renders slider; when all levels are unchecked (on/off only), renders no slider", async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
