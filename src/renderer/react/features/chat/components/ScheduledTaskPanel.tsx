@@ -268,12 +268,16 @@ export function ScheduledTaskPanel() {
           <PanelSidebarSection title={t("scheduledPanel.listSection")}>
             {shownTasks.map(task => (
               <PanelSidebarItem key={task.id} label={task.title} dot={task.enabled ? "on" : "off"}
-                onClick={() => { setEditor(null); requestAnimationFrame(() => document.getElementById(`scheduled-task-${task.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" })); }} />
+                onClick={() => {
+                  setEditor(null);
+                  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+                  requestAnimationFrame(() => document.getElementById(`scheduled-task-${task.id}`)?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" }));
+                }} />
             ))}
           </PanelSidebarSection>
         )}
       </PanelSidebar>
-      <PanelPage className="scheduled-panel__page" title={t("scheduledPanel.title")} subtitle={<span className="scheduled-panel__subtitle">{t("scheduledPanel.subtitle")}</span>}>
+      <PanelPage className="scheduled-panel__page" title={t("scheduledPanel.title")} subtitle={t("scheduledPanel.subtitle")}>
 
       {editor ? (
         <ScheduledTaskEditor

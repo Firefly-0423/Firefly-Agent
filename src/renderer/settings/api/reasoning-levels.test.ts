@@ -17,16 +17,18 @@ const box = (effort: string) => document.querySelector<HTMLInputElement>(`[data-
 describe("reasoning levels form", () => {
   beforeEach(mount);
 
-  it("is 'not declared' while automatic, and the options are locked", () => {
+  it("is 'not declared' while automatic, and the options are locked and hidden", () => {
     expect(readReasoningLevels()).toBeUndefined();
     expect(box("high").disabled).toBe(true);
     expect(document.querySelector("#reasoning-levels-options")!.classList.contains("is-locked")).toBe(true);
+    expect(document.querySelector<HTMLElement>("#reasoning-levels-options")!.hidden).toBe(true);
   });
 
-  it("turning automatic off unlocks the options and starts from low/medium/high", () => {
+  it("turning automatic off unlocks and reveals the options and starts from low/medium/high", () => {
     auto().checked = false;
     auto().dispatchEvent(new Event("change"));
     expect(box("high").disabled).toBe(false);
+    expect(document.querySelector<HTMLElement>("#reasoning-levels-options")!.hidden).toBe(false);
     expect(readReasoningLevels()).toEqual({ efforts: ["low", "medium", "high"] });
   });
 

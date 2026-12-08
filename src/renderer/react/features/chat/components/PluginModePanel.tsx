@@ -521,10 +521,10 @@ function InstalledCard({ plugin, state, t }: { plugin: PluginListEntry; state: C
       {plugin.restartRequired && <p role="status" className="plugin-card-ui__meta">{t(faulted ? "pluginPanel.restartAfterFailure" : "pluginPanel.restartRequired")}</p>}
     </CardMain>
     <div className="plugin-card-ui__actions">
-      {plugin.canOpen && <button className="plugin-card-ui__button" type="button" onClick={() => void state.openPlugin(plugin)} disabled={!canOpen || state.anyBusy} title={!canOpen ? t("pluginPanel.openRequiresRunning") : t("pluginPanel.open")}>{t("pluginPanel.open")}</button>}
-      {showSettings && <button className="plugin-card-ui__button" type="button" disabled={state.anyBusy} onClick={() => state.openSettings(plugin)}><SlidersHorizontal size={12} aria-hidden="true" /> {t("pluginPanel.settings.button")}</button>}
-      <button className={`plugin-card-ui__button${active ? " is-enabled" : ""}`} type="button" disabled={transitioning || state.anyBusy} onClick={() => void state.togglePlugin(plugin)}>{toggleText}</button>
-      <button className="plugin-card-ui__button is-danger" type="button" onClick={() => state.deletePlugin(plugin)} disabled={!canDelete || state.anyBusy} title={plugin.source === "builtin" ? t("pluginPanel.builtinCannotDelete") : t("pluginPanel.delete")}>{t("pluginPanel.delete")}</button>
+      {plugin.canOpen && <button className="plugin-card-ui__button ff-btn ff-btn--sm" type="button" onClick={() => void state.openPlugin(plugin)} disabled={!canOpen || state.anyBusy} title={!canOpen ? t("pluginPanel.openRequiresRunning") : t("pluginPanel.open")}>{t("pluginPanel.open")}</button>}
+      {showSettings && <button className="plugin-card-ui__button ff-btn ff-btn--sm" type="button" disabled={state.anyBusy} onClick={() => state.openSettings(plugin)}><SlidersHorizontal size={12} aria-hidden="true" /> {t("pluginPanel.settings.button")}</button>}
+      <button className={`plugin-card-ui__button ff-btn ff-btn--sm${active ? " ff-btn--primary is-enabled" : ""}`} type="button" disabled={transitioning || state.anyBusy} onClick={() => void state.togglePlugin(plugin)}>{toggleText}</button>
+      <button className="plugin-card-ui__button ff-btn ff-btn--sm ff-btn--danger is-danger" type="button" onClick={() => state.deletePlugin(plugin)} disabled={!canDelete || state.anyBusy} title={plugin.source === "builtin" ? t("pluginPanel.builtinCannotDelete") : t("pluginPanel.delete")}>{t("pluginPanel.delete")}</button>
     </div>
   </article>;
 }
@@ -577,7 +577,7 @@ function MarketCard({ entry, state, t }: { entry: MarketPluginEntry; state: Cont
       {details.map((value, index) => <p key={index}>{value}</p>)}
     </details>
     <div className="plugin-card-ui__actions"><button type="button" onClick={() => void state.installFromMarket(entry)}
-      className={`plugin-card-ui__button${button.primary ? " is-enabled" : ""}`} disabled={button.disabled || blocked} title={entry.compatible === false ? compatibility : button.hint}>
+      className={`plugin-card-ui__button ff-btn ff-btn--sm${button.primary ? " ff-btn--primary is-enabled" : ""}`} disabled={button.disabled || blocked} title={entry.compatible === false ? compatibility : button.hint}>
       {installing && <LoadingOutlined spin />}
       {installing ? ` ${t(state.confirmingInstall ? "pluginPanel.market.confirming" : "pluginPanel.market.installing")}` : button.label}
     </button></div>
@@ -625,8 +625,8 @@ function EnableConfirmDialog({ plugin, onConfirm, onCancel, t }: {
           </ul> : <p className="plugin-panel__modal-meta">{t("pluginPanel.enableConfirm.noneDeclared")}</p>}
         </div>
         <div className="plugin-panel__modal-actions">
-          <button type="button" className="plugin-card-ui__button" onClick={onCancel}>{t("common.cancel")}</button>
-          <button type="button" className="plugin-card-ui__button is-enabled" onClick={onConfirm}>{t("pluginPanel.enableConfirm.confirm")}</button>
+          <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" onClick={onCancel}>{t("common.cancel")}</button>
+          <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm ff-btn--primary is-enabled" onClick={onConfirm}>{t("pluginPanel.enableConfirm.confirm")}</button>
         </div>
       </div>
     </div>
@@ -655,8 +655,8 @@ function UninstallConfirmDialog({ plugin, onConfirm, onCancel, t }: {
           <span>{t("pluginPanel.deleteDataOption")}</span>
         </label>
         <div className="plugin-panel__modal-actions">
-          <button type="button" className="plugin-card-ui__button" onClick={onCancel}>{t("common.cancel")}</button>
-          <button type="button" className="plugin-card-ui__button is-danger is-enabled" onClick={() => onConfirm({ deleteSecrets, deleteData })}>{t("pluginPanel.delete")}</button>
+          <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" onClick={onCancel}>{t("common.cancel")}</button>
+          <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm ff-btn--danger is-danger is-enabled" onClick={() => onConfirm({ deleteSecrets, deleteData })}>{t("pluginPanel.delete")}</button>
         </div>
       </div>
     </div>
@@ -744,7 +744,7 @@ function PluginSettingsDialog({ plugin, state, onClose, t }: {
           <div className="plugin-panel__rate-row">
             <input
               id="plugin-rate-limit-input"
-              className="plugin-panel__rate-input"
+              className="plugin-panel__rate-input ff-input ff-input--sm"
               type="number"
               min={1}
               max={60}
@@ -752,13 +752,13 @@ function PluginSettingsDialog({ plugin, state, onClose, t }: {
               disabled={saving}
               onChange={e => setRateInput(e.target.value)}
             />
-            <button type="button" className="plugin-card-ui__button" disabled={saving} onClick={() => void applyRateLimit()}>
+            <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" disabled={saving} onClick={() => void applyRateLimit()}>
               {t("pluginPanel.settings.modelRateLimitSave")}
             </button>
           </div>
         </div>
         <div className="plugin-panel__modal-actions">
-          <button type="button" className="plugin-card-ui__button" onClick={onClose}>{t("common.close")}</button>
+          <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" onClick={onClose}>{t("common.close")}</button>
         </div>
       </div>
     </div>
@@ -772,7 +772,7 @@ function renderMarketView({ state, api, t }: { state: Controller; api: PluginMan
   if (market.phase === "loading") content = <div className="plugin-panel__loading">{t("common.loading")}</div>;
   else if (market.phase === "error") content = <div className="plugin-panel__empty">
     <p>{t("pluginPanel.market.loadFailed", { error: market.error ?? t("pluginPanel.unknownError") })}</p>
-    <button className="plugin-card-ui__button" type="button" disabled={!api} onClick={() => void state.loadMarket()}>{t("common.retry")}</button>
+    <button className="plugin-card-ui__button ff-btn ff-btn--sm" type="button" disabled={!api} onClick={() => void state.loadMarket()}>{t("common.retry")}</button>
   </div>;
   else if (state.visibleMarket.length === 0) content = <div className="plugin-panel__empty">{t(market.plugins.length ? "pluginPanel.noMatch" : "pluginPanel.market.emptyHint")}</div>;
   else content = <div className="plugin-panel__grid">{state.visibleMarket.map(entry => <MarketCard key={entry.id} entry={entry} state={state} t={t} />)}</div>;
@@ -811,7 +811,7 @@ function renderInstalledView({ state, api, t }: { state: Controller; api: Plugin
             dataStatus: t(`pluginPanel.deleteCleanup.${item.data}`),
             errorSuffix: errorDetails ? `（${errorDetails}）` : "",
           })}</span>{" "}
-          <button type="button" className="plugin-card-ui__button" disabled={state.anyBusy} onClick={() => void state.retryCleanup(item)}>
+          <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" disabled={state.anyBusy} onClick={() => void state.retryCleanup(item)}>
             {t("pluginPanel.deleteCleanup.retry")}
           </button>
         </div>;
@@ -847,11 +847,10 @@ export function PluginModePanel({ api: providedApi }: PluginModePanelProps) {
       </PanelSidebarSection>
     </PanelSidebar>
     <PanelPage title={inMarket ? t("pluginPanel.market.title") : t("pluginPanel.title")} className="plugin-panel__page"
-      actions={!inMarket && api?.importFolder ? <button type="button" className="plugin-card-ui__button" disabled={!api || state.anyBusy} onClick={() => void state.importFolderPlugin()}>{t("pluginPanel.importFolder")}</button> : undefined}
-      subtitle={<>
-      <span className="plugin-panel__subtitle">{inMarket ? t("pluginPanel.market.subtitle") : t("pluginPanel.subtitle")}</span>
-      <span className="plugin-panel__subtitle plugin-panel__registry">{inMarket ? t("pluginPanel.market.catalogHint") : t("pluginPanel.registryLink")}</span>
-    </>}>
+      actions={!inMarket && api?.importFolder ? <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" disabled={!api || state.anyBusy} onClick={() => void state.importFolderPlugin()}>{t("pluginPanel.importFolder")}</button> : undefined}
+      subtitle={inMarket ? t("pluginPanel.market.subtitle") : t("pluginPanel.subtitle")}
+      subtitleClassName="plugin-panel__subtitle">
+      <p className="plugin-panel__hint">{inMarket ? t("pluginPanel.market.catalogHint") : t("pluginPanel.registryLink")}</p>
       {inMarket ? renderMarketView({ state, api, t }) : renderInstalledView({ state, api, t })}
     </PanelPage>
     {state.pendingEnablePlugin && (

@@ -48,12 +48,12 @@
   min-width: 0;
 }
 #api-form .profile-list__empty {
-  padding: 18px 16px;
-  border: 1px dashed var(--api-card-line);
-  border-radius: var(--api-card-radius);
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 0;
   color: var(--rb-text-muted);
   font-size: var(--ff-fs-ui);
-  line-height: 1.7;
+  line-height: 1.5;
 }
 
 /* ── 提供商卡片 ─────────────────────────────────────────── */
@@ -177,25 +177,28 @@
 #api-form .provider-tabs {
   display: inline-flex;
   align-self: flex-start;
-  align-items: center;
+  align-items: stretch;
+  box-sizing: border-box;
   gap: 2px;
+  height: var(--ff-ctl-h-lg, 36px);
   padding: 3px;
-  border-radius: var(--api-inset-radius);
-  background: color-mix(in srgb, rgb(var(--rb-accent-rgb)) 8%, transparent);
+  border-radius: var(--ff-ctl-radius, 10px);
+  background: var(--st-track, color-mix(in srgb, rgb(var(--rb-accent-rgb)) 8%, transparent));
 }
 #api-form .provider-tabs[hidden] { display: none; }
 #api-form .provider-tabs > button {
-  padding: 7px 14px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--ff-ctl-radius-sm, 8px);
   background: transparent;
   color: var(--rb-text-muted);
-  font: inherit;
-  font-size: var(--ff-fs-ui);
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-#api-form .provider-tabs > button[aria-selected="true"] { background: color-mix(in srgb, rgb(var(--rb-accent-rgb)) 16%, transparent); color: var(--rb-text-strong); font-weight: 600; }
-#api-form .provider-tabs > button:focus-visible { outline: 2px solid rgb(var(--rb-accent-rgb)); outline-offset: 1px; }
+#api-form .provider-tabs > button:hover:not(:disabled):not([aria-selected="true"]) { color: var(--rb-text-strong); }
+#api-form .provider-tabs > button[aria-selected="true"] { background: var(--rb-card-bg); color: var(--rb-text-strong); box-shadow: 0 0 0 1px var(--rb-border-soft); font-weight: 600; }
+#api-form .provider-tabs > button:focus-visible { outline: 2px solid var(--ff-ctl-focus-border, rgb(var(--rb-accent-rgb))); outline-offset: 1px; }
 
 #api-form .preset-row { margin: 0; }
 #api-form .preset-row[hidden] { display: none; }
@@ -223,7 +226,9 @@
 #api-form .provider-section + .provider-section,
 #api-form .provider-editor > .provider-details,
 #api-form .provider-editor > .provider-editor__footer { padding-top: 16px; border-top: 1px solid var(--rb-border-soft); }
+#api-form .provider-section__head { display: grid; gap: 2px; }
 #api-form .provider-section__title { margin: 0; font-size: var(--ff-fs-ui); font-weight: 600; line-height: 1.5; color: var(--rb-text-strong); }
+#api-form .provider-section__desc { margin: 0; font-size: var(--ff-fs-caption); line-height: 1.5; color: var(--rb-text-muted); }
 
 #api-form .form-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
 #api-form .field { min-width: 0; gap: 6px; }
@@ -349,7 +354,6 @@
    提供商和 API 协议都用下拉框选。列表自己的小标题、编辑器标题、分区标题只留给读屏。 */
 #api-form .provider-board__head,
 #api-form .profile-editor-heading,
-#api-form .provider-section__title,
 #api-form .provider-row__meta {
   position: absolute;
   width: 1px;
@@ -406,7 +410,13 @@
 #api-form .preset-row .field { gap: 6px; }
 #api-form .custom-endpoint-controls { padding: 0; border: 0; background: transparent; }
 
-/* "获取可用模型"：一条文字按钮，和输入框右缘对齐。 */
-#api-form .model-fetch-row { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
-#api-form .model-fetch-btn { order: 2; height: 28px; padding: 0 8px; border: 0; background: transparent; color: var(--rb-text-muted); font-size: var(--ff-fs-ui); }
-#api-form .model-fetch-btn:hover:not(:disabled) { background: var(--rb-hover-light); color: var(--rb-text-strong); }
+/* "获取可用模型"：内联在模型名输入框右侧；状态提示与手动推理档位按需显示。 */
+#api-form .model-input-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#api-form .model-input-row > #model-input { flex: 1 1 auto; min-width: 0; }
+#api-form .model-fetch-btn { flex: none; height: var(--ff-ctl-h-lg, 36px); padding: 0 12px; font-size: var(--ff-fs-ui); border-radius: var(--ff-ctl-radius, 10px); }
+#api-form #fetch-models-status:empty { display: none; }
+#api-form .reasoning-levels-manual[hidden],
+#api-form .reasoning-levels[hidden] { display: none; }
+#api-form .reasoning-levels-manual { display: grid; gap: 8px; padding-top: 4px; }
+#api-form .reasoning-levels-help { padding-top: 2px; border-top: 0; }
+#api-form .reasoning-levels-help > p { margin: 6px 0 0; }

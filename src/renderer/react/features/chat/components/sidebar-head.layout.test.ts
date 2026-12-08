@@ -15,14 +15,13 @@ describe("list sidebar heading row", () => {
     expect(rootBlock).toContain("--ff-sidebar-head-inset: 12px;");
   });
 
-  it("makes the panel title row and the mode switch the same height with the title text on the same inset", () => {
+  it("makes the panel title row and the segmented mode switch share the same height", () => {
     expect(rule(panel, ".ff-panel-sidebar__head")).toMatch(/height: var\(--ff-sidebar-head-h\);[^}]*padding: 0 6px 0 var\(--ff-sidebar-head-inset\);/);
-    expect(rule(mode, ".ff-mode-menu__trigger")).toMatch(/height: var\(--ff-sidebar-head-h, 34px\);\s*padding: 0 calc\(var\(--ff-sidebar-head-inset, 12px\) - 2px\);/);
+    expect(rule(mode, ".ff-mode-switch")).toMatch(/height: var\(--ff-sidebar-head-h, 34px\);/);
   });
 
-  it("sets both titles in the same 16px / 600 type", () => {
+  it("sets panel titles in 16px / 600 type", () => {
     expect(rule(panel, ".ff-panel-sidebar__title")).toContain("font: 600 var(--ff-fs-title)/1");
-    expect(rule(mode, ".ff-mode-menu__trigger")).toContain("font: 600 var(--ff-fs-title)/1");
   });
 
   it("starts the panel body at the same top edge as the conversation header", () => {
