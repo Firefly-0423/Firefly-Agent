@@ -96,6 +96,16 @@ describe("TtsSegmenter", () => {
     expect(unclosed.join("")).not.toContain("hidden");
   });
 
+  it("reads a link label with sentence punctuation the same whether streamed or whole, never its target", () => {
+    const md = "请阅读 [这是第一句话。第二句话](/private/internal) 然后继续。";
+    const whole = segmentMarkdownForSpeech(md);
+    for (const chunk of [1, 2, 3]) {
+      const out = streamWithChunkSize(md, chunk);
+      expect(out, `chunk ${chunk}`).toEqual(whole);
+      expect(out.join(""), `chunk ${chunk}`).not.toMatch(/private|\]|\[/);
+    }
+  });
+
   it("never speaks HTML attribute text, whatever the delta boundaries", () => {
     const md = '<span title="internal secret. must not speak.">正常可见正文。</span>后面还有一句话。';
     const whole = segmentMarkdownForSpeech(md);

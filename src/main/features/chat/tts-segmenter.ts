@@ -359,6 +359,10 @@ function findStableSplitIndex(
       if (closeBracket === -1) {
         return isFinal ? len : -1;
       }
+      // Whether this is a link depends on the character after "]": wait for it.
+      if (closeBracket + 1 >= len && !isFinal) {
+        return -1;
+      }
       if (raw[closeBracket + 1] === "(") {
         const closeParen = raw.indexOf(")", closeBracket + 2);
         if (closeParen === -1) {
