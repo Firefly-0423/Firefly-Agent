@@ -148,6 +148,18 @@ describe("TtsSegmenter", () => {
     expect(streamWithChunkSize(notTable, 1)).toEqual(segmentMarkdownForSpeech(notTable));
   });
 
+  it("treats a CRLF split across two deltas as one line break", () => {
+    const table = ["| 名称 | 状态 |", "|---|---|", "| 模块A | 完成 |"].join("\r\n");
+    const whole = segmentMarkdownForSpeech(table);
+    expect(whole).toEqual(["表格内容：名称为模块A，状态为完成。"]);
+    for (const chunk of [1, 2, 3]) {
+      expect(streamWithChunkSize(table, chunk), `chunk ${chunk}`).toEqual(whole);
+    }
+    // A lone CR at the very end still counts as a line break once the stream finishes.
+    const seg = new TtsSegmenter({ granularity: "paragraph" });
+    expect([...seg.push("第一段。\r"), ...seg.push("\r"), ...seg.push("\n第二段。\r"), ...seg.finish()]).toEqual(["第一段。", "第二段。"]);
+  });
+
   it("supports paragraph and whole-message granularities", () => {
     const md = "第一段第一句。第一段第二句。\n\n第二段在这里。\n\n第三段";
     expect(streamWithChunkSize(md, 4, "paragraph")).toEqual([

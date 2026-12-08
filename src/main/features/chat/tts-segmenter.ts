@@ -472,6 +472,7 @@ export class TtsSegmenter {
   private readonly maxSegmentChars: number;
   private rawBuffer = "";
   private finished = false;
+  private pendingCr = false;
 
   constructor(options: TtsSegmenterOptions = {}) {
     this.granularity = options.granularity ?? "sentence";
@@ -481,19 +482,29 @@ export class TtsSegmenter {
 
   push(delta: string): string[] {
     if (this.finished || !delta) return [];
-    this.rawBuffer += delta.replace(/\r\n?/g, "\n");
+    // A CR at the end of a delta may be the first half of a CRLF split across deltas: hold it
+    // until the next delta shows whether a LF follows, so one CRLF stays one line break.
+    let text = this.pendingCr ? "\r" + delta : delta;
+    this.pendingCr = text.endsWith("\r");
+    if (this.pendingCr) text = text.slice(0, -1);
+    this.rawBuffer += text.replace(/\r\n?/g, "\n");
     return this.drain(false);
   }
 
   finish(): string[] {
     if (this.finished) return [];
     this.finished = true;
+    if (this.pendingCr) {
+      this.pendingCr = false;
+      this.rawBuffer += "\n";
+    }
     return this.drain(true);
   }
 
   reset(): void {
     this.rawBuffer = "";
     this.finished = false;
+    this.pendingCr = false;
   }
 
   private drain(isFinal: boolean): string[] {
