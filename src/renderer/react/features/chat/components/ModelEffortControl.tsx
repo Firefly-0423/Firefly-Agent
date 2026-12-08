@@ -40,6 +40,21 @@ function preferenceKey(preference: ReasoningPreference): string {
   return `${preference.mode}:${preference.effort ?? ""}`;
 }
 
+function effortMeaningKey(preference: ReasoningPreference | undefined): string {
+  if (!preference) return "modelEffort.meaningAuto";
+  if (preference.mode === "auto") return "modelEffort.meaningAuto";
+  if (preference.mode === "off") return "modelEffort.meaningOff";
+  switch (preference.effort) {
+    case "minimal": return "modelEffort.meaningMinimal";
+    case "low": return "modelEffort.meaningLow";
+    case "medium": return "modelEffort.meaningMedium";
+    case "high": return "modelEffort.meaningHigh";
+    case "xhigh": return "modelEffort.meaningXhigh";
+    case "max": return "modelEffort.meaningMax";
+    default: return "modelEffort.meaningOn";
+  }
+}
+
 /** 滑块每一档下面的短标签：两个字以内，才能在 260px 的面板里排得下。 */
 export function shortEffortLabel(label: string): string {
   switch (label) {
@@ -120,8 +135,10 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const adjustable = Boolean(view && !view.disabled && items.length > 1);
   const hasEffortLevels = items.some((item) => Boolean(item.preference.effort));
   const shownIndex = preview ?? activeIndex;
-  const shownLabel = adjustable ? items[shownIndex]?.label : view?.statusText;
+  const shownItem = adjustable ? items[shownIndex] : undefined;
+  const shownLabel = adjustable ? shownItem?.label : view?.statusText;
   const triggerLevel = view ? (adjustable ? items[activeIndex]?.label : view.statusText) : undefined;
+  const meaningText = shownItem?.hint ?? (adjustable ? t(effortMeaningKey(shownItem?.preference)) : view?.items[0]?.hint ?? t("modelEffort.unsupported"));
 
   async function commit(index: number) {
     setPreview(null);
@@ -138,51 +155,87 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     setOpen(false);
   }
 
+  const stepToggle = (from: number, direction: 1 | -1) => {
+    for (let i = from + direction; i >= 0 && i < items.length; i += direction) {
+      if (!items[i]?.disabled) return i;
+    }
+    return from;
+  };
+
   const effortPanel = (
-    <div key="effort" className="ff-model-panel ff-effort ff-model-panel--back">
-      <div className="ff-effort__head">
-        {/* Like Codex: the level and model in the middle, "back to automatic" on the right. */}
-        {adjustable && activeIndex !== 0 && (
-          <button type="button" className="ff-effort__reset" aria-label={t("modelEffort.reset")} title={t("modelEffort.reset")}
-            onClick={() => void commit(0)}>
-            <RotateCcw size={14} strokeWidth={1.7} aria-hidden="true" />
-          </button>
-        )}
-        {/* Keyed by the label, so each change replays a short crossfade instead of the text swapping in place. */}
-        {shownLabel && <span key={shownLabel} className="ff-effort__value">{shownLabel}</span>}
-        <button type="button" className="ff-effort__model" title={t("modelSelector.switchTitle")} onClick={() => setPanel("models")}>
-          <span>{modelName}</span>
+    <div
+      key="effort"
+      className="ff-model-panel ff-effort ff-model-panel--back"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          setOpen(false);
+        }
+      }}
+    >
+      <button type="button" className="ff-effort__model" title={t("modelSelector.switchTitle")} onClick={() => setPanel("models")}>
+        <span className="ff-effort__model-name">{modelName}</span>
+        <span className="ff-effort__model-action">
+          <span>{t("modelSelector.switchShort")}</span>
           <ChevronIcon direction="right" />
-        </button>
-      </div>
-      {adjustable && hasEffortLevels ? (
-        <EffortBar
-          count={items.length}
-          value={activeIndex}
-          disabled={items.map((item) => Boolean(item.disabled))}
-          labels={items.map((item) => shortEffortLabel(item.label))}
-          label={t("modelEffort.sliderLabel")}
-          onPreview={setPreview}
-          onCommit={(index) => void commit(index)}
-        />
-      ) : adjustable ? (
-        <div className="ff-segmented ff-effort__toggle" role="radiogroup" aria-label={t("modelEffort.sliderLabel")}>
-          {items.map((item, index) => (
-            <button
-              key={preferenceKey(item.preference)}
-              type="button"
-              role="radio"
-              aria-checked={index === activeIndex}
-              disabled={Boolean(item.disabled)}
-              onClick={() => void commit(index)}
-            >
-              {shortEffortLabel(item.label)}
-            </button>
-          ))}
+        </span>
+      </button>
+      <div className="ff-effort__section">
+        <div className="ff-effort__head">
+          <span className="ff-effort__title">{t("modelEffort.sliderLabel")}</span>
+          <div className="ff-effort__head-right">
+            {/* Keyed by the label, so each change replays a short crossfade instead of the text swapping in place. */}
+            {shownLabel && <span key={shownLabel} className="ff-effort__value">{shownLabel}</span>}
+            {adjustable && activeIndex !== 0 && (
+              <button type="button" className="ff-effort__reset" aria-label={t("modelEffort.reset")} title={t("modelEffort.reset")}
+                onClick={() => void commit(0)}>
+                <RotateCcw size={13} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
-      ) : (
-        <p className="ff-effort__note">{t("modelEffort.unsupported")}</p>
-      )}
+        {adjustable && hasEffortLevels ? (
+          <EffortBar
+            count={items.length}
+            value={activeIndex}
+            disabled={items.map((item) => Boolean(item.disabled))}
+            labels={items.map((item) => shortEffortLabel(item.label))}
+            label={t("modelEffort.sliderLabel")}
+            onPreview={setPreview}
+            onCommit={(index) => void commit(index)}
+          />
+        ) : adjustable ? (
+          <div
+            className="ff-segmented ff-effort__toggle"
+            role="radiogroup"
+            aria-label={t("modelEffort.sliderLabel")}
+            onKeyDown={(event) => {
+              const next = event.key === "ArrowRight" || event.key === "ArrowDown" ? stepToggle(activeIndex, 1)
+                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? stepToggle(activeIndex, -1)
+                  : event.key === "Home" ? stepToggle(-1, 1)
+                    : event.key === "End" ? stepToggle(items.length, -1) : null;
+              if (next === null) return;
+              event.preventDefault();
+              if (next !== activeIndex) void commit(next);
+            }}
+          >
+            {items.map((item, index) => (
+              <button
+                key={preferenceKey(item.preference)}
+                type="button"
+                role="radio"
+                aria-checked={index === activeIndex}
+                tabIndex={index === activeIndex ? 0 : -1}
+                disabled={Boolean(item.disabled)}
+                onClick={() => void commit(index)}
+              >
+                {shortEffortLabel(item.label)}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <p className="ff-effort__meaning">{meaningText}</p>
+      </div>
     </div>
   );
 

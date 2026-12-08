@@ -128,6 +128,38 @@ test("when profile has reasoning levels, renders slider; when all levels are unc
     await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
     expect(document.querySelector('[role="slider"]')).toBeNull();
     expect(document.querySelector(".ff-effort__toggle")).not.toBeNull();
+    expect(document.querySelector(".ff-effort__meaning")?.textContent).toBe("由模型自动决定是否思考及深度");
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("model row sits on top of popover, switches to model list, and Escape closes popover", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "chat", { configurable: true, value: {
+    getReasoningState: vi.fn().mockResolvedValue({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: ["low", "high"], allowOff: true } }),
+    setReasoning: vi.fn().mockResolvedValue(undefined),
+  } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn().mockResolvedValue({ profiles: [{ id: "p1", provider: "OpenAI", model: "gpt-5" }] }),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: "p1" }))));
+    await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
+    const panel = document.querySelector<HTMLDivElement>(".ff-effort")!;
+    expect(panel.firstElementChild?.classList.contains("ff-effort__model")).toBe(true);
+    expect(panel.querySelector(".ff-effort__meaning")?.textContent).toBe("由模型自动决定是否思考及深度");
+    await React.act(async () => {
+      panel.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    });
+    await vi.waitFor(() => expect(document.querySelector(".ff-effort")).toBeNull());
   } finally {
     await React.act(async () => root.unmount());
   }

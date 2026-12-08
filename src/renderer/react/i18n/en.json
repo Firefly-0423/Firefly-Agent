@@ -658,6 +658,15 @@
     "userStickerAlt": "Your sticker"
   },
   "modelEffort": {
+    "meaningAuto": "Let the model decide when and how deeply to think",
+    "meaningHigh": "Deep thinking for complex reasoning and coding",
+    "meaningLow": "Light thinking for faster responses",
+    "meaningMax": "Maximum thinking depth, takes longer",
+    "meaningMedium": "Balanced thinking for speed and quality",
+    "meaningMinimal": "Minimal thinking for quick, simple questions",
+    "meaningOff": "Turn off thinking for direct replies",
+    "meaningOn": "Enable thinking before answering",
+    "meaningXhigh": "Extra-deep thinking for hard problems",
     "reset": "Back to automatic",
     "sliderLabel": "Thinking effort",
     "triggerLabel": "Thinking: {{level}}",
@@ -686,6 +695,7 @@
     "addModelTitle": "Open model settings to add a model",
     "chooseModel": "Choose a model",
     "emptyHint": "Save a model in settings first",
+    "switchShort": "Switch",
     "switchTitle": "Switch model for this chat"
   },
   "openWorkspace": {

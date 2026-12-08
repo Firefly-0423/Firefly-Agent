@@ -658,6 +658,15 @@
     "userStickerAlt": "用户表情"
   },
   "modelEffort": {
+    "meaningAuto": "由模型自动决定是否思考及深度",
+    "meaningHigh": "深度思考，适合复杂推理与编码",
+    "meaningLow": "轻量思考，兼顾响应速度",
+    "meaningMax": "最大深度思考，耗时更长",
+    "meaningMedium": "适度思考，平衡速度与质量",
+    "meaningMinimal": "极轻思考，适合简单快速问答",
+    "meaningOff": "关闭思考，直接输出回答",
+    "meaningOn": "开启思考，先推理再作答",
+    "meaningXhigh": "超深思考，处理高难度问题",
     "reset": "恢复自动",
     "sliderLabel": "思考强度",
     "triggerLabel": "思考：{{level}}",
@@ -686,6 +695,7 @@
     "addModelTitle": "前往模型设置添加模型",
     "chooseModel": "选择模型",
     "emptyHint": "请先在设置中保存模型",
+    "switchShort": "切换",
     "switchTitle": "切换当前对话模型"
   },
   "openWorkspace": {
