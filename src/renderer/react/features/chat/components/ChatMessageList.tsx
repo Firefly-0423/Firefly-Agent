@@ -9,6 +9,7 @@ import { normalizeModelMarkdown } from "./markdown-normalize";
 import { splitChatSegments } from "./chat-segments";
 import { useSegmentedChat } from "../../../hooks/useSegmentedChat";
 import { resolveAsset } from "../../../../../shared/renderer-base";
+import { getRunAvatarUrl } from "../../../run-avatar";
 import type { AgentRoundRecord, ChatMessageChannelSource, ConversationMode, ProcessMessageRecord, ReasoningBlock, RunActivityRecord, TaskDelegationDisplayRecord, ToolExecutionRecord, ToolFileChange, WorkReadReport } from "../../../../../shared/chat-types";
 import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
 import { useUserAvatar } from "../../../hooks/useUserAvatar";
@@ -415,11 +416,12 @@ export function finishedRunFacts(tools: readonly ToolExecutionRecord[]): string[
 }
 /** A settled run keeps its stage text only when it did not succeed: the generic caption cannot say so. */
 const UNSUCCESSFUL_STAGES: ReadonlySet<AgentRunStage["kind"]> = new Set(["cancelled", "timeout", "failed"]);
-function RunActivityContent(props: ActivityContentProps) {
+export function RunActivityContent(props: ActivityContentProps) {
   const { t } = useTranslation();
   const time = useRunActivityNow(!props.runStatusNotice && props.activity.completedAt === undefined);
   const state = resolveRunActivitySnapshot(props.activity, time);
   const processing = state.processing && !props.runStatusNotice;
+  const avatarUrl = getRunAvatarUrl(processing);
   const previous = useRef(processing);
   useEffect(() => {
     if (shouldAutoCollapseRunActivity(previous.current, processing, props.activity.keepExpanded)) { props.onExpand(false); }
@@ -430,7 +432,9 @@ function RunActivityContent(props: ActivityContentProps) {
   return <section className={`ff-run-activity${processing ? " is-processing" : " is-complete"}`}>
     <div className="ff-run-activity__header">
       <span className="ff-run-activity__title">
-        {processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}
+        {avatarUrl ? <span className="ff-run-activity__art" aria-hidden="true">
+          <img className="ff-run-activity__art-img" src={avatarUrl} alt="" aria-hidden="true" draggable={false} />
+        </span> : processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}
         <span>{caption}</span>{props.stage && (processing || UNSUCCESSFUL_STAGES.has(props.stage.kind)) && <RunStageIndicator stage={props.stage} dot={false} />}
       </span>
       <button type="button" className="ff-run-activity__toggle" onClick={() => props.onExpand(!props.expanded)}
