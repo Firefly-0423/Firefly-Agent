@@ -219,17 +219,22 @@ test("both Windows package entrypoints prepare and verify helpers and Cua Driver
   for (const key of ["package:win:dir", "package:win"]) {
     const steps = packageJson.scripts[key]?.split(" && ");
     assert.ok(steps, `${key} is a supported Windows package entrypoint`);
-    for (const step of ["pnpm run build", "pnpm run build:screenshot-helper", "pnpm run build:history-helpers", "pnpm run verify:history-helpers", "pnpm run build:workspace-helper", "pnpm run verify:workspace-helper", "pnpm run prepare:mingit"])
+    for (const step of ["pnpm run build", "pnpm run build:screenshot-helper", "pnpm run build:history-helpers", "pnpm run verify:history-helpers", "pnpm run build:workspace-helper", "pnpm run verify:workspace-helper", "pnpm run build:cua-supervisor", "pnpm run verify:cua-supervisor", "pnpm run prepare:mingit"])
       assert.ok(steps.includes(step), `${key} must include ${step}`);
     const build = steps.indexOf("pnpm run build:history-helpers");
     const verify = steps.indexOf("pnpm run verify:history-helpers");
     const pack = steps.findIndex(step => step.startsWith("electron-builder --win"));
+    const cuaSupervisorBuild = steps.indexOf("pnpm run build:cua-supervisor");
+    const cuaSupervisorVerify = steps.indexOf("pnpm run verify:cua-supervisor");
+    assert.ok(cuaSupervisorBuild < cuaSupervisorVerify && cuaSupervisorVerify < pack);
     assert.ok(steps.indexOf("pnpm run prepare:command-sandbox") >= 0 && steps.indexOf("pnpm run prepare:command-sandbox") < pack);
     assert.ok(steps.indexOf("pnpm run verify:command-sandbox") > steps.indexOf("pnpm run prepare:command-sandbox") && steps.indexOf("pnpm run verify:command-sandbox") < pack);
     assert.ok(steps.indexOf("pnpm run verify:command-sandbox release/win-unpacked/resources/bin/command-sandbox") > pack);
     assert.ok(steps.indexOf("pnpm run prepare:cua-driver") >= 0 && steps.indexOf("pnpm run prepare:cua-driver") < pack);
     assert.ok(steps.indexOf("pnpm run verify:cua-driver:package") > steps.indexOf("pnpm run prepare:cua-driver") && steps.indexOf("pnpm run verify:cua-driver:package") < pack);
     assert.ok(steps.indexOf("pnpm run verify:cua-driver:package release/win-unpacked/resources/bin/cua-driver") > pack);
+    if (key === "package:win:dir")
+      assert.ok(steps.indexOf("pnpm run verify:cua-supervisor release/win-unpacked/resources/bin") > pack);
     assert.ok(build < verify && verify < pack, `${key} must verify built helpers before electron-builder`);
     assert.ok(steps.indexOf("pnpm run build:workspace-helper") < steps.indexOf("pnpm run verify:workspace-helper") && steps.indexOf("pnpm run verify:workspace-helper") < pack);
   }
@@ -237,12 +242,12 @@ test("both Windows package entrypoints prepare and verify helpers and Cua Driver
   assert.equal(packageJson.scripts["verify:command-sandbox"], "node scripts/verify/command-sandbox/package.mjs");
   assert.equal(packageJson.scripts["prepare:cua-driver"], "node scripts/build/prepare-cua-driver.mjs");
   assert.equal(packageJson.scripts["verify:cua-driver:package"], "node scripts/verify/cua-driver/package.mjs");
-  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver$/);
+  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:cua-supervisor release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver$/);
   assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver && pnpm run verify:installer$/);
 });
 
 test("installer verification rejects missing packaged helpers before checking legacy artifacts", () => {
-  assert.equal(packageJson.scripts["verify:installer"], "node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs");
+  assert.equal(packageJson.scripts["verify:installer"], "node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs");
 });
 
 test("the real Windows NSIS workflow uses the same verified package entrypoint", () => {

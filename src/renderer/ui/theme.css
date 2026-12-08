@@ -900,3 +900,9 @@ html[data-ui-theme="firefly-dark"]:not([data-ui-colors]) {
 [data-ui-theme="firefly-dark"] img[src$="custom-endpoint.svg"] {
   filter: hue-rotate(-85deg) saturate(3) brightness(1.9);
 }
+
+/* First-paint guard before the saved theme is resolved: the page stays hidden rather than painting light. No root
+   background here: the chat, pet, toast and sticker windows are transparent, and a filled root would show as a dark box. */
+html[data-ui-theme-pending] body {
+  visibility: hidden;
+}

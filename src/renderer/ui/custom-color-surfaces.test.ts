@@ -33,7 +33,6 @@ const surfaces: [string, string, string][] = [
   ["ConversationSidebar", ".ff-session-rename-input input", "--ff-bg-workspace"],
   ["ConversationSidebar", ".ff-session-popover .ant-popover-inner", "--ff-bg-workspace"],
   ["ConversationSidebar", ".ff-session-context-menu", "--ff-bg-workspace"],
-  ["ConversationSidebar", ".ff-session-context-menu .ant-menu", "--ff-bg-workspace"],
   ["RightInspector", ".ff-right-inspector", "--ff-bg-page"],
   ["RightInspector", ".ff-inspector-pane", "--ff-bg-workspace"],
   ["RunExperience", ".ff-task-plan-card", "--ff-bg-workspace"],
@@ -59,6 +58,12 @@ describe("custom-color foreground and surface pairs", () => {
     const colors = uiColorTokens({ enabled: true, accent: "#eeeeee", background: "#121212", foreground: "#ffffff" });
     expect(colors[token]).toBeDefined();
     expect(colors[token]).not.toBe("#ffffff");
+  });
+
+  // The session menu wrapper is the one visible surface; the menu inside stays transparent so the two do not draw two boxes.
+  it("keeps the session context menu inner list transparent under custom colours", () => {
+    expect(declaration("ConversationSidebar", ":root[data-ui-colors] .ff-session-context-menu .ant-menu", "background")).toBe("transparent");
+    expect(declaration("ConversationSidebar", ":root[data-ui-colors] .ff-session-context-menu", "background")).toBe("var(--ff-bg-workspace)");
   });
 
   it.each([

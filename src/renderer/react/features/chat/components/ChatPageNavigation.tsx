@@ -1,17 +1,16 @@
+import { resolveAsset } from "../../../../../shared/renderer-base";
 import React, { useEffect, useRef, useState } from "react";
-import { MessageCircleDashed, Search } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import type { ChatSessionMeta, ConversationMode } from "../../../../../shared/chat-types";
 import { ModeMenu } from "../../../components/ui/ModeMenu";
-import { NewTaskButton } from "../../../components/ui/NewTaskButton";
-import { resolveAsset } from "../../../../../shared/renderer-base";
 import { NavigationArrows } from "../../../components/ui/NavigationArrows";
 import { SidebarToggle } from "../../../components/ui/SidebarToggle";
 import { WindowControls } from "../../../components/ui/WindowControls";
 import { AppUpdateEntry } from "./AppUpdateEntry";
 import { ConversationSidebar } from "./ConversationSidebar";
 import { SidebarSearchDialog } from "./SidebarSearchDialog";
-import { ActivityRail } from "./ActivityRail";
+import { SidebarNavActions } from "./SidebarNavActions";
+import { SidebarUserRow } from "./SidebarUserRow";
 import { ModelConnectionIndicator } from "./ModelConnectionIndicator";
 import { useSidebarWidth } from "../pages/useSidebarWidth";
 import { useSidebarFold } from "./use-sidebar-fold";
@@ -165,69 +164,60 @@ export const ChatPageNavigation = React.memo(function ChatPageNavigation({
           sidebar.resizeBy(delta);
         }} />;
 
+  const dockedWidth = !collapsed && !sidebar.overlay;
+
   return (
     <>
       <header className="ff-page-titlebar">
-        <div className="ff-page-toggle">
-          {navHistory && <NavigationArrows canBack={navHistory.canBack} canForward={navHistory.canForward} onBack={navHistory.onBack} onForward={navHistory.onForward} />}
+        <div className="ff-page-toggle" style={dockedWidth ? { width: sidebar.width } : undefined}>
           <SidebarToggle collapsed={collapsed} onToggle={onToggleCollapsed} />
+          {navHistory && <NavigationArrows canBack={navHistory.canBack} canForward={navHistory.canForward} onBack={navHistory.onBack} onForward={navHistory.onForward} />}
+          <div className="ff-page-toggle__mode">
+            <ModeMenu variant={dockedWidth ? "sidebar" : "compact"} value={mode} onChange={onModeChange} />
+          </div>
           <div className="ff-page-role">
             <img className="ff-page-role-avatar" src={resolveAsset("avatars/firefly-avatar.png")} alt="Firefly" draggable={false} />
             <ModelConnectionIndicator activeProfileId={activeModelProfileId} onOpenSettings={onOpenApiSettings ?? onOpenSettings} />
           </div>
-          {/* 侧栏折叠时顶部那一行不可见，模式入口改放在头像旁，保证随时能切换。 */}
-          {collapsed && <ModeMenu variant="compact" value={mode} onChange={onModeChange} />}
         </div>
         <div className="ff-page-windows">
           <WindowControls onMinimize={onMinimize} onMaximize={onMaximize} onClose={onCloseWindow} />
         </div>
       </header>
-      {/* Codex-style activity rail: always visible, even when the conversation sidebar is folded away. */}
-      <ActivityRail activePanel={activePanel} onTogglePanel={onTogglePanel} onOpenSettings={onOpenSettings} />
       {collapsed && <nav ref={edgeRef} onPointerEnter={enter} onPointerLeave={leave} className="ff-page-edge" aria-label={t("ui.navigation")} />}
       <aside ref={contextRef} onPointerEnter={enter} onPointerLeave={leave} id="firefly-context-sidebar" className={`ff-page-sidebar ${floating ? "is-floating" : ""} ${folding ? "is-folding" : ""} ${peeking ? "is-peeking" : ""}`} style={{ width: sidebar.width, ...(folding ? { marginRight: -sidebar.width } : null) }} inert={hidden} aria-hidden={hidden} aria-label={t("ui.contextSidebar")}>
         {collapsed && <span className="ff-sidebar-hover-corridor" aria-hidden="true" />}
-        {/* A feature page owns the sidebar while it is open; the conversations stay mounted underneath so coming back is instant. */}
+        <SidebarNavActions
+          mode={mode}
+          activePanel={activePanel}
+          onNewTask={onNewTask}
+          onNewTemporaryChat={onNewTemporaryChat}
+          onOpenSearch={() => setSearchOpen(true)}
+          onTogglePanel={onTogglePanel}
+        />
+        {/* A feature page owns the list area while it is open; the conversations stay mounted underneath so coming back is instant. */}
         <div className="ff-page-panelnav" ref={onPanelSlot} hidden={!activePanel} />
         <div className="ff-page-conversational" hidden={!!activePanel}>
-        {/* Header, as in Codex: the mode switch on the left, search on the right. */}
-        <div className="ff-page-mode">
-          {!collapsed && <ModeMenu value={mode} onChange={onModeChange} />}
-          <button type="button" className="ff-page-mode__search" onClick={() => setSearchOpen(true)}
-            aria-label={t("sidebar.searchAction")} title={`${t("sidebar.searchAction")} Ctrl+K`} aria-keyshortcuts="Control+K">
-            <Search size={16} strokeWidth={1.6} aria-hidden="true" />
-          </button>
-        </div>
-        {/* New conversation: a plain row like Codex's "新聊天", lined up with the conversations below. In Chat mode the
-            temporary chat is the small icon button at the right end of this same row (the user's chosen place). */}
-        <div className="ff-page-newtask">
-          <NewTaskButton label={mode === "chat" ? undefined : t("ui.newTaskButton")} onClick={onNewTask} />
-          {mode === "chat" && onNewTemporaryChat && (
-            <button type="button" className="ff-page-newtask__temporary" onClick={onNewTemporaryChat}
-              aria-label={t("ui.temporaryChat")} title={`${t("ui.temporaryChat")}：${t("ui.temporaryChatHint")}`}>
-              <MessageCircleDashed size={16} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-        <div className="ff-page-conversations">
-          <ConversationSidebar
-            mode={mode}
-            sessions={sessions}
-            listStatus={sessionListStatus}
-            activeSessionId={activeSessionId}
-            runningSessionIds={runningSessionIds}
-            needsInputSessionIds={needsInputSessionIds}
-            onSelect={onSelectSession}
-            onOpenProject={onOpenProject}
-            onNewProjectTask={onNewProjectTask}
-            onRename={onRenameSession}
-            onDelete={onDeleteSession}
-            onTogglePin={onTogglePinSession}
-            onExport={onExportSession}
-          />
-        </div>
+          <div className="ff-page-conversations">
+            <ConversationSidebar
+              mode={mode}
+              sessions={sessions}
+              listStatus={sessionListStatus}
+              activeSessionId={activeSessionId}
+              runningSessionIds={runningSessionIds}
+              needsInputSessionIds={needsInputSessionIds}
+              onSelect={onSelectSession}
+              onOpenProject={onOpenProject}
+              onNewProjectTask={onNewProjectTask}
+              onRename={onRenameSession}
+              onDelete={onDeleteSession}
+              onTogglePin={onTogglePinSession}
+              onExport={onExportSession}
+            />
+          </div>
         </div>
         <AppUpdateEntry />
+        <SidebarUserRow onOpenSettings={onOpenSettings} />
         {sidebar.overlay && !hidden && resizeHandle}
       </aside>
       {!sidebar.overlay && resizeHandle}

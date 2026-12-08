@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toolResultSummary } from "./tool-result-summary";
+import { toolResultDetail, toolResultSummary } from "./tool-result-summary";
 
 describe("toolResultSummary", () => {
   it.each([
@@ -24,5 +24,15 @@ describe("toolResultSummary", () => {
   });
   it.each(["running", "error"] as const)("%s never claims the tool completed", status => {
     expect(toolResultSummary({ name: "read_file", result: '{"secret":true}', status })).toEqual({ key: `workspace.resultSummary.${status}` });
+  });
+});
+
+describe("toolResultDetail", () => {
+  it("extracts readable entry names, file paths, or exit codes without returning raw JSON", () => {
+    expect(toolResultDetail({ name: "list_dir", result: '{"entries":["a.md","b.md","c.md","d.md"]}', status: "success" })).toBe("a.md, b.md, c.md …");
+    expect(toolResultDetail({ name: "read_file", result: '{"path":"notes/plan.md","content":"hello"}', status: "success" })).toBe("notes/plan.md");
+    expect(toolResultDetail({ name: "apply_patch", result: '{"changes":[{"file":"a.ts"},{"file":"b.ts"}]}', status: "success" })).toBe("a.ts, b.ts");
+    expect(toolResultDetail({ name: "run_shell", result: '{"exitCode":0,"stdout":"ok"}', status: "success" })).toBe("exit 0");
+    expect(toolResultDetail({ name: "plugin.tool", result: '{"private":"secret"}', status: "success" })).toBeUndefined();
   });
 });

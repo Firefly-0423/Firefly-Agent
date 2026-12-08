@@ -7,9 +7,8 @@ import { ModeMenu } from "./ModeMenu";
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
-const trigger = () => host.querySelector<HTMLButtonElement>(".ff-mode-menu__trigger")!;
-const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+const group = () => host.querySelector<HTMLDivElement>('[role="radiogroup"]')!;
+const radios = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
 
 async function render(value: string, onChange: (mode: string) => void) {
   await act(async () => root.render(React.createElement(ModeMenu, { value, onChange })));
@@ -31,62 +30,49 @@ afterEach(async () => {
 });
 
 describe("ModeMenu", () => {
-  it("shows the current mode on a menu button and keeps the list closed", async () => {
+  it("renders a radiogroup with Work / Chat / Code icon radios and marks the active mode", async () => {
     await render("chat", () => undefined);
-    expect(trigger().textContent).toBe("Chat");
-    expect(trigger().getAttribute("aria-haspopup")).toBe("menu");
-    expect(trigger().getAttribute("aria-expanded")).toBe("false");
-    expect(trigger().getAttribute("aria-label")).toBe("切换模式，当前：Chat");
-    expect(items()).toHaveLength(0);
+    expect(group().getAttribute("aria-label")).toBe("会话模式");
+    const items = radios();
+    expect(items.map(node => node.dataset.mode)).toEqual(["work", "chat", "code"]);
+    expect(items.map(node => node.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
+    expect(items.map(node => node.tabIndex)).toEqual([-1, 0, -1]);
+    expect(items[1].classList.contains("is-active")).toBe(true);
+    for (const node of items) {
+      expect(node.getAttribute("aria-label")).toMatch(/^(Work|Chat|Code) — .+/);
+    }
   });
 
-  it("lists the modes with a description and marks the current one", async () => {
-    await render("code", () => undefined);
-    await act(async () => trigger().click());
-    await flush();
-    expect(trigger().getAttribute("aria-expanded")).toBe("true");
-    expect(document.querySelector('[role="menu"]')?.getAttribute("aria-label")).toBe("会话模式");
-    expect(items().map(node => node.querySelector(".ff-mode-menu__label")?.textContent)).toEqual(["Work", "Chat", "Code"]);
-    expect(items().map(node => node.getAttribute("aria-checked"))).toEqual(["false", "false", "true"]);
-    for (const node of items()) expect(node.querySelector("small")?.textContent?.length).toBeGreaterThan(0);
-    expect(document.activeElement).toBe(items()[2]);
-  });
-
-  it("picks another mode, reports it once and closes the menu", async () => {
+  it("picks another mode on click and does not report the already-selected mode", async () => {
     const onChange = vi.fn();
     await render("chat", onChange);
-    await act(async () => trigger().click());
-    await flush();
-    await act(async () => items().find(node => node.textContent?.includes("Work"))!.click());
-    await flush();
-    expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith("work");
-    expect(trigger().getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(trigger());
-  });
-
-  it("does not report the mode that is already selected", async () => {
-    const onChange = vi.fn();
-    await render("chat", onChange);
-    await act(async () => trigger().click());
-    await flush();
-    await act(async () => items().find(node => node.getAttribute("aria-checked") === "true")!.click());
+    await act(async () => radios()[1].click());
     expect(onChange).not.toHaveBeenCalled();
+    await act(async () => radios()[0].click());
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("work");
   });
 
-  it("moves focus with the arrow keys and closes on Escape", async () => {
-    await render("work", () => undefined);
-    await act(async () => trigger().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
-    await flush();
-    expect(document.activeElement).toBe(items()[0]);
-    await act(async () => items()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
-    expect(document.activeElement).toBe(items()[1]);
-    await act(async () => items()[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
-    await act(async () => items()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
-    expect(document.activeElement).toBe(items()[2]);
-    await act(async () => items()[2].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    await flush();
-    expect(trigger().getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(trigger());
+  it("moves focus with arrow keys / Home / End and selects with Enter or Space", async () => {
+    const onChange = vi.fn();
+    await render("work", onChange);
+    const items = radios();
+    act(() => items[0].focus());
+    act(() => { items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(document.activeElement).toBe(items[1]);
+    expect(onChange).not.toHaveBeenCalled();
+    act(() => { items[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(document.activeElement).toBe(items[2]);
+    act(() => { items[2].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(document.activeElement).toBe(items[0]);
+    act(() => { items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+    expect(document.activeElement).toBe(items[2]);
+    act(() => { items[2].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    expect(document.activeElement).toBe(items[0]);
+    act(() => { items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+    expect(document.activeElement).toBe(items[2]);
+    act(() => { items[2].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("code");
+    act(() => { items[1].focus(); items[1].dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })); });
+    expect(onChange).toHaveBeenLastCalledWith("chat");
   });
 });

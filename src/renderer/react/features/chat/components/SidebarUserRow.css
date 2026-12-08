@@ -2,43 +2,70 @@
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 2px 2px;
+  padding: 6px 8px 8px;
   border-top: 1px solid var(--ff-border);
+  app-region: no-drag;
 }
 
 .ff-sidebar-user__who {
   display: flex;
   min-width: 0;
   flex: 1;
+  height: 36px;
   align-items: center;
   gap: 10px;
-  padding: 4px 6px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ff-text-secondary);
   cursor: pointer;
   font: 500 var(--ff-fs-ui)/1.2 var(--rb-font-sans, sans-serif);
   text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
 }
-.ff-sidebar-user__who:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-sidebar-user__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ff-sidebar-user .ff-user-avatar-circle { width: 28px; height: 28px; }
-.ff-sidebar-user .ff-user-avatar-circle.is-placeholder { background: var(--ff-surface); filter: none; border: 1px solid var(--ff-border); }
-.ff-sidebar-user .ff-user-avatar-circle.is-placeholder span { color: var(--ff-text-secondary); font-size: var(--ff-fs-caption); }
 
-.ff-sidebar-user__settings {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  place-items: center;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--ff-text-muted);
-  cursor: pointer;
+.ff-sidebar-user__who:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
 }
-.ff-sidebar-user__settings:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+
+.ff-sidebar-user__who:focus-visible {
+  outline: var(--ff-focus-ring);
+  outline-offset: -1px;
+}
+
+.ff-sidebar-user__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ff-sidebar-user__chevron {
+  flex: none;
+  color: var(--ff-text-muted);
+}
+
+.ff-sidebar-user .ff-user-avatar-circle {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+.ff-sidebar-user .ff-user-avatar-circle.is-placeholder {
+  background: var(--ff-surface);
+  filter: none;
+  border: 1px solid var(--ff-border);
+}
+
+.ff-sidebar-user .ff-user-avatar-circle.is-placeholder span {
+  color: var(--ff-text-secondary);
+  font-size: var(--ff-fs-caption);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-sidebar-user__who { transition: none; }
+}

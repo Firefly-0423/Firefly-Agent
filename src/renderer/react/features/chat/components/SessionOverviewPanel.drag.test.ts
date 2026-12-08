@@ -127,6 +127,19 @@ it("moves a card with the arrow keys on its grip", () => {
   expect(order()).toEqual(["environment", "connectors", "changes", "tasks", "context", "outputs", "usage"]);
 });
 
+it("empty sections render as cards, in saved order, draggable", () => {
+  const saved = ["environment", "connectors", "usage", "tasks", "context", "changes", "outputs"];
+  localStorage.setItem("ff.sessionOverview.order", JSON.stringify(saved));
+  render();
+  expect(host.querySelector("[data-overview-empty-group]")).toBeNull();
+  expect(order()).toEqual(saved);
+  expect(card("usage").querySelector(".ff-overview-card__empty")).not.toBeNull();
+  act(() => { grip("changes").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  const expected = ["environment", "connectors", "usage", "tasks", "changes", "context", "outputs"];
+  expect(order()).toEqual(expected);
+  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!)).toEqual(expected);
+});
+
 it("folds a card with the grid animation and keeps its body out of reach while closed", () => {
   render();
   expect(card("context").dataset.open).toBe("true");

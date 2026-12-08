@@ -420,7 +420,7 @@ test("renders Firefly run avatar in both processing and complete headers and swa
     expect(header!.querySelector(".ff-run-activity__title")?.textContent).toBe("流萤已停止");
 
     const css = readFileSync("src/renderer/react/features/chat/components/ChatMessageList.css", "utf8");
-    expect(style(".ff-run-activity.is-complete .ff-run-activity__header").getPropertyValue("min-height")).toBe("");
+    expect(style(".ff-run-activity.is-complete .ff-run-activity__header").getPropertyValue("min-height")).toBe("28px");
     expect(style(".ff-run-activity__art-img").getPropertyValue("object-fit")).toBe("contain");
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.ff-run-activity\.is-processing \.ff-run-activity__art-img\s*\{\s*animation:\s*none;/);
   } finally {

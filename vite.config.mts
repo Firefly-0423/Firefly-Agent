@@ -17,18 +17,19 @@ const PAGES: Record<string, string> = {
   stickers: "sticker-manager/index.html",
   "chat-react": "react/index.html",
   toast: "toast/index.html",
+  "computer-use-banner": "computer-use-banner/index.html",
 };
 
 /**
  * 聊天窗口（React 页）的内容安全策略，按指令逐条列出。
- * 脚本只允许本地且不放行 eval；样式保留 'unsafe-inline' 给 Ant Design 的运行时样式；
+ * 脚本只允许本地及聊天页主题启动脚本的精确 hash，不放行 eval；样式保留 'unsafe-inline' 给 Ant Design 的运行时样式；
  * 字体随应用打包，不访问外部字体服务。frame-ancestors 只在响应头里有效，写进 <meta> 会被忽略，所以不列。
  * 开发时额外放行 Vite 热更新连接的 localhost。
  */
 function chatPageCsp(developing: boolean): string {
   const policy: Array<[string, string]> = [
     ["default-src", "'self'"],
-    ["script-src", "'self'"],
+    ["script-src", "'self' 'sha256-zXYqeBqehpp4v+PjhyyXtw167NgmOb7ZFFOVMHKqFa8='"],
     ["style-src", "'self' 'unsafe-inline'"],
     ["img-src", "'self' data: blob: https:"],
     ["font-src", "'self' data:"],

@@ -4,7 +4,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px;
+  padding: 16px 28px;
 }
 
 .ff-message-list .ant-bubble-list {
@@ -67,9 +67,9 @@
   column-gap: var(--ff-avatar-gap);
 }
 
-/* Messages sit closer: Ant Design's 16px above and below each bubble becomes 8px. Repeating the class outranks its injected rule. */
+/* Avatars mark turn starts; repeating the class outranks the library's bubble spacing. */
 .ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message {
-  padding-block: 8px;
+  padding-block: 4px;
 }
 
 .ff-message .ant-bubble-avatar {
@@ -355,7 +355,7 @@
   gap: 12px;
   justify-content: space-between;
   align-items: center;
-  min-height: 36px;
+  min-height: 28px;
   width: 100%;
   display: flex;
 }
@@ -364,6 +364,7 @@
 .ff-run-activity.is-complete .ff-run-activity__header {
   font-weight: 500;
   color: var(--ff-text-muted);
+  min-height: 28px;
 }
 
 .ff-run-activity__header:hover {
@@ -427,8 +428,8 @@
 }
 
 .ff-run-activity__detail {
-  padding: 8px 0;
-  gap: 4px;
+  padding: 4px 0;
+  gap: 2px;
   display: grid;
 }
 
@@ -581,10 +582,48 @@
 }
 
 /* A compact timeline: one tight row per step, the dashed connector running through the status icons. */
-.ff-tool-executions__chain .ant-thought-chain-item {
-  padding-block: 2px;
+.ff-tool-executions__chain .ant-thought-chain-node {
+  padding-block: 4px;
 }
-.ff-tool-executions__chain .ant-thought-chain-item-title { font-size: var(--ff-fs-ui); line-height: 1.4; }
+.ff-tool-executions__chain .ant-thought-chain-node-title { font-size: var(--ff-fs-ui); line-height: 1.4; flex: 0 0 auto; max-width: 55%; }
+.ff-tool-executions__chain .ant-thought-chain-node-header {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ff-tool-executions__chain .ant-thought-chain-node-description { min-width: 0; overflow: hidden; margin-block-end: 0; font-size: var(--ff-fs-ui); line-height: 1.4; }
+.ff-tool-executions__chain .ant-thought-chain-node-box { min-width: 0; flex: 1; }
+.ff-tool-executions__chain .ant-thought-chain-node-content-box { padding: 0; margin-bottom: 0; background: transparent; border: 0; }
+.ff-tool-executions__toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ff-tool-executions__toggle:focus-visible,
+.ff-tool-executions__file:focus-visible { outline: var(--ff-focus-ring, 2px solid var(--ff-accent)); outline-offset: 2px; }
+.ff-tool-executions__expanded {
+  max-width: min(100%, 56ch);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ff-tool-executions__change { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ff-tool-executions__counts {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.ff-tool-executions__counts .is-add { color: var(--ff-add-fg); }
+.ff-tool-executions__counts .is-remove { color: var(--ff-del-fg); }
+.ff-tool-executions__file { border: 0; cursor: pointer; }
+.ff-tool-executions__file:hover { color: var(--ff-accent); text-decoration: underline; }
 
 .ff-tool-executions__description {
   gap: 7px;
@@ -597,8 +636,7 @@
   flex: 0 0 auto;
 }
 
-/* File and directory names: same family and one step below the step title, so Chinese names do not look
-   shrunken next to it; a soft fill instead of an outlined box. */
+/* File names share the title's UI font; full paths stay available in the tooltip and expanded arguments. */
 .ff-tool-executions__detail {
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -673,14 +711,14 @@
 
 .ff-message-reasoning .ant-think-status-icon {
   overflow: visible;
-  height: 38px;
-  width: 38px;
+  height: 18px;
+  width: 18px;
 }
 
 .ff-reasoning-status-art {
   color: var(--ff-accent);
-  height: 38px;
-  width: 38px;
+  height: 18px;
+  width: 18px;
   display: block;
 }
 
@@ -705,11 +743,32 @@
   100% { transform: scale(1) rotate(0); opacity: 1; }
 }
 
-/* While reasoning streams it is locked open: no chevron, no toggle cursor. */
-.ff-message-reasoning.is-live .ant-think-status-wrapper { cursor: default; }
-.ff-message-reasoning.is-live .ant-think-status-down-icon { display: none; }
-
-.ff-message-reasoning__title { display: inline-flex; align-items: center; gap: 8px; }
+.ff-message-reasoning .ant-think-status-wrapper { padding-block: 4px; font-size: var(--ff-fs-ui); }
+.ff-message-reasoning__title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 56ch; }
+.ff-message-reasoning .ant-think-status-text { min-width: 0; }
+.ff-message-reasoning__quote { flex: 0 0 auto; }
+.ff-message-reasoning__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.ff-message-reasoning__toggle > span:first-child { flex: 0 0 auto; }
+.ff-message-reasoning__toggle:focus-visible { outline: var(--ff-focus-ring, 2px solid var(--ff-accent)); outline-offset: 2px; }
+.ff-message-reasoning__preview {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ff-text-muted);
+  min-width: 0;
+}
 .ff-message-reasoning__quote {
   transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
   opacity: 0;
@@ -729,8 +788,8 @@
 .ff-message-reasoning__quote:focus-visible { outline: var(--ff-focus-ring, 2px solid var(--ff-accent)); outline-offset: 1px; }
 
 .ff-message-reasoning .ant-think-content {
-  padding-inline-start: 46px;
-  padding-block-start: 8px;
+  padding-inline-start: 26px;
+  padding-block-start: 4px;
 }
 
 .ff-message-reasoning .ff-message-markdown {
@@ -750,7 +809,7 @@
   display: flex;
 }
 
-/* Segmented output (Chat mode): each paragraph is its own bubble, sized to its text like a sent message. */
+/* Segmented output keeps its streaming rhythm while sharing the borderless assistant surface. */
 .ff-chat-segments {
   display: flex;
   min-width: 0;
@@ -761,10 +820,9 @@
 .ff-chat-segment {
   max-width: 100%;
   min-width: 0;
-  padding: 8px 12px;
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
-  background: var(--ff-surface);
+  padding: 0;
+  border: 0;
+  background: transparent;
   animation: ff-chat-segment-in 160ms ease-out;
 }
 .ff-chat-segment:has(pre, .katex-display, table) { align-self: stretch; }

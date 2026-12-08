@@ -74,6 +74,7 @@ const LISTENER_CASES: readonly ListenerCase[] = [
   { path: "schedulerEvents.onEvent", channel: IPC.SCHEDULER_EVENT, firstPayload: { kind: "fired" }, secondPayload: { kind: "done" }, thirdPayload: { kind: "idle" } },
   { path: "toast.onPush", channel: IPC.TOAST_PUSH, firstPayload: { id: "t-1" }, secondPayload: { id: "t-2" }, thirdPayload: { id: "t-3" } },
   { path: "toast.onRemove", channel: IPC.TOAST_REMOVE, firstPayload: "t-1", secondPayload: "t-2", thirdPayload: "t-3" },
+  { path: "computerUseBanner.onStateChanged", channel: IPC.COMPUTER_USE_BANNER_STATE, firstPayload: { visible: true, status: "observing", label: "观察中", stopPending: false }, secondPayload: { visible: true, status: "acting", label: "正在操作", stopPending: false }, thirdPayload: { visible: false, status: "stopped", label: "已停止", stopPending: false } },
   { path: "fireflyTheme.onColorsChanged", channel: IPC.UI_COLORS_CHANGED, firstPayload: { accent: "#111111" }, secondPayload: { accent: "#222222" }, thirdPayload: { accent: "#333333" } },
   { path: "fireflyTheme.onChanged", channel: IPC.UI_THEME_CHANGED, firstPayload: { mode: "light" }, secondPayload: { mode: "dark" }, thirdPayload: { mode: "system" } },
   { path: "fireflyFont.onChanged", channel: IPC.UI_FONT_CHANGED, firstPayload: { family: "sans" }, secondPayload: { family: "mono" }, thirdPayload: { family: "serif" } },
@@ -157,10 +158,10 @@ describe("preload event listeners, payload unwrapping, and unsubscribe isolation
     harness.removeListener.mockClear();
   });
 
-  it("covers all 42 exposed on* event listener subscriptions", () => {
+  it("covers all 43 exposed on* event listener subscriptions", () => {
     const listed = LISTENER_CASES.map((entry) => entry.path);
     expect(new Set(listed).size).toBe(listed.length);
-    expect(listed).toHaveLength(42);
+    expect(listed).toHaveLength(43);
     expect(listed.slice().sort()).toEqual(collectListenerPaths(harness.exposed));
   });
 

@@ -82,26 +82,6 @@
   gap: 6px;
 }
 
-.model-panel__heading-icon {
-  grid-row: span 2;
-  height: 38px;
-  object-fit: contain;
-  width: 38px;
-}
-
-.model-panel__title {
-  color: var(--ff-text, var(--ff-text));
-  font-size: var(--ff-fs-display);
-  font-weight: 600;
-  margin: 0;
-}
-
-.model-panel__subtitle {
-  color: var(--ff-text-muted, var(--ff-text-muted));
-  font-size: var(--ff-fs-caption);
-  margin: 6px 0 0;
-}
-
 .model-panel__loading, .model-panel__empty {
   color: var(--ff-text-muted, var(--ff-text-muted));
   font-size: var(--ff-fs-caption);
