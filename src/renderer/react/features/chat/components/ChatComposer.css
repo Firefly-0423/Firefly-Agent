@@ -71,6 +71,12 @@
   color: var(--ff-text);
   min-height: 70px;
 }
+/* The shell already shows focus; the shared .ant-input focus ring must not draw a second box inside it. */
+.ff-composer .ant-sender-input:is(:hover, :focus, :focus-visible) {
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
+}
 
 .ff-composer .ant-sender-input::placeholder {
   color: var(--ff-text-muted);
