@@ -209,7 +209,8 @@
 }
 /* The wrapper is the one visible surface; the menu inside draws no box of its own. */
 .ff-session-context-menu .ant-menu,
-:root[data-ui-colors] .ff-session-context-menu .ant-menu { border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ff-text); }
+.ff-session-context-menu .ant-menu.ant-menu-root.ant-menu-vertical,
+:root[data-ui-colors] .ff-session-context-menu .ant-menu { border: 0; border-inline-end: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ff-text); }
 .ff-session-context-menu .ant-menu-item,
 .ff-session-context-menu .ant-menu-submenu-title {
   display: flex;
