@@ -226,12 +226,17 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             role="radiogroup"
             aria-label={t("modelEffort.sliderLabel")}
             onKeyDown={(event) => {
-              const next = event.key === "ArrowRight" || event.key === "ArrowDown" ? stepToggle(activeIndex, 1)
-                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? stepToggle(activeIndex, -1)
+              const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+              const focusedIndex = event.target instanceof HTMLButtonElement ? radios.indexOf(event.target) : -1;
+              const from = focusedIndex >= 0 ? focusedIndex : activeIndex;
+              const next = event.key === "ArrowRight" || event.key === "ArrowDown" ? stepToggle(from, 1)
+                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? stepToggle(from, -1)
                   : event.key === "Home" ? stepToggle(-1, 1)
                     : event.key === "End" ? stepToggle(items.length, -1) : null;
               if (next === null) return;
               event.preventDefault();
+              if (next === from) return;
+              radios[next]?.focus();
               if (next !== activeIndex) void commit(next);
             }}
           >
