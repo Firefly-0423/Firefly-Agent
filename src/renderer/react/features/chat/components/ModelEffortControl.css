@@ -77,3 +77,6 @@
 .ff-effort__model svg { width: 13px; height: 13px; }
 .ff-effort__reset { top: 0; right: -4px; width: 26px; height: 26px; }
 .ff-effort__note { font-size: var(--ff-fs-ui); }
+.ff-model-effort--empty { color: var(--ff-action); }
+.ff-effort__toggle { width: 100%; }
+.ff-effort__toggle > button { flex: 1; min-width: 0; }

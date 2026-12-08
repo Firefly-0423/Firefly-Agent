@@ -682,6 +682,8 @@
     "unknownProvider": "未知厂商"
   },
   "modelSelector": {
+    "addModel": "添加模型",
+    "addModelTitle": "前往模型设置添加模型",
     "chooseModel": "选择模型",
     "emptyHint": "请先在设置中保存模型",
     "switchTitle": "切换当前对话模型"

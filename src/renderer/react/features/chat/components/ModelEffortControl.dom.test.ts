@@ -64,3 +64,71 @@ test.each([
     await React.act(async () => root.unmount());
   }
 });
+
+test("when no profile is saved, shows an add-model CTA that opens model settings and renders no slider", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const openSettings = vi.fn();
+  Object.defineProperty(window, "sidebar", { configurable: true, value: { openSettings } });
+  Object.defineProperty(window, "chat", { configurable: true, value: {
+    getReasoningState: vi.fn().mockResolvedValue({ providerKey: "", providerId: "", model: "" }),
+    setReasoning: vi.fn().mockResolvedValue(undefined),
+  } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(React.createElement(ModelEffortControl, {})));
+    const cta = await vi.waitFor(() => host.querySelector<HTMLButtonElement>(".ff-model-effort--empty")!);
+    expect(cta).not.toBeNull();
+    expect(cta.textContent).toContain("添加模型");
+    await React.act(async () => cta.click());
+    expect(openSettings).toHaveBeenCalledWith("api");
+    expect(document.querySelector('[role="slider"]')).toBeNull();
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("when profile has reasoning levels, renders slider; when all levels are unchecked (on/off only), renders no slider", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const getReasoningState = vi.fn()
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: ["low", "high"], allowOff: true } })
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: ["low", "high"], allowOff: true } })
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: [], allowOff: true } })
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: [], allowOff: true } });
+  Object.defineProperty(window, "chat", { configurable: true, value: {
+    getReasoningState,
+    setReasoning: vi.fn().mockResolvedValue(undefined),
+  } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn().mockResolvedValue({ profiles: [{ id: "p1", provider: "OpenAI", model: "gpt-5" }] }),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: "p1" }))));
+    const trigger = host.querySelector<HTMLButtonElement>(".ff-model-effort")!;
+    await React.act(async () => trigger.click());
+    expect(document.querySelector('[role="slider"]')).not.toBeNull();
+    await React.act(async () => trigger.click());
+    await vi.waitFor(() => expect(document.querySelector(".ff-effort")).toBeNull());
+
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: "p1", sessionId: "s2" }))));
+    await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
+    expect(document.querySelector('[role="slider"]')).toBeNull();
+    expect(document.querySelector(".ff-effort__toggle")).not.toBeNull();
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});

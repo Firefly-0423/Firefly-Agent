@@ -1,6 +1,6 @@
 import { Popover } from "antd";
 import { useEffect, useState } from "react";
-import { Brain, RotateCcw } from "lucide-react";
+import { Brain, Plus, RotateCcw } from "lucide-react";
 import { EffortBar } from "./EffortBar";
 import { useTranslation } from "../../../i18n";
 import { computeReasoningDropdown, type ReasoningDropdownView } from "../../../../lib/reasoning-dropdown";
@@ -30,6 +30,10 @@ interface ChatReasoningApi {
 
 function reasoningApi(): ChatReasoningApi | undefined {
   return (window as typeof window & { chat?: ChatReasoningApi }).chat;
+}
+
+function openModelSettings() {
+  (window as typeof window & { sidebar?: { openSettings?: (section?: string) => void } }).sidebar?.openSettings?.("api");
 }
 
 function preferenceKey(preference: ReasoningPreference): string {
@@ -114,6 +118,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const activeKey = view ? preferenceKey(view.activePreference) : "";
   const activeIndex = Math.max(0, items.findIndex((item) => preferenceKey(item.preference) === activeKey));
   const adjustable = Boolean(view && !view.disabled && items.length > 1);
+  const hasEffortLevels = items.some((item) => Boolean(item.preference.effort));
   const shownIndex = preview ?? activeIndex;
   const shownLabel = adjustable ? items[shownIndex]?.label : view?.statusText;
   const triggerLevel = view ? (adjustable ? items[activeIndex]?.label : view.statusText) : undefined;
@@ -150,7 +155,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
           <ChevronIcon direction="right" />
         </button>
       </div>
-      {adjustable ? (
+      {adjustable && hasEffortLevels ? (
         <EffortBar
           count={items.length}
           value={activeIndex}
@@ -160,6 +165,21 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
           onPreview={setPreview}
           onCommit={(index) => void commit(index)}
         />
+      ) : adjustable ? (
+        <div className="ff-segmented ff-effort__toggle" role="radiogroup" aria-label={t("modelEffort.sliderLabel")}>
+          {items.map((item, index) => (
+            <button
+              key={preferenceKey(item.preference)}
+              type="button"
+              role="radio"
+              aria-checked={index === activeIndex}
+              disabled={Boolean(item.disabled)}
+              onClick={() => void commit(index)}
+            >
+              {shortEffortLabel(item.label)}
+            </button>
+          ))}
+        </div>
       ) : (
         <p className="ff-effort__note">{t("modelEffort.unsupported")}</p>
       )}
@@ -183,6 +203,20 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
         ))}
     </div>
   );
+
+  if (loadState === "ready" && profiles.length === 0) {
+    return (
+      <button
+        type="button"
+        className="ff-composer__agent-button ff-model-effort ff-model-effort--empty"
+        title={t("modelSelector.addModelTitle")}
+        onClick={openModelSettings}
+      >
+        <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t("modelSelector.addModel")}</span>
+      </button>
+    );
+  }
 
   return (
     <Popover

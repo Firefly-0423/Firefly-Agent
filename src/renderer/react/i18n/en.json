@@ -682,6 +682,8 @@
     "unknownProvider": "Unknown provider"
   },
   "modelSelector": {
+    "addModel": "Add model",
+    "addModelTitle": "Open model settings to add a model",
     "chooseModel": "Choose a model",
     "emptyHint": "Save a model in settings first",
     "switchTitle": "Switch model for this chat"
