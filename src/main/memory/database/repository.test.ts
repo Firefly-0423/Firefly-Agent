@@ -6,12 +6,33 @@ import {DatabaseSync} from "node:sqlite";
 import {afterEach,it,expect,vi} from "vitest";
 import {openMemoryRepository} from "./repository";
 import {canonicalJson} from "../core/repository-types";
+import {RecordCodec} from "../core/record-codec";
+import {MEMORY_SCHEMA_VERSION} from "../core/schema";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 const dirs:string[]=[];const repos:any[]=[];
 afterEach(()=>{for(const repo of repos.splice(0))repo.close();for(const dir of dirs.splice(0))fs.rmSync(dir,{recursive:true,force:true})});
 function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),"memory-repo-"));dirs.push(root);return{databasePath:path.join(root,"memory.sqlite"),key:randomBytes(32)}}
 const source={table:"sources" as const,id:"source-1",revision:1,payload:{title:"合成来源 source",text:"中文 English 🌱"}};
 const batch={commandId:"command-1",scopeKey:"scope-a",records:[source]};
+it("opens an old database with encrypted shadow rows and leaves them unchanged during normal writes",()=>{
+ const f=fixture(),original=openMemoryRepository(f);original.close();
+ const db=new DatabaseSync(f.databasePath),codec=new RecordCodec(f.key);
+ try{
+  for(const kind of ["control","record","attempt","stats"]){
+   const id="old-"+kind,payload={actorKey:"old-actor",enabled:true,dailyCap:50,canary:"old-private-content"};
+   db.prepare("INSERT INTO shadow_records VALUES (?,?,?,?)").run(id,"scope-a",kind,codec.seal("shadow-"+kind,"scope-a",id,payload));
+  }
+  const rows=()=>db.prepare("SELECT * FROM shadow_records ORDER BY id").all();
+  const before=rows(),reopened=openMemoryRepository(f);repos.push(reopened);
+  expect(reopened.writeBatch(batch)).toEqual({inserted:1});
+  expect(reopened.readRows("sources","scope-a")).toEqual([{id:"source-1",revision:1,sourceId:null,parentId:null,state:"recorded",payload:source.payload}]);
+  reopened.close();
+  expect(rows()).toEqual(before);
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(MEMORY_SCHEMA_VERSION);
+  expect(MEMORY_SCHEMA_VERSION).toBe(12);
+  expect("shadowCommand" in reopened).toBe(false);
+ }finally{db.close()}
+});
 function snapshot(root:string){return fs.readdirSync(root).sort().map(name=>{const p=path.join(root,name),s=fs.statSync(p);return{name,bytes:fs.readFileSync(p),mtime:s.mtimeMs}})}
 it("persists encrypted Chinese/English content and reopens stable records",()=>{
  const f=fixture(),repo=openMemoryRepository(f);repos.push(repo);expect(repo.writeBatch(batch)).toEqual({inserted:1});

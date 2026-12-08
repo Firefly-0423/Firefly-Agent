@@ -231,7 +231,6 @@ async function createRunLifecycleFixture() {
         policyCommand: async (cmd: unknown) => repo.policyCommand(cmd),
         recallCommand: async (cmd: unknown) => repo.recallCommand(cmd),
         historyCommand: async (cmd: unknown) => repo.historyCommand(cmd),
-        shadowCommand: async (cmd: unknown) => repo.shadowCommand(cmd),
       },
       close: async () => {},
       endpointFactory: async () => {

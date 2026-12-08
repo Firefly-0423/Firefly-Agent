@@ -46,7 +46,6 @@ import { createMainMemoryRuntime, type MainMemoryRun } from "./main-memory-runti
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import { createDefaultRunCapture } from "./default-run-capture";
 import { createTemporaryRunCapture } from "./temporary-run-capture";
-import { createShadowService, type ShadowService } from "../../memory/shadow/shadow-service";
 import { createExtractionModel, type ExtractionModel } from "../../memory/core/extraction-model-call";
 import {createNaturalExtractionRunner} from "../../memory/policy/natural-extraction-runner";
 import {NATURAL_JOB_LIMITS} from "../../memory/policy/natural-automation";
@@ -189,13 +188,12 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   const captureTargets = new Map<object, { conversationId: string; runId: string; assistantTurnId: string }>();
   const runCaptures = new Map<object, ReturnType<typeof createDefaultRunCapture>>();
   const adjustmentReleases = new Map<object, () => void>();
-  // Shadow extraction (default off). Verified user sources wait here until their run succeeds.
-  interface ShadowPending { sourceRef: BoundSourceRef; userTurnId: string; userText: string; profile: { id: string; revision: number } }
-  const shadowPending = new Map<string, ShadowPending>();
+  // Verified user sources wait here until their run succeeds before natural extraction.
+  interface NaturalPending { sourceRef: BoundSourceRef; profile: { id: string; revision: number } }
+  const naturalPending = new Map<string, NaturalPending>();
   // Journal recovery and new calls remain owned until their actual transport settles.
   const naturalTasks = new Set<Promise<unknown>>();
-  const shadowKey = (sessionId: string, runId: string) => canonicalJson([sessionId, runId]);
-  let shadow: ShadowService | undefined;
+  const naturalKey = (sessionId: string, runId: string) => canonicalJson([sessionId, runId]);
   let boot: Promise<Awaited<ReturnType<typeof initialize>>> | undefined;
   let naturalRecovery:Promise<void>|undefined;
   let liveRunAuthority: ReturnType<typeof createMemoryRunAuthority> | undefined;
@@ -229,7 +227,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if (admission) authority.releaseRun(admission.grant);
     admission?.controller.abort(Error("MEMORY_RUN_REVOKED"));
   }
-  const releaseDeleted = options.targets.onSessionDeleted(id => { deletedSessions.add(id); revokeAdmission(id); attachments.revokeSession(id); forgetAttachmentProofs(id); sessionModes.remove(id); temporaryRecords.delete(id); shadow?.cancelSession(id, "source-changed"); });
+  const releaseDeleted = options.targets.onSessionDeleted(id => { deletedSessions.add(id); revokeAdmission(id); attachments.revokeSession(id); forgetAttachmentProofs(id); sessionModes.remove(id); temporaryRecords.delete(id); });
   function bind(event: Event, id: string) {
     if (closing || !owned(id)) return fail();
     const grant = authority.bind(event, id); source.attachSession(grant, id); return grant;
@@ -339,10 +337,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
                 const message = options.getSession(id)?.messages.find(current => current.id === item.userTurnId);
                 if (options.getSession(id)?.mode !== "chat" || !message || message.attachments?.length) return;
-                const key = shadowKey(id, run.identity.runId);
-                shadowPending.delete(key); shadowPending.set(key, { sourceRef: item.sourceRef, userTurnId: item.userTurnId, userText: item.userText, profile: { id: run.identity.modelProfileId, revision: run.profileRevision } });
+                const key = naturalKey(id, run.identity.runId);
+                naturalPending.delete(key); naturalPending.set(key, { sourceRef: item.sourceRef, profile: { id: run.identity.modelProfileId, revision: run.profileRevision } });
                 // Runs that never succeed leave their entry behind; keep only the newest few.
-                while (shadowPending.size > 32) shadowPending.delete(shadowPending.keys().next().value!);
+                while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
               } } : {}),
               summary: { protectedRecentTurns: models.bind(run.identity.modelProfileId).budget.minRecentCompleteTurns },
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
@@ -445,20 +443,6 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       }
       return jobs.some(job=>job.phase==="unsent");
     }catch(error){console.warn("[memory-natural] recovery unavailable",error instanceof Error&&/^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message)?error.message:"unexpected");return false}
-  }
-  async function getShadowService(): Promise<ShadowService | undefined> {
-    if (shadow) return shadow;
-    if (closing) return undefined;
-    const core = await resources();
-    const transport = core.backend.transport;
-    if (typeof transport.shadowCommand !== "function") return undefined;
-    if (!shadow) {
-      shadow = createShadowService({ transport: { shadowCommand: command => transport.shadowCommand!(command) }, scopeKey: SCOPE, actorKey: ACTOR,
-        onError: error => console.warn("[memory-shadow] background task failed", error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : "unexpected") });
-      // Drop records whose source message is gone and statistics past their retention.
-      void shadow.prune().catch(() => undefined);
-    }
-    return shadow;
   }
   function serialized<T>(operation: () => Promise<T>): Promise<T> { const pending = mutations.then(operation); mutations = pending.catch(() => undefined); return pending; }
   async function reconcile(id: string, messageId: string) {
@@ -985,7 +969,6 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       runHandles.set(handle, state); return handle;
     },
     afterTranscript(id: string, input: { userTurnId?: string; transcriptRewind?: { disposition: string } }) {
-      if (input.transcriptRewind?.disposition === "replace_user") shadow?.cancelSession(id, "source-changed");
       return serialized(async () => {
       if (!owned(id) || isTemporary(id)) return;
       const admission = requireAdmission(id);
@@ -1045,7 +1028,6 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     mutate<T>(event: Event, id: string, changedUsers: string[], commit: () => T): Promise<T> {
       return serialized(async () => {
         if (!owned(id) && !knownSessions.has(id)) return fail();
-        if (changedUsers.length) shadow?.cancelSession(id, "source-changed");
         const active = options.targets.getActive(); if (!active) return fail();
         const grant = bind(event, active.sessionId);
         if (isTemporary(id)) {
@@ -1074,27 +1056,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         for (const messageId of new Set(changedUsers)) await reconcile(id, messageId); return result;
       });
     },
-    /** The one shadow extraction service (settings page and background tasks share it); undefined if this backend has no shadow storage. */
-    getShadowService,
-    /** Desktop turn finished successfully: queue its user message for shadow extraction. Never throws into the chat. */
+    /** A successful desktop Chat turn may enqueue natural extraction. Never throws into chat. */
     async onTurnSucceeded(input: { sessionId: string; runId: string }): Promise<void> {
-      const key = shadowKey(input.sessionId, input.runId), item = shadowPending.get(key); shadowPending.delete(key);
+      const key = naturalKey(input.sessionId, input.runId), item = naturalPending.get(key); naturalPending.delete(key);
       if (!item || closing) return;
       try {
         const session = options.getSession(input.sessionId);
         if (!session || session.mode !== "chat" || !owned(input.sessionId) || isTemporary(input.sessionId)) return;
         const core = await resources();
-        // Fixed to the model this run was admitted with; a later profile change cancels the task.
-        let model: ExtractionModel;
-        try {
-          const binding = core.models.bind(item.profile.id);
-          model = createExtractionModel({ profile: item.profile, config: binding.config, adapter: binding.adapter,
-            assertCurrent: () => { binding.assertCurrent(); if (binding.revision !== item.profile.revision) throw new Error("MEMORY_RUN_PROFILE_CHANGED"); },
-            onDispatch: name => recordRequest(name),
-            onUsage: (name, usage) => recordUsage(usage.input, usage.output, 1, usage.cachedInput, name, usage.cacheCreation) });
-        } catch {
-          model = { profile: item.profile, assertCurrent: () => { throw new Error("MEMORY_RUN_PROFILE_CHANGED"); }, prepare: () => ({ ok: false, reason: "no-output-limit" }) };
-        }
         const state = records.get(input.sessionId);
         if (state) {
           const task = naturalModel(core,state.actor,item.profile.id,item.profile.revision).then(current=>core.natural.run(state.actor,item.sourceRef,current,ownerLifetime.signal));
@@ -1103,23 +1072,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             console.warn("[memory-natural] extraction unavailable", error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : "unexpected");
           } finally { naturalTasks.delete(task); }
         }
-        if (closing || !owned(input.sessionId)) return;
-        const service = await getShadowService();
-        if (!service) return;
-        // The assistant reply right before this user message is context only, never evidence.
-        const index = session.messages.findIndex(message => message.id === item.userTurnId);
-        const previous = index > 0 ? session.messages[index - 1] : undefined;
-        const usable = previous?.role === "model" && typeof previous.content === "string" && previous.content.trim() && !previous.modelContext
-          && !previous.content.startsWith("[此前对话已压缩");
-        service.submit({ sessionId: input.sessionId, sourceRef: item.sourceRef, model,
-          turn: { user: { id: item.userTurnId, text: item.userText }, ...(usable ? { previousAssistant: { id: previous.id, text: previous.content } } : {}) } });
-      } catch { /* Shadow extraction is optional and must not affect the chat. */ }
+      } catch { /* Natural extraction is optional and must not affect the chat. */ }
     },
     openRun(input: FireflyRunOptions): Promise<MainMemoryRun> {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; shadow?.close(); shadowPending.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; naturalPending.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();
