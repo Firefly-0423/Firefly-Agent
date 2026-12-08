@@ -944,3 +944,34 @@ describe("ChatTtsService segmented manual replay & cache reuse", () => {
     }
   });
 });
+
+describe("ChatTtsService stop reply names the auto-read run it ends", () => {
+  function makeService() {
+    const settings = { ...makeSettings(), modes: { chat: "auto" as const, work: "off" as const, code: "off" as const } };
+    const synthesize = vi.fn(async () => ({ audio: Buffer.from([1]), format: "mp3" as const, mimeType: "audio/mpeg" }));
+    return new ChatTtsService({
+      getSettings: () => settings,
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: () => makeSession(),
+      notifyEvent: () => {},
+      createPlaybackId: () => "pb-auto",
+    });
+  }
+
+  it("returns the owner's latest auto-read run so the renderer can drop its segments already in flight", () => {
+    const service = makeService();
+    expect(service.stop(10, {})).toEqual({ ok: true });
+    expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-1", mode: "chat" })).toBe(true);
+    expect(service.stop(10, {})).toEqual({ ok: true, stoppedRunId: "run-1" });
+    // The run already ended: its late segments are still the stopped run's.
+    expect(service.stop(10, {})).toEqual({ ok: true, stoppedRunId: "run-1" });
+    // Another window never learns this owner's run.
+    expect(service.stop(11, {})).toEqual({ ok: true });
+    // A stop aimed at a different playback leaves the auto-read run alone.
+    expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-2", mode: "chat" })).toBe(true);
+    expect(service.stop(10, { playbackId: "pb-other" })).toEqual({ ok: true });
+    // A crashed or reloaded window starts over.
+    service.cancelOwner(10);
+    expect(service.stop(10, {})).toEqual({ ok: true });
+  });
+});

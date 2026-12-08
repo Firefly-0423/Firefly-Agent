@@ -1,4 +1,4 @@
-import type { ChatTtsApi, TtsPlaybackState } from "../../../../../shared/tts-types";
+import type { ChatTtsApi, TtsPlaybackEvent, TtsPlaybackState } from "../../../../../shared/tts-types";
 import { TtsAudioPlayer } from "../../../../shared/tts-audio-player";
 
 export interface ChatTtsSnapshot {
@@ -32,6 +32,13 @@ export class ChatTtsController {
   private errorMessage: string | null = null;
   private snapshot: ChatTtsSnapshot = { activeMessageId: null, autoReading: false, state: "idle", errorMessage: null };
   private unsubscribeEvent: (() => void) | null = null;
+  private dispatchEvent: ((event: TtsPlaybackEvent) => void) | null = null;
+  /**
+   * Stops sent to Main and not yet answered. Main may already have sent the stopped run's next
+   * segment, so auto-read segments of runs not playing here wait until the reply names that run.
+   */
+  private stopsInFlight = 0;
+  private heldAutoSegments: TtsPlaybackEvent[] = [];
 
   constructor(private readonly getApi: () => ChatTtsApi | undefined = () => window.chatTts) {}
 
@@ -59,7 +66,7 @@ export class ChatTtsController {
     if (this.unsubscribeEvent) return;
     const api = this.getApi();
     if (!api?.onEvent) return;
-    this.unsubscribeEvent = api.onEvent((event) => {
+    const handle = (event: TtsPlaybackEvent): void => {
       if (event.type === "preempted" || event.type === "stopped") {
         if (event.runId) {
           this.cancelledRunIds.add(event.runId);
@@ -124,6 +131,10 @@ export class ChatTtsController {
           }
           return;
         }
+        if (this.stopsInFlight > 0 && event.runId !== this.activeAutoRunId) {
+          this.heldAutoSegments.push(event);
+          return;
+        }
         if (this.activeAutoRunId && this.activeAutoRunId !== event.runId) {
           this.cancelledRunIds.add(this.activeAutoRunId);
           this.queuedSegments = [];
@@ -163,7 +174,27 @@ export class ChatTtsController {
           void this.playNextQueuedSegment();
         }
       }
-    });
+    };
+    this.dispatchEvent = handle;
+    this.unsubscribeEvent = api.onEvent(handle);
+  }
+
+  private sendStop(request: { playbackId?: string }): void {
+    const api = this.getApi();
+    if (!api) return;
+    this.stopsInFlight += 1;
+    const settle = (stoppedRunId?: string): void => {
+      if (stoppedRunId) this.cancelledRunIds.add(stoppedRunId);
+      this.stopsInFlight = Math.max(0, this.stopsInFlight - 1);
+      if (this.stopsInFlight > 0) return;
+      const held = this.heldAutoSegments;
+      this.heldAutoSegments = [];
+      for (const event of held) this.dispatchEvent?.(event);
+    };
+    void Promise.resolve(api.stop(request)).then(
+      (reply) => settle(reply?.stoppedRunId),
+      () => settle(),
+    );
   }
 
   /** Stops what is playing and forgets its state, so the next queued segment starts instead of waiting behind it. */
@@ -383,17 +414,15 @@ export class ChatTtsController {
     if (messageId && this.activeMessageId !== messageId) return;
     const oldPlaybackId = this.activePlaybackId;
     this.resetLocally();
-    if (oldPlaybackId) {
-      void this.getApi()?.stop({ playbackId: oldPlaybackId });
-    } else {
-      void this.getApi()?.stop({});
-    }
+    this.sendStop(oldPlaybackId ? { playbackId: oldPlaybackId } : {});
   }
 
   dispose(): void {
     this.resetLocally();
     this.unsubscribeEvent?.();
     this.unsubscribeEvent = null;
+    this.dispatchEvent = null;
+    this.heldAutoSegments = [];
   }
 }
 

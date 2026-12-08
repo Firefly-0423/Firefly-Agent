@@ -80,6 +80,8 @@ function toErrorResult(
 export class ChatTtsService {
   private activeSeat: ActiveSeat | null = null;
   private activeAutoRead: ActiveAutoReadRun | null = null;
+  /** Each window's latest auto-read run, named in stop replies so late segments can be dropped. */
+  private readonly lastAutoRunIdByOwner = new Map<number, string>();
   /** The newest request still looking up its session; an older one must not take the seat after it. */
   private pendingRequest: { ticket: number; ownerId: number } | null = null;
   private nextTicket = 0;
@@ -113,6 +115,7 @@ export class ChatTtsService {
 
     this.pendingRequest = null;
     this.preemptPreviousSeat(params.ownerId);
+    this.lastAutoRunIdByOwner.set(params.ownerId, params.runId);
 
     const granularity = (settings as { granularity?: TtsReadGranularity }).granularity ?? "sentence";
     const playbackId = this.createPlaybackId();
@@ -627,11 +630,13 @@ export class ChatTtsService {
     const req = (request && typeof request === "object" ? request : {}) as Partial<TtsStopRequest>;
     if (this.pendingRequest?.ownerId === ownerId) this.pendingRequest = null;
     const seat = this.activeSeat;
-    if (!seat || seat.ownerId !== ownerId) {
+    if (seat?.ownerId === ownerId && typeof req.playbackId === "string" && req.playbackId && req.playbackId !== seat.playbackId) {
       return { ok: true };
     }
-    if (typeof req.playbackId === "string" && req.playbackId && req.playbackId !== seat.playbackId) {
-      return { ok: true };
+    const lastAutoRunId = this.lastAutoRunIdByOwner.get(ownerId);
+    const reply: TtsStopResponse = lastAutoRunId ? { ok: true, stoppedRunId: lastAutoRunId } : { ok: true };
+    if (!seat || seat.ownerId !== ownerId) {
+      return reply;
     }
     if (this.activeAutoRead?.playbackId === seat.playbackId) {
       this.clearAutoReadRun(this.activeAutoRead, "stopped", false);
@@ -640,10 +645,11 @@ export class ChatTtsService {
       this.releaseSeatProtection(seat);
       seat.abort.abort();
     }
-    return { ok: true };
+    return reply;
   }
 
   cancelOwner(ownerId: number): void {
+    this.lastAutoRunIdByOwner.delete(ownerId);
     if (this.pendingRequest?.ownerId === ownerId) this.pendingRequest = null;
     const seat = this.activeSeat;
     if (!seat || seat.ownerId !== ownerId) return;

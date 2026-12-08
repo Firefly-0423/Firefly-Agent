@@ -120,6 +120,11 @@ export type TtsSynthesizeResponse = TtsSynthesizedAudioResult | TtsErrorResult;
 export interface TtsStopResponse {
   ok: boolean;
   code?: TtsErrorCode;
+  /**
+   * The owner's latest auto-read run. Main ends it without an event, so the renderer uses this
+   * to drop that run's segments that were already on their way when the stop was sent.
+   */
+  stoppedRunId?: string;
 }
 
 export type TtsPlaybackEvent =
