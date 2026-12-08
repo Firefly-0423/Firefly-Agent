@@ -400,6 +400,47 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     controller.dispose();
   });
 
+  it("a newer auto-read run takes over a manual replay that is waiting between its segments", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    let receivedGen = 0;
+    let resolvePlay!: (value: unknown) => void;
+    const play = vi.fn(({ generation }: { generation: number }) => {
+      receivedGen = generation;
+      return new Promise((resolve) => { resolvePlay = resolve; });
+    });
+    const api: ChatTtsApi = { play: play as unknown as ChatTtsApi["play"], stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    let playPromise!: Promise<void>;
+    await act(async () => { playPromise = controller.play("sess-1", "m-1"); });
+    await act(async () => {
+      emitEvent!({ type: "segment", playbackId: "pb-manual", runId: "pb-manual", sessionId: "sess-1", messageId: "m-1",
+        generation: receivedGen, segmentIndex: 0, format: "mp3", mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x30]) });
+    });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+    // The first manual segment ends while the next is still being synthesized.
+    await act(async () => { audioInstances[0]!.triggerEnded(); });
+    expect(controller.getSnapshot()).toMatchObject({ activeMessageId: "m-1", state: "synthesizing" });
+
+    const auto = (segmentIndex: number): TtsPlaybackEvent => ({ type: "segment", playbackId: "pb-auto", runId: "run-auto",
+      sessionId: "sess-1", segmentIndex, format: "mp3", mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x40 + segmentIndex]) });
+    await act(async () => { emitEvent!(auto(0)); });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(2));
+    await act(async () => {
+      resolvePlay({ ok: false, code: "tts_cancelled", message: "语音合成已取消", generation: receivedGen });
+      await playPromise;
+    });
+    await act(async () => { emitEvent!(auto(1)); });
+    await act(async () => { audioInstances[1]!.triggerEnded(); });
+
+    expect(audioInstances).toHaveLength(3);
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: true, state: "playing", errorMessage: null });
+    controller.dispose();
+  });
+
   it("stopping between two auto-read segments also drops the run's next segment when it arrives late", async () => {
     let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
     const api: ChatTtsApi = { play: vi.fn(), stop: vi.fn(async () => ({ ok: true })), onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };

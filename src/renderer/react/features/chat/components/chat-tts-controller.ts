@@ -129,9 +129,11 @@ export class ChatTtsController {
           this.queuedSegments = [];
           this.replacePlayer();
         }
-        if (this.activeMessageId !== null && this.state === "synthesizing") {
+        if (this.activeMessageId !== null && this.state === "synthesizing" && !this.manualSegmentsReceived) {
           // A manual request is still on its way to Main: that run began before the click, and
           // Main hands the seat to the click once it arrives, so the click wins over its segments.
+          // Once a manual segment has arrived Main already gave the replay the seat, so a later
+          // auto-read segment (even in the gap between replay segments) comes from a newer run.
           this.cancelledRunIds.add(event.runId);
           return;
         }
