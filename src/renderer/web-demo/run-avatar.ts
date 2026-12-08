@@ -7,3 +7,7 @@ export const RUN_AVATAR_URLS = {
 export function getRunAvatarUrl(_processing: boolean): string | null {
   return null;
 }
+
+export function getSpecialistRunAvatarUrl(_assetFileName: string, _running: boolean): string | null {
+  return null;
+}
