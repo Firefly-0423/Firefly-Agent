@@ -136,6 +136,18 @@ describe("TtsSegmenter", () => {
     }
   });
 
+  it("reads a table whose header cell has sentence punctuation the same whether streamed or whole", () => {
+    const table = ["| Sentence. Next | Description |", "|---|---|", "| Item | Value |"].join("\n");
+    const whole = segmentMarkdownForSpeech(table);
+    expect(whole).toEqual(["表格内容：Sentence. Next为Item，Description为Value。"]);
+    for (const chunk of [1, 2, 3, 11]) {
+      expect(streamWithChunkSize(table, chunk), `chunk ${chunk}`).toEqual(whole);
+    }
+    // A line that starts with "|" but never becomes a table is still read once it is complete.
+    const notTable = "| 不是表格。就是一句话\n下一句。";
+    expect(streamWithChunkSize(notTable, 1)).toEqual(segmentMarkdownForSpeech(notTable));
+  });
+
   it("supports paragraph and whole-message granularities", () => {
     const md = "第一段第一句。第一段第二句。\n\n第二段在这里。\n\n第三段";
     expect(streamWithChunkSize(md, 4, "paragraph")).toEqual([

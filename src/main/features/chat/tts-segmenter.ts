@@ -283,7 +283,11 @@ function findStableSplitIndex(
         continue;
       }
 
-      // Track markdown tables
+      // Track markdown tables. A partial line starting with "|" may still become a table's
+      // header row once its next "|" arrives, so wait instead of splitting it as prose.
+      if (lineEnd === -1 && !isFinal && line.trimStart().startsWith("|")) {
+        return -1;
+      }
       if (isTableLine(line)) {
         inTable = true;
         if (lineEnd === -1) return isFinal ? len : -1;
