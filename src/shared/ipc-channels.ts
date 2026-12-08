@@ -88,6 +88,10 @@ export const IPC = {
   CHATS_REACT_READY: "chats:react-ready",
   CHATS_REACT_SWITCH_SESSION: "chats:react-switch-session",
   CHATS_RENAME: "chats:rename",
+  // ---- COMPUTER USE ----
+  COMPUTER_USE_BANNER_GET_STATE: "computer-use-banner:get-state",
+  COMPUTER_USE_BANNER_STATE: "computer-use-banner:state",
+  COMPUTER_USE_BANNER_STOP: "computer-use-banner:stop",
   CHATS_REPLACE_TAIL: "chats:replace-tail",
   CHATS_SET_ACTIVE_SESSION: "chats:set-active-session",
   CHATS_SET_MODEL_PROFILE: "chats:set-model-profile",

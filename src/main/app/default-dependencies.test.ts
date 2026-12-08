@@ -41,6 +41,8 @@ const m = vi.hoisted(() => {
     commandLine: { hasSwitch: vi.fn(() => false) },
   };
   state.dialog = { showMessageBox: vi.fn(), showSaveDialog: vi.fn(), showOpenDialog: vi.fn() };
+  state.globalShortcut = { register: vi.fn(() => true), unregister: vi.fn() };
+  state.powerMonitor = { on: vi.fn(), removeListener: vi.fn() };
   state.screen = { getDisplayMatching: vi.fn(), getCursorScreenPoint: vi.fn() };
   state.shell = { openPath: vi.fn(), showItemInFolder: vi.fn() };
   state.autoUpdater = {};
@@ -99,6 +101,8 @@ vi.mock("electron", () => ({
   app: m.app,
   BrowserWindow: { getAllWindows: () => [] },
   dialog: m.dialog,
+  globalShortcut: m.globalShortcut,
+  powerMonitor: m.powerMonitor,
   screen: m.screen,
   shell: m.shell,
 }));

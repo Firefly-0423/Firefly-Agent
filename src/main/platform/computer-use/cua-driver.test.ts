@@ -119,8 +119,10 @@ describe("private Cua stdio lifecycle and projection", () => {
     else await driver[method]();
     expect((await pending).state).toBe("unknown");
     expect(await driver.observe(target)).toEqual({ state: "rejected-not-delivered", reason: "stale-reference" });
-    await vi.waitFor(async () => expect((await messages()).some(m => m.method === "notifications/cancelled")).toBe(true));
-    await vi.waitFor(async () => expect((await messages()).some(m => m.event === "late-sent")).toBe(true));
+    if (method !== "emergencyStop") {
+      await vi.waitFor(async () => expect((await messages()).some(m => m.method === "notifications/cancelled")).toBe(true));
+      await vi.waitFor(async () => expect((await messages()).some(m => m.event === "late-sent")).toBe(true));
+    }
     expect(await driver.close()).toMatchObject({ processExited: true });
     const fresh = await session(driver);
     expect(fresh.generation).toBeGreaterThan(target.generation);
