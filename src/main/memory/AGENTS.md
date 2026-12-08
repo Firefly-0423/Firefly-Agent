@@ -30,7 +30,7 @@
 | `recall/` | 召回与事实选择。 |
 | `sources/` | 记忆来源（桌面用户、原生历史等）与来源登记。 |
 
-影子抽取已退役。`core/schema.ts` 保留 `shadow_records` 的原始建表步骤和索引，数据库版本仍为 12，以兼容旧库；运行时、worker 和 repository 不再提供该表的读写、导出或清空操作。自然抽取沿用 `core/extraction-*` 与 `policy/natural-transport-limits.ts`，不读取旧影子开关或记录。
+影子抽取已退役。`core/schema.ts` 保留 `shadow_records` 的原始建表步骤和索引，数据库版本仍为 12，以兼容旧库；打开数据库时会幂等清空该表中遗留的影子记录。运行时、worker 和 repository 不再提供该表的读写或导出操作。自然抽取沿用 `core/extraction-*` 与 `policy/natural-transport-limits.ts`，不读取旧影子开关或记录。
 
 ## 验证
 

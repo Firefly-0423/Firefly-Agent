@@ -89,4 +89,7 @@ export function initializeSchema(db:DatabaseSync,databaseId:string):void{
  }
  const metadata=db.prepare("SELECT database_id,key_version FROM memory_metadata WHERE singleton=1").get();
  if(metadata?.database_id!==databaseId||metadata.key_version!==1)throw new Error("MEMORY_DATABASE_AUTH_MISMATCH");
+ db.exec("BEGIN IMMEDIATE");
+ try{db.exec("DELETE FROM shadow_records; COMMIT")}
+ catch(error){db.exec("ROLLBACK");throw error}
 }
