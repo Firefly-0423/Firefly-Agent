@@ -3,6 +3,8 @@ import { TtsAudioPlayer } from "../../../../shared/tts-audio-player";
 
 export interface ChatTtsSnapshot {
   activeMessageId: string | null;
+  /** True while an automatic read of the current run's answer owns the player. */
+  autoReading: boolean;
   state: TtsPlaybackState;
   errorMessage: string | null;
 }
@@ -24,7 +26,7 @@ export class ChatTtsController {
   }> = [];
   private state: TtsPlaybackState = "idle";
   private errorMessage: string | null = null;
-  private snapshot: ChatTtsSnapshot = { activeMessageId: null, state: "idle", errorMessage: null };
+  private snapshot: ChatTtsSnapshot = { activeMessageId: null, autoReading: false, state: "idle", errorMessage: null };
   private unsubscribeEvent: (() => void) | null = null;
 
   constructor(private readonly getApi: () => ChatTtsApi | undefined = () => window.chatTts) {}
@@ -179,6 +181,7 @@ export class ChatTtsController {
   private emit(): void {
     this.snapshot = {
       activeMessageId: this.activeMessageId,
+      autoReading: this.activeAutoRunId !== null,
       state: this.state,
       errorMessage: this.errorMessage,
     };

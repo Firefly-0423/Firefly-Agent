@@ -176,7 +176,7 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     // Main preempts m2 -> stops and revokes Blob URL
     emitEvent?.({ type: "preempted", playbackId: "pb-2", reason: "preempted" });
     expect(revokedUrls).toEqual(["blob:chat-tts-1"]);
-    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, state: "idle", errorMessage: null });
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: false, state: "idle", errorMessage: null });
     controller.dispose();
   });
 
@@ -322,6 +322,42 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     // The stopped run-1 player finishing late must not advance run-2's queue twice.
     audioInstances[0]!.triggerEnded();
     expect(audioInstances).toHaveLength(2);
+    controller.dispose();
+  });
+
+  it("shows pause and stop on the latest answer while it is being read automatically, and stops the whole read", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    const stop = vi.fn(async () => ({ ok: true }));
+    const api: ChatTtsApi = { play: vi.fn(), stop, onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement("div", null,
+        createElement(AssistantTtsControls, { key: "old", conversationId: "sess-1", messageId: "m-old", controller }),
+        createElement("hr"),
+        createElement(AssistantTtsControls, { key: "new", conversationId: "sess-1", messageId: "m-new", latestAnswer: true, controller }),
+      ));
+    });
+    const buttonsAfterRule = () => [...container.querySelectorAll("hr ~ button")].map((b) => b.getAttribute("aria-label"));
+    const buttonsBeforeRule = () => [...container.querySelectorAll("button")].filter((b) => !b.matches("hr ~ button")).map((b) => b.getAttribute("aria-label"));
+    expect(buttonsAfterRule()).toEqual(["朗读"]);
+
+    await act(async () => {
+      emitEvent!({ type: "segment", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1", segmentIndex: 0,
+        format: "mp3", mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x03]) });
+    });
+    await vi.waitFor(() => expect(buttonsAfterRule()).toEqual(["暂停朗读", "停止朗读"]));
+    // Older answers are not the one being read.
+    expect(buttonsBeforeRule()).toEqual(["朗读"]);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('hr ~ button[aria-label="停止朗读"]')!.click();
+    });
+    expect(stop).toHaveBeenCalledWith({ playbackId: "pb-auto" });
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: false, state: "idle", errorMessage: null });
+    expect(buttonsAfterRule()).toEqual(["朗读"]);
     controller.dispose();
   });
 });
