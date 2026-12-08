@@ -137,18 +137,6 @@
 .ff-overview-card__empty,
 .ff-overview-card__line,
 .ff-overview-card__note { margin: 0; color: var(--ff-text-muted, var(--ff-palette-828396)); line-height: 1.6; }
-.ff-overview-empty-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  padding: 6px 10px;
-  color: var(--ff-text-muted, var(--ff-palette-828396));
-  font-size: var(--ff-fs-caption);
-  line-height: 1.5;
-}
-.ff-overview-empty-group__label { font-weight: 500; }
-.ff-overview-empty-group__items { opacity: 0.85; }
 .ff-overview-card__line { margin-top: 6px; }
 .ff-overview-card__note { margin-top: 10px; font-size: var(--ff-fs-caption); }
 .ff-overview-card__warn { color: var(--ff-del-fg, var(--ff-palette-cf222e)); }

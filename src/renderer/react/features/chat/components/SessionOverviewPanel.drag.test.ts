@@ -2,23 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
 import { SessionOverviewPanel, type SessionOverviewPanelProps } from "./SessionOverviewPanel";
 import type { WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 
-const DEFAULT = ["environment", "connectors", "tasks", "context", "changes", "outputs"];
-const sampleUsage: ContextUsageSnapshot = {
-  phase: "preRequest",
-  contextWindowTokens: 1_000_000,
-  totalTokens: 100_000,
-  categories: [{ key: "conversation", tokens: 100_000 }],
-  messageCount: 1,
-  updatedAt: 1,
-};
-const populatedProps = (): Partial<SessionOverviewPanelProps> => ({
-  usage: sampleUsage,
-  outputs: [output("r1", 1, "task 1")],
-});
+const DEFAULT = ["environment", "connectors", "tasks", "context", "changes", "outputs", "usage"];
 let host: HTMLDivElement; let root: Root;
 function render(props: Partial<SessionOverviewPanelProps> = {}) {
   act(() => root.render(createElement(SessionOverviewPanel, { outputs: [], ...props })));
@@ -50,19 +37,10 @@ const output = (id: string, files: number, description = ""): WorkspaceRunOutput
   tasks: description ? [{ invocationId: id, taskId: id, description, nickname: "n", status: "completed" }] as unknown as WorkspaceRunOutput["tasks"] : [],
 });
 
-it("collapses empty sections into one quiet group at the bottom and keeps non-empty sections as draggable cards", () => {
+it("lists environment, connectors, tasks, context, changes, outputs and usage, each with a six-dot grip", () => {
   render();
-  expect(order()).toEqual(["environment", "connectors"]);
-  expect(host.querySelectorAll("[data-overview-grip]")).toHaveLength(2);
-  const emptyGroup = host.querySelector("[data-overview-empty-group]");
-  expect(emptyGroup).not.toBeNull();
-  expect(emptyGroup!.textContent).toContain("暂无内容");
-  expect(emptyGroup!.textContent).toContain("后台任务 · 上下文 · 变更 · 产出 · 用量");
-
-  render(populatedProps());
   expect(order()).toEqual(DEFAULT);
-  expect(host.querySelectorAll("[data-overview-grip]")).toHaveLength(6);
-  expect(host.querySelector("[data-overview-empty-group]")!.textContent).toContain("用量");
+  expect(host.querySelectorAll("[data-overview-grip]")).toHaveLength(7);
 });
 
 it("makes environment and connectors one-row entries that open the project and the connector settings", () => {
@@ -111,12 +89,12 @@ it("keeps a produced file outside the project listed but not openable", () => {
 
 it("puts the new entry cards on top of an order saved before they existed", () => {
   localStorage.setItem("ff.sessionOverview.order", JSON.stringify(["changes", "tasks", "context"]));
-  render(populatedProps());
-  expect(order()).toEqual(["environment", "connectors", "changes", "tasks", "context", "outputs"]);
+  render();
+  expect(order()).toEqual(["environment", "connectors", "changes", "tasks", "context", "outputs", "usage"]);
 });
 
 it("ignores a press that moves less than the 4px dead zone", () => {
-  render(populatedProps());
+  render();
   pointer(grip("tasks"), "pointerdown", 250);
   pointer(grip("tasks"), "pointermove", 253);
   expect(host.querySelector("[data-dragging]")).toBeNull();
@@ -125,7 +103,7 @@ it("ignores a press that moves less than the 4px dead zone", () => {
 });
 
 it("drags a card down past the others, shows where it lands, and remembers the order", () => {
-  render(populatedProps());
+  render();
   pointer(grip("tasks"), "pointerdown", 250);
   pointer(grip("tasks"), "pointermove", 590);
   expect(card("tasks").hasAttribute("data-dragging")).toBe(true);
@@ -134,33 +112,36 @@ it("drags a card down past the others, shows where it lands, and remembers the o
   expect(["context", "changes", "outputs"].map(id => card(id).style.getPropertyValue("--ff-shift-y"))).toEqual(["-100px", "-100px", "-100px"]);
   expect(card("connectors").style.getPropertyValue("--ff-shift-y")).toBe("");
   pointer(grip("tasks"), "pointerup", 590);
-  // The pointer stops over the sixth slot, so the card lands there, at the end of the non-empty cards.
-  const moved = ["environment", "connectors", "context", "changes", "outputs", "tasks"];
+  // The pointer stops over the sixth slot, so the card lands there, ahead of the usage card.
+  const moved = ["environment", "connectors", "context", "changes", "outputs", "tasks", "usage"];
   expect(order()).toEqual(moved);
-  // The folded usage card keeps its own slot in the saved order.
-  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!)).toEqual([...moved, "usage"]);
+  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!)).toEqual(moved);
   expect(host.querySelector("[data-dragging]")).toBeNull();
 });
 
 it("moves a card with the arrow keys on its grip", () => {
-  render(populatedProps());
+  render();
   act(() => { grip("changes").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
-  expect(order()).toEqual(["environment", "connectors", "tasks", "changes", "context", "outputs"]);
+  expect(order()).toEqual(["environment", "connectors", "tasks", "changes", "context", "outputs", "usage"]);
   act(() => { grip("tasks").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
-  expect(order()).toEqual(["environment", "connectors", "changes", "tasks", "context", "outputs"]);
+  expect(order()).toEqual(["environment", "connectors", "changes", "tasks", "context", "outputs", "usage"]);
 });
 
-it("keeps a folded empty card's saved place when the visible cards are reordered", () => {
-  localStorage.setItem("ff.sessionOverview.order", JSON.stringify(["environment", "connectors", "usage", "tasks", "context", "changes", "outputs"]));
-  render(populatedProps());
+it("empty sections render as cards, in saved order, draggable", () => {
+  const saved = ["environment", "connectors", "usage", "tasks", "context", "changes", "outputs"];
+  localStorage.setItem("ff.sessionOverview.order", JSON.stringify(saved));
+  render();
+  expect(host.querySelector("[data-overview-empty-group]")).toBeNull();
+  expect(order()).toEqual(saved);
+  expect(card("usage").querySelector(".ff-overview-card__empty")).not.toBeNull();
   act(() => { grip("changes").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
-  expect(order()).toEqual(["environment", "connectors", "tasks", "changes", "context", "outputs"]);
-  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!))
-    .toEqual(["environment", "connectors", "usage", "tasks", "changes", "context", "outputs"]);
+  const expected = ["environment", "connectors", "usage", "tasks", "changes", "context", "outputs"];
+  expect(order()).toEqual(expected);
+  expect(JSON.parse(localStorage.getItem("ff.sessionOverview.order")!)).toEqual(expected);
 });
 
 it("folds a card with the grid animation and keeps its body out of reach while closed", () => {
-  render(populatedProps());
+  render();
   expect(card("context").dataset.open).toBe("true");
   act(() => head("context").click());
   expect(card("context").dataset.open).toBe("false");
@@ -170,7 +151,7 @@ it("folds a card with the grid animation and keeps its body out of reach while c
 });
 
 it("lifts the dragged card so it follows the pointer, and Escape puts it back", () => {
-  render(populatedProps());
+  render();
   pointer(grip("tasks"), "pointerdown", 250);
   pointer(grip("tasks"), "pointermove", 330);
   expect(card("tasks").style.getPropertyValue("--ff-drag-y")).toBe("80px");
@@ -181,14 +162,14 @@ it("lifts the dragged card so it follows the pointer, and Escape puts it back", 
 });
 
 it("drags a whole card by its header, and the release does not also fold it", () => {
-  render(populatedProps());
+  render();
   pointer(head("context"), "pointerdown", 350);
   pointer(head("context"), "pointermove", 110);
   expect(card("context").hasAttribute("data-dragging")).toBe(true);
   expect(card("connectors").style.getPropertyValue("--ff-shift-y")).toBe("100px");
   pointer(head("context"), "pointerup", 110);
   act(() => head("context").click());
-  expect(order()).toEqual(["environment", "context", "connectors", "tasks", "changes", "outputs"]);
+  expect(order()).toEqual(["environment", "context", "connectors", "tasks", "changes", "outputs", "usage"]);
   expect(card("context").dataset.open).toBe("true");
   act(() => head("context").click());
   expect(card("context").dataset.open).toBe("false");
