@@ -512,7 +512,7 @@
                 id="model-profile-list" class="profile-list"
                 aria-labelledby="model-profile-list-title"></div>
           <button
-                id="add-profile-btn" class="provider-add"
+                id="add-profile-btn" class="provider-add ff-btn ff-btn--secondary"
                 type="button"><span
                   data-i18n="settings.providerUi.addTitle">添加模型提供商</span></button>
           <div
@@ -627,9 +627,13 @@
           <section
                     class="provider-section"
                     aria-labelledby="provider-section-connection">
-            <h3
-                      id="provider-section-connection" class="provider-section__title"><span
-                        data-i18n="settings.providerUi.sectionConnection">连接</span></h3>
+            <div class="provider-section__head">
+              <h3
+                        id="provider-section-connection" class="provider-section__title"><span
+                          data-i18n="settings.providerUi.sectionConnection">连接</span></h3>
+              <p class="provider-section__desc"><span
+                        data-i18n="settings.providerUi.sectionConnectionDesc">配置服务商凭据与接口地址。</span></p>
+            </div>
           <div
                       id="provider-primary-fields" class="form-grid">
             <label
@@ -639,7 +643,7 @@
                             data-i18n="panel.api.field.nickname.label">昵称</span></span>
               <div class="nickname-row">
                 <input
-                            id="display-name"
+                            id="display-name" class="ff-input ff-input--lg"
                             autocomplete="off" placeholder="给模型起个名字" type="text"
                             data-i18n-placeholder="panel.api.field.nickname.placeholder" />
                 <a
@@ -657,7 +661,7 @@
                           id="api-key-label"><span
                             data-i18n="panel.api.field.apiKey.label">API Key</span></span>
               <input
-                          id="api-key"
+                          id="api-key" class="ff-input ff-input--lg"
                           autocomplete="off" placeholder="sk-..." type="password"
                           aria-describedby="api-key-hint"
                           data-i18n-placeholder="panel.api.field.apiKey.placeholder" />
@@ -673,7 +677,7 @@
                             data-i18n="panel.api.field.baseUrl.label">Base URL</span></span>
               <div class="base-url-row">
                 <input
-                            id="base-url"
+                            id="base-url" class="ff-input ff-input--lg"
                             autocomplete="off" placeholder="https://api.deepseek.com" type="url"
                             aria-describedby="endpoint-preview"
                             data-i18n-placeholder="panel.api.field.baseUrl.placeholder" />
@@ -756,35 +760,39 @@
           <section
                     class="provider-section"
                     aria-labelledby="provider-section-model">
-            <h3
-                      id="provider-section-model" class="provider-section__title"><span
-                        data-i18n="settings.providerUi.sectionModel">模型</span></h3>
+            <div class="provider-section__head">
+              <h3
+                        id="provider-section-model" class="provider-section__title"><span
+                          data-i18n="settings.providerUi.sectionModel">模型</span></h3>
+              <p class="provider-section__desc"><span
+                        data-i18n="settings.providerUi.sectionModelDesc">选择模型名称、上下文窗口与思考强度。</span></p>
+            </div>
           <div
                       id="provider-model-fields" class="form-grid">
-            <label class="field field--full">
-              <span><span
-                            data-i18n="panel.api.field.model.label">模型名</span></span>
-              <input
-                          id="model-input"
-                          autocomplete="off" list="model-input-suggestions" placeholder="选厂商后自动填入，可手填覆盖"
-                          type="text"
-                          data-i18n-placeholder="panel.api.field.model.placeholder" />
-              <datalist
-                          id="model-input-suggestions"></datalist>
-              <span class="model-fetch-row">
+            <div class="field field--full">
+              <label for="model-input"><span
+                            data-i18n="panel.api.field.model.label">模型名</span></label>
+              <div class="model-input-row">
+                <input
+                            id="model-input" class="ff-input ff-input--lg"
+                            autocomplete="off" list="model-input-suggestions" placeholder="选厂商后自动填入，可手填覆盖"
+                            type="text"
+                            data-i18n-placeholder="panel.api.field.model.placeholder" />
                 <button
-                            id="fetch-models-btn" class="save-btn save-btn--ghost model-fetch-btn"
+                            id="fetch-models-btn" class="ff-btn ff-btn--secondary model-fetch-btn"
                             type="button"><span
                               data-i18n="panel.api.field.model.fetch.button">获取可用模型</span></button>
-                <span
-                            id="fetch-models-status" class="form-hint" role="status"
-                            aria-live="polite"></span>
-              </span>
+              </div>
+              <datalist
+                          id="model-input-suggestions"></datalist>
+              <span
+                          id="fetch-models-status" class="form-hint" role="status"
+                          aria-live="polite"></span>
               <span
                           id="fetch-models-picker" class="model-picker"
                           hidden>
                 <input
-                            id="fetch-models-search" class="model-picker__search"
+                            id="fetch-models-search" class="model-picker__search ff-input ff-input--sm"
                             autocomplete="off" placeholder="搜索型号" type="search"
                             aria-label="搜索型号"
                             data-i18n-aria-label="panel.api.field.model.fetch.search"
@@ -796,18 +804,18 @@
                             hidden
                             data-i18n="panel.api.field.model.fetch.noMatch">没有匹配的型号</span>
               </span>
-            </label>
+            </div>
 
             <label class="field field--full">
               <span><span
                             data-i18n="panel.api.field.model.contextWindow">上下文窗口（Token）</span></span>
               <input
-                          id="context-window-input"
+                          id="context-window-input" class="ff-input ff-input--lg"
                           autocomplete="off" max="1000000" min="4096" placeholder="1000000" step="1"
                           type="number"
                           data-i18n-placeholder="panel.api.field.model.contextWindowPlaceholder" />
               <span class="form-hint"><span
-                            data-i18n="panel.api.field.model.contextWindowHint">按档案保存；留空按默认 1M（1000000），可填 4096–1000000。上下文用到窗口的 85% 时自动压缩。</span></span>
+                            data-i18n="panel.api.field.model.contextWindowHint">按档案保存；留空按默认 1M（1000000），可填 4096–1000000。</span></span>
             </label>
 
             <div class="field field--full reasoning-levels-field">
@@ -816,7 +824,7 @@
                   <strong><span
                                 data-i18n="panel.api.field.model.reasoningLevels.title">推理强度档位</span></strong>
                   <span><span
-                                data-i18n="panel.api.field.model.reasoningLevels.desc">默认按型号名判断。自定义地址、代理或新型号请关闭"自动"，勾选这个 API 实际支持的档位。</span></span>
+                                data-i18n="panel.api.field.model.reasoningLevels.desc">默认按型号自动判断；关闭后可手动勾选支持的档位。</span></span>
                 </div>
                 <span class="switch-with-label"><span
                               class="switch-with-label__text"
@@ -825,32 +833,40 @@
                                 checked title="自动" type="checkbox"
                                 data-i18n-title="panel.api.field.model.reasoningLevels.autoTitle" /><span class="switch__track"><span class="switch__thumb"></span></span></span></span>
               </label>
-              <div
-                          id="reasoning-levels-options" class="reasoning-levels" role="group"
-                          aria-label="推理强度档位"
-                          data-i18n-aria-label="panel.api.field.model.reasoningLevels.group">
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="low" /><span>low</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="medium" /><span>medium</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="high" /><span>high</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="xhigh" /><span>xhigh</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="max" /><span>max</span></label>
-                <label class="reasoning-levels__chip reasoning-levels__chip--flag"><input
-                              id="reasoning-levels-off"
-                              type="checkbox" /><span
-                              data-i18n="panel.api.field.model.reasoningLevels.off">可关闭</span></label>
+              <div id="reasoning-levels-manual" class="reasoning-levels-manual" hidden>
+                <div
+                            id="reasoning-levels-options" class="reasoning-levels" role="group"
+                            hidden
+                            aria-label="推理强度档位"
+                            data-i18n-aria-label="panel.api.field.model.reasoningLevels.group">
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="low" /><span>low</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="medium" /><span>medium</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="high" /><span>high</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="xhigh" /><span>xhigh</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="max" /><span>max</span></label>
+                  <label class="reasoning-levels__chip reasoning-levels__chip--flag"><input
+                                id="reasoning-levels-off"
+                                type="checkbox" /><span
+                                data-i18n="panel.api.field.model.reasoningLevels.off">可关闭</span></label>
+                </div>
+                <span class="form-hint"><span
+                              data-i18n="panel.api.field.model.reasoningLevels.shortHint">不勾档位即仅支持开 / 关；只显示勾选的档位。</span></span>
+                <details class="provider-details provider-details--inline reasoning-levels-help">
+                  <summary data-i18n="panel.api.field.model.reasoningLevels.helpTitle">说明</summary>
+                  <p class="form-hint"><span
+                                data-i18n="panel.api.field.model.reasoningLevels.hint">一个档位都不勾，表示这个 API 只有"开 / 关"（OpenAI 写法需同时勾选“可关闭”才有效）。输入框右下角的强度滑块会只显示这里勾选的档位。</span></p>
+                </details>
               </div>
-              <span class="form-hint"><span
-                            data-i18n="panel.api.field.model.reasoningLevels.hint">一个档位都不勾，表示这个 API 只有"开 / 关"（OpenAI 写法需同时勾选“可关闭”才有效）。输入框右下角的强度滑块会只显示这里勾选的档位。</span></span>
             </div>
           </div>
           </section>
@@ -1001,21 +1017,21 @@
 
           <div class="form-actions provider-editor__footer">
             <button
-                      id="delete-profile-btn" class="save-btn save-btn--danger"
+                      id="delete-profile-btn" class="save-btn save-btn--danger ff-btn ff-btn--danger"
                       hidden type="button"><span
                         data-i18n="panel.api.deleteProfileButton">删除档案</span></button>
             <span
                       id="provider-status-slot" class="provider-editor__status"></span>
             <button
-                      id="close-profile-editor" class="save-btn save-btn--ghost"
+                      id="close-profile-editor" class="save-btn save-btn--ghost ff-btn ff-btn--ghost"
                       type="button"><span
                         data-i18n="settings.providerUi.cancel">取消</span></button>
             <button
-                      id="test-connection-btn" class="save-btn save-btn--ghost"
+                      id="test-connection-btn" class="save-btn save-btn--ghost ff-btn ff-btn--ghost"
                       type="button"><span
                         data-i18n="panel.api.testConnectionButton">测试连接</span></button>
             <button
-                      class="save-btn"
+                      class="save-btn ff-btn ff-btn--primary"
                       type="submit"><span
                         data-i18n="panel.api.saveButton">保存档案</span></button>
           </div>
