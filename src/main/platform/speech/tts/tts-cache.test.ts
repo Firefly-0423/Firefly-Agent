@@ -61,9 +61,9 @@ describe("TtsAudioCache", () => {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  it("exports default 200 MB max size and format version 1", () => {
+  it("exports default 200 MB max size and format version 2", () => {
     expect(DEFAULT_TTS_CACHE_MAX_BYTES).toBe(200 * 1024 * 1024);
-    expect(TTS_CACHE_FORMAT_VERSION).toBe(1);
+    expect(TTS_CACHE_FORMAT_VERSION).toBe(2);
   });
 
   it("stores entries under <cacheRoot>/tts/ with opaque digest filenames and no text/apiKey in sidecar (Rules 1 & 2)", async () => {
@@ -120,23 +120,55 @@ describe("TtsAudioCache", () => {
     expect((await cache.get(wavInput))?.audio.equals(wavAudio)).toBe(true);
   });
 
-  it("isolates entries across sessions and messages and rejects forged metadata (Rule 3)", async () => {
+  it("uses content-addressed keys excluding sessionId, messageId, runId, and segmentIndex, and shares across conversations", async () => {
     const cache = new TtsAudioCache({ cacheRoot });
-    const inputA = baseInput({ sessionId: "session-a", messageId: "msg-1" });
+    const inputA = baseInput({
+      sessionId: "session-a",
+      messageId: "run-1",
+      extraParams: { runId: "run-1", segmentIndex: 0 },
+    });
     const audio = makeMp3Buffer(64);
 
     const { digest } = await cache.put(inputA, audio, "audio/mpeg");
 
-    expect(await cache.get(baseInput({ sessionId: "session-b", messageId: "msg-1" }))).toBeNull();
-    expect(await cache.get(baseInput({ sessionId: "session-a", messageId: "msg-2" }))).toBeNull();
+    // Different sessionId, messageId, runId, segmentIndex with same content/voice -> same key and hit
+    const inputB = baseInput({
+      sessionId: "session-b",
+      messageId: "msg-persisted-2",
+      extraParams: { runId: "run-99", segmentIndex: 3 },
+    });
+    expect(cache.computeKey(inputB)).toBe(digest);
+    const hitB = await cache.get(inputB);
+    expect(hitB).not.toBeNull();
+    expect(hitB!.audio.equals(audio)).toBe(true);
 
-    // Tamper with sidecar sessionId while keeping key the same
+    // Sidecar with differing sessionId/messageId still hits; tampering with content fields (e.g. voiceId) misses
     const metaPath = path.join(cacheRoot, "tts", `${digest}.meta.json`);
     const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Record<string, unknown>;
     meta.sessionId = "session-other";
+    meta.messageId = "msg-other";
     fs.writeFileSync(metaPath, JSON.stringify(meta), "utf8");
+    expect(await cache.get(inputB)).not.toBeNull();
 
-    expect(await cache.get(inputA)).toBeNull();
+    meta.voiceId = "tampered-voice";
+    fs.writeFileSync(metaPath, JSON.stringify(meta), "utf8");
+    expect(await cache.get(inputB)).toBeNull();
+  });
+
+  it("shares identical text across two conversations with LRU/global-only clearing semantics", async () => {
+    const cache = new TtsAudioCache({ cacheRoot });
+    const convA = baseInput({ sessionId: "conv-a", messageId: "m-a", text: "Shared greeting" });
+    const convB = baseInput({ sessionId: "conv-b", messageId: "m-b", text: "Shared greeting" });
+    const audio = makeMp3Buffer(64);
+
+    await cache.put(convA, audio, "audio/mpeg");
+    expect(cache.getStats().entryCount).toBe(1);
+    expect((await cache.get(convB))?.audio.equals(audio)).toBe(true);
+
+    // Global clear removes the shared entry
+    expect(cache.clear()).toEqual({ freedBytes: 64, removedEntries: 1 });
+    expect(await cache.get(convA)).toBeNull();
+    expect(await cache.get(convB)).toBeNull();
   });
 
   it("deletes corrupt, truncated, or wrong-magic-bytes entries on get and rejects invalid magic bytes before writing on put (Rule 4)", async () => {
@@ -148,7 +180,7 @@ describe("TtsAudioCache", () => {
     expect(fs.readdirSync(path.join(cacheRoot, "tts"))).toEqual([]);
 
     // 1. Corrupt byte (hash mismatch)
-    const inputCorrupt = baseInput({ messageId: "corrupt" });
+    const inputCorrupt = baseInput({ text: "corrupt" });
     const { digest: corruptDigest } = await cache.put(inputCorrupt, makeMp3Buffer(64), "audio/mpeg");
     const corruptPath = path.join(cacheRoot, "tts", `${corruptDigest}.audio`);
     const buf = fs.readFileSync(corruptPath);
@@ -159,7 +191,7 @@ describe("TtsAudioCache", () => {
     expect(fs.existsSync(path.join(cacheRoot, "tts", `${corruptDigest}.meta.json`))).toBe(false);
 
     // 2. Truncated file (length mismatch)
-    const inputTrunc = baseInput({ messageId: "truncated" });
+    const inputTrunc = baseInput({ text: "truncated" });
     const { digest: truncDigest } = await cache.put(inputTrunc, makeMp3Buffer(64), "audio/mpeg");
     const truncPath = path.join(cacheRoot, "tts", `${truncDigest}.audio`);
     fs.writeFileSync(truncPath, makeMp3Buffer(32));
@@ -168,7 +200,7 @@ describe("TtsAudioCache", () => {
     expect(fs.existsSync(path.join(cacheRoot, "tts", `${truncDigest}.meta.json`))).toBe(false);
 
     // 3. Wrong magic bytes even if sidecar matches
-    const inputMagic = baseInput({ messageId: "wrong-magic" });
+    const inputMagic = baseInput({ text: "wrong-magic" });
     const { digest: magicDigest } = await cache.put(inputMagic, makeMp3Buffer(64), "audio/mpeg");
     const magicAudioPath = path.join(cacheRoot, "tts", `${magicDigest}.audio`);
     const magicMetaPath = path.join(cacheRoot, "tts", `${magicDigest}.meta.json`);
@@ -204,11 +236,11 @@ describe("TtsAudioCache", () => {
   it("sweeps an audio file left without its sidecar and a sidecar left without its audio on restart (Rule 5)", async () => {
     const ttsDir = path.join(cacheRoot, "tts");
     const first = new TtsAudioCache({ cacheRoot });
-    const kept = baseInput({ messageId: "kept" });
+    const kept = baseInput({ text: "kept" });
     const keptAudio = makeMp3Buffer(64, 0x11);
     const { digest: keptDigest } = await first.put(kept, keptAudio, "audio/mpeg");
-    const { digest: audioOnly } = await first.put(baseInput({ messageId: "audio-only" }), makeMp3Buffer(64), "audio/mpeg");
-    const { digest: metaOnly } = await first.put(baseInput({ messageId: "meta-only" }), makeMp3Buffer(64), "audio/mpeg");
+    const { digest: audioOnly } = await first.put(baseInput({ text: "audio-only" }), makeMp3Buffer(64), "audio/mpeg");
+    const { digest: metaOnly } = await first.put(baseInput({ text: "meta-only" }), makeMp3Buffer(64), "audio/mpeg");
     // A crash between the two renames leaves the audio without its sidecar, and vice versa.
     fs.unlinkSync(path.join(ttsDir, `${audioOnly}.meta.json`));
     fs.unlinkSync(path.join(ttsDir, `${metaOnly}.audio`));
@@ -223,8 +255,8 @@ describe("TtsAudioCache", () => {
   it("keeps the access order across a restart without rewriting the sidecar on a hit (Rules 7 & 9)", async () => {
     const ttsDir = path.join(cacheRoot, "tts");
     const first = new TtsAudioCache({ cacheRoot, maxBytes: 250 });
-    const older = baseInput({ messageId: "older" });
-    const newer = baseInput({ messageId: "newer" });
+    const older = baseInput({ text: "older" });
+    const newer = baseInput({ text: "newer" });
     const { digest: olderDigest } = await first.put(older, makeMp3Buffer(100, 0x01), "audio/mpeg");
     await new Promise((r) => setTimeout(r, 15));
     await first.put(newer, makeMp3Buffer(100, 0x02), "audio/mpeg");
@@ -234,7 +266,7 @@ describe("TtsAudioCache", () => {
     expect(fs.readFileSync(path.join(ttsDir, `${olderDigest}.meta.json`), "utf8")).toBe(sidecarBefore);
 
     const restarted = new TtsAudioCache({ cacheRoot, maxBytes: 250 });
-    await restarted.put(baseInput({ messageId: "third" }), makeMp3Buffer(100, 0x03), "audio/mpeg");
+    await restarted.put(baseInput({ text: "third" }), makeMp3Buffer(100, 0x03), "audio/mpeg");
 
     expect(await restarted.get(older)).not.toBeNull();
     expect(await restarted.get(newer)).toBeNull();
@@ -304,9 +336,9 @@ describe("TtsAudioCache", () => {
   it("evicts oldest-accessed entries to stay within maxBytes while respecting protect() and newly stored entry (Rule 7)", async () => {
     const cache = new TtsAudioCache({ cacheRoot, maxBytes: 250 });
 
-    const input1 = baseInput({ messageId: "m1" });
-    const input2 = baseInput({ messageId: "m2" });
-    const input3 = baseInput({ messageId: "m3" });
+    const input1 = baseInput({ text: "m1" });
+    const input2 = baseInput({ text: "m2" });
+    const input3 = baseInput({ text: "m3" });
 
     const r1 = await cache.put(input1, makeMp3Buffer(100, 0x01), "audio/mpeg");
     await new Promise((r) => setTimeout(r, 15));
@@ -326,7 +358,7 @@ describe("TtsAudioCache", () => {
     // Unprotect r1, add m4 -> r1 is now oldest and should be evicted
     cache.unprotect(r1.digest);
     await new Promise((r) => setTimeout(r, 15));
-    const input4 = baseInput({ messageId: "m4" });
+    const input4 = baseInput({ text: "m4" });
     await cache.put(input4, makeMp3Buffer(100, 0x04), "audio/mpeg");
 
     expect(await cache.get(input1)).toBeNull();
@@ -336,11 +368,11 @@ describe("TtsAudioCache", () => {
 
   it("clears all entries, reports freedBytes, and prevents concurrent clear/put race (Rule 8)", async () => {
     const cache = new TtsAudioCache({ cacheRoot });
-    const input1 = baseInput({ messageId: "m1" });
+    const input1 = baseInput({ text: "m1" });
     await cache.put(input1, makeMp3Buffer(120), "audio/mpeg");
 
     let clearDuringPutResult: { freedBytes: number; removedEntries: number } | undefined;
-    const racingInput = baseInput({ messageId: "m-racing" });
+    const racingInput = baseInput({ text: "m-racing" });
     const putResult = await cache.put(racingInput, makeMp3Buffer(80), "audio/mpeg", {
       beforeRenameHook: async () => {
         clearDuringPutResult = cache.clear();
@@ -448,8 +480,8 @@ describe("TtsAudioCache", () => {
 
   it("an entry evicted by a store while it is being read stays out of the index (Rule 7)", async () => {
     const cache = new TtsAudioCache({ cacheRoot, maxBytes: 100 });
-    const first = baseInput({ messageId: "evicted-while-read" });
-    const second = baseInput({ messageId: "stored-meanwhile" });
+    const first = baseInput({ text: "evicted-while-read" });
+    const second = baseInput({ text: "stored-meanwhile" });
     const firstAudio = makeMp3Buffer(100, 0x31);
     const { digest: firstDigest } = await cache.put(first, firstAudio, "audio/mpeg");
     const secondDigest = cache.computeKey(second);

@@ -4,14 +4,14 @@ import * as path from "node:path";
 import { canonicalPath, within } from "../../../base/identity/runtime-profile";
 import type { TtsAudioFormat, TtsEngineId, TtsMinimaxRegion } from "../../../../shared/tts-types";
 
-export const TTS_CACHE_FORMAT_VERSION = 1;
+export const TTS_CACHE_FORMAT_VERSION = 2;
 export const DEFAULT_TTS_CACHE_MAX_BYTES = 200 * 1024 * 1024;
 
 const DIGEST_HEX_RE = /^[0-9a-f]{64}$/;
 
 export interface TtsCacheKeyInput {
-  sessionId: string;
-  messageId: string;
+  sessionId?: string;
+  messageId?: string;
   text: string;
   engineId: TtsEngineId;
   model: string;
@@ -87,12 +87,15 @@ function assertNoApiKey(input: TtsCacheKeyInput): void {
   }
 }
 
+const EXCLUDED_EXTRA_PARAMS = new Set(["sessionId", "messageId", "runId", "segmentIndex"]);
+
 function normalizeExtraParams(
   extraParams: TtsCacheKeyInput["extraParams"],
 ): Record<string, string | number | boolean | null> {
   if (!extraParams) return {};
   const normalized: Record<string, string | number | boolean | null> = {};
   for (const key of Object.keys(extraParams).sort()) {
+    if (EXCLUDED_EXTRA_PARAMS.has(key)) continue;
     const value = extraParams[key];
     if (value !== undefined) {
       normalized[key] = value;
@@ -123,8 +126,6 @@ export function computeTtsCacheKey(
   const payload = {
     cacheFormatVersion,
     textConversionVersion: input.textConversionVersion,
-    sessionId: input.sessionId,
-    messageId: input.messageId,
     text: input.text,
     engineId: input.engineId,
     model: input.model,
@@ -311,8 +312,6 @@ export class TtsAudioCache {
     if (
       meta.cacheFormatVersion !== this.formatVersion ||
       meta.textConversionVersion !== input.textConversionVersion ||
-      meta.sessionId !== input.sessionId ||
-      meta.messageId !== input.messageId ||
       meta.engineId !== input.engineId ||
       meta.model !== input.model ||
       meta.voiceId !== input.voiceId ||
@@ -400,8 +399,8 @@ export class TtsAudioCache {
     const meta: TtsCacheMetadata = {
       cacheFormatVersion: this.formatVersion,
       textConversionVersion: input.textConversionVersion,
-      sessionId: input.sessionId,
-      messageId: input.messageId,
+      sessionId: input.sessionId ?? "",
+      messageId: input.messageId ?? "",
       engineId: input.engineId,
       model: input.model,
       voiceId: input.voiceId,
