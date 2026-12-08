@@ -16,6 +16,8 @@ export class ChatTtsController {
   private activeMessageId: string | null = null;
   private activePlaybackId: string | undefined;
   private activeAutoRunId: string | null = null;
+  /** The auto-read run whose queue just drained; Main may still be synthesizing its next segment. */
+  private drainedAutoRunId: string | null = null;
   private manualPlaybackPending = false;
   private manualSegmentsReceived = false;
   private currentSessionId: string | null = null;
@@ -143,6 +145,7 @@ export class ChatTtsController {
         }
 
         this.activeAutoRunId = event.runId;
+        this.drainedAutoRunId = null;
         this.activePlaybackId = event.playbackId;
         this.queuedSegments.push({
           runId: event.runId,
@@ -168,6 +171,9 @@ export class ChatTtsController {
     const next = this.queuedSegments.shift();
     if (!next) {
       if (this.activeAutoRunId) {
+        // An empty queue may only be the gap before the next segment, so remember the run:
+        // a stop in this gap must still cancel its late segments.
+        this.drainedAutoRunId = this.activeAutoRunId;
         this.activeAutoRunId = null;
         this.activePlaybackId = undefined;
         this.state = "idle";
@@ -240,7 +246,11 @@ export class ChatTtsController {
     if (this.activeAutoRunId) {
       this.cancelledRunIds.add(this.activeAutoRunId);
     }
+    if (this.drainedAutoRunId) {
+      this.cancelledRunIds.add(this.drainedAutoRunId);
+    }
     this.activeAutoRunId = null;
+    this.drainedAutoRunId = null;
     this.queuedSegments = [];
     this.activePlaybackId = undefined;
     this.activeMessageId = null;

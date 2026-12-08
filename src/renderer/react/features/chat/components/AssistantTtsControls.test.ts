@@ -361,6 +361,33 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     controller.dispose();
   });
 
+  it("stopping between two auto-read segments also drops the run's next segment when it arrives late", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = { play: vi.fn(), stop: vi.fn(async () => ({ ok: true })), onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+    const autoSegment = (segmentIndex: number): TtsPlaybackEvent => ({ type: "segment", playbackId: "pb-auto", runId: "run-auto",
+      sessionId: "sess-1", segmentIndex, format: "mp3", mimeType: "audio/mpeg", audioBytes: new Uint8Array([0x49, 0x44, 0x33, segmentIndex]) });
+
+    await act(async () => { emitEvent!(autoSegment(0)); });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+    // Segment 0 finishes while segment 1 is still being synthesized: the queue is briefly empty.
+    await act(async () => { audioInstances[0]!.triggerEnded(); });
+    act(() => { controller.stop(); });
+    await act(async () => { emitEvent!(autoSegment(1)); });
+
+    expect(audioInstances).toHaveLength(1);
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: false, state: "idle", errorMessage: null });
+
+    // A later, separate auto-read run still plays.
+    await act(async () => {
+      emitEvent!({ ...autoSegment(0), runId: "run-next", playbackId: "pb-next" });
+    });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(2));
+    controller.dispose();
+  });
+
   it("a manual request wins over a late segment from the auto-read run that started before it", async () => {
     let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
     let resolvePlay!: (value: unknown) => void;
