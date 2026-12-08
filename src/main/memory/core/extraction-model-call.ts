@@ -1,4 +1,4 @@
-// M2b：影子抽取的一次非流式模型调用。
+// 个人事实抽取的一次非流式模型调用。
 // 请求体由适配器生成，发送前检查它确实带着输出上限；错误按"额度/限流/超时/网络/其他"分类，不暴露服务商返回的文本。
 import type {ChatRequest,ChatVendorAdapter,VendorConfig} from '../../model/providers/types';
 import type {NaturalRequestLimits} from '../../../shared/memory-automation-contracts';
@@ -17,7 +17,7 @@ export type ExtractionPrepared=
  |{ok:true;readonly limits?:Readonly<NaturalRequestLimits>;send(signal:AbortSignal):Promise<ExtractionSendResult>}
  |{ok:false;reason:'no-output-limit'|'request-limits'};
 
-/** 影子抽取使用的模型：固定的配置快照，发送前由调用方再次核对是否仍然有效。 */
+/** 抽取使用的模型：固定的配置快照，发送前由调用方再次核对是否仍然有效。 */
 export interface ExtractionModel {
  readonly profile:{readonly id:string;readonly revision:number};
  /** 配置已变化时抛错。 */

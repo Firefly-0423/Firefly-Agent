@@ -1,10 +1,10 @@
-// 校验模型返回的影子抽取结果。模型输出不可信：结构不对、证据不在用户原话里、敏感、说的是别人，一律丢弃。
+// 校验模型返回的个人事实抽取结果。模型输出不可信：结构不对、证据不在用户原话里、敏感、说的是别人，一律丢弃。
 import {EXTRACTION_ATTRIBUTES,EXTRACTION_DROP_REASONS,EXTRACTION_LIMITS,type ExtractionAttribute,type ExtractionCandidate,type ExtractionDropReason,type ExtractionTurn,type ExtractionValidation} from './extraction-contracts';
 
 const MAX_RESPONSE_CHARS=20000;
 const FIELDS=['subject','attribute','value','polarity','status','quote','reason'];
 
-/** 第一批不收的类别。宁可多丢：这里命中就不进影子记录。 */
+/** 第一批不收的类别。宁可多丢：这里命中就不产生候选。 */
 const SENSITIVE=new RegExp([
  '健康','疾病','生病','病史','病情','过敏','药','症','怀孕','体重','身高','血压','血糖','医院','医生','诊断','治疗','抑郁','焦虑','心理','手术','残疾',
  '糖尿病','胰岛素','肿瘤','癌','哮喘','癫痫','艾滋',

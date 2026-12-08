@@ -1,9 +1,9 @@
-// 构造影子抽取请求。发出去的只有用户这一条原话，以及（可选的）紧邻的上一条助手回复。
+// 构造个人事实抽取请求。发出去的只有用户这一条原话，以及（可选的）紧邻的上一条助手回复。
 import {extractPreference} from '../core/extractor';
 import {assertContextSecretFree} from '../core/source-secret-screen';
 import {EXTRACTION_ATTRIBUTES,EXTRACTION_LIMITS,type ExtractionTurn} from './extraction-contracts';
 
-export const EXTRACTION_PROMPT_VERSION='m-shadow-prompt-v1';
+export const EXTRACTION_PROMPT_VERSION='m-extraction-prompt-v1';
 
 const SYSTEM=`You extract durable personal facts about the USER from one chat turn, for a local review list. Output JSON only.
 

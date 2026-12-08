@@ -77,7 +77,7 @@ function clause(text:string,start:number,end:number):string {
  while(to<text.length&&!boundary.test(text[to]))to++;
  return text.slice(from,to);
 }
-/** Reuses every shadow schema/sensitivity check, then enforces durable self-evidence. */
+/** Reuses every extraction schema/sensitivity check, then enforces durable self-evidence. */
 export function validateNaturalResponse(raw:unknown,text:string,messageId:string,source:TemporalSource={}):NaturalProposal[] {
  if(text.length>EXTRACTION_LIMITS.maxUserChars)return [];
  if(extractPreference(text).kind==="rejected")return [];
@@ -86,7 +86,7 @@ export function validateNaturalResponse(raw:unknown,text:string,messageId:string
  if(temporal.kind==="unresolved")return [];
  if(temporal.kind==="resolved"){
   // Only a host-recognized leading date clause is removed. Preserve every model
-  // field so the original strict shadow schema still rejects extra authority.
+  // field so the original strict extraction schema still rejects extra authority.
   if(typeof raw!=="string"||raw.length>20000)return [];
   let parsed:unknown;try{parsed=JSON.parse(raw.replace(/^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/i,"$1"))}catch{return []}
   if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)||Object.keys(parsed).length!==1||!Array.isArray((parsed as {facts?:unknown}).facts))return [];
@@ -101,7 +101,7 @@ export function validateNaturalResponse(raw:unknown,text:string,messageId:string
    const checked=validateNaturalResponse(JSON.stringify({facts:[{...item,quote:clauseQuote}]}),clauseText,messageId);
    if(checked.length===1)result.push({...checked[0],quote,span:{start,end},time:temporal.time});
   }
-  // Retain the same per-response duplicate/limit rules as the shadow protocol.
+  // Retain the same per-response duplicate/limit rules as the extraction protocol.
   const seen=new Set<string>();return result.filter(p=>{const key=canonicalJson([p.attribute,p.value.toLowerCase(),p.polarity]);if(seen.has(key))return false;seen.add(key);return true}).slice(0,EXTRACTION_LIMITS.maxCandidates);
  }
  return validateExtractionResponse(raw,{user:{id:messageId,text}}).candidates.flatMap(c=>{
@@ -163,8 +163,8 @@ export function parseNaturalEdit(text:string,attribute:TypedUserFact["attribute"
  value=labeled?labeled[3].trim():value.replace(prefixes[attribute],"").trim();
  if(attribute==="language")value=value.replace(/(?:和我交流|回答|回复)$/u,"").trim();
  if(!value||value.length>80)throw Error("MEMORY_POLICY_UNRESOLVED");
- const shadowAttribute=Object.entries(attributes).find(([,a])=>a===attribute)![0];
- const raw=JSON.stringify({facts:[{subject:"user",attribute:shadowAttribute,value,polarity,status:"asserted",quote:text,reason:"explicit selected user edit"}]});
+ const extractionAttribute=Object.entries(attributes).find(([,a])=>a===attribute)![0];
+ const raw=JSON.stringify({facts:[{subject:"user",attribute:extractionAttribute,value,polarity,status:"asserted",quote:text,reason:"explicit selected user edit"}]});
  if(validateExtractionResponse(raw,{user:{id:"edit",text}}).candidates.length!==1)throw Error("MEMORY_POLICY_UNRESOLVED");
  try{assertContextSecretFree(value)}catch{throw Error("MEMORY_POLICY_SECRET")}
  return {attribute,value,polarity,quote:text,span:{start:0,end:text.length}};
