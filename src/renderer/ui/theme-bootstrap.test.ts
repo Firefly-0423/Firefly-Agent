@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -46,6 +47,17 @@ describe("Initial window theme before JavaScript starts", () => {
     expect(dom.window.document.documentElement.dataset.uiTheme).toBe("firefly-dark");
     expect(dom.window.document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(false);
     dom.window.close();
+  });
+
+  it("allows only the exact chat theme bootstrap script under the renderer CSP", () => {
+    const markup = readFileSync(new URL("../react/index.html", import.meta.url), "utf8");
+    const bootstrap = markup.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    expect(bootstrap).toBeDefined();
+    const hash = `'sha256-${createHash("sha256").update(bootstrap!.replace(/\r\n?/g, "\n")).digest("base64")}'`;
+    const viteConfig = readFileSync(new URL("../../../vite.config.mts", import.meta.url), "utf8");
+    const scriptDirective = viteConfig.match(/\["script-src",\s*"([^"]+)"\]/)?.[1];
+
+    expect(scriptDirective).toBe(`'self' ${hash}`);
   });
 
   it("falls back after a short timeout so a window never stays blank when theme cannot be read", () => {
