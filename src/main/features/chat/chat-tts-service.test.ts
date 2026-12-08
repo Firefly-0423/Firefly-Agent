@@ -702,3 +702,245 @@ describe("ChatTtsService auto-read queue", () => {
     expect(synthesize).toHaveBeenCalledTimes(expectAuto ? 1 : 0);
   });
 });
+
+describe("ChatTtsService segmented manual replay & cache reuse", () => {
+  it("replays an auto-read multi-segment message with zero new engine calls and in the same segment order", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-replay-auto-"));
+    try {
+      const cache = new TtsAudioCache({ cacheRoot: tmpRoot });
+      const events: TtsPlaybackEvent[] = [];
+      const replyContent = "第一句已经完成了。第二句也已经完成了。第三句收尾！";
+      const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({
+        audio: Buffer.concat([Buffer.from([0x49, 0x44, 0x33]), Buffer.from(req.text)]),
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+      }));
+
+      const settings = {
+        ...makeSettings(),
+        granularity: "sentence" as const,
+        modes: { chat: "auto" as const, work: "off" as const, code: "off" as const },
+      };
+      const session = makeSession({
+        messages: [
+          {
+            id: "m-persisted-reply",
+            role: "model",
+            content: replyContent,
+            at: 2,
+            sSettlement: {
+              assistantEntryId: "m-persisted-reply",
+              originalText: replyContent,
+              runId: "run-auto-1",
+              state: "success",
+            },
+          },
+        ],
+      });
+
+      const service = new ChatTtsService({
+        getSettings: () => settings,
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => session,
+        cache,
+        notifyEvent: (_ownerId, event) => events.push(event),
+      });
+
+      expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-auto-1", mode: "chat" })).toBe(true);
+      service.pushAutoReadDelta("run-auto-1", "第一句已经完成了。第二句");
+      service.pushAutoReadDelta("run-auto-1", "也已经完成了。第三句收尾！");
+      await service.finishAutoReadRun("run-auto-1");
+
+      const autoSegments = events.filter((e): e is Extract<TtsPlaybackEvent, { type: "segment" }> => e.type === "segment");
+      expect(autoSegments).toHaveLength(3);
+      const callsAfterAutoRead = synthesize.mock.calls.length;
+      expect(callsAfterAutoRead).toBe(3);
+
+      // Manual replay uses persisted messageId (different from runId) -> 0 new engine calls
+      events.length = 0;
+      const replayResult = await service.playMessage(10, {
+        sessionId: "sess-1",
+        messageId: "m-persisted-reply",
+        generation: 1,
+      });
+
+      expect(replayResult.ok).toBe(true);
+      expect(synthesize).toHaveBeenCalledTimes(callsAfterAutoRead);
+
+      const replaySegments = events.filter((e): e is Extract<TtsPlaybackEvent, { type: "segment" }> => e.type === "segment");
+      expect(replaySegments).toHaveLength(3);
+      expect(replaySegments.map((s) => s.segmentIndex)).toEqual([0, 1, 2]);
+      expect(replaySegments.map((s) => Buffer.from(s.audioBytes))).toEqual(
+        autoSegments.map((s) => Buffer.from(s.audioBytes)),
+      );
+      expect(replaySegments.every((s) => s.messageId === "m-persisted-reply" && s.generation === 1)).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("synthesizes only the evicted segment when replaying a partially cached message", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-replay-evict-"));
+    try {
+      const segAudio = (label: string) => Buffer.concat([Buffer.from([0x49, 0x44, 0x33]), Buffer.alloc(40, label.charCodeAt(0))]);
+      // Each segment is 43 bytes -> 3 segments = 129 bytes; maxBytes = 135 holds 3, adding a 4th evicts oldest (seg 0)
+      const cache = new TtsAudioCache({ cacheRoot: tmpRoot, maxBytes: 135 });
+      const events: TtsPlaybackEvent[] = [];
+      const replyContent = "第一段内容很完整。第二段内容也很完整。第三段内容最后收尾。";
+      const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({
+        audio: segAudio(req.text[0]!),
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+      }));
+
+      const settings = {
+        ...makeSettings(),
+        granularity: "sentence" as const,
+        modes: { chat: "auto" as const, work: "off" as const, code: "off" as const },
+      };
+      const session = makeSession({
+        messages: [
+          {
+            id: "m-evict",
+            role: "model",
+            content: replyContent,
+            at: 2,
+            sSettlement: { assistantEntryId: "m-evict", originalText: replyContent, runId: "run-ev", state: "success" },
+          },
+        ],
+      });
+
+      const service = new ChatTtsService({
+        getSettings: () => settings,
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => session,
+        cache,
+        notifyEvent: (_ownerId, event) => events.push(event),
+      });
+
+      service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-ev", mode: "chat" });
+      service.pushAutoReadDelta("run-ev", "第一段内容很完整。第");
+      await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 15));
+      service.pushAutoReadDelta("run-ev", "二段内容也很完整。第");
+      await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
+      await new Promise((r) => setTimeout(r, 15));
+      service.pushAutoReadDelta("run-ev", "三段内容最后收尾。");
+      await service.finishAutoReadRun("run-ev");
+      expect(synthesize).toHaveBeenCalledTimes(3);
+
+      // Stop auto-read and remove segment 0's cache files to simulate single-segment eviction
+      service.stop(10);
+      const seg0Digest = cache.computeKey({
+        text: "第一段内容很完整。",
+        engineId: "mossland",
+        model: settings.mossland.model,
+        voiceId: settings.mossland.voiceId,
+        format: "mp3",
+        region: "",
+        textConversionVersion: 1,
+      });
+      fs.unlinkSync(path.join(tmpRoot, "tts", `${seg0Digest}.audio`));
+      fs.unlinkSync(path.join(tmpRoot, "tts", `${seg0Digest}.meta.json`));
+
+      synthesize.mockClear();
+      events.length = 0;
+
+      const replay = await service.playMessage(10, { sessionId: "sess-1", messageId: "m-evict", generation: 1 });
+      expect(replay.ok).toBe(true);
+      // Only segment 0 was evicted, so only segment 0 is synthesized
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(synthesize.mock.calls[0]![0].text).toBe("第一段内容很完整。");
+
+      const replaySegments = events.filter((e): e is Extract<TtsPlaybackEvent, { type: "segment" }> => e.type === "segment");
+      expect(replaySegments.map((s) => s.segmentIndex)).toEqual([0, 1, 2]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("serializes concurrent replay while auto-read is mid-publish without double synthesis or deleted entry", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tts-replay-race-"));
+    try {
+      const cache = new TtsAudioCache({ cacheRoot: tmpRoot });
+      const text = "并发发布测试句子。";
+      const audio = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x55, 0x66]);
+      const synthesize = vi.fn(async () => ({
+        audio,
+        format: "mp3" as const,
+        mimeType: "audio/mpeg",
+      }));
+
+      const settings = {
+        ...makeSettings(),
+        granularity: "sentence" as const,
+        modes: { chat: "auto" as const, work: "off" as const, code: "off" as const },
+      };
+      const session = makeSession({
+        messages: [
+          {
+            id: "m-race",
+            role: "model",
+            content: text,
+            at: 2,
+            sSettlement: { assistantEntryId: "m-race", originalText: text, runId: "run-race", state: "success" },
+          },
+        ],
+      });
+
+      const service = new ChatTtsService({
+        getSettings: () => settings,
+        getEngine: () => ({ id: "mossland", synthesize }),
+        getSession: () => session,
+        cache,
+      });
+
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let releaseMeta!: () => void;
+      const metaHeld = new Promise<void>((resolve) => {
+        releaseMeta = resolve;
+      });
+      let held = false;
+      const renameSpy = vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+        if (!held && String(to).endsWith(".meta.json")) {
+          held = true;
+          await metaHeld;
+        }
+        return realRename(from, to);
+      });
+
+      try {
+        service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-race", mode: "chat" });
+        service.pushAutoReadDelta("run-race", text);
+        const finishPromise = service.finishAutoReadRun("run-race");
+        await vi.waitFor(() => expect(held).toBe(true));
+
+        // Auto-read is mid-publish inside withKeyLock; start manual replay of the same text
+        const replayPromise = service.playMessage(10, { sessionId: "sess-1", messageId: "m-race", generation: 1 });
+        await new Promise((r) => setTimeout(r, 20));
+        releaseMeta();
+
+        await finishPromise;
+        const replayResult = await replayPromise;
+        expect(replayResult.ok).toBe(true);
+        // No double synthesis
+        expect(synthesize).toHaveBeenCalledTimes(1);
+        // Entry remains intact on disk
+        const hit = await cache.get({
+          text,
+          engineId: "mossland",
+          model: settings.mossland.model,
+          voiceId: settings.mossland.voiceId,
+          format: "mp3",
+          region: "",
+          textConversionVersion: 1,
+        });
+        expect(hit?.audio.equals(audio)).toBe(true);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

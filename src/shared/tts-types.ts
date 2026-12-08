@@ -134,6 +134,8 @@ export type TtsPlaybackEvent =
       playbackId: string;
       runId: string;
       sessionId: string;
+      messageId?: string;
+      generation?: number;
       segmentIndex: number;
       format: TtsAudioFormat;
       mimeType: string;

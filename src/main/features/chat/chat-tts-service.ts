@@ -17,8 +17,8 @@ import { logger, LogTag } from "../../base/logging/logger";
 import type { TtsSettings } from "../../platform/settings/tts-settings";
 import type { TtsAudioCache, TtsCacheKeyInput } from "../../platform/speech/tts/tts-cache";
 import { TtsEngineError, type TtsEngine } from "../../platform/speech/tts/tts-engine";
-import { TtsSegmenter } from "./tts-segmenter";
-import { markdownToSpeechText, TTS_TEXT_CONVERTER_VERSION } from "./tts-text";
+import { TtsSegmenter, segmentMarkdownForSpeech } from "./tts-segmenter";
+import { TTS_TEXT_CONVERTER_VERSION } from "./tts-text";
 
 export const DEFAULT_TTS_PREVIEW_TEXT = "你好，我是流萤，很高兴见到你。";
 
@@ -27,7 +27,7 @@ interface ActiveSeat {
   playbackId: string;
   generation: number;
   abort: AbortController;
-  protectedDigest?: string;
+  protectedDigests: string[];
 }
 
 interface ActiveAutoReadRun {
@@ -117,7 +117,7 @@ export class ChatTtsService {
     const granularity = (settings as { granularity?: TtsReadGranularity }).granularity ?? "sentence";
     const playbackId = this.createPlaybackId();
     const abort = new AbortController();
-    this.activeSeat = { ownerId: params.ownerId, playbackId, generation: 0, abort };
+    this.activeSeat = { ownerId: params.ownerId, playbackId, generation: 0, abort, protectedDigests: [] };
     this.activeAutoRead = {
       ownerId: params.ownerId,
       sessionId: params.sessionId,
@@ -251,7 +251,6 @@ export class ChatTtsService {
           format: engineConfig.format,
           region: region ?? "",
           textConversionVersion: TTS_TEXT_CONVERTER_VERSION,
-          extraParams: { segmentIndex },
         };
 
         if (this.deps.cache) {
@@ -420,64 +419,12 @@ export class ChatTtsService {
       return toErrorResult("tts_message_not_found", "仅支持朗读已完成的正式助手回复", undefined, generation);
     }
 
-    const speechText = markdownToSpeechText(message.content);
-    if (!speechText) {
+    const granularity: TtsReadGranularity =
+      (settings as { granularity?: TtsReadGranularity }).granularity ?? "sentence";
+    const segments = segmentMarkdownForSpeech(message.content, { granularity });
+    if (segments.length === 0) {
       this.pendingRequest = null;
       return toErrorResult("tts_invalid_input", "该消息没有可朗读的文本内容", undefined, generation);
-    }
-
-    const engineConfig = settings[settings.engine];
-    const region: TtsMinimaxRegion | undefined = settings.engine === "minimax" ? settings.minimax.region : undefined;
-    const keyInput: TtsCacheKeyInput = {
-      sessionId,
-      messageId,
-      text: speechText,
-      engineId: settings.engine,
-      model: engineConfig.model,
-      voiceId: engineConfig.voiceId,
-      format: engineConfig.format,
-      region: region ?? "",
-      textConversionVersion: TTS_TEXT_CONVERTER_VERSION,
-    };
-
-    if (this.deps.cache) {
-      try {
-        const hit = await this.deps.cache.get(keyInput);
-        if (this.pendingRequest?.ticket !== ticket) {
-          return toErrorResult("tts_cancelled", "语音合成已取消", undefined, generation);
-        }
-        if (hit) {
-          this.pendingRequest = null;
-          this.preemptPreviousSeat(ownerId);
-          const playbackId = this.createPlaybackId();
-          const abort = new AbortController();
-          const seat: ActiveSeat = { ownerId, playbackId, generation, abort, protectedDigest: hit.digest };
-          this.activeSeat = seat;
-          this.deps.cache.protect(hit.digest);
-          logger.info(LogTag.Runtime, "tts.cache.hit", {
-            playbackId,
-            engine: settings.engine,
-            format: hit.format,
-            bytes: hit.audio.byteLength,
-          });
-          return {
-            ok: true,
-            playbackId,
-            generation,
-            format: hit.format,
-            mimeType: hit.mimeType,
-            audioBytes: new Uint8Array(hit.audio),
-          };
-        }
-      } catch (error) {
-        if (this.pendingRequest?.ticket !== ticket) {
-          return toErrorResult("tts_cancelled", "语音合成已取消", undefined, generation);
-        }
-        logger.warn(LogTag.Runtime, "tts.cache.read_failed", {
-          engine: settings.engine,
-          error: error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.name) : "unknown",
-        });
-      }
     }
 
     if (this.pendingRequest?.ticket !== ticket) {
@@ -485,19 +432,171 @@ export class ChatTtsService {
     }
     this.pendingRequest = null;
 
-    return this.synthesizeForSeat(
-      ownerId,
-      generation,
-      {
-        engineId: settings.engine,
-        text: speechText,
-        voiceId: engineConfig.voiceId,
+    this.preemptPreviousSeat(ownerId);
+    const playbackId = this.createPlaybackId();
+    const abort = new AbortController();
+    const seat: ActiveSeat = { ownerId, playbackId, generation, abort, protectedDigests: [] };
+    this.activeSeat = seat;
+
+    const engineId = settings.engine;
+    const engineConfig = settings[engineId];
+    const region: TtsMinimaxRegion | undefined = engineId === "minimax" ? settings.minimax.region : undefined;
+    const engine = this.deps.getEngine(engineId);
+
+    let firstSegment: { format: TtsAudioFormat; mimeType: string; audioBytes: Uint8Array } | null = null;
+
+    for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
+      if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+        return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+      }
+
+      const segmentText = segments[segmentIndex]!;
+      const keyInput: TtsCacheKeyInput = {
+        sessionId,
+        messageId,
+        text: segmentText,
+        engineId,
         model: engineConfig.model,
+        voiceId: engineConfig.voiceId,
         format: engineConfig.format,
-        region,
-      },
-      keyInput,
-    );
+        region: region ?? "",
+        textConversionVersion: TTS_TEXT_CONVERTER_VERSION,
+      };
+
+      if (this.deps.cache) {
+        try {
+          const hit = await this.deps.cache.get(keyInput);
+          if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+            return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+          }
+          if (hit) {
+            this.deps.cache.protect(hit.digest);
+            seat.protectedDigests.push(hit.digest);
+            logger.info(LogTag.Runtime, "tts.cache.hit", {
+              playbackId,
+              engine: engineId,
+              format: hit.format,
+              bytes: hit.audio.byteLength,
+            });
+            const audioBytes = new Uint8Array(hit.audio);
+            if (!firstSegment) {
+              firstSegment = { format: hit.format, mimeType: hit.mimeType, audioBytes };
+            }
+            this.deps.notifyEvent?.(ownerId, {
+              type: "segment",
+              playbackId,
+              runId: playbackId,
+              sessionId,
+              messageId,
+              generation,
+              segmentIndex,
+              format: hit.format,
+              mimeType: hit.mimeType,
+              audioBytes,
+            });
+            continue;
+          }
+        } catch (error) {
+          if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+            return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+          }
+          logger.warn(LogTag.Runtime, "tts.cache.read_failed", {
+            engine: engineId,
+            error: error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.name) : "unknown",
+          });
+        }
+      }
+
+      const startedAt = Date.now();
+      try {
+        const result = await engine.synthesize({
+          text: segmentText,
+          voiceId: engineConfig.voiceId,
+          model: engineConfig.model,
+          format: engineConfig.format,
+          ...(region ? { region } : {}),
+          signal: abort.signal,
+        });
+
+        if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+          return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+        }
+
+        if (this.deps.cache) {
+          try {
+            const putResult = await this.deps.cache.put(keyInput, result.audio, result.mimeType);
+            if (putResult.published && !abort.signal.aborted && this.activeSeat?.playbackId === playbackId) {
+              this.deps.cache.protect(putResult.digest);
+              seat.protectedDigests.push(putResult.digest);
+            }
+          } catch (cacheError) {
+            logger.warn(LogTag.Runtime, "tts.cache.write_failed", {
+              playbackId,
+              engine: engine.id,
+              error: cacheError instanceof Error ? ((cacheError as NodeJS.ErrnoException).code ?? cacheError.name) : "unknown",
+            });
+          }
+          if (abort.signal.aborted || this.activeSeat?.playbackId !== playbackId) {
+            return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+          }
+        }
+
+        logger.info(LogTag.Runtime, "tts.synthesize.ok", {
+          playbackId,
+          engine: engine.id,
+          format: result.format,
+          bytes: result.audio.byteLength,
+          durationMs: Date.now() - startedAt,
+        });
+
+        const audioBytes = new Uint8Array(result.audio);
+        if (!firstSegment) {
+          firstSegment = { format: result.format, mimeType: result.mimeType, audioBytes };
+        }
+        this.deps.notifyEvent?.(ownerId, {
+          type: "segment",
+          playbackId,
+          runId: playbackId,
+          sessionId,
+          messageId,
+          generation,
+          segmentIndex,
+          format: result.format,
+          mimeType: result.mimeType,
+          audioBytes,
+        });
+      } catch (error) {
+        if (this.activeSeat?.playbackId === playbackId) {
+          this.releaseSeatProtection(this.activeSeat);
+          this.activeSeat = null;
+        }
+
+        if (abort.signal.aborted) {
+          return toErrorResult("tts_cancelled", "语音合成已取消", playbackId, generation);
+        }
+
+        const code: TtsErrorCode = error instanceof TtsEngineError ? error.code : "tts_engine_error";
+        const messageText = error instanceof TtsEngineError ? error.message : "语音合成失败，请稍后重试";
+
+        logger.warn(LogTag.Runtime, "tts.synthesize.failed", {
+          playbackId,
+          engine: engine.id,
+          code,
+          durationMs: Date.now() - startedAt,
+        });
+
+        return toErrorResult(code, messageText, playbackId, generation);
+      }
+    }
+
+    return {
+      ok: true,
+      playbackId,
+      generation,
+      format: firstSegment!.format,
+      mimeType: firstSegment!.mimeType,
+      audioBytes: firstSegment!.audioBytes,
+    };
   }
 
   async preview(ownerId: number, request: unknown): Promise<TtsSynthesizeResponse> {
@@ -581,14 +680,18 @@ export class ChatTtsService {
   }
 
   private releaseSeatProtection(seat: ActiveSeat | null): void {
-    if (seat?.protectedDigest && this.deps.cache) {
+    if (!seat || !this.deps.cache || seat.protectedDigests.length === 0) {
+      if (seat) seat.protectedDigests.length = 0;
+      return;
+    }
+    for (const digest of seat.protectedDigests) {
       try {
-        this.deps.cache.unprotect(seat.protectedDigest);
+        this.deps.cache.unprotect(digest);
       } catch {
         // Ignore unprotect errors during teardown/preemption
       }
-      seat.protectedDigest = undefined;
     }
+    seat.protectedDigests.length = 0;
   }
 
   private preemptPreviousSeat(nextOwnerId: number): void {
@@ -623,7 +726,7 @@ export class ChatTtsService {
 
     const playbackId = this.createPlaybackId();
     const abort = new AbortController();
-    const seat: ActiveSeat = { ownerId, playbackId, generation, abort };
+    const seat: ActiveSeat = { ownerId, playbackId, generation, abort, protectedDigests: [] };
     this.activeSeat = seat;
 
     const engine = this.deps.getEngine(params.engineId);
@@ -647,7 +750,7 @@ export class ChatTtsService {
         try {
           const putResult = await this.deps.cache.put(cacheKeyInput, result.audio, result.mimeType);
           if (putResult.published && !abort.signal.aborted && this.activeSeat?.playbackId === playbackId) {
-            this.activeSeat.protectedDigest = putResult.digest;
+            this.activeSeat.protectedDigests.push(putResult.digest);
             this.deps.cache.protect(putResult.digest);
           }
         } catch (cacheError) {
