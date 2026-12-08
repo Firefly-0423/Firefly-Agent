@@ -85,6 +85,32 @@ describe("TtsSegmenter", () => {
     ]);
   });
 
+  it("never speaks an HTML comment, even one with sentence punctuation or one left unclosed", () => {
+    const md = "<!-- internal secret. must not speak. -->\n正常的可见正文。";
+    for (const chunk of [1, 3, md.length]) {
+      const out = streamWithChunkSize(md, chunk);
+      expect(out, `chunk ${chunk}`).toEqual(["正常的可见正文。"]);
+    }
+    const unclosed = segmentMarkdownForSpeech("先说一句可见的话。<!-- hidden note. still hidden");
+    expect(unclosed).toEqual(["先说一句可见的话。"]);
+    expect(unclosed.join("")).not.toContain("hidden");
+  });
+
+  it("reads a table the same whether it arrives whole or one character at a time", () => {
+    const table = [
+      "| Name | Description |",
+      "|---|---|",
+      "| Item | Hello world. This is a test. |",
+      "",
+      "表格之后的一句话。",
+    ].join("\n");
+    const whole = segmentMarkdownForSpeech(table);
+    expect(whole[0]).toBe("表格内容：Name为Item，Description为Hello world. This is a test.。");
+    for (const chunk of [1, 2, 5]) {
+      expect(streamWithChunkSize(table, chunk), `chunk ${chunk}`).toEqual(whole);
+    }
+  });
+
   it("supports paragraph and whole-message granularities", () => {
     const md = "第一段第一句。第一段第二句。\n\n第二段在这里。\n\n第三段";
     expect(streamWithChunkSize(md, 4, "paragraph")).toEqual([

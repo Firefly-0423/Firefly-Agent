@@ -141,6 +141,9 @@ export function convertMarkdownBlockForSpeech(markdown: string): string {
   if (!markdown) return "";
   let text = markdown.replace(/\r\n?/g, "\n");
 
+  // HTML comments are never spoken, including one the stream has not closed yet.
+  text = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+
   // Replace fenced code blocks with a short spoken prompt
   text = text.replace(/^[ \t]{0,3}(```+|~~~+)[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "\n代码片段请查看屏幕。\n");
   // Handle single-line fenced code blocks like ```code```
@@ -266,6 +269,11 @@ function findStableSplitIndex(
         i = lineEnd + 1;
         continue;
       } else if (inTable) {
+        // The next row may still be arriving: a partial line that could become a table row
+        // keeps the table open, so the result never depends on where a delta ended.
+        if (lineEnd === -1 && !isFinal && (line.trim() === "" || line.trimStart().startsWith("|"))) {
+          return -1;
+        }
         inTable = false;
         const candidateEnd = i;
         const converted = convertMarkdownBlockForSpeech(raw.slice(0, candidateEnd));
@@ -277,6 +285,14 @@ function findStableSplitIndex(
 
     if (inFence) {
       i += 1;
+      continue;
+    }
+
+    // Never split inside an HTML comment; wait for it to close.
+    if (!inMath && !inInlineCode && raw.startsWith("<!--", i)) {
+      const close = raw.indexOf("-->", i + 4);
+      if (close === -1) return isFinal ? len : -1;
+      i = close + 3;
       continue;
     }
 
