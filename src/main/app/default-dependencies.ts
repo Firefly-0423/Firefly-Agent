@@ -730,8 +730,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         getApiKey: () => loadTtsSettings().minimax.apiKey,
       }),
     };
-    const ttsAudioCache = openTtsAudioCache({ cacheRoot: getStorageContext().cacheRoot }, (error) => {
-      logger.warn(LogTag.Runtime, "tts.cache.unavailable", { error: error instanceof Error ? error.message : String(error) });
+    const ttsAudioCache = openTtsAudioCache({ cacheRoot: getStorageContext().cacheRoot }, (reason) => {
+      logger.warn(LogTag.Runtime, "tts.cache.unavailable", { reason });
     });
     const service = new ChatTtsService({
       getSettings: loadTtsSettings,

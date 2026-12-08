@@ -628,12 +628,19 @@ export class TtsAudioCache {
  */
 export function openTtsAudioCache(
   options: TtsAudioCacheOptions,
-  onUnavailable: (error: unknown) => void,
+  onUnavailable: (reason: string) => void,
 ): TtsAudioCache | undefined {
   try {
     return new TtsAudioCache(options);
   } catch (error) {
-    onUnavailable(error);
+    onUnavailable(ttsCacheUnavailableReason(error));
     return undefined;
   }
+}
+
+/** Only a stable code goes to the log: file-system messages carry the profile's absolute path. */
+function ttsCacheUnavailableReason(error: unknown): string {
+  if (error instanceof Error && /^TTS_CACHE_[A-Z_]+$/.test(error.message)) return error.message;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : "unknown";
 }

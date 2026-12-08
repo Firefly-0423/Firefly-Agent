@@ -499,8 +499,25 @@ describe("openTtsAudioCache", () => {
       const onUnavailable = vi.fn();
       expect(openTtsAudioCache({ cacheRoot: fileAsRoot }, onUnavailable)).toBeUndefined();
       expect(onUnavailable).toHaveBeenCalledTimes(1);
-      expect((onUnavailable.mock.calls[0]![0] as Error).message).toBe("TTS_CACHE_SYMLINK_REJECTED");
+      expect(onUnavailable).toHaveBeenCalledWith("TTS_CACHE_SYMLINK_REJECTED");
       expect(fs.readFileSync(fileAsRoot, "utf8")).toBe("not a directory");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a file-system failure by its code only, never the message that carries the profile path", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-tts-cache-open-"));
+    try {
+      const blocker = path.join(base, "blocker");
+      fs.writeFileSync(blocker, "not a directory");
+      const onUnavailable = vi.fn();
+      expect(openTtsAudioCache({ cacheRoot: path.join(blocker, "cache") }, onUnavailable)).toBeUndefined();
+      expect(onUnavailable).toHaveBeenCalledTimes(1);
+      const reason = onUnavailable.mock.calls[0]![0] as string;
+      expect(reason).toMatch(/^[A-Z0-9_]+$/);
+      expect(reason).not.toContain(base);
+      expect(reason).not.toContain(path.basename(base));
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
