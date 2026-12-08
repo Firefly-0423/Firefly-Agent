@@ -93,7 +93,7 @@ import * as chatsStore from "../features/sessions/chats-store";
 import { flush as flushTokenUsage } from "../base/storage/token-usage-store";
 import { loadUserProfile } from "../base/storage/settings-store";
 import { getAppIconPath } from "../platform/windows/app-icon";
-import { findActiveConversationForRun, hasActiveConversationRun, isActiveConversationRun, registerAgUiIpc } from "../features/chat/agui-bridge";
+import { findActiveConversationForRun, hasActiveConversationRun, isActiveConversationRun, registerAgUiIpc, type AguiTtsAutoReadHook } from "../features/chat/agui-bridge";
 import { updateLocaleContext } from "../base/identity/locale-context";
 import { initSkills, rescanSkills, shippedSkillIds, skillRegistry } from "../knowledge/skills";
 import { createExternalSkillService } from "../knowledge/skills/external-service";
@@ -393,6 +393,22 @@ function buildBackgroundDeps(
   };
 }
 
+/** Binds the source window's cancellation before an auto-read run takes the playback seat. */
+function withOwnerLifecycle(
+  hook: AguiTtsAutoReadHook,
+  bindOwner: ((ownerId: number) => boolean) | null,
+): AguiTtsAutoReadHook {
+  return {
+    startAutoReadRun: (params) => {
+      bindOwner?.(params.ownerId);
+      return hook.startAutoReadRun(params);
+    },
+    pushAutoReadDelta: (runId, delta) => hook.pushAutoReadDelta(runId, delta),
+    finishAutoReadRun: (runId) => hook.finishAutoReadRun(runId),
+    abortAutoReadRun: (runId) => hook.abortAutoReadRun(runId),
+  };
+}
+
 export function createDefaultApplicationDependencies(): ApplicationDependencies {
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
@@ -689,6 +705,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   };
 
   let chatTtsService: ChatTtsService | null = null;
+  let bindChatTtsOwner: ((ownerId: number) => boolean) | null = null;
   const registerSettingsRelatedIpc = (input: RegisterCoreIpcInput, shell: ShellResult): void => {
     const { ipc, services } = input;
     // 设置变化后联动窗口、托盘、截图热键和主动服务
@@ -765,6 +782,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       cache: ttsAudioCache,
       broadcastChanged: (snapshot) => broadcastToAuxWindows(IPC.SETTINGS_TTS_CHANGED, snapshot),
     });
+    bindChatTtsOwner = (ownerId) => chatTtsIpc.bindOwnerId(ownerId);
     shutdown.register({ id: "chat-tts", phase: "quiesce", dispose: () => chatTtsIpc.dispose() });
     shutdown.register({ id: "tts-settings", phase: "quiesce", dispose: () => ttsSettingsIpc.dispose() });
     registerMemorySettingsIpc({ ipc, getSettingsWindow: () => settingsWindow, host:defaultMemory?.settingsHost ?? null });
@@ -838,7 +856,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       ipc,
       pendingTurnLifecycle,
       desktopMemory ?? undefined,
-      chatTtsService ?? undefined,
+      chatTtsService ? withOwnerLifecycle(chatTtsService, bindChatTtsOwner) : undefined,
     );
 
     // 应用更新：安装走受控退出；autoUpdater 的兜底路径汇入同一个协调器
