@@ -394,4 +394,121 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     expect(controller.getSnapshot()).toMatchObject({ activeMessageId: "m-history", state: "playing" });
     controller.dispose();
   });
+
+  it("plays segmented manual replay in order while preserving activeMessageId and pause/stop controls", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    const stop = vi.fn(async () => ({ ok: true }));
+    let resolvePlay!: (value: unknown) => void;
+    let receivedGen = 0;
+    const play = vi.fn(({ generation }: { generation: number }) => {
+      receivedGen = generation;
+      return new Promise((resolve) => {
+        resolvePlay = (val) => resolve({ ...(val as Record<string, unknown>), generation });
+      });
+    });
+    const api: ChatTtsApi = {
+      play: play as unknown as ChatTtsApi["play"],
+      stop,
+      onEvent: (cb) => {
+        emitEvent = cb;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(AssistantTtsControls, { conversationId: "sess-1", messageId: "m-1", controller }));
+    });
+
+    let playPromise!: Promise<void>;
+    await act(async () => {
+      playPromise = controller.play("sess-1", "m-1");
+    });
+
+    // Manual segments arrive before api.play resolves
+    await act(async () => {
+      emitEvent!({
+        type: "segment",
+        playbackId: "pb-manual-seg",
+        runId: "pb-manual-seg",
+        sessionId: "sess-1",
+        messageId: "m-1",
+        generation: receivedGen,
+        segmentIndex: 0,
+        format: "mp3",
+        mimeType: "audio/mpeg",
+        audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x01]),
+      });
+      emitEvent!({
+        type: "segment",
+        playbackId: "pb-manual-seg",
+        runId: "pb-manual-seg",
+        sessionId: "sess-1",
+        messageId: "m-1",
+        generation: receivedGen,
+        segmentIndex: 1,
+        format: "mp3",
+        mimeType: "audio/mpeg",
+        audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x02]),
+      });
+    });
+
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+    expect(controller.getSnapshot()).toEqual({
+      activeMessageId: "m-1",
+      autoReading: false,
+      state: "playing",
+      errorMessage: null,
+    });
+    expect(container.querySelector('button[aria-label="暂停朗读"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="停止朗读"]')).not.toBeNull();
+
+    // Resolving api.play must NOT re-play segment 0
+    await act(async () => {
+      resolvePlay({
+        ok: true,
+        playbackId: "pb-manual-seg",
+        format: "mp3",
+        mimeType: "audio/mpeg",
+        audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x01]),
+      });
+      await playPromise;
+    });
+    expect(audioInstances).toHaveLength(1);
+    expect(controller.getSnapshot().activeMessageId).toBe("m-1");
+
+    // Pause and resume during segment 0
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="暂停朗读"]')!.click();
+    });
+    expect(controller.getSnapshot().state).toBe("paused");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="继续朗读"]')!.click();
+    });
+    expect(controller.getSnapshot().state).toBe("playing");
+
+    // Segment 0 ends -> segment 1 starts
+    await act(async () => {
+      audioInstances[0]!.triggerEnded();
+    });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(2));
+    expect(controller.getSnapshot()).toMatchObject({ activeMessageId: "m-1", autoReading: false, state: "playing" });
+
+    // Segment 1 ends -> resets to idle
+    await act(async () => {
+      audioInstances[1]!.triggerEnded();
+    });
+    expect(controller.getSnapshot()).toEqual({
+      activeMessageId: null,
+      autoReading: false,
+      state: "idle",
+      errorMessage: null,
+    });
+    controller.dispose();
+  });
 });

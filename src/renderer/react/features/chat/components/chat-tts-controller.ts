@@ -16,6 +16,8 @@ export class ChatTtsController {
   private activeMessageId: string | null = null;
   private activePlaybackId: string | undefined;
   private activeAutoRunId: string | null = null;
+  private manualPlaybackPending = false;
+  private manualSegmentsReceived = false;
   private currentSessionId: string | null = null;
   private readonly cancelledRunIds = new Set<string>();
   private queuedSegments: Array<{
@@ -95,6 +97,24 @@ export class ChatTtsController {
         if (this.cancelledRunIds.has(event.runId)) {
           return;
         }
+        const isManualSegment =
+          event.messageId !== undefined &&
+          event.messageId === this.activeMessageId &&
+          (event.generation === undefined || event.generation === this.generation);
+        if (isManualSegment) {
+          this.manualSegmentsReceived = true;
+          this.activePlaybackId = event.playbackId;
+          this.queuedSegments.push({
+            runId: event.runId,
+            playbackId: event.playbackId,
+            mimeType: event.mimeType,
+            audioBytes: event.audioBytes,
+          });
+          if (this.state !== "playing" && this.state !== "paused") {
+            void this.playNextQueuedSegment();
+          }
+          return;
+        }
         if (this.activeAutoRunId && this.activeAutoRunId !== event.runId) {
           this.cancelledRunIds.add(this.activeAutoRunId);
           this.queuedSegments = [];
@@ -110,6 +130,8 @@ export class ChatTtsController {
           // Once the manual audio is playing, Main has the seat, so a segment now comes from a
           // run that started afterwards and supersedes the manual playback.
           this.activeMessageId = null;
+          this.manualPlaybackPending = false;
+          this.manualSegmentsReceived = false;
           this.replacePlayer();
         }
 
@@ -144,6 +166,13 @@ export class ChatTtsController {
         this.state = "idle";
         this.errorMessage = null;
         this.emit();
+      } else if (this.activeMessageId) {
+        if (this.manualPlaybackPending) {
+          this.state = "synthesizing";
+          this.emit();
+        } else {
+          this.resetLocally();
+        }
       }
       return;
     }
@@ -154,7 +183,9 @@ export class ChatTtsController {
     }
 
     const expectedGeneration = this.generation;
-    this.activeAutoRunId = next.runId;
+    if (!this.activeMessageId) {
+      this.activeAutoRunId = next.runId;
+    }
     this.activePlaybackId = next.playbackId;
     this.state = "playing";
     this.errorMessage = null;
@@ -170,6 +201,7 @@ export class ChatTtsController {
         this.queuedSegments = [];
         this.activeAutoRunId = null;
         this.activePlaybackId = undefined;
+        this.manualPlaybackPending = false;
         this.state = "error";
         this.errorMessage = "音频播放失败";
         this.emit();
@@ -179,6 +211,7 @@ export class ChatTtsController {
       this.queuedSegments = [];
       this.activeAutoRunId = null;
       this.activePlaybackId = undefined;
+      this.manualPlaybackPending = false;
       this.state = "error";
       this.errorMessage = "音频播放失败";
       this.emit();
@@ -204,6 +237,8 @@ export class ChatTtsController {
     this.queuedSegments = [];
     this.activePlaybackId = undefined;
     this.activeMessageId = null;
+    this.manualPlaybackPending = false;
+    this.manualSegmentsReceived = false;
     this.state = "idle";
     this.errorMessage = null;
     this.player.stop();
@@ -224,6 +259,8 @@ export class ChatTtsController {
     this.queuedSegments = [];
     this.activePlaybackId = undefined;
     this.activeMessageId = messageId;
+    this.manualPlaybackPending = true;
+    this.manualSegmentsReceived = false;
     this.state = "synthesizing";
     this.errorMessage = null;
     this.player.stop();
@@ -238,14 +275,25 @@ export class ChatTtsController {
       if (nextGeneration !== this.generation || this.activeMessageId !== messageId) {
         return;
       }
+      this.manualPlaybackPending = false;
       if (!result.ok) {
         if (result.code === "tts_cancelled") {
           this.resetLocally();
           return;
         }
+        this.queuedSegments = [];
+        this.player.stop();
+        this.activePlaybackId = undefined;
         this.state = "error";
         this.errorMessage = result.message;
         this.emit();
+        return;
+      }
+
+      if (this.manualSegmentsReceived) {
+        if (this.state === "synthesizing" && this.queuedSegments.length === 0) {
+          this.resetLocally();
+        }
         return;
       }
 
