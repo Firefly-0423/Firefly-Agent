@@ -277,12 +277,14 @@ describe("workspace navigation layout", () => {
     act(() => button(t("ui.userMenu")).click());
     expect(props.onOpenSettings).toHaveBeenCalledOnce();
   });
-  it("removes the duplicate Firefly portrait from the top bar while keeping the model connection status visible", () => {
-    render({ collapsed: true });
-    expect(host.querySelector(".ff-page-titlebar img.ff-page-role-avatar")).toBeNull();
-    const status = host.querySelector<HTMLButtonElement>(".ff-page-titlebar .ff-model-connection")!;
-    expect(status).toBeTruthy();
-    expect(host.querySelector(".ff-page-sidebar")?.contains(status)).toBe(false);
+  it.each([true, false])("shows Firefly's portrait with the model connection dot at the top left (collapsed: %s)", (collapsed) => {
+    render({ collapsed });
+    const role = host.querySelector<HTMLElement>(".ff-page-toggle .ff-page-role")!;
+    expect(role).toBeTruthy();
+    expect(role.querySelector("img.ff-page-role-avatar")?.getAttribute("alt")).toBe("Firefly");
+    expect(role.querySelector(".ff-model-connection")).toBeTruthy();
+    expect(host.querySelector(".ff-page-windows .ff-model-connection")).toBeNull();
+    expect(host.querySelectorAll(".ff-page-titlebar .ff-model-connection")).toHaveLength(1);
   });
   it("refreshes the local portrait and nickname through the existing profile events", async () => {
     let changedAvatar: (() => void) | undefined;

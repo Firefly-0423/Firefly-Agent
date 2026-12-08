@@ -678,9 +678,13 @@ body {
   50% { transform: translateY(-8px); }
 }
 
-/* Model connection status indicator in the title bar. */
-.ff-page-role { position: relative; display: grid; place-items: center; width: 28px; height: 28px; app-region: no-drag; }
+/* Firefly's portrait beside the sidebar toggle, with the model connection dot on its corner. */
+.ff-page-role { position: relative; flex: none; width: 28px; height: 28px; app-region: no-drag; }
+.ff-page-role-avatar { display: block; width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
 .ff-model-connection {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
   display: grid;
   place-items: center;
   width: 24px;
