@@ -356,6 +356,16 @@ function findStableSplitIndex(
       continue;
     }
 
+    // A bare URL is removed whole by the converter (https?://\S+): skip to its end so
+    // punctuation inside it (e.g. a "；" in a query) never splits it and leaks the rest.
+    if (raw.startsWith("http://", i) || raw.startsWith("https://", i)) {
+      let end = i;
+      while (end < len && !/\s/.test(raw[end]!)) end += 1;
+      if (end >= len && !isFinal) return -1;
+      i = end;
+      continue;
+    }
+
     // Handle markdown links/images [label](url) or ![alt](url)
     if (raw[i] === "[" || (raw[i] === "!" && raw[i + 1] === "[")) {
       const bracketStart = raw[i] === "!" ? i + 1 : i;

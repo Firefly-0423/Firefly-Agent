@@ -160,6 +160,19 @@ describe("TtsSegmenter", () => {
     expect([...seg.push("第一段。\r"), ...seg.push("\r"), ...seg.push("\n第二段。\r"), ...seg.finish()]).toEqual(["第一段。", "第二段。"]);
   });
 
+  it("never splits inside a bare URL, so its query text is never spoken, whatever the delta boundaries", () => {
+    const md = "详细信息请查看 https://example.com/path?q=hello；token=SECRET 然后继续。下一句。";
+    const whole = segmentMarkdownForSpeech(md);
+    expect(whole).toEqual(["详细信息请查看 然后继续。", "下一句。"]);
+    for (const chunk of [1, 3, 7, md.length]) {
+      const out = streamWithChunkSize(md, chunk);
+      expect(out, `chunk ${chunk}`).toEqual(whole);
+      expect(out.join(""), `chunk ${chunk}`).not.toMatch(/SECRET|token|example|https?:/);
+    }
+    // A URL still arriving at the end of the stream is held, then dropped when the stream finishes.
+    expect(streamWithChunkSize("先看这里。https://example.com/a。b", 2)).toEqual(["先看这里。"]);
+  });
+
   it("supports paragraph and whole-message granularities", () => {
     const md = "第一段第一句。第一段第二句。\n\n第二段在这里。\n\n第三段";
     expect(streamWithChunkSize(md, 4, "paragraph")).toEqual([
