@@ -2,7 +2,7 @@ import type { ApiTransport } from "../../../shared/api-endpoint";
 import type { ChatAppearanceSettings } from "../../../shared/chat-appearance";
 import type { ExternalSkillsApi } from "../../../shared/external-skills";
 import type { InputModality, InputModalityResolution, InputModalitySource } from "../../../shared/input-modalities";
-import type { MemoryPolicyPanelApi, ShadowPanelApi } from "../../../shared/memory-panel-contracts";
+import type { MemoryPolicyPanelApi } from "../../../shared/memory-panel-contracts";
 import type { ProactiveChatMode, ProactiveDeliveryTarget } from "../../../shared/preferences";
 import type { QqListenAuthRequirement } from "../../../shared/qq-listen";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../shared/reasoning";
@@ -145,7 +145,7 @@ export type MemoryPanelPayload = {
   }>;
 };
 
-export type MemoryPanelApi = MemoryPolicyPanelApi & Partial<ShadowPanelApi> & {
+export type MemoryPanelApi = MemoryPolicyPanelApi & {
   deleteImportedDoc: (importId: string, fileName?: string) => Promise<{ ok: boolean; deleted: number }>;
   getData: () => Promise<MemoryPanelPayload>;
 };

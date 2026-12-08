@@ -135,10 +135,6 @@ export const IPC = {
   MEMORY_PANEL_DELETE_IMPORTED_DOC: "memory-panel:delete-imported-doc",
   MEMORY_PANEL_GET_DATA: "memory-panel:get-data",
   MEMORY_PANEL_GET_STATE: "memory-panel:get-state",
-  MEMORY_SHADOW_CLEAR: "memory-shadow:clear",
-  MEMORY_SHADOW_CONFIGURE: "memory-shadow:configure",
-  MEMORY_SHADOW_EXPORT: "memory-shadow:export",
-  MEMORY_SHADOW_STATE: "memory-shadow:state",
   // ---- MODEL ----
   MODEL_CONFIG_CHANGED: "model-config:changed",
   MODEL_CONFIG_GET: "model-config:get",

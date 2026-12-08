@@ -5,7 +5,6 @@ import { appearanceForm } from "../appearance/dom";
 import { loadChannelsPanel } from "../channels/panel";
 import { generalForm } from "../general/dom";
 import { showMemoryView } from "../memory/entries-panel";
-import { refreshShadowPanel } from "../memory/panel";
 import { disposeMusicPanel, loadMusicPanel } from "../music/qqmusic-panel";
 import { loadSchedulerPanel } from "../scheduler/panel";
 import { bindSettingsNavigation, resolveSettingsSection, updateSettingsNavigation } from "./navigation";
@@ -89,7 +88,6 @@ export function createSectionRouter(): SectionRouter {
     ];
     forms.forEach(([key, form]) => show(key, form));
     showId("memory", "memory-panel");
-    if (section === "memory") void refreshShadowPanel();
     showId("user", "user-panel");
     showId("tasks", "tasks-panel");
     if (section === "tasks") void loadSchedulerPanel();

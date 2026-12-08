@@ -273,10 +273,6 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "memoryPanel.auditSource", op: "invoke", channel: IPC.MEMORY_PANEL_AUDIT_SOURCE, callArgs: ["fact-1"], expectedArgs: ["fact-1"] },
   { path: "memoryPanel.getData", op: "invoke", channel: IPC.MEMORY_PANEL_GET_DATA, callArgs: [], expectedArgs: [] },
   { path: "memoryPanel.deleteImportedDoc", op: "invoke", channel: IPC.MEMORY_PANEL_DELETE_IMPORTED_DOC, callArgs: ["imp-1", "notes.md"], expectedArgs: [{ importId: "imp-1", fileName: "notes.md" }] },
-  { path: "memoryPanel.shadowState", op: "invoke", channel: IPC.MEMORY_SHADOW_STATE, callArgs: [], expectedArgs: [] },
-  { path: "memoryPanel.shadowConfigure", op: "invoke", channel: IPC.MEMORY_SHADOW_CONFIGURE, callArgs: [{ enabled: true, dailyCap: 5, expectedRevision: 2 }], expectedArgs: [{ enabled: true, dailyCap: 5, expectedRevision: 2 }] },
-  { path: "memoryPanel.shadowExport", op: "invoke", channel: IPC.MEMORY_SHADOW_EXPORT, callArgs: [], expectedArgs: [] },
-  { path: "memoryPanel.shadowClear", op: "invoke", channel: IPC.MEMORY_SHADOW_CLEAR, callArgs: [], expectedArgs: [] },
   { path: "memoryAutomation.state", op: "invoke", channel: IPC.MEMORY_AUTOMATION_STATE, callArgs: [], expectedArgs: [] },
   { path: "memoryAutomation.configure", op: "invoke", channel: IPC.MEMORY_AUTOMATION_CONFIGURE, callArgs: [{ enabled: true }], expectedArgs: [{ enabled: true }] },
 
@@ -376,10 +372,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(237);
+    expect(mapped).toHaveLength(233);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(280);
+    expect(allExposedFunctions).toHaveLength(276);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),
