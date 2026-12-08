@@ -361,6 +361,45 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     controller.dispose();
   });
 
+  it("a new auto-read run taking over a playing manual replay drops the replay's queued segments", async () => {
+    let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
+    let receivedGen = 0;
+    const play = vi.fn(({ generation }: { generation: number }) => {
+      receivedGen = generation;
+      return new Promise(() => {});
+    });
+    const api: ChatTtsApi = { play: play as unknown as ChatTtsApi["play"], stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    await act(async () => { void controller.play("sess-1", "m-1"); });
+    const manual = (segmentIndex: number): TtsPlaybackEvent => ({ type: "segment", playbackId: "pb-manual", runId: "pb-manual",
+      sessionId: "sess-1", messageId: "m-1", generation: receivedGen, segmentIndex, format: "mp3", mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x10 + segmentIndex]) });
+    await act(async () => {
+      emitEvent!(manual(0));
+      emitEvent!(manual(1));
+      emitEvent!(manual(2));
+    });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+
+    const autoBytes = new Uint8Array([0x49, 0x44, 0x33, 0x20]);
+    await act(async () => {
+      emitEvent!({ type: "segment", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1", segmentIndex: 0,
+        format: "mp3", mimeType: "audio/mpeg", audioBytes: autoBytes });
+    });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(2));
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: true, state: "playing", errorMessage: null });
+
+    // The auto segment ends: nothing from the superseded replay plays after it.
+    await act(async () => { audioInstances[1]!.triggerEnded(); });
+    expect(audioInstances).toHaveLength(2);
+    expect(controller.getSnapshot().state).toBe("idle");
+    controller.dispose();
+  });
+
   it("stopping between two auto-read segments also drops the run's next segment when it arrives late", async () => {
     let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
     const api: ChatTtsApi = { play: vi.fn(), stop: vi.fn(async () => ({ ok: true })), onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };

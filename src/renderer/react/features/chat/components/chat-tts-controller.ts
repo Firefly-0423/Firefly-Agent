@@ -138,6 +138,10 @@ export class ChatTtsController {
         if (this.activeMessageId !== null) {
           // Once the manual audio is playing, Main has the seat, so a segment now comes from a
           // run that started afterwards and supersedes the manual playback.
+          // Its queued segments and any still in flight are superseded too.
+          if (this.activePlaybackId) this.cancelledRunIds.add(this.activePlaybackId);
+          for (const queued of this.queuedSegments) this.cancelledRunIds.add(queued.runId);
+          this.queuedSegments = [];
           this.activeMessageId = null;
           this.manualPlaybackPending = false;
           this.manualSegmentsReceived = false;
