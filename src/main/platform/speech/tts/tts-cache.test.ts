@@ -420,6 +420,55 @@ describe("TtsAudioCache", () => {
     expect(cache.getStats()).toEqual({ totalBytes: audioB.byteLength, entryCount: 1 });
   });
 
+  it("does not evict an existing key while that key is being published", async () => {
+    const cache = new TtsAudioCache({ cacheRoot, maxBytes: 100 });
+    const inputA = baseInput({ text: "overwrite-during-eviction" });
+    const inputB = baseInput({ text: "concurrent-eviction" });
+    const oldAudioA = makeMp3Buffer(100, 0x41);
+    const newAudioA = makeMp3Buffer(100, 0x42);
+    const audioB = makeMp3Buffer(100, 0x43);
+    await cache.put(inputA, oldAudioA, "audio/mpeg");
+
+    const digestA = cache.computeKey(inputA);
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let releaseMeta!: () => void;
+    const metaHeld = new Promise<void>((resolve) => { releaseMeta = resolve; });
+    let held = false;
+    const rename = vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+      if (!held && String(to).endsWith(".meta.json")) {
+        held = true;
+        await metaHeld;
+      }
+      return realRename(from, to);
+    });
+
+    try {
+      const overwriteA = cache.put(inputA, newAudioA, "audio/mpeg");
+      await vi.waitFor(() => expect(held).toBe(true));
+
+      const writeB = await cache.put(inputB, audioB, "audio/mpeg");
+      expect(writeB.published).toBe(true);
+      const readA = cache.get(inputA);
+      expect((await cache.get(inputB))?.audio.equals(audioB)).toBe(true);
+      expect(cache.getStats()).toEqual({ totalBytes: 200, entryCount: 2 });
+
+      releaseMeta();
+      expect(await overwriteA).toMatchObject({ published: true, digest: digestA });
+      expect((await readA)?.audio.equals(newAudioA)).toBe(true);
+    } finally {
+      releaseMeta();
+      rename.mockRestore();
+    }
+
+    expect((await cache.get(inputA))?.audio.equals(newAudioA)).toBe(true);
+    expect(await cache.get(inputB)).toBeNull();
+    expect(cache.getStats()).toEqual({ totalBytes: newAudioA.byteLength, entryCount: 1 });
+    expect(fs.readdirSync(path.join(cacheRoot, "tts")).sort()).toEqual([
+      `${digestA}.audio`,
+      `${digestA}.meta.json`,
+    ]);
+  });
+
   it("a read while an existing entry is being overwritten waits and the new entry still hits afterwards", async () => {
     const cache = new TtsAudioCache({ cacheRoot });
     const input = baseInput({ messageId: "overwrite-vs-read" });

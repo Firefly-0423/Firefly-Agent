@@ -194,6 +194,7 @@ export class TtsAudioCache {
   private readonly canonicalTtsDir: string;
   private readonly entries = new Map<string, IndexedCacheEntry>();
   private readonly protectedDigests = new Map<string, number>();
+  private readonly publishingDigests = new Set<string>();
   private clearGeneration = 0;
   /** Publishing one digest is serialised so two writers can never leave audio from one and metadata from the other. */
   private readonly keyLocks = new Map<string, Promise<unknown>>();
@@ -418,38 +419,43 @@ export class TtsAudioCache {
       await this.writeAndFsyncTempFile(metaTmpPath, Buffer.from(JSON.stringify(meta), "utf8"));
 
       return await this.withKeyLock(digest, async () => {
-      if (options?.beforeRenameHook) {
-        await options.beforeRenameHook();
-      }
+        this.publishingDigests.add(digest);
+        try {
+          if (options?.beforeRenameHook) {
+            await options.beforeRenameHook();
+          }
 
-      if (this.clearGeneration !== startClearGen) {
-        unlinkIfExists(audioTmpPath);
-        unlinkIfExists(metaTmpPath);
-        return { digest, published: false };
-      }
+          if (this.clearGeneration !== startClearGen) {
+            unlinkIfExists(audioTmpPath);
+            unlinkIfExists(metaTmpPath);
+            return { digest, published: false };
+          }
 
-      await fs.promises.rename(audioTmpPath, audioPath);
-      try {
-        await fs.promises.rename(metaTmpPath, metaPath);
-      } catch (err) {
-        // The audio without its sidecar is never accepted; remove it instead of leaking it.
-        this.deleteEntryFiles(digest, audioPath, metaPath);
-        throw err;
-      }
+          await fs.promises.rename(audioTmpPath, audioPath);
+          try {
+            await fs.promises.rename(metaTmpPath, metaPath);
+          } catch (err) {
+            // The audio without its sidecar is never accepted; remove it instead of leaking it.
+            this.deleteEntryFiles(digest, audioPath, metaPath);
+            throw err;
+          }
 
-      if (this.clearGeneration !== startClearGen) {
-        this.deleteEntryFiles(digest, audioPath, metaPath);
-        return { digest, published: false };
-      }
+          if (this.clearGeneration !== startClearGen) {
+            this.deleteEntryFiles(digest, audioPath, metaPath);
+            return { digest, published: false };
+          }
 
-      this.entries.set(digest, {
-        digest,
-        byteLength: audio.byteLength,
-        lastAccessedAt: now,
-      });
+          this.entries.set(digest, {
+            digest,
+            byteLength: audio.byteLength,
+            lastAccessedAt: now,
+          });
 
-      this.evictIfNeeded(digest);
-      return { digest, published: true };
+          this.evictIfNeeded(digest);
+          return { digest, published: true };
+        } finally {
+          this.publishingDigests.delete(digest);
+        }
       });
     } catch (err) {
       unlinkIfExists(audioTmpPath);
@@ -551,7 +557,11 @@ export class TtsAudioCache {
     if (totalBytes <= this.maxBytes) return;
 
     const candidates = Array.from(this.entries.values())
-      .filter((entry) => entry.digest !== protectedNewDigest && !this.protectedDigests.has(entry.digest))
+      .filter((entry) =>
+        entry.digest !== protectedNewDigest &&
+        !this.protectedDigests.has(entry.digest) &&
+        !this.publishingDigests.has(entry.digest),
+      )
       .sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
 
     for (const candidate of candidates) {
