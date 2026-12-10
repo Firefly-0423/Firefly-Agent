@@ -7,6 +7,7 @@ import {copyMemoryKeyBytes,assertMemoryKeyOpenLease,type KeyProtection,type Memo
 import {acquireWriterOwnership} from "./writer-ownership";
 import type {MemoryBackupResult} from "./backups";
 import type {BatchCommand,BatchResult,EntityTable,MemoryRow} from "./repository-types";
+import type {MemoryBatchWorkerCommand,MemoryBatchWorkerResult} from "./memory-batch-worker-contract";
 export interface MemoryWorkerPort {
  postMessage(message:unknown):void;
  on(event:"message"|"error"|"exit",listener:(...args:any[])=>void):unknown;
@@ -14,7 +15,8 @@ export interface MemoryWorkerPort {
 }
 interface OpenOptions {
  storage:StorageContext;keyProtection:KeyProtection;
- workerFactory?:(data:{databasePath:string;key:Uint8Array})=>MemoryWorkerPort;
+ enableBatchJournal?:boolean;
+ workerFactory?:(data:{databasePath:string;key:Uint8Array;enableBatchJournal?:true})=>MemoryWorkerPort;
  writerLeaseFactory?:(dataRoot:string,tempRoot:string)=>Promise<OpenLease>;
 }
 interface Pending {resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}
@@ -42,6 +44,7 @@ export class MemoryClient {
   });
  }
  static async open(input:OpenOptions):Promise<MemoryClient>{
+  if(input.enableBatchJournal===true && (!["test","smoke"].includes(input.storage.profile.kind) || !input.storage.profile.isolationRoot))throw Error("MEMORY_BATCH_JOURNAL_DISABLED");
   const expected=createStorageContext(input.storage.profile);
   for(const name of ["dataRoot","indexRoot","tempRoot"] as const){
    if(canonicalPath(input.storage.memory[name]).toLowerCase()!==canonicalPath(expected.memory[name]).toLowerCase())throw new Error("MEMORY_STORAGE_INVALID");
@@ -55,7 +58,7 @@ export class MemoryClient {
    held();handle=await loadOrCreateMemoryKey({roots:input.storage.memory,protection:input.keyProtection,checkpoint:held});held();
    const bytes=copyMemoryKeyBytes(handle);let worker:MemoryWorkerPort;
    try{
-    worker=(input.workerFactory??(data=>new Worker(path.join(__dirname,"..","database","worker.js"),{workerData:data,execArgv:[]})))({databasePath:path.join(input.storage.memory.dataRoot,"memory.sqlite"),key:bytes});
+     worker=(input.workerFactory??(data=>new Worker(path.join(__dirname,"..","database","worker.js"),{workerData:data,execArgv:[]})))({databasePath:path.join(input.storage.memory.dataRoot,"memory.sqlite"),key:bytes,...(input.enableBatchJournal===true?{enableBatchJournal:true as const}:{})});
    }finally{bytes.fill(0)}
    client=new MemoryClient(worker,writer,handle);client.unsubscribe=unsubscribe;
    await client.ready;held();assertMemoryKeyOpenLease(handle);
@@ -123,6 +126,7 @@ export class MemoryClient {
   });
  }
  jobCommand(command:unknown):Promise<unknown>{return this.request("job",command)}
+ memoryBatchCommand<C extends MemoryBatchWorkerCommand>(command:C):Promise<MemoryBatchWorkerResult<C>>{return this.request("memory-batch-journal",command)}
  policyCommand(command:unknown):Promise<unknown>{return this.request("policy",command)}
  contextCommand(command:unknown):Promise<unknown>{return this.request("context",command)}
  recallCommand(command:unknown):Promise<unknown>{return this.request("recall",command)}

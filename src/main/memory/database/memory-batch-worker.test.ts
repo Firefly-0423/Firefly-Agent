@@ -1,0 +1,179 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
+import { execFileSync } from "node:child_process";
+import { createMemoryBatchCoordinator } from "../policy/memory-batch-coordinator";
+import { build } from "esbuild";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+
+let bundle: string, previousBundle: string;
+const roots: string[] = [], workers = new Set<Worker>();
+beforeAll(async () => {
+  const built = await build({entryPoints:["src/main/memory/database/worker.ts"], bundle:true, write:false, platform:"node", target:"node24", format:"cjs"});
+  bundle = built.outputFiles[0].text;
+  if (process.env.FIREFLY_VERIFY_C1_ROLLBACK !== "1") return;
+  const previous = await build({entryPoints:["src/main/memory/database/worker.ts"],bundle:true,write:false,platform:"node",target:"node24",format:"cjs",plugins:[{name:"previous-dev-worker",setup(builder){
+    builder.onLoad({filter:/[\\/](worker|repository|command-transactions)\.ts$/},args=>{
+      const relative=path.relative(process.cwd(),args.path).split(path.sep).join("/");
+      if(!["src/main/memory/database/worker.ts","src/main/memory/database/repository.ts","src/main/memory/core/command-transactions.ts"].includes(relative))return;
+      return {contents:execFileSync("git",["show","5560e709:"+relative],{encoding:"utf8"}),loader:"ts"};
+    });
+  }}]});
+  previousBundle=previous.outputFiles[0].text;
+});
+afterEach(async () => {
+  await Promise.all([...workers].map(worker => worker.terminate())); workers.clear();
+  for (const root of roots.splice(0)) fs.rmSync(root, {recursive:true, force:true});
+});
+function fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-f1-worker-")); roots.push(root);
+  const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
+  return {
+    async open(enabled = false, workerBundle = bundle) {
+      const worker = new Worker(workerBundle, {eval:true, workerData:{databasePath,key,...(enabled ? {enableBatchJournal:true} : {})}});
+      workers.add(worker);
+      expect((await once(worker,"message"))[0]).toEqual({type:"ready"});
+      let seq = 0;
+      async function send(type: string, body: unknown) {
+        const id = ++seq, reply = once(worker,"message"); worker.postMessage({id,type,body});
+        const [message] = await reply; expect(message.id).toBe(id);
+        if (!message.ok) throw Error(message.error);
+        return message.result;
+      }
+      return {send,cmd:(body: unknown) => send("memory-batch-journal",body), async close(){
+        const done = once(worker,"exit"); await send("close",null); expect(await done).toEqual([0]); workers.delete(worker);
+      }};
+    },
+    inspect() {
+      const db = new DatabaseSync(databasePath,{readOnly:true});
+      try { return {version:db.prepare("PRAGMA user_version").get()!.user_version,
+        objects:db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'memory_batch*' ORDER BY name").all().map(row=>row.name)}; }
+      finally { db.close(); }
+    },
+    databasePath,
+  };
+}
+const owner={scopeKey:"personal",actorKey:"jay"};
+const queue={...owner,sessionId:"native:session",projectKey:null};
+const snapshot={incarnation:"instance-a",throughSeq:12,turns:[0,1,2,3].map(i=>({
+  userTurnId:"turn-"+i,userRevision:1,assistantEntryId:"run-"+i+":assistant:s-response",settlementSeq:i*3+3,
+}))};
+const set=(enabled:boolean,expectedEpoch:number)=>({operation:"setConsent",owner,enabled,expectedEpoch});
+it("ordinary open, read and opt-in preflight leave the existing database untouched; a DTO cannot activate the feature",async()=>{
+  const f=fixture(), off=await f.open();
+  expect(await off.cmd({operation:"getConsent",owner})).toEqual({enabled:false,epoch:0});
+  await expect(off.cmd({operation:"claimSend",queue,id:"synthetic",epoch:1,attempt:"fake"})).rejects.toThrow(/^MEMORY_BATCH_JOURNAL_DISABLED$/);
+  await expect(off.cmd({...set(true,0),enableBatchJournal:true})).rejects.toThrow();
+  await off.close(); const initial=f.inspect(); expect(initial.objects).toEqual([]);
+  const on=await f.open(true);
+  expect(await on.cmd({operation:"recoverable",queue})).toEqual([]);
+  expect(await on.cmd(set(false,0))).toEqual({enabled:false,epoch:0});
+  await expect(on.cmd(set(true,7))).rejects.toThrow(/^MEMORY_BATCH_CONSENT_CONFLICT$/);
+  await on.close(); expect(f.inspect()).toEqual(initial);
+});
+it("commits four proofs once in the real worker, reopens for recovery and rejects stale or revoked work",async()=>{
+  const f=fixture(), old=await f.open();
+  const existing={table:"sources",id:"existing-row",revision:1,payload:{label:"existing private data"}};
+  await old.send("batch",{commandId:"existing-record",scopeKey:owner.scopeKey,records:[existing]});
+  await old.close(); const before=f.inspect();
+  const a=await f.open(true);
+  expect(await a.cmd(set(true,0))).toEqual({enabled:true,epoch:1});
+  expect(await a.cmd({operation:"begin",queue,epoch:1,incarnation:snapshot.incarnation,afterSeq:0})).toBeNull();
+  const cmd={operation:"reconcile",queue,epoch:1,snapshot}, original=await a.cmd(cmd), id=original.batches[0].id;
+  expect(original).toEqual({throughSeq:12,pending:0,batches:[{id,phase:"unsent",turns:snapshot.turns}]});
+  expect(await a.cmd(cmd)).toEqual(original);
+  await a.close(); const installed=f.inspect();
+  expect(installed.version).toBe(before.version); expect(installed.objects).toContain("memory_batches");
+  expect(installed.objects).not.toContain("memory_batch_fact_insert");
+  const b=await f.open(true); expect(await b.cmd({operation:"recoverable",queue})).toEqual([id]);
+  expect(await b.cmd(set(false,1))).toEqual({enabled:false,epoch:2});
+  expect(await b.cmd(set(true,2))).toEqual({enabled:true,epoch:3});
+  await expect(b.cmd(cmd)).rejects.toThrow(/^MEMORY_BATCH_STALE_CURSOR$/);
+  expect(await b.cmd({operation:"recoverable",queue})).toEqual([]);
+  await b.close(); const masked=await f.open();
+  expect(await masked.cmd({operation:"getConsent",owner})).toEqual({enabled:true,epoch:3});
+  expect(await masked.send("rows",{table:"sources",scopeKey:owner.scopeKey})).toEqual([{
+    id:existing.id,revision:1,sourceId:null,parentId:null,state:"recorded",payload:existing.payload,
+  }]);
+  await masked.close();
+});
+
+// The old source is available locally. CI uses shallow checkouts and exercises the current-format tests.
+it.runIf(process.env.FIREFLY_VERIFY_C1_ROLLBACK === "1")("opens and writes the migrated database with the previous dev Worker", async () => {
+  expect(previousBundle).toContain("MEMORY_WORKER_REQUIRED");
+  const f=fixture(), old=await f.open(false,previousBundle);
+  const existing={table:"sources",id:"existing-row",revision:1,payload:{label:"existing private data"}};
+  const write=(worker: Awaited<ReturnType<typeof f.open>>,id: string) => worker.send("batch",{commandId:id,scopeKey:owner.scopeKey,records:[{...existing,id}]});
+  await expect(old.cmd({operation:"getConsent",owner})).rejects.toThrow(/^MEMORY_PROTOCOL_INVALID$/);
+  await write(old,existing.id); await old.close();
+  const before=f.inspect(), upgraded=await f.open();
+  await upgraded.cmd(set(true,0)); await upgraded.cmd(set(false,1)); await upgraded.close();
+  const installed=f.inspect();
+  expect(installed.version).toBe(before.version);
+  expect(installed.objects).toContain("memory_batch_worker_format");
+  const rollback=await f.open(false,previousBundle);
+  expect(await rollback.send("rows",{table:"sources",scopeKey:owner.scopeKey})).toMatchObject([{id:existing.id,payload:existing.payload}]);
+  await write(rollback,"written-by-old-worker"); await rollback.close();
+  expect(f.inspect()).toEqual(installed);
+  const upgradedAgain=await f.open();
+  expect(await upgradedAgain.cmd({operation:"getConsent",owner})).toEqual({enabled:false,epoch:2});
+  expect(await upgradedAgain.send("rows",{table:"sources",scopeKey:owner.scopeKey})).toHaveLength(2);
+  await upgradedAgain.close();
+});
+it("rejects raw text, project queues, additional fields and non-journal operations before migration",async()=>{
+  const f=fixture(), worker=await f.open(true);
+  for(const body of [
+    {...set(true,0),extra:"private"}, {operation:"getConsent",owner:{...owner,sessionId:"other"}},
+    {operation:"begin",queue:{...queue,projectKey:"project-a"},epoch:1,incarnation:"i",afterSeq:0},
+    {operation:"reconcile",queue,epoch:1,snapshot:{...snapshot,turns:[{...snapshot.turns[0],text:"private"}]}},
+    {operation:"claimSend",queue,id:"untrusted",attempt:"bad",sourceText:"private"},
+  ]) await expect(worker.cmd(body)).rejects.toThrow(/^MEMORY_(INPUT_INVALID|BATCH_SCOPE_DENIED)$/);
+  await worker.close(); expect(f.inspect().objects).toEqual([]);
+});
+it("does not adopt or rewrite a pre-existing unversioned experimental journal",async()=>{
+  const f=fixture(), off=await f.open(); await off.close();
+  const db=new DatabaseSync(f.databasePath);
+  try { db.exec("CREATE TABLE memory_batches(legacy_only TEXT); INSERT INTO memory_batches VALUES ('preserve')"); } finally { db.close(); }
+  const original=f.inspect(), on=await f.open(true);
+  await expect(on.cmd(set(true,0))).rejects.toThrow(/^MEMORY_BATCH_SCHEMA_UNSUPPORTED$/);
+  await on.close(); expect(f.inspect()).toEqual(original);
+  const verify=new DatabaseSync(f.databasePath,{readOnly:true}); try { expect(verify.prepare("SELECT legacy_only FROM memory_batches").all()).toEqual([{legacy_only:"preserve"}]); } finally { verify.close(); }
+});
+
+it("stores a fake result once across a real Worker restart without writing facts",async()=>{
+  const f=fixture(), worker=await f.open(true);
+  await worker.cmd(set(true,0));
+  await worker.cmd({operation:"begin",queue,epoch:1,incarnation:snapshot.incarnation,afterSeq:0});
+  const {batches:[{id}]}=await worker.cmd({operation:"reconcile",queue,epoch:1,snapshot});
+  const identity={queue,id,epoch:1,attempt:"attempt-a"};
+  const claim={operation:"claimSend",...identity};
+  const writer = {
+    setConsent: (owner: typeof queue, expectedEpoch: number, enabled: boolean) => worker.cmd({operation:"setConsent",owner:{scopeKey:owner.scopeKey,actorKey:owner.actorKey},expectedEpoch,enabled}),
+    getBatchStatus: (queue: typeof identity.queue,id: string,epoch: number) => worker.cmd({operation:"inspect",queue,id,epoch}),
+    claimSend: (queue: typeof identity.queue,id: string,epoch: number,attempt: string) => worker.cmd({operation:"claimSend",queue,id,epoch,attempt}),
+    saveResult: (queue: typeof identity.queue,id: string,epoch: number,attempt: string,result: {candidateCount: number}) => worker.cmd({operation:"saveResult",queue,id,epoch,attempt,result}),
+    applySaved: async () => { throw Error("synthetic restart before local apply"); },
+  };
+  const transport=vi.fn(async()=>({candidateCount:1}));
+  await expect(createMemoryBatchCoordinator(writer).runBatch(queue,1,id,transport)).rejects.toThrow("synthetic restart");
+  await expect(createMemoryBatchCoordinator(writer).runBatch(queue,1,id,transport)).rejects.toThrow("synthetic restart");
+  expect(transport).toHaveBeenCalledTimes(1);
+  const state=await worker.cmd({operation:"inspect",queue,id,epoch:1});
+  identity.attempt=state.attemptToken;
+  await worker.close();
+  const reopened=await f.open(true);
+  expect(await reopened.cmd({operation:"recoverable",queue})).toEqual([id]);
+  expect(await reopened.cmd(claim)).toBe(false);
+  expect(await reopened.cmd({operation:"completeSimulation",...identity})).toBe(true);
+  expect(await reopened.cmd({operation:"completeSimulation",...identity})).toBe(true);
+  expect(await reopened.cmd({operation:"recoverable",queue})).toEqual([]);
+  expect(await reopened.send("rows",{table:"current_facts",scopeKey:owner.scopeKey})).toEqual([]);
+  expect(await reopened.send("rows",{table:"candidates",scopeKey:owner.scopeKey})).toEqual([]);
+  await reopened.cmd(set(false,1));
+  expect(await reopened.cmd({operation:"completeSimulation",...identity})).toBe(false);
+  await reopened.close();
+});

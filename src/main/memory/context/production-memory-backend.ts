@@ -12,7 +12,7 @@ type MemoryTransport = Pick<MemoryClient,
   "sourceCommand" | "policyCommand" | "recallCommand" | "historyCommand" | "contextCommand">
   // Optional so existing fakes keep working; without it shadow extraction stays unavailable.
   & Partial<Pick<MemoryClient, "shadowCommand">>;
-export type ProductionMemoryWorker = MemoryTransport & Pick<MemoryClient, "close">;
+export type ProductionMemoryWorker = MemoryTransport & Pick<MemoryClient, "close"> & Partial<Pick<MemoryClient, "memoryBatchCommand">>;
 interface SafeStorage {
   isEncryptionAvailable(): boolean;
   encryptString(plaintext: string): Buffer;
@@ -27,11 +27,14 @@ export interface ProductionMemoryBackendOptions {
   helperPath?: string;
   helperExists?: (helperPath: string) => boolean;
   spawn?: (input: { helperPath: string; root: string; idleMs: number }) => ChildProcessWithoutNullStreams;
+  /** Trusted test/smoke owner only. Ordinary product boot never requests this flag. */
+  enableBatchJournal?: boolean;
   /** A rejected opener owns its partial-initialization cleanup, as MemoryClient.open already does. */
-  workerFactory?: (input: { storage: StorageContext; keyProtection: KeyProtection }) => Promise<ProductionMemoryWorker>;
+  workerFactory?: (input: { storage: StorageContext; keyProtection: KeyProtection; enableBatchJournal?: boolean }) => Promise<ProductionMemoryWorker>;
 }
 export interface ProductionMemoryBackend {
   readonly transport: MemoryTransport;
+  readonly batchJournal?: Pick<MemoryClient,"memoryBatchCommand">;
   readonly endpointFactory: NativeHistoryEndpointFactory;
   /** Omitted by default: H uses lexical retrieval with null document vectors, without a semantic-quality guarantee. */
   readonly localRetrieval?: Parameters<typeof createMainHistory>[0]["localRetrieval"];
@@ -50,6 +53,9 @@ export async function openProductionMemoryBackend(
   options: ProductionMemoryBackendOptions = {},
 ): Promise<ProductionMemoryBackend> {
   const storage = options.storage ?? getStorageContext();
+  const batchEnabled = options.enableBatchJournal === true;
+  if (batchEnabled && (!["test","smoke"].includes(storage.profile.kind) || !storage.profile.isolationRoot))
+    throw Error("MEMORY_BATCH_SCOPE_DENIED");
   const electron = options.app && options.safeStorage ? undefined : await import("electron");
   const app = options.app ?? electron!.app;
   const safeStorage = options.safeStorage ?? electron!.safeStorage;
@@ -63,7 +69,7 @@ export async function openProductionMemoryBackend(
       return Buffer.from(safeStorage.decryptString(Buffer.from(bytes)), "base64");
     },
   };
-  const worker = await (options.workerFactory ?? (input => MemoryClient.open(input)))({ storage, keyProtection: protection });
+  const worker = await (options.workerFactory ?? (input => MemoryClient.open(input)))({ storage, keyProtection: protection, ...(batchEnabled ? { enableBatchJournal: true } : {}) });
   try {
     // Missing binaries are an H availability condition, never an S/M initialization failure.
     const helperPath = options.helperPath ?? (app.isPackaged
@@ -130,8 +136,13 @@ export async function openProductionMemoryBackend(
       contextCommand: (command: unknown) => admit(() => worker.contextCommand(command)),
       ...(worker.shadowCommand ? { shadowCommand: (command: unknown) => admit(() => worker.shadowCommand!(command)) } : {}),
     });
+    const batchCommand = worker.memoryBatchCommand?.bind(worker);
+    if (batchEnabled && !batchCommand) throw Error("MEMORY_BATCH_PORT_UNAVAILABLE");
+    const batchJournal: ProductionMemoryBackend["batchJournal"] = batchCommand
+      ? Object.freeze({memoryBatchCommand: command => admit(() => batchCommand(command))}) : undefined;
     return Object.freeze({
       transport,
+      ...(batchJournal ? {batchJournal} : {}),
       endpointFactory,
       close(): Promise<void> {
         if (closeResult) return closeResult;

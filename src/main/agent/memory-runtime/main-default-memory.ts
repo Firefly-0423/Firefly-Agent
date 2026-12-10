@@ -55,6 +55,7 @@ import { recordRequest, recordUsage } from "../../base/storage/token-usage-store
 import { queryScopedHistory } from "../../memory/context/scoped-history-query";
 import { parseHistoryTimeIntent } from "../../memory/core/history-time-intent";
 import { createProductionModelRegistry } from "./production-model-registry";
+import { createMainBatchIntake, type MainBatchLearningRoute } from "./main-batch-intake";
 import { openProductionMemoryBackend, type ProductionMemoryBackend } from "../../memory/context/production-memory-backend";
 
 const SCOPE = "desktop-local-profile-v1", ACTOR = "desktop-local-user-v1", PROVIDER = "desktop-chat-user-v1";
@@ -193,6 +194,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   interface ShadowPending { sourceRef: BoundSourceRef; userTurnId: string; userText: string; profile: { id: string; revision: number } }
   const shadowPending = new Map<string, ShadowPending>();
   // Journal recovery and new calls remain owned until their actual transport settles.
+  const learningRoutes = new Map<string, MainBatchLearningRoute | "blocked">();
   const naturalTasks = new Set<Promise<unknown>>();
   const shadowKey = (sessionId: string, runId: string) => canonicalJson([sessionId, runId]);
   let shadow: ShadowService | undefined;
@@ -392,7 +394,22 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
       liveRunAuthority = runAuthority;
       const natural=createNaturalExtractionRunner({policy,signal:ownerLifetime.signal});
-      const core={ backend, actorAuthority, registry, router, access, policy, history, coordinator, selector, runAuthority, runtime, models, sessionModes, settingsActor, natural };
+      const batchIntake=backend.batchJournal && createMainBatchIntake({
+        store:options.store,port:backend.batchJournal,
+        isEligible:id=>!closing && owned(id) && !isTemporary(id) && options.getSession(id)?.mode==="chat" && projectOf(id)===undefined,
+        eligibleTurnIds:id=>{
+          const seen=new Set<string>(),eligible=new Set<string>();
+          for(const message of options.getSession(id)?.messages ?? []){
+            // Duplicate display IDs cannot confer evidence authority.
+            if(seen.has(message.id)){eligible.delete(message.id);continue;}
+            seen.add(message.id);
+            if(message.role==="user" && typeof message.content==="string" && !message.attachments?.length && !message.modelContext)
+              eligible.add(message.id);
+          }
+          return eligible;
+        },
+      });
+      const core={ backend, actorAuthority, registry, router, access, policy, history, coordinator, selector, runAuthority, runtime, models, sessionModes, settingsActor, natural, batchIntake };
       return core;
     } catch (error) { await backend.close(); throw error; }
   }
@@ -515,6 +532,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const project = projectOf(id);
       const others = [...new Set(options.listSessionIds())].filter(other => other !== id && owned(other) && !isTemporary(other)
         && [undefined, project].includes(projectOf(other)) && options.getSession(other)?.messages.some(message => message.role === "user"));
+      if (core.batchIntake && options.getSession(id)?.mode==="chat" && project===undefined) {
+        const key=shadowKey(id,input.runId);
+        const actor=core.actorAuthority.requireActor(state.actor);
+        // When the opt-in journal is ambiguous, keep chat usable but do not reroute this run to the learner.
+        const route=await core.batchIntake.prepare({scopeKey:actor.scopeKey,actorKey:actor.actorKey,sessionId:id,projectKey:null})
+          .catch(()=>"blocked" as const);
+        learningRoutes.set(key,route);
+        while(learningRoutes.size>32) learningRoutes.delete(learningRoutes.keys().next().value!);
+        requireAdmission(id);
+      }
       const readActorTokens: object[] = [core.settingsActor];
       for (const other of others) readActorTokens.push((await record(other)).actor);
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
@@ -1001,6 +1028,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           attachmentProofs.set(key, { ...pending, revision: ref.binding.contentRevision }); pendingAttachmentEdits.delete(key);
         }
       }
+      if (input.transcriptRewind) {
+        const core=await resources(), state=records.get(id);
+        if(core.batchIntake && state && projectOf(id)===undefined && options.getSession(id)?.mode==="chat") {
+          const actor=core.actorAuthority.requireActor(state.actor);
+          // Rewind is already durable. Failure leaves the batch transport disabled,
+          // and the next authenticated snapshot reconciles before any recovery work.
+          await core.batchIntake.reconcileRewind({scopeKey:actor.scopeKey,actorKey:actor.actorKey,sessionId:id,projectKey:null})
+            .catch(()=>undefined);
+        }
+      }
       });
     },
     appendUser<T>(event: Event, id: string, message: ChatMessage, commit: () => T): Promise<T> {
@@ -1079,11 +1116,19 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     /** Desktop turn finished successfully: queue its user message for shadow extraction. Never throws into the chat. */
     async onTurnSucceeded(input: { sessionId: string; runId: string }): Promise<void> {
       const key = shadowKey(input.sessionId, input.runId), item = shadowPending.get(key); shadowPending.delete(key);
+      const route=learningRoutes.get(key); learningRoutes.delete(key);
       if (!item || closing) return;
       try {
         const session = options.getSession(input.sessionId);
         if (!session || session.mode !== "chat" || !owned(input.sessionId) || isTemporary(input.sessionId)) return;
         const core = await resources();
+        if (route === "blocked" || (core.batchIntake && projectOf(input.sessionId) === undefined && !route)) return;
+        if (route?.kind === "batch") {
+          const binding = item.sourceRef.binding;
+          if (binding.sessionId === input.sessionId && binding.providerId === PROVIDER)
+            await route.settle({runId:input.runId,userTurnId:binding.messageId,userRevision:binding.contentRevision});
+          return;
+        }
         // Fixed to the model this run was admitted with; a later profile change cancels the task.
         let model: ShadowModel;
         try {
@@ -1119,7 +1164,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; shadow?.close(); shadowPending.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; shadow?.close(); shadowPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();
