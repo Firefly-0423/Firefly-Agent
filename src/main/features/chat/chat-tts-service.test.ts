@@ -676,6 +676,41 @@ describe("ChatTtsService auto-read queue", () => {
     expect(events).toHaveLength(2);
   });
 
+  it("ends an auto-read run with no readable segments via stopped so the renderer is not stuck", async () => {
+    const events: TtsPlaybackEvent[] = [];
+    const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({
+      audio: Buffer.concat([Buffer.from([0x49, 0x44, 0x33]), Buffer.from(req.text)]),
+      format: "mp3" as const,
+      mimeType: "audio/mpeg",
+    }));
+    const settings = {
+      ...makeSettings(),
+      modes: { chat: "auto" as const, work: "off" as const, code: "off" as const },
+    };
+    const service = new ChatTtsService({
+      getSettings: () => settings,
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: () => makeSession(),
+      notifyEvent: (_ownerId, event) => events.push(event),
+      createPlaybackId: () => "pb-empty",
+    });
+
+    expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-empty", mode: "chat" })).toBe(true);
+
+    // The reply contains only an image without alt text: nothing readable to speak.
+    service.pushAutoReadDelta("run-empty", "![](https://example.com/image.png)");
+    await service.finishAutoReadRun("run-empty");
+
+    expect(events.map((e) => e.type)).toEqual(["started", "stopped"]);
+    expect(events[1]).toMatchObject({
+      type: "stopped",
+      playbackId: "pb-empty",
+      runId: "run-empty",
+      reason: "no-readable-content",
+    });
+    expect(synthesize).not.toHaveBeenCalled();
+  });
+
   it("isolates run identities so aborted or superseded runs never synthesize or emit", async () => {
     const events: Array<{ type: string; runId?: string }> = [];
     const synthesize = vi.fn(async (req: TtsSynthesisRequest) => ({

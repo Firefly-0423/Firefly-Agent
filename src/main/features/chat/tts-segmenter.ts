@@ -138,17 +138,49 @@ interface MarkdownFence {
   marker: string;
   markerLength: number;
   rest: string;
+  /** Whitespace columns to strip from later lines before fence matching (list container indent). */
+  contentIndent: number;
 }
 
 function parseMarkdownFence(line: string): MarkdownFence | null {
   const match = /^([ \t]{0,3}(?:>[ \t]?)*)(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!match) return null;
-  return {
-    quoteDepth: (match[1]!.match(/>/g) ?? []).length,
-    marker: match[2]![0]!,
-    markerLength: match[2]!.length,
-    rest: match[3]!,
+  if (match) {
+    return {
+      quoteDepth: (match[1]!.match(/>/g) ?? []).length,
+      marker: match[2]![0]!,
+      markerLength: match[2]!.length,
+      rest: match[3]!,
+      contentIndent: 0,
+    };
+  }
+  // A fence may also open inside a list item, after the list marker and its indent; the
+  // following lines are then indented to the same container column, which the close check
+  // must strip before matching.
+  const listMatch = /^([ \t]{0,3}(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]+)(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!listMatch) return null;
+  const fence = {
+    quoteDepth: (listMatch[1]!.match(/>/g) ?? []).length,
+    marker: listMatch[2]![0]!,
+    markerLength: listMatch[2]!.length,
+    rest: listMatch[3]!,
+    contentIndent: listMatch[1]!.length,
   };
+  // A backtick fence's info string may not contain a backtick, so `- ```code``` ` is inline
+  // code in a list item, not an opening fence.
+  if (fence.marker === "`" && fence.rest.includes("`")) return null;
+  return fence;
+}
+
+/** Remove up to `indent` columns of leading list-container whitespace from a line. */
+function stripFenceIndent(line: string, indent: number): string {
+  if (indent <= 0) return line;
+  let i = 0;
+  let columns = 0;
+  while (i < line.length && columns < indent && (line[i] === " " || line[i] === "\t")) {
+    columns += line[i] === "\t" ? 4 : 1;
+    i += 1;
+  }
+  return line.slice(i);
 }
 
 function isMarkdownFenceClose(fence: MarkdownFence, open: MarkdownFence): boolean {
@@ -172,7 +204,7 @@ function replaceFencedCodeBlocks(text: string): string {
 
     let closeIndex = i + 1;
     while (closeIndex < lines.length) {
-      const close = parseMarkdownFence(lines[closeIndex]!);
+      const close = parseMarkdownFence(stripFenceIndent(lines[closeIndex]!, open.contentIndent));
       if (close && isMarkdownFenceClose(close, open)) break;
       closeIndex += 1;
     }
@@ -312,7 +344,7 @@ function findStableSplitIndex(
     if (atLineStart && !inMath && !inInlineCode) {
       const lineEnd = raw.indexOf("\n", i);
       const line = lineEnd === -1 ? raw.slice(i) : raw.slice(i, lineEnd);
-      const fence = parseMarkdownFence(line);
+      const fence = parseMarkdownFence(inFence ? stripFenceIndent(line, inFence.contentIndent) : line);
       if (fence) {
         if (!inFence) {
           inFence = fence;

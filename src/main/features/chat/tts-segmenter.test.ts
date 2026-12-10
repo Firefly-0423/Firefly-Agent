@@ -83,6 +83,31 @@ describe("TtsSegmenter", () => {
     expect(seg.finish()).toEqual([whole[1]]);
   });
 
+  it("never splits inside a fenced code block inside a list item", () => {
+    const md = '代码如下：\n- ~~~js\n  const secret = "private_value. another_secret.";\n  ~~~\n正常的正文。';
+    const whole = segmentMarkdownForSpeech(md);
+    expect(whole).toEqual([
+      "代码如下：\n代码片段请查看屏幕。",
+      "正常的正文。",
+    ]);
+    expect(whole.join("")).not.toMatch(/private_value|another_secret|const secret/);
+
+    for (const chunk of [1, 2, 7, md.length]) {
+      expect(streamWithChunkSize(md, chunk), `chunk ${chunk}`).toEqual(whole);
+    }
+  });
+
+  it("keeps fenced code in a nested list item out of speech", () => {
+    const md = '1. 第一步：\n   - ~~~python\n     x = "a. b"\n     ~~~\n后续正文。';
+    const whole = segmentMarkdownForSpeech(md);
+    expect(whole.join("")).not.toMatch(/x = |"a\. b"/);
+    expect(whole.join("")).toContain("后续正文。");
+
+    for (const chunk of [1, 2, 7, md.length]) {
+      expect(streamWithChunkSize(md, chunk), `chunk ${chunk}`).toEqual(whole);
+    }
+  });
+
   it("summarizes small tables and prompts for large tables", () => {
     const smallTable = [
       "| 名称 | 状态 |",

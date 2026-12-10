@@ -42,6 +42,7 @@ interface ActiveAutoReadRun {
   processing: boolean;
   drainPromise: Promise<void> | null;
   nextSegmentIndex: number;
+  emittedSegments: number;
   finished: boolean;
   failed: boolean;
   protectedDigests: string[];
@@ -133,6 +134,7 @@ export class ChatTtsService {
       processing: false,
       drainPromise: null,
       nextSegmentIndex: 0,
+      emittedSegments: 0,
       finished: false,
       failed: false,
       protectedDigests: [],
@@ -168,6 +170,17 @@ export class ChatTtsService {
       run.pendingSegments.push(...tail);
     }
     await this.ensureAutoReadDrain(run);
+    // A run whose reply had no readable text (e.g. only images) still emits `started`,
+    // so it must also end, or the renderer stays in a synthesizing state forever.
+    if (
+      this.activeAutoRead === run &&
+      !run.failed &&
+      !run.abort.signal.aborted &&
+      run.pendingSegments.length === 0 &&
+      run.emittedSegments === 0
+    ) {
+      this.clearAutoReadRun(run, "no-readable-content", true);
+    }
   }
 
   abortAutoReadRun(runId: string): void {
@@ -272,6 +285,7 @@ export class ChatTtsService {
             if (hit) {
               this.deps.cache.protect(hit.digest);
               run.protectedDigests.push(hit.digest);
+              run.emittedSegments += 1;
               this.deps.notifyEvent?.(run.ownerId, {
                 type: "segment",
                 playbackId: run.playbackId,
@@ -341,6 +355,7 @@ export class ChatTtsService {
             durationMs: Date.now() - startedAt,
           });
 
+          run.emittedSegments += 1;
           this.deps.notifyEvent?.(run.ownerId, {
             type: "segment",
             playbackId: run.playbackId,
