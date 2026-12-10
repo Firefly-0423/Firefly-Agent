@@ -78,6 +78,42 @@ function makeSession(overrides?: Partial<ChatSession>): ChatSession {
 }
 
 describe("ChatTtsService", () => {
+  it("announces auto-read identity before first synthesis and includes it on a failure", async () => {
+    const events: TtsPlaybackEvent[] = [];
+    const service = new ChatTtsService({
+      getSettings: () => makeSettings({ modes: { chat: "auto", work: "off", code: "off" } }),
+      getEngine: () => ({
+        id: "mossland",
+        synthesize: async () => {
+          throw new TtsEngineError("tts_auth_failed", "语音合成认证失败");
+        },
+      }),
+      getSession: () => null,
+      notifyEvent: (_ownerId, event) => events.push(event),
+      createPlaybackId: () => "pb-auto",
+    });
+
+    expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-auto", mode: "chat" })).toBe(true);
+    expect(events).toEqual([
+      { type: "started", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1" },
+    ]);
+
+    service.pushAutoReadDelta("run-auto", "自动朗读失败。");
+    await service.finishAutoReadRun("run-auto");
+
+    expect(events).toEqual([
+      { type: "started", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1" },
+      {
+        type: "error",
+        playbackId: "pb-auto",
+        runId: "run-auto",
+        sessionId: "sess-1",
+        code: "tts_auth_failed",
+        message: "语音合成认证失败",
+      },
+    ]);
+  });
+
   it("plays formal assistant message when enabled and mode is manual", async () => {
     const audio = Buffer.from([0x49, 0x44, 0x33, 0x03]);
     const synthesize = vi.fn(async (req: TtsSynthesisRequest) => {
@@ -570,8 +606,9 @@ describe("ChatTtsService auto-read queue", () => {
 
       // Stream first complete sentence + start of second sentence
       service.pushAutoReadDelta("run-1", "第一句已经完成了。第二句");
-      await vi.waitFor(() => expect(events).toHaveLength(1));
-      expect(events[0]).toMatchObject({
+      await vi.waitFor(() => expect(events.some((event) => (event as { type?: string }).type === "segment")).toBe(true));
+      expect(events[0]).toMatchObject({ type: "started", playbackId: "pb-auto-1", runId: "run-1", sessionId: "sess-1" });
+      expect(events[1]).toMatchObject({
         type: "segment",
         playbackId: "pb-auto-1",
         runId: "run-1",
@@ -582,8 +619,8 @@ describe("ChatTtsService auto-read queue", () => {
       // Finish streaming with unpunctuated tail
       service.pushAutoReadDelta("run-1", "没有标点");
       await service.finishAutoReadRun("run-1");
-      expect(events).toHaveLength(2);
-      expect(events[1]).toMatchObject({
+      expect(events).toHaveLength(3);
+      expect(events[2]).toMatchObject({
         type: "segment",
         playbackId: "pb-auto-1",
         runId: "run-1",
@@ -598,7 +635,7 @@ describe("ChatTtsService auto-read queue", () => {
       expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-1", mode: "chat" })).toBe(true);
       service.pushAutoReadDelta("run-1", "第一句已经完成了。第二句没有标点");
       await service.finishAutoReadRun("run-1");
-      expect(events).toHaveLength(2);
+      expect(events).toHaveLength(3);
       expect(synthesize).toHaveBeenCalledTimes(2);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -629,13 +666,14 @@ describe("ChatTtsService auto-read queue", () => {
     expect(service.getPendingSegmentCount("run-fail")).toBeGreaterThan(0);
 
     rejectFirst(new TtsEngineError("tts_rate_limited", "rate limited"));
-    await vi.waitFor(() => expect(events).toHaveLength(1));
+    await vi.waitFor(() => expect(events.some((event) => event.type === "error")).toBe(true));
 
-    expect(events[0]).toMatchObject({ type: "error", code: "tts_rate_limited" });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ type: "error", code: "tts_rate_limited" });
     expect(service.getPendingSegmentCount("run-fail")).toBe(0);
     await service.finishAutoReadRun("run-fail");
     expect(synthesize).toHaveBeenCalledTimes(1);
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(2);
   });
 
   it("isolates run identities so aborted or superseded runs never synthesize or emit", async () => {
@@ -666,7 +704,7 @@ describe("ChatTtsService auto-read queue", () => {
     service.pushAutoReadDelta("run-new", "新运行的句子。");
     await service.finishAutoReadRun("run-new");
     expect(synthesize).toHaveBeenCalledTimes(1);
-    expect(events.every((e) => e.runId === "run-new")).toBe(true);
+    expect(events.filter((e) => e.type !== "started").every((e) => e.runId === "run-new")).toBe(true);
   });
 
   it.each([

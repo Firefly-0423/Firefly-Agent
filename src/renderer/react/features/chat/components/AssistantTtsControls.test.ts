@@ -304,6 +304,123 @@ describe("AssistantTtsControls & ChatTtsController", () => {
 
     controller.dispose();
   });
+
+  it("shows a current auto-read error that arrives before the first segment", async () => {
+    let emitEvent: ((event: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = {
+      play: vi.fn(),
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (callback) => {
+        emitEvent = callback;
+        return () => { emitEvent = null; };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+    await act(async () => { await Promise.resolve(); });
+
+    emitEvent!({ type: "started", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1" });
+    expect(controller.getSnapshot()).toMatchObject({ autoReading: true, state: "synthesizing" });
+    emitEvent!({
+      type: "error",
+      playbackId: "pb-auto",
+      runId: "run-auto",
+      sessionId: "sess-1",
+      code: "tts_auth_failed",
+      message: "语音合成认证失败",
+    });
+
+    expect(controller.getSnapshot()).toEqual({
+      activeMessageId: null,
+      autoReading: false,
+      state: "error",
+      errorMessage: "语音合成认证失败",
+    });
+    controller.dispose();
+  });
+
+  it("shows a current auto-read error while waiting between segments", async () => {
+    let emitEvent: ((event: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = {
+      play: vi.fn(),
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (callback) => {
+        emitEvent = callback;
+        return () => { emitEvent = null; };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+    await act(async () => { await Promise.resolve(); });
+    emitEvent!({ type: "started", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1" });
+    emitEvent!({
+      type: "segment",
+      playbackId: "pb-auto",
+      runId: "run-auto",
+      sessionId: "sess-1",
+      segmentIndex: 0,
+      format: "mp3",
+      mimeType: "audio/mpeg",
+      audioBytes: new Uint8Array([0x49, 0x44, 0x33, 0x01]),
+    });
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+    await act(async () => { audioInstances[0]!.triggerEnded(); });
+    expect(controller.getSnapshot()).toMatchObject({ state: "idle" });
+
+    emitEvent!({
+      type: "error",
+      playbackId: "pb-auto",
+      runId: "run-auto",
+      sessionId: "sess-1",
+      code: "tts_network_error",
+      message: "网络连接失败",
+    });
+
+    expect(controller.getSnapshot()).toEqual({
+      activeMessageId: null,
+      autoReading: false,
+      state: "error",
+      errorMessage: "网络连接失败",
+    });
+    controller.dispose();
+  });
+
+  it("ignores an auto-read error that arrives after its run was cancelled", async () => {
+    let emitEvent: ((event: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = {
+      play: vi.fn(),
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (callback) => {
+        emitEvent = callback;
+        return () => { emitEvent = null; };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+    await act(async () => { await Promise.resolve(); });
+    emitEvent!({ type: "started", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1" });
+    controller.stop();
+    emitEvent!({
+      type: "error",
+      playbackId: "pb-auto",
+      runId: "run-auto",
+      sessionId: "sess-1",
+      code: "tts_network_error",
+      message: "网络连接失败",
+    });
+
+    expect(controller.getSnapshot()).toEqual({
+      activeMessageId: null,
+      autoReading: false,
+      state: "idle",
+      errorMessage: null,
+    });
+    controller.dispose();
+  });
+
   it("starts a new run's first segment in the same window while the old run's segment is still playing", async () => {
     let emitEvent: ((ev: TtsPlaybackEvent) => void) | null = null;
     const api: ChatTtsApi = { play: vi.fn(), stop: vi.fn(async () => ({ ok: true })), onEvent: (cb) => { emitEvent = cb; return () => { emitEvent = null; }; } };

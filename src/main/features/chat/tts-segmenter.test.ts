@@ -64,6 +64,25 @@ describe("TtsSegmenter", () => {
     expect(seg.finish()).toEqual(["下一句"]);
   });
 
+  it("keeps quoted fenced code out of speech while preserving the surrounding sentences", () => {
+    const md = '引用代码如下：\n> ~~~js\n> const secret = "private_value. another_secret.";\n> ~~~\n引用结束，这是正常的正文。';
+    const whole = segmentMarkdownForSpeech(md);
+    expect(whole).toEqual([
+      "引用代码如下：\n代码片段请查看屏幕。",
+      "引用结束，这是正常的正文。",
+    ]);
+    expect(whole.join("")).not.toMatch(/private_value|another_secret|const secret/);
+
+    for (const chunk of [1, 2, 7, md.length]) {
+      expect(streamWithChunkSize(md, chunk), `chunk ${chunk}`).toEqual(whole);
+    }
+
+    const seg = new TtsSegmenter({ granularity: "sentence" });
+    expect(seg.push('引用代码如下：\n> ~~~js\n> const secret = "private_value. another_secret.";')).toEqual([]);
+    expect(seg.push("\n> ~~~\n引用结束，这是正常的正文。")).toEqual([whole[0]]);
+    expect(seg.finish()).toEqual([whole[1]]);
+  });
+
   it("summarizes small tables and prompts for large tables", () => {
     const smallTable = [
       "| 名称 | 状态 |",

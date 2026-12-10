@@ -18,6 +18,7 @@ export class ChatTtsController {
   private activeAutoRunId: string | null = null;
   /** The auto-read run whose queue just drained; Main may still be synthesizing its next segment. */
   private drainedAutoRunId: string | null = null;
+  private drainedAutoPlaybackId: string | null = null;
   private manualPlaybackPending = false;
   private manualSegmentsReceived = false;
   private currentSessionId: string | null = null;
@@ -35,10 +36,10 @@ export class ChatTtsController {
   private dispatchEvent: ((event: TtsPlaybackEvent) => void) | null = null;
   /**
    * Stops sent to Main and not yet answered. Main may already have sent the stopped run's next
-   * segment, so auto-read segments of runs not playing here wait until the reply names that run.
+   * event, so events from runs not playing here wait until the reply names that run.
    */
   private stopsInFlight = 0;
-  private heldAutoSegments: TtsPlaybackEvent[] = [];
+  private heldAutoEvents: TtsPlaybackEvent[] = [];
 
   constructor(private readonly getApi: () => ChatTtsApi | undefined = () => window.chatTts) {}
 
@@ -80,16 +81,50 @@ export class ChatTtsController {
         return;
       }
 
-      if (event.type === "error") {
-        if (event.runId) {
-          this.cancelledRunIds.add(event.runId);
+      if (event.type === "started") {
+        if (this.currentSessionId !== null && event.sessionId !== this.currentSessionId) {
+          return;
         }
+        if (this.cancelledRunIds.has(event.runId)) {
+          return;
+        }
+        if (this.stopsInFlight > 0 && event.runId !== this.activeAutoRunId) {
+          this.heldAutoEvents.push(event);
+          return;
+        }
+        if (!this.activateAutoReadRun(event)) {
+          return;
+        }
+        this.state = "synthesizing";
+        this.errorMessage = null;
+        this.emit();
+        return;
+      }
+
+      if (event.type === "error") {
         if (
-          (!event.playbackId || event.playbackId === this.activePlaybackId) &&
-          (!event.runId || event.runId === this.activeAutoRunId)
+          this.currentSessionId !== null &&
+          event.sessionId !== this.currentSessionId
         ) {
+          return;
+        }
+        if (!event.runId || !event.playbackId || this.cancelledRunIds.has(event.runId)) {
+          return;
+        }
+        if (this.stopsInFlight > 0 && event.runId !== this.activeAutoRunId) {
+          this.heldAutoEvents.push(event);
+          return;
+        }
+        const matchesActive =
+          event.runId === this.activeAutoRunId && event.playbackId === this.activePlaybackId;
+        const matchesDrained =
+          event.runId === this.drainedAutoRunId && event.playbackId === this.drainedAutoPlaybackId;
+        if (matchesActive || matchesDrained) {
+          this.cancelledRunIds.add(event.runId);
           this.queuedSegments = [];
           this.activeAutoRunId = null;
+          this.drainedAutoRunId = null;
+          this.drainedAutoPlaybackId = null;
           this.activePlaybackId = undefined;
           this.player.stop();
           this.state = "error";
@@ -132,38 +167,12 @@ export class ChatTtsController {
           return;
         }
         if (this.stopsInFlight > 0 && event.runId !== this.activeAutoRunId) {
-          this.heldAutoSegments.push(event);
+          this.heldAutoEvents.push(event);
           return;
         }
-        if (this.activeAutoRunId && this.activeAutoRunId !== event.runId) {
-          this.cancelledRunIds.add(this.activeAutoRunId);
-          this.queuedSegments = [];
-          this.replacePlayer();
-        }
-        if (this.activeMessageId !== null && this.state === "synthesizing" && !this.manualSegmentsReceived) {
-          // A manual request is still on its way to Main: that run began before the click, and
-          // Main hands the seat to the click once it arrives, so the click wins over its segments.
-          // Once a manual segment has arrived Main already gave the replay the seat, so a later
-          // auto-read segment (even in the gap between replay segments) comes from a newer run.
-          this.cancelledRunIds.add(event.runId);
+        if (!this.activateAutoReadRun(event)) {
           return;
         }
-        if (this.activeMessageId !== null) {
-          // Once the manual audio is playing, Main has the seat, so a segment now comes from a
-          // run that started afterwards and supersedes the manual playback.
-          // Its queued segments and any still in flight are superseded too.
-          if (this.activePlaybackId) this.cancelledRunIds.add(this.activePlaybackId);
-          for (const queued of this.queuedSegments) this.cancelledRunIds.add(queued.runId);
-          this.queuedSegments = [];
-          this.activeMessageId = null;
-          this.manualPlaybackPending = false;
-          this.manualSegmentsReceived = false;
-          this.replacePlayer();
-        }
-
-        this.activeAutoRunId = event.runId;
-        this.drainedAutoRunId = null;
-        this.activePlaybackId = event.playbackId;
         this.queuedSegments.push({
           runId: event.runId,
           playbackId: event.playbackId,
@@ -179,6 +188,38 @@ export class ChatTtsController {
     this.unsubscribeEvent = api.onEvent(handle);
   }
 
+  private activateAutoReadRun(event: { playbackId: string; runId: string }): boolean {
+    if (this.activeAutoRunId && this.activeAutoRunId !== event.runId) {
+      this.cancelledRunIds.add(this.activeAutoRunId);
+      this.queuedSegments = [];
+      this.replacePlayer();
+    }
+    if (this.drainedAutoRunId && this.drainedAutoRunId !== event.runId) {
+      this.cancelledRunIds.add(this.drainedAutoRunId);
+    }
+    this.drainedAutoRunId = null;
+    this.drainedAutoPlaybackId = null;
+
+    if (this.activeMessageId !== null && this.state === "synthesizing" && !this.manualSegmentsReceived) {
+      // A manual request is still on its way to Main, so the user's click wins over auto-read.
+      this.cancelledRunIds.add(event.runId);
+      return false;
+    }
+    if (this.activeMessageId !== null) {
+      if (this.activePlaybackId) this.cancelledRunIds.add(this.activePlaybackId);
+      for (const queued of this.queuedSegments) this.cancelledRunIds.add(queued.runId);
+      this.queuedSegments = [];
+      this.activeMessageId = null;
+      this.manualPlaybackPending = false;
+      this.manualSegmentsReceived = false;
+      this.replacePlayer();
+    }
+
+    this.activeAutoRunId = event.runId;
+    this.activePlaybackId = event.playbackId;
+    return true;
+  }
+
   private sendStop(request: { playbackId?: string }): void {
     const api = this.getApi();
     if (!api) return;
@@ -187,8 +228,8 @@ export class ChatTtsController {
       if (stoppedRunId) this.cancelledRunIds.add(stoppedRunId);
       this.stopsInFlight = Math.max(0, this.stopsInFlight - 1);
       if (this.stopsInFlight > 0) return;
-      const held = this.heldAutoSegments;
-      this.heldAutoSegments = [];
+      const held = this.heldAutoEvents;
+      this.heldAutoEvents = [];
       for (const event of held) this.dispatchEvent?.(event);
     };
     void Promise.resolve(api.stop(request)).then(
@@ -211,6 +252,7 @@ export class ChatTtsController {
         // An empty queue may only be the gap before the next segment, so remember the run:
         // a stop in this gap must still cancel its late segments.
         this.drainedAutoRunId = this.activeAutoRunId;
+        this.drainedAutoPlaybackId = this.activePlaybackId ?? null;
         this.activeAutoRunId = null;
         this.activePlaybackId = undefined;
         this.state = "idle";
@@ -236,6 +278,8 @@ export class ChatTtsController {
     if (!this.activeMessageId) {
       this.activeAutoRunId = next.runId;
     }
+    this.drainedAutoRunId = null;
+    this.drainedAutoPlaybackId = null;
     this.activePlaybackId = next.playbackId;
     this.state = "playing";
     this.errorMessage = null;
@@ -288,6 +332,7 @@ export class ChatTtsController {
     }
     this.activeAutoRunId = null;
     this.drainedAutoRunId = null;
+    this.drainedAutoPlaybackId = null;
     this.queuedSegments = [];
     this.activePlaybackId = undefined;
     this.activeMessageId = null;
@@ -309,6 +354,11 @@ export class ChatTtsController {
     if (this.activeAutoRunId) {
       this.cancelledRunIds.add(this.activeAutoRunId);
       this.activeAutoRunId = null;
+    }
+    if (this.drainedAutoRunId) {
+      this.cancelledRunIds.add(this.drainedAutoRunId);
+      this.drainedAutoRunId = null;
+      this.drainedAutoPlaybackId = null;
     }
     this.queuedSegments = [];
     this.activePlaybackId = undefined;
@@ -403,7 +453,7 @@ export class ChatTtsController {
 
   cancelRun(runId: string): void {
     this.cancelledRunIds.add(runId);
-    if (this.activeAutoRunId === runId) {
+    if (this.activeAutoRunId === runId || this.drainedAutoRunId === runId) {
       this.stop();
     } else {
       this.queuedSegments = this.queuedSegments.filter((seg) => seg.runId !== runId);
@@ -421,7 +471,7 @@ export class ChatTtsController {
     this.unsubscribeEvent?.();
     this.unsubscribeEvent = null;
     this.dispatchEvent = null;
-    this.heldAutoSegments = [];
+    this.heldAutoEvents = [];
   }
 }
 

@@ -137,6 +137,12 @@ export class ChatTtsService {
       failed: false,
       protectedDigests: [],
     };
+    this.deps.notifyEvent?.(params.ownerId, {
+      type: "started",
+      playbackId,
+      runId: params.runId,
+      sessionId: params.sessionId,
+    });
     return true;
   }
 

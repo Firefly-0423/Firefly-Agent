@@ -129,6 +129,12 @@ export interface TtsStopResponse {
 
 export type TtsPlaybackEvent =
   | {
+      type: "started";
+      playbackId: string;
+      runId: string;
+      sessionId: string;
+    }
+  | {
       type: "stopped" | "preempted";
       playbackId?: string;
       runId?: string;

@@ -133,6 +133,62 @@ function summarizeTableLines(lines: string[]): string {
   return `表格内容：${summaries.join("；")}。`;
 }
 
+interface MarkdownFence {
+  quoteDepth: number;
+  marker: string;
+  markerLength: number;
+  rest: string;
+}
+
+function parseMarkdownFence(line: string): MarkdownFence | null {
+  const match = /^([ \t]{0,3}(?:>[ \t]?)*)(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  return {
+    quoteDepth: (match[1]!.match(/>/g) ?? []).length,
+    marker: match[2]![0]!,
+    markerLength: match[2]!.length,
+    rest: match[3]!,
+  };
+}
+
+function isMarkdownFenceClose(fence: MarkdownFence, open: MarkdownFence): boolean {
+  return fence.quoteDepth === open.quoteDepth &&
+    fence.marker === open.marker &&
+    fence.markerLength >= open.markerLength &&
+    fence.rest.trim() === "";
+}
+
+function replaceFencedCodeBlocks(text: string): string {
+  const lines = text.split("\n");
+  const output: string[] = [];
+
+  for (let i = 0; i < lines.length;) {
+    const open = parseMarkdownFence(lines[i]!);
+    if (!open) {
+      output.push(lines[i]!);
+      i += 1;
+      continue;
+    }
+
+    let closeIndex = i + 1;
+    while (closeIndex < lines.length) {
+      const close = parseMarkdownFence(lines[closeIndex]!);
+      if (close && isMarkdownFenceClose(close, open)) break;
+      closeIndex += 1;
+    }
+    if (closeIndex === lines.length) {
+      output.push(lines[i]!);
+      i += 1;
+      continue;
+    }
+
+    output.push("", "代码片段请查看屏幕。", "");
+    i = closeIndex + 1;
+  }
+
+  return output.join("\n");
+}
+
 /**
  * Convert a complete markdown chunk (with closed blocks) to speech-friendly text,
  * replacing fenced code blocks, display math, and tables per §4.
@@ -146,8 +202,8 @@ export function convertMarkdownBlockForSpeech(markdown: string): string {
   // A tag the stream never closed is dropped with its attributes.
   text = text.replace(/<\/?[A-Za-z][\w-]*(?:\s[^>]*)?$/, "");
 
-  // Replace fenced code blocks with a short spoken prompt
-  text = text.replace(/^[ \t]{0,3}(```+|~~~+)[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "\n代码片段请查看屏幕。\n");
+  // Replace fenced code blocks, including fences inside blockquotes, with a short spoken prompt.
+  text = replaceFencedCodeBlocks(text);
   // Handle single-line fenced code blocks like ```code```
   text = text.replace(/```[^`\n]*```/g, "代码片段请查看屏幕。");
 
@@ -244,7 +300,7 @@ function findStableSplitIndex(
   }
 
   let i = 0;
-  let inFence: { marker: string; len: number } | null = null;
+  let inFence: MarkdownFence | null = null;
   let inMath = false;
   let inInlineCode = false;
   let inTable = false;
@@ -256,17 +312,15 @@ function findStableSplitIndex(
     if (atLineStart && !inMath && !inInlineCode) {
       const lineEnd = raw.indexOf("\n", i);
       const line = lineEnd === -1 ? raw.slice(i) : raw.slice(i, lineEnd);
-      const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
-      if (fenceMatch) {
-        const markerChar = fenceMatch[1]![0]!;
-        const markerLen = fenceMatch[1]!.length;
+      const fence = parseMarkdownFence(line);
+      if (fence) {
         if (!inFence) {
-          inFence = { marker: markerChar, len: markerLen };
+          inFence = fence;
           if (lineEnd === -1) return isFinal ? len : -1;
           i = lineEnd + 1;
           continue;
         }
-        if (inFence.marker === markerChar && markerLen >= inFence.len && fenceMatch[2]!.trim() === "") {
+        if (isMarkdownFenceClose(fence, inFence)) {
           inFence = null;
           if (lineEnd === -1) return isFinal ? len : -1;
           i = lineEnd + 1;
