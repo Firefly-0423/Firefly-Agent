@@ -15,19 +15,26 @@ export function createMemoryAutomationPanel(root: HTMLElement, api?: MemoryAutom
   header.append(title, element("p", "desc"));
   const controls = new Map<"language" | "responseStyle", HTMLInputElement>();
   root.replaceChildren(header);
-  for (const key of ["language", "responseStyle"] as const) {
+  let batchRow:HTMLElement|undefined, batchControl:HTMLInputElement|undefined;
+  for (const key of ["language", "responseStyle","batch"] as const) {
     const row = element("div"), label = element("div"), strong = element("strong"); row.className = "setting-row";
     const input = element("input"); input.type = "checkbox"; input.dataset.memoryAutomation = key; input.disabled = true;
     input.id = `memory-automation-${key}`;
     const caption = element("label", key); caption.htmlFor = input.id; strong.append(caption); label.append(strong);
     const toggle = element("span"), track = element("span"), thumb = element("span"); toggle.className = "switch"; track.className = "switch__track"; thumb.className = "switch__thumb";
-    track.append(thumb); toggle.append(input, track); row.append(label, toggle); root.append(row); controls.set(key, input);
-    input.addEventListener("change", () => { void save(); });
+    track.append(thumb); toggle.append(input, track); row.append(label, toggle);
+    if(key==="batch"){batchRow=row;batchControl=input;}else{root.append(row);controls.set(key,input);}
+    input.addEventListener("change", () => { void save(key==="batch"); });
   }
   const budget = element("p"), message = element("p"); budget.className = message.className = "memory-section__hint"; message.setAttribute("role", "status"); root.append(budget, message);
   let current: MemoryAutomationState | null = null, busy = false, generation = 0;
   function render() {
     for (const [key, input] of controls) { input.checked = current?.available === true && current.config[key]; input.disabled = busy || !current?.available; }
+    if(batchRow&&batchControl){
+      if(current?.batch){if(batchRow.parentElement!==root)root.insertBefore(batchRow,budget);}
+      else batchRow.remove();
+      batchControl.checked=current?.batch?.enabled===true;batchControl.disabled=busy||!current?.batch;
+    }
     budget.textContent = current?.available ? text("budget", { used: current.budget.requests }) + (current.counts["result-unknown"] ? ` ${text("unknown")}` : "") : "";
   }
   async function read(epoch: number): Promise<boolean> {
@@ -42,9 +49,11 @@ export function createMemoryAutomationPanel(root: HTMLElement, api?: MemoryAutom
     if (busy) return;
     message.textContent = ""; await read(++generation);
   }
-  async function save(): Promise<void> {
+  async function save(batchOnly=false): Promise<void> {
     if (busy || !current?.available || !api) { render(); return; }
-    const input = { expectedRevision: current.config.revision, language: controls.get("language")!.checked, responseStyle: controls.get("responseStyle")!.checked };
+    if(batchOnly&&(!current.batch||!batchControl)){render();return;}
+    const input = { expectedRevision: current.config.revision, language: controls.get("language")!.checked, responseStyle: controls.get("responseStyle")!.checked,
+      ...(batchOnly&&current.batch&&batchControl?{batch:{expectedEpoch:current.batch.epoch,enabled:batchControl.checked}}:{}) };
     const epoch = ++generation; busy = true; render(); message.textContent = text("saving");
     try {
       const result = await api.configure(input); if (epoch !== generation) return;

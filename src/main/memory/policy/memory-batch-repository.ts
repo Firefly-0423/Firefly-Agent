@@ -1,3 +1,4 @@
+import { withTransactionClock } from "../core/transaction-clock";
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { executeTransaction } from "../core/command-transactions";
@@ -94,7 +95,7 @@ export class MemoryBatchRepository {
   private transaction<T>(body: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = body();
+      const result = withTransactionClock(this.db, Date.now, body);
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
@@ -200,7 +201,9 @@ export class MemoryBatchRepository {
           this.db.prepare("DELETE FROM memory_batch_turns WHERE queue_id=? AND epoch=? AND instance_id=? AND turn_key=?").run(...args, row.turn_key);
         }
       }
-      const rows = this.db.prepare("SELECT * FROM memory_batches WHERE queue_id=? AND epoch=? AND instance_id=? AND phase IN ('unsent','result-unknown','result-saved')").all(...args) as unknown as BatchRow[];
+      const pendingInstalled=this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='batch_pending_v1'").get();
+      const appliedPending=pendingInstalled?" OR (phase='applied' AND EXISTS(SELECT 1 FROM batch_pending_v1 WHERE batch_id=memory_batches.id))":"";
+      const rows = this.db.prepare("SELECT * FROM memory_batches WHERE queue_id=? AND epoch=? AND instance_id=? AND (phase IN ('unsent','result-unknown','result-saved')"+appliedPending+")").all(...args) as unknown as BatchRow[];
       for (const batch of rows) {
         const members = this.decode<BatchTurn[]>("batch-members", batch.id, batch.members);
         if (members.some(old => {
@@ -272,33 +275,41 @@ export class MemoryBatchRepository {
     });
   }
 
+  /** Caller owns the writer; reads do not confer consent or recover an unknown attempt. */
+  reviewablePending(queue:BatchQueue,id:string,epoch:number):boolean {
+    return this.currentBatch(queue,id,epoch)?.phase==="applied";
+  }
+
   /** The return value is an ephemeral grant for this CAS, never a replayable command receipt. */
-  claimSend(queue: BatchQueue, id: string, epoch: number, attempt: string): boolean {
+  claimSend(queue: BatchQueue, id: string, epoch: number, attempt: string, capture?: (members: readonly BatchTurn[]) => unknown): boolean {
     internalId(attempt);
     return this.transaction(() => {
       const batch = this.currentBatch(queue, id, epoch);
       if (!batch || batch.phase !== "unsent") return false;
-      return this.db.prepare("UPDATE memory_batches SET phase='result-unknown', attempt=? WHERE id=? AND phase='unsent'").run(attempt, id).changes === 1;
+      const prepared = capture ? this.encode("batch-result", id, capture(this.decode<BatchTurn[]>("batch-members",id,batch.members))) : null;
+      return this.db.prepare("UPDATE memory_batches SET phase='result-unknown', attempt=?, result=? WHERE id=? AND phase='unsent'").run(attempt, prepared, id).changes === 1;
     });
   }
 
-  saveResult(queue: BatchQueue, id: string, epoch: number, attempt: string, result: unknown): boolean {
+  saveResult(queue: BatchQueue, id: string, epoch: number, attempt: string, result: unknown, prepare?: (plan: unknown, members: readonly BatchTurn[]) => unknown): boolean {
     internalId(attempt);
     return this.transaction(() => {
       const batch = this.currentBatch(queue, id, epoch);
       if (!batch || batch.phase !== "result-unknown" || batch.attempt !== attempt) return false;
-      return this.db.prepare("UPDATE memory_batches SET phase='result-saved', result=? WHERE id=?").run(this.encode("batch-result", id, result), id).changes === 1;
+      if (Boolean(batch.result) !== Boolean(prepare)) return false;
+      const value = prepare ? prepare(this.decode("batch-result", id, batch.result!),this.decode<BatchTurn[]>("batch-members",id,batch.members)) : result;
+      return this.db.prepare("UPDATE memory_batches SET phase='result-saved', result=? WHERE id=?").run(this.encode("batch-result", id, value), id).changes === 1;
     });
   }
 
   /** Only the isolated test sink is wired. The same writer owns the effect, phase and receipt. */
-  applySaved<T>(queue: BatchQueue, id: string, epoch: number, attempt: string, effect: (writer: DatabaseSync, result: T) => void): boolean {
+  applySaved<T>(queue: BatchQueue, id: string, epoch: number, attempt: string, effect: (writer: DatabaseSync, result: T, members: readonly BatchTurn[]) => void, purpose="apply-batch"): boolean {
     internalId(id); internalId(attempt); seq(epoch, 1);
     let admitted: BatchRow | undefined;
     try {
       return executeTransaction({
         db: this.db, key: this.key, scope: queue.scopeKey, commandId: "mb-" + id,
-        request: { operation: "apply-batch", id, epoch, attempt },
+        request: { operation: purpose, id, epoch, attempt },
         fault: stage => { if (stage === "before-receipt") this.fault?.("before-apply-receipt"); },
         admit: () => {
           const batch = this.currentBatch(queue, id, epoch);
@@ -308,7 +319,7 @@ export class MemoryBatchRepository {
         apply: () => {
           if (admitted?.phase !== "result-saved" || !admitted.result) throw new BatchApplyDenied();
           const result = this.decode<T>("batch-result", id, admitted.result);
-          effect(this.db, result);
+          effect(this.db, result, this.decode<BatchTurn[]>("batch-members",id,admitted.members));
           this.db.prepare("UPDATE memory_batches SET phase='applied', result=NULL WHERE id=?").run(id);
           return true;
         },

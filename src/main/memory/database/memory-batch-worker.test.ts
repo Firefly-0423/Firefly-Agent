@@ -177,3 +177,83 @@ it("stores a fake result once across a real Worker restart without writing facts
   expect(await reopened.cmd({operation:"completeSimulation",...identity})).toBe(false);
   await reopened.close();
 });
+
+it("recovers two trusted queues on startup, leaves unknown and excluded queues alone, and applies once",async()=>{
+  const { createMainBatchIntake }=await import("../../agent/memory-runtime/main-batch-intake");
+  const { createMainBatchRecovery }=await import("../../agent/memory-runtime/main-batch-recovery");
+  const f=fixture(), first=await f.open(true);
+  const savedQueue={...queue,sessionId:"saved"}, unknownQueue={...queue,sessionId:"unknown"}, excludedQueue={...queue,sessionId:"excluded"};
+  await first.cmd(set(true,0));
+  const entries=snapshot.turns.flatMap((turn,i)=>{
+    const runId="run-"+i, assistantTurnId="answer-"+i;
+    return [
+      {kind:"user",id:"user-"+i,seq:i*3+1,at:i,turnId:turn.userTurnId,revision:1,payload:{text:"fixture"}},
+      {kind:"assistant",id:turn.assistantEntryId,seq:i*3+2,at:i,runId,turnId:assistantTurnId,roundId:"s-response",sSettlement:{version:1,userTurnId:turn.userTurnId,userRevision:1},payload:{role:"assistant",content:"ok"}},
+      {kind:"assistant_settlement",id:"settled-"+i,seq:i*3+3,at:i,runId,turnId:assistantTurnId,payload:{binding:{runId,assistantTurnId,assistantEntryId:turn.assistantEntryId,userTurnId:turn.userTurnId,userRevision:1},result:"success",safeReason:"completed"}},
+    ];
+  }) as import("../../conversation/transcript/conversation-transcript-types").TranscriptEntry[];
+  const proof={schemaVersion:1 as const,throughSeq:12,entries,seenEntryIds:entries.map(e=>e.id),seenUserRevisions:[]};
+  async function seed(q:typeof queue) {
+    await first.cmd({operation:"begin",queue:q,epoch:1,incarnation:snapshot.incarnation,afterSeq:0});
+    const {batches:[{id}]}=await first.cmd({operation:"reconcile",queue:q,epoch:1,snapshot});
+    return {queue:q,id,epoch:1,attempt:"first-attempt"};
+  }
+  const fresh=await seed(queue), saved=await seed(savedQueue), unknown=await seed(unknownQueue), excluded=await seed(excludedQueue);
+  await first.cmd({operation:"claimSend",...saved});
+  await first.cmd({operation:"saveResult",...saved,result:{candidateCount:2}});
+  await first.cmd({operation:"claimSend",...unknown});
+  await first.close();
+
+  const beforeApply=new DatabaseSync(f.databasePath);
+  try {
+    beforeApply.exec("CREATE TRIGGER fixture_fail_apply BEFORE UPDATE OF phase ON memory_batches WHEN NEW.phase='applied' BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+  } finally { beforeApply.close(); }
+  const interrupted=await f.open(true);
+  await expect(interrupted.cmd({operation:"completeSimulation",...saved})).rejects.toThrow();
+  const {attempt:_savedAttempt,...savedRef}=saved;
+  expect(await interrupted.cmd({operation:"inspect",...savedRef})).toMatchObject({phase:"result-saved"});
+  await interrupted.close();
+  const verification=new DatabaseSync(f.databasePath);
+  try {
+    expect(verification.prepare("SELECT name FROM sqlite_schema WHERE name='batch_simulation_effects'").all()).toEqual([]);
+    verification.exec("DROP TRIGGER fixture_fail_apply");
+  } finally { verification.close(); }
+
+  const reopened=await f.open(true), leases:string[]=[];
+  let includeExcluded=false;
+  const port={memoryBatchCommand:reopened.cmd};
+  const intake=createMainBatchIntake({
+    store:{async withDurableBatchReadLease(id,op) { leases.push(id); return op(proof,snapshot.incarnation); }},
+    port,isEligible:id=>includeExcluded||id!==excludedQueue.sessionId,eligibleTurnIds:()=>new Set(snapshot.turns.map(t=>t.userTurnId)),
+  });
+  const model=vi.fn(async()=>({candidateCount:1}));
+  const recovery=createMainBatchRecovery({
+    owner,listSessionIds:()=>[queue.sessionId,savedQueue.sessionId,unknownQueue.sessionId,excludedQueue.sessionId,queue.sessionId],
+    intake,port,startModel:model,signal:new AbortController().signal,
+  });
+  await recovery.run();
+  await recovery.run();
+  expect(model).toHaveBeenCalledExactlyOnceWith(fresh.queue.sessionId,fresh.id,expect.any(AbortSignal));
+  expect(leases).not.toContain(excludedQueue.sessionId);
+  for (const [target,phase] of [[fresh,"applied"],[saved,"applied"],[unknown,"result-unknown"],[excluded,"unsent"]] as const) {
+    const {attempt:_,...ref}=target;
+    expect(await reopened.cmd({operation:"inspect",...ref})).toMatchObject({phase});
+  }
+  includeExcluded=true;
+  model.mockImplementationOnce(async()=>{
+    expect(await reopened.cmd(set(false,1))).toEqual({enabled:false,epoch:2});
+    expect(await reopened.cmd(set(true,2))).toEqual({enabled:true,epoch:3});
+    return {candidateCount:3};
+  });
+  await recovery.run();
+  expect(model).toHaveBeenCalledTimes(2);
+  expect(await reopened.cmd({operation:"recoverable",queue:excludedQueue})).toEqual([]);
+  const db=new DatabaseSync(f.databasePath,{readOnly:true});
+  try {
+    const rows=db.prepare("SELECT batch_id,candidate_count FROM batch_simulation_effects ORDER BY candidate_count").all();
+    expect(rows).toEqual([{batch_id:fresh.id,candidate_count:1},{batch_id:saved.id,candidate_count:2}]);
+  } finally { db.close(); }
+  expect(await reopened.send("rows",{table:"current_facts",scopeKey:owner.scopeKey})).toEqual([]);
+  expect(await reopened.send("rows",{table:"candidates",scopeKey:owner.scopeKey})).toEqual([]);
+  await reopened.close();
+});

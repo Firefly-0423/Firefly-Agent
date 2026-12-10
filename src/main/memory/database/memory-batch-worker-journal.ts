@@ -1,7 +1,17 @@
 import type { DatabaseSync } from "node:sqlite";
 import { initializeBatchWorkerJournal } from "../core/memory-batch-schema";
-import { parseMemoryBatchWorkerCommand, type MemoryBatchWorkerCommand, type MemoryBatchWorkerResult } from "../core/memory-batch-worker-contract";
+import { parseMemoryBatchWorkerCommand, type BatchSimulationResult, type MemoryBatchWorkerCommand, type MemoryBatchWorkerResult } from "../core/memory-batch-worker-contract";
 import { MemoryBatchRepository } from "../policy/memory-batch-repository";
+import { PolicyRepository } from "../policy/policy-repository";
+import { parseBatchExtraction, type BatchExtractionCandidate } from "../policy/memory-batch-extractor";
+
+interface PendingPlan { readonly kind: "pending-f1"; readonly baseline: string }
+interface PendingResult extends PendingPlan { readonly candidates: readonly BatchExtractionCandidate[] }
+function pendingPlan(value: unknown): PendingPlan {
+  const plan=value as Partial<PendingPlan>|null;
+  if (plan?.kind!=="pending-f1"||typeof plan.baseline!=="string") throw Error("MEMORY_BATCH_STATE_INVALID");
+  return {kind:plan.kind,baseline:plan.baseline};
+}
 
 const defaultConsent = () => ({enabled:false,epoch:0});
 const tables=["memory_batch_worker_format","memory_batch_consent","memory_batch_cursors","memory_batch_instances","memory_batches",
@@ -29,7 +39,7 @@ export class MemoryBatchWorkerJournal {
 
   execute(input: unknown): MemoryBatchWorkerResult<MemoryBatchWorkerCommand> {
     const cmd=parseMemoryBatchWorkerCommand(input);
-    const simulation = cmd.operation==="claimSend" || cmd.operation==="saveResult" || cmd.operation==="completeSimulation" || cmd.operation==="inspect";
+    const simulation = cmd.operation==="claimSend" || cmd.operation==="saveResult" || cmd.operation==="completeSimulation" || cmd.operation==="inspect" || cmd.operation==="claimPending" || cmd.operation==="savePending" || cmd.operation==="applyPending";
     if(simulation && !this.simulationEnabled) throw Error("MEMORY_BATCH_JOURNAL_DISABLED");
     let repo=this.existing();
     if(!repo) {
@@ -48,9 +58,44 @@ export class MemoryBatchWorkerJournal {
       case "reconcile": return repo.reconcile(cmd.queue,cmd.epoch,cmd.snapshot);
       case "recoverable": return repo.recoverable(cmd.queue);
       case "inspect": return repo.getBatchStatus(cmd.queue,cmd.id,cmd.epoch);
+      case "claimPending": {
+        const policy=new PolicyRepository(this.db,this.key);
+        return repo.claimSend(cmd.queue,cmd.id,cmd.epoch,cmd.attempt,members=>{
+          policy.checkBatchSources(cmd.queue.scopeKey,cmd.queue.sessionId,members,cmd.sources);
+          return {kind:"pending-f1",baseline:policy.captureBatchBaseline(cmd.queue)};
+        });
+      }
+      case "savePending": {
+        const policy=new PolicyRepository(this.db,this.key);
+        return repo.saveResult(cmd.queue,cmd.id,cmd.epoch,cmd.attempt,null,(stored,members)=>{
+          const plan=pendingPlan(stored);
+          policy.checkBatchSources(cmd.queue.scopeKey,cmd.queue.sessionId,members,cmd.sources);
+          if(policy.captureBatchBaseline(cmd.queue)!==plan.baseline)throw Error("MEMORY_BATCH_BASELINE_STALE");
+          const candidates=parseBatchExtraction(cmd.raw,cmd.sources.map(({ref,text})=>({userTurnId:ref.binding.messageId,text})));
+          return {...plan,candidates};
+        });
+      }
+      case "applyPending": {
+        const policy=new PolicyRepository(this.db,this.key);
+        return repo.applySaved<PendingResult>(cmd.queue,cmd.id,cmd.epoch,cmd.attempt,(_db,result,members)=>{
+          const plan=pendingPlan(result);
+          if(!Array.isArray(result.candidates))throw Error("MEMORY_BATCH_STATE_INVALID");
+          policy.checkBatchSources(cmd.queue.scopeKey,cmd.queue.sessionId,members,cmd.sources);
+          const items=result.candidates.map(candidate=>{
+            const source=cmd.sources.find(value=>value.ref.binding.messageId===candidate.userTurnId);
+            if(!source)throw Error("MEMORY_BATCH_SOURCE_STALE");
+            return {...source,candidate};
+          });
+          policy.applyBatchPending(cmd.queue,{batchId:cmd.id,epoch:cmd.epoch,sessionId:cmd.queue.sessionId},plan.baseline,items);
+        },"apply-pending-f1");
+      }
       case "claimSend": return repo.claimSend(cmd.queue,cmd.id,cmd.epoch,cmd.attempt);
       case "saveResult": return repo.saveResult(cmd.queue,cmd.id,cmd.epoch,cmd.attempt,cmd.result);
-      case "completeSimulation": return repo.applySaved(cmd.queue,cmd.id,cmd.epoch,cmd.attempt,()=>{});
+      case "completeSimulation": return repo.applySaved<BatchSimulationResult>(cmd.queue,cmd.id,cmd.epoch,cmd.attempt,(db,result)=>{
+        if (!Number.isSafeInteger(result.candidateCount)) throw Error("MEMORY_BATCH_STATE_INVALID");
+        db.exec("CREATE TABLE IF NOT EXISTS batch_simulation_effects (batch_id TEXT PRIMARY KEY, candidate_count INTEGER NOT NULL) STRICT");
+        db.prepare("INSERT INTO batch_simulation_effects (batch_id,candidate_count) VALUES (?,?)").run(cmd.id,result.candidateCount);
+      });
     }
   }
 }

@@ -1,6 +1,6 @@
 import { projectBatchTurnSnapshot } from "../../conversation/transcript/conversation-transcript-settlement";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
-import type { BatchJournalQueue, BatchJournalSnapshot } from "../../memory/core/memory-batch-worker-contract";
+import type { BatchJournalQueue, BatchJournalReconcileResult, BatchJournalSnapshot } from "../../memory/core/memory-batch-worker-contract";
 import type { MemoryClient } from "../../memory/core/worker-client";
 
 interface SettledTurn {
@@ -26,6 +26,26 @@ export function createMainBatchIntake(options: MainBatchIntakeOptions) {
   return {...view,turns:view.turns.filter(t=>eligible.has(t.userTurnId))};
  };
  return {
+  /** Revalidate an existing queue without establishing a new consent baseline. */
+  async withCurrentQueue<T>(input: BatchJournalQueue, epoch: number, operation: (batches: BatchJournalReconcileResult["batches"]) => Promise<T>): Promise<T | undefined> {
+   const queue=Object.freeze({...input}),{sessionId,scopeKey,actorKey}=queue;
+   if(queue.projectKey!==null || !options.isEligible(sessionId)) return;
+   const owner={scopeKey,actorKey};
+   return options.store.withDurableBatchReadLease(sessionId,async(raw,incarnation)=>{
+    if(!options.isEligible(sessionId)) return;
+    const current=await command({operation:"getConsent",owner});
+    if(!current.enabled || current.epoch!==epoch || !options.isEligible(sessionId)) return;
+    const view=project(projectBatchTurnSnapshot(raw,incarnation),sessionId);
+    let result: BatchJournalReconcileResult;
+    try { result=await command({operation:"reconcile",queue,epoch,snapshot:view}); }
+    catch(error) {
+     if(error instanceof Error && error.message==="MEMORY_BATCH_STALE_CURSOR") return;
+     throw error;
+    }
+    if(!options.isEligible(sessionId)) return;
+    return operation(result.batches);
+   });
+  },
   /** Called after a committed canonical rewind, not from a before-mutation observer. */
   async reconcileRewind(input: BatchJournalQueue): Promise<void> {
    const queue=Object.freeze({...input}),{sessionId,scopeKey,actorKey}=queue;

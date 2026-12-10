@@ -410,6 +410,7 @@
           "desc": "Off by default. Only explicit, lasting preferences for Chinese or English and concise or detailed replies can be remembered automatically. Conflicts and other candidates still need your confirmation. Temporary chats are excluded. Turning this off keeps existing memories; forget them below.",
           "language": "Remember reply language (Chinese or English)",
           "responseStyle": "Remember reply style (concise or detailed)",
+          "batch": "Suggest memories every four turns (local model only; confirm before saving)",
           "saving": "Saving…",
           "saved": "Saved",
           "stale": "Settings changed and were refreshed. Please select again.",

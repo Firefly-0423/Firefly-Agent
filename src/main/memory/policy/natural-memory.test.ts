@@ -365,3 +365,64 @@ it("a repeated deterministic denial supports an already negative assertion",asyn
  expect((await f.policy.integrate(f.actor,next.ref)).items[0]).toMatchObject({status:"active",factId:a.factId,factRevision:1,reason:"duplicate-support"});
  expect((await f.policy.audit(f.actor,a.factId!)).status).toBe("eligible");
 });
+import {PolicyRepository} from "./policy-repository";
+import {executeTransaction} from "../core/command-transactions";
+
+it("checks a batch's certified source and a persistent pre-send baseline before proposing anything", async()=>{
+ const f=fixture();
+ const text="I like tea", source=await f.source(text), owner={scopeKey:"scope-a",actorKey:"actor-a"};
+ const db=new DatabaseSync(f.databasePath);
+ try {
+  const policy=new PolicyRepository(db,f.key);
+  const run=<T>(apply:()=>T)=>executeTransaction({db,key:f.key,scope:owner.scopeKey,commandId:randomUUID(),request:{test:true},clock:()=>1700000000000,apply});
+  const origin={batchId:"batch-fixture",epoch:1,sessionId:"session-a"},baseline=run(()=>policy.captureBatchBaseline(owner));
+  const candidate={userTurnId:source.ref.binding.messageId,proposal:{attribute:"preference" as const,value:"tea",polarity:"positive" as const,quote:text,span:{start:0,end:text.length}}};
+  expect(()=>run(()=>policy.applyBatchPending(owner,origin,baseline,[{ref:source.ref,text:"I like coffee",candidate}]))).toThrow(exactly("MEMORY_SOURCE_QUOTE_MISMATCH"));
+  expect((await f.policy.candidates(f.actor,{limit:100})).items).toEqual([]);
+  const next=await f.source("I like coffee");
+  await extract(f,next.ref,model(response("I like coffee",{attribute:"preference",value:"coffee"})));
+  expect(()=>run(()=>policy.applyBatchPending(owner,origin,baseline,[{ref:source.ref,text,candidate}]))).toThrow(exactly("MEMORY_BATCH_BASELINE_STALE"));
+  const current=run(()=>policy.captureBatchBaseline(owner));
+  run(()=>policy.applyBatchPending(owner,origin,current,[{ref:source.ref,text,candidate}]));
+  expect((await f.policy.candidates(f.actor,{limit:100})).items.map(item=>item.value)).toEqual(["coffee"]);
+  expect(db.prepare("SELECT batch_id, epoch FROM batch_pending_v1").all()).toEqual([{batch_id:origin.batchId,epoch:origin.epoch}]);
+  expect(Buffer.from(db.prepare("SELECT payload FROM batch_pending_v1").get()!.payload as Uint8Array).includes(Buffer.from(text))).toBe(false);
+  expect(f.repo.current(owner.scopeKey)).toEqual([]);
+ }finally{db.close()}
+});
+import {MemoryBatchWorkerJournal} from "../database/memory-batch-worker-journal";
+
+it("applies a recovered batch to the guarded inbox once, never activating facts or showing it to the legacy inbox",async()=>{
+ const f=fixture();
+ const sourceTexts=["I like tea","I like coffee","Good morning.","No thanks."];
+ const sources=await Promise.all(sourceTexts.map(async text=>({text,ref:(await f.source(text)).ref})));
+ const owner={scopeKey:"scope-a",actorKey:"actor-a"},queue={...owner,sessionId:"session-a",projectKey:null};
+ const turns=sources.map(({ref},i)=>({userTurnId:ref.binding.messageId,userRevision:ref.binding.contentRevision,settlementSeq:i*3+3,assistantEntryId:"a"+i}));
+ const db=new DatabaseSync(f.databasePath);
+ let batchId="";
+ try {
+  const writer=new MemoryBatchWorkerJournal(db,f.key,true);
+  const call=<T>(value:object)=>writer.execute(value) as T;
+  call({operation:"setConsent",owner,expectedEpoch:0,enabled:true});
+  call({operation:"begin",queue,epoch:1,incarnation:"native-inc",afterSeq:0});
+  const batch=call<{batches:{id:string}[]}>({operation:"reconcile",queue,epoch:1,snapshot:{incarnation:"native-inc",throughSeq:12,turns}}).batches[0];
+  batchId=batch.id;
+  const select={queue,id:batchId,epoch:1,attempt:"token",sources};
+  expect(call({operation:"claimPending",...select})).toBe(true);
+  expect(call({operation:"claimPending",...select})).toBe(false);
+  const raw=JSON.stringify({turns:[{turn:1,facts:JSON.parse(response(sourceTexts[0],{attribute:"preference",value:"tea"})).facts}]});
+  expect(call({operation:"savePending",...select,raw})).toBe(true);
+ } finally {db.close()}
+ const next=new DatabaseSync(f.databasePath);
+ try{
+  const worker=new MemoryBatchWorkerJournal(next,f.key,true);
+  const retry={operation:"applyPending",queue,id:batchId,epoch:1,attempt:"token",sources};
+  expect(worker.execute(retry)).toBe(true);
+  expect(worker.execute(retry)).toBe(true);
+  expect(next.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:batchId}]);
+  worker.execute({operation:"setConsent",owner,expectedEpoch:1,enabled:false});
+  expect(worker.execute(retry)).toBe(false);
+ }finally{next.close()}
+ expect((await f.policy.candidates(f.actor,{limit:100})).items).toEqual([]);
+ expect(f.repo.current(owner.scopeKey)).toEqual([]);
+});

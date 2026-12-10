@@ -22,3 +22,11 @@ it("refreshes stale consent without silently retrying the user's selection", asy
 it("disables unavailable controls and does not render raw private error details", async () => {
   const f = fixture(); f.api.state.mockRejectedValue(Error("PRIVATE_PROFILE_KEY")); await f.panel.load(); expect(f.root.textContent).toContain("暂不可用"); expect(f.root.textContent).not.toContain("PRIVATE_PROFILE_KEY"); expect([...f.root.querySelectorAll<HTMLInputElement>("input")].every(input => input.disabled)).toBe(true);
 });
+
+it("uses the separate F1 consent epoch only when the host advertises the preview",async()=>{
+  const f=fixture(),initial={...f.state,batch:{enabled:false,epoch:3}};
+  f.api.state.mockResolvedValue(initial);
+  f.api.configure.mockResolvedValue({status:"updated",state:{...initial,batch:{enabled:true,epoch:4}}} as any);
+  await f.panel.load();toggle(f,"batch",true);
+  await vi.waitFor(()=>expect(f.api.configure).toHaveBeenCalledWith({expectedRevision:0,language:false,responseStyle:false,batch:{expectedEpoch:3,enabled:true}}));
+});
