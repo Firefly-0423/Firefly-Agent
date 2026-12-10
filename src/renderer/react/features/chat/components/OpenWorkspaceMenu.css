@@ -82,13 +82,13 @@
 
 .ff-open-workspace__menu {
   z-index: 40;
-  box-shadow: 0 6px 20px var(--ff-black-alpha-10);
-  border-radius: 12px;
-  border: 1px solid var(--ff-border, var(--ff-border));
-  background: var(--ff-bg, var(--ff-surface));
+  box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
+  border-radius: var(--ff-menu-radius, 14px);
+  border: 1px solid var(--ff-menu-border, var(--ff-border));
+  background: var(--ff-menu-bg, var(--ff-popover));
   flex-direction: column;
   display: flex;
-  padding: 4px;
+  padding: var(--ff-menu-pad, 6px);
   min-width: 190px;
   right: 0;
   top: calc(100% + 6px);
@@ -98,12 +98,13 @@
 .ff-open-workspace__item {
   transition: background 0.12s;
   cursor: pointer;
-  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
   color: var(--ff-text);
   background: transparent;
-  border-radius: 12px;
+  border-radius: var(--ff-menu-item-radius, 8px);
   border: none;
-  padding: 7px 10px;
+  min-height: var(--ff-menu-item-h, 32px);
+  padding: 6px 10px;
   gap: 9px;
   align-items: center;
   display: flex;

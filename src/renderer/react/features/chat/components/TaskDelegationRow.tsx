@@ -2,6 +2,7 @@ import React, { useId, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import type { TaskDelegationDisplayRecord } from "../../../../../shared/chat-types";
 import { getCharacterPortraitByAssetFileName } from "../../../character-portraits";
+import { getSpecialistRunAvatarUrl } from "../../../run-avatar";
 import { useChatInspectorActions } from "./inspector-actions";
 import './RunExperience.css';
 
@@ -26,7 +27,8 @@ function TaskDelegationDisclosure({ delegation }: { delegation: TaskDelegationDi
   const detailsId = useId();
   // Inside the chat the row opens the result in the right-hand panel; elsewhere it unfolds the public description in place.
   const { openDelegation } = useChatInspectorActions();
-  const portraitUrl = getCharacterPortraitByAssetFileName(delegation.assetFileName);
+  const portraitUrl = getSpecialistRunAvatarUrl(delegation.assetFileName, delegation.status === "running")
+    ?? getCharacterPortraitByAssetFileName(delegation.assetFileName);
   return (
     <div className={`ff-task-delegation is-${delegation.status}`}>
       <button type="button" className="ff-task-delegation__summary"

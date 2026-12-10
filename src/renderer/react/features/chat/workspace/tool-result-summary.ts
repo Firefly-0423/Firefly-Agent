@@ -39,3 +39,38 @@ export function toolResultSummary(tool: Pick<ToolExecutionRecord, "name" | "resu
     default: return summary("completed");
   }
 }
+
+/** Extracts a short, human-readable detail (e.g. path or entry names) without dumping raw JSON. */
+export function toolResultDetail(tool: Pick<ToolExecutionRecord, "name" | "result" | "status">): string | undefined {
+  if (!tool.result) return undefined;
+  let data: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(tool.result);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (!data) return undefined;
+  if (tool.name === "list_dir" && Array.isArray(data.entries) && data.entries.length > 0) {
+    const names = data.entries
+      .slice(0, 3)
+      .map(entry => (typeof entry === "string" ? entry : entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string" ? (entry as { name: string }).name : null))
+      .filter((entry): entry is string => Boolean(entry));
+    if (names.length > 0) return data.entries.length > 3 ? `${names.join(", ")} …` : names.join(", ");
+  }
+  const path = typeof data.path === "string" ? data.path : typeof data.filePath === "string" ? data.filePath : undefined;
+  if (path) return path;
+  if (tool.name === "apply_patch") {
+    const files = Array.isArray(data.changes)
+      ? data.changes.map(c => (c && typeof c === "object" && typeof (c as { file?: unknown }).file === "string" ? (c as { file: string }).file : null)).filter((f): f is string => Boolean(f))
+      : Array.isArray(data.files)
+        ? data.files.filter((f): f is string => typeof f === "string")
+        : [];
+    const unique = [...new Set(files)];
+    if (unique.length > 0) return unique.length > 3 ? `${unique.slice(0, 3).join(", ")} …` : unique.join(", ");
+  }
+  if ((tool.name === "run_shell" || tool.name === "run_command") && typeof data.exitCode === "number") {
+    return `exit ${data.exitCode}`;
+  }
+  return undefined;
+}

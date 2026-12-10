@@ -34,6 +34,9 @@ function syncDisabled(root: ParentNode): void {
   for (const box of [...efforts, off]) if (box) box.disabled = locked;
   options?.classList.toggle("is-locked", locked);
   options?.setAttribute("aria-disabled", String(locked));
+  if (options) options.hidden = locked;
+  const manual = root.querySelector<HTMLElement>("#reasoning-levels-manual");
+  if (manual) manual.hidden = locked;
 }
 
 export function writeReasoningLevels(levels: ReasoningLevelsConfig | undefined, root: ParentNode = document): void {

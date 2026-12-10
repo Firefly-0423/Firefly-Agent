@@ -11,7 +11,7 @@ import { exposeMusicApi } from "./music";
 import { createFireflyApi } from "./pet";
 import { createPluginsApi } from "./plugins";
 import { createSchedulerApi, createSchedulerEventsApi } from "./scheduler";
-import { createAppUpdateApi, createSidebarApi, createToastApi } from "./window-shell";
+import { createAppUpdateApi, createComputerUseBannerApi, createSidebarApi, createToastApi } from "./window-shell";
 import { createCodeGitApi, createOpenInAppApi, createReviewApi, createWorkspaceFilesApi } from "./workspace";
 const pageTargetKey = crypto.randomUUID();
 contextBridge.exposeInMainWorld("desktopAsr", createDesktopAsrApi(ipcRenderer));
@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("schedulerEvents", createSchedulerEventsApi(ipcR
 contextBridge.exposeInMainWorld("choice", createChoiceApi(ipcRenderer));
 contextBridge.exposeInMainWorld("sidebar", createSidebarApi(ipcRenderer));
 contextBridge.exposeInMainWorld("toast", createToastApi(ipcRenderer));
+contextBridge.exposeInMainWorld("computerUseBanner", createComputerUseBannerApi(ipcRenderer));
 contextBridge.exposeInMainWorld("fireflyTheme", createFireflyThemeApi(ipcRenderer));
 contextBridge.exposeInMainWorld("fireflyFont", createFireflyFontApi(ipcRenderer));
 contextBridge.exposeInMainWorld("fireflyAppearance", createFireflyAppearanceApi(ipcRenderer));

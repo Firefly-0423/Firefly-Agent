@@ -61,6 +61,9 @@ function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
 function toolPolicyTarget(tool: ToolDefinition) {
   return { risk: tool.risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
 }
+function isComputerUseTool(toolId: string): boolean {
+  return toolId === "computer_use" || toolId.startsWith("computer_use_");
+}
 function revalidateToolPermission(ctx: ToolDispatchContext, tool: ToolDefinition, args: Record<string, unknown>, approvalRequired: boolean): boolean {
   if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired);
   const risk = tool.risk ?? "safe";
@@ -74,7 +77,7 @@ function revalidateToolPermission(ctx: ToolDispatchContext, tool: ToolDefinition
     if (policyForTool(level, target) === "deny" || policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target) === "deny") return false;
     return strict.isGrantActive();
   }
-  if (ctx.toolContext?.permissionMode === "allow_all") return true;
+  if (ctx.toolContext?.permissionMode === "allow_all" && !isComputerUseTool(tool.id)) return true;
   if (!ctx.checkPermission) return true;
   const level = getCurrentLevel();
   const decisions = [policyForTool(level, target), policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target)];
@@ -142,8 +145,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   if (ctx.checkPermission) {
     const level = getCurrentLevel();
     const target = toolPolicyTarget(definition);
-    approvalRequired = ctx.toolContext?.permissionMode !== "allow_all"
-      && (policyForTool(level, target) === "ask" || policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target) === "ask");
+    approvalRequired = (ctx.toolContext?.permissionMode !== "allow_all" || isComputerUseTool(definition.id))
+      && (isComputerUseTool(definition.id) || policyForTool(level, target) === "ask" || policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target) === "ask");
     let permitted: boolean;
     try {
       const signal = ctx.toolContext?.signal;

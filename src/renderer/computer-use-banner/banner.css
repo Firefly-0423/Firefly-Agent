@@ -1,0 +1,82 @@
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cu-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rb-space-xs);
+  padding: 6px 12px;
+  border-radius: var(--rb-radius-full);
+  border: 1px solid var(--rb-border-strong);
+  background: var(--rb-bg-1);
+  color: var(--rb-text-strong);
+  box-shadow: var(--rb-shadow-elevated);
+  font: var(--rb-text-small-em);
+  user-select: none;
+  white-space: nowrap;
+}
+
+.cu-banner__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--rb-radius-full);
+  background: var(--rb-cyan-500);
+  flex-shrink: 0;
+}
+
+.cu-banner[data-status="waiting-approval"] .cu-banner__dot {
+  background: var(--rb-weather-sun-ray);
+}
+
+.cu-banner[data-status="paused"] .cu-banner__dot,
+.cu-banner[data-status="unknown-result"] .cu-banner__dot,
+.cu-banner[data-status="stop-unconfirmed"] .cu-banner__dot {
+  background: var(--rb-weather-bolt-2);
+}
+
+.cu-banner[data-status="stopped"] .cu-banner__dot {
+  background: var(--rb-text-faint);
+}
+
+.cu-banner__title {
+  color: var(--rb-text-strong);
+}
+
+.cu-banner__sep {
+  color: var(--rb-text-muted);
+}
+
+.cu-banner__status {
+  color: var(--rb-text-muted);
+  font: var(--rb-text-micro);
+}
+
+.cu-banner__stop {
+  margin-left: var(--rb-space-xxs);
+  padding: 2px 10px;
+  border: none;
+  border-radius: var(--rb-radius-full);
+  background: var(--color-danger);
+  color: var(--rb-text-on-pink);
+  font: var(--rb-text-micro);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cu-banner__stop:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

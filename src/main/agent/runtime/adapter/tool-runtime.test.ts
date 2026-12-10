@@ -435,4 +435,24 @@ describe("approval requests carry the run id (ChatPage G2)", () => {
     expect(runtime.toolContext.revalidateToolPermission?.("read_file", {}, false)).toBe(false);
     expect(checkPermission).not.toHaveBeenCalled();
   });
+
+  it("never auto-approves computer_use under allow_all or full mode, and refuses without runId", async () => {
+    getCurrentLevel.mockReturnValue("full");
+    getById.mockReturnValue({
+      id: "computer_use",
+      name: "电脑操作",
+      description: "desktop control",
+      risk: "input-control",
+    });
+
+    const runtime = prepareRuntime("work", "allow_all");
+    checkPermission.mockResolvedValueOnce({ allowed: false });
+    expect(await runtime.checkPermission("computer_use", { targetApp: "Notepad" })).toBe(false);
+    expect(checkPermission).toHaveBeenCalledTimes(1);
+    expect(runtime.toolContext.revalidateToolPermission?.("computer_use", {}, false)).toBe(false);
+
+    const headless = prepareRuntime("work", "allow_all", { runId: undefined });
+    expect(await headless.checkPermission("computer_use", { targetApp: "Notepad" })).toBe(false);
+    expect(checkPermission).toHaveBeenCalledTimes(1);
+  });
 });

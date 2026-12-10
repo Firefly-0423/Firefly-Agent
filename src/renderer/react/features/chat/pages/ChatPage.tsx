@@ -1800,7 +1800,7 @@ export function ChatPage() {
                         planPhase={planReviewBySession[activeSessionId]?.phase}
                         onOpenPlan={() => { setPlanDrawerOpen(true); setActiveTabId(planTabId); }} />
                     : <div className="ff-workspace-empty"><p>{t("workspace.chooseProject")}</p>
-                        {mode !== "chat" && <button type="button" onClick={() => void chooseWorkspace()}>{t("workspace.chooseFolder")}</button>}</div>}
+                        {mode !== "chat" && <button type="button" className="ff-btn ff-btn--secondary ff-btn--sm" onClick={() => void chooseWorkspace()}>{t("workspace.chooseFolder")}</button>}</div>}
                   <WorkspaceResultsIndex outputs={workspaceOutputs} workspaceRoot={activeSession?.workspaceBinding?.workspaceRoot}
                     onOpenFile={openFileTab} onOpenDiff={openResultDiff} onOpenChanges={openChangesTab} />
                 </div>}

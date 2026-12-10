@@ -290,7 +290,8 @@ export const SkillModePanel: React.FC = () => {
       <PanelPage
         className="skill-panel__page"
         title={view === "external" ? t("skillPanel.marketplace") : t("skillPanel.title")}
-        subtitle={<span className="skill-panel__subtitle">{view === "external" ? t("externalSkills.subtitle") : t("skillPanel.subtitle", { mode: TABS.find((item) => item.key === tab)?.label })}</span>}
+        subtitle={view === "external" ? t("externalSkills.subtitle") : t("skillPanel.subtitle", { mode: TABS.find((item) => item.key === tab)?.label })}
+        subtitleClassName="skill-panel__subtitle"
       >
 
       <div role="status" aria-live="polite">

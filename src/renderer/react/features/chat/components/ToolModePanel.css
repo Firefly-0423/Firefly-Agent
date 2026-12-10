@@ -20,6 +20,7 @@
 
 .tool-panel__grid {
   align-content: start;
+  align-items: start;
   display: grid;
   flex: 1;
   gap: 8px 16px;
@@ -27,11 +28,11 @@
   padding: 6px 0 24px;
 }
 
-.tool-panel__master, .tool-panel__master-text, .tool-card, .tool-card__icon, .tool-card__name {
+.tool-panel__master, .tool-panel__master-text, .tool-card__row, .tool-card__trigger, .tool-card__icon, .tool-card__name {
   display: flex;
 }
 
-.tool-panel__master, .tool-card, .tool-card__icon, .tool-card__name {
+.tool-panel__master, .tool-card__row, .tool-card__trigger, .tool-card__icon, .tool-card__name {
   align-items: center;
 }
 
@@ -58,42 +59,98 @@
 
 .tool-card {
   border-radius: 12px;
-  gap: 12px;
-  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
   transition: background 0.15s ease;
 }
 
+.tool-card__row {
+  gap: 10px;
+  width: 100%;
+}
+
+.tool-card__trigger {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  cursor: pointer;
+  flex: 1;
+  font: inherit;
+  gap: 12px;
+  min-width: 0;
+  padding: 2px 4px;
+  position: relative;
+  text-align: left;
+}
+
+.tool-card__trigger:focus-visible {
+  outline: 2px solid var(--ff-accent);
+  outline-offset: 2px;
+}
+
+.tool-card__trigger[aria-expanded="false"]:focus-visible::after {
+  background: var(--ff-layer-float, var(--ff-surface));
+  border: 1px solid var(--ff-border);
+  border-radius: 8px;
+  bottom: calc(100% + 6px);
+  box-shadow: var(--ff-shadow-popover);
+  color: var(--ff-text);
+  content: attr(title);
+  font-size: var(--ff-fs-caption);
+  font-weight: 400;
+  left: 0;
+  line-height: 1.45;
+  max-height: 160px;
+  overflow: hidden;
+  padding: 8px 10px;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  z-index: 20;
+}
+
+.tool-card__chevron {
+  color: var(--ff-text-muted);
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  transition: transform 0.15s ease;
+}
+
+.tool-card.is-expanded .tool-card__chevron {
+  transform: rotate(180deg);
+}
+
 .tool-card__icon {
+  background: var(--ff-bg-page, var(--ff-bg-subtle));
   border-radius: 12px;
+  color: var(--ff-text-muted);
   flex-shrink: 0;
   height: 38px;
   justify-content: center;
   width: 38px;
 }
 
+.tool-card__details {
+  border-top: 1px solid var(--ff-border);
+  color: var(--ff-text-secondary, var(--ff-text-muted));
+  font-size: var(--ff-fs-caption);
+  line-height: 1.55;
+  margin-top: 8px;
+  padding: 8px 4px 2px 54px;
+  user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .tool-card__body {
   flex: 1;
   min-width: 0;
-}
-
-.tool-panel__heading-icon {
-  grid-row: span 2;
-  height: 38px;
-  object-fit: contain;
-  width: 38px;
-}
-
-.tool-panel__title {
-  color: var(--ff-text, var(--ff-text));
-  font-size: var(--ff-fs-display);
-  font-weight: 600;
-  margin: 0;
-}
-
-.tool-panel__subtitle {
-  color: var(--ff-text-muted, var(--ff-text-muted));
-  font-size: var(--ff-fs-caption);
-  margin: 6px 0 0;
 }
 
 .tool-panel__master-text strong {
@@ -147,49 +204,13 @@
   word-break: break-word;
 }
 
-.tool-card:hover {
+.tool-card:hover,
+.tool-card.is-expanded {
   background: var(--ff-bg-page, var(--ff-bg-subtle));
 }
 
 .tool-card.is-off .tool-card__name {
   color: var(--ff-text-muted, var(--ff-text-muted));
-}
-
-.tool-card__pill {
-  background: var(--ff-palette-e4e4e8);
-  border: none;
-  border-radius: 12px;
-  cursor: pointer;
-  flex-shrink: 0;
-  height: 20px;
-  padding: 0;
-  position: relative;
-  transition: background 0.2s ease, box-shadow 0.2s ease;
-  width: 36px;
-}
-
-.tool-card__pill-knob {
-  background: var(--ff-surface);
-  border-radius: 50%;
-  box-shadow: 0 1px 3px var(--ff-black-alpha-18);
-  height: 16px;
-  left: 2px;
-  position: absolute;
-  top: 2px;
-  transition: transform 0.2s ease;
-  width: 16px;
-}
-
-.tool-card__pill:hover {
-  box-shadow: 0 0 0 3px rgba(var(--ff-accent-rgb), 0.08);
-}
-
-.tool-card__pill.is-on {
-  background: var(--ff-accent, var(--ff-accent-solid));
-}
-
-.tool-card__pill.is-on .tool-card__pill-knob {
-  transform: translateX(16px);
 }
 
 @media (max-width: 760px) {

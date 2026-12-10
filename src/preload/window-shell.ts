@@ -1,3 +1,4 @@
+import type { ComputerUseBannerApi, ComputerUseBannerSnapshot } from "../shared/computer-use-banner-types";
 import type { AppUpdateApi, AppUpdateState } from "../shared/app-update";
 import { IPC } from "../shared/ipc-channels";
 import type { ToastApprovalDetail, ToastItem, ToastPushPayload, ToastRendererApi } from "../shared/toast-types";
@@ -85,6 +86,26 @@ export function createToastApi(ipcRenderer: WindowShellIpcRenderer): ToastRender
             ipcRenderer.on(IPC.TOAST_REMOVE, forwardEvent);
             return () => {
                 return ipcRenderer.removeListener(IPC.TOAST_REMOVE, forwardEvent);
+            };
+        },
+    };
+}
+
+export function createComputerUseBannerApi(ipcRenderer: WindowShellIpcRenderer): ComputerUseBannerApi {
+    return {
+        getState: () => {
+            return ipcRenderer.invoke(IPC.COMPUTER_USE_BANNER_GET_STATE) as Promise<ComputerUseBannerSnapshot>;
+        },
+        requestStop: () => {
+            return ipcRenderer.send(IPC.COMPUTER_USE_BANNER_STOP);
+        },
+        onStateChanged: (receive: (snapshot: ComputerUseBannerSnapshot) => void) => {
+            const forwardEvent = (_ipcEvent: unknown, snapshot: ComputerUseBannerSnapshot) => {
+                return receive(snapshot);
+            };
+            ipcRenderer.on(IPC.COMPUTER_USE_BANNER_STATE, forwardEvent);
+            return () => {
+                return ipcRenderer.removeListener(IPC.COMPUTER_USE_BANNER_STATE, forwardEvent);
             };
         },
     };

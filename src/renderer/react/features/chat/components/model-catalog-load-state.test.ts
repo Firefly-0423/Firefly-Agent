@@ -51,6 +51,12 @@ for (const component of ["panel", "selector"] as const) {
 
     it("shows a real empty result only after a successful load", async () => {
       bridge(async () => ({ profiles: [] }));
+      if (component === "selector") {
+        await act(async () => render());
+        expect(host.textContent).toContain("modelSelector.addModel");
+        expect(host.querySelector('[role="alert"]')).toBeNull();
+        return;
+      }
       await show();
       expect(host.textContent).toContain(emptyKey);
       expect(host.querySelector('[role="alert"]')).toBeNull();
