@@ -3,6 +3,9 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatTtsApi, TtsPlaybackEvent } from "../../../../../shared/tts-types";
+import { ChatTtsService } from "../../../../../main/features/chat/chat-tts-service";
+import type { TtsSettings } from "../../../../../main/platform/settings/tts-settings";
+import type { TtsSynthesisRequest } from "../../../../../main/platform/speech/tts/tts-engine";
 import { AssistantTtsControls } from "./ChatMessageList";
 import { ChatTtsController } from "./chat-tts-controller";
 
@@ -121,7 +124,7 @@ describe("AssistantTtsControls & ChatTtsController", () => {
       stopBtn.click();
     });
     expect(revokedUrls).toEqual(["blob:chat-tts-1"]);
-    expect(api.stop).toHaveBeenCalledWith({ playbackId: "pb-1" });
+    expect(api.stop).toHaveBeenCalledWith({});
     controller.dispose();
   });
 
@@ -355,9 +358,74 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('hr ~ button[aria-label="停止朗读"]')!.click();
     });
-    expect(stop).toHaveBeenCalledWith({ playbackId: "pb-auto" });
+    expect(stop).toHaveBeenCalledWith({});
     expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: false, state: "idle", errorMessage: null });
     expect(buttonsAfterRule()).toEqual(["朗读"]);
+    controller.dispose();
+  });
+
+  it("stops a newer auto-read run when old audio is playing and its first segment is pending", async () => {
+    let resolveSecondSynthesis!: (result: { audio: Buffer; format: "mp3"; mimeType: string }) => void;
+    const synthesize = vi.fn((request: TtsSynthesisRequest) =>
+      request.text.includes("B")
+        ? new Promise<{ audio: Buffer; format: "mp3"; mimeType: string }>((resolve) => {
+            resolveSecondSynthesis = resolve;
+          })
+        : Promise.resolve({ audio: Buffer.from([0x49, 0x44, 0x33, 1]), format: "mp3" as const, mimeType: "audio/mpeg" }),
+    );
+    const settings: TtsSettings = {
+      enabled: true,
+      engine: "mossland",
+      modes: { chat: "auto", work: "off", code: "off" },
+      mossland: { apiKey: "", voiceId: "voice", model: "model", format: "mp3" },
+      minimax: { apiKey: "", voiceId: "voice", model: "model", format: "mp3", region: "cn" },
+    };
+    let playbackId = 0;
+    let emitEvent: ((event: TtsPlaybackEvent) => void) | null = null;
+    const service = new ChatTtsService({
+      getSettings: () => settings,
+      getEngine: () => ({ id: "mossland", synthesize }),
+      getSession: () => null,
+      notifyEvent: (_ownerId, event) => emitEvent?.(event),
+      createPlaybackId: () => `pb-${++playbackId}`,
+    });
+    const api: ChatTtsApi = {
+      play: vi.fn(),
+      stop: vi.fn(async (request) => service.stop(10, request)),
+      onEvent: (callback) => {
+        emitEvent = callback;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-a", mode: "chat" })).toBe(true);
+    service.pushAutoReadDelta("run-a", "A sentence long enough to play.");
+    await service.finishAutoReadRun("run-a");
+    await vi.waitFor(() => expect(audioInstances).toHaveLength(1));
+
+    expect(service.startAutoReadRun({ ownerId: 10, sessionId: "sess-1", runId: "run-b", mode: "chat" })).toBe(true);
+    service.pushAutoReadDelta("run-b", "B sentence waiting in synthesis.");
+    const finishSecondRun = service.finishAutoReadRun("run-b");
+    await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      controller.stop();
+    });
+    expect(api.stop).toHaveBeenLastCalledWith({});
+
+    resolveSecondSynthesis({ audio: Buffer.from([0x49, 0x44, 0x33, 2]), format: "mp3", mimeType: "audio/mpeg" });
+    await finishSecondRun;
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(audioInstances).toHaveLength(1);
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: false, state: "idle", errorMessage: null });
     controller.dispose();
   });
 

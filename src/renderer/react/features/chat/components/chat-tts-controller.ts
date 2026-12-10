@@ -412,9 +412,8 @@ export class ChatTtsController {
 
   stop(messageId?: string): void {
     if (messageId && this.activeMessageId !== messageId) return;
-    const oldPlaybackId = this.activePlaybackId;
     this.resetLocally();
-    this.sendStop(oldPlaybackId ? { playbackId: oldPlaybackId } : {});
+    this.sendStop({});
   }
 
   dispose(): void {
