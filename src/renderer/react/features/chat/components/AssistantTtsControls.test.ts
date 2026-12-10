@@ -336,8 +336,86 @@ describe("AssistantTtsControls & ChatTtsController", () => {
       autoReading: false,
       state: "error",
       errorMessage: "语音合成认证失败",
+      autoReadErrorSessionId: "sess-1",
     });
     controller.dispose();
+  });
+
+  it("shows an auto-read error only on the latest answer in its session and clears it for a newer run", async () => {
+    let emitEvent: ((event: TtsPlaybackEvent) => void) | null = null;
+    const api: ChatTtsApi = {
+      play: vi.fn(),
+      stop: vi.fn(async () => ({ ok: true })),
+      onEvent: (callback) => {
+        emitEvent = callback;
+        return () => { emitEvent = null; };
+      },
+    };
+    const controller = new ChatTtsController(() => api);
+    controller.ensureSubscribed();
+    controller.setActiveSessionId("sess-1");
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement("div", null,
+        createElement("div", { "data-message-id": "m-old" },
+          createElement(AssistantTtsControls, { conversationId: "sess-1", messageId: "m-old", controller })),
+        createElement("div", { "data-message-id": "m-latest" },
+          createElement(AssistantTtsControls, { conversationId: "sess-1", messageId: "m-latest", latestAnswer: true, controller })),
+        createElement("div", { "data-message-id": "m-other-session" },
+          createElement(AssistantTtsControls, { conversationId: "sess-2", messageId: "m-other-session", latestAnswer: true, controller })),
+      ));
+    });
+    const labelsFor = (messageId: string) => {
+      const controls = container.querySelector(`[data-message-id="${messageId}"]`);
+      return [...(controls?.querySelectorAll("button") ?? [])].map((button) => button.getAttribute("aria-label"));
+    };
+
+    await act(async () => {
+      emitEvent!({ type: "started", playbackId: "pb-auto", runId: "run-auto", sessionId: "sess-1" });
+      emitEvent!({
+        type: "error",
+        playbackId: "pb-auto",
+        runId: "run-auto",
+        sessionId: "sess-1",
+        code: "tts_auth_failed",
+        message: "语音合成认证失败",
+      });
+    });
+
+    expect(container.querySelector('[data-message-id="m-latest"] [role="status"]')?.textContent).toBe("语音合成认证失败");
+    expect(container.querySelector('[data-message-id="m-old"] [role="status"]')).toBeNull();
+    expect(container.querySelector('[data-message-id="m-other-session"] [role="status"]')).toBeNull();
+    expect(labelsFor("m-old")).toEqual(["朗读"]);
+    expect(labelsFor("m-latest")).toEqual(["朗读"]);
+    expect(labelsFor("m-other-session")).toEqual(["朗读"]);
+    expect(controller.getSnapshot()).toMatchObject({ state: "error", autoReadErrorSessionId: "sess-1" });
+
+    await act(async () => {
+      emitEvent!({ type: "started", playbackId: "pb-new", runId: "run-new", sessionId: "sess-1" });
+    });
+    expect(controller.getSnapshot()).toMatchObject({ autoReading: true, state: "synthesizing", errorMessage: null });
+    expect(controller.getSnapshot()).not.toHaveProperty("autoReadErrorSessionId");
+    expect(container.querySelector('[data-message-id="m-latest"] [role="status"]')).toBeNull();
+    expect(container.querySelector('[data-message-id="m-latest"] button[aria-label="停止合成"]')).not.toBeNull();
+
+    await act(async () => {
+      emitEvent!({
+        type: "error",
+        playbackId: "pb-new",
+        runId: "run-new",
+        sessionId: "sess-1",
+        code: "tts_network_error",
+        message: "网络连接失败",
+      });
+    });
+    expect(container.querySelector('[data-message-id="m-latest"] [role="status"]')?.textContent).toBe("网络连接失败");
+    await act(async () => {
+      controller.setActiveSessionId("sess-2");
+    });
+    expect(controller.getSnapshot()).toEqual({ activeMessageId: null, autoReading: false, state: "idle", errorMessage: null });
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    act(() => controller.dispose());
   });
 
   it("shows a current auto-read error while waiting between segments", async () => {
@@ -383,6 +461,7 @@ describe("AssistantTtsControls & ChatTtsController", () => {
       autoReading: false,
       state: "error",
       errorMessage: "网络连接失败",
+      autoReadErrorSessionId: "sess-1",
     });
     controller.dispose();
   });

@@ -7,6 +7,7 @@ export interface ChatTtsSnapshot {
   autoReading: boolean;
   state: TtsPlaybackState;
   errorMessage: string | null;
+  autoReadErrorSessionId?: string;
 }
 
 export class ChatTtsController {
@@ -16,6 +17,8 @@ export class ChatTtsController {
   private activeMessageId: string | null = null;
   private activePlaybackId: string | undefined;
   private activeAutoRunId: string | null = null;
+  private activeAutoSessionId: string | null = null;
+  private autoReadErrorSessionId: string | undefined;
   /** The auto-read run whose queue just drained; Main may still be synthesizing its next segment. */
   private drainedAutoRunId: string | null = null;
   private drainedAutoPlaybackId: string | null = null;
@@ -120,9 +123,11 @@ export class ChatTtsController {
         const matchesDrained =
           event.runId === this.drainedAutoRunId && event.playbackId === this.drainedAutoPlaybackId;
         if (matchesActive || matchesDrained) {
+          this.autoReadErrorSessionId = event.sessionId ?? this.activeAutoSessionId ?? this.currentSessionId ?? undefined;
           this.cancelledRunIds.add(event.runId);
           this.queuedSegments = [];
           this.activeAutoRunId = null;
+          this.activeAutoSessionId = null;
           this.drainedAutoRunId = null;
           this.drainedAutoPlaybackId = null;
           this.activePlaybackId = undefined;
@@ -188,7 +193,7 @@ export class ChatTtsController {
     this.unsubscribeEvent = api.onEvent(handle);
   }
 
-  private activateAutoReadRun(event: { playbackId: string; runId: string }): boolean {
+  private activateAutoReadRun(event: { playbackId: string; runId: string; sessionId?: string }): boolean {
     if (this.activeAutoRunId && this.activeAutoRunId !== event.runId) {
       this.cancelledRunIds.add(this.activeAutoRunId);
       this.queuedSegments = [];
@@ -216,7 +221,9 @@ export class ChatTtsController {
     }
 
     this.activeAutoRunId = event.runId;
+    this.activeAutoSessionId = event.sessionId ?? this.currentSessionId;
     this.activePlaybackId = event.playbackId;
+    this.autoReadErrorSessionId = undefined;
     return true;
   }
 
@@ -293,6 +300,9 @@ export class ChatTtsController {
       onError: () => {
         if (expectedGeneration !== this.generation) return;
         this.queuedSegments = [];
+        if (!this.activeMessageId) {
+          this.autoReadErrorSessionId = this.activeAutoSessionId ?? this.currentSessionId ?? undefined;
+        }
         this.activeAutoRunId = null;
         this.activePlaybackId = undefined;
         this.manualPlaybackPending = false;
@@ -303,6 +313,9 @@ export class ChatTtsController {
     });
     if (!started && expectedGeneration === this.generation && !this.cancelledRunIds.has(next.runId)) {
       this.queuedSegments = [];
+      if (!this.activeMessageId) {
+        this.autoReadErrorSessionId = this.activeAutoSessionId ?? this.currentSessionId ?? undefined;
+      }
       this.activeAutoRunId = null;
       this.activePlaybackId = undefined;
       this.manualPlaybackPending = false;
@@ -318,6 +331,7 @@ export class ChatTtsController {
       autoReading: this.activeAutoRunId !== null,
       state: this.state,
       errorMessage: this.errorMessage,
+      ...(this.autoReadErrorSessionId ? { autoReadErrorSessionId: this.autoReadErrorSessionId } : {}),
     };
     this.listeners.forEach((listener) => listener());
   }
@@ -331,6 +345,7 @@ export class ChatTtsController {
       this.cancelledRunIds.add(this.drainedAutoRunId);
     }
     this.activeAutoRunId = null;
+    this.activeAutoSessionId = null;
     this.drainedAutoRunId = null;
     this.drainedAutoPlaybackId = null;
     this.queuedSegments = [];
@@ -340,6 +355,7 @@ export class ChatTtsController {
     this.manualSegmentsReceived = false;
     this.state = "idle";
     this.errorMessage = null;
+    this.autoReadErrorSessionId = undefined;
     this.player.stop();
     this.emit();
   }
@@ -355,6 +371,7 @@ export class ChatTtsController {
       this.cancelledRunIds.add(this.activeAutoRunId);
       this.activeAutoRunId = null;
     }
+    this.activeAutoSessionId = null;
     if (this.drainedAutoRunId) {
       this.cancelledRunIds.add(this.drainedAutoRunId);
       this.drainedAutoRunId = null;
@@ -367,6 +384,7 @@ export class ChatTtsController {
     this.manualSegmentsReceived = false;
     this.state = "synthesizing";
     this.errorMessage = null;
+    this.autoReadErrorSessionId = undefined;
     this.player.stop();
     this.emit();
 

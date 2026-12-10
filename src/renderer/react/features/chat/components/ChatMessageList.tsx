@@ -114,7 +114,8 @@ export function AssistantTtsControls(props: {
 
   // Automatic reading always reads the latest answer, so its pause and stop controls live there.
   const autoReadingHere = Boolean(props.latestAnswer && snapshot.autoReading);
-  const isThisMessage = snapshot.activeMessageId === messageId || autoReadingHere;
+  const autoReadErrorHere = Boolean(props.latestAnswer && snapshot.autoReadErrorSessionId === conversationId);
+  const isThisMessage = snapshot.activeMessageId === messageId || autoReadingHere || autoReadErrorHere;
   const stopHere = () => (autoReadingHere ? controller.stop() : controller.stop(messageId));
   const state = isThisMessage ? snapshot.state : "idle";
 
