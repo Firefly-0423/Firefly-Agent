@@ -79,27 +79,4 @@ describe("memory settings page", () => {
     expect(text("memory-overview-service")).not.toMatch(/private|secret/);
     expect(text("memory-entries-body")).toContain("记忆读取失败");
   });
-  it("renders imported documents as text and keeps a per-document delete control", async () => {
-    const load = await mountPage();
-    installApi({
-      getState: async () => memoryState(),
-      getData: async () => ({ importedDocs: [{ importId: "doc-1", fileName: "<img src=x>.txt", chunkCount: 2, lastImportedAt: 1000 }] }),
-    });
-    await load();
-    const docs = document.getElementById("memory-imported-list")!;
-    expect(docs.textContent).toContain("<img src=x>.txt");
-    expect(docs.querySelector("img")).toBeNull();
-    expect(docs.querySelector("[data-import-id=doc-1]")).not.toBeNull();
-  });
-  it("keeps imported documents usable when the memory state fails", async () => {
-    const load = await mountPage();
-    const calls: string[] = [];
-    installApi({
-      getState: async () => { calls.push("state"); throw new Error("private-token"); },
-      getData: async () => { calls.push("documents"); return { importedDocs: [{ importId: "doc-1", fileName: "a.txt", chunkCount: 1, lastImportedAt: 1000 }] }; },
-    });
-    await load();
-    expect(calls.sort()).toEqual(["documents", "state"]);
-    expect(document.getElementById("memory-imported-list")?.querySelector("[data-import-id=doc-1]")).not.toBeNull();
-  });
 });

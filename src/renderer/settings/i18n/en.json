@@ -255,6 +255,10 @@
         "wechatConnect": "Sign-in and connection",
         "logTitle": "Message log"
       },
+      "knowledge": {
+        "heading": "Knowledge Base",
+        "subheading": "Documents uploaded in the chat window are indexed, and Firefly refers to them when answering."
+      },
       "memory": {
         "heading": "Firefly Memory",
         "subheading": "Long-term details Firefly remembers from your chats. You can review, edit, forget them, or confirm pending items.",
@@ -583,6 +587,10 @@
       "apiAdvanced": "Runtime",
       "api": "Models",
       "appearance": "Appearance",
+      "memory": "Memory",
+      "memoryHint": "Manage long-term memory and profile",
+      "knowledge": "Knowledge Base",
+      "knowledgeHint": "Manage imported reference documents",
       "general": "General",
       "generalHint": "Choose Firefly's interface language. Changes are saved immediately."
     },

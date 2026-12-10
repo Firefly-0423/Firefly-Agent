@@ -328,4 +328,28 @@ describe("settings section routing, hash initialization, IPC switch & lazy loadi
       byId("memory-entries-body").querySelector<HTMLElement>(".memory-graph-wrap")?.hidden,
     ).toBe(false);
   });
+
+  it("navigates to the standalone knowledge base page and loads imported documents", async () => {
+    const getData = vi.fn(async () => ({
+      importedDocs: [{ importId: "doc-k1", fileName: "handbook.md", chunkCount: 4, lastImportedAt: 1000 }],
+    }));
+
+    const { emitSwitchSection } = await mountSettingsPage({
+      hash: "#general",
+      memoryPanel: { getData },
+    });
+
+    expect(visiblePanelIds()).toEqual(["general-form"]);
+    expect(getData).not.toHaveBeenCalled();
+
+    emitSwitchSection("knowledge");
+    await flushMicrotasks(10);
+
+    expect(visiblePanelIds()).toEqual(["knowledge-panel"]);
+    expect(activeNavSections()).toEqual(["knowledge"]);
+    expect(byId("section-title").textContent).toBe("知识库");
+    expect(byId("section-hint").textContent).toBe("管理已导入的参考文档");
+    expect(getData).toHaveBeenCalledTimes(1);
+    expect(byId("knowledge-imported-list").textContent).toContain("handbook.md");
+  });
 });
