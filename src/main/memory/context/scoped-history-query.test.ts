@@ -20,11 +20,11 @@ it("a forgotten actor is a reported coverage gap: nothing is read for it and the
  const a={},b={},evidence={},query=vi.fn(async()=>({evidence,status:"ok" as const}));
  const result=await queryScopedHistory({actors:[a,b],assertCurrent:()=>{},capture:async actor=>actor===a?{status:"captured",diagnostics:[]}:{status:"coverage-insufficient",diagnostics:["MEMORY_HISTORY_COVERAGE_INSUFFICIENT","MEMORY_HISTORY_DISABLED_BY_FORGET"]},query});
  expect(query).toHaveBeenCalledWith([a]);expect(result.coverage).toMatchObject({status:"insufficient",selected:2,covered:1});
- expect(result.coverage.diagnostics).toContain("MEMORY_HISTORY_DISABLED_BY_FORGET");expect(result.notice).toContain("遗忘");expect(result.notice).toContain("不能据此断言历史不存在");
+ expect(result.tokens).toEqual([evidence]);expect(result.coverage.diagnostics).toContain("MEMORY_HISTORY_DISABLED_BY_FORGET");expect(result.notice).toContain("遗忘");expect(result.notice).toContain("仍可使用其他已返回的历史证据");expect(result.notice).not.toContain("仅依据当前上下文");expect(result.notice).toContain("不能据此断言历史不存在");
 });
 it("when every actor is forgotten there is no retrieval and the answer proceeds on the current context",async()=>{
  const query=vi.fn();const result=await queryScopedHistory({actors:[{}],assertCurrent:()=>{},capture:async()=>({status:"coverage-insufficient",diagnostics:["MEMORY_HISTORY_DISABLED_BY_FORGET"]}),query});
- expect(query).not.toHaveBeenCalled();expect(result.tokens).toEqual([]);expect(result.coverage.status).toBe("insufficient");expect(result.notice).toContain("遗忘");
+ expect(query).not.toHaveBeenCalled();expect(result.tokens).toEqual([]);expect(result.coverage.status).toBe("insufficient");expect(result.notice).toContain("遗忘");expect(result.notice).toContain("没有可检索的历史会话");expect(result.notice).not.toContain("仍可使用其他已返回的历史证据");
 });
 it("bounds actual reads while reporting the entire authorized selection",async()=>{
  const actors=Array.from({length:40},()=>({})),capture=vi.fn(async()=>({status:"captured" as const,diagnostics:[]}));
