@@ -13,12 +13,16 @@ import {DatabaseSync} from "node:sqlite";
 import {ensureDatabaseAuth} from "../core/database-auth";
 import {createMemoryBackup,type MemoryBackupResult} from "../core/backups";
 import {initializeSchema} from "../core/schema";
+import {MemoryBatchWorkerJournal} from "./memory-batch-worker-journal";
 import {sealPayload,openPayload} from "../core/payload-codec";
 import {canonicalJson,internalId,entityTable,type BatchCommand,type BatchResult,type EntityTable,type MemoryRow} from "../core/repository-types";
 const STATES=new Set(["recorded","proposed","active","superseded","forgotten","pending","running","complete","invalidated"]);
 export class MemoryRepository {
  private closed=false;
- constructor(private readonly db:DatabaseSync,private readonly key:Buffer,private readonly databasePath:string,private readonly databaseId:string,private readonly fault?:(stage:"after-record"|"before-receipt")=>void,private readonly clock:()=>number=Date.now){}
+ private readonly batchJournal:MemoryBatchWorkerJournal;
+ constructor(private readonly db:DatabaseSync,private readonly key:Buffer,private readonly databasePath:string,private readonly databaseId:string,private readonly fault?:(stage:"after-record"|"before-receipt")=>void,private readonly clock:()=>number=Date.now,enableBatchJournal=false){
+  this.batchJournal=new MemoryBatchWorkerJournal(db,key,enableBatchJournal);
+ }
  private assertOpen(){if(this.closed)throw new Error("MEMORY_REPOSITORY_CLOSED")}
  private binding(table:string,scope:string,id:string){return{recordType:table,id:JSON.stringify([scope,id]),schemaVersion:1,keyVersion:1}}
  private seal(table:string,scope:string,id:string,payload:unknown):Buffer{
@@ -30,6 +34,7 @@ export class MemoryRepository {
   try{return JSON.parse(plain.toString("utf8"))}finally{plain.fill(0)}
  }
  jobCommand(command:unknown):unknown{this.assertOpen();return new JobRepository(this.db,this.key,this.clock,this.fault).execute(command)}
+ memoryBatchCommand(command:unknown){this.assertOpen();return this.batchJournal.execute(command)}
  historyCommand(command:unknown):any{this.assertOpen();return new HistoryRepository(this.db,this.key,this.fault,this.clock).execute(command)}
  policyCommand(command:unknown):unknown{this.assertOpen();return new PolicyRepository(this.db,this.key,this.fault,this.clock).execute(command)}
  contextCommand(command:unknown):unknown{this.assertOpen();return new ContextRepository(this.db,this.key,this.fault,this.clock).execute(command)}
@@ -75,13 +80,13 @@ export class MemoryRepository {
  close():void{if(this.closed)return;this.closed=true;try{this.db.close()}finally{this.key.fill(0)}}
 }
 /** Worker-only entry. Main uses MemoryClient; Renderer never supplies databasePath. */
-export function openMemoryRepository(input:{databasePath:string;key:Uint8Array;fault?:(stage:"after-record"|"before-receipt")=>void;clock?:()=>number}):MemoryRepository{
+export function openMemoryRepository(input:{databasePath:string;key:Uint8Array;fault?:(stage:"after-record"|"before-receipt")=>void;clock?:()=>number;enableBatchJournal?:boolean}):MemoryRepository{
  if(!path.isAbsolute(input.databasePath)||!(input.key instanceof Uint8Array)||input.key.length!==32)throw new Error("MEMORY_INPUT_INVALID");
  const databaseId=ensureDatabaseAuth(input.databasePath,input.key);
  const key=Buffer.from(input.key);let db:DatabaseSync|undefined;
  try{
   db=new DatabaseSync(input.databasePath,{enableForeignKeyConstraints:true,allowExtension:false});
   initializeSchema(db,databaseId);db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
-  return new MemoryRepository(db,key,input.databasePath,databaseId,input.fault,input.clock);
+   return new MemoryRepository(db,key,input.databasePath,databaseId,input.fault,input.clock,input.enableBatchJournal===true);
  }catch(error){db?.close();key.fill(0);throw error}
 }

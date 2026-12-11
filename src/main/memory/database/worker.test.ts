@@ -34,6 +34,22 @@ function fixture(){
  return {storage,keyProtection,workerFactory:(data:any)=>new Worker(workerPath,{workerData:data,execArgv:[]})};
 }
 const batch={commandId:"worker-command",scopeKey:"scope-a",records:[{table:"sources" as const,id:"worker-source",revision:1,payload:{text:"中文 English 🌱"}}]};
+it("exposes the journal normally and enables simulation only from an isolated test/smoke client",async()=>{
+ const f=fixture(), owner={scopeKey:"personal",actorKey:"operator"};
+ const ordinary=await openClient(f);
+ expect(await ordinary.memoryBatchCommand({operation:"getConsent",owner})).toEqual({enabled:false,epoch:0});
+ const queue={...owner,sessionId:"fixture",projectKey:null};
+ await expect(ordinary.memoryBatchCommand({operation:"claimSend",queue,id:"fake",epoch:1,attempt:"fake"})).rejects.toThrow(/^MEMORY_BATCH_JOURNAL_DISABLED$/);
+ await ordinary.close();
+ for(const kind of ["development","production"] as const){
+  const opened=vi.fn();
+  await expect(MemoryClient.open({...f,storage:{...f.storage,profile:{...f.storage.profile,kind}},enableBatchJournal:true,workerFactory:opened})).rejects.toThrow(/^MEMORY_BATCH_JOURNAL_DISABLED$/);
+  expect(opened).not.toHaveBeenCalled();
+ }
+ const enabled=await openClient({...f,enableBatchJournal:true});
+ expect(await enabled.memoryBatchCommand({operation:"setConsent",owner,expectedEpoch:0,enabled:true})).toEqual({enabled:true,epoch:1});
+ expect(await enabled.memoryBatchCommand({operation:"recoverable",queue:{...owner,sessionId:"fixture",projectKey:null}})).toEqual([]);
+});
 it("round-trips B2 private policy through a real worker, then forgets without resurrecting on restart",async()=>{
  const {createMainSourceRegistry}=await import("../sources/source-registry");
  const {SyntheticSourceProvider}=await import("../../../../scripts/verify/memory-sources/synthetic-provider");

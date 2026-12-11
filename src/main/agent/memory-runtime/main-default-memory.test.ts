@@ -10,6 +10,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { RecordCodec } from "../../memory/core/record-codec";
 import { canonicalJson } from "../../memory/core/repository-types";
+import type { MemoryBatchWorkerCommand, MemoryBatchWorkerResult } from "../../memory/core/memory-batch-worker-contract";
 import { openMemoryRepository } from "../../memory/database/repository";
 import { createActiveChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -33,11 +34,11 @@ const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firef
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { withoutRunReader?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
-  const repo = openMemoryRepository({ databasePath, key, clock: Date.now });
+  const repo = openMemoryRepository({ databasePath, key, clock: Date.now, enableBatchJournal: options.batchJournal });
   const commands: any[] = []; let pauseNaturalOperation: string | undefined;
   const transport = { sourceCommand: async (command: unknown) => { commands.push(command); return repo.sourceCommand(command); },
     contextCommand: async (command: unknown) => { commands.push(command); return repo.contextCommand(command); },
@@ -64,6 +65,10 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { witho
     getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand: async (command: unknown) => f.repo.recallCommand(command), historyCommand: async (command: unknown) => { historyCommands.push(command); return f.repo.historyCommand(command); } },
+      ...(options.batchJournal ? { batchJournal: { async memoryBatchCommand<C extends MemoryBatchWorkerCommand>(command:C) {
+        commands.push({kind:"batchJournal",operation:command.operation});
+        return f.repo.memoryBatchCommand(command) as MemoryBatchWorkerResult<C>;
+      } } } : {}),
       close: async () => { closed++; }, endpointFactory: async () => {
         nativeStarts++; if (nativeError) throw Error(nativeError); if (unavailable) throw Error("MEMORY_HISTORY_NATIVE_UNAVAILABLE");
         let disposed = false;
@@ -1053,6 +1058,47 @@ it('retries after completed old closure and failed new instruction without appen
  expect(spy.mock.calls.filter(([,draft])=>draft.kind==='interruption'&&draft.runId===old.runId)).toHaveLength(0);
  expect((await f.store.read(old.sessionId)).entries.filter(entry=>entry.kind==='interruption'&&entry.runId===old.runId)).toHaveLength(1);
  spy.mockRestore();await prepared.close();
+});
+
+// ---- Shadow extraction (M2b): default off, one extraction per successful desktop turn ----
+const SHADOW_SCOPE = "desktop-local-profile-v1", SHADOW_ACTOR = "desktop-local-user-v1";
+const shadowCmd = (f: Awaited<ReturnType<typeof fixture>>, kind: string, body: Record<string, unknown> = {}) =>
+  (f.repo as any).shadowCommand({ kind, scopeKey: SHADOW_SCOPE, ...(["status", "export"].includes(kind) ? {} : { commandId: "t-" + Math.random().toString(36).slice(2) }), body: { actorKey: SHADOW_ACTOR, ...body } });
+const enableShadow = (f: Awaited<ReturnType<typeof fixture>>) => shadowCmd(f, "configure", { enabled: true, dailyCap: 50, expectedRevision: shadowCmd(f, "status").revision });
+const shadowAnswer = (quote: string) => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute: "tool", value: "VS Code", polarity: "positive", status: "asserted", quote, reason: "stated directly" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } });
+const shadowRequests = (f: Awaited<ReturnType<typeof fixture>>) => f.sent.filter(body => body.includes("userMessage") && !body.includes("user-fact-v2"));
+async function waitUntil(check: () => boolean) { for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10)); }
+it("routes ordinary successful Chat through opt-in F1 intake without calling the single-turn learner",async()=>{
+  const f=await fixture("chat",{batchJournal:true});
+  const owner={scopeKey:"desktop-local-profile-v1",actorKey:"desktop-local-user-v1"},
+    queue={...owner,sessionId:"session-a",projectKey:null};
+  f.repo.memoryBatchCommand({operation:"setConsent",owner,expectedEpoch:0,enabled:true});
+  for(let index=1;index<=4;index++){
+    const userTurnId="batch-user-"+index, runId="batch-run-"+index, userRevision=1;
+    await f.user("session-a","I like tea",userTurnId);
+    const admission=f.memory.authorizeRun(f.event,"session-a")!;
+    const input=f.input("session-a",runId),run=await f.memory.openRun(input);
+    try {
+      await run.call(f.call());
+      const binding={runId,assistantTurnId:"assistant-"+runId,userTurnId,userRevision};
+      const assistantEntryId=await input.transcriptSink!.appendSAssistant({
+        binding,message:{role:"assistant",content:"synthetic answer"},
+      });
+      await input.transcriptSink!.settleSAssistant({binding:{...binding,assistantEntryId},result:"success",safeReason:"completed"});
+      await f.memory.onTurnSucceeded({sessionId:"session-a",runId});
+      await f.memory.onTurnSucceeded({sessionId:"session-a",runId});
+    }finally{await run.close();admission.release()}
+    expect(f.repo.memoryBatchCommand({operation:"recoverable",queue})).toHaveLength(index===4?1:0);
+  }
+  expect(f.sent).toHaveLength(4);
+  expect(f.commands.some(c=>c.kind==="naturalJob" && c.body?.operation==="enqueue")).toBe(false);
+  const after=f.memory.authorizeRun(f.event,"session-a")!;
+  try {
+    await f.store.append("session-a",{kind:"turn_rewind",id:"batch-rewind",turnId:"batch-user-4",at:Date.now(),
+      payload:{anchorUserTurnId:"batch-user-4",disposition:"keep_user",reason:"regenerate"}});
+    await f.memory.afterTranscript("session-a",{userTurnId:"batch-user-4",transcriptRewind:{disposition:"keep_user"}});
+    expect(f.repo.memoryBatchCommand({operation:"recoverable",queue})).toEqual([]);
+  } finally { after.release(); }
 });
 
 // ---- Natural extraction after a successful desktop Chat turn ----

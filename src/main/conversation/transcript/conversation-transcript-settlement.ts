@@ -1,7 +1,7 @@
 import {
   assertValidTranscriptDraft, copySAssistantBinding, copySAssistantSettlementBinding,
   copySAssistantSettlementPayload, type SAssistantBinding, type SAssistantSettlementBinding,
-  type TranscriptEntry, type TranscriptAppendInput,
+  type TranscriptEntry, type TranscriptAppendInput, type TranscriptSnapshot,
 } from "./conversation-transcript-types";
 export type SAssistantSettlementClassification = "legacy" | "pending" | "unknown" | "success" | "interrupted";
 function invalid(): never { throw Error("TRANSCRIPT_S_BINDING_INVALID"); }
@@ -65,21 +65,25 @@ function sameBinding(a: SAssistantSettlementBinding, b: SAssistantSettlementBind
 function sameUser(node: ActiveNode | undefined, binding: SAssistantBinding): boolean {
   return node?.kind === "user" && node.turnId === binding.userTurnId && node.revision === binding.userRevision;
 }
-function originalBinding(entries: readonly TranscriptEntry[], id: string): SAssistantSettlementBinding {
-  const index = entries.findIndex(e => e.id === id), entry = entries[index];
-  if (!entry || entry.kind !== "assistant" || !entry.sSettlement)
-    invalid();
+type AssistantEntry = Extract<TranscriptEntry, {kind: "assistant"}>;
+type SettlementEntry = Extract<TranscriptEntry, {kind: "assistant_settlement"}>;
+function boundToPrecedingUser(entry: AssistantEntry, user: ActiveNode | undefined): SAssistantSettlementBinding {
+  if (!entry.sSettlement) invalid();
   assertValidTranscriptDraft(entry);
   const binding = copySAssistantSettlementBinding({
-    assistantEntryId: id, runId: entry.runId, assistantTurnId: entry.turnId,
+    assistantEntryId: entry.id, runId: entry.runId, assistantTurnId: entry.turnId,
     userTurnId: entry.sSettlement.userTurnId, userRevision: entry.sSettlement.userRevision,
   });
-  if (!sameUser(activeNodes(entries.slice(0, index)).at(-1), binding))
-    invalid();
+  if (!sameUser(user, binding)) invalid();
   return binding;
 }
-function associatedMarkers(entries: readonly TranscriptEntry[], binding: SAssistantSettlementBinding): TranscriptEntry[] {
-  return entries.filter(entry => entry.kind === "assistant_settlement" && (entry.payload?.binding?.assistantEntryId === binding.assistantEntryId
+function originalBinding(entries: readonly TranscriptEntry[], id: string): SAssistantSettlementBinding {
+  const index = entries.findIndex(e => e.id === id), entry = entries[index];
+  if (!entry || entry.kind !== "assistant") invalid();
+  return boundToPrecedingUser(entry, activeNodes(entries.slice(0, index)).at(-1));
+}
+function associatedMarkers(entries: readonly TranscriptEntry[], binding: SAssistantSettlementBinding): SettlementEntry[] {
+  return entries.filter((entry): entry is SettlementEntry => entry.kind === "assistant_settlement" && (entry.payload?.binding?.assistantEntryId === binding.assistantEntryId
     || entry.runId === binding.runId && entry.turnId === binding.assistantTurnId));
 }
 export function assertSAssistantAppend(entries: readonly TranscriptEntry[], value: SAssistantBinding): void {
@@ -102,35 +106,101 @@ export function assertSAssistantSettlement(entries: readonly TranscriptEntry[], 
       invalid();
   }
 }
-/** Raw audit classification; consumers separately apply the canonical active/rewind view. */
-export function classifySAssistantSettlement(entries: readonly TranscriptEntry[], assistantEntryId: string): SAssistantSettlementClassification {
+type MarkerMatch = SettlementEntry | undefined | null; // absent, unique or conflicting
+/** Both point reads and the full snapshot projection use the same proof validation. */
+function verifiedSettlement(
+  entry: TranscriptEntry | undefined,
+  bindingOf: (entry: AssistantEntry) => SAssistantSettlementBinding,
+  markerFor: (binding: SAssistantSettlementBinding) => MarkerMatch,
+  canSucceed: (marker: SettlementEntry, binding: SAssistantSettlementBinding) => boolean,
+): SettlementEntry | "legacy" | "pending" | "unknown" {
   try {
-    assertOrderedEntries(entries);
-    const entry = entries.find(e => e.id === assistantEntryId);
     if (!entry || entry.kind !== "assistant" || entry.payload?.role !== "assistant")
       return "unknown";
     if (!Object.hasOwn(entry, "sSettlement"))
       return entry.roundId === "s-response" ? "unknown" : "legacy";
-    const binding = originalBinding(entries, assistantEntryId), markers = associatedMarkers(entries, binding);
-    if (!markers.length)
-      return "pending";
-    if (markers.length !== 1)
-      return "unknown";
-    const marker = markers[0];
-    if (marker.kind !== "assistant_settlement")
-      return "unknown";
+    const binding = bindingOf(entry), marker = markerFor(binding);
+    if (marker === undefined) return "pending";
+    if (marker === null) return "unknown";
     const payload = copySAssistantSettlementPayload(marker.payload);
     assertValidTranscriptDraft(marker);
     if (!sameBinding(binding, payload.binding) || marker.seq <= entry.seq)
       return "unknown";
-    if (payload.result === "success") {
-      const prefix = entries.slice(0, entries.indexOf(marker)), nodes = activeNodes(prefix), last = nodes.at(-1);
-      if (prefix.at(-1)?.id !== entry.id || last?.kind !== "assistant" || last.id !== entry.id || !sameUser(nodes.at(-2), binding))
-        return "unknown";
-    }
-    return payload.result;
+    if (payload.result === "success" && !canSucceed(marker, binding)) return "unknown";
+    return marker;
   }
   catch {
     return "unknown";
   }
+}
+
+/** Raw audit classification; consumers separately apply the canonical active/rewind view. */
+export function classifySAssistantSettlement(entries: readonly TranscriptEntry[], assistantEntryId: string): SAssistantSettlementClassification {
+  try {
+    assertOrderedEntries(entries);
+    const result = verifiedSettlement(entries.find(entry => entry.id === assistantEntryId),
+      entry => originalBinding(entries, entry.id),
+      binding => { const matches = associatedMarkers(entries, binding); return matches.length > 1 ? null : matches[0]; },
+      (marker, binding) => {
+        const prefix = entries.slice(0, entries.indexOf(marker)), nodes = activeNodes(prefix), last = nodes.at(-1);
+        return prefix.at(-1)?.id === binding.assistantEntryId && last?.kind === "assistant"
+          && last.id === binding.assistantEntryId && sameUser(nodes.at(-2), binding);
+      });
+    return typeof result === "string" ? result : result.payload.result;
+  } catch { return "unknown"; }
+}
+
+export interface BatchTurnProof {
+  readonly userTurnId: string;
+  readonly userRevision: number;
+  readonly assistantEntryId: string;
+  readonly settlementSeq: number;
+}
+export interface BatchTurnSnapshot {
+  readonly incarnation: string;
+  readonly throughSeq: number;
+  readonly turns: readonly BatchTurnProof[];
+}
+
+/** Read a complete, owner-provided transcript snapshot. Its incarnation must be supplied by the
+ * same trusted owner; a sequence number alone cannot distinguish a deleted/recreated transcript. */
+export function projectBatchTurnSnapshot(snapshot: TranscriptSnapshot, incarnation: string): BatchTurnSnapshot {
+  if (typeof incarnation !== "string" || !incarnation.trim() || snapshot.schemaVersion !== 1
+    || !Array.isArray(snapshot.entries) || snapshot.throughSeq !== snapshot.entries.length
+    || snapshot.throughSeq !== (snapshot.entries.at(-1)?.seq ?? 0))
+    throw Error("TRANSCRIPT_BATCH_SNAPSHOT_INVALID");
+
+  const {entries, throughSeq} = snapshot;
+  assertOrderedEntries(entries);
+  const active = activeNodes(entries), positions = new Map<string, number>();
+  const byAssistant = new Map<string, SettlementEntry | null>(), byRunTurn = new Map<string, SettlementEntry | null>();
+  const runTurnKey = (run: string, turn: string) => JSON.stringify([run, turn]);
+  const remember = (map: Map<string, SettlementEntry | null>, key: string, marker: SettlementEntry) => {
+    map.set(key, map.has(key) ? null : marker);
+  };
+  for (const [index, entry] of entries.entries()) {
+    positions.set(entry.id, index);
+    if (entry.kind !== "assistant_settlement") continue;
+    const assistantId = entry.payload?.binding?.assistantEntryId;
+    if (typeof assistantId === "string") remember(byAssistant, assistantId, entry);
+    if (typeof entry.runId === "string" && typeof entry.turnId === "string") remember(byRunTurn, runTurnKey(entry.runId, entry.turnId), entry);
+  }
+  function markerFor(binding: SAssistantSettlementBinding): MarkerMatch {
+    const a = byAssistant.get(binding.assistantEntryId), b = byRunTurn.get(runTurnKey(binding.runId, binding.assistantTurnId));
+    return a === null || b === null || a && b && a !== b ? null : a ?? b;
+  }
+  const turns: BatchTurnProof[] = [];
+  for (let i = 1; i < active.length; i++) {
+    const user = active[i - 1], assistant = active[i];
+    if (user.kind !== "user" || assistant.kind !== "assistant") continue;
+    // Rewinds only discard a suffix: a surviving assistant still has its original preceding user.
+    // Its successful settlement must also be the very next physical row, just as in the point read.
+    const entry = verifiedSettlement(entries[positions.get(assistant.id)!], reply => boundToPrecedingUser(reply, user), markerFor,
+      (marker, binding) => entries[positions.get(marker.id)! - 1]?.id === binding.assistantEntryId);
+    if (typeof entry === "string" || entry.payload.result !== "success") continue;
+    const binding = entry.payload.binding;
+    turns.push({userTurnId: binding.userTurnId, userRevision: binding.userRevision,
+      assistantEntryId: binding.assistantEntryId, settlementSeq: entry.seq});
+  }
+  return {incarnation, throughSeq, turns};
 }
