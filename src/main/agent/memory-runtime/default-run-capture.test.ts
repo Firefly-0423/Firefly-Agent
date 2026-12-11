@@ -13,6 +13,7 @@ import type { ChatMessage, ChatRequest } from "../../model/providers/types";
 import type { ChatMessage as StoredChatMessage } from "../../../shared/chat-types";
 import type { MainMemoryRunLifecycle } from "./main-memory-runtime";
 import { createDefaultRunCapture } from "./default-run-capture";
+import { createTemporaryRunCapture } from "./temporary-run-capture";
 import {createMainAttachmentProjectionAuthority,prepareMainAttachmentProjection} from "../../memory/context/main-attachment-projection";
 import { bindRunAdjustmentPoller, createRunAdjustmentPoller } from "../runtime/pending-adjustment";
 import { exactly } from "../../../shared/testing/error-code.test-support";
@@ -331,4 +332,107 @@ it("counts authorized attachment body in S while only original human text suppli
  const f=await fixture({facts:true,userText:"I prefer PowerShell",attachmentBody:"I prefer attachment-only-zsh"});
  const result=await f.response();expect(JSON.stringify(result.snapshot.request)).toContain("attachment-only-zsh");
  const facts=await f.policy.recall(f.actor);expect(JSON.stringify(facts)).toContain("PowerShell");expect(JSON.stringify(facts)).not.toContain("attachment-only-zsh");
+});
+
+it("trims oldest historical turns under S budget pressure while retaining the latest user turn", async () => {
+  const f = await fixture({
+    historyTexts: ["oldest turn ".repeat(40), "middle turn ".repeat(20)],
+    userText: "latest user question",
+    maxSTokens: 120,
+  });
+  const first = await f.response();
+  expect(first.snapshot.request.body.messages.map((m: any) => m.text)).toEqual(["latest user question"]);
+  const entries = (await f.store.read("session-a")).entries;
+  expect(entries).toHaveLength(3);
+  expect(entries[0].payload.text).toBe("oldest turn ".repeat(40));
+});
+
+it.each([
+  { minRecentCompleteTurns: 1, expectedError: "MEMORY_CONTEXT_RECENT_OVER_BUDGET" },
+  { minRecentCompleteTurns: 0, expectedError: "MEMORY_CONTEXT_RECENT_INCOMPLETE" },
+])("never silently drops the latest user turn when it exceeds S budget (minRecentCompleteTurns=$minRecentCompleteTurns)", async ({ minRecentCompleteTurns, expectedError }) => {
+  const f = await fixture({
+    historyTexts: ["earlier short turn"],
+    userText: "oversized latest user turn ".repeat(40),
+    maxSTokens: 120,
+  });
+  f.options.budget.minRecentCompleteTurns = minRecentCompleteTurns;
+  await expect(f.response()).rejects.toThrow(exactly(expectedError));
+  expect(f.commands.filter((c: any) => c.kind === "snapshot" || c.kind === "claim")).toHaveLength(0);
+});
+
+it("drops historical summary before the latest user turn when combined S exceeds budget", async () => {
+  const f = await fixture({
+    historyTexts: ["old discard ".repeat(500), "retained historical ".repeat(20)],
+    userText: "latest user turn ".repeat(40),
+    maxSTokens: 1000,
+    summary: { protectedRecentTurns: 1 },
+  });
+  const result = await f.response();
+  expect(result.sources.summaryIds).toHaveLength(1);
+  expect(result.snapshot.request.body.messages.map((m: any) => m.text)).toEqual(["latest user turn ".repeat(40)]);
+  expect(f.commands.filter((c: any) => c.kind === "summaryCommit")).toHaveLength(1);
+  expect((f.commands.filter((c: any) => c.kind === "snapshot").at(-1) as any).body.requiredSummaries).toEqual([]);
+});
+
+it("summary protectedRecentTurns keeps multiple recent turns intact outside the historical summary", async () => {
+  const f = await fixture({
+    historyTexts: ["old discard ".repeat(500), "retained historical user", "protected recent turn"],
+    userText: "latest active user turn",
+    maxSTokens: 1500,
+    summary: { protectedRecentTurns: 2 },
+  });
+  const result = await f.response();
+  expect(result.sources.summaryIds).toHaveLength(1);
+  expect(result.snapshot.request.body.messages.map((m: any) => m.text)).toEqual([
+    "retained historical user",
+    "protected recent turn",
+    "latest active user turn",
+  ]);
+  expect(f.commands.filter((c: any) => c.kind === "summaryCommit")).toHaveLength(1);
+});
+
+it("rejects a temporary actor before observing the store or writing to memory", async () => {
+  const f = await fixture();
+  await f.capture.close!();
+  const temporaryActor = f.actorAuthority.bindActor(f.access, f.provider.adapter, f.identity, { sessionMode: "temporary" });
+  const observeSpy = vi.spyOn(f.store, "observeMutations");
+  const writesBefore = f.writes;
+  const commandsBefore = f.commands.length;
+  expect(() => createDefaultRunCapture({ ...f.captureOptions, actorToken: temporaryActor })).toThrow(exactly("MEMORY_CONTEXT_TEMPORARY_UNSUPPORTED"));
+  expect(observeSpy).not.toHaveBeenCalled();
+  expect(f.writes).toBe(writesBefore);
+  expect(f.commands).toHaveLength(commandsBefore);
+  observeSpy.mockRestore();
+});
+
+it("keeps a temporary session isolated from a persistent run capture", async () => {
+  const f = await fixture({ facts: true, userText: "persistent session question" });
+  const temporaryStore = new ConversationTranscriptStore(path.join(f.root, "temporary-conversation"));
+  const temporarySentinel = "temporary-only-secret-preference-rust";
+  await temporaryStore.append("tmp-session", {
+    id: "tmp-u1",
+    kind: "user",
+    turnId: "tmp-u1",
+    revision: 1,
+    at: 1000,
+    payload: { text: `I prefer ${temporarySentinel}` },
+  });
+  const temporaryCapture = createTemporaryRunCapture({
+    store: temporaryStore,
+    conversationId: "tmp-session",
+    runId: "tmp-run",
+    assistantTurnId: "tmp-assistant",
+  });
+  try {
+    const tempCaptured = await temporaryCapture.captureTemporary(f.request, f.controller.signal);
+    expect(tempCaptured.units.map(u => u.messages.map(m => m.text))).toEqual([[`I prefer ${temporarySentinel}`]]);
+    const persistentResult = await f.response();
+    expect(JSON.stringify(persistentResult.snapshot.request)).toContain("persistent session question");
+    expect(JSON.stringify(persistentResult.snapshot.request)).not.toContain(temporarySentinel);
+    expect(JSON.stringify(await f.policy.recall(f.actor))).not.toContain(temporarySentinel);
+    expect(JSON.stringify((await f.store.read("session-a")).entries)).not.toContain(temporarySentinel);
+  } finally {
+    await temporaryCapture.close!();
+  }
 });
