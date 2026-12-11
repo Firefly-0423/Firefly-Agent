@@ -305,10 +305,12 @@
           "model": {
             "reasoningLevels": {
               "title": "推理强度档位",
+              "shortHint": "不勾档位即仅支持开 / 关；只显示勾选的档位。",
               "off": "可关闭",
               "hint": "一个档位都不勾，表示这个 API 只有“开 / 关”（OpenAI 写法需同时勾选“可关闭”才有效）。输入框右下角的强度滑块会只显示这里勾选的档位。",
+              "helpTitle": "说明",
               "group": "推理强度档位",
-              "desc": "默认按型号名判断。自定义地址、代理或新型号请关闭“自动”，勾选这个 API 实际支持的档位。",
+              "desc": "默认按型号自动判断；关闭后可手动勾选支持的档位。",
               "autoTitle": "自动（按型号名）",
               "autoLabel": "自动"
             },
@@ -834,7 +836,9 @@
     "providerUi": {
       "tagCustom": "自定义",
       "sectionModel": "模型",
+      "sectionModelDesc": "选择模型名称、上下文窗口与思考强度。",
       "sectionConnection": "连接",
+      "sectionConnectionDesc": "配置服务商凭据与接口地址。",
       "savedWithChanges": "提交的版本已保存，仍有未保存的更改",
       "routingTitle": "角色模型覆盖",
       "providerPlaceholder": "选择提供商",

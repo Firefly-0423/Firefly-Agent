@@ -21,7 +21,7 @@ export function assistantRenderStages(message: AssistantVisibilityState): Array<
 
 export function resolveReasoningExpanded(expandedById: Readonly<Record<string, boolean>>, messageId: string): boolean {
   const preference = expandedById[messageId];
-  return preference ?? true;
+  return preference ?? false;
 }
 
 export function updateReasoningExpanded(expandedById: Readonly<Record<string, boolean>>, messageId: string, expanded: boolean): Record<string, boolean> {

@@ -204,6 +204,8 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.saveTtsSettings", op: "invoke", channel: IPC.SETTINGS_TTS_SAVE, callArgs: [{ enabled: true }], expectedArgs: [{ enabled: true }] },
   { path: "settings.previewTts", op: "invoke", channel: IPC.SETTINGS_TTS_PREVIEW, callArgs: [{ generation: 1 }], expectedArgs: [{ generation: 1 }] },
   { path: "settings.stopTtsPreview", op: "invoke", channel: IPC.SETTINGS_TTS_STOP, callArgs: [{ playbackId: "pb-1" }], expectedArgs: [{ playbackId: "pb-1" }] },
+  { path: "settings.getTtsCacheStats", op: "invoke", channel: IPC.SETTINGS_TTS_CACHE_STATS, callArgs: [], expectedArgs: [] },
+  { path: "settings.clearTtsCache", op: "invoke", channel: IPC.SETTINGS_TTS_CACHE_CLEAR, callArgs: [], expectedArgs: [] },
 
   // plugins (15)
   { path: "plugins.list", op: "invoke", channel: IPC.PLUGINS_LIST, callArgs: [], expectedArgs: [] },
@@ -375,10 +377,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(235);
+    expect(mapped).toHaveLength(237);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(279);
+    expect(allExposedFunctions).toHaveLength(281);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

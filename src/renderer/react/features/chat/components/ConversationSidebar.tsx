@@ -270,6 +270,8 @@ export const ConversationSidebar = memo(function ConversationSidebar({
               mouseEnterDelay={0.5}
               mouseLeaveDelay={0.1}
               destroyOnHidden
+              // The session menu opens right beside the row: the card must not cover its items.
+              open={contextMenu.open ? false : undefined}
               overlayClassName="ff-session-popover"
               getPopupContainer={(trigger) => trigger.closest<HTMLElement>("#firefly-context-sidebar") ?? trigger.parentElement!}
               content={<SessionHoverCard session={session} mode={mode} open />}
@@ -292,6 +294,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                   </button>
                   <button type="button" className="ff-session-actions__button" aria-label={t("sidebar.sessionActions", { title: session.title || t("sidebar.defaultSessionTitle") })}
                     title={t("sidebar.moreActions")} aria-haspopup="menu"
+                    aria-expanded={contextMenu.open && contextMenu.sessionId === session.id}
                     onClick={(event) => { const box = event.currentTarget.getBoundingClientRect(); openContextMenuAt(session.id, box.left, box.bottom + 4, box.top - 4); }}>
                     <Ellipsis size={14} strokeWidth={1.8} aria-hidden="true" />
                   </button>
@@ -302,7 +305,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
         group,
       };
     }),
-    [sortedSessions, editing, t, supportsProjects, onRename, onTogglePin, mode, groupBySession, tierGroupBySession, tiered, running, statusOf],
+    [sortedSessions, editing, t, supportsProjects, onRename, onTogglePin, mode, groupBySession, tierGroupBySession, tiered, running, statusOf, contextMenu.open, contextMenu.sessionId],
   );
   // A section the user just made has no conversations yet; the list only draws groups that have rows, so it gets
   // one quiet placeholder row, in its place in the group order, until something is moved into it.

@@ -248,6 +248,8 @@ export const IPC = {
   SETTINGS_SET_PET_ZOOM: "settings:set-pet-zoom",
   SETTINGS_SWITCH_SECTION: "settings:switch-section",
   SETTINGS_TEST_CONNECTION: "settings:test-connection",
+  SETTINGS_TTS_CACHE_CLEAR: "settings:tts-cache-clear",
+  SETTINGS_TTS_CACHE_STATS: "settings:tts-cache-stats",
   SETTINGS_TTS_CHANGED: "settings:tts-changed",
   SETTINGS_TTS_GET: "settings:tts-get",
   SETTINGS_TTS_PREVIEW: "settings:tts-preview",

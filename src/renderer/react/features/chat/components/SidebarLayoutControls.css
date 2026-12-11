@@ -21,9 +21,9 @@
 .ff-sidebar-layout__error { padding: 4px 12px; color: var(--ff-danger); font-size: var(--ff-fs-caption); }
 
 /* The arrangement menu is an antd dropdown rendered outside the sidebar; round it like the other popovers. */
-.ff-sidebar-menu .ant-dropdown-menu { min-width: 220px; padding: 6px; border-radius: 12px; }
+.ff-sidebar-menu .ant-dropdown-menu { min-width: 220px; padding: var(--ff-menu-pad, 6px); border-radius: var(--ff-menu-radius, 14px); }
 .ff-sidebar-menu .ant-dropdown-menu-item,
-.ff-sidebar-menu .ant-dropdown-menu-submenu-title { border-radius: 8px; font-size: var(--ff-fs-ui); }
+.ff-sidebar-menu .ant-dropdown-menu-submenu-title { min-height: var(--ff-menu-item-h, 32px); border-radius: var(--ff-menu-item-radius, 8px); font-size: var(--ff-fs-ui); }
 .ff-sidebar-menu .ant-dropdown-menu-item-extra { color: var(--ff-text-muted); font-size: var(--ff-fs-caption); }
 
 /* Codex keeps the list chrome out of sight: the heading reads like the section captions below it, and the arrangement

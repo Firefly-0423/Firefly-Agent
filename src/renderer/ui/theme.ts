@@ -24,6 +24,16 @@ declare global {
 }
 
 const THEME_CACHE_KEY = "firefly.uiTheme";
+const THEME_PENDING_FALLBACK_MS = 250;
+
+function hasValidCachedTheme(): boolean {
+  try {
+    const raw = window.localStorage.getItem(THEME_CACHE_KEY);
+    return raw !== null && normalizeUiTheme(raw) === raw;
+  } catch {
+    return false;
+  }
+}
 
 /** The last theme the main process confirmed. Windows boot from it so a dark choice does not flash light first. */
 function readCachedTheme(): UiTheme {
@@ -35,7 +45,10 @@ let themeApplied = false;
 function applyTheme(theme: unknown): void {
   const next = normalizeUiTheme(theme);
   const root = document.documentElement;
-  const set = () => { root.dataset.uiTheme = next; };
+  const set = () => {
+    root.dataset.uiTheme = next;
+    delete root.dataset.uiThemePending;
+  };
   // A real switch cross-fades the whole window; the first paint (and reduced motion) applies at once.
   const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   const fade = themeApplied && root.dataset.uiTheme !== next && !reduced
@@ -70,11 +83,24 @@ function applyFont(value: unknown): void {
   root.dataset.uiFont = "custom";
 }
 
-applyTheme(readCachedTheme());
+let fallbackTimer: number | undefined;
+if (hasValidCachedTheme() || typeof window.fireflyTheme?.get !== "function") {
+  applyTheme(readCachedTheme());
+} else {
+  fallbackTimer = window.setTimeout(() => {
+    if (!themeApplied) applyTheme(DEFAULT_UI_THEME);
+  }, THEME_PENDING_FALLBACK_MS);
+}
 
 void window.fireflyTheme?.get()
-  .then(applyTheme)
-  .catch(() => applyTheme(readCachedTheme()));
+  .then((theme) => {
+    if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+    applyTheme(theme);
+  })
+  .catch(() => {
+    if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+    applyTheme(readCachedTheme());
+  });
 
 window.fireflyTheme?.onChanged((theme) => {
   applyTheme(theme);

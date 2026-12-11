@@ -406,7 +406,7 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
       if (state.active) {
         justDraggedRef.current = id;
         setTimeout(() => { if (justDraggedRef.current === id) justDraggedRef.current = null; }, 0);
-        setSettling(true);
+        if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) setSettling(true);
         commit(moveId(slots.map(slot => slot.id), id, state.target));
       }
       setDrag(null);

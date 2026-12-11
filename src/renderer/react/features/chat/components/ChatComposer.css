@@ -71,6 +71,12 @@
   color: var(--ff-text);
   min-height: 70px;
 }
+/* The shell already shows focus; the shared .ant-input focus ring must not draw a second box inside it. */
+.ff-composer .ant-sender-input:is(:hover, :focus, :focus-visible) {
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
+}
 
 .ff-composer .ant-sender-input::placeholder {
   color: var(--ff-text-muted);
@@ -536,10 +542,12 @@
 .ff-composer .ant-sender-actions-list { order: 2; align-self: center; }
 .ff-composer__footer { min-height: 0; margin-top: 0; padding: 2px 14px 10px; gap: 4px 6px; }
 .ff-composer__footer-button,
-.ff-composer__agent-button { padding: 0 8px; border-radius: 8px; color: var(--ff-text-secondary, var(--ff-text-secondary)); font-weight: 500; }
+.ff-composer__agent-button { padding: 0 10px; min-height: var(--ff-ctl-h-md); border-radius: var(--ff-ctl-radius); color: var(--ff-text-secondary, var(--ff-text-secondary)); font-weight: 500; transition: background-color 120ms ease, color 120ms ease; }
 .ff-composer__footer-button:hover:not(:disabled),
 .ff-composer__agent-button:hover { background: var(--ff-bg-hover, var(--ff-black-alpha-5)); }
-.ff-composer__icon-button { border-radius: 8px; }
+.ff-composer__footer-button:active:not(:disabled),
+.ff-composer__agent-button:active { background: var(--ff-bg-active); }
+.ff-composer__icon-button { border-radius: var(--ff-ctl-radius); }
 .ff-composer .ant-sender-actions-btn { width: 34px; height: 34px; }
 :root[data-ui-colors] .ff-composer-shell { background: var(--ff-surface); border-color: var(--ff-border); }
 :root[data-ui-colors] .ff-composer.ant-sender { background: transparent; border-color: transparent; }
@@ -552,22 +560,25 @@
 /* ===== One-row composer: [+] [permission] .... [context] [model · effort] [mic] [send] ===== */
 .ff-composer__prefix-actions { flex-wrap: nowrap; gap: 2px; min-width: 0; }
 .ff-composer__prefix-actions .ff-composer__footer-button,
-.ff-composer__prefix-actions .ff-composer__agent-button { min-height: 30px; padding: 0 8px; }
+.ff-composer__prefix-actions .ff-composer__agent-button { min-height: var(--ff-ctl-h-md); padding: 0 10px; }
 .ff-composer__suffix { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.ff-composer__add-button { width: 32px; height: 32px; border-radius: 8px; color: var(--ff-text-secondary); }
+.ff-composer__add-button { width: var(--ff-ctl-h-md); height: var(--ff-ctl-h-md); border-radius: var(--ff-ctl-radius); color: var(--ff-text-secondary); transition: background-color 120ms ease, color 120ms ease; }
 .ff-composer__add-button:hover:not(:disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-composer__add-button:active:not(:disabled) { background: var(--ff-bg-active); }
 .ff-composer__add-button svg { width: 18px; stroke-width: 2; }
 .ff-composer .ant-sender-content { min-height: 96px; padding-bottom: 8px; }
 
 .ff-composer__mic {
-  display: grid; width: 32px; height: 32px; place-items: center; padding: 0; border: 0; border-radius: 50%;
-  background: transparent; color: var(--ff-text-secondary); cursor: pointer;
+  display: grid; width: var(--ff-ctl-h-md); height: var(--ff-ctl-h-md); place-items: center; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--ff-text-secondary); cursor: pointer; transition: background-color 120ms ease, color 120ms ease;
 }
 .ff-composer__mic:hover:not(:disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-composer__mic:disabled { color: var(--ff-text-muted); cursor: default; }
+.ff-composer__mic:active:not(:disabled) { background: var(--ff-bg-active); }
+.ff-composer__mic:disabled { color: var(--ff-text-muted); opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
 .ff-composer__mic[aria-pressed="true"] { background: rgba(var(--ff-accent-rgb), 0.16); color: var(--ff-accent); animation: ff-mic-pulse 1.4s ease-in-out infinite; }
-.ff-composer__mic-cancel { height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ff-text-muted); font: 500 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif); cursor: pointer; }
-.ff-composer__mic-cancel:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-composer__mic-cancel { height: var(--ff-ctl-h-sm); padding: 0 10px; border: 0; border-radius: var(--ff-ctl-radius); background: transparent; color: var(--ff-text-muted); font: 500 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+.ff-composer__mic-cancel:hover:not(:disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-composer__mic-cancel:active:not(:disabled) { background: var(--ff-bg-active); }
 @keyframes ff-mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(var(--ff-accent-rgb), 0.35); } 50% { box-shadow: 0 0 0 5px rgba(var(--ff-accent-rgb), 0); } }
 .ff-composer__dictation { flex-wrap: nowrap; }
 .ff-composer__dictation-error { position: absolute; right: 18px; bottom: calc(100% + 6px); max-width: 260px; padding: 4px 8px; border-radius: 8px; background: var(--ff-surface); box-shadow: var(--ff-shadow-popover); }
@@ -575,11 +586,11 @@
 .ff-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* "+" menu */
-.ff-add-popover .ant-popover-inner { padding: 6px; border: 1px solid var(--ff-border); border-radius: 14px; background: var(--ff-popover); box-shadow: var(--ff-shadow-popover); }
+.ff-add-popover .ant-popover-inner { padding: var(--ff-menu-pad, 6px); border: 1px solid var(--ff-menu-border, var(--ff-border)); border-radius: var(--ff-menu-radius, 14px); background: var(--ff-menu-bg, var(--ff-popover)); box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover)); }
 .ff-add-menu { display: grid; width: 260px; gap: 1px; }
 .ff-add-menu__title { padding: 6px 10px 4px; color: var(--ff-text-muted); font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif); }
 .ff-add-menu__item, .ff-add-menu__back {
-  display: flex; width: 100%; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 10px;
+  display: flex; width: 100%; min-height: var(--ff-menu-item-h, 32px); align-items: center; gap: 10px; padding: 6px 10px; border: 0; border-radius: var(--ff-menu-item-radius, 8px);
   background: transparent; color: var(--ff-text); font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif); text-align: left; cursor: pointer;
 }
 .ff-add-menu__item:hover:not(:disabled), .ff-add-menu__back:hover { background: var(--ff-bg-hover); }
@@ -590,7 +601,7 @@
 .ff-add-menu .ff-sticker-picker { width: 100%; padding: 4px; }
 
 /* Permission chip: neutral by default, warm when the agent has full access. */
-.ff-permission-control { border-radius: 8px; }
+.ff-permission-control { border-radius: var(--ff-ctl-radius); }
 .ff-permission-control.is-full { background: var(--ff-caution-soft); }
 .ff-permission-control.is-full:hover:not(:disabled) { background: var(--ff-caution-soft-hover); color: var(--ff-caution); }
 

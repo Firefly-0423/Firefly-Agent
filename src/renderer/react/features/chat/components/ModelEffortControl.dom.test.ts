@@ -3,6 +3,7 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider } from "antd";
 import { afterEach, expect, test, vi } from "vitest";
+import type { ReasoningPreference } from "../../../../../shared/reasoning";
 import { ModelEffortControl } from "./ModelEffortControl";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
@@ -60,6 +61,188 @@ test.each([
     expect(effort.textContent).toBe(expected);
     expect(effort.getAttribute("title")).toBe("思考强度：跟随模型（点击调整）");
     expect(effort.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("when no profile is saved, shows an add-model CTA that opens model settings and renders no slider", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const openSettings = vi.fn();
+  Object.defineProperty(window, "sidebar", { configurable: true, value: { openSettings } });
+  Object.defineProperty(window, "chat", { configurable: true, value: {
+    getReasoningState: vi.fn().mockResolvedValue({ providerKey: "", providerId: "", model: "" }),
+    setReasoning: vi.fn().mockResolvedValue(undefined),
+  } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(React.createElement(ModelEffortControl, {})));
+    const cta = await vi.waitFor(() => host.querySelector<HTMLButtonElement>(".ff-model-effort--empty")!);
+    expect(cta).not.toBeNull();
+    expect(cta.textContent).toContain("添加模型");
+    await React.act(async () => cta.click());
+    expect(openSettings).toHaveBeenCalledWith("api");
+    expect(document.querySelector('[role="slider"]')).toBeNull();
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("after a model is saved in the settings window, returning to the chat window replaces the add-model CTA with that model", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const getReasoningState = vi.fn().mockResolvedValue({ providerKey: "", providerId: "", model: "" });
+  Object.defineProperty(window, "chat", { configurable: true, value: { getReasoningState, setReasoning: vi.fn() } });
+  const listModelProfiles = vi.fn()
+    .mockResolvedValueOnce({ profiles: [] })
+    .mockResolvedValue({ profiles: [{ id: "ds", provider: "DeepSeek", model: "deepseek-chat" }], defaultModelProfileId: "ds" });
+  Object.defineProperty(window, "settings", { configurable: true, value: { listModelProfiles } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(React.createElement(ModelEffortControl, {})));
+    await vi.waitFor(() => expect(host.querySelector(".ff-model-effort--empty")).not.toBeNull());
+    const reasoningCallsBefore = getReasoningState.mock.calls.length;
+
+    await React.act(async () => { window.dispatchEvent(new Event("focus")); });
+
+    await vi.waitFor(() => expect(host.querySelector(".ff-model-effort__model")?.textContent).toBe("deepseek-chat"));
+    expect(host.querySelector(".ff-model-effort--empty")).toBeNull();
+    expect(listModelProfiles).toHaveBeenCalledTimes(2);
+    expect(getReasoningState.mock.calls.length).toBeGreaterThan(reasoningCallsBefore);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("when profile has reasoning levels, renders slider; when all levels are unchecked (on/off only), renders no slider", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const getReasoningState = vi.fn()
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: ["low", "high"], allowOff: true } })
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: ["low", "high"], allowOff: true } })
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: [], allowOff: true } })
+    .mockResolvedValueOnce({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: [], allowOff: true } });
+  Object.defineProperty(window, "chat", { configurable: true, value: {
+    getReasoningState,
+    setReasoning: vi.fn().mockResolvedValue(undefined),
+  } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn().mockResolvedValue({ profiles: [{ id: "p1", provider: "OpenAI", model: "gpt-5" }] }),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: "p1" }))));
+    const trigger = host.querySelector<HTMLButtonElement>(".ff-model-effort")!;
+    await React.act(async () => trigger.click());
+    expect(document.querySelector('[role="slider"]')).not.toBeNull();
+    await React.act(async () => trigger.click());
+    await vi.waitFor(() => expect(document.querySelector(".ff-effort")).toBeNull());
+
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: "p1", sessionId: "s2" }))));
+    await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
+    expect(document.querySelector('[role="slider"]')).toBeNull();
+    expect(document.querySelector(".ff-effort__toggle")).not.toBeNull();
+    expect(document.querySelector(".ff-effort__meaning")?.textContent).toBe("由模型自动决定是否思考及深度");
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("model row sits on top of popover, switches to model list, and Escape closes popover", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "chat", { configurable: true, value: {
+    getReasoningState: vi.fn().mockResolvedValue({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5", reasoningLevels: { efforts: ["low", "high"], allowOff: true } }),
+    setReasoning: vi.fn().mockResolvedValue(undefined),
+  } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn().mockResolvedValue({ profiles: [{ id: "p1", provider: "OpenAI", model: "gpt-5" }] }),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: "p1" }))));
+    await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
+    const panel = document.querySelector<HTMLDivElement>(".ff-effort")!;
+    expect(panel.firstElementChild?.classList.contains("ff-effort__model")).toBe(true);
+    expect(panel.querySelector(".ff-effort__meaning")?.textContent).toBe("由模型自动决定是否思考及深度");
+    await React.act(async () => {
+      panel.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    });
+    await vi.waitFor(() => expect(document.querySelector(".ff-effort")).toBeNull());
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("moves focus to the keyboard-selected reasoning option so Space does not restore the previous option", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  let preference: ReasoningPreference = { mode: "auto" };
+  const setReasoning = vi.fn(async ({ preference: next }: { preference: ReasoningPreference }) => { preference = next; });
+  Object.defineProperty(window, "chat", { configurable: true, value: {
+    getReasoningState: vi.fn(async () => ({
+      providerKey: "openai",
+      providerId: "chatgpt",
+      model: "gpt-5",
+      preference,
+      reasoningLevels: { efforts: [], allowOff: true },
+    })),
+    setReasoning,
+  } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn().mockResolvedValue({ profiles: [{ id: "p1", provider: "OpenAI", model: "gpt-5" }] }),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: "p1" }))));
+    await vi.waitFor(() => expect(host.querySelector(".ff-model-effort__effort")).not.toBeNull());
+    await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
+    const radios = await vi.waitFor(() => {
+      const found = Array.from(document.querySelectorAll<HTMLButtonElement>(".ff-effort__toggle [role='radio']"));
+      expect(found).toHaveLength(3);
+      return found;
+    });
+    const [automatic, off] = radios;
+    automatic.focus();
+
+    await React.act(async () => {
+      automatic.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(off);
+    expect(off.getAttribute("aria-checked")).toBe("true");
+
+    await React.act(async () => {
+      const focused = document.activeElement as HTMLButtonElement;
+      focused.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+      focused.click();
+    });
+    expect(setReasoning).toHaveBeenLastCalledWith(expect.objectContaining({ preference: { mode: "off" } }));
+    expect(preference).toEqual({ mode: "off" });
   } finally {
     await React.act(async () => root.unmount());
   }

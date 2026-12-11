@@ -113,7 +113,7 @@
 .settings-shell .settings-content::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--rb-pink-500) 28%, transparent); }
 .settings-shell .settings-content::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--rb-pink-500) 46%, transparent); }
 
-.settings-shell :is(button, input, select, textarea, a):focus-visible { outline: 2px solid color-mix(in srgb, var(--st-primary) 55%, transparent); outline-offset: 2px; }
+.settings-shell :is(button, input, select, textarea, a):focus-visible { outline: 2px solid var(--ff-ctl-focus-border, var(--st-primary)); outline-offset: 2px; }
 .settings-shell .nav-item:focus-visible { outline-offset: -2px; }
 
 /* ── 页面标题 ─────────────────────────────────────────── */
@@ -221,9 +221,10 @@
   gap: 2px;
   max-width: 100%;
   min-width: 0;
+  min-height: var(--ff-ctl-h-lg, 36px);
   padding: 3px;
   border: 0;
-  border-radius: var(--st-radius-inner);
+  border-radius: var(--ff-ctl-radius, 10px);
   background: var(--st-track);
 }
 .settings-shell .setting-row > :is(.option-blocks, .language-options, .plugin-perm-capsule) { margin-left: auto; }
@@ -277,9 +278,9 @@
 
 /* ── 按钮 ────────────────────────────────────────────────
  * 描边按钮（编辑 / 取消 / 打开配置文件）：一圈暖金细线；主按钮：实心灰蓝；危险：红字。 */
-.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn) {
+.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, .secondary-button, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn) {
   box-sizing: border-box;
-  min-height: 32px;
+  min-height: var(--st-ctl-h-md);
   padding: 5px 14px;
   border: 1px solid var(--st-ghost-stroke);
   border-radius: var(--st-radius-ctl);
@@ -289,14 +290,15 @@
   font-weight: 500;
   line-height: 1.4;
   box-shadow: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn):hover:not(:disabled) {
+.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, .secondary-button, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn):hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--st-ghost-hover);
   border-color: var(--st-ghost-stroke);
   box-shadow: none;
   transform: none;
 }
-.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, #ui-colors-reset):active:not(:disabled) { background: var(--rb-active-light); }
+.settings-shell :is(.ghost-btn, .save-btn--ghost, .btn-secondary, .secondary-button, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn):active:not(:disabled):not([aria-disabled="true"]) { background: var(--rb-active-light); }
 .settings-shell .ghost-btn > span, .settings-shell .save-btn--ghost > span { color: inherit; }
 
 .settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button) {
@@ -311,14 +313,15 @@
   font-weight: 500;
   line-height: 1.4;
   box-shadow: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button):hover:not(:disabled) {
+.settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button):hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--st-primary-hover);
   border-color: transparent;
   box-shadow: none;
   transform: none;
 }
-.settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button):active:not(:disabled) { background: var(--ff-action-active, var(--rb-accent-deep, var(--st-primary))); }
+.settings-shell :is(.save-btn:not(.save-btn--ghost):not(.save-btn--danger), .btn-primary, .primary-button):active:not(:disabled):not([aria-disabled="true"]) { background: var(--ff-action-active, var(--rb-accent-deep, var(--st-primary))); }
 .settings-shell .save-btn > span { color: inherit; }
 
 .settings-shell .save-btn--danger,
@@ -326,15 +329,20 @@
   color: var(--st-danger);
 }
 .settings-shell .save-btn--danger {
-  min-height: 32px;
+  box-sizing: border-box;
+  min-height: var(--st-ctl-h-md);
   padding: 5px 14px;
   border: 1px solid color-mix(in srgb, var(--st-danger) 38%, transparent);
   border-radius: var(--st-radius-ctl);
   background: transparent;
   font-size: var(--ff-fs-ui);
+  font-weight: 500;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.settings-shell .save-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--st-danger) 8%, transparent); border-color: color-mix(in srgb, var(--st-danger) 60%, transparent); color: var(--st-danger); }
-.settings-shell .save-btn:disabled, .settings-shell .ghost-btn:disabled, .settings-shell .btn-secondary:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
+.settings-shell .save-btn--danger:hover:not(:disabled):not([aria-disabled="true"]) { background: color-mix(in srgb, var(--st-danger) 8%, transparent); border-color: color-mix(in srgb, var(--st-danger) 60%, transparent); color: var(--st-danger); }
+.settings-shell .save-btn--danger:active:not(:disabled):not([aria-disabled="true"]) { background: color-mix(in srgb, var(--st-danger) 16%, transparent); }
+.settings-shell :is(.save-btn, .ghost-btn, .btn-secondary, .secondary-button, .btn-primary, .primary-button, #ui-colors-reset, .sticker-file-btn, .custom-endpoint-guide-btn):disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
+.settings-shell :is(.save-btn, .ghost-btn, .btn-secondary, .secondary-button, .btn-primary, .primary-button)[aria-disabled="true"] { cursor: progress; }
 
 /* 虚线“添加”按钮 */
 .settings-shell .plugin-add-btn {
@@ -401,18 +409,22 @@
 .settings-shell :is(.timeout-reset, .base-url-reset):hover:not(:disabled) { background: var(--st-ghost-hover); color: var(--rb-text-strong); }
 .settings-shell :is(.timeout-reset, .base-url-reset):disabled { opacity: .45; cursor: not-allowed; }
 
-/* ── 开关：小一号的药丸，开启后是实心灰蓝 ──────────────────── */
-.settings-shell .switch { width: 44px; height: 24px; }
-.settings-shell .switch__track { border: 0; border-radius: 999px; background: var(--rb-toggle-off); box-shadow: none; }
-.settings-shell .switch__thumb { top: 3px; left: 3px; width: 18px; height: 18px; background: var(--ff-white); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
-.settings-shell .switch input:checked + .switch__track { background: var(--st-primary); border-color: transparent; box-shadow: none; }
-.settings-shell .switch input:checked + .switch__track .switch__thumb { transform: translateX(20px); background: var(--ff-white); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+/* ── 开关：与聊天工具开关及 antd Switch 共用 44x24 / 18px 尺寸与令牌 ──────────────────── */
+.settings-shell .switch { width: var(--ff-switch-w, 44px); height: var(--ff-switch-h, 24px); }
+.settings-shell .switch__track { border: 0; border-radius: 999px; background: var(--ff-switch-off, var(--rb-toggle-off)); box-shadow: none; }
+.settings-shell .switch__thumb { top: var(--ff-switch-pad, 3px); left: var(--ff-switch-pad, 3px); width: var(--ff-switch-thumb, 18px); height: var(--ff-switch-thumb, 18px); background: var(--ff-switch-knob, var(--ff-white)); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+.settings-shell .switch input:checked + .switch__track { background: var(--ff-switch-on, var(--st-primary)); border-color: transparent; box-shadow: none; }
+.settings-shell .switch input:checked + .switch__track .switch__thumb { transform: translateX(calc(var(--ff-switch-w, 44px) - var(--ff-switch-thumb, 18px) - var(--ff-switch-pad, 3px) * 2)); background: var(--ff-switch-knob, var(--ff-white)); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+.settings-shell .switch input:focus-visible + .switch__track { outline: 2px solid var(--ff-ctl-focus-border, var(--st-primary)); outline-offset: 2px; }
+.settings-shell .switch input:disabled + .switch__track { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 .settings-shell .switch:hover .switch__track { border-color: transparent; filter: brightness(.97); }
-.settings-shell .plugin-switch { width: 44px; height: 24px; margin-top: 2px; }
-.settings-shell .plugin-switch span { border: 0; border-radius: 999px; background: var(--rb-toggle-off); box-shadow: none; }
-.settings-shell .plugin-switch span::after { top: 3px; left: 3px; width: 18px; height: 18px; background: var(--ff-white); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
-.settings-shell .plugin-switch input:checked + span { background: var(--st-primary); border-color: transparent; box-shadow: none; }
-.settings-shell .plugin-switch input:checked + span::after { transform: translateX(20px); background: var(--ff-white); }
+.settings-shell .plugin-switch { width: var(--ff-switch-w, 44px); height: var(--ff-switch-h, 24px); margin-top: 2px; }
+.settings-shell .plugin-switch span { border: 0; border-radius: 999px; background: var(--ff-switch-off, var(--rb-toggle-off)); box-shadow: none; }
+.settings-shell .plugin-switch span::after { top: var(--ff-switch-pad, 3px); left: var(--ff-switch-pad, 3px); width: var(--ff-switch-thumb, 18px); height: var(--ff-switch-thumb, 18px); background: var(--ff-switch-knob, var(--ff-white)); box-shadow: 0 1px 3px var(--ff-black-alpha-24); }
+.settings-shell .plugin-switch input:checked + span { background: var(--ff-switch-on, var(--st-primary)); border-color: transparent; box-shadow: none; }
+.settings-shell .plugin-switch input:checked + span::after { transform: translateX(calc(var(--ff-switch-w, 44px) - var(--ff-switch-thumb, 18px) - var(--ff-switch-pad, 3px) * 2)); background: var(--ff-switch-knob, var(--ff-white)); }
+.settings-shell .plugin-switch input:focus-visible + span { outline: 2px solid var(--ff-ctl-focus-border, var(--st-primary)); outline-offset: 2px; }
+.settings-shell .plugin-switch input:disabled + span { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 .settings-shell .channels-status__dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: none; }
 .settings-shell .channels-status__dot { background: var(--st-dot-idle); }
 .settings-shell .channels-status__dot--running { background: var(--st-dot-ok); }
@@ -485,14 +497,23 @@
   width: 100%;
   min-height: var(--st-ctl-h);
   padding: 6px 12px;
-  border: 1px solid var(--rb-input-border);
+  border: 1px solid var(--ff-ctl-border, var(--rb-input-border));
   border-radius: var(--st-radius-ctl);
-  background: var(--rb-input-bg);
-  color: var(--rb-input-text, var(--rb-text-strong));
+  background: var(--ff-ctl-bg, var(--rb-input-bg));
+  color: var(--ff-ctl-fg, var(--rb-input-text, var(--rb-text-strong)));
   font: inherit;
   font-size: var(--ff-fs-body);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-#desktop-asr-form :is(input, select):focus { outline: none; border-color: var(--st-primary); box-shadow: var(--st-focus-ring); }
+#desktop-asr-form :is(input, select)::placeholder { color: var(--ff-ctl-placeholder, var(--rb-input-placeholder)); }
+#desktop-asr-form :is(input, select):hover:not(:disabled):not(:focus) { border-color: var(--ff-ctl-border-hover, var(--rb-border-strong)); }
+#desktop-asr-form :is(input, select):focus { outline: none; border-color: var(--ff-ctl-focus-border, var(--st-primary)); box-shadow: var(--st-focus-ring); }
+#desktop-asr-form :is(input, select):is([aria-invalid="true"], .is-invalid),
+#desktop-asr-form :is(input, select):is([aria-invalid="true"], .is-invalid):focus {
+  border-color: var(--ff-ctl-error, var(--st-danger));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-ctl-error, var(--st-danger)) 22%, transparent);
+}
+#desktop-asr-form :is(input, select):disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 #desktop-asr-form .primary-button { justify-self: end; margin-top: 12px; cursor: pointer; }
 #desktop-asr-form .primary-button:disabled { opacity: .5; cursor: not-allowed; }
 #desktop-asr-form [role="status"] { margin: 0; min-height: 0; color: var(--rb-text-muted); font-size: var(--ff-fs-ui); }
@@ -1028,3 +1049,63 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 #appearance-form .ui-color-pill:has(:disabled) { border-style: dashed; background: var(--rb-hover-light); opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
 #appearance-form .ui-color-pill :is(.ui-color-hex, .ui-color-dot):disabled { opacity: 1; }
 #appearance-form .ui-color-reset-row #ui-colors-reset:disabled { opacity: var(--ff-ctl-disabled-opacity, .5); cursor: not-allowed; }
+
+/* ── 语音合成 (TTS) 页：沿用 .settings-list > .setting-row 卡片行结构 ── */
+#tts-settings-form .tts-engine-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+#tts-settings-form .tts-engine-fields[hidden] { display: none; }
+#tts-settings-form .tts-engine-fields > .setting-row { border-top: 1px solid var(--st-divider); border-bottom: 0; padding: var(--sys-row-pad) 0; min-height: 64px; }
+#tts-settings-form .setting-row > :is(input:not([type=checkbox]), select, .ff-select) {
+  flex: 0 0 260px;
+  width: 260px;
+  max-width: 58%;
+  box-sizing: border-box;
+}
+#tts-settings-form .setting-row > .tts-key-control {
+  display: flex;
+  flex: 0 1 340px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+#tts-settings-form .setting-row > .tts-key-control > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#tts-settings-form .setting-row > .tts-key-control > button,
+#tts-settings-form .setting-row > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+#tts-settings-form .tts-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#tts-settings-form .tts-form-actions__buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+#tts-settings-form [role="status"] {
+  margin: 0;
+  min-height: 1.4em;
+  color: var(--rb-text-muted);
+  font-size: var(--ff-fs-ui);
+}
+@media (max-width: 560px) {
+  #tts-settings-form .setting-row { flex-wrap: wrap; }
+  #tts-settings-form .setting-row > div:first-child { flex-basis: 100%; }
+  #tts-settings-form .setting-row > :is(input:not([type=checkbox]), select, .ff-select, .tts-key-control) {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: none;
+  }
+}

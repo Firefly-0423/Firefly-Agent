@@ -40,7 +40,7 @@ test.each([
   }
 });
 
-test("places mode selection beside the avatar when the sidebar is folded", () => {
+test("switches mode control to compact in the titlebar when the sidebar is folded", () => {
   const html = renderToStaticMarkup(createElement(ChatPageNavigation, props({ collapsed: true, mode: "work" })));
   expect(html).toContain('data-mode-location="compact"');
   expect(html).not.toContain('data-mode-location="sidebar"');

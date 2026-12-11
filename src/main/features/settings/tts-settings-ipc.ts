@@ -1,6 +1,8 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
 import type {
+  TtsCacheClearResult,
+  TtsCacheStatsResult,
   TtsErrorResult,
   TtsSettingsSaveResult,
   TtsSettingsSnapshot,
@@ -8,6 +10,7 @@ import type {
 } from "../../../shared/tts-types";
 import type { IpcScope } from "../../base/ipc/ipc-scope";
 import type { TtsSettings } from "../../platform/settings/tts-settings";
+import type { TtsAudioCache } from "../../platform/speech/tts/tts-cache";
 import type { ChatTtsService } from "../chat/chat-tts-service";
 
 export interface TtsSettingsIpcDeps {
@@ -17,6 +20,7 @@ export interface TtsSettingsIpcDeps {
   saveTtsSettings: (update: TtsSettingsUpdate) => TtsSettings;
   toSnapshot: (settings: TtsSettings) => TtsSettingsSnapshot;
   service: ChatTtsService;
+  cache?: TtsAudioCache;
   broadcastChanged?: (snapshot: TtsSettingsSnapshot) => void;
 }
 
@@ -95,6 +99,32 @@ export function registerTtsSettingsIpc(deps: TtsSettingsIpcDeps): { dispose(): v
     const owner = ownerFor(event);
     if (!owner) return FORBIDDEN;
     return deps.service.stop(owner.id, req);
+  });
+
+  deps.ipc.handle(IPC.SETTINGS_TTS_CACHE_STATS, (event: IpcMainInvokeEvent): TtsCacheStatsResult => {
+    if (!ownerFor(event)) return FORBIDDEN;
+    if (!deps.cache) {
+      return { ok: true, totalBytes: 0, entryCount: 0 };
+    }
+    try {
+      const stats = deps.cache.getStats();
+      return { ok: true, totalBytes: stats.totalBytes, entryCount: stats.entryCount };
+    } catch {
+      return { ok: false, code: "tts_engine_error", message: "读取语音缓存状态失败" };
+    }
+  });
+
+  deps.ipc.handle(IPC.SETTINGS_TTS_CACHE_CLEAR, (event: IpcMainInvokeEvent): TtsCacheClearResult => {
+    if (!ownerFor(event)) return FORBIDDEN;
+    if (!deps.cache) {
+      return { ok: true, freedBytes: 0, removedEntries: 0 };
+    }
+    try {
+      const cleared = deps.cache.clear();
+      return { ok: true, freedBytes: cleared.freedBytes, removedEntries: cleared.removedEntries };
+    } catch {
+      return { ok: false, code: "tts_engine_error", message: "清除语音缓存失败" };
+    }
   });
 
   return {

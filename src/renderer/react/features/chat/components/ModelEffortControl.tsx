@@ -1,6 +1,6 @@
 import { Popover } from "antd";
 import { useEffect, useState } from "react";
-import { Brain, RotateCcw } from "lucide-react";
+import { Brain, Plus, RotateCcw } from "lucide-react";
 import { EffortBar } from "./EffortBar";
 import { useTranslation } from "../../../i18n";
 import { computeReasoningDropdown, type ReasoningDropdownView } from "../../../../lib/reasoning-dropdown";
@@ -32,8 +32,27 @@ function reasoningApi(): ChatReasoningApi | undefined {
   return (window as typeof window & { chat?: ChatReasoningApi }).chat;
 }
 
+function openModelSettings() {
+  (window as typeof window & { sidebar?: { openSettings?: (section?: string) => void } }).sidebar?.openSettings?.("api");
+}
+
 function preferenceKey(preference: ReasoningPreference): string {
   return `${preference.mode}:${preference.effort ?? ""}`;
+}
+
+function effortMeaningKey(preference: ReasoningPreference | undefined): string {
+  if (!preference) return "modelEffort.meaningAuto";
+  if (preference.mode === "auto") return "modelEffort.meaningAuto";
+  if (preference.mode === "off") return "modelEffort.meaningOff";
+  switch (preference.effort) {
+    case "minimal": return "modelEffort.meaningMinimal";
+    case "low": return "modelEffort.meaningLow";
+    case "medium": return "modelEffort.meaningMedium";
+    case "high": return "modelEffort.meaningHigh";
+    case "xhigh": return "modelEffort.meaningXhigh";
+    case "max": return "modelEffort.meaningMax";
+    default: return "modelEffort.meaningOn";
+  }
 }
 
 /** 滑块每一档下面的短标签：两个字以内，才能在 260px 的面板里排得下。 */
@@ -76,8 +95,8 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const [panel, setPanel] = useState<"effort" | "models">("effort");
   const [preview, setPreview] = useState<number | null>(null);
 
-  async function loadProfiles() {
-    setLoadState("loading");
+  async function loadProfiles(quiet = false) {
+    if (!quiet) setLoadState("loading");
     try {
       const result = await ((window as typeof window & { settings?: ModelCatalogApi }).settings?.listModelProfiles?.());
       if (!result) throw new Error("MODEL_CATALOG_UNAVAILABLE");
@@ -85,7 +104,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
       setDefaultProfileId(result.defaultModelProfileId);
       setLoadState("ready");
     } catch {
-      setLoadState("error");
+      if (!quiet) setLoadState("error");
     }
   }
 
@@ -104,6 +123,22 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
 
   useEffect(() => { void loadProfiles(); }, []);
   useEffect(() => { void refreshReasoning(); }, [sessionId, activeProfileId]);
+  // Model profiles are saved in the separate settings window, which sends no change event:
+  // reload quietly whenever this window regains focus, so a newly added model replaces the
+  // add-model button without a restart.
+  useEffect(() => {
+    const reload = () => {
+      if (document.visibilityState === "hidden") return;
+      void loadProfiles(true);
+      void refreshReasoning();
+    };
+    window.addEventListener("focus", reload);
+    document.addEventListener("visibilitychange", reload);
+    return () => {
+      window.removeEventListener("focus", reload);
+      document.removeEventListener("visibilitychange", reload);
+    };
+  }, [sessionId, activeProfileId]);
 
   const active = profiles.find((item) => item.id === activeProfileId)
     ?? profiles.find((item) => item.id === defaultProfileId)
@@ -114,9 +149,12 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const activeKey = view ? preferenceKey(view.activePreference) : "";
   const activeIndex = Math.max(0, items.findIndex((item) => preferenceKey(item.preference) === activeKey));
   const adjustable = Boolean(view && !view.disabled && items.length > 1);
+  const hasEffortLevels = items.some((item) => Boolean(item.preference.effort));
   const shownIndex = preview ?? activeIndex;
-  const shownLabel = adjustable ? items[shownIndex]?.label : view?.statusText;
+  const shownItem = adjustable ? items[shownIndex] : undefined;
+  const shownLabel = adjustable ? shownItem?.label : view?.statusText;
   const triggerLevel = view ? (adjustable ? items[activeIndex]?.label : view.statusText) : undefined;
+  const meaningText = shownItem?.hint ?? (adjustable ? t(effortMeaningKey(shownItem?.preference)) : view?.items[0]?.hint ?? t("modelEffort.unsupported"));
 
   async function commit(index: number) {
     setPreview(null);
@@ -133,36 +171,92 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     setOpen(false);
   }
 
+  const stepToggle = (from: number, direction: 1 | -1) => {
+    for (let i = from + direction; i >= 0 && i < items.length; i += direction) {
+      if (!items[i]?.disabled) return i;
+    }
+    return from;
+  };
+
   const effortPanel = (
-    <div key="effort" className="ff-model-panel ff-effort ff-model-panel--back">
-      <div className="ff-effort__head">
-        {/* Like Codex: the level and model in the middle, "back to automatic" on the right. */}
-        {adjustable && activeIndex !== 0 && (
-          <button type="button" className="ff-effort__reset" aria-label={t("modelEffort.reset")} title={t("modelEffort.reset")}
-            onClick={() => void commit(0)}>
-            <RotateCcw size={14} strokeWidth={1.7} aria-hidden="true" />
-          </button>
-        )}
-        {/* Keyed by the label, so each change replays a short crossfade instead of the text swapping in place. */}
-        {shownLabel && <span key={shownLabel} className="ff-effort__value">{shownLabel}</span>}
-        <button type="button" className="ff-effort__model" title={t("modelSelector.switchTitle")} onClick={() => setPanel("models")}>
-          <span>{modelName}</span>
+    <div
+      key="effort"
+      className="ff-model-panel ff-effort ff-model-panel--back"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          setOpen(false);
+        }
+      }}
+    >
+      <button type="button" className="ff-effort__model" title={t("modelSelector.switchTitle")} onClick={() => setPanel("models")}>
+        <span className="ff-effort__model-name">{modelName}</span>
+        <span className="ff-effort__model-action">
+          <span>{t("modelSelector.switchShort")}</span>
           <ChevronIcon direction="right" />
-        </button>
+        </span>
+      </button>
+      <div className="ff-effort__section">
+        <div className="ff-effort__head">
+          <span className="ff-effort__title">{t("modelEffort.sliderLabel")}</span>
+          <div className="ff-effort__head-right">
+            {/* Keyed by the label, so each change replays a short crossfade instead of the text swapping in place. */}
+            {shownLabel && <span key={shownLabel} className="ff-effort__value">{shownLabel}</span>}
+            {adjustable && activeIndex !== 0 && (
+              <button type="button" className="ff-effort__reset" aria-label={t("modelEffort.reset")} title={t("modelEffort.reset")}
+                onClick={() => void commit(0)}>
+                <RotateCcw size={13} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+        {adjustable && hasEffortLevels ? (
+          <EffortBar
+            count={items.length}
+            value={activeIndex}
+            disabled={items.map((item) => Boolean(item.disabled))}
+            labels={items.map((item) => shortEffortLabel(item.label))}
+            label={t("modelEffort.sliderLabel")}
+            onPreview={setPreview}
+            onCommit={(index) => void commit(index)}
+          />
+        ) : adjustable ? (
+          <div
+            className="ff-segmented ff-effort__toggle"
+            role="radiogroup"
+            aria-label={t("modelEffort.sliderLabel")}
+            onKeyDown={(event) => {
+              const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+              const focusedIndex = event.target instanceof HTMLButtonElement ? radios.indexOf(event.target) : -1;
+              const from = focusedIndex >= 0 ? focusedIndex : activeIndex;
+              const next = event.key === "ArrowRight" || event.key === "ArrowDown" ? stepToggle(from, 1)
+                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? stepToggle(from, -1)
+                  : event.key === "Home" ? stepToggle(-1, 1)
+                    : event.key === "End" ? stepToggle(items.length, -1) : null;
+              if (next === null) return;
+              event.preventDefault();
+              if (next === from) return;
+              radios[next]?.focus();
+              if (next !== activeIndex) void commit(next);
+            }}
+          >
+            {items.map((item, index) => (
+              <button
+                key={preferenceKey(item.preference)}
+                type="button"
+                role="radio"
+                aria-checked={index === activeIndex}
+                tabIndex={index === activeIndex ? 0 : -1}
+                disabled={Boolean(item.disabled)}
+                onClick={() => void commit(index)}
+              >
+                {shortEffortLabel(item.label)}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <p className="ff-effort__meaning">{meaningText}</p>
       </div>
-      {adjustable ? (
-        <EffortBar
-          count={items.length}
-          value={activeIndex}
-          disabled={items.map((item) => Boolean(item.disabled))}
-          labels={items.map((item) => shortEffortLabel(item.label))}
-          label={t("modelEffort.sliderLabel")}
-          onPreview={setPreview}
-          onCommit={(index) => void commit(index)}
-        />
-      ) : (
-        <p className="ff-effort__note">{t("modelEffort.unsupported")}</p>
-      )}
     </div>
   );
 
@@ -183,6 +277,20 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
         ))}
     </div>
   );
+
+  if (loadState === "ready" && profiles.length === 0) {
+    return (
+      <button
+        type="button"
+        className="ff-composer__agent-button ff-model-effort ff-model-effort--empty"
+        title={t("modelSelector.addModelTitle")}
+        onClick={openModelSettings}
+      >
+        <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t("modelSelector.addModel")}</span>
+      </button>
+    );
+  }
 
   return (
     <Popover
