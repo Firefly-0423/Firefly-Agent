@@ -47,3 +47,10 @@
 - 本地完整 pnpm test：1,236 个测试文件通过，17,083 项用例通过、20 项跳过、0 项失败；本轮显式开启历史 Worker 回滚测试。
 - Main 类型检查、存储边界和开发版构建通过。独立数据目录启动 Electron；本机 Qwen 用合成对话验证抽取与设置端确认，非回环地址未发送请求。
 - 未验证安装包，也未在桌面逐步手点完整流程。试用入口之外仍不开放 F1 批整理。
+
+
+### Retiring unconfirmed F1 preview candidates
+
+- Disabling the independent F1 switch discards that owner's unconfirmed batch suggestions. It does not forget confirmed facts or other owners' candidates. Starting a replacement transcript incarnation, or reconciling a rewind that invalidates an entire batch, discards that queue's obsolete suggestions.
+- A committed source deletion/revision change or forget barrier removes matching pending source revisions in the same SQLite writer transaction. A temporary source reservation alone does not delete them. Recovery must not recreate them, whether the model result was already applied or merely saved.
+- These guarantees concern logical removal from the live SQLite table, not secure erasure of disk pages, backups, or retroactive migration of profiles already left stale by older preview builds. They do not enable F1 in ordinary launches.

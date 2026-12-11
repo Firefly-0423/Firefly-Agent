@@ -365,6 +365,8 @@ it("a repeated deterministic denial supports an already negative assertion",asyn
  expect((await f.policy.integrate(f.actor,next.ref)).items[0]).toMatchObject({status:"active",factId:a.factId,factRevision:1,reason:"duplicate-support"});
  expect((await f.policy.audit(f.actor,a.factId!)).status).toBe("eligible");
 });
+import {SourceLedger} from "../core/source-ledger";
+import {Suppression} from "../core/suppression";
 import {PolicyRepository} from "./policy-repository";
 import {executeTransaction} from "../core/command-transactions";
 
@@ -392,14 +394,14 @@ it("checks a batch's certified source and a persistent pre-send baseline before 
 });
 import {MemoryBatchWorkerJournal} from "../database/memory-batch-worker-journal";
 
-it("applies a recovered batch to the guarded inbox once, never activating facts or showing it to the legacy inbox",async()=>{
+it.each(["revoke","rewind","replace","delete","delete-before-apply","forget"] as const)("durably cleans the guarded inbox after %s without accepting delayed apply",async(mode)=>{
  const f=fixture();
  const sourceTexts=["I like tea","I like coffee","Good morning.","No thanks."];
  const sources=await Promise.all(sourceTexts.map(async text=>({text,ref:(await f.source(text)).ref})));
  const owner={scopeKey:"scope-a",actorKey:"actor-a"},queue={...owner,sessionId:"session-a",projectKey:null};
  const turns=sources.map(({ref},i)=>({userTurnId:ref.binding.messageId,userRevision:ref.binding.contentRevision,settlementSeq:i*3+3,assistantEntryId:"a"+i}));
  const db=new DatabaseSync(f.databasePath);
- let batchId="";
+ let batchId="", otherId="", confirmedId="";
  try {
   const writer=new MemoryBatchWorkerJournal(db,f.key,true);
   const call=<T>(value:object)=>writer.execute(value) as T;
@@ -417,12 +419,66 @@ it("applies a recovered batch to the guarded inbox once, never activating facts 
  try{
   const worker=new MemoryBatchWorkerJournal(next,f.key,true);
   const retry={operation:"applyPending",queue,id:batchId,epoch:1,attempt:"token",sources};
-  expect(worker.execute(retry)).toBe(true);
-  expect(worker.execute(retry)).toBe(true);
-  expect(next.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:batchId}]);
-  worker.execute({operation:"setConsent",owner,expectedEpoch:1,enabled:false});
-  expect(worker.execute(retry)).toBe(false);
+  if(mode!=="delete-before-apply"){
+   expect(worker.execute(retry)).toBe(true);
+   expect(worker.execute(retry)).toBe(true);
+   expect(next.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:batchId}]);
+  }
+  if(mode==="revoke"){
+   // A different owner in the same scope also has a real eligible pending row.
+   const other={...owner,actorKey:"actor-b"},otherQueue={...queue,...other};
+   worker.execute({operation:"setConsent",owner:other,expectedEpoch:0,enabled:true});
+   worker.execute({operation:"begin",queue:otherQueue,epoch:1,incarnation:"native-inc",afterSeq:0});
+   const second=worker.execute({operation:"reconcile",queue:otherQueue,epoch:1,snapshot:{incarnation:"native-inc",throughSeq:12,turns}}) as {batches:{id:string}[]};
+   otherId=second.batches[0].id;
+   const select={queue:otherQueue,id:otherId,epoch:1,attempt:"token-b",sources};
+   expect(worker.execute({operation:"claimPending",...select})).toBe(true);
+   const raw=JSON.stringify({turns:[{turn:1,facts:JSON.parse(response(sourceTexts[0],{attribute:"preference",value:"tea"})).facts}]});
+   expect(worker.execute({operation:"savePending",...select,raw})).toBe(true);
+   expect(worker.execute({operation:"applyPending",...select})).toBe(true);
+   const text="I use PowerShell",proof=await f.source(text);
+   const c=(await extract(f,proof.ref,model(response(text,{attribute:"tool",value:"PowerShell"})))).items[0];
+   confirmedId=(await confirm(f,c.candidateId!,1)).factId!;
+   worker.execute({operation:"setConsent",owner,expectedEpoch:1,enabled:false});
+   worker.execute({operation:"setConsent",owner,expectedEpoch:2,enabled:true});
+   expect(worker.execute(retry)).toBe(false);
+  }else if(mode==="rewind"||mode==="replace"){
+   if(mode==="rewind")worker.execute({operation:"reconcile",queue,epoch:1,snapshot:{incarnation:"native-inc",throughSeq:12,turns:turns.slice(1)}});
+   else worker.execute({operation:"begin",queue,epoch:1,incarnation:"next-inc",afterSeq:12});
+   expect(worker.execute(retry)).toBe(false);
+  }else if(mode==="delete"||mode==="delete-before-apply"){
+   const ledger=new SourceLedger(next,f.key),ref=sources[0].ref;
+   const old=ledger.assertCurrent(owner.scopeKey,ref)!.published!;
+   const {providerId,sessionId,messageId}=ref.binding;
+   const reserved=ledger.execute({kind:"reserve",scopeKey:owner.scopeKey,commandId:randomUUID(),body:{identity:{providerId,sessionId,messageId},expectedRef:ref}}) as {operationId:string};
+   const finish={kind:"finish",scopeKey:owner.scopeKey,commandId:randomUUID(),body:{sourceId:ref.sourceId,operationId:reserved.operationId,observation:{...old,state:"deleted",contentRevision:old.contentRevision+1}}};
+   const interrupted=new SourceLedger(next,f.key,stage=>{if(stage==="before-receipt")throw Error("SYNTHETIC_FAULT")});
+   expect(()=>interrupted.execute(finish)).toThrow(exactly("SYNTHETIC_FAULT"));
+   if(mode==="delete")expect(next.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:batchId}]);
+   ledger.execute(finish);
+   if(mode==="delete-before-apply")expect(()=>worker.execute(retry)).toThrow(exactly("MEMORY_SOURCE_DELETED"));
+   else worker.execute(retry); // an existing receipt must never restore a pending row
+  }else{
+   const proof=await f.source("I use PowerShell");
+   const c=(await extract(f,proof.ref,model(response("I use PowerShell",{attribute:"tool",value:"PowerShell"})))).items[0];
+   const fact=await confirm(f,c.candidateId!,1);
+   // This alternative support can be forgotten without any change to the batch transcript.
+   const suppression=new Suppression(next,f.key);
+   const view=f.repo.current(owner.scopeKey).find(v=>v.factId===fact.factId)!;
+   executeTransaction({db:next,key:f.key,scope:owner.scopeKey,commandId:randomUUID(),request:{test:true},apply:()=>{
+    suppression.forget(owner.scopeKey,view,proof.ref,1700000000000);
+    suppression.includeOrigins(owner.scopeKey,view.factId,[sources[0].ref]); return true;
+   }});
+   worker.execute(retry);
+  }
  }finally{next.close()}
+ const reopened=new DatabaseSync(f.databasePath);
+ try{
+  const exists=reopened.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='batch_pending_v1'").get();
+  if(mode==="delete-before-apply")expect(exists).toBeUndefined();
+  else expect(reopened.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual(otherId?[{batch_id:otherId}]:[]);
+ }finally{reopened.close()}
  expect((await f.policy.candidates(f.actor,{limit:100})).items).toEqual([]);
- expect(f.repo.current(owner.scopeKey)).toEqual([]);
+ if(mode==="revoke")expect(f.repo.current(owner.scopeKey).map(v=>v.factId)).toEqual([confirmedId]);
+ else if(mode!=="forget")expect(f.repo.current(owner.scopeKey)).toEqual([]);
 });

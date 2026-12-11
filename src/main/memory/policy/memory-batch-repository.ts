@@ -1,3 +1,4 @@
+import { hasBatchPending } from "../core/batch-pending-cleanup";
 import { withTransactionClock } from "../core/transaction-clock";
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -132,6 +133,11 @@ export class MemoryBatchRepository {
       this.db.prepare("INSERT INTO memory_batch_consent VALUES (?,?) ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload")
         .run(id, this.encode("batch-consent", id, next));
       if (!enabled) {
+        // Every previous epoch for this owner is permanently unreachable. Confirmed facts are separate.
+        if (hasBatchPending(this.db)) this.db.prepare(`
+          DELETE FROM batch_pending_v1 WHERE scope_key=? AND batch_id IN
+          (SELECT b.id FROM memory_batches b JOIN memory_batch_cursors c ON c.queue_id=b.queue_id WHERE c.owner_id=?)
+        `).run(owner.scopeKey,id);
         this.db.prepare(`
           UPDATE memory_batches SET phase='invalidated', result=NULL
           WHERE queue_id IN (SELECT queue_id FROM memory_batch_cursors WHERE owner_id=?)
@@ -170,6 +176,7 @@ export class MemoryBatchRepository {
         if (this.db.prepare("SELECT 1 FROM memory_batch_instances WHERE queue_id=? AND instance_id=?").get(id, instance)) stale();
         this.db.prepare("INSERT INTO memory_batch_instances VALUES (?,?)").run(id, instance);
       }
+      if (hasBatchPending(this.db)) this.db.prepare("DELETE FROM batch_pending_v1 WHERE scope_key=? AND batch_id IN (SELECT id FROM memory_batches WHERE queue_id=?)").run(queue.scopeKey,id);
       this.db.prepare("UPDATE memory_batches SET phase='invalidated', result=NULL WHERE queue_id=? AND phase IN ('unsent','result-unknown','result-saved')").run(id);
       this.db.prepare("DELETE FROM memory_batch_turns WHERE queue_id=? AND batch_id IS NULL").run(id);
       this.db.prepare("INSERT INTO memory_batch_cursors (queue_id, owner_id, epoch, instance_id, through_seq) VALUES (?,?,?,?,?) ON CONFLICT(queue_id) DO UPDATE SET epoch=excluded.epoch, instance_id=excluded.instance_id, through_seq=excluded.through_seq").run(id, this.ownerId(queue), epoch, instance, afterSeq);
@@ -201,7 +208,7 @@ export class MemoryBatchRepository {
           this.db.prepare("DELETE FROM memory_batch_turns WHERE queue_id=? AND epoch=? AND instance_id=? AND turn_key=?").run(...args, row.turn_key);
         }
       }
-      const pendingInstalled=this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='batch_pending_v1'").get();
+      const pendingInstalled=hasBatchPending(this.db);
       const appliedPending=pendingInstalled?" OR (phase='applied' AND EXISTS(SELECT 1 FROM batch_pending_v1 WHERE batch_id=memory_batches.id))":"";
       const rows = this.db.prepare("SELECT * FROM memory_batches WHERE queue_id=? AND epoch=? AND instance_id=? AND (phase IN ('unsent','result-unknown','result-saved')"+appliedPending+")").all(...args) as unknown as BatchRow[];
       for (const batch of rows) {
@@ -210,6 +217,7 @@ export class MemoryBatchRepository {
           const next = proofs.get(this.index("turn", queueId, epoch, instance, old.userTurnId));
           return !next || !sameProof(old, next);
         })) {
+          if(pendingInstalled)this.db.prepare("DELETE FROM batch_pending_v1 WHERE scope_key=? AND batch_id=?").run(queue.scopeKey,batch.id);
           this.db.prepare("UPDATE memory_batches SET phase='invalidated', result=NULL WHERE id=?").run(batch.id);
         }
       }
