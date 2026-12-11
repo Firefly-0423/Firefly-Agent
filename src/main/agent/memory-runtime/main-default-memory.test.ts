@@ -144,6 +144,7 @@ it("shares one backend between sessions and queries only other authorized histor
   const input = f.input("session-b", "run-b"), run = await f.memory.openRun(input);
   await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: "answer" } });
   expect(f.opened).toBe(1); expect(f.sent[0]).toContain("harbor prior discussion");
+  expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"complete"});
   const puts = f.historyCommands.filter(command => command.kind === "put");
   expect(puts.length).toBeGreaterThan(0); expect(JSON.stringify(puts)).not.toContain('"sessionId":"session-b"');
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1 });

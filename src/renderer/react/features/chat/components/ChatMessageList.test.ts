@@ -17,7 +17,7 @@ vi.mock("../../../../../shared/renderer-base", () => ({ resolveAsset: (asset: st
 vi.mock("./MermaidBlock", () => ({ MermaidBlock: () => null }));
 vi.mock("./SvgCardBlock", () => ({ SvgCardBlock: () => null }));
 import { ChatMessageList, assembleMessageItems, createMessageItems, formatChannelSourceLabel, MarkdownContent, resolveChannelConversationLabel,
-  RunActivityContent, RunActivityDetail, finishedRunFacts, type ChatMessageItem, type EnabledSticker } from "./ChatMessageList";
+  MemoryUseDetails, RunActivityContent, RunActivityDetail, finishedRunFacts, type ChatMessageItem, type EnabledSticker } from "./ChatMessageList";
 import { RUN_AVATAR_URLS } from "../../../run-avatar";
 import { createRoot } from "react-dom/client";
 import { extractMessageStickerId, stripMessageStickerMarkers } from "./message-sticker";
@@ -428,4 +428,15 @@ test("renders Firefly run avatar in both processing and complete headers and swa
     React.act(() => root.unmount());
     host.remove();
   }
+});
+
+test("shows the memory-use disclosure only for a safe actual receipt", () => {
+  const receipt = { facts: 1, historyMatches: 2, historyCoverage: "partial" };
+  const drawReceipt = (value: unknown) => renderToStaticMarkup(React.createElement(MemoryUseDetails, { receipt: value }));
+  expect(drawReceipt(receipt)).toContain("<details");
+  expect(drawReceipt(undefined)).toBe("");
+  expect(drawReceipt({ ...receipt, title: "private title" })).toBe("");
+  const contextUsage = { phase: "terminal" as const, totalTokens: 1, contextWindowTokens: 1000, updatedAt: 1, messageCount: 1, categories: [], memoryUse: receipt as {facts:number;historyMatches:number;historyCoverage:"partial"} };
+  expect(items(reply({ contextUsage }))[0].extraInfo).toMatchObject({ memoryUse: receipt });
+  expect(items(reply({ contextUsage: { ...contextUsage, phase: "preRequest" } }))[0].extraInfo).not.toHaveProperty("memoryUse");
 });

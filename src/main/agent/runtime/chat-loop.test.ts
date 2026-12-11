@@ -60,6 +60,14 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); roots.splice(0).forEach((root) => fs.rmSync(root, { force: true, recursive: true })); });
 
 describe("Plain chat request and event contract", () => {
+  it("attaches the Main receipt to the terminal event only", async () => {
+    const receipt = { facts: 1, historyMatches: 2, historyCoverage: "partial" as const };
+    const test = scenario({memoryRun:{call:async()=>completed(), bindSink:input=>input, close:async()=>{},getMemoryUse:()=>receipt}});
+    await test.run();
+    const snapshots = test.emit.mock.calls.map(([event])=>event.contextUsage).filter(Boolean);
+    expect(snapshots[0].memoryUse).toBeUndefined();
+    expect(snapshots.at(-1).memoryUse).toEqual(receipt);
+  });
   it("keeps persona stable and appends runtime context only to the outgoing request", async () => {
     const test = scenario({ runtimeContext: "Calendar timezone: UTC", timeoutMs: 0 });
     await test.run();

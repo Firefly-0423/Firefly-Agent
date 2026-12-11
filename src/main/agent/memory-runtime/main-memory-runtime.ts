@@ -34,6 +34,7 @@ export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof create
   assertCurrent(): void;
   /** Main-owned coverage description, included in the same counted system frame. */
   contextNotice?: string;
+  historyCoverage?: import("../../../shared/context-usage").MemoryUseReceipt["historyCoverage"];
 };
 export interface MainMemoryRunLifecycle {
   readonly signal: AbortSignal;
@@ -204,6 +205,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_UNSUPPORTED", signal); }
     usedRuns.add(key);
 
+    let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
     function call(input: SdkStreamRunInput): Promise<ChatResponse> {
       let request: ChatRequest, trustedPromptContext: ChatMessage[], inputSignal: AbortSignal | undefined, timeoutMs: number;
       let onDelta: SdkStreamRunInput["onDelta"];
@@ -221,7 +223,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const callSignal = AbortSignal.any([signal, ...(inputSignal ? [inputSignal] : [])]);
       const result = tail.then(async () => {
         assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
-        responsePreparation = undefined;
+        responsePreparation = undefined; memoryUse = undefined;
         active = { request, signal: callSignal, trustedPromptContext, cache: new Map(), calls: new Map() };
         let providerFailure: unknown, boundaryFailure: unknown, receivedDelta = false;
         const sendPrepared = (prepared: PreparedModelCall, guardSend?: PreparedModelCallInput["guardSend"]) => {
@@ -281,15 +283,23 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); };
           validate(); active.validateCurrent = validate;
           // History capabilities are genuine Main objects, but their selected sessions still need this run's scope.
+          let availableHistoryMatches = 0;
           for (const token of sources.historyTokens ?? []) {
-            for (const dependency of readHistoryEvidence(options.actorAuthority, run.actorToken, token).dependencies) {
+            const dependencies = readHistoryEvidence(options.actorAuthority, run.actorToken, token).dependencies;
+            availableHistoryMatches += dependencies.length;
+            for (const dependency of dependencies) {
               authorizeRead(dependency); for (const target of dependency.partition.sessions) authorizeRead(target);
             }
           }
-          const { assertCurrent: _captureFence, contextNotice: _contextNotice, ...evidence } = sources;
+          const { assertCurrent: _captureFence, contextNotice: _contextNotice, historyCoverage, ...evidence } = sources;
           const snapshot = await context!.assemble(run.actorToken, { ...evidence, sessionId: run.identity.sessionId, signal: callSignal });
           if (!snapshot.selectedIds.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           const prepared = active.calls.get(snapshot.requestDigest); if (!prepared) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+          // Diagnostics are best effort and cannot widen or block the send.
+          let described: ReturnType<ReturnType<typeof createMainContext>["describeMemoryUse"]> | undefined;
+          if (run.identity.entry === "desktop" && run.identity.sessionMode === "persistent") {
+            try { described = context!.describeMemoryUse(run.actorToken, snapshot); } catch { /* stale diagnostics are hidden */ }
+          }
           const permit = await context!.validateForDispatch(run.actorToken, snapshot, callSignal);
           const sent = await context!.dispatch(run.actorToken, permit, approved => {
             assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
@@ -307,6 +317,11 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           catch (error) { return safeFailure(error, "MEMORY_CONTEXT_RESPONSE_FAILED", callSignal); }
           assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           responsePreparation = active;
+          if (described) {
+            const coverage = described.historyMatches < availableHistoryMatches ? "partial" : historyCoverage;
+            if (described.facts || described.historyMatches || coverage === "partial")
+              memoryUse = Object.freeze({ ...described, ...(coverage ? { historyCoverage: coverage } : {}) });
+          }
           return sent.result;
         } catch (error) { return safeFailure(error, "MEMORY_CONTEXT_RUN_FAILED", callSignal); }
         finally { active = undefined; }
@@ -321,7 +336,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     runs.add(owner);
     const boundSinks = new WeakMap<TranscriptSink, TranscriptSink>();
     const ownFacades = new WeakSet<TranscriptSink>();
-    return Object.freeze({ call, bindSink(sink: TranscriptSink) {
+    return Object.freeze({ call, getMemoryUse: () => stopped ? undefined : memoryUse, bindSink(sink: TranscriptSink) {
       assertCurrent();
       if (!sink || typeof sink !== "object") contextFail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
       if (ownFacades.has(sink)) return sink;
