@@ -18,6 +18,8 @@
       "plugins": "工具配置",
       "memoryHint": "管理长期记忆与画像",
       "memory": "记忆",
+      "knowledgeHint": "管理已导入的参考文档",
+      "knowledge": "知识库",
       "mcp": "MCP 服务器",
       "generalHint": "选择流萤的界面语言，切换后立即保存。",
       "general": "常规",
@@ -416,6 +418,10 @@
           "bgem3Title": "BGE-M3",
           "bgem3Desc": "中文效果优秀，支持贴纸语义匹配和长期记忆召回。"
         }
+      },
+      "knowledge": {
+        "heading": "知识库",
+        "subheading": "在聊天窗口上传的文档会被索引，流萤回答时会参考。"
       },
       "memory": {
         "subheading": "流萤从聊天中记住的长期信息。你可以查看、编辑、遗忘，也可以确认待确认的内容。",

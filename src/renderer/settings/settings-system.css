@@ -694,13 +694,13 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 
 /* Token 页的正文原来单独限宽 720，和其他页对不齐 */
 
-/* 记忆页：几张卡片之间原来没有间距 */
-#memory-panel > .panel-body { display: grid; gap: var(--sys-gap); }
+/* 记忆页与知识库页：几张卡片之间原来没有间距 */
+:is(#memory-panel, #knowledge-panel) > .panel-body { display: grid; gap: var(--sys-gap); }
 
-/* 记忆页四张卡片：统一用 .settings-list 表面；卡内只补标题、工具栏、条目动作与 Obsidian 状态行 */
-#memory-panel .memory-section { margin: 0; padding-block: 16px; }
-#memory-panel .memory-section__head h2 { margin: 0; color: var(--rb-text-strong); font: var(--rb-text-body-em); font-size: var(--ff-fs-title); line-height: 1.4; font-weight: 600; }
-#memory-panel .memory-section__head p { margin: 4px 0 0; color: var(--rb-text-muted); font: var(--rb-text-small); }
+/* 记忆页与知识库页卡片：统一用 .settings-list 表面；卡内只补标题、工具栏、条目动作 */
+:is(#memory-panel, #knowledge-panel) .memory-section { margin: 0; padding-block: 16px; }
+:is(#memory-panel, #knowledge-panel) .memory-section__head h2 { margin: 0; color: var(--rb-text-strong); font: var(--rb-text-body-em); font-size: var(--ff-fs-title); line-height: 1.4; font-weight: 600; }
+:is(#memory-panel, #knowledge-panel) .memory-section__head p { margin: 4px 0 0; color: var(--rb-text-muted); font: var(--rb-text-small); }
 #memory-panel .memory-section__hint { margin: 12px 0 0; color: var(--rb-text-muted); font: var(--rb-text-small); }
 #memory-panel .memory-section__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 #memory-panel .memory-entries { display: grid; gap: 10px; }
@@ -778,9 +778,9 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   .account-card__actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 }
 
-/* ── 记忆页卡片头：标题与说明之下一条分隔线；第一行内容不再重复画线（原先上边线贴着标题压住文字） ── */
-#memory-panel .memory-section__head { padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--st-divider); }
-#memory-panel .memory-section__head + .setting-row { border-top: 0; }
+/* ── 记忆页与知识库页卡片头：标题与说明之下一条分隔线；第一行内容不再重复画线（原先上边线贴着标题压住文字） ── */
+:is(#memory-panel, #knowledge-panel) .memory-section__head { padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--st-divider); }
+:is(#memory-panel, #knowledge-panel) .memory-section__head + .setting-row { border-top: 0; }
 
 /* ── 连接手机 · 公共设置：工具权限是整行宽度的两列选项卡 ── */
 #channels-panel .tool-permission-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

@@ -5,6 +5,7 @@ import { appearanceForm } from "../appearance/dom";
 import { loadChannelsPanel } from "../channels/panel";
 import { generalForm } from "../general/dom";
 import { showMemoryView } from "../memory/entries-panel";
+import { loadKnowledgePanel } from "../knowledge/panel";
 import { disposeMusicPanel, loadMusicPanel } from "../music/qqmusic-panel";
 import { loadSchedulerPanel } from "../scheduler/panel";
 import { bindSettingsNavigation, resolveSettingsSection, updateSettingsNavigation } from "./navigation";
@@ -16,6 +17,7 @@ const NAV_LABELS: Record<string, { emoji: string; title: string; hint: string }>
   ["asr", "🎙", t("settings.desktopAsr.title"), t("settings.desktopAsr.hint")],
   ["tts", "🔊", "语音合成", "配置桌面聊天朗读与试听音色"],
   ["memory", `<img src="../avatars/firefly-avatar.png" width="24" height="24" alt="" aria-hidden="true" style="vertical-align:-3px" />`, t("settings.nav.memory"), t("settings.nav.memoryHint")],
+  ["knowledge", `<svg style="vertical-align:-3px" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>`, t("settings.nav.knowledge"), t("settings.nav.knowledgeHint")],
   ["chat", `<svg style="vertical-align:-3px" width="24" height="24" viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M33 38H22V30H36V22H44V38H39L36 41L33 38Z" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 6H36V30H17L13 34L9 30H4V6Z" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 18H20" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><path d="M26 18H27" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><path d="M12 18H13" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>`, t("settings.nav.chat"), t("settings.nav.chatHint")],
   ["user", `<svg style="vertical-align:-3px" width="24" height="24" viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M44 8H4V38H19L24 43L29 38H44V8Z" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="19" r="5" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M33 32C33 27.5817 28.9706 24 24 24C19.0294 24 15 27.5817 15 32" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`, t("settings.nav.user"), t("settings.nav.userHint")],
   ["tasks", `<svg style="vertical-align:-3px" width="24" height="24" viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M23.9998 44.3332C34.1251 44.3332 42.3332 36.1251 42.3332 25.9999C42.3332 15.8747 34.1251 7.66656 23.9998 7.66656C13.8746 7.66656 5.6665 15.8747 5.6665 25.9999C5.6665 36.1251 13.8746 44.3332 23.9998 44.3332Z" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/><path d="M23.7594 15.3536L23.7582 26.3624L31.5305 34.1347" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9.00001L11 4.00001" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M44 9.00001L37 4.00001" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`, t("settings.nav.tasks"), t("settings.nav.tasksHint")],
@@ -88,6 +90,8 @@ export function createSectionRouter(): SectionRouter {
     ];
     forms.forEach(([key, form]) => show(key, form));
     showId("memory", "memory-panel");
+    showId("knowledge", "knowledge-panel");
+    if (section === "knowledge") void loadKnowledgePanel();
     showId("user", "user-panel");
     showId("tasks", "tasks-panel");
     if (section === "tasks") void loadSchedulerPanel();
@@ -104,7 +108,7 @@ export function createSectionRouter(): SectionRouter {
     if (section === "usage") void loadUsage();
 
     const hasPanel = forms.some(([key]) => key === section) || [
-      "asr", "tts", "memory", "user", "tasks", "plugins", "mcp", "channels", "music", "subagents", "usage",
+      "asr", "tts", "memory", "knowledge", "user", "tasks", "plugins", "mcp", "channels", "music", "subagents", "usage",
     ].includes(section);
     placeholderPanel.classList.toggle("is-hidden", hasPanel);
     if (!hasPanel) {
