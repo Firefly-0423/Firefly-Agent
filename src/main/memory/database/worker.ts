@@ -23,7 +23,6 @@ port.on("message",(message:unknown)=>{
     case "context":result=repository.contextCommand(input.body);break;
     case "recall":result=repository.recallCommand(input.body);break;
     case "historical":result=repository.historyCommand(input.body);break;
-    case "shadow":result=repository.shadowCommand(input.body);break;
     case "source":result=repository.sourceCommand(input.body);break;
     case "execute":result=repository.execute(input.body);break;
     case "current":{const body=objectFields(input.body,["scopeKey"]);result=repository.current(parseInternalId(body.scopeKey));break}

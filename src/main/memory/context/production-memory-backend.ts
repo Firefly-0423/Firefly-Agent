@@ -134,7 +134,6 @@ export async function openProductionMemoryBackend(
       recallCommand: (command: unknown) => admit(() => worker.recallCommand(command)),
       historyCommand: (command: unknown) => admit(() => worker.historyCommand(command)),
       contextCommand: (command: unknown) => admit(() => worker.contextCommand(command)),
-      ...(worker.shadowCommand ? { shadowCommand: (command: unknown) => admit(() => worker.shadowCommand!(command)) } : {}),
     });
     const batchCommand = worker.memoryBatchCommand?.bind(worker);
     if (batchEnabled && !batchCommand) throw Error("MEMORY_BATCH_PORT_UNAVAILABLE");

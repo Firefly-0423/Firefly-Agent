@@ -16,7 +16,18 @@ const FORBIDDEN: TtsErrorResult = {
   message: "来源窗口不受信任",
 };
 
-export function registerChatTtsIpc(deps: ChatTtsIpcDeps): { cancelAll(): void; dispose(): void } {
+export interface ChatTtsIpcRegistration {
+  cancelAll(): void;
+  dispose(): void;
+  /**
+   * Binds the chat window's navigation, crash and destroy cancellation before an auto-read
+   * run takes the seat, so a reply read aloud without any manual play is still cancelled
+   * when its window goes away. Returns false when the id is not the chat window.
+   */
+  bindOwnerId(ownerId: number): boolean;
+}
+
+export function registerChatTtsIpc(deps: ChatTtsIpcDeps): ChatTtsIpcRegistration {
   const owners = new Map<WebContents, () => void>();
 
   const ownerFor = (event: IpcMainInvokeEvent): WebContents | undefined => {
@@ -62,6 +73,12 @@ export function registerChatTtsIpc(deps: ChatTtsIpcDeps): { cancelAll(): void; d
   });
 
   return {
+    bindOwnerId: (ownerId: number): boolean => {
+      const owner = deps.getChatContents();
+      if (!owner || owner.isDestroyed() || owner.id !== ownerId) return false;
+      bind(owner);
+      return true;
+    },
     cancelAll: () => deps.service.cancelAll(),
     dispose: () => {
       deps.service.cancelAll();

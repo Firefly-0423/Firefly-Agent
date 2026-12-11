@@ -16,6 +16,7 @@ import { revealScrollbarOnHover } from "./shared/scrollbar-reveal";
 import { userBirthdayInput } from "./user/dom";
 import { setSaveStatus, setFireflySaveStatus, setPreferencesSaveStatus, setAppearanceSaveStatus } from "./shared/save-status";
 import { initMemoryPanel, loadMemoryPanel } from "./memory/panel";
+import { initKnowledgePanel } from "./knowledge/panel";
 import { initSchedulerPanel } from "./scheduler/panel";
 import { initMusicShortcut } from "./music/panel";
 import { loadChannelsPanel, renderProactiveDeliveryAvailability } from "./channels/panel";
@@ -97,6 +98,7 @@ const sectionRouter = createSectionRouter();
 }
 initSchedulerPanel();
 initMemoryPanel();
+initKnowledgePanel();
 initMusicShortcut(() => sectionRouter.switchSection("music"));
 // 启动请求按原来的顺序发出，面板切换仍可独立刷新。
 void loadConfig();

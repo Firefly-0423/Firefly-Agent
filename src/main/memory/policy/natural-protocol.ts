@@ -3,15 +3,15 @@ import type {TypedUserFact,FactTime} from "../../../shared/memory-contracts";
 import {parseFactTemporal,type TemporalSource} from "./fact-temporal";
 import {canonicalJson} from "../core/repository-types";
 import {assertContextSecretFree} from "../core/source-secret-screen";
-import {validateShadowResponse} from "../shadow/shadow-validate";
-import {SHADOW_LIMITS,type ShadowAttribute} from "../shadow/shadow-contracts";
+import {validateExtractionResponse} from "../core/extraction-validate";
+import {EXTRACTION_LIMITS,type ExtractionAttribute} from "../core/extraction-contracts";
 import {extractPreference,type Attribute} from "../core/extractor";
 import {policySubjectKey} from "./fact-identity";
 
 export const NATURAL_VERSION="user-fact-v2";
 export interface NaturalProposal {attribute:TypedUserFact["attribute"];value:string;polarity:"positive"|"negative";quote:string;span:{start:number;end:number};time?:FactTime}
 export const factDigest=(value:unknown)=>createHash("sha256").update(canonicalJson(value)).digest("hex");
-const attributes:Record<ShadowAttribute,TypedUserFact["attribute"]>={"form-of-address":"address",language:"language","response-style":"response-style",tool:"tool",preference:"preference"};
+const attributes:Record<ExtractionAttribute,TypedUserFact["attribute"]>={"form-of-address":"address",language:"language","response-style":"response-style",tool:"tool",preference:"preference"};
 const normalize=(s:string)=>s.normalize("NFKC").trim().toLowerCase();
 const NEGATIVE=/不|没(?:有)?|未(?:曾)?|讨厌|\b(?:not|never|dislike|hate|without|avoid)\b|\bno longer\b|\bstopp?ed (?:using|liking)\b|\b(?:don|doesn|didn|isn|wasn|aren)['’]t\b/i;
 const AMBIGUOUS_NEGATIVE=/\b(?:do\s+not|don['’]t|never|no\s+longer)\s+(?:dislike|hate|avoid)\b/i;
@@ -25,7 +25,7 @@ const aliases:Record<string,string[]>={zh:["中文","chinese","汉语"],en:["英
 
 // A self pronoun somewhere in the quote does not make another person's object ours.
 // Keep this conservative: ambiguous paraphrases stay outside persistent candidates.
-const SELF_PREDICATES:Record<ShadowAttribute,RegExp[]>={
+const SELF_PREDICATES:Record<ExtractionAttribute,RegExp[]>={
  "form-of-address":[
   /^(?:please\s+)?(?:call me|my (?:name|nickname) is|i go by)\s+(.+)$/iu,
   /^(?:(?:以后|请|就|还是)\s*)*(?:叫我|称呼我)\s*(.+)$/u,
@@ -54,7 +54,7 @@ const SELF_PREDICATES:Record<ShadowAttribute,RegExp[]>={
  ],
 };
 
-function hasSelfPredicate(attribute:ShadowAttribute,clauseText:string,value:string):boolean {
+function hasSelfPredicate(attribute:ExtractionAttribute,clauseText:string,value:string):boolean {
  clauseText=clauseText.replace(/^(?:(?:但是|不过|然而)\s*|(?:but|however)\s+)/iu,"");
  const values=[value,...(aliases[value]??[])];
  return SELF_PREDICATES[attribute].some(pattern=>{
@@ -77,23 +77,23 @@ function clause(text:string,start:number,end:number):string {
  while(to<text.length&&!boundary.test(text[to]))to++;
  return text.slice(from,to);
 }
-/** Reuses every shadow schema/sensitivity check, then enforces durable self-evidence. */
+/** Reuses every extraction schema/sensitivity check, then enforces durable self-evidence. */
 export function validateNaturalResponse(raw:unknown,text:string,messageId:string,source:TemporalSource={}):NaturalProposal[] {
- if(text.length>SHADOW_LIMITS.maxUserChars)return [];
+ if(text.length>EXTRACTION_LIMITS.maxUserChars)return [];
  if(extractPreference(text).kind==="rejected")return [];
  try{assertContextSecretFree(text)}catch{return []}
  const temporal=parseFactTemporal(text,source);
  if(temporal.kind==="unresolved")return [];
  if(temporal.kind==="resolved"){
   // Only a host-recognized leading date clause is removed. Preserve every model
-  // field so the original strict shadow schema still rejects extra authority.
+  // field so the original strict extraction schema still rejects extra authority.
   if(typeof raw!=="string"||raw.length>20000)return [];
   let parsed:unknown;try{parsed=JSON.parse(raw.replace(/^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/i,"$1"))}catch{return []}
   if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)||Object.keys(parsed).length!==1||!Array.isArray((parsed as {facts?:unknown}).facts))return [];
   const clauseText=text.slice(temporal.clause.start,temporal.clause.end),result:NaturalProposal[]=[];
   for(const item of (parsed as {facts:unknown[]}).facts){
    if(!item||typeof item!=="object"||Array.isArray(item))continue;
-   const quote=(item as {quote?:unknown}).quote;if(typeof quote!=="string"||quote.trim().length<SHADOW_LIMITS.minQuoteChars||quote.length>SHADOW_LIMITS.maxQuoteChars)continue;
+   const quote=(item as {quote?:unknown}).quote;if(typeof quote!=="string"||quote.trim().length<EXTRACTION_LIMITS.minQuoteChars||quote.length>EXTRACTION_LIMITS.maxQuoteChars)continue;
    const start=text.indexOf(quote),end=start+quote.length;
    if(start<0||start!==text.lastIndexOf(quote)||end<=temporal.clause.start)continue;
    if(start<temporal.clause.start&&start!==0)continue;
@@ -101,10 +101,10 @@ export function validateNaturalResponse(raw:unknown,text:string,messageId:string
    const checked=validateNaturalResponse(JSON.stringify({facts:[{...item,quote:clauseQuote}]}),clauseText,messageId);
    if(checked.length===1)result.push({...checked[0],quote,span:{start,end},time:temporal.time});
   }
-  // Retain the same per-response duplicate/limit rules as the shadow protocol.
-  const seen=new Set<string>();return result.filter(p=>{const key=canonicalJson([p.attribute,p.value.toLowerCase(),p.polarity]);if(seen.has(key))return false;seen.add(key);return true}).slice(0,SHADOW_LIMITS.maxCandidates);
+  // Retain the same per-response duplicate/limit rules as the extraction protocol.
+  const seen=new Set<string>();return result.filter(p=>{const key=canonicalJson([p.attribute,p.value.toLowerCase(),p.polarity]);if(seen.has(key))return false;seen.add(key);return true}).slice(0,EXTRACTION_LIMITS.maxCandidates);
  }
- return validateShadowResponse(raw,{user:{id:messageId,text}}).candidates.flatMap(c=>{
+ return validateExtractionResponse(raw,{user:{id:messageId,text}}).candidates.flatMap(c=>{
   // Match source spans in the original text; normalization can change their length.
   const start=text.indexOf(c.evidence.quote),end=start+c.evidence.quote.length,s=normalize(sentence(text,start,end)),quote=normalize(c.evidence.quote);
   if(start!==text.lastIndexOf(c.evidence.quote)||c.status!=="asserted"||NON_FACT.test(s)||AMBIGUOUS_NEGATIVE.test(s)||QUALIFIED.test(s)||INSTRUCTION.test(s)||INSTRUCTION.test(normalize(c.value)))return [];
@@ -163,9 +163,9 @@ export function parseNaturalEdit(text:string,attribute:TypedUserFact["attribute"
  value=labeled?labeled[3].trim():value.replace(prefixes[attribute],"").trim();
  if(attribute==="language")value=value.replace(/(?:和我交流|回答|回复)$/u,"").trim();
  if(!value||value.length>80)throw Error("MEMORY_POLICY_UNRESOLVED");
- const shadowAttribute=Object.entries(attributes).find(([,a])=>a===attribute)![0];
- const raw=JSON.stringify({facts:[{subject:"user",attribute:shadowAttribute,value,polarity,status:"asserted",quote:text,reason:"explicit selected user edit"}]});
- if(validateShadowResponse(raw,{user:{id:"edit",text}}).candidates.length!==1)throw Error("MEMORY_POLICY_UNRESOLVED");
+ const extractionAttribute=Object.entries(attributes).find(([,a])=>a===attribute)![0];
+ const raw=JSON.stringify({facts:[{subject:"user",attribute:extractionAttribute,value,polarity,status:"asserted",quote:text,reason:"explicit selected user edit"}]});
+ if(validateExtractionResponse(raw,{user:{id:"edit",text}}).candidates.length!==1)throw Error("MEMORY_POLICY_UNRESOLVED");
  try{assertContextSecretFree(value)}catch{throw Error("MEMORY_POLICY_SECRET")}
  return {attribute,value,polarity,quote:text,span:{start:0,end:text.length}};
 }

@@ -1,10 +1,10 @@
-// 校验模型返回的影子抽取结果。模型输出不可信：结构不对、证据不在用户原话里、敏感、说的是别人，一律丢弃。
-import {SHADOW_ATTRIBUTES,SHADOW_DROP_REASONS,SHADOW_LIMITS,type ShadowAttribute,type ShadowCandidate,type ShadowDropReason,type ShadowTurn,type ShadowValidation} from './shadow-contracts';
+// 校验模型返回的个人事实抽取结果。模型输出不可信：结构不对、证据不在用户原话里、敏感、说的是别人，一律丢弃。
+import {EXTRACTION_ATTRIBUTES,EXTRACTION_DROP_REASONS,EXTRACTION_LIMITS,type ExtractionAttribute,type ExtractionCandidate,type ExtractionDropReason,type ExtractionTurn,type ExtractionValidation} from './extraction-contracts';
 
 const MAX_RESPONSE_CHARS=20000;
 const FIELDS=['subject','attribute','value','polarity','status','quote','reason'];
 
-/** 第一批不收的类别。宁可多丢：这里命中就不进影子记录。 */
+/** 第一批不收的类别。宁可多丢：这里命中就不产生候选。 */
 const SENSITIVE=new RegExp([
  '健康','疾病','生病','病史','病情','过敏','药','症','怀孕','体重','身高','血压','血糖','医院','医生','诊断','治疗','抑郁','焦虑','心理','手术','残疾',
  '糖尿病','胰岛素','肿瘤','癌','哮喘','癫痫','艾滋',
@@ -48,7 +48,7 @@ function sentenceAround(text:string,quote:string):string {
  return text.slice(from,to);
 }
 
-function emptyDropped():Record<ShadowDropReason,number> {return Object.fromEntries(SHADOW_DROP_REASONS.map(r=>[r,0])) as Record<ShadowDropReason,number>}
+function emptyDropped():Record<ExtractionDropReason,number> {return Object.fromEntries(EXTRACTION_DROP_REASONS.map(r=>[r,0])) as Record<ExtractionDropReason,number>}
 
 /** 只接受一个 JSON 对象；允许外面包一层 ```json 代码块。 */
 function parseJson(raw:string):unknown {
@@ -56,19 +56,19 @@ function parseJson(raw:string):unknown {
  try{return JSON.parse(fenced?fenced[1]:raw)}catch{return undefined}
 }
 
-export function validateShadowResponse(raw:unknown,turn:ShadowTurn):ShadowValidation {
- const dropped=emptyDropped(),result:ShadowValidation={candidates:[],dropped,downgraded:0};
+export function validateExtractionResponse(raw:unknown,turn:ExtractionTurn):ExtractionValidation {
+ const dropped=emptyDropped(),result:ExtractionValidation={candidates:[],dropped,downgraded:0};
  const parsed=typeof raw==='string'&&raw.length<=MAX_RESPONSE_CHARS?parseJson(raw):undefined;
  if(!isRecord(parsed)||Object.keys(parsed).length!==1||!Array.isArray(parsed.facts)){dropped.schema++;return result}
  const userText=turn.user.text,affirmationOnly=AFFIRMATION.test(userText.normalize('NFKC').trim()),seen=new Set<string>();
  for(const item of parsed.facts){
   if(!isRecord(item)||Object.keys(item).length!==FIELDS.length||!FIELDS.every(k=>Object.hasOwn(item,k))
-   ||!['user','other'].includes(item.subject as string)||!SHADOW_ATTRIBUTES.includes(item.attribute as ShadowAttribute)
+   ||!['user','other'].includes(item.subject as string)||!EXTRACTION_ATTRIBUTES.includes(item.attribute as ExtractionAttribute)
    ||!['positive','negative'].includes(item.polarity as string)||!['asserted','needs-confirmation'].includes(item.status as string)
-   ||!short(item.value,SHADOW_LIMITS.maxValueChars)||!short(item.quote,SHADOW_LIMITS.maxQuoteChars)||!short(item.reason,SHADOW_LIMITS.maxReasonChars)){dropped.schema++;continue}
+   ||!short(item.value,EXTRACTION_LIMITS.maxValueChars)||!short(item.quote,EXTRACTION_LIMITS.maxQuoteChars)||!short(item.reason,EXTRACTION_LIMITS.maxReasonChars)){dropped.schema++;continue}
   const value=(item.value as string).trim(),quote=item.quote as string,reason=(item.reason as string).trim();
   // 过短的引用（如单个"我"）不足以支撑事实；唯一例外是附和词（"嗯"），它只会成为待确认。
-  if(quote.trim().length<SHADOW_LIMITS.minQuoteChars&&!AFFIRMATION.test(quote.normalize('NFKC').trim())){dropped.schema++;continue}
+  if(quote.trim().length<EXTRACTION_LIMITS.minQuoteChars&&!AFFIRMATION.test(quote.normalize('NFKC').trim())){dropped.schema++;continue}
   if(item.subject!=='user'){dropped['about-other']++;continue}
   // 只能引用用户原话；只出现在助手回复里的句子不算证据。
   if(!userText.includes(quote)){dropped['quote-not-in-user']++;continue}
@@ -79,11 +79,11 @@ export function validateShadowResponse(raw:unknown,turn:ShadowTurn):ShadowValida
   if(TEMPORARY.test(sentence)){dropped.temporary++;continue}
   const key=`${item.attribute}\u0000${item.polarity}\u0000${value.toLowerCase()}`;
   if(seen.has(key)){dropped.duplicate++;continue}
-  if(result.candidates.length>=SHADOW_LIMITS.maxCandidates){dropped['over-limit']++;continue}
+  if(result.candidates.length>=EXTRACTION_LIMITS.maxCandidates){dropped['over-limit']++;continue}
   seen.add(key);
-  let status=item.status as ShadowCandidate['status'];
+  let status=item.status as ExtractionCandidate['status'];
   if(status==='asserted'&&(affirmationOnly||AFFIRMATION.test(quote.normalize('NFKC').trim()))){status='needs-confirmation';result.downgraded++}
-  result.candidates.push({attribute:item.attribute as ShadowAttribute,value,polarity:item.polarity as ShadowCandidate['polarity'],status,evidence:{messageId:turn.user.id,quote},reason});
+  result.candidates.push({attribute:item.attribute as ExtractionAttribute,value,polarity:item.polarity as ExtractionCandidate['polarity'],status,evidence:{messageId:turn.user.id,quote},reason});
  }
  return result;
 }

@@ -204,6 +204,8 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.saveTtsSettings", op: "invoke", channel: IPC.SETTINGS_TTS_SAVE, callArgs: [{ enabled: true }], expectedArgs: [{ enabled: true }] },
   { path: "settings.previewTts", op: "invoke", channel: IPC.SETTINGS_TTS_PREVIEW, callArgs: [{ generation: 1 }], expectedArgs: [{ generation: 1 }] },
   { path: "settings.stopTtsPreview", op: "invoke", channel: IPC.SETTINGS_TTS_STOP, callArgs: [{ playbackId: "pb-1" }], expectedArgs: [{ playbackId: "pb-1" }] },
+  { path: "settings.getTtsCacheStats", op: "invoke", channel: IPC.SETTINGS_TTS_CACHE_STATS, callArgs: [], expectedArgs: [] },
+  { path: "settings.clearTtsCache", op: "invoke", channel: IPC.SETTINGS_TTS_CACHE_CLEAR, callArgs: [], expectedArgs: [] },
 
   // plugins (15)
   { path: "plugins.list", op: "invoke", channel: IPC.PLUGINS_LIST, callArgs: [], expectedArgs: [] },
@@ -276,10 +278,6 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "memoryPanel.auditSource", op: "invoke", channel: IPC.MEMORY_PANEL_AUDIT_SOURCE, callArgs: ["fact-1"], expectedArgs: ["fact-1"] },
   { path: "memoryPanel.getData", op: "invoke", channel: IPC.MEMORY_PANEL_GET_DATA, callArgs: [], expectedArgs: [] },
   { path: "memoryPanel.deleteImportedDoc", op: "invoke", channel: IPC.MEMORY_PANEL_DELETE_IMPORTED_DOC, callArgs: ["imp-1", "notes.md"], expectedArgs: [{ importId: "imp-1", fileName: "notes.md" }] },
-  { path: "memoryPanel.shadowState", op: "invoke", channel: IPC.MEMORY_SHADOW_STATE, callArgs: [], expectedArgs: [] },
-  { path: "memoryPanel.shadowConfigure", op: "invoke", channel: IPC.MEMORY_SHADOW_CONFIGURE, callArgs: [{ enabled: true, dailyCap: 5, expectedRevision: 2 }], expectedArgs: [{ enabled: true, dailyCap: 5, expectedRevision: 2 }] },
-  { path: "memoryPanel.shadowExport", op: "invoke", channel: IPC.MEMORY_SHADOW_EXPORT, callArgs: [], expectedArgs: [] },
-  { path: "memoryPanel.shadowClear", op: "invoke", channel: IPC.MEMORY_SHADOW_CLEAR, callArgs: [], expectedArgs: [] },
   { path: "memoryAutomation.state", op: "invoke", channel: IPC.MEMORY_AUTOMATION_STATE, callArgs: [], expectedArgs: [] },
   { path: "memoryAutomation.configure", op: "invoke", channel: IPC.MEMORY_AUTOMATION_CONFIGURE, callArgs: [{ enabled: true }], expectedArgs: [{ enabled: true }] },
 
@@ -379,10 +377,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(239);
+    expect(mapped).toHaveLength(237);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(283);
+    expect(allExposedFunctions).toHaveLength(281);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

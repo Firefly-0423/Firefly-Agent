@@ -84,4 +84,31 @@ describe("registerChatTtsIpc", () => {
     chatOwner.emit("did-start-navigation", { isMainFrame: true });
     expect(service.cancelOwner).toHaveBeenCalledWith(10);
   });
+  it("binds the chat window's crash, reload and destroy cancellation for an auto-read run without any manual play", () => {
+    const ipc: Pick<IpcScope, "handle"> = { handle: () => () => {} };
+    const chatOwner = makeWebContents(10);
+    const service = {
+      playMessage: vi.fn(),
+      stop: vi.fn(),
+      cancelOwner: vi.fn(),
+      cancelAll: vi.fn(),
+    } as unknown as ChatTtsService;
+    const registration = registerChatTtsIpc({ ipc, getChatContents: () => chatOwner, service });
+
+    // Another window id is never bound.
+    expect(registration.bindOwnerId(99)).toBe(false);
+    expect(chatOwner.listenerCount("render-process-gone")).toBe(0);
+
+    expect(registration.bindOwnerId(10)).toBe(true);
+    expect(registration.bindOwnerId(10)).toBe(true);
+    expect(chatOwner.listenerCount("render-process-gone")).toBe(1);
+
+    chatOwner.emit("render-process-gone", {}, { reason: "crashed" });
+    expect(service.cancelOwner).toHaveBeenCalledTimes(1);
+    expect(service.cancelOwner).toHaveBeenCalledWith(10);
+
+    chatOwner.emit("did-start-navigation", { isMainFrame: true });
+    expect(service.cancelOwner).toHaveBeenCalledTimes(2);
+    expect(service.playMessage).not.toHaveBeenCalled();
+  });
 });

@@ -21,6 +21,15 @@ beforeEach(async () => {
 });
 
 describe("model settings normalization", () => {
+  it("loads old settings with retired shadow keys and ignores those keys", () => {
+    const legacy = { schemaVersion: 2, modelProfiles: [profile], defaultModelProfileId: "p1",
+      shadowEnabled: true, shadowDailyLimit: 50, shadow: { enabled: true, dailyCap: 50 } };
+    disk(legacy);
+    const loaded = m.loadModelSettings();
+    expect(loaded).toEqual(m.normalizeModelSettings({ schemaVersion: 2, modelProfiles: [profile], defaultModelProfileId: "p1" }));
+    expect(io.read).toHaveBeenCalledOnce();
+    expect(io.write).not.toHaveBeenCalled();
+  });
   it.each([undefined, null, {}])("supplies product defaults for %j", input => {
     expect(m.normalizeModelSettings(input)).toMatchObject({ mode: "auto", schemaVersion: 2, provider: "MiniMax（稀宇科技）",
       baseUrl: "https://api.minimaxi.com/anthropic", model: "MiniMax-M3", apiKey: "", explicitTransport: "anthropic",
