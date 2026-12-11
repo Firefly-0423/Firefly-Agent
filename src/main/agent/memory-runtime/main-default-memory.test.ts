@@ -154,7 +154,7 @@ it.each(["snapshot", "helper"])("reports missing %s with a counted coverage noti
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
   expect(f.sent[0]).toContain(missing === "snapshot" ? "MEMORY_HISTORY_COVERAGE_INSUFFICIENT" : "MEMORY_HISTORY_NATIVE_UNAVAILABLE");
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "insufficient", selected: 1, covered: 0 });
-  expect(f.sent).toHaveLength(1); expect(f.sent[0]).toContain("不能据此断言历史不存在"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
+  expect(f.sent).toHaveLength(1); expect(f.sent[0]).toContain("没有可检索的历史会话"); expect(f.sent[0]).not.toContain("harbor prior discussion"); expect(f.sent[0]).toContain("不能据此断言历史不存在"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
   if (missing === "snapshot") expect(fs.existsSync(path.join(storage.dataRoot, "transcripts", "session-a", "snapshot.json"))).toBe(false);
 });
 

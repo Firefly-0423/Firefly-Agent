@@ -58,8 +58,14 @@ export async function queryScopedHistory(options:Options):Promise<{tokens:object
  const sourcesComplete=covered.length===actors.length&&!partialSources,timeComplete=!temporal||temporal.status==="applied";
  const coverage:ScopedHistoryCoverage=Object.freeze({status:sourcesComplete&&retrieval==="complete"&&timeComplete?"complete":"insufficient",selected:actors.length,covered:covered.length,diagnostics:Object.freeze([...diagnostics]),retrieval,...(temporal?{temporal:temporal.status}:{}),...(excerpted>0?{excerpted}:{})});
  const parts:string[]=[];
- if(!sourcesComplete)parts.push("历史检索覆盖不足，仅检索了已授权且来源可验证的会话；不能据此断言历史不存在。未修复或改写原会话，也未回退旧检索。");
- if(diagnostics.has("MEMORY_HISTORY_DISABLED_BY_FORGET"))parts.push("你执行过遗忘，被遗忘范围内的原始会话历史不再读取；本轮仅依据当前上下文回答，不能据此断言历史不存在。");
+ if(!sourcesComplete){
+  const scopeNote=covered.length?"仅检索了已授权且来源可验证的会话":"没有可检索的历史会话，未执行历史查询";
+  parts.push("历史检索覆盖不足，"+scopeNote+"；不能据此断言历史不存在。未修复或改写原会话，也未回退旧检索。");
+ }
+ if(diagnostics.has("MEMORY_HISTORY_DISABLED_BY_FORGET")){
+  parts.push("你执行过遗忘，被遗忘范围内的原始会话历史不再读取。");
+  if(covered.length)parts.push("如有命中，仍可使用其他已返回的历史证据。");
+ }
 if(retrieval!=="complete")parts.push("历史检索结果不完整："+(retrieval==="index-budget-exhausted"?"候选历史超出索引预算，未能返回任何历史证据":"部分命中因摘录预算用尽被省略，只返回了其余命中")+"；不能据此断言历史不存在或已检索完整。");
  if(excerpted>0)parts.push("历史检索命中的 "+excerpted+" 份会话篇幅过长，只返回了其中与问题最相关的一段连续消息（证据里标明了消息范围和总条数），并非完整会话；这些会话的其余部分未被读取，不能据此断言片段之外没有相关内容。");
  if(temporal&&options.timeIntent){
