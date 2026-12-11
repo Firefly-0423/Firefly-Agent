@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { ShadowModel } from "../shadow/shadow-model-call";
+import type { ExtractionModel } from "../core/extraction-model-call";
 import { prepareBatchExtraction } from "./memory-batch-extractor";
 
 const turns = [
@@ -12,11 +12,11 @@ const candidate = { subject:"user", attribute:"preference", value:"tea",
   polarity:"positive", status:"asserted", quote:"I like tea", reason:"Direct self statement" };
 function worker(reply: unknown) {
   const signal = new AbortController().signal;
-  const send = vi.fn<Extract<ReturnType<ShadowModel["prepare"]>, {ok:true}>["send"]>()
+  const send = vi.fn<Extract<ReturnType<ExtractionModel["prepare"]>, {ok:true}>["send"]>()
     .mockResolvedValue({ok:true,text:JSON.stringify(reply)});
-  const prepare = vi.fn<ShadowModel["prepare"]>()
+  const prepare = vi.fn<ExtractionModel["prepare"]>()
     .mockReturnValue({ok:true,limits:{requestBytes:800,outputTokens:700},send});
-  const model:ShadowModel={profile:{id:"synthetic",revision:1},assertCurrent:vi.fn(),prepare};
+  const model:ExtractionModel={profile:{id:"synthetic",revision:1},assertCurrent:vi.fn(),prepare};
   return {signal,send,prepare,model};
 }
 
@@ -45,18 +45,19 @@ it("rejects model attempts to attach an extra field or leave the supplied source
 });
 
 it("uses the actual Chat Completions adapter with a local-only synthetic reply", async () => {
-  const {createShadowModel}=await import("../shadow/shadow-model-call");
+  const {createExtractionModel}=await import("../core/extraction-model-call");
   const {getAdapterForConfig}=await import("../../model/providers");
   const config={provider:"OpenRouter" as const,model:"fixture",baseUrl:"http://127.0.0.1:18084/v1",apiKey:"synthetic-fixture",explicitTransport:"openai" as const};
   const fetchImpl=vi.fn<typeof fetch>(async (input,options)=>{
     expect(String(input)).toBe("http://127.0.0.1:18084/v1/chat/completions");
+    expect(options?.redirect).toBe("error");
     const body=JSON.parse(String(options?.body));
     expect(body).toMatchObject({model:"fixture",stream:false});
     expect(body.max_tokens ?? body.max_completion_tokens).toBe(800);
     expect(JSON.parse(body.messages[1].content).turns).toHaveLength(4);
     return Response.json({choices:[{message:{role:"assistant",content:JSON.stringify({turns:[{turn:1,facts:[candidate]}]})},finish_reason:"stop"}]});
   });
-  const model=createShadowModel({
+  const model=createExtractionModel({
     profile:{id:"fixture",revision:1},config,adapter:getAdapterForConfig(config),assertCurrent(){},
     verifiedLimits:{requestBytes:16_384,outputTokens:800,responseBytes:32_768},fetchImpl,
   });

@@ -2,13 +2,15 @@ import type { ApiTransport } from "../../../shared/api-endpoint";
 import type { ChatAppearanceSettings } from "../../../shared/chat-appearance";
 import type { ExternalSkillsApi } from "../../../shared/external-skills";
 import type { InputModality, InputModalityResolution, InputModalitySource } from "../../../shared/input-modalities";
-import type { MemoryPolicyPanelApi, ShadowPanelApi } from "../../../shared/memory-panel-contracts";
+import type { MemoryPolicyPanelApi } from "../../../shared/memory-panel-contracts";
 import type { ProactiveChatMode, ProactiveDeliveryTarget } from "../../../shared/preferences";
 import type { QqListenAuthRequirement } from "../../../shared/qq-listen";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../shared/reasoning";
 import type { AgentRoutingView, AgentRoutingUpdate } from "../../../shared/specialist-agents";
 import type { TimeoutSettings } from "../../../shared/timeout-types";
 import type {
+  TtsCacheClearResult,
+  TtsCacheStatsResult,
   TtsPreviewRequest,
   TtsSettingsSaveResult,
   TtsPlaybackEvent,
@@ -145,7 +147,7 @@ export type MemoryPanelPayload = {
   }>;
 };
 
-export type MemoryPanelApi = MemoryPolicyPanelApi & Partial<ShadowPanelApi> & {
+export type MemoryPanelApi = MemoryPolicyPanelApi & {
   deleteImportedDoc: (importId: string, fileName?: string) => Promise<{ ok: boolean; deleted: number }>;
   getData: () => Promise<MemoryPanelPayload>;
 };
@@ -234,6 +236,8 @@ export type SettingsApi = {
   saveTtsSettings: (update: TtsSettingsUpdate) => Promise<TtsSettingsSaveResult>;
   previewTts: (request: TtsPreviewRequest) => Promise<TtsSynthesizeResponse>;
   stopTtsPreview: (request?: TtsStopRequest) => Promise<TtsStopResponse>;
+  getTtsCacheStats?: () => Promise<TtsCacheStatsResult>;
+  clearTtsCache?: () => Promise<TtsCacheClearResult>;
   onTtsSettingsChanged?: (callback: (settings: TtsSettingsSnapshot) => void) => (() => void) | void;
   /** Main stops or pre-empts this window's preview (another window started reading, or TTS was switched off). */
   onTtsPlaybackEvent?: (callback: (event: TtsPlaybackEvent) => void) => (() => void) | void;

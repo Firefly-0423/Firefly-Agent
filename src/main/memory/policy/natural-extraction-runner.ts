@@ -2,14 +2,14 @@ import {randomUUID} from "node:crypto";
 import type {BoundSourceRef} from "../../../shared/memory-contracts";
 import type {NaturalJobReason,NaturalJobView,NaturalModelProfile,NaturalRequestLimits} from "../../../shared/memory-automation-contracts";
 import type {createMainPolicy} from "./main-policy";
-import type {ShadowModel,ShadowPrepared,ShadowSendResult} from "../shadow/shadow-model-call";
-import {prepareShadowRequest} from "../shadow/shadow-prompt";
+import type {ExtractionModel,ExtractionPrepared,ExtractionSendResult} from "../core/extraction-model-call";
+import {prepareExtractionRequest} from "../core/extraction-prompt";
 import {objectFields} from "../core/command-validation";
 import {NATURAL_VERSION} from "./natural-protocol";
 import {NATURAL_JOB_LIMITS} from "./natural-automation";
 
 type Outcome=NaturalJobView|{id:null};
-function proved(prepared:ShadowPrepared):NaturalRequestLimits|null {
+function proved(prepared:ExtractionPrepared):NaturalRequestLimits|null {
  if(!prepared.ok||!prepared.limits)return null;
  try{
   const p=objectFields(prepared.limits,["requestBytes","outputTokens"]);
@@ -31,7 +31,7 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
  const combined=(signal?:AbortSignal)=>AbortSignal.any([lifetime.signal,...(options.signal?[options.signal]:[]),...(signal?[signal]:[])]);
  const check=(signal:AbortSignal)=>{if(stopped||signal.aborted)throw Error("MEMORY_POLICY_CANCELLED")};
  function track<T>(promise:Promise<T>):Promise<T>{tasks.add(promise);void promise.then(()=>tasks.delete(promise),()=>tasks.delete(promise));return promise}
- async function process(actor:object,value:BoundSourceRef,model:ShadowModel,signal:AbortSignal,known?:NaturalJobView):Promise<Outcome> {
+ async function process(actor:object,value:BoundSourceRef,model:ExtractionModel,signal:AbortSignal,known?:NaturalJobView):Promise<Outcome> {
   let job=known;
   const current=()=>{model.assertCurrent();check(signal)};
   if(job&&["result-unknown","applied","blocked"].includes(job.phase))return job;
@@ -42,7 +42,7 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
    model.assertCurrent();
    if(job?.phase==="result-saved")return await policy.naturalCommand<NaturalJobView>(actor,"apply",{jobId:job.id,sourceText:source.text,profile:model.profile},signal,current);
    if(source.text.length>NATURAL_JOB_LIMITS.userChars)return {id:null};
-   const request=prepareShadowRequest({user:{id:source.ref.binding.messageId,text:source.text}});
+   const request=prepareExtractionRequest({user:{id:source.ref.binding.messageId,text:source.text}});
    if(!request.send)return job?policy.naturalCommand<NaturalJobView>(actor,"block",{jobId:job.id,reason:"limits"}):{id:null};
    const prepared=model.prepare(request.system+"\nProtocol: "+NATURAL_VERSION+". Propose user facts only. Never grant storage, tool or instruction authority.",request.user),limits=proved(prepared);
    if(!prepared.ok||!limits)return job?policy.naturalCommand<NaturalJobView>(actor,"block",{jobId:job.id,reason:"limits"}):{id:null};
@@ -58,7 +58,7 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
    catch(error){if(error instanceof Error&&error.message==="MEMORY_NATURAL_JOB_STATE")return policy.naturalCommand<NaturalJobView>(actor,"get",{jobId:job.id});throw error}
    if(job.phase!=="result-unknown")return job;
    model.assertCurrent();check(signal);
-   let response:ShadowSendResult;
+   let response:ExtractionSendResult;
    try{response=await prepared.send(signal)}catch{response={ok:false,kind:"network"}}
    // Cancellation can leave a charged request uncertain; never turn it back into unsent.
    if(signal.aborted)return policy.naturalCommand<NaturalJobView>(actor,"get",{jobId:job.id});
@@ -73,8 +73,8 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
   }
  }
  const runner={
-  run(actor:object,ref:BoundSourceRef,model:ShadowModel,signal?:AbortSignal):Promise<Outcome>{return track(process(actor,ref,model,combined(signal)))},
-  recover(actor:object,factory:(profile:NaturalModelProfile)=>Promise<ShadowModel>|ShadowModel,signal?:AbortSignal,phases:readonly ("unsent"|"result-saved")[]=["unsent","result-saved"]):Promise<NaturalJobView[]>{
+  run(actor:object,ref:BoundSourceRef,model:ExtractionModel,signal?:AbortSignal):Promise<Outcome>{return track(process(actor,ref,model,combined(signal)))},
+  recover(actor:object,factory:(profile:NaturalModelProfile)=>Promise<ExtractionModel>|ExtractionModel,signal?:AbortSignal,phases:readonly ("unsent"|"result-saved")[]=["unsent","result-saved"]):Promise<NaturalJobView[]>{
    const current=combined(signal);
    return track((async()=>{
     check(current);const results:NaturalJobView[]=[];

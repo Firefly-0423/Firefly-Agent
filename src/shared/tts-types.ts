@@ -1,6 +1,8 @@
 export type TtsEngineId = "mossland" | "minimax";
 
-export type TtsModeSetting = "off" | "manual";
+export type TtsModeSetting = "off" | "manual" | "auto";
+
+export type TtsReadGranularity = "sentence" | "paragraph" | "whole";
 
 export type TtsAudioFormat = "mp3" | "wav";
 
@@ -46,6 +48,7 @@ export interface TtsModesConfig {
 export interface TtsSettingsSnapshot {
   enabled: boolean;
   engine: TtsEngineId;
+  granularity: TtsReadGranularity;
   modes: TtsModesConfig;
   mossland: TtsMosslandSettings & {
     hasKey: boolean;
@@ -60,6 +63,7 @@ export interface TtsSettingsSnapshot {
 export interface TtsSettingsUpdate {
   enabled?: boolean;
   engine?: TtsEngineId;
+  granularity?: TtsReadGranularity;
   modes?: Partial<TtsModesConfig>;
   mossland?: Partial<TtsMosslandSettings> & {
     apiKey?: string;
@@ -116,13 +120,46 @@ export type TtsSynthesizeResponse = TtsSynthesizedAudioResult | TtsErrorResult;
 export interface TtsStopResponse {
   ok: boolean;
   code?: TtsErrorCode;
+  /**
+   * The owner's latest auto-read run. Main ends it without an event, so the renderer uses this
+   * to drop that run's segments that were already on their way when the stop was sent.
+   */
+  stoppedRunId?: string;
 }
 
-export interface TtsPlaybackEvent {
-  type: "stopped" | "preempted";
-  playbackId?: string;
-  reason?: string;
-}
+export type TtsPlaybackEvent =
+  | {
+      type: "started";
+      playbackId: string;
+      runId: string;
+      sessionId: string;
+    }
+  | {
+      type: "stopped" | "preempted";
+      playbackId?: string;
+      runId?: string;
+      reason?: string;
+    }
+  | {
+      type: "segment";
+      playbackId: string;
+      runId: string;
+      sessionId: string;
+      messageId?: string;
+      generation?: number;
+      segmentIndex: number;
+      format: TtsAudioFormat;
+      mimeType: string;
+      audioBytes: Uint8Array;
+    }
+  | {
+      type: "error";
+      playbackId?: string;
+      runId?: string;
+      sessionId?: string;
+      code: TtsErrorCode;
+      message: string;
+    };
 
 export interface TtsSettingsSaveResponse {
   ok: true;
@@ -136,6 +173,14 @@ export interface TtsSettingsSaveError {
 }
 
 export type TtsSettingsSaveResult = TtsSettingsSaveResponse | TtsSettingsSaveError;
+
+export type TtsCacheStatsResult =
+  | { ok: true; totalBytes: number; entryCount: number }
+  | TtsErrorResult;
+
+export type TtsCacheClearResult =
+  | { ok: true; freedBytes: number; removedEntries: number }
+  | TtsErrorResult;
 
 export interface ChatTtsApi {
   play: (request: TtsPlayMessageRequest) => Promise<TtsSynthesizeResponse>;

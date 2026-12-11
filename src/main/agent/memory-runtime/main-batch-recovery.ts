@@ -1,5 +1,5 @@
 import { prepareBatchExtraction } from "../../memory/policy/memory-batch-extractor";
-import type { ShadowModel } from "../../memory/shadow/shadow-model-call";
+import type { ExtractionModel } from "../../memory/core/extraction-model-call";
 import type { BatchJournalOwner, BatchJournalQueue, BatchJournalReconcileResult, BatchSimulationResult, BatchCandidateSource, BatchJournalTurn } from "../../memory/core/memory-batch-worker-contract";
 import type { MemoryClient } from "../../memory/core/worker-client";
 import { createBatchConsentGate } from "../../memory/policy/memory-batch-consent-gate";
@@ -16,7 +16,7 @@ interface Options {
   startModel?: BatchSimulationModel;
   pending?: {
     sources(queue:BatchJournalQueue,turns:readonly BatchJournalTurn[]):Promise<BatchCandidateSource[]>;
-    model(queue:BatchJournalQueue):Promise<ShadowModel>;
+    model(queue:BatchJournalQueue):Promise<ExtractionModel>;
   };
   signal: AbortSignal;
   onError?(): void;
@@ -47,7 +47,7 @@ export function createMainBatchRecovery(options: Options) {
         return live()&&current?action(current):undefined;
       });
     async function stage<T>(id:string,phase:Proof["phase"],
-        action:(sources:BatchCandidateSource[], model?:ShadowModel)=>Promise<T>,prepareModel=false) {
+        action:(sources:BatchCandidateSource[], model?:ExtractionModel)=>Promise<T>,prepareModel=false) {
       const pending=options.pending;
       if(!pending)return;
       const turns=await guarded(id,phase,async batch=>batch.turns);

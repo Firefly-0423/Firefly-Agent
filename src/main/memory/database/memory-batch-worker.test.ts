@@ -16,13 +16,26 @@ beforeAll(async () => {
   const built = await build({entryPoints:["src/main/memory/database/worker.ts"], bundle:true, write:false, platform:"node", target:"node24", format:"cjs"});
   bundle = built.outputFiles[0].text;
   if (process.env.FIREFLY_VERIFY_C1_ROLLBACK !== "1") return;
-  const previous = await build({entryPoints:["src/main/memory/database/worker.ts"],bundle:true,write:false,platform:"node",target:"node24",format:"cjs",plugins:[{name:"previous-dev-worker",setup(builder){
-    builder.onLoad({filter:/[\\/](worker|repository|command-transactions)\.ts$/},args=>{
-      const relative=path.relative(process.cwd(),args.path).split(path.sep).join("/");
-      if(!["src/main/memory/database/worker.ts","src/main/memory/database/repository.ts","src/main/memory/core/command-transactions.ts"].includes(relative))return;
-      return {contents:execFileSync("git",["show","5560e709:"+relative],{encoding:"utf8"}),loader:"ts"};
-    });
-  }}]});
+  // Bundle the complete historical source graph instead of mixing old entry files
+  // with current dependencies (the current tree has retired the shadow repository).
+  const previousRevision = "5560e709";
+  const historical = new Set(execFileSync("git", ["ls-tree", "-r", "--name-only", previousRevision], {encoding:"utf8"}).split(/\r?\n/));
+  const entry = "src/main/memory/database/worker.ts";
+  const previous = await build({entryPoints:[entry],bundle:true,write:false,platform:"node",target:"node24",format:"cjs",
+    plugins:[{name:"previous-dev-worker",setup(builder){
+      builder.onResolve({filter:/.*/},args=>
+        args.kind==="entry-point" ? {path:entry,namespace:"historical-worker"} : undefined);
+      builder.onResolve({filter:/^\.{1,2}\//,namespace:"historical-worker"},args=>{
+        const stem=path.posix.join(path.posix.dirname(args.importer),args.path);
+        const name=[stem,stem+".ts",stem+".json",path.posix.join(stem,"index.ts")].find(candidate=>historical.has(candidate));
+        if(!name) return {errors:[{text:"Missing historical Worker import: "+stem}]};
+        return {path:name,namespace:"historical-worker"};
+      });
+      builder.onLoad({filter:/.*/,namespace:"historical-worker"},args=>({
+        contents:execFileSync("git",["show",previousRevision+":"+args.path],{encoding:"utf8"}),
+        loader:args.path.endsWith(".json")?"json":"ts",resolveDir:process.cwd(),
+      }));
+    }}]});
   previousBundle=previous.outputFiles[0].text;
 });
 afterEach(async () => {

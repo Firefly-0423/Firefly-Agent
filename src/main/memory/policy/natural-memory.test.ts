@@ -5,7 +5,7 @@ import {randomUUID} from "node:crypto";
 import {afterEach,expect,it} from "vitest";
 import {createSmhFixture} from "../context/smh-fixture.test-support";
 import {createMainFactSelector} from "../recall/main-fact-selector";
-import type {ShadowModel} from "../shadow/shadow-model-call";
+import type {ExtractionModel} from "../core/extraction-model-call";
 import type {BoundSourceRef} from "../../../shared/memory-contracts";
 import type {IntegrationResult} from "./policy-contracts";
 import {DatabaseSync} from "node:sqlite";
@@ -17,10 +17,10 @@ const owned:ReturnType<typeof createSmhFixture>[]=[];
 afterEach(()=>{for(const f of owned.splice(0)){f.close();fs.rmSync(f.root,{recursive:true,force:true})}});
 function fixture(root=fs.mkdtempSync(path.join(os.tmpdir(),"natural-memory-")),key?:Uint8Array,fault?:NonNullable<Parameters<typeof createSmhFixture>[1]>["fault"]){const f=createSmhFixture(root,{key,fault});owned.push(f);return f}
 const response=(text:string,patch:Record<string,unknown>={})=>JSON.stringify({facts:[{subject:"user",attribute:"form-of-address",value:"小周",polarity:"positive",status:"asserted",quote:text,reason:"用户直接陈述",...patch}]});
-function model(raw:string,beforeSend?:()=>Promise<void>):ShadowModel{return {profile:{id:"fake",revision:1},assertCurrent(){},prepare(){return {ok:true,async send(){await beforeSend?.();return {ok:true,text:raw}}}}}}
-async function extract(f:ReturnType<typeof fixture>,ref:BoundSourceRef,m:ShadowModel,token=f.actor){
+function model(raw:string,beforeSend?:()=>Promise<void>):ExtractionModel{return {profile:{id:"fake",revision:1},assertCurrent(){},prepare(){return {ok:true,async send(){await beforeSend?.();return {ok:true,text:raw}}}}}}
+async function extract(f:ReturnType<typeof fixture>,ref:BoundSourceRef,m:ExtractionModel,token=f.actor){
  expect(f.policy).toHaveProperty("extractNatural");
- return (f.policy as typeof f.policy&{extractNatural(token:object,ref:BoundSourceRef,model:ShadowModel):Promise<IntegrationResult>}).extractNatural(token,ref,m);
+ return (f.policy as typeof f.policy&{extractNatural(token:object,ref:BoundSourceRef,model:ExtractionModel):Promise<IntegrationResult>}).extractNatural(token,ref,m);
 }
 async function confirm(f:ReturnType<typeof fixture>,id:string,revision:number){const proof=await f.source("我确认保存所选的这条记忆");return f.policy.act(f.actor,await f.policy.event(f.actor,{kind:"confirm",nonce:randomUUID(),candidateId:id,revision,sourceRef:proof.ref}))}
 async function select(f:ReturnType<typeof fixture>,sessionId="session-b",text="帮我规划学习任务"){

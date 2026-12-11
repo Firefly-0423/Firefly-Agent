@@ -5,6 +5,7 @@ import type {
   TtsMinimaxModel,
   TtsMinimaxRegion,
   TtsModeSetting,
+  TtsReadGranularity,
   TtsSettingsSnapshot,
   TtsSettingsUpdate,
 } from "../../../shared/tts-types";
@@ -20,6 +21,7 @@ import {
 export interface TtsSettings {
   enabled: boolean;
   engine: TtsEngineId;
+  granularity: TtsReadGranularity;
   modes: {
     chat: TtsModeSetting;
     work: TtsModeSetting;
@@ -47,6 +49,7 @@ export const DEFAULT_MINIMAX_TTS_REGION: TtsMinimaxRegion = "cn";
 const FALLBACK_TTS_SETTINGS: TtsSettings = {
   enabled: false,
   engine: "mossland",
+  granularity: "sentence",
   modes: {
     chat: "manual",
     work: "off",
@@ -80,7 +83,11 @@ export function onTtsSettingsChanged(
 }
 
 function asMode(value: unknown, fallback: TtsModeSetting): TtsModeSetting {
-  return value === "off" || value === "manual" ? value : fallback;
+  return value === "off" || value === "manual" || value === "auto" ? value : fallback;
+}
+
+function asGranularity(value: unknown, fallback: TtsReadGranularity): TtsReadGranularity {
+  return value === "sentence" || value === "paragraph" || value === "whole" ? value : fallback;
 }
 
 function asFormat(value: unknown, fallback: TtsAudioFormat): TtsAudioFormat {
@@ -112,6 +119,7 @@ export function normalizeTtsSettings(input: unknown): TtsSettings {
   return {
     enabled: typeof src.enabled === "boolean" ? src.enabled : FALLBACK_TTS_SETTINGS.enabled,
     engine: asEngine(src.engine, FALLBACK_TTS_SETTINGS.engine),
+    granularity: asGranularity(src.granularity, FALLBACK_TTS_SETTINGS.granularity),
     modes: {
       chat: asMode(modes.chat, FALLBACK_TTS_SETTINGS.modes.chat),
       work: asMode(modes.work, FALLBACK_TTS_SETTINGS.modes.work),
@@ -166,6 +174,7 @@ function readFromDisk(): TtsSettings {
     return {
       enabled: FALLBACK_TTS_SETTINGS.enabled,
       engine: FALLBACK_TTS_SETTINGS.engine,
+      granularity: FALLBACK_TTS_SETTINGS.granularity,
       modes: { ...FALLBACK_TTS_SETTINGS.modes },
       mossland: { ...FALLBACK_TTS_SETTINGS.mossland },
       minimax: { ...FALLBACK_TTS_SETTINGS.minimax },
@@ -193,6 +202,7 @@ export function toTtsSettingsSnapshot(settings: TtsSettings): TtsSettingsSnapsho
   return {
     enabled: settings.enabled,
     engine: settings.engine,
+    granularity: settings.granularity,
     modes: { ...settings.modes },
     mossland: {
       voiceId: settings.mossland.voiceId,
@@ -243,6 +253,7 @@ export function saveTtsSettings(update: TtsSettingsUpdate): TtsSettings {
   const next = normalizeTtsSettings({
     enabled: update.enabled ?? before.enabled,
     engine: update.engine ?? before.engine,
+    granularity: update.granularity ?? before.granularity,
     modes: {
       ...before.modes,
       ...(update.modes ?? {}),
