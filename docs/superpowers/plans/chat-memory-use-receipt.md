@@ -11,4 +11,4 @@
 
 **后续**：展示具体来源需要点开时重新校验权限和当前历史；被删除、遗忘或回退的来源不可再打开。不要把历史原文复制一份进回执。
 
-2026-12-11 (UTC+8): 326 targeted tests passed in 6 files; Main and Renderer type checks and storage boundary check passed. No desktop manual smoke test.
+2026-12-11 (UTC+8): 326 targeted tests passed in 6 files; Main and Renderer type checks and storage boundary check passed. Windows Electron verification: `node scripts/verify/natural-memory-electron-ui.cjs --memory-use-receipt` (isolated profile, synthetic model transport). It checks the displayed count against the real request, the incomplete-history label, keyboard expand/collapse, and the existing memory confirm/correct/forget flow across restarts. No packaged-install validation.
