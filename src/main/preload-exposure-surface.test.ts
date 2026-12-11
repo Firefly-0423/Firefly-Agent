@@ -138,10 +138,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "deleteImportedDoc",
     "getData",
     "getState",
-    "shadowClear",
-    "shadowConfigure",
-    "shadowExport",
-    "shadowState",
   ],
   modelConfig: [
     "cancelModelDownload",

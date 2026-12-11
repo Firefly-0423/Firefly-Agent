@@ -2,13 +2,13 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import {getAdapterForConfig} from '../../model/providers';
 import {setVendorRuntimeSettingsGetter} from '../../model/providers/runtime-settings';
 import type {VendorConfig} from '../../model/providers/types';
-import {classifyShadowHttpFailure,createShadowModel,hasOutputLimit,SHADOW_MAX_OUTPUT_TOKENS} from './shadow-model-call';
+import {classifyExtractionHttpFailure,createExtractionModel,hasOutputLimit,EXTRACTION_MAX_OUTPUT_TOKENS} from './extraction-model-call';
 
 afterEach(()=>setVendorRuntimeSettingsGetter(()=>({})));
 
 const openai:VendorConfig={provider:'custom-cloud',baseUrl:'https://example.invalid/v1',model:'test-model',apiKey:'sk-test-key-0000000000'} as VendorConfig;
 const anthropic:VendorConfig={provider:'anthropic',baseUrl:'https://example.invalid',model:'claude-test',apiKey:'sk-ant-test-0000000000'} as VendorConfig;
-const make=(config:VendorConfig,fetchImpl?:typeof fetch)=>createShadowModel({profile:{id:'p',revision:1},config,adapter:getAdapterForConfig(config),assertCurrent:()=>undefined,fetchImpl});
+const make=(config:VendorConfig,fetchImpl?:typeof fetch)=>createExtractionModel({profile:{id:'p',revision:1},config,adapter:getAdapterForConfig(config),assertCurrent:()=>undefined,fetchImpl});
 const reply=(status:number,body:unknown)=>new Response(typeof body==='string'?body:JSON.stringify(body),{status});
 const okBody={id:'x',choices:[{index:0,message:{role:'assistant',content:'{"facts":[]}'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:4}};
 
@@ -26,7 +26,7 @@ describe('output limit check on the final request body',()=>{
  ])('%s',(_label,body,expected)=>expect(hasOutputLimit(body)).toBe(expected));
 });
 
-describe('shadow model preparation with the real adapters',()=>{
+describe('extraction model preparation with the real adapters',()=>{
  it.each([['OpenAI-compatible',openai],['Anthropic',anthropic]])('%s request carries the output limit',(_label,config)=>{
   const call=make(config).prepare('system text','user text');
   expect(call.ok).toBe(true);
@@ -45,14 +45,14 @@ describe('shadow model preparation with the real adapters',()=>{
   const [url,init]=fetchImpl.mock.calls[0] as unknown as [string,RequestInit];
   const body=JSON.parse(init.body as string);
   expect(url).toContain('example.invalid');
-  expect(body).toMatchObject({model:'test-model',max_tokens:SHADOW_MAX_OUTPUT_TOKENS,messages:[{role:'system',content:'system text'},{role:'user',content:'user text'}]});
+  expect(body).toMatchObject({model:'test-model',max_tokens:EXTRACTION_MAX_OUTPUT_TOKENS,messages:[{role:'system',content:'system text'},{role:'user',content:'user text'}]});
   expect(body.stream).not.toBe(true);expect(body.tools).toBeUndefined();
  });
 });
 
 describe('sending',()=>{
  const send=async(response:(init:RequestInit)=>Promise<Response>|Response,signal=new AbortController().signal,timeoutMs?:number)=>{
-  const model=createShadowModel({profile:{id:'p',revision:1},config:openai,adapter:getAdapterForConfig(openai),assertCurrent:()=>undefined,fetchImpl:(async(_url:string,init:RequestInit)=>response(init)) as unknown as typeof fetch,timeoutMs});
+  const model=createExtractionModel({profile:{id:'p',revision:1},config:openai,adapter:getAdapterForConfig(openai),assertCurrent:()=>undefined,fetchImpl:(async(_url:string,init:RequestInit)=>response(init)) as unknown as typeof fetch,timeoutMs});
   const call=model.prepare('s','u');if(!call.ok)throw new Error('expected ok');return call.send(signal);
  };
 
@@ -101,7 +101,7 @@ describe('request accounting and redirects',()=>{
  it('counts the dispatch even when the response has no usage or the request fails',async()=>{
   const dispatched:string[]=[],usages:unknown[]=[];
   const run=async(response:()=>Promise<Response>)=>{
-   const model=createShadowModel({profile:{id:'p',revision:1},config:openai,adapter:getAdapterForConfig(openai),assertCurrent:()=>undefined,
+   const model=createExtractionModel({profile:{id:'p',revision:1},config:openai,adapter:getAdapterForConfig(openai),assertCurrent:()=>undefined,
     fetchImpl:(async()=>response()) as unknown as typeof fetch,onDispatch:name=>dispatched.push(name),onUsage:(_n,usage)=>usages.push(usage)});
    const call=model.prepare('s','u');if(!call.ok)throw new Error('expected ok');return call.send(new AbortController().signal);
   };
@@ -116,7 +116,7 @@ describe('request accounting and redirects',()=>{
 
  it('does not count a request that was cancelled before it was sent',async()=>{
   const dispatched:string[]=[];
-  const model=createShadowModel({profile:{id:'p',revision:1},config:openai,adapter:getAdapterForConfig(openai),assertCurrent:()=>undefined,fetchImpl:(async()=>reply(200,okBody)) as unknown as typeof fetch,onDispatch:name=>dispatched.push(name)});
+  const model=createExtractionModel({profile:{id:'p',revision:1},config:openai,adapter:getAdapterForConfig(openai),assertCurrent:()=>undefined,fetchImpl:(async()=>reply(200,okBody)) as unknown as typeof fetch,onDispatch:name=>dispatched.push(name)});
   const call=model.prepare('s','u');if(!call.ok)throw new Error('expected ok');
   const controller=new AbortController();controller.abort();
   expect(await call.send(controller.signal)).toEqual({ok:false,kind:'cancelled'});
@@ -124,6 +124,6 @@ describe('request accounting and redirects',()=>{
  });
 });
 
-describe('classifyShadowHttpFailure',()=>{
- it('does not treat an ordinary 400 as quota',()=>expect(classifyShadowHttpFailure(400,'invalid request')).toBe('http'));
+describe('classifyExtractionHttpFailure',()=>{
+ it('does not treat an ordinary 400 as quota',()=>expect(classifyExtractionHttpFailure(400,'invalid request')).toBe('http'));
 });

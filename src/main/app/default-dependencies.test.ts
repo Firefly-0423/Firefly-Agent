@@ -138,7 +138,6 @@ vi.mock("../memory/legacy/memory-rag-reconciliation", () => ({
 vi.mock("../features/memory/memory-user-ipc", () => ({ registerMemoryUserToolIpc: vi.fn() }));
 vi.mock("../memory/policy/memory-settings-ipc", () => ({ registerMemorySettingsIpc: vi.fn() }));
 vi.mock("../memory/policy/memory-automation-settings-ipc", () => ({ registerMemoryAutomationSettingsIpc: vi.fn() }));
-vi.mock("../memory/shadow/shadow-settings-ipc", () => ({ registerShadowSettingsIpc: vi.fn() }));
 
 // --- app shell / windows / settings ---
 vi.mock("../platform/windows/window-state", () => ({
@@ -428,7 +427,6 @@ beforeEach(() => {
     refreshModels: vi.fn(),
     quiesce: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
-    getShadowService: vi.fn(async () => null),
     backgroundHost: {},
     settingsHost: {},
     automationHost: {},

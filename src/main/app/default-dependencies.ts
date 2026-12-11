@@ -13,8 +13,6 @@ import { registerTtsSettingsIpc } from "../features/settings/tts-settings-ipc";
 import { createMainDefaultMemory } from "../agent/memory-runtime/main-default-memory";
 import { registerMemorySettingsIpc } from "../memory/policy/memory-settings-ipc";
 import { registerMemoryAutomationSettingsIpc } from "../memory/policy/memory-automation-settings-ipc";
-import { registerShadowSettingsIpc } from "../memory/shadow/shadow-settings-ipc";
-import { isFromHostDocument } from "../features/plugins/host/plugin-management-ipc-guard";
 import { createBrowserWorkspaceExecutor } from "../agent/tools/browser-workspace-executor";
 import { createMainDesktopMemory } from "../agent/memory-runtime/main-desktop-memory";
 import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/memory-runtime/desktop-memory-backend";
@@ -860,24 +858,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       ipc,
       getSettingsWindow: () => settingsWindow,
       host: defaultMemory?.automationHost ?? null,
-    });
-    // 影子记忆抽取设置（实验功能，默认关闭）：只接受设置窗口的主框架
-    registerShadowSettingsIpc({
-      ipc,
-      authorize: (event) => isFromHostDocument(event, settingsContents(), "settings"),
-      service: async () => (await defaultMemory?.getShadowService()) ?? null,
-      chooseExportPath: async (defaultName) => {
-        const parent = settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow : undefined;
-        const options = {
-          title: "导出影子记忆",
-          defaultPath: path.join(app.getPath("documents"), defaultName),
-          filters: [{ name: "JSON", extensions: ["json"] }],
-          properties: ["showOverwriteConfirmation" as const],
-        };
-        const picked = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
-        return picked.canceled ? undefined : picked.filePath;
-      },
-      writeFile: (filePath, content) => fs.promises.writeFile(filePath, content, "utf8"),
     });
     registerMemoryUserToolIpc({ personalMemoryMode:defaultMemory?"smh":"legacy",
       ipc,
