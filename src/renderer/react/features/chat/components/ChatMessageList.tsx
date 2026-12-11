@@ -92,6 +92,8 @@ export function LastTurnEditAction(props: {
 export function AssistantTtsControls(props: {
   conversationId?: string;
   messageId?: string;
+  /** This is the conversation's latest answer, the one automatic reading speaks. */
+  latestAnswer?: boolean;
   controller?: ChatTtsController;
 }) {
   const controller = props.controller ?? sharedChatTtsController;
@@ -110,7 +112,11 @@ export function AssistantTtsControls(props: {
     return null;
   }
 
-  const isThisMessage = snapshot.activeMessageId === messageId;
+  // Automatic reading always reads the latest answer, so its pause and stop controls live there.
+  const autoReadingHere = Boolean(props.latestAnswer && snapshot.autoReading);
+  const autoReadErrorHere = Boolean(props.latestAnswer && snapshot.autoReadErrorSessionId === conversationId);
+  const isThisMessage = snapshot.activeMessageId === messageId || autoReadingHere || autoReadErrorHere;
+  const stopHere = () => (autoReadingHere ? controller.stop() : controller.stop(messageId));
   const state = isThisMessage ? snapshot.state : "idle";
 
   return (
@@ -132,7 +138,7 @@ export function AssistantTtsControls(props: {
           className="ff-copy-button"
           aria-label="停止合成"
           title="停止合成"
-          onClick={() => controller.stop(messageId)}
+          onClick={stopHere}
         >
           ⏹
         </button>
@@ -153,7 +159,7 @@ export function AssistantTtsControls(props: {
             className="ff-copy-button"
             aria-label="停止朗读"
             title="停止朗读"
-            onClick={() => controller.stop(messageId)}
+            onClick={stopHere}
           >
             ⏹
           </button>
@@ -175,7 +181,7 @@ export function AssistantTtsControls(props: {
             className="ff-copy-button"
             aria-label="停止朗读"
             title="停止朗读"
-            onClick={() => controller.stop(messageId)}
+            onClick={stopHere}
           >
             ⏹
           </button>
@@ -203,7 +209,8 @@ export function AssistantMessageFooter(props: {
   };
   return <div className="ff-message-actions">
     {text && <CopyButton text={text} />}
-    {text && <AssistantTtsControls conversationId={props.conversationId} messageId={props.messageId} />}
+    {text && <AssistantTtsControls conversationId={props.conversationId} messageId={props.messageId}
+      latestAnswer={Boolean(props.messageId && props.messageId === ids.assistantMessageId)} />}
     {regenerate && <LastTurnActionButton kind="regenerate" disabled={props.revisionBusy} onClick={requestAgain} />}
   </div>;
 }
