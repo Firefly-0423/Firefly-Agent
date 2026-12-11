@@ -9,9 +9,7 @@ import { createNativeHistorySessionPool } from "../sources/native-history-sessio
 import type { NativeHistoryEndpoint, NativeHistoryEndpointFactory } from "../sources/native-history-transport";
 
 type MemoryTransport = Pick<MemoryClient,
-  "sourceCommand" | "policyCommand" | "recallCommand" | "historyCommand" | "contextCommand">
-  // Optional so existing fakes keep working; without it shadow extraction stays unavailable.
-  & Partial<Pick<MemoryClient, "shadowCommand">>;
+  "sourceCommand" | "policyCommand" | "recallCommand" | "historyCommand" | "contextCommand">;
 export type ProductionMemoryWorker = MemoryTransport & Pick<MemoryClient, "close"> & Partial<Pick<MemoryClient, "memoryBatchCommand">>;
 interface SafeStorage {
   isEncryptionAvailable(): boolean;
