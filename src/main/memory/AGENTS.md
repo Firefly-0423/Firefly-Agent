@@ -15,21 +15,22 @@
 
 ## 层内顺序
 
-`src/main/layers.json` 规定了本层子模块的顺序（低 → 高）：`core` → `shadow` → `sources` → `policy` → `recall` → `history` → `context` → `database` → `legacy`。低的模块不能引用高的模块，同一组内可以互相引用；由 `src/main/layering.test.ts` 检查。
+`src/main/layers.json` 规定了本层子模块的顺序（低 → 高）：`core` → `sources` → `policy` → `recall` → `history` → `context` → `database` → `legacy`。低的模块不能引用高的模块，同一组内可以互相引用；由 `src/main/layering.test.ts` 检查。
 
 ## 模块
 
 | 目录 | 职责 |
 |---|---|
 | `context/` | 上下文仓库、预算、附件投影、会话权威等记忆侧的上下文能力。把记忆接进一次运行的部分在 `agent/memory-runtime`。 |
-| `core/` | 记忆库核心：事务、加密、记录编解码、worker 客户端，以及各子模块共用的小件（预算、敏感信息筛查、来源提供者、时间解析、上下文归属）。最底层，不引用其他记忆子模块。 |
+| `core/` | 记忆库核心：事务、加密、记录编解码、worker 客户端，以及各子模块共用的小件（抽取契约、请求构造、输出校验、模型传输、预算、敏感信息筛查、来源提供者、时间解析、上下文归属）。最底层，不引用其他记忆子模块。 |
 | `database/` | 记忆数据库的入口：把各子库聚合成一个仓库（`repository.ts`），以及数据库 worker 线程（`worker.ts`，由 `core/worker-client.ts` 按路径启动）。 |
 | `history/` | 历史（H）库：读取、索引、排序；原生历史来源、记录账本。 |
 | `legacy/` | 早期记忆库与 Obsidian 导出；通过 `rag-recall-source.ts` 把自己登记给检索模块。 |
 | `policy/` | 事实与偏好的提取和裁决策略。 |
 | `recall/` | 召回与事实选择。 |
-| `shadow/` | 影子评估。 |
 | `sources/` | 记忆来源（桌面用户、原生历史等）与来源登记。 |
+
+影子抽取已退役。`core/schema.ts` 保留 `shadow_records` 的原始建表步骤和索引，数据库版本仍为 12，以兼容旧库；打开数据库时会幂等清空该表中遗留的影子记录。运行时、worker 和 repository 不再提供该表的读写或导出操作。自然抽取沿用 `core/extraction-*` 与 `policy/natural-transport-limits.ts`，不读取旧影子开关或记录。
 
 ## 验证
 

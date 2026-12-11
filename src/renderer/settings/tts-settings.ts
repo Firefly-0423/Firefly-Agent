@@ -4,6 +4,7 @@ import type {
   TtsMinimaxModel,
   TtsMinimaxRegion,
   TtsModeSetting,
+  TtsReadGranularity,
   TtsSettingsSnapshot,
 } from "../../shared/tts-types";
 import { TtsAudioPlayer } from "../shared/tts-audio-player";
@@ -11,8 +12,25 @@ import type { SettingsApi } from "./shared/types";
 
 export type TtsSettingsBridge = Pick<
   SettingsApi,
-  "getTtsSettings" | "saveTtsSettings" | "previewTts" | "stopTtsPreview" | "onTtsSettingsChanged" | "onTtsPlaybackEvent"
+  | "getTtsSettings"
+  | "saveTtsSettings"
+  | "previewTts"
+  | "stopTtsPreview"
+  | "getTtsCacheStats"
+  | "clearTtsCache"
+  | "onTtsSettingsChanged"
+  | "onTtsPlaybackEvent"
 >;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${Math.max(0, bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatCacheSize(totalBytes: number, entryCount: number): string {
+  return `语音缓存：${formatBytes(totalBytes)}（${Math.max(0, entryCount)} 项）`;
+}
 
 export interface TtsSettingsController {
   load: () => Promise<void>;
@@ -32,6 +50,8 @@ export function bindTtsSettings(
   const status = form.querySelector<HTMLElement>('[role="status"]')!;
   const submitBtn = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
   const previewBtn = form.querySelector<HTMLButtonElement>("#tts-preview-btn")!;
+  const clearCacheBtn = form.querySelector<HTMLButtonElement>("#tts-clear-cache-btn");
+  const cacheSizeEl = form.querySelector<HTMLElement>("#tts-cache-size");
   const clearKeyBtn = form.querySelector<HTMLButtonElement>("#tts-clear-key-btn");
   const minimaxClearKeyBtn = form.querySelector<HTMLButtonElement>("#tts-minimax-clear-key-btn");
   const mosslandFieldset = form.querySelector<HTMLFieldSetElement>('fieldset[data-tts-engine="mossland"]');
@@ -41,6 +61,7 @@ export function bindTtsSettings(
   const chatModeSelect = form.elements.namedItem("ttsModeChat") as HTMLSelectElement;
   const workModeSelect = form.elements.namedItem("ttsModeWork") as HTMLSelectElement;
   const codeModeSelect = form.elements.namedItem("ttsModeCode") as HTMLSelectElement;
+  const granularitySelect = form.elements.namedItem("ttsGranularity") as HTMLSelectElement | null;
   const engineSelect = form.elements.namedItem("ttsEngine") as HTMLSelectElement;
   const keyInput = form.elements.namedItem("ttsMosslandKey") as HTMLInputElement;
   const voiceIdInput = form.elements.namedItem("ttsMosslandVoiceId") as HTMLInputElement;
@@ -79,6 +100,9 @@ export function bindTtsSettings(
     chatModeSelect.value = snapshot.modes.chat;
     workModeSelect.value = snapshot.modes.work;
     codeModeSelect.value = snapshot.modes.code;
+    if (granularitySelect) {
+      granularitySelect.value = snapshot.granularity || "sentence";
+    }
     engineSelect.value = snapshot.engine;
     syncEngineFieldsets(snapshot.engine);
 
@@ -116,6 +140,9 @@ export function bindTtsSettings(
     chatModeSelect.disabled = locked;
     workModeSelect.disabled = locked;
     codeModeSelect.disabled = locked;
+    if (granularitySelect) {
+      granularitySelect.disabled = locked;
+    }
     engineSelect.disabled = locked;
     keyInput.disabled = locked;
     voiceIdInput.disabled = locked;
@@ -133,6 +160,9 @@ export function bindTtsSettings(
     }
     if (minimaxClearKeyBtn) {
       minimaxClearKeyBtn.disabled = locked || !minimaxHasKey;
+    }
+    if (clearCacheBtn) {
+      clearCacheBtn.disabled = locked;
     }
   };
 
@@ -155,6 +185,18 @@ export function bindTtsSettings(
     }
   };
 
+  const refreshCacheStats = async (): Promise<void> => {
+    if (!cacheSizeEl || !api.getTtsCacheStats) return;
+    try {
+      const res = await api.getTtsCacheStats();
+      if (res.ok) {
+        cacheSizeEl.textContent = formatCacheSize(res.totalBytes, res.entryCount);
+      }
+    } catch {
+      // Ignore cache stats load errors
+    }
+  };
+
   const load = async (): Promise<void> => {
     lock(true);
     try {
@@ -166,6 +208,7 @@ export function bindTtsSettings(
       applySnapshot(res.settings);
       loaded = true;
       lock(false);
+      void refreshCacheStats();
     } catch {
       status.textContent = "读取语音合成设置失败";
     }
@@ -184,6 +227,7 @@ export function bindTtsSettings(
       .saveTtsSettings({
         enabled: enabledInput.checked,
         engine: selectedEngine(),
+        ...(granularitySelect ? { granularity: (granularitySelect.value || "sentence") as TtsReadGranularity } : {}),
         modes: {
           chat: chatModeSelect.value as TtsModeSetting,
           work: workModeSelect.value as TtsModeSetting,
@@ -253,6 +297,37 @@ export function bindTtsSettings(
 
   bindClearKey(clearKeyBtn, "mossland");
   bindClearKey(minimaxClearKeyBtn, "minimax");
+
+  clearCacheBtn?.addEventListener("click", () => {
+    if (!loaded || saving || !api.clearTtsCache) return;
+    saving = true;
+    lock(true);
+    status.textContent = "正在清除语音缓存…";
+    void api
+      .clearTtsCache()
+      .then(
+        (res) => {
+          if (!res.ok) {
+            status.textContent = res.message || "清除语音缓存失败";
+            return;
+          }
+          if (cacheSizeEl) {
+            cacheSizeEl.textContent = formatCacheSize(0, 0);
+          }
+          status.textContent =
+            res.removedEntries > 0
+              ? `已清除语音缓存（释放 ${formatBytes(res.freedBytes)}，${res.removedEntries} 项）`
+              : "语音缓存已清空";
+        },
+        () => {
+          status.textContent = "清除语音缓存失败";
+        },
+      )
+      .finally(() => {
+        saving = false;
+        lock(false);
+      });
+  });
 
   previewBtn.addEventListener("click", () => {
     if (previewing) {

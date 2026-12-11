@@ -403,72 +403,177 @@
             autocomplete="off"
             data-panel="tts">
           <div class="panel-heading"><div><h1>语音合成 (TTS)</h1><p>配置桌面聊天朗读与试听音色。总开关默认关闭，试听可在总开关关闭时使用。</p></div></div>
-          <div class="panel-body">
-            <label class="field-label" for="tts-enabled">
-              <input id="tts-enabled" name="ttsEnabled" type="checkbox" /> 启用聊天语音朗读（总开关）
+
+          <h2 class="settings-group-title">朗读</h2>
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong>聊天语音朗读（总开关）</strong>
+                <span>开启后可在对应聊天模式下朗读回复；关闭时仍可试听音色。</span>
+              </div>
+              <span class="switch"><input id="tts-enabled" name="ttsEnabled" type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </label>
-            <label class="field-label" for="tts-mode-chat">Chat 模式</label>
-            <select id="tts-mode-chat" name="ttsModeChat">
-              <option value="manual">手动点播</option>
-              <option value="off">关闭</option>
-            </select>
-            <label class="field-label" for="tts-mode-work">Work 模式</label>
-            <select id="tts-mode-work" name="ttsModeWork">
-              <option value="off">关闭</option>
-              <option value="manual">手动点播</option>
-            </select>
-            <label class="field-label" for="tts-mode-code">Code 模式</label>
-            <select id="tts-mode-code" name="ttsModeCode">
-              <option value="off">关闭</option>
-              <option value="manual">手动点播</option>
-            </select>
-            <label class="field-label" for="tts-engine">合成引擎</label>
-            <select id="tts-engine" name="ttsEngine">
-              <option value="mossland">Mossland</option>
-              <option value="minimax">MiniMax</option>
-            </select>
-            <fieldset data-tts-engine="mossland">
-              <legend>Mossland</legend>
-              <label class="field-label" for="tts-mossland-key">API Key</label>
-              <input id="tts-mossland-key" autocomplete="off" name="ttsMosslandKey" type="password" />
-              <button class="secondary-button" id="tts-clear-key-btn" type="button">清除 Key</button>
-              <label class="field-label" for="tts-mossland-voice-id">音色 ID</label>
-              <input id="tts-mossland-voice-id" autocomplete="off" name="ttsMosslandVoiceId" type="text" />
-              <label class="field-label" for="tts-mossland-model">模型</label>
-              <input id="tts-mossland-model" autocomplete="off" name="ttsMosslandModel" type="text" value="moss-tts-1.5-flash" />
-              <label class="field-label" for="tts-mossland-format">音频格式</label>
-              <select id="tts-mossland-format" name="ttsMosslandFormat">
-                <option value="mp3">MP3</option>
-                <option value="wav">WAV</option>
+            <div class="setting-row">
+              <div>
+                <strong>Chat 模式</strong>
+                <span>日常对话中收到回复后的朗读方式。</span>
+              </div>
+              <select id="tts-mode-chat" name="ttsModeChat">
+                <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
+                <option value="off">关闭</option>
               </select>
-            </fieldset>
-            <fieldset hidden data-tts-engine="minimax">
-              <legend>MiniMax</legend>
-              <label class="field-label" for="tts-minimax-region">接入区域</label>
-              <select id="tts-minimax-region" name="ttsMinimaxRegion">
-                <option value="cn">中国大陆（minimaxi.com）</option>
-                <option value="global">国际（minimax.io）</option>
-              </select>
-              <label class="field-label" for="tts-minimax-key">API Key</label>
-              <input id="tts-minimax-key" autocomplete="off" name="ttsMinimaxKey" type="password" />
-              <button class="secondary-button" id="tts-minimax-clear-key-btn" type="button">清除 Key</button>
-              <label class="field-label" for="tts-minimax-voice-id">音色 ID</label>
-              <input id="tts-minimax-voice-id" autocomplete="off" name="ttsMinimaxVoiceId" type="text" />
-              <label class="field-label" for="tts-minimax-model">模型</label>
-              <select id="tts-minimax-model" name="ttsMinimaxModel">
-                <option value="speech-2.8-turbo">speech-2.8-turbo</option>
-                <option value="speech-2.8-hd">speech-2.8-hd</option>
-              </select>
-              <label class="field-label" for="tts-minimax-format">音频格式</label>
-              <select id="tts-minimax-format" name="ttsMinimaxFormat">
-                <option value="mp3">MP3</option>
-              </select>
-            </fieldset>
-            <div>
-              <button class="primary-button" disabled type="submit">保存 TTS 设置</button>
-              <button class="secondary-button" id="tts-preview-btn" type="button">试听</button>
             </div>
-            <p role="status" aria-live="polite"></p>
+            <div class="setting-row">
+              <div>
+                <strong>Work 模式</strong>
+                <span>任务执行模式下收到回复后的朗读方式；开启自动朗读前请注意正式回答将发送至所选引擎。</span>
+              </div>
+              <select id="tts-mode-work" name="ttsModeWork">
+                <option value="off">关闭</option>
+                <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Code 模式</strong>
+                <span>代码编写模式下收到回复后的朗读方式；开启自动朗读前请注意正式回答将发送至所选引擎。</span>
+              </div>
+              <select id="tts-mode-code" name="ttsModeCode">
+                <option value="off">关闭</option>
+                <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>自动朗读切分</strong>
+                <span>选择自动朗读时的分段粒度；切分方式与引擎流式能力相互独立。</span>
+              </div>
+              <select id="tts-granularity" name="ttsGranularity">
+                <option value="sentence">按句</option>
+                <option value="paragraph">按段</option>
+                <option value="whole">整条</option>
+              </select>
+            </div>
+          </div>
+
+          <h2 class="settings-group-title">合成引擎</h2>
+          <div class="settings-list">
+            <div class="setting-row">
+              <div>
+                <strong>合成引擎</strong>
+                <span>选择用于语音合成和试听的服务商。</span>
+              </div>
+              <select id="tts-engine" name="ttsEngine">
+                <option value="mossland">Mossland</option>
+                <option value="minimax">MiniMax</option>
+              </select>
+            </div>
+            <fieldset class="tts-engine-fields" data-tts-engine="mossland">
+              <div class="setting-row">
+                <div>
+                  <strong>API Key</strong>
+                  <span>用于调用 Mossland 语音合成接口，保存后仅显示脱敏前缀。</span>
+                </div>
+                <div class="tts-key-control">
+                  <input id="tts-mossland-key" autocomplete="off" name="ttsMosslandKey" type="password" />
+                  <button class="secondary-button" id="tts-clear-key-btn" type="button">清除 Key</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音色 ID</strong>
+                  <span>指定 Mossland 合成使用的音色标识。</span>
+                </div>
+                <input id="tts-mossland-voice-id" autocomplete="off" name="ttsMosslandVoiceId" type="text" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>模型</strong>
+                  <span>Mossland 语音合成模型名称。</span>
+                </div>
+                <input id="tts-mossland-model" autocomplete="off" name="ttsMosslandModel" type="text" value="moss-tts-1.5-flash" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音频格式</strong>
+                  <span>生成与试听音频的编码格式。</span>
+                </div>
+                <select id="tts-mossland-format" name="ttsMosslandFormat">
+                  <option value="mp3">MP3</option>
+                  <option value="wav">WAV</option>
+                </select>
+              </div>
+            </fieldset>
+            <fieldset class="tts-engine-fields" hidden data-tts-engine="minimax">
+              <div class="setting-row">
+                <div>
+                  <strong>接入区域</strong>
+                  <span>选择 MiniMax 账号所属的服务区域。</span>
+                </div>
+                <select id="tts-minimax-region" name="ttsMinimaxRegion">
+                  <option value="cn">中国大陆（minimaxi.com）</option>
+                  <option value="global">国际（minimax.io）</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>API Key</strong>
+                  <span>用于调用 MiniMax 语音合成接口，保存后仅显示脱敏前缀。</span>
+                </div>
+                <div class="tts-key-control">
+                  <input id="tts-minimax-key" autocomplete="off" name="ttsMinimaxKey" type="password" />
+                  <button class="secondary-button" id="tts-minimax-clear-key-btn" type="button">清除 Key</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音色 ID</strong>
+                  <span>指定 MiniMax 合成使用的音色标识。</span>
+                </div>
+                <input id="tts-minimax-voice-id" autocomplete="off" name="ttsMinimaxVoiceId" type="text" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>模型</strong>
+                  <span>选择 MiniMax 语音合成模型版本。</span>
+                </div>
+                <select id="tts-minimax-model" name="ttsMinimaxModel">
+                  <option value="speech-2.8-turbo">speech-2.8-turbo</option>
+                  <option value="speech-2.8-hd">speech-2.8-hd</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音频格式</strong>
+                  <span>生成与试听音频的编码格式。</span>
+                </div>
+                <select id="tts-minimax-format" name="ttsMinimaxFormat">
+                  <option value="mp3">MP3</option>
+                </select>
+              </div>
+            </fieldset>
+          </div>
+
+          <h2 class="settings-group-title">缓存</h2>
+          <div class="settings-list">
+            <div class="setting-row">
+              <div>
+                <strong>语音缓存</strong>
+                <span id="tts-cache-size"></span>
+              </div>
+              <button class="secondary-button" id="tts-clear-cache-btn" type="button">清除语音缓存</button>
+            </div>
+          </div>
+
+          <div class="form-actions tts-form-actions">
+            <p class="save-status" role="status" aria-live="polite"></p>
+            <div class="tts-form-actions__buttons">
+              <button class="secondary-button" id="tts-preview-btn" type="button">试听</button>
+              <button class="primary-button" disabled type="submit">保存 TTS 设置</button>
+            </div>
           </div>
         </form>
 
@@ -2007,114 +2112,6 @@
                 aria-labelledby="memory-automation-title"></section>
 
             
-            <section
-                id="memory-shadow" class="settings-list memory-section"
-                aria-labelledby="memory-shadow-title">
-              <header class="memory-section__head">
-                <h2
-                    id="memory-shadow-title"><span
-                      data-i18n="settings.panel.memory.shadow.title">影子抽取（实验）</span></h2>
-                <p><span
-                      data-i18n="settings.panel.memory.shadow.desc">让模型从聊天里挑出可能值得记住的偏好，只放进一份单独的本地记录，用来评估准确度。它们不会进入你的记忆，也不会用于回答。</span></p>
-                <p><span
-                      data-i18n="settings.panel.memory.shadow.privacySaved">不会保存健康、财务、证件、住址、联系方式或别人的事。</span> <strong><span
-                        data-i18n="settings.panel.memory.shadow.privacySent">但你每条消息的原文（以及它前面的一条回复）会再发送一次给当前使用的模型服务商，可能产生额外费用；只有明显的密钥和密码不会发送。</span></strong></p>
-              </header>
-              <p
-                  id="memory-shadow-note" class="memory-section__hint" role="status"
-                  hidden></p>
-              <div
-                  id="memory-shadow-body"
-                  hidden>
-                <div class="setting-row">
-                  <div><strong><span
-                          data-i18n="settings.panel.memory.shadow.enable">启用影子抽取</span></strong><span
-                        data-i18n="settings.panel.memory.shadow.enableHint">默认关闭。开启后，每次聊天回复成功结束，会用本次对话所用的模型额外请求一次。</span></div>
-                  <span class="switch"><input
-                        id="memory-shadow-enabled"
-                        type="checkbox"
-                        aria-label="启用影子抽取"
-                        data-i18n-aria-label="settings.panel.memory.shadow.enable" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
-                </div>
-                <div
-                    id="memory-shadow-consent" class="setting-row is-hidden" role="group"
-                    aria-labelledby="memory-shadow-consent-title">
-                  <div><strong
-                        id="memory-shadow-consent-title"><span
-                          data-i18n="settings.panel.memory.shadow.confirmTitle">确认开启？</span></strong><span
-                        data-i18n="settings.panel.memory.shadow.confirmBody">开启后，你的聊天消息会额外发送给当前模型服务商，并产生额外调用费用。随时可以关闭。</span></div>
-                  <div class="memory-section__actions">
-                    <button
-                        id="memory-shadow-consent-cancel" class="ghost-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.cancel">取消</span></button>
-                    <button
-                        id="memory-shadow-consent-ok" class="save-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.confirm">确认开启</span></button>
-                  </div>
-                </div>
-                <div class="setting-row">
-                  <div><strong><label
-                          for="memory-shadow-cap"
-                          data-i18n="settings.panel.memory.shadow.cap">每日调用上限</label></strong><span
-                        data-i18n="settings.panel.memory.shadow.capHint">每天最多额外请求的次数（1 到 1000）。到达上限当天不再请求；额度不足或被限流时当天也会自动停止。</span></div>
-                  <div class="memory-section__actions">
-                    <input
-                        id="memory-shadow-cap"
-                        inputmode="numeric" max="1000" min="1" step="1" type="number" />
-                    <button
-                        id="memory-shadow-cap-save" class="save-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.capSave">保存上限</span></button>
-                  </div>
-                </div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.status">状态</span></strong><span
-                        id="memory-shadow-status">—</span></div></div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.usage">今日调用</span></strong><span
-                        id="memory-shadow-usage">—</span></div></div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.records">有效记录</span></strong><span
-                        id="memory-shadow-records">—</span></div></div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.detail">今日统计</span></strong><span
-                        id="memory-shadow-detail">—</span></div></div>
-                <div
-                    id="memory-shadow-clear-confirm" class="setting-row is-hidden" role="group"
-                    aria-labelledby="memory-shadow-clear-title">
-                  <div><strong
-                        id="memory-shadow-clear-title"><span
-                          data-i18n="settings.panel.memory.shadow.clearConfirmTitle">确认清空？</span></strong><span
-                        data-i18n="settings.panel.memory.shadow.clearBody">会立即永久删除全部影子记录；今天的调用次数不会清零。</span></div>
-                  <div class="memory-section__actions">
-                    <button
-                        id="memory-shadow-clear-cancel" class="ghost-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.cancel">取消</span></button>
-                    <button
-                        id="memory-shadow-clear-ok" class="save-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.clearOk">确认清空</span></button>
-                  </div>
-                </div>
-                <div
-                    id="memory-shadow-actions" class="memory-section__actions">
-                  <button
-                      id="memory-shadow-export" class="ghost-btn"
-                      type="button"><span
-                        data-i18n="settings.panel.memory.shadow.export">导出 JSON</span></button>
-                  <button
-                      id="memory-shadow-clear" class="ghost-btn"
-                      type="button"><span
-                        data-i18n="settings.panel.memory.shadow.clear">清空影子记录</span></button>
-                </div>
-                <p
-                    id="memory-shadow-message" class="memory-section__hint" role="status"
-                    aria-live="polite"></p>
-              </div>
-            </section>
 
           </div>
         </section>

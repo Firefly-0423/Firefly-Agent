@@ -71,6 +71,7 @@ export function initializeSchema(db:DatabaseSync,databaseId:string):void{
   try{db.exec("CREATE TABLE history_records(id TEXT NOT NULL,scope_key TEXT NOT NULL,partition_index BLOB NOT NULL CHECK(length(partition_index)=32),kind TEXT NOT NULL CHECK(kind IN ('document','quarantine')),payload BLOB NOT NULL,PRIMARY KEY(id,scope_key)) STRICT;CREATE INDEX history_records_by_partition ON history_records(scope_key,partition_index,kind);PRAGMA user_version=9;COMMIT")}
   catch(error){db.exec("ROLLBACK");throw error}
  }
+ // Retired shadow extraction table: retained unchanged for database compatibility.
  if((version as number)<10){
   db.exec("BEGIN IMMEDIATE");
   try{db.exec("CREATE TABLE shadow_records(id TEXT NOT NULL,scope_key TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('control','record','attempt','stats')),payload BLOB NOT NULL,PRIMARY KEY(id,scope_key)) STRICT;CREATE INDEX shadow_records_by_kind ON shadow_records(scope_key,kind);PRAGMA user_version=10;COMMIT")}
@@ -88,4 +89,7 @@ export function initializeSchema(db:DatabaseSync,databaseId:string):void{
  }
  const metadata=db.prepare("SELECT database_id,key_version FROM memory_metadata WHERE singleton=1").get();
  if(metadata?.database_id!==databaseId||metadata.key_version!==1)throw new Error("MEMORY_DATABASE_AUTH_MISMATCH");
+ db.exec("BEGIN IMMEDIATE");
+ try{db.exec("DELETE FROM shadow_records; COMMIT")}
+ catch(error){db.exec("ROLLBACK");throw error}
 }

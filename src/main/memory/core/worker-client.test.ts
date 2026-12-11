@@ -31,9 +31,9 @@ it("validates storage paths before acquiring ownership", async () => {
 it("zeros the transferred key buffer after constructing the worker", async () => {
   const f = await fixture(), client = await f.open(); expect(f.factory.mock.calls[0][0]).toEqual({ databasePath: path.join("data", "memory.sqlite"), key: Buffer.alloc(32) }); expect(f.keyLease.release).toHaveBeenCalledOnce(); closeNormally(f); await client.close();
 });
-it.each(["jobCommand", "policyCommand", "contextCommand", "recallCommand", "historyCommand", "shadowCommand", "execute", "sourceCommand", "writeBatch"] as const)("round-trips %s without changing the command", async method => {
+it.each(["jobCommand", "policyCommand", "contextCommand", "recallCommand", "historyCommand", "execute", "sourceCommand", "writeBatch"] as const)("round-trips %s without changing the command", async method => {
   const f = await fixture(), client = await f.open(), body = { command: "test" }; const pending = (client[method] as (x: any) => Promise<unknown>)(body); const sent = reply(f.worker, { result: 1 });
-  expect(sent).toEqual({ id: 1, type: ({ jobCommand: "job", policyCommand: "policy", contextCommand: "context", recallCommand: "recall", historyCommand: "historical", shadowCommand: "shadow", execute: "execute", sourceCommand: "source", writeBatch: "batch" })[method], body }); expect(await pending).toEqual({ result: 1 }); closeNormally(f);
+  expect(sent).toEqual({ id: 1, type: ({ jobCommand: "job", policyCommand: "policy", contextCommand: "context", recallCommand: "recall", historyCommand: "historical", execute: "execute", sourceCommand: "source", writeBatch: "batch" })[method], body }); expect(await pending).toEqual({ result: 1 }); closeNormally(f);
 });
 it("maps row, fact, history and optional backup arguments", async () => {
   const f = await fixture(), client = await f.open();

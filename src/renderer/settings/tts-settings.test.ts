@@ -11,6 +11,7 @@ function makeSnapshot(overrides?: Partial<TtsSettingsSnapshot>): TtsSettingsSnap
   return {
     enabled: false,
     engine: "mossland",
+    granularity: "sentence",
     modes: { chat: "manual", work: "off", code: "off" },
     mossland: {
       voiceId: "voice-1",
@@ -119,6 +120,7 @@ describe("bindTtsSettings", () => {
     expect(saveTtsSettings).toHaveBeenCalledWith({
       enabled: true,
       engine: "mossland",
+      granularity: "sentence",
       modes: { chat: "manual", work: "manual", code: "off" },
       mossland: {
         voiceId: "voice-1",
@@ -309,6 +311,7 @@ describe("bindTtsSettings", () => {
     expect(saveTtsSettings).toHaveBeenCalledWith({
       enabled: false,
       engine: "minimax",
+      granularity: "sentence",
       modes: { chat: "manual", work: "off", code: "off" },
       mossland: {
         voiceId: "voice-1",
@@ -404,6 +407,35 @@ describe("bindTtsSettings", () => {
     );
     expect(keyInput.placeholder).toContain("********");
     expect(clearKeyBtn.disabled).toBe(false);
+
+    controller.dispose();
+  });
+
+  it("loads TTS cache size on init and clears cache on button click", async () => {
+    const getTtsCacheStats = vi.fn(async () => ({ ok: true as const, totalBytes: 2048, entryCount: 2 }));
+    const clearTtsCache = vi.fn(async () => ({ ok: true as const, freedBytes: 2048, removedEntries: 2 }));
+    const api: TtsSettingsBridge = {
+      getTtsSettings: async () => ({ ok: true, settings: makeSnapshot() }),
+      saveTtsSettings: vi.fn(),
+      previewTts: vi.fn(),
+      stopTtsPreview: vi.fn(),
+      getTtsCacheStats,
+      clearTtsCache,
+    };
+
+    const controller = bindTtsSettings(document, api);
+    const cacheSizeEl = document.querySelector<HTMLElement>("#tts-cache-size")!;
+    const clearCacheBtn = document.querySelector<HTMLButtonElement>("#tts-clear-cache-btn")!;
+    const status = document.querySelector<HTMLElement>('#tts-settings-form [role="status"]')!;
+
+    await vi.waitFor(() => expect(getTtsCacheStats).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(clearCacheBtn.disabled).toBe(false));
+    expect(cacheSizeEl.textContent).toBe("语音缓存：2.0 KB（2 项）");
+
+    clearCacheBtn.click();
+    await vi.waitFor(() => expect(clearTtsCache).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(cacheSizeEl.textContent).toBe("语音缓存：0 B（0 项）"));
+    expect(status.textContent).toContain("已清除语音缓存");
 
     controller.dispose();
   });

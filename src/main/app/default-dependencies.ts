@@ -6,14 +6,13 @@ import type { TtsEngineId } from "../../shared/tts-types";
 import { MinimaxTtsEngine } from "../platform/speech/tts/minimax-tts-engine";
 import { MosslandTtsEngine } from "../platform/speech/tts/mossland-tts-engine";
 import type { TtsEngine } from "../platform/speech/tts/tts-engine";
+import { openTtsAudioCache } from "../platform/speech/tts/tts-cache";
 import { ChatTtsService } from "../features/chat/chat-tts-service";
 import { registerChatTtsIpc } from "../features/chat/chat-tts-ipc";
 import { registerTtsSettingsIpc } from "../features/settings/tts-settings-ipc";
 import { createMainDefaultMemory } from "../agent/memory-runtime/main-default-memory";
 import { registerMemorySettingsIpc } from "../memory/policy/memory-settings-ipc";
 import { registerMemoryAutomationSettingsIpc } from "../memory/policy/memory-automation-settings-ipc";
-import { registerShadowSettingsIpc } from "../memory/shadow/shadow-settings-ipc";
-import { isFromHostDocument } from "../features/plugins/host/plugin-management-ipc-guard";
 import { createBrowserWorkspaceExecutor } from "../agent/tools/browser-workspace-executor";
 import { createMainDesktopMemory } from "../agent/memory-runtime/main-desktop-memory";
 import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/memory-runtime/desktop-memory-backend";
@@ -102,7 +101,7 @@ import * as chatsStore from "../features/sessions/chats-store";
 import { flush as flushTokenUsage } from "../base/storage/token-usage-store";
 import { loadUserProfile } from "../base/storage/settings-store";
 import { getAppIconPath } from "../platform/windows/app-icon";
-import { findActiveConversationForRun, hasActiveConversationRun, isActiveConversationRun, registerAgUiIpc } from "../features/chat/agui-bridge";
+import { findActiveConversationForRun, hasActiveConversationRun, isActiveConversationRun, registerAgUiIpc, type AguiTtsAutoReadHook } from "../features/chat/agui-bridge";
 import { updateLocaleContext } from "../base/identity/locale-context";
 import { initSkills, rescanSkills, shippedSkillIds, skillRegistry } from "../knowledge/skills";
 import { createExternalSkillService } from "../knowledge/skills/external-service";
@@ -399,6 +398,22 @@ function buildBackgroundDeps(
       services.proactive.initializeProactiveTrigger();
       return { dispose: () => core.services.proactive.close() };
     },
+  };
+}
+
+/** Binds the source window's cancellation before an auto-read run takes the playback seat. */
+function withOwnerLifecycle(
+  hook: AguiTtsAutoReadHook,
+  bindOwner: ((ownerId: number) => boolean) | null,
+): AguiTtsAutoReadHook {
+  return {
+    startAutoReadRun: (params) => {
+      bindOwner?.(params.ownerId);
+      return hook.startAutoReadRun(params);
+    },
+    pushAutoReadDelta: (runId, delta) => hook.pushAutoReadDelta(runId, delta),
+    finishAutoReadRun: (runId) => hook.finishAutoReadRun(runId),
+    abortAutoReadRun: (runId) => hook.abortAutoReadRun(runId),
   };
 }
 
@@ -749,6 +764,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     registerManualBrowserWorkspaceIpc(ipc, getManualBrowserWorkspace());
   };
 
+  let chatTtsService: ChatTtsService | null = null;
+  let bindChatTtsOwner: ((ownerId: number) => boolean) | null = null;
   const registerSettingsRelatedIpc = (input: RegisterCoreIpcInput, shell: ShellResult): void => {
     const { ipc, services } = input;
     // 设置变化后联动窗口、托盘、截图热键和主动服务
@@ -798,13 +815,17 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         getApiKey: () => loadTtsSettings().minimax.apiKey,
       }),
     };
-    const chatTtsService = new ChatTtsService({
+    const ttsAudioCache = openTtsAudioCache({ cacheRoot: getStorageContext().cacheRoot }, (reason) => {
+      logger.warn(LogTag.Runtime, "tts.cache.unavailable", { reason });
+    });
+    const service = new ChatTtsService({
       getSettings: loadTtsSettings,
       getEngine: (engineId) => ttsEngines[engineId],
       getSession: async (sessionId) => {
         const session = chatsStore.getSession(sessionId);
         return session ? { ...session, messages: await projectSettledMessages(sessionId, session.messages) } : null;
       },
+      cache: ttsAudioCache,
       notifyEvent: (ownerId, event) => {
         [reactChatWindow, settingsWindow].forEach((win) => {
           if (win && !win.isDestroyed() && win.webContents.id === ownerId) {
@@ -813,10 +834,11 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         });
       },
     });
+    chatTtsService = service;
     const chatTtsIpc = registerChatTtsIpc({
       ipc,
       getChatContents: () => (reactChatWindow && !reactChatWindow.isDestroyed() ? reactChatWindow.webContents : null),
-      service: chatTtsService,
+      service,
     });
     const ttsSettingsIpc = registerTtsSettingsIpc({
       ipc,
@@ -824,9 +846,11 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getTtsSettingsSnapshot,
       saveTtsSettings,
       toSnapshot: toTtsSettingsSnapshot,
-      service: chatTtsService,
+      service,
+      cache: ttsAudioCache,
       broadcastChanged: (snapshot) => broadcastToAuxWindows(IPC.SETTINGS_TTS_CHANGED, snapshot),
     });
+    bindChatTtsOwner = (ownerId) => chatTtsIpc.bindOwnerId(ownerId);
     shutdown.register({ id: "chat-tts", phase: "quiesce", dispose: () => chatTtsIpc.dispose() });
     shutdown.register({ id: "tts-settings", phase: "quiesce", dispose: () => ttsSettingsIpc.dispose() });
     registerMemorySettingsIpc({ ipc, getSettingsWindow: () => settingsWindow, host:defaultMemory?.settingsHost ?? null });
@@ -834,24 +858,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       ipc,
       getSettingsWindow: () => settingsWindow,
       host: defaultMemory?.automationHost ?? null,
-    });
-    // 影子记忆抽取设置（实验功能，默认关闭）：只接受设置窗口的主框架
-    registerShadowSettingsIpc({
-      ipc,
-      authorize: (event) => isFromHostDocument(event, settingsContents(), "settings"),
-      service: async () => (await defaultMemory?.getShadowService()) ?? null,
-      chooseExportPath: async (defaultName) => {
-        const parent = settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow : undefined;
-        const options = {
-          title: "导出影子记忆",
-          defaultPath: path.join(app.getPath("documents"), defaultName),
-          filters: [{ name: "JSON", extensions: ["json"] }],
-          properties: ["showOverwriteConfirmation" as const],
-        };
-        const picked = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
-        return picked.canceled ? undefined : picked.filePath;
-      },
-      writeFile: (filePath, content) => fs.promises.writeFile(filePath, content, "utf8"),
     });
     registerMemoryUserToolIpc({ personalMemoryMode:defaultMemory?"smh":"legacy",
       ipc,
@@ -900,6 +906,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       ipc,
       pendingTurnLifecycle,
       desktopMemory ?? undefined,
+      chatTtsService ? withOwnerLifecycle(chatTtsService, bindChatTtsOwner) : undefined,
     );
 
     // 应用更新：安装走受控退出；autoUpdater 的兜底路径汇入同一个协调器

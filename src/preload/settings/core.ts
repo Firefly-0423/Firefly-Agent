@@ -1,6 +1,8 @@
 import { IPC } from "../../shared/ipc-channels";
 import type { ReasoningPreference } from "../../shared/reasoning";
 import type {
+    TtsCacheClearResult,
+    TtsCacheStatsResult,
     TtsPreviewRequest,
     TtsSettingsSaveResult,
     TtsPlaybackEvent,
@@ -123,6 +125,12 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         },
         stopTtsPreview: (request?: TtsStopRequest): Promise<TtsStopResponse> => {
             return ipcRenderer.invoke(IPC.SETTINGS_TTS_STOP, request ?? {});
+        },
+        getTtsCacheStats: (): Promise<TtsCacheStatsResult> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_CACHE_STATS);
+        },
+        clearTtsCache: (): Promise<TtsCacheClearResult> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_CACHE_CLEAR);
         },
         onTtsSettingsChanged: (receive: (settings: TtsSettingsSnapshot) => void) => {
             const forwardEvent = (_ipcEvent: unknown, settings: TtsSettingsSnapshot) => {

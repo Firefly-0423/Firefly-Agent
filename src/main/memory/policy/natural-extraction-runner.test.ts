@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSmhFixture } from "../context/smh-fixture.test-support";
-import type { ShadowModel } from "../shadow/shadow-model-call";
+import type { ExtractionModel } from "../core/extraction-model-call";
 import * as runnerModule from "./natural-extraction-runner";
 import {projectKeyForWorkspaceRoot} from "./project-scope";
 import {createMainSourceProvider} from "../core/main-source-provider";
@@ -18,7 +18,7 @@ const raw = JSON.stringify({ facts: [{ subject: "user", attribute: "language", v
 function model(input: { before?: () => Promise<void>; limits?: unknown; failed?: boolean; usage?: unknown } = {}) {
   const send = vi.fn(async () => { await input.before?.(); return { ok: true, text: raw, usage: input.usage === undefined ? { input: 50, output: 10 } : input.usage }; });
   const prepare = vi.fn(() => ({ ok: true, limits: input.limits ?? { requestBytes: 1000, outputTokens: 800 }, send }));
-  return { value: { profile, assertCurrent() { if (input.failed) throw Error("MEMORY_RUN_PROFILE_CHANGED"); }, prepare } as ShadowModel, prepare, send };
+  return { value: { profile, assertCurrent() { if (input.failed) throw Error("MEMORY_RUN_PROFILE_CHANGED"); }, prepare } as ExtractionModel, prepare, send };
 }
 function runner(f: ReturnType<typeof fixture>) {
   expect(typeof runnerModule.createNaturalExtractionRunner).toBe("function"); return runnerModule.createNaturalExtractionRunner({ policy: f.policy });

@@ -1,17 +1,15 @@
-// 记忆设置页编排：概览、我的记忆、自动保存、影子抽取。
+// 记忆设置页编排：概览、我的记忆、自动保存。
 import type { MemoryPanelState } from "../../../shared/memory-panel-contracts";
 import type { MemoryPanelApi } from "../shared/types";
 import { applyTranslations, t } from "../i18n";
 import { formatDateTime } from "../shared/format";
 import { createMemoryEntriesPanel } from "./entries-panel";
-import { createShadowPanel } from "./shadow-panel";
 import { createMemoryAutomationPanel } from "./automation-panel";
 import type { MemoryAutomationPanelApi } from "../../../shared/memory-automation-contracts";
 
 let entries: ReturnType<typeof createMemoryEntriesPanel> | null = null;
 let entriesRoot: HTMLElement | null = null;
 let translated = false;
-let shadow: ReturnType<typeof createShadowPanel> | null = null;
 let automation: ReturnType<typeof createMemoryAutomationPanel> | null = null;
 let automationRoot: HTMLElement | null = null;
 
@@ -53,11 +51,6 @@ function renderOverview(state: MemoryPanelState | null): void {
   }
 }
 
-/** 切到记忆页时只重新读影子卡片的数字：窗口可能开了很久，期间已有抽取发生或已跨天。 */
-export function refreshShadowPanel(): Promise<void> {
-  return shadow?.load() ?? Promise.resolve();
-}
-
 export async function loadMemoryPanel(): Promise<void> {
   const root = document.getElementById("memory-entries-body");
   const page = document.getElementById("memory-panel");
@@ -71,13 +64,12 @@ export async function loadMemoryPanel(): Promise<void> {
     const bridge = api();
     entries = createMemoryEntriesPanel(root, typeof bridge?.getState === "function" ? bridge : undefined, renderOverview);
   }
-  if (!shadow && document.getElementById("memory-shadow")) shadow = createShadowPanel(api);
   const consentRoot = document.getElementById("memory-automation");
   if (consentRoot && consentRoot !== automationRoot) {
     automationRoot = consentRoot;
     automation = createMemoryAutomationPanel(consentRoot, (window as Window & { memoryAutomation?: MemoryAutomationPanelApi }).memoryAutomation);
   }
-  await Promise.all([entries?.load(), shadow?.load(), automation?.load()]);
+  await Promise.all([entries?.load(), automation?.load()]);
 }
 
 export function initMemoryPanel(): void {}

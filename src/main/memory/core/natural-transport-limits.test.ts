@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createShadowModel } from "./shadow-model-call";
+import { createExtractionModel } from "./extraction-model-call";
 import type { ChatVendorAdapter } from "../../model/providers/types";
 
 const config = { provider: "synthetic", baseUrl: "https://synthetic.invalid", model: "fake", apiKey: "synthetic-only" };
@@ -8,7 +8,7 @@ function fixture(body = JSON.stringify({ max_tokens: 800, stream: false, message
   const request = { url: "https://synthetic.invalid", headers: { "content-type": "application/json" }, body }, fetchImpl = vi.fn(async () => new Response(response)), onUsage = vi.fn();
   const parse = vi.fn(() => ({ text: "{\"facts\":[]}", usage: { input: 10, output: 5 }, assistantMessage: { role: "assistant", content: "{\"facts\":[]}" } }));
   const adapter = { buildRequest: () => request, parseResponse: parse } as unknown as ChatVendorAdapter;
-  const model = createShadowModel({ profile: { id: "synthetic", revision: 1 }, config, adapter, assertCurrent() {}, fetchImpl: fetchImpl as unknown as typeof fetch, verifiedLimits: caps, onUsage });
+  const model = createExtractionModel({ profile: { id: "synthetic", revision: 1 }, config, adapter, assertCurrent() {}, fetchImpl: fetchImpl as unknown as typeof fetch, verifiedLimits: caps, onUsage });
   return { request, fetchImpl, parse, model, onUsage };
 }
 it("reports verified UTF8 request bytes and sends the frozen request even if the adapter object changes", async () => {
