@@ -81,6 +81,8 @@ export type SettingsApprovalApi = {
   resolvePopQuiz: (submission: PopQuizSubmission) => Promise<PopQuizResolveResponse>;
   onPopQuizRequest: (callback: (card: PopQuizCard) => void) => () => void;
   onPermissionApprovalSettled: (callback: (settlement: PermissionApprovalSettled) => void) => () => void;
+  rejectAndStopApproval?: (id: string, sessionId: string, runId: string, toolCallId: string) =>
+    Promise<import("../../../../../shared/permission-approval").RejectAndStopReceipt>;
   resolvePermissionApproval: (id: string, allowed: boolean) => Promise<{ ok: boolean }>;
   onPermissionApprovalRequest: (callback: (request: PermissionApprovalRequest) => void) => () => void;
 };

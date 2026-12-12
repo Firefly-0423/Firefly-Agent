@@ -550,6 +550,19 @@ export function registerAgUiIpc(
     }) : undefined;
     if (runOptions.controlledResponses && runOptions.transcriptSink) settlementPort = runOptions.transcriptSink;
     runOptions.signal = abortSource.signal;
+    const target = activeChatTargetRegistry.getActive();
+    if (target?.sessionId === conversationId && target.webContentsId === origin.id
+      && !runOptions.controlledResponses && !request.resumeFromRunId && executionMode === "work") {
+      runOptions.isDesktopApprovalCurrent = senderId => {
+        const current = activeChatTargetRegistry.getActive();
+        const window = resolveChatWindow();
+        return !abortSource.signal.aborted && !origin.isDestroyed()
+          && !!window && !window.isDestroyed() && window.webContents === origin
+          && (senderId === undefined || senderId === origin.id)
+          && current?.sessionId === conversationId && current.rendererTargetId === target.rendererTargetId
+          && runsByConversation.get(conversationId)?.runId === executionId;
+      };
+    }
     if (conversationMode !== "chat") {
       const notifyInsertionChanged = () => {
         for (const recipient of runRecipients()) {

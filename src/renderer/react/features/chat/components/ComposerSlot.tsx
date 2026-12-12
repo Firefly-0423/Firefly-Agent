@@ -8,7 +8,7 @@ import "./RunExperience.css";
 type ComposerSlotProps = {
   onQuizSkip?: (quizId: string) => Promise<{ ok: boolean; error?: string }>;
   onQuizSubmit?: (submission: PopQuizSubmission) => Promise<{ ok: boolean; error?: string; graded?: PopQuizGradedQuestion[] }>;
-  onPermissionDecision?: (interactionId: string, allowed: boolean) => void;
+  onPermissionDecision?: (interactionId: string, allowed: boolean | "reject-and-stop") => void;
   onIgnore?: (interactionId: string) => void;
   onAnswer?: (interactionId: string, answer: unknown) => void;
   interactionPending?: number;

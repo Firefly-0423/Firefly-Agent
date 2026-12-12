@@ -28,6 +28,7 @@ import { TaskSessionStore } from "../tasks/task-session-store";
 import { answerApproval, getPendingApproval } from "../../platform/permission/permission";
 import { createApprovalReview } from "../../platform/toast/approval-review";
 import { getConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
+import { getAgentRunStore } from "../loop/run-store";
 import { createTranscriptSink } from "../loop/transcript-sink";
 
 const execute = vi.fn(async () => "g2 saved");
@@ -64,6 +65,49 @@ afterEach(() => {
 });
 
 describe("approval requests carry the run id (ChatPage G2)", () => {
+  it("claims the pending desktop write once, stops before dispatch and pairs later calls", async () => {
+    const write = { ...tool, id: "write_file", effectKind: "mutation" as const };
+    const calls = [{ ...call, name: write.id, arguments: JSON.stringify({path:"SECRET", content:"SECRET"}) },
+      { ...call, id: "later" }];
+    host.llm.mockReset().mockResolvedValueOnce({ text: "", toolCalls: calls, finishReason: "tool_calls", raw: {},
+      assistantMessage: { role: "assistant", content: "", toolCalls: calls } });
+    toolRegistry.register(write);
+    const config = options("work", "desktop");
+    const transcript = getConversationTranscriptStore(host.root);
+    config.transcriptSink = createTranscriptSink({ store: transcript, conversationId: "g2-work", runId: "desktop" });
+    const controller = new AbortController();
+    const pending = lastValueFrom(new FireflyAgent({threadId:"g2-work"}).runWithEvents({
+      ...config, signal: controller.signal, tools: [write, tool],
+      isDesktopApprovalCurrent: (senderId?: number) => senderId === undefined || senderId === 17,
+    }).pipe(toArray())).catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(cards()[0]?.canRejectAndStop).toBe(true));
+      const resolve = host.handle.mock.calls.find(([channel]) => channel === IPC.PERMISSION_APPROVAL_RESOLVE)![1];
+      const frame = {};
+      const evt = { sender: { id: 17, mainFrame: frame }, senderFrame: frame };
+      const answer = { id: cards()[0].id, intent: "reject-and-stop", sessionId:"g2-work", runId:"desktop", toolCallId:call.id };
+      expect(resolve(evt, {...answer, sessionId:"other"})).toEqual({ok:false});
+      expect(resolve({...evt,senderFrame:{}},answer)).toEqual({ok:false});
+      expect(resolve(evt, answer)).toEqual({ok:true, summary:"write-file"});
+      expect(resolve(evt, answer)).toEqual({ok:false});
+      expect(answerApproval(answer.id, true)).toBe(false);
+      await pending;
+      expect(execute).not.toHaveBeenCalled();
+      expect(host.llm).toHaveBeenCalledTimes(1);
+      expect(cards()).toHaveLength(1);
+      const journal = getAgentRunStore(host.root).get("desktop");
+      expect(journal?.status).toBe("cancelled");
+      expect(journal?.toolCalls.map(item => item.status)).toEqual(["not_executed", "not_executed"]);
+      const {entries} = await transcript.read("g2-work");
+      expect(entries.filter(entry => entry.kind === "tool_result").map(entry => entry.payload.toolCallId))
+        .toEqual([call.id, "later"]);
+    } finally {
+      controller.abort();
+      toolRegistry.unregister(write.id);
+      await pending;
+    }
+  });
+
   it.each(["work", "code", "chat"] as const)("%s tool run sends exactly its run id to approval before executing", async mode => {
     const runId = `g2-run-${mode}`;
     const controller = new AbortController();

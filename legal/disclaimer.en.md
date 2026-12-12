@@ -24,10 +24,10 @@ Files, commands, browsers, plugins, Skills, MCP and delegated partners may read 
 | Desktop Work | May modify files, execute tasks, use external services and delegate to partners. Approval depends on permissions and persistent grants. Some operations may execute directly. |
 | Desktop Code | May run commands and change code. Check the workspace, commands and backups. Execution may cause irreversible changes. |
 | Channel Chat | Disabling tools provides chat only. QQ and official QQ bot group chats enforce this policy. |
-| Channel Work | Enabling tools for private chats currently selects Work with allow_all and direct execution. Remote users may read or write files and run commands. Desktop approval expectations do not apply to this path. |
+| Channel Work | With read-only tools enabled, eligible conversations can only count authorized images and documents attached to the current message. This path cannot read local files, execute commands, or request desktop approval. |
 | Channel Code | Current channel policy selects Chat / Work only. Switching the desktop to Code or binding context does not grant Code access to a channel. |
 
-These Channel Work boundaries reflect the implementation on the revision date and will be revised when the planned restrictions land. Limit remote tool access to trusted identities.
+Limit remote tool access to trusted identities.
 
 ## ⑤ Storage and external services
 

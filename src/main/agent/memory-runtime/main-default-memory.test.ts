@@ -63,7 +63,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { witho
   vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init); sentSignals.push(request.signal); sent.push(await request.clone().text()); return respond(request); });
   const historyCommands: any[] = [];
   const makeMemory = () => createMainDefaultMemory({ getChatWindow: () => ({ webContents: sender, isDestroyed: () => false }) as any,
-    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
+    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), lookupSessionTitles: ids => new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand: async (command: unknown) => f.repo.recallCommand(command), historyCommand: async (command: unknown) => { historyCommands.push(command); return f.repo.historyCommand(command); } },
       ...(options.batchJournal ? { batchSimulation: true as const, batchJournal: { async memoryBatchCommand<C extends MemoryBatchWorkerCommand>(command:C) {
@@ -295,6 +295,21 @@ it("retrieves across all time and sends no time notice when the question has no 
 it("does not guess when the question names two different time windows", async () => {
   const f = await fixture(), request = await twoDatedSessions(f, "昨天和上周 harbor current question");
   expect(request).toContain("harbor old plan"); expect(request).not.toContain("已按时间限定检索历史");
+});
+
+it("finds the authorized named history at position 32 with no transcript authority from its title", async () => {
+  const f=await fixture(); await f.user("session-a","Orion rendezvous marker aubergine"); await f.store.checkpoint("session-a");
+  await primeHistory(f);
+  const target=f.sessions.get("session-a"); f.sessions.delete("session-a");
+  for(let i=0;i<31;i++){const id="older-"+i;f.sessions.set(id,{id,mode:"chat",messages:[{id:"placeholder",role:"user",content:"not verified"}],title:"unrelated",modelProfileId:"luna"});}
+  f.sessions.set("session-a",{...target,title:"Orion"});
+  f.sessions.set("session-b",{id:"session-b",mode:"code",messages:[],modelProfileId:"luna"});f.select("session-b");
+  await f.user("session-b","Orion previous conversation");f.memory.authorizeRun(f.event,"session-b");
+  const run=await f.memory.openRun(f.input("session-b","run-ranked"));
+  try {await run.call(f.call()); expect(f.sent[0]).toContain("aubergine"); expect(f.sent[0]).not.toContain("not verified");
+    expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"partial"});
+    expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({selected:32,status:"insufficient"});
+  } finally {await run.close();}
 });
 
 it("keeps complete coverage and sends no incomplete-result notice when the history fits its budgets", async () => {

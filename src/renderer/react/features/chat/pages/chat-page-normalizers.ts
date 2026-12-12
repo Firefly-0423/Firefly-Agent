@@ -85,6 +85,8 @@ export function permissionInteraction(request: PermissionApprovalRequest): Compo
   const command = text(request.args.command);
   const cwd = text(request.args.cwd);
   return {
+    ...(request.canRejectAndStop === true && request.runId && request.toolCallId
+      ? { canRejectAndStop: true as const, runId: request.runId } : {}),
     kind: "permission", id: request.id, toolName: request.toolName || request.toolId,
     summary: describePermissionRequest(request), targetPath: path,
     ...(command ? { command } : {}),

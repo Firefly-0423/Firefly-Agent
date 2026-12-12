@@ -231,6 +231,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "openStickerManager",
     "pickUiFont",
     "previewTts",
+    "rejectAndStopApproval",
     "removeMcpServer",
     "rerankerSetMode",
     "rescanSkills",

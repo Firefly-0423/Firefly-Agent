@@ -40,6 +40,8 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  /** Supplied by desktop only; never serialized as part of a tool request. */
+  isDesktopApprovalCurrent?: (senderId?: number) => boolean;
   transcriptSink?: import("../loop/transcript-sink").TranscriptSink;
   pollRunAdjustments?: () => Promise<import("../loop/types").RunAdjustmentPoll> | undefined;
   onRunInsertionsCheckpointed?: () => void;
@@ -67,6 +69,8 @@ export type FireflyRunOptions = {
    * For runs nobody can answer from the desktop (plugin model.run), so they never wait on an approval.
    */
   approvals?: "prompt" | "refuse";
+  /** Never resolve unlisted remote tools from the desktop registry. */
+  channelToolsOnly?: true;
   /**
    * The plugin that started this run, for usage attribution, when the run is bound to a real session
    * (plugin model.run): counted as that plugin's call, not as a user message of the session's mode.

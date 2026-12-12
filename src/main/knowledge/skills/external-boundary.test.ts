@@ -56,7 +56,8 @@ const unchangedBoundaries = {
   // answerApproval is the single answering path the chat channel now uses too; no decision or settlement rule changed.
   // Plugin tool approval (2026-11-22, Spec §7.2 & §14 item 5): checkPermission evaluates policyForTool for plugin
   // multi-risk / shell-asks-in-read-only rules and forwards declaredBy/risks/approvalTarget onto the approval card.
-  "src/main/platform/permission/permission.ts": "3c0bdae45cffcc6359d1043a09a80823b6dbce25922fbb9d7d740a8968588a36",
+  // #225: owner-bound desktop write rejection stops only that run; no new grant, Skill authority or policy change.
+  "src/main/platform/permission/permission.ts": "39ee133f4e31de3961c977cfbfb44158e9cd9f883d13ba7ef8104d29da7813f8",
   "src/main/platform/permission/bootstrap.ts": "765b21f85aa5f048ebed87c0fb0cf53c7fa3059f34dc3451521d4a58fc523ce1",
 } as const;
 it.each(Object.entries(unchangedBoundaries))("no_execution_or_permission_expansion: %s exactly matches approved boundary preimage", (file, expected) => { expect(hash(file)).toBe(expected); });

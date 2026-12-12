@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { queryScopedHistory } from "./scoped-history-query";
 it('keeps proven recovered evidence while declaring partial source coverage',async()=>{
  const evidence={},result=await queryScopedHistory({actors:[{}],assertCurrent:()=>{},capture:async()=>({status:'captured',coverage:'partial',diagnostics:['MEMORY_HISTORY_ORIGIN_UNPROVEN']}),query:async()=>({evidence,status:'ok'})});
@@ -82,4 +82,50 @@ it.each([undefined,0])("no excerpt note and no excerpted count when excerpted is
 it("an excerpt note never hides an exhausted budget: both are reported",async()=>{
  const result=await queryScopedHistory({actors:[{}],assertCurrent:()=>{},capture:captured,query:async()=>({evidence:{},status:"excerpt-budget-exhausted",excerpted:1})});
  expect(result.coverage).toMatchObject({status:"insufficient",retrieval:"excerpt-budget-exhausted",excerpted:1});expect(result.notice).toContain("历史检索结果不完整");expect(result.notice).toContain("并非完整会话");
+});
+
+describe("bounded authorized history selection", () => {
+ const actors=Array.from({length:70},(_,n)=>({n}));
+ const normal=async()=>({status:"captured" as const,diagnostics:[]});
+ it("prioritizes an authorized matching title past #31 without increasing content captures",async()=>{
+  const capture=vi.fn(normal), query=vi.fn(async()=>({evidence:{},status:"ok" as const,hitCount:1}));
+  const result=await queryScopedHistory({actors,assertCurrent:()=>{},capture,query,selection:{text:"Where is the Orion plan?",titles:new Map([[actors[34],"Orion"]])}});
+  expect(query.mock.calls[0]).toEqual([expect.arrayContaining([actors[34]])]);expect(capture).toHaveBeenCalledTimes(31);
+  expect(result.coverage).toMatchObject({status:"insufficient",selected:70,covered:31});
+ });
+ it.each(["What did we discuss last time?", "上次我们讨论了什么？"])("searches one bounded reserve on a completed zero-hit query: %s",async text=>{
+  const capture=vi.fn(normal);
+  const query=vi.fn(async (page:object[])=>({evidence:page.includes(actors[31])?{match:1}:{},status:"ok" as const,hitCount:page.includes(actors[31])?1:0}));
+  const result=await queryScopedHistory({actors,assertCurrent:()=>{},capture,query,selection:{text,titles:new Map()}});
+  expect(query.mock.calls.map(([p])=>p.length)).toEqual([31,8]);expect(result.tokens).toEqual([{match:1}]);
+  expect(result.coverage).toMatchObject({status:"insufficient",covered:39,selected:70});
+ });
+ it.each(["forgotten","budget","normal","task-order","unmeasured","already-found"])("does not widen reads after %s",async mode=>{
+  const capture=vi.fn(async(actor:object)=>mode==="forgotten"&&actor===actors[0]?{status:"coverage-insufficient" as const,diagnostics:["MEMORY_HISTORY_DISABLED_BY_FORGET"]}:normal());
+  const query=vi.fn(async()=>({evidence:{},status:mode==="budget"?"index-budget-exhausted" as const:"ok" as const,...(mode==="unmeasured"?{}:{hitCount:mode==="already-found"?1:0})}));
+  await queryScopedHistory({actors,assertCurrent:()=>{},capture,query,selection:{text:mode==="normal"?"Hello":mode==="task-order"?"提交之前请检查标题。":"What did we discuss last time?",titles:new Map()}});
+  expect(capture).toHaveBeenCalledTimes(31);expect(query).toHaveBeenCalledTimes(1);
+ });
+ it.each(["上次的菜很好吃。","不要搜索上次讨论了什么。","I liked it last time.","Do not look up the previous conversation."])("does not expand on a casual or negative reference: %s", async text => {
+  const capture=vi.fn(normal), query=vi.fn(async()=>({evidence:{},status:"ok" as const,hitCount:0}));
+  await queryScopedHistory({actors,assertCurrent:()=>{},capture,query,selection:{text,titles:new Map()}});
+  expect(capture).toHaveBeenCalledTimes(31);expect(query).toHaveBeenCalledTimes(1);
+ });
+ it("does not use a reserve when even one captured source is partial",async()=>{
+  const capture=vi.fn(async(actor:object)=>({...await normal(),coverage:actor===actors[0]?"partial" as const:"complete" as const}));
+  const query=vi.fn(async()=>({evidence:{},status:"ok" as const,hitCount:0}));
+  const result=await queryScopedHistory({actors,assertCurrent:()=>{},capture,query,selection:{text:"上次聊了什么？",titles:new Map()}});
+  expect(result.coverage.status).toBe("insufficient");expect(capture).toHaveBeenCalledTimes(31);expect(query).toHaveBeenCalledTimes(1);
+ });
+ it("a removed source in the reserve fails closed instead of yielding stale evidence",async()=>{
+  const capture=vi.fn(async(actor:object)=>{if(actor===actors[31])throw Error("MEMORY_HISTORY_STALE");return normal()});
+  const query=vi.fn(async()=>({evidence:{},status:"ok" as const,hitCount:0}));
+  await expect(queryScopedHistory({actors,assertCurrent:()=>{},capture,query,selection:{text:"What did we discuss last time?",titles:new Map()}})).rejects.toThrow("MEMORY_HISTORY_STALE");
+  expect(query).toHaveBeenCalledTimes(1);
+ });
+ it("foreign titles cannot add a candidate or create evidence",async()=>{
+  const foreign={},capture=vi.fn(async()=>({status:"coverage-insufficient" as const,diagnostics:["MEMORY_HISTORY_DISABLED_BY_FORGET"]}));
+  const query=vi.fn();const result=await queryScopedHistory({actors,assertCurrent:()=>{},capture,query,selection:{text:"Orion last time",titles:new Map([[foreign,"Orion"],[actors[31],"Orion"]])}});
+  expect(capture.mock.calls).not.toContainEqual([foreign]);expect(query).not.toHaveBeenCalled();expect(result.tokens).toEqual([]);
+ });
 });

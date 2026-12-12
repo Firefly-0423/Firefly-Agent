@@ -195,6 +195,8 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.setPermissionLevel", op: "invoke", channel: IPC.PERMISSION_SET_LEVEL, callArgs: ["strict"], expectedArgs: ["strict"] },
   { path: "settings.setPlanMode", op: "invoke", channel: IPC.PLAN_SET_MODE, callArgs: [{ conversationId: "c-1", target: "on", workspaceRoot: "/repo" }], expectedArgs: [{ conversationId: "c-1", target: "on", workspaceRoot: "/repo" }] },
   { path: "settings.getPlanState", op: "invoke", channel: IPC.PLAN_GET_STATE, callArgs: ["c-1"], expectedArgs: [{ conversationId: "c-1" }] },
+  { path: "settings.rejectAndStopApproval", op: "invoke", channel: IPC.PERMISSION_APPROVAL_RESOLVE, callArgs: ["a","s","r","c"],
+    expectedArgs: [{intent:"reject-and-stop", id:"a", sessionId:"s", runId:"r", toolCallId:"c"}] },
   { path: "settings.resolvePermissionApproval", op: "invoke", channel: IPC.PERMISSION_APPROVAL_RESOLVE, callArgs: ["req-1", true], expectedArgs: [{ id: "req-1", allowed: true }] },
   { path: "settings.resolvePopQuiz", op: "invoke", channel: IPC.POP_QUIZ_RESOLVE, callArgs: [{ quizId: "qz-1", answers: ["a"] }], expectedArgs: [{ quizId: "qz-1", answers: ["a"] }] },
   { path: "settings.skipPopQuiz", op: "invoke", channel: IPC.POP_QUIZ_SKIP, callArgs: ["qz-1"], expectedArgs: [{ quizId: "qz-1" }] },
@@ -377,10 +379,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(237);
+    expect(mapped).toHaveLength(238);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(281);
+    expect(allExposedFunctions).toHaveLength(282);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

@@ -34,6 +34,13 @@ const click = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("clic
 const button = (name: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((el) => el.textContent === name || el.getAttribute("aria-label") === name)!;
 
 describe("approval takes the composer's place", () => {
+  it("offers a separate stop choice only for eligible cards", () => {
+    show(permission);
+    expect(button("拒绝并查看摘要")).toBeUndefined();
+    show({...permission, canRejectAndStop:true});
+    click(button("拒绝并查看摘要"));
+    expect(decide).toHaveBeenCalledExactlyOnceWith("p1", "reject-and-stop");
+  });
   it("makes the composer inert while the card is open, and restores it when the card is answered", () => {
     show();
     expect(composer().hasAttribute("inert")).toBe(false);
