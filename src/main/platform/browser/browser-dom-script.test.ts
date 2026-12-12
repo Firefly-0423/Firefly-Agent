@@ -115,3 +115,16 @@ it.each(['post','action','hidden','override','sensitive'])("revalidates observed
   expect(f.run({kind:'click',snapshotId:'one',url:snapshot.url,ref:submit.ref,hosts:['example.com']})).toEqual({ok:false});
   expect(submitted).toBe(false); f.dom.window.close();
 });
+
+it.each(["Send", "Delete", "Confirm transfer", "\u53d1\u9001", "\u786e\u8ba4\u8f6c\u8d26"])("rechecks visible high-risk labels despite a benign aria-label: %s", label => {
+  const f = page();
+  try {
+    const button = f.dom.window.document.querySelector("#count")!;
+    button.setAttribute("aria-label", "Count");
+    const snapshot = f.run({ kind: "observe", snapshotId: "one", url: "https://example.com/" });
+    const { ref } = snapshot.elements.find((e: {name:string}) => e.name === "Count");
+    button.textContent = label;
+    expect(f.run({ kind: "click", snapshotId: "one", ref, url: snapshot.url })).toEqual({ok:false});
+    expect(f.clicks()).toBe(0);
+  } finally { f.dom.window.close(); }
+});

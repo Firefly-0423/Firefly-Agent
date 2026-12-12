@@ -134,3 +134,6 @@
 .ff-run-files-entry > .ff-run-file__stats { margin-left: auto; }
 .ff-run-files-entry__chevron { flex: none; color: var(--ff-text-muted); }
 .ff-run-files__empty { margin: 0; color: var(--ff-text-muted); font-size: var(--ff-fs-ui); }
+
+.ff-desktop-trace { list-style-type: disc; margin: 4px 10px 8px 30px; padding-inline-start: 18px; color: var(--ff-text-muted); font-size: var(--ff-fs-caption); line-height: 1.6; }
+.ff-desktop-trace li::marker { color: var(--ff-del-fg, #cf222e); }

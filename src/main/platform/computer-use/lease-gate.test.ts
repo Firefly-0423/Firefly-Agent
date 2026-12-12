@@ -524,3 +524,50 @@ function setupForgedPermitCase() {
   const request: DispatchGateRequest = { conversationId: "conv-1", runId: "run-1", source: "work", windowsSessionId: 1, currentWindow: TARGET_WINDOW, snapshotId: "snap-1", actionKind: "click", permit: { id: "", generation: 0 } };
   return { gate, request };
 }
+
+
+describe("window-bound direct-control grant", () => {
+  it("reuses an approved window but requires new approval after a window or mode change", () => {
+    const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true });
+    const grant = gate.recordUserApprovalGrant({
+      conversationId: "conv", runId: "run", source: "work",
+      approvedByUser: true, grantOrigin: "user-prompt", approvedWindow: TARGET_WINDOW,
+    });
+    expect(grant.ok).toBe(true);
+    const scoped = {
+      conversationId: "conv", runId: "run", source: "work" as const,
+      windowsSessionId: 1, target: TARGET_WINDOW,
+    };
+    expect(gate.acquireLease(scoped).ok).toBe(true);
+    gate.releaseLease();
+    expect(gate.acquireLease(scoped).ok).toBe(true);
+    gate.releaseLease();
+    expect(gate.acquireLease({ ...scoped, target: { ...TARGET_WINDOW, hwnd: "0xFFF" } }))
+      .toEqual({ ok: false, reason: "approval-mismatch" });
+    expect(gate.acquireLease({ ...scoped, target: { ...TARGET_WINDOW, processStartTime: 42 } }))
+      .toEqual({ ok: false, reason: "approval-mismatch" });
+    expect(gate.acquireLease({ ...scoped, runId: "next" }))
+      .toEqual({ ok: false, reason: "approval-mismatch" });
+    expect(gate.acquireLease({ ...scoped, source: "code" }))
+      .toEqual({ ok: false, reason: "approval-mismatch" });
+  });
+});
+
+it("rechecks the live owner, input preconditions and scoped expiration before actual input", () => {
+  let time = 10;
+  let healthy = true;
+  const gate = new ComputerUseLeaseGate({ enabled: true, inputEnabled: true, now: () => time, inputPreconditions: () => healthy });
+  const run = { conversationId: "c", runId: "r", source: "work" as const };
+  const result = gate.recordUserApprovalGrant({ ...run, approvedByUser: true, approvedWindow: TARGET_WINDOW, ttlMs: 10 });
+  if (!result.ok) throw new Error(result.reason);
+  const id = result.grant.grantId;
+  expect(gate.acquireLease({ ...run, target: TARGET_WINDOW, windowsSessionId: 1 }).ok).toBe(true);
+  expect(gate.canDeliverScopedInput("c", "r", id)).toBe(true);
+  expect(gate.canDeliverScopedInput("c", "other", id)).toBe(false);
+  expect(gate.canDeliverScopedInput("c", "r", "unknown")).toBe(false);
+  healthy = false;
+  expect(gate.canDeliverScopedInput("c", "r", id)).toBe(false);
+  healthy = true;
+  time = 20;
+  expect(gate.canDeliverScopedInput("c", "r", id)).toBe(false);
+});

@@ -1,6 +1,6 @@
 import type { ToolExecutionRecord } from "../../../../../shared/chat-types";
 
-type SummaryKind = "listed" | "read" | "changed" | "command" | "completed" | "running" | "error";
+type SummaryKind = "desktopDelivered" | "desktopUnavailable" | "listed" | "read" | "changed" | "command" | "completed" | "running" | "error";
 type Summary = { key: `workspace.resultSummary.${SummaryKind}`; count?: number };
 const SUMMARIZED_TOOLS = new Set(["list_dir", "read_file", "write_file", "str_replace", "apply_patch", "run_shell", "run_command"]);
 
@@ -8,6 +8,10 @@ const SUMMARIZED_TOOLS = new Set(["list_dir", "read_file", "write_file", "str_re
 export function toolResultSummary(tool: Pick<ToolExecutionRecord, "name" | "result" | "status">): Summary {
   const summary = (kind: SummaryKind, count?: number): Summary => ({ key: `workspace.resultSummary.${kind}`, ...(count === undefined ? {} : { count }) });
   if (tool.status !== "success") return summary(tool.status);
+  if (tool.name === "computer_use_direct") {
+    const trace = desktopTrace(tool);
+    return trace ? summary("desktopDelivered", trace.length) : summary("desktopUnavailable");
+  }
   if (!SUMMARIZED_TOOLS.has(tool.name)) return summary("completed");
   let data: Record<string, unknown> = {};
   try {
@@ -42,7 +46,7 @@ export function toolResultSummary(tool: Pick<ToolExecutionRecord, "name" | "resu
 
 /** Extracts a short, human-readable detail (e.g. path or entry names) without dumping raw JSON. */
 export function toolResultDetail(tool: Pick<ToolExecutionRecord, "name" | "result" | "status">): string | undefined {
-  if (!tool.result) return undefined;
+  if (!tool.result || tool.name === "computer_use_direct") return undefined;
   let data: Record<string, unknown> | null = null;
   try {
     const parsed: unknown = JSON.parse(tool.result);
@@ -73,4 +77,29 @@ export function toolResultDetail(tool: Pick<ToolExecutionRecord, "name" | "resul
     return `exit ${data.exitCode}`;
   }
   return undefined;
+}
+
+type TraceStep = { step: number; elapsedMs: number };
+
+/** Built-in result only. Never expose coordinates, input text, screenshots or unrecognized fields. */
+export function desktopTrace(tool: Pick<ToolExecutionRecord, "name" | "result" | "status">): readonly TraceStep[] | undefined {
+  if (tool.name !== "computer_use_direct" || tool.status !== "success" || !tool.result || tool.result.length > 4096) return;
+  let data: unknown;
+  try { data = JSON.parse(tool.result); } catch { return; }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return;
+  const { state, collapsed, total, steps } = data as Record<string, unknown>;
+  if (state !== "delivered" || collapsed !== true || !Array.isArray(steps) || steps.length < 1
+    || steps.length > 9 || total !== steps.length) return;
+  const trace: TraceStep[] = [];
+  let elapsed = 0;
+  for (const raw of steps) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    const step = trace.length + 1;
+    const item = raw as Record<string, unknown>;
+    if (item.step !== step || item.route !== "native-uia" || item.state !== "delivered" || typeof item.elapsedMs !== "number"
+      || !Number.isSafeInteger(item.elapsedMs) || item.elapsedMs < elapsed || item.elapsedMs > 30000) return;
+    elapsed = item.elapsedMs;
+    trace.push({ step, elapsedMs: elapsed });
+  }
+  return trace;
 }

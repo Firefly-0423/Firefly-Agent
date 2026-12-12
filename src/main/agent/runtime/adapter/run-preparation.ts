@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { COMPUTER_USE_DIRECT_ID } from "../../tools/computer-use-direct-tool";
+import { hasDesktopDirectControlCapability } from "./desktop-direct-control-authority";
 import type { ConversationMode } from "../../../../shared/chat-types";
 import type { FireflyRunOptions } from "../firefly-agent";
 import type { PromptLayers } from "../../../model/prompt/prompt-layers";
@@ -76,9 +78,14 @@ export async function prepareAgentLoopRun(
   const { planState: plannedState, planContextBlock: approvedContext } = await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId });
   logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
   const vendor: VendorConfig = vendorConfigFromSettings(config.settings);
-  const available = config.workspaceAutoPermit
+  const mode = config.conversationMode;
+  const desktopControl = !config.workspaceAutoPermit && !config.channelToolsOnly && !config.resumeFromRunId
+    && (mode === "work" || mode === "code")
+    && hasDesktopDirectControlCapability(config.desktopDirectControlCapability, { conversationId, runId: executionId, mode });
+  const available = (config.workspaceAutoPermit
     ? [...config.workspaceAutoPermit.tools]
-    : [...(config.capabilities?.tools ?? config.tools ?? toolRegistry.getEnabledTools())];
+    : [...(config.capabilities?.tools ?? config.tools ?? toolRegistry.getEnabledTools())])
+    .filter(definition => definition.id !== COMPUTER_USE_DIRECT_ID || desktopControl);
   const store = getAgentRunStore(app.getPath("userData"));
   let restoration: ReturnType<typeof prepareAgentRunRecovery> | undefined;
   if (config.resumeFromRunId) {

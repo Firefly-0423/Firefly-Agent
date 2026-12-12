@@ -4,6 +4,10 @@
 //! reporting ONLY input or state changes landing on the lease's target window.
 //! Uses direct `user32` / `kernel32` FFI so `native/Cargo.toml` stays unchanged.
 
+
+#[cfg(windows)]
+#[path = "../calculator_frame.rs"]
+mod calculator_frame;
 use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -424,8 +428,346 @@ mod win_hook {
     }
 }
 
+fn identity_query(args: &[String]) -> bool {
+    matches!(args, [arg] if arg == "--foreground-identity")
+}
+
+fn window_evidence_query(args: &[String]) -> bool {
+    matches!(args, [arg] if arg == "--foreground-window-evidence")
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EditorThread {
+    active: isize,
+    focus: isize,
+    host: isize,
+    unobstructed: bool,
+}
+
+#[cfg(any(windows, test))]
+fn pinned_notepad(family: Option<&str>, image: &str) -> bool {
+    family == Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe")
+        && image.to_ascii_lowercase().ends_with(
+            r"\windowsapps\microsoft.windowsnotepad_11.2609.11.0_x64__8wekyb3d8bbwe\notepad\notepad.exe",
+        )
+}
+
+// Window-manager evidence is a necessary preflight, not proof of a non-sensitive surface.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WindowEvidence {
+    active: isize,
+    focus: isize,
+    focus_root: isize,
+    focus_pid: u32,
+    focus_tid: u32,
+    editor_thread: Option<EditorThread>,
+    capture: isize,
+    owner: Option<isize>,
+    menu_owner: isize,
+    move_size: isize,
+    flags: u32,
+    visible: bool,
+    enabled: bool,
+    minimized: bool,
+}
+
+#[cfg(any(windows, test))]
+fn stable_window_evidence(
+    (hwnd, pid, tid): (isize, u32, u32),
+    before: &WindowEvidence,
+    after: &WindowEvidence,
+) -> bool {
+    const GUI_CARETBLINKING: u32 = 1;
+    hwnd > 0 && pid > 0 && tid > 0 && before == after && after.active == hwnd && after.focus > 0
+        && after.focus_root == hwnd && after.focus_pid == pid && after.focus_tid != 0
+        && match after.editor_thread {
+            None => after.focus_tid == tid,
+            Some(editor) => after.focus_tid != tid && editor.unobstructed
+                && editor.active == hwnd && editor.focus == after.focus && editor.host > 0,
+        }
+        && after.capture == 0 && after.owner == Some(0)
+        && after.menu_owner == 0 && after.move_size == 0 && after.flags & !GUI_CARETBLINKING == 0
+        && after.visible && after.enabled && !after.minimized
+}
+
+#[cfg(any(windows, test))]
+fn stable_owner(
+    before: (isize, u32, u32),
+    after: (isize, u32, u32),
+    session: u32,
+    own_session: u32,
+) -> bool {
+    before == after && session != 0 && session == own_session
+}
+
+// One fixed, read-only query. No hooks, window text, focus changes or caller-selected target.
+#[cfg(windows)]
+mod foreground {
+    use std::ffi::c_void;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    type Handle = *mut c_void;
+    const APPMODEL_ERROR_NO_PACKAGE: i32 = 15700;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x100000;
+    const WAIT_TIMEOUT: u32 = 258;
+    const GA_ROOT: u32 = 2;
+    const GW_OWNER: u32 = 4;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct GuiThreadInfo {
+        size: u32,
+        flags: u32,
+        active: isize,
+        focus: isize,
+        capture: isize,
+        menu_owner: isize,
+        move_size: isize,
+        caret: isize,
+        caret_rect: [i32; 4],
+    }
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetGUIThreadInfo(tid: u32, info: *mut GuiThreadInfo) -> i32;
+        fn GetClassNameW(hwnd: isize, buf: *mut u16, limit: i32) -> i32;
+        fn GetAncestor(hwnd: isize, flags: u32) -> isize;
+        fn GetWindow(hwnd: isize, command: u32) -> isize;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn IsWindowEnabled(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn WaitForSingleObject(handle: Handle, millis: u32) -> u32;
+        fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+        fn GetProcessTimes(
+            process: Handle,
+            created: *mut FileTime,
+            exited: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn GetPackageFamilyName(process: Handle, size: *mut u32, name: *mut u16) -> i32;
+        fn GetSystemWindowsDirectoryW(buf: *mut u16, size: u32) -> u32;
+        fn SetLastError(code: u32);
+        fn GetLastError() -> u32;
+        fn QueryFullProcessImageNameW(process: Handle, flags: u32, buf: *mut u16, size: *mut u32) -> i32;
+    }
+
+    fn owner() -> Option<(isize, u32, u32)> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        (hwnd > 0 && pid != 0 && tid != 0).then_some((hwnd, pid, tid))
+    }
+
+    fn session(pid: u32) -> Option<u32> {
+        let mut id = 0;
+        (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0).then_some(id)
+    }
+
+    fn wide(buf: &[u16], size: u32) -> Option<String> {
+        let units = buf.get(..size as usize)?;
+        if units.is_empty() || units.contains(&0) {
+            return None;
+        }
+        String::from_utf16(units).ok()
+    }
+
+    fn class(hwnd: isize) -> Option<String> {
+        let mut name = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+        if !(1..63).contains(&n) { return None; }
+        wide(&name, n as u32)
+    }
+
+    // Some packaged Notepad builds run the editor on a second GUI thread.
+    // Require matching independent input-queue state, never just PID equality.
+    fn editor_thread(hwnd: isize, focus: isize, pid: u32, tid: u32) -> Option<super::EditorThread> {
+        let host = unsafe { GetAncestor(focus, 1) }; // GA_PARENT
+        let mut actual_pid = 0;
+        if host <= 0 || class(hwnd)? != "Notepad" || class(focus)? != "RichEditD2DPT"
+            || class(host)? != "NotepadTextBox"
+            || unsafe { GetWindowThreadProcessId(host, &mut actual_pid) } != tid
+            || actual_pid != pid || unsafe { GetAncestor(host, GA_ROOT) } != hwnd
+            || unsafe { IsWindowEnabled(focus) == 0 || IsWindowVisible(focus) == 0 }
+        {
+            return None;
+        }
+        let mut other = GuiThreadInfo {
+            size: std::mem::size_of::<GuiThreadInfo>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetGUIThreadInfo(tid, &mut other) } == 0 { return None; }
+        Some(super::EditorThread {
+            active: other.active, focus: other.focus, host,
+            unobstructed: other.flags & !1 == 0 && other.capture == 0
+                && other.menu_owner == 0 && other.move_size == 0,
+        })
+    }
+
+    fn window_state(hwnd: isize, tid: u32, notepad: bool) -> Option<super::WindowEvidence> {
+        let mut info = GuiThreadInfo {
+            size: std::mem::size_of::<GuiThreadInfo>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetGUIThreadInfo(tid, &mut info) } == 0 || info.focus <= 0 {
+            return None;
+        }
+        let mut focus_pid = 0;
+        let focus_tid = unsafe { GetWindowThreadProcessId(info.focus, &mut focus_pid) };
+        if focus_tid == 0 || focus_pid == 0 {
+            return None;
+        }
+        let owner = unsafe {
+            SetLastError(0);
+            let owned_by = GetWindow(hwnd, GW_OWNER);
+            (owned_by != 0 || GetLastError() == 0).then_some(owned_by)
+        };
+        // Only window-manager state. Do not inspect text, UI values, or pixels.
+        Some(super::WindowEvidence {
+            active: info.active,
+            focus: info.focus,
+            focus_root: unsafe { GetAncestor(info.focus, GA_ROOT) },
+            focus_pid,
+            focus_tid,
+            editor_thread: if focus_tid == tid {
+                None
+            } else if notepad {
+                Some(editor_thread(hwnd, info.focus, focus_pid, focus_tid)?)
+            } else {
+                return None;
+            },
+            capture: info.capture,
+            owner,
+            menu_owner: info.menu_owner,
+            move_size: info.move_size,
+            flags: info.flags,
+            visible: unsafe { IsWindowVisible(hwnd) } != 0,
+            enabled: unsafe { IsWindowEnabled(hwnd) } != 0,
+            minimized: unsafe { IsIconic(hwnd) } != 0,
+        })
+    }
+
+    pub fn read(require_window_evidence: bool) -> Option<serde_json::Value> {
+        let initial @ (hwnd, pid, tid) = owner()?;
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
+        let process = unsafe { OpenProcess(access, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        // SAFETY: OpenProcess returned a new owned handle. Pin that exact process
+        // across every query and check it has not exited after checking the window.
+        let _pin = unsafe { OwnedHandle::from_raw_handle(process) };
+        let target_session = session(pid)?;
+        let own_session = session(std::process::id())?;
+        if !super::stable_owner(initial, owner()?, target_session, own_session) {
+            return None;
+        }
+        let mut buf = vec![0u16; 32768];
+        let mut size = buf.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size) } == 0 {
+            return None;
+        }
+        let image = wide(&buf, size)?;
+        let size = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+        if size as usize >= buf.len() {
+            return None;
+        }
+        let root = wide(&buf, size)?;
+        let mut package = [0u16; 256];
+        let mut len = package.len() as u32;
+        let family = match unsafe { GetPackageFamilyName(process, &mut len, package.as_mut_ptr()) } {
+            0 => {
+                let n = len.checked_sub(1)?;
+                if *package.get(n as usize)? != 0 {
+                    return None;
+                }
+                Some(wide(&package, n)?)
+            }
+            APPMODEL_ERROR_NO_PACKAGE => None,
+            _ => return None,
+        };
+        // The system host is never itself an approved application.
+        let frame = if image.eq_ignore_ascii_case(&format!("{root}\\System32\\ApplicationFrameHost.exe")) {
+            let frame = super::calculator_frame::read(hwnd)?;
+            if family.is_some() || frame.host.pid != pid || frame.host.windows_session_id != target_session { return None; }
+            Some(frame)
+        } else { None };
+        let notepad = super::pinned_notepad(family.as_deref(), &image);
+        let before = if require_window_evidence && frame.is_none() {
+            let state = window_state(hwnd, tid, notepad)?;
+            if !super::stable_window_evidence(initial, &state, &state) {
+                return None;
+            }
+            Some(state)
+        } else {
+            None
+        };
+        let [mut created, mut exited, mut kernel, mut user] = [FileTime::default(); 4];
+        if unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        // Unix microseconds: avoid truncating a 64-bit FILETIME in JS.
+        let ticks = (u64::from(created.high) << 32) | u64::from(created.low);
+        let start = ticks.checked_sub(116_444_736_000_000_000)? / 10;
+        if let Some(before) = before {
+            if !super::stable_window_evidence(initial, &before, &window_state(hwnd, tid, notepad)?) {
+                return None;
+            }
+        }
+        if !super::stable_owner(initial, owner()?, target_session, own_session)
+            || unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT
+        {
+            return None;
+        }
+        let mut evidence = serde_json::json!({
+            "hwnd": hwnd.to_string(), "pid": pid, "windowsSessionId": target_session,
+            "processStartTime": start, "executablePath": image, "windowsDirectory": root,
+            "packageFamilyName": family,
+        });
+        if require_window_evidence {
+            evidence["windowEvidence"] = serde_json::json!("window-state-only-v1");
+        }
+        if let Some(frame) = frame {
+            if frame.host.process_start_time != start || super::calculator_frame::read(hwnd)? != frame {
+                return None;
+            }
+            evidence["calculatorChild"] = serde_json::json!(frame.child);
+            evidence["calculatorImage"] = serde_json::json!(frame.image);
+        }
+        Some(evidence)
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if identity_query(&args) || window_evidence_query(&args) {
+        #[cfg(windows)]
+        if let Some(identity) = foreground::read(window_evidence_query(&args)) {
+            emit_json_line(&identity.to_string());
+            return ExitCode::SUCCESS;
+        }
+        return ExitCode::FAILURE;
+    }
+    if args.iter().any(|arg| arg == "--foreground-identity" || arg == "--foreground-window-evidence") {
+        return ExitCode::from(2);
+    }
     let Some(cfg) = parse_args(&args) else {
         eprintln!("usage: firefly-cua-takeover --hwnd <hex-or-dec> [--driver-tag <hex-or-dec>]");
         return ExitCode::from(2);
@@ -456,6 +798,86 @@ mod tests {
         EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZESTART, WM_LBUTTONDOWN, WM_MOUSEMOVE,
         WM_MOUSEWHEEL,
     };
+
+    #[test]
+    fn surface_query_is_exclusive_and_not_identity_or_hook_mode() {
+        assert!(super::window_evidence_query(&["--foreground-window-evidence".into()]));
+        assert!(!super::window_evidence_query(&[]));
+        assert!(!super::window_evidence_query(&["--foreground-window-evidence".into(), "--hwnd".into(), "2".into()]));
+        assert!(!super::window_evidence_query(&["--foreground-identity".into()]));
+    }
+
+    #[test]
+    fn stable_window_evidence_requires_explicit_unobstructed_window_state() {
+        let baseline = super::WindowEvidence {
+            active: 7, focus: 8, focus_root: 7, focus_pid: 42, focus_tid: 55, editor_thread: None, capture: 0,
+            owner: Some(0), menu_owner: 0, move_size: 0, flags: 1, visible: true, enabled: true, minimized: false,
+        };
+        assert!(super::stable_window_evidence((7, 42, 55), &baseline, &baseline));
+        let variations = [
+            super::WindowEvidence { focus: 0, ..baseline },
+            super::WindowEvidence { focus_root: 9, ..baseline },
+            super::WindowEvidence { active: 9, ..baseline },
+            super::WindowEvidence { capture: 9, ..baseline },
+            super::WindowEvidence { owner: Some(9), ..baseline },
+            super::WindowEvidence { owner: None, ..baseline },
+            super::WindowEvidence { focus_pid: 43, ..baseline },
+            super::WindowEvidence { focus_tid: 56, ..baseline },
+            super::WindowEvidence { menu_owner: 9, ..baseline },
+            super::WindowEvidence { move_size: 9, ..baseline },
+            super::WindowEvidence { flags: 2, ..baseline },
+            super::WindowEvidence { flags: 0x400, ..baseline },
+            super::WindowEvidence { minimized: true, ..baseline },
+            super::WindowEvidence { visible: false, ..baseline },
+            super::WindowEvidence { enabled: false, ..baseline },
+        ];
+        for changed in variations {
+            assert!(!super::stable_window_evidence((7, 42, 55), &changed, &changed));
+            assert!(!super::stable_window_evidence((7, 42, 55), &baseline, &changed));
+        }
+        let peer = super::EditorThread { active: 7, focus: 8, host: 10, unobstructed: true };
+        let split = super::WindowEvidence { focus_tid: 56, editor_thread: Some(peer), ..baseline };
+        assert!(super::stable_window_evidence((7, 42, 55), &split, &split));
+        for changed in [
+            super::WindowEvidence { focus_pid: 43, ..split },
+            super::WindowEvidence { focus_tid: 0, ..split },
+            super::WindowEvidence { focus_root: 9, ..split },
+            super::WindowEvidence { editor_thread: None, ..split },
+            super::WindowEvidence { editor_thread: Some(super::EditorThread { focus: 9, ..peer }), ..split },
+            super::WindowEvidence { editor_thread: Some(super::EditorThread { active: 9, ..peer }), ..split },
+            super::WindowEvidence { editor_thread: Some(super::EditorThread { unobstructed: false, ..peer }), ..split },
+        ] {
+            assert!(!super::stable_window_evidence((7, 42, 55), &changed, &changed));
+        }
+        let exe = r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe";
+        let family = Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe");
+        assert!(super::pinned_notepad(family, exe));
+        assert!(!super::pinned_notepad(None, exe));
+        assert!(!super::pinned_notepad(family, &exe.replace("11.2609", "11.2610")));
+        assert!(!super::pinned_notepad(family, r"C:\Notepad.exe"));
+        let another_valid_focus = super::WindowEvidence { focus: 9, ..baseline };
+        assert!(super::stable_window_evidence((7, 42, 55), &another_valid_focus, &another_valid_focus));
+        assert!(!super::stable_window_evidence((7, 42, 55), &baseline, &another_valid_focus));
+        assert!(!super::stable_window_evidence((0, 42, 55), &baseline, &baseline));
+    }
+
+    #[test]
+    fn foreground_query_is_exclusive() {
+        assert!(super::identity_query(&["--foreground-identity".into()]));
+        assert!(!super::identity_query(&["--foreground-identity".into(), "--hwnd".into(), "2".into()]));
+        assert!(!super::identity_query(&[]));
+    }
+
+    #[test]
+    fn ownership_must_remain_stable_and_interactive() {
+        let owner = (123, 42, 55);
+        assert!(super::stable_owner(owner, owner, 1, 1));
+        assert!(!super::stable_owner(owner, owner, 0, 0));
+        assert!(!super::stable_owner(owner, owner, 1, 2));
+        assert!(!super::stable_owner(owner, (123, 42, 56), 1, 1));
+        assert!(!super::stable_owner(owner, (124, 42, 55), 1, 1));
+        assert!(!super::stable_owner(owner, (123, 43, 55), 1, 1));
+    }
 
     const TARGET: isize = 0x1234;
     const OTHER: isize = 0x5678;

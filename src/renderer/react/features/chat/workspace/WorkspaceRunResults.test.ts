@@ -275,3 +275,32 @@ it("lists the run's steps before the changed-files entry that sums them up", () 
   const entry = host.querySelector("[data-open-changes]")!;
   expect(steps.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+it("folds the desktop trace and never mounts raw desktop content", () => {
+  const tool = { id: "cua", name: "computer_use_direct", status: "success" as const, result: JSON.stringify({
+    state: "delivered", collapsed: true, total: 2, screenshot: "private-screen",
+    steps: [1, 2].map(step => ({ step, state: "delivered", route: "native-uia", elapsedMs: step * 10, x: 500, text: "private-input" })),
+  }) };
+  act(() => root.render(React.createElement(WorkspaceRunResults, {
+    output: { ...output, files: [], tools: [tool] }, onOpenFile: vi.fn(), onOpenDiff: vi.fn(),
+  })));
+  const button = host.querySelector<HTMLButtonElement>('.ff-run-row__head')!;
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  expect(button.textContent).toContain("workspace.resultSummary.desktopDelivered");
+  expect(button.textContent).toContain("workspace.desktopTrace.deliveryStatus");
+  expect(button.textContent).not.toContain("workspace.toolStatus.success");
+  act(() => button.click());
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelectorAll('[data-desktop-step]')).toHaveLength(2);
+  expect(host.querySelector('.ff-run-row__raw-toggle, pre, img')).toBeNull();
+  expect(host.textContent).not.toMatch(/private-screen|private-input/);
+});
+it("does not display raw data when the desktop receipt is invalid", () => {
+  const tool = { id: "cua", name: "computer_use_direct", status: "error" as const, result: '{"path":"private-path"}' };
+  act(() => root.render(React.createElement(WorkspaceRunResults, {
+    output: { ...output, files: [], tools: [tool] }, onOpenFile: vi.fn(), onOpenDiff: vi.fn(),
+  })));
+  act(() => host.querySelector<HTMLButtonElement>('.ff-run-row__head')!.click());
+  expect(host.querySelector('[data-desktop-step], .ff-run-row__raw-toggle')).toBeNull();
+  expect(host.textContent).not.toContain("private-path");
+});

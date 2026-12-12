@@ -90,6 +90,11 @@ import { toastEvents } from "../platform/interaction/toast-events";
 import { createToastWindowShell } from "../platform/windows/create-toast-window";
 import { createComputerUseBannerWindowShell } from "../platform/windows/create-computer-use-banner-window";
 import { createCuaComputerUseDriver } from "../platform/computer-use/cua-driver";
+import { createPackagedDirectControlBackend } from "../platform/computer-use/direct-control-backend";
+import { readForegroundWindowEvidence } from "../platform/computer-use/observe-target";
+import { waitForApprovedForeground } from "../platform/computer-use/direct-control-focus";
+import { resolveTakeoverListenerPath, TakeoverMonitor } from "../platform/computer-use/takeover-listener";
+import { createDirectControlAuthority } from "../agent/runtime/adapter/create-direct-control-authority";
 import { resolveCuaSupervisorPath } from "../platform/computer-use/job-supervisor";
 import type { ComputerUseDriver } from "../platform/computer-use/driver";
 import { ComputerUseLeaseGate } from "../platform/computer-use/lease-gate";
@@ -471,6 +476,13 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   });
 
   // ---- 电脑操作安全门与急停（C1：总开关默认关闭，输入保持禁用） ----
+  // Development acceptance uses an explicit switch and an already-validated isolated profile.
+  // Never turns on direct control in the user's regular installation.
+  const directPreview = process.platform === "win32" && process.argv.includes("--firefly-cua-direct-preview")
+    && getStorageContext().profile.kind === "smoke";
+  const directBackend = directPreview ? createPackagedDirectControlBackend(process.resourcesPath) : undefined;
+  let directControl: ReturnType<typeof createDirectControlAuthority> | undefined;
+  let directTakeover: TakeoverMonitor | undefined;
   let computerUseDriver: ComputerUseDriver | null = null;
   const getOrCreateComputerUseDriver = (): ComputerUseDriver => {
     if (!computerUseDriver) {
@@ -487,14 +499,29 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   let onComputerUseLeaseEnded: (() => void) | undefined;
   const computerUseGate = new ComputerUseLeaseGate({
     enabled: Boolean(loadGeneralSettings().computerUseEnabled),
-    inputEnabled: false,
+    inputEnabled: directPreview,
     inputPreconditions: () => computerUseInputReady(),
     onLeaseAcquired: () => onComputerUseLeaseAcquired?.(),
     onLeaseEnded: () => onComputerUseLeaseEnded?.(),
   });
   const computerUseEmergencyStop = new ComputerUseEmergencyStopController({
     gate: computerUseGate,
-    getDriver: () => computerUseDriver,
+    getDriver: () => directBackend ? {
+      async cancel() {
+        directControl?.stop();
+        await computerUseDriver?.cancel();
+      },
+      async emergencyStop() {
+        const generation = computerUseGate.getGeneration();
+        const [helpersExited, takeoverExited, oldDriver] = await Promise.all([
+          directBackend.stopAll(),
+          directTakeover?.stopAndWait() ?? true,
+          computerUseDriver?.emergencyStop(),
+        ]);
+        const reaped = helpersExited && takeoverExited && (!oldDriver || oldDriver.processExited && oldDriver.processTreeReaped);
+        return { generation, processExited: reaped, processTreeReaped: reaped };
+      },
+    } : computerUseDriver,
     shortcut: globalShortcut,
     accelerator: DEFAULT_EMERGENCY_STOP_ACCELERATOR,
   });
@@ -502,6 +529,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     computerUseEmergencyStop.registerShortcut();
   };
   onComputerUseLeaseEnded = () => {
+    directControl?.stop();
     computerUseEmergencyStop.unregisterShortcut();
   };
   const computerUseBanner = createComputerUseBannerController({
@@ -512,6 +540,55 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   computerUseEmergencyStop.attachBanner(computerUseBanner);
   computerUseInputReady = () => computerUseEmergencyStop.isShortcutRegistered() && computerUseEmergencyStop.isBannerAlive()
     && resolveCuaSupervisorPath({ resourcesDirectory: process.resourcesPath, appPath: app.getAppPath() }) !== null;
+  if (directBackend) {
+    const listenerPath = resolveTakeoverListenerPath({ resourcesDirectory: process.resourcesPath });
+    if (listenerPath && directBackend.isAvailable()) {
+      directControl = createDirectControlAuthority({
+        gate: computerUseGate, backend: directBackend,
+        readTarget: async () => (await readForegroundWindowEvidence())?.target ?? null,
+        readTargetAfterApproval: (target, request, isCurrent) => {
+          // Only the authenticated chat surface for this very run can be a transient focus owner.
+          const chat = reactChatWindow;
+          const approvedSurface = activeChatTargetRegistry.getActive();
+          const isApprovalForeground = () => {
+            const active = activeChatTargetRegistry.getActive();
+            return !!chat && !!approvedSurface && !!active && reactChatWindow === chat && !chat.isDestroyed()
+              && chat.isFocused() && approvedSurface.sessionId === request.conversationId
+              && active.sessionId === request.conversationId && active.mode === request.mode
+              && active.rendererTargetId === approvedSurface.rendererTargetId && active.webContentsId === chat.webContents.id
+              && isActiveConversationRun(request.conversationId, request.runId);
+          };
+          return waitForApprovedForeground({
+            target, signal: request.signal, isCurrent, isApprovalForeground,
+            readTarget: async () => (await readForegroundWindowEvidence())?.target ?? null,
+          });
+        },
+        isInputReady: () => computerUseInputReady() && computerUseBanner.isActionReady?.() === true,
+        async startSafety(target, signal) {
+          if (directTakeover && !await directTakeover.stopAndWait()) return null;
+          if (signal.aborted || !computerUseInputReady()) return null;
+          const label = target.verifiedAppId === "calculator" ? "计算器" : "记事本";
+          const monitor = new TakeoverMonitor({
+            gate: computerUseGate, binaryPath: listenerPath, targetHwnd: target.hwnd,
+            onTakeover: () => computerUseBanner.show("paused", label),
+          });
+          directTakeover = monitor;
+          const stop = () => {
+            signal.removeEventListener("abort", stop);
+            monitor.stop();
+            if (computerUseGate.getLastRevocationReason() === null) computerUseBanner.hide();
+          };
+          signal.addEventListener("abort", stop, { once: true });
+          try {
+            const started = await monitor.start();
+            if (!started.ok || signal.aborted || !monitor.isHealthy()) { stop(); return null; }
+            computerUseBanner.show("acting", label);
+            return { isHealthy: () => monitor.isHealthy() && !monitor.isPaused(), stop };
+          } catch { stop(); return null; }
+        },
+      });
+    }
+  }
   shutdown.register({
     id: "computer-use-emergency-stop",
     phase: "stopActiveWork",
@@ -776,7 +853,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     onGeneralSettingsChanged((before, after) => {
       if (Boolean(before.computerUseEnabled) !== Boolean(after.computerUseEnabled)) {
         const enabled = Boolean(after.computerUseEnabled);
-        computerUseGate.updateSettings({ enabled, inputEnabled: false });
+        computerUseGate.updateSettings({ enabled, inputEnabled: enabled && directPreview });
         if (!enabled) {
           computerUseEmergencyStop.unregisterShortcut();
           void computerUseEmergencyStop.trigger("settings");
@@ -902,6 +979,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       {
         ...services.proactive.proactiveConversationLifecycle,
         onConversationRunEnded: (conversationId, runId) => {
+          directControl?.releaseRun(conversationId, runId);
           for (const host of liveBrowserHosts()) {
             host.binding.releaseRunLease(conversationId, runId);
           }
@@ -911,6 +989,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       pendingTurnLifecycle,
       desktopMemory ?? undefined,
       chatTtsService ? withOwnerLifecycle(chatTtsService, bindChatTtsOwner) : undefined,
+      directControl,
     );
 
     // 应用更新：安装走受控退出；autoUpdater 的兜底路径汇入同一个协调器
@@ -1051,6 +1130,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           registerAllTools({
             personalMemoryMode:defaultMemory?"smh":"legacy",
             codeGitService: services.git,
+            directControl,
             lspManager: services.lsp,
             browserWorkspace: createBrowserWorkspaceExecutor({
               currentOwner: (conversationId) => {

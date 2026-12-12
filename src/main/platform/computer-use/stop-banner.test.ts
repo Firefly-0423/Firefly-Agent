@@ -197,3 +197,18 @@ describe("createComputerUseBannerController", () => {
     expect(banner.getSnapshot().visible).toBe(false);
   });
 });
+it("requires a visible healthy acting banner, not just a created window", () => {
+  const { win } = createFakeBannerWindow();
+  Object.assign(win, { isMinimized: () => false });
+  Object.assign(win.webContents, { isLoading: () => false, isDestroyed: () => false, isCrashed: () => false });
+  const banner = createComputerUseBannerController({ createWindow: () => win, onTriggerStop: vi.fn() });
+  expect(banner.isAlive()).toBe(true);
+  expect(banner.isActionReady?.()).toBe(false);
+  banner.show("acting");
+  expect(banner.isActionReady?.()).toBe(true);
+  Object.assign(win.webContents, { isLoading: () => true });
+  expect(banner.isActionReady?.()).toBe(false);
+  Object.assign(win.webContents, { isLoading: () => false });
+  banner.setStopping();
+  expect(banner.isActionReady?.()).toBe(false);
+});

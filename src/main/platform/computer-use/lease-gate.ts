@@ -16,6 +16,8 @@ export interface ConversationGrant {
   grantedAt: number;
   expiresAt: number;
   targetApp?: string;
+  approvedWindow?: TargetWindowIdentity;
+  approvedRunId?: string;
 }
 
 export interface RecordConversationGrantInput {
@@ -25,12 +27,15 @@ export interface RecordConversationGrantInput {
   /** Must be true and originate from Main's user-approval flow. */
   approvedByUser: boolean;
   targetApp?: string;
+  /** Direct control: validated foreground window observed by Main at approval. */
+  approvedWindow?: TargetWindowIdentity;
   ttlMs?: number;
   /** Only "user-prompt" can create a grant; model params and allow_all/full tool modes are rejected. */
   grantOrigin?: "user-prompt" | "allow_all" | "full" | "model-param";
 }
 
 export interface TargetWindowIdentity {
+  readonly calculatorChild?: Readonly<{ hwnd: string; pid: number; processStartTime: number; windowsSessionId: number }>;
   hwnd: string;
   pid: number;
   processStartTime: number;
@@ -152,7 +157,13 @@ export function isTrustedRunSource(source: RunSourceKind): source is TrustedRunS
   return TRUSTED_SOURCES.has(source);
 }
 
-function sameWindowIdentity(a: TargetWindowIdentity, b: TargetWindowIdentity): GateRefusalReason | null {
+export function sameWindowIdentity(a: TargetWindowIdentity, b: TargetWindowIdentity): GateRefusalReason | null {
+  const child = a.calculatorChild, other = b.calculatorChild;
+  if (child || other) {
+    if (!child || !other || child.hwnd !== other.hwnd) return "window-mismatch";
+    if (child.windowsSessionId !== other.windowsSessionId || child.windowsSessionId !== a.windowsSessionId) return "session-mismatch";
+    if (child.pid !== other.pid || child.processStartTime !== other.processStartTime) return "pid-start-time-mismatch";
+  }
   if (a.windowsSessionId !== b.windowsSessionId) return "session-mismatch";
   if (a.hwnd !== b.hwnd) return "window-mismatch";
   if (a.pid !== b.pid || a.processStartTime !== b.processStartTime) return "pid-start-time-mismatch";
@@ -248,8 +259,10 @@ export class ComputerUseLeaseGate {
       return { ok: false, reason: "approval-required" };
     }
     const ts = this.now();
-    const ttlMs = input.ttlMs ?? CONVERSATION_GRANT_TTL_MS;
-    if (ttlMs <= 0) {
+    const ttlMs = input.approvedWindow
+      ? Math.min(input.ttlMs ?? DEFAULT_TTL_MS, DEFAULT_TTL_MS)
+      : input.ttlMs ?? CONVERSATION_GRANT_TTL_MS;
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
       return { ok: false, reason: "approval-required" };
     }
     const grant: ConversationGrant = {
@@ -259,6 +272,7 @@ export class ComputerUseLeaseGate {
       grantedAt: ts,
       expiresAt: ts + ttlMs,
       ...(input.targetApp ? { targetApp: input.targetApp } : {}),
+      ...(input.approvedWindow ? { approvedWindow: structuredClone(input.approvedWindow), approvedRunId: input.runId } : {}),
     };
     this.conversationGrants.set(input.conversationId, grant);
     return { ok: true, grant: structuredClone(grant) };
@@ -296,6 +310,11 @@ export class ComputerUseLeaseGate {
     if (input.grantId !== undefined && input.grantId !== grant.grantId) {
       return { ok: false, reason: "approval-mismatch" };
     }
+    if (grant.approvedWindow && (grant.source !== input.source || grant.approvedRunId !== input.runId
+      || grant.approvedWindow.appId !== input.target.appId
+      || sameWindowIdentity(input.target, grant.approvedWindow))) {
+      return { ok: false, reason: "approval-mismatch" };
+    }
     if (!input.target.hwnd.trim() || input.target.pid <= 0 || input.target.processStartTime <= 0) {
       return { ok: false, reason: "window-mismatch" };
     }
@@ -312,7 +331,7 @@ export class ComputerUseLeaseGate {
     }
 
     const ttlMs = input.ttlMs ?? this.defaultTtlMs;
-    if (ttlMs <= 0) {
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
       return { ok: false, reason: "lease-expired" };
     }
 
@@ -332,7 +351,7 @@ export class ComputerUseLeaseGate {
       target: structuredClone(input.target),
       generation: this.generation,
       issuedAt: ts,
-      expiresAt: ts + ttlMs,
+      expiresAt: grant.approvedWindow ? Math.min(ts + ttlMs, grant.expiresAt) : ts + ttlMs,
     };
     this.activeLease = lease;
     this.onLeaseAcquired?.(structuredClone(lease));
@@ -362,6 +381,10 @@ export class ComputerUseLeaseGate {
     this.issuedPermits.clear();
     if (GRANT_REVOKING_REASONS.has(reason)) {
       this.conversationGrants.clear();
+    } else {
+      for (const [conversationId, grant] of this.conversationGrants) {
+        if (grant.approvedWindow) this.conversationGrants.delete(conversationId);
+      }
     }
     this.lastRevocationReason = reason;
     this.onRevoked?.(reason, this.generation);
@@ -381,6 +404,19 @@ export class ComputerUseLeaseGate {
       this.onLeaseEnded?.("released", this.generation);
     }
     return this.generation;
+  }
+
+  /** Revalidate after async adapter preparation. Does not mint or replace a dispatch permit. */
+  canDeliverScopedInput(conversationId: string, runId: string, grantId: string): boolean {
+    if (!this.enabled || !this.inputEnabled || !this.inputPreconditions()) return false;
+    const lease = this.activeLease;
+    const grant = this.getConversationGrant(conversationId);
+    return !!lease && !!grant?.approvedWindow && grant.approvedRunId === runId
+      && lease.runId === runId && lease.conversationId === conversationId
+      && lease.grantId === grantId && grant.grantId === grantId && lease.source === grant.source
+      && lease.generation === this.generation && this.now() < lease.expiresAt
+      && lease.target.appId === grant.approvedWindow.appId
+      && sameWindowIdentity(lease.target, grant.approvedWindow) === null;
   }
 
   private checkRunAndLease(request: DispatchGateRequest): GateRefusalReason | null {
@@ -437,6 +473,15 @@ export class ComputerUseLeaseGate {
     const grant = this.getConversationGrant(lease.conversationId);
     if (!grant) {
       return "approval-required";
+    }
+    if (grant.approvedWindow) {
+      const app = grant.approvedWindow.appId;
+      const permitted = app === "calculator" ? request.actionKind === "click"
+        : app === "notepad" && (request.actionKind === "click" || request.actionKind === "typeText");
+      if (!permitted || request.currentWindow?.appId !== app || request.source !== grant.source
+          || grant.approvedRunId !== request.runId || (grant.targetApp && grant.targetApp !== app)) {
+        return "approval-mismatch";
+      }
     }
     if (grant.grantId !== lease.grantId) {
       return "approval-mismatch";

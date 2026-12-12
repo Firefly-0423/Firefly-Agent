@@ -1,3 +1,4 @@
+import { createDirectControlTool, type DirectControlToolPort } from "./computer-use-direct-tool";
 import { registerBrowserWorkspaceTool } from "./browser-workspace-tool";
 import type { BrowserWorkspaceExecutor } from "./browser-workspace-executor";
 import { loadGeneralSettings } from "../../platform/settings/settings-facade";
@@ -31,12 +32,14 @@ export function syncBuiltInToolToggles(preferences: GeneralSettings): void {
 export function registerAllTools(services: {
   codeGitService: GitService; lspManager: LspManager;
   browserWorkspace?: BrowserWorkspaceExecutor; personalMemoryMode?: "legacy" | "smh";
+  directControl?: DirectControlToolPort;
 }): void {
   toolRegistry.setPersonalMemoryMode(services.personalMemoryMode ?? "legacy");
   registerBrowserWorkspaceTool(services.browserWorkspace ?? (async () => ({ ok: false, code: "network_unavailable" })), toolRegistry);
   registerObsidianTools();
   registerCodeGitTools(services.codeGitService, toolRegistry);
   registerLspTool(services.lspManager, toolRegistry);
+  if (services.directControl) toolRegistry.register(createDirectControlTool(services.directControl));
 
   // 保持启动时的工具插入次序。
   for (const install of [registerSearchCodeTool, registerSearchTextTool, registerApplyPatchTool, registerAstGrepTools]) install();

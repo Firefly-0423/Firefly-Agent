@@ -13,7 +13,7 @@ import { TaskDelegationRow } from "../components/TaskDelegationRow";
 import { workspaceRelativePath, type WorkspaceChangedFile, type WorkspaceRunOutput } from "./workspace-artifacts";
 import { CodeDiff } from "./CodeDiff";
 import { findReviewFile, useReviewSnapshot } from "./review-snapshot";
-import { toolResultDetail, toolResultSummary } from "./tool-result-summary";
+import { desktopTrace, toolResultDetail, toolResultSummary } from "./tool-result-summary";
 import "./WorkspaceRunResults.css";
 
 type ToolRecord = WorkspaceRunOutput["tools"][number];
@@ -63,6 +63,20 @@ function ToolResultBody({ tool }: { tool: ToolRecord }) {
   const [rawOpen, setRawOpen] = useState(false);
   const rawId = useId();
   const { key, count } = toolResultSummary(tool);
+  const trace = desktopTrace(tool);
+  if (tool.name === "computer_use_direct") {
+    return <>
+      <div className="ff-run-row__summary">
+        <span className="ff-run-row__summary-label">{t(key, { count })}</span>
+      </div>
+      {trace ? <ol className="ff-desktop-trace" aria-label={t("workspace.desktopTrace.title")}>
+        {trace.map(item => <li key={item.step} data-desktop-step={item.step}>
+          {t("workspace.desktopTrace.step", { step: item.step, ms: item.elapsedMs })}
+        </li>)}
+      </ol> : <div className="ff-run-row__summary">{t("workspace.desktopTrace.unavailable")}</div>}
+    </>;
+  }
+
   const detail = toolResultDetail(tool);
   const raw = tool.result;
   return <>
@@ -84,7 +98,11 @@ function ToolResultBody({ tool }: { tool: ToolRecord }) {
 function ToolFold({ name, items }: { name: string; items: ToolRecord[] }) {
   const { t } = useTranslation();
   const failed = items.filter(item => item.status === "error").length;
-  const status = (tool: ToolRecord) => <span className="ff-run-row__status" data-tool-status={tool.status}>{t(`workspace.toolStatus.${tool.status}`)}</span>;
+  const status = (tool: ToolRecord) => <span className="ff-run-row__status" data-tool-status={tool.status}>
+    {t(toolResultSummary(tool).key === "workspace.resultSummary.desktopDelivered"
+      ? "workspace.desktopTrace.deliveryStatus"
+      : `workspace.toolStatus.${tool.status}`)}
+  </span>;
   const preview = (tool: ToolRecord) => {
     const { key, count } = toolResultSummary(tool);
     return <span className="ff-run-row__preview">{t(key, { count })}</span>;

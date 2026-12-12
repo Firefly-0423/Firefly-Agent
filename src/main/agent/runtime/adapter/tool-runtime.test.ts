@@ -469,3 +469,41 @@ describe("approval requests carry the run id (ChatPage G2)", () => {
     expect(checkPermission).toHaveBeenCalledTimes(1);
   });
 });
+
+const { proposal } = vi.hoisted(() => ({ proposal: vi.fn() }));
+vi.mock("../desktop-proposal-child", () => ({ runDesktopProposalChild: proposal }));
+import { issueDesktopDirectControlCapability } from "./desktop-direct-control-authority";
+import { createDirectControlTool } from "../../tools/computer-use-direct-tool";
+import { createToolInvocationContext } from "../../../tooling/registry/tool-context";
+
+it("routes the parent Work user goal through per-step claims without admitting a delegated caller", async () => {
+  proposal.mockResolvedValueOnce('["clear","left","add","right","equals"]');
+  const authority = { stopUncertainRun: vi.fn(), authorize: vi.fn(async () => true), execute: vi.fn(async () => "delivered" as const),
+    isAvailable: () => true, isTrustedRun: () => true };
+  const tool = createDirectControlTool(authority);
+  const args = { app: "calculator", kind: "calculate" };
+  getById.mockReturnValue(tool);
+  getCurrentLevel.mockReturnValue("per-action");
+  const runId = "bound-run", conversationId = "bound-work";
+  const desktopDirectControlCapability = issueDesktopDirectControlCapability({
+    runId, conversationId, mode: "work", authority, isCurrent: () => true,
+  });
+  const runtime = prepareToolRuntime({
+    options: { runId, conversationId, conversationMode: "work", desktopDirectControlCapability,
+      messages: [{ role: "user", content: "calculator 1+2" }] } as never,
+    signal: new AbortController().signal,
+    prepared: { threadId: conversationId, runId, tools: [tool], vendorConfig: {}, runStore: {} } as never,
+    sendBaseEvent: vi.fn(),
+  });
+  expect(await runtime.checkPermission(tool.id, { ...args, text: "untrusted" })).toBe(false);
+  expect(await runtime.checkPermission(tool.id, args)).toBe(true);
+  const ctx = createToolInvocationContext(runtime.toolContext, {
+    authorizedToolCall: { toolId: tool.id, approvalRequired: true, args },
+  });
+  const result = await tool.execute(args, ctx);
+  expect(JSON.parse(result)).toMatchObject({ state:"delivered", total:5 });
+  expect(proposal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({operator:"add", runId, conversationId}));
+  expect(authority.authorize).toHaveBeenCalledTimes(5);
+  expect(authority.execute).toHaveBeenCalledTimes(5);
+  expect(await runtime.checkPermission(tool.id, { ...args })).toBe(false);
+});

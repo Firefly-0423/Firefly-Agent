@@ -1,12 +1,17 @@
+import { runDesktopProposalChild } from "../desktop-proposal-child";
+import { authorizeOperatorPlan, isOperatorPlan } from "../../tools/desktop-operator";
 import { app } from "electron";
 import type { BaseEvent } from "@ag-ui/core";
 import type { ApprovalOrigin } from "../../../../shared/permission-approval";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import { toolRegistry } from "../../../tooling/registry/tool-registry";
+import { COMPUTER_USE_DIRECT_ID, directControlCallScope, isBoundDirectControlTool } from "../../tools/computer-use-direct-tool";
+import { takeDesktopDirectControlCapability } from "./desktop-direct-control-authority";
+import { parseDirectControlAction } from "../../../platform/computer-use/direct-control-action";
 import { checkPermission, getCurrentLevel, type ToolRiskLevel } from "../../../platform/permission/permission";
 import { policyForTool } from "../../../platform/permission/permission-policy";
 import { isPlanReadOnly } from "../../tools/plan-mode";
-import { contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
+import { getToolRunScope, contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
 import type { AgentLoopInput } from "../../loop/index";
 import { getTaskSessionStore } from "../../tasks/task-session-store";
 import { createAgentExecutor } from "../persistent-agent-runtime";
@@ -82,6 +87,13 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const quiesceExecution = () => owner.abort();
   const { threadId, runId, systemPrompt, vendorConfig, tools } = prepared;
   const strictPermit = options.workspaceAutoPermit;
+  const mode = options.conversationMode;
+  const desktopControl = !strictPermit && (mode === "work" || mode === "code") && options.runId === runId
+    && options.conversationId === threadId && !!runId?.trim() && !!threadId?.trim()
+    && !options.usagePluginId && options.interactiveTools !== false && !options.channelToolsOnly
+    && !options.resumeFromRunId && options.approvals !== "refuse"
+    ? takeDesktopDirectControlCapability(options.desktopDirectControlCapability, { mode, conversationId: threadId, runId })
+    : undefined;
   const strictPolicy: StrictWorkspacePolicy | undefined = strictPermit ? Object.freeze({
     taskId: strictPermit.taskId,
     runId: strictPermit.runId,
@@ -144,6 +156,28 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       if (computerUse || (!policies.includes("deny") && policies.includes("ask"))) return false;
     }
     const requestSignal = invocationSignal && invocationSignal !== signal ? AbortSignal.any([signal, invocationSignal]) : signal;
+    if (toolId === COMPUTER_USE_DIRECT_ID) {
+      if (!desktopControl || origin || !tools.includes(tool) || policies.includes("deny")) return false;
+      const { authority } = desktopControl;
+      const current = () => !requestSignal.aborted && !blockedByPlan() && desktopControl.isCurrent()
+        && isBoundDirectControlTool(tool, authority) && authority.isAvailable() === true
+        && policyForTool(getCurrentLevel(), policyTarget) !== "deny";
+      try {
+        if (isOperatorPlan(args)) {
+          return desktopControl.mode === "work" && options.allowDelegation !== false
+            && await authorizeOperatorPlan(args, toolContext, authority, current, operator => runDesktopProposalChild({
+              conversationId: threadId, runId, signal: requestSignal, operator, modelSettings: loadModelSettings(),
+              store: taskStore(),
+              onLifecycle: event => sendTaskLifecycleAsAgui(event, threadId, runId, input.sendBaseEvent),
+            }));
+        }
+        const action = parseDirectControlAction(args);
+        if (!action || !current()) return false;
+        const request = Object.freeze({ action, conversationId: threadId, runId,
+          mode: desktopControl.mode, signal, runScope: getToolRunScope(toolContext), callScope: directControlCallScope(args) });
+        return await authority.authorize(request, current) === true && current();
+      } catch { return false; }
+    }
     const needsPrompt = computerUse || (!policies.includes("deny") && policies.includes("ask"));
     const approvalTarget = needsPrompt && tool.describeApproval
       ? await resolvePluginApprovalTarget(tool, args, requestSignal)
@@ -183,6 +217,12 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
+    if (toolId === COMPUTER_USE_DIRECT_ID) {
+      try {
+        if (!desktopControl || !approvalRequired || signal.aborted || !desktopControl.isCurrent()
+          || !tools.includes(tool) || !isBoundDirectControlTool(tool, desktopControl.authority)) return false;
+      } catch { return false; }
+    }
     const risk = tool.risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
     if (isPlanReadOnly(threadId) && (risk === "shell" || policyForTool("read-only", policyTarget) !== "allow")) return false;
@@ -205,6 +245,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   };
   const toolOutputStore = new FileToolOutputStore(app.getPath("userData"));
   // 只有 work/code 模式允许派生任务；chat 模式不创建 TaskSession，避免出现不可见的后台执行。
+  const taskStore = () => getTaskSessionStore(app.getPath("userData"));
   const profiles = strictPolicy ? [] : createSpecialistProfiles(options.conversationMode ?? "chat", tools, options.capabilities?.skills ?? []);
   const agentExecutor = !strictPolicy && options.allowDelegation !== false && (options.conversationMode === "work" || options.conversationMode === "code")
     ? createAgentExecutor({
@@ -213,11 +254,12 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       parent: {
         backgroundMemory: options.backgroundMemory, memoryRun: options.memoryRun, parentConversationId: threadId, parentRunId: runId,
         mode: options.conversationMode, capabilities: options.capabilities, systemPrompt, vendorConfig, tools,
-        resolvedWorkspaceRoot: options.resolvedWorkspaceRoot, signal, checkPermission: permissionCheck,
+        resolvedWorkspaceRoot: options.resolvedWorkspaceRoot, signal,
+        checkPermission: (id, ...args) => id === COMPUTER_USE_DIRECT_ID ? Promise.resolve(false) : permissionCheck(id, ...args),
         includeInteractiveTools: options.interactiveTools, permissionMode: options.permissionMode,
         fileAccessLevel, toolOutputStore, workReadScopes: options.workReadScopes, executionCoordinator, revalidateToolPermission,
       },
-      store: getTaskSessionStore(app.getPath("userData")),
+      store: taskStore(),
       runStore: prepared.runStore,
       onLifecycle: (event) => sendTaskLifecycleAsAgui(event, threadId, runId, input.sendBaseEvent),
     })

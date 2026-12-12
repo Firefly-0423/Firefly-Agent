@@ -1816,3 +1816,64 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     }
   });
 });
+
+import { bindManagedDesktopTab } from "./managed-desktop-tab";
+
+describe("Main-only desktop DOM bridge", () => {
+  it("uses real grant, exact observed ref and current document, never retries on denial", async () => {
+    const f = fixture(false, async () => true);
+    try {
+      const run = { conversationId: "a", runId: "run", signal: new AbortController().signal, isCurrent: () => true };
+      await f.service.dispatchPermission(f.sender, { kind: "request", scope });
+      const opened = await f.service.executeAgent(f.owner(), { operation: "open", url: "https://example.com/" }, run);
+      if (!opened.ok || !opened.value || !("browserId" in opened.value)) throw new Error("missing page");
+      await showPage(f);
+      const page = opened.value;
+      const live = { owner: f.owner(), run, page, frame: {}, documentKey: {}, epoch: 1 };
+      let approved = false;
+      const executeAgent = vi.fn(f.service.executeAgent);
+      const dom = bindManagedDesktopTab({ executeAgent }, () => live, action =>
+        action.operation === "observe" || (approved && action.snapshotId === "observed" && action.ref === "1"));
+      const click = { operation: "click", snapshotId: "observed", ref: "1" } as const;
+      expect((await dom({ operation: "observe" })).ok).toBe(true);
+      expect((await dom(click)).ok).toBe(false);
+      expect(f.effects).not.toContain("click:1");
+      approved = true;
+      expect((await dom(click)).ok).toBe(true);
+      expect((await dom(click)).ok).toBe(false);
+      expect(f.effects.filter(x => x === "click:1")).toHaveLength(1);
+      f.delayObservation(async () => { live.frame = {}; });
+      expect((await dom({ operation: "observe" })).ok).toBe(false);
+      const before = executeAgent.mock.calls.length;
+      expect((await dom({ operation: "observe" })).ok).toBe(false);
+      expect(executeAgent).toHaveBeenCalledTimes(before);
+      const fresh = bindManagedDesktopTab({ executeAgent }, () => live, () => true);
+      live.page = { ...page, requestId: page.requestId + 1 };
+      expect((await fresh({ operation: "observe" })).ok).toBe(false);
+      expect(executeAgent).toHaveBeenCalledTimes(before);
+    } finally { await f.service.dispose(); }
+  });
+});
+
+it("rejects a replacement managed frame even if URL, browserId and snapshot id still match", async () => {
+  const f = fixture(false, async () => true);
+  const run = { conversationId: "a", runId: "run", signal: new AbortController().signal, isCurrent: () => true };
+  try {
+    await f.service.dispatchPermission(f.sender, { kind: "request", scope });
+    await f.service.executeAgent(f.owner(), { operation: "open", url: "https://example.com/" }, run);
+    await showPage(f);
+    const identity = { frame: {}, documentKey: {} };
+    Object.assign(f.guests[0], { managedDocument: () => identity });
+    const observe = () => f.service.executeAgent(f.owner(), { operation: "observe" }, run);
+    const click = () => f.service.executeAgent(f.owner(), { operation: "click", snapshotId: "observed", ref: "1" }, run);
+    expect((await observe()).ok).toBe(true);
+    identity.frame = {};
+    expect((await click()).ok).toBe(false);
+    expect((await observe()).ok).toBe(true);
+    identity.documentKey = {};
+    expect((await click()).ok).toBe(false);
+    expect(f.effects).not.toContain("click:1");
+    expect((await observe()).ok).toBe(true);
+    expect((await click()).ok).toBe(true);
+  } finally { await f.service.dispose(); }
+});

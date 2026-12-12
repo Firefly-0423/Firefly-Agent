@@ -1,3 +1,4 @@
+import { bindDesktopRoute } from "../computer-use/desktop-route";
 import type { View } from "electron";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
@@ -36,6 +37,7 @@ export interface BrowserRunLease {
 export interface BrowserInvokeEvent { sender: BrowserHostPort["webContents"]; senderFrame: object | null }
 export interface BrowserGuestPort<S extends object> extends BrowserViewPort<S> {
   loadURL(url: string): Promise<void>; history(action: "back" | "forward" | "reload"): Promise<void>;
+  managedDocument?(): { frame: object; documentKey: object } | null;
   observe?(hosts?: readonly string[]): Promise<BrowserObservation>; act?(input: BrowserDomInput): Promise<boolean>;
   /** Window-browser tools (find, zoom, print...). Offered only for an ordinary-browsing tab; see `useTab`. */
   tools?: BrowserGuestTools;
@@ -95,7 +97,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
   type Host = { host: BrowserHostPort; resolveOwner(event: BrowserInvokeEvent): TrustedBrowserOwner | null; current?: Owner; transitioning: boolean; lastGeneration: number; detach(): void; overlay: boolean; visible: boolean; minimized: boolean; focused: boolean };
   type PendingPermission = { id: string; scope: BrowserPermissionScope; cancel: AbortController; promise: Promise<BrowserReply<BrowserPermissionDto>> };
   type Owner = { agentBusy?: boolean; grant?: BrowserPermissionScope; pending?: PendingPermission; denied?: boolean; value: TrustedBrowserOwner; host: Host; event: BrowserInvokeEvent; retired: boolean; cells: Set<Cell>; lease?: BrowserRunLease; leaseOnAbort?: () => void; validGenerations: Set<number> };
-  type Cell = { connectionFailure?: BrowserConnectionError | "load_failed"; attached: boolean; lastBounds?: BrowserBounds; presentationRevision: number; observation?: { value: BrowserObservation; requestId: number; runId: string; foreground: boolean }; owner: Owner; context: BrowserDomainContext; abort: AbortController; page: BrowserPageDto; preparing?: Promise<BrowserNetworkReply<BrowserNetworkBinding<S>>>; binding?: BrowserNetworkBinding<S>; guest?: BrowserGuestPort<S>; navigation?: AbortController; manualRequestId?: number; closing: boolean; failed: boolean; cleanup?: Promise<BrowserReply<null>>; onAbort(): void };
+  type Cell = { connectionFailure?: BrowserConnectionError | "load_failed"; attached: boolean; lastBounds?: BrowserBounds; presentationRevision: number; observation?: { matchesDocument?: (currentRun: object, intent: "observe" | "input") => boolean; value: BrowserObservation; requestId: number; runId: string; foreground: boolean }; owner: Owner; context: BrowserDomainContext; abort: AbortController; page: BrowserPageDto; preparing?: Promise<BrowserNetworkReply<BrowserNetworkBinding<S>>>; binding?: BrowserNetworkBinding<S>; guest?: BrowserGuestPort<S>; navigation?: AbortController; manualRequestId?: number; closing: boolean; failed: boolean; cleanup?: Promise<BrowserReply<null>>; onAbort(): void };
   const hosts = new Map<BrowserHostPort, Host>(), owners = new WeakMap<TrustedBrowserOwner, Owner>(), retired = new WeakSet<TrustedBrowserOwner>();
   const leasedSlots = new Map<string, Owner>();
   const cells = new Map<string, Cell>(), guests = new WeakMap<S, BrowserGuestPort<S>>(), byContents = new WeakMap<object, Cell>();
@@ -311,6 +313,28 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       const minimized = entry.minimized || entry.host.isMinimized?.() === true;
       return hidden || minimized;
     } catch { return false; }
+  }
+  // Only the Main-owned Electron guest supplies these references. They never cross IPC.
+  // The existing grant, active run, current foreground and exact snapshot remain mandatory.
+  function bindDocument(cell: Cell, runKey: object) {
+    const guest = cell.guest;
+    if (!guest?.managedDocument) return undefined;
+    const grant = cell.owner.grant;
+    const read = () => {
+      const identity = guest.managedDocument?.();
+      if (!identity || !URL.canParse(cell.page.url) || cell.guest !== guest || cell.owner.grant !== grant) return null;
+      return { kind: "managed-tab" as const, owner: cell.owner.value, run: runKey, epoch: cell.presentationRevision,
+        tabId: cell.page.browserId, frame: identity.frame, documentKey: identity.documentKey, origin: new URL(cell.page.url).origin };
+    };
+    const initial = read();
+    if (!initial) return () => false;
+    const route = bindDesktopRoute(initial);
+    return (currentRun: object, intent: "observe" | "input") => {
+      if (currentRun !== runKey) return false;
+      const live = read();
+      return live !== null && route(live, { actor: "main", decision: "allow", risk: "ordinary",
+        intent, adapter: "available", visualObservation: false }) === "managed-dom";
+    };
   }
   function invalidateObservation(cell: Cell): void {
     cell.presentationRevision++;
@@ -873,8 +897,10 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         const samePresentation = () => (startedForeground ? presented(cell!) : backgroundObserveAllowed(owner!)) && cell!.presentationRevision === presentationRevision;
         if (command.operation === "observe") {
           if (!cell.guest.observe) return fail("network_unavailable");
+          const matchesDocument = startedForeground ? bindDocument(cell, lease ?? owner!) : undefined;
+          if (matchesDocument && !matchesDocument(lease ?? owner!, "observe")) return fail("permission_denied");
           const value = await cell.guest.observe(grant!.hosts);
-          if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId || value.url !== cell.page.url) {
+          if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId || value.url !== cell.page.url || (matchesDocument && !matchesDocument(lease ?? owner!, "observe"))) {
             invalidateObservation(cell);
             return fail("cancelled");
           }
@@ -882,11 +908,11 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
             cell.page = { ...cell.page, agentBlockedReason: undefined };
             publish(cell);
           }
-          cell.observation = { value, requestId, runId: run.runId, foreground: startedForeground };
+          cell.observation = { matchesDocument, value, requestId, runId: run.runId, foreground: startedForeground };
           return { ok: true, value };
         }
         const observed = cell.observation;
-        if (!observed || !observed.foreground || observed.requestId !== requestId || observed.runId !== run.runId || observed.value.snapshotId !== command.snapshotId) {
+        if (!observed || !observed.foreground || (observed.matchesDocument && !observed.matchesDocument(lease ?? owner!, "input")) || observed.requestId !== requestId || observed.runId !== run.runId || observed.value.snapshotId !== command.snapshotId) {
           invalidateObservation(cell);
           return fail(lease !== null ? "observe_required" : "permission_denied");
         }
@@ -895,7 +921,8 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         cell.observation = undefined;
         if (!stillCurrent() || !samePresentation() || cell.page.requestId !== requestId) return fail("cancelled");
         const acted = await cell.guest.act({ kind: command.operation as "click" | "type", snapshotId: observed.value.snapshotId, ref: command.ref!, text: command.text, url: observed.value.url, hosts: grant!.hosts });
-        if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId) {
+        if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId
+          || (observed.matchesDocument && !observed.matchesDocument(lease ?? owner!, "input"))) {
           invalidateObservation(cell);
           return fail("cancelled");
         }

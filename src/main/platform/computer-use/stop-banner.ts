@@ -17,6 +17,7 @@ export interface ComputerUseBannerControllerDeps {
 }
 
 export interface ComputerUseBannerController extends BannerStopHandle {
+  isActionReady?(): boolean;
   preload(): void;
   show(status: ComputerUseBannerStatus, appName?: string): void;
   setStatus(status: ComputerUseBannerStatus, appName?: string): void;
@@ -111,6 +112,16 @@ export function createComputerUseBannerController(
   return {
     preload(): void {
       ensureWindow();
+    },
+
+    isActionReady(): boolean {
+      try {
+        return !disposed && snapshot.visible && snapshot.status === "acting" && !snapshot.stopPending
+          && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+          && !win.webContents.isDestroyed() && !win.webContents.isCrashed() && !win.webContents.isLoading();
+      } catch {
+        return false;
+      }
     },
 
     isAlive(): boolean {

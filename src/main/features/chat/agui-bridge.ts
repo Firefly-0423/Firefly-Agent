@@ -1,3 +1,4 @@
+import { issueDesktopDirectControlCapability, type DesktopDirectControlAuthority } from "../../agent/runtime/adapter/desktop-direct-control-authority";
 import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
@@ -283,6 +284,7 @@ export function registerAgUiIpc(
     prepareAttachmentGrant?:(event:Electron.IpcMainInvokeEvent,sessionId:string,input:{userTurnId:string;authorization?:object})=>Promise<MainAttachmentGrant|undefined>;
   },
   ttsAutoRead?: AguiTtsAutoReadHook,
+  directControl?: DesktopDirectControlAuthority,
 ): void {
   const routes = ipcOption ?? createIpcScope();
   optionBuilder = buildOptions;
@@ -387,6 +389,26 @@ export function registerAgUiIpc(
       lifecycle?.onConversationEnded();
       throw new Error(`${conversationMode} 模式需要先绑定项目工作区`);
     }
+
+    const controlFrame = directControl ? invocation.senderFrame : null;
+    const desktopPage = directControl ? activeChatTargetRegistry.getActive() : null;
+    const ownsControlPage = (): boolean => {
+      try {
+        const window = resolveChatWindow();
+        const active = activeChatTargetRegistry.getActive();
+        return !!window && !window.isDestroyed() && !origin.isDestroyed() && window.webContents === origin
+          && !!controlFrame && controlFrame === origin.mainFrame && !!desktopPage && !!active
+          && desktopPage.webContentsId === origin.id && desktopPage.sessionId === conversationId
+          && desktopPage.mode === conversationMode && !!desktopPage.rendererTargetId
+          && active.rendererTargetId === desktopPage.rendererTargetId && active.webContentsId === origin.id
+          && active.sessionId === conversationId && active.mode === conversationMode;
+      } catch { return false; }
+    };
+    const directDesktop = !!directControl && !!userRecord && !!request.assistantTurnId && !storedSession.purpose
+      && storedSession.mode === conversationMode && (conversationMode === "work" || conversationMode === "code")
+      && (!request.channel || request.channel === "desktop") && (!request.promptSource || request.promptSource === "conversation")
+      && !request.promptChannel && !request.resumeFromRunId && !request.recoveryContext && !request.transcriptRewind
+      && ownsControlPage();
 
     const abortSource = new AbortController();
     let settlementPort: TranscriptSink | undefined;
@@ -774,6 +796,14 @@ export function registerAgUiIpc(
     };
     abortSource.signal.addEventListener("abort", abortTtsAutoRead, { once: true });
 
+    delete runOptions.desktopDirectControlCapability;
+    if (directControl && directDesktop && ownsControlPage()) {
+      runOptions.desktopDirectControlCapability = issueDesktopDirectControlCapability({
+        authority: directControl, conversationId, runId: executionId, mode: conversationMode,
+        isCurrent: () => isActiveConversationRun(conversationId, executionId) && ownsControlPage()
+          && chatsStore.getSession(conversationId)?.mode === conversationMode,
+      });
+    }
     telemetry.mark("agent_run_start");
     const streamSubscription = runner.runWithEvents(runOptions).subscribe({
       next: (packet) => {

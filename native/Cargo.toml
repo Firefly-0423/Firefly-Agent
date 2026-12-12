@@ -18,6 +18,8 @@ serial_test = "3.5.0"
 # Enabled explicitly when packaging both history helpers; screenshot builds leave it off.
 history-read = ["windows/Wdk_Foundation", "windows/Wdk_Storage_FileSystem", "windows/Wdk_System_SystemServices", "windows/Win32_Security", "windows/Win32_System_IO"]
 workspace-handle = ["history-read"]
+cua-notepad = ["windows/Win32_Security", "windows/Win32_Storage_Packaging_Appx", "windows/Win32_System_RemoteDesktop", "windows/Win32_UI_Accessibility", "windows/Win32_UI_Controls_RichEdit", "windows/Win32_System_Variant"]
+cua-calculator = ["windows/Win32_UI_Accessibility", "windows/Win32_System_Variant", "windows/Win32_Security", "windows/Win32_Storage_Packaging_Appx", "windows/Win32_System_RemoteDesktop"]
 # Trusted per-execution helper for the command sandbox; loads the pinned mxc_ffi.dll at run time, so no MXC crate is linked.
 command-host = ["history-read", "windows/Win32_System_LibraryLoader", "windows/Win32_Foundation", "windows/Win32_System_Threading"]
 
@@ -40,3 +42,13 @@ required-features = ["history-read"]
 name = "firefly-command-host"
 path = "src/bin/firefly-command-host.rs"
 required-features = ["command-host"]
+
+[[bin]]
+name = "firefly-cua-calculator"
+path = "src/bin/firefly-cua-calculator.rs"
+required-features = ["cua-calculator"]
+
+[[bin]]
+name = "firefly-cua-notepad"
+path = "src/bin/firefly-cua-notepad.rs"
+required-features = ["cua-notepad"]

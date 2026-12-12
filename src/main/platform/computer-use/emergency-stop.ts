@@ -25,7 +25,7 @@ export interface EmergencyStopResult {
 
 export interface EmergencyStopControllerOptions {
   gate: ComputerUseLeaseGate;
-  getDriver: () => ComputerUseDriver | null | undefined;
+  getDriver: () => Pick<ComputerUseDriver, "cancel" | "emergencyStop"> | null | undefined;
   shortcut: ShortcutRegistrar;
   accelerator?: string;
   banner?: BannerStopHandle;
@@ -70,7 +70,7 @@ function mapSourceToRevocationReason(source: EmergencyStopSource): GateRevocatio
  */
 export class ComputerUseEmergencyStopController {
   private readonly gate: ComputerUseLeaseGate;
-  private readonly getDriver: () => ComputerUseDriver | null | undefined;
+  private readonly getDriver: () => Pick<ComputerUseDriver, "cancel" | "emergencyStop"> | null | undefined;
   private readonly shortcut: ShortcutRegistrar;
   private accelerator: string;
   private banner?: BannerStopHandle;

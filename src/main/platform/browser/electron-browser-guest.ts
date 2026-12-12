@@ -20,6 +20,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   };
   const historyWaiters = new Set<() => void>();
   const rendererWaiters = new Set<() => void>();
+  let documentKey = {};
   let rendererRevision = 0;
   function cancelRendererWork(): void { rendererRevision++; rendererWaiters.forEach(cancel => cancel()); }
   async function rendererWork<T>(operation: () => Promise<T>): Promise<T> {
@@ -43,7 +44,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   contents.on("will-attach-webview", event => event.preventDefault());
   contents.on("content-bounds-updated", event => event.preventDefault());
   contents.on("certificate-error", (event, _url, _error, _certificate, callback) => rejectBrowserCertificate(event, callback));
-  contents.on("did-start-navigation", (_event, url, _inPlace, main) => { if (main) callbacks.started(url); });
+  contents.on("did-start-navigation", (_event, url, _inPlace, main) => { if (main) { documentKey = {}; callbacks.started(url); } });
   contents.on("did-redirect-navigation", (_event, url, _inPlace, main) => { if (main) callbacks.started(url, true); });
   contents.on("did-finish-load", () => callbacks.changed());
   contents.on("did-navigate-in-page", (_event, _url, main) => { if (main) callbacks.changed(); });
@@ -97,7 +98,9 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
     return result?.ok === true;
   }
   const tools = createGuestTools(contents as unknown as GuestToolsContents);
-  return Object.freeze({ contents, tools, observe, act, loadURL: (url: string) => rendererWork(() => contents.loadURL(url)), history,
+  return Object.freeze({ contents, tools, observe, act,
+    managedDocument: () => destroying || contents.isDestroyed() || contents.isCrashed()
+      ? null : { frame: contents.mainFrame, documentKey }, loadURL: (url: string) => rendererWork(() => contents.loadURL(url)), history,
     snapshot: () => ({ url: contents.getURL(), canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward() }),
     stop, detach, setBounds: (bounds: import("./browser-service").BrowserBounds) => view.setBounds(bounds),
     attach(target: BrowserHostPort) { if (destroying || contents.isDestroyed() || target.isDestroyed()) throw new Error("browser view unavailable"); if (host === target) return; detach(); target.contentView.addChildView(view); host = target; },

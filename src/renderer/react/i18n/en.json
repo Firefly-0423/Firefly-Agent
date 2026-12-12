@@ -1588,7 +1588,15 @@
       "running": "Running",
       "success": "Succeeded"
     },
+    "desktopTrace": {
+      "title": "Desktop action trace",
+      "deliveryStatus": "Delivered",
+      "step": "Step {{step}} · Delivered · {{ms}} ms",
+      "unavailable": "Screen contents and raw input are not shown."
+    },
     "resultSummary": {
+      "desktopDelivered": "Steps delivered: {{count}}",
+      "desktopUnavailable": "No delivery trace available",
       "listed": "Entries listed: {{count}}",
       "read": "Files read: {{count}}",
       "changed": "Files changed: {{count}}",

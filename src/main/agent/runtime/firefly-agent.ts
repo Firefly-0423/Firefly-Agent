@@ -40,6 +40,8 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  /** Single-use Main-owned identity. Renderer data can never create it. */
+  desktopDirectControlCapability?: object;
   /** Supplied by desktop only; never serialized as part of a tool request. */
   isDesktopApprovalCurrent?: (senderId?: number) => boolean;
   transcriptSink?: import("../loop/transcript-sink").TranscriptSink;

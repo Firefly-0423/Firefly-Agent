@@ -34,10 +34,15 @@ const operation = String.raw`(input => {
     return fields.length === 1 && fields[0].tagName === 'INPUT' && fields[0].type === 'search'
       && ['q','query','search'].includes(fields[0].name) && textInput(fields[0]);
   };
+  const consequential = /\b(?:send|delete|remove|transfer|pay|submit|publish|purchase|checkout)\b|\u53d1\u9001|\u5220\u9664|\u8f6c\u8d26|\u652f\u4ed8|\u4ed8\u6b3e|\u63d0\u4ea4|\u53d1\u5e03/i;
+  const risky = el => [el.getAttribute('aria-label'), el.innerText, el.textContent,
+    el.getAttribute('title'), el.getAttribute('name'), el.getAttribute('value'),
+    ...(el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent)]
+    .some(value => value && (accountAction.test(value) || consequential.test(value.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, ''))));
   const clickable = el => {
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[download]') || accountAction.test(el.getAttribute('aria-label') || el.innerText || el.textContent || '')) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[download]') || risky(el)) return false;
     const a = el.closest('a[href]');
-    if (a) return safeUrl(a.href) && !a.download && (!a.target || a.target === '_self');
+    if (a) return !risky(a) && safeUrl(a.href) && !a.download && (!a.target || a.target === '_self');
     if (el.tagName === 'BUTTON' && el.type === 'submit' && el.form) return searchSubmit(el);
     if (el.tagName === 'INPUT') return false;
     return ['BUTTON','SUMMARY'].includes(el.tagName) || el.getAttribute('role') === 'button';

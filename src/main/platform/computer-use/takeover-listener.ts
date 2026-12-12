@@ -151,6 +151,7 @@ export interface TakeoverMonitorOptions {
  */
 export class TakeoverMonitor {
   private child: ChildProcessWithoutNullStreams | null = null;
+  private exitObservation: Promise<void> = Promise.resolve();
   private stopped = false;
   private pausedByTakeover = false;
   private freshObservationRequired = false;
@@ -214,6 +215,7 @@ export class TakeoverMonitor {
 
     const child = spawnFn(this.options.binaryPath, args);
     this.child = child;
+    this.exitObservation = new Promise(resolve => { child.once("close", () => resolve()); });
     this.stopped = false;
 
     return await new Promise((resolve) => {
@@ -282,6 +284,16 @@ export class TakeoverMonitor {
       }
       this.child = null;
     }
+  }
+
+  async stopAndWait(timeoutMs = 1000): Promise<boolean> {
+    this.stop();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([this.exitObservation.then(() => true), new Promise<false>(resolve => {
+        timeout = setTimeout(() => resolve(false), timeoutMs);
+      })]);
+    } finally { clearTimeout(timeout); }
   }
 
   /**

@@ -1588,7 +1588,15 @@
       "running": "进行中",
       "success": "成功"
     },
+    "desktopTrace": {
+      "title": "桌面操作轨迹",
+      "deliveryStatus": "已投递",
+      "step": "第 {{step}} 步 · 已投递 · {{ms}} 毫秒",
+      "unavailable": "不显示屏幕内容或原始输入。"
+    },
     "resultSummary": {
+      "desktopDelivered": "已投递 {{count}} 步",
+      "desktopUnavailable": "没有可展示的投递记录",
       "listed": "列出 {{count}} 个条目",
       "read": "读取 {{count}} 个文件",
       "changed": "修改 {{count}} 个文件",
