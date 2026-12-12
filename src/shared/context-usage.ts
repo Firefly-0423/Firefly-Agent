@@ -2,7 +2,7 @@ export type ContextUsageCategoryKey = "systemPrompt" | "tools" | "skills"
   | "runtimeAndToolLogs" | "conversation" | "other" | "toolDefinitions" | "retrieved";
 export type ContextUsagePhase = "preRequest" | "terminal";
 export type ContextUsageCategory = { tokens: number; key: ContextUsageCategoryKey };
-export type MemoryUseReceipt = Readonly<{ facts: number; historyMatches: number; historyCoverage?: "complete" | "partial" }>;
+export type MemoryUseReceipt = Readonly<{ facts: number; historyMatches: number; historyCoverage?: "complete" | "partial"; historyExcerpted?: true }>;
 export type ContextUsageSnapshot = {
   updatedAt: number;
   messageCount: number;
@@ -32,9 +32,10 @@ function wholeCount(candidate: unknown): candidate is number {
 export function isMemoryUseReceipt(value: unknown): value is MemoryUseReceipt {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const data = value as Partial<MemoryUseReceipt>;
-  return Object.keys(data).every(key => key === "facts" || key === "historyMatches" || key === "historyCoverage")
+  return Object.keys(data).every(key => key === "facts" || key === "historyMatches" || key === "historyCoverage" || key === "historyExcerpted")
     && wholeCount(data.facts) && wholeCount(data.historyMatches)
-    && (data.historyCoverage === undefined || data.historyCoverage === "complete" || data.historyCoverage === "partial");
+    && (data.historyCoverage === undefined || data.historyCoverage === "complete" || data.historyCoverage === "partial")
+    && (data.historyExcerpted === undefined || (data.historyExcerpted === true && data.historyMatches > 0));
 }
 export function isContextUsageSnapshot(value: unknown): value is ContextUsageSnapshot {
   if (!value || typeof value !== "object") return false;

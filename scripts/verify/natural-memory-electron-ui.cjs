@@ -148,12 +148,12 @@ function memoryFrom(request){return (request.body.messages||[]).filter(m=>m.role
    assert.ok(receipt,'terminal reply did not persist the count receipt');
    assert.equal(receipt.facts,memories.length,'receipt counts must match the actual provider request');
    assert.ok(Number.isSafeInteger(receipt.historyMatches) && receipt.historyMatches>=0);
-   assert.ok(Object.keys(receipt).every(key=>['facts','historyMatches','historyCoverage'].includes(key)));
+   assert.ok(Object.keys(receipt).every(key=>['facts','historyMatches','historyCoverage','historyExcerpted'].includes(key)));
    const details=chat.locator('details.ff-memory-use');await details.waitFor();
    assert.equal(await details.count(),1);
    const summary=details.locator('summary');await summary.focus();await summary.press('Enter');
    assert.equal(await details.evaluate(element=>element.open),true);
-   assert.match(await details.locator('li').first().innerText(),/1/);
+   assert.match(await details.locator('li').first().innerText(),/\u5e26\u5165\u7684\u8bb0\u5fc6.*1/);
    assert.equal(receipt.historyCoverage,'partial','history fixture must trigger incomplete coverage');
    assert.match(await details.innerText(),/\u672a\u5b8c\u6574\u8986\u76d6/);
    assert.doesNotMatch(await details.innerText(),/\u5c0f\u96c0/);

@@ -435,8 +435,13 @@ export function createMainContext(options:ContextOptions){
  /** Metadata about the selected frame, not about which evidence influenced the model. */
  function describeMemoryUse(token:object,snapshot:object) {
   const state=snapshotState(token,snapshot);
-  const historyMatches=state.historyTokens.reduce((total,cap)=>total+readHistoryEvidence(options.actorAuthority,token,cap).dependencies.length,0);
-  return {facts:state.facts.length,historyMatches};
+  let historyMatches=0,historyExcerpted=false;
+  for(const cap of state.historyTokens){
+   const {dependencies}=readHistoryEvidence(options.actorAuthority,token,cap);
+   historyMatches+=dependencies.length;
+   historyExcerpted ||= dependencies.some(dep=>dep.excerpt!==undefined);
+  }
+  return {facts:state.facts.length,historyMatches,...(historyExcerpted?{historyExcerpted:true as const}:{})};
  }
  return {describeMemoryUse,recordHistoryUser,invokeClaimedRequest,beginHistoryResponse,prepareHistoryResponseStep,validateHistoryResponseStep,observeResponseMutation,endHistoryResponse,assemble,validateForDispatch,validateResponse,commitResponse,bindResponseProgress,dispatch,captureTranscript,prepareTranscriptChange,prepareTranscriptChanges,transcriptGeneration,deleteTranscript,prepareSummary,commitSummary,readSummaryInput,selectSummaryInput,validateSummaryIds};
 }

@@ -260,6 +260,7 @@ it("returns a labelled excerpt of an oversized earlier conversation instead of d
   expect(request).toContain("并非完整会话"); expect(request).toContain("不能据此断言片段之外没有相关内容");
   expect(request).not.toContain("历史检索结果不完整");
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete", excerpted: 1 });
+  expect(run.getMemoryUse?.()).toEqual({ facts: 0, historyMatches: 1, historyCoverage: "complete", historyExcerpted: true });
   await run.close();
 });
 

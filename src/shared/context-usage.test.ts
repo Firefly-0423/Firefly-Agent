@@ -106,6 +106,10 @@ it("allows only terminal, count-only memory receipts", () => {
   const memoryUse = { facts: 1, historyMatches: 2, historyCoverage: "partial" };
   expect(isContextUsageSnapshot({ ...snapshot({ phase: "terminal" }), memoryUse })).toBe(true);
   expect(isContextUsageSnapshot({ ...snapshot(), memoryUse })).toBe(false);
+  const terminal = snapshot({ phase: "terminal" });
+  expect(isContextUsageSnapshot({ ...terminal, memoryUse: { ...memoryUse, historyExcerpted: true } })).toBe(true);
+  expect(isContextUsageSnapshot({ ...terminal, memoryUse: { ...memoryUse, historyExcerpted: "yes" } })).toBe(false);
+  expect(isContextUsageSnapshot({ ...terminal, memoryUse: { ...memoryUse, historyMatches: 0, historyExcerpted: true } })).toBe(false);
   expect(isContextUsageSnapshot({ ...snapshot({ phase: "terminal" }), memoryUse: { ...memoryUse, factText: "private" } })).toBe(false);
   expect(isContextUsageSnapshot({ ...snapshot({ phase: "terminal" }), memoryUse: { ...memoryUse, facts: -1 } })).toBe(false);
 });

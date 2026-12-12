@@ -287,6 +287,7 @@ export function MemoryUseDetails({ receipt }: { receipt: unknown }) {
     <ul>
       <li>{t("messageList.memoryUseFacts", { count: receipt.facts })}</li>
       <li>{t("messageList.memoryUseHistory", { count: receipt.historyMatches })}</li>
+      {receipt.historyExcerpted && <li>{t("messageList.memoryUseExcerpted")}</li>}
       {receipt.historyCoverage === "partial" && <li>{t("messageList.memoryUsePartial")}</li>}
     </ul>
     <p>{t("messageList.memoryUseLimit")}</p>
