@@ -233,6 +233,12 @@ export function contentTrustFor(toolName: string, outcome?: unknown): "user_resp
 function toolResultMessage(call: ToolCall, observation: ToolObservation | { outcome: string; reason: string }): ChatMessage {
   const visible = { ...observation } as Record<string, unknown>;
   if (visible.truncated === true) visible.output = visible.preview ?? visible.message;
+  // The dispatcher mirrors the read body for UI previews. Keep one bounded copy in
+  // the paired tool message without altering local evidence or distinct diagnostics.
+  if (call.name === "read_file" && visible.outcome === "success" && typeof visible.output === "string") {
+    if (visible.message === visible.output) delete visible.message;
+    if (visible.preview === visible.output) delete visible.preview;
+  }
   delete visible.rawResult;
   delete visible.toolOutputRef;
   // Set the host-owned label after copying so external content cannot forge it.
