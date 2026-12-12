@@ -21,13 +21,28 @@
 
 A、B、E、C、D 本地实现已落盘，全量测试已结束，触发分支断言冲突待负责人决定。A5 实际安装包、三渠道真实账号收发、远端 CI 尚未验收。E 七处提示已在全新隔离开发版中逐项查看。
 
-- [ ] B6 等待渠道 Work 收紧合并，当前 `resolveChannelAgentPolicy` 仍为 Work / allow_all。
+- [ ] B6 渠道 Work 收紧已在独立工作树实现并同步用户指南；等待合并。
 - [ ] hotaru 提供第 ⑪ 条私密联系渠道和处理时限。
 - [ ] 未成年人条款待负责人审核措辞。
 
 ## 验证记录
 
 本机 Node 26，测试统一设置 `NODE_OPTIONS=--no-experimental-webstorage`。完整命令与最终结果见下方最终验证表。原始日志保存在忽略的 output 目录。
+
+### B6 渠道工具收紧（2026-12-12 本地复验）
+
+- #225 外部频道（基线 133c9d34，含 #224）：Main 和 Renderer 类型检查、存储边界（74 处 / 42 文件）、渠道及工具边界定向测试（60 文件、533 项）与 git diff --check 通过。本次未重跑构建、整仓或实机。
+
+以下为原工作树 0b42a0bd 的历史验证，日志路径相对原工作树：
+
+- 代码提交：0b42a0bd，基线 dev/firefly-1.2.0 @ bc2e4404（已含 #220、#221）。文档同步以本地工作树为准，未推送。
+- 渠道到 Main 的定向回归：`node node_modules/vitest/vitest.mjs run src/main/features/channels src/main/agent/runtime/adapter/tool-runtime.test.ts src/main/layering.test.ts src/renderer/settings/channels`，60 文件、533 项通过。覆盖没有附件授权时不暴露工具、附件计数与会话及轮次绑定、授权失效，以及本机工具不进入渠道运行。
+- 构建与检查：`pnpm run build`、Renderer 类型检查、存储边界、`git diff --check` 通过。共享依赖目录的 pnpm 自动同步触发 Git parser 路径保护；随后实际构建通过，不等同于验证了全新安装依赖。
+- 说明资源：`node --test scripts/packaging/electron-builder-config.test.mjs`，20 项通过。
+- Windows 实机：启动隔离的 Electron 43.7.0 开发版 → 打开设置「外部渠道」 → 核对默认关闭与只读边界提示 → 切换「仅限只读」再切回「关闭」，两次均由 Main 设置读取确认生效。未连接真实飞书、QQ 或微信账号；未运行安装包。
+- 本地整仓（`node scripts/testing/run-tests.mjs`）：17,095 通过、21 跳过、5 失败，实际测试提交 0b42a0bd。五项失败都在 `native-history-presence-process.test.ts`；原运行未按 CI 配置准备历史 helper。跳过项涉及 Windows 文件符号链接权限、平台限定、历史旧 Worker、原生辅助程序和交互桌面前提，未把跳过算作通过。
+- 定向补验证：`node scripts/build/history-helpers.mjs` 成功构建并校验 Windows 历史 helper；按 CI 设置 `FIREFLY_HISTORY_PRESENCE_TEST_HELPER=native/target/release/firefly-history-presence.exe`（绝对路径），再执行 `node scripts/testing/run-tests.mjs src/main/memory/sources/native-history-presence-process.test.ts`，15 项全部通过，包含原失败 5 项。未用新环境重跑整仓，不标整仓全绿。补跑日志：`output/channel-safe-read-history-{helpers,rerun}.log`。
+- 原始日志：`output/channel-safe-read-{targeted,build,full,doc-packaging,electron}.log`；实机明细：`output/electron-channel-permission-1797049996606/result.json`。
 
 ## 偏离计划
 
@@ -143,7 +158,7 @@ A、B、E、C、D 本地实现已落盘，全量测试已结束，触发分支�
 
 - [ ] A5 在完整安装目录验证两份免责声明。当前已完成真实文件复制行为测试，完整安装包输入缺失。
 - [ ] B2/B4/B5 三渠道真实账号的允许/拒绝身份、媒体、额度、停用和重启恢复。
-- [ ] B6 渠道 Work 收紧落地后跟进文档与回归。
+- [ ] B6 渠道 Work 收紧：真实平台账号收发和 GitHub CI 未验收；本地证据见后续 B6 验证记录。
 - [ ] E1 hotaru 审阅提示核对清单。E2 七项开发版文案实际查看已完成。
 - [ ] C2 hotaru 审阅建议排期，逐项完成实际入包与可达性结论。
 - [ ] D1/D2/D4 Node 24 CI 发现集合、远端失败/恢复与 dev push 触发验证，等待负责人提交推送。
@@ -151,3 +166,12 @@ A、B、E、C、D 本地实现已落盘，全量测试已结束，触发分支�
 - [x] pr-workflow 对 dev/** 的精确期望已同步并通过。
 - [x] `electron-builder-config.test.mjs:100` 旧音乐路径断言已改为 platform/music（与数据目录 PR 的同一行改动一致）；`node --test "scripts/**/*.test.mjs"` 196 项，195 通过、1 跳过、0 失败。
 - [ ] 第 ⑪ 条私密联系渠道与处理时限、未成年人草稿措辞由 hotaru 提供/审核。
+
+## #225 联合验证
+
+2026-12-12，基线 dev/firefly-1.2.0 @ 133c9d34。合并复验范围：外部频道只读附件计数、F2 旧会话有限补查、桌面写入拒绝并查看脱敏摘要。
+
+- Main / preload / renderer 类型检查、应用构建、存储边界及差异检查通过。Windows history 和 workspace 测试辅助程序已构建。
+- 在 Windows、Node 26 和 Git Bash 下，通过仓库测试入口运行整仓（保留单 worker 配置）。首轮发现 58 项测试假对象缺少新接口、1 项权限文件预像需按已审变更同步。修复后 180 项定向回归通过。
+- 整仓复验：1,237 个测试文件，17,133 项通过、19 项跳过、0 项失败、0 未处理异常。跳过项为非 Windows 用例、软链接权限、电脑操作辅助程序或交互桌面条件、以及默认关闭的旧 Worker 兼容验证。
+- 未覆盖真实外部平台账号收发、桌面审批人工交互、安装器及远程 CI。该结果不等同于 #228 的电脑操作实机验收。

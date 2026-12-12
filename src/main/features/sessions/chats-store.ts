@@ -196,6 +196,18 @@ export function getSessionKind(id: string): { mode: ConversationMode; temporary:
   return row ? { mode: row.mode, temporary: false } : null;
 }
 
+/** Titles from the in-memory catalog only; never opens a conversation file. */
+export function lookupSessionTitles(ids: readonly string[]): ReadonlyMap<string, string> {
+  requireReadable();
+  const wanted = new Set(ids), titles = new Map<string, string>();
+  for (const row of catalog) {
+    if (!wanted.has(row.id)) continue;
+    titles.set(row.id, row.title);
+    if (titles.size === wanted.size) break;
+  }
+  return titles;
+}
+
 export function listSessions(options?: { mode?: ConversationMode }): ChatSessionMeta[] {
   if (options?.mode !== undefined && !validMode(options.mode)) throw new Error("INVALID_CONVERSATION_MODE");
   requireReadable();

@@ -99,7 +99,7 @@ export function AskUserPanel({ interaction, disabled = false, onAnswer }: AskPan
   </PanelShell>;
 }
 
-type PermissionPanelProps = { interaction: PermissionInteraction; disabled?: boolean; onDecision?: (allowed: boolean) => void };
+type PermissionPanelProps = { interaction: PermissionInteraction; disabled?: boolean; onDecision?: (allowed: boolean | "reject-and-stop") => void };
 export function PermissionPanel({ interaction, disabled = false, onDecision }: PermissionPanelProps) {
   const { t } = useTranslation();
   return <PanelShell title={t("interaction.permissionTitle")}>
@@ -115,6 +115,9 @@ export function PermissionPanel({ interaction, disabled = false, onDecision }: P
     {interaction.command && <pre aria-label={t("interaction.commandLabel")} className="ff-interaction-panel__command">{interaction.command}</pre>}
     <div className="ff-interaction-panel__actions">
       <button onClick={() => onDecision?.(false)} disabled={disabled} type="button">{t("interaction.deny")}</button>
+      {interaction.canRejectAndStop && <button disabled={disabled} type="button"
+        title={t("interaction.stopHint")} aria-description={t("interaction.stopHint")}
+        onClick={() => onDecision?.("reject-and-stop")}>{t("interaction.rejectAndStop")}</button>}
       <button onClick={() => onDecision?.(true)} disabled={disabled} className="is-primary" type="button">{t("interaction.allow")}</button>
     </div>
   </PanelShell>;

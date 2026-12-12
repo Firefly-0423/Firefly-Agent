@@ -1,3 +1,4 @@
+import { explicitlyRequestsHistory, HISTORY_PARTITION_SIZE, HISTORY_RESERVE_SIZE, rankHistoryActors, type HistorySessionSelection } from "./history-session-selection";
 import type {HistoryTemporalResult} from "../core/history-temporal";
 /** What the history index reported for a query: `ok`, or a budget that cut the result short. */
 export type HistoryRetrievalStatus="ok"|"index-budget-exhausted"|"excerpt-budget-exhausted";
@@ -16,9 +17,10 @@ export interface ScopedHistoryCoverage {
 }
 interface Options {
  actors:readonly object[];
+ selection?:HistorySessionSelection;
  assertCurrent():void;
  capture(actor:object):Promise<{status:"captured"|"coverage-insufficient";diagnostics:readonly string[];coverage?:"complete"|"partial"}>;
- query(coveredActors:object[]):Promise<{evidence:object;status:HistoryRetrievalStatus;temporal?:HistoryTemporalResult;/** How many returned hits are excerpts of a longer conversation. */excerpted?:number}>;
+ query(coveredActors:object[]):Promise<{evidence:object;status:HistoryRetrievalStatus;hitCount?:number;temporal?:HistoryTemporalResult;/** How many returned hits are excerpts of a longer conversation. */excerpted?:number}>;
  /** The time intent the query was limited by, for the notice; the query callback owns applying it. */
  timeIntent?:{label:string};
 }
@@ -27,27 +29,43 @@ const RETRIEVAL_CODES={"index-budget-exhausted":"MEMORY_HISTORY_INDEX_BUDGET_EXH
 export async function queryScopedHistory(options:Options):Promise<{tokens:object[];coverage:ScopedHistoryCoverage;notice?:string}> {
  options.assertCurrent();
  let partialSources=false;
- const actors=[...options.actors],covered:object[]=[],diagnostics=new Set<string>();
- if(actors.length>31)diagnostics.add("MEMORY_HISTORY_SELECTION_BUDGET_EXHAUSTED");
- for(const actor of actors.slice(0,31)){
-  options.assertCurrent();
-  try{
-   const result=await options.capture(actor);options.assertCurrent();
-   if(result.status==="captured"){covered.push(actor);if(result.coverage==="partial"){partialSources=true;diagnostics.add("MEMORY_HISTORY_COVERAGE_INSUFFICIENT");for(const code of result.diagnostics)if(/^MEMORY_[A-Z0-9_]{1,100}$/.test(code))diagnostics.add(code)}}
-   else if(result.status==="coverage-insufficient"){
-    diagnostics.add("MEMORY_HISTORY_COVERAGE_INSUFFICIENT");
-    for(const code of result.diagnostics)if(/^MEMORY_[A-Z0-9_]{1,100}$/.test(code))diagnostics.add(code);
-   }else throw Error("MEMORY_HISTORY_CAPTURE_INVALID");
-  }catch(error){
+ const actors=rankHistoryActors(options.actors,options.selection),covered:object[]=[],diagnostics=new Set<string>();
+ const first=actors.slice(0,HISTORY_PARTITION_SIZE);
+ async function capturePage(page:object[]):Promise<object[]> {
+  const start=covered.length;
+  for(const actor of page){
    options.assertCurrent();
-   if(!(error instanceof Error)||!["MEMORY_HISTORY_NATIVE_UNAVAILABLE","MEMORY_HISTORY_COVERAGE_INSUFFICIENT"].includes(error.message))throw error;
-   diagnostics.add(error.message);
+   try{
+    const result=await options.capture(actor);options.assertCurrent();
+    if(result.status==="captured"){covered.push(actor);if(result.coverage==="partial"){partialSources=true;diagnostics.add("MEMORY_HISTORY_COVERAGE_INSUFFICIENT");for(const code of result.diagnostics)if(/^MEMORY_[A-Z0-9_]{1,100}$/.test(code))diagnostics.add(code)}}
+    else if(result.status==="coverage-insufficient"){
+     diagnostics.add("MEMORY_HISTORY_COVERAGE_INSUFFICIENT");
+     for(const code of result.diagnostics)if(/^MEMORY_[A-Z0-9_]{1,100}$/.test(code))diagnostics.add(code);
+    }else throw Error("MEMORY_HISTORY_CAPTURE_INVALID");
+   }catch(error){
+    options.assertCurrent();
+    if(!(error instanceof Error)||!["MEMORY_HISTORY_NATIVE_UNAVAILABLE","MEMORY_HISTORY_COVERAGE_INSUFFICIENT"].includes(error.message))throw error;
+    diagnostics.add(error.message);
+   }
   }
+  options.assertCurrent();
+  return covered.slice(start);
  }
- options.assertCurrent();
+ const firstCovered=await capturePage(first);
+ let attempted=first.length;
  const tokens:object[]=[];let retrieval:ScopedHistoryCoverage["retrieval"]="complete",temporal:HistoryTemporalResult|undefined,excerpted=0;
- if(covered.length){
-  const outcome=await options.query(covered);options.assertCurrent();
+ if(firstCovered.length){
+  let outcome=await options.query(firstCovered);options.assertCurrent();
+  // Only a complete, proven zero-hit first page can justify one reserve pass.
+  // Never widen after denial, forgetting, a time/coverage gap, or a retrieval budget.
+  if (actors.length>HISTORY_PARTITION_SIZE && options.selection && explicitlyRequestsHistory(options.selection.text)
+      && !options.timeIntent && !outcome.temporal && outcome.status==="ok" && outcome.hitCount===0
+      && !partialSources && firstCovered.length===first.length && diagnostics.size===0) {
+    const reserve=actors.slice(HISTORY_PARTITION_SIZE,HISTORY_PARTITION_SIZE+HISTORY_RESERVE_SIZE);
+    attempted+=reserve.length;
+    const second=await capturePage(reserve);
+    if(second.length){outcome=await options.query(second);options.assertCurrent();}
+  }
   tokens.push(outcome.evidence);
   // A budget that cut the retrieval short is a gap in the result, however many sources were read.
   if(outcome.status!=="ok"){retrieval=outcome.status;diagnostics.add(RETRIEVAL_CODES[outcome.status])}
@@ -55,6 +73,7 @@ export async function queryScopedHistory(options:Options):Promise<{tokens:object
   // A time filter drops history whose time cannot be proved; that is a gap, not an empty answer.
   if(temporal&&temporal.status!=="applied")diagnostics.add(temporal.status==="partial"?"MEMORY_HISTORY_TEMPORAL_PARTIAL":"MEMORY_HISTORY_TEMPORAL_UNAVAILABLE");
  }
+ if(attempted<actors.length)diagnostics.add("MEMORY_HISTORY_SELECTION_BUDGET_EXHAUSTED");
  const sourcesComplete=covered.length===actors.length&&!partialSources,timeComplete=!temporal||temporal.status==="applied";
  const coverage:ScopedHistoryCoverage=Object.freeze({status:sourcesComplete&&retrieval==="complete"&&timeComplete?"complete":"insufficient",selected:actors.length,covered:covered.length,diagnostics:Object.freeze([...diagnostics]),retrieval,...(temporal?{temporal:temporal.status}:{}),...(excerpted>0?{excerpted}:{})});
  const parts:string[]=[];

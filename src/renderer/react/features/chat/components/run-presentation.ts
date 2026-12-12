@@ -33,6 +33,8 @@ export type AskUserInteraction = {
 export type AskQuestionDraft = { customText: string; optionIds: string[]; source: "option" | "custom" | null };
 export type AskDrafts = Record<string, AskQuestionDraft>;
 export type PermissionInteraction = {
+  canRejectAndStop?: true;
+  runId?: string;
   childRunId?: string;
   toolCallId?: string;
   agentId?: string;

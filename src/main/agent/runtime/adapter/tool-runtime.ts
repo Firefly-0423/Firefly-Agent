@@ -122,7 +122,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? toolRegistry.getById(toolId);
+    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
@@ -137,6 +137,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     const computerUse = isComputerUseTool(toolId);
     if (options.permissionMode === "allow_all" && !computerUse) return true;
     const policies = [policyForTool(fileAccessLevel, policyTarget), policyForTool(getCurrentLevel(), policyTarget)];
+    if (options.channelToolsOnly && policies.some(verdict => verdict !== "allow")) return false;
     if (!runId || options.approvals === "refuse") {
       // 与权限宿主取更严判定的规则一致：只有真正要问用户的审批才需要所属运行。
       // 桌面上没人能回答的运行（插件 model.run）也一样：要审批的操作直接拒绝，不挂起等待。
@@ -147,7 +148,16 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     const approvalTarget = needsPrompt && tool.describeApproval
       ? await resolvePluginApprovalTarget(tool, args, requestSignal)
       : undefined;
+    // Mutation calls are exclusive barriers. Never offer this on delegated, plugin or background work.
+    const current = options.isDesktopApprovalCurrent;
+    const isCurrent = (senderId?: number) => !requestSignal.aborted && !!current?.(senderId)
+      && toolRegistry.getById(toolId)?.execute === tool.execute;
+    const desktopStop = toolId === "write_file" && risk === "fs-write" && tool.effectKind === "mutation"
+      && !tool.pluginMeta && !tool.describeApproval && origin?.toolCallId && !origin.agentId && !origin.childRunId
+      && threadId === options.conversationId && runId === options.runId && isCurrent()
+      ? { sessionId: threadId, isCurrent, stop: quiesceExecution } : undefined;
     const decision = await checkPermission({
+      ...(desktopStop ? { desktopStop } : {}),
       toolId,
       toolName: tool.name,
       toolDescription: tool.description,
@@ -171,13 +181,14 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? toolRegistry.getById(toolId);
+    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     const risk = tool.risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
     if (isPlanReadOnly(threadId) && (risk === "shell" || policyForTool("read-only", policyTarget) !== "allow")) return false;
     if (options.permissionMode === "allow_all" && !isComputerUseTool(toolId)) return true;
     const policies = [policyForTool(fileAccessLevel, policyTarget), policyForTool(getCurrentLevel(), policyTarget)];
+    if (options.channelToolsOnly && policies.includes("ask")) return false;
     return !policies.includes("deny") && ((!policies.includes("ask") && !isComputerUseTool(toolId)) || approvalRequired);
   };
   const conversationId = options.conversationId ?? "default";

@@ -325,6 +325,49 @@ export function ChatPage() {
     messages: messagesBySession, interactions: interactionsBySession, patchAttachments: updateMessageAttachments,
   });
 
+  const [stopNotice, setStopNotice] = useState<"stoppedWrite" | "approvalStale" | "approvalUnknown">();
+  const receiptEpoch = useRef(0);
+  const pendingStop = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    receiptEpoch.current++;
+    setStopNotice(undefined);
+    return () => { receiptEpoch.current++; };
+  }, [activeSessionId]);
+  useLayoutEffect(() => {
+    if (composerInteraction) {
+      receiptEpoch.current++;
+      setStopNotice(undefined);
+    }
+  }, [composerInteraction?.id]);
+
+  async function rejectAndStop(id: string) {
+    const api = settingsApprovalApi();
+    const card = composerInteraction;
+    if (!activeSessionId || interactionBusy || pendingStop.current === id || card?.kind !== "permission"
+      || card.id !== id || !card.canRejectAndStop || !card.runId || !card.toolCallId) return;
+    const epoch = receiptEpoch.current;
+    pendingStop.current = id;
+    setInteractionBusyForSession(activeSessionId, true);
+    try {
+      const result = await api?.rejectAndStopApproval?.(id, activeSessionId, card.runId, card.toolCallId);
+      if (result?.ok === true && result.summary === "write-file") {
+        clearInteractionForSession(activeSessionId, id);
+        if (epoch === receiptEpoch.current) setStopNotice("stoppedWrite");
+      } else if (epoch === receiptEpoch.current) {
+        setStopNotice(result?.ok === false ? "approvalStale" : "approvalUnknown");
+      }
+    } catch {
+      if (epoch === receiptEpoch.current) setStopNotice("approvalUnknown");
+    } finally {
+      if (pendingStop.current === id) pendingStop.current = undefined;
+      setInteractionsBySession(current => {
+        const active = current[activeSessionId]?.interaction;
+        return active?.kind === "permission" && active.id === id
+          ? setSessionInteractionBusy(current, activeSessionId, false) : current;
+      });
+    }
+  }
+
   // 渲染态消息快照 ref：待发队列流程查询消息是否已在视图（刷新恢复时不重复追加）
   const messagesBySessionRef = useRef(messagesBySession);
   messagesBySessionRef.current = messagesBySession;
@@ -1659,7 +1702,11 @@ export function ChatPage() {
               <DownOutlined />
             </button>
           )}
-          <FloatingComposer floating={hasMessages} attention={Boolean(composerInteraction)}>
+          <FloatingComposer floating={hasMessages} attention={Boolean(composerInteraction || stopNotice)}>
+          {stopNotice && <div role="status">
+            {t(`interaction.${stopNotice}`)}
+            <button type="button" onClick={() => setStopNotice(undefined)}>{t("interaction.closeReceipt")}</button>
+          </div>}
           <ComposerSlot
             composer={<ChatComposer
             value={draft}
@@ -1717,6 +1764,7 @@ export function ChatPage() {
             onAnswer={answerInteraction}
             onIgnore={(id) => answerInteraction(id, "")}
             onPermissionDecision={(id, allowed) => {
+              if (allowed === "reject-and-stop") { void rejectAndStop(id); return; }
               if (!activeSessionId) return;
               const settings = settingsApprovalApi();
               if (!settings) return;

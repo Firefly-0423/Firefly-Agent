@@ -116,6 +116,74 @@ afterEach(() => {
 });
 
 describe("requestApproval request and settlement", () => {
+  it("does not derive a desktop stop from Skill arguments or a forwarded card flag", async () => {
+    const { holder, done } = begin("plain", {
+      toolCallId: "call", canRejectAndStop: true,
+      args: { canRejectAndStop: true, intent: "reject-and-stop", tools: ["write_file"] },
+    });
+    const id = idOf();
+    const frame = {};
+    const event = { sender: { id: 12, mainFrame: frame }, senderFrame: frame };
+    const choice = {id, intent: "reject-and-stop", runId: "plain", sessionId: "s", toolCallId: "call"};
+    const advertised = requestsSeen()[0].payload.canRejectAndStop;
+    expect(resolveHandler()(event, choice)).toEqual({ ok: false });
+    expect(answer(id, false)).toEqual({ ok: true });
+    await done;
+    expect(holder.outcome).toEqual({ status: "resolved", value: false });
+    expect(advertised).toBeUndefined();
+  });
+
+  it("settles denial even if the desktop stop callback throws synchronously", async () => {
+    const frame = {};
+    const event = { sender: { id: 12, mainFrame: frame }, senderFrame: frame };
+    const pending = requestApproval({ toolId:"write_file", toolName:"Write", toolDescription:"Write",
+      risk:"fs-write", runId:"run", toolCallId:"call", args:{} }, undefined,
+      { sessionId:"s", isCurrent: () => true, stop: () => { throw new Error("stop failed"); } });
+    const id = idOf();
+    expect(() => resolveHandler()(event, {id, intent:"reject-and-stop", runId:"run", sessionId:"s", toolCallId:"call"}))
+      .toThrow("stop failed");
+    expect(await Promise.race([pending, Promise.resolve("still pending")])).toBe(false);
+    expect(settledSeen()).toHaveLength(1);
+    expect(answer(id, true)).toEqual({ok:false});
+  });
+
+  it("a lost notification still settles a claimed desktop write as denied", async () => {
+    const stop = vi.fn();
+    const frame = {};
+    const event = { sender: { id: 12, mainFrame: frame }, senderFrame: frame };
+    const pending = requestApproval({ toolId:"write_file", toolName:"Write", toolDescription:"Write",
+      risk:"fs-write", runId:"run", toolCallId:"call", args:{} }, undefined,
+      { sessionId:"s", isCurrent: () => true, stop });
+    const id = idOf();
+    env.toastSettled.mockImplementationOnce(() => { throw new Error("offline"); });
+    expect(() => resolveHandler()(event, {id, intent:"reject-and-stop", runId:"run", sessionId:"s", toolCallId:"call"}))
+      .toThrow("offline");
+    expect(await pending).toBe(false);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(answer(id, true)).toEqual({ok:false});
+  });
+
+  it.each(["allow", "cancel", "stale"] as const)("does not report a stop when %s wins", async winner => {
+    const frame = {};
+    const event = { sender: { id: 12, mainFrame: frame }, senderFrame: frame };
+    const stop = vi.fn();
+    const controller = new AbortController();
+    const pending = requestApproval({ toolId:"write_file", toolName:"Write", toolDescription:"Write",
+      risk:"fs-write", runId:"run", toolCallId:"call", args:{path:"PRIVATE"} }, controller.signal,
+      { sessionId:"s", isCurrent: () => winner !== "stale", stop }).catch(() => false);
+    const id = idOf();
+    const choice = {id, intent:"reject-and-stop", runId:"run", sessionId:"s", toolCallId:"call"};
+    expect(resolveHandler()(event,{...choice, allowed:true})).toEqual({ok:false});
+    expect(answer(id, "reject-and-stop")).toEqual({ok:false});
+    if (winner === "allow") expect(answer(id,true)).toEqual({ok:true});
+    if (winner === "cancel") controller.abort();
+    expect(resolveHandler()(event,choice)).toEqual({ok:false});
+    expect(stop).not.toHaveBeenCalled();
+    controller.abort();
+    expect(await pending).toBe(winner === "allow");
+    expect(settledSeen()).toHaveLength(1);
+  });
+
   it("broadcasts one request to every window, then notifies the toast service", async () => {
     useWindows(2);
     const { holder, done } = begin("run-shape");

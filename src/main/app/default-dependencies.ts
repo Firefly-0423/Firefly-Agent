@@ -551,6 +551,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         targets: activeChatTargetRegistry,
         getSession: chatsStore.getSession,
         getSessionKind: chatsStore.getSessionKind,
+        lookupSessionTitles: chatsStore.lookupSessionTitles,
         listSessionIds: () => chatsStore.listSessions().map((session) => session.id),
         listProjectBindings: () =>
           chatsStore.listSessions().map((session) => ({

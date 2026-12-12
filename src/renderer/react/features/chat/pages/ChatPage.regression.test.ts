@@ -639,6 +639,48 @@ const card = () => $(".ff-interaction-panel") ? texts(".ff-interaction-panel dd[
 const writes = () => (page.chatStore!.upsert as unknown as { mock: { calls: Array<[string, ChatMessage]> } }).mock.calls.map(([id]) => id);
 
 describe("ChatPage package G: approval ownership", () => {
+  test("reject-and-stop uses the dedicated IPC and never renders untrusted receipt text", async () => {
+    sessions = { "session-a": session("session-a", "work"), "session-b": session("session-b", "work") };
+    const stop = vi.fn(async () => ({ok:true as const, summary:"write-file" as const, path:"DO_NOT_RENDER"}));
+    await mount("work", () => { approvals.rejectAndStopApproval = stop; });
+    await type("save"); await click("#send"); await flush();
+    await act(async () => {
+      for (const listener of approvalListeners) listener({id:"a", runId:"run-1", toolCallId:"c", toolId:"write_file",
+        toolName:"Write", toolDescription:"Write", risk:"fs-write", args:{path:"private.md"}, canRejectAndStop:true});
+    });
+    await act(async () => { buttonByText(t("interaction.rejectAndStop"))!.click(); }); await flush();
+    expect(stop).toHaveBeenCalledExactlyOnceWith("a", "session-a", "run-1", "c");
+    expect(approvals.resolvePermissionApproval).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("interaction.stoppedWrite"));
+    expect(document.body.innerHTML).not.toContain("DO_NOT_RENDER");
+    expect(card()).toBeNull();
+    await click("#select-b"); await flush();
+    expect(document.body.textContent).not.toContain(t("interaction.stoppedWrite"));
+  });
+  test("a late rejection receipt never unlocks a newer pending decision", async () => {
+    sessions = { "session-a": session("session-a", "work") };
+    let settle!: Parameters<SettingsApprovalApi["onPermissionApprovalSettled"]>[0];
+    let finish!: (value: {ok:true; summary:"write-file"}) => void;
+    const pending = new Promise<{ok:true; summary:"write-file"}>(resolve => { finish = resolve; });
+    await mount("work", () => {
+      approvals.onPermissionApprovalSettled = cb => { settle = cb; return () => {}; };
+      approvals.rejectAndStopApproval = () => pending;
+      approvals.resolvePermissionApproval = () => new Promise(() => {});
+    });
+    await type("save"); await click("#send"); await flush();
+    await act(async () => {
+      for (const listener of approvalListeners) listener({id:"a", runId:"run-1", toolCallId:"c", toolId:"write_file",
+        toolName:"Write", toolDescription:"Write", risk:"fs-write", args:{}, canRejectAndStop:true});
+    });
+    await act(async () => { buttonByText(t("interaction.rejectAndStop"))!.click(); });
+    await act(async () => { settle({id:"a", reason:"answered"}); requestApproval("b", "run-1"); });
+    await act(async () => { buttonByText(t("interaction.deny"))!.click(); });
+    expect(buttonByText(t("interaction.allow"))!.disabled).toBe(true);
+    await act(async () => { finish({ok:true,summary:"write-file"}); });
+    expect(buttonByText(t("interaction.allow"))!.disabled).toBe(true);
+    expect(document.body.textContent).not.toContain(t("interaction.stoppedWrite"));
+  });
+
   test("G1: a background run's approval belongs to its own session and never shows in the visible one", async () => {
     sessions = { "session-a": session("session-a", "code"), "session-b": session("session-b", "code") };
     await mount("code");

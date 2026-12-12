@@ -52,6 +52,19 @@ describe("harness tool runtime", () => {
     });
   });
 
+  it("does not consult desktop registry or accept an approval receipt for a remote run", async () => {
+    const options = { conversationMode:"work", permissionMode:"normal", approvals:"refuse", channelToolsOnly:true, allowDelegation:false, messages:[] };
+    const runtime = prepareToolRuntime({options:options as never, signal:new AbortController().signal,
+      prepared:{threadId:"remote",runId:"remote-run",tools:[{id:"channel_attachment_summary",risk:"fs-read"}]} as never,sendBaseEvent:vi.fn()});
+    expect(await runtime.checkPermission("read_file",{})).toBe(false);
+    expect(runtime.toolContext.revalidateToolPermission!("read_file",{},true)).toBe(false);
+    expect(getById).not.toHaveBeenCalled();
+    getCurrentLevel.mockReturnValue("per-action");
+    expect(await runtime.checkPermission("channel_attachment_summary",{})).toBe(false);
+    expect(runtime.toolContext.revalidateToolPermission!("channel_attachment_summary",{},true)).toBe(false);
+    expect(checkPermission).not.toHaveBeenCalled();
+  });
+
   const planCases = (["code", "chat"] as const).flatMap(mode =>
     (["PLAN_DISCUSSING", "PLAN_REVIEW"] as const).flatMap(state =>
       (["normal", "allow_all"] as const).map(permissionMode => ({ mode, state, permissionMode })),

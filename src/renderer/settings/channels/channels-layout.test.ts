@@ -87,7 +87,7 @@ describe("连接手机页的 id 契约", () => {
 
 describe("channel guidance rendered in the settings page", () => {
   const hints = [
-    ["toolPermissionAllDesc", "已准入的私聊开启后使用 Work，工具直接执行，可读写文件、运行命令；渠道无法交互审批。QQ 和官方 QQ 群聊始终禁用工具。请仅对可信身份开启。"],
+    ["toolPermissionAllDesc", "开启后仅可统计本条已授权附件的图片和文档数量，不能读取本机文件、运行命令或请求审批。QQ 和官方 QQ 群聊始终禁用工具。"],
     ["qqToken", "Access Token（非回环监听必填）"],
     ["qqHint2", "群聊仅响应白名单群中的 @，并强制禁用工具；记忆按账号、发送者、群和线程隔离。请只添加可信群。"],
     ["qqBotHint1", "在 q.qq.com 创建机器人后填入 AppID / AppSecret。请遵守平台账号与内容规则。"],

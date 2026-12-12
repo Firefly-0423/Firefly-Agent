@@ -1,13 +1,13 @@
 # 外部渠道私聊开启工具后采用 `work` 与 `allow_all` 直接执行
 
-状态：待修复（待渠道 Work 收紧落地后由施工包 B6 跟进）
+状态：本地修复待合并（B6）
 日期：2026-11-16
 
-## 现象
+## 原有现象
 
 在飞书、QQ（NapCat）、官方 QQ 机器人或微信等外部渠道接入中，除了 QQ 与官方 QQ 机器人群聊被强制限制为 `chat` 模式外，其余满足准入的外部渠道会话只要开启工具（`toolSandbox !== "off"`），就会进入 `work` 执行模式并直接赋予 `permissionMode: "allow_all"`；所有开放给渠道的工具会绕过桌面审批直接执行，远程用户可能触发文件读写或命令操作，与 1.2.0 规划的渠道只读收口目标不符。
 
-## 触发条件或复现步骤
+## 原有触发条件（修复前）
 
 1. 在设置中配置并启用外部渠道（非 QQ / 官方 QQ Bot 群聊场景，例如私聊），并将 `toolSandbox` 设为非 `"off"`。
 2. 观察 `src/main/features/channels/agent-policy.ts` 的 `resolveChannelAgentPolicy`（第 12–21 行）：
@@ -27,9 +27,9 @@
 
 ## 当前状态
 
-- **待修复**：
-  - `docs/superpowers/plans/docs-and-engineering-progress.md` 未完成项 B6 与验收待办继续挂起，等待渠道 Work 收紧实现（对应 `docs/superpowers/specs/plugin-sdk-1-2-0.md` §7.4 仅放行 `fs-read` 风险工具的策略）。
-  - 当前 `legal/disclaimer.zh-CN.md`（④ 工具与授权风险）与 `docs/user-guide/` 已将该行为明确标注为现状与安全警示。
+- 渠道不再继承桌面工具或使用 `allow_all`；仅在 Main 授予当前会话和当前轮次的附件权限时暴露附件计数工具。
+- QQ 与官方 QQ 机器人群聊仍仅聊天。不会读取本机文件、运行命令、发起交互审批或委派伙伴。
+- 合并状态与验证记录见 B6 施工进度。
 
 ## 相关文件
 

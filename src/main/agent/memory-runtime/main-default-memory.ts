@@ -1,3 +1,4 @@
+import { HISTORY_PARTITION_SIZE, TITLE_CANDIDATE_LIMIT } from "../../memory/context/history-session-selection";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from "../../../shared/memory-panel-contracts";
@@ -80,6 +81,7 @@ export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getCha
   /** Mode and temporariness without reading the session file; owned() runs on every read check. */
   getSessionKind?(id: string): { mode: ChatSession["mode"]; temporary: boolean } | null;
   listSessionIds(): string[];
+  lookupSessionTitles?(authorizedIds: readonly string[]): ReadonlyMap<string, string>;
   /** Workspace info from the session index (no session files read); used to name projects in the settings list. */
   listProjectBindings?(): ReadonlyArray<{ workspaceRoot?: string; displayName?: string }>;
   store: ConversationTranscriptStore;
@@ -367,7 +369,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 status(id, { status: "not-checked", selected: actors.length, covered: 0, diagnostics: [] });
                 // Only the verified current user question can carry a time intent; history text never does.
                 const timeIntent = parseHistoryTimeIntent(current.userText, clock(), options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
-                const result = await queryScopedHistory({ actors, assertCurrent, ...(timeIntent ? { timeIntent: { label: timeIntent.label } } : {}),
+                // Rank only already admitted actors. Titles never enter the prompt or replace source evidence.
+                const titles = new Map<object,string>();
+                if (!backgroundEntry && actors.length>HISTORY_PARTITION_SIZE && options.lookupSessionTitles) {
+                  const candidates=actors.slice(0,TITLE_CANDIDATE_LIMIT).map(token=>[token,actorAuthority.requireActor(token).sessionId] as const);
+                  const indexed=options.lookupSessionTitles(candidates.map(([,session])=>session));
+                  for(const [token,session] of candidates){const title=indexed.get(session);if(title)titles.set(token,title);}
+                }
+                const result = await queryScopedHistory({ actors, assertCurrent, ...(!backgroundEntry ? { selection: { text: current.userText, titles } } : {}), ...(timeIntent ? { timeIntent: { label: timeIntent.label } } : {}),
                   capture: token => {
                     const other = actorAuthority.requireActor(token), historical = records.get(other.sessionId);
                     if (!historical || historical.actor !== token || other.sessionId === id) return fail("MEMORY_ACTOR_DENIED");
@@ -379,7 +388,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                     const partition = history.grantSessions(state.actor, covered, { includeCurrent: false });
                     // The index status travels with the evidence: an exhausted budget is a gap in the result.
                     const retrieved = await history.query(state.actor, { query: current.userText, scope: partition, signal, ...(timeIntent ? { temporal: timeIntent.query } : {}) });
-                    return { evidence: retrieved.evidence, status: retrieved.status, excerpted: retrieved.hits.filter(hit => hit.document.excerpt !== undefined).length, ...(retrieved.temporal ? { temporal: retrieved.temporal } : {}) };
+                    return { evidence: retrieved.evidence, status: retrieved.status, hitCount: retrieved.hits.length, excerpted: retrieved.hits.filter(hit => hit.document.excerpt !== undefined).length, ...(retrieved.temporal ? { temporal: retrieved.temporal } : {}) };
                   },
                 });
                 status(id, result.coverage);
