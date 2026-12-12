@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { SourceRef } from "../../../shared/memory-contracts";
+import { parseSourceRef } from "./command-validation";
 import type { RecordCodec } from "./record-codec";
 
 /** Optional preview table: ordinary storage must not create it during a source update. */
@@ -21,7 +22,19 @@ export function purgeBatchPendingSources(db: DatabaseSync, codec: RecordCodec, s
     const rows = page.all(scope, after);
     for (const row of rows) {
       after = row.id as string;
-      const {ref} = codec.open<{ref:SourceRef}>("batch-pending-v1",scope,after,row.payload);
+      let ref: SourceRef;
+      try {
+        const pending = codec.open<{ref?: unknown} | null>("batch-pending-v1", scope, after, row.payload);
+        ref = parseSourceRef(pending?.ref);
+      } catch (error) {
+        // As in candidate listing, isolate unreadable rows in place. Without a verified
+        // source we cannot attribute them to this deletion. Key and SQL errors must abort.
+        if (error instanceof SyntaxError || (error instanceof Error && [
+          "MEMORY_AUTH_FAILED", "MEMORY_ENVELOPE_INVALID", "MEMORY_DATA_INVALID",
+          "MEMORY_AAD_INVALID", "MEMORY_INPUT_INVALID",
+        ].includes(error.message))) continue;
+        throw error;
+      }
       if (ref.revision <= (revisions.get(ref.sourceId) ?? 0)) remove.run(scope,after);
     }
     if (rows.length < 100) return;

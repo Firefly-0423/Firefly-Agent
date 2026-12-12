@@ -366,6 +366,7 @@ it("a repeated deterministic denial supports an already negative assertion",asyn
  expect((await f.policy.audit(f.actor,a.factId!)).status).toBe("eligible");
 });
 import {SourceLedger} from "../core/source-ledger";
+import {RecordCodec} from "../core/record-codec";
 import {Suppression} from "../core/suppression";
 import {PolicyRepository} from "./policy-repository";
 import {executeTransaction} from "../core/command-transactions";
@@ -394,7 +395,8 @@ it("checks a batch's certified source and a persistent pre-send baseline before 
 });
 import {MemoryBatchWorkerJournal} from "../database/memory-batch-worker-journal";
 
-it.each(["revoke","rewind","replace","delete","delete-before-apply","forget"] as const)("durably cleans the guarded inbox after %s without accepting delayed apply",async(mode)=>{
+it.each(["revoke","rewind","replace","delete","delete-before-apply","forget","delete-corrupt","forget-corrupt"] as const)("durably cleans the guarded inbox after %s without accepting delayed apply",async(scenario)=>{
+ const mode=scenario==="delete-corrupt"?"delete":scenario==="forget-corrupt"?"forget":scenario;
  const f=fixture();
  const sourceTexts=["I like tea","I like coffee","Good morning.","No thanks."];
  const sources=await Promise.all(sourceTexts.map(async text=>({text,ref:(await f.source(text)).ref})));
@@ -423,6 +425,14 @@ it.each(["revoke","rewind","replace","delete","delete-before-apply","forget"] as
    expect(worker.execute(retry)).toBe(true);
    expect(worker.execute(retry)).toBe(true);
    expect(next.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:batchId}]);
+  }
+  if(scenario!==mode){
+   const id="bp-"+"0".repeat(64),codec=new RecordCodec(f.key);
+   const payload=codec.seal("batch-pending-v1",owner.scopeKey,id,{ref:null});
+   if(mode==="delete")payload[payload.length-1]^=1;
+   otherId="unreadable-batch";
+   next.prepare("INSERT INTO batch_pending_v1(id,scope_key,batch_id,epoch,payload) VALUES(?,?,?,?,?)")
+    .run(id,owner.scopeKey,otherId,1,payload);
   }
   if(mode==="revoke"){
    // A different owner in the same scope also has a real eligible pending row.
@@ -454,7 +464,8 @@ it.each(["revoke","rewind","replace","delete","delete-before-apply","forget"] as
    const finish={kind:"finish",scopeKey:owner.scopeKey,commandId:randomUUID(),body:{sourceId:ref.sourceId,operationId:reserved.operationId,observation:{...old,state:"deleted",contentRevision:old.contentRevision+1}}};
    const interrupted=new SourceLedger(next,f.key,stage=>{if(stage==="before-receipt")throw Error("SYNTHETIC_FAULT")});
    expect(()=>interrupted.execute(finish)).toThrow(exactly("SYNTHETIC_FAULT"));
-   if(mode==="delete")expect(next.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:batchId}]);
+   if(mode==="delete")expect(next.prepare("SELECT batch_id FROM batch_pending_v1 ORDER BY id").all())
+    .toEqual(otherId?[{batch_id:otherId},{batch_id:batchId}]:[{batch_id:batchId}]);
    ledger.execute(finish);
    if(mode==="delete-before-apply")expect(()=>worker.execute(retry)).toThrow(exactly("MEMORY_SOURCE_DELETED"));
    else worker.execute(retry); // an existing receipt must never restore a pending row
