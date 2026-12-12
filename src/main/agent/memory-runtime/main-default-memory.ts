@@ -384,7 +384,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 });
                 status(id, result.coverage);
                 const notice = [result.notice, ...(backgroundEntry ? ["MEMORY_BACKGROUND_SOURCE_LIMITED: 本轮系统或模型任务指令不作为用户事实；仅使用已验证轨迹和明确继承的只读历史，未导入旧任务消息或补造历史快照。"] : [])].filter(Boolean).join("\n");
-                return { tokens: result.tokens, ...(notice ? { notice } : {}) };
+                return { tokens: result.tokens, ...(notice ? { notice } : {}),
+                  coverage: result.coverage.status === "complete" ? "complete" : "partial" };
               } },
             });
             runCaptures.set(run, capture);

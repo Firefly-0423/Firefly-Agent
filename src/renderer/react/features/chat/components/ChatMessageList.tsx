@@ -11,7 +11,7 @@ import { useSegmentedChat } from "../../../hooks/useSegmentedChat";
 import { resolveAsset } from "../../../../../shared/renderer-base";
 import { getRunAvatarUrl } from "../../../run-avatar";
 import type { AgentRoundRecord, ChatMessageChannelSource, ConversationMode, ProcessMessageRecord, ReasoningBlock, RunActivityRecord, TaskDelegationDisplayRecord, ToolExecutionRecord, ToolFileChange, WorkReadReport } from "../../../../../shared/chat-types";
-import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
+import { isMemoryUseReceipt, type ContextUsageSnapshot, type MemoryUseReceipt } from "../../../../../shared/context-usage";
 import { useUserAvatar } from "../../../hooks/useUserAvatar";
 import {
   assistantRenderStages,
@@ -279,6 +279,19 @@ export function SegmentedReply({ content, streaming }: { content: string; stream
       <MarkdownContent content={segment} streaming={streaming && index === segments.length - 1} />
     </div>)}
   </div>;
+}
+export function MemoryUseDetails({ receipt }: { receipt: unknown }) {
+  const { t } = useTranslation();
+  if (!isMemoryUseReceipt(receipt)) return null;
+  return <details className="ff-memory-use"><summary>{t("messageList.memoryUseLabel")}</summary>
+    <ul>
+      <li>{t("messageList.memoryUseFacts", { count: receipt.facts })}</li>
+      <li>{t("messageList.memoryUseHistory", { count: receipt.historyMatches })}</li>
+      {receipt.historyExcerpted && <li>{t("messageList.memoryUseExcerpted")}</li>}
+      {receipt.historyCoverage === "partial" && <li>{t("messageList.memoryUsePartial")}</li>}
+    </ul>
+    <p>{t("messageList.memoryUseLimit")}</p>
+  </details>;
 }
 function AssistantContent(props: {
   content: string; streaming: boolean; segmented: boolean; stickerUrl?: string;
@@ -653,7 +666,7 @@ function UserMessageAvatar({ src }: { src: string | null }) {
 
 type RoleInfo = { extraInfo?: {
   messageId?: string; stickerUrl?: string; stickerUnavailable?: string; attachments?: ChatMessageAttachment[];
-  channelSource?: ChatMessageChannelSource; streaming?: boolean; reviewRunId?: string;
+  channelSource?: ChatMessageChannelSource; streaming?: boolean; reviewRunId?: string; memoryUse?: MemoryUseReceipt;
   reasoningId?: string; reasoning?: string; reasoningStreaming?: boolean; state?: string;
   runStatusNotice?: string;
   activityId?: string; activity?: RunActivityRecord; reasoningBlocks?: ReasoningBlock[];
@@ -700,6 +713,7 @@ function createRoles(
     contentRender: (content: string, info: RoleInfo) => <>
       <AssistantContent content={content} streaming={Boolean(info.extraInfo?.streaming)} segmented={segmented} stickerUrl={info.extraInfo?.stickerUrl}
         stickerUnavailable={info.extraInfo?.stickerUnavailable} channelSource={info.extraInfo?.channelSource} />
+      {mode === "chat" && !info.extraInfo?.streaming && !info.extraInfo?.channelSource && <MemoryUseDetails receipt={info.extraInfo?.memoryUse} />}
       {info.extraInfo?.reviewRunId && <ReviewPanel runId={info.extraInfo.reviewRunId} onOpenInspector={onOpenReviewInspector} />}
     </>,
     footer: (content: string, info: RoleInfo) => <AssistantMessageFooter content={content} messageId={info.extraInfo?.messageId}
@@ -800,6 +814,7 @@ function appendMessageAnswer(items: BubbleItemType[], message: ChatMessageItem, 
     ...(hideAvatar ? { rootClassName: "ff-message ff-message--assistant ff-message--assistant-run" } : {}),
     extraInfo: {
       messageId: message.id, streaming: message.streaming, ttsCacheKey: message.ttsCacheKey,
+      ...(!message.loading && message.contextUsage?.phase === "terminal" && isMemoryUseReceipt(message.contextUsage.memoryUse) ? { memoryUse: message.contextUsage.memoryUse } : {}),
       stickerUrl: message.sticker ? resolveStickerUrl(message.sticker, stickers) : undefined,
       stickerUnavailable: unavailableSticker(message.sticker, stickers), channelSource: message.channelSource,
       ...(reviewReady ? { reviewRunId: message.runId } : {}),

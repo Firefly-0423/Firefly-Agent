@@ -145,6 +145,7 @@ it("shares one backend between sessions and queries only other authorized histor
   const input = f.input("session-b", "run-b"), run = await f.memory.openRun(input);
   await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: "answer" } });
   expect(f.opened).toBe(1); expect(f.sent[0]).toContain("harbor prior discussion");
+  expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"complete"});
   const puts = f.historyCommands.filter(command => command.kind === "put");
   expect(puts.length).toBeGreaterThan(0); expect(JSON.stringify(puts)).not.toContain('"sessionId":"session-b"');
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1 });
@@ -260,6 +261,7 @@ it("returns a labelled excerpt of an oversized earlier conversation instead of d
   expect(request).toContain("并非完整会话"); expect(request).toContain("不能据此断言片段之外没有相关内容");
   expect(request).not.toContain("历史检索结果不完整");
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete", excerpted: 1 });
+  expect(run.getMemoryUse?.()).toEqual({ facts: 0, historyMatches: 1, historyCoverage: "complete", historyExcerpted: true });
   await run.close();
 });
 

@@ -6,8 +6,9 @@ const assert = require('node:assert/strict');
 const cp = require('node:child_process');
 const repo = path.resolve(__dirname, '../..');
 const { _electron } = require(path.join(repo, 'node_modules/playwright'));
+const verifyMemoryReceipt = process.argv.includes('--memory-use-receipt');
 const maskedToolHistory = process.argv.includes('--masked-tool-history');
-const output = path.join(repo, '.verification', 'electron-memory-ui-' + Date.now());
+const output = path.join(repo, verifyMemoryReceipt ? 'output' : '.verification', 'electron-memory-ui-' + Date.now());
 const root = path.join(output, 'isolated');
 const profile = path.join(root, 'profile');
 const homeDir = path.join(root, 'synthetic-user');
@@ -141,6 +142,25 @@ function memoryFrom(request){return (request.body.messages||[]).filter(m=>m.role
   await stop();
   chat=await start();await newChat(chat,'Synthetic recall after restart');
   const recalled=await send(chat,'按习惯称呼我，给一句学习建议');const memories=memoryFrom(recalled);assert.equal(memories.length,1);assert.match(JSON.stringify(memories),/小雀/);const selected=JSON.parse(memories[0].content.split('\n').slice(1).join('\n'));assert.equal(selected[0].factId,report.factId);assert.equal(selected[0].revision,1);assert.ok(!(recalled.body.messages||[]).some(m=>['system','developer'].includes(m.role)&&JSON.stringify(m).includes('小雀')));record('reopened-new-session-actual-request-recall',{memory:memories});await shot(chat,'03-new-session-recall');
+  if(verifyMemoryReceipt){
+   const {id,assistantMessageId}=report.sessions.at(-1);
+   const receipt=await chat.evaluate(async ({id,assistantMessageId})=>(await window.chatStore.get(id)).messages.find(m=>m.id===assistantMessageId)?.contextUsage?.memoryUse,{id,assistantMessageId});
+   assert.ok(receipt,'terminal reply did not persist the count receipt');
+   assert.equal(receipt.facts,memories.length,'receipt counts must match the actual provider request');
+   assert.ok(Number.isSafeInteger(receipt.historyMatches) && receipt.historyMatches>=0);
+   assert.ok(Object.keys(receipt).every(key=>['facts','historyMatches','historyCoverage','historyExcerpted'].includes(key)));
+   const details=chat.locator('details.ff-memory-use');await details.waitFor();
+   assert.equal(await details.count(),1);
+   const summary=details.locator('summary');await summary.focus();await summary.press('Enter');
+   assert.equal(await details.evaluate(element=>element.open),true);
+   assert.match(await details.locator('li').first().innerText(),/\u5e26\u5165\u7684\u8bb0\u5fc6.*1/);
+   assert.equal(receipt.historyCoverage,'partial','history fixture must trigger incomplete coverage');
+   assert.match(await details.innerText(),/\u672a\u5b8c\u6574\u8986\u76d6/);
+   assert.doesNotMatch(await details.innerText(),/\u5c0f\u96c0/);
+   await shot(chat,'03-memory-use-receipt');
+   await summary.press('Enter');assert.equal(await details.evaluate(element=>element.open),false);
+   record('real-electron-memory-use-receipt',{receipt,keyboardToggle:true});
+  }
   settings=await memoryPage(chat);await settings.locator('article.memory-record').filter({hasText:'小雀'}).locator('[data-memory-action="correct"]').click();const row=settings.locator('article.memory-record').filter({hasText:'小雀'});await row.locator('textarea').fill('小禾');await row.locator('[data-memory-action="save-correction"]').click();
   await settings.waitForFunction(async()=>{const s=await window.memoryPanel.getState();return s.facts.length===1&&s.facts[0].assertion.includes('小禾')});const edited=await state(settings);assert.equal(edited.facts[0].factId,report.factId);assert.equal(edited.facts[0].revision,2);record('ui-correction-synchronous',{state:edited});await shot(settings,'04-corrected');
   await newChat(chat,'Synthetic corrected recall');const corrected=await send(chat,'按习惯称呼我，给一句阅读建议');assert.match(JSON.stringify(memoryFrom(corrected)),/小禾/);assert.doesNotMatch(JSON.stringify(corrected.body),/小雀/);const selectedEdit=JSON.parse(memoryFrom(corrected)[0].content.split('\n').slice(1).join('\n'));assert.equal(selectedEdit[0].factId,report.factId);assert.equal(selectedEdit[0].revision,2);assert.ok(!(corrected.body.messages||[]).some(m=>['system','developer'].includes(m.role)&&JSON.stringify(m).includes('小禾')));record('corrected-value-selected-in-new-session',{memory:memoryFrom(corrected)});

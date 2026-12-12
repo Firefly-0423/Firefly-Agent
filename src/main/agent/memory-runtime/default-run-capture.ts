@@ -45,7 +45,7 @@ export interface DefaultRunCaptureOptions {
   /** Main injects its bound budget's protected turn count. Threshold/counting stay inside context. */
   summary?: { protectedRecentTurns: number; leaseMs?: number };
   /** Main-owned query must return genuine evidence whose entire partition excludes this session. */
-  history?: { query(capture: { userTurnId: string; userRevision: number; userText: string }, signal?: AbortSignal): Promise<object[] | { tokens: object[]; notice?: string }> };
+  history?: { query(capture: { userTurnId: string; userRevision: number; userText: string }, signal?: AbortSignal): Promise<object[] | { tokens: object[]; notice?: string; coverage?: "complete" | "partial" }> };
 }
 
 export interface MainDefaultRunCapture extends MainMemoryCapture {
@@ -201,6 +201,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       const tokens = Array.isArray(historyResult) ? historyResult : historyResult?.tokens;
       const contextNotice = Array.isArray(historyResult) ? undefined : historyResult?.notice;
       if (historyResult !== undefined && (!Array.isArray(tokens) || contextNotice !== undefined && typeof contextNotice !== "string")) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+      const historyCoverage = Array.isArray(historyResult) ? undefined : historyResult?.coverage;
       const historyTokens = tokens?.slice();
       check(signal);
       for (const token of historyTokens ?? []) {
@@ -242,7 +243,8 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
         ...(summary ? { summaryIds: summaryIds.slice() } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },
-        ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}) };
+        ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}),
+        ...(historyCoverage ? { historyCoverage } : {}) };
     },
     async onResponse({ snapshot, signal }) {
       check(signal);
