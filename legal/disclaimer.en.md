@@ -1,8 +1,6 @@
 # Firefly-Agent usage notice and disclaimer
 
-Revised 2026-11-14  
-Maintainer hotaru  
-The minors clause is a draft awaiting review by the maintainer.
+Revised 2026-12-12 · Maintainer hotaru
 
 ## ① Project and character sources
 
@@ -33,7 +31,7 @@ These Channel Work boundaries reflect the implementation on the revision date an
 
 ## ⑤ Storage and external services
 
-Settings, credentials, conversations, memory and logs may be stored locally. Current code resolves the production directory to `%APPDATA%\Firefly`. The planned 1.2.0 directory is `%APPDATA%\Firefly-1.2.0`, pending implementation by the startup isolation work. Validate 1.2.0 with a fresh independent test directory. Do not copy older data into that directory. Development launch defaults to an isolated directory in the repository. See the user guide.
+Settings, credentials, conversations, memory and logs may be stored locally. The installed Windows 1.2.x release uses `%APPDATA%\Firefly-1.2.0`, including across patch updates. It does not read, migrate or delete the 1.1.x directory `%APPDATA%\Firefly`. Development and acceptance tests use separate data directories; do not copy older data into them. See the user guide.
 
 Protect the device, backups and local access. Depending on configuration, conversations, attachments, retrieved content, tool results and recordings may be sent to model, chat platform, speech or other services under their respective data policies. Channel messages pass through their platforms. Context binding can share text context, and memory may enter model requests. Avoid providing sensitive information without authorization.
 
@@ -45,9 +43,9 @@ AI may produce errors, fabrications, omissions or unsafe suggestions. Seek quali
 
 Models generate character behavior and anthropomorphic expressions. These expressions cannot establish genuine feelings or intent. Maintain real-world relationships, rest and independent judgment, and avoid excessive reliance. Companion interaction cannot take on the role of professional psychological support.
 
-## ⑧ Conditions for minors (draft)
+## ⑧ Conditions for minors
 
-Minors must use the software with informed guardian consent and ongoing guidance. Guardians should help review content, service terms, privacy and costs. Minors must not independently enable direct remote tool execution, broad file or command permissions, or submit sensitive identity information about themselves or others. Guardians should limit usage time and review interactions. Stop use and seek real-world support if distress or signs of dependency arise. Final wording awaits review by hotaru.
+Minors must comply with applicable laws in their country or region and the age requirements of any connected service. Obtain prior consent from a parent or legal guardian where applicable law or service terms require it. We recommend that guardians guide use and review content, privacy settings and costs. Minors should not independently enable direct remote tool execution or broad file or command permissions, or submit sensitive identity information about themselves or others. If using the software causes distress or disrupts daily life, stop using it and seek support offline.
 
 ## ⑨ Warranty and liability boundaries
 
@@ -59,7 +57,7 @@ This notice explains usage risks. Specific file operations, command execution, e
 
 ## ⑪ Rights disputes and handling
 
-Rights holders may provide maintainer hotaru with evidence of ownership, affected file or version locations and the requested action. The private contact channel is 【待负责人填写：私密联系渠道】. Until a channel is published, avoid posting identity documents, unpublished permission records or other private materials in public Issues. Upon receiving materials, the maintainer checks sources and permissions, handles the content according to verified findings and requests additional information when necessary. Handling times remain to be supplied by the maintainer.
+Rights holders can contact the maintainer at the [project contact email](mailto:hotarufirefly0217@gmail.com). Include evidence of ownership, the affected files or versions, and the requested action. Do not post identification documents, unpublished permission records or other private materials in public issues. The maintainer will verify sources and permissions and may request more information.
 
 ## ⑫ Redacted feedback
 

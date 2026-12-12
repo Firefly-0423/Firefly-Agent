@@ -1,11 +1,11 @@
 # 免责声明占位条款待定及第 ⑤ 条数据目录描述滞后
 
-状态：待负责人决定
+状态：已修复
 日期：2026-11-16
 
 ## 现象
 
-三语免责声明（`legal/disclaimer.zh-CN.md`、`legal/disclaimer.en.md`、`legal/disclaimer.ja-JP.md`）存在以下两类待处理内容：
+当时的三语免责声明（`legal/disclaimer.zh-CN.md`、`legal/disclaimer.en.md`、`legal/disclaimer.ja-JP.md`）存在以下两类待处理内容：
 
 1. **占位与草案待定**：
    - 第 ⑪ 条「权利争议与处理」中私密联系渠道仍为占位符 `【待负责人填写：私密联系渠道】`，且处理时限标注“处理时限待负责人提供”。
@@ -31,13 +31,12 @@
 
 ## 当前状态
 
-- **待负责人决定**：由 `hotaru` 审核定稿第 ⑧ 条未成年人条款措辞、填写第 ⑪ 条私密联系渠道及处理时限，并确认同步更新三语免责声明第 ⑤ 条关于 `%APPDATA%\Firefly-1.2.0` 已落地的描述。
+- 2026-12-11：公开版本仅保留中英免责声明。第 ⑤ 条与实际数据目录同步；第 ⑧ 条改为依据适用法律和服务年龄要求，第 ⑪ 条使用维护者指定的项目公开邮箱，不承诺固定响应时限。
 
 ## 相关文件
 
 - `legal/disclaimer.zh-CN.md`
 - `legal/disclaimer.en.md`
-- `legal/disclaimer.ja-JP.md`
 - `docs/superpowers/plans/docs-and-engineering-progress.md`
 - `docs/superpowers/plans/data-directory-1-2-0-progress.md`
 - `src/main/base/identity/data-directory.ts`
