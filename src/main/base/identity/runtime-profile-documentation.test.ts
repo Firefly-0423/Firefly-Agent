@@ -4,6 +4,7 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { resolveRuntimeProfile } from "./runtime-profile";
+import { FIREFLY_DATA_DIRECTORY } from "./data-directory";
 
 // A source checkout starts with plain `npm run dev` / `npm start`; the launcher, not the reader, supplies the
 // isolation root. Whatever the README says, an unpackaged launch must never resolve to the production data.
@@ -54,4 +55,15 @@ describe("runtime profile startup documentation", () => {
       expect(resolved.userData).toBe(path.join(fs.realpathSync.native(elsewhere), "Firefly-development"));
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
+});
+
+describe("public release data directory documentation", () => {
+  it.each(["docs/user-guide/index.md", "legal/disclaimer.zh-CN.md", "legal/disclaimer.en.md"])(
+    "%s describes the shipped 1.2.x path, not a planned switch",
+    (file) => {
+      const text = fs.readFileSync(path.resolve(file), "utf8");
+      expect(text).toContain(path.win32.join("%APPDATA%", FIREFLY_DATA_DIRECTORY));
+      expect(text).not.toMatch(/尚待启动隔离|仍待启动隔离|pending implementation by the startup isolation work|起動分離の実装完了待ち/);
+    },
+  );
 });

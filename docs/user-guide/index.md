@@ -23,6 +23,6 @@
 
 ## 数据位置与排障资料
 
-当前代码的正式目录为 `%APPDATA%\Firefly`。1.2.0 目标目录 `%APPDATA%\Firefly-1.2.0` 尚待启动隔离施工落实。不要复制或迁移旧版数据来验证 1.2.0。源码启动脚本默认使用仓库 `output/development-profile`，并固定 development profile。设置 `FIREFLY_ISOLATION_ROOT` 可改用全新已存在目录。直接启动 Electron 入口时可另设 `FIREFLY_RUNTIME_PROFILE=test` 选择 test profile，并同时设置独立根。正式目录与隔离目录必须互不重叠。
+Windows 正式安装版 1.2.x 使用 `%APPDATA%\Firefly-1.2.0`，补丁升级沿用同一目录。1.1.x 的 `%APPDATA%\Firefly` 不会被读取、迁移或删除。源码启动脚本使用独立的 `output/development-profile`；若用 `FIREFLY_ISOLATION_ROOT` 指定目录，请使用全新、已存在且不与正式目录重叠的位置。直接启动 Electron 做测试时，可设 `FIREFLY_RUNTIME_PROFILE=test` 并同时指定独立目录。不要将旧版数据复制到验收目录。
 
 凭据、本地聊天、记忆和日志需要保护。外部平台和模型服务会处理相应消息及上下文。排障时先记录渠道、连接状态、时间、允许或拒绝的身份及脱敏错误，再按对应指南检查。公开反馈前移除密钥、Token、openid、聊天正文、真实路径和私人附件。
