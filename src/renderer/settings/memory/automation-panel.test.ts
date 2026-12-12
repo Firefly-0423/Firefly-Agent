@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
+import type { MemoryAutomationState } from "../../../shared/memory-automation-contracts";
 import * as module from "./automation-panel";
 beforeEach(() => document.body.replaceChildren());
 function fixture() {
   const state = { available: true, config: { revision: 0, language: false, responseStyle: false }, budget: { day: 0, requests: 0, units: 0, closed: false }, counts: { unsent: 0, "result-unknown": 0, "result-saved": 0, applied: 0, blocked: 0 } };
-  const api = { state: vi.fn(async () => structuredClone(state)), configure: vi.fn(async (input: any) => { state.config = { revision: input.expectedRevision + 1, language: input.language, responseStyle: input.responseStyle }; return { status: "updated", state: structuredClone(state) }; }) }, root = document.createElement("section"); document.body.append(root);
+  const api = { state: vi.fn(async (): Promise<MemoryAutomationState> => structuredClone(state)), configure: vi.fn(async (input: any) => { state.config = { revision: input.expectedRevision + 1, language: input.language, responseStyle: input.responseStyle }; return { status: "updated" as const, state: structuredClone(state) }; }) }, root = document.createElement("section"); document.body.append(root);
   expect(typeof module.createMemoryAutomationPanel).toBe("function"); const panel = module.createMemoryAutomationPanel(root, api); return { state, api, root, panel };
 }
 const toggle = (f: ReturnType<typeof fixture>, name: string, value: boolean) => { const input = f.root.querySelector<HTMLInputElement>(`[data-memory-automation="${name}"]`)!; input.checked = value; input.dispatchEvent(new Event("change", { bubbles: true })); };
@@ -29,4 +30,36 @@ it("uses the separate F1 consent epoch only when the host advertises the preview
   f.api.configure.mockResolvedValue({status:"updated",state:{...initial,batch:{enabled:true,epoch:4}}} as any);
   await f.panel.load();toggle(f,"batch",true);
   await vi.waitFor(()=>expect(f.api.configure).toHaveBeenCalledWith({expectedRevision:0,language:false,responseStyle:false,batch:{expectedEpoch:3,enabled:true}}));
+});
+
+it.each(["language", "responseStyle"])("keeps F1 consent visible and revocable after saving %s", async name => {
+  const f = fixture();
+  const config = { revision: 1, language: name === "language", responseStyle: name === "responseStyle" };
+  f.api.state
+    .mockResolvedValueOnce({ ...f.state, batch: { enabled: true, epoch: 3 } })
+    .mockResolvedValue({ ...f.state, config, batch: { enabled: true, epoch: 4 } });
+  await f.panel.load();
+  toggle(f, name, true);
+  await vi.waitFor(() => expect(f.root.textContent).toContain("已保存"));
+  const batch = f.root.querySelector<HTMLInputElement>('[data-memory-automation="batch"]');
+  expect(batch?.checked).toBe(true);
+  expect(batch?.disabled).toBe(false);
+  toggle(f, "batch", false);
+  expect(f.api.configure.mock.calls).toEqual([
+    [{ expectedRevision: 0, language: config.language, responseStyle: config.responseStyle }],
+    [{ expectedRevision: 1, language: config.language, responseStyle: config.responseStyle, batch: { expectedEpoch: 4, enabled: false } }],
+  ]);
+});
+
+it("disables settings when consent cannot be refreshed after a save", async () => {
+  const f = fixture();
+  f.api.state
+    .mockResolvedValueOnce({ ...f.state, batch: { enabled: true, epoch: 3 } })
+    .mockRejectedValueOnce(new Error("unavailable"));
+  await f.panel.load();
+  toggle(f, "language", true);
+  await vi.waitFor(() => expect(f.root.textContent).toContain("暂不可用"));
+  expect(f.root.querySelector('[data-memory-automation="batch"]')).toBeNull();
+  expect([...f.root.querySelectorAll("input")].every(input => input.disabled)).toBe(true);
+  expect(f.api.configure).toHaveBeenCalledOnce();
 });

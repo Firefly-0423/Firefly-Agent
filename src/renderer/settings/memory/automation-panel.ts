@@ -57,8 +57,15 @@ export function createMemoryAutomationPanel(root: HTMLElement, api?: MemoryAutom
     const epoch = ++generation; busy = true; render(); message.textContent = text("saving");
     try {
       const result = await api.configure(input); if (epoch !== generation) return;
-      if (result.status === "updated" && result.state.available) { current = result.state; message.textContent = text("saved"); }
-      else if (await read(epoch)) message.textContent = text(result.status === "rejected" && result.reason === "MEMORY_REVISION_CONFLICT" ? "stale" : "failed");
+      if (result.status === "updated" && result.state.available) {
+        // Ordinary saves omit F1 consent. Refresh its epoch before allowing another change.
+        if (!batchOnly && current.batch && !result.state.batch) {
+          if (!await read(epoch)) return;
+        } else {
+          current = result.state;
+        }
+        message.textContent = text("saved");
+      } else if (await read(epoch)) message.textContent = text(result.status === "rejected" && result.reason === "MEMORY_REVISION_CONFLICT" ? "stale" : "failed");
     } catch { if (await read(epoch)) message.textContent = text("failed"); }
     finally { if (epoch === generation) { busy = false; render(); } }
   }
