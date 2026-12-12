@@ -33,6 +33,8 @@ Issue（问题或需求）
 
 命名：文档文件名统一**不带日期**，采用小写短横线英文名（如 `main-process-layering.md`）；**日期写在正文开头**（在标题下另起一行写 `日期：YYYY-MM-DD`），施工进度文档仍保留 `<计划名>-progress.md`。正文用简体中文，代码标识符照原样。
 
+新增、重命名或删除公开文档时，同步更新 `docs/README.md` 的索引并检查受影响的链接。
+
 ## 3. 施工计划怎么写
 
 一份计划要让另一个人（或另一个智能体）不问问题就能接着施工。固定结构：
@@ -115,14 +117,14 @@ Issue（问题或需求）
 
 ### 5.3 标题与提交
 
-- 标题：`类型(范围): 描述`。类型用 `fix` / `feat` / `perf` / `refactor` / `test` / `docs` / `ci` / `revert` / `chore`，与 PR 模板里的类型一致；范围写模块（如 `模型`、`权限`、`记忆`、`插件`、`渠道`、`设置`，或英文模块名）；描述写做了什么，不写“修改了一些问题”。中文或英文都可以，一个 PR 内保持一致。
+- Git 提交首行与 PR 标题统一用 `type(scope): 单行中文摘要`。类型用 `fix` / `feat` / `perf` / `refactor` / `test` / `docs` / `ci` / `revert` / `chore`；范围写实际模块名，中文或英文模块标识均可；摘要用简体中文写清改动，不在标题后追加标签。
 - 每个施工包可以有多个提交，但合并后要能按包整体 revert。
-- 分支名用 Firefly 的词：`feat/…`、`fix/…`、`docs/…`、`dev/firefly-…`。
+- 从当前集成开发分支（如 `dev/firefly-1.2.0`）切出 `feat/…`、`fix/…` 或 `docs/…` 分支，PR 目标为对应集成开发分支；不直接在 `main` 开发或向它提日常开发 PR。
 - 提交说明和 PR 说明不写与改动无关的背景。
 
 ### 5.4 PR 说明
 
-使用 `.github/pull_request_template.md`：一句中文说明这个 PR 做了什么，再勾选一个类型：
+使用 `.github/pull_request_template.md`：一句中文说明这个 PR 做了什么，保留下列九个类型选项，只勾选与标题一致的一项。GitHub Labels 独立管理，不代替正文的勾选。
 
 | 类型 | 含义 |
 |---|---|
@@ -170,7 +172,9 @@ Issue（问题或需求）
 
 - 断言写法按 `AGENTS.md`“测试断言写法”的 12 条。
 - 测试文件与被测文件同目录，命名 `*.test.ts`；跨进程或需要真实文件的测试放在临时目录里做，结束后清理。
-- 验证顺序：最近的测试 → 所在模块 → `pnpm run build:main` / `pnpm run build:preload` / `pnpm run check:renderer` → 全量 `pnpm test`（需要 `FIREFLY_TEST_BASH` 指向 Git Bash）。
+- 开发中：先跑离改动最近的测试，再按影响范围扩大到所在模块；涉及行为变更，先写失败的测试再实现。
+- 提交或开 PR 前：先跑适用的静态检查、类型检查及必要的构建（如 `pnpm run build:main` / `pnpm run build:preload` / `pnpm run check:renderer`），再跑受影响的单元测试和边界测试。纯文档改动执行相关文档检查，说明不适用的代码检查。
+- 合并前：全量 CI 和 §5.5 的验收要求不变。本地需复跑全量时使用 `pnpm test`（需要 `FIREFLY_TEST_BASH` 指向 Git Bash）。
 - 新增原生辅助程序或打包相关的改动，还要在打包版里验证。
 - 平台限制导致跑不了的断言，用显式跳过并写明原因。
 
