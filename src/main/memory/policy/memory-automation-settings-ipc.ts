@@ -10,13 +10,17 @@ export interface MemoryAutomationSettingsHost {
  configure(event:IpcMainInvokeEvent,input:MemoryAutomationConfigure):Promise<MemoryAutomationState>;
 }
 interface Options {getSettingsWindow():MemorySettingsWindow|null|undefined;host:MemoryAutomationSettingsHost|null}
-const codes=new Set(["MEMORY_SETTINGS_FORBIDDEN","MEMORY_INPUT_INVALID","MEMORY_REVISION_CONFLICT","MEMORY_BACKEND_UNAVAILABLE","MEMORY_SETTINGS_FAILED","MEMORY_CLOSED","MEMORY_NATURAL_CONSENT_DENIED"]);
+const codes=new Set(["MEMORY_SETTINGS_FORBIDDEN","MEMORY_INPUT_INVALID","MEMORY_REVISION_CONFLICT","MEMORY_BACKEND_UNAVAILABLE","MEMORY_SETTINGS_FAILED","MEMORY_CLOSED","MEMORY_NATURAL_CONSENT_DENIED","MEMORY_BATCH_CONSENT_CONFLICT"]);
 const reason=(error:unknown)=>error instanceof Error&&codes.has(error.message)?error.message:"MEMORY_SETTINGS_FAILED";
 const number=(v:unknown,max=Number.MAX_SAFE_INTEGER)=>{if(typeof v!=="number"||!Number.isSafeInteger(v)||v<0||v>max)throw Error("MEMORY_INPUT_INVALID");return v};
 export function parseMemoryAutomationConfigure(value:unknown):MemoryAutomationConfigure {
- const input=objectFields(value,["expectedRevision","language","responseStyle"]);
+ const input=objectFields(value,["expectedRevision","language","responseStyle"],["batch"]);
  if(typeof input.language!=="boolean"||typeof input.responseStyle!=="boolean")throw Error("MEMORY_INPUT_INVALID");
- return {expectedRevision:number(input.expectedRevision),language:input.language,responseStyle:input.responseStyle};
+ const base={expectedRevision:number(input.expectedRevision),language:input.language,responseStyle:input.responseStyle};
+ if(input.batch===undefined)return base;
+ const batch=objectFields(input.batch,["expectedEpoch","enabled"]);
+ if(typeof batch.enabled!=="boolean")throw Error("MEMORY_INPUT_INVALID");
+ return {...base,batch:{expectedEpoch:number(batch.expectedEpoch),enabled:batch.enabled}};
 }
 function unavailable(code="MEMORY_BACKEND_UNAVAILABLE"):MemoryAutomationState {
  return {available:false,reason:code,config:{revision:0,language:false,responseStyle:false},budget:{day:0,requests:0,units:0,closed:false},counts:{unsent:0,"result-unknown":0,"result-saved":0,applied:0,blocked:0}};
@@ -29,7 +33,9 @@ function dto(value:unknown):MemoryAutomationState {
  if(input.available!==true)throw Error("MEMORY_INPUT_INVALID");
  const c=objectFields(input.config,["revision","language","responseStyle"]),budget=objectFields(input.budget,["day","requests","units","closed"]),counts=objectFields(input.counts,["unsent","result-unknown","result-saved","applied","blocked"]);
  if(typeof c.language!=="boolean"||typeof c.responseStyle!=="boolean"||typeof budget.closed!=="boolean")throw Error("MEMORY_INPUT_INVALID");
- return {available:true,config:{revision:number(c.revision),language:c.language,responseStyle:c.responseStyle},budget:{day:number(budget.day),requests:number(budget.requests,NATURAL_JOB_LIMITS.requestsPerDay),units:number(budget.units,NATURAL_JOB_LIMITS.reservedUnitsPerDay),closed:budget.closed},counts:{unsent:number(counts.unsent,NATURAL_JOB_LIMITS.rowsPerActor),"result-unknown":number(counts["result-unknown"],NATURAL_JOB_LIMITS.rowsPerActor),"result-saved":number(counts["result-saved"],NATURAL_JOB_LIMITS.rowsPerActor),applied:number(counts.applied,NATURAL_JOB_LIMITS.rowsPerActor),blocked:number(counts.blocked,NATURAL_JOB_LIMITS.rowsPerActor)}};
+ const batch=input.batch===undefined?undefined:objectFields(input.batch,["enabled","epoch"]);
+ if(batch&&typeof batch.enabled!=="boolean")throw Error("MEMORY_INPUT_INVALID");
+ return {available:true,...(batch?{batch:{enabled:batch.enabled as boolean,epoch:number(batch.epoch)}}:{}),config:{revision:number(c.revision),language:c.language,responseStyle:c.responseStyle},budget:{day:number(budget.day),requests:number(budget.requests,NATURAL_JOB_LIMITS.requestsPerDay),units:number(budget.units,NATURAL_JOB_LIMITS.reservedUnitsPerDay),closed:budget.closed},counts:{unsent:number(counts.unsent,NATURAL_JOB_LIMITS.rowsPerActor),"result-unknown":number(counts["result-unknown"],NATURAL_JOB_LIMITS.rowsPerActor),"result-saved":number(counts["result-saved"],NATURAL_JOB_LIMITS.rowsPerActor),applied:number(counts.applied,NATURAL_JOB_LIMITS.rowsPerActor),blocked:number(counts.blocked,NATURAL_JOB_LIMITS.rowsPerActor)}};
 }
 export function createMemoryAutomationSettingsIpc(options:Options) {
  let tail:Promise<unknown>=Promise.resolve();

@@ -165,6 +165,18 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    if(!claim||claim.actor!==token)throw new Error("MEMORY_EVENT_DENIED");
    return command(actor,"event",claim.body,"policy-event-"+digest({scope:actor.scopeKey,actor:actor.actorKey,nonce:claim.body.nonce}));
   },
+  async batchCandidates(token:object):Promise<PolicyCandidate[]> {
+   const actor=actorContext(token);
+   if(actor.sessionId!=="memory-settings-user-events-v1")throw Error("MEMORY_ACTOR_DENIED");
+   const generation=await command<number>(actor,"generation",{}),records:PolicyCandidate[]=[];
+   let after="";
+   while(true){
+    const page=await command<PolicyCandidate[]>(actor,"batchCandidates",{generation,after,limit:100});
+    records.push(...page);
+    if(page.length!==100)return records;
+    after=page.at(-1)!.candidateId;
+   }
+  },
   async candidates(token:object,input:{limit:number;cursor?:object}):Promise<{items:PolicyCandidate[];cursor:object|null}> {
    const actor=actorContext(token),v=objectFields(input,["limit"],["cursor"]);
    if(!Number.isSafeInteger(v.limit)||(v.limit as number)<1||(v.limit as number)>100)throw new Error("MEMORY_INPUT_INVALID");

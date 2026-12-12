@@ -46,3 +46,4 @@
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
 - 授权生命周期修复：[施工计划](../../../docs/superpowers/plans/run-lifecycle-fix.md)、[验证报告](../../../docs/superpowers/plans/run-lifecycle-fix-progress.md)。
 - 运行中插入的提交与恢复（#96，来源凭据只读核对）：[施工计划](../../../docs/superpowers/plans/queue-insert-commit.md)、[验证报告](../../../docs/superpowers/plans/queue-insert-commit-progress.md)。
+- F1 启动恢复（仅隔离验收）：[施工计划](../../../docs/superpowers/plans/2026-12-10-firefly-memory-f1-recovery.md)。

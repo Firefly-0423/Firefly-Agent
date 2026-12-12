@@ -285,9 +285,11 @@ it("exposes the private journal without enabling simulation on ordinary boot",as
     memoryBatchCommand as unknown as MemoryClient["memoryBatchCommand"]}));
   const ordinary=await open({...f.options,workerFactory});
   expect(ordinary.batchJournal).toBeDefined();
+  expect(ordinary.batchSimulation).toBeUndefined();
   expect(workerFactory).toHaveBeenLastCalledWith(expect.not.objectContaining({enableBatchJournal:true}));
   await ordinary.close();
   const isolated=await open({...f.options,workerFactory,enableBatchJournal:true});
+  expect(isolated.batchSimulation).toBe(true);
   expect(workerFactory).toHaveBeenLastCalledWith(expect.objectContaining({enableBatchJournal:true}));
   const command={operation:"getConsent" as const,owner:{scopeKey:"scope",actorKey:"actor"}};
   await expect(isolated.batchJournal!.memoryBatchCommand(command)).resolves.toEqual({enabled:false,epoch:0});

@@ -16,7 +16,8 @@ export interface MemoryAutomationState {
  readonly available:boolean;readonly reason?:string;readonly config:NaturalAutomationConfig;
  readonly budget:{day:number;requests:number;units:number;closed:boolean};
  readonly counts:Record<NaturalJobPhase,number>;
+ readonly batch?:{readonly enabled:boolean;readonly epoch:number};
 }
-export interface MemoryAutomationConfigure {expectedRevision:number;language:boolean;responseStyle:boolean}
+export interface MemoryAutomationConfigure {expectedRevision:number;language:boolean;responseStyle:boolean;batch?:{expectedEpoch:number;enabled:boolean}}
 export type MemoryAutomationResult={status:"updated";state:MemoryAutomationState}|{status:"rejected";reason:string};
 export interface MemoryAutomationPanelApi {state():Promise<MemoryAutomationState>;configure(input:MemoryAutomationConfigure):Promise<MemoryAutomationResult>}

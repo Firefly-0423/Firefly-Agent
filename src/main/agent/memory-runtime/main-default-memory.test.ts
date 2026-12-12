@@ -32,9 +32,10 @@ import { frameRunInsertion, RUN_INSERTION_FRAME_HEAD } from "../loop/run-inserti
 const isolation = fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
 const cleanups: Array<() => Promise<void>> = [];
+const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
@@ -58,14 +59,14 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { witho
   let opened = 0, closed = 0, nativeStarts = 0;
   let unavailable = false, nativeError: string | undefined;
   const sent: string[] = [], sentSignals: AbortSignal[] = [];
-  let respond = async () => Response.json({ choices: [{ message: { role: "assistant", content: "synthetic answer" }, finish_reason: "stop" }] });
-  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init); sentSignals.push(request.signal); sent.push(await request.text()); return respond(); });
+  let respond = async (_request?:Request) => Response.json({ choices: [{ message: { role: "assistant", content: "synthetic answer" }, finish_reason: "stop" }] });
+  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init); sentSignals.push(request.signal); sent.push(await request.clone().text()); return respond(request); });
   const historyCommands: any[] = [];
   const makeMemory = () => createMainDefaultMemory({ getChatWindow: () => ({ webContents: sender, isDestroyed: () => false }) as any,
-    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings,
+    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand: async (command: unknown) => f.repo.recallCommand(command), historyCommand: async (command: unknown) => { historyCommands.push(command); return f.repo.historyCommand(command); } },
-      ...(options.batchJournal ? { batchJournal: { async memoryBatchCommand<C extends MemoryBatchWorkerCommand>(command:C) {
+      ...(options.batchJournal ? { batchSimulation: true as const, batchJournal: { async memoryBatchCommand<C extends MemoryBatchWorkerCommand>(command:C) {
         commands.push({kind:"batchJournal",operation:command.operation});
         return f.repo.memoryBatchCommand(command) as MemoryBatchWorkerResult<C>;
       } } } : {}),
@@ -1648,4 +1649,87 @@ describe("run lifetime is independent of the visible page",()=>{
   if(kind==='close')await f.memory.close();
   expect(admission.signal.aborted).toBe(true);admission.release();await f.memory.close();
  });
+});
+
+it.each(["simulate","confirm","revoke","non-loopback",...(process.env.FIREFLY_VERIFY_F1_QWEN==="1"?["local-qwen" as const]:[])] as const)("starts isolated F1 recovery from the new Main owner without reopening the queued chat (%s)",async(mode)=>{
+  const useProvider=mode!=="simulate";
+  const startModel=vi.fn(async()=>({candidateCount:1}));
+  const config: NonNullable<Parameters<typeof fixture>[1]>={batchJournal:true};
+  const f=await fixture("chat",config);
+  if(mode==="local-qwen"){
+    const local={baseUrl:"http://127.0.0.1:18084/v1",model:"qwen4-35b-a3b-4060"};
+    Object.assign(f.config,local);
+    Object.assign(f.settings,local);
+    Object.assign(f.settings.modelProfiles![0],local);
+  }
+  const owner={scopeKey:"desktop-local-profile-v1",actorKey:"desktop-local-user-v1"};
+  const queue={...owner,sessionId:"session-a",projectKey:null};
+  f.repo.memoryBatchCommand({operation:"setConsent",owner,expectedEpoch:0,enabled:true});
+  for(let index=1;index<=4;index++){
+    const userTurnId="recovery-user-"+index,runId="recovery-run-"+index;
+    await f.user("session-a",mode==="local-qwen"?["I like tea","Good morning.","Thanks for your help.","See you later."][index-1]:"I like tea",userTurnId);
+    const admission=f.memory.authorizeRun(f.event,"session-a")!;
+    const input=f.input("session-a",runId),run=await f.memory.openRun(input);
+    try {
+      await run.call(f.call());
+      const binding={runId,assistantTurnId:"assistant-"+runId,userTurnId,userRevision:1};
+      const assistantEntryId=await input.transcriptSink!.appendSAssistant({binding,message:{role:"assistant",content:"synthetic answer"}});
+      await input.transcriptSink!.settleSAssistant({binding:{...binding,assistantEntryId},result:"success",safeReason:"completed"});
+      await f.memory.onTurnSucceeded({sessionId:"session-a",runId});
+    } finally { await run.close(); admission.release(); }
+  }
+  const [id]=f.repo.memoryBatchCommand({operation:"recoverable",queue}) as string[];
+  expect(id).toEqual(expect.any(String));
+  if(useProvider){
+    config.batchPreviewUseModel=true;
+    config.batchPreviewRestrictLoopback=mode==="local-qwen"||mode==="non-loopback";
+    if(mode==="local-qwen")f.respond(async request=>{
+      if(!request||new URL(request.url).origin!=="http://127.0.0.1:18084")throw Error("NON_LOCAL_SMOKE_MODEL");
+      return realLocalFetch(request,{redirect:"error"});
+    });
+    else f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:JSON.stringify({turns:[{turn:1,facts:[
+      {subject:"user",attribute:"preference",value:"tea",polarity:"positive",status:"asserted",quote:"I like tea",reason:"Direct user statement"}
+    ]}]})},finish_reason:"stop"}]}));
+  } else config.batchSimulationModel=startModel;
+  await f.restart();
+  await f.memory.recoverBatchSimulation();
+  await f.memory.recoverBatchSimulation();
+  if(mode==="non-loopback"){
+    expect(f.sent).toHaveLength(4);
+    const state=await f.memory.settingsHost.getState(f.settingsEvent);
+    expect(state.facts).toEqual([]);
+    expect(state.candidates.filter(item=>item.candidateId.startsWith("bp-"))).toEqual([]);
+    return;
+  }
+  if(useProvider){
+    expect(startModel).not.toHaveBeenCalled();
+    const {DatabaseSync}=await import("node:sqlite");
+    const db=new DatabaseSync(path.join(f.root,"memory.sqlite"),{readOnly:true});
+    try{expect(db.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:id}]);}finally{db.close()}
+  }else expect(startModel).toHaveBeenCalledExactlyOnceWith("session-a",id,expect.any(AbortSignal));
+  expect(f.repo.memoryBatchCommand({operation:"inspect",queue,id,epoch:1})).toMatchObject({phase:"applied"});
+  expect(f.sent).toHaveLength(useProvider?5:4);
+  if(useProvider){
+    const state=await f.memory.settingsHost.getState(f.settingsEvent);
+    expect(state.facts).toEqual([]);
+    const batchCandidates=state.candidates.filter(item=>item.candidateId.startsWith("bp-"));
+    expect(batchCandidates).toHaveLength(1);
+    const [candidate]=batchCandidates;
+    const action={kind:"confirm" as const,id:candidate.candidateId,expectedRevision:candidate.revision,contentHash:candidate.contentHash};
+    if(mode==="revoke"){
+      const {config,batch}=await f.memory.automationHost.state(f.settingsEvent);
+      const result=await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:config.revision,
+       language:config.language,responseStyle:config.responseStyle,batch:{expectedEpoch:batch!.epoch,enabled:false}});
+      expect(result.batch).toEqual({enabled:false,epoch:2});
+      await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:config.revision,
+       language:config.language,responseStyle:config.responseStyle,batch:{expectedEpoch:2,enabled:true}});
+      await expect(f.memory.settingsHost.applyAction(f.settingsEvent,action)).rejects.toThrow(exactly("MEMORY_CANDIDATE_NOT_FOUND"));
+      expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+    }else{
+      expect(await f.memory.settingsHost.applyAction(f.settingsEvent,action)).toMatchObject({status:"active"});
+      const latest=await f.memory.settingsHost.getState(f.settingsEvent);
+      expect(latest.candidates.filter(item=>item.candidateId.startsWith("bp-"))).toEqual([]);
+      expect(latest.facts).toHaveLength(1);
+    }
+  }
 });

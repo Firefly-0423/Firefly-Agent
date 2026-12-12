@@ -55,6 +55,7 @@ import { queryScopedHistory } from "../../memory/context/scoped-history-query";
 import { parseHistoryTimeIntent } from "../../memory/core/history-time-intent";
 import { createProductionModelRegistry } from "./production-model-registry";
 import { createMainBatchIntake, type MainBatchLearningRoute } from "./main-batch-intake";
+import { createMainBatchRecovery, type BatchSimulationModel } from "./main-batch-recovery";
 import { openProductionMemoryBackend, type ProductionMemoryBackend } from "../../memory/context/production-memory-backend";
 
 const SCOPE = "desktop-local-profile-v1", ACTOR = "desktop-local-user-v1", PROVIDER = "desktop-chat-user-v1";
@@ -87,6 +88,11 @@ export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getCha
   settings(): ModelSettings;
   /** Main-only resource seam. One opener belongs to this entire storage-context owner. */
   openBackend?(): Promise<ProductionMemoryBackend>;
+  /** Isolated acceptance only. Never supplied by ordinary desktop composition. */
+  batchSimulationModel?: BatchSimulationModel;
+  /** Explicit local trial only, gated by an isolated backend as well. */
+  batchPreviewUseModel?: boolean;
+  batchPreviewRestrictLoopback?: boolean;
   clock?: () => number;
   /** IANA zone used to read "yesterday"/"last week" in a question; the system zone by default. */
   timeZone?: string;
@@ -408,7 +414,23 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         },
       });
       const core={ backend, actorAuthority, registry, router, access, policy, history, coordinator, selector, runAuthority, runtime, models, sessionModes, settingsActor, natural, batchIntake };
-      return core;
+      const batchRecovery: ReturnType<typeof createMainBatchRecovery> | undefined = backend.batchSimulation && backend.batchJournal && batchIntake && (options.batchSimulationModel || options.batchPreviewUseModel)
+        ? createMainBatchRecovery({
+            owner: {scopeKey:SCOPE,actorKey:ACTOR}, listSessionIds: options.listSessionIds,
+            intake: batchIntake, port: backend.batchJournal, startModel: options.batchSimulationModel,
+            signal: ownerLifetime.signal, onError: () => console.warn("[memory-batch] isolated recovery unavailable"),
+            ...(options.batchPreviewUseModel ? {pending:{
+              async sources(queue,turns){
+                const state=recordOwned(core,queue.sessionId);
+                return Promise.all(turns.map(async turn=>{
+                  const ref=await registry.capture(state.access,router.token,{providerId:PROVIDER,sessionId:queue.sessionId,messageId:turn.userTurnId});
+                  return policy.naturalSource(state.actor,ref as BoundSourceRef,ownerLifetime.signal);
+                }));
+              },
+              model:queue=>naturalModel(core,recordOwned(core,queue.sessionId).actor,selectedProfile(queue.sessionId),undefined,options.batchPreviewRestrictLoopback),
+            }} : {}),
+          }) : undefined;
+      return {...core,batchRecovery};
     } catch (error) { await backend.close(); throw error; }
   }
   const grantsByContext = new Map<object, Parameters<ReturnType<typeof createMemoryRunAuthority>["require"]>[0]>();
@@ -418,6 +440,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if(!recover)return ready;
     return ready.then(async core=>{
       naturalRecovery??=Promise.resolve().then(async()=>{
+        void runBatchSimulation(core);
         // Saved work is local and visible before a persistent entry's first read.
         const unsent=await recoverNatural(core,true);
         if(unsent&&!closing){const pending=Promise.resolve().then(()=>recoverNatural(core,false));naturalTasks.add(pending);void pending.finally(()=>naturalTasks.delete(pending));}
@@ -426,7 +449,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     });
   }
   type Core=Awaited<ReturnType<typeof initialize>>;
-  function recordOwned(core:Core,id:string):SessionRecord {
+  async function runBatchSimulation(core: Core): Promise<void> {
+    if (!core.batchRecovery || closing) return;
+    const pending = core.batchRecovery.run();
+    naturalTasks.add(pending);
+    try { await pending; }
+    catch { console.warn("[memory-batch] isolated recovery unavailable"); }
+    finally { naturalTasks.delete(pending); }
+  }
+  function recordOwned(core:{backend:ProductionMemoryBackend;router:ReturnType<typeof createMainSourceRouter>;
+    actorAuthority:ReturnType<typeof createMainActorAuthority>;access:object;history:ReturnType<typeof createMainHistory>},id:string):SessionRecord {
     if (!owned(id)) return fail();
     let state = records.get(id);
     if (!state) {
@@ -440,11 +472,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     return state;
   }
   async function record(id: string) {return recordOwned(await resources(),id)}
-  async function naturalModel(core:Core,actor:object,id:string,liveRevision?:number):Promise<ExtractionModel> {
+  async function naturalModel(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,liveRevision?:number,loopbackOnly=false):Promise<ExtractionModel> {
     const binding=core.models.bind(id);if(liveRevision!==undefined&&binding.revision!==liveRevision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
     const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId:id,definition:{...binding.config,window:binding.budget.maxContextTokens,timeout:options.settings().chatRequestTimeoutSec??0}},ownerLifetime.signal);
     binding.assertCurrent();
     return createExtractionModel({profile,config:binding.config,adapter:binding.adapter,assertCurrent:()=>binding.assertCurrent(),
+      ...(loopbackOnly?{fetchImpl: (async(input,init)=>{
+        const url=new URL(input instanceof Request?input.url:String(input));
+        if(url.protocol!=="http:"||!["127.0.0.1","[::1]"].includes(url.hostname)||url.username||url.password)throw Error("MEMORY_BATCH_PROVIDER_UNAVAILABLE");
+        return fetch(input,{...init,redirect:"error"});
+      }) as typeof fetch}:{}),
       verifiedLimits:{requestBytes:NATURAL_JOB_LIMITS.requestBytes,outputTokens:NATURAL_JOB_LIMITS.outputTokens,responseBytes:NATURAL_JOB_LIMITS.resultBytes},
       onDispatch:name=>recordRequest(name),onUsage:(name,usage)=>recordUsage(usage.input,usage.output,1,usage.cachedInput,name,usage.cacheCreation)});
   }
@@ -809,6 +846,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const items: Awaited<ReturnType<typeof core.policy.candidates>>["items"] = [];
     let cursor: object | null = null;
     do { const page = await core.policy.candidates(core.settingsActor, { limit: 100, ...(cursor ? { cursor } : {}) }); items.push(...page.items); cursor = page.cursor; } while (cursor);
+    if (options.batchPreviewUseModel && core.backend.batchSimulation) items.push(...await core.policy.batchCandidates(core.settingsActor));
     return items;
   }
   const settingsActions = new Map<string, Promise<Awaited<ReturnType<MemorySettingsHost["applyAction"]>>>>();
@@ -819,7 +857,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       try { return await serialized(async () => {
         settingsSource.require(grant); const core = await resources(); settingsSource.require(grant);
         const state = await core.policy.naturalCommand<Omit<MemoryAutomationState, "available">>(core.settingsActor, "state");
-        settingsSource.require(grant); return { ...state, available: true };
+        const batch=options.batchPreviewUseModel&&core.batchRecovery&&core.backend.batchJournal
+          ? await core.backend.batchJournal.memoryBatchCommand({operation:"getConsent",owner:{scopeKey:SCOPE,actorKey:ACTOR}})
+          : undefined;
+        settingsSource.require(grant); return { ...state, available: true, ...(batch?{batch}:{}) };
       }); } finally { settingsSource.release(grant); }
     },
     async configure(event: IpcMainInvokeEvent, value: unknown): Promise<MemoryAutomationState> {
@@ -828,6 +869,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         settingsSource.require(grant); const core = await resources(); settingsSource.require(grant);
         const current = await core.policy.naturalCommand<Omit<MemoryAutomationState, "available">>(core.settingsActor, "state"); settingsSource.require(grant);
         if (current.config.revision !== input.expectedRevision) return fail("MEMORY_REVISION_CONFLICT");
+        if(input.batch){
+          if(!options.batchPreviewUseModel||!core.batchRecovery)return fail("MEMORY_BATCH_JOURNAL_DISABLED");
+          settingsSource.require(grant);
+          const batch=await core.batchRecovery.setConsent(input.batch.expectedEpoch,input.batch.enabled);
+          settingsSource.require(grant);
+          return {...current,available:true,batch};
+        }
         const identity = await settingsSource.commitUserEvent(grant, { messageId: `settings-${randomUUID()}`, text: naturalConsentStatement(input.expectedRevision, input.language, input.responseStyle) });
         const sourceRef = await core.registry.capture(core.access, core.router.token, identity); settingsSource.require(grant);
         // The closure stays in Main and runs at actual dispatch, after asynchronous source re-reading.
@@ -872,7 +920,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       if (existing) { settingsSource.release(grant); return existing; }
       const pending = serialized(async () => {
         settingsSource.require(grant); const core = await resources(); settingsSource.require(grant);
-        let assertion = "";
+        let assertion = "",batchSession:string|undefined;
         if (action.kind === "confirm" || action.kind === "reject") {
           const selected = (await allCandidates(core)).find(candidate => candidate.candidateId === action.id);
           if (!selected) return fail("MEMORY_CANDIDATE_NOT_FOUND");
@@ -882,6 +930,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             if (!action.contentHash || action.contentHash !== selected.contentHash) return fail("MEMORY_CONFIRMATION_STALE");
           }
           assertion = selected.assertion;
+          if(selected.candidateId.startsWith("bp-"))batchSession=selected.sourceRef.binding?.sessionId;
         } else {
           const selected = await core.policy.audit(core.settingsActor, action.id);
           if (selected.revision === null) return fail("MEMORY_FACT_NOT_FOUND");
@@ -901,6 +950,19 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           ...(action.kind === "confirm" || action.kind === "reject" ? { candidateId: action.id } : { factId: action.id }),
           revision: action.expectedRevision, ...(sourceRef ? { sourceRef } : {}), ...(action.contentHash ? { contentHash: action.contentHash } : {}) });
         settingsSource.require(grant);
+        if(batchSession&&action.kind==="confirm"){
+          const {batchIntake,backend}=core;
+          if(!options.batchPreviewUseModel||!backend.batchSimulation||!batchIntake||!backend.batchJournal)
+            return fail("MEMORY_CANDIDATE_NOT_FOUND");
+          const owner={scopeKey:SCOPE,actorKey:ACTOR},queue={...owner,sessionId:batchSession,projectKey:null};
+          const consent=await backend.batchJournal.memoryBatchCommand({operation:"getConsent",owner});
+          if(!consent.enabled)return fail("MEMORY_CANDIDATE_NOT_FOUND");
+          const confirmed=await batchIntake.withCurrentQueue(queue,consent.epoch,async()=>{
+            settingsSource.require(grant);
+            return core.policy.act(core.settingsActor,policyEvent);
+          });
+          return confirmed??fail("MEMORY_CANDIDATE_NOT_FOUND");
+        }
         return core.policy.act(core.settingsActor, policyEvent);
       });
       settingsActions.set(key, pending);
@@ -918,6 +980,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     },
   });
   const owner = {
+    /** Explicit startup entry for the isolated host without opening any chat or running the live model. */
+    async recoverBatchSimulation() {
+      if ((options.batchSimulationModel||options.batchPreviewUseModel) && !closing) await runBatchSimulation(await resources(false));
+    },
     settingsHost, automationHost, channelHost, backgroundHost, prepareBackgroundRun: backgroundHost.prepareBackgroundRun,
     usesCanonicalUserContent: true as const,
     /** Honours a session's temporary mode: zero memory writes, no M/H, no cross-session reads. */
@@ -1105,8 +1171,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         if (route === "blocked" || (core.batchIntake && projectOf(input.sessionId) === undefined && !route)) return;
         if (route?.kind === "batch") {
           const binding = item.sourceRef.binding;
-          if (binding.sessionId === input.sessionId && binding.providerId === PROVIDER)
+          if (binding.sessionId === input.sessionId && binding.providerId === PROVIDER) {
             await route.settle({runId:input.runId,userTurnId:binding.messageId,userRevision:binding.contentRevision});
+            void runBatchSimulation(core);
+          }
           return;
         }
         const state = records.get(input.sessionId);

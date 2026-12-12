@@ -11,6 +11,7 @@ import { ChatTtsService } from "../features/chat/chat-tts-service";
 import { registerChatTtsIpc } from "../features/chat/chat-tts-ipc";
 import { registerTtsSettingsIpc } from "../features/settings/tts-settings-ipc";
 import { createMainDefaultMemory } from "../agent/memory-runtime/main-default-memory";
+import { openProductionMemoryBackend } from "../memory/context/production-memory-backend";
 import { registerMemorySettingsIpc } from "../memory/policy/memory-settings-ipc";
 import { registerMemoryAutomationSettingsIpc } from "../memory/policy/memory-automation-settings-ipc";
 import { createBrowserWorkspaceExecutor } from "../agent/tools/browser-workspace-executor";
@@ -541,6 +542,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           }),
       })
     : null;
+  const batchPreview = getStorageContext().profile.kind === "smoke" && hasSwitch("firefly-f1-preview");
   const defaultMemory = memoryEnabled
     ? null
     : createMainDefaultMemory({
@@ -557,6 +559,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           })),
         store: getConversationTranscriptStore(getStorageContext().dataRoot),
         settings: loadModelSettings,
+        ...(batchPreview?{batchPreviewUseModel:true,batchPreviewRestrictLoopback:true,openBackend:()=>openProductionMemoryBackend({enableBatchJournal:true})}:{}),
         runReader:(runs=>({get:(runId:string)=>runs.evidence(runId),session:(runId:string)=>runs.session(runId)}))(getAgentRunStore(getStorageContext().dataRoot)),
       });
   const desktopMemory: DesktopMemory | null = defaultMemory ?? controlledMemory;

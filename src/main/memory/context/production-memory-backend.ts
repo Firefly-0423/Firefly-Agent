@@ -32,6 +32,7 @@ export interface ProductionMemoryBackendOptions {
 }
 export interface ProductionMemoryBackend {
   readonly transport: MemoryTransport;
+  readonly batchSimulation?: true;
   readonly batchJournal?: Pick<MemoryClient,"memoryBatchCommand">;
   readonly endpointFactory: NativeHistoryEndpointFactory;
   /** Omitted by default: H uses lexical retrieval with null document vectors, without a semantic-quality guarantee. */
@@ -140,6 +141,7 @@ export async function openProductionMemoryBackend(
     return Object.freeze({
       transport,
       ...(batchJournal ? {batchJournal} : {}),
+      ...(batchEnabled ? {batchSimulation: true as const} : {}),
       endpointFactory,
       close(): Promise<void> {
         if (closeResult) return closeResult;
