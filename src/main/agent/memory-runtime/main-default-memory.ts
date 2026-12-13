@@ -483,13 +483,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   }
   async function record(id: string) {return recordOwned(await resources(),id)}
   async function naturalModel(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,liveRevision?:number,loopbackOnly=false):Promise<ExtractionModel> {
-    const binding=core.models.bind(id);if(liveRevision!==undefined&&binding.revision!==liveRevision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
+    const requireLoopbackTrial=(address:string)=>{
+      const url=new URL(address);
+      if(url.protocol!=="http:"||!["127.0.0.1","[::1]"].includes(url.hostname)||url.username||url.password)throw Error("MEMORY_BATCH_PROVIDER_UNAVAILABLE");
+    };
+    const binding=await core.models.bindForExtraction(id,liveRevision,loopbackOnly?requireLoopbackTrial:undefined);
+    ownerLifetime.signal.throwIfAborted(); binding.assertCurrent();
     const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId:id,definition:{...binding.config,window:binding.budget.maxContextTokens,timeout:options.settings().chatRequestTimeoutSec??0}},ownerLifetime.signal);
     binding.assertCurrent();
     return createExtractionModel({profile,config:binding.config,adapter:binding.adapter,assertCurrent:()=>binding.assertCurrent(),
       ...(loopbackOnly?{fetchImpl: (async(input,init)=>{
-        const url=new URL(input instanceof Request?input.url:String(input));
-        if(url.protocol!=="http:"||!["127.0.0.1","[::1]"].includes(url.hostname)||url.username||url.password)throw Error("MEMORY_BATCH_PROVIDER_UNAVAILABLE");
+        requireLoopbackTrial(input instanceof Request?input.url:String(input));
         return fetch(input,{...init,redirect:"error"});
       }) as typeof fetch}:{}),
       verifiedLimits:{requestBytes:NATURAL_JOB_LIMITS.requestBytes,outputTokens:NATURAL_JOB_LIMITS.outputTokens,responseBytes:NATURAL_JOB_LIMITS.resultBytes},

@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { getCustomEndpointProvider } from "../../../shared/custom-endpoint-state";
 import { createProductionModelRegistry } from "./production-model-registry";
 import type { ModelSettings } from "../../model/config/model-settings";
 function settings():ModelSettings {return {provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",model:"openai/gpt-6-luna",apiKey:"synthetic-only",explicitTransport:"responses",contextWindowTokens:128000,chatRequestTimeoutSec:300,modelProfiles:[{id:"luna",provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",model:"openai/gpt-6-luna",apiKey:"synthetic-only",explicitTransport:"responses"}],defaultModelProfileId:"luna"} as ModelSettings}
@@ -68,4 +69,21 @@ it("does not admit an unknown local budget until Main supplies a window for this
  expect(()=>registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
  expect(registry.bind("luna",2048).budget).toMatchObject({maxContextTokens:2048,reservedOutputTokens:512,safetyMarginTokens:128});
  expect(()=>registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
+});
+
+it("never uses a pending local capacity probe for a replaced profile", async () => {
+ const value=settings();
+ Object.assign(value.modelProfiles![0],{provider:getCustomEndpointProvider("local"),baseUrl:"http://127.0.0.1:11434/v1",model:"old-model"});
+ const registry=createProductionModelRegistry({settings:()=>value});
+ let respond!:(response:Response)=>void;
+ const probe=vi.fn(()=>new Promise<Response>(resolve=>{respond=resolve}));
+ vi.stubGlobal("fetch",probe);
+ try {
+  const pending=registry.bindForExtraction("luna");
+  expect(probe).toHaveBeenCalledTimes(1);
+  value.modelProfiles![0].model="replacement-model";
+  respond(Response.json({models:[{name:"old-model",context_length:8192}]}));
+  await expect(pending).rejects.toThrow("MEMORY_RUN_PROFILE_CHANGED");
+  expect(()=>registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
+ } finally {vi.unstubAllGlobals()}
 });

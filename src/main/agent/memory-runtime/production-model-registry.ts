@@ -1,6 +1,7 @@
 import {getCustomEndpointMode,getCustomEndpointPresentation,isLocalModelEndpoint} from "../../../shared/custom-endpoint-state";
 import { createHash, randomBytes } from "node:crypto";
 import type { ModelSettings } from "../../model/config/model-settings";
+import { resolveRunContextWindow } from "../../model/config/ollama-show";
 import { getAdapterForConfig } from "../../model/providers";
 import { resolveTransport } from "../../model/providers/transport-detector";
 import type { VendorConfig } from "../../model/providers/types";
@@ -14,7 +15,7 @@ interface Options {
  reservedOutputTokens?:number;
  safetyMarginTokens?:number;
 }
-/** Main owns profile identity/revisions; no settings writes, network calls or diagnostic expense policy. */
+/** Main owns profile identity/revisions; synchronous binds never probe or write settings. */
 export function createProductionModelRegistry(options:Options) {
  const salt=randomBytes(32),records=new Map<string,{fingerprint:string;revision:number}>();let epoch=0,closed=false;
  const denied=():never=>{throw new Error("MEMORY_RUN_PROFILE_DENIED")};
@@ -52,5 +53,19 @@ export function createProductionModelRegistry(options:Options) {
   return Object.freeze({profileId:id,revision:value.revision,config,adapter:getAdapterForConfig(config),budget,
    counter:resolveMemoryCounter(config,value.revision,{mode:"estimate",validateCurrent:assertCurrent}),assertCurrent});
  }
- return Object.freeze({profile,bind,invalidate(){epoch++},close(){closed=true;salt.fill(0);records.clear()}});
+ /** Background extraction has no authenticated chat run window. Resolve the Main-owned
+  * profile afresh without persisting an allocation; refuse to use a probe across a profile change. */
+ async function bindForExtraction(id:string,expectedRevision?:number,validateEndpoint?:(baseUrl:string)=>void):Promise<MainMemoryModelBinding> {
+  const value=read(id);if(!value)return denied();
+  const assertExpected=(revision:number)=>{
+   if(expectedRevision!==undefined&&revision!==expectedRevision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
+  };
+  assertExpected(value.revision);validateEndpoint?.(value.config.baseUrl);
+  if(!isLocalModelEndpoint(value.config))return bind(id);
+  const window=await resolveRunContextWindow({...value.config,contextWindowTokens:value.window});
+  const binding=bind(id,window);
+  if(binding.revision!==value.revision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
+  return binding;
+ }
+ return Object.freeze({profile,bind,bindForExtraction,invalidate(){epoch++},close(){closed=true;salt.fill(0);records.clear()}});
 }
