@@ -250,6 +250,7 @@ vi.mock("./electron-lifecycle", () => ({ installUpdateShutdownFallback: vi.fn() 
 vi.mock("../knowledge/skills", () => ({
   initSkills: vi.fn(async () => {}),
   rescanSkills: vi.fn(),
+  shippedSkillIds: () => new Set(),
   skillRegistry: {},
 }));
 vi.mock("../knowledge/skills/external-service", () => ({ createExternalSkillService: vi.fn(() => ({})) }));
@@ -517,6 +518,35 @@ describe("composition root", () => {
 });
 
 describe("prepare phase", () => {
+  it("does not read or write general settings before Electron is ready, even on early shutdown", async () => {
+    const { loadGeneralSettings, saveGeneralSettings } = await import("../platform/settings/settings-facade");
+    const deps = createDeps();
+    await deps.prepare();
+    await m.resources.get("computer-use-emergency-stop").dispose();
+    expect(loadGeneralSettings).not.toHaveBeenCalled();
+    expect(saveGeneralSettings).not.toHaveBeenCalled();
+  });
+
+  it("restores the desktop preference after ready and disposes it if IPC startup fails", async () => {
+    const { loadGeneralSettings, saveGeneralSettings } = await import("../platform/settings/settings-facade");
+    const { registerSettingsIpc } = await import("../features/settings/settings-ipc");
+    const deps = createDeps();
+    await deps.prepare();
+    expect(loadGeneralSettings).not.toHaveBeenCalled();
+    m.generalSettings.desktopControlGrant = { selectedMode: "background" };
+    await deps.startShell();
+    await deps.startCore(m.shellResult);
+    const ipcFailure = new Error("settings IPC registration failed");
+    vi.mocked(registerSettingsIpc).mockImplementationOnce(() => { throw ipcFailure; });
+    expect(() => m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, services: m.coreResult.services })).toThrow(ipcFailure);
+    const grant = vi.mocked(registerSettingsIpc).mock.calls.at(-1)?.[0].desktopControl;
+    expect(grant?.status()).toEqual({ mode: "background", grantStatus: "pending", grantedAt: 0, expiresAt: 0 });
+    const signal = grant?.signal;
+    await m.resources.get("computer-use-emergency-stop").dispose();
+    expect(signal?.aborted).toBe(true);
+    expect(saveGeneralSettings).not.toHaveBeenCalled();
+  });
+
   it("wires document indexing, privileged schemes, GPU ACL and activation", async () => {
     const deps = createDeps();
     await expect(deps.prepare()).resolves.toBe("prepared");

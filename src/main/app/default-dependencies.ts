@@ -492,12 +492,9 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   let computerUseInputReady = (): boolean => false;
   let onComputerUseLeaseAcquired: (() => void) | undefined;
   let onComputerUseLeaseEnded: (() => void) | undefined;
-  const desktopControl = new DesktopControlGrant(
-    () => loadGeneralSettings().desktopControlGrant,
-    value => saveGeneralSettings({ desktopControlGrant: value }),
-  );
+  let restoredDesktopControl: DesktopControlGrant | undefined;
   const computerUseGate = new ComputerUseLeaseGate({
-    enabled: Boolean(loadGeneralSettings().computerUseEnabled),
+    enabled: false,
     inputEnabled: false,
     inputPreconditions: () => computerUseInputReady(),
     onLeaseAcquired: () => onComputerUseLeaseAcquired?.(),
@@ -559,7 +556,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         && isFile(path.join(locations.resourcesDirectory, "bin", "cua-driver", "cua-driver.exe")),
     });
   }
-  function registerDesktopControl(windowManager: WindowManager): void {
+  function registerDesktopControl(windowManager: WindowManager, desktopControl: DesktopControlGrant): void {
     if (process.platform !== "win32" || app.isPackaged || desktopOwner || getStorageContext().profile.kind !== "development") return;
     const { appPath, binaryPath, resourcesDirectory, manifestPath } = desktopLocations();
     const owner = createDesktopControlOwner({
@@ -661,7 +658,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     id: "computer-use-emergency-stop",
     phase: "stopActiveWork",
     dispose: async () => {
-      desktopControl.dispose();
+      restoredDesktopControl?.dispose();
       await computerUseEmergencyStop.dispose();
       computerUseBanner.dispose();
       computerUseDriver = null;
@@ -916,7 +913,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
   let chatTtsService: ChatTtsService | null = null;
   let bindChatTtsOwner: ((ownerId: number) => boolean) | null = null;
-  const registerSettingsRelatedIpc = (input: RegisterCoreIpcInput, shell: ShellResult): void => {
+  const registerSettingsRelatedIpc = (input: RegisterCoreIpcInput, shell: ShellResult, desktopControl: DesktopControlGrant): void => {
     const { ipc, services } = input;
     // 设置变化后联动窗口、托盘、截图热键和主动服务
     onGeneralSettingsChanged((before, after) => {
@@ -1331,10 +1328,17 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
         registerCoreIpc: (input) => {
           registerSkillAndInputIpc(input.ipc);
-          registerSettingsRelatedIpc(input, shell);
+          // Windows/Linux 的 safeStorage 要等 Electron ready，不能在装配依赖时提前缓存读取失败的设置。
+          const settings = loadGeneralSettings();
+          restoredDesktopControl ??= new DesktopControlGrant(
+            () => settings.desktopControlGrant,
+            value => saveGeneralSettings({ desktopControlGrant: value }),
+          );
+          computerUseGate.updateSettings({ enabled: Boolean(settings.computerUseEnabled), inputEnabled: false });
+          registerSettingsRelatedIpc(input, shell, restoredDesktopControl);
           registerWorkspaceAndRunIpc(input);
           computerUseBanner.registerIpc(input.ipc);
-          registerDesktopControl(shell.windowManager);
+          registerDesktopControl(shell.windowManager, restoredDesktopControl);
           const onLockScreen = () => {
             void computerUseEmergencyStop.trigger("lock-screen");
           };
