@@ -73,7 +73,7 @@ let dispatching: Record<string, string | undefined>;
 let runCalls: Array<Parameters<AguiApi["run"]>[0]>;
 let acks: Array<Ack | Promise<Ack> | Error>;
 let enqueueReplies: Array<"ok" | "error" | Error | Promise<void>>;
-let interrupted: Record<string, { runId: string; rounds: number; todoCount: number } | null>;
+let interrupted: Record<string, { runId: string; rounds: number; todoCount: number; desktopMode?: string } | null>;
 let uuid: number;
 let approvalListeners: Set<(request: PermissionApprovalRequest) => void>;
 /** window.settings is the full settings bridge; ChatPage only reads its approval half, installed in installBridges. */
@@ -416,12 +416,12 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
     expect(sessions["session-a"].messages.map(item => [item.role, item.runSnapshot?.terminalStatus])).toEqual([["user", undefined], ["user", undefined], ["model", "success"]]);
   });
 
-  test("B1 chat: no task resume entry is offered and the interrupted run is not even looked up", async () => {
+  test("B1 chat: no resume entry is offered for a non-desktop interruption", async () => {
     sessions = { "session-a": session("session-a", "chat"), "session-b": session("session-b", "chat") };
     interrupted["session-a"] = { runId: "run-old", rounds: 3, todoCount: 0 };
     await mount("chat");
     expect(buttonByText(t("workspaceNotices.resumeTask"))).toBeUndefined();
-    expect(page.agui!.getInterruptedRun).not.toHaveBeenCalled();
+    expect(page.agui!.getInterruptedRun).toHaveBeenCalledWith("session-a");
     expect(runCalls).toEqual([]);
   });
   test.each([false, true])("B4: a takeover timeout pauses only the original session (old run finished before reply: %s)", async (endedBeforeReply) => {
@@ -639,6 +639,48 @@ const card = () => $(".ff-interaction-panel") ? texts(".ff-interaction-panel dd[
 const writes = () => (page.chatStore!.upsert as unknown as { mock: { calls: Array<[string, ChatMessage]> } }).mock.calls.map(([id]) => id);
 
 describe("ChatPage package G: approval ownership", () => {
+  test("reject-and-stop uses the dedicated IPC and never renders untrusted receipt text", async () => {
+    sessions = { "session-a": session("session-a", "work"), "session-b": session("session-b", "work") };
+    const stop = vi.fn(async () => ({ok:true as const, summary:"write-file" as const, path:"DO_NOT_RENDER"}));
+    await mount("work", () => { approvals.rejectAndStopApproval = stop; });
+    await type("save"); await click("#send"); await flush();
+    await act(async () => {
+      for (const listener of approvalListeners) listener({id:"a", runId:"run-1", toolCallId:"c", toolId:"write_file",
+        toolName:"Write", toolDescription:"Write", risk:"fs-write", args:{path:"private.md"}, canRejectAndStop:true});
+    });
+    await act(async () => { buttonByText(t("interaction.rejectAndStop"))!.click(); }); await flush();
+    expect(stop).toHaveBeenCalledExactlyOnceWith("a", "session-a", "run-1", "c");
+    expect(approvals.resolvePermissionApproval).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("interaction.stoppedWrite"));
+    expect(document.body.innerHTML).not.toContain("DO_NOT_RENDER");
+    expect(card()).toBeNull();
+    await click("#select-b"); await flush();
+    expect(document.body.textContent).not.toContain(t("interaction.stoppedWrite"));
+  });
+  test("a late rejection receipt never unlocks a newer pending decision", async () => {
+    sessions = { "session-a": session("session-a", "work") };
+    let settle!: Parameters<SettingsApprovalApi["onPermissionApprovalSettled"]>[0];
+    let finish!: (value: {ok:true; summary:"write-file"}) => void;
+    const pending = new Promise<{ok:true; summary:"write-file"}>(resolve => { finish = resolve; });
+    await mount("work", () => {
+      approvals.onPermissionApprovalSettled = cb => { settle = cb; return () => {}; };
+      approvals.rejectAndStopApproval = () => pending;
+      approvals.resolvePermissionApproval = () => new Promise(() => {});
+    });
+    await type("save"); await click("#send"); await flush();
+    await act(async () => {
+      for (const listener of approvalListeners) listener({id:"a", runId:"run-1", toolCallId:"c", toolId:"write_file",
+        toolName:"Write", toolDescription:"Write", risk:"fs-write", args:{}, canRejectAndStop:true});
+    });
+    await act(async () => { buttonByText(t("interaction.rejectAndStop"))!.click(); });
+    await act(async () => { settle({id:"a", reason:"answered"}); requestApproval("b", "run-1"); });
+    await act(async () => { buttonByText(t("interaction.deny"))!.click(); });
+    expect(buttonByText(t("interaction.allow"))!.disabled).toBe(true);
+    await act(async () => { finish({ok:true,summary:"write-file"}); });
+    expect(buttonByText(t("interaction.allow"))!.disabled).toBe(true);
+    expect(document.body.textContent).not.toContain(t("interaction.stoppedWrite"));
+  });
+
   test("G1: a background run's approval belongs to its own session and never shows in the visible one", async () => {
     sessions = { "session-a": session("session-a", "code"), "session-b": session("session-b", "code") };
     await mount("code");
@@ -680,4 +722,15 @@ describe("ChatPage package G: approval ownership", () => {
     expect(runCalls.map(call => call.sessionId)).toEqual(["session-a"]);
     expect(sessions["session-b"].messages).toEqual([]);
   });
+});
+
+test("an explicit continue message reopens the interrupted desktop task in its own Chat session", async () => {
+  sessions = { "session-a": session("session-a", "chat"), "session-b": session("session-b", "chat") };
+  interrupted["session-a"] = { runId: "desktop-old", rounds: 2, todoCount: 0, desktopMode: "chat" };
+  await mount("chat");
+  await type("\u7ee7\u7eed");
+  await click("#send");
+  await flush();
+  expect(runCalls).toHaveLength(1);
+  expect(runCalls[0]).toMatchObject({ sessionId: "session-a", resumeFromRunId: "desktop-old" });
 });

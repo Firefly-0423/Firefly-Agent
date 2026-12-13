@@ -1,3 +1,4 @@
+import { normalizeDesktopControlRecord } from "../computer-use/desktop-control-grant";
 import * as fs from "fs";
 import * as path from "path";
 import { DEFAULT_UI_COLORS, normalizeUiColors } from "../../../shared/ui-colors";
@@ -39,6 +40,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   amapKey: "",
   chatSocialContextEnabled: true,
   chatToolsEnabled: false,
+  computerUseEnabled: false,
   emailEnabled: false,
   emailFromName: "",
   emailSmtpHost: "",
@@ -258,6 +260,8 @@ export function normalizeGeneralSettings(
     ...normalizeChatAppearance(input),
     toolModeOverrides: cleanModeOverrides(src.toolModeOverrides, ["chat", "work", "code"]) as ToolModeOverrides,
     chatToolsEnabled: Boolean(src.chatToolsEnabled),
+    computerUseEnabled: src.computerUseEnabled === true,
+    desktopControlGrant: normalizeDesktopControlRecord(src.desktopControlGrant),
     skillModeOverrides: cleanModeOverrides(src.skillModeOverrides, ["work", "code"]) as SkillModeOverrides,
     lspServerOverrides: normalizeLspServerOverrides(src.lspServerOverrides),
   };
@@ -324,3 +328,17 @@ export function saveGeneralSettings(partial: Partial<GeneralSettings>): GeneralS
   emitChange(before, next);
   return next;
 }
+
+export {
+  assertTtsSettingsReadable,
+  DEFAULT_MINIMAX_TTS_MODEL,
+  DEFAULT_MINIMAX_TTS_REGION,
+  DEFAULT_TTS_MODEL,
+  getTtsSettingsSnapshot,
+  loadTtsSettings,
+  normalizeTtsSettings,
+  onTtsSettingsChanged,
+  saveTtsSettings,
+  toTtsSettingsSnapshot,
+  type TtsSettings,
+} from "./tts-settings";

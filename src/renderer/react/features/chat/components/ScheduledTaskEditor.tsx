@@ -115,13 +115,13 @@ export function ScheduledTaskEditor({ task, preset, api, tools, onCancel, onSave
       <form className="scheduled-editor__form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label className="scheduled-field">
           <span className="scheduled-field__label">{t("scheduledPanel.fieldTitle")}</span>
-          <input type="text" value={title} placeholder={t("scheduledPanel.fieldTitlePlaceholder")}
+          <input type="text" className="ff-input" value={title} placeholder={t("scheduledPanel.fieldTitlePlaceholder")}
             onChange={(event) => setTitle(event.target.value)} />
         </label>
 
         <label className="scheduled-field">
           <span className="scheduled-field__label">{t("scheduledPanel.fieldPrompt")}</span>
-          <textarea rows={5} value={prompt} placeholder={t("scheduledPanel.fieldPromptPlaceholder")}
+          <textarea rows={5} className="ff-textarea" value={prompt} placeholder={t("scheduledPanel.fieldPromptPlaceholder")}
             onChange={(event) => setPrompt(event.target.value)} />
         </label>
 
@@ -151,19 +151,19 @@ export function ScheduledTaskEditor({ task, preset, api, tools, onCancel, onSave
           {draft.kind === "once" && (
             <label className="scheduled-field">
               <span className="scheduled-field__label">{t("scheduledPanel.fieldRunAt")}</span>
-              <input type="datetime-local" value={draft.runAt} onChange={(event) => updateDraft({ runAt: event.target.value })} />
+              <input type="datetime-local" className="ff-input" value={draft.runAt} onChange={(event) => updateDraft({ runAt: event.target.value })} />
             </label>
           )}
           {(draft.kind === "daily" || draft.kind === "weekly") && (
             <label className="scheduled-field">
               <span className="scheduled-field__label">{t("scheduledPanel.fieldTimeOfDay")}</span>
-              <input type="time" value={draft.timeOfDay} onChange={(event) => updateDraft({ timeOfDay: event.target.value })} />
+              <input type="time" className="ff-input" value={draft.timeOfDay} onChange={(event) => updateDraft({ timeOfDay: event.target.value })} />
             </label>
           )}
           {draft.kind === "weekly" && (
             <label className="scheduled-field">
               <span className="scheduled-field__label">{t("scheduledPanel.fieldDayOfWeek")}</span>
-              <select value={String(draft.dayOfWeek)} onChange={(event) => updateDraft({ dayOfWeek: Number(event.target.value) })}>
+              <select className="ff-select-native" value={String(draft.dayOfWeek)} onChange={(event) => updateDraft({ dayOfWeek: Number(event.target.value) })}>
                 {WEEK_DAY_ORDER.map((day) => (
                   <option key={day} value={String(day)}>{t(`scheduledPanel.days.${WEEK_DAY_KEYS[day]}`)}</option>
                 ))}
@@ -174,11 +174,11 @@ export function ScheduledTaskEditor({ task, preset, api, tools, onCancel, onSave
             <>
               <label className="scheduled-field">
                 <span className="scheduled-field__label">{t("scheduledPanel.fieldIntervalEvery")}</span>
-                <input type="number" min={1} value={draft.every} onChange={(event) => updateDraft({ every: event.target.value })} />
+                <input type="number" className="ff-input" min={1} value={draft.every} onChange={(event) => updateDraft({ every: event.target.value })} />
               </label>
               <label className="scheduled-field">
                 <span className="scheduled-field__label">{t("scheduledPanel.fieldIntervalUnit")}</span>
-                <select value={draft.unit} onChange={(event) => updateDraft({ unit: event.target.value === "hours" ? "hours" : "minutes" })}>
+                <select className="ff-select-native" value={draft.unit} onChange={(event) => updateDraft({ unit: event.target.value === "hours" ? "hours" : "minutes" })}>
                   <option value="minutes">{t("scheduledPanel.units.minutes")}</option>
                   <option value="hours">{t("scheduledPanel.units.hours")}</option>
                 </select>

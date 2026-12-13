@@ -161,3 +161,60 @@ it.each(["request-getter","signal-getter","message-getter","schema-getter","sche
  await expect(runtime.runSContext(input)).rejects.toThrow(exactly("MEMORY_CONTEXT_COUNTER_UNSUPPORTED"));
  expect(touched).toBe(0);expect(createPort).not.toHaveBeenCalled();expect(f.captures).toBe(0);expect(f.counts).toHaveLength(0);expect(f.sends).toHaveLength(0);
 });
+
+async function createBudgetFixture(options:{maxSTokens:number;minRecentCompleteTurns?:number}) {
+ const {createMainSRuntimePort}=await import("./main-s-runtime-port");
+ const f=await contextFixture();setVendorRuntimeSettingsGetter(()=>({}));vi.stubGlobal("fetch",()=>{throw Error("NETWORK_FORBIDDEN")});
+ const sends:Array<{body:any;options:any}>=[];
+ const client={baseURL:"https://api.openai.com/v1",maxRetries:0,logLevel:"off",logger:{},fetch:()=>{throw Error("NETWORK_FORBIDDEN")},responses:{
+  inputTokens:{count:async(body:any)=>({object:"response.input_tokens",input_tokens:JSON.stringify(body.input??[]).length})},
+  create:async(body:any,options:any)=>{sends.push({body,options});return {id:"synthetic-response",object:"response",status:"completed",output:[]}},
+ }} as unknown as ResponsesSdkClient;
+ Object.assign(client.responses,{_client:client});Object.assign(client.responses.inputTokens,{_client:client});
+ const binding=createMainResponsesBinding({
+  enabled:true,client,
+  limits:createMainResponsesLimits({
+   model:"fixture-model",limitsSource:"fixture://explicit",modelMaxOutputTokens:512,
+   budget:{maxContextTokens:20000,reservedOutputTokens:128,safetyMarginTokens:16,maxSTokens:options.maxSTokens,minRecentCompleteTurns:options.minRecentCompleteTurns??1},
+  }),
+  configuration:()=>({revision:1,config:{provider:"ChatGPT（OpenAI）",baseUrl:"https://api.openai.com/v1",model:"fixture-model",explicitTransport:"responses"}}),
+ })!;
+ const store=new ConversationTranscriptStore(path.join(f.root,"conversation"));
+ const createTranscript=vi.fn((context:any)=>{
+  const adapter=createConversationTranscriptAdapter({enabled:true,store,context,actorAuthority:f.actorAuthority,actorToken:f.actor})!;
+  return {captureTurns:()=>adapter.captureTurns()};
+ });
+ const request:ChatRequest={model:"fixture-model",messages:[{role:"system",content:"fixed synthetic instructions"}],maxTokens:128,stream:false};
+ return {...f,binding,store,createTranscript,sends,request,createMainSRuntimePort};
+}
+
+it("rejects minRecentCompleteTurns below 1 before provisioning transcript port",async()=>{
+ const f=await createBudgetFixture({maxSTokens:4000,minRecentCompleteTurns:0});
+ const before=f.writes;
+ expect(()=>f.createMainSRuntimePort({enabled:true,clock:f.options.clock,registry:f.registry,transport:f.transport,actorAuthority:f.actorAuthority,actorToken:f.actor,binding:f.binding,createTranscript:f.createTranscript})).toThrow(exactly("MEMORY_CONTEXT_RECENT_INCOMPLETE"));
+ expect(f.createTranscript).not.toHaveBeenCalled();expect(f.writes).toBe(before);
+});
+
+it("trims oldest turns under S budget pressure while retaining the latest user turn",async()=>{
+ const f=await createBudgetFixture({maxSTokens:160,minRecentCompleteTurns:1});
+ await f.store.append("session-a",{id:"u1",at:1000,kind:"user",turnId:"u1",revision:1,payload:{text:"oldest turn ".repeat(30)}});
+ await f.store.append("session-a",{id:"u2",at:1001,kind:"user",turnId:"u2",revision:1,payload:{text:"latest user turn"}});
+ const port=f.createMainSRuntimePort({enabled:true,clock:f.options.clock,registry:f.registry,transport:f.transport,actorAuthority:f.actorAuthority,actorToken:f.actor,binding:f.binding,createTranscript:f.createTranscript})!;
+ const result=await port.run({request:f.request});
+ expect(result).toMatchObject({status:"sent"});
+ expect(f.sends).toHaveLength(1);
+ const serializedInput=JSON.stringify(f.sends[0].body.input);
+ expect(serializedInput).toContain("latest user turn");
+ expect(serializedInput).not.toContain("oldest turn");
+ expect((await f.store.read("session-a")).entries).toHaveLength(2);
+});
+
+it("fails closed without sending when the latest user turn itself exceeds S budget",async()=>{
+ const f=await createBudgetFixture({maxSTokens:160,minRecentCompleteTurns:1});
+ await f.store.append("session-a",{id:"u1",at:1000,kind:"user",turnId:"u1",revision:1,payload:{text:"short older turn"}});
+ await f.store.append("session-a",{id:"u2",at:1001,kind:"user",turnId:"u2",revision:1,payload:{text:"oversized latest user turn ".repeat(25)}});
+ const port=f.createMainSRuntimePort({enabled:true,clock:f.options.clock,registry:f.registry,transport:f.transport,actorAuthority:f.actorAuthority,actorToken:f.actor,binding:f.binding,createTranscript:f.createTranscript})!;
+ await expect(port.run({request:f.request})).rejects.toThrow(exactly("MEMORY_CONTEXT_RECENT_OVER_BUDGET"));
+ expect(f.sends).toHaveLength(0);
+ expect(f.commands.filter((c:any)=>c.kind==="claim")).toHaveLength(0);
+});

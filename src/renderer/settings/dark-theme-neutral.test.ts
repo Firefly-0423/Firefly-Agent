@@ -34,11 +34,16 @@ describe("default dark theme palette", () => {
       expect(isNeutralHex(token(darkRoot, name)), `${name}: ${token(darkRoot, name)}`).toBe(true);
     });
 
-  it("layers the frame darkest, the conversation panel one step up and cards one more", () => {
+  it("steps the layers up by at least 3% lightness each: rail, list sidebar, conversation, cards, menus", () => {
     const grey = (value: string) => parseInt(value.slice(1, 3), 16);
-    expect(grey(token(darkRoot, "--ff-rail"))).toBe(grey(token(darkRoot, "--ff-bg-page")));
-    expect(grey(token(darkRoot, "--ff-bg-workspace"))).toBeGreaterThan(grey(token(darkRoot, "--ff-bg-page")));
-    expect(grey(token(darkRoot, "--ff-surface"))).toBeGreaterThan(grey(token(darkRoot, "--ff-bg-workspace")));
+    const ladder = ["--ff-rail", "--ff-bg-page", "--ff-bg-workspace", "--ff-surface", "--ff-popover"].map(name => grey(token(darkRoot, name)));
+    ladder.slice(1).forEach((level, i) => expect(level - ladder[i], `step ${i + 1}`).toBeGreaterThanOrEqual(8));
+    // The named layers carry the same values the areas read.
+    expect(token(darkRoot, "--ff-layer-frame")).toBe(token(darkRoot, "--ff-rail"));
+    expect(token(darkRoot, "--ff-layer-side")).toBe(token(darkRoot, "--ff-bg-page"));
+    expect(token(darkRoot, "--ff-layer-main")).toBe(token(darkRoot, "--ff-bg-workspace"));
+    expect(token(darkRoot, "--ff-layer-raised")).toBe(token(darkRoot, "--ff-surface"));
+    expect(token(darkRoot, "--ff-layer-float")).toBe(token(darkRoot, "--ff-popover"));
   });
 
   it("hover, selection and borders are white veils, not accent tints", () => {

@@ -1,6 +1,6 @@
 # 外部技能市场第一批：诊断、修复与验证记录
 
-日期：2026-10-18 UTC。开发目标 `firefly-mini-v1.1.x`；实施基线 `88443aa28a184ea3f7cec17b698fce1a2ca8b547`。独立工作树 `E:/Codex/2026-10-18/task-2/firefly-external-batch1`，分支 `codex/external-skills-batch1-20261018`。功能与审查修复测试提交 `6f237ec268dd57590ff1f9ce246bc917112f689c`；最终报告提交只更新文档。
+日期：2026-10-18 UTC。开发目标 `firefly-mini-v1.1.x`；实施基线 `88443aa28a184ea3f7cec17b698fce1a2ca8b547`。独立工作树 `<工作树>`，分支 `codex/external-skills-batch1-20261018`。功能与审查修复测试提交 `6f237ec268dd57590ff1f9ce246bc917112f689c`；最终报告提交只更新文档。
 
 验证期间公开目标已前进到 `770633107d908aacfb5b05063b3df196715a467b`，新增内容仅为已合并的插件市场修复 PR115（`2d53b41`）。只读取得该提交并比较文件列表，与本批实际改动无重叠；没有把对方补丁手工拼入本工作树。本报告的测试是 `88443aa` 基线加本批提交，不声称已经验证与 PR115 合并后的组合；父会话集成时须保留组合 CI。证据：`audit/batch1/final-target-overlap.json`。
 
@@ -78,7 +78,7 @@ OpenAI portable 的 inline overlay 替换 legacy overlay；无 inline 时才回�
 
 ## 实际测试与环境
 
-全量及专项的日志、隔离 npm/Cargo cache、配置、synthetic 用户和临时数据位于 `E:/Codex/2026-10-18/task-2/audit/batch1`；4 项 Node 脚本测试中的报告器自测另在系统允许的 Temp 创建独占 fixture 并清理。Node 24.19.0、npm 11.17.0、Vitest 4.1.11。没有引用其他任务的 node_modules、helper、配置或用户数据。
+全量及专项的日志、隔离 npm/Cargo cache、配置、synthetic 用户和临时数据位于 `<任务目录>/audit/batch1`；4 项 Node 脚本测试中的报告器自测另在系统允许的 Temp 创建独占 fixture 并清理。Node 24.19.0、npm 11.17.0、Vitest 4.1.11。没有引用其他任务的 node_modules、helper、配置或用户数据。
 
 `npm ci --ignore-scripts --no-audit --no-fund` 首次 ECONNRESET，重试按原 lockfile 成功（1076 packages）；只显式执行本仓库两个受哈希约束的安全 backport 到本任务 node_modules。项目现有 native presence 测试要求 helper，因此用项目 locked Rust 源码在本任务独立 Cargo cache/target 编译该测试辅助程序；未调用应用/SDK 打包流程。
 
@@ -95,7 +95,7 @@ OpenAI portable 的 inline overlay 替换 legacy overlay；无 inline 时才回�
 | `npm run build:renderer` | exit 0；现有大 chunk 提示 | `final-renderer-build.log` |
 | `npm run check:storage-boundary` | PASS，88 allowlisted accesses / 46 files | `final-storage-boundary.log` |
 | `node --test scripts/testing/run-tests.test.mjs scripts/testing/archive-reporter.test.mjs` | 4 通过 / 0 失败 / 0 跳过 | `final-node-testing-scripts.log` |
-| `node E:/Codex/2026-10-18/task-2/audit/batch1/validate-real-remotion.cjs` | 实际生产模块，原始全量载荷继续阻断 | `final-real-remotion.log` |
+| `node <任务目录>/audit/batch1/validate-real-remotion.cjs` | 实际生产模块，原始全量载荷继续阻断 | `final-real-remotion.log` |
 | `git diff --check` | exit 0（最终提交前后复核） | 最终收尾记录 |
 
 最终专项 archive：`tmp/firefly-test-reports/2026-10-18T03-45-20-680Z-f154a7a2-9c1a-4244-9d00-ef09003caa9a/report.json`。唯一跳过是 `external-state.test.ts / stale_lock_fail_closed preserves linked lock and all remaining bytes`，Windows `ERROR_PRIVILEGE_NOT_HELD (1314)`；没有新增 skip 或放宽安全断言。此前 19 文件/736 通过记录只是较窄范围，不能替代这次扩大专项和最终全量。
@@ -122,4 +122,4 @@ OpenAI portable 的 inline overlay 替换 legacy overlay；无 inline 时才回�
 
 本次没有自动审批拒绝或等待用户批准的动作。没有剩余执行阻塞；两项延期轻微问题、GUI/实时上游未验收及与 PR115 的组合 CI 限制如上。
 
-最终全量 archive：`E:/Codex/2026-10-18/task-2/audit/batch1/tmp/firefly-test-reports/2026-10-18T04-02-15-184Z-3c0d6281-4004-4d31-94f1-e5b7505522a6/report.json`。完整计数、起止干净提交、11 项原始跳过及独立源码条件见 [验证证据](external-skills-batch1-verification.json)。原始独立审查见 [审查报告](external-skills-batch1-independent-review.md)。
+最终全量 archive：`<临时目录>/firefly-test-reports/2026-10-18T04-02-15-184Z-3c0d6281-4004-4d31-94f1-e5b7505522a6/report.json`。完整计数、起止干净提交、11 项原始跳过及独立源码条件记录在原始验证证据中（原始 JSON 不保留在仓库内）。原始独立审查见 [审查报告](external-skills-batch1-independent-review.md)。

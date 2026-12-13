@@ -69,7 +69,7 @@
   border-radius: 14px;
   background: var(--ff-bg-page, var(--ff-surface));
   color: var(--ff-text);
-  font: 650 var(--ff-fs-heading)/1 var(--rb-font-sans, sans-serif);
+  font: 600 var(--ff-fs-heading)/1 var(--rb-font-sans, sans-serif);
 }
 .ff-browser-newtab__name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-browser-newtab__icon[data-favicon] { background: white; }

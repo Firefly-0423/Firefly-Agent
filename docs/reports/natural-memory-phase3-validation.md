@@ -5,7 +5,7 @@ Status: completed and retained locally. Frozen-head full regression, offline Ele
 
 ## Baseline and scope
 
-- Worktree: `E:/Codex/2026-10-17/task/firefly-memory-phase2`.
+- Worktree: `<worktree>`.
 - Branch: `codex/memory-phase3-temporal-20261018`.
 - Phase 3 base: `d7ef9822974287af4089a9f6d208ec9d3e8913b2`.
 - Frozen product source: `8693974b8179c446b4fa6bc48a8f9703a5cb98f6`.

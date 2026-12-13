@@ -5,7 +5,7 @@ import {randomUUID} from "node:crypto";
 import {afterEach,expect,it} from "vitest";
 import {createSmhFixture} from "../context/smh-fixture.test-support";
 import {createMainFactSelector} from "../recall/main-fact-selector";
-import type {ShadowModel} from "../shadow/shadow-model-call";
+import type {ExtractionModel} from "../core/extraction-model-call";
 import type {BoundSourceRef} from "../../../shared/memory-contracts";
 import type {IntegrationResult} from "./policy-contracts";
 import {DatabaseSync} from "node:sqlite";
@@ -17,10 +17,10 @@ const owned:ReturnType<typeof createSmhFixture>[]=[];
 afterEach(()=>{for(const f of owned.splice(0)){f.close();fs.rmSync(f.root,{recursive:true,force:true})}});
 function fixture(root=fs.mkdtempSync(path.join(os.tmpdir(),"natural-memory-")),key?:Uint8Array,fault?:NonNullable<Parameters<typeof createSmhFixture>[1]>["fault"]){const f=createSmhFixture(root,{key,fault});owned.push(f);return f}
 const response=(text:string,patch:Record<string,unknown>={})=>JSON.stringify({facts:[{subject:"user",attribute:"form-of-address",value:"小周",polarity:"positive",status:"asserted",quote:text,reason:"用户直接陈述",...patch}]});
-function model(raw:string,beforeSend?:()=>Promise<void>):ShadowModel{return {profile:{id:"fake",revision:1},assertCurrent(){},prepare(){return {ok:true,async send(){await beforeSend?.();return {ok:true,text:raw}}}}}}
-async function extract(f:ReturnType<typeof fixture>,ref:BoundSourceRef,m:ShadowModel,token=f.actor){
+function model(raw:string,beforeSend?:()=>Promise<void>):ExtractionModel{return {profile:{id:"fake",revision:1},assertCurrent(){},prepare(){return {ok:true,async send(){await beforeSend?.();return {ok:true,text:raw}}}}}}
+async function extract(f:ReturnType<typeof fixture>,ref:BoundSourceRef,m:ExtractionModel,token=f.actor){
  expect(f.policy).toHaveProperty("extractNatural");
- return (f.policy as typeof f.policy&{extractNatural(token:object,ref:BoundSourceRef,model:ShadowModel):Promise<IntegrationResult>}).extractNatural(token,ref,m);
+ return (f.policy as typeof f.policy&{extractNatural(token:object,ref:BoundSourceRef,model:ExtractionModel):Promise<IntegrationResult>}).extractNatural(token,ref,m);
 }
 async function confirm(f:ReturnType<typeof fixture>,id:string,revision:number){const proof=await f.source("我确认保存所选的这条记忆");return f.policy.act(f.actor,await f.policy.event(f.actor,{kind:"confirm",nonce:randomUUID(),candidateId:id,revision,sourceRef:proof.ref}))}
 async function select(f:ReturnType<typeof fixture>,sessionId="session-b",text="帮我规划学习任务"){
@@ -364,4 +364,132 @@ it("a repeated deterministic denial supports an already negative assertion",asyn
  const next=await f.source("I no longer use PowerShell",{occurredAt:1699999999500});
  expect((await f.policy.integrate(f.actor,next.ref)).items[0]).toMatchObject({status:"active",factId:a.factId,factRevision:1,reason:"duplicate-support"});
  expect((await f.policy.audit(f.actor,a.factId!)).status).toBe("eligible");
+});
+import {SourceLedger} from "../core/source-ledger";
+import {RecordCodec} from "../core/record-codec";
+import {Suppression} from "../core/suppression";
+import {PolicyRepository} from "./policy-repository";
+import {executeTransaction} from "../core/command-transactions";
+
+it("checks a batch's certified source and a persistent pre-send baseline before proposing anything", async()=>{
+ const f=fixture();
+ const text="I like tea", source=await f.source(text), owner={scopeKey:"scope-a",actorKey:"actor-a"};
+ const db=new DatabaseSync(f.databasePath);
+ try {
+  const policy=new PolicyRepository(db,f.key);
+  const run=<T>(apply:()=>T)=>executeTransaction({db,key:f.key,scope:owner.scopeKey,commandId:randomUUID(),request:{test:true},clock:()=>1700000000000,apply});
+  const origin={batchId:"batch-fixture",epoch:1,sessionId:"session-a"},baseline=run(()=>policy.captureBatchBaseline(owner));
+  const candidate={userTurnId:source.ref.binding.messageId,proposal:{attribute:"preference" as const,value:"tea",polarity:"positive" as const,quote:text,span:{start:0,end:text.length}}};
+  expect(()=>run(()=>policy.applyBatchPending(owner,origin,baseline,[{ref:source.ref,text:"I like coffee",candidate}]))).toThrow(exactly("MEMORY_SOURCE_QUOTE_MISMATCH"));
+  expect((await f.policy.candidates(f.actor,{limit:100})).items).toEqual([]);
+  const next=await f.source("I like coffee");
+  await extract(f,next.ref,model(response("I like coffee",{attribute:"preference",value:"coffee"})));
+  expect(()=>run(()=>policy.applyBatchPending(owner,origin,baseline,[{ref:source.ref,text,candidate}]))).toThrow(exactly("MEMORY_BATCH_BASELINE_STALE"));
+  const current=run(()=>policy.captureBatchBaseline(owner));
+  run(()=>policy.applyBatchPending(owner,origin,current,[{ref:source.ref,text,candidate}]));
+  expect((await f.policy.candidates(f.actor,{limit:100})).items.map(item=>item.value)).toEqual(["coffee"]);
+  expect(db.prepare("SELECT batch_id, epoch FROM batch_pending_v1").all()).toEqual([{batch_id:origin.batchId,epoch:origin.epoch}]);
+  expect(Buffer.from(db.prepare("SELECT payload FROM batch_pending_v1").get()!.payload as Uint8Array).includes(Buffer.from(text))).toBe(false);
+  expect(f.repo.current(owner.scopeKey)).toEqual([]);
+ }finally{db.close()}
+});
+import {MemoryBatchWorkerJournal} from "../database/memory-batch-worker-journal";
+
+it.each(["revoke","rewind","replace","delete","delete-before-apply","forget","delete-corrupt","forget-corrupt"] as const)("durably cleans the guarded inbox after %s without accepting delayed apply",async(scenario)=>{
+ const mode=scenario==="delete-corrupt"?"delete":scenario==="forget-corrupt"?"forget":scenario;
+ const f=fixture();
+ const sourceTexts=["I like tea","I like coffee","Good morning.","No thanks."];
+ const sources=await Promise.all(sourceTexts.map(async text=>({text,ref:(await f.source(text)).ref})));
+ const owner={scopeKey:"scope-a",actorKey:"actor-a"},queue={...owner,sessionId:"session-a",projectKey:null};
+ const turns=sources.map(({ref},i)=>({userTurnId:ref.binding.messageId,userRevision:ref.binding.contentRevision,settlementSeq:i*3+3,assistantEntryId:"a"+i}));
+ const db=new DatabaseSync(f.databasePath);
+ let batchId="", otherId="", confirmedId="";
+ try {
+  const writer=new MemoryBatchWorkerJournal(db,f.key,true);
+  const call=<T>(value:object)=>writer.execute(value) as T;
+  call({operation:"setConsent",owner,expectedEpoch:0,enabled:true});
+  call({operation:"begin",queue,epoch:1,incarnation:"native-inc",afterSeq:0});
+  const batch=call<{batches:{id:string}[]}>({operation:"reconcile",queue,epoch:1,snapshot:{incarnation:"native-inc",throughSeq:12,turns}}).batches[0];
+  batchId=batch.id;
+  const select={queue,id:batchId,epoch:1,attempt:"token",sources};
+  expect(call({operation:"claimPending",...select})).toBe(true);
+  expect(call({operation:"claimPending",...select})).toBe(false);
+  const raw=JSON.stringify({turns:[{turn:1,facts:JSON.parse(response(sourceTexts[0],{attribute:"preference",value:"tea"})).facts}]});
+  expect(call({operation:"savePending",...select,raw})).toBe(true);
+ } finally {db.close()}
+ const next=new DatabaseSync(f.databasePath);
+ try{
+  const worker=new MemoryBatchWorkerJournal(next,f.key,true);
+  const retry={operation:"applyPending",queue,id:batchId,epoch:1,attempt:"token",sources};
+  if(mode!=="delete-before-apply"){
+   expect(worker.execute(retry)).toBe(true);
+   expect(worker.execute(retry)).toBe(true);
+   expect(next.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:batchId}]);
+  }
+  if(scenario!==mode){
+   const id="bp-"+"0".repeat(64),codec=new RecordCodec(f.key);
+   const payload=codec.seal("batch-pending-v1",owner.scopeKey,id,{ref:null});
+   if(mode==="delete")payload[payload.length-1]^=1;
+   otherId="unreadable-batch";
+   next.prepare("INSERT INTO batch_pending_v1(id,scope_key,batch_id,epoch,payload) VALUES(?,?,?,?,?)")
+    .run(id,owner.scopeKey,otherId,1,payload);
+  }
+  if(mode==="revoke"){
+   // A different owner in the same scope also has a real eligible pending row.
+   const other={...owner,actorKey:"actor-b"},otherQueue={...queue,...other};
+   worker.execute({operation:"setConsent",owner:other,expectedEpoch:0,enabled:true});
+   worker.execute({operation:"begin",queue:otherQueue,epoch:1,incarnation:"native-inc",afterSeq:0});
+   const second=worker.execute({operation:"reconcile",queue:otherQueue,epoch:1,snapshot:{incarnation:"native-inc",throughSeq:12,turns}}) as {batches:{id:string}[]};
+   otherId=second.batches[0].id;
+   const select={queue:otherQueue,id:otherId,epoch:1,attempt:"token-b",sources};
+   expect(worker.execute({operation:"claimPending",...select})).toBe(true);
+   const raw=JSON.stringify({turns:[{turn:1,facts:JSON.parse(response(sourceTexts[0],{attribute:"preference",value:"tea"})).facts}]});
+   expect(worker.execute({operation:"savePending",...select,raw})).toBe(true);
+   expect(worker.execute({operation:"applyPending",...select})).toBe(true);
+   const text="I use PowerShell",proof=await f.source(text);
+   const c=(await extract(f,proof.ref,model(response(text,{attribute:"tool",value:"PowerShell"})))).items[0];
+   confirmedId=(await confirm(f,c.candidateId!,1)).factId!;
+   worker.execute({operation:"setConsent",owner,expectedEpoch:1,enabled:false});
+   worker.execute({operation:"setConsent",owner,expectedEpoch:2,enabled:true});
+   expect(worker.execute(retry)).toBe(false);
+  }else if(mode==="rewind"||mode==="replace"){
+   if(mode==="rewind")worker.execute({operation:"reconcile",queue,epoch:1,snapshot:{incarnation:"native-inc",throughSeq:12,turns:turns.slice(1)}});
+   else worker.execute({operation:"begin",queue,epoch:1,incarnation:"next-inc",afterSeq:12});
+   expect(worker.execute(retry)).toBe(false);
+  }else if(mode==="delete"||mode==="delete-before-apply"){
+   const ledger=new SourceLedger(next,f.key),ref=sources[0].ref;
+   const old=ledger.assertCurrent(owner.scopeKey,ref)!.published!;
+   const {providerId,sessionId,messageId}=ref.binding;
+   const reserved=ledger.execute({kind:"reserve",scopeKey:owner.scopeKey,commandId:randomUUID(),body:{identity:{providerId,sessionId,messageId},expectedRef:ref}}) as {operationId:string};
+   const finish={kind:"finish",scopeKey:owner.scopeKey,commandId:randomUUID(),body:{sourceId:ref.sourceId,operationId:reserved.operationId,observation:{...old,state:"deleted",contentRevision:old.contentRevision+1}}};
+   const interrupted=new SourceLedger(next,f.key,stage=>{if(stage==="before-receipt")throw Error("SYNTHETIC_FAULT")});
+   expect(()=>interrupted.execute(finish)).toThrow(exactly("SYNTHETIC_FAULT"));
+   if(mode==="delete")expect(next.prepare("SELECT batch_id FROM batch_pending_v1 ORDER BY id").all())
+    .toEqual(otherId?[{batch_id:otherId},{batch_id:batchId}]:[{batch_id:batchId}]);
+   ledger.execute(finish);
+   if(mode==="delete-before-apply")expect(()=>worker.execute(retry)).toThrow(exactly("MEMORY_SOURCE_DELETED"));
+   else worker.execute(retry); // an existing receipt must never restore a pending row
+  }else{
+   const proof=await f.source("I use PowerShell");
+   const c=(await extract(f,proof.ref,model(response("I use PowerShell",{attribute:"tool",value:"PowerShell"})))).items[0];
+   const fact=await confirm(f,c.candidateId!,1);
+   // This alternative support can be forgotten without any change to the batch transcript.
+   const suppression=new Suppression(next,f.key);
+   const view=f.repo.current(owner.scopeKey).find(v=>v.factId===fact.factId)!;
+   executeTransaction({db:next,key:f.key,scope:owner.scopeKey,commandId:randomUUID(),request:{test:true},apply:()=>{
+    suppression.forget(owner.scopeKey,view,proof.ref,1700000000000);
+    suppression.includeOrigins(owner.scopeKey,view.factId,[sources[0].ref]); return true;
+   }});
+   worker.execute(retry);
+  }
+ }finally{next.close()}
+ const reopened=new DatabaseSync(f.databasePath);
+ try{
+  const exists=reopened.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='batch_pending_v1'").get();
+  if(mode==="delete-before-apply")expect(exists).toBeUndefined();
+  else expect(reopened.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual(otherId?[{batch_id:otherId}]:[]);
+ }finally{reopened.close()}
+ expect((await f.policy.candidates(f.actor,{limit:100})).items).toEqual([]);
+ if(mode==="revoke")expect(f.repo.current(owner.scopeKey).map(v=>v.factId)).toEqual([confirmedId]);
+ else if(mode!=="forget")expect(f.repo.current(owner.scopeKey)).toEqual([]);
 });

@@ -10,10 +10,10 @@
   justify-content: center;
   gap: 6px;
   box-sizing: border-box;
-  min-height: 34px;
+  min-height: var(--ff-ctl-h-md, 32px);
   padding: 0 14px;
   border: 1px solid var(--ff-btn-border);
-  border-radius: 12px;
+  border-radius: var(--ff-ctl-radius, 10px);
   background: var(--ff-btn-bg);
   color: var(--ff-btn-fg);
   font: 600 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
@@ -23,10 +23,12 @@
   transition: background-color var(--ff-state-duration) ease, border-color var(--ff-state-duration) ease, color var(--ff-state-duration) ease;
 }
 
-.ff-btn--sm { min-height: 28px; padding: 0 10px; font-size: var(--ff-fs-caption); }
+.ff-btn--sm { min-height: var(--ff-ctl-h-sm, 28px); padding: 0 10px; font-size: var(--ff-fs-caption); }
+.ff-btn--lg { min-height: var(--ff-ctl-h-lg, 36px); padding: 0 16px; font-size: var(--ff-fs-body); }
 .ff-btn--block { display: flex; width: 100%; }
-.ff-btn--icon { width: 34px; padding: 0; }
-.ff-btn--icon.ff-btn--sm { width: 28px; }
+.ff-btn--icon { width: var(--ff-ctl-h-md, 32px); padding: 0; }
+.ff-btn--icon.ff-btn--sm { width: var(--ff-ctl-h-sm, 28px); }
+.ff-btn--icon.ff-btn--lg { width: var(--ff-ctl-h-lg, 36px); }
 
 .ff-btn--primary {
   --ff-btn-bg: var(--ff-primary-bg);

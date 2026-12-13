@@ -126,6 +126,15 @@ it("groups the editor into connection, model and a collapsed advanced section, w
   expect(footer).toEqual(["delete-profile-btn", "close-profile-editor", "test-connection-btn", "submit"]);
 });
 
+it("places fetch-models-btn inline with model-input and hides reasoning chips while auto is on", () => {
+  document.body.innerHTML = html;
+  const modelRow = document.getElementById("model-input")?.closest(".model-input-row");
+  expect(modelRow).not.toBeNull();
+  expect(modelRow?.contains(document.getElementById("fetch-models-btn"))).toBe(true);
+  expect(document.getElementById("reasoning-levels-manual")?.hidden).toBe(true);
+  expect(document.getElementById("reasoning-levels-options")?.hidden).toBe(true);
+});
+
 it("keeps the editor inside the selected card across list redraws and parks it when no card matches", () => {
   document.body.innerHTML = html;
   const form = document.getElementById("api-form")!;
@@ -259,7 +268,7 @@ it("uses readable section typography and grouped rows without decorative backgro
   style.textContent = withTypeScale(fs.readFileSync(path.resolve("src/renderer/settings/settings-layout.css"), "utf8"));
   document.head.append(style);
   try {
-    expect(getComputedStyle(document.querySelector(".panel-heading h1")!).fontSize).toBe("26px");
+    expect(getComputedStyle(document.querySelector(".panel-heading h1")!).fontSize).toBe("22px");
     expect(getComputedStyle(document.querySelector(".setting-row")!).minHeight).toBe("72px");
     expect(getComputedStyle(document.querySelector(".settings-content")!).lineHeight).toBe("1.6");
     expect(document.querySelectorAll(".settings-nav__group")).toHaveLength(5);

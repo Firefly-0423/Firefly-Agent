@@ -37,8 +37,47 @@ export interface ModelInstallStatus {
   reranker: { standard: boolean };
 }
 
+export type LocalModelId = "bge-m3" | "bge-reranker-base";
+
+export type LocalModelDownloadState =
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "completed"
+  | "cancelled"
+  | "failed";
+
+export interface LocalModelDownloadProgress {
+  modelId: LocalModelId;
+  state: LocalModelDownloadState;
+  downloadedBytes: number;
+  totalBytes: number;
+  currentFile: string | null;
+  completedFiles: number;
+  totalFiles: number;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface LocalModelDownloadStartResult {
+  ok: boolean;
+  alreadyRunning?: boolean;
+  progress: LocalModelDownloadProgress;
+  error?: string;
+}
+
+export interface LocalModelDownloadCancelResult {
+  ok: boolean;
+  cancelled: boolean;
+  progress: LocalModelDownloadProgress;
+}
+
 export interface ModelConfigApi extends ModelConnectionApi {
   get(): Promise<PublicModelConfig>;
   onChanged(callback: (config: PublicModelConfig) => void): () => void;
   getModelInstallStatus(): Promise<ModelInstallStatus>;
+  startModelDownload(modelId: LocalModelId): Promise<LocalModelDownloadStartResult>;
+  cancelModelDownload(modelId: LocalModelId): Promise<LocalModelDownloadCancelResult>;
+  getModelDownloadProgress(modelId?: LocalModelId): Promise<Record<LocalModelId, LocalModelDownloadProgress>>;
+  onModelDownloadProgress(callback: (progress: LocalModelDownloadProgress) => void): () => void;
 }

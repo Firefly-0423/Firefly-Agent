@@ -28,7 +28,10 @@ export default defineConfig({
   publicDir: false,
   resolve: {
     // Partner portraits are other characters' artwork; the demo never shows a delegated partner, so none is published.
-    alias: [{ find: /^.*\/character-portraits$/, replacement: resolve(import.meta.dirname, "src/renderer/web-demo/character-portraits.ts") }],
+    alias: [
+      { find: /^.*\/character-portraits$/, replacement: resolve(import.meta.dirname, "src/renderer/web-demo/character-portraits.ts") },
+      { find: /^.*\/run-avatar$/, replacement: resolve(import.meta.dirname, "src/renderer/web-demo/run-avatar.ts") },
+    ],
   },
   build: {
     outDir,

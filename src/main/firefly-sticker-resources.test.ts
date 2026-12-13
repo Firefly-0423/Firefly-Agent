@@ -25,8 +25,8 @@ it("preserves an existing custom ID even when a new built-in uses the same name"
   await expect(deleteUserSticker("firefly-hug")).resolves.toBeUndefined();
 });
 
-it("loads 29 Firefly IDs with matching PNG resources and descriptions", () => {
-  expect(BUILT_IN_STICKER_IDS).toHaveLength(29);
+it("loads 52 Firefly IDs with matching PNG resources and descriptions", () => {
+  expect(BUILT_IN_STICKER_IDS).toHaveLength(52);
   expect(Object.keys(BUILT_IN_STICKER_FILES)).toEqual([...BUILT_IN_STICKER_IDS]);
   expect(Object.keys(BUILT_IN_STICKER_DESCRIPTIONS)).toEqual([...BUILT_IN_STICKER_IDS]);
   for (const id of BUILT_IN_STICKER_IDS) {
@@ -35,7 +35,7 @@ it("loads 29 Firefly IDs with matching PNG resources and descriptions", () => {
     const bytes = fs.readFileSync(path.resolve(__dirname, "../renderer/public/stickers", BUILT_IN_STICKER_FILES[id]));
     expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   }
-  expect(fs.readdirSync(path.resolve(__dirname, "../renderer/public/stickers"))).toHaveLength(29);
+  expect(fs.readdirSync(path.resolve(__dirname, "../renderer/public/stickers"))).toHaveLength(52);
 });
 
 it("lists built-ins with saved toggles and preserves user GIF metadata without writes", () => {
@@ -44,7 +44,7 @@ it("lists built-ins with saved toggles and preserves user GIF metadata without w
   const original = JSON.stringify({ schemaVersion: 1, stickers: { personal: { id: "personal", file: "personal.gif", description: "公开测试", phrases: [], createdAt: 1 } } });
   fs.writeFileSync(file, original);
   const items = getAllStickerConfig({ "firefly-hug": false });
-  expect(items).toHaveLength(30);
+  expect(items).toHaveLength(53);
   expect(items.find(item => item.id === "firefly-hug")).toMatchObject({ enabled: false, builtIn: true, src: "/stickers/hug.png" });
   expect(items.find(item => item.id === "personal")).toMatchObject({ builtIn: false, enabled: true });
   expect(items.find(item => item.id === "personal")?.src).toContain("personal.gif");
@@ -54,11 +54,19 @@ it("lists built-ins with saved toggles and preserves user GIF metadata without w
   expect(resolveStickerImagePath("hugtight")).toBeNull();
 });
 
-it("auto-sends only the 8 dedicated stickers, never the manual built-ins", () => {
+it("auto-sends only the 12 dedicated stickers, never the manual built-ins", () => {
   expect(Object.keys(AUTO_SEND_STICKER_DESCRIPTIONS)).toEqual([
     "firefly-pout", "firefly-wink", "firefly-amazed", "firefly-smile-ok",
     "firefly-flustered", "firefly-bubble-tea", "firefly-wink-tongue", "firefly-cake",
+    "firefly-yay", "firefly-love", "firefly-giggle", "firefly-so-good",
   ]);
   expect(AUTO_SEND_STICKER_DESCRIPTIONS["firefly-hug"]).toBeUndefined();
   for (const id of Object.keys(AUTO_SEND_STICKER_DESCRIPTIONS)) expect(BUILT_IN_STICKER_FILES[id]).toBeTruthy();
+});
+
+it("drops the old tongue-out, kiss and miss-me wording from the redrawn stickers", () => {
+  const text = (id: string) => [BUILT_IN_STICKER_DESCRIPTIONS[id].description, ...BUILT_IN_STICKER_DESCRIPTIONS[id].phrases].join(" ");
+  expect(text("firefly-wink-tongue")).not.toMatch(/吐舌|剪刀手|比个耶/);
+  expect(text("firefly-kiss")).not.toMatch(/亲亲|送吻/);
+  expect(text("firefly-miss-me")).not.toMatch(/想我/);
 });

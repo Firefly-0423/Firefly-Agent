@@ -8,22 +8,23 @@
   right: 0;
   max-height: 300px;
   margin: 0;
-  padding: 6px;
+  padding: var(--ff-menu-pad, 6px);
   overflow-y: auto;
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
-  background: var(--ff-popover, var(--ff-surface));
-  box-shadow: var(--ff-shadow-popover);
+  border: 1px solid var(--ff-menu-border, var(--ff-border));
+  border-radius: var(--ff-menu-radius, 14px);
+  background: var(--ff-menu-bg, var(--ff-popover));
+  box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
   list-style: none;
 }
 
 .ff-slash-menu__item {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 7px 10px;
-  border-radius: 8px;
+  min-height: var(--ff-menu-item-h, 32px);
+  padding: 6px 10px;
+  border-radius: var(--ff-menu-item-radius, 8px);
   cursor: pointer;
   font: 400 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
 }

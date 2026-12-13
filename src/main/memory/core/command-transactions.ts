@@ -5,7 +5,7 @@ import {sealPayload,openPayload} from "./payload-codec";
 import {withTransactionClock} from "./transaction-clock";
 export type TransactionFault=(stage:"after-record"|"before-receipt")=>void;
 /** Payload and receipt always commit together; request plaintext is cleared on every exit. */
-export function executeTransaction<T>(input:{db:DatabaseSync;key:Uint8Array;scope:string;commandId:string;request:unknown;fault?:TransactionFault;clock?:()=>number;apply:()=>T}):T{
+export function executeTransaction<T>(input:{db:DatabaseSync;key:Uint8Array;scope:string;commandId:string;request:unknown;fault?:TransactionFault;clock?:()=>number;admit?:()=>void;apply:()=>T}):T{
  internalId(input.scope);internalId(input.commandId);
  const request=Buffer.from(canonicalJson(input.request));let derived:Buffer|undefined,digest:Buffer;
  try{
@@ -17,6 +17,8 @@ export function executeTransaction<T>(input:{db:DatabaseSync;key:Uint8Array;scop
  input.db.exec("BEGIN IMMEDIATE");
  try{
   return withTransactionClock(input.db,input.clock??Date.now,()=>{
+  // Optional authority check also runs when this command has an existing receipt.
+  input.admit?.();
   const receipt=input.db.prepare("SELECT scope_key,request_digest,result FROM command_receipts WHERE command_id=?").get(input.commandId);
   if(receipt){
    if(receipt.scope_key!==input.scope||!(receipt.request_digest instanceof Uint8Array)||receipt.request_digest.length!==digest.length||!timingSafeEqual(digest,receipt.request_digest))throw new Error("MEMORY_COMMAND_CONFLICT");

@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { getCustomEndpointProvider } from "../../../shared/custom-endpoint-state";
 import { createProductionModelRegistry } from "./production-model-registry";
 import type { ModelSettings } from "../../model/config/model-settings";
 function settings():ModelSettings {return {provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",model:"openai/gpt-6-luna",apiKey:"synthetic-only",explicitTransport:"responses",contextWindowTokens:128000,chatRequestTimeoutSec:300,modelProfiles:[{id:"luna",provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",model:"openai/gpt-6-luna",apiKey:"synthetic-only",explicitTransport:"responses"}],defaultModelProfileId:"luna"} as ModelSettings}
@@ -37,7 +38,7 @@ it.each(["https://openrouter.ai/api/v1","https://api.openai.com/v1","https://syn
  expect(await binding.counter.count(prepared.request)).toBeGreaterThan(0);
 });
 it("preserves an existing no-auth local model profile",()=>{
- const value=settings();Object.assign(value.modelProfiles![0],{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",model:"local-model",apiKey:"",explicitTransport:"openai"});
+ const value=settings();Object.assign(value.modelProfiles![0],{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",model:"local-model",apiKey:"",explicitTransport:"openai",contextWindowTokens:16_384});
  const binding=createProductionModelRegistry({settings:()=>value}).bind("luna");expect(binding.config.apiKey).toBe("");expect(binding.config.model).toBe("local-model");
 });
 it("binds the same config the chat, work and proactive paths send for a profile with reasoning levels",async()=>{
@@ -49,4 +50,40 @@ it("binds the same config the chat, work and proactive paths send for a profile 
  const sent=vendorConfigFromSettings(resolveModelSettingsProfile(value,"luna"));
  expect(sent.reasoningLevels).toEqual({efforts:["low","high","max"]});
  expect(JSON.stringify(copyResponseJson(sent,true))).toBe(JSON.stringify(copyResponseJson(bound,true)));
+});
+it.each([
+ {name:"local default, unset cloud profile",top:{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",contextWindowTokens:32768},profile:{provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1"},window:1_000_000},
+ {name:"cloud default, unset cloud profile",top:{provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",contextWindowTokens:128000},profile:{provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1"},window:128000},
+ {name:"local default, local profile with its own window",top:{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",contextWindowTokens:32768},profile:{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",contextWindowTokens:65536},window:65536},
+])("budgets the same window the chat path resolves: $name",async({top,profile,window})=>{
+ const {resolveModelSettingsProfile}=await import("../../model/config/model-settings");
+ const value=settings();Object.assign(value,top);Object.assign(value.modelProfiles![0],{explicitTransport:"openai",...profile});
+ expect(createProductionModelRegistry({settings:()=>value}).bind("luna").budget.maxContextTokens).toBe(window);
+ expect(resolveModelSettingsProfile(value,"luna").contextWindowTokens).toBe(window);
+});
+
+it("does not admit an unknown local budget until Main supplies a window for this run",()=>{
+ const value=settings();Object.assign(value.modelProfiles![0],{provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434/v1",explicitTransport:"openai"});
+ const registry=createProductionModelRegistry({settings:()=>value});
+ expect(registry.profile("luna")?.id).toBe("luna");
+ expect(()=>registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
+ expect(registry.bind("luna",2048).budget).toMatchObject({maxContextTokens:2048,reservedOutputTokens:512,safetyMarginTokens:128});
+ expect(()=>registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
+});
+
+it("never uses a pending local capacity probe for a replaced profile", async () => {
+ const value=settings();
+ Object.assign(value.modelProfiles![0],{provider:getCustomEndpointProvider("local"),baseUrl:"http://127.0.0.1:11434/v1",model:"old-model"});
+ const registry=createProductionModelRegistry({settings:()=>value});
+ let respond!:(response:Response)=>void;
+ const probe=vi.fn(()=>new Promise<Response>(resolve=>{respond=resolve}));
+ vi.stubGlobal("fetch",probe);
+ try {
+  const pending=registry.bindForExtraction("luna");
+  expect(probe).toHaveBeenCalledTimes(1);
+  value.modelProfiles![0].model="replacement-model";
+  respond(Response.json({models:[{name:"old-model",context_length:8192}]}));
+  await expect(pending).rejects.toThrow("MEMORY_RUN_PROFILE_CHANGED");
+  expect(()=>registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
+ } finally {vi.unstubAllGlobals()}
 });

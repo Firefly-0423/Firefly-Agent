@@ -256,6 +256,18 @@ import { logger, LogTag } from "../../base/logging/logger";
 /** Streaming checkpoints rewrite the whole session file synchronously on Main; tool results still save at once. */
 const RUN_CHECKPOINT_THROTTLE_MS = 1000;
 
+export interface AguiTtsAutoReadHook {
+  startAutoReadRun(params: {
+    ownerId: number;
+    sessionId: string;
+    runId: string;
+    mode: ConversationMode;
+  }): boolean;
+  pushAutoReadDelta(runId: string, delta: string): void;
+  finishAutoReadRun(runId: string): Promise<void> | void;
+  abortAutoReadRun(runId: string): void;
+}
+
 export function registerAgUiIpc(
   buildOptions: BuildOptionsFn,
   onRunFinished: OnRunFinishedFn,
@@ -270,6 +282,7 @@ export function registerAgUiIpc(
     onTurnSucceeded?:(input:{sessionId:string;runId:string})=>Promise<void>;
     prepareAttachmentGrant?:(event:Electron.IpcMainInvokeEvent,sessionId:string,input:{userTurnId:string;authorization?:object})=>Promise<MainAttachmentGrant|undefined>;
   },
+  ttsAutoRead?: AguiTtsAutoReadHook,
 ): void {
   const routes = ipcOption ?? createIpcScope();
   optionBuilder = buildOptions;
@@ -296,6 +309,7 @@ export function registerAgUiIpc(
       rounds: checkpoint.rounds,
       todoCount: checkpoint.state.todoItems.length,
       updatedAt: checkpoint.updatedAt,
+      ...(checkpoint.foregroundDesktopObserved || typeof checkpoint.foregroundDesktopGoal === "string" ? { desktopMode: checkpoint.request.mode } : {}),
     } : null;
   });
 
@@ -537,6 +551,21 @@ export function registerAgUiIpc(
     }) : undefined;
     if (runOptions.controlledResponses && runOptions.transcriptSink) settlementPort = runOptions.transcriptSink;
     runOptions.signal = abortSource.signal;
+    const target = activeChatTargetRegistry.getActive();
+    if (target?.sessionId === conversationId && target.webContentsId === origin.id
+      && !runOptions.controlledResponses) {
+      const isCurrent = (senderId?: number) => {
+        const current = activeChatTargetRegistry.getActive();
+        const window = resolveChatWindow();
+        return !abortSource.signal.aborted && !origin.isDestroyed()
+          && !!window && !window.isDestroyed() && window.webContents === origin
+          && (senderId === undefined || senderId === origin.id)
+          && current?.sessionId === conversationId && current.rendererTargetId === target.rendererTargetId
+          && runsByConversation.get(conversationId)?.runId === executionId;
+      };
+      runOptions.isDesktopControlCurrent = isCurrent;
+      if (executionMode === "work" && !request.resumeFromRunId) runOptions.isDesktopApprovalCurrent = isCurrent;
+    }
     if (conversationMode !== "chat") {
       const notifyInsertionChanged = () => {
         for (const recipient of runRecipients()) {
@@ -732,6 +761,22 @@ export function registerAgUiIpc(
     };
 
     // 正文开始延迟到可见文本出现；终态延迟到该轮副作用结束。
+    const ttsAutoReadActive = Boolean(
+      ttsAutoRead?.startAutoReadRun({
+        ownerId: origin.id,
+        sessionId: conversationId,
+        runId: executionId,
+        mode: conversationMode,
+      }),
+    );
+    let ttsAutoReadSettled = false;
+    const abortTtsAutoRead = (): void => {
+      if (!ttsAutoReadActive || ttsAutoReadSettled) return;
+      ttsAutoReadSettled = true;
+      ttsAutoRead?.abortAutoReadRun(executionId);
+    };
+    abortSource.signal.addEventListener("abort", abortTtsAutoRead, { once: true });
+
     telemetry.mark("agent_run_start");
     const streamSubscription = runner.runWithEvents(runOptions).subscribe({
       next: (packet) => {
@@ -754,6 +799,9 @@ export function registerAgUiIpc(
             }
             if (!gate.trySettle(outcome)) return;
             beginMainSettlement();
+            if (outcome.status !== "success") {
+              abortTtsAutoRead();
+            }
             if (outcome.status === "runtime_error") {
               const safe = publicRunFailure({ code: outcome.reason });
               emit({
@@ -777,6 +825,10 @@ export function registerAgUiIpc(
           case "TEXT_MESSAGE_CONTENT": {
             if (!thoughtStream) {
               emit(packet);
+              const rawDelta = (packet as { delta?: unknown }).delta;
+              if (ttsAutoReadActive && !ttsAutoReadSettled && typeof rawDelta === "string" && rawDelta) {
+                ttsAutoRead?.pushAutoReadDelta(executionId, rawDelta);
+              }
               return;
             }
             const chunk = packet as { type: string; delta?: string };
@@ -787,6 +839,9 @@ export function registerAgUiIpc(
               endEmbeddedReasoning();
               forwardTextStart();
               emit({ ...chunk, delta: visible });
+              if (ttsAutoReadActive && !ttsAutoReadSettled) {
+                ttsAutoRead?.pushAutoReadDelta(executionId, visible);
+              }
             }
             return;
           }
@@ -798,7 +853,11 @@ export function registerAgUiIpc(
               if (buffered || clockRemainder) {
                 endEmbeddedReasoning();
                 forwardTextStart();
-                emit({ type: "TEXT_MESSAGE_CONTENT", delta: `${buffered}${clockRemainder}`, threadId: threadKey, runId: executionId });
+                const tailDelta = `${buffered}${clockRemainder}`;
+                emit({ type: "TEXT_MESSAGE_CONTENT", delta: tailDelta, threadId: threadKey, runId: executionId });
+                if (ttsAutoReadActive && !ttsAutoReadSettled) {
+                  ttsAutoRead?.pushAutoReadDelta(executionId, tailDelta);
+                }
               }
               thoughtStream = null;
               clockStream = null;
@@ -814,6 +873,7 @@ export function registerAgUiIpc(
         }
       },
       error: (failure) => {
+        abortTtsAutoRead();
         endEmbeddedReasoning();
         thoughtStream = null;
         withheldStart = null;
@@ -875,6 +935,14 @@ export function registerAgUiIpc(
         beginMainSettlement();
         const finalState = gate.get();
         const succeeded = finalState?.status === "success";
+        if (ttsAutoReadActive && !ttsAutoReadSettled) {
+          ttsAutoReadSettled = true;
+          if (succeeded) {
+            void ttsAutoRead?.finishAutoReadRun(executionId);
+          } else {
+            ttsAutoRead?.abortAutoReadRun(executionId);
+          }
+        }
         if (finalState) {
           pendingTurns?.settleTerminal(executionId, {
             status: finalState.status, durationMs: Date.now() - beganAt,

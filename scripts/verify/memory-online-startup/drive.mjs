@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -11,7 +12,7 @@ for(const asset of ['tray.ico','firefly.png'])fs.copyFileSync(path.join(cwd,'ass
 fs.writeFileSync(path.join(source,'package.json'),JSON.stringify({name:'firefly-startup-synthetic',version:'0.0.0',main:'entry.cjs'}));
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(check){for(let i=0;i<300;i++){if(check())return;await pause(20);}throw Error('DRIVER_TIMEOUT');}
-const actualAdmission='E:\\Codex\\2026-10-01\\task\\memory-online-once-admission-55df896';
+const actualAdmission=process.env.FIREFLY_MEMORY_ONLINE_ADMISSION_ROOT||path.join(os.tmpdir(),'firefly-memory-online-once-admission');
 const snapshot=()=>['arm.json','boot.json','spent.json','ledger.json'].map(f=>fs.existsSync(path.join(actualAdmission,f)));
 const initial=snapshot(),runs=[];
 // 安装版会忽略一次性诊断参数（见 src/main/base/identity/startup-entry.ts），这里只跑开发模式，不再打包。

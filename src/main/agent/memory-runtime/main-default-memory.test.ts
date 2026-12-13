@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // Real SQLite / filesystem integration cases: the 5 s default is too tight on CI runners, so this file allows 30 s. Other files keep the default.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 import { AgentRunStore } from "../loop/run-store";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { RecordCodec } from "../../memory/core/record-codec";
+import { canonicalJson } from "../../memory/core/repository-types";
+import type { MemoryBatchWorkerCommand, MemoryBatchWorkerResult } from "../../memory/core/memory-batch-worker-contract";
 import { openMemoryRepository } from "../../memory/database/repository";
 import { createActiveChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -16,6 +20,7 @@ import { initializeStorageContext } from "../../base/storage/storage-context";
 import { resolveRuntimeProfile } from "../../base/identity/runtime-profile";
 import type { FireflyRunOptions } from "../runtime/firefly-agent";
 import type { ModelSettings } from "../../model/config/model-settings";
+import { getCustomEndpointProvider } from "../../../shared/custom-endpoint-state";
 import { JSDOM } from "jsdom";
 import { createMemoryEntriesPanel } from "../../../renderer/settings/memory/entries-panel";
 import { createMemorySettingsIpc } from "../../memory/policy/memory-settings-ipc";
@@ -28,18 +33,19 @@ import { frameRunInsertion, RUN_INSERTION_FRAME_HEAD } from "../loop/run-inserti
 const isolation = fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
 const cleanups: Array<() => Promise<void>> = [];
+const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { withoutRunReader?: boolean; withoutShadow?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
-  const repo = openMemoryRepository({ databasePath: path.join(root, "memory.sqlite"), key: randomBytes(32), clock: Date.now });
+  const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
+  const repo = openMemoryRepository({ databasePath, key, clock: Date.now, enableBatchJournal: options.batchJournal });
   const commands: any[] = []; let pauseNaturalOperation: string | undefined;
   const transport = { sourceCommand: async (command: unknown) => { commands.push(command); return repo.sourceCommand(command); },
     contextCommand: async (command: unknown) => { commands.push(command); return repo.contextCommand(command); },
-    policyCommand: async (command: unknown) => { commands.push(command); const c = command as any; if (c.kind === "naturalJob" && c.body.operation === pauseNaturalOperation) throw Error("SYNTHETIC_CRASH_BEFORE_APPLY"); return repo.policyCommand(command); },
-    ...(options.withoutShadow ? {} : { shadowCommand: async (command: unknown) => repo.shadowCommand(command) }) };
-  const f = { root, repo, commands, transport };
+    policyCommand: async (command: unknown) => { commands.push(command); const c = command as any; if (c.kind === "naturalJob" && c.body.operation === pauseNaturalOperation) throw Error("SYNTHETIC_CRASH_BEFORE_APPLY"); return repo.policyCommand(command); } };
+  const f = { root, repo, commands, transport, databasePath, key };
   const sender = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false });
   const settingsSender = Object.assign(new EventEmitter(), { id: 99, mainFrame: {}, isDestroyed: () => false });
   const settingsWindow = { webContents: settingsSender, isDestroyed: () => false };
@@ -48,19 +54,30 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { witho
   const sessions = new Map<string, any>([["session-a", { id: "session-a", mode, messages: [], modelProfileId: "luna" }]]);
   const select = (id = "session-a") => targets.setActive({ sender: sender as any, sessionId: id, mode: sessions.get(id).mode, rendererTargetId: "renderer-" + id });
   select();
-  const config = { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
+  const config = options.localAuto
+    ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
+    : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
   const store = new ConversationTranscriptStore(storage.dataRoot), runStore = new AgentRunStore(root);
   let opened = 0, closed = 0, nativeStarts = 0;
   let unavailable = false, nativeError: string | undefined;
-  const sent: string[] = [], sentSignals: AbortSignal[] = [];
-  let respond = async () => Response.json({ choices: [{ message: { role: "assistant", content: "synthetic answer" }, finish_reason: "stop" }] });
-  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init); sentSignals.push(request.signal); sent.push(await request.text()); return respond(); });
+  const sent: string[] = [], sentSignals: AbortSignal[] = [], probes: string[] = [];
+  let respond = async (_request?:Request) => Response.json({ choices: [{ message: { role: "assistant", content: "synthetic answer" }, finish_reason: "stop" }] });
+  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init);
+    if (options.localAuto && new URL(request.url).pathname === "/api/ps") {
+      probes.push(request.url);
+      return Response.json({ models: [{ name: config.model, context_length: 8192 }] });
+    }
+    sentSignals.push(request.signal); sent.push(await request.clone().text()); return respond(request); });
   const historyCommands: any[] = [];
   const makeMemory = () => createMainDefaultMemory({ getChatWindow: () => ({ webContents: sender, isDestroyed: () => false }) as any,
-    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings,
+    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), lookupSessionTitles: ids => new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand: async (command: unknown) => f.repo.recallCommand(command), historyCommand: async (command: unknown) => { historyCommands.push(command); return f.repo.historyCommand(command); } },
+      ...(options.batchJournal ? { batchSimulation: true as const, batchJournal: { async memoryBatchCommand<C extends MemoryBatchWorkerCommand>(command:C) {
+        commands.push({kind:"batchJournal",operation:command.operation});
+        return f.repo.memoryBatchCommand(command) as MemoryBatchWorkerResult<C>;
+      } } } : {}),
       close: async () => { closed++; }, endpointFactory: async () => {
         nativeStarts++; if (nativeError) throw Error(nativeError); if (unavailable) throw Error("MEMORY_HISTORY_NATIVE_UNAVAILABLE");
         let disposed = false;
@@ -82,12 +99,12 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { witho
     await store.append(id, { id: messageId, kind: "user", turnId: messageId, revision: 1, at, payload: { text: content } });
   }
   function input(id = "session-a", runId = "run-a"): FireflyRunOptions {
-    return { settings: { ...config, contextWindowTokens: 128000 }, conversationId: id, conversationMode: sessions.get(id).mode, runId,
+    return { settings: { ...config, contextWindowTokens: options.localAuto ? 8192 : 128000 }, conversationId: id, conversationMode: sessions.get(id).mode, runId,
       transcriptSink: createTranscriptSink({ store, conversationId: id, runId, assistantTurnId: "assistant-" + runId }),
       messages: [{ role: "user", content: "caller history is not authority" }], timeoutMs: 5000, toolSystemContent: "", soulSystemBaseContent: "" };
   }
   const call = () => ({ adapter: getAdapterForConfig(config), config, request: { model: config.model, stream: false, messages: [{ role: "user" as const, content: "caller history is not authority" }] }, timeoutMs: 5000 });
-  return { ...f, get memory() { return memory; }, runStore, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, store, user, input, call, select, sent, sentSignals, historyCommands,
+  return { ...f, get memory() { return memory; }, runStore, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, store, user, input, call, select, sent, sentSignals, probes, historyCommands,
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
     nativeFailure: (code: string) => { nativeError = code; }, unavailable: () => { unavailable = true; }, respond: (fn: typeof respond) => { respond = fn; },
     get opened() { return opened; }, get closed() { return closed; }, get nativeStarts() { return nativeStarts; } };
@@ -136,6 +153,7 @@ it("shares one backend between sessions and queries only other authorized histor
   const input = f.input("session-b", "run-b"), run = await f.memory.openRun(input);
   await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: "answer" } });
   expect(f.opened).toBe(1); expect(f.sent[0]).toContain("harbor prior discussion");
+  expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"complete"});
   const puts = f.historyCommands.filter(command => command.kind === "put");
   expect(puts.length).toBeGreaterThan(0); expect(JSON.stringify(puts)).not.toContain('"sessionId":"session-b"');
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1 });
@@ -151,7 +169,7 @@ it.each(["snapshot", "helper"])("reports missing %s with a counted coverage noti
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
   expect(f.sent[0]).toContain(missing === "snapshot" ? "MEMORY_HISTORY_COVERAGE_INSUFFICIENT" : "MEMORY_HISTORY_NATIVE_UNAVAILABLE");
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "insufficient", selected: 1, covered: 0 });
-  expect(f.sent).toHaveLength(1); expect(f.sent[0]).toContain("不能据此断言历史不存在"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
+  expect(f.sent).toHaveLength(1); expect(f.sent[0]).toContain("没有可检索的历史会话"); expect(f.sent[0]).not.toContain("harbor prior discussion"); expect(f.sent[0]).toContain("不能据此断言历史不存在"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
   if (missing === "snapshot") expect(fs.existsSync(path.join(storage.dataRoot, "transcripts", "session-a", "snapshot.json"))).toBe(false);
 });
 
@@ -251,6 +269,7 @@ it("returns a labelled excerpt of an oversized earlier conversation instead of d
   expect(request).toContain("并非完整会话"); expect(request).toContain("不能据此断言片段之外没有相关内容");
   expect(request).not.toContain("历史检索结果不完整");
   expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete", excerpted: 1 });
+  expect(run.getMemoryUse?.()).toEqual({ facts: 0, historyMatches: 1, historyCoverage: "complete", historyExcerpted: true });
   await run.close();
 });
 
@@ -284,6 +303,21 @@ it("retrieves across all time and sends no time notice when the question has no 
 it("does not guess when the question names two different time windows", async () => {
   const f = await fixture(), request = await twoDatedSessions(f, "昨天和上周 harbor current question");
   expect(request).toContain("harbor old plan"); expect(request).not.toContain("已按时间限定检索历史");
+});
+
+it("finds the authorized named history at position 32 with no transcript authority from its title", async () => {
+  const f=await fixture(); await f.user("session-a","Orion rendezvous marker aubergine"); await f.store.checkpoint("session-a");
+  await primeHistory(f);
+  const target=f.sessions.get("session-a"); f.sessions.delete("session-a");
+  for(let i=0;i<31;i++){const id="older-"+i;f.sessions.set(id,{id,mode:"chat",messages:[{id:"placeholder",role:"user",content:"not verified"}],title:"unrelated",modelProfileId:"luna"});}
+  f.sessions.set("session-a",{...target,title:"Orion"});
+  f.sessions.set("session-b",{id:"session-b",mode:"code",messages:[],modelProfileId:"luna"});f.select("session-b");
+  await f.user("session-b","Orion previous conversation");f.memory.authorizeRun(f.event,"session-b");
+  const run=await f.memory.openRun(f.input("session-b","run-ranked"));
+  try {await run.call(f.call()); expect(f.sent[0]).toContain("aubergine"); expect(f.sent[0]).not.toContain("not verified");
+    expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"partial"});
+    expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({selected:32,status:"insufficient"});
+  } finally {await run.close();}
 });
 
 it("keeps complete coverage and sends no incomplete-result notice when the history fits its budgets", async () => {
@@ -1060,6 +1094,42 @@ const enableShadow = (f: Awaited<ReturnType<typeof fixture>>) => shadowCmd(f, "c
 const shadowAnswer = (quote: string) => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute: "tool", value: "VS Code", polarity: "positive", status: "asserted", quote, reason: "stated directly" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } });
 const shadowRequests = (f: Awaited<ReturnType<typeof fixture>>) => f.sent.filter(body => body.includes("userMessage") && !body.includes("user-fact-v2"));
 async function waitUntil(check: () => boolean) { for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10)); }
+it("routes ordinary successful Chat through opt-in F1 intake without calling the single-turn learner",async()=>{
+  const f=await fixture("chat",{batchJournal:true});
+  const owner={scopeKey:"desktop-local-profile-v1",actorKey:"desktop-local-user-v1"},
+    queue={...owner,sessionId:"session-a",projectKey:null};
+  f.repo.memoryBatchCommand({operation:"setConsent",owner,expectedEpoch:0,enabled:true});
+  for(let index=1;index<=4;index++){
+    const userTurnId="batch-user-"+index, runId="batch-run-"+index, userRevision=1;
+    await f.user("session-a","I like tea",userTurnId);
+    const admission=f.memory.authorizeRun(f.event,"session-a")!;
+    const input=f.input("session-a",runId),run=await f.memory.openRun(input);
+    try {
+      await run.call(f.call());
+      const binding={runId,assistantTurnId:"assistant-"+runId,userTurnId,userRevision};
+      const assistantEntryId=await input.transcriptSink!.appendSAssistant({
+        binding,message:{role:"assistant",content:"synthetic answer"},
+      });
+      await input.transcriptSink!.settleSAssistant({binding:{...binding,assistantEntryId},result:"success",safeReason:"completed"});
+      await f.memory.onTurnSucceeded({sessionId:"session-a",runId});
+      await f.memory.onTurnSucceeded({sessionId:"session-a",runId});
+    }finally{await run.close();admission.release()}
+    expect(f.repo.memoryBatchCommand({operation:"recoverable",queue})).toHaveLength(index===4?1:0);
+  }
+  expect(f.sent).toHaveLength(4);
+  expect(f.commands.some(c=>c.kind==="naturalJob" && c.body?.operation==="enqueue")).toBe(false);
+  const after=f.memory.authorizeRun(f.event,"session-a")!;
+  try {
+    await f.store.append("session-a",{kind:"turn_rewind",id:"batch-rewind",turnId:"batch-user-4",at:Date.now(),
+      payload:{anchorUserTurnId:"batch-user-4",disposition:"keep_user",reason:"regenerate"}});
+    await f.memory.afterTranscript("session-a",{userTurnId:"batch-user-4",transcriptRewind:{disposition:"keep_user"}});
+    expect(f.repo.memoryBatchCommand({operation:"recoverable",queue})).toEqual([]);
+  } finally { after.release(); }
+});
+
+// ---- Natural extraction after a successful desktop Chat turn ----
+const MEMORY_SCOPE = "desktop-local-profile-v1", MEMORY_ACTOR = "desktop-local-user-v1";
+const extractionAnswer = (quote: string) => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute: "tool", value: "VS Code", polarity: "positive", status: "asserted", quote, reason: "stated directly" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } });
 async function finishTurn(f: Awaited<ReturnType<typeof fixture>>, text: string, runId = "run-a", id = "session-a") {
   const quote = text;
   f.sessions.get(id).messages.push({ id: "a0", role: "model", content: "你一般用什么编辑器？" });
@@ -1067,12 +1137,31 @@ async function finishTurn(f: Awaited<ReturnType<typeof fixture>>, text: string, 
   f.memory.authorizeRun(f.event, id);
   const input = f.input(id, runId), run = await f.memory.openRun(input);
   await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: "synthetic answer" } });
-  f.respond(async () => shadowAnswer(quote));
+  f.respond(async () => extractionAnswer(quote));
   return run;
 }
 
-it("ordinary Chat proposes a new natural fact with shadow off, then settings confirmation reaches another session's request", async () => {
-  const f = await fixture("chat", { withoutShadow: true }), run = await finishTurn(f, "我平时用 VS Code");
+it.each(["live", "restart"] as const)("uses auto-detected local context for natural extraction (%s)", async phase => {
+  const f = await fixture("chat", { localAuto: true }), quote = "我平时用 VS Code";
+  if (phase === "restart") f.pauseNatural("dispatch");
+  const run = await finishTurn(f, quote);
+  const before = f.sent.length;
+  await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
+  await run.close();
+  if (phase === "restart") {
+    expect(f.repo.readRows("jobs", MEMORY_SCOPE).some(row => (row.payload as { phase?: string }).phase === "unsent")).toBe(true);
+    expect(f.sent.length).toBe(before);
+    f.pauseNatural();
+    await f.restart();
+  }
+  await expect.poll(async () => (await f.memory.settingsHost.getState(f.settingsEvent)).candidates).toMatchObject([{ attribute: "tool", value: "VS Code" }]);
+  expect(f.sent.length).toBe(before + 1);
+  expect(f.probes).toHaveLength(phase === "restart" ? 2 : 1);
+  expect(f.settings.modelProfiles![0].contextWindowTokens).toBeUndefined();
+});
+
+it("ordinary Chat proposes a new natural fact after retirement, then settings confirmation reaches another session's request", async () => {
+  const f = await fixture("chat"), run = await finishTurn(f, "我平时用 VS Code");
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
   const pending = await f.memory.settingsHost.getState(f.settingsEvent);
   expect(pending.facts).toEqual([]);
@@ -1094,13 +1183,13 @@ it("ordinary Chat proposes a new natural fact with shadow off, then settings con
 });
 
 it.each(["unsent", "result-unknown", "result-saved"] as const)("new Main owner recovers journal %s using only the owned authenticated source", async phase => {
-  const f = await fixture("chat", { withoutShadow: true }), quote = "我平时用 VS Code";
+  const f = await fixture("chat"), quote = "我平时用 VS Code";
   if (phase !== "result-unknown") f.pauseNatural(phase === "unsent" ? "dispatch" : "apply");
   const run = await finishTurn(f, quote);
   const answer = () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute: "tool", value: "VS Code", polarity: "positive", status: "asserted", quote, reason: "direct user statement" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } });
   f.respond(phase === "result-unknown" ? async () => { throw new TypeError("synthetic disconnected provider"); } : async () => answer());
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
-  const list = () => f.repo.policyCommand({ kind: "naturalJob", scopeKey: SHADOW_SCOPE, body: { actorKey: SHADOW_ACTOR, operation: "list" } }) as { jobs: Array<{ phase: string }> };
+  const list = () => f.repo.policyCommand({ kind: "naturalJob", scopeKey: MEMORY_SCOPE, body: { actorKey: MEMORY_ACTOR, operation: "list" } }) as { jobs: Array<{ phase: string }> };
   expect(list().jobs).toMatchObject([{ phase }]); f.pauseNatural(); const before = f.sent.length;
   let arrived!: () => void, release!: () => void; const started = new Promise<void>(resolve => { arrived = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
   f.respond(async () => { arrived(); await gate; return answer(); }); await f.restart();
@@ -1111,12 +1200,12 @@ it.each(["unsent", "result-unknown", "result-saved"] as const)("new Main owner r
 });
 
 it("new Main owner fences a saved result when host profile configuration changed while closed", async () => {
-  const f = await fixture("chat", { withoutShadow: true }); f.pauseNatural("apply"); const run = await finishTurn(f, "我平时用 VS Code");
-  f.respond(async () => { const response = await shadowAnswer("我平时用 VS Code"), body = await response.json(); return Response.json({ ...body, usage: { prompt_tokens: 50, completion_tokens: 10 } }); });
+  const f = await fixture("chat"); f.pauseNatural("apply"); const run = await finishTurn(f, "我平时用 VS Code");
+  f.respond(async () => { const response = await extractionAnswer("我平时用 VS Code"), body = await response.json(); return Response.json({ ...body, usage: { prompt_tokens: 50, completion_tokens: 10 } }); });
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close(); f.pauseNatural(); const before = f.sent.length;
   await f.memory.close(); f.settings.modelProfiles![0].apiKey = "synthetic-replaced-key"; await f.restart();
   const state = await f.memory.settingsHost.getState(f.settingsEvent); expect(state.candidates.filter(c => c.assertion === "用户使用工具：VS Code")).toEqual([]); expect(f.sent.length).toBe(before);
-  expect(f.repo.readRows("jobs", SHADOW_SCOPE).some(row => (row.payload as any).reason === "profile-changed")).toBe(true);
+  expect(f.repo.readRows("jobs", MEMORY_SCOPE).some(row => (row.payload as any).reason === "profile-changed")).toBe(true);
 });
 
 it.each([
@@ -1127,14 +1216,14 @@ it.each([
   ["preference", "I like tea", "tea", "coffee", "用户喜好：tea", "用户喜好：coffee", "positive"],
   ["tool", "I don't use Vim", "Vim", "Emacs", "用户使用工具（否定）：Vim", "用户使用工具（否定）：Emacs", "negative"],
 ] as const)("settings prefilled %s edit preserves typed value and identity through UI/IPC/SQLite (%s)", async (attribute, text, value, replacement, before, after, polarity) => {
-  const f = await fixture("chat", { withoutShadow: true }), run = await finishTurn(f, text);
+  const f = await fixture("chat"), run = await finishTurn(f, text);
   f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute, value, polarity, status: "asserted", quote: text, reason: "direct self statement" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
   const ipc = createMemorySettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.settingsHost });
   const candidate = (await ipc.getMemoryPanelState(f.settingsEvent)).candidates[0]; expect(candidate.assertion).toBe(before);
   const accepted = await ipc.applyMemoryPanelAction(f.settingsEvent, { kind: "confirm", id: candidate.candidateId, expectedRevision: candidate.revision, contentHash: candidate.contentHash });
   expect(accepted.status).toBe("active");
-  const readTyped = () => f.repo.policyCommand({ kind: "recall", scopeKey: SHADOW_SCOPE, body: { actorKey: SHADOW_ACTOR } }) as import("../../../shared/memory-contracts").FactView[];
+  const readTyped = () => f.repo.policyCommand({ kind: "recall", scopeKey: MEMORY_SCOPE, body: { actorKey: MEMORY_ACTOR } }) as import("../../../shared/memory-contracts").FactView[];
   const original = readTyped()[0], dom = new JSDOM("<main></main>"), root = dom.window.document.querySelector("main")!;
   const submitted: MemoryPanelAction[] = []; let outcome: MemoryPanelOutcome | undefined;
   const panel = createMemoryEntriesPanel(root, {
@@ -1156,81 +1245,73 @@ it.each([
     else expect(current.subjectKey).toBe(original.subjectKey);
     expect(await ipc.applyMemoryPanelAction(f.settingsEvent, { kind: "correct", id: current.factId, expectedRevision: 1, text: before })).toEqual({ status: "rejected", reason: "MEMORY_REVISION_CONFLICT" });
     await panel.load(); (root.querySelector('[data-memory-action="forget"]') as HTMLButtonElement).click();
-    await expect.poll(() => outcome?.status).toBe("forgotten"); expect(f.repo.current(SHADOW_SCOPE)).toEqual([]);
+    await expect.poll(() => outcome?.status).toBe("forgotten"); expect(f.repo.current(MEMORY_SCOPE)).toEqual([]);
     expect((await ipc.applyMemoryPanelAction(f.settingsEvent, { kind: "correct", id: current.factId, expectedRevision: 2, text: after })).status).toBe("rejected");
-    expect(f.repo.current(SHADOW_SCOPE)).toEqual([]);
+    expect(f.repo.current(MEMORY_SCOPE)).toEqual([]);
   } finally { dom.window.close(); }
 });
 
 it.each(["用户使用工具：＂Emacs＂", "用户使用工具：如果我用 Emacs", "用户喜好：tea"])("prefilled settings edit rejects quoted, hypothetical or foreign-category input: %s", async text => {
-  const f = await fixture("chat", { withoutShadow: true }), run = await finishTurn(f, "我平时用 VS Code");
+  const f = await fixture("chat"), run = await finishTurn(f, "我平时用 VS Code");
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
   const ipc = createMemorySettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.settingsHost }), c = (await ipc.getMemoryPanelState(f.settingsEvent)).candidates[0];
   const accepted = await ipc.applyMemoryPanelAction(f.settingsEvent, { kind: "confirm", id: c.candidateId, expectedRevision: c.revision, contentHash: c.contentHash });
-  const before = f.repo.current(SHADOW_SCOPE);
+  const before = f.repo.current(MEMORY_SCOPE);
   expect(await ipc.applyMemoryPanelAction(f.settingsEvent, { kind: "correct", id: accepted.factId!, expectedRevision: 1, text })).toMatchObject({ status: "rejected", reason: "MEMORY_POLICY_UNRESOLVED" });
-  expect(f.repo.current(SHADOW_SCOPE)).toEqual(before);
+  expect(f.repo.current(MEMORY_SCOPE)).toEqual(before);
 });
 
-it("shadow stays off while the separate natural pipeline produces only pending candidates", async () => {
-  const f = await fixture(); const run = await finishTurn(f, "我平时用 VS Code");
+it("a successful Chat turn ignores old enabled shadow control, calls only natural extraction, and preserves old rows", async () => {
+  const f = await fixture(), db = new DatabaseSync(f.databasePath);
+  const scope = MEMORY_SCOPE, actorKey = MEMORY_ACTOR, kind = "control";
+  // Exact pre-retirement control identity and encrypted payload, including the enabled switch.
+  const id = "shadow-control-" + createHmac("sha256", f.key).update("FireflyShadowRecord-v1")
+    .update(canonicalJson({ kind, scope, actorKey, part: null })).digest("hex");
+  const payload = new RecordCodec(f.key).seal("shadow-control", scope, id,
+    { actorKey, revision: 1, enabled: true, dailyCap: 50, clearGeneration: 0 });
+  db.prepare("INSERT INTO shadow_records VALUES (?,?,?,?)").run(id, scope, kind, payload);
+  db.close();
+  const run = await finishTurn(f, "My editor is Vim");
   const before = f.sent.length;
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
-  await new Promise(resolve => setTimeout(resolve, 100));
-  expect(f.sent).toHaveLength(before + 1); expect(shadowRequests(f)).toHaveLength(0); expect(shadowCmd(f, "status")).toMatchObject({ enabled: false, used: 0, counters: {} });
-  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
-  await run.close();
-});
-
-it("extracts once after a successful desktop chat turn using the run's own profile", async () => {
-  const f = await fixture(); enableShadow(f);
-  const run = await finishTurn(f, "我平时用 VS Code");
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
+  await run.close(); await f.memory.close();
+  expect(f.sent).toHaveLength(before + 1);
+  expect(f.sent.at(-1)).toContain("user-fact-v2");
+  const request = JSON.parse(f.sent.at(-1)!);
+  expect(request.messages.filter((message: {role:string}) => message.role === "user")
+    .map((message: {content:string}) => JSON.parse(message.content))).toEqual([{userMessage:"My editor is Vim"}]);
+  expect(f.sent.at(-1)).not.toContain("m-shadow");
+  const stored = new DatabaseSync(f.databasePath);
+  try {
+    expect(stored.prepare("SELECT id,scope_key,kind,payload FROM shadow_records").all())
+      .toEqual([{ id, scope_key: scope, kind, payload: new Uint8Array(payload) }]);
+  } finally { stored.close(); }
+});
+
+it.each(["work", "code"] as const)("a successful %s turn makes no extraction call", async mode => {
+  const f = await fixture(mode), run = await finishTurn(f, "My editor is Vim");
+  const before = f.sent.length;
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
-  await waitUntil(() => shadowCmd(f, "export").length === 1);
-  const records = shadowCmd(f, "export");
-  expect(records).toMatchObject([{ candidate: { attribute: "tool", value: "VS Code", evidence: { messageId: "u1", quote: "我平时用 VS Code" } }, profile: { id: "luna", revision: 1 }, promptVersion: "m-shadow-prompt-v1" }]);
-  const requests = shadowRequests(f);
-  expect(requests).toHaveLength(1);
-  expect(requests[0]).toContain("previousAssistantReply"); expect(requests[0]).toContain("你一般用什么编辑器？");
-  expect(requests[0]).toContain("openai/gpt-6-luna"); expect(requests[0]).toContain('\"max_tokens\":800');
-  expect(shadowCmd(f, "status")).toMatchObject({ used: 1, counters: { sent: 1, candidates: 1 } });
-  await run.close();
+  await run.close(); await f.memory.close();
+  expect(f.sent).toHaveLength(before);
 });
 
-it("does not extract from Work or Code sessions", async () => {
-  for (const mode of ["work", "code"] as const) {
-    const f = await fixture(mode); enableShadow(f);
-    const run = await finishTurn(f, "我平时用 VS Code", "run-" + mode);
-    await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-" + mode });
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(shadowRequests(f)).toHaveLength(0); expect(shadowCmd(f, "status").used).toBe(0);
-    await run.close();
-  }
-});
-
-it("a turn that never reports success leaves nothing behind", async () => {
-  const f = await fixture(); enableShadow(f); const run = await finishTurn(f, "我平时用 VS Code");
+it("a turn without a matching success makes no extraction call", async () => {
+  const f = await fixture(), run = await finishTurn(f, "My editor is Vim");
+  const before = f.sent.length;
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "other-run" });
-  await new Promise(resolve => setTimeout(resolve, 100));
-  expect(shadowRequests(f)).toHaveLength(0); expect(shadowCmd(f, "status").used).toBe(0);
-  await run.close();
+  await run.close(); await f.memory.close();
+  expect(f.sent).toHaveLength(before);
 });
 
-it("cancels the extraction when the model profile changed after the run started", async () => {
-  const f = await fixture(); enableShadow(f); const run = await finishTurn(f, "我平时用 VS Code");
-  (f.settings as any).modelProfiles[0].apiKey = "changed-after-run";
+it("a profile changed after the run prevents extraction", async () => {
+  const f = await fixture(), run = await finishTurn(f, "My editor is Vim");
+  const before = f.sent.length;
+  f.settings.modelProfiles![0].apiKey = "synthetic-replaced-key";
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
-  await waitUntil(() => shadowCmd(f, "status").counters["cancel:profile-changed"] === 1);
-  expect(shadowRequests(f)).toHaveLength(0); expect(shadowCmd(f, "status")).toMatchObject({ used: 0, counters: { "cancel:profile-changed": 1 } });
-  await run.close();
-});
-
-it("keeps working when the memory backend has no shadow storage", async () => {
-  const f = await fixture("chat", { withoutShadow: true }); const run = await finishTurn(f, "我平时用 VS Code");
-  await expect(f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" })).resolves.toBeUndefined();
-  expect(shadowRequests(f)).toHaveLength(0);
-  await run.close();
+  await run.close(); await f.memory.close();
+  expect(f.sent).toHaveLength(before);
 });
 
 // ── Temporary chat: zero persistence, no M/H, no cross-session reads in either direction ──
@@ -1263,12 +1344,13 @@ it("a temporary chat keeps the whole conversation as context but writes nothing 
   expect(f.memory.getHistoryCoverage(id)).toMatchObject({ status: "not-checked", selected: 0 });
 });
 
-it("a temporary chat never becomes a fact, a candidate, shadow input, or another session's history", async () => {
-  const f = await fixture(); enableShadow(f); const id = await temporarySession(f);
+it("a temporary chat never becomes a fact, a candidate, extraction input, or another session's history", async () => {
+  const f = await fixture(); const id = await temporarySession(f);
+  const before = f.sent.length;
   await temporaryTurn(f, id, "run-1", "u1", "I prefer PowerShell and harbor notes");
   await f.memory.onTurnSucceeded({ sessionId: id, runId: "run-1" });
   await new Promise(resolve => setTimeout(resolve, 100));
-  expect(shadowRequests(f)).toHaveLength(0); expect(shadowCmd(f, "status").used).toBe(0);
+  expect(f.sent).toHaveLength(before + 1);
   const state = await f.memory.settingsHost.getState(f.settingsEvent); expect(state.facts).toEqual([]); expect(state.candidates).toEqual([]);
   f.sessions.set("session-a", { id: "session-a", mode: "chat", messages: [], modelProfileId: "luna" }); f.select("session-a");
   await f.user("session-a", "give me a harbor terminal command", "u-a"); f.memory.authorizeRun(f.event, "session-a");
@@ -1395,11 +1477,11 @@ it("a settings frame revoked during consent preflight cannot write a new consent
   vi.spyOn(f.repo, "policyCommand").mockImplementation(((command: any) => { if (command.kind === "naturalJob" && command.body.operation === "state") { arrived(); return gate.then(() => original(command)); } return original(command); }) as any);
   const saving = f.memory.automationHost.configure(f.settingsEvent, { expectedRevision: 0, language: true, responseStyle: false }); await started;
   f.settingsWindow.webContents.mainFrame = {}; release(); await expect(saving).rejects.toThrow(exactly("MEMORY_SETTINGS_FORBIDDEN"));
-  expect((original({ kind: "naturalJob", scopeKey: SHADOW_SCOPE, body: { actorKey: SHADOW_ACTOR, operation: "state" } }) as any).config.revision).toBe(0);
+  expect((original({ kind: "naturalJob", scopeKey: MEMORY_SCOPE, body: { actorKey: MEMORY_ACTOR, operation: "state" } }) as any).config.revision).toBe(0);
 });
 
 it("the actual automation checkbox crosses IPC/Main/SQLite and an opted-in ADD reaches another session as user data", async () => {
-  const f = await fixture("chat", { withoutShadow: true }); expect(f.memory.automationHost).toBeDefined();
+  const f = await fixture("chat"); expect(f.memory.automationHost).toBeDefined();
   const ipc = createMemoryAutomationSettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.automationHost });
   const dom = new JSDOM("<section></section>"), root = dom.window.document.querySelector("section")!;
   try {
@@ -1417,7 +1499,7 @@ it("the actual automation checkbox crosses IPC/Main/SQLite and an opted-in ADD r
 });
 
 it("settings off/on remains responsive during a blocked send and removes that result's automatic authority", async () => {
-  const f = await fixture("chat", { withoutShadow: true }); expect(f.memory.automationHost).toBeDefined();
+  const f = await fixture("chat"); expect(f.memory.automationHost).toBeDefined();
   await f.memory.automationHost.configure(f.settingsEvent, { expectedRevision: 0, language: true, responseStyle: false });
   const quote = "I always prefer English for our chats", run = await finishTurn(f, quote);
   let arrived!: () => void, release!: () => void; const started = new Promise<void>(resolve => { arrived = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
@@ -1611,4 +1693,87 @@ describe("run lifetime is independent of the visible page",()=>{
   if(kind==='close')await f.memory.close();
   expect(admission.signal.aborted).toBe(true);admission.release();await f.memory.close();
  });
+});
+
+it.each(["simulate","confirm","revoke","non-loopback",...(process.env.FIREFLY_VERIFY_F1_QWEN==="1"?["local-qwen" as const]:[])] as const)("starts isolated F1 recovery from the new Main owner without reopening the queued chat (%s)",async(mode)=>{
+  const useProvider=mode!=="simulate";
+  const startModel=vi.fn(async()=>({candidateCount:1}));
+  const config: NonNullable<Parameters<typeof fixture>[1]>={batchJournal:true};
+  const f=await fixture("chat",config);
+  if(mode==="local-qwen"){
+    const local={baseUrl:"http://127.0.0.1:18084/v1",model:"qwen4-35b-a3b-4060"};
+    Object.assign(f.config,local);
+    Object.assign(f.settings,local);
+    Object.assign(f.settings.modelProfiles![0],local);
+  }
+  const owner={scopeKey:"desktop-local-profile-v1",actorKey:"desktop-local-user-v1"};
+  const queue={...owner,sessionId:"session-a",projectKey:null};
+  f.repo.memoryBatchCommand({operation:"setConsent",owner,expectedEpoch:0,enabled:true});
+  for(let index=1;index<=4;index++){
+    const userTurnId="recovery-user-"+index,runId="recovery-run-"+index;
+    await f.user("session-a",mode==="local-qwen"?["I like tea","Good morning.","Thanks for your help.","See you later."][index-1]:"I like tea",userTurnId);
+    const admission=f.memory.authorizeRun(f.event,"session-a")!;
+    const input=f.input("session-a",runId),run=await f.memory.openRun(input);
+    try {
+      await run.call(f.call());
+      const binding={runId,assistantTurnId:"assistant-"+runId,userTurnId,userRevision:1};
+      const assistantEntryId=await input.transcriptSink!.appendSAssistant({binding,message:{role:"assistant",content:"synthetic answer"}});
+      await input.transcriptSink!.settleSAssistant({binding:{...binding,assistantEntryId},result:"success",safeReason:"completed"});
+      await f.memory.onTurnSucceeded({sessionId:"session-a",runId});
+    } finally { await run.close(); admission.release(); }
+  }
+  const [id]=f.repo.memoryBatchCommand({operation:"recoverable",queue}) as string[];
+  expect(id).toEqual(expect.any(String));
+  if(useProvider){
+    config.batchPreviewUseModel=true;
+    config.batchPreviewRestrictLoopback=mode==="local-qwen"||mode==="non-loopback";
+    if(mode==="local-qwen")f.respond(async request=>{
+      if(!request||new URL(request.url).origin!=="http://127.0.0.1:18084")throw Error("NON_LOCAL_SMOKE_MODEL");
+      return realLocalFetch(request,{redirect:"error"});
+    });
+    else f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:JSON.stringify({turns:[{turn:1,facts:[
+      {subject:"user",attribute:"preference",value:"tea",polarity:"positive",status:"asserted",quote:"I like tea",reason:"Direct user statement"}
+    ]}]})},finish_reason:"stop"}]}));
+  } else config.batchSimulationModel=startModel;
+  await f.restart();
+  await f.memory.recoverBatchSimulation();
+  await f.memory.recoverBatchSimulation();
+  if(mode==="non-loopback"){
+    expect(f.sent).toHaveLength(4);
+    const state=await f.memory.settingsHost.getState(f.settingsEvent);
+    expect(state.facts).toEqual([]);
+    expect(state.candidates.filter(item=>item.candidateId.startsWith("bp-"))).toEqual([]);
+    return;
+  }
+  if(useProvider){
+    expect(startModel).not.toHaveBeenCalled();
+    const {DatabaseSync}=await import("node:sqlite");
+    const db=new DatabaseSync(path.join(f.root,"memory.sqlite"),{readOnly:true});
+    try{expect(db.prepare("SELECT batch_id FROM batch_pending_v1").all()).toEqual([{batch_id:id}]);}finally{db.close()}
+  }else expect(startModel).toHaveBeenCalledExactlyOnceWith("session-a",id,expect.any(AbortSignal));
+  expect(f.repo.memoryBatchCommand({operation:"inspect",queue,id,epoch:1})).toMatchObject({phase:"applied"});
+  expect(f.sent).toHaveLength(useProvider?5:4);
+  if(useProvider){
+    const state=await f.memory.settingsHost.getState(f.settingsEvent);
+    expect(state.facts).toEqual([]);
+    const batchCandidates=state.candidates.filter(item=>item.candidateId.startsWith("bp-"));
+    expect(batchCandidates).toHaveLength(1);
+    const [candidate]=batchCandidates;
+    const action={kind:"confirm" as const,id:candidate.candidateId,expectedRevision:candidate.revision,contentHash:candidate.contentHash};
+    if(mode==="revoke"){
+      const {config,batch}=await f.memory.automationHost.state(f.settingsEvent);
+      const result=await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:config.revision,
+       language:config.language,responseStyle:config.responseStyle,batch:{expectedEpoch:batch!.epoch,enabled:false}});
+      expect(result.batch).toEqual({enabled:false,epoch:2});
+      await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:config.revision,
+       language:config.language,responseStyle:config.responseStyle,batch:{expectedEpoch:2,enabled:true}});
+      await expect(f.memory.settingsHost.applyAction(f.settingsEvent,action)).rejects.toThrow(exactly("MEMORY_CANDIDATE_NOT_FOUND"));
+      expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+    }else{
+      expect(await f.memory.settingsHost.applyAction(f.settingsEvent,action)).toMatchObject({status:"active"});
+      const latest=await f.memory.settingsHost.getState(f.settingsEvent);
+      expect(latest.candidates.filter(item=>item.candidateId.startsWith("bp-"))).toEqual([]);
+      expect(latest.facts).toHaveLength(1);
+    }
+  }
 });

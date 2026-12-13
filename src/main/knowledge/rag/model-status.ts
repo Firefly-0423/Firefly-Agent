@@ -4,6 +4,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { fireflyEnvironment } from "../../../shared/firefly-environment";
+import { installedStorageContext } from "../../base/storage/storage-context";
 
 /** The document index worker loads this module, and packaged worker threads cannot resolve Electron. */
 function electronAppPath(): string | undefined {
@@ -23,7 +24,8 @@ export interface ModelInstallStatus {
 }
 
 // 这几个文件齐全才算安装完成
-const REQUIRED_FILES = ["tokenizer.json", "config.json", "onnx/model_quantized.onnx"];
+// sentencepiece.bpe.model is read by the pinned-hash check in embedding.ts and reranker.ts before loading.
+const REQUIRED_FILES = ["tokenizer.json", "config.json", "sentencepiece.bpe.model", "onnx/model_quantized.onnx"];
 
 // 各模型在不同根目录下的子路径。注意两类根目录的约定不同：
 //  - 项目 models/ 采用 transformers.js 自己拼接的 Xenova 布局，
@@ -53,13 +55,27 @@ function probeCandidates(modelId: string, baseDir: string, subPathsLookup: SubPa
   return { installed: candidates.some((c) => c.missingFiles.length === 0), candidates };
 }
 
+/** 用户数据目录下的 models（应用内下载的模型存放在这里，重装/更新不丢失）。 */
+export function getUserDataModelsDir(): string | undefined {
+  const dataRoot = installedStorageContext()?.dataRoot;
+  return dataRoot ? path.join(dataRoot, "models") : workerModelsRoot;
+}
+
+let workerModelsRoot: string | undefined;
+
+/** A worker thread has no StorageContext: the main thread passes it the models root it resolved, so both find the same model. */
+export function adoptModelsRootInWorker(modelsRoot: string | undefined): void {
+  workerModelsRoot = modelsRoot;
+}
+
 /**
  * 按优先级列出可能存放 models 的根目录（去重）：
  *   1. 环境变量 FIREFLY_MODELS_DIR（显式覆盖）
- *   2. 当前工作目录下的 models
- *   3. 可执行文件旁的 models（发布版用户把模型放这里）
- *   4. app.getAppPath() 下的 models（开发兜底）
- *   5. process.resourcesPath 下的 models（打包资源兜底）
+ *   2. userData/models（应用内下载目录，仅 StorageContext 已初始化时可用）
+ *   3. 当前工作目录下的 models
+ *   4. 可执行文件旁的 models（发布版用户把模型放这里）
+ *   5. app.getAppPath() 下的 models（开发兜底）
+ *   6. process.resourcesPath 下的 models（打包资源兜底）
  */
 export function getProjectModelsDirCandidates(): string[] {
   const dirs: string[] = [];
@@ -69,6 +85,8 @@ export function getProjectModelsDirCandidates(): string[] {
 
   const override = fireflyEnvironment(process.env, "FIREFLY_MODELS_DIR");
   if (override) dirs.push(override);
+  const userDataDir = getUserDataModelsDir();
+  if (userDataDir) add(userDataDir);
   add(path.join(process.cwd(), "models"));
   add(path.join(path.dirname(process.execPath), "models"));
   try {

@@ -600,11 +600,12 @@ describe("ChatPage package A: run and persistence baseline", () => {
     expect(host.setCompressingContext).toHaveBeenLastCalledWith("session-1", true);
     s.custom("firefly.context.usage", usage("preRequest", 1200));
     s.send({ type: "CUSTOM", runId: "run-foreign", name: "firefly.context.usage", value: usage("preRequest", 9999, "run-foreign") });
-    s.custom("firefly.context.usage", usage("terminal", 1800));
+    const receipt = { ...usage("terminal", 1800), memoryUse: { facts: 1, historyMatches: 2, historyCoverage: "partial" as const } };
+    s.custom("firefly.context.usage", receipt);
     s.custom("firefly.context.usage", { phase: "terminal", totalTokens: -1 });
     await s.finish();
-    expect(host.updateContextUsage.mock.calls).toEqual([["session-1", usage("preRequest", 1200)], ["session-1", usage("terminal", 1800)]]);
-    expect(s.lastSaved().contextUsage).toEqual(usage("terminal", 1800));
+    expect(host.updateContextUsage.mock.calls).toEqual([["session-1", usage("preRequest", 1200)], ["session-1", receipt]]);
+    expect(s.lastSaved().contextUsage).toEqual(receipt);
     expect(s.patches().some(patch => patch.contextUsage?.totalTokens === 9999)).toEqual(false);
     const next = runScenario({ refs, host, disk, ack: successfulAck("run-2"), input: { userMessageId: "user-2", assistantId: "assistant-2" } });
     host.setCompressingContext.mockClear(); await next.ready();

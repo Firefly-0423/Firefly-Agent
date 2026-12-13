@@ -17,7 +17,8 @@ vi.mock("../../../../../shared/renderer-base", () => ({ resolveAsset: (asset: st
 vi.mock("./MermaidBlock", () => ({ MermaidBlock: () => null }));
 vi.mock("./SvgCardBlock", () => ({ SvgCardBlock: () => null }));
 import { ChatMessageList, assembleMessageItems, createMessageItems, formatChannelSourceLabel, MarkdownContent, resolveChannelConversationLabel,
-  RunActivityDetail, finishedRunFacts, type ChatMessageItem, type EnabledSticker } from "./ChatMessageList";
+  MemoryUseDetails, RunActivityContent, RunActivityDetail, finishedRunFacts, type ChatMessageItem, type EnabledSticker } from "./ChatMessageList";
+import { RUN_AVATAR_URLS } from "../../../run-avatar";
 import { createRoot } from "react-dom/client";
 import { extractMessageStickerId, stripMessageStickerMarkers } from "./message-sticker";
 
@@ -355,4 +356,98 @@ test("gives scroll ownership solely to outer useScrollPinning without Bubble.Lis
     React.act(() => root.unmount());
     host.remove();
   }
+});
+
+test("renders Firefly run avatar in both processing and complete headers and swaps on completion", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(13_000);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const baseProps = {
+    activityId: "act-1",
+    reasoningBlocks: [],
+    processMessages: [],
+    agentRounds: [],
+    taskDelegations: [],
+    tools: [],
+    expanded: false,
+    onExpand: () => {},
+  };
+  try {
+    React.act(() => {
+      root.render(React.createElement(RunActivityContent, {
+        ...baseProps,
+        activity: { startedAt: 1000, reasoningMs: 0 },
+      }));
+    });
+    const header = host.querySelector(".ff-run-activity__header");
+    expect(header).not.toBeNull();
+    const processingImgs = header!.querySelectorAll("img");
+    expect(processingImgs).toHaveLength(1);
+    expect(processingImgs[0].getAttribute("src")).toBe(RUN_AVATAR_URLS.working);
+    expect(processingImgs[0].getAttribute("alt")).toBe("");
+    expect(processingImgs[0].getAttribute("aria-hidden")).toBe("true");
+    expect(header!.querySelector(".ff-dot-spinner, [role='status']")).toBeNull();
+    const processingCaption = header!.querySelector(".ff-run-activity__title")?.textContent ?? "";
+    expect(processingCaption).toContain("流萤正在处理中");
+
+    React.act(() => {
+      root.render(React.createElement(RunActivityContent, {
+        ...baseProps,
+        activity: { startedAt: 1000, completedAt: 13_000, reasoningMs: 0 },
+      }));
+    });
+    const completeImgs = header!.querySelectorAll("img");
+    expect(completeImgs).toHaveLength(1);
+    expect(completeImgs[0].getAttribute("src")).toBe(RUN_AVATAR_URLS.done);
+    expect(completeImgs[0].getAttribute("alt")).toBe("");
+    expect(completeImgs[0].getAttribute("aria-hidden")).toBe("true");
+    expect(header!.querySelector(".ff-dot-spinner, [role='status']")).toBeNull();
+    const completeCaption = header!.querySelector(".ff-run-activity__title")?.textContent ?? "";
+    expect(completeCaption).toContain("流萤已处理");
+
+    React.act(() => {
+      root.render(React.createElement(RunActivityContent, {
+        ...baseProps,
+        activity: { startedAt: 1000, reasoningMs: 0 },
+        runStatusNotice: "流萤已停止",
+      }));
+    });
+    const noticeImgs = header!.querySelectorAll("img");
+    expect(noticeImgs).toHaveLength(1);
+    expect(noticeImgs[0].getAttribute("src")).toBe(RUN_AVATAR_URLS.done);
+    expect(header!.querySelector(".ff-run-activity__title")?.textContent).toBe("流萤已停止");
+
+    const css = readFileSync("src/renderer/react/features/chat/components/ChatMessageList.css", "utf8");
+    expect(style(".ff-run-activity.is-complete .ff-run-activity__header").getPropertyValue("min-height")).toBe("28px");
+    expect(style(".ff-run-activity__art-img").getPropertyValue("object-fit")).toBe("contain");
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.ff-run-activity\.is-processing \.ff-run-activity__art-img\s*\{\s*animation:\s*none;/);
+  } finally {
+    vi.useRealTimers();
+    React.act(() => root.unmount());
+    host.remove();
+  }
+});
+
+test("shows the memory-use disclosure only for a safe actual receipt", () => {
+  const receipt = { facts: 1, historyMatches: 2, historyCoverage: "partial" };
+  const drawReceipt = (value: unknown) => renderToStaticMarkup(React.createElement(MemoryUseDetails, { receipt: value }));
+  expect(drawReceipt(receipt)).toContain("<details");
+  const excerpt = drawReceipt({ ...receipt, historyCoverage: "complete", historyExcerpted: true });
+  const excerptWarning = "有些旧对话只带入了片段，不是完整内容。";
+  const coverageWarning = "本轮历史检索未完整覆盖";
+  expect(excerpt).toContain("带入的记忆：1 条");
+  expect(excerpt).toContain(excerptWarning);
+  expect(excerpt).not.toContain(coverageWarning);
+  expect(drawReceipt(receipt)).toContain(coverageWarning);
+  expect(drawReceipt(receipt)).not.toContain(excerptWarning);
+  const both = drawReceipt({ ...receipt, historyExcerpted: true });
+  expect(both).toContain(coverageWarning);
+  expect(both).toContain(excerptWarning);
+  expect(drawReceipt(undefined)).toBe("");
+  expect(drawReceipt({ ...receipt, title: "private title" })).toBe("");
+  const contextUsage = { phase: "terminal" as const, totalTokens: 1, contextWindowTokens: 1000, updatedAt: 1, messageCount: 1, categories: [], memoryUse: receipt as {facts:number;historyMatches:number;historyCoverage:"partial"} };
+  expect(items(reply({ contextUsage }))[0].extraInfo).toMatchObject({ memoryUse: receipt });
+  expect(items(reply({ contextUsage: { ...contextUsage, phase: "preRequest" } }))[0].extraInfo).not.toHaveProperty("memoryUse");
 });

@@ -16,7 +16,7 @@ const m = vi.hoisted(() => ({ exposed: new Map<string, any>(), handlers: new Map
   app: { once: vi.fn(), on: vi.fn(), removeListener: vi.fn(), quit: vi.fn(), commandLine: { hasSwitch: () => false, appendSwitch: vi.fn() }, isPackaged: false,
     requestSingleInstanceLock: vi.fn(() => true), getPath: vi.fn((name: string): string => name === "exe" ? "/tmp/firefly-test/app.exe" : "/tmp/firefly-test"), setPath: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), setAppLogsPath: vi.fn(), getAppPath: () => "/tmp/firefly-test", getVersion: () => "0.0.0-test" },
 }));
-vi.mock("electron", () => ({ app: m.app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, screen: {},
+vi.mock("electron", () => ({ app: m.app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, screen: {}, powerMonitor: { on: vi.fn(), removeListener: vi.fn() }, globalShortcut: { register: vi.fn(() => true), unregister: vi.fn(), isRegistered: vi.fn(() => false) },
   contextBridge: { exposeInMainWorld: (name: string, value: any) => m.exposed.set(name, value) },
   ipcRenderer: { invoke: m.invoke, on: vi.fn(), off: vi.fn(), removeListener: vi.fn(), send: vi.fn() }, webUtils: { getPathForFile: vi.fn() } }));
 vi.mock("../../../preload/music", () => ({ exposeMusicApi: vi.fn() }));
@@ -52,7 +52,7 @@ vi.mock("../../base/identity/gpu-sandbox-acl", () => ({ ensureGpuSandboxAcl: vi.
 vi.mock("../../base/storage/external-content-migration", () => ({ migrateStagedExternalContent: vi.fn() }));
 vi.mock("../../../shared/banner", () => ({ renderBanner: vi.fn() }));
 vi.mock("../../base/identity/env", () => ({ isDev: vi.fn() }));
-vi.mock("../../platform/settings/settings-facade", () => ({ loadGeneralSettings: () => ({}), saveGeneralSettings: vi.fn(), onGeneralSettingsChanged: vi.fn() }));
+vi.mock("../../platform/settings/settings-facade", () => ({ loadGeneralSettings: () => ({}), saveGeneralSettings: vi.fn(), onGeneralSettingsChanged: vi.fn(), loadTtsSettings: vi.fn(), saveTtsSettings: vi.fn(), getTtsSettingsSnapshot: vi.fn(), toTtsSettingsSnapshot: vi.fn() }));
 vi.mock("../../features/settings/settings-ipc", () => ({ registerSettingsIpc: vi.fn() }));
 vi.mock("../../features/settings/general-settings-lifecycle", () => ({ applyGeneralSettings: vi.fn(), handleGeneralSettingsChanged: vi.fn(), syncVolcanoSearchMcp: vi.fn() }));
 vi.mock("../rag/document-index-queue", () => ({ configureDocumentIndexQueue: vi.fn() }));
@@ -122,7 +122,7 @@ vi.mock("../../memory/legacy/panel", () => ({ loadImportedDocumentPanelData: vi.
 vi.mock("../../memory/legacy/memory-store", () => ({ memoryStore: vi.fn() }));
 vi.mock("../../memory/legacy/obsidian-exporter", () => ({ exportMemoryToObsidianVault: vi.fn(), syncToBoundVault: vi.fn() }));
 vi.mock("../../memory/legacy/obsidian-vault-config", () => ({ loadObsidianVaultConfig: () => ({}), saveObsidianVaultConfig: vi.fn(), unbindVault: vi.fn() }));
-vi.mock("../../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), listSessions: () => [] }));
+vi.mock("../../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: () => [] }));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: { getAll: () => [], register: vi.fn() } }));
 import { createDefaultApplicationDependencies } from "../../app/default-dependencies";
 import { IPC } from "../../../shared/ipc-channels";

@@ -19,4 +19,4 @@
 
 固定来源、提交、路径、内容摘要与策略的完整静态审核仍是必要条件。MCP、hooks、commands、agents、LSP、脚本、二进制和外部依赖保持阻断；固定 Remotion 快照仍为 DEPENDENCY_BLOCKED + REVIEW_REQUIRED，两层状态可同时成立。导入默认禁用，启用须独立确认；无自动去脚本变体、覆盖升级、回滚或离线目录缓存。
 
-未运行 Electron GUI、实时上游、真实导入/启用、账户、凭据或设备控制；未做本地 SDK/EXE 打包。细节见 [兼容范围](../external-skills-compatibility.md)、[历史整合记录](external-skills-followup.md) 和 [本次 verification JSON](external-skills-pr-integration-verification.json)。
+未运行 Electron GUI、实时上游、真实导入/启用、账户、凭据或设备控制；未做本地 SDK/EXE 打包。细节见 [兼容范围](../external-skills-compatibility.md) 和 [历史整合记录](external-skills-followup.md)（本次原始 verification JSON 不保留在仓库内）。

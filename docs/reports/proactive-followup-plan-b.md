@@ -4,7 +4,7 @@ Date: 2026-10-20 (Asia/Singapore)
 
 ## Decision and scope
 
-Implemented the owner's selection of Plan B from the fully read research report at `E:\Codex\Firefly_Agent-skills-layout\output\rewrite-tools\research-proactive.out`. After one delivered proactive message without a user message, allow at most one final message, only on a new return from away, after a longer wait and with a reachable score gate.
+Implemented the owner's selection of Plan B from the fully read research report (`<task-dir>/output/rewrite-tools/research-proactive.out`). After one delivered proactive message without a user message, allow at most one final message, only on a new return from away, after a longer wait and with a reachable score gate.
 
 Starting branch: `codex/proactive-followup-b`; HEAD: `2d2183e5`. The worktree was clean. The existing replacement tests and `penaltyFor(1) = -15` were retained. All changes remain uncommitted; no state-changing Git command, dependency installation, pinned-file edit or CI change was performed.
 
@@ -74,7 +74,7 @@ The repository-config attempt used `--configLoader native` to avoid config-bundl
 The successful equivalent command was:
 
 ```powershell
-$env:TEMP = 'E:\Codex\Firefly_Agent-bgc\.proactive-plan-b-runtime'
+$env:TEMP = '<worktree>\.proactive-plan-b-runtime'
 $env:TMP = $env:TEMP
 $env:FIREFLY_TEST_REPORT_ROOT = Join-Path $env:TEMP 'reports'
 npx vitest run src/main/proactive --config $planBExternal --configLoader native

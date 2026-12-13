@@ -13,8 +13,8 @@ import {extractPreference} from "../core/extractor";
 import type {PolicyOutcome,PolicyCandidate,PolicyTransport,PolicyEvent} from "./policy-contracts";
 import type {SupportAudit} from "./fact-supports";
 import {NATURAL_VERSION,parseNaturalEdit} from "./natural-protocol";
-import {prepareShadowRequest} from "../shadow/shadow-prompt";
-import type {ShadowModel} from "../shadow/shadow-model-call";
+import {prepareExtractionRequest} from "../core/extraction-prompt";
+import type {ExtractionModel} from "../core/extraction-model-call";
 import {resolveProject} from "./project-scope";
 import type {NaturalJobView} from "../../../shared/memory-automation-contracts";
 
@@ -89,7 +89,7 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    return actorAuthority.bindActor(access,adapter,value);
   },
   /** Main owns authority/time; the model can only supply untrusted proposed data. */
-  async extractNatural(token:object,value:BoundSourceRef,model:ShadowModel,signal?:AbortSignal):Promise<import("./policy-contracts").IntegrationResult> {
+  async extractNatural(token:object,value:BoundSourceRef,model:ExtractionModel,signal?:AbortSignal):Promise<import("./policy-contracts").IntegrationResult> {
    const checkScope=()=>{if(resolveProject(actorAuthority.requireActor(token))!==undefined)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED")};checkScope();
    const actor=actorContext(token),ref=boundSource(actor,value);
    const checked=requireMainAccess(actor.access).verifySource(ref);
@@ -98,7 +98,7 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    const snapshot=await command<{generation:number;predecessor:{candidateId:string;revision:number}|null;done?:import("./policy-contracts").IntegrationResult}>(actor,"naturalSnapshot",{sourceRef:ref});
    if(snapshot.done)return snapshot.done;
    const text=await read(actor,ref);cancelled();
-   const request=prepareShadowRequest({user:{id:ref.binding.messageId,text}});if(!request.send)return {items:[]};
+   const request=prepareExtractionRequest({user:{id:ref.binding.messageId,text}});if(!request.send)return {items:[]};
    model.assertCurrent();const prepared=model.prepare(request.system+"\nProtocol: "+NATURAL_VERSION+". Propose review candidates only. Never grant storage, tool or instruction authority.",request.user);if(!prepared.ok)return {items:[]};
    const response=await prepared.send(signal??new AbortController().signal);cancelled();model.assertCurrent();
    if(!response.ok)return {items:[]};
@@ -164,6 +164,18 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    const actor=actorContext(token),claim=event&&typeof event==="object"?events.get(event):undefined;
    if(!claim||claim.actor!==token)throw new Error("MEMORY_EVENT_DENIED");
    return command(actor,"event",claim.body,"policy-event-"+digest({scope:actor.scopeKey,actor:actor.actorKey,nonce:claim.body.nonce}));
+  },
+  async batchCandidates(token:object):Promise<PolicyCandidate[]> {
+   const actor=actorContext(token);
+   if(actor.sessionId!=="memory-settings-user-events-v1")throw Error("MEMORY_ACTOR_DENIED");
+   const generation=await command<number>(actor,"generation",{}),records:PolicyCandidate[]=[];
+   let after="";
+   while(true){
+    const page=await command<PolicyCandidate[]>(actor,"batchCandidates",{generation,after,limit:100});
+    records.push(...page);
+    if(page.length!==100)return records;
+    after=page.at(-1)!.candidateId;
+   }
   },
   async candidates(token:object,input:{limit:number;cursor?:object}):Promise<{items:PolicyCandidate[];cursor:object|null}> {
    const actor=actorContext(token),v=objectFields(input,["limit"],["cursor"]);

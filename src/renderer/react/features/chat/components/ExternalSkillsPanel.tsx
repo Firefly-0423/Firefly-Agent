@@ -265,7 +265,7 @@ export function ExternalSkillsPanel({ onImported }: { onImported: () => Promise<
     <section className="external-skills" aria-label={t("externalSkills.title")}>
       <p className="external-skills__notice">{t("externalSkills.notice")}</p>
       <div className="external-skills__toolbar">
-        <div className="external-skills__sources" role="group" aria-label={t("externalSkills.sources")}>
+        <div className="external-skills__sources ff-segmented" role="group" aria-label={t("externalSkills.sources")}>
         {SOURCE_TABS.map(([item, name]) => <button key={item} type="button" disabled={locked || waiting || (phase === "loading" && source === item)} aria-pressed={source === item} onClick={() => void load(item, false, true)}>{name}</button>)}
         </div>
         {phase === "browse" && <input type="search" aria-label={t("externalSkills.search")} placeholder={t("externalSkills.search")} value={filter} onChange={event => setFilter(event.target.value)} />}
@@ -297,7 +297,7 @@ export function ExternalSkillsPanel({ onImported }: { onImported: () => Promise<
         <h2>{selected.upstreamName}</h2>
         <p>{selected.description}</p>
         {selected.builtIn && <p className="external-skills__built-in">{t("externalSkills.builtInNotice")}</p>}
-        {selected.revisions && <div className="external-skills__sources" role="group" aria-label={t("externalSkills.selectRevision")}>
+        {selected.revisions && <div className="external-skills__sources ff-segmented" role="group" aria-label={t("externalSkills.selectRevision")}>
           {(["latest", "reviewed"] as const).map(kind => {
             const revision = selected.revisions?.[kind];
             return <button key={kind} type="button" disabled={locked || waiting || !revision}

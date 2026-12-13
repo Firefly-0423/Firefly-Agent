@@ -120,6 +120,15 @@ describe("createModelConnectionState",()=>{
   expect(Number.isFinite(error.latency)).toBe(true);
   expect(state.snapshot().profiles[0]).toMatchObject({state:"failed",reason:"test_error"});
  });
+ it.each([
+  {name:"passes on a context window the local server reported",driver:{ok:true,latency:4,suggestedContextWindowTokens:40960},expected:{ok:true,latency:4,suggestedContextWindowTokens:40960}},
+  {name:"drops a context window that is not a positive integer",driver:{ok:true,latency:4,suggestedContextWindowTokens:-1},expected:{ok:true,latency:4}},
+  {name:"drops a context window from a failed test",driver:{ok:false,latency:4,suggestedContextWindowTokens:40960},expected:{ok:false,latency:4,error:"MODEL_CONNECTION_TEST_FAILED"}},
+ ])("$name",async({driver,expected})=>{
+  const state=createModelConnectionState();
+  state.refresh([profile()]);
+  expect(await state.test(normalizeConnectionConfig(profile()),async()=>driver)).toEqual(expected);
+ });
  it("falls back to measured latency when the driver reports an invalid one",async()=>{
   const state=createModelConnectionState();
   state.refresh([profile()]);

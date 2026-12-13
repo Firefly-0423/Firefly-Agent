@@ -12,7 +12,8 @@ import "./Button.css";
  * - Pointer clicks never show the focus ring; keyboard focus always does.
  */
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-export type ButtonSize = "sm" | "md";
+/** 28 / 32 / 36 px, the same height ladder as inputs (ui/controls.css). */
+export type ButtonSize = "sm" | "md" | "lg";
 
 interface BaseProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> {
   variant?: ButtonVariant;

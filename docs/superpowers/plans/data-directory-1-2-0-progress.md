@@ -38,4 +38,4 @@
 ## 5. 偏离计划
 
 - 计划外顺手修了一处分层遗留：`scripts/packaging/electron-builder-config.test.mjs` 仍按旧路径 `src/main/music/scripts/qqmusic_gsmtc.ps1` 检查打包配置，分层后实际在 `src/main/platform/music/scripts/`。这个测试不在 vitest 全量里，分层时没被发现；与本计划要改的同一个测试文件，一并改正。
-- 发现但未修：`scripts/verify/memory-core/probe-root.test.mjs` 把工作目录写死为历史路径 `E:\Codex\Firefly_Agent-skills-layout\output\task-b-memory-core`，在任何工作区都失败。与数据目录无关，留给“文档与工程”施工包 D（脚本测试接入 CI）处理。
+- 发现但未修：`scripts/verify/memory-core/probe-root.test.mjs` 把工作目录写死为历史路径 `<任务目录>\output\task-b-memory-core`，在任何工作区都失败。与数据目录无关，留给“文档与工程”施工包 D（脚本测试接入 CI）处理。

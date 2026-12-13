@@ -131,8 +131,19 @@ describe("workspace file refresh", () => {
   it("does not query an unbound workspace and explains its disabled refresh", async () => {
     await renderTree({ workspaceRoot: undefined });
     expect(host.textContent).toContain("fileTree.errNoWorkspace");
+    expect(host.textContent).toContain("fileTree.noWorkspaceHint");
     expect(button("fileTree.refresh").disabled).toBe(true);
     expect(list).not.toHaveBeenCalled();
+  });
+
+  it("triggers the workspace bind action from the unbound empty-state button", async () => {
+    const onChooseWorkspace = vi.fn();
+    await renderTree({ workspaceRoot: undefined, onChooseWorkspace });
+    const chooseBtn = host.querySelector<HTMLButtonElement>('[data-workspace-choose="true"]');
+    expect(chooseBtn).not.toBeNull();
+    expect(chooseBtn!.textContent).toBe("workspace.chooseFolder");
+    await act(async () => chooseBtn!.click());
+    expect(onChooseWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it("discards a late old-session directory expansion and its truncation flag", async () => {

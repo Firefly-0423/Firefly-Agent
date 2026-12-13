@@ -33,7 +33,6 @@ const surfaces: [string, string, string][] = [
   ["ConversationSidebar", ".ff-session-rename-input input", "--ff-bg-workspace"],
   ["ConversationSidebar", ".ff-session-popover .ant-popover-inner", "--ff-bg-workspace"],
   ["ConversationSidebar", ".ff-session-context-menu", "--ff-bg-workspace"],
-  ["ConversationSidebar", ".ff-session-context-menu .ant-menu", "--ff-bg-workspace"],
   ["RightInspector", ".ff-right-inspector", "--ff-bg-page"],
   ["RightInspector", ".ff-inspector-pane", "--ff-bg-workspace"],
   ["RunExperience", ".ff-task-plan-card", "--ff-bg-workspace"],
@@ -61,19 +60,31 @@ describe("custom-color foreground and surface pairs", () => {
     expect(colors[token]).not.toBe("#ffffff");
   });
 
+  // The session menu wrapper is the one visible surface; the menu inside stays transparent so the two do not draw two boxes.
+  it("keeps the session context menu inner list transparent under custom colours", () => {
+    expect(declaration("ConversationSidebar", ":root[data-ui-colors] .ff-session-context-menu .ant-menu", "background")).toBe("transparent");
+    expect(declaration("ConversationSidebar", ":root[data-ui-colors] .ff-session-context-menu", "background")).toBe("var(--ff-bg-workspace)");
+  });
+
   it.each([
     ["ChatMessageList", ".ff-message--user .ant-bubble-content"],
     ["ChatMessageList", ".ff-message--user .ff-message-markdown a"],
-    ["RunExperience", ".ff-interaction-panel__actions button.is-primary"],
-    ["ChatComposer", ".ff-composer .ant-sender-actions-btn"],
   ])("uses contrast-aware text on %s %s", (file, selector) => {
     expect(declaration(file, `:root[data-ui-colors] ${selector}`, "color")).toBe("var(--rb-text-on-pink)");
     expect(uiColorTokens({ enabled: true, accent: "#ffffff" })["--rb-text-on-pink"]).toBe("#000000");
     expect(uiColorTokens({ enabled: true, accent: "#000000" })["--rb-text-on-pink"]).toBe("#ffffff");
   });
 
+  // The send and approve buttons read the shared action colour (ui/controls.css); custom colours replace it with the accent and its contrast-aware label.
+  it.each([["RunExperience", ".ff-interaction-panel__actions button.is-primary"]])("paints %s %s with the custom accent and its contrast-aware label", (file, selector) => {
+    expect(declaration(file, `:root[data-ui-colors] ${selector}`, "color")).toBe("var(--ff-action-fg)");
+    expect(declaration(file, `:root[data-ui-colors] ${selector}`, "background")).toBe("var(--ff-action)");
+    const light = uiColorTokens({ enabled: true, accent: "#ffffff" }), dark = uiColorTokens({ enabled: true, accent: "#000000" });
+    expect([light["--ff-action"], light["--ff-action-fg"], dark["--ff-action"], dark["--ff-action-fg"]]).toEqual(["#ffffff", "#000000", "#000000", "#ffffff"]);
+  });
+
   it("keeps the existing light defaults when custom colors are disabled", () => {
-    expect(declaration("ChatMessageList", ".ff-message--user .ant-bubble-content", "color")).toBe("var(--ff-text)");
+    expect(declaration("ChatMessageList", ".ff-message--user .ant-bubble-content", "color")).toBe("var(--ff-user-bubble-fg)");
     expect(declaration("ConversationSidebar", ".ff-session-rename-input", "background")).toBe("var(--ff-surface)");
     expect(declaration("RunExperience", ".ff-interaction-panel", "background")).toBe("var(--ff-popover)");
     const dom = new JSDOM('<div class="ff-session-rename-input"></div>');

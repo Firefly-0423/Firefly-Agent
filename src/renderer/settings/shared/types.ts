@@ -2,12 +2,24 @@ import type { ApiTransport } from "../../../shared/api-endpoint";
 import type { ChatAppearanceSettings } from "../../../shared/chat-appearance";
 import type { ExternalSkillsApi } from "../../../shared/external-skills";
 import type { InputModality, InputModalityResolution, InputModalitySource } from "../../../shared/input-modalities";
-import type { MemoryPolicyPanelApi, ShadowPanelApi } from "../../../shared/memory-panel-contracts";
+import type { MemoryPolicyPanelApi } from "../../../shared/memory-panel-contracts";
 import type { ProactiveChatMode, ProactiveDeliveryTarget } from "../../../shared/preferences";
 import type { QqListenAuthRequirement } from "../../../shared/qq-listen";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../shared/reasoning";
 import type { AgentRoutingView, AgentRoutingUpdate } from "../../../shared/specialist-agents";
 import type { TimeoutSettings } from "../../../shared/timeout-types";
+import type {
+  TtsCacheClearResult,
+  TtsCacheStatsResult,
+  TtsPreviewRequest,
+  TtsSettingsSaveResult,
+  TtsPlaybackEvent,
+  TtsSettingsSnapshot,
+  TtsSettingsUpdate,
+  TtsStopRequest,
+  TtsStopResponse,
+  TtsSynthesizeResponse,
+} from "../../../shared/tts-types";
 import type { UiColors } from "../../../shared/ui-colors";
 import type { UiFont } from "../../../shared/ui-font";
 import type { UiIcon } from "../../../shared/ui-icon";
@@ -60,6 +72,7 @@ type ContextBindingCatalog = {
 
 export type FetchedModel = {
   inputModalities?: InputModality[];
+  contextWindowTokens?: number;
   id: string; name?: string;
 };
 
@@ -134,7 +147,7 @@ export type MemoryPanelPayload = {
   }>;
 };
 
-export type MemoryPanelApi = MemoryPolicyPanelApi & Partial<ShadowPanelApi> & {
+export type MemoryPanelApi = MemoryPolicyPanelApi & {
   deleteImportedDoc: (importId: string, fileName?: string) => Promise<{ ok: boolean; deleted: number }>;
   getData: () => Promise<MemoryPanelPayload>;
 };
@@ -143,6 +156,9 @@ export type SettingsApi = {
   // 窗口及通用配置。
   close: () => void; minimize: () => void;
   getGeneral: () => Promise<GeneralSettings>;
+  getDesktopGrant?: () => Promise<import("../../../shared/desktop-control").DesktopControlSettingsStatus>;
+  selectDesktopControlMode?: (mode: "readonly" | "background" | "foreground") => Promise<import("../../../shared/desktop-control").DesktopControlSettingsStatus>;
+  revokeDesktopControl?: () => Promise<import("../../../shared/desktop-control").DesktopControlSettingsStatus>;
   saveGeneral: (config: Partial<GeneralSettings>) => Promise<GeneralSettings>;
   getConfig: () => Promise<ModelSettings>;
   saveConfig: (config: Partial<ModelSettings>) => Promise<ModelSettings>;
@@ -159,7 +175,7 @@ export type SettingsApi = {
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
   fetchModels?: (input: { provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string }>;
+  testConnection?: (config: { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;
@@ -217,4 +233,15 @@ export type SettingsApi = {
   channelsWechatLoginStart: () => Promise<Acknowledgement>;
   channelsGetStatus: () => Promise<Record<string, ChannelPhase>>;
   onChannelsStatusChanged: (callback: (status: unknown) => void) => (() => void) | void;
+
+  // 语音合成 (TTS)。
+  getTtsSettings: () => Promise<TtsSettingsSaveResult>;
+  saveTtsSettings: (update: TtsSettingsUpdate) => Promise<TtsSettingsSaveResult>;
+  previewTts: (request: TtsPreviewRequest) => Promise<TtsSynthesizeResponse>;
+  stopTtsPreview: (request?: TtsStopRequest) => Promise<TtsStopResponse>;
+  getTtsCacheStats?: () => Promise<TtsCacheStatsResult>;
+  clearTtsCache?: () => Promise<TtsCacheClearResult>;
+  onTtsSettingsChanged?: (callback: (settings: TtsSettingsSnapshot) => void) => (() => void) | void;
+  /** Main stops or pre-empts this window's preview (another window started reading, or TTS was switched off). */
+  onTtsPlaybackEvent?: (callback: (event: TtsPlaybackEvent) => void) => (() => void) | void;
 };

@@ -162,7 +162,7 @@ export function ModelModePanel() {
         {providers.map(([label, count]) => <PanelSidebarItem label={label} key={label} active={provider === label} count={count} onClick={() => setProvider(provider === label ? null : label)} />)}
       </PanelSidebarSection>}
     </PanelSidebar>
-    <PanelPage title={t("modelPanel.title")} className="model-panel__page" subtitle={<span className="model-panel__subtitle">{t("modelPanel.subtitle")}</span>}>{content}</PanelPage>
+    <PanelPage title={t("modelPanel.title")} className="model-panel__page" subtitle={t("modelPanel.subtitle")}>{content}</PanelPage>
   </div>;
 }
 

@@ -210,6 +210,7 @@ describe("session kind", () => {
         const read = vi.spyOn(fs, "readFileSync");
         expect(store.getSessionKind(work.id)).toEqual({ mode: "work", temporary: false });
         expect(store.getSessionKind(temporary.id)).toEqual({ mode: "chat", temporary: true });
+        expect([...store.lookupSessionTitles([work.id,"missing-session"]).keys()]).toEqual([work.id]);
         expect(store.getSessionKind("missing-session")).toBeNull();
         expect(read).not.toHaveBeenCalled();
         store.deleteSession(work.id);

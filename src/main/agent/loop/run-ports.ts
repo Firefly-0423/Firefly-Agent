@@ -34,6 +34,7 @@ export type RunModelSettings = {
 export interface MainMemoryRun {
   call(input: SdkStreamRunInput): Promise<ChatResponse>;
   bindSink(sink: TranscriptSink): TranscriptSink;
+  getMemoryUse?(): import("../../../shared/context-usage").MemoryUseReceipt | undefined;
   close(): Promise<void>;
 }
 export interface DelegationScope { groupId: string; toolCallId: string }

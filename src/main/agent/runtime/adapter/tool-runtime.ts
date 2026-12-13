@@ -1,4 +1,8 @@
+import { desktopWindowObservation } from "../../../model/prompt/desktop-observation";
 import { app } from "electron";
+import type { ChatMessage } from "../../../model/providers/types";
+import { desktopToolId, type DesktopRunAccess } from "../desktop-control-owner";
+import { registeredDesktopControl } from "../desktop-control-tool";
 import type { BaseEvent } from "@ag-ui/core";
 import type { ApprovalOrigin } from "../../../../shared/permission-approval";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
@@ -28,6 +32,9 @@ export interface PreparedToolRuntime {
   signal: AbortSignal;
   /** Stop only this Main execution's owned work before error/cancellation drain. */
   quiesceExecution: () => void;
+  takeDesktopImage(): ChatMessage | undefined;
+  closeDesktop(): Promise<void>;
+  foregroundDesktopState(): { observed: boolean; stopped: boolean; recoverable: boolean };
   toolContext: ToolContext;
   checkPermission: NonNullable<AgentLoopInput["checkPermission"]>;
   toolOutputStore: FileToolOutputStore;
@@ -112,6 +119,51 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     return strictPolicy.isGrantActive();
   };
+  const desktopGoal = prepared.foregroundDesktopGoal ?? extractLastUserQuery(options.messages).slice(0, 2400);
+  let desktopRecoverable = false;
+  let desktopObserved = false;
+  let desktopStopped = false;
+  let img: { message: ChatMessage; valid: () => boolean } | undefined;
+  const desktop = tools.find(t => t.id === desktopToolId && !t.pluginMeta);
+  const installedDesktop = desktop && registeredDesktopControl(desktop);
+  const desktopAccess: DesktopRunAccess = {
+    runId, scope: `${options.conversationMode}:${threadId}`, signal,
+    valid: () => !signal.aborted && app.isPackaged === false && !!installedDesktop
+      && !!(options.isDesktopControlCurrent ?? options.isDesktopApprovalCurrent)?.()
+      && ((options.executionMode === "work" && (options.conversationMode === "work" || options.conversationMode === "code"))
+        || (options.executionMode === "chat" && options.conversationMode === "chat"
+          && !!options.isDesktopControlCurrent && installedDesktop.owner.selectedMode() === "foreground"))
+      && threadId === options.conversationId && runId === options.runId && !strictPolicy
+      && options.interactiveTools !== false && !options.channelToolsOnly && !options.usagePluginId
+      && options.approvals !== "refuse" && (!options.resumeFromRunId
+        || (prepared.foregroundDesktopRecovery === true && installedDesktop.owner.selectedMode() === "foreground")) && !options.controlledResponses
+      && !isPlanReadOnly(threadId) && toolRegistry.getById(desktopToolId) === desktop
+      && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny",
+    recoverable: () => { desktopRecoverable = true; },
+    interrupt: () => {
+      desktopStopped = true;
+      quiesceExecution();
+    },
+    receiveImage: (image, valid) => {
+      if (!desktopAccess.valid() || !valid() || image.png.length > 12 * 1024 * 1024) return;
+      if (!desktopObserved) {
+        prepared.runStore.checkpoint(runId, { foregroundDesktopObserved: true, foregroundDesktopGoal: desktopGoal });
+        desktopObserved = true;
+      }
+      const current = () => desktopAccess.valid() && valid();
+      img = { valid: current, message: desktopWindowObservation(runId, threadId, image.png, current, desktopGoal) };
+    },
+  };
+  const takeDesktopImage = () => {
+    if (!desktopAccess.valid() || !img?.valid()) { img = undefined; return undefined; }
+    logger.info(LogTag.Runtime, "desktop-control.vision: live display image proposed for model request");
+    return img.message;
+  };
+  const closeDesktop = async () => {
+    img = undefined;
+    await installedDesktop?.owner.stopRun(desktopAccess);
+  };
+  const isComputerUseTool = (toolId: string): boolean => toolId === "computer_use" || toolId.startsWith("computer_use_");
   const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
     toolId: string,
     args: Record<string, unknown>,
@@ -121,7 +173,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? toolRegistry.getById(toolId);
+    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
@@ -133,19 +185,37 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       return false;
     }
     if (policyForTool(fileAccessLevel, policyTarget) === "deny") return false;
-    if (options.permissionMode === "allow_all") return true;
+    if (toolId === desktopToolId) {
+      if (!installedDesktop || !origin?.toolCallId || origin.childRunId || origin.agentId
+        || !desktopAccess.valid() || invocationSignal?.aborted || !tool.isAvailable?.()
+        || policyForTool(getCurrentLevel(), policyTarget) === "deny") return false;
+      installedDesktop.pending.set(args, desktopAccess);
+      return true;
+    }
+    const computerUse = isComputerUseTool(toolId);
+    if (options.permissionMode === "allow_all" && !computerUse) return true;
     const policies = [policyForTool(fileAccessLevel, policyTarget), policyForTool(getCurrentLevel(), policyTarget)];
+    if (options.channelToolsOnly && policies.some(verdict => verdict !== "allow")) return false;
     if (!runId || options.approvals === "refuse") {
       // 与权限宿主取更严判定的规则一致：只有真正要问用户的审批才需要所属运行。
       // 桌面上没人能回答的运行（插件 model.run）也一样：要审批的操作直接拒绝，不挂起等待。
-      if (!policies.includes("deny") && policies.includes("ask")) return false;
+      if (computerUse || (!policies.includes("deny") && policies.includes("ask"))) return false;
     }
     const requestSignal = invocationSignal && invocationSignal !== signal ? AbortSignal.any([signal, invocationSignal]) : signal;
-    const needsPrompt = !policies.includes("deny") && policies.includes("ask");
+    const needsPrompt = computerUse || (!policies.includes("deny") && policies.includes("ask"));
     const approvalTarget = needsPrompt && tool.describeApproval
       ? await resolvePluginApprovalTarget(tool, args, requestSignal)
       : undefined;
+    // Mutation calls are exclusive barriers. Never offer this on delegated, plugin or background work.
+    const current = options.isDesktopApprovalCurrent;
+    const isCurrent = (senderId?: number) => !requestSignal.aborted && !!current?.(senderId)
+      && toolRegistry.getById(toolId)?.execute === tool.execute;
+    const desktopStop = toolId === "write_file" && risk === "fs-write" && tool.effectKind === "mutation"
+      && !tool.pluginMeta && !tool.describeApproval && origin?.toolCallId && !origin.agentId && !origin.childRunId
+      && threadId === options.conversationId && runId === options.runId && isCurrent()
+      ? { sessionId: threadId, isCurrent, stop: quiesceExecution } : undefined;
     const decision = await checkPermission({
+      ...(desktopStop ? { desktopStop } : {}),
       toolId,
       toolName: tool.name,
       toolDescription: tool.description,
@@ -166,17 +236,19 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const executionCoordinator = options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
   const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, _args, approvalRequired) => {
+    if (toolId === desktopToolId) return desktopAccess.valid() && !!desktop?.isAvailable?.() && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? toolRegistry.getById(toolId);
+    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     const risk = tool.risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
     if (isPlanReadOnly(threadId) && (risk === "shell" || policyForTool("read-only", policyTarget) !== "allow")) return false;
-    if (options.permissionMode === "allow_all") return true;
+    if (options.permissionMode === "allow_all" && !isComputerUseTool(toolId)) return true;
     const policies = [policyForTool(fileAccessLevel, policyTarget), policyForTool(getCurrentLevel(), policyTarget)];
-    return !policies.includes("deny") && (!policies.includes("ask") || approvalRequired);
+    if (options.channelToolsOnly && policies.includes("ask")) return false;
+    return !policies.includes("deny") && ((!policies.includes("ask") && !isComputerUseTool(toolId)) || approvalRequired);
   };
   const conversationId = options.conversationId ?? "default";
   const toolContext: ToolContext = {
@@ -210,6 +282,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     })
     : undefined;
 
-  return { signal, quiesceExecution, toolContext, checkPermission: permissionCheck, toolOutputStore, agentExecutor,
+  return { signal, quiesceExecution, takeDesktopImage, closeDesktop,
+    foregroundDesktopState: () => ({ observed: desktopObserved, stopped: desktopStopped, recoverable: desktopRecoverable }), toolContext, checkPermission: permissionCheck, toolOutputStore, agentExecutor,
     agentDefinitions: profiles.map(({ id, nickname, description }) => ({ id, nickname, description })) };
 }

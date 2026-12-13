@@ -22,6 +22,7 @@
 | 文档 | 主题 | 状态 |
 |---|---|---|
 | [attention-toast-center.md](attention-toast-center.md) | 提醒生命周期与精确定位增量 | 部分实现 |
+| [desktop-approval-preview.md](desktop-approval-preview.md) | 桌面写入审批：拒绝并停止、查看脱敏摘要 | 部分实现 |
 | [browser-control.md](browser-control.md) | 代理浏览器授权、操作与候选动作 | 部分实现 |
 | [code-git-live-refresh.md](code-git-live-refresh.md) | Git 监听刷新与运行中审查边界 | 部分实现 |
 | [command-sandbox.md](command-sandbox.md) | 命令沙箱严格通道：策略、平台矩阵与十一步计划 | 设计目标（第 1 步策略已提交） |

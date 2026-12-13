@@ -31,6 +31,7 @@ const dataPath = (...parts: string[]): string => path.join(app.getPath("userData
 
 export const getSettingsPath = (): string => dataPath("model-settings.json");
 export const getGeneralSettingsPath = (): string => dataPath("app-settings.json");
+export const getTtsSettingsPath = (): string => dataPath("tts-settings.json");
 export const getUserProfilePath = (): string => dataPath("user-profile.json");
 export const getAvatarPath = (): string => dataPath("avatar.png");
 export const getRagStorePath = (): string => dataPath("rag-data", "memory-store.json");

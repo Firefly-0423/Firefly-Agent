@@ -13,6 +13,10 @@ asarUnpack:
   - "**/node_modules/playwright/**"
   - "**/node_modules/playwright-core/**"
 electronDist: node_modules/electron/dist
+# 界面只有 zh-CN / en；其余 Chromium 语言包不进安装包
+electronLanguages:
+  - en-US
+  - zh-CN
 files:
   - dist/**/*
   - "!dist/components/**/*"
@@ -28,6 +32,11 @@ files:
   - "!node_modules/pdfjs-dist/{build,web,types,image_decoders}/**/*"
   - "!node_modules/pdfjs-dist/legacy/{web,image_decoders}/**/*"
   - "!node_modules/pdfjs-dist/**/*.map"
+  # 运行时不读取 source map
+  - "!**/*.map"
+  # onnxruntime-node 只用 win32/x64；其他平台与 arm64 的原生库不进安装包
+  - "!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**/*"
+  - "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**/*"
   # prompts / skills 作为安装目录根下的独立文件夹，方便用户修改
 extraFiles:
   - from: LICENSE
@@ -58,6 +67,8 @@ extraResources:
     to: bin/firefly-history-presence.exe
   - from: native/target/release/firefly-workspace.exe
     to: bin/firefly-workspace.exe
+  - from: native/target/release/firefly-cua-supervisor.exe
+    to: bin/firefly-cua-supervisor.exe
   - from: native/.cache/mxc/stage/firefly-command-host.exe
     to: bin/command-sandbox/firefly-command-host.exe
   - from: native/.cache/mxc/stage/mxc_ffi.dll
@@ -85,6 +96,8 @@ extraResources:
       - "provenance/**/*"
   - from: resources/bin/firefly-screenshot.exe
     to: bin/firefly-screenshot.exe
+  - from: resources/bin/cua-driver
+    to: bin/cua-driver
   - from: src/main/platform/music/scripts/qqmusic_gsmtc.ps1
     to: music/qqmusic_gsmtc.ps1
   - from: resources/mingit

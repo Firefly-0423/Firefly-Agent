@@ -1,3 +1,4 @@
+import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import {requestProviderIdentity} from "./request-provider-identity";
 import { createHash } from "node:crypto";
 import { Agent, type Dispatcher } from "undici";
@@ -38,6 +39,13 @@ export interface PreparedModelCallInput {
  * thinking or keep-alive bytes, and any byte resets the body limit.
  */
 export const MODEL_IDLE_DEFAULTS = Object.freeze({ headersMs: 120_000, bodyMs: 300_000 });
+/** Cold local model loads (Ollama / LM Studio / llama.cpp) can take >120s before sending headers. */
+export const LOCAL_MODEL_IDLE_DEFAULTS = Object.freeze({ headersMs: 300_000, bodyMs: 300_000 });
+
+export { isLocalModelEndpoint };
+export function resolveModelIdleDefaults(config: Pick<VendorConfig, "provider" | "baseUrl">): Readonly<{ headersMs: number; bodyMs: number }> {
+  return isLocalModelEndpoint(config) ? LOCAL_MODEL_IDLE_DEFAULTS : MODEL_IDLE_DEFAULTS;
+}
 const IDLE_REASON = "Model stream idle";
 export interface PreparedModelCallOptions {
   /** Main supplies the live grant/profile revision check. Never serialized into the counting frame. */
@@ -240,7 +248,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
   let terminal: "completed" | "failed" | "cancelled" = "failed";
   let boundaryError: unknown;
   let idleExpired = false;
-  const limits = input.idle ?? MODEL_IDLE_DEFAULTS;
+  const limits = input.idle ?? resolveModelIdleDefaults(input.config);
   const delegate = globalThis.fetch;
   const observe = (phase: "start" | "end", result?: typeof terminal): void => {
     try {

@@ -4,7 +4,7 @@ import type { FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 
 it("uses a noninteractive work run when channel tools are enabled", () => {
   expect(resolveChannelAgentPolicy("all")).toStrictEqual({
-    permissionMode: "allow_all", includeInteractiveTools: false, exposeTools: true, executionMode: "work",
+    permissionMode: "normal", includeInteractiveTools: false, exposeTools: true, executionMode: "work",
   });
 });
 
@@ -39,7 +39,7 @@ it.each([
 ] as const)("%s private chat with tools %s has the complete noninteractive policy", (channel, toolSandbox) => {
   const enabled = toolSandbox === "all";
   expect(resolveChannelAgentPolicy(toolSandbox, { channel, chatType: "private" })).toStrictEqual({
-    permissionMode: enabled ? "allow_all" : "normal", includeInteractiveTools: false,
+    permissionMode: "normal", includeInteractiveTools: false,
     exposeTools: enabled, executionMode: enabled ? "work" : "chat",
   });
 });
@@ -48,4 +48,17 @@ it.each([["qq", "off"], ["qqbot", "off"]] as const)("%s group with tools %s stay
   expect(resolveChannelAgentPolicy(toolSandbox, { channel, chatType: "group" })).toStrictEqual({
     permissionMode: "normal", includeInteractiveTools: false, exposeTools: false, executionMode: "chat",
   });
+});
+
+it("never inherits desktop capabilities, extra tool catalogs or unattended approval grants", () => {
+  const run = { tools: [{id:"read_file",risk:"fs-read",effectKind:"read"}], availableSkills:[{}],
+    toolSystemContent:"desktop",skillLayerContent:"desktop",workspaceAutoPermit:{},allowDelegation:true,
+    collectTurnPluginContext:()=>{},requestUserClarification:()=>{},capabilities:{tools:[{id:"shell"}],skills:[{}]} } as unknown as FireflyRunOptions;
+  enforceChannelAgentPolicy(run, resolveChannelAgentPolicy("all"));
+  expect(run).toMatchObject({tools:[],approvals:"refuse",allowDelegation:false,availableSkills:[],toolSystemContent:"",skillLayerContent:""});
+  expect(run.allowedBuiltinToolIds).toEqual(new Set());
+  expect(run.capabilities).toMatchObject({tools:[],skills:[],toolIds:new Set(),skillIds:new Set()});
+  expect(run.workspaceAutoPermit).toBeUndefined();
+  expect(run.collectTurnPluginContext).toBeUndefined();
+  expect(run.requestUserClarification).toBeUndefined();
 });

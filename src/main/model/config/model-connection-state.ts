@@ -82,7 +82,10 @@ export function createModelConnectionState() {
         const ok = response.ok === true;
         const latency = Number.isFinite(response.latency) && response.latency >= 0 ? response.latency : Date.now() - start;
         reason = ok ? undefined : "test_failed";
-        result = { ok, latency, ...(ok ? {} : { error: "MODEL_CONNECTION_TEST_FAILED" }) };
+        // A context window probed from a local server (Ollama /api/show) is the one detail passed on; it must be a positive integer.
+        const suggested = response.suggestedContextWindowTokens;
+        const suggestion = ok && typeof suggested === "number" && Number.isSafeInteger(suggested) && suggested > 0 ? { suggestedContextWindowTokens: suggested } : {};
+        result = { ok, latency, ...(ok ? {} : { error: "MODEL_CONNECTION_TEST_FAILED" }), ...suggestion };
       } catch {
         reason = "test_error";
         result = { ok: false, latency: Date.now() - start, error: "MODEL_CONNECTION_TEST_ERROR" };

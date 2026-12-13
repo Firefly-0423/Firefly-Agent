@@ -41,6 +41,8 @@ const m = vi.hoisted(() => {
     commandLine: { hasSwitch: vi.fn(() => false) },
   };
   state.dialog = { showMessageBox: vi.fn(), showSaveDialog: vi.fn(), showOpenDialog: vi.fn() };
+  state.globalShortcut = { register: vi.fn(() => true), unregister: vi.fn() };
+  state.powerMonitor = { on: vi.fn(), removeListener: vi.fn() };
   state.screen = { getDisplayMatching: vi.fn(), getCursorScreenPoint: vi.fn() };
   state.shell = { openPath: vi.fn(), showItemInFolder: vi.fn() };
   state.autoUpdater = {};
@@ -99,6 +101,8 @@ vi.mock("electron", () => ({
   app: m.app,
   BrowserWindow: { getAllWindows: () => [] },
   dialog: m.dialog,
+  globalShortcut: m.globalShortcut,
+  powerMonitor: m.powerMonitor,
   screen: m.screen,
   shell: m.shell,
 }));
@@ -134,7 +138,6 @@ vi.mock("../memory/legacy/memory-rag-reconciliation", () => ({
 vi.mock("../features/memory/memory-user-ipc", () => ({ registerMemoryUserToolIpc: vi.fn() }));
 vi.mock("../memory/policy/memory-settings-ipc", () => ({ registerMemorySettingsIpc: vi.fn() }));
 vi.mock("../memory/policy/memory-automation-settings-ipc", () => ({ registerMemoryAutomationSettingsIpc: vi.fn() }));
-vi.mock("../memory/shadow/shadow-settings-ipc", () => ({ registerShadowSettingsIpc: vi.fn() }));
 
 // --- app shell / windows / settings ---
 vi.mock("../platform/windows/window-state", () => ({
@@ -247,6 +250,7 @@ vi.mock("./electron-lifecycle", () => ({ installUpdateShutdownFallback: vi.fn() 
 vi.mock("../knowledge/skills", () => ({
   initSkills: vi.fn(async () => {}),
   rescanSkills: vi.fn(),
+  shippedSkillIds: () => new Set(),
   skillRegistry: {},
 }));
 vi.mock("../knowledge/skills/external-service", () => ({ createExternalSkillService: vi.fn(() => ({})) }));
@@ -350,7 +354,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
 vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn() }));
-vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), listSessions: vi.fn(() => []) }));
+vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
@@ -424,7 +428,6 @@ beforeEach(() => {
     refreshModels: vi.fn(),
     quiesce: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
-    getShadowService: vi.fn(async () => null),
     backgroundHost: {},
     settingsHost: {},
     automationHost: {},
@@ -515,6 +518,35 @@ describe("composition root", () => {
 });
 
 describe("prepare phase", () => {
+  it("does not read or write general settings before Electron is ready, even on early shutdown", async () => {
+    const { loadGeneralSettings, saveGeneralSettings } = await import("../platform/settings/settings-facade");
+    const deps = createDeps();
+    await deps.prepare();
+    await m.resources.get("computer-use-emergency-stop").dispose();
+    expect(loadGeneralSettings).not.toHaveBeenCalled();
+    expect(saveGeneralSettings).not.toHaveBeenCalled();
+  });
+
+  it("restores the desktop preference after ready and disposes it if IPC startup fails", async () => {
+    const { loadGeneralSettings, saveGeneralSettings } = await import("../platform/settings/settings-facade");
+    const { registerSettingsIpc } = await import("../features/settings/settings-ipc");
+    const deps = createDeps();
+    await deps.prepare();
+    expect(loadGeneralSettings).not.toHaveBeenCalled();
+    m.generalSettings.desktopControlGrant = { selectedMode: "background" };
+    await deps.startShell();
+    await deps.startCore(m.shellResult);
+    const ipcFailure = new Error("settings IPC registration failed");
+    vi.mocked(registerSettingsIpc).mockImplementationOnce(() => { throw ipcFailure; });
+    expect(() => m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, services: m.coreResult.services })).toThrow(ipcFailure);
+    const grant = vi.mocked(registerSettingsIpc).mock.calls.at(-1)?.[0].desktopControl;
+    expect(grant?.status()).toEqual({ mode: "background", grantStatus: "pending", grantedAt: 0, expiresAt: 0 });
+    const signal = grant?.signal;
+    await m.resources.get("computer-use-emergency-stop").dispose();
+    expect(signal?.aborted).toBe(true);
+    expect(saveGeneralSettings).not.toHaveBeenCalled();
+  });
+
   it("wires document indexing, privileged schemes, GPU ACL and activation", async () => {
     const deps = createDeps();
     await expect(deps.prepare()).resolves.toBe("prepared");

@@ -92,7 +92,14 @@ export function initPermissionFromDisk(): void {
 
 const REPLAY_EVERY_MS = 10_000;
 
+interface DesktopWriteStop {
+  sessionId: string;
+  isCurrent: (senderId?: number) => boolean;
+  stop: () => void;
+}
+
 interface Waiter {
+  desktopStop?: DesktopWriteStop;
   grant: (allowed: boolean) => void;
   fail: (err: Error) => void;
   ticker: NodeJS.Timeout;
@@ -114,23 +121,36 @@ function dropCard(settled: ApprovalSettledPayload): void {
   for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.PERMISSION_APPROVAL_SETTLED, settled);
 }
 
-/** 所有结算路径的唯一出口：停重播、出表、撤监听、通知窗口与 toast，最后才执行回调。 */
-function closeWaiter(id: string, reason: ApprovalSettleReason, finish: (w: Waiter) => void): void {
+/** 所有路径先停重播、出表、撤监听。桌面停止先拒绝再通知，普通结算仍先通知再回调。 */
+function closeWaiter(id: string, reason: ApprovalSettleReason, finish: (w: Waiter) => void, rejectAndStop?: () => void): void {
   const w = waiters.get(id);
   if (w === undefined) return;
   clearInterval(w.ticker);
   waiters.delete(id);
   w.unhook?.();
-  const settled: ApprovalSettledPayload = { id, runId: w.runId, reason };
-  dropCard(settled);
-  toastEvents.publishApprovalSettled({ id, runId: w.runId, reason });
+  // Only desktop rejection stops the run. Claim and detach first so abort cannot settle it twice.
+  // Resolve this denial before any fallible notification; ordinary settlement order is unchanged.
+  const notify = () => {
+    const settled: ApprovalSettledPayload = { id, runId: w.runId, reason };
+    dropCard(settled);
+    toastEvents.publishApprovalSettled({ id, runId: w.runId, reason });
+  };
+  if (rejectAndStop) {
+    try { rejectAndStop(); }
+    finally {
+      finish(w);
+      notify();
+    }
+    return;
+  }
+  notify();
   finish(w);
 }
 
 const rejectAsCancelled = (w: Waiter): void => w.fail(createAbortError());
 
 /** 发起一次审批并等待结果；无超时，用户回答或取消前一直挂起。 */
-export function requestApproval(request: Omit<ApprovalRequest, "id">, signal?: AbortSignal): Promise<boolean> {
+export function requestApproval(request: Omit<ApprovalRequest, "id" | "canRejectAndStop">, signal?: AbortSignal, desktopStop?: DesktopWriteStop): Promise<boolean> {
   return new Promise<boolean>((grant, fail) => {
     if (signal?.aborted) {
       fail(createAbortError());
@@ -139,6 +159,10 @@ export function requestApproval(request: Omit<ApprovalRequest, "id">, signal?: A
     requestSeq += 1;
     const id = `approve-${requestSeq}-${Date.now()}`;
     const card: ApprovalRequest = { id, ...request };
+    // This flag is output only. A forwarded card or model/Skill arguments cannot opt in.
+    delete card.canRejectAndStop;
+    if (desktopStop && card.toolId === "write_file" && card.risk === "fs-write" && card.runId && card.toolCallId
+      && !card.agentId && !card.childRunId && !card.declaredBy) card.canRejectAndStop = true;
     logger.info(LogTag.Permission, "下发审批请求:", id, request.toolId);
 
     // 应用正在退出、没有窗口可问时，直接视为拒绝
@@ -152,7 +176,7 @@ export function requestApproval(request: Omit<ApprovalRequest, "id">, signal?: A
     if (typeof ticker.unref === "function") ticker.unref();
 
     const onAbort = (): void => closeWaiter(id, "cancelled", rejectAsCancelled);
-    const waiter: Waiter = { grant, fail, ticker, runId: request.runId, request: card };
+    const waiter: Waiter = { grant, fail, ticker, desktopStop, runId: request.runId, request: card };
     if (signal) waiter.unhook = () => signal.removeEventListener("abort", onAbort);
     waiters.set(id, waiter);
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -212,7 +236,20 @@ export function registerPermissionIpc(ipcOption?: IpcScope): void {
     return { ok: true, level: activeLevel };
   });
 
-  scope.handle(IPC.PERMISSION_APPROVAL_RESOLVE, (_event, answer: { id: string; allowed: boolean }) => {
+  scope.handle(IPC.PERMISSION_APPROVAL_RESOLVE, (event, answer: { id: string; allowed: boolean } | import("../../../shared/permission-approval").RejectAndStopRequest) => {
+    if (!answer || typeof answer !== "object") return { ok: false };
+    if ("intent" in answer) {
+      const waiter = waiters.get(answer.id);
+      const owner = waiter?.desktopStop;
+      if (answer.intent !== "reject-and-stop" || "allowed" in answer || !waiter?.request.canRejectAndStop || !owner
+        || !event?.senderFrame || event.senderFrame !== event.sender?.mainFrame
+        || answer.sessionId !== owner.sessionId || answer.runId !== waiter.runId
+        || answer.toolCallId !== waiter.request.toolCallId || !owner.isCurrent(event.sender.id)) return { ok: false };
+      closeWaiter(answer.id, "answered", w => w.grant(false), owner.stop);
+      return { ok: true, summary: "write-file" };
+    }
+    // A misplaced stop discriminator must never be coerced into an allow.
+    if ((answer.allowed as unknown) === "reject-and-stop") return { ok: false };
     if (answerApproval(answer?.id, Boolean(answer?.allowed))) return { ok: true };
     console.warn(TAG, "收到未知审批的回传:", answer?.id);
     return { ok: false };
@@ -224,6 +261,7 @@ export function registerPermissionIpc(ipcOption?: IpcScope): void {
 // ── 判定入口 ────────────────────────────────────────────────
 
 export interface PermissionCheckInput {
+  desktopStop?: DesktopWriteStop;
   signal?: AbortSignal;
   /** 工具调用 / 子 agent 归属，原样带到审批卡片上。 */
   origin?: ApprovalOrigin;
@@ -281,7 +319,7 @@ export async function checkPermission(input: PermissionCheckInput): Promise<Perm
     ...(input.approvalTarget ? { approvalTarget: input.approvalTarget } : {}),
     runId,
     ...input.origin,
-  }, signal);
+  }, signal, input.desktopStop);
   if (signal?.aborted) throw createAbortError();
   if (!approved) return { allowed: false, reason: "用户拒绝了此次操作。" };
 

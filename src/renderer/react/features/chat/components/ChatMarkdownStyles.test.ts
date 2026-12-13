@@ -30,7 +30,7 @@ test("aligns reasoning and sets the heading, table and separator rhythm", () => 
   mount('<section class="ff-message-reasoning"><div class="ant-think-content"></div></section>' +
     '<article class="ff-message ff-message--assistant"><div class="ff-message-markdown">' +
     '<h2>Notes</h2><hr data-streamdown="horizontal-rule"><table data-streamdown="table"><tbody><tr><td class="text-sm">Value</td></tr></tbody></table></div></article>');
-  expect(css(".ant-think-content").paddingInlineStart).toBe("46px");
+  expect(css(".ant-think-content").paddingInlineStart).toBe("26px");
   expect(css("h2").fontSize).toBe("22px");
   expect(css("td").fontSize).toBe("13px");
   expect(css("hr").borderTopWidth).toBe("0px");

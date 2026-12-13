@@ -13,6 +13,7 @@ import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { AgentLoopConfig, AgentLoopResult } from "../loop/types";
 import type { ChatMessage } from "../../model/providers/types";
+import { resolveRunContextWindow } from "../../model/config/ollama-show";
 import { runAgentLoop } from "../loop/agent-loop";
 import { projectTaskTraceEvent } from "./task-events";
 import { createTaskTraceBuffer } from "./task-trace-buffer";
@@ -117,6 +118,13 @@ async function runChildSessionInner(input: {
   const source = {};
   const issuer = createBackgroundMemoryIngressIssuer({ entry: "child", isCurrent: candidate => active && candidate === source });
   try {
+    signal.throwIfAborted();
+    // Persistent partners may use a different model than their parent. Resolve
+    // this child's actual budget once, before opening memory or entering its loop.
+    const contextWindowTokens = await resolveRunContextWindow({
+      ...parent.vendorConfig, contextWindowTokens: input.config.contextWindowTokens,
+    });
+    signal.throwIfAborted();
     if (input.recoverRunId && !parent.backgroundMemory) store.checkpoint(session.id, { recoveryRunId: null });
     if (parent.backgroundMemory) {
       const ingress = issuer.capture({ source, sessionId: session.id, sourceKey: session.id, instructionText: input.prompt, signal });
@@ -129,7 +137,7 @@ async function runChildSessionInner(input: {
       });
       // A resolved Main host preparation has durably closed this exact prior run.
       if (input.recoverRunId) store.checkpoint(session.id, { recoveryRunId: null });
-      memoryRun = await prepared.openMemoryRun({ settings: { ...parent.vendorConfig, contextWindowTokens: input.config.contextWindowTokens ?? DEFAULT_AGENT_LOOP_CONFIG.contextWindowTokens },
+      memoryRun = await prepared.openMemoryRun({ settings: { ...parent.vendorConfig, contextWindowTokens },
         messages: [{ role: "user", content: input.prompt }], runId: session.childRunId, conversationId: session.id,
         signal: prepared.signal, transcriptSink: prepared.transcriptSink, toolSystemContent: "", soulSystemBaseContent: input.systemPrompt,
         timeoutMs: input.config.modelRequestTimeoutMs ?? DEFAULT_AGENT_LOOP_CONFIG.modelRequestTimeoutMs });
@@ -139,7 +147,7 @@ async function runChildSessionInner(input: {
       runStore.create({ conversationId: session.id, runId: session.childRunId, messages: [{ role: "user", content: input.prompt }],
         state: { todoItems: session.todoItems, uncertainEffects: session.uncertainEffects ?? [] }, request: {
           provider: parent.vendorConfig.provider, model: parent.vendorConfig.model,
-          contextWindowTokens: input.config.contextWindowTokens ?? DEFAULT_AGENT_LOOP_CONFIG.contextWindowTokens,
+          contextWindowTokens,
           mode: parent.mode, promptFingerprint: fingerprint(input.systemPrompt), toolSchemaFingerprint: fingerprint(input.tools.map(tool => [tool.id, tool.inputSchema])),
           enabledToolIds: input.tools.map(tool => tool.id).sort(), workspaceRoot: parent.resolvedWorkspaceRoot,
         } });
@@ -149,7 +157,7 @@ async function runChildSessionInner(input: {
     const result = await (input.runLoop ?? runAgentLoop)({
       runId: session.childRunId, systemPrompt: promptLayers.stablePrefix, promptLayers,
       messages: parent.backgroundMemory ? [{ role: "user", content: input.prompt }] : session.messages as ChatMessage[], tools: input.tools, vendorConfig: parent.vendorConfig,
-      config: input.config, initialState: { todoItems: session.todoItems, uncertainEffects: session.uncertainEffects ?? [] },
+      config: { ...input.config, contextWindowTokens }, initialState: { todoItems: session.todoItems, uncertainEffects: session.uncertainEffects ?? [] },
       quiesceExecution: () => { executionQuiesced = true; controller.abort(); },
       signal: prepared?.signal ?? signal, toolContext: { ...toolContext, signal: prepared?.signal ?? signal }, toolOutputStore: parent.toolOutputStore,
       ...(memoryRun ? { memoryRun, transcriptSink: sink } : {}),

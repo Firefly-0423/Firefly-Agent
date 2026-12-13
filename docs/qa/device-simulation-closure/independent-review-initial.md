@@ -8,7 +8,7 @@
 
 | 项目 | 固定值 |
 | --- | --- |
-| Repository | `E:/Codex/2026-10-18/task-2/firefly-external-batch1` |
+| Repository | `<worktree>` |
 | Base | `1317bf37e64e5a7184ec42bfce20ced3fe4763ad` |
 | Head | `09a065127d80c1b7d1fe0c52cb036f8f473c7721` |
 | 原 Important 修复 | `0a5fe23e14657be12cac02ee818472c3194e69ac` |

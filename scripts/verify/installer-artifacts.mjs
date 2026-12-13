@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { verifyScreenshotHelper } from "./screenshot-helper.mjs";
+import { verifyCuaSupervisor } from "./cua-supervisor.mjs";
 
 const execFileAsync = promisify(execFile);
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -102,6 +103,7 @@ export async function verifyInstallerArtifacts(options = {}) {
   const unpackedDir = path.join(outputDir, "win-unpacked");
   const resourcesDir = path.join(unpackedDir, "resources");
   const screenshotHelper = await verifyScreenshotHelper(path.join(resourcesDir, "bin", "firefly-screenshot.exe"));
+  await verifyCuaSupervisor(path.join(resourcesDir, "bin"));
   await stat(path.join(resourcesDir, "music", "qqmusic_gsmtc.ps1"));
 
   // MinGit 的 cmd/git.exe 只是个几十 KB 的启动器，真正的程序在 mingw64/bin/，

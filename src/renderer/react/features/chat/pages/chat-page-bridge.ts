@@ -57,7 +57,7 @@ export type CandidateTextEventValue =
 
 export type AguiApi = {
   getRunStatus?: (request: import("../../../../../shared/run-status").RunStatusRequest) => Promise<import("../../../../../shared/run-status").RunStatusItem[]>;
-  getInterruptedRun?: (sessionId: string) => Promise<{ runId: string; rounds: number; todoCount: number; updatedAt: number } | null>;
+  getInterruptedRun?: (sessionId: string) => Promise<{ runId: string; rounds: number; todoCount: number; updatedAt: number; desktopMode?: string } | null>;
   reportRunPersisted?: (payload: { runId: string; finalMessageId?: string }) => void;
   cancel: (runId?: string) => Promise<unknown>;
   onEvent: (callback: (event: AguiEvent) => void) => () => void;
@@ -81,6 +81,8 @@ export type SettingsApprovalApi = {
   resolvePopQuiz: (submission: PopQuizSubmission) => Promise<PopQuizResolveResponse>;
   onPopQuizRequest: (callback: (card: PopQuizCard) => void) => () => void;
   onPermissionApprovalSettled: (callback: (settlement: PermissionApprovalSettled) => void) => () => void;
+  rejectAndStopApproval?: (id: string, sessionId: string, runId: string, toolCallId: string) =>
+    Promise<import("../../../../../shared/permission-approval").RejectAndStopReceipt>;
   resolvePermissionApproval: (id: string, allowed: boolean) => Promise<{ ok: boolean }>;
   onPermissionApprovalRequest: (callback: (request: PermissionApprovalRequest) => void) => () => void;
 };

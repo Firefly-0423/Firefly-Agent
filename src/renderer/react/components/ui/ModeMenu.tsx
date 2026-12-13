@@ -1,109 +1,92 @@
-import { Popover } from "antd";
-import { useEffect, useRef, useState } from "react";
+import { Tooltip } from "antd";
+import { Briefcase, Code2, MessageSquare } from "lucide-react";
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "../../i18n";
 import "./ModeMenu.css";
 
 interface ModeMenuProps {
   value: string;
   onChange: (mode: string) => void;
-  /** sidebar：侧栏顶部的整行触发器；compact：侧栏折叠时放在标题栏头像旁的小触发器。 */
+  /** sidebar: top row of the unified sidebar; compact: titlebar fallback when the sidebar is folded. */
   variant?: "sidebar" | "compact";
 }
 
 /** 模式身份保持 Work/Chat/Code；顺序沿用原来的分段开关。副标题来自 i18n，文案描述各模式的实际用途。 */
-const modes = [
-  { key: "work", label: "Work", descriptionKey: "ui.modeWorkDescription" },
-  { key: "chat", label: "Chat", descriptionKey: "ui.modeChatDescription" },
-  { key: "code", label: "Code", descriptionKey: "ui.modeCodeDescription" },
+const modes: readonly { key: string; label: string; descriptionKey: string; icon: ReactNode }[] = [
+  { key: "work", label: "Work", descriptionKey: "ui.modeWorkDescription", icon: <Briefcase size={15} strokeWidth={1.7} aria-hidden="true" /> },
+  { key: "chat", label: "Chat", descriptionKey: "ui.modeChatDescription", icon: <MessageSquare size={15} strokeWidth={1.7} aria-hidden="true" /> },
+  { key: "code", label: "Code", descriptionKey: "ui.modeCodeDescription", icon: <Code2 size={15} strokeWidth={1.7} aria-hidden="true" /> },
 ];
 
-function ChevronIcon() {
-  return <svg className="ff-mode-menu__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>;
-}
-
-interface ModeMenuListProps {
-  value: string;
-  onPick: (mode: string) => void;
-  onClose: () => void;
-}
-
-/** 弹层内容：挂载时把焦点放到当前模式上，方向键在选项间移动，Esc 关闭。 */
-function ModeMenuList({ value, onPick, onClose }: ModeMenuListProps) {
+/** 分段图标开关：Work / Chat / Code 三枚图标按钮，方向键移动焦点，Enter/Space 选中。 */
+export function ModeMenu({ value, onChange, variant = "sidebar" }: ModeMenuProps) {
   const { t } = useTranslation();
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const selectedIndex = Math.max(0, modes.findIndex(mode => mode.key === value));
-
-  useEffect(() => { refs.current[selectedIndex]?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function focusAt(index: number) {
     refs.current[(index + modes.length) % modes.length]?.focus();
   }
 
-  return (
-    <div className="ff-mode-menu__list" role="menu" aria-label={t("ui.modeMenu")}
-      onKeyDown={event => {
-        const current = refs.current.findIndex(node => node === document.activeElement);
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
-        else if (event.key === "ArrowDown") { event.preventDefault(); focusAt(current + 1); }
-        else if (event.key === "ArrowUp") { event.preventDefault(); focusAt(current < 0 ? modes.length - 1 : current - 1); }
-        else if (event.key === "Home") { event.preventDefault(); focusAt(0); }
-        else if (event.key === "End") { event.preventDefault(); focusAt(modes.length - 1); }
-      }}>
-      {modes.map((mode, index) => {
-        const selected = index === selectedIndex;
-        return (
-          <button key={mode.key} ref={node => { refs.current[index] = node; }} type="button" role="menuitemradio"
-            className={`ff-mode-menu__item${selected ? " is-active" : ""}`}
-            aria-checked={selected} tabIndex={selected ? 0 : -1}
-            onClick={() => onPick(mode.key)}>
-            <span className="ff-mode-menu__text">
-              <span className="ff-mode-menu__label">{mode.label}</span>
-              <small>{t(mode.descriptionKey)}</small>
-            </span>
-            <svg className="ff-mode-menu__check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/** 侧栏顶部的模式下拉：触发器显示当前模式名和小箭头，点开后每行是模式名 + 一行说明，当前项带勾。 */
-export function ModeMenu({ value, onChange, variant = "sidebar" }: ModeMenuProps) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const current = modes.find(mode => mode.key === value) ?? modes[0];
-
-  function close(restoreFocus: boolean) {
-    setOpen(false);
-    if (restoreFocus) triggerRef.current?.focus();
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const current = refs.current.findIndex(node => node === document.activeElement);
+    const base = current >= 0 ? current : selectedIndex;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      focusAt(base + 1);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      focusAt(base - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      focusAt(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      focusAt(modes.length - 1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      if (current >= 0) {
+        event.preventDefault();
+        const picked = modes[current];
+        if (picked && picked.key !== value) onChange(picked.key);
+      }
+    }
   }
 
   return (
-    <Popover
-      trigger="click"
-      placement="bottomLeft"
-      open={open}
-      onOpenChange={setOpen}
-      destroyOnHidden
-      arrow={false}
-      rootClassName="ff-mode-popover"
-      content={(
-        <ModeMenuList value={value} onClose={() => close(true)}
-          onPick={mode => { close(true); if (mode !== value) onChange(mode); }} />
-      )}
+    <div
+      className={`ff-mode-switch is-${variant}`}
+      role="radiogroup"
+      aria-label={t("ui.modeMenu")}
+      onKeyDown={handleKeyDown}
     >
-      <button ref={triggerRef} type="button" className={`ff-mode-menu__trigger is-${variant}${open ? " is-open" : ""}`}
-        aria-haspopup="menu" aria-expanded={open}
-        aria-label={t("ui.modeSelector", { mode: current.label })}
-        onKeyDown={event => {
-          if (event.key === "ArrowDown" && !open) { event.preventDefault(); setOpen(true); }
-          else if (event.key === "Escape" && open) { event.stopPropagation(); close(false); }
-        }}>
-        <span>{current.label}</span>
-        <ChevronIcon />
-      </button>
-    </Popover>
+      {modes.map((mode, index) => {
+        const selected = index === selectedIndex;
+        const description = t(mode.descriptionKey);
+        const accessibleLabel = `${mode.label} — ${description}`;
+        return (
+          <Tooltip
+            key={mode.key}
+            title={`${mode.label} · ${description}`}
+            placement="bottom"
+            mouseEnterDelay={0.25}
+            rootClassName="ff-mode-switch__tip"
+          >
+            <button
+              ref={node => { refs.current[index] = node; }}
+              type="button"
+              role="radio"
+              className={`ff-mode-switch__item${selected ? " is-active" : ""}`}
+              data-mode={mode.key}
+              aria-checked={selected}
+              aria-label={accessibleLabel}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => { if (mode.key !== value) onChange(mode.key); }}
+            >
+              {mode.icon}
+            </button>
+          </Tooltip>
+        );
+      })}
+    </div>
   );
 }

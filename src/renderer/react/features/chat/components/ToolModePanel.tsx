@@ -1,5 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Briefcase, Code2, MessageSquare } from "lucide-react";
+import {
+  Brain,
+  Briefcase,
+  ChevronDown,
+  CloudSun,
+  Code2,
+  Coins,
+  Download,
+  FileEdit,
+  FilePlus,
+  FileText,
+  FolderOpen,
+  GitBranch,
+  Globe,
+  History,
+  Image,
+  Languages,
+  ListChecks,
+  Mail,
+  Map as MapIcon,
+  MessageSquare,
+  Music,
+  Plug,
+  Receipt,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { PanelPage, PanelSidebar, PanelSidebarItem, PanelSidebarSection } from "./PanelShell";
 import "./ToolModePanel.css";
@@ -23,27 +53,59 @@ const CHAT_TOOL_WHITELIST = [
   "music_get_playback_status", "music_control", "weather",
   "web_search", "fetch_url", "translate", "exchange_rate", "query_expense", "recall_history",
 ];
-const githubPaths = ["M24 4C12.9543 4 4 12.9543 4 24C4 35.0457 12.9543 44 24 44C35.0457 44 44 35.0457 44 24C44 12.9543 35.0457 4 24 4ZM0 24C0 10.7452 10.7452 0 24 0C37.2548 0 48 10.7452 48 24C48 37.2548 37.2548 48 24 48C10.7452 48 0 37.2548 0 24Z", "M19.1833 45.4716C18.9898 45.2219 18.9898 42.9973 19.1833 38.798C17.1114 38.8696 15.8024 38.7258 15.2563 38.3667C14.437 37.828 13.6169 36.1667 12.8891 34.9959C12.1614 33.8251 10.5463 33.64 9.89405 33.3783C9.24182 33.1165 9.07809 32.0496 11.6913 32.8565C14.3044 33.6634 14.4319 35.8607 15.2563 36.3745C16.0806 36.8883 18.0515 36.6635 18.9448 36.2519C19.8382 35.8403 19.7724 34.3078 19.9317 33.7007C20.1331 33.134 19.4233 33.0083 19.4077 33.0037C18.5355 33.0037 13.9539 32.0073 12.6955 27.5706C11.437 23.134 13.0581 20.2341 13.9229 18.9875C14.4995 18.1564 14.4485 16.3852 13.7699 13.6737C16.2335 13.3589 18.1347 14.1343 19.4734 16.0001C19.4747 16.0108 21.2285 14.9572 24.0003 14.9572C26.772 14.9572 27.7553 15.8154 28.5142 16.0001C29.2731 16.1848 29.88 12.7341 34.5668 13.6737C33.5883 15.5969 32.7689 18.0001 33.3943 18.9875C34.0198 19.9749 36.4745 23.1147 34.9666 27.5706C33.9614 30.5413 31.9853 32.3523 29.0384 33.0037C28.7005 33.1115 28.5315 33.2855 28.5315 33.5255C28.5315 33.8856 28.9884 33.9249 29.6465 35.6117C30.0853 36.7362 30.117 39.948 29.7416 45.247C28.7906 45.4891 28.0508 45.6516 27.5221 45.7347C26.5847 45.882 25.5669 45.9646 24.5669 45.9965C23.5669 46.0284 23.2196 46.0248 21.837 45.8961C20.9154 45.8103 20.0308 45.6688 19.1833 45.4716Z"];
-function GithubIcon() {
-  return <svg width="18" height="18" viewBox="0 0 48 48" fill="none">
-    {githubPaths.map((d, index) => <path key={index} d={d} fill="currentColor" fillRule="evenodd" clipRule="evenodd" />)}
-  </svg>;
+export interface ToolIconEntry {
+  group: string;
+  icon: LucideIcon;
 }
-function PlaceholderIcon() {
-  return <svg width="18" height="18" viewBox="0 0 48 48" fill="none">
-    <circle stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeDasharray="6 4" cx="24" cy="24" r="16" />
-    <path stroke="currentColor" strokeWidth="4" strokeLinecap="round" d="M24 16V32" />
-    <path stroke="currentColor" strokeWidth="4" strokeLinecap="round" d="M16 24H32" />
-  </svg>;
+
+const TOOL_GROUP_ICONS: Array<{ group: string; icon: LucideIcon; ids: string[] }> = [
+  { group: "file-read", icon: FileText, ids: ["read_file", "read_tool_result"] },
+  { group: "file-dir", icon: FolderOpen, ids: ["list_dir"] },
+  { group: "file-write", icon: FilePlus, ids: ["write_file", "write_word", "write_excel", "write_pdf"] },
+  { group: "file-edit", icon: FileEdit, ids: ["apply_patch", "str_replace", "ast_grep_replace"] },
+  { group: "shell", icon: Terminal, ids: ["run_shell", "shell_job"] },
+  { group: "verification", icon: ShieldCheck, ids: ["run_verification"] },
+  { group: "search", icon: Search, ids: ["search_code", "search_text", "ast_grep_search", "web_search"] },
+  { group: "code-intel", icon: Code2, ids: ["lsp"] },
+  { group: "browser", icon: Globe, ids: ["browser_workspace", "fetch_url"] },
+  { group: "download", icon: Download, ids: ["download_file"] },
+  { group: "git", icon: GitBranch, ids: ["git_status", "git_init", "git_commit", "git_diff", "git_log", "git_push", "git_revert", "git_switch_branch"] },
+  { group: "memory", icon: Brain, ids: ["read_memory", "write_memory"] },
+  { group: "history", icon: History, ids: ["recall_history"] },
+  { group: "image", icon: Image, ids: ["read_image", "read_image_url"] },
+  { group: "mcp", icon: Plug, ids: ["install_mcp_server"] },
+  { group: "skill", icon: Sparkles, ids: ["invoke_skill", "read_skill_reference"] },
+  { group: "plan", icon: ListChecks, ids: ["enter_plan_mode", "exit_plan_mode"] },
+  { group: "music", icon: Music, ids: ["music_control", "music_get_playback_status"] },
+  { group: "weather", icon: CloudSun, ids: ["weather"] },
+  { group: "translate", icon: Languages, ids: ["translate"] },
+  { group: "finance", icon: Coins, ids: ["exchange_rate"] },
+  { group: "expense", icon: Receipt, ids: ["query_expense", "record_expense"] },
+  { group: "email", icon: Mail, ids: ["send_email"] },
+  { group: "travel", icon: MapIcon, ids: ["plan_trip"] },
+];
+
+const TOOL_ICON_BY_ID: Record<string, ToolIconEntry> = Object.fromEntries(
+  TOOL_GROUP_ICONS.flatMap(({ group, icon, ids }) => ids.map((id) => [id, { group, icon }])),
+);
+
+const MCP_ENTRY: ToolIconEntry = { group: "mcp", icon: Plug };
+const GENERIC_ENTRY: ToolIconEntry = { group: "generic", icon: Wrench };
+
+/** Resolve a built-in or MCP tool ID to its icon group and lucide-react icon. */
+export function getToolIconEntry(toolId: string): ToolIconEntry {
+  if (TOOL_ICON_BY_ID[toolId]) return TOOL_ICON_BY_ID[toolId];
+  if (toolId.startsWith("mcp_") || toolId.startsWith("mcp:")) return MCP_ENTRY;
+  return GENERIC_ENTRY;
 }
-const TOOL_ICON_SVGS: Record<string, React.ReactNode> = Object.fromEntries([
-  "git_status", "git_init", "git_commit", "git_switch_branch", "git_push", "git_revert",
-  "search_code", "lsp", "apply_patch", "str_replace", "ast_grep_search", "ast_grep_replace", "run_shell", "run_verification",
-].map(id => [id, <GithubIcon />]));
+
 function ToolIcon({ toolId }: { toolId: string }) {
-  return <span className="tool-card__icon" style={{ background: "var(--ff-bg-page, #f5f5f5)", color: "var(--ff-text-muted, #6e6e73)" }}>
-    {TOOL_ICON_SVGS[toolId] ?? <PlaceholderIcon />}
-  </span>;
+  const { group, icon: Icon } = getToolIconEntry(toolId);
+  return (
+    <span className="tool-card__icon" data-tool-group={group}>
+      <Icon size={18} strokeWidth={1.7} aria-hidden="true" />
+    </span>
+  );
 }
 function isChatToolOn(tool: ToolCatalogItem, overrides: Overrides): boolean {
   const chosen = overrides[tool.id]?.chat;
@@ -111,14 +173,52 @@ function useToolControls() {
 function ToolCard({ tool, enabled, toggle, t }: {
   tool: ToolCatalogItem; enabled: boolean; toggle: () => void; t: ReturnType<typeof useTranslation>["t"];
 }) {
-  return <div className={"tool-card" + (enabled ? "" : " is-off")}>
-    <ToolIcon toolId={tool.id} />
-    <div className="tool-card__body">
-      <div className="tool-card__name">{tool.name}{!tool.enabled && <span className="tool-card__badge">{t("toolPanel.disabledBadge")}</span>}</div>
-      <div className="tool-card__desc">{tool.description.split("\n")[0] || t("toolPanel.noDescription")}</div>
+  const [expanded, setExpanded] = useState(false);
+  const fullDescription = tool.description.trim() || t("toolPanel.noDescription");
+  const summaryDescription = tool.description.split("\n")[0]?.trim() || fullDescription;
+  const detailsId = `tool-details-${tool.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+  return (
+    <div className={`tool-card${enabled ? "" : " is-off"}${expanded ? " is-expanded" : ""}`}>
+      <div className="tool-card__row">
+        <button
+          type="button"
+          className="tool-card__trigger"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          title={fullDescription}
+          onClick={() => setExpanded(prev => !prev)}
+        >
+          <ToolIcon toolId={tool.id} />
+          <div className="tool-card__body">
+            <div className="tool-card__name">
+              {tool.name}
+              {!tool.enabled && <span className="tool-card__badge">{t("toolPanel.disabledBadge")}</span>}
+            </div>
+            <div className="tool-card__desc">{summaryDescription}</div>
+          </div>
+          <span className="tool-card__chevron" aria-hidden="true">
+            <ChevronDown size={14} strokeWidth={1.7} />
+          </span>
+        </button>
+        <button
+          onClick={toggle}
+          className={"tool-card__pill ff-switch" + (enabled ? " is-on" : "")}
+          aria-checked={enabled}
+          aria-label={tool.name}
+          type="button"
+          role="switch"
+        >
+          <span className="tool-card__pill-knob ff-switch__knob" />
+        </button>
+      </div>
+      {expanded && (
+        <div id={detailsId} className="tool-card__details">
+          {fullDescription}
+        </div>
+      )}
     </div>
-    <button onClick={toggle} className={"tool-card__pill" + (enabled ? " is-on" : "")} aria-checked={enabled} type="button" role="switch"><span className="tool-card__pill-knob" /></button>
-  </div>;
+  );
 }
 export const ToolModePanel: React.FC = () => {
   const { t } = useTranslation();
@@ -144,11 +244,11 @@ export const ToolModePanel: React.FC = () => {
         return <PanelSidebarItem key={item.key} label={item.label} active={tab === item.key} onClick={() => setTab(item.key)} icon={<Icon size={15} strokeWidth={1.6} />} />;
       })}</PanelSidebarSection>
     </PanelSidebar>
-    <PanelPage title={t("toolPanel.title")} className="tool-panel__page" subtitle={<span className="tool-panel__subtitle">{t("toolPanel.subtitle", { mode: tabs.find(item => item.key === tab)?.label })}</span>}>
+    <PanelPage title={t("toolPanel.title")} className="tool-panel__page" subtitle={t("toolPanel.subtitle", { mode: tabs.find(item => item.key === tab)?.label })}>
       <div className="tool-panel__master">
         <div className="tool-panel__master-text"><strong>{t("toolPanel.chatEnhanceTitle")}</strong><span>{t("toolPanel.chatEnhanceDesc")}</span></div>
-        <button className={"tool-card__pill tool-panel__master-pill" + (chatToolsEnabled ? " is-on" : "")} onClick={() => toggleChatTools(!chatToolsEnabled)} type="button" role="switch" aria-label={t("toolPanel.chatEnhanceTitle")} aria-checked={chatToolsEnabled}>
-          <span className="tool-card__pill-knob" />
+        <button className={"tool-card__pill ff-switch tool-panel__master-pill" + (chatToolsEnabled ? " is-on" : "")} onClick={() => toggleChatTools(!chatToolsEnabled)} type="button" role="switch" aria-label={t("toolPanel.chatEnhanceTitle")} aria-checked={chatToolsEnabled}>
+          <span className="tool-card__pill-knob ff-switch__knob" />
         </button>
       </div>
       {loading ? <div className="tool-panel__loading">{t("common.loading")}</div> : <div className="tool-panel__grid">

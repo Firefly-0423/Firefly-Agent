@@ -14,17 +14,17 @@ beforeEach(() => { document.body.innerHTML = html; });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("settings navigation groups", () => {
-  it("keeps all 15 pages, starting with General, in five labelled groups", () => {
+  it("keeps all 17 pages, starting with General, in five labelled groups", () => {
     const layout = Array.from(document.querySelectorAll(".settings-nav__list > .settings-nav__group, .settings-nav__list > .nav-item"), node =>
       node.classList.contains("nav-item") ? (node as HTMLElement).dataset.section : `# ${node.getAttribute("data-i18n")}`);
     expect(layout).toEqual([
       "# settings.layout.basic", "general", "appearance", "preferences", "user",
       "# settings.layout.model", "api", "api-advanced",
-      "# settings.layout.agent", "firefly", "subagents", "memory", "plugins", "mcp",
-      "# settings.layout.connect", "channels", "asr",
+      "# settings.layout.agent", "firefly", "subagents", "memory", "knowledge", "plugins", "mcp",
+      "# settings.layout.connect", "channels", "asr", "tts",
       "# settings.layout.about", "usage", "disclaimer",
     ]);
-    expect(buttons()).toHaveLength(15);
+    expect(buttons()).toHaveLength(17);
     expect(buttons()[0].classList.contains("is-active")).toBe(true);
     expect(buttons().filter(button => button.classList.contains("is-active"))).toHaveLength(1);
   });
@@ -53,7 +53,8 @@ describe("navigation without avatars", () => {
 describe("collecting searchable settings", () => {
   it("lists every page, and the rows and group titles inside them with their page", () => {
     const entries = collectSettingsEntries(document, buttons());
-    expect(entries.filter(item => item.page)).toHaveLength(15);
+    expect(entries.filter(item => item.page)).toHaveLength(17);
+    expect(entries.some(item => item.page && item.section === "knowledge" && item.pageTitle === "知识库")).toBe(true);
     const language = entries.find(item => item.title === "语言" && !item.page);
     expect(language).toMatchObject({ section: "general", pageTitle: "常规" });
     expect(entries.some(item => item.title === "本地文件" && item.section === "general")).toBe(true);
@@ -158,6 +159,24 @@ describe("search box", () => {
     expect(document.getElementById("plugin-file-card")!.classList.contains("is-search-hit")).toBe(true);
     expect(f.input.value).toBe("");
     expect(f.results.hidden).toBe(true);
+  });
+
+  it("opens the collapsed channel group that holds the chosen row before scrolling to it", () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const f = mount();
+    f.type("App Secret");
+    const choice = items().find(item => item.dataset.section === "channels")!;
+    expect(choice).toBeDefined();
+    const groups = () => Array.from(document.querySelectorAll<HTMLDetailsElement>("#channels-panel details, [data-section='channels'] details"));
+    const before = groups().map(group => group.open);
+    choice.click();
+    const hit = document.querySelector<HTMLElement>(".is-search-hit")!;
+    expect(hit).not.toBeNull();
+    const holder = hit.closest("details")!;
+    expect(holder).not.toBeNull();
+    expect(holder.open).toBe(true);
+    // Only the group that holds the result is opened.
+    expect(groups().filter((group, i) => group.open !== before[i])).toStrictEqual([holder]);
   });
 
   it("opens only the page when a page result is chosen", () => {

@@ -10,6 +10,13 @@ export class Win32SymlinkError extends Error {
 
 interface ProbeOperations { create(): void; remove(): void }
 function createWindowsFileSymlink(target: string, link: string): void {
+  // Avoid starting PowerShell and compiling the native helper on the success path.
+  try {
+    symlinkSync(target, link);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "EPERM") throw error;
+  }
   if (!process.env.SystemRoot) throw new Error("Windows SystemRoot is required for the symlink probe");
   // Same inherited token, no UAC, execution-policy override or privilege adjustment.
   // Node/libuv merges native 5 and 1314 into EPERM; retain the original native result instead.

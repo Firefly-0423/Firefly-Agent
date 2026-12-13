@@ -11,7 +11,7 @@
 
 ## Constraints and decisions
 
-- Only E:/Codex/2026-10-17/task/firefly-memory-mini-pr, branch codex/memory-token-mini-20261017, is writable for the release port. Other worktrees and live instances are preserved.
+- Only `<worktree>`, branch codex/memory-token-mini-20261017, is writable for the release port. Other worktrees and live instances are preserved.
 - User explicitly authorized push/formal PR to mini on2026-10-17 12:11:31. Never force-push, merge, delete branches, deploy or restart an existing instance.
 - No real model API/key/database/profile. Use physically private dependencies/helpers and per-process temp/cache/profile/DB/report roots.
 - Mini's memory-core/context/policy/recall/sources/shadow/shared contracts, package/lock/native sources are byte-identical to b05 base. No prerequisite memory/UI commits are needed. Commit parent ancestry is not used as a substitute for file-level compatibility.

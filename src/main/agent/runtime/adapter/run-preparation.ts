@@ -1,3 +1,6 @@
+import { extractLastUserQuery } from "../../../tooling/registry/tool-context";
+import { desktopToolId } from "../desktop-control-owner";
+import { registeredDesktopControl } from "../desktop-control-tool";
 import { createHash } from "node:crypto";
 import type { ConversationMode } from "../../../../shared/chat-types";
 import type { FireflyRunOptions } from "../firefly-agent";
@@ -50,6 +53,8 @@ function snapshotAgentLoopRequest(
 
 export interface PreparedAgentLoopRun {
   runStore: ReturnType<typeof getAgentRunStore>;
+  foregroundDesktopRecovery?: boolean;
+  foregroundDesktopGoal?: string;
   recovered?: ReturnType<typeof prepareAgentRunRecovery>;
   runMessages: ChatMessage[];
   systemPrompt: string;
@@ -81,9 +86,22 @@ export async function prepareAgentLoopRun(
     : [...(config.capabilities?.tools ?? config.tools ?? toolRegistry.getEnabledTools())];
   const store = getAgentRunStore(app.getPath("userData"));
   let restoration: ReturnType<typeof prepareAgentRunRecovery> | undefined;
+  let foregroundDesktopRecovery = false;
+  let foregroundDesktopGoal: string | undefined;
   if (config.resumeFromRunId) {
     const stored = store.get(config.resumeFromRunId!);
     if (!stored || stored.conversationId !== conversationId) throw new Error("AGENT_RUN_RECOVERY_NOT_FOUND");
+    if (stored.foregroundDesktopObserved === true || typeof stored.foregroundDesktopGoal === "string") {
+      const desktop = available.find(t => t.id === desktopToolId && !t.pluginMeta);
+      if (!desktop || desktop !== toolRegistry.getById(desktopToolId) || !desktop.isAvailable?.()
+        || registeredDesktopControl(desktop)?.owner.selectedMode() !== "foreground")
+        throw new Error("AGENT_RUN_DESKTOP_RECOVERY_NOT_CURRENT");
+      foregroundDesktopGoal = typeof stored.foregroundDesktopGoal === "string" ? stored.foregroundDesktopGoal
+        : extractLastUserQuery(stored.messages.filter(m => m.visibility !== "internal")).slice(0, 2400);
+      foregroundDesktopRecovery = !!config.conversationMode && !!config.isDesktopControlCurrent?.()
+        && store.getLatestInterrupted(conversationId, config.conversationMode)?.runId === stored.runId;
+      if (!foregroundDesktopRecovery) throw new Error("AGENT_RUN_DESKTOP_RECOVERY_NOT_CURRENT");
+    }
     restoration = prepareAgentRunRecovery(stored, {
       workspaceRoot: config.resolvedWorkspaceRoot,
       provider: config.settings.provider,
@@ -112,7 +130,7 @@ export async function prepareAgentLoopRun(
     conversationId, runId: executionId, messages: transcript,
     request: snapshotAgentLoopRequest(config, stable, available),
     ...(restoration ? { state: restoration.state, cache: restoration.cache } : {}),
-    ...(config.resumeFromRunId ? { resumedFromRunId: config.resumeFromRunId } : {}),
+    ...(config.resumeFromRunId ? { resumedFromRunId: config.resumeFromRunId, foregroundDesktopGoal } : {}),
   });
   return {
     threadId: conversationId, runId: executionId, messageId: responseId,
@@ -120,6 +138,7 @@ export async function prepareAgentLoopRun(
     promptLayers: assembled, agentLoopPromptLayers: stable, systemPrompt: system,
     runMessages: transcript,
     ...(restoration ? { recovered: restoration } : {}),
+    ...(foregroundDesktopRecovery ? { foregroundDesktopRecovery, foregroundDesktopGoal } : {}),
     runStore: store,
   };
 }

@@ -164,9 +164,8 @@ it("keeps registration current across compact orientation changes and Work mode 
   await click(button("展开/收起右侧面板")); expect(panelWidth()).toBeGreaterThan(0);
   expect(inspector()).toBe(before);
   await click(inspector()!.querySelector<HTMLElement>(".ff-right-inspector__close")!);
-  await click(host.querySelector<HTMLElement>(".ff-mode-menu__trigger")!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(node => node.textContent?.includes("Work"))!);
-  expect(host.querySelector(".ff-mode-menu__trigger")?.textContent).toContain("Work");
+  await click(host.querySelector<HTMLElement>('.ff-mode-switch [data-mode="work"]')!);
+  expect(host.querySelector('.ff-mode-switch [data-mode="work"]')?.getAttribute("aria-checked")).toBe("true");
   expect(inspector()?.hidden).toBe(false); expect(panelWidth()).toBeGreaterThan(0);
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -230,8 +229,8 @@ it("mounts an initially hidden browser inspector collapsed and reveals the same 
   expect(hidden).not.toBeNull(); expect(hidden?.hidden).toBe(true); expect(panelWidth()).toBe(0);
   const address = hidden!.querySelector<HTMLInputElement>("input")!;
   expect(address.value).toBe(browserPage.url);
-  // "会话" on the activity rail leaves the panel and returns to the workbench.
-  await click(button("会话"));
+  // Clicking the active panel row again leaves the panel and returns to the workbench.
+  await click(button("插件"));
   expect(inspector()).toBe(hidden); expect(inspector()?.hidden).toBe(false); expect(panelWidth()).toBeGreaterThan(0);
   expect(inspector()?.querySelector("input")).toBe(address);
   expect(commands.some(command => command.kind === "close")).toBe(false);

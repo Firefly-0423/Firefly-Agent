@@ -11,19 +11,19 @@ import { fileURLToPath } from "node:url";
 export const DEFAULT_ISOLATION = path.join("output", "development-profile");
 
 /** Arguments and environment for the Electron child; creates the default data folder when it is used. */
-export function launchPlan({ repoRoot, env, vite }) {
+export function launchPlan({ repoRoot, env, vite, batchPreview = false }) {
   const childEnv = { ...env, ...(vite ? { VITE_DEV: "1" } : {}) };
   if (!env.FIREFLY_ISOLATION_ROOT?.trim() && !env.FIREFLY_ISOLATED_SMOKE_APPDATA?.trim()) {
-    childEnv.FIREFLY_ISOLATION_ROOT = path.resolve(repoRoot, DEFAULT_ISOLATION);
+    childEnv.FIREFLY_ISOLATION_ROOT = path.resolve(repoRoot, batchPreview ? path.join("output", "f1-preview-profile") : DEFAULT_ISOLATION);
     fs.mkdirSync(childEnv.FIREFLY_ISOLATION_ROOT, { recursive: true });
   }
-  return { args: [".", "--firefly-profile=development"], env: childEnv };
+  return { args: batchPreview ? [".", "--firefly-profile=smoke", "--firefly-f1-preview"] : [".", "--firefly-profile=development"], env: childEnv };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const electron = createRequire(import.meta.url)("electron");
-  const plan = launchPlan({ repoRoot, env: process.env, vite: process.argv.includes("--vite") });
+  const plan = launchPlan({ repoRoot, env: process.env, vite: process.argv.includes("--vite"), batchPreview: process.argv.includes("--f1-preview") });
   const child = spawn(electron, plan.args, { cwd: repoRoot, env: plan.env, stdio: "inherit", windowsHide: false });
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { if (!child.killed) child.kill(signal); });
   child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));

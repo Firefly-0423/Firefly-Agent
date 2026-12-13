@@ -1,11 +1,12 @@
 /** Main-only one-shot experiment. All test dependencies are synthetic; no renderer IPC. */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { SessionProfile } from "./session-profile";
 import { ATTEMPT_RESERVE_NANO_USD, BODY_SHA256, BUDGET_NANO_USD, buildFixedRequest, EXPERIMENT_ID, MODEL, ENDPOINT, inspectUsage, TOTAL_RESERVE_NANO_USD, type NumericUsage } from "./boundary";
 import { safeFailure, type FailureCode, type SafeFailure } from "./diagnostics";
-export const ADMISSION_ROOT = "E:\\Codex\\2026-10-01\\task\\memory-openrouter-usd1-admission-20261002";
+export const ADMISSION_ROOT = process.env.FIREFLY_OPENROUTER_ADMISSION_ROOT || path.join(os.tmpdir(), "firefly-openrouter-usd1-admission");
 const MAX_RESPONSE_BYTES = 65536;
 const DEADLINE_MS = 30000;
 const MAX_PRICE_AGE_MS = 24*60*60*1000;

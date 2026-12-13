@@ -4,6 +4,7 @@ import type {BoundSourceRef,SourceRef} from "../../../shared/memory-contracts";
 import {objectFields,parseInternalId,parseSourceRef,positiveRevision} from "./command-validation";
 import {canonicalJson} from "./repository-types";
 import {executeTransaction,type TransactionFault} from "./command-transactions";
+import {purgeBatchPendingSources} from "./batch-pending-cleanup";
 import {RecordCodec} from "./record-codec";
 import {Suppression} from "./suppression";
 import type {SourceIdentity,SourceObservation,SourceHead} from "./source-contracts";
@@ -133,6 +134,7 @@ export class SourceLedger {
     ...(observedSuppressionGeneration===undefined?{}:{observedSuppressionGeneration})};
   this.db.prepare("UPDATE sources SET revision=?,state=?,payload=? WHERE id=? AND scope_key=?")
    .run(revision,state==="ready"?"recorded":"invalidated",this.codec.seal("sources",scope,sourceId,{sourceRef:ref,kind:observation.role,intent:"statement",candidateId:null,factId:null}),sourceId,scope);
+  if (head.ref && !same) purgeBatchPendingSources(this.db,this.codec,scope,[head.ref]);
   this.save(scope,published);
   this.db.prepare("INSERT OR IGNORE INTO source_generations(scope_key,source_id,generation_index) VALUES(?,?,?)").run(scope,sourceId,generationIndex);
   return ref;

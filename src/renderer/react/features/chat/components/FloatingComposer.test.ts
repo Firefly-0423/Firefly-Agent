@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { clampFloatingOffset, FloatingComposer, FloatingComposerControls, parseFloatingComposerState } from "./FloatingComposer";
 
-/** Stands in for the composer, which shows the controls it is handed in the row under the capsule. */
+/** Stands in for the composer, which shows the options menu it is handed inside its own bottom row. */
 function Composer() { return createElement("div", null, "composer", useContext(FloatingComposerControls)); }
 function render(floating: boolean, attention = false): string {
   return renderToStaticMarkup(createElement(FloatingComposer, {
@@ -20,11 +20,13 @@ describe("FloatingComposer", () => {
   it("hands the collapse and move controls to the composer only while floating", () => {
     const floating = render(true);
     expect(floating).toContain("ff-floating-composer is-floating");
-    expect(floating).toMatch(/<div>composer<div class="ff-floating-composer__controls">/);
-    expect(floating).toContain("is-handle");
+    expect(floating).toMatch(/<div>composer<div class="ff-floating-composer__menu-root">/);
+    expect(floating).toContain("ff-floating-composer__handle");
+    expect(floating).not.toContain("ff-floating-composer__controls");
 
     const docked = render(false);
-    expect(docked).not.toContain("ff-floating-composer__controls");
+    expect(docked).not.toContain("ff-floating-composer__menu-root");
+    expect(docked).not.toContain("ff-floating-composer__handle");
     expect(docked).not.toContain("transform");
     expect(docked).toContain("<div>composer</div>");
   });

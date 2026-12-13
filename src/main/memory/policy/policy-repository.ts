@@ -1,3 +1,4 @@
+import {MemoryBatchRepository} from "./memory-batch-repository";
 import {extractMaintenance,MAINTENANCE_VERSION,type MaintenanceClaim,type ContextKey,type MaintenanceExtraction} from "./maintenance-extractor";
 import {createHash,randomUUID} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
@@ -30,6 +31,10 @@ interface Candidate {
  contextKey?:ContextKey;cardinality?:"one"|"many";projectKey?:string;
  fact:FactDraft;evidenceId:string|null;reason:string;factId:string|null;
  typed?:TypedUserFact;evidenceSpan?:{start:number;end:number};replaces?:{candidateId:string;revision:number};resolvedBy?:string[];
+}
+interface BatchPendingRecord {
+ actor:string;origin:{batchId:string;epoch:number;sessionId:string};ref:BoundSourceRef;
+ proposal:NaturalProposal;baseline:string;generation:number;
 }
 function generation(value:unknown):number {
  if(!Number.isSafeInteger(value)||(value as number)<0)throw new Error("MEMORY_INPUT_INVALID");return value as number;
@@ -76,6 +81,98 @@ export class PolicyRepository {
    return [{...f,...(owner.typed?{typed:owner.typed}:{})}];
   });
  }
+ /** Capture on the same writer and transaction as the future batch send claim. No text leaves the policy. */
+ captureBatchBaseline(owner:{scopeKey:string;actorKey:string}):string {
+  transactionNow(this.db);
+  const {scopeKey,actorKey}=owner;
+  const revisions=this.records(scopeKey).filter(record=>record.actorKey===actorKey)
+    .map(record=>[record.id,record.revision,record.state]);
+  return factDigest({version:1,scopeKey,actorKey,generation:this.suppression.generation(scopeKey),revisions});
+ }
+
+ /** The Worker checks all four claimed sources, not only the turns the model picked. */
+ checkBatchSources(scope:string,sessionId:string,proofs:readonly {userTurnId:string;userRevision:number}[],
+   inputs:readonly {ref:BoundSourceRef;text:string}[]):void {
+  transactionNow(this.db);
+  if(proofs.length!==4||inputs.length!==4)throw Error("MEMORY_BATCH_SOURCE_STALE");
+  const gen=this.suppression.generation(scope);
+  for(const [index,proof] of proofs.entries()){
+   const input=inputs[index],ref=this.source(scope,input.ref,input.text),head=this.ledger.assertCurrent(scope,ref)!;
+   if(ref.binding.sessionId!==sessionId||ref.binding.messageId!==proof.userTurnId||ref.binding.contentRevision!==proof.userRevision
+    ||head.published?.role!=="user"||head.published.trust!=="direct-user-event")
+    throw Error("MEMORY_BATCH_SOURCE_STALE");
+   if(head.observedSuppressionGeneration!==gen||this.suppression.sourceBlocked(scope,ref))throw Error("MEMORY_POLICY_SUPPRESSED");
+  }
+ }
+ /** Internal candidate-only sink. The journal owner must already have admitted this attempt and its live source proofs. */
+ applyBatchPending(owner:{scopeKey:string;actorKey:string},origin:{batchId:string;epoch:number;sessionId:string},baseline:string,
+   items:readonly {ref:BoundSourceRef;text:string;candidate:import("./memory-batch-extractor").BatchExtractionCandidate}[]):number {
+  const now=transactionNow(this.db),scope=owner.scopeKey,actor=owner.actorKey;
+  if(this.captureBatchBaseline(owner)!==baseline)throw Error("MEMORY_BATCH_BASELINE_STALE");
+  if(items.length>5||!Number.isSafeInteger(origin.epoch)||origin.epoch<1||!origin.sessionId)throw Error("MEMORY_INPUT_INVALID");
+  parseInternalId(origin.batchId);
+  const gen=this.suppression.generation(scope);
+  const occupied=new Set(this.records(scope).filter(r=>r.actorKey===actor&&(r.state==="candidate"||r.state==="active")).map(r=>r.fact.subjectKey));
+  let created=0;
+  for(const {ref:value,text,candidate} of items){
+   const ref=this.source(scope,value,text),head=this.ledger.assertCurrent(scope,ref)!;
+   if(ref.binding.messageId!==candidate.userTurnId||ref.binding.sessionId!==origin.sessionId||head.published?.role!=="user"||head.published.trust!=="direct-user-event")
+    throw Error("MEMORY_USER_SOURCE_DENIED");
+   if(head.observedSuppressionGeneration!==gen||this.suppression.sourceBlocked(scope,ref))throw Error("MEMORY_POLICY_SUPPRESSED");
+   const proposal=candidate.proposal,at=head.published.occurredAt??null;
+   if(proposal.time||at!==null&&at>now)throw Error("MEMORY_POLICY_UNRESOLVED");
+   const raw=JSON.stringify({facts:[{subject:"user",attribute:proposal.attribute==="address"?"form-of-address":proposal.attribute,
+    value:proposal.value,polarity:proposal.polarity,status:"asserted",quote:proposal.quote,reason:"Verified batch proposal"}]});
+   const [checked]=validateNaturalResponse(raw,text,ref.binding.messageId,head.published);
+   if(!checked||canonicalJson(checked)!==canonicalJson(proposal))throw Error("MEMORY_POLICY_UNRESOLVED");
+   const slot=typedUserFact(actor,checked).slotKey;
+   if(occupied.has(slot)||this.suppression.subjectBlocked(scope,slot))continue;
+   // A pre-B2 Worker must never see or confirm these through the legacy candidate list.
+   this.db.exec("CREATE TABLE IF NOT EXISTS batch_pending_v1 (id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, batch_id TEXT NOT NULL, epoch INTEGER NOT NULL, payload BLOB NOT NULL) STRICT");
+   const id="bp-"+factDigest({scope,actor,origin,slot});
+   const changes=this.db.prepare("INSERT OR IGNORE INTO batch_pending_v1(id,scope_key,batch_id,epoch,payload) VALUES(?,?,?,?,?)")
+    .run(id,scope,origin.batchId,origin.epoch,this.codec.seal("batch-pending-v1",scope,id,{actor,origin,ref,proposal:checked,baseline,generation:gen})).changes;
+   occupied.add(slot);
+   created+=Number(changes);
+  }
+  return created;
+ }
+
+ private pendingTablePresent():boolean {
+  return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='batch_pending_v1'").get();
+ }
+ private checkedBatchPending(scope:string,actor:string,id:string):BatchPendingRecord {
+  if(!/^bp-[a-f0-9]{64}$/.test(id)||!this.pendingTablePresent())throw Error("MEMORY_CANDIDATE_NOT_FOUND");
+  const row=this.db.prepare("SELECT payload,epoch,batch_id FROM batch_pending_v1 WHERE scope_key=? AND id=?").get(scope,id);
+  if(!row)throw Error("MEMORY_CANDIDATE_NOT_FOUND");
+  const r=this.codec.open<BatchPendingRecord>("batch-pending-v1",scope,id,row.payload);
+  if(r.actor!==actor||r.origin.batchId!==row.batch_id||r.origin.epoch!==row.epoch
+   ||!new MemoryBatchRepository(this.db,this.key).reviewablePending({scopeKey:scope,actorKey:actor,sessionId:r.origin.sessionId,projectKey:null},r.origin.batchId,r.origin.epoch))
+   throw Error("MEMORY_CANDIDATE_NOT_FOUND");
+  this.currentGeneration(scope,r.generation);
+  this.source(scope,r.ref);
+  const slot=typedUserFact(actor,r.proposal).slotKey;
+  if(this.suppression.subjectBlocked(scope,slot)||this.suppression.sourceBlocked(scope,r.ref)
+   ||this.records(scope).some(item=>item.actorKey===actor&&(item.state==="active"||item.state==="candidate")&&item.fact.subjectKey===slot))
+   throw Error("MEMORY_BATCH_BASELINE_STALE");
+  return r;
+ }
+ private pendingHash(scope:string,id:string,r:BatchPendingRecord):string {
+  return factDigest({version:1,scope,id,revision:1,actor:r.actor,origin:r.origin,sourceRef:r.ref,proposal:r.proposal});
+ }
+ private batchCandidates(scope:string,actor:string,after:string,limit:number):PolicyCandidate[] {
+  if(!this.pendingTablePresent())return [];
+  return this.db.prepare("SELECT id FROM batch_pending_v1 WHERE scope_key=? AND id>? ORDER BY id").all(scope,after).flatMap(({id})=>{
+   try{
+    const candidateId=id as string,r=this.checkedBatchPending(scope,actor,candidateId),typed=typedUserFact(actor,r.proposal);
+    const result:PolicyCandidate={candidateId,revision:1,attribute:typed.legacyAttribute,value:typed.value,
+     reason:"model-needs-confirmation",sourceRef:r.ref,assertion:naturalAssertion(typed),reviewState:"ready",typed,
+     occurredAt:this.ledger.assertCurrent(scope,r.ref)?.published?.occurredAt??null,contentHash:this.pendingHash(scope,candidateId,r)};
+    return [result];
+   }catch{return []}
+  }).slice(0,limit);
+ }
+
  private records(scope:string):Candidate[] {
   return this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? ORDER BY id").all(scope).map(row=>{
    const record=this.codec.open<Candidate>("policy-record",scope,row.id as string,row.payload);
@@ -110,10 +207,10 @@ export class PolicyRepository {
   r.state="invalidated";r.revision++;r.resolvedBy=resolvedBy;this.save(scope,r);
   this.db.prepare("UPDATE candidates SET state='invalidated' WHERE scope_key=? AND id=?").run(scope,r.id);
  }
- private insertNatural(scope:string,actor:string,gen:number,ref:BoundSourceRef,proposal:NaturalProposal,at:number|null,old?:Candidate):Candidate {
+ private insertNatural(scope:string,actor:string,gen:number,ref:BoundSourceRef,proposal:NaturalProposal,at:number|null,old?:Candidate,batchCandidateId?:string):Candidate {
   const typed=typedUserFact(actor,proposal);
   if(this.suppression.subjectBlocked(scope,typed.slotKey)||this.suppression.sourceBlocked(scope,ref))throw Error("MEMORY_POLICY_SUPPRESSED");
-  const id=randomUUID(),evidenceId=randomUUID(),assertion=naturalAssertion(typed),fact:FactDraft={subjectKey:typed.slotKey,assertion,assertionKind:"user-statement",time:proposal.time??{validFrom:null,validTo:null,referenceTime:at}};
+  const id=batchCandidateId??randomUUID(),evidenceId=randomUUID(),assertion=naturalAssertion(typed),fact:FactDraft={subjectKey:typed.slotKey,assertion,assertionKind:"user-statement",time:proposal.time??{validFrom:null,validTo:null,referenceTime:at}};
   this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId,sourceRef:ref,text:proposal.quote});
   this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:id,evidenceId,fact});
   const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:{kind:"direct",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:assertion,reason:NATURAL_VERSION},contextKey:"default",cardinality:typed.cardinality,fact,evidenceId,reason:"model-needs-confirmation",factId:null,typed,evidenceSpan:proposal.span,...(old?{replaces:{candidateId:old.id,revision:old.revision}}:{})};
@@ -271,7 +368,14 @@ export class PolicyRepository {
    this.db.exec("BEGIN IMMEDIATE");try{return withTransactionClock(this.db,this.clock,()=>{
     let result:object;
     if(cmd.kind==="naturalSnapshot")result=this.naturalSnapshot(scope,actor,input.sourceRef);
-    else if(cmd.kind==="candidateBinding")result={contentHash:this.contentHash(scope,this.candidate(scope,actor,input.candidateId,input.revision)),scopeBinding:scope};
+    else if(cmd.kind==="candidateBinding"){
+     const id=parseInternalId(input.candidateId);
+     if(id.startsWith("bp-")){
+      const record=this.checkedBatchPending(scope,actor,id);
+      if(positiveRevision(input.revision)!==1)throw Error("MEMORY_REVISION_CONFLICT");
+      result={contentHash:this.pendingHash(scope,id,record),scopeBinding:scope};
+     }else result={contentHash:this.contentHash(scope,this.candidate(scope,actor,id,input.revision)),scopeBinding:scope};
+    }
     else{
      const owner=input.candidateId?this.candidate(scope,actor,input.candidateId,input.revision):this.records(scope).find(r=>r.actorKey===actor&&r.state==="active"&&r.factId===parseInternalId(input.factId));
      if(!owner)throw Error("MEMORY_FACT_NOT_FOUND");
@@ -302,10 +406,11 @@ export class PolicyRepository {
     this.db.exec("COMMIT");return result;
    });}catch(error){this.db.exec("ROLLBACK");throw error}
   }
-  if(cmd.kind==="candidates"){
+  if(cmd.kind==="candidates"||cmd.kind==="batchCandidates"){
    const body=objectFields(input,["actorKey","generation","limit","after"]),gen=this.currentGeneration(scope,body.generation);
    if(!Number.isSafeInteger(body.limit)||(body.limit as number)<1||(body.limit as number)>101||typeof body.after!=="string")throw new Error("MEMORY_INPUT_INVALID");
    if(body.after)parseInternalId(body.after);
+   if(cmd.kind==="batchCandidates")return this.batchCandidates(scope,actor,body.after as string,body.limit as number);
    // Hide pending/stale/deleted records. Confirmed M recall is unchanged.
    return this.records(scope).filter(r=>r.actorKey===actor&&r.generation===gen&&r.state==="candidate"&&r.id>(body.after as string)).flatMap(r=>{
     try {
@@ -353,6 +458,26 @@ export class PolicyRepository {
    const kind=input.kind,nonce=parseInternalId(input.nonce);
    if(kind==="confirm"||kind==="reject"||kind==="revise"||kind==="resolve"){
     objectFields(input,["actorKey","generation","kind","nonce","candidateId","revision",...(kind==="confirm"?["sourceRef"]:[])],["revise","resolve"].includes(kind as string)?["sourceRef","extraction","naturalEdit","sourceText"]:kind==="confirm"?["contentHash","scopeBinding"]:[]);
+    if(typeof input.candidateId==="string"&&input.candidateId.startsWith("bp-")){
+     const id=input.candidateId,review=this.checkedBatchPending(scope,actor,id);
+     if(positiveRevision(input.revision)!==1)throw Error("MEMORY_REVISION_CONFLICT");
+     if(kind==="reject"){
+      this.db.prepare("DELETE FROM batch_pending_v1 WHERE scope_key=? AND id=?").run(scope,id);
+      return {status:"rejected",candidateId:id,candidateRevision:2};
+     }
+     if(kind!=="confirm"||input.scopeBinding!==scope||input.contentHash!==this.pendingHash(scope,id,review))
+      throw Error("MEMORY_CONFIRMATION_STALE");
+     const approval=this.source(scope,input.sourceRef),head=this.ledger.assertCurrent(scope,approval)?.published;
+     if(approval.sourceId===review.ref.sourceId||approval.binding.sessionId!=="memory-settings-user-events-v1"||
+        head?.role!=="user"||head.trust!=="direct-user-event")throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
+     const at=this.ledger.assertCurrent(scope,review.ref)?.published?.occurredAt??null;
+     if(at!==null&&at>transactionNow(this.db))throw Error("MEMORY_POLICY_FUTURE");
+     const accepted=this.insertNatural(scope,actor,gen,review.ref,review.proposal,at,undefined,id);
+     const result=this.active(scope,accepted,"explicitUserConfirmed",this.eventSource(scope,commandId,"confirmation",{candidateId:id}),
+      {sourceRef:approval,proof:{nonce,targetId:id,targetRevision:1,action:"confirm",contentHash:input.contentHash as string,scopeBinding:scope}});
+     this.db.prepare("DELETE FROM batch_pending_v1 WHERE scope_key=? AND id=?").run(scope,id);
+     return result;
+    }
     const record=this.candidate(scope,actor,input.candidateId,input.revision);
     if(kind==="confirm"&&(record.typed||input.contentHash!==undefined)&&(input.scopeBinding!==scope||input.contentHash!==this.contentHash(scope,record)))throw Error("MEMORY_CONFIRMATION_STALE");
     if(kind==="confirm"){if(record.fact.time.referenceTime!==null&&record.fact.time.referenceTime>transactionNow(this.db))throw new Error("MEMORY_POLICY_FUTURE");const ref=this.source(scope,input.sourceRef);if(ref.sourceId===record.sourceRef.sourceId)throw new Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");return this.active(scope,record,"explicitUserConfirmed",this.eventSource(scope,commandId,"confirmation",{candidateId:record.id}),{sourceRef:ref,proof:{nonce,targetId:record.id,targetRevision:record.revision,action:"confirm",contentHash:this.contentHash(scope,record),scopeBinding:scope}});}

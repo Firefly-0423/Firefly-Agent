@@ -164,6 +164,13 @@ export function installDemoBridges(lang: DemoLang): void {
   };
   let runCount = 0;
 
+  // A terminal event lets consumers dispatch the next turn immediately.
+  // Release this run before notifying them; its finally must not clear a newer run.
+  const finish = (run: { runId: string }, event: AguiEvent) => {
+    if (active === run) active = null;
+    broadcast(event);
+  };
+
   const wait = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
   async function play(steps: DemoStep[], run: { runId: string; sessionId: string; cancelled: boolean }): Promise<void> {
     for (const step of steps) {
@@ -171,7 +178,8 @@ export function installDemoBridges(lang: DemoLang): void {
       if (step.kind === "event") {
         await wait(step.delayMs);
         if (run.cancelled) return;
-        broadcast(step.event);
+        if (step.event.type === "RUN_FINISHED") finish(run, step.event);
+        else broadcast(step.event);
         if (step.event.type === "TOOL_CALL_RESULT" && step.event.changes?.length) recordChanges(run.sessionId, step.event.changes);
         continue;
       }
@@ -190,7 +198,7 @@ export function installDemoBridges(lang: DemoLang): void {
         broadcast({ type: "TEXT_MESSAGE_CONTENT", runId: run.runId, messageId,
           delta: lang === "zh" ? "好，这一步我不做了。需要的时候再叫我。" : "Okay, I'll leave that step. Call me when you need it." });
         broadcast({ type: "TEXT_MESSAGE_END", runId: run.runId, messageId });
-        broadcast({ type: "RUN_FINISHED", runId: run.runId, result: { status: "success" } } as AguiEvent);
+        finish(run, { type: "RUN_FINISHED", runId: run.runId, result: { status: "success" } } as AguiEvent);
         return;
       }
     }

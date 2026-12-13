@@ -82,7 +82,7 @@ export type ChatResponse = {
 };
 export type HttpRequest = { body: string; headers: Record<string, string>; method: "POST"; url: string };
 export type ToolExecutionResult = { output: string; toolCall: ToolCall };
-export type TestConnectionResult = { error?: string; sample?: string; latency: number; ok: boolean };
+export type TestConnectionResult = { error?: string; sample?: string; latency: number; ok: boolean; suggestedContextWindowTokens?: number };
 export type ProviderCapability = {
   disabled?: boolean;
   visionBaseUrl?: string;

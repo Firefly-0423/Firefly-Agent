@@ -36,10 +36,11 @@ function render(block: ReasoningBlock) {
 }
 const think = () => container.querySelector<HTMLElement>("[data-think]")!;
 
-it("locks reasoning open while it streams", () => {
+it("folds streaming reasoning to a preview and lets the user open it", () => {
   const live = render({ id: "r1", content: "思考中", streaming: true, seq: 1 });
-  expect(live.dataset.expanded).toBe("true");
+  expect(live.dataset.expanded).toBe("false");
   expect(live.className).toContain("is-live");
+  expect(container.querySelector(".ff-message-reasoning__preview")?.textContent).toBe("思考中");
   act(() => live.click());
   expect(think().dataset.expanded).toBe("true");
 });
@@ -49,11 +50,12 @@ it("leaves the spinner to the run header instead of drawing a second one while t
   expect(container.querySelector(".ff-dot-spinner")).toBeNull();
 });
 
-it("shows thinking while it streams, folds it to its title afterwards, and lets the user reopen it", () => {
-  expect(render({ id: "r1", content: "思考中", streaming: true, seq: 1 }).dataset.expanded).toBe("true");
+it("updates the folded preview after streaming and preserves the user's expansion choice", () => {
+  expect(render({ id: "r1", content: "思考中", streaming: true, seq: 1 }).dataset.expanded).toBe("false");
   const done = render({ id: "r1", content: "思考完", streaming: false, seq: 1 });
   expect(done.dataset.expanded).toBe("false");
   expect(done.className).not.toContain("is-live");
+  expect(container.querySelector(".ff-message-reasoning__preview")?.textContent).toBe("思考完");
   act(() => done.click());
   expect(think().dataset.expanded).toBe("true");
   expect(render({ id: "r1", content: "思考完", streaming: false, seq: 1 }).dataset.expanded).toBe("true");

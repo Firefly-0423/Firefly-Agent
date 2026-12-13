@@ -7,7 +7,7 @@ import { classifySAssistantSettlement } from "../../conversation/transcript/conv
 import { frameRunInsertion, isRunInsertionEntry } from "./run-insertion-framing";
 import type { ChatMessage, ToolCall } from "../../model/providers/types";
 import type { ChatMessage as StoredChatMessage } from "../../../shared/chat-types";
-import { autoCompactTriggerTokens } from "../../../shared/context-window";
+import { autoCompactTriggerTokens, fitLocalContextReserves } from "../../../shared/context-window";
 
 /** Run evidence for context assembly: identity, status and tool execution only (AgentRunStore.evidence). */
 export interface TranscriptRunReader {
@@ -172,8 +172,9 @@ export async function buildModelContext(input: { store: ConversationTranscriptSt
   const boundary = findSafeCutPointForRetainedTokens(context.messages, input.retainTokens);
   return { messages: context.messages.slice(boundary), messageSources: context.messageSources?.slice(boundary), uncertainEffects: context.uncertainEffects, throughSeq: persisted.throughSeq };
 }
-export function resolveTranscriptRetainTokens(contextWindowTokens: number): number {
-  const budget = { reservedOutputTokens: DEFAULT_AGENT_LOOP_CONFIG.reservedOutputTokens,
-    safetyMarginTokens: DEFAULT_AGENT_LOOP_CONFIG.safetyMarginTokens, threshold: DEFAULT_AGENT_LOOP_CONFIG.compactionThreshold };
+export function resolveTranscriptRetainTokens(contextWindowTokens: number, local = false): number {
+  const {reservedOutputTokens, safetyMarginTokens} = DEFAULT_AGENT_LOOP_CONFIG;
+  const reserves = local ? fitLocalContextReserves(contextWindowTokens, reservedOutputTokens, safetyMarginTokens) : { reservedOutputTokens, safetyMarginTokens };
+  const budget = { ...reserves, threshold: DEFAULT_AGENT_LOOP_CONFIG.compactionThreshold };
   return autoCompactTriggerTokens(contextWindowTokens, budget);
 }

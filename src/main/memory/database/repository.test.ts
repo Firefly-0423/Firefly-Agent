@@ -6,12 +6,37 @@ import {DatabaseSync} from "node:sqlite";
 import {afterEach,it,expect,vi} from "vitest";
 import {openMemoryRepository} from "./repository";
 import {canonicalJson} from "../core/repository-types";
+import {RecordCodec} from "../core/record-codec";
+import {MEMORY_SCHEMA_VERSION} from "../core/schema";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 const dirs:string[]=[];const repos:any[]=[];
 afterEach(()=>{for(const repo of repos.splice(0))repo.close();for(const dir of dirs.splice(0))fs.rmSync(dir,{recursive:true,force:true})});
 function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),"memory-repo-"));dirs.push(root);return{databasePath:path.join(root,"memory.sqlite"),key:randomBytes(32)}}
 const source={table:"sources" as const,id:"source-1",revision:1,payload:{title:"合成来源 source",text:"中文 English 🌱"}};
 const batch={commandId:"command-1",scopeKey:"scope-a",records:[source]};
+it("clears encrypted legacy shadow rows idempotently when opening an old database",()=>{
+ const f=fixture(),original=openMemoryRepository(f);original.close();
+ const db=new DatabaseSync(f.databasePath),codec=new RecordCodec(f.key);
+ try{
+  db.exec("DROP TABLE history_origins; PRAGMA user_version=11");
+  for(const kind of ["control","record","attempt","stats"]){
+   const id="old-"+kind,payload={actorKey:"old-actor",enabled:true,dailyCap:50,canary:"old-private-content"};
+   db.prepare("INSERT INTO shadow_records VALUES (?,?,?,?)").run(id,"scope-a",kind,codec.seal("shadow-"+kind,"scope-a",id,payload));
+  }
+  const rows=()=>db.prepare("SELECT * FROM shadow_records ORDER BY id").all();
+  expect(rows()).toHaveLength(4);
+  const reopened=openMemoryRepository(f);repos.push(reopened);
+  expect(rows()).toEqual([]);
+  expect(reopened.writeBatch(batch)).toEqual({inserted:1});
+  expect(reopened.readRows("sources","scope-a")).toEqual([{id:"source-1",revision:1,sourceId:null,parentId:null,state:"recorded",payload:source.payload}]);
+  reopened.close();
+  const reopenedAgain=openMemoryRepository(f);repos.push(reopenedAgain);
+  expect(rows()).toEqual([]);
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(MEMORY_SCHEMA_VERSION);
+  expect(MEMORY_SCHEMA_VERSION).toBe(12);
+  expect("shadowCommand" in reopenedAgain).toBe(false);
+ }finally{db.close()}
+});
 function snapshot(root:string){return fs.readdirSync(root).sort().map(name=>{const p=path.join(root,name),s=fs.statSync(p);return{name,bytes:fs.readFileSync(p),mtime:s.mtimeMs}})}
 it("persists encrypted Chinese/English content and reopens stable records",()=>{
  const f=fixture(),repo=openMemoryRepository(f);repos.push(repo);expect(repo.writeBatch(batch)).toEqual({inserted:1});
@@ -44,6 +69,9 @@ it("rejects a future SQLite schema before changing the stored schema",()=>{
 });
 it("authenticates wrong keys before opening a database with live WAL",()=>{
  const f=fixture(),repo=openMemoryRepository(f);repos.push(repo);repo.writeBatch(batch);
+ const db=new DatabaseSync(f.databasePath),codec=new RecordCodec(f.key);
+ try{db.prepare("INSERT INTO shadow_records VALUES (?,?,?,?)").run("legacy-shadow","scope-a","record",codec.seal("shadow-record","scope-a","legacy-shadow",{text:"legacy"}))}
+ finally{db.close()}
  expect(fs.statSync(f.databasePath+"-wal").size).toBeGreaterThan(0);
  const before=snapshot(path.dirname(f.databasePath));
  expect(()=>openMemoryRepository({...f,key:randomBytes(32)})).toThrow(exactly("MEMORY_AUTH_FAILED"));

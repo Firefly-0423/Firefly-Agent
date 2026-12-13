@@ -41,7 +41,7 @@ it("retires old builtin stickers, retains custom stickers and leaves adjacent da
   writeFileSync(sentinel, "garden-sentinel");
   const replacement = embedder();
   const result = await build(replacement, BUILT_IN_STICKER_DESCRIPTIONS, custom, directory);
-  expect(result).toHaveLength(30);
+  expect(result).toHaveLength(53);
   expect(result.some(entry => entry.id === "playful")).toBe(false);
   expect(result.some(entry => entry.id === "garden-custom")).toBe(true);
   expect(replacement.embedBatch).toHaveBeenCalledTimes(1);

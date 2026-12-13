@@ -16,7 +16,7 @@ The human resumed after Claude merged PR112. The exact remote mini base is now `
 
 ## Global constraints
 
-- Base `d2a58dbae9f6392bdf0df109c23633f84e39c191` (user-merged PR109); only `E:/Codex/2026-10-17/task/firefly-memory-phase2`, local branch `codex/memory-phase2-mini-20261017`, is editable for phase2. The original task1 commit7e2569a, old54ee branch and two pre-mini draft copies remain preserved. Task1 is now444d50ee; the authorized review repairs are separate local commits before task2. PR109 CI succeeded and its publication is complete; no further push/comment/resolve to that merged PR or owner's UI/process change is allowed.
+- Base `d2a58dbae9f6392bdf0df109c23633f84e39c191` (user-merged PR109); only `<worktree>`, local branch `codex/memory-phase2-mini-20261017`, is editable for phase2. The original task1 commit7e2569a, old54ee branch and two pre-mini draft copies remain preserved. Task1 is now444d50ee; the authorized review repairs are separate local commits before task2. PR109 CI succeeded and its publication is complete; no further push/comment/resolve to that merged PR or owner's UI/process change is allowed.
 - Publication/Claude/preview/old feature trees and all remote refs are untouched. No phase2 content in the phase1 PR.
 - Private physical dependencies and per-process TEMP/TMP/profile/database/cache; fake model and usage only, no real credentials/API or user DB.
 - Default-off per-class consent; first whitelist language zh/en and style concise/detailed, positive exact durable self-statements only. Scope ambiguity refuses global writes.

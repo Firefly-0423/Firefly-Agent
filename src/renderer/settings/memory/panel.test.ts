@@ -29,20 +29,13 @@ async function mountPage(): Promise<() => Promise<void>> {
 beforeEach(() => { document.body.replaceChildren(); });
 
 describe("memory settings page", () => {
-  it("re-reads the shadow card when asked, without reloading the rest of the page", async () => {
-    vi.resetModules();
-    document.body.innerHTML = fs.readFileSync("src/renderer/settings/index.html", "utf8");
-    const panel = await import("./panel");
-    let used = 1;
-    const shadowState = vi.fn(async () => ({ ok: true as const, state: { available: true, enabled: true, dailyCap: 50, revision: 1, day: "2026-10-15", used, stopped: null, records: 0, counters: {} } }));
+  it("loads memory settings without a shadow section or invoking a stale shadow bridge", async () => {
+    const load = await mountPage(), shadowState = vi.fn();
     installApi({ getState: async () => memoryState(), getData: async () => ({ importedDocs: [] }), shadowState });
-    await panel.refreshShadowPanel();
+    await load();
+    expect(document.querySelector('[id^="memory-shadow"]')).toBeNull();
+    expect(document.querySelector('[data-i18n*="memory.shadow"]')).toBeNull();
     expect(shadowState).not.toHaveBeenCalled();
-    await panel.loadMemoryPanel();
-    expect(text("memory-shadow-usage")).toBe("1 / 50 次");
-    used = 7;
-    await panel.refreshShadowPanel();
-    expect(text("memory-shadow-usage")).toBe("7 / 50 次");
   });
 
   it("shows overview counts from the real state and hides source coverage unless the backend measured it", async () => {
@@ -78,28 +71,5 @@ describe("memory settings page", () => {
     expect(text("memory-overview-service")).toContain("读取失败");
     expect(text("memory-overview-service")).not.toMatch(/private|secret/);
     expect(text("memory-entries-body")).toContain("记忆读取失败");
-  });
-  it("renders imported documents as text and keeps a per-document delete control", async () => {
-    const load = await mountPage();
-    installApi({
-      getState: async () => memoryState(),
-      getData: async () => ({ importedDocs: [{ importId: "doc-1", fileName: "<img src=x>.txt", chunkCount: 2, lastImportedAt: 1000 }] }),
-    });
-    await load();
-    const docs = document.getElementById("memory-imported-list")!;
-    expect(docs.textContent).toContain("<img src=x>.txt");
-    expect(docs.querySelector("img")).toBeNull();
-    expect(docs.querySelector("[data-import-id=doc-1]")).not.toBeNull();
-  });
-  it("keeps imported documents usable when the memory state fails", async () => {
-    const load = await mountPage();
-    const calls: string[] = [];
-    installApi({
-      getState: async () => { calls.push("state"); throw new Error("private-token"); },
-      getData: async () => { calls.push("documents"); return { importedDocs: [{ importId: "doc-1", fileName: "a.txt", chunkCount: 1, lastImportedAt: 1000 }] }; },
-    });
-    await load();
-    expect(calls.sort()).toEqual(["documents", "state"]);
-    expect(document.getElementById("memory-imported-list")?.querySelector("[data-import-id=doc-1]")).not.toBeNull();
   });
 });

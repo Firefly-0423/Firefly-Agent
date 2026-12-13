@@ -3,6 +3,7 @@ import * as path from "path";
 import crypto from "node:crypto";
 import { Worker, isMainThread, parentPort } from "worker_threads";
 import { iterateDocumentChunks } from "./chunk";
+import { adoptModelsRootInWorker } from "./model-status";
 import { createLocalEmbeddingProvider, createOpenAIEmbeddingProvider, EMBEDDING_PROVIDER_UNAVAILABLE, type EmbeddingWorkerConfig } from "./embedding";
 import { DocumentTextError, extractDocumentText, isExtractedDocumentExt, legacyDocumentReason } from "./document-text";
 import { isBinary, isUnsupportedExt, SMALL_THRESHOLD } from "./file-ingest";
@@ -293,7 +294,7 @@ const isFlagged = (flag: Int32Array | null): boolean => flag !== null && Atomics
 function embeddingProviderFor(config: EmbeddingWorkerConfig) {
   return config.provider === "openai-compat"
     ? createOpenAIEmbeddingProvider(config.baseUrl, config.apiKey, config.model)
-    : createLocalEmbeddingProvider(config.modelKey);
+    : (adoptModelsRootInWorker(config.modelsRoot), createLocalEmbeddingProvider(config.modelKey));
 }
 
 const EMBED_BATCH_SIZE = 16;

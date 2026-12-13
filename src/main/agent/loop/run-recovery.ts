@@ -1,5 +1,6 @@
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import { tryParseToolCallArgs, toolCallFingerprint, type AgentLoopCacheState, type AgentState } from "./types";
+import { isNonWritingDesktopCall } from "./uncertain-effect-guard";
 import type { AgentRunSession } from "./run-store";
 
 export type AgentRunRecoveryEnvironment = { enabledToolIds?: string[]; model?: string; provider?: string; workspaceRoot?: string };
@@ -17,11 +18,16 @@ export function prepareAgentRunRecovery(session: AgentRunSession, environment: A
   for (const call of declared.values()) {
     const pending = restored.uncertainEffects.find((entry) => entry.toolCallId === call.id);
     const parsed = tryParseToolCallArgs(call);
+    const nonWritingDesktop = isNonWritingDesktopCall(call.name, parsed);
+    if (nonWritingDesktop && pending?.toolName === call.name && pending.id === `${session.runId}:${call.id}`) {
+      restored.uncertainEffects = restored.uncertainEffects.filter(effect => effect !== pending);
+    }
     if (pending && parsed === undefined) pending.argumentsUnavailable = true;
     if (paired.has(call.id)) continue;
     const lifecycle = recorded.get(call.id);
-    const dispatched = lifecycle?.status === "started" || lifecycle?.status === "unknown";
-    if (dispatched && lifecycle?.sideEffect !== "read_only") {
+    const dispatched = lifecycle?.status === "started" || lifecycle?.status === "unknown"
+      || (call.name === "computer_use_desktop" && lifecycle?.status === "committed");
+    if (dispatched && !nonWritingDesktop && lifecycle?.sideEffect !== "read_only") {
       const identity = toolCallFingerprint(call.name, parsed ?? {});
       if (!pending) restored.uncertainEffects.push({
         id: `${session.runId}:${call.id}`, toolCallId: call.id, fingerprint: identity,
@@ -35,6 +41,9 @@ export function prepareAgentRunRecovery(session: AgentRunSession, environment: A
     }) });
   }
   const notices: string[] = [];
+  if (session.foregroundDesktopObserved === true || typeof session.foregroundDesktopGoal === "string") notices.push(
+    "Resume the original desktop task, not a new task. First call computer_use_desktop with kind=observe and inspect its live screenshot before any action. Do not reuse old coordinates or snapshot IDs. Verify what actually changed; skip completed actions. Never retry a potentially consequential action whose effect cannot be verified; ask the user instead.",
+  );
   if (environment.provider && environment.model && (environment.provider !== session.request.provider || environment.model !== session.request.model)) {
     notices.push(`模型已变化：原为 ${session.request.provider}/${session.request.model}，当前为 ${environment.provider}/${environment.model}。`);
   }

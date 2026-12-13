@@ -22,3 +22,19 @@ export function getCustomEndpointMode(provider: string): CustomEndpointMode | nu
 export function getCustomEndpointPresentation(mode: CustomEndpointMode): CustomEndpointPresentation {
   return endpointViews[mode];
 }
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export function isLoopbackBaseUrl(baseUrl: string | undefined): boolean {
+  if (typeof baseUrl !== "string" || !baseUrl.trim()) return false;
+  try {
+    return LOOPBACK_HOSTS.has(new URL(baseUrl.trim()).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function isLocalModelEndpoint(config: { provider?: string; baseUrl?: string }): boolean {
+  if (typeof config.provider === "string" && getCustomEndpointMode(config.provider) === "local") return true;
+  return isLoopbackBaseUrl(config.baseUrl);
+}

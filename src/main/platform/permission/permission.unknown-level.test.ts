@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("electron", () => ({
-  app: { getPath: () => "E:/Codex/permission-unknown-level-synthetic" },
+  app: { getPath: () => "D:/fixtures/permission-unknown-level-synthetic" },
   BrowserWindow: { getAllWindows: () => [{ webContents: { send } }] },
   ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
 }));

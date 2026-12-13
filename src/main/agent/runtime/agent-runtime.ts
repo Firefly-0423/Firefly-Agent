@@ -17,6 +17,7 @@ import type { UserProfile } from "../../base/storage/settings-store";
 import { resolveCaptionVisionConfig } from "../../model/vision/image-router";
 import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
 import { resolveModelSettingsProfile, getDefaultModelProfile } from "../../model/config/model-settings";
+import { resolveRunContextWindow } from "../../model/config/ollama-show";
 import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext } from "./environment";
@@ -325,7 +326,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
-          explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: configuration.contextWindowTokens },
+          explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: await resolveRunContextWindow(configuration) },
         messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0,
         ...(strict ? {} : { onToolFinished: toolFinished }),
       };

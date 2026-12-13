@@ -13,6 +13,7 @@ import { prepareAgentRunRecovery } from "../loop/run-recovery";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ChatMessage, ChatResponse, ToolCall } from "../../model/providers/types";
 import type { AgentLoopInput } from "../loop/index";
+import { runAgentLoop } from "../loop/agent-loop";
 
 // Usage storage belongs to the installed desktop profile; this fixture owns only temporary stores.
 vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: () => undefined, recordToolCall: () => undefined, recordUsage: () => undefined, recordRequest: () => undefined }));
@@ -26,7 +27,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?: boolean; reasoningDeltas?: number; failAfterReasoning?: boolean; checkPermission?: AgentLoopInput["checkPermission"] } = {}) {
+function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?: boolean; reasoningDeltas?: number; failAfterReasoning?: boolean; checkPermission?: AgentLoopInput["checkPermission"]; local?: boolean; contextLimit?: number } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-child-planned-"));
   roots.push(root);
   const tasks = new TaskSessionStore(root), runs = new AgentRunStore(root), transcripts = new ConversationTranscriptStore(root);
@@ -37,6 +38,7 @@ function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?
   const calls: ToolCall[] = [0, 1, 2].map(index => ({ id: `read-${index}`, name: "synthetic_read", arguments: JSON.stringify({ index }) }));
   const plannedWrites: PersistedToolCall[][] = [];
   const committedWrites: Array<{ messages: ChatMessage[]; toolCalls: PersistedToolCall[] }> = [];
+  const memoryWindows: Array<number | undefined> = [], loopWindows: Array<number | undefined> = [];
   const executionSnapshots: NonNullable<ReturnType<AgentRunStore["get"]>>[] = [];
   const runPath = path.join(root, "firefly-runs", "sessions", `${session.childRunId}.json`);
   const rename = fs.renameSync.bind(fs);
@@ -72,7 +74,9 @@ function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?
     const sink = createTranscriptSink({ store: transcripts, conversationId: ingress.sessionId, runId: input.runId, assistantTurnId: input.assistantTurnId });
     let round = 0;
     return { sessionId: ingress.sessionId, signal: ingress.signal, transcriptSink: sink, close: async () => undefined,
-      openMemoryRun: async () => ({ bindSink: candidate => candidate, close: async () => { memoryClosed = true; }, call: async request => {
+      openMemoryRun: async input => {
+        memoryWindows.push(input.settings.contextWindowTokens);
+        return { bindSink: candidate => candidate, close: async () => { memoryClosed = true; }, call: async request => {
         for (let n = 0; round === 0 && n < (options.reasoningDeltas ?? 0); n++) request.onDelta?.({ type: "reasoning_delta", delta: `thought-${n}` });
         if (options.failAfterReasoning) throw new Error("synthetic model failure");
         const toolCalls = round++ === 0 ? calls : [];
@@ -80,18 +84,44 @@ function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?
         if (text) request.onDelta?.({ type: "text_delta", delta: text });
         return { text, toolCalls, finishReason: toolCalls.length ? "tool_calls" : "stop", raw: {},
           assistantMessage: { role: "assistant", content: text, ...(toolCalls.length ? { toolCalls } : {}) } } satisfies ChatResponse;
-      } }),
+      } }; },
     };
   } };
   const execute = () => runChildSession({ session, store: tasks, runStore: runs, prompt, description: "fixture", systemPrompt: "Synthetic worker",
-    tools: [tool], config: { totalTimeoutMs: 0, maxRounds: 3 }, lease: { nickname: "fixture", assetFileName: "fixture.png", release: () => { leaseReleased = true; } },
+    runLoop: input => { loopWindows.push(input.config?.contextWindowTokens); return runAgentLoop(input); },
+    tools: [tool], config: { totalTimeoutMs: 0, maxRounds: 3, contextWindowTokens: options.contextLimit }, lease: { nickname: "fixture", assetFileName: "fixture.png", release: () => { leaseReleased = true; } },
     parent: { parentConversationId: "fixture-parent", parentRunId: "fixture-parent-run", mode: "code", systemPrompt: "fixture",
-      vendorConfig: { provider: "fixture", model: "fixture-model", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" },
+      vendorConfig: { provider: "fixture", model: "fixture-model", baseUrl: options.local ? "http://127.0.0.1:11434/v1" : "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" },
       tools: [tool], resolvedWorkspaceRoot: root, signal: controller.signal, backgroundMemory: host, includeInteractiveTools: false,
       ...(options.checkPermission ? { checkPermission: options.checkPermission } : {}) } });
-  return { root, session, tasks, runs, transcripts, calls, plannedWrites, committedWrites, executionSnapshots, execute,
+  return { root, session, tasks, runs, transcripts, calls, plannedWrites, committedWrites, executionSnapshots, memoryWindows, loopWindows, execute,
     released: () => leaseReleased, closed: () => memoryClosed };
 }
+
+it.each([[undefined, 8192], [4096, 4096]])("uses the same effective local window for partner loop, memory and evidence (%s)", async (contextLimit, expected) => {
+  const probe = vi.fn(async () => Response.json({ models: [
+    { name: "parent-model", context_length: 32768 },
+    { name: "fixture-model", context_length: 8192 },
+  ] }));
+  vi.stubGlobal("fetch", probe);
+  const f = fixture({ local: true, contextLimit });
+  expect((await f.execute()).status).toBe("completed");
+  expect(probe).toHaveBeenCalledTimes(1);
+  expect(probe).toHaveBeenCalledWith("http://127.0.0.1:11434/api/ps", expect.objectContaining({ method: "GET" }));
+  expect(f.memoryWindows).toEqual([expected]);
+  expect(f.loopWindows).toEqual([expected]);
+  expect(f.runs.get(f.session.childRunId)?.request.contextWindowTokens).toBe(expected);
+});
+
+it("fails before opening memory or starting the partner loop when the local window is unknown", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ models: [] }));
+  const f = fixture({ local: true });
+  expect(await f.execute()).toMatchObject({ status: "failed", error: { message: expect.stringContaining("本地模型上下文容量未知") } });
+  expect(f.memoryWindows).toEqual([]);
+  expect(f.loopWindows).toEqual([]);
+  expect(f.runs.get(f.session.childRunId)).toBeNull();
+  expect(f.released()).toBe(true);
+});
 
 it("tags approval requests of a child run with its agent and run so parallel children stay distinguishable", async () => {
   const checkPermission = vi.fn(async () => true);

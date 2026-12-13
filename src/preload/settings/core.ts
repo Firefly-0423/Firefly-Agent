@@ -1,5 +1,17 @@
 import { IPC } from "../../shared/ipc-channels";
 import type { ReasoningPreference } from "../../shared/reasoning";
+import type {
+    TtsCacheClearResult,
+    TtsCacheStatsResult,
+    TtsPreviewRequest,
+    TtsSettingsSaveResult,
+    TtsPlaybackEvent,
+    TtsSettingsSnapshot,
+    TtsSettingsUpdate,
+    TtsStopRequest,
+    TtsStopResponse,
+    TtsSynthesizeResponse,
+} from "../../shared/tts-types";
 import type { UiFont } from "../../shared/ui-font";
 
 type WireTransport = "openai" | "anthropic" | "responses";
@@ -75,6 +87,9 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         getGeneral: () => {
             return ipcRenderer.invoke(IPC.SETTINGS_GET_GENERAL);
         },
+        getDesktopGrant: () => ipcRenderer.invoke(IPC.DESKTOP_CONTROL_GET),
+        selectDesktopControlMode: (mode: string) => ipcRenderer.invoke(IPC.DESKTOP_CONTROL_SELECT_MODE, mode),
+        revokeDesktopControl: () => ipcRenderer.invoke(IPC.DESKTOP_CONTROL_REVOKE),
         saveGeneral: (settings: unknown) => {
             return ipcRenderer.invoke(IPC.SETTINGS_SAVE_GENERAL, settings);
         },
@@ -101,6 +116,42 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         },
         setPetZoom: (settingValue: number) => {
             return ipcRenderer.send(IPC.SETTINGS_SET_PET_ZOOM, settingValue);
+        },
+        getTtsSettings: (): Promise<TtsSettingsSaveResult> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_GET);
+        },
+        saveTtsSettings: (update: TtsSettingsUpdate): Promise<TtsSettingsSaveResult> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_SAVE, update);
+        },
+        previewTts: (request: TtsPreviewRequest): Promise<TtsSynthesizeResponse> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_PREVIEW, request);
+        },
+        stopTtsPreview: (request?: TtsStopRequest): Promise<TtsStopResponse> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_STOP, request ?? {});
+        },
+        getTtsCacheStats: (): Promise<TtsCacheStatsResult> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_CACHE_STATS);
+        },
+        clearTtsCache: (): Promise<TtsCacheClearResult> => {
+            return ipcRenderer.invoke(IPC.SETTINGS_TTS_CACHE_CLEAR);
+        },
+        onTtsSettingsChanged: (receive: (settings: TtsSettingsSnapshot) => void) => {
+            const forwardEvent = (_ipcEvent: unknown, settings: TtsSettingsSnapshot) => {
+                return receive(settings);
+            };
+            ipcRenderer.on(IPC.SETTINGS_TTS_CHANGED, forwardEvent);
+            return () => {
+                return ipcRenderer.removeListener(IPC.SETTINGS_TTS_CHANGED, forwardEvent);
+            };
+        },
+        onTtsPlaybackEvent: (receive: (event: TtsPlaybackEvent) => void) => {
+            const forwardEvent = (_ipcEvent: unknown, event: TtsPlaybackEvent) => {
+                return receive(event);
+            };
+            ipcRenderer.on(IPC.CHAT_TTS_EVENT, forwardEvent);
+            return () => {
+                return ipcRenderer.removeListener(IPC.CHAT_TTS_EVENT, forwardEvent);
+            };
         },
     };
 }

@@ -18,6 +18,8 @@
       "plugins": "工具配置",
       "memoryHint": "管理长期记忆与画像",
       "memory": "记忆",
+      "knowledgeHint": "管理已导入的参考文档",
+      "knowledge": "知识库",
       "mcp": "MCP 服务器",
       "generalHint": "选择流萤的界面语言，切换后立即保存。",
       "general": "常规",
@@ -305,10 +307,12 @@
           "model": {
             "reasoningLevels": {
               "title": "推理强度档位",
+              "shortHint": "不勾档位即仅支持开 / 关；只显示勾选的档位。",
               "off": "可关闭",
               "hint": "一个档位都不勾，表示这个 API 只有“开 / 关”（OpenAI 写法需同时勾选“可关闭”才有效）。输入框右下角的强度滑块会只显示这里勾选的档位。",
+              "helpTitle": "说明",
               "group": "推理强度档位",
-              "desc": "默认按型号名判断。自定义地址、代理或新型号请关闭“自动”，勾选这个 API 实际支持的档位。",
+              "desc": "默认按型号自动判断；关闭后可手动勾选支持的档位。",
               "autoTitle": "自动（按型号名）",
               "autoLabel": "自动"
             },
@@ -327,7 +331,8 @@
               "done": "已从厂商获取 {{count}} 个型号，点下面的列表选择。",
               "button": "获取可用模型"
             },
-            "contextWindowHint": "按档案保存；留空按默认 1M（1000000），可填 4096–1000000。上下文用到窗口的 85% 时自动压缩。",
+            "contextWindowHint": "按档案保存。云端留空默认 1M；本地留空时尝试探测实际容量，探测不到可手填上限。",
+            "localContextWindowPlaceholder": "留空自动探测",
             "contextWindow": "上下文窗口（Token）"
           },
           "baseUrl": {
@@ -390,7 +395,11 @@
           "sendDisabled": "发送状态：不发送表情包",
           "manageButton": "管理表情包",
           "desc": "控制流萤是否在聊天框里发送表情包，以及表情包显示大小。",
-          "addButton": "＋ 添加表情包"
+          "addButton": "＋ 添加表情包",
+          "library": {
+            "title": "表情包库",
+            "desc": "查看、删除已有的表情包，或添加新的表情包。"
+          }
         },
         "saveStatus": "等待保存",
         "saveButton": "保存流萤设置",
@@ -411,56 +420,12 @@
           "bgem3Desc": "中文效果优秀，支持贴纸语义匹配和长期记忆召回。"
         }
       },
+      "knowledge": {
+        "heading": "知识库",
+        "subheading": "在聊天窗口上传的文档会被索引，流萤回答时会参考。"
+      },
       "memory": {
         "subheading": "流萤从聊天中记住的长期信息。你可以查看、编辑、遗忘，也可以确认待确认的内容。",
-        "shadow": {
-          "usageValue": "{{used}} / {{cap}} 次",
-          "usage": "今日调用",
-          "unavailable": "当前版本的记忆服务暂不支持影子抽取。",
-          "title": "影子抽取（实验）",
-          "statusRate": "今天已停止：被限流，明天自动恢复",
-          "statusQuota": "今天已停止：额度不足，明天自动恢复",
-          "statusOn": "已开启",
-          "statusOff": "已关闭",
-          "statusCap": "今天已达上限，明天自动恢复",
-          "status": "状态",
-          "saved": "已保存。",
-          "recordsValue": "{{n}} 条",
-          "records": "有效记录",
-          "privacySent": "但你每条消息的原文（以及它前面的一条回复）会再发送一次给当前使用的模型服务商，可能产生额外费用；只有明显的密钥和密码不会发送。",
-          "privacySaved": "不会保存健康、财务、证件、住址、联系方式或别人的事。",
-          "loadFailed": "读取失败，请重试。",
-          "exportDone": "已导出 {{n}} 条记录。",
-          "exportCanceled": "已取消导出。",
-          "export": "导出 JSON",
-          "error": {
-            "SHADOW_UNAVAILABLE": "当前版本的记忆服务暂不支持影子抽取。",
-            "SHADOW_REVISION_CONFLICT": "设置刚刚发生了变化，已刷新，请重新操作。",
-            "SHADOW_INPUT_INVALID": "输入无效，请检查后重试。",
-            "SHADOW_FORBIDDEN": "没有权限执行此操作。",
-            "SHADOW_FAILED": "操作未完成，请稍后重试。"
-          },
-          "enabledDone": "已开启。",
-          "enableHint": "默认关闭。开启后，每次聊天回复成功结束，会用本次对话所用的模型额外请求一次。",
-          "enable": "启用影子抽取",
-          "disabledDone": "已关闭，进行中的请求已取消。",
-          "detailValue": "未发送 {{skipped}} 次 · 出错 {{errors}} 次 · 取消 {{cancelled}} 次 · 校验丢弃 {{dropped}} 条",
-          "detail": "今日统计",
-          "desc": "让模型从聊天里挑出可能值得记住的偏好，只放进一份单独的本地记录，用来评估准确度。它们不会进入你的记忆，也不会用于回答。",
-          "confirmTitle": "确认开启？",
-          "confirmBody": "开启后，你的聊天消息会额外发送给当前模型服务商，并产生额外调用费用。随时可以关闭。",
-          "confirm": "确认开启",
-          "clearOk": "确认清空",
-          "clearDone": "已清空。",
-          "clearConfirmTitle": "确认清空？",
-          "clearBody": "会立即永久删除全部影子记录；今天的调用次数不会清零。",
-          "clear": "清空影子记录",
-          "capSave": "保存上限",
-          "capInvalid": "请输入 1 到 1000 之间的整数。",
-          "capHint": "每天最多额外请求的次数（1 到 1000）。到达上限当天不再请求；额度不足或被限流时当天也会自动停止。",
-          "cap": "每日调用上限",
-          "cancel": "取消"
-        },
         "overview": {
           "updated": "最近更新",
           "title": "记忆概览",
@@ -569,6 +534,7 @@
           "saving": "正在保存…",
           "saved": "已保存",
           "responseStyle": "自动记住回复风格（简短或详细）",
+          "batch": "每四轮整理一次（仅本地模型；保存前需确认）",
           "language": "自动记住回复语言（中文或英文）",
           "failed": "保存失败，已重新读取设置。",
           "desc": "默认关闭。开启后，只有你明确、长期表达的中英文回复语言或简短/详细回复风格可自动记住；冲突及其他候选仍需你确认。临时聊天不参与。关闭不会删除已有记忆，可在下方遗忘。",
@@ -644,8 +610,8 @@
         "wechatHint1": "通过腾讯",
         "toolPermissionOffDesc": "使用 Chat，仅聊天，不调用任何工具。",
         "toolPermissionOff": "关闭",
-        "toolPermissionAllDesc": "已准入的私聊开启后使用 Work，工具直接执行，可读写文件、运行命令；渠道无法交互审批。QQ 和官方 QQ 群聊始终禁用工具。请仅对可信身份开启。",
-        "toolPermissionAll": "全部开启",
+        "toolPermissionAllDesc": "开启后仅可统计本条已授权附件的图片和文档数量，不能读取本机文件、运行命令或请求审批。QQ 和官方 QQ 群聊始终禁用工具。",
+        "toolPermissionAll": "仅限只读",
         "toolPermission": "工具权限",
         "thirdPartyTitle": "其它渠道",
         "subheading": "把 Firefly 接到微信、飞书等聊天平台。在外部渠道里的每个用户会拥有独立的对话上下文与记忆。",
@@ -714,7 +680,10 @@
         "appTitle": "Firefly 手机 App",
         "appStatusComingSoon": "即将推出",
         "appPairButton": "开始配对",
-        "appDesc": "配对后可在手机上直接和流萤聊天、接收提醒。"
+        "appDesc": "配对后可在手机上直接和流萤聊天、接收提醒。",
+        "overviewStatus": "连接状态",
+        "wechatConnect": "登录与连接",
+        "logTitle": "消息日志"
       },
       "plugins": {
         "weather": {
@@ -875,7 +844,9 @@
     "providerUi": {
       "tagCustom": "自定义",
       "sectionModel": "模型",
+      "sectionModelDesc": "选择模型名称、上下文窗口与思考强度。",
       "sectionConnection": "连接",
+      "sectionConnectionDesc": "配置服务商凭据与接口地址。",
       "savedWithChanges": "提交的版本已保存，仍有未保存的更改",
       "routingTitle": "角色模型覆盖",
       "providerPlaceholder": "选择提供商",
@@ -942,7 +913,8 @@
       "inheritedModel": "跟随默认模型 · {{model}}",
       "inherited": "跟随默认模型",
       "independentModel": "单独指定 · {{model}}",
-      "independent": "单独指定"
+      "independent": "单独指定",
+      "group": "专业子代理"
     },
     "subagents": {
       "title": "子代理",

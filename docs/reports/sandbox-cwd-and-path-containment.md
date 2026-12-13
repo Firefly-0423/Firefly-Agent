@@ -1,6 +1,6 @@
 # Sandbox cwd, filesystem containment, and patch Move to fixes
 
-Date: 2026-10-20. Worktree: `E:\Codex\Firefly_Agent-secb`, branch `codex/sec-fix-b`, baseline `7f9ebdfb4491fd90d444bbe7ea8669326a66e9f9` (HEAD versus uncommitted changes; no target branch or merge operation).
+Date: 2026-10-20. Worktree: `<worktree>`, branch `codex/sec-fix-b`, baseline `7f9ebdfb4491fd90d444bbe7ea8669326a66e9f9` (HEAD versus uncommitted changes; no target branch or merge operation).
 
 The scoped fixes for findings 2, 3, and the patch-move portion of 7 are implemented. Existing partial production changes were reviewed and retained, with regression coverage completed in this restarted run. Type checking passes. Eight focused test files have **164 passing tests and 14 skips**, using the runner adaptation described below. Actual junction creation and real SRT enforcement remain unverified in this restricted host.
 
@@ -50,7 +50,7 @@ Project declarations: Node `>=24 <25`, Electron `43.7.0`, TypeScript `^5.6.0`, V
 
 Thirteen skips are new actual-junction cases: creation returns EPERM. One is the pre-existing non-Windows symlink-unlink evidence case. These skips do not establish real junction behavior. Non-skipping controlled realpath tests cover the security checks and positive internal-link resolution at helper and tool boundaries. Existing cancellation, approval/plan guards, shell outcomes, failure-closed handling, and legitimate document writes also passed.
 
-The initial normal invocation stopped in the archive reporter while renaming its report in the system temporary directory. With TEMP/TMP and `FIREFLY_TEST_REPORT_ROOT` directed into the ignored worktree-local `.tmp-security-review`, the runner then failed before test collection because Vite's native realpath returned EPERM on source files. The same pre-collection realpath failure was reproduced in the base worktree `E:\Codex\Firefly_Agent-names` using its existing `apply-patch-tools.test.ts`; it is not attributed to this change.
+The initial normal invocation stopped in the archive reporter while renaming its report in the system temporary directory. With TEMP/TMP and `FIREFLY_TEST_REPORT_ROOT` directed into the ignored worktree-local `.tmp-security-review`, the runner then failed before test collection because Vite's native realpath returned EPERM on source files. The same pre-collection realpath failure was reproduced in the base worktree `<base-worktree>` using its existing `apply-patch-tools.test.ts`; it is not attributed to this change.
 
 A temporary, ignored test-process preload at `.tmp-security-review/realpath-fallback.cjs` retries only native-realpath EPERM using Node's ordinary `fs.realpathSync`, which a direct probe confirmed works here. It performs actual filesystem resolution; it does not replace the product helper or modify dependencies. Successful batches used:
 
@@ -58,7 +58,7 @@ A temporary, ignored test-process preload at `.tmp-security-review/realpath-fall
 $env:TEMP = Join-Path (Get-Location) '.tmp-security-review'
 $env:TMP = $env:TEMP
 $env:FIREFLY_TEST_REPORT_ROOT = Join-Path $env:TEMP 'reports'
-$env:NODE_OPTIONS = '--require=E:\Codex\Firefly_Agent-secb\.tmp-security-review\realpath-fallback.cjs'
+$env:NODE_OPTIONS = '--require=<worktree>\.tmp-security-review\realpath-fallback.cjs'
 # Run each pair of test files from the table separately with npx vitest run.
 ```
 

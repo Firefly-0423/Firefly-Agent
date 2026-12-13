@@ -44,8 +44,8 @@ test.each([
   { message: { content: "", transientText: "Draft preview", responseStarted: false }, stages: ["assistant"] },
 ])("exposes only supported stages for $message", ({ message, stages }) => expect(assistantRenderStages(message)).toStrictEqual(stages));
 
-test("defaults reasoning open and keeps a user's fold choice without unnecessary replacement", () => {
-  expect(resolveReasoningExpanded({}, "unseen-reply")).toBe(true);
+test("defaults reasoning folded and keeps a user's choice without unnecessary replacement", () => {
+  expect(resolveReasoningExpanded({}, "unseen-reply")).toBe(false);
   const folded = updateReasoningExpanded({}, "folded-reply", false);
   expect(resolveReasoningExpanded(folded, "folded-reply")).toBe(false);
   expect(updateReasoningExpanded(folded, "folded-reply", false)).toBe(folded);
@@ -70,6 +70,8 @@ test("unmounts folded reasoning Markdown and preserves folding after a message u
   })));
   try {
     await show("Detailed reasoning");
+    expect(host.querySelector("[data-markdown]")).toBeNull();
+    await React.act(async () => (host.querySelector("[data-fold-reasoning]") as HTMLButtonElement).click());
     expect(host.textContent).toContain("Detailed reasoning");
     await React.act(async () => (host.querySelector("[data-fold-reasoning]") as HTMLButtonElement).click());
     expect(host.querySelector("[data-markdown]")).toBeNull();

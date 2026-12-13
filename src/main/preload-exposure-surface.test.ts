@@ -98,6 +98,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "sidebarLayout",
     "upsert",
   ],
+  chatTts: ["onEvent", "play", "stop"],
   choice: ["resolve"],
   codeGit: ["commit", "getStatus", "onChanged", "push", "switchBranch", "unwatch", "watch"],
   desktopAsr: ["cancel", "frame", "start", "stop"],
@@ -137,12 +138,18 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "deleteImportedDoc",
     "getData",
     "getState",
-    "shadowClear",
-    "shadowConfigure",
-    "shadowExport",
-    "shadowState",
   ],
-  modelConfig: ["get", "getConnectionSnapshot", "getModelInstallStatus", "onChanged", "onConnectionChanged"],
+  modelConfig: [
+    "cancelModelDownload",
+    "get",
+    "getConnectionSnapshot",
+    "getModelDownloadProgress",
+    "getModelInstallStatus",
+    "onChanged",
+    "onConnectionChanged",
+    "onModelDownloadProgress",
+    "startModelDownload",
+  ],
   music: ["control", "getStatus"],
   openInApp: ["listApps", "open"],
   plugins: [
@@ -185,6 +192,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "channelsSaveConfig",
     "channelsSenderResolve",
     "channelsWechatLoginStart",
+    "clearTtsCache",
     "close",
     "deleteModelProfile",
     "embeddingSetModel",
@@ -193,6 +201,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "fetchModels",
     "getAgentRouting",
     "getConfig",
+    "getDesktopGrant",
     "getGeneral",
     "getPermissionLevel",
     "getPlanState",
@@ -202,6 +211,8 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "getTimeoutSettings",
     "getToolCatalog",
     "getToolModeOverrides",
+    "getTtsCacheStats",
+    "getTtsSettings",
     "importUiFont",
     "listMcpServers",
     "listModelProfiles",
@@ -216,8 +227,12 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "onPopQuizRequest",
     "onPopQuizSettled",
     "onSwitchSection",
+    "onTtsPlaybackEvent",
+    "onTtsSettingsChanged",
     "openStickerManager",
     "pickUiFont",
+    "previewTts",
+    "rejectAndStopApproval",
     "removeMcpServer",
     "rerankerSetMode",
     "rescanSkills",
@@ -225,10 +240,13 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "resolveInputModalities",
     "resolvePermissionApproval",
     "resolvePopQuiz",
+    "revokeDesktopControl",
     "saveConfig",
     "saveGeneral",
     "saveModelProfile",
     "saveTimeoutSettings",
+    "saveTtsSettings",
+    "selectDesktopControlMode",
     "setDefaultModelProfile",
     "setMcpServerEnabled",
     "setPermissionLevel",
@@ -242,6 +260,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "skipPopQuiz",
     "stickerAdd",
     "stickerPickFile",
+    "stopTtsPreview",
     "testConnection",
     "translateSkillDescriptions",
     "updateAgentRouting",
@@ -249,6 +268,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
   sidebar: ["close", "minimize", "openSettings", "toggleAlwaysOnTop"],
   stickerManager: ["close", "getConfig", "minimize", "setEnabled"],
   toast: ["clicked", "dismissed", "getAll", "inspectApproval", "onPush", "onRemove", "reportHeight", "resolveApproval"],
+  computerUseBanner: ["getState", "onStateChanged", "requestStop"],
   tokenUsage: ["clear", "get", "history", "sessionStats"],
   user: ["getAvatar", "getProfile", "onAvatarChanged", "onProfileChanged", "saveProfile", "uploadAvatar"],
   workspaceFiles: ["list", "read", "save"],
@@ -274,9 +294,9 @@ describe("preload exposure surface", () => {
     await import("../preload/index");
   });
 
-  it("exposes the exact 30 window namespaces once each via contextBridge.exposeInMainWorld", () => {
+  it("exposes the exact 32 window namespaces once each via contextBridge.exposeInMainWorld", () => {
     const expectedNamespaces = Object.keys(EXPECTED_NAMESPACE_KEYS).sort();
-    expect(expectedNamespaces).toHaveLength(30);
+    expect(expectedNamespaces).toHaveLength(32);
     expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expectedNamespaces);
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
   });

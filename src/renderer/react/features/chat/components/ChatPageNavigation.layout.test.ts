@@ -54,14 +54,11 @@ describe("workspace navigation layout", () => {
     expect(aside.hasAttribute("inert")).toBe(true);
     expect(props.onToggleCollapsed).not.toHaveBeenCalled();
   });
-  it("keeps the activity rail usable outside the folded sidebar", () => {
+  it("keeps the sidebar action list inside the folded sidebar and inert until peeked", () => {
     render({ collapsed: true });
-    const rail = host.querySelector<HTMLElement>(".ff-activity-rail")!;
     const aside = host.querySelector<HTMLElement>(".ff-page-sidebar")!;
     expect(aside.hasAttribute("inert")).toBe(true);
-    expect(aside.contains(rail)).toBe(false);
-    act(() => rail.querySelector<HTMLButtonElement>('[data-rail-item="skill"]')!.click());
-    expect(props.onTogglePanel).toHaveBeenCalledExactlyOnceWith("skill");
+    expect(aside.querySelector('[data-rail-item="skill"]')).not.toBeNull();
   });
 
   it("keeps the floating sidebar open while crossing its owned hover corridor", () => {
@@ -256,7 +253,7 @@ describe("workspace navigation layout", () => {
   });
   it("marks only the generated portrait as the white U placeholder", () => {
     render();
-    const avatar = host.querySelector(".ff-activity-rail__user .ff-user-avatar-circle")!;
+    const avatar = host.querySelector(".ff-sidebar-user .ff-user-avatar-circle")!;
     expect(avatar.classList.contains("is-placeholder")).toBe(true);
     expect(avatar.textContent).toBe("U");
   });
@@ -266,25 +263,30 @@ describe("workspace navigation layout", () => {
       getProfile: async () => ({ nickname: "Synthetic nickname" }), onProfileChanged: () => () => {},
     } });
     await act(async () => render());
-    expect(host.querySelector(".ff-activity-rail__user .is-placeholder")?.textContent).toBe("U");
+    expect(host.querySelector(".ff-sidebar-user .is-placeholder")?.textContent).toBe("U");
     expect(button(t("ui.userMenu")).getAttribute("aria-description")).toBe("Synthetic nickname");
   });
-  it("keeps mounted history inert while collapsed and reaches settings from the rail avatar", () => {
+  it("keeps mounted history inert while collapsed and reaches settings from the user row when expanded", () => {
     render({ collapsed: true });
     const aside = host.querySelector<HTMLElement>(".ff-page-sidebar")!;
     expect(aside.hasAttribute("inert")).toBe(true);
     expect(host.textContent).toContain("legacy-session-fixture");
     expect(host.querySelector(".ff-page-titlebar")?.hasAttribute("inert")).toBe(false);
     expect(button(t("ui.toggleSidebar")).getAttribute("aria-expanded")).toBe("false");
+    render({ collapsed: false });
     act(() => button(t("ui.userMenu")).click());
     expect(props.onOpenSettings).toHaveBeenCalledOnce();
   });
-  it("keeps the Firefly portrait visible outside the collapsed context", () => {
-    render({ collapsed: true });
-    const portrait = host.querySelector<HTMLImageElement>(".ff-page-titlebar img.ff-page-role-avatar")!;
-    expect(portrait).toBeTruthy();
-    expect(portrait.src).toMatch(/\/avatars\/firefly-avatar\.png$/);
-    expect(host.querySelector(".ff-page-sidebar")?.contains(portrait)).toBe(false);
+  it.each([true, false])("shows Firefly's portrait with the model connection dot as the last item of the sidebar strip (collapsed: %s)", (collapsed) => {
+    render({ collapsed });
+    const role = host.querySelector<HTMLElement>(".ff-page-toggle .ff-page-role")!;
+    expect(role).toBeTruthy();
+    expect(host.querySelector(".ff-page-toggle")!.lastElementChild).toBe(role);
+    expect(role.previousElementSibling?.classList.contains("ff-page-toggle__mode")).toBe(true);
+    expect(role.querySelector("img.ff-page-role-avatar")?.getAttribute("alt")).toBe("Firefly");
+    expect(role.querySelector(".ff-model-connection")).toBeTruthy();
+    expect(host.querySelector(".ff-page-windows .ff-model-connection")).toBeNull();
+    expect(host.querySelectorAll(".ff-page-titlebar .ff-model-connection")).toHaveLength(1);
   });
   it("refreshes the local portrait and nickname through the existing profile events", async () => {
     let changedAvatar: (() => void) | undefined;
@@ -309,26 +311,22 @@ describe("workspace navigation layout", () => {
     expect(changedAvatar).toBeUndefined();
     expect(changedProfile).toBeUndefined();
   });
-  it("puts the mode menu at the top of the sidebar and keeps it usable while plugins are open", async () => {
+  it("puts the segmented mode switch in the top row aligned with the sidebar and keeps it usable while plugins are open", async () => {
     render({ activePanel: "plugin" });
-    expect(host.querySelector(".ff-page-titlebar .ff-mode-menu__trigger")).toBeNull();
-    expect(host.querySelector(".ff-page-titlebar [role=\"tablist\"]")).toBeNull();
-    const trigger = host.querySelector<HTMLButtonElement>(".ff-page-sidebar .ff-page-mode .ff-mode-menu__trigger")!;
-    expect(trigger.textContent).toBe("Chat");
-    await act(async () => trigger.click());
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-    expect(options.map(option => option.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
-    await act(async () => options[2].click());
+    const switchGroup = host.querySelector<HTMLDivElement>(".ff-page-titlebar .ff-mode-switch")!;
+    expect(switchGroup).toBeTruthy();
+    expect(switchGroup.classList.contains("is-sidebar")).toBe(true);
+    const radios = [...switchGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(radios.map(option => option.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
+    await act(async () => radios[2].click());
     expect(props.onModeChange).toHaveBeenCalledExactlyOnceWith("code");
     expect(props.onTogglePanel).not.toHaveBeenCalled();
   });
-  it("keeps a mode switch in the title bar while the sidebar is folded", () => {
+  it("keeps the compact mode switch in the title bar while the sidebar is folded", () => {
     render({ collapsed: true, mode: "work" });
-    const trigger = host.querySelector<HTMLButtonElement>(".ff-page-titlebar .ff-mode-menu__trigger")!;
-    expect(trigger.textContent).toBe("Work");
-    expect(trigger.classList.contains("is-compact")).toBe(true);
-    expect(host.querySelector(".ff-page-sidebar .ff-mode-menu__trigger")).toBeNull();
+    const switchGroup = host.querySelector<HTMLDivElement>(".ff-page-titlebar .ff-mode-switch")!;
+    expect(switchGroup.classList.contains("is-compact")).toBe(true);
+    expect(switchGroup.querySelector('[data-mode="work"]')?.getAttribute("aria-checked")).toBe("true");
   });
   it("opens the session switcher from the search row and selects by keyboard", async () => {
     const sessions = [
@@ -355,14 +353,14 @@ describe("workspace navigation layout", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(document.querySelector(".ff-sidebar-search")).toBeTruthy();
   });
-  it("marks the open panel on the rail and goes back to conversations from home", () => {
+  it("marks the open panel in the action list and toggles back to conversations on click", () => {
     render({ activePanel: "plugin" });
     const plugin = host.querySelector<HTMLButtonElement>('[data-rail-item="plugin"]')!;
     expect(plugin.getAttribute("aria-current")).toBe("page");
-    act(() => host.querySelector<HTMLButtonElement>('[data-rail-item="home"]')!.click());
+    act(() => plugin.click());
     expect(props.onTogglePanel).toHaveBeenCalledExactlyOnceWith("plugin");
   });
-  it("opens a panel through ··· on the rail and returns keyboard focus on Escape", async () => {
+  it("opens a panel through ··· in the action list and returns keyboard focus on Escape", async () => {
     render();
     const more = button(t("ui.more"));
     await act(async () => more.click());
@@ -370,7 +368,7 @@ describe("workspace navigation layout", () => {
     act(() => tool.click());
     expect(props.onTogglePanel).toHaveBeenCalledWith("tool");
     await act(async () => more.click());
-    act(() => document.querySelector(".ff-activity-rail__menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    act(() => document.querySelector(".ff-sidebar-nav__menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(document.activeElement).toBe(more);
   });
 });

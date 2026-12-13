@@ -35,7 +35,7 @@ Not changed:
 
 - Reply body text keeps `--ff-chat-font-size`, the user's own setting (default 14px). The reply's markdown headings are fixed sizes and move onto the scale (an h2 goes from 20px to 22px).
 - Display numbers that are artwork rather than text, such as the 50px and 60px weather temperatures.
-- Sizes set in TS: one `fontSize` (`code-highlight-theme.ts`, 13px), already on the scale. The code-rain canvas keeps its own font: it is artwork.
+- Sizes set in TS: one `fontSize` (`code-highlight-theme.ts`, 13px), already on the scale.
 - The splash screen (`public/splash.html`) is a standalone page without the tokens and keeps its own sizes.
 
 The smallest text becomes 12px. Text that was 10–11.5px grows by 0.5–2px. Rows with fixed heights (tick rows, badges, chips) are checked one by one so nothing clips.

@@ -19,6 +19,8 @@ export const ZIP_EXTRACTION_LIMITS = {
 export interface ZipExtractionOptions {
   dir: string;
   onEntry?: (entry: Entry) => void;
+  // Filtering happens only after all archive member safety checks.
+  filter?: (entry: Entry) => boolean;
   limits?: Partial<{ [Key in keyof typeof ZIP_EXTRACTION_LIMITS]: number }>;
 }
 
@@ -141,7 +143,7 @@ export async function extractZip(archive: string, options: ZipExtractionOptions)
         && (entry.compressedSize === 0 || entry.uncompressedSize / entry.compressedSize > limits.compressionRatio)) {
         throw new Error("ZIP_COMPRESSION_RATIO_LIMIT");
       }
-      if (!member.relative.startsWith("__MACOSX/")) members.push({ entry, ...member });
+      if (!member.relative.startsWith("__MACOSX/") && (options.filter?.(entry) ?? true)) members.push({ entry, ...member });
     }
     staging = await mkdtemp(path.join(parent, ".firefly-unzip-"));
     for (const member of members) {

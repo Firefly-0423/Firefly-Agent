@@ -26,7 +26,7 @@
 | 未修改的存储边界检查 | PASS：88 处访问、46 文件 |
 | 缓存 Remotion 固定字节复验 | 58 文件、561339 字节、摘要不变；继续 DEPENDENCY_BLOCKED + REVIEW_REQUIRED |
 
-全量测试在干净的 `2d2d35b` 开始和结束，未处理异常 0。机器可读摘要和逐项跳过原因见 [verification JSON](external-skills-followup-verification.json)。详细日志、原始 archive、提交映射和 preflight 在本任务 `audit/followup/`。跳过只来自已有平台守卫或 Windows 文件符号链接权限，未修改测试或阈值。
+全量测试在干净的 `2d2d35b` 开始和结束，未处理异常 0。机器可读摘要和逐项跳过原因记录在原始 verification JSON 中（不保留在仓库内）。详细日志、原始 archive、提交映射和 preflight 在本任务 `audit/followup/`。跳过只来自已有平台守卫或 Windows 文件符号链接权限，未修改测试或阈值。
 
 沿用独立依赖、测试用户和临时目录，显式设置空 Electron runtime override，未新增下载或安装。切分支移除了 sparse checkout 中原先恢复的 README 目标文件；在本次全量运行前，从同一个已跟踪 Git blob 恢复并检查。没有将缺文件当作产品故障或放宽断言。类型检查曾发现新诊断数组字面量拓宽，已用 `as const` 修复，后续检查通过。
 

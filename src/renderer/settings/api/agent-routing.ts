@@ -25,9 +25,16 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
     status.setAttribute("aria-live", "polite");
     status.textContent = savedId ? t("settings.agentRouting.saved") : "";
     root.append(status);
+    // 与常规页同一套结构：分组标题 + 一张卡，每个角色一行（左：头像、名字、简介、状态；右：模型下拉）。
+    const heading = document.createElement("h2");
+    heading.className = "settings-group-title";
+    heading.textContent = t("settings.agentRouting.group");
+    const list = document.createElement("div");
+    list.className = "settings-list";
+    root.append(heading, list);
     for (const agent of view.agents) {
       const label = document.createElement("label");
-      label.className = "agent-routing-row";
+      label.className = "setting-row agent-routing-row";
       const avatar = document.createElement("span");
       avatar.className = "agent-routing-avatar";
       avatar.setAttribute("aria-hidden", "true");
@@ -45,7 +52,7 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
         avatar.dataset.placeholder = "true";
         avatar.textContent = agent.nickname.charAt(0);
       }
-      const identity = document.createElement("span");
+      const identity = document.createElement("div");
       identity.className = "agent-routing-identity";
       const title = document.createElement("strong");
       title.textContent = `${agent.nickname} · ${agent.role}`;
@@ -125,8 +132,11 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
           root.setAttribute("aria-busy", "false");
         }
       });
-      label.append(avatar, identity, select, source);
-      root.append(label);
+      const who = document.createElement("div");
+      who.className = "agent-routing-who";
+      who.append(avatar, identity);
+      label.append(who, select, source);
+      list.append(label);
       if (restoreFocus && agent.id === savedId && !root.closest('[hidden], .is-hidden, [inert]')) select.focus();
     }
   };

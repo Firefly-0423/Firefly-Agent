@@ -45,13 +45,20 @@ export function uiColorTokens(input: unknown, scheme: UiColorScheme = "light"): 
   const set = (keys: string[], value: string) => { for (const key of keys) out[key] = value; };
   set(["--ff-accent", "--ff-pill-border", "--rb-pink-400", "--rb-pink-500", "--rb-pink-600", "--rb-toggle-on", "--rb-slider-fill", "--rb-feedback-info", "--rb-weather-accent", "--ff-glow", "--ff-glow-soft"], accent);
   out["--ff-glow-rgb"] = rgb(accent).join(", ");
-  set(["--ff-bg-workspace", "--ff-surface", "--rb-bg-0", "--rb-bg-3", "--rb-bg-elevated", "--rb-card-bg", "--rb-input-bg", "--rb-feedback-surface"], bg);
-  set(["--ff-bg-page", "--ff-pill-bg", "--rb-bg-1", "--rb-pink-50"], surface);
+  set(["--ff-bg-workspace", "--ff-layer-main", "--ff-layer-raised", "--ff-layer-float", "--ff-surface", "--rb-bg-0", "--rb-bg-3", "--rb-bg-elevated", "--rb-card-bg", "--rb-input-bg", "--rb-feedback-surface"], bg);
+  set(["--ff-bg-page", "--ff-layer-frame", "--ff-pill-bg", "--rb-bg-1", "--rb-pink-50"], surface);
+  set(["--ff-layer-side"], mix(bg, fg, 0.02));
   set(["--ff-bg-hover", "--ff-bg-active", "--rb-bg-2", "--rb-pink-100", "--rb-hover-light", "--rb-active-light", "--rb-feedback-details-bg"], hover);
   set(["--ff-text", "--ff-text-primary", "--ff-pill-status", "--rb-text-strong", "--rb-text-default", "--rb-input-text", "--rb-feedback-fg"], fg);
   set(["--ff-text-muted", "--rb-text-muted", "--rb-text-faint", "--rb-input-placeholder", "--rb-feedback-muted"], muted);
-  set(["--ff-border", "--rb-border-faint", "--rb-border-soft", "--rb-border-strong", "--rb-input-border", "--rb-feedback-border", "--rb-divider-light", "--rb-slider-track", "--rb-toggle-off"], border);
-  set(["--rb-text-on-pink"], lightness(accent) > 0.179 ? "#000000" : "#ffffff");
+  set(["--ff-border", "--ff-layer-line", "--rb-border-faint", "--rb-border-soft", "--rb-border-strong", "--rb-input-border", "--rb-feedback-border", "--rb-divider-light", "--rb-slider-track", "--rb-toggle-off"], border);
+  const onAccent = lightness(accent) > 0.179 ? "#000000" : "#ffffff";
+  set(["--ff-action", "--ff-primary-bg"], accent);
+  set(["--rb-text-on-pink", "--ff-on-accent", "--ff-action-fg"], onAccent);
+  // Pressed states move away from the text colour, so the icon on the button keeps (and gains) contrast.
+  const away = onAccent === "#ffffff" ? "#000000" : "#ffffff";
+  set(["--ff-action-hover", "--ff-primary-bg-hover"], mix(accent, away, 0.12));
+  set(["--ff-action-active", "--ff-primary-bg-active"], mix(accent, away, 0.22));
   set(["--rb-pink-200", "--rb-pink-300", "--rb-pink-glow"], mix(accent, bg, 0.4));
   set(["--rb-pink-700"], mix(accent, fg, 0.25));
   const rgba = `rgba(${rgb(accent).join(", ")}, 0.16)`;

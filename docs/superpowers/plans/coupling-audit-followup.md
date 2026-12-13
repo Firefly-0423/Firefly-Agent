@@ -122,7 +122,7 @@
 **现状：**
 - `--firefly-memory-online-once`、`--firefly-memory-openrouter-once` 两个启动参数会在 `src/main/index.ts` 里把启动分流到 `features/diagnostics/memory-online-once`、`memory-openrouter-once`。
 - `--firefly-memory-online-once` 还会在正常启动路径 `app/default-dependencies.ts` 里创建 `createMainProbeEntry`。
-- 两套诊断是 2026-10 一美元预算实验留下的，写死了 `E:\Codex\2026-10-01\task\...` 目录（`runner.ts` 的 `ADMISSION_ROOT`、`diagnostic-main.ts` 的 `BASE`），这些目录在本机已经不存在。
+- 两套诊断是 2026-10 一美元预算实验留下的，写死了历史实验目录（`runner.ts` 的 `ADMISSION_ROOT`、`diagnostic-main.ts` 的 `BASE`），这些目录在本机已经不存在。
 - 安装版带上这两个参数时也会进入诊断模式。
 
 **设计：**

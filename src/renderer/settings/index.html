@@ -1,12 +1,13 @@
 <!doctype html>
 <html
   lang="zh-CN"
-  data-ui-theme="pearl-white">
+  data-ui-theme-pending>
 <head>
   <meta
       charset="UTF-8" />
   <meta
       content="width=device-width, initial-scale=1.0" name="viewport" />
+  <script>(function(){var r=document.documentElement;try{var t=localStorage.getItem("firefly.uiTheme");if(t==="firefly-dark"||t==="pearl-white"){r.dataset.uiTheme=t;delete r.dataset.uiThemePending;return;}}catch(e){}setTimeout(function(){if("uiThemePending"in r.dataset){if(!r.dataset.uiTheme)r.dataset.uiTheme="pearl-white";delete r.dataset.uiThemePending;}},250);})();</script>
   <title
       data-i18n="app.title">流萤 · 设置</title>
   <link
@@ -22,12 +23,14 @@
   <link
       href="../ui/glow.css" rel="stylesheet" />
   <link
+      href="../ui/controls.css" rel="stylesheet" />
+  <link
       href="./settings-layout.css" rel="stylesheet" />
   <link
       href="./settings-system.css" rel="stylesheet" />
   <link
       href="./settings-api.css" rel="stylesheet" />
-    <link
+  <link
       href="./settings-controls.css" rel="stylesheet" />
 </head>
 <body>
@@ -186,6 +189,17 @@
         <button
             class="nav-item"
             type="button"
+            aria-controls="knowledge-panel"
+            data-section="knowledge"><span
+              aria-hidden="true"><svg
+                class="nav-item__icon"
+                fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
+                stroke-width="1.7" viewBox="0 0 24 24" width="18"><path
+                  d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg></span><span
+              data-i18n="settings.nav.knowledge">知识库</span></button>
+        <button
+            class="nav-item"
+            type="button"
             aria-controls="plugins-panel"
             data-section="plugins"><span
               aria-hidden="true"><svg
@@ -234,6 +248,12 @@
                   height="11" rx="3" width="6" x="9" y="3" /><path
                   d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg></span><span
               data-i18n="settings.desktopAsr.title">ASR 设置</span></button>
+        <button
+            class="nav-item"
+            type="button"
+            aria-controls="tts-settings-form"
+            data-section="tts"><span
+              aria-hidden="true">🔊</span><span>语音合成</span></button>
         <div
             class="settings-nav__group"
             data-i18n="settings.layout.about">数据与说明</div>
@@ -379,6 +399,185 @@
         </form>
 
         <form
+            id="tts-settings-form" class="settings-panel is-hidden"
+            autocomplete="off"
+            data-panel="tts">
+          <div class="panel-heading"><div><h1>语音合成 (TTS)</h1><p>配置桌面聊天朗读与试听音色。总开关默认关闭，试听可在总开关关闭时使用。</p></div></div>
+
+          <h2 class="settings-group-title">朗读</h2>
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong>聊天语音朗读（总开关）</strong>
+                <span>开启后可在对应聊天模式下朗读回复；关闭时仍可试听音色。</span>
+              </div>
+              <span class="switch"><input id="tts-enabled" name="ttsEnabled" type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
+            </label>
+            <div class="setting-row">
+              <div>
+                <strong>Chat 模式</strong>
+                <span>日常对话中收到回复后的朗读方式。</span>
+              </div>
+              <select id="tts-mode-chat" name="ttsModeChat">
+                <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
+                <option value="off">关闭</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Work 模式</strong>
+                <span>任务执行模式下收到回复后的朗读方式；开启自动朗读前请注意正式回答将发送至所选引擎。</span>
+              </div>
+              <select id="tts-mode-work" name="ttsModeWork">
+                <option value="off">关闭</option>
+                <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Code 模式</strong>
+                <span>代码编写模式下收到回复后的朗读方式；开启自动朗读前请注意正式回答将发送至所选引擎。</span>
+              </div>
+              <select id="tts-mode-code" name="ttsModeCode">
+                <option value="off">关闭</option>
+                <option value="manual">手动点播</option>
+                <option value="auto">自动朗读</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>自动朗读切分</strong>
+                <span>选择自动朗读时的分段粒度；切分方式与引擎流式能力相互独立。</span>
+              </div>
+              <select id="tts-granularity" name="ttsGranularity">
+                <option value="sentence">按句</option>
+                <option value="paragraph">按段</option>
+                <option value="whole">整条</option>
+              </select>
+            </div>
+          </div>
+
+          <h2 class="settings-group-title">合成引擎</h2>
+          <div class="settings-list">
+            <div class="setting-row">
+              <div>
+                <strong>合成引擎</strong>
+                <span>选择用于语音合成和试听的服务商。</span>
+              </div>
+              <select id="tts-engine" name="ttsEngine">
+                <option value="mossland">Mossland</option>
+                <option value="minimax">MiniMax</option>
+              </select>
+            </div>
+            <fieldset class="tts-engine-fields" data-tts-engine="mossland">
+              <div class="setting-row">
+                <div>
+                  <strong>API Key</strong>
+                  <span>用于调用 Mossland 语音合成接口，保存后仅显示脱敏前缀。</span>
+                </div>
+                <div class="tts-key-control">
+                  <input id="tts-mossland-key" autocomplete="off" name="ttsMosslandKey" type="password" />
+                  <button class="secondary-button" id="tts-clear-key-btn" type="button">清除 Key</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音色 ID</strong>
+                  <span>指定 Mossland 合成使用的音色标识。</span>
+                </div>
+                <input id="tts-mossland-voice-id" autocomplete="off" name="ttsMosslandVoiceId" type="text" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>模型</strong>
+                  <span>Mossland 语音合成模型名称。</span>
+                </div>
+                <input id="tts-mossland-model" autocomplete="off" name="ttsMosslandModel" type="text" value="moss-tts-1.5-flash" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音频格式</strong>
+                  <span>生成与试听音频的编码格式。</span>
+                </div>
+                <select id="tts-mossland-format" name="ttsMosslandFormat">
+                  <option value="mp3">MP3</option>
+                  <option value="wav">WAV</option>
+                </select>
+              </div>
+            </fieldset>
+            <fieldset class="tts-engine-fields" hidden data-tts-engine="minimax">
+              <div class="setting-row">
+                <div>
+                  <strong>接入区域</strong>
+                  <span>选择 MiniMax 账号所属的服务区域。</span>
+                </div>
+                <select id="tts-minimax-region" name="ttsMinimaxRegion">
+                  <option value="cn">中国大陆（minimaxi.com）</option>
+                  <option value="global">国际（minimax.io）</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>API Key</strong>
+                  <span>用于调用 MiniMax 语音合成接口，保存后仅显示脱敏前缀。</span>
+                </div>
+                <div class="tts-key-control">
+                  <input id="tts-minimax-key" autocomplete="off" name="ttsMinimaxKey" type="password" />
+                  <button class="secondary-button" id="tts-minimax-clear-key-btn" type="button">清除 Key</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音色 ID</strong>
+                  <span>指定 MiniMax 合成使用的音色标识。</span>
+                </div>
+                <input id="tts-minimax-voice-id" autocomplete="off" name="ttsMinimaxVoiceId" type="text" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>模型</strong>
+                  <span>选择 MiniMax 语音合成模型版本。</span>
+                </div>
+                <select id="tts-minimax-model" name="ttsMinimaxModel">
+                  <option value="speech-2.8-turbo">speech-2.8-turbo</option>
+                  <option value="speech-2.8-hd">speech-2.8-hd</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>音频格式</strong>
+                  <span>生成与试听音频的编码格式。</span>
+                </div>
+                <select id="tts-minimax-format" name="ttsMinimaxFormat">
+                  <option value="mp3">MP3</option>
+                </select>
+              </div>
+            </fieldset>
+          </div>
+
+          <h2 class="settings-group-title">缓存</h2>
+          <div class="settings-list">
+            <div class="setting-row">
+              <div>
+                <strong>语音缓存</strong>
+                <span id="tts-cache-size"></span>
+              </div>
+              <button class="secondary-button" id="tts-clear-cache-btn" type="button">清除语音缓存</button>
+            </div>
+          </div>
+
+          <div class="form-actions tts-form-actions">
+            <p class="save-status" role="status" aria-live="polite"></p>
+            <div class="tts-form-actions__buttons">
+              <button class="secondary-button" id="tts-preview-btn" type="button">试听</button>
+              <button class="primary-button" disabled type="submit">保存 TTS 设置</button>
+            </div>
+          </div>
+        </form>
+
+        <form
             id="api-form" class="settings-panel is-hidden"
             data-panel="api">
           <div class="panel-heading">
@@ -429,7 +628,7 @@
                 id="model-profile-list" class="profile-list"
                 aria-labelledby="model-profile-list-title"></div>
           <button
-                id="add-profile-btn" class="provider-add"
+                id="add-profile-btn" class="provider-add ff-btn ff-btn--secondary"
                 type="button"><span
                   data-i18n="settings.providerUi.addTitle">添加模型提供商</span></button>
           <div
@@ -501,6 +700,22 @@
                           data-custom-endpoint-mode="local"><span
                             data-i18n="panel.api.customEndpoint.mode.local">本地服务</span></button>
               </div>
+              <div
+                        id="local-llm-presets"
+                        class="custom-endpoint-mode" role="group"
+                        aria-label="本地服务快捷预设"
+                        hidden>
+                <button
+                          class="custom-endpoint-mode__btn"
+                          type="button"
+                          aria-pressed="false"
+                          data-local-preset="ollama">Ollama</button>
+                <button
+                          class="custom-endpoint-mode__btn"
+                          type="button"
+                          aria-pressed="false"
+                          data-local-preset="lmstudio">LM Studio</button>
+              </div>
               <button
                         id="custom-endpoint-guide-btn" class="custom-endpoint-guide-btn"
                         type="button">
@@ -528,9 +743,13 @@
           <section
                     class="provider-section"
                     aria-labelledby="provider-section-connection">
-            <h3
-                      id="provider-section-connection" class="provider-section__title"><span
-                        data-i18n="settings.providerUi.sectionConnection">连接</span></h3>
+            <div class="provider-section__head">
+              <h3
+                        id="provider-section-connection" class="provider-section__title"><span
+                          data-i18n="settings.providerUi.sectionConnection">连接</span></h3>
+              <p class="provider-section__desc"><span
+                        data-i18n="settings.providerUi.sectionConnectionDesc">配置服务商凭据与接口地址。</span></p>
+            </div>
           <div
                       id="provider-primary-fields" class="form-grid">
             <label
@@ -540,7 +759,7 @@
                             data-i18n="panel.api.field.nickname.label">昵称</span></span>
               <div class="nickname-row">
                 <input
-                            id="display-name"
+                            id="display-name" class="ff-input ff-input--lg"
                             autocomplete="off" placeholder="给模型起个名字" type="text"
                             data-i18n-placeholder="panel.api.field.nickname.placeholder" />
                 <a
@@ -558,7 +777,7 @@
                           id="api-key-label"><span
                             data-i18n="panel.api.field.apiKey.label">API Key</span></span>
               <input
-                          id="api-key"
+                          id="api-key" class="ff-input ff-input--lg"
                           autocomplete="off" placeholder="sk-..." type="password"
                           aria-describedby="api-key-hint"
                           data-i18n-placeholder="panel.api.field.apiKey.placeholder" />
@@ -574,7 +793,7 @@
                             data-i18n="panel.api.field.baseUrl.label">Base URL</span></span>
               <div class="base-url-row">
                 <input
-                            id="base-url"
+                            id="base-url" class="ff-input ff-input--lg"
                             autocomplete="off" placeholder="https://api.deepseek.com" type="url"
                             aria-describedby="endpoint-preview"
                             data-i18n-placeholder="panel.api.field.baseUrl.placeholder" />
@@ -657,35 +876,39 @@
           <section
                     class="provider-section"
                     aria-labelledby="provider-section-model">
-            <h3
-                      id="provider-section-model" class="provider-section__title"><span
-                        data-i18n="settings.providerUi.sectionModel">模型</span></h3>
+            <div class="provider-section__head">
+              <h3
+                        id="provider-section-model" class="provider-section__title"><span
+                          data-i18n="settings.providerUi.sectionModel">模型</span></h3>
+              <p class="provider-section__desc"><span
+                        data-i18n="settings.providerUi.sectionModelDesc">选择模型名称、上下文窗口与思考强度。</span></p>
+            </div>
           <div
                       id="provider-model-fields" class="form-grid">
-            <label class="field field--full">
-              <span><span
-                            data-i18n="panel.api.field.model.label">模型名</span></span>
-              <input
-                          id="model-input"
-                          autocomplete="off" list="model-input-suggestions" placeholder="选厂商后自动填入，可手填覆盖"
-                          type="text"
-                          data-i18n-placeholder="panel.api.field.model.placeholder" />
-              <datalist
-                          id="model-input-suggestions"></datalist>
-              <span class="model-fetch-row">
+            <div class="field field--full">
+              <label for="model-input"><span
+                            data-i18n="panel.api.field.model.label">模型名</span></label>
+              <div class="model-input-row">
+                <input
+                            id="model-input" class="ff-input ff-input--lg"
+                            autocomplete="off" list="model-input-suggestions" placeholder="选厂商后自动填入，可手填覆盖"
+                            type="text"
+                            data-i18n-placeholder="panel.api.field.model.placeholder" />
                 <button
-                            id="fetch-models-btn" class="save-btn save-btn--ghost model-fetch-btn"
+                            id="fetch-models-btn" class="ff-btn ff-btn--secondary model-fetch-btn"
                             type="button"><span
                               data-i18n="panel.api.field.model.fetch.button">获取可用模型</span></button>
-                <span
-                            id="fetch-models-status" class="form-hint" role="status"
-                            aria-live="polite"></span>
-              </span>
+              </div>
+              <datalist
+                          id="model-input-suggestions"></datalist>
+              <span
+                          id="fetch-models-status" class="form-hint" role="status"
+                          aria-live="polite"></span>
               <span
                           id="fetch-models-picker" class="model-picker"
                           hidden>
                 <input
-                            id="fetch-models-search" class="model-picker__search"
+                            id="fetch-models-search" class="model-picker__search ff-input ff-input--sm"
                             autocomplete="off" placeholder="搜索型号" type="search"
                             aria-label="搜索型号"
                             data-i18n-aria-label="panel.api.field.model.fetch.search"
@@ -697,18 +920,18 @@
                             hidden
                             data-i18n="panel.api.field.model.fetch.noMatch">没有匹配的型号</span>
               </span>
-            </label>
+            </div>
 
             <label class="field field--full">
               <span><span
                             data-i18n="panel.api.field.model.contextWindow">上下文窗口（Token）</span></span>
               <input
-                          id="context-window-input"
+                          id="context-window-input" class="ff-input ff-input--lg"
                           autocomplete="off" max="1000000" min="4096" placeholder="1000000" step="1"
                           type="number"
                           data-i18n-placeholder="panel.api.field.model.contextWindowPlaceholder" />
               <span class="form-hint"><span
-                            data-i18n="panel.api.field.model.contextWindowHint">按档案保存；留空按默认 1M（1000000），可填 4096–1000000。上下文用到窗口的 85% 时自动压缩。</span></span>
+                            data-i18n="panel.api.field.model.contextWindowHint">按档案保存。云端留空默认 1M；本地留空时尝试探测实际容量。</span></span>
             </label>
 
             <div class="field field--full reasoning-levels-field">
@@ -717,7 +940,7 @@
                   <strong><span
                                 data-i18n="panel.api.field.model.reasoningLevels.title">推理强度档位</span></strong>
                   <span><span
-                                data-i18n="panel.api.field.model.reasoningLevels.desc">默认按型号名判断。自定义地址、代理或新型号请关闭"自动"，勾选这个 API 实际支持的档位。</span></span>
+                                data-i18n="panel.api.field.model.reasoningLevels.desc">默认按型号自动判断；关闭后可手动勾选支持的档位。</span></span>
                 </div>
                 <span class="switch-with-label"><span
                               class="switch-with-label__text"
@@ -726,32 +949,40 @@
                                 checked title="自动" type="checkbox"
                                 data-i18n-title="panel.api.field.model.reasoningLevels.autoTitle" /><span class="switch__track"><span class="switch__thumb"></span></span></span></span>
               </label>
-              <div
-                          id="reasoning-levels-options" class="reasoning-levels" role="group"
-                          aria-label="推理强度档位"
-                          data-i18n-aria-label="panel.api.field.model.reasoningLevels.group">
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="low" /><span>low</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="medium" /><span>medium</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="high" /><span>high</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="xhigh" /><span>xhigh</span></label>
-                <label class="reasoning-levels__chip"><input
-                              type="checkbox"
-                              data-effort="max" /><span>max</span></label>
-                <label class="reasoning-levels__chip reasoning-levels__chip--flag"><input
-                              id="reasoning-levels-off"
-                              type="checkbox" /><span
-                              data-i18n="panel.api.field.model.reasoningLevels.off">可关闭</span></label>
+              <div id="reasoning-levels-manual" class="reasoning-levels-manual" hidden>
+                <div
+                            id="reasoning-levels-options" class="reasoning-levels" role="group"
+                            hidden
+                            aria-label="推理强度档位"
+                            data-i18n-aria-label="panel.api.field.model.reasoningLevels.group">
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="low" /><span>low</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="medium" /><span>medium</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="high" /><span>high</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="xhigh" /><span>xhigh</span></label>
+                  <label class="reasoning-levels__chip"><input
+                                type="checkbox"
+                                data-effort="max" /><span>max</span></label>
+                  <label class="reasoning-levels__chip reasoning-levels__chip--flag"><input
+                                id="reasoning-levels-off"
+                                type="checkbox" /><span
+                                data-i18n="panel.api.field.model.reasoningLevels.off">可关闭</span></label>
+                </div>
+                <span class="form-hint"><span
+                              data-i18n="panel.api.field.model.reasoningLevels.shortHint">不勾档位即仅支持开 / 关；只显示勾选的档位。</span></span>
+                <details class="provider-details provider-details--inline reasoning-levels-help">
+                  <summary data-i18n="panel.api.field.model.reasoningLevels.helpTitle">说明</summary>
+                  <p class="form-hint"><span
+                                data-i18n="panel.api.field.model.reasoningLevels.hint">一个档位都不勾，表示这个 API 只有"开 / 关"（OpenAI 写法需同时勾选“可关闭”才有效）。输入框右下角的强度滑块会只显示这里勾选的档位。</span></p>
+                </details>
               </div>
-              <span class="form-hint"><span
-                            data-i18n="panel.api.field.model.reasoningLevels.hint">一个档位都不勾，表示这个 API 只有"开 / 关"（OpenAI 写法需同时勾选“可关闭”才有效）。输入框右下角的强度滑块会只显示这里勾选的档位。</span></span>
             </div>
           </div>
           </section>
@@ -902,21 +1133,21 @@
 
           <div class="form-actions provider-editor__footer">
             <button
-                      id="delete-profile-btn" class="save-btn save-btn--danger"
+                      id="delete-profile-btn" class="save-btn save-btn--danger ff-btn ff-btn--danger"
                       hidden type="button"><span
                         data-i18n="panel.api.deleteProfileButton">删除档案</span></button>
             <span
                       id="provider-status-slot" class="provider-editor__status"></span>
             <button
-                      id="close-profile-editor" class="save-btn save-btn--ghost"
+                      id="close-profile-editor" class="save-btn save-btn--ghost ff-btn ff-btn--ghost"
                       type="button"><span
                         data-i18n="settings.providerUi.cancel">取消</span></button>
             <button
-                      id="test-connection-btn" class="save-btn save-btn--ghost"
+                      id="test-connection-btn" class="save-btn save-btn--ghost ff-btn ff-btn--ghost"
                       type="button"><span
                         data-i18n="panel.api.testConnectionButton">测试连接</span></button>
             <button
-                      class="save-btn"
+                      class="save-btn ff-btn ff-btn--primary"
                       type="submit"><span
                         data-i18n="panel.api.saveButton">保存档案</span></button>
           </div>
@@ -1613,6 +1844,18 @@
                     id="launch-at-login"
                     type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </label>
+            <div class="setting-row is-hidden" id="desktop-control-row">
+              <div>
+                <strong>桌面控制</strong>
+                <span id="desktop-grant-status" role="status">只读</span>
+                <button type="button" class="language-option" id="desktop-control-revoke" hidden>撤销授权</button>
+              </div>
+              <div role="group" aria-label="桌面控制" id="desktop-control-modes">
+                <button type="button" class="language-option" data-control="readonly">只读</button>
+                <button type="button" class="language-option" data-control="background">后台控制</button>
+                <button type="button" class="language-option" data-control="foreground">前台控制</button>
+              </div>
+            </div>
           </div>
           <div
               id="desktop-save-status" class="save-status" role="status"
@@ -1636,68 +1879,72 @@
             </div>
           </div>
 
-          <div class="agent-settings-grid">
-            <article class="agent-setting-card agent-setting-card--full">
-              <div class="agent-setting-card__head">
-                <span
-                    aria-hidden="true">☺</span>
-                <div>
-                  <h2><span
-                        data-i18n="panel.firefly.sticker.title">表情包发送</span></h2>
-                  <p><span
-                        data-i18n="panel.firefly.sticker.desc">控制流萤是否在聊天框里发送表情包，以及表情包显示大小。</span></p>
-                </div>
+          <h2 class="settings-group-title"><span
+                data-i18n="panel.firefly.sticker.title">表情包发送</span></h2>
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong><span
+                      id="sticker-send-status"
+                      data-i18n="settings.panel.firefly.sticker.sendEnabled">发送状态：允许发送表情包</span></strong>
+                <span><span
+                      data-i18n="panel.firefly.sticker.desc">控制流萤是否在聊天框里发送表情包，以及表情包显示大小。</span></span>
               </div>
-              <label class="agent-status-row agent-status-row--switch">
-                <div>
-                  <strong><span
-                        id="sticker-send-status"
-                        data-i18n="settings.panel.firefly.sticker.sendEnabled">发送状态：允许发送表情包</span></strong>
-                </div>
-                <span class="switch"><input
-                      id="sticker-enabled"
-                      checked type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
-              </label>
-              <div class="agent-setting-subgroup">
+              <span class="switch"><input
+                    id="sticker-enabled"
+                    checked type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
+            </label>
+            <div class="setting-row">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.sticker.size.title">表情包显示大小</span></strong>
-                <div
-                    id="sticker-size" class="option-blocks" role="radiogroup"
-                    aria-label="表情包显示大小">
-                  <button
-                      class="option-block"
-                      type="button"
-                      aria-pressed="false"
-                      data-value="small"><span
-                        data-i18n="panel.firefly.sticker.size.option.small">小图</span></button>
-                  <button
-                      class="option-block is-active"
-                      type="button"
-                      aria-pressed="true"
-                      data-value="standard"><span
-                        data-i18n="panel.firefly.sticker.size.option.standard">标准</span></button>
-                  <button
-                      class="option-block"
-                      type="button"
-                      aria-pressed="false"
-                      data-value="large"><span
-                        data-i18n="panel.firefly.sticker.size.option.large">大图</span></button>
-                </div>
               </div>
-              <div class="agent-setting-subgroup">
+              <div
+                  id="sticker-size" class="option-blocks" role="radiogroup"
+                  aria-label="表情包显示大小">
+                <button
+                    class="option-block"
+                    type="button"
+                    aria-pressed="false"
+                    data-value="small"><span
+                      data-i18n="panel.firefly.sticker.size.option.small">小图</span></button>
+                <button
+                    class="option-block is-active"
+                    type="button"
+                    aria-pressed="true"
+                    data-value="standard"><span
+                      data-i18n="panel.firefly.sticker.size.option.standard">标准</span></button>
+                <button
+                    class="option-block"
+                    type="button"
+                    aria-pressed="false"
+                    data-value="large"><span
+                      data-i18n="panel.firefly.sticker.size.option.large">大图</span></button>
+              </div>
+            </div>
+            <label class="setting-row">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.sticker.threshold.title">相似度阈值</span></strong>
-                <div class="range-row">
-                  <input
-                      id="sticker-threshold"
-                      max="0.9" min="0.3" step="0.05" type="range" value="0.55" />
-                  <span
-                      id="sticker-threshold-val" class="range-val">0.55</span>
-                </div>
-                <em class="field-note"><span
-                      data-i18n="panel.firefly.sticker.threshold.desc">值越低越容易触发表情包，值越高匹配越精准</span></em>
+                <span><span
+                      data-i18n="panel.firefly.sticker.threshold.desc">值越低越容易触发表情包，值越高匹配越精准</span></span>
               </div>
-              <div class="agent-actions-row">
+              <div class="range-row">
+                <input
+                    id="sticker-threshold"
+                    max="0.9" min="0.3" step="0.05" type="range" value="0.55" />
+                <span
+                    id="sticker-threshold-val" class="range-val">0.55</span>
+              </div>
+            </label>
+            <div class="setting-row">
+              <div>
+                <strong><span
+                      data-i18n="panel.firefly.sticker.library.title">表情包库</span></strong>
+                <span><span
+                      data-i18n="panel.firefly.sticker.library.desc">查看、删除已有的表情包，或添加新的表情包。</span></span>
+              </div>
+              <div class="setting-row__actions">
                 <button
                     id="open-sticker-manager-btn" class="ghost-btn"
                     type="button"><span
@@ -1707,88 +1954,87 @@
                     type="button"><span
                       data-i18n="panel.firefly.sticker.addButton">＋ 添加表情包</span></button>
               </div>
-            </article>
+            </div>
+          </div>
 
-            <article class="agent-setting-card agent-setting-card--rag agent-setting-card--full">
-              <div class="agent-setting-card__head">
-                <span><svg
-                      fill="none" height="22" style="display:block" viewBox="0 0 48 48" width="22"
-                      aria-hidden="true"><title>RAG</title><path
-                        d="M7 37C7 29.2967 7 11 7 11C7 7.68629 9.68629 5 13 5H35V31C35 31 18.2326 31 13 31C9.7 31 7 33.6842 7 37Z"
-                        fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="4" /><path
-                        d="M35 31C35 31 14.1537 31 13 31C9.68629 31 7 33.6863 7 37C7 40.3137 9.68629 43 13 43C15.2091 43 25.8758 43 41 43V7"
-                        stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" /><path
-                        d="M14 37H34" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                        stroke-width="4" /></svg></span>
-                <div>
-                  <h2><span
-                        data-i18n="panel.firefly.embedding.title">RAG / 文档导入</span></h2>
-                  <p><span
-                        data-i18n="panel.firefly.embedding.desc">选择本地检索模型，后续用于文件导入、世界书与长期记忆召回。</span></p>
-                </div>
-              </div>
-
-              <div class="agent-setting-subgroup">
+          <h2 class="settings-group-title"><span
+                data-i18n="panel.firefly.embedding.title">RAG / 文档导入</span></h2>
+          <div class="settings-list">
+            <div class="setting-row setting-row--stack">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.embedding.modelTitle">Embedding 模型</span></strong>
-                <div class="rag-model-options">
-                  <button
-                      class="rag-model-card is-active"
-                      type="button"
-                      data-value="bgem3">
-                    <span class="rag-model-card__title"><span
-                          data-i18n="panel.firefly.embedding.bgem3Title">BGE-M3</span></span>
-                    <span class="rag-model-card__desc"><span
-                          data-i18n="panel.firefly.embedding.bgem3Desc">中文效果优秀，支持贴纸语义匹配和长期记忆召回。</span></span>
-                    <em
-                        id="embedding-bgem3-status">检测中...</em>
-                  </button>
-                </div>
+                <span><span
+                      data-i18n="panel.firefly.embedding.desc">选择本地检索模型，后续用于文件导入、世界书与长期记忆召回。</span></span>
               </div>
-
-              <div class="agent-setting-subgroup">
+              <div class="rag-model-options">
+                <button
+                    class="rag-model-card is-active"
+                    type="button"
+                    data-value="bgem3">
+                  <span class="rag-model-card__title"><span
+                        data-i18n="panel.firefly.embedding.bgem3Title">BGE-M3</span></span>
+                  <span class="rag-model-card__desc"><span
+                        data-i18n="panel.firefly.embedding.bgem3Desc">中文效果优秀，支持贴纸语义匹配和长期记忆召回。</span></span>
+                  <em
+                      id="embedding-bgem3-status">检测中...</em>
+                </button>
+              </div>
+              <div class="rag-dim-row" data-model-download="bge-m3" hidden>
+                <span class="rag-field-note" data-download-status></span>
+                <button class="ghost-btn" type="button" data-download-action="start">下载</button>
+                <button class="ghost-btn" type="button" data-download-action="cancel" hidden>取消</button>
+                <button class="ghost-btn" type="button" data-download-action="retry" hidden>重试</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.embedding.dimTitle">Embedding 维度</span> <span class="rag-field-tag">（仅 Cloud 模式）</span></strong>
-                <div class="rag-dim-row">
-                  <input
-                      id="embedding-dimensions-input" class="agent-input"
-                      max="65536" min="1" placeholder="留空自动探测" step="1" type="number"
-                      data-i18n-placeholder="panel.firefly.embedding.dimPlaceholder">
-                  <span
-                      class="rag-field-note"
-                      data-i18n="panel.firefly.embedding.dimHint">留空 = 首次请求自动检测；填写 = 严格校验</span>
-                </div>
+                <span><span
+                      data-i18n="panel.firefly.embedding.dimHint">留空 = 首次请求自动检测；填写 = 严格校验</span></span>
               </div>
-
-              <div class="agent-setting-subgroup">
+              <input
+                  id="embedding-dimensions-input" class="agent-input"
+                  max="65536" min="1" placeholder="留空自动探测" step="1" type="number"
+                  data-i18n-placeholder="panel.firefly.embedding.dimPlaceholder">
+            </div>
+            <div class="setting-row setting-row--stack">
+              <div>
                 <strong><span
                       data-i18n="panel.firefly.embedding.rerankTitle">Rerank 重排序</span></strong>
-                <div class="rag-model-options">
-                  <button
-                      class="rag-model-card is-active"
-                      type="button"
-                      data-reranker="1" data-value="standard">
-                    <span class="rag-model-card__title"><span
-                          data-i18n="panel.firefly.embedding.rerankBase">bge-reranker-base</span></span>
-                    <span class="rag-model-card__desc"><span
-                          data-i18n="panel.firefly.embedding.rerankBaseDesc">精准重排，适合长文档和专业检索，约 200ms/对。</span></span>
-                    <em
-                        id="reranker-standard-status">检测中...</em>
-                  </button>
-                  <button
-                      class="rag-model-card"
-                      type="button"
-                      data-reranker="1" data-value="none">
-                    <span class="rag-model-card__title"><span
-                          data-i18n="panel.firefly.embedding.rerankOff">关闭</span></span>
-                    <span class="rag-model-card__desc"><span
-                          data-i18n="panel.firefly.embedding.rerankOffDesc">不进行重排序，检索后直接使用。</span></span>
-                    <em><span
-                          data-i18n="panel.firefly.embedding.rerankOffHint">无需模型</span></em>
-                  </button>
-                </div>
               </div>
-            </article>
+              <div class="rag-model-options">
+                <button
+                    class="rag-model-card is-active"
+                    type="button"
+                    data-reranker="1" data-value="standard">
+                  <span class="rag-model-card__title"><span
+                        data-i18n="panel.firefly.embedding.rerankBase">bge-reranker-base</span></span>
+                  <span class="rag-model-card__desc"><span
+                        data-i18n="panel.firefly.embedding.rerankBaseDesc">精准重排，适合长文档和专业检索，约 200ms/对。</span></span>
+                  <em
+                      id="reranker-standard-status">检测中...</em>
+                </button>
+                <button
+                    class="rag-model-card"
+                    type="button"
+                    data-reranker="1" data-value="none">
+                  <span class="rag-model-card__title"><span
+                        data-i18n="panel.firefly.embedding.rerankOff">关闭</span></span>
+                  <span class="rag-model-card__desc"><span
+                        data-i18n="panel.firefly.embedding.rerankOffDesc">不进行重排序，检索后直接使用。</span></span>
+                  <em><span
+                        data-i18n="panel.firefly.embedding.rerankOffHint">无需模型</span></em>
+                </button>
+              </div>
+              <div class="rag-dim-row" data-model-download="bge-reranker-base" hidden>
+                <span class="rag-field-note" data-download-status></span>
+                <button class="ghost-btn" type="button" data-download-action="start">下载</button>
+                <button class="ghost-btn" type="button" data-download-action="cancel" hidden>取消</button>
+                <button class="ghost-btn" type="button" data-download-action="retry" hidden>重试</button>
+              </div>
+            </div>
           </div>
 
           <div class="form-actions agent-form-actions">
@@ -1878,128 +2124,39 @@
                 aria-labelledby="memory-automation-title"></section>
 
             
-            <section
-                id="memory-shadow" class="settings-list memory-section"
-                aria-labelledby="memory-shadow-title">
-              <header class="memory-section__head">
-                <h2
-                    id="memory-shadow-title"><span
-                      data-i18n="settings.panel.memory.shadow.title">影子抽取（实验）</span></h2>
-                <p><span
-                      data-i18n="settings.panel.memory.shadow.desc">让模型从聊天里挑出可能值得记住的偏好，只放进一份单独的本地记录，用来评估准确度。它们不会进入你的记忆，也不会用于回答。</span></p>
-                <p><span
-                      data-i18n="settings.panel.memory.shadow.privacySaved">不会保存健康、财务、证件、住址、联系方式或别人的事。</span> <strong><span
-                        data-i18n="settings.panel.memory.shadow.privacySent">但你每条消息的原文（以及它前面的一条回复）会再发送一次给当前使用的模型服务商，可能产生额外费用；只有明显的密钥和密码不会发送。</span></strong></p>
-              </header>
-              <p
-                  id="memory-shadow-note" class="memory-section__hint" role="status"
-                  hidden></p>
-              <div
-                  id="memory-shadow-body"
-                  hidden>
-                <div class="setting-row">
-                  <div><strong><span
-                          data-i18n="settings.panel.memory.shadow.enable">启用影子抽取</span></strong><span
-                        data-i18n="settings.panel.memory.shadow.enableHint">默认关闭。开启后，每次聊天回复成功结束，会用本次对话所用的模型额外请求一次。</span></div>
-                  <span class="switch"><input
-                        id="memory-shadow-enabled"
-                        type="checkbox"
-                        aria-label="启用影子抽取"
-                        data-i18n-aria-label="settings.panel.memory.shadow.enable" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
-                </div>
-                <div
-                    id="memory-shadow-consent" class="setting-row is-hidden" role="group"
-                    aria-labelledby="memory-shadow-consent-title">
-                  <div><strong
-                        id="memory-shadow-consent-title"><span
-                          data-i18n="settings.panel.memory.shadow.confirmTitle">确认开启？</span></strong><span
-                        data-i18n="settings.panel.memory.shadow.confirmBody">开启后，你的聊天消息会额外发送给当前模型服务商，并产生额外调用费用。随时可以关闭。</span></div>
-                  <div class="memory-section__actions">
-                    <button
-                        id="memory-shadow-consent-cancel" class="ghost-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.cancel">取消</span></button>
-                    <button
-                        id="memory-shadow-consent-ok" class="save-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.confirm">确认开启</span></button>
-                  </div>
-                </div>
-                <div class="setting-row">
-                  <div><strong><label
-                          for="memory-shadow-cap"
-                          data-i18n="settings.panel.memory.shadow.cap">每日调用上限</label></strong><span
-                        data-i18n="settings.panel.memory.shadow.capHint">每天最多额外请求的次数（1 到 1000）。到达上限当天不再请求；额度不足或被限流时当天也会自动停止。</span></div>
-                  <div class="memory-section__actions">
-                    <input
-                        id="memory-shadow-cap"
-                        inputmode="numeric" max="1000" min="1" step="1" type="number" />
-                    <button
-                        id="memory-shadow-cap-save" class="save-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.capSave">保存上限</span></button>
-                  </div>
-                </div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.status">状态</span></strong><span
-                        id="memory-shadow-status">—</span></div></div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.usage">今日调用</span></strong><span
-                        id="memory-shadow-usage">—</span></div></div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.records">有效记录</span></strong><span
-                        id="memory-shadow-records">—</span></div></div>
-                <div class="setting-row"><div><strong><span
-                          data-i18n="settings.panel.memory.shadow.detail">今日统计</span></strong><span
-                        id="memory-shadow-detail">—</span></div></div>
-                <div
-                    id="memory-shadow-clear-confirm" class="setting-row is-hidden" role="group"
-                    aria-labelledby="memory-shadow-clear-title">
-                  <div><strong
-                        id="memory-shadow-clear-title"><span
-                          data-i18n="settings.panel.memory.shadow.clearConfirmTitle">确认清空？</span></strong><span
-                        data-i18n="settings.panel.memory.shadow.clearBody">会立即永久删除全部影子记录；今天的调用次数不会清零。</span></div>
-                  <div class="memory-section__actions">
-                    <button
-                        id="memory-shadow-clear-cancel" class="ghost-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.cancel">取消</span></button>
-                    <button
-                        id="memory-shadow-clear-ok" class="save-btn"
-                        type="button"><span
-                          data-i18n="settings.panel.memory.shadow.clearOk">确认清空</span></button>
-                  </div>
-                </div>
-                <div
-                    id="memory-shadow-actions" class="memory-section__actions">
-                  <button
-                      id="memory-shadow-export" class="ghost-btn"
-                      type="button"><span
-                        data-i18n="settings.panel.memory.shadow.export">导出 JSON</span></button>
-                  <button
-                      id="memory-shadow-clear" class="ghost-btn"
-                      type="button"><span
-                        data-i18n="settings.panel.memory.shadow.clear">清空影子记录</span></button>
-                </div>
-                <p
-                    id="memory-shadow-message" class="memory-section__hint" role="status"
-                    aria-live="polite"></p>
-              </div>
-            </section>
 
-            
+          </div>
+        </section>
+
+        <section
+            id="knowledge-panel" class="settings-panel is-hidden"
+            data-panel="knowledge">
+          <div class="panel-heading">
+            <div class="panel-heading__icon"><svg
+                  fill="none" height="24" stroke="currentColor" stroke-linecap="round"
+                  stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="24"
+                  aria-hidden="true"><path
+                    d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg></div>
+            <div>
+              <h1><span
+                    data-i18n="settings.panel.knowledge.heading">知识库</span></h1>
+              <p><span
+                    data-i18n="settings.panel.knowledge.subheading">在聊天窗口上传的文档会被索引，流萤回答时会参考。</span></p>
+            </div>
+          </div>
+          <div class="panel-body">
             <section
-                id="memory-imported" class="settings-list memory-section"
-                aria-labelledby="memory-imported-title">
+                id="knowledge-imported" class="settings-list memory-section"
+                aria-labelledby="knowledge-imported-title">
               <header class="memory-section__head">
                 <h2
-                    id="memory-imported-title"><span
+                    id="knowledge-imported-title"><span
                       data-i18n="settings.panel.memory.imported.title">导入知识</span></h2>
                 <p><span
                       data-i18n="settings.panel.memory.imported.desc">在聊天窗口上传的文档会被索引，流萤回答时会参考。</span></p>
               </header>
               <div
-                  id="memory-imported-list" class="memory-list"><div class="memory-list__empty"><span><svg
+                  id="knowledge-imported-list" class="memory-list"><div class="memory-list__empty"><span><svg
                         fill="none" height="32" stroke="currentColor" stroke-linecap="round"
                         stroke-linejoin="round" stroke-width="1.5" viewBox="0 0 24 24" width="32"
                         aria-hidden="true"><path
@@ -2466,137 +2623,47 @@
         <section
             id="channels-panel" class="settings-panel is-hidden"
             data-panel="channels">
-          <details
-              id="channels-log-details" class="channels-log">
-            <summary><svg
-                  fill="none" height="18" style="vertical-align:-2px" viewBox="0 0 48 48" width="18"
-                  aria-hidden="true"><title>消息日志</title><path
-                    d="M33 38H22V30H36V22H44V38H39L36 41L33 38Z" stroke="currentColor" stroke-linecap="round"
-                    stroke-linejoin="round" stroke-width="4" /><path
-                    d="M4 6H36V30H17L13 34L9 30H4V6Z" fill="none" stroke="currentColor" stroke-linecap="round"
-                    stroke-linejoin="round" stroke-width="4" /><path
-                    d="M12 22H18" stroke="currentColor" stroke-linecap="round" stroke-width="4" /><path
-                    d="M12 14H24" stroke="currentColor" stroke-linecap="round" stroke-width="4" /></svg> <span
-                  data-i18n="panel.channels.logSummary">消息日志（最近 100 条）</span></summary>
-            <div class="channels-log__actions">
-              <button
-                  id="channels-log-refresh" class="btn-secondary"
-                  type="button"><span
-                    data-i18n="panel.channels.logRefresh">刷新</span></button>
-              <button
-                  id="channels-log-clear" class="btn-secondary"
-                  type="button"><span
-                    data-i18n="panel.channels.logClear">清空</span></button>
-            </div>
-            <div
-                id="channels-log-list" class="channels-log__list">
-              <p class="empty-hint"><span
-                    data-i18n="panel.channels.logEmpty">暂无消息。</span></p>
-            </div>
-          </details>
-          <h1><svg
-                fill="none" height="22" style="vertical-align:-3px" viewBox="0 0 48 48" width="22"
+          <div class="panel-heading">
+            <div class="panel-heading__icon"><svg
+                fill="none" height="24" viewBox="0 0 48 48" width="24"
                 aria-hidden="true"><title>连接手机</title><rect
                   fill="none" height="40" rx="3" stroke="currentColor" stroke-width="4" width="26" x="11" y="4" /><path
                   d="M22 10L26 10" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
                   stroke-width="4" /><path
                   d="M20 38H28" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                  stroke-width="4" /></svg> <span
-                data-i18n="panel.channels.heading">连接手机</span></h1>
-          <p class="panel-hint"><span
-                data-i18n="panel.channels.subheading">把 Firefly 接到微信、飞书等聊天平台。在外部渠道里的每个用户会拥有独立的对话上下文与记忆。</span></p>
+                  stroke-width="4" /></svg></div>
+            <div>
+              <h1><span
+                    data-i18n="panel.channels.heading">连接手机</span></h1>
+              <p><span
+                    data-i18n="panel.channels.subheading">把 Firefly 接到微信、飞书等聊天平台。在外部渠道里的每个用户会拥有独立的对话上下文与记忆。</span></p>
+            </div>
+          </div>
 
-          <div class="channels-card channels-overview">
-            <div class="channels-card__header">
-              <h2><span
-                    data-i18n="panel.channels.overviewTitle">连接概览</span></h2>
+          <h2 class="settings-group-title"><span
+                data-i18n="panel.channels.overviewTitle">连接概览</span></h2>
+          <div class="settings-list">
+            <div class="setting-row">
+              <div>
+                <strong><span
+                      data-i18n="panel.channels.overviewStatus">连接状态</span></strong>
+              </div>
               <span
                   id="channels-overview-summary" class="channels-overview__summary"><span
                     data-i18n="panel.channels.overviewNone">尚未连接任何渠道</span></span>
             </div>
-            <div class="channels-card__body">
-              <h3 class="channels-overview__sub"><span
-                    data-i18n="panel.channels.publicTitle">公共设置</span></h3>
-              <p class="channels-card__hint"><span
-                    data-i18n="panel.channels.publicHint">以下设置对所有渠道生效。</span></p>
-              <div class="channels-rate-pair">
-                <div class="form-row">
-                  <label class="form-label"><span
-                        data-i18n="panel.channels.rateUser">限速 (每用户 / 分钟)</span></label>
-                  <input
-                      id="channels-rate-user" class="form-input"
-                      max="1000" min="1" type="number" />
-                </div>
-                <div class="form-row">
-                  <label class="form-label"><span
-                        data-i18n="panel.channels.rateChannel">限速 (单渠道 / 分钟)</span></label>
-                  <input
-                      id="channels-rate-channel" class="form-input"
-                      max="10000" min="1" type="number" />
-                </div>
+            <div
+                id="channels-app-card" class="setting-row">
+              <div>
+                <strong><span
+                      data-i18n="panel.channels.appTitle">Firefly 手机 App</span></strong>
+                <span><span
+                      data-i18n="panel.channels.appDesc">配对后可在手机上直接和流萤聊天、接收提醒。</span></span>
               </div>
-
-              <label class="setting-row channels-setting-row">
-                <div><strong><span
-                        data-i18n="panel.channels.sendSticker">发送表情包</span></strong></div>
-                <span class="switch"><input
-                      id="channels-sticker-enabled"
-                      type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
-              </label>
-              <label class="setting-row channels-setting-row">
-                <div><strong><span
-                        data-i18n="panel.channels.mirrorDesktop">桌面端镜像显示</span></strong></div>
-                <span class="switch"><input
-                      id="channels-mirror-desktop"
-                      type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
-              </label>
-
-              <div class="form-row">
-                <label class="form-label"><span
-                      data-i18n="panel.channels.toolPermission">工具权限</span></label>
-                <div
-                    class="tool-permission-group" role="radiogroup"
-                    aria-label="工具权限">
-                  <label class="tool-permission-option">
-                    <input
-                        id="channels-tool-sandbox-off"
-                        name="channels-tool-sandbox" type="radio" value="off" />
-                    <div class="tool-permission-option__text">
-                      <span class="tool-permission-option__title"><span
-                            data-i18n="panel.channels.toolPermissionOff">关闭</span></span>
-                      <span class="tool-permission-option__desc"><span
-                            data-i18n="panel.channels.toolPermissionOffDesc">使用 Chat，仅聊天，不调用任何工具。</span></span>
-                    </div>
-                  </label>
-                  <label class="tool-permission-option">
-                    <input
-                        id="channels-tool-sandbox-all"
-                        name="channels-tool-sandbox" type="radio" value="all" />
-                    <div class="tool-permission-option__text">
-                      <span class="tool-permission-option__title"><span
-                            data-i18n="panel.channels.toolPermissionAll">全部开启</span></span>
-                      <span class="tool-permission-option__desc"><span
-                            data-i18n="panel.channels.toolPermissionAllDesc">已准入的私聊开启后使用 Work，工具直接执行，可读写文件、运行命令；渠道无法交互审批。QQ 和官方 QQ 群聊始终禁用工具。请仅对可信身份开启。</span></span>
-                    </div>
-                  </label>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div
-              id="channels-app-card" class="channels-card channels-app-card">
-            <div class="channels-card__header">
-              <h2><span
-                    data-i18n="panel.channels.appTitle">Firefly 手机 App</span></h2>
-              <span
-                  id="channels-app-status" class="channels-badge"
-                  data-i18n="panel.channels.appStatusComingSoon">即将推出</span>
-            </div>
-            <div class="channels-card__body">
-              <p class="channels-card__hint"><span
-                    data-i18n="panel.channels.appDesc">配对后可在手机上直接和流萤聊天、接收提醒。</span></p>
-              <div class="channels-card__actions">
+              <div class="setting-row__actions">
+                <span
+                    id="channels-app-status" class="channels-badge"
+                    data-i18n="panel.channels.appStatusComingSoon">即将推出</span>
                 <button
                     id="channels-app-pair" class="btn-secondary"
                     disabled type="button"><span
@@ -2606,14 +2673,74 @@
           </div>
 
           <h2 class="settings-group-title"><span
-                data-i18n="panel.channels.thirdPartyTitle">其它渠道</span></h2>
+                data-i18n="panel.channels.publicTitle">公共设置</span></h2>
+          <div class="settings-list channels-fields">
+            <label class="setting-row">
+              <div><strong><span
+                      data-i18n="panel.channels.rateUser">限速 (每用户 / 分钟)</span></strong></div>
+              <input
+                  id="channels-rate-user" class="form-input"
+                  max="1000" min="1" type="number" />
+            </label>
+            <label class="setting-row">
+              <div><strong><span
+                      data-i18n="panel.channels.rateChannel">限速 (单渠道 / 分钟)</span></strong></div>
+              <input
+                  id="channels-rate-channel" class="form-input"
+                  max="10000" min="1" type="number" />
+            </label>
+            <label class="setting-row">
+              <div><strong><span
+                      data-i18n="panel.channels.sendSticker">发送表情包</span></strong></div>
+              <span class="switch"><input
+                    id="channels-sticker-enabled"
+                    type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
+            </label>
+            <label class="setting-row">
+              <div><strong><span
+                      data-i18n="panel.channels.mirrorDesktop">桌面端镜像显示</span></strong></div>
+              <span class="switch"><input
+                    id="channels-mirror-desktop"
+                    type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
+            </label>
+            <div class="setting-row setting-row--stack">
+              <div><strong><span
+                      data-i18n="panel.channels.toolPermission">工具权限</span></strong></div>
+              <div
+                  class="tool-permission-group" role="radiogroup"
+                  aria-label="工具权限">
+                <label class="tool-permission-option">
+                  <input
+                      id="channels-tool-sandbox-off"
+                      name="channels-tool-sandbox" type="radio" value="off" />
+                  <div class="tool-permission-option__text">
+                    <span class="tool-permission-option__title"><span
+                          data-i18n="panel.channels.toolPermissionOff">关闭</span></span>
+                    <span class="tool-permission-option__desc"><span
+                          data-i18n="panel.channels.toolPermissionOffDesc">使用 Chat，仅聊天，不调用任何工具。</span></span>
+                  </div>
+                </label>
+                <label class="tool-permission-option">
+                  <input
+                      id="channels-tool-sandbox-all"
+                      name="channels-tool-sandbox" type="radio" value="all" />
+                  <div class="tool-permission-option__text">
+                    <span class="tool-permission-option__title"><span
+                          data-i18n="panel.channels.toolPermissionAll">仅限只读</span></span>
+                    <span class="tool-permission-option__desc"><span
+                          data-i18n="panel.channels.toolPermissionAllDesc">开启后仅可统计本条已授权附件的图片和文档数量，不能读取本机文件、运行命令或请求审批。QQ 和官方 QQ 群聊始终禁用工具。</span></span>
+                  </div>
+                </label>
+              </div>
+            </div>
+          </div>
 
           <details
-              id="channels-wechat-card" class="channels-card channels-card--fold">
-            <summary class="channels-card__header">
-              <h2><svg
+              id="channels-wechat-card" class="channels-fold">
+            <summary class="channels-fold__summary">
+              <h2 class="settings-group-title"><svg
                     fill="#07C160" height="18" style="vertical-align:-3px" viewBox="0 0 24 24" width="18"
-                    aria-hidden="true"><title>微信</title><path
+                    aria-hidden="true"><path
                       d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z" /></svg> <span
                     data-i18n="panel.channels.wechatTitle">微信</span></h2>
               <div
@@ -2626,57 +2753,69 @@
                     id="channels-wechat-enabled"
                     type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </summary>
-            <div class="channels-card__body">
-              <p class="channels-card__hint">
-                <span
-                    data-i18n="panel.channels.wechatHint1">通过腾讯</span> <strong>iLink Bot API</strong><span
-                    data-i18n="panel.channels.wechatHint2">（个人微信官方接入通道）直连微信，无须外部网关。</span>
-                <span
-                    data-i18n="panel.channels.wechatHint3">点击"扫码登录"在 Firefly 内弹出二维码窗口，扫描后自动连接。</span>
-              </p>
-              <div class="channels-card__actions">
-                <button
-                    id="channels-wechat-login" class="btn-secondary"
-                    type="button"><span
-                      data-i18n="panel.channels.wechatLogin">扫码登录</span></button>
-                <button
-                    id="channels-wechat-restart" class="btn-secondary"
-                    type="button"><span
-                      data-i18n="panel.channels.wechatRestart">重启连接</span></button>
+            <div class="settings-list channels-fields">
+              <div class="setting-row setting-row--note">
+                <div><span>
+                  <span
+                      data-i18n="panel.channels.wechatHint1">通过腾讯</span> <strong>iLink Bot API</strong><span
+                      data-i18n="panel.channels.wechatHint2">（个人微信官方接入通道）直连微信，无须外部网关。</span>
+                  <span
+                      data-i18n="panel.channels.wechatHint3">点击"扫码登录"在 Firefly 内弹出二维码窗口，扫描后自动连接。</span>
+                </span></div>
               </div>
-              <div
-                  id="channels-wechat-qr" class="channels-qr-modal"
-                  hidden>
-                <div
-                    id="channels-wechat-qr-backdrop" class="channels-qr-modal__backdrop"></div>
-                <div class="channels-qr-modal__card">
-                  <h3 class="channels-qr-modal__title"><span
-                        data-i18n="panel.channels.wechatQrTitle">扫码登录微信</span></h3>
-                  <img
-                      id="channels-wechat-qr-img" class="channels-qr-modal__img"
-                      alt="微信登录二维码"
-                      data-i18n-alt="panel.channels.wechatQrAlt" />
-                  <p class="channels-qr-modal__tip"><span
-                        data-i18n="panel.channels.wechatQrTip">请用微信扫描二维码完成登录</span></p>
+              <div class="setting-row">
+                <div>
+                  <strong><span
+                        data-i18n="panel.channels.wechatConnect">登录与连接</span></strong>
+                </div>
+                <div class="setting-row__actions">
                   <button
-                      id="channels-wechat-qr-close" class="btn-secondary channels-qr-modal__close"
+                      id="channels-wechat-login" class="btn-secondary"
                       type="button"><span
-                        data-i18n="panel.channels.wechatQrClose">关闭</span></button>
+                        data-i18n="panel.channels.wechatLogin">扫码登录</span></button>
+                  <button
+                      id="channels-wechat-restart" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.wechatRestart">重启连接</span></button>
+                </div>
+                <div
+                    id="channels-wechat-qr" class="channels-qr-modal"
+                    hidden>
+                  <div
+                      id="channels-wechat-qr-backdrop" class="channels-qr-modal__backdrop"></div>
+                  <div class="channels-qr-modal__card">
+                    <h3 class="channels-qr-modal__title"><span
+                          data-i18n="panel.channels.wechatQrTitle">扫码登录微信</span></h3>
+                    <img
+                        id="channels-wechat-qr-img" class="channels-qr-modal__img"
+                        alt="微信登录二维码"
+                        data-i18n-alt="panel.channels.wechatQrAlt" />
+                    <p class="channels-qr-modal__tip"><span
+                          data-i18n="panel.channels.wechatQrTip">请用微信扫描二维码完成登录</span></p>
+                    <button
+                        id="channels-wechat-qr-close" class="btn-secondary channels-qr-modal__close"
+                        type="button"><span
+                          data-i18n="panel.channels.wechatQrClose">关闭</span></button>
+                  </div>
                 </div>
               </div>
-              <div
-                  id="channels-wechat-feedback" class="channels-feedback"></div>
-              <div
-                  id="channels-wechat-senders" class="channels-senders"></div>
+              <div class="setting-row setting-row--feedback">
+                <div
+                    id="channels-wechat-feedback" class="channels-feedback"></div>
+              </div>
+              <div class="setting-row setting-row--stack">
+                <div
+                    id="channels-wechat-senders" class="channels-senders"></div>
+              </div>
             </div>
           </details>
 
           <details
-              id="channels-feishu-card" class="channels-card channels-card--fold">
-            <summary class="channels-card__header">
-              <h2><svg
+              id="channels-feishu-card" class="channels-fold">
+            <summary class="channels-fold__summary">
+              <h2 class="settings-group-title"><svg
                     fill="none" height="18" style="vertical-align:-3px" viewBox="0 0 48 48" width="18"
-                    aria-hidden="true"><title>飞书</title><path
+                    aria-hidden="true"><path
                       d="M10 8c0 1 7 3.5 14.745 16.744 0 0 4.184-4.363 6.255-5.744 1.5-1 2.712-1.332 2.712-1.332C33.712 15.156 29.5 8 28 8H10Z"
                       fill="#00D6B9" /><path
                       d="M43.5 18.5c-1-.667-3.65-1.771-6.5-1.5a14.945 14.945 0 0 0-3.288.668S32.5 18 31 19c-2.07 1.38-6.255 5.744-6.255 5.744-1.428 1.397-3.05 2.732-5.245 3.756 0 0 7 3 11.5 3 5.063 0 7-3.5 7-3.5 1.5-3.305 3.5-7 5.5-9.5Z"
@@ -2694,31 +2833,33 @@
                     id="channels-feishu-enabled"
                     type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </summary>
-            <div class="channels-card__body">
-              <p class="channels-card__hint">
-                <span
-                    data-i18n="panel.channels.feishuHint1">通过飞书官方 SDK 的</span><strong>长连接 WebSocket</strong><span
-                    data-i18n="panel.channels.feishuHint2">接收消息（无需公网/内网穿透）。</span>
-                <span
-                    data-i18n="panel.channels.feishuHint3">在</span>
-                <a
-                    href="https://open.feishu.cn/app" rel="noopener" target="_blank"><span
-                      data-i18n="panel.channels.feishuHintLink">飞书开放平台</span></a>
-                <span
-                    data-i18n="panel.channels.feishuHint4">创建自建应用并开启机器人能力，配置消息事件、所需权限与版本发布，再填入 App ID/Secret 连接；首次陌生发送者需批准。</span>
-              </p>
-
-              <div class="form-row">
-                <label class="form-label"><span
-                      data-i18n="panel.channels.feishuAppId">App ID</span></label>
+            <div class="settings-list channels-fields">
+              <div class="setting-row setting-row--note">
+                <div><span>
+                  <span
+                      data-i18n="panel.channels.feishuHint1">通过飞书官方 SDK 的</span><strong>长连接 WebSocket</strong><span
+                      data-i18n="panel.channels.feishuHint2">接收消息（无需公网/内网穿透）。</span>
+                  <span
+                      data-i18n="panel.channels.feishuHint3">在</span>
+                  <a
+                      href="https://open.feishu.cn/app" rel="noopener" target="_blank"><span
+                        data-i18n="panel.channels.feishuHintLink">飞书开放平台</span></a>
+                  <span
+                      data-i18n="panel.channels.feishuHint4">创建自建应用并开启机器人能力，配置消息事件、所需权限与版本发布，再填入 App ID/Secret 连接；首次陌生发送者需批准。</span>
+                </span></div>
+              </div>
+              <label class="setting-row">
+                <div><strong><span
+                        data-i18n="panel.channels.feishuAppId">App ID</span></strong></div>
                 <input
                     id="channels-feishu-app-id" class="form-input form-input--wide"
                     placeholder="cli_xxxxxxxxxxxx" type="text"
                     data-i18n-placeholder="panel.channels.feishuAppIdPlaceholder" />
-              </div>
-              <div class="form-row">
-                <label class="form-label"><span
-                      data-i18n="panel.channels.feishuAppSecret">App Secret</span></label>
+              </label>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-feishu-app-secret"><span
+                          data-i18n="panel.channels.feishuAppSecret">App Secret</span></label></strong></div>
                 <div class="form-input-with-action">
                   <input
                       id="channels-feishu-app-secret" class="form-input form-input--wide"
@@ -2728,31 +2869,34 @@
                       id="channels-feishu-app-secret-reveal" class="btn-reveal"
                       title="显示/隐藏" type="button"
                       data-i18n-title="panel.channels.feishuAppSecretRevealTitle"><svg
-                        fill="none" height="16" stroke="currentColor" stroke-linecap="round"
-                        stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24" width="16"
-                        aria-hidden="true"><path
-                          d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle
-                          cx="12" cy="12" r="3" /></svg></button>
+                              fill="none" height="16" stroke="currentColor" stroke-linecap="round"
+                              stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16"
+                              aria-hidden="true"><path
+                                d="M20 12a8 8 0 1 1-2.34-5.66" /><path
+                                d="M20 4v4h-4" /></svg></button>
                 </div>
               </div>
-
-              <div class="channels-card__actions">
-                <button
-                    id="channels-feishu-save" class="btn-secondary"
-                    type="button"><span
-                      data-i18n="panel.channels.feishuSaveButton">保存并连接</span></button>
+              <div class="setting-row setting-row--feedback">
+                <div
+                    id="channels-feishu-feedback" class="channels-feedback"></div>
+                <div class="setting-row__actions">
+                  <button
+                      id="channels-feishu-save" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.feishuSaveButton">保存并连接</span></button>
+                </div>
               </div>
-              <div
-                  id="channels-feishu-feedback" class="channels-feedback"></div>
-              <div
-                  id="channels-feishu-senders" class="channels-senders"></div>
+              <div class="setting-row setting-row--stack">
+                <div
+                    id="channels-feishu-senders" class="channels-senders"></div>
+              </div>
             </div>
           </details>
 
           <details
-              id="channels-qq-card" class="channels-card channels-card--fold">
-            <summary class="channels-card__header">
-              <h2><span
+              id="channels-qq-card" class="channels-fold">
+            <summary class="channels-fold__summary">
+              <h2 class="settings-group-title"><span
                     data-i18n="panel.channels.qqTitle">QQ（NapCat / OneBot 11）</span></h2>
               <div
                   id="channels-qq-status" class="channels-status">
@@ -2764,18 +2908,19 @@
                     id="channels-qq-enabled"
                     type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </summary>
-            <div class="channels-card__body">
-              <p class="channels-card__hint">
-                <span
-                    data-i18n="panel.channels.qqHint1">Firefly 在 Windows 监听反向 WebSocket，NapCat 作为 WebSocket Client 连接。</span>
-                <span
-                    data-i18n="panel.channels.qqHint2">群聊仅响应白名单群中的 @，并强制禁用工具；记忆按账号、发送者、群和线程隔离。请只添加可信群。</span>
-              </p>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qq-listen-mode"><span
-                      data-i18n="panel.channels.qqListenMode">监听模式</span></label>
+            <div class="settings-list channels-fields">
+              <div class="setting-row setting-row--note">
+                <div><span>
+                  <span
+                      data-i18n="panel.channels.qqHint1">Firefly 在 Windows 监听反向 WebSocket，NapCat 作为 WebSocket Client 连接。</span>
+                  <span
+                      data-i18n="panel.channels.qqHint2">群聊仅响应白名单群中的 @，并强制禁用工具；记忆按账号、发送者、群和线程隔离。请只添加可信群。</span>
+                </span></div>
+              </div>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-qq-listen-mode"><span
+                          data-i18n="panel.channels.qqListenMode">监听模式</span></label></strong></div>
                 <select
                     id="channels-qq-listen-mode" class="form-input form-input--wide">
                   <option
@@ -2792,30 +2937,27 @@
                         data-i18n="panel.channels.qqListenCustom">自定义地址</span></option>
                 </select>
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qq-custom-host"><span
-                      data-i18n="panel.channels.qqCustomHost">自定义地址</span></label>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-qq-custom-host"><span
+                          data-i18n="panel.channels.qqCustomHost">自定义地址</span></label></strong></div>
                 <input
                     id="channels-qq-custom-host" class="form-input form-input--wide"
                     placeholder="例如 172.17.160.1" type="text"
                     data-i18n-placeholder="panel.channels.qqCustomHostPlaceholder" />
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qq-port"><span
-                      data-i18n="panel.channels.qqPort">监听端口</span></label>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-qq-port"><span
+                          data-i18n="panel.channels.qqPort">监听端口</span></label></strong></div>
                 <input
                     id="channels-qq-port" class="form-input"
                     max="65535" min="1" type="number" value="6200" />
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qq-url"><span
-                      data-i18n="panel.channels.qqUrl">NapCat 连接 URL</span></label>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-qq-url"><span
+                          data-i18n="panel.channels.qqUrl">NapCat 连接 URL</span></label></strong></div>
                 <div class="form-input-with-action">
                   <input
                       id="channels-qq-url" class="form-input form-input--wide"
@@ -2827,11 +2969,10 @@
                         data-i18n="panel.channels.copyButton">复制</span></button>
                 </div>
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qq-token"><span
-                      data-i18n="panel.channels.qqToken">Access Token（非回环监听必填）</span></label>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-qq-token"><span
+                          data-i18n="panel.channels.qqToken">Access Token（非回环监听必填）</span></label></strong></div>
                 <div class="form-input-with-action">
                   <input
                       id="channels-qq-token" class="form-input form-input--wide"
@@ -2847,45 +2988,45 @@
                         data-i18n="panel.channels.copyButton">复制</span></button>
                 </div>
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qq-private-allowlist"><span
-                      data-i18n="panel.channels.qqPrivateAllowlist">私聊 QQ 白名单</span></label>
+              <div class="setting-row setting-row--stack">
+                <div><strong><label
+                        for="channels-qq-private-allowlist"><span
+                          data-i18n="panel.channels.qqPrivateAllowlist">私聊 QQ 白名单</span></label></strong></div>
                 <textarea
                     id="channels-qq-private-allowlist" class="form-input form-input--wide"
                     placeholder="每行一个 QQ 号，也可用逗号分隔" rows="3"
                     data-i18n-placeholder="panel.channels.qqPrivateAllowlistPlaceholder"></textarea>
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qq-group-allowlist"><span
-                      data-i18n="panel.channels.qqGroupAllowlist">群号白名单</span></label>
+              <div class="setting-row setting-row--stack">
+                <div><strong><label
+                        for="channels-qq-group-allowlist"><span
+                          data-i18n="panel.channels.qqGroupAllowlist">群号白名单</span></label></strong></div>
                 <textarea
                     id="channels-qq-group-allowlist" class="form-input form-input--wide"
                     placeholder="每行一个群号；群内还必须 @ 机器人" rows="3"
                     data-i18n-placeholder="panel.channels.qqGroupAllowlistPlaceholder"></textarea>
               </div>
-              <div class="channels-card__actions">
-                <button
-                    id="channels-qq-save" class="btn-secondary"
-                    type="button"><span
-                      data-i18n="panel.channels.qqSaveButton">保存并启动监听</span></button>
-                <button
-                    id="channels-qq-test" class="btn-secondary"
-                    type="button"><span
-                      data-i18n="panel.channels.qqTestButton">测试连接</span></button>
+              <div class="setting-row setting-row--feedback">
+                <div
+                    id="channels-qq-feedback" class="channels-feedback"></div>
+                <div class="setting-row__actions">
+                  <button
+                      id="channels-qq-save" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.qqSaveButton">保存并启动监听</span></button>
+                  <button
+                      id="channels-qq-test" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.qqTestButton">测试连接</span></button>
+                </div>
               </div>
-              <div
-                  id="channels-qq-feedback" class="channels-feedback"></div>
             </div>
           </details>
 
           <details
-              id="channels-qqbot-card" class="channels-card channels-card--fold">
-            <summary class="channels-card__header">
-              <h2><span
+              id="channels-qqbot-card" class="channels-fold">
+            <summary class="channels-fold__summary">
+              <h2 class="settings-group-title"><span
                     data-i18n="panel.channels.qqBotTitle">QQ 机器人（官方开放平台）</span></h2>
               <div
                   id="channels-qqbot-status" class="channels-status">
@@ -2897,119 +3038,117 @@
                     id="channels-qqbot-enabled"
                     type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </summary>
-            <div class="channels-card__body">
-              <p class="channels-card__hint">
-                <span
-                    data-i18n="panel.channels.qqBotHint1">在 q.qq.com 创建机器人后填入 AppID / AppSecret。请遵守平台账号与内容规则。</span>
-                <span
-                    data-i18n="panel.channels.qqBotHint2">当前仅文本被动回复，本地限制为单聊 60 分钟内 4 次、群聊 5 分钟内 5 次；群消息按 openid 白名单准入，实际事件受平台权限影响，群聊强制禁用工具。</span>
-                <span
-                    data-i18n="panel.channels.qqBotHint3">请根据开放平台当前环境配置测试用户、群和权限，发布前核对平台规则。</span>
-              </p>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qqbot-app-id"><span
-                      data-i18n="panel.channels.qqBotAppId">AppID</span></label>
+            <div class="settings-list channels-fields">
+              <div class="setting-row setting-row--note">
+                <div><span>
+                  <span
+                      data-i18n="panel.channels.qqBotHint1">在 q.qq.com 创建机器人后填入 AppID / AppSecret。请遵守平台账号与内容规则。</span>
+                  <span
+                      data-i18n="panel.channels.qqBotHint2">当前仅文本被动回复，本地限制为单聊 60 分钟内 4 次、群聊 5 分钟内 5 次；群消息按 openid 白名单准入，实际事件受平台权限影响，群聊强制禁用工具。</span>
+                  <span
+                      data-i18n="panel.channels.qqBotHint3">请根据开放平台当前环境配置测试用户、群和权限，发布前核对平台规则。</span>
+                </span></div>
+              </div>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-qqbot-app-id"><span
+                          data-i18n="panel.channels.qqBotAppId">AppID</span></label></strong></div>
                 <input
                     id="channels-qqbot-app-id" class="form-input form-input--wide"
                     autocomplete="off" placeholder="例如 102146862" type="text"
                     data-i18n-placeholder="panel.channels.qqBotAppIdPlaceholder" />
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qqbot-app-secret"><span
-                      data-i18n="panel.channels.qqBotAppSecret">AppSecret</span></label>
+              <div class="setting-row">
+                <div><strong><label
+                        for="channels-qqbot-app-secret"><span
+                          data-i18n="panel.channels.qqBotAppSecret">AppSecret</span></label></strong></div>
                 <input
                     id="channels-qqbot-app-secret" class="form-input form-input--wide"
                     autocomplete="off" placeholder="点击保存配置时自动加密保存" type="password"
                     data-i18n-placeholder="panel.channels.qqBotAppSecretPlaceholder" />
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qqbot-allow-any-private"><span
-                      data-i18n="panel.channels.qqBotAllowAny">放行所有单聊</span></label>
+              <label class="setting-row">
+                <div><strong><span
+                        data-i18n="panel.channels.qqBotAllowAny">放行所有单聊</span></strong></div>
                 <span class="switch"><input
                       id="channels-qqbot-allow-any-private"
                       type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
-              </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qqbot-user-allowlist"><span
-                      data-i18n="panel.channels.qqBotUserAllowlist">单聊用户 openid 白名单</span></label>
+              </label>
+              <div class="setting-row setting-row--stack">
+                <div><strong><label
+                        for="channels-qqbot-user-allowlist"><span
+                          data-i18n="panel.channels.qqBotUserAllowlist">单聊用户 openid 白名单</span></label></strong></div>
                 <textarea
                     id="channels-qqbot-user-allowlist" class="form-input form-input--wide"
                     placeholder="每行一个 openid；不知道自己的 openid 时，先给机器人发一条消息，此处会显示被拒的 openid" rows="3"
                     data-i18n-placeholder="panel.channels.qqBotUserAllowlistPlaceholder"></textarea>
               </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-qqbot-group-allowlist"><span
-                      data-i18n="panel.channels.qqBotGroupAllowlist">群 openid 白名单</span></label>
+              <div class="setting-row setting-row--stack">
+                <div><strong><label
+                        for="channels-qqbot-group-allowlist"><span
+                          data-i18n="panel.channels.qqBotGroupAllowlist">群 openid 白名单</span></label></strong></div>
                 <textarea
                     id="channels-qqbot-group-allowlist" class="form-input form-input--wide"
                     placeholder="每行一个群 openid；群内还必须 @ 机器人" rows="3"
                     data-i18n-placeholder="panel.channels.qqBotGroupAllowlistPlaceholder"></textarea>
               </div>
-              <div class="channels-card__actions">
-                <button
-                    id="channels-qqbot-save" class="btn-secondary"
-                    type="button"><span
-                      data-i18n="panel.channels.qqBotSaveButton">保存并连接</span></button>
-                <button
-                    id="channels-qqbot-test" class="btn-secondary"
-                    type="button"><span
-                      data-i18n="panel.channels.qqBotTestButton">测试连接</span></button>
+              <div class="setting-row setting-row--feedback">
+                <div
+                    id="channels-qqbot-feedback" class="channels-feedback"></div>
+                <div class="setting-row__actions">
+                  <button
+                      id="channels-qqbot-save" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.qqBotSaveButton">保存并连接</span></button>
+                  <button
+                      id="channels-qqbot-test" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.qqBotTestButton">测试连接</span></button>
+                </div>
               </div>
-              <div
-                  id="channels-qqbot-feedback" class="channels-feedback"></div>
             </div>
           </details>
 
-          <div class="channels-card channels-card--global">
-            <div class="channels-card__header">
-              <h2><span
-                    data-i18n="panel.channels.contextBindingTitle">上下文绑定</span></h2>
+          <h2 class="settings-group-title"><span
+                data-i18n="panel.channels.contextBindingTitle">上下文绑定</span></h2>
+          <div class="settings-list channels-fields">
+            <div class="setting-row setting-row--note">
+              <div><span><span
+                      data-i18n="panel.channels.contextHint">把最近的外部聊天与一个桌面对话绑定，两边共享同一段文字上下文；不改变外部渠道的工具权限。</span></span></div>
             </div>
-            <div class="channels-card__body">
-              <p class="channels-card__hint"><span
-                    data-i18n="panel.channels.contextHint">把最近的外部聊天与一个桌面对话绑定，两边共享同一段文字上下文；不改变外部渠道的工具权限。</span></p>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-context-source"><span
-                      data-i18n="panel.channels.contextSource">外部聊天</span></label>
-                <select
-                    id="channels-context-source" class="form-input form-input--wide">
-                  <option
-                      value=""><span
-                        data-i18n="panel.channels.contextEmpty">暂无最近聊天</span></option>
-                </select>
-              </div>
-              <div class="form-row">
-                <label
-                    class="form-label"
-                    for="channels-context-target"><span
-                      data-i18n="panel.channels.contextTarget">桌面对话</span></label>
-                <select
-                    id="channels-context-target" class="form-input form-input--wide">
-                  <option
-                      value=""><span
-                        data-i18n="panel.channels.contextTargetEmpty">暂无可用对话</span></option>
-                </select>
-              </div>
-              <div class="channels-card__actions">
+            <div class="setting-row">
+              <div><strong><label
+                      for="channels-context-source"><span
+                        data-i18n="panel.channels.contextSource">外部聊天</span></label></strong></div>
+              <select
+                  id="channels-context-source" class="form-input form-input--wide">
+                <option
+                    value=""><span
+                      data-i18n="panel.channels.contextEmpty">暂无最近聊天</span></option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div><strong><label
+                      for="channels-context-target"><span
+                        data-i18n="panel.channels.contextTarget">桌面对话</span></label></strong></div>
+              <select
+                  id="channels-context-target" class="form-input form-input--wide">
+                <option
+                    value=""><span
+                      data-i18n="panel.channels.contextTargetEmpty">暂无可用对话</span></option>
+              </select>
+            </div>
+            <div class="setting-row setting-row--feedback">
+              <div
+                  id="channels-context-feedback" class="channels-feedback"></div>
+              <div class="setting-row__actions">
                 <button
                     id="channels-context-bind" class="btn-secondary"
                     type="button"><span
                       data-i18n="panel.channels.contextBindButton">绑定上下文</span></button>
               </div>
-              <div
-                  id="channels-context-feedback" class="channels-feedback"></div>
+            </div>
+            <div class="setting-row setting-row--stack">
               <div
                   id="channels-context-bindings-list" class="channels-context-bindings">
                 <p class="empty-hint"><span
@@ -3018,7 +3157,41 @@
             </div>
           </div>
 
-          
+          <h2 class="settings-group-title"><span
+                data-i18n="panel.channels.logTitle">消息日志</span></h2>
+          <div class="settings-list">
+            <div class="setting-row setting-row--stack">
+              <details
+                  id="channels-log-details" class="channels-log">
+                <summary><svg
+                  fill="none" height="18" style="vertical-align:-2px" viewBox="0 0 48 48" width="18"
+                  aria-hidden="true"><title>消息日志</title><path
+                    d="M33 38H22V30H36V22H44V38H39L36 41L33 38Z" stroke="currentColor" stroke-linecap="round"
+                    stroke-linejoin="round" stroke-width="4" /><path
+                    d="M4 6H36V30H17L13 34L9 30H4V6Z" fill="none" stroke="currentColor" stroke-linecap="round"
+                    stroke-linejoin="round" stroke-width="4" /><path
+                    d="M12 22H18" stroke="currentColor" stroke-linecap="round" stroke-width="4" /><path
+                    d="M12 14H24" stroke="currentColor" stroke-linecap="round" stroke-width="4" /></svg> <span
+                      data-i18n="panel.channels.logSummary">消息日志（最近 100 条）</span></summary>
+                <div class="channels-log__actions">
+                  <button
+                      id="channels-log-refresh" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.logRefresh">刷新</span></button>
+                  <button
+                      id="channels-log-clear" class="btn-secondary"
+                      type="button"><span
+                        data-i18n="panel.channels.logClear">清空</span></button>
+                </div>
+                <div
+                    id="channels-log-list" class="channels-log__list">
+                  <p class="empty-hint"><span
+                        data-i18n="panel.channels.logEmpty">暂无消息。</span></p>
+                </div>
+              </details>
+            </div>
+          </div>
+
           <div
               id="plugin-panels-channels" class="plugin-panels"></div>
         </section>

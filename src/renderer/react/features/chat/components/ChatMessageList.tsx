@@ -2,15 +2,16 @@ import { FIREFLY_STICKERS } from "../../../../../shared/firefly-stickers";
 import { ScrollPill } from "./ScrollPill";
 import { isRetiredStickerId } from "../../../../../shared/retired-stickers";
 import { StickerImage } from "./StickerImage";
-import { Bubble, Think, ThoughtChain, type BubbleItemType } from "@ant-design/x";
-import { Component, createContext, createElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Bubble, Think, ThoughtChain, type BubbleItemType, type ThoughtChainProps } from "@ant-design/x";
+import { Component, createContext, createElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ErrorInfo, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { t, useTranslation } from "../../../i18n";
 import { normalizeModelMarkdown } from "./markdown-normalize";
 import { splitChatSegments } from "./chat-segments";
 import { useSegmentedChat } from "../../../hooks/useSegmentedChat";
 import { resolveAsset } from "../../../../../shared/renderer-base";
+import { getRunAvatarUrl } from "../../../run-avatar";
 import type { AgentRoundRecord, ChatMessageChannelSource, ConversationMode, ProcessMessageRecord, ReasoningBlock, RunActivityRecord, TaskDelegationDisplayRecord, ToolExecutionRecord, ToolFileChange, WorkReadReport } from "../../../../../shared/chat-types";
-import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
+import { isMemoryUseReceipt, type ContextUsageSnapshot, type MemoryUseReceipt } from "../../../../../shared/context-usage";
 import { useUserAvatar } from "../../../hooks/useUserAvatar";
 import {
   assistantRenderStages,
@@ -22,6 +23,7 @@ import { RunStageIndicator } from "./RunStageIndicator";
 import { TaskPlanCard } from "./TaskPlanCard";
 import type { AgentRunStage, TaskPlanPresentation } from "./run-presentation";
 import { CopyButton, copyTextToClipboard } from "./CopyButton";
+import { sharedChatTtsController, type ChatTtsController } from "./chat-tts-controller";
 
 import { LastTurnActionButton } from "./LastTurnActionButton";
 import { resolveRevisableLastTurn } from "./last-turn-actions";
@@ -36,6 +38,7 @@ import { ReviewPanel } from "./ReviewPanel";
 import { reportChatPerfRender } from "./chat-perf-probe";
 import { StreamdownMessageContent } from "./StreamdownMessageContent";
 import { FileLinkContext, MessageStreamingContext, type FileLinkEnv } from "./message-contexts";
+import { relativePathInsideWorkspace } from "./file-link";
 import { useScrollPinning } from "./useScrollPinning";
 import { placeRunInsertionBubbles, type RunInsertionBubble, type RunInsertionContent } from "./run-insertion-bubbles";
 import type { RunInsertion } from "../../../../../shared/chat-types";
@@ -71,7 +74,12 @@ interface ChatMessageListProps {
 
 
 const fireflyAvatarUrl = resolveAsset("avatars/firefly-avatar.png");
-export interface LastTurnIds { userMessageId: string | null; assistantMessageId: string | null; }
+export interface LastTurnIds {
+  userMessageId: string | null;
+  assistantMessageId: string | null;
+  /** Automatic reading can start before the answer is revisable and also runs in Work/Code. */
+  latestAnswerId?: string;
+}
 export const LastTurnIdsContext = createContext<LastTurnIds>({ userMessageId: null, assistantMessageId: null });
 
 export function LastTurnEditAction(props: {
@@ -86,6 +94,114 @@ export function LastTurnEditAction(props: {
   return null;
 }
 
+export function AssistantTtsControls(props: {
+  conversationId?: string;
+  messageId?: string;
+  /** This is the conversation's latest answer, the one automatic reading speaks. */
+  latestAnswer?: boolean;
+  streaming?: boolean;
+  controller?: ChatTtsController;
+}) {
+  const controller = props.controller ?? sharedChatTtsController;
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const { conversationId, messageId } = props;
+
+  useEffect(() => {
+    return () => {
+      if (messageId) {
+        controller.stop(messageId);
+      }
+    };
+  }, [controller, messageId]);
+
+  if (!conversationId || !messageId) {
+    return null;
+  }
+
+  // Automatic reading always reads the latest answer, so its pause and stop controls live there.
+  const autoReadingHere = Boolean(props.latestAnswer && snapshot.autoReading);
+  if (props.streaming && !autoReadingHere) return null;
+  const autoReadErrorHere = Boolean(props.latestAnswer && snapshot.autoReadErrorSessionId === conversationId);
+  const isThisMessage = snapshot.activeMessageId === messageId || autoReadingHere || autoReadErrorHere;
+  const stopHere = () => (autoReadingHere ? controller.stop() : controller.stop(messageId));
+  const state = isThisMessage ? snapshot.state : "idle";
+
+  const controls = (
+    <>
+      {(state === "idle" || state === "error") && (
+        <button
+          type="button"
+          className="ff-copy-button"
+          aria-label="朗读"
+          title="朗读"
+          onClick={() => void controller.play(conversationId, messageId)}
+        >
+          🔊
+        </button>
+      )}
+      {state === "synthesizing" && (
+        <button
+          type="button"
+          className="ff-copy-button"
+          aria-label="停止合成"
+          title="停止合成"
+          onClick={stopHere}
+        >
+          ⏹
+        </button>
+      )}
+      {state === "playing" && (
+        <>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="暂停朗读"
+            title="暂停朗读"
+            onClick={() => controller.pause()}
+          >
+            ⏸
+          </button>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="停止朗读"
+            title="停止朗读"
+            onClick={stopHere}
+          >
+            ⏹
+          </button>
+        </>
+      )}
+      {state === "paused" && (
+        <>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="继续朗读"
+            title="继续朗读"
+            onClick={() => void controller.resume()}
+          >
+            ▶
+          </button>
+          <button
+            type="button"
+            className="ff-copy-button"
+            aria-label="停止朗读"
+            title="停止朗读"
+            onClick={stopHere}
+          >
+            ⏹
+          </button>
+        </>
+      )}
+      {state === "error" && snapshot.errorMessage && (
+        <span role="status">{snapshot.errorMessage}</span>
+      )}
+    </>
+  );
+  return props.streaming ? <div className="ff-message-actions ff-message-actions--live-tts">{controls}</div> : controls;
+}
+
 export function AssistantMessageFooter(props: {
   content: string; messageId?: string; streaming: boolean; conversationId?: string;
   mode: ConversationMode; preferredAddress: string; revisionBusy: boolean;
@@ -94,13 +210,20 @@ export function AssistantMessageFooter(props: {
   const ids = useContext(LastTurnIdsContext);
   const text = props.content.trim();
   const regenerate = Boolean(props.messageId && props.messageId === ids.assistantMessageId);
-  if (props.streaming || (!text && !regenerate)) { return null; }
+  const latestAnswer = Boolean(props.messageId && props.messageId === ids.latestAnswerId);
+  if (props.streaming) {
+    if (!latestAnswer) return null;
+    return <AssistantTtsControls conversationId={props.conversationId} messageId={props.messageId} latestAnswer streaming />;
+  }
+  if (!text && !regenerate) { return null; }
   const requestAgain = () => {
     if (!ids.userMessageId || !ids.assistantMessageId) { return; }
     void props.onRegenerateLastResponse?.(ids.userMessageId, ids.assistantMessageId);
   };
   return <div className="ff-message-actions">
     {text && <CopyButton text={text} />}
+    {text && <AssistantTtsControls conversationId={props.conversationId} messageId={props.messageId}
+      latestAnswer={latestAnswer} />}
     {regenerate && <LastTurnActionButton kind="regenerate" disabled={props.revisionBusy} onClick={requestAgain} />}
   </div>;
 }
@@ -161,7 +284,7 @@ export function resolveChannelConversationLabel(messages: readonly Pick<ChatMess
   return t("messageList.channelSource.sameConversation", { channels: labels.join("、") });
 }
 
-/** Segmented output: a Chat reply as a column of bubbles, one per paragraph; the last one grows while it streams. */
+/** Segmented output: one borderless paragraph per segment; the last one grows while it streams. */
 export function SegmentedReply({ content, streaming }: { content: string; streaming: boolean }) {
   const segments = useMemo(() => splitChatSegments(normalizeModelMarkdown(content)), [content]);
   return <div className="ff-chat-segments">
@@ -169,6 +292,19 @@ export function SegmentedReply({ content, streaming }: { content: string; stream
       <MarkdownContent content={segment} streaming={streaming && index === segments.length - 1} />
     </div>)}
   </div>;
+}
+export function MemoryUseDetails({ receipt }: { receipt: unknown }) {
+  const { t } = useTranslation();
+  if (!isMemoryUseReceipt(receipt)) return null;
+  return <details className="ff-memory-use"><summary>{t("messageList.memoryUseLabel")}</summary>
+    <ul>
+      <li>{t("messageList.memoryUseFacts", { count: receipt.facts })}</li>
+      <li>{t("messageList.memoryUseHistory", { count: receipt.historyMatches })}</li>
+      {receipt.historyExcerpted && <li>{t("messageList.memoryUseExcerpted")}</li>}
+      {receipt.historyCoverage === "partial" && <li>{t("messageList.memoryUsePartial")}</li>}
+    </ul>
+    <p>{t("messageList.memoryUseLimit")}</p>
+  </details>;
 }
 function AssistantContent(props: {
   content: string; streaming: boolean; segmented: boolean; stickerUrl?: string;
@@ -197,7 +333,6 @@ function ModelWaitContent() {
   </section>;
 }
 
-const ignoreExpand = () => {};
 export function toQuote(text: string): string {
   const lines = text.trim().split("\n");
   return lines.map((entry) => entry ? `> ${entry}` : ">").join("\n");
@@ -216,7 +351,10 @@ function ReasoningContent(props: { content: string; loading: boolean; expanded: 
     resetTimer.current = window.setTimeout(() => setCopied(false), 2000);
   };
   const title = <span className="ff-message-reasoning__title">
-    <span>{props.loading ? t("messageList.thinkingTitle") : t("messageList.thinkingDoneTitle")}</span>
+    <button type="button" className="ff-message-reasoning__toggle" aria-expanded={props.expanded}>
+      <span>{props.loading ? t("messageList.thinkingTitle") : t("messageList.thinkingDoneTitle")}</span>
+      {!props.expanded && <span className="ff-message-reasoning__preview">{props.content.trim().replace(/\s+/g, " ")}</span>}
+    </button>
     {props.content.trim() && <button type="button" className="ff-message-reasoning__quote" onClick={quote}>
       {copied ? t("messageList.quoteCopied") : t("messageList.copyAsQuote")}
     </button>}
@@ -225,8 +363,8 @@ function ReasoningContent(props: { content: string; loading: boolean; expanded: 
     {props.loading && props.spinner !== false && <DotSpinner />}
   </span>;
   return <Think rootClassName={`ff-message-reasoning${props.loading ? " is-live" : ""}`}
-    title={title} icon={icon} blink={props.loading} expanded={props.loading || props.expanded}
-    onExpand={props.loading ? ignoreExpand : props.onExpand} destroyOnHidden>
+    title={title} icon={icon} blink={props.loading} expanded={props.expanded}
+    onExpand={props.onExpand} destroyOnHidden>
     {props.content && <MarkdownContent content={props.content} streaming={props.loading} />}
   </Think>;
 }
@@ -243,7 +381,7 @@ function useRunActivityNow(processing: boolean): number {
 }
 function RunActivityReasoningBlock({ block }: { block: ReasoningBlock }) {
   const live = Boolean(block.streaming);
-  // Shown while it streams, then folds to its title; the answer is what stays on screen.
+  // Streaming updates the preview without taking over the user's expansion choice.
   const [open, changeOpen] = useState(false);
   return <ReasoningContent content={block.content} loading={live} expanded={open} onExpand={changeOpen} spinner={false} />;
 }
@@ -281,7 +419,7 @@ function timelineEntryRows(entries: readonly FlatRunTimelineEntry[]): ReactNode[
 function activityRows(input: Required<ActivityDetailProps>): ReactNode[] {
   return foldRunTimeline(buildFlatRunTimeline(input)).flatMap<ReactNode>((row) => row.kind === "group"
     ? [<section className="ff-tool-executions" key={row.key}>
-      <ThoughtChain rootClassName="ff-tool-executions__chain" line="dashed"
+      <ToolTimeline
         items={[toolGroupItem(row.key, row.tools, <div className="ff-tool-group__steps">{timelineEntryRows(row.entries)}</div>)]} />
     </section>]
     : timelineEntryRows([row]));
@@ -311,11 +449,12 @@ export function finishedRunFacts(tools: readonly ToolExecutionRecord[]): string[
 }
 /** A settled run keeps its stage text only when it did not succeed: the generic caption cannot say so. */
 const UNSUCCESSFUL_STAGES: ReadonlySet<AgentRunStage["kind"]> = new Set(["cancelled", "timeout", "failed"]);
-function RunActivityContent(props: ActivityContentProps) {
+export function RunActivityContent(props: ActivityContentProps) {
   const { t } = useTranslation();
   const time = useRunActivityNow(!props.runStatusNotice && props.activity.completedAt === undefined);
   const state = resolveRunActivitySnapshot(props.activity, time);
   const processing = state.processing && !props.runStatusNotice;
+  const avatarUrl = getRunAvatarUrl(processing);
   const previous = useRef(processing);
   useEffect(() => {
     if (shouldAutoCollapseRunActivity(previous.current, processing, props.activity.keepExpanded)) { props.onExpand(false); }
@@ -326,7 +465,9 @@ function RunActivityContent(props: ActivityContentProps) {
   return <section className={`ff-run-activity${processing ? " is-processing" : " is-complete"}`}>
     <div className="ff-run-activity__header">
       <span className="ff-run-activity__title">
-        {processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}
+        {avatarUrl ? <span className="ff-run-activity__art" aria-hidden="true">
+          <img className="ff-run-activity__art-img" src={avatarUrl} alt="" aria-hidden="true" draggable={false} />
+        </span> : processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}
         <span>{caption}</span>{props.stage && (processing || UNSUCCESSFUL_STAGES.has(props.stage.kind)) && <RunStageIndicator stage={props.stage} dot={false} />}
       </span>
       <button type="button" className="ff-run-activity__toggle" onClick={() => props.onExpand(!props.expanded)}
@@ -348,19 +489,51 @@ function RunActivityContent(props: ActivityContentProps) {
 }
 function toolChainItem(tool: ToolExecutionRecord) {
   const view = describeToolExecution(tool);
+  const changes = tool.changes?.length ? tool.changes : tool.result ? extractFileChanges(tool.result) : null;
+  const fileTarget = ["read_file", "write_file", "edit_file", "str_replace", "apply_patch"].includes(tool.name);
+  const hasDetails = Boolean(tool.argsText || tool.result || changes?.length);
   return {
     key: tool.id,
     title: view.label,
     // A finished step needs no "done" line under its name; running and failed steps say so.
-    description: (tool.status !== "success" || view.detail) ? <span className="ff-tool-executions__description">
+    description: (tool.status !== "success" || view.detail || changes?.length) ? <span className="ff-tool-executions__description">
       {tool.status !== "success" && <span className="ff-tool-executions__status">{view.statusText}</span>}
-      {view.detail && <code className="ff-tool-executions__detail">{view.detail}</code>}
+      {changes?.length ? changes.map((change) => <span className="ff-tool-executions__change" key={change.file}>
+        <ToolTarget target={change.file} file />
+        <span className="ff-tool-executions__counts"><span className="is-add">+{change.insertions}</span> <span className="is-remove">−{change.deletions}</span></span>
+      </span>) : view.detail && <ToolTarget target={view.detail} file={fileTarget} />}
     </span> : undefined,
     status: tool.status === "running" ? "loading" as const : tool.status === "error" ? "error" as const : "success" as const,
     blink: tool.status === "running",
-    collapsible: Boolean(tool.result || tool.changes),
-    content: (tool.result || tool.changes) ? <ToolResultContent tool={tool} result={tool.result} changes={tool.changes} /> : undefined,
+    collapsible: hasDetails,
+    content: hasDetails ? <div className="ff-tool-executions__expanded">
+      {tool.argsText && <pre className="ff-tool-executions__result">{tool.argsText}</pre>}
+      <ToolResultContent tool={tool} result={tool.result} changes={changes ?? undefined} />
+    </div> : undefined,
   };
+}
+
+/** File targets use the same workspace-opening contract as links in message text. */
+function ToolTarget({ target, file }: { target: string; file: boolean }) {
+  const { workspaceRoot, openFile } = useContext(FileLinkContext);
+  const normalized = target.replace(/\\/g, "/");
+  const absolute = /^(?:[a-z]:|\/)/i.test(normalized);
+  const relative = absolute ? workspaceRoot ? relativePathInsideWorkspace(normalized, workspaceRoot) : null : normalized;
+  const safe = relative && relative !== "." && !relative.split("/").includes("..") && !relative.includes(":");
+  const label = file ? normalized.split("/").pop() || target : target;
+  return file && safe && workspaceRoot && openFile
+    ? <button type="button" className="ff-tool-executions__detail ff-tool-executions__file" title={target}
+      onClick={() => openFile(relative)}>{label}</button>
+    : <span className="ff-tool-executions__detail" title={target}>{label}</span>;
+}
+
+/** Native title buttons keep the library's controlled collapse accessible from the keyboard. */
+function ToolTimeline({ items = [] }: Pick<ThoughtChainProps, "items">) {
+  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
+  return <ThoughtChain rootClassName="ff-tool-executions__chain" line="dashed" expandedKeys={expandedKeys} onExpand={setExpandedKeys}
+    items={items.map((item) => ({ ...item, title: item.collapsible
+      ? <button type="button" className="ff-tool-executions__toggle" aria-expanded={expandedKeys.includes(item.key!)}>{item.title}</button>
+      : item.title }))} />;
 }
 /** A folded stretch of reads and searches: one line of counts, the steps themselves one click away. */
 function toolGroupItem(key: string, tools: readonly ToolExecutionRecord[], content: ReactNode) {
@@ -371,7 +544,7 @@ function toolGroupItem(key: string, tools: readonly ToolExecutionRecord[], conte
     key,
     title: summarizeToolFacts(tools).join(" · "),
     description: shown.length > 0 ? <span className="ff-tool-executions__description">
-      <code className="ff-tool-executions__detail">{shown.slice(0, 3).join(", ")}{shown.length > 3 ? ` +${shown.length - 3}` : ""}</code>
+      <span className="ff-tool-executions__detail" title={targets.join(", ")}>{shown.slice(0, 3).join(", ")}{shown.length > 3 ? ` +${shown.length - 3}` : ""}</span>
     </span> : undefined,
     status: "success" as const,
     collapsible: true,
@@ -385,7 +558,7 @@ function ToolExecutionContent({ tools, grouped = true }: { tools: ToolExecutionR
       : toolGroupItem(`group-${step.tools[0].id}`, step.tools, <ToolExecutionContent tools={step.tools} grouped={false} />))
     : tools.map(toolChainItem);
   return <section className="ff-tool-executions" aria-label={t("messageList.toolExecutionsAria")}>
-    <ThoughtChain rootClassName="ff-tool-executions__chain" line="dashed" items={items} />
+    <ToolTimeline items={items} />
   </section>;
 }
 function AskUserQaContent({ rows }: { rows: string[] }) {
@@ -506,7 +679,7 @@ function UserMessageAvatar({ src }: { src: string | null }) {
 
 type RoleInfo = { extraInfo?: {
   messageId?: string; stickerUrl?: string; stickerUnavailable?: string; attachments?: ChatMessageAttachment[];
-  channelSource?: ChatMessageChannelSource; streaming?: boolean; reviewRunId?: string;
+  channelSource?: ChatMessageChannelSource; streaming?: boolean; reviewRunId?: string; memoryUse?: MemoryUseReceipt;
   reasoningId?: string; reasoning?: string; reasoningStreaming?: boolean; state?: string;
   runStatusNotice?: string;
   activityId?: string; activity?: RunActivityRecord; reasoningBlocks?: ReasoningBlock[];
@@ -553,6 +726,7 @@ function createRoles(
     contentRender: (content: string, info: RoleInfo) => <>
       <AssistantContent content={content} streaming={Boolean(info.extraInfo?.streaming)} segmented={segmented} stickerUrl={info.extraInfo?.stickerUrl}
         stickerUnavailable={info.extraInfo?.stickerUnavailable} channelSource={info.extraInfo?.channelSource} />
+      {mode === "chat" && !info.extraInfo?.streaming && !info.extraInfo?.channelSource && <MemoryUseDetails receipt={info.extraInfo?.memoryUse} />}
       {info.extraInfo?.reviewRunId && <ReviewPanel runId={info.extraInfo.reviewRunId} onOpenInspector={onOpenReviewInspector} />}
     </>,
     footer: (content: string, info: RoleInfo) => <AssistantMessageFooter content={content} messageId={info.extraInfo?.messageId}
@@ -653,6 +827,7 @@ function appendMessageAnswer(items: BubbleItemType[], message: ChatMessageItem, 
     ...(hideAvatar ? { rootClassName: "ff-message ff-message--assistant ff-message--assistant-run" } : {}),
     extraInfo: {
       messageId: message.id, streaming: message.streaming, ttsCacheKey: message.ttsCacheKey,
+      ...(!message.loading && message.contextUsage?.phase === "terminal" && isMemoryUseReceipt(message.contextUsage.memoryUse) ? { memoryUse: message.contextUsage.memoryUse } : {}),
       stickerUrl: message.sticker ? resolveStickerUrl(message.sticker, stickers) : undefined,
       stickerUnavailable: unavailableSticker(message.sticker, stickers), channelSource: message.channelSource,
       ...(reviewReady ? { reviewRunId: message.runId } : {}),
@@ -732,9 +907,11 @@ export function ChatMessageList({
   const [editingId, changeEditingId] = useState<string | null>(null);
   const [draft, changeDraft] = useState("");
   const revisable = useMemo(() => resolveRevisableLastTurn(messages, mode), [messages, mode]);
+  const latestAnswerId = messages.findLast(message => message.role === "assistant")?.id;
   const turnIds = useMemo<LastTurnIds>(() => ({
     userMessageId: revisable?.userMessageId ?? null, assistantMessageId: revisable?.assistantMessageId ?? null,
-  }), [revisable?.userMessageId, revisable?.assistantMessageId]);
+    latestAnswerId,
+  }), [revisable?.userMessageId, revisable?.assistantMessageId, latestAnswerId]);
   const expandReasoning = useCallback((id: string, open: boolean) => {
     changeExpanded((previous) => updateReasoningExpanded(previous, id, open));
   }, []);

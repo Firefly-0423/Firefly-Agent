@@ -52,6 +52,19 @@ describe("harness tool runtime", () => {
     });
   });
 
+  it("does not consult desktop registry or accept an approval receipt for a remote run", async () => {
+    const options = { conversationMode:"work", permissionMode:"normal", approvals:"refuse", channelToolsOnly:true, allowDelegation:false, messages:[] };
+    const runtime = prepareToolRuntime({options:options as never, signal:new AbortController().signal,
+      prepared:{threadId:"remote",runId:"remote-run",tools:[{id:"channel_attachment_summary",risk:"fs-read"}]} as never,sendBaseEvent:vi.fn()});
+    expect(await runtime.checkPermission("read_file",{})).toBe(false);
+    expect(runtime.toolContext.revalidateToolPermission!("read_file",{},true)).toBe(false);
+    expect(getById).not.toHaveBeenCalled();
+    getCurrentLevel.mockReturnValue("per-action");
+    expect(await runtime.checkPermission("channel_attachment_summary",{})).toBe(false);
+    expect(runtime.toolContext.revalidateToolPermission!("channel_attachment_summary",{},true)).toBe(false);
+    expect(checkPermission).not.toHaveBeenCalled();
+  });
+
   const planCases = (["code", "chat"] as const).flatMap(mode =>
     (["PLAN_DISCUSSING", "PLAN_REVIEW"] as const).flatMap(state =>
       (["normal", "allow_all"] as const).map(permissionMode => ({ mode, state, permissionMode })),
@@ -434,5 +447,25 @@ describe("approval requests carry the run id (ChatPage G2)", () => {
     expect(await runtime.checkPermission("read_file", {})).toBe(false);
     expect(runtime.toolContext.revalidateToolPermission?.("read_file", {}, false)).toBe(false);
     expect(checkPermission).not.toHaveBeenCalled();
+  });
+
+  it("never auto-approves computer_use under allow_all or full mode, and refuses without runId", async () => {
+    getCurrentLevel.mockReturnValue("full");
+    getById.mockReturnValue({
+      id: "computer_use",
+      name: "电脑操作",
+      description: "desktop control",
+      risk: "input-control",
+    });
+
+    const runtime = prepareRuntime("work", "allow_all");
+    checkPermission.mockResolvedValueOnce({ allowed: false });
+    expect(await runtime.checkPermission("computer_use", { targetApp: "Notepad" })).toBe(false);
+    expect(checkPermission).toHaveBeenCalledTimes(1);
+    expect(runtime.toolContext.revalidateToolPermission?.("computer_use", {}, false)).toBe(false);
+
+    const headless = prepareRuntime("work", "allow_all", { runId: undefined });
+    expect(await headless.checkPermission("computer_use", { targetApp: "Notepad" })).toBe(false);
+    expect(checkPermission).toHaveBeenCalledTimes(1);
   });
 });

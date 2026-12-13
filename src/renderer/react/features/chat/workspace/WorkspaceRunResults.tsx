@@ -13,6 +13,7 @@ import { TaskDelegationRow } from "../components/TaskDelegationRow";
 import { workspaceRelativePath, type WorkspaceChangedFile, type WorkspaceRunOutput } from "./workspace-artifacts";
 import { CodeDiff } from "./CodeDiff";
 import { findReviewFile, useReviewSnapshot } from "./review-snapshot";
+import { toolResultDetail, toolResultSummary } from "./tool-result-summary";
 import "./WorkspaceRunResults.css";
 
 type ToolRecord = WorkspaceRunOutput["tools"][number];
@@ -30,11 +31,6 @@ export function groupTools(tools: readonly ToolRecord[]): ToolGroup[] {
   }
   return groups;
 }
-
-const oneLine = (text: string, limit = 90) => {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
-};
 
 /**
  * One line per step, like a file list: a chevron, the label and its status on a single bar; the details open under it.
@@ -62,12 +58,38 @@ function FoldRow({ head, children, className, openRequest, actions, ...data }: {
   </div>;
 }
 
+function ToolResultBody({ tool }: { tool: ToolRecord }) {
+  const { t } = useTranslation();
+  const [rawOpen, setRawOpen] = useState(false);
+  const rawId = useId();
+  const { key, count } = toolResultSummary(tool);
+  const detail = toolResultDetail(tool);
+  const raw = tool.result;
+  return <>
+    <div className="ff-run-row__summary">
+      <span className="ff-run-row__summary-label">{raw ? t(key, { count }) : t("workspace.emptyResult")}</span>
+      {detail && <span className="ff-run-row__detail">{detail}</span>}
+    </div>
+    {raw && <>
+      <button type="button" className="ff-run-row__raw-toggle" aria-expanded={rawOpen} aria-controls={rawOpen ? rawId : undefined}
+        onClick={() => setRawOpen(open => !open)}>
+        <ChevronRight className="ff-run-row__raw-chevron" size={12} aria-hidden="true" />
+        <span>{t("workspace.viewRawOutput")}</span>
+      </button>
+      {rawOpen && <pre id={rawId} className="ff-run-row__raw-output">{raw}</pre>}
+    </>}
+  </>;
+}
+
 function ToolFold({ name, items }: { name: string; items: ToolRecord[] }) {
   const { t } = useTranslation();
   const failed = items.filter(item => item.status === "error").length;
   const status = (tool: ToolRecord) => <span className="ff-run-row__status" data-tool-status={tool.status}>{t(`workspace.toolStatus.${tool.status}`)}</span>;
-  const preview = (tool: ToolRecord) => <span className="ff-run-row__preview">{oneLine(tool.result || "") || t("workspace.emptyResult")}</span>;
-  const result = (tool: ToolRecord) => <pre>{tool.result || t("workspace.emptyResult")}</pre>;
+  const preview = (tool: ToolRecord) => {
+    const { key, count } = toolResultSummary(tool);
+    return <span className="ff-run-row__preview">{t(key, { count })}</span>;
+  };
+  const result = (tool: ToolRecord) => <ToolResultBody tool={tool} />;
   if (items.length === 1) {
     const [tool] = items as [ToolRecord];
     return <FoldRow className="ff-run-row--tool" head={<><strong>{name}</strong>{preview(tool)}{status(tool)}</>}>{result(tool)}</FoldRow>;
@@ -251,8 +273,7 @@ export function WorkspaceRunResults({ output, workspaceRoot, focusTask, onOpenFi
             </p>)}
           </details>}
         </> : <>
-          <p>{t("workspace.toolSummary")}</p>
-          <pre>{tool.result || t("workspace.emptyResult")}</pre>
+          <ToolResultBody tool={tool} />
           {tool.name === "delegate_agent" && <p>{t("workspace.writeEvidenceUnavailable")}</p>}
         </>}
       </FoldRow>;

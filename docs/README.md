@@ -4,7 +4,7 @@
 
 | 目录 | 放什么 |
 | --- | --- |
-| [design/](design/README.md) | 设计文档：一个功能解决什么问题、现在怎么实现、边界与未完成的部分 |
+| [design/](design/README.md) | 设计文档：一个功能解决什么问题、现在怎么实现、边界与未完成的部分（如[桌面审批拒绝摘要](design/desktop-approval-preview.md)） |
 | [specs/](specs/) | 已经实现、有测试守着的对外行为规格 |
 | [superpowers/plans/](superpowers/plans/) | 施工计划与进度文档（每个施工包一份计划、一份进度） |
 | [superpowers/specs/](superpowers/specs/) | 施工前的功能规格 |
@@ -21,5 +21,5 @@
 根目录下还有：
 
 - [MAINTAINERS.md](MAINTAINERS.md)、[CONTRIBUTORS.md](CONTRIBUTORS.md)：维护者与贡献者；
-- 免责声明：[中文](../legal/disclaimer.zh-CN.md)、[English](../legal/disclaimer.en.md)、[日本語](../legal/disclaimer.ja-JP.md)；
+- 免责声明：[中文](../legal/disclaimer.zh-CN.md)、[English](../legal/disclaimer.en.md)；
 - 浏览器、插件发布与校验、外部技能兼容等专题说明（`browser-tools.md`、`plugin-*.md`、`external-skills-compatibility.md` 等），之后归入上面的分类。

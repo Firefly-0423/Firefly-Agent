@@ -2,12 +2,14 @@ import { initProfileDraftController } from "./profile-draft";
 import { initFetchModelsController } from "./fetch-models-controller";
 import { initEndpointView } from "./endpoint-view";
 import type {} from "../../global";
+import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { parseContextWindowTokens } from "../../../shared/context-window";
 import { type ApiTransport } from "../../../shared/api-endpoint";
 import { apiState, type SavedProfileLite } from "./state";
 import { bindReasoningLevels, readReasoningLevels, writeReasoningLevels } from "./reasoning-levels";
 import { declarationOf } from "./input-modalities";
 import { apiForm, apiRuntimeForm, presetCards, displayNameInput, baseUrlInput, contextWindowInput, apiKeyInput, testConnectionBtn, transportSelect, toggleEnableThinking, toggleDisableThinking, toggleDisableMaxToken } from "./dom";
+import { applySuggestedContextWindow } from "./context-window-suggestion";
 import type { ModelSettings, ProviderProfile } from "../shared/types";
 import { attachCardSelect } from "../shared/dropdown";
 import { setSaveStatus, setRuntimeSaveStatus } from "../shared/save-status";
@@ -47,6 +49,10 @@ export function initApiPanel() {
       return;
     }
     const apiKey = getApiKeyForRequest();
+    const profileId = apiState.editingProfileId;
+    // The form may move to another profile or model while the test runs; a suggestion only fits the one tested.
+    const stillTesting = (): boolean => apiState.editingProfileId === profileId && apiState.activeProvider === provider
+      && baseUrlInput.value === baseUrl && getCurrentModelValue().trim() === model;
     if (!baseUrl || !model) {
       setSaveStatus(t(!baseUrl ? "settings.api.needUrlBeforeTest" : "settings.api.needModelBeforeTest"), "is-error");
       return;
@@ -64,6 +70,9 @@ export function initApiPanel() {
       if (!response.ok) {
         failed(response.error ?? t("settings.api.unknownError"));
       } else {
+        if (stillTesting() && applySuggestedContextWindow(contextWindowInput, response.suggestedContextWindowTokens)) {
+          updateProfileDraftState();
+        }
         setSaveStatus(t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" }), "is-ok");
       }
     } catch (failure) {
@@ -112,7 +121,7 @@ export function initApiPanel() {
     setSaveStatus(t("settings.status.saving"));
     try {
       // 档案保存：editingProfileId 存在 = 更新（字段全量覆盖），否则新增。
-      // 上下文窗口跟随档案；留空/非法 = 不写入，回退默认 1M；超出范围夹到 4096–1M。
+      // 上下文窗口随档案保存；本地留空由运行时探测，不假定 32K。
       const isEditing = Boolean(apiState.editingProfileId);
       const profile = {
         id: apiState.editingProfileId,
@@ -128,7 +137,7 @@ export function initApiPanel() {
         // 输入类型：未声明（自动）= undefined，保存时清掉旧声明；厂商记录只在它对应的型号上带出（见 input-modalities.ts）
         inputModalities: inputModalities.declared()?.modalities,
         inputModalitiesSource: inputModalities.declared()?.source,
-        contextWindowTokens: parseContextWindowTokens(contextWindowInput.value),
+        contextWindowTokens: parseContextWindowTokens(contextWindowInput.value, { local: isLocalModelEndpoint({ provider: apiState.activeProvider, baseUrl: baseUrlInput.value }) }),
       };
       if (!await saveTimeoutSettings(true) || !isCurrentProfilePanel()) return;
       setSaveStatus(t("settings.status.saving"));

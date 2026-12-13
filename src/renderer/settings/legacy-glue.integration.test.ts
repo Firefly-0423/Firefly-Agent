@@ -33,11 +33,11 @@ describe("settings legacy glue: memory imported doc delete & scheduler wiring (T
     const deleteImportedDoc = vi.fn(async () => ({ ok: true, deleted: 1 }));
 
     await mountSettingsPage({
-      hash: "#memory",
+      hash: "#knowledge",
       memoryPanel: { getData, deleteImportedDoc },
     });
 
-    const list = byId("memory-imported-list");
+    const list = byId("knowledge-imported-list");
     expect(getData).toHaveBeenCalledTimes(1);
     expect(list.querySelector('[data-import-id="doc-1"]')).not.toBeNull();
     expect(list.querySelector('[data-import-id="doc-2"]')).not.toBeNull();
@@ -98,11 +98,11 @@ describe("settings legacy glue: memory imported doc delete & scheduler wiring (T
         .mockResolvedValueOnce({ ok: true, deleted: 1 });
 
       await mountSettingsPage({
-        hash: "#memory",
+        hash: "#knowledge",
         memoryPanel: { getData, deleteImportedDoc },
       });
 
-      const list = byId("memory-imported-list");
+      const list = byId("knowledge-imported-list");
       expect(getData).toHaveBeenCalledTimes(1);
 
       const trigger = () => list.querySelector<HTMLButtonElement>('[data-import-id="doc-x"]')!;

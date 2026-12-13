@@ -15,7 +15,8 @@ vi.mock("antd", () => ({
       { key: item.key, "data-action": item.key, onClick: () => onClick({ key: item.key }) }, item.label))),
   Modal: Object.assign(() => null, { confirm: ports.modalConfirm }), Input: () => null,
   Dropdown: ({ children }: { children: React.ReactNode }) => children,
-  Popover: ({ children }: { children: React.ReactNode }) => children,
+  Popover: ({ children, open }: { children: React.ReactNode; open?: boolean }) =>
+    React.createElement("span", { "data-hover-card-open": String(open) }, children),
 }));
 import { ConversationSidebar } from "./ConversationSidebar";
 
@@ -45,4 +46,30 @@ test.each([false, true])("waits for dangerous confirmation before deleting; answ
     expect(native).not.toHaveBeenCalled();
     expect(ports.modalConfirm).not.toHaveBeenCalled();
   } finally { await React.act(async () => root.unmount()); native.mockRestore(); }
+});
+
+test("opening a row's session menu keeps that row's hover card closed so it cannot cover the menu items", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.body.appendChild(document.createElement("main")));
+  try {
+    await React.act(async () => root.render(React.createElement(ConversationSidebar, {
+      mode: "work", sessions: [{ id: "task-1", title: "新任务", createdAt: 500, updatedAt: 900 }],
+      listStatus: "ready", onSelect: vi.fn(), onOpenProject: vi.fn(), onRename: vi.fn(), onDelete: vi.fn(),
+      onTogglePin: vi.fn(), onExport: vi.fn(),
+    })));
+    const card = () => document.querySelector("[data-hover-card-open]")!.getAttribute("data-hover-card-open");
+    const more = document.querySelector<HTMLButtonElement>('.ff-session-actions__button[aria-haspopup="menu"]')!;
+    expect(card()).toBe("undefined");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+
+    await React.act(async () => more.click());
+    expect(document.querySelector('[data-action="rename"]')).not.toBeNull();
+    expect(card()).toBe("false");
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+
+    await React.act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector('[data-action="rename"]')).toBeNull();
+    expect(card()).toBe("undefined");
+  } finally { await React.act(async () => root.unmount()); }
 });

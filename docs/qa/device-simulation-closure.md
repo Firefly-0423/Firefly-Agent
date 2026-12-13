@@ -33,7 +33,7 @@
 - [初次独立复审](device-simulation-closure/independent-review-initial.md) 保留 1 Important / 1 Minor 的历史发现。
 - [修复后最终复审](device-simulation-closure/independent-review.md)。
 - [最新独立代码等价复核](device-simulation-closure/independent-review-integration.md)。
-- [完整 verification JSON](device-simulation-closure/verification-final.json) 与 [整合对象证据](device-simulation-closure/integration-evidence.json)。
+- 原始完整 verification JSON 与整合对象证据不保留在仓库内。
 
 ## 保留的限制
 

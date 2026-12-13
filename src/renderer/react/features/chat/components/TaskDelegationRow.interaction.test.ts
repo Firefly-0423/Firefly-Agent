@@ -87,3 +87,21 @@ describe("public delegated-task disclosure", () => {
     expect(host.querySelector(".ff-task-delegation__details")).toBeNull();
   });
 });
+
+describe("specialist step figure", () => {
+  it.each([
+    ["running", "艾利欧-working.png"],
+    ["completed", "艾利欧-done.png"],
+    ["failed", "艾利欧-done.png"],
+    ["cancelled", "艾利欧-done.png"],
+  ] as const)("a %s task shows %s", (status, file) => {
+    render({ ...running, status });
+    const src = decodeURIComponent(host.querySelector<HTMLImageElement>(".ff-task-delegation__avatar")!.getAttribute("src")!);
+    expect(src.endsWith(file)).toBe(true);
+  });
+
+  it("an unknown specialist falls back to no figure rather than another character's", () => {
+    render({ ...running, nickname: "新同事", assetFileName: "新同事.png" });
+    expect(host.querySelector(".ff-task-delegation__avatar")).toBeNull();
+  });
+});

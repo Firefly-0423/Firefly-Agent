@@ -7,7 +7,7 @@ import { changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FolderTree, LayoutList, SquareTerminal } from "lucide-react";
 import { useTranslation } from "../../../i18n";
-import { FileTreePanel, FilePreviewContent } from "./FileTreePanel";
+import { FileTreePanel, FileTreeUnboundState, FilePreviewContent } from "./FileTreePanel";
 import { requestWorkspaceEditorClose, workspaceEditorKey, useWorkspaceEditorState } from "./WorkspaceTextEditor";
 import { PlanContent, planTabDotClass, planTabLabel, type PlanReviewPhase } from "./PlanReviewPanel";
 import { ReviewDiffContent } from "./ReviewInspector";
@@ -34,7 +34,7 @@ function prefersReducedMotion(): boolean {
  */
 function useInspectorMotion(visible: boolean): boolean {
   const [seen, setSeen] = useState(visible);
-  const [motion, setMotion] = useState(() => ({ moving: visible, id: 0 }));
+  const [motion, setMotion] = useState(() => ({ moving: visible && !prefersReducedMotion(), id: 0 }));
   if (seen !== visible) {
     setSeen(visible);
     setMotion(current => ({ moving: !prefersReducedMotion(), id: current.id + 1 }));
@@ -183,13 +183,12 @@ export function ChatPageInspector({
           workspaceRoot={workspaceRoot}
           refreshRevision={refreshRevision}
           onOpenFile={onOpenFile}
-        /> : <div className="ff-workspace-empty">
-          <p>{pendingWorkspaceName
-            ? t("workspace.pendingFiles", { name: pendingWorkspaceName })
-            : t("fileTree.errNoWorkspace")}</p>
-          {onChooseWorkspace && <button type="button" data-workspace-choose="true"
+          onChooseWorkspace={onChooseWorkspace}
+        /> : pendingWorkspaceName ? <div className="ff-workspace-empty">
+          <p>{t("workspace.pendingFiles", { name: pendingWorkspaceName })}</p>
+          {onChooseWorkspace && <button type="button" className="ff-btn ff-btn--secondary ff-btn--sm" data-workspace-choose="true"
             onClick={onChooseWorkspace}>{t("workspace.chooseFolder")}</button>}
-        </div>
+        </div> : <FileTreeUnboundState onChooseWorkspace={onChooseWorkspace} />
       ),
     });
   }

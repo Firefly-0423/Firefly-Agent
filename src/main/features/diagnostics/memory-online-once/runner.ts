@@ -1,10 +1,11 @@
 /** Main-only one-shot experiment. All test dependencies are synthetic; no renderer IPC. */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { SavedModelProfile } from "../../../model/config/model-catalog";
 import { ATTEMPT_RESERVE_MICRO_CNY, BODY_SHA256, BUDGET_MICRO_CNY, buildFixedRequest, EXPERIMENT_ID, sanitizeUsage, TOTAL_RESERVE_MICRO_CNY, type NumericUsage } from "./boundary";
-export const ADMISSION_ROOT = "E:\\Codex\\2026-10-01\\task\\memory-online-once-admission-55df896";
+export const ADMISSION_ROOT = process.env.FIREFLY_MEMORY_ONLINE_ADMISSION_ROOT || path.join(os.tmpdir(), "firefly-memory-online-once-admission");
 const MAX_RESPONSE_BYTES = 65536;
 const DEADLINE_MS = 30000;
 const MAX_PRICE_AGE_MS = 24*60*60*1000;

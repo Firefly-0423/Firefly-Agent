@@ -1,3 +1,5 @@
+import { desktopToolId } from "./desktop-control-owner";
+import { registeredDesktopControl } from "./desktop-control-tool";
 import type { ConversationMode } from "../../../shared/chat-types";
 import type { SkillEntry, SkillMode, SkillModeOverrides } from "../../knowledge/skills/types";
 import type { ToolDefinition, ToolModeOverrides } from "../../tooling/registry/tool-registry";
@@ -28,10 +30,11 @@ export function resolveRunCapabilities(input: ResolveRunCapabilitiesInput): RunC
   let selectedSkills: SkillEntry[];
   if (input.mode === "chat") {
     enabled = input.toolRegistry.getEnabledToolsForMode("chat", input.toolModeOverrides)
-      .filter((entry) => entry.chatBuiltin === true && !entry.pluginMeta);
+      .filter((entry) => entry.chatBuiltin === true && !entry.pluginMeta
+        && (entry.id !== desktopToolId || registeredDesktopControl(entry)?.owner.selectedMode() === "foreground"));
     if (input.chatToolsEnabled) {
       const opted = input.toolRegistry.getEnabledToolsForMode("chat", input.toolModeOverrides)
-        .filter((entry) => !entry.pluginMeta && input.toolModeOverrides?.[entry.id]?.chat === true);
+        .filter((entry) => !entry.pluginMeta && entry.id !== desktopToolId && input.toolModeOverrides?.[entry.id]?.chat === true);
       enabled = [...enabled];
       for (const entry of opted) {
         if (!enabled.some((present) => present.id === entry.id)) enabled.push(entry);

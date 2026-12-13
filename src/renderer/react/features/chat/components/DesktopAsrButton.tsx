@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { DesktopAsrController, type DictationState } from "./desktop-asr-controller";
 import { openDictationMicrophone } from "./desktop-asr-audio";
+import { sharedChatTtsController } from "./chat-tts-controller";
 
 /** Mount with a conversation-specific key so changing drafts cancels old audio. */
 export function DesktopAsrButton({ onText }: { onText: (text: string) => void }) {
@@ -33,7 +34,7 @@ export function DesktopAsrButton({ onText }: { onText: (text: string) => void })
   return <span className="ff-composer__dictation">
     <button type="button" className="ff-composer__mic" title={`${label} · ${t("dictation.hint")}`} aria-label={label}
       aria-pressed={state === "recording"} disabled={state === "starting" || state === "stopping"}
-      onClick={() => { if (!controller.current) { setError("unavailable"); return; } if (state === "recording") void controller.current.stop(); else void controller.current.start(); }}>
+      onClick={() => { if (!controller.current) { setError("unavailable"); return; } if (state === "recording") void controller.current.stop(); else { sharedChatTtsController.stop(); void controller.current.start(); } }}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
       <span className="ff-sr-only">{label}</span>
     </button>

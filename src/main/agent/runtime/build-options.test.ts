@@ -36,6 +36,27 @@ afterEach(async () => {
 });
 
 describe("Prompt layering and run settings", () => {
+  it("passes the selected local model's observed 2K budget to Work before building its transcript", async () => {
+    const deps = dependencies();
+    deps.loadModelSettings = () => ({ provider: "自定义端点（本地）", model: "small-model:latest", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", contextWindowTokens: 32_768 });
+    const canonical = vi.fn(async () => ({ messages: [{ role: "user" as const, content: "Read my calendar" }], uncertainEffects: [], throughSeq: 1 }));
+    deps.buildModelContext = canonical;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ models: [{ model: "small-model:latest", context_length: 2048 }] })));
+    const result = await build({ mode: "work", executionMode: "work", useTranscriptContext: true }, deps);
+    expect(result.options.settings.contextWindowTokens).toBe(2_048);
+    expect(canonical).toHaveBeenCalledWith("calendar-session", 1_408);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(deps.loadModelSettings().contextWindowTokens).toBe(32_768);
+  });
+  it("does not construct a request when local capacity cannot be resolved", async () => {
+    const deps = dependencies();
+    deps.loadModelSettings = () => ({ provider: "自定义端点（本地）", model: "small-model:latest", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" });
+    const canonical = vi.fn(); deps.buildModelContext = canonical;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ models: [] })));
+    await expect(build({ mode: "work", executionMode: "work", useTranscriptContext: true }, deps)).rejects.toThrow("本地模型上下文容量未知");
+    expect(canonical).not.toHaveBeenCalled();
+  });
+
   it.each(["code", "work", "chat"] as const)("uses explicit %s mode and preserves reasoning and execution routing", async (mode) => {
     const deps = dependencies();
     deps.buildModePrompt = (target) => "[CALENDAR_MODE:" + target + "]";

@@ -200,8 +200,17 @@
   "chatPage": {
     "defaultWorkspaceName": "工作文件夹",
     "dropNoFiles": "没有识别到可添加的文件。",
-    "emptyGreeting": "有什么可以帮你的吗？",
-    "emptyGreetingTask": "我们要构建什么？",
+    "greeting": {
+      "morning": { "chat": "早上好，有什么可以帮你的吗？", "task": "早上好，我们要构建什么？" },
+      "afternoon": { "chat": "下午好，有什么可以帮你的吗？", "task": "下午好，我们要构建什么？" },
+      "evening": { "chat": "晚上好，有什么可以帮你的吗？", "task": "晚上好，我们要构建什么？" }
+    },
+    "suggestionsLabel": "给输入框填入一个开头",
+    "suggestions": {
+      "chat": { "a": "陪我聊聊今天的心情", "b": "帮我想想晚饭吃什么", "c": "给我讲一个轻松的小故事" },
+      "work": { "a": "整理这个文件夹里的笔记", "b": "帮我写一份本周学习计划", "c": "总结一份文档的要点" },
+      "code": { "a": "读一遍这个项目，讲讲它的结构", "b": "找出一个失败的测试并修好它", "c": "给最近的改动写一段提交说明" }
+    },
     "emptyHint": {
       "chat": "随便聊聊，或者让我帮你查资料、写点东西。",
       "code": "选好项目文件夹，告诉我要改什么。",
@@ -309,6 +318,8 @@
     "attachmentsLabel": "准备发送的附件",
     "floatingCollapse": "折叠输入框",
     "floatingExpand": "打开输入框",
+    "floatingMenu": "输入框选项",
+    "floatingReset": "还原到默认位置",
     "floatingMove": "移动输入框（双击还原，用方向键微调）",
     "obsidianChoose": "选择 Obsidian 项目库",
     "obsidianLibrary": "Obsidian 项目库",
@@ -538,6 +549,7 @@
     "errWriteFailed": "保存失败，草稿仍保留。请检查文件权限后重试。",
     "keepEditing": "继续编辑",
     "loading": "正在读取目录…",
+    "noWorkspaceHint": "绑定本地文件夹后，可在此浏览与预览工作区文件。",
     "previewLinesHint": "文件较大，仅显示前 {{count}} 行",
     "previewLoading": "正在读取文件…",
     "refresh": "刷新文件列表",
@@ -555,8 +567,16 @@
     "agentLabel": "来自子任务",
     "allow": "允许",
     "askingTitle": "流萤正在询问",
+    "collapse": "收起，稍后处理",
+    "expandPending": "有待处理的请求，点击展开",
     "customAnswerLabel": "其他回答",
     "customAnswerPlaceholder": "输入你的回答…",
+    "rejectAndStop": "拒绝并查看摘要",
+    "stopHint": "停止本次任务的后续操作，不撤销已经完成的操作。",
+    "stoppedWrite": "已拒绝本次文件写入，已停止后续操作。此前已完成的操作不会撤销。",
+    "approvalStale": "审批已处理或失效。",
+    "approvalUnknown": "未确认结果，请核对任务状态。",
+    "closeReceipt": "关闭",
     "deny": "拒绝",
     "nextQuestion": "下一个问题",
     "pagerAria": "切换问题",
@@ -602,6 +622,12 @@
     "activityProcessedTitle": "流萤已处理 {{elapsed}}",
     "activityProcessingTitle": "流萤正在处理中 {{elapsed}}",
     "assistantStickerAlt": "流萤表情",
+    "memoryUseLabel": "这一轮参考了什么",
+    "memoryUseFacts": "带入的记忆：{{count}} 条",
+    "memoryUseExcerpted": "有些旧对话只带入了片段，不是完整内容。",
+    "memoryUseHistory": "带入的历史摘录：{{count}} 段",
+    "memoryUsePartial": "本轮历史检索未完整覆盖，不能据此判断旧对话不存在。",
+    "memoryUseLimit": "这里只显示随请求带入的资料，不代表模型一定用了它。",
     "attachmentDirect": "已交给主模型查看",
     "attachmentDone": "视觉分析完成",
     "attachmentErrorFallback": "图片分析失败",
@@ -644,8 +670,19 @@
     "userStickerAlt": "用户表情"
   },
   "modelEffort": {
+    "meaningAuto": "由模型自动决定是否思考及深度",
+    "meaningHigh": "深度思考，适合复杂推理与编码",
+    "meaningLow": "轻量思考，兼顾响应速度",
+    "meaningMax": "最大深度思考，耗时更长",
+    "meaningMedium": "适度思考，平衡速度与质量",
+    "meaningMinimal": "极轻思考，适合简单快速问答",
+    "meaningOff": "关闭思考，直接输出回答",
+    "meaningOn": "开启思考，先推理再作答",
+    "meaningXhigh": "超深思考，处理高难度问题",
     "reset": "恢复自动",
     "sliderLabel": "思考强度",
+    "triggerLabel": "思考：{{level}}",
+    "triggerTitle": "思考强度：{{level}}（点击调整）",
     "unsupported": "当前模型不支持调节思考强度"
   },
   "modelPanel": {
@@ -666,8 +703,11 @@
     "unknownProvider": "未知厂商"
   },
   "modelSelector": {
+    "addModel": "添加模型",
+    "addModelTitle": "前往模型设置添加模型",
     "chooseModel": "选择模型",
     "emptyHint": "请先在设置中保存模型",
+    "switchShort": "切换",
     "switchTitle": "切换当前对话模型"
   },
   "openWorkspace": {
@@ -1179,7 +1219,9 @@
     "deleteSectionQuestion": "删除这个分组？",
     "dragToReorder": "拖动排序",
     "emptyConversations": "还没有对话",
+    "emptyConversationsHint": "点「新对话」或直接在右侧输入框提问，对话会保存在这里。",
     "emptyProjects": "还没有项目任务",
+    "emptyProjectsHint": "新建一个任务，它会按项目归在这里。",
     "emptySection": "还没有对话，右键对话可移到这里",
     "emptyTier": "暂无内容",
     "exportFailed": "导出失败：任务尚未结束或无法保存",
@@ -1546,7 +1588,17 @@
       "running": "进行中",
       "success": "成功"
     },
+    "resultSummary": {
+      "listed": "列出 {{count}} 个条目",
+      "read": "读取 {{count}} 个文件",
+      "changed": "修改 {{count}} 个文件",
+      "command": "命令执行完成",
+      "completed": "工具执行完成",
+      "running": "工具执行中",
+      "error": "工具执行失败"
+    },
     "toolSummary": "工具返回摘要",
+    "viewRawOutput": "查看原始输出",
     "unmodifiedLines": "{{count}} 行未改动",
     "versionUnavailable": "不可用",
     "writeEvents": "工具事件",

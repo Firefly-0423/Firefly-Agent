@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
 import type {SourceRef,FactView} from "../../../shared/memory-contracts";
+import {purgeBatchPendingSources} from "./batch-pending-cleanup";
 import {RecordCodec} from "./record-codec";
 import {canonicalJson} from "./repository-types";
 interface Marker {factId:string;sourceRef:SourceRef;forgetEvent:SourceRef;at:number;origins?:SourceRef[];subjects?:string[];generation?:number}
@@ -48,6 +49,7 @@ export class Suppression {
    const marker=this.codec.open<Marker>("deletion_markers",scope,row.id as string,row.payload);
    if(marker.factId!==factId)continue;
    const origins=marker.origins??this.assertions(scope,factId).flatMap(v=>[v.sourceRef,v.provenance.activationSourceRef]);
+   purgeBatchPendingSources(this.db,this.codec,scope,refs);
    marker.origins=[...new Map([...origins,...refs].map(ref=>[canonicalJson(ref),ref])).values()];
    this.db.prepare("UPDATE deletion_markers SET payload=? WHERE scope_key=? AND id=?").run(this.codec.seal("deletion_markers",scope,row.id as string,marker),scope,row.id as string);
   }
@@ -56,6 +58,7 @@ export class Suppression {
   const views=this.assertions(scope,view.factId),generation=this.advance(scope),id=randomUUID();
   const marker:Marker={factId:view.factId,sourceRef:view.sourceRef,forgetEvent:event,at,generation,
    origins:views.flatMap(v=>[v.sourceRef,v.provenance.activationSourceRef]),subjects:[...new Set(views.map(v=>v.subjectKey))]};
+  purgeBatchPendingSources(this.db,this.codec,scope,marker.origins!);
   this.db.prepare("INSERT INTO deletion_markers (id,scope_key,revision,source_id,parent_id,state,payload) VALUES(?,?,?,NULL,NULL,'forgotten',?)")
    .run(id,scope,view.revision,this.codec.seal("deletion_markers",scope,id,marker));
  }

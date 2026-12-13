@@ -1,4 +1,4 @@
-import { app, dialog, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, type IpcMainInvokeEvent } from "electron";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "crypto";
 import * as fs from "fs";
@@ -15,6 +15,8 @@ import { reactChatWindow, sidebarWindow, settingsWindow } from "../../platform/w
 import type { EmbeddingIndexService } from "../../agent/services/embedding/embedding-index-service";
 import { initReranker, getRerankerInstallStatus } from "../../knowledge/rag/reranker";
 import { switchEmbeddingModel } from "../../knowledge/rag";
+import { getLocalModelDownloadService } from "../../knowledge/rag/model-download-service";
+import type { LocalModelId } from "../../../shared/model-connection-types";
 import { testVendorConnection } from "../../model/providers/test-connection";
 import { fetchVendorModels, type FetchModelsInput } from "../../model/config/fetch-vendor-models";
 import type { VendorConfig } from "../../model/providers";
@@ -39,6 +41,8 @@ import type { syncPlaywrightMcp } from "../../agent/mcp/sync-mcp-builtin";
 import { logger, LogTag } from "../../base/logging/logger";
 
 export interface SettingsIpcDependencies {
+  desktopControl?: import("../../platform/computer-use/desktop-control-grant").DesktopControlGrant;
+  getDesktopControlAvailableModes?: () => readonly import("../../../shared/desktop-control").DesktopWriteMode[];
   /** 每次经由 getter 实时读取，注册时可能尚为 null。 */
   get windowManager(): WindowManager | null;
   getGeneralSettings: () => GeneralSettings;
@@ -80,6 +84,13 @@ function profileViews(settings: ModelSettings, includeSecrets: boolean) {
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function assertValidLocalModelId(modelId: unknown): LocalModelId {
+  if (modelId === "bge-m3" || modelId === "bge-reranker-base") {
+    return modelId;
+  }
+  throw new Error("INVALID_LOCAL_MODEL_ID");
 }
 
 /** 包装一个依赖“模型配置可读”的处理函数：先断言，再执行。 */
@@ -182,6 +193,25 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     return profileList(saved, isSettingsSender(event));
   });
 
+  const desktop = (event: IpcMainInvokeEvent) => {
+    if (!isSettingsSender(event) || !deps.desktopControl) throw Error("DESKTOP_CONTROL_FORBIDDEN");
+    return deps.desktopControl;
+  };
+  const desktopAvailableModes = () => deps.getDesktopControlAvailableModes?.() ?? [];
+  ipc.handle(IPC.DESKTOP_CONTROL_GET, event => ({ ...desktop(event).status(), availableModes: desktopAvailableModes() }));
+  ipc.handle(IPC.DESKTOP_CONTROL_SELECT_MODE, (event, mode: unknown) => {
+    const ctl = desktop(event);
+    const availableModes = desktopAvailableModes();
+    if ((mode === "foreground" || mode === "background") && !availableModes.includes(mode))
+      throw Error("DESKTOP_CONTROL_MODE_UNAVAILABLE");
+    return { ...ctl.selectMode(mode), availableModes };
+  });
+  ipc.handle(IPC.DESKTOP_CONTROL_REVOKE, event => {
+    const ctl = desktop(event);
+    ctl.revoke();
+    return { ...ctl.status(), availableModes: desktopAvailableModes() };
+  });
+
   // ---- 通用设置读取 ----
   ipc.handle(IPC.SETTINGS_GET_GENERAL, (event: IpcMainInvokeEvent) => {
     const settingsDoc = settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null;
@@ -275,6 +305,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
       throw new Error("GENERAL_SETTINGS_INVALID");
     }
+    if ("desktopControlGrant" in settings || "computerUseEnabled" in settings) throw Error("DESKTOP_CONTROL_FORBIDDEN");
     if ("plugins" in settings) {
       // 在任何落盘或副作用发生之前整体拒绝。
       throw new Error("GENERAL_SETTINGS_PLUGINS_FORBIDDEN");
@@ -382,8 +413,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
   });
 
   // ---- 向量模型与重排序 ----
-  ipc.handle(IPC.EMBEDDING_SET_MODEL, async (_event, modelKey: string) => {
-    logger.info(LogTag.Firefly, "embedding model switch requested:", modelKey);
+  const applyEmbeddingModel = async (modelKey: string) => {
     try {
       const outcome = await switchEmbeddingModel(modelKey);
       if (outcome.ok) {
@@ -399,6 +429,10 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
       console.error("[Firefly] embedding model switch failed:", reason);
       return { ok: false, clearedEntries: 0, error: reason };
     }
+  };
+  ipc.handle(IPC.EMBEDDING_SET_MODEL, async (_event, modelKey: string) => {
+    logger.info(LogTag.Firefly, "embedding model switch requested:", modelKey);
+    return applyEmbeddingModel(modelKey);
   });
 
   ipc.handle(IPC.RERANKER_SET_MODE, async (_event, mode: "standard" | "none") => {
@@ -414,5 +448,41 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     return modelStatus.getModelInstallStatus();
   });
 
-  return unsubscribeConnections;
+  const modelDownloadService = getLocalModelDownloadService();
+  ipc.handle(IPC.MODEL_DOWNLOAD_START, (_event, modelId: unknown) => {
+    return modelDownloadService.startDownload(assertValidLocalModelId(modelId));
+  });
+  ipc.handle(IPC.MODEL_DOWNLOAD_CANCEL, (_event, modelId: unknown) => {
+    return modelDownloadService.cancelDownload(assertValidLocalModelId(modelId));
+  });
+  ipc.handle(IPC.MODEL_DOWNLOAD_GET_PROGRESS, (_event, modelId?: unknown) => {
+    if (modelId !== undefined) {
+      assertValidLocalModelId(modelId);
+    }
+    return modelDownloadService.getAllProgress();
+  });
+
+  // A model downloaded after startup is put to use at once, the way a restart would: the embedding model through the
+  // same switch as choosing it, the reranker only if its saved mode is "standard" (startup fell back to none without it).
+  const useDownloadedModel = async (modelId: LocalModelId) => {
+    if (modelId === "bge-m3") {
+      const outcome = await applyEmbeddingModel("bgem3");
+      if (!outcome.ok) console.warn("[Firefly] downloaded embedding model could not be applied:", outcome.error);
+    } else if (getModelSettings().rerankerMode === "standard") {
+      await initReranker("standard");
+    }
+  };
+  const unsubscribeModelDownloadProgress = modelDownloadService.onProgress((progress) => {
+    if (progress.state === "completed") void useDownloadedModel(progress.modelId).catch((failure: unknown) => console.warn("[Firefly] downloaded model could not be applied:", failure));
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(IPC.MODEL_DOWNLOAD_PROGRESS, progress);
+      }
+    }
+  });
+
+  return () => {
+    unsubscribeConnections();
+    unsubscribeModelDownloadProgress();
+  };
 }

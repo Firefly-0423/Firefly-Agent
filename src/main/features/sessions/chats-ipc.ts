@@ -18,7 +18,6 @@ import { canonicalJson } from "../../memory/core/repository-types";
 import { app, BrowserWindow, type WebContents, dialog, shell } from "electron";
 import { randomUUID } from "crypto";
 import { IPC } from "../../../shared/ipc-channels";
-import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "../../../shared/context-window";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import type { ChatMessage, ChatSession, ConversationMode, ConversationWorkspaceBinding, PendingChatMessage } from "../../../shared/chat-types";
 import * as chatsStore from "./chats-store";
@@ -28,6 +27,7 @@ import * as path from "path";
 import { createWorkMarkdownSnapshot } from "./work-markdown-export";
 import { inspectWorkReadDocument, isWorkReadScopeCurrent, WORK_READ_PAGE_LINES } from "./work-read-scope";
 import { getDefaultModelProfile, loadModelSettings, resolveModelSettingsProfile } from "../../model/config/model-settings";
+import { resolveRunContextWindow } from "../../model/config/ollama-show";
 import { FileToolOutputStore } from "../../agent/loop/tool-output/file-tool-output-store";
 import { getAgentRunStore } from "../../agent/loop/run-store";
 import { projectRunInsertions } from "./run-insertion-projection";
@@ -45,6 +45,12 @@ import { createConversationTitleService, type ConversationTitleService } from ".
 import { logger, LogTag } from "../../base/logging/logger";
 
 let unwatchRecoveredRuns: (() => void) | undefined;
+
+/** Messages as the user sees them: the formal transcript overrides the cached text and settlement of each reply. */
+export async function projectSettledMessages(id: string, messages: readonly ChatMessage[]): Promise<ChatMessage[]> {
+  const transcripts = getConversationTranscriptStore(getStorageContext().dataRoot);
+  return transcripts.withReadLease(id, async (read) => projectSSettlementMessages(messages, (await read()).entries));
+}
 
 function broadcastChanged(skip?: WebContents | null): void {
   BrowserWindow.getAllWindows().forEach((win) => {
@@ -160,7 +166,8 @@ async function compactSession(sessionId: string, memory: ChatsIpcOptions["memory
     });
 
     // 摘要失败直接返回错误，不落库也不动原消息，历史安全优先
-    const summary = await callSummarizeModel(history, adapter, settings);
+    const contextWindowTokens = await resolveRunContextWindow(settings);
+    const summary = await callSummarizeModel(history, adapter, { ...settings, contextWindowTokens });
     const summaryMessage: ChatMessage = {
       id: `compact-${randomUUID().slice(0, 8)}`, role: "model",
       content: `[此前对话已压缩为记忆摘要]\n${summary}`, at: Date.now(),
@@ -182,7 +189,7 @@ async function compactSession(sessionId: string, memory: ChatsIpcOptions["memory
       }));
     const snapshot = buildContextUsageSnapshot({
       phase: "terminal",
-      contextWindowTokens: previous?.contextWindowTokens ?? settings.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS,
+      contextWindowTokens,
       personaContent: "",
       messages: modelMessages as never,
     });
@@ -260,13 +267,10 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     if (!value) return value;
     value = publicSession(value)!;
     const { dataRoot } = getStorageContext();
-    const transcripts = getConversationTranscriptStore(dataRoot);
-    return transcripts.withReadLease(id, async (read) => {
-      const messages = projectSSettlementMessages(value.messages, (await read()).entries);
-      if (value.mode !== "work" && value.mode !== "code") return { ...value, messages };
-      return { ...value, messages: projectRunInsertions(id, messages,
-        runId => getAgentRunStore(dataRoot).insertionEvidence(runId)) };
-    });
+    const messages = await projectSettledMessages(id, value.messages);
+    if (value.mode !== "work" && value.mode !== "code") return { ...value, messages };
+    return { ...value, messages: projectRunInsertions(id, messages,
+      runId => getAgentRunStore(dataRoot).insertionEvidence(runId)) };
   };
   ipc.handle(IPC.CHATS_GET, (_event, id: string) => project(id, chatsStore.getSession(id)));
 

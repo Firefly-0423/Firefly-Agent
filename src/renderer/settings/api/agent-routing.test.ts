@@ -161,3 +161,20 @@ it("names a saved route binding as the source instead of claiming the role follo
   expect(state(free.id).dataset.routingState).toBe("inherited");
   expect(state(free.id).textContent).toBe("跟随默认模型 · local-default");
 });
+
+it("lists the twelve roles as rows of one section card, with the model select and source inside each row", async () => {
+  const root = document.createElement("div");
+  const view: AgentRoutingView = { profiles: [{ id: "fixture", label: "Fixture" }], routes: [], agents: SPECIALIST_AGENTS.map(agent => ({ ...agent })) };
+  await loadAgentRoutingPanel(root, { getAgentRouting: async () => view });
+  const heading = root.querySelector(".settings-group-title")!;
+  expect(heading.textContent).toBe("专业子代理");
+  const list = heading.nextElementSibling!;
+  expect(list.classList.contains("settings-list")).toBe(true);
+  expect([...list.children].map(row => [row.tagName, row.classList.contains("setting-row")])).toEqual(SPECIALIST_AGENTS.map(() => ["LABEL", true]));
+  for (const row of list.children) {
+    expect(row.querySelectorAll("select")).toHaveLength(1);
+    expect(row.querySelectorAll("details.agent-routing-source")).toHaveLength(1);
+    expect(row.querySelector("strong")?.textContent).toMatch(/·/);
+  }
+  expect(root.querySelector(".agent-setting-card, .channels-card, .settings-list .settings-list")).toBeNull();
+});

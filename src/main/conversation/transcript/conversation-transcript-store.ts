@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 /**
  * 会话轨迹的权威存储，属于 CTA 第一阶段。
  *
@@ -336,6 +337,28 @@ export class ConversationTranscriptStore {
       }
     });
   }
+
+  /** A durable cursor cannot use the live adapter's process-local incarnation UUID. */
+  withDurableBatchReadLease<T>(
+    conversationId: string,
+    operation: (snapshot: TranscriptSnapshot, incarnation: string) => Promise<T>,
+  ): Promise<T> {
+    return this.withReadLease(conversationId, async read => {
+      if (this.memoryOf(conversationId)) throw Error("TRANSCRIPT_BATCH_DURABLE_REQUIRED");
+      const snapshot = await read(), first = snapshot.seenEntryIds[0];
+      if (!first) throw Error("TRANSCRIPT_BATCH_INCARNATION_UNAVAILABLE");
+      // The directory stays put while the transcript is checkpointed. A deleted/recreated
+      // transcript must get a new identity even if an importer reuses the same entry IDs.
+      const identity = await fs.promises.lstat(this.conversationDir(conversationId), { bigint: true });
+      if (!identity.isDirectory() || identity.ino === 0n || identity.birthtimeNs <= 0n)
+        throw Error("TRANSCRIPT_BATCH_INCARNATION_UNAVAILABLE");
+      const incarnation = createHash("sha256")
+        .update(JSON.stringify([String(identity.dev), String(identity.ino), String(identity.birthtimeNs), first]))
+        .digest("hex");
+      return operation(snapshot, incarnation);
+    });
+  }
+
 
   private async beforeMutation(conversationId: string, kind: TranscriptMutation, entry?: TranscriptEntry,ticket?:object): Promise<void> {
     await this.mutationObservers.get(conversationId)?.(kind, entry,ticket);

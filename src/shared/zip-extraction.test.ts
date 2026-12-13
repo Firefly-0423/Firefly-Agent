@@ -48,6 +48,30 @@ it("extracts normal nested UTF-8 files and preserves executable mode inputs", as
   expect(readFileSync(path.join(dir, "目录/run.sh"), "utf8")).toBe("echo public");
 });
 
+it("extracts only filtered files without creating directories for skipped members", async () => {
+  const root = fixtureRoot();
+  const archive = await archiveFile(root, [
+    { name: "keep.txt", text: "keep" },
+    { name: "skip/large.dll", text: "unused" },
+  ]);
+  const dir = path.join(root, "output");
+  await extractZip(archive, { dir, filter: entry => entry.fileName === "keep.txt" });
+  expect(readdirSync(dir)).toEqual(["keep.txt"]);
+  expect(readFileSync(path.join(dir, "keep.txt"), "utf8")).toBe("keep");
+});
+
+it("rejects unsafe paths even when the filter would skip every member", async () => {
+  const root = fixtureRoot();
+  const archive = await archiveFile(root, [{ name: "xx/evil.txt", text: "evil" }]);
+  renameMember(archive, "xx/evil.txt", "../evil.txt");
+  const dir = path.join(root, "output");
+  const filter = vi.fn(() => false);
+  await expect(extractZip(archive, { dir, filter })).rejects.toThrow(/invalid relative path|ZIP_UNSAFE_PATH/);
+  expect(filter).not.toHaveBeenCalled();
+  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(path.join(root, "evil.txt"))).toBe(false);
+});
+
 it("rejects GHSA-jmr9-qjv8-65gv symlink entries before creating outside targets", async () => {
   const root = fixtureRoot();
   const outside = path.join(root, "outside.txt");
@@ -97,12 +121,19 @@ it("cleans staged output on validation failure and leaves the empty destination 
   expect(readdirSync(root).sort()).toEqual(["input.zip", "output"]);
 });
 
-it("rejects an existing directory junction as the extraction destination", async () => {
+it("rejects an existing directory junction as the extraction destination", async context => {
   const root = fixtureRoot();
   const outside = path.join(root, "outside");
   mkdirSync(outside);
   const dir = path.join(root, "output");
-  symlinkSync(outside, dir, "junction");
+  try {
+    symlinkSync(outside, dir, "junction");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") throw error;
+    context.skip(`Junction creation is unavailable in this environment: ${code}`);
+    return;
+  }
   const archive = await archiveFile(root, [{ name: "created.txt", text: "public" }]);
   await expect(extractZip(archive, { dir, onEntry: rejectZipSymlink })).rejects.toThrow(/ZIP_DESTINATION/);
   expect(existsSync(path.join(outside, "created.txt"))).toBe(false);

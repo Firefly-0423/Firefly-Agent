@@ -12,9 +12,11 @@ import { createSectionRouter } from "./shared/section-router";
 import { enhanceSelects } from "./shared/dropdown";
 import { attachDatePicker } from "./shared/date-picker";
 import { trackRangeFills } from "./shared/range-fill";
+import { revealScrollbarOnHover } from "./shared/scrollbar-reveal";
 import { userBirthdayInput } from "./user/dom";
 import { setSaveStatus, setFireflySaveStatus, setPreferencesSaveStatus, setAppearanceSaveStatus } from "./shared/save-status";
 import { initMemoryPanel, loadMemoryPanel } from "./memory/panel";
+import { initKnowledgePanel } from "./knowledge/panel";
 import { initSchedulerPanel } from "./scheduler/panel";
 import { initMusicShortcut } from "./music/panel";
 import { loadChannelsPanel, renderProactiveDeliveryAvailability } from "./channels/panel";
@@ -31,6 +33,8 @@ import "./preferences/panel";
 import "./mcp/panel";
 const MIMO_ICON_URL = "https://raw.githubusercontent.com/lobehub/lobe-icons/refs/heads/master/packages/static-png/light/xiaomimimo.png";
 installPreviewBridge();
+const settingsNavList = document.querySelector<HTMLElement>(".settings-nav__list");
+if (settingsNavList) revealScrollbarOnHover(settingsNavList);
 minBtn.addEventListener("click", () => window.settings?.minimize());
 closeBtn.addEventListener("click", () => window.settings?.close());
 initGeneralPanel();
@@ -94,6 +98,7 @@ const sectionRouter = createSectionRouter();
 }
 initSchedulerPanel();
 initMemoryPanel();
+initKnowledgePanel();
 initMusicShortcut(() => sectionRouter.switchSection("music"));
 // 启动请求按原来的顺序发出，面板切换仍可独立刷新。
 void loadConfig();

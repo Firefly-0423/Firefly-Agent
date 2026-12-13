@@ -22,7 +22,7 @@ let standardLoad:Promise<{tokenizer:any;model:any}>|undefined;
 const localProviders=new WeakSet<object>();
 export function isLocalRerankerProvider(value:object):boolean{return localProviders.has(value)}
 const RERANKER_REVISION="280bcc27a84e0b898c251e06fddb25171bd9b101";
-const PINNED_RERANKER_FILES = {
+export const PINNED_RERANKER_FILES = {
   "special_tokens_map.json": "d5469a60db23249c7f8945013d78df30b44b6bf686c6bb4740f4223f77b1b535",
   "tokenizer_config.json": "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b",
   "config.json": "b6575b9d5be20d6747417c8e20c5a0db1636356e0b6d422d7244c628423c4d4c",

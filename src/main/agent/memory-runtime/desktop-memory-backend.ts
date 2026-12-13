@@ -20,7 +20,7 @@ function unsupported():never{throw Error("MEMORY_CONTEXT_COUNTER_UNSUPPORTED")}
  */
 export function desktopResponsesContract(settings:ModelSettings):ResponsesLimitsInput {
  if(settings.provider!=="ChatGPT（OpenAI）"||settings.baseUrl!=="https://api.openai.com/v1"||!['gpt-5.2','gpt-5.2-2025-12-11'].includes(settings.model)
-  ||settings.explicitTransport!==undefined&&settings.explicitTransport!=="responses"||!Number.isSafeInteger(settings.contextWindowTokens)||settings.contextWindowTokens<64)unsupported();
+  ||settings.explicitTransport!==undefined&&settings.explicitTransport!=="responses"||typeof settings.contextWindowTokens!=="number"||!Number.isSafeInteger(settings.contextWindowTokens)||settings.contextWindowTokens<64)unsupported();
  const maxContextTokens=Math.min(400000,settings.contextWindowTokens),reservedOutputTokens=Math.min(4096,Math.floor(maxContextTokens/4)),safetyMarginTokens=Math.min(1024,Math.floor(maxContextTokens/16));
  return {model:settings.model,modelMaxOutputTokens:128000,limitsSource:'https://developers.openai.com/api/docs/models/gpt-5.2',budget:{maxContextTokens,reservedOutputTokens,safetyMarginTokens,maxSTokens:Math.min(16000,maxContextTokens-reservedOutputTokens-safetyMarginTokens),minRecentCompleteTurns:1}};
 }
@@ -30,7 +30,7 @@ export function desktopMemoryAdmissionMode(hasSwitch:(name:string)=>boolean,kind
 }
 export function desktopOpenRouterContract(settings:ModelSettings,profile:Pick<RuntimeProfile,"kind"|"isolationRoot">):ResponsesLimitsInput {
  if(!["test","smoke"].includes(profile.kind)||!profile.isolationRoot||!path.isAbsolute(profile.isolationRoot))throw Error("MEMORY_CONTEXT_PROFILE_DENIED");
- if(settings.baseUrl!==OPENROUTER_BASE||settings.model!==OPENROUTER_MODEL||settings.explicitTransport!=="responses"||typeof settings.provider!=="string"||!settings.provider.trim())unsupported();return openRouterResponsesContract(settings.contextWindowTokens);
+ if(settings.baseUrl!==OPENROUTER_BASE||settings.model!==OPENROUTER_MODEL||settings.explicitTransport!=="responses"||typeof settings.provider!=="string"||!settings.provider.trim())unsupported();return openRouterResponsesContract(settings.contextWindowTokens??unsupported());
 }
 interface Options {admissionMode?:"openrouter-bounded";
  profileId:()=>string|undefined;
@@ -62,7 +62,7 @@ export async function openDesktopMemoryBackend(options:Options):Promise<DesktopM
  };
  const worker=await MemoryClient.open({storage,keyProtection:protection});
  try{
- const binding=createMainResponsesBinding({enabled:true,client,limits:bounded?createMainOpenRouterBoundedLimits(initial.contextWindowTokens):createMainResponsesLimits(limits),...(bounded?{expense:createOpenRouterExpense({contextCommand:c=>worker.contextCommand(c)},"budget-"+randomBytes(16).toString("hex"))}:{}),configuration:()=>{const current=settings(),next=fingerprint(current);if(next!==previous){revision++;previous=next}return {revision,config:config(current)}}})!;
+ const binding=createMainResponsesBinding({enabled:true,client,limits:bounded?createMainOpenRouterBoundedLimits(initial.contextWindowTokens??unsupported()):createMainResponsesLimits(limits),...(bounded?{expense:createOpenRouterExpense({contextCommand:c=>worker.contextCommand(c)},"budget-"+randomBytes(16).toString("hex"))}:{}),configuration:()=>{const current=settings(),next=fingerprint(current);if(next!==previous){revision++;previous=next}return {revision,config:config(current)}}})!;
   const embedding=createLocalEmbeddingProvider('bgem3');if(!embedding)throw Error('MEMORY_HISTORY_VECTOR_UNAVAILABLE');
   const [,reranker]=await Promise.all([embedding.embed('local memory model initialization'),createStandardReranker()]);
   // Resident helpers: one process serves many reads, each still proven from disk.

@@ -277,6 +277,7 @@ it.each(["model", "cleanup", "preparation"] as const)("closes admitted memory ru
 it("authorizes attachments before preparation and forwards only the host-issued opaque grant", async () => {
   const input = await trusted({ attachments: [{ kind: "image", filePath: "D:/authorized/chart.png", mime: "image/png" }] });
   const authority = createMainAttachmentProjectionAuthority();
+  ports.toolSandbox = "all";
   try {
     const memory = admitted(input), agentRuntime = runtime();
     let grant: unknown;
@@ -295,6 +296,12 @@ it("authorizes attachments before preparation and forwards only the host-issued 
     expect(memory.prepareRun.mock.invocationCallOrder[0]).toBeLessThan(agentRuntime.buildOptions.mock.invocationCallOrder[0]);
     const [request, context] = agentRuntime.buildOptions.mock.calls[0] as any;
     expect(context.attachmentGrant).toBe(grant);
+    const [tool] = ports.runs[0].tools;
+    expect(tool.id).toBe("channel_attachment_summary");
+    await expect(tool.execute({})).resolves.toBe('{"images":1,"documents":0}');
+    await expect(tool.execute({path:"unrelated"})).rejects.toThrow();
+    authority.close();
+    await expect(tool.execute({})).rejects.toThrow();
     expect(request.attachments).toBeUndefined(); expect(request.imageAttachments).toBeUndefined();
     expect(ports.attachmentInputs).not.toHaveBeenCalled();
     expect(memory.close).toHaveBeenCalledTimes(1);
@@ -332,8 +339,8 @@ it.each([
     const actual = ports.runs[0];
     expect({ executionMode: actual.executionMode, conversationMode: actual.conversationMode, permissionMode: actual.permissionMode,
       interactiveTools: actual.interactiveTools, tools: actual.tools }).toStrictEqual({
-      executionMode: mode, conversationMode: mode, permissionMode: mode === "work" ? "allow_all" : "normal",
-      interactiveTools: false, tools: mode === "work" ? [{ id: "fixture-tool" }] : [],
+      executionMode: mode, conversationMode: mode, permissionMode: "normal",
+      interactiveTools: false, tools: [],
     });
     expect(events.publishTurnStarted).toHaveBeenCalledTimes(1);
     expect(events.publishTurnFinished).toHaveBeenCalledTimes(1);

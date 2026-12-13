@@ -309,4 +309,97 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
     expect(editor.hidden).toBe(false);
     expect(document.activeElement).toBe(fetchBtn);
   });
+
+  it("fills suggested contextWindowTokens when empty and never overwrites a user-entered value", async () => {
+    const fetchModels = vi.fn().mockResolvedValue({
+      ok: true,
+      models: [
+        { id: "qwen3:8b", contextWindowTokens: 40_960 },
+        { id: "llama3.2:latest", contextWindowTokens: 131_072 },
+      ],
+    });
+
+    await mountSettingsPage({ settings: { fetchModels } });
+    byId<HTMLButtonElement>("add-profile-btn").click();
+    byId<HTMLInputElement>("api-key").value = "sk-test";
+
+    const contextWindow = byId<HTMLInputElement>("context-window-input");
+    expect(contextWindow.value).toBe("");
+
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+
+    const pickModel = (id: string) => {
+      const btn = byId<HTMLElement>("fetch-models-list").querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`);
+      expect(btn).not.toBeNull();
+      btn!.click();
+    };
+
+    pickModel("qwen3:8b");
+    expect(contextWindow.value).toBe("40960");
+
+    // Picking another model updates an auto-suggested value.
+    pickModel("llama3.2:latest");
+    expect(contextWindow.value).toBe("131072");
+
+    // Once the user manually enters a value, picking or refetching never overwrites it.
+    contextWindow.value = "16384";
+    contextWindow.dispatchEvent(new Event("input", { bubbles: true }));
+    pickModel("qwen3:8b");
+    expect(contextWindow.value).toBe("16384");
+  });
+
+  it("does not fill a context window from a model list fetched for a different address", async () => {
+    let resolveFetch!: (value: unknown) => void;
+    const fetchModels = vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; }));
+    await mountSettingsPage({ settings: { fetchModels } });
+    byId<HTMLButtonElement>("add-profile-btn").click();
+    byId<HTMLInputElement>("api-key").value = "sk-test";
+    const baseUrl = byId<HTMLInputElement>("base-url");
+    const model = byId<HTMLInputElement>("model-input");
+    const contextWindow = byId<HTMLInputElement>("context-window-input");
+    baseUrl.value = "http://127.0.0.1:11434/v1";
+    model.value = "qwen3:8b";
+
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+    baseUrl.value = "http://127.0.0.1:1234/v1";
+    resolveFetch({ ok: true, models: [{ id: "qwen3:8b", contextWindowTokens: 40_960 }] });
+    await flushMicrotasks();
+    expect(contextWindow.value).toBe("");
+
+    // A list fetched for the current address, then the address changes: picking from the old list fills nothing.
+    fetchModels.mockResolvedValueOnce({ ok: true, models: [{ id: "llama3.2:latest", contextWindowTokens: 131_072 }] });
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+    baseUrl.value = "http://127.0.0.1:11434/v1";
+    model.value = "llama3.2:latest";
+    model.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(contextWindow.value).toBe("");
+  });
+
+  it("clears an auto-filled context window when the model changes to one without a suggestion, but keeps a typed value", async () => {
+    const fetchModels = vi.fn().mockResolvedValue({ ok: true, models: [{ id: "qwen3:8b", contextWindowTokens: 131_072 }, { id: "phi4:14b" }] });
+    await mountSettingsPage({ settings: { fetchModels } });
+    byId<HTMLButtonElement>("add-profile-btn").click();
+    byId<HTMLInputElement>("api-key").value = "sk-test";
+    const model = byId<HTMLInputElement>("model-input");
+    const contextWindow = byId<HTMLInputElement>("context-window-input");
+    const typeModel = (id: string) => { model.value = id; model.dispatchEvent(new Event("input", { bubbles: true })); };
+
+    byId<HTMLButtonElement>("fetch-models-btn").click();
+    await flushMicrotasks();
+    typeModel("qwen3:8b");
+    expect(contextWindow.value).toBe("131072");
+    typeModel("phi4:14b");
+    expect(contextWindow.value).toBe("");
+    typeModel("qwen3:8b");
+    expect(contextWindow.value).toBe("131072");
+    typeModel("my-own-model");
+    expect(contextWindow.value).toBe("");
+
+    contextWindow.value = "8192";
+    typeModel("phi4:14b");
+    expect(contextWindow.value).toBe("8192");
+  });
 });

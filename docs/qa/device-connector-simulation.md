@@ -3,7 +3,7 @@
 日期：2026-10-18
 ## 最终全量结果
 
-`npm test` 在干净 `0a5fe23e14657be12cac02ee818472c3194e69ac` 开始和结束，2026-10-18T05:38:34.634Z 至 2026-10-18T05:52:11.228Z。实际 10838 通过、0 失败、11 跳过、0 未处理异常；设备模拟 83/83。archive SHA256 `bed609d25b2b707319ad7e2c5e1c14a46ffbf39adf4f4105d95664fa055ad2ac`。详见 [verification JSON](device-connector-simulation-verification.json)。
+`npm test` 在干净 `0a5fe23e14657be12cac02ee818472c3194e69ac` 开始和结束，2026-10-18T05:38:34.634Z 至 2026-10-18T05:52:11.228Z。实际 10838 通过、0 失败、11 跳过、0 未处理异常；设备模拟 83/83。archive SHA256 `bed609d25b2b707319ad7e2c5e1c14a46ffbf39adf4f4105d95664fa055ad2ac`。详见原始 verification JSON（不保留在仓库内）。
 
 
 本批次在独立分支 `codex/device-connector-simulation-20261018` 上实现受控模拟。基线为外部技能市场整合后的 `eac3e67`；计划先于代码提交，最终受测代码为 `0a5fe23`。这是显式调用的 test/smoke harness，未接入正式启动或 GUI，不构成真实设备 Connector 发布。

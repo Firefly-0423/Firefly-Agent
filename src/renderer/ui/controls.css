@@ -1,0 +1,300 @@
+/* Shared form controls for the chat window and the settings window (both load this file after theme.css).
+   One height ladder (28 / 32 / 36), one corner radius, one set of states (hover, focus ring, disabled, error), and one
+   "action" colour for primary buttons, the send button and the approval button. Colours come from the --rb-* tokens,
+   which light, dark and custom colours all set, so nothing here needs a theme branch except the action colour itself. */
+:root {
+  --ff-ctl-h-sm: 28px;
+  --ff-ctl-h-md: 32px;
+  --ff-ctl-h-lg: 36px;
+  --ff-ctl-radius: 10px;
+  --ff-ctl-radius-sm: 8px;
+  --ff-ctl-pad-x: 12px;
+  --ff-ctl-bg: var(--rb-input-bg);
+  --ff-ctl-fg: var(--rb-input-text);
+  --ff-ctl-placeholder: var(--rb-input-placeholder);
+  --ff-ctl-border: var(--rb-input-border);
+  --ff-ctl-border-hover: var(--rb-border-strong);
+  --ff-ctl-disabled-opacity: 0.5;
+  --ff-ctl-error: var(--rb-danger, #b42338);
+
+  /* The action colour: deep green on the light theme (white label, 5:1), emerald with a near-black label on the dark one. */
+  --ff-action: #2d7a5f;
+  --ff-action-fg: #ffffff;
+  --ff-action-hover: color-mix(in srgb, var(--ff-action) 88%, black);
+  --ff-action-active: color-mix(in srgb, var(--ff-action) 78%, black);
+  --ff-ctl-focus-border: var(--ff-action);
+  --ff-ctl-focus-ring: 0 0 0 3px color-mix(in srgb, var(--ff-action) 26%, transparent);
+
+  /* Shared surface & item geometry for menus, popovers, and dropdowns. */
+  --ff-menu-radius: 14px;
+  --ff-menu-pad: 6px;
+  --ff-menu-item-radius: var(--ff-ctl-radius-sm);
+  --ff-menu-item-h: var(--ff-ctl-h-md);
+  --ff-menu-bg: var(--ff-popover, var(--rb-card-bg, var(--rb-bg-elevated)));
+  --ff-menu-border: var(--ff-border, var(--rb-border-soft));
+  --ff-menu-shadow: var(--ff-shadow-popover, 0 10px 28px var(--ff-palette-141828-14));
+
+  /* Shared toggle switch geometry & colours (matches antd Switch and settings toggles). */
+  --ff-switch-w: 44px;
+  --ff-switch-h: 24px;
+  --ff-switch-thumb: 18px;
+  --ff-switch-pad: 3px;
+  --ff-switch-off: var(--rb-toggle-off, rgba(0, 0, 0, 0.16));
+  --ff-switch-on: var(--ff-action);
+  --ff-switch-knob: var(--ff-white, #ffffff);
+}
+:root[data-ui-theme="firefly-dark"] {
+  --ff-action: #10b981;
+  --ff-action-fg: #0a0a0a;
+  --ff-action-hover: #34d399;
+  --ff-action-active: #059669;
+}
+
+/* Single-line input, multi-line input and native select. */
+.ff-input,
+.ff-textarea,
+.ff-select-native {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--ff-ctl-border);
+  border-radius: var(--ff-ctl-radius);
+  background: var(--ff-ctl-bg);
+  color: var(--ff-ctl-fg);
+  font: 400 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.ff-input,
+.ff-select-native { height: var(--ff-ctl-h-md); padding: 0 var(--ff-ctl-pad-x); }
+.ff-input--sm, .ff-select-native--sm { height: var(--ff-ctl-h-sm); }
+.ff-input--lg, .ff-select-native--lg { height: var(--ff-ctl-h-lg); }
+.ff-textarea { min-height: calc(var(--ff-ctl-h-md) * 2); padding: 8px var(--ff-ctl-pad-x); resize: vertical; }
+:is(.ff-input, .ff-textarea, .ff-select-native)::placeholder { color: var(--ff-ctl-placeholder); }
+:is(.ff-input, .ff-textarea, .ff-select-native):hover:not(:disabled):not(:focus) { border-color: var(--ff-ctl-border-hover); }
+:is(.ff-input, .ff-textarea, .ff-select-native):focus,
+:is(.ff-input, .ff-textarea, .ff-select-native):focus-visible { outline: none; border-color: var(--ff-ctl-focus-border); box-shadow: var(--ff-ctl-focus-ring); }
+:is(.ff-input, .ff-textarea, .ff-select-native):disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
+:is(.ff-input, .ff-textarea, .ff-select-native):is([aria-invalid="true"], .is-invalid),
+:is(.ff-input, .ff-textarea, .ff-select-native):is([aria-invalid="true"], .is-invalid):focus {
+  border-color: var(--ff-ctl-error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-ctl-error) 22%, transparent);
+}
+
+/* Shared antd fields in chat: match the self-drawn input surface, border, focus ring, and error state. */
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-select:not(.ant-select-customize-input) .ant-select-selector {
+  border-color: var(--ff-ctl-border);
+  border-radius: var(--ff-ctl-radius);
+  background: var(--ff-ctl-bg);
+  color: var(--ff-ctl-fg);
+  font-size: var(--ff-fs-ui);
+}
+.ant-input::placeholder,
+.ant-input-affix-wrapper input::placeholder {
+  color: var(--ff-ctl-placeholder);
+}
+:is(.ant-input, .ant-input-affix-wrapper, .ant-select:not(.ant-select-disabled) .ant-select-selector):hover {
+  border-color: var(--ff-ctl-border-hover);
+}
+:is(.ant-input:focus, .ant-input:focus-visible, .ant-input-affix-wrapper-focused, .ant-select-focused:not(.ant-select-disabled) .ant-select-selector) {
+  border-color: var(--ff-ctl-focus-border);
+  box-shadow: var(--ff-ctl-focus-ring);
+}
+:is(.ant-input-status-error, .ant-input-affix-wrapper-status-error, .ant-select-status-error .ant-select-selector, .ant-input[aria-invalid="true"]) {
+  border-color: var(--ff-ctl-error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-ctl-error) 22%, transparent);
+}
+
+/* Segmented choice: a quiet track, the chosen option on a raised pill. */
+.ff-segmented {
+  display: inline-flex;
+  align-items: stretch;
+  box-sizing: border-box;
+  gap: 2px;
+  height: var(--ff-ctl-h-lg);
+  padding: 3px;
+  border-radius: var(--ff-ctl-radius);
+  background: var(--rb-hover-light);
+}
+.ff-segmented > button {
+  min-width: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ff-ctl-radius-sm);
+  background: transparent;
+  color: var(--rb-text-muted);
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ff-segmented > button:hover:not(:disabled):not([aria-checked="true"]):not([aria-selected="true"]):not([aria-pressed="true"]):not(.is-active) { color: var(--rb-text-strong); }
+.ff-segmented > :is([aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], .is-active) { background: var(--rb-card-bg); color: var(--rb-text-strong); box-shadow: 0 0 0 1px var(--rb-border-soft); }
+.ff-segmented > button:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: 1px; }
+.ff-segmented > button:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
+
+/* Tabs: text with an underline on the current one. */
+.ff-tabs { display: flex; align-items: stretch; gap: 4px; border-bottom: 1px solid var(--rb-border-soft); }
+.ff-tabs > button {
+  height: var(--ff-ctl-h-lg);
+  margin-bottom: -1px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--rb-text-muted);
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  cursor: pointer;
+}
+.ff-tabs > button:hover:not(:disabled):not([aria-selected="true"]) { color: var(--rb-text-strong); }
+.ff-tabs > button[aria-selected="true"] { border-bottom-color: var(--ff-action); color: var(--rb-text-strong); }
+.ff-tabs > button:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: -2px; }
+.ff-tabs > button:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-input, .ff-textarea, .ff-select-native, .ff-segmented > button, .ff-nav-item, .ff-btn, .ff-switch, .ff-switch__knob { transition: none; }
+  .ff-btn__spinner { animation-duration: 2.4s; }
+}
+
+/* Shared navigation item tokens & base class (main sidebar nav, conversation rows, settings left nav). */
+:root {
+  --ff-nav-item-height: 32px;
+  --ff-nav-item-pad-x: 10px;
+  --ff-nav-item-gap: 10px;
+  --ff-nav-item-radius: 8px;
+  --ff-nav-item-icon-size: 16px;
+  --ff-nav-item-font-size: var(--ff-fs-ui);
+}
+
+.ff-nav-item {
+  display: flex;
+  width: 100%;
+  min-height: var(--ff-nav-item-height);
+  align-items: center;
+  gap: var(--ff-nav-item-gap);
+  padding: 0 var(--ff-nav-item-pad-x);
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--ff-nav-item-radius);
+  background: transparent;
+  color: var(--ff-text-secondary, var(--rb-text-muted));
+  font: 500 var(--ff-nav-item-font-size)/1.35 var(--rb-font-sans, sans-serif);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.ff-nav-item:hover {
+  background: var(--ff-bg-hover, var(--rb-hover-light));
+  color: var(--ff-text, var(--rb-text-strong));
+}
+.ff-nav-item:is([aria-current="page"], .is-active) {
+  background: var(--ff-bg-active, var(--rb-active-light));
+  color: var(--ff-text, var(--rb-text-strong));
+  font-weight: 600;
+}
+.ff-nav-item:focus-visible {
+  outline: var(--ff-focus-ring, 2px solid var(--ff-action));
+  outline-offset: -2px;
+}
+
+/* Shared toggle switch for button[role="switch"] controls (44x24 pill, 18px knob). */
+.ff-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: var(--ff-switch-w);
+  height: var(--ff-switch-h);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ff-switch-off);
+  cursor: pointer;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+.ff-switch__knob {
+  position: absolute;
+  top: var(--ff-switch-pad);
+  left: var(--ff-switch-pad);
+  width: var(--ff-switch-thumb);
+  height: var(--ff-switch-thumb);
+  border-radius: 50%;
+  background: var(--ff-switch-knob);
+  box-shadow: 0 1px 3px var(--ff-black-alpha-24, rgba(0, 0, 0, 0.24));
+  transition: transform 150ms ease;
+}
+.ff-switch:hover:not(:disabled) { filter: brightness(0.97); }
+.ff-switch:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: 2px; }
+.ff-switch:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
+.ff-switch:is(.is-on, [aria-checked="true"]) { background: var(--ff-switch-on); }
+.ff-switch:is(.is-on, [aria-checked="true"]) .ff-switch__knob {
+  transform: translateX(calc(var(--ff-switch-w) - var(--ff-switch-thumb) - var(--ff-switch-pad) * 2));
+}
+
+/* Shared buttons across chat and settings: primary / secondary / ghost / danger on the 28 / 32 / 36 height ladder. */
+.ff-btn {
+  --ff-btn-bg: var(--ff-surface, var(--rb-card-bg));
+  --ff-btn-bg-hover: var(--ff-bg-hover, var(--rb-hover-light));
+  --ff-btn-bg-active: var(--ff-bg-active, var(--rb-active-light));
+  --ff-btn-fg: var(--ff-text, var(--rb-text-strong));
+  --ff-btn-border: var(--ff-border, var(--rb-border-strong));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: var(--ff-ctl-h-md);
+  padding: 0 var(--ff-ctl-pad-x);
+  border: 1px solid var(--ff-btn-border);
+  border-radius: var(--ff-ctl-radius);
+  background: var(--ff-btn-bg);
+  color: var(--ff-btn-fg);
+  font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.ff-btn--sm { min-height: var(--ff-ctl-h-sm); padding: 0 10px; font-size: var(--ff-fs-caption); }
+.ff-btn--lg { min-height: var(--ff-ctl-h-lg); padding: 0 16px; font-size: var(--ff-fs-body); }
+.ff-btn--block { display: flex; width: 100%; }
+.ff-btn--icon { width: var(--ff-ctl-h-md); padding: 0; }
+.ff-btn--icon.ff-btn--sm { width: var(--ff-ctl-h-sm); }
+.ff-btn--icon.ff-btn--lg { width: var(--ff-ctl-h-lg); }
+
+.ff-btn--primary {
+  --ff-btn-bg: var(--ff-action);
+  --ff-btn-bg-hover: var(--ff-action-hover);
+  --ff-btn-bg-active: var(--ff-action-active);
+  --ff-btn-fg: var(--ff-action-fg);
+  --ff-btn-border: transparent;
+}
+.ff-btn--ghost {
+  --ff-btn-bg: transparent;
+  --ff-btn-fg: var(--ff-text-secondary, var(--rb-text-muted));
+  --ff-btn-border: transparent;
+}
+.ff-btn--danger {
+  --ff-btn-bg: transparent;
+  --ff-btn-bg-hover: color-mix(in srgb, var(--ff-ctl-error) 12%, transparent);
+  --ff-btn-bg-active: color-mix(in srgb, var(--ff-ctl-error) 22%, transparent);
+  --ff-btn-fg: var(--ff-ctl-error);
+  --ff-btn-border: transparent;
+}
+
+.ff-btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--ff-btn-bg-hover); }
+.ff-btn:active:not(:disabled):not([aria-disabled="true"]) { background: var(--ff-btn-bg-active); }
+.ff-btn--ghost:hover:not(:disabled):not([aria-disabled="true"]),
+.ff-btn--ghost:active:not(:disabled):not([aria-disabled="true"]) { color: var(--ff-text, var(--rb-text-strong)); }
+.ff-btn:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: 2px; }
+.ff-btn:disabled { opacity: var(--ff-ctl-disabled-opacity); cursor: not-allowed; }
+.ff-btn[aria-disabled="true"] { cursor: progress; }
+.ff-btn__spinner {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ff-btn-spin 0.7s linear infinite;
+}
+@keyframes ff-btn-spin { to { transform: rotate(360deg); } }

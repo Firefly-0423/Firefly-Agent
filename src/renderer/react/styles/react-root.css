@@ -5,8 +5,20 @@
   --ff-app-titlebar-height: 50px;
   --ff-workspace-header-height: 48px;
   --ff-workspace-gutter: 8px;
+  /* The list sidebar's heading row (the mode switch in Chat, the page title in the full-page panels): same height, same inset, same type. */
+  --ff-sidebar-head-h: 34px;
+  --ff-sidebar-head-inset: 12px;
   /* 背景 */
   /* Cool blue-grey ground with lighter cards, as in the ChatGPT/Codex desktop app. */
+  /* Surface ladder, from the window frame up: frame (title bar and activity rail) < side (list sidebar) < main (the
+     conversation) < raised (cards, inputs) < float (menus, popovers). Each step is a visible change of lightness plus a
+     1px low-contrast --ff-layer-line stroke; areas take their colour from these names, never from a raw value. */
+  --ff-layer-frame: #eceef3;
+  --ff-layer-side: #f1f3f7;
+  --ff-layer-main: #f5f6f9;
+  --ff-layer-raised: #fafbfc;
+  --ff-layer-float: #ffffff;
+  --ff-layer-line: #dfe1e8;
   --ff-bg-page: #eff1f5;
   --ff-bg-workspace: #f5f6f9;
   --ff-bg-hover: #e6e8ee;
@@ -26,6 +38,9 @@
 
   /* 强调色 */
   --ff-accent: #4d4e69;
+  /* The user's own message: a pale green card with deep green text (about 11:1). The dark theme uses the emerald accent itself. */
+  --ff-user-bubble-bg: #dcf2e8;
+  --ff-user-bubble-fg: #14372a;
   /* Docking guide while a right-side panel is dragged: a light, clear blue on the pale ground, with a soft halo. */
   --ff-drop-guide: #4688f5;
   --ff-drop-guide-glow: rgba(70, 136, 245, 0.30);
@@ -53,7 +68,7 @@
   --ff-shadow-control-focus: 0 0 0 3px rgba(68, 70, 79, 0.16), 2px 6px 16px rgba(31, 35, 48, 0.08);
   /* Semantic neutrals and statuses (the dark theme re-declares every one of these). */
   --ff-bg-subtle: #f0f2f6;
-  --ff-rail: #f3f3f5;
+  --ff-rail: #eceef3;
   --ff-shadow-popover: 0 8px 24px rgb(31 35 48 / 10%);
   --ff-accent-solid: #4d4e69;
   --ff-accent-rgb: 77, 78, 105;
@@ -63,7 +78,8 @@
      white label keeps 4.5:1 in the dark theme, where --ff-accent-solid is too light for text. */
   --ff-focus-ring-color: var(--ff-accent);
   --ff-focus-ring: 2px solid var(--ff-focus-ring-color);
-  --ff-primary-bg: var(--ff-accent-solid);
+  /* Same value as --ff-action in ui/controls.css (the shared action colour); written out here so contrast checks can read it. */
+  --ff-primary-bg: #2d7a5f;
   --ff-primary-bg-hover: color-mix(in srgb, var(--ff-primary-bg) 88%, black);
   --ff-primary-bg-active: color-mix(in srgb, var(--ff-primary-bg) 78%, black);
   --ff-disabled-opacity: 0.5;
@@ -87,17 +103,24 @@
 :root[data-ui-theme="firefly-dark"] {
   color-scheme: dark;
   /* Frame (rail, sidebars) darkest, the conversation panel one step up, cards and inputs one more. */
-  --ff-bg-page: #181818;
-  --ff-bg-workspace: #1f1f1f;
+  --ff-layer-frame: #0f0f0f;
+  --ff-layer-side: #171717;
+  --ff-layer-main: #202020;
+  --ff-layer-raised: #2b2b2b;
+  --ff-layer-float: #353535;
+  --ff-layer-line: rgba(255, 255, 255, 0.1);
+  /* Same values as the layer names above, written out so contrast checks can read them. */
+  --ff-bg-page: #171717;
+  --ff-bg-workspace: #202020;
   --ff-bg-subtle: #262626;
-  --ff-rail: #181818;
+  --ff-rail: #0f0f0f;
   --ff-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
   /* Hover and the current item are a faint white veil over whatever they sit on, not a tint of the accent. */
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-surface: #2a2a2a;
-  --ff-popover: #2a2a2a;
-  --ff-border: rgba(255, 255, 255, 0.08);
+  --ff-surface: #2b2b2b;
+  --ff-popover: #353535;
+  --ff-border: rgba(255, 255, 255, 0.1);
   /* Text a step below white: pure white on near-black read heavy and glared. */
   --ff-text: #e6e6e6;
   --ff-text-secondary: #b4b4b4;
@@ -112,6 +135,8 @@
   --ff-primary-bg: #10b981;
   --ff-accent-rgb: 16, 185, 129;
   --ff-on-accent: #0a0a0a;
+  --ff-user-bubble-bg: var(--ff-accent);
+  --ff-user-bubble-fg: var(--ff-on-accent);
   --ff-danger: #f28b82;
   --ff-success: #6fd6a4;
   --ff-warning: #e8c36a;
@@ -181,7 +206,7 @@ body {
 .ff-page {
   height: 100vh;
   width: 100vw;
-  background: var(--ff-bg-page);
+  background: var(--ff-layer-frame);
   box-sizing: border-box;
   padding: var(--ff-app-titlebar-height) var(--ff-workspace-gutter) var(--ff-workspace-gutter) var(--ff-workspace-gutter);
   position: relative;
@@ -262,11 +287,19 @@ body {
 
 .ff-page-toggle {
   position: absolute;
-  top: 9px;
-  left: 10px;
+  top: 0;
+  left: 0;
+  height: var(--ff-app-titlebar-height);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 0 8px 0 12px;
+  box-sizing: border-box;
+}
+
+.ff-page-toggle__mode {
+  display: flex;
+  align-items: center;
 }
 
 /* Caption buttons sit flush in the window's top-right corner, as on a native Windows title bar. */
@@ -274,11 +307,12 @@ body {
   position: absolute;
   top: 0;
   right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-/* 用户头像与设置按钮已移入 .ff-page-sidebar-bottom */
-
-/* 侧边栏父容器：宽度固定、内部纵向 flex，主区占剩余空间，随窗口缩放 */
+/* 侧边栏父容器：与外框同色的单一左栏，内部纵向 flex，主区占剩余空间，随窗口缩放 */
 .ff-page-sidebar {
   display: flex;
   flex-direction: column;
@@ -288,13 +322,12 @@ body {
   transition: opacity 0.2s ease;
 }
 
-/* The list reads as its own panel: a hairline on its left edge, curving at both ends, separates it from the activity rail
-   (and the workspace card's own edge closes it on the right) so the rail, the list and the conversation are three layers. */
 .ff-page-sidebar:not(.is-floating) {
   box-sizing: border-box;
-  border-left: 1px solid var(--ff-border);
-  border-radius: 12px 0 0 12px;
-  padding-left: 8px;
+  border-left: 0;
+  border-radius: 0;
+  background: var(--ff-layer-frame);
+  padding-left: 0;
 }
 
 /* Folding: the docked sidebar slides out of the row (a negative margin as wide as itself) and fades before it turns
@@ -306,13 +339,13 @@ body {
   position: absolute;
   top: var(--ff-app-titlebar-height);
   bottom: 8px;
-  left: calc(var(--ff-workspace-gutter) + 48px);
+  left: var(--ff-workspace-gutter);
   z-index: 40;
-  padding: 8px;
+  padding: 8px 0 0;
   box-sizing: border-box;
   border: 1px solid var(--ff-border);
   border-radius: 12px;
-  background: var(--ff-bg-page);
+  background: var(--ff-layer-float);
   box-shadow: var(--ff-shadow-popover);
   opacity: 0;
   pointer-events: none;
@@ -439,28 +472,27 @@ body {
   background: var(--ff-accent);
 }
 
-/* "新对话" is a plain row like Codex's "新聊天": no fill until hovered, its icon and text lined up with the conversations. */
+/* "新建" action row: matches .ff-sidebar-nav__row height, radius, and padding. */
 .ff-page-newtask {
   display: flex;
   align-items: center;
-  margin-top: 2px;
-  padding: 0 2px;
+  padding: 0;
   flex-shrink: 0;
 }
 .ff-page-newtask > .ff-side-action {
   flex: 1 1 auto;
   min-width: 0;
   height: 32px;
-  gap: 8px;
+  gap: 10px;
   padding: 0 10px;
   border-radius: 8px;
   background: transparent;
-  color: var(--ff-text);
-  transition: background-color 150ms ease;
+  color: var(--ff-text-secondary, var(--ff-text));
+  transition: background-color 140ms ease, color 140ms ease;
 }
-.ff-page-newtask > .ff-side-action:hover { background: var(--ff-bg-hover); }
-.ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; }
-.ff-page-newtask .ff-side-action-label { font: 400 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif); }
+.ff-page-newtask > .ff-side-action:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-page-newtask .ff-side-action-icon { width: 18px; height: 18px; }
+.ff-page-newtask .ff-side-action-label { font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif); }
 /* Temporary chat: a quiet icon button at the right end of the "新对话" row. */
 .ff-page-newtask__temporary {
   display: grid; flex: none; width: 28px; height: 28px; margin-left: 2px; place-items: center; padding: 0;
@@ -550,7 +582,6 @@ body {
 
 /* Empty conversation: the greeting is centred in the free space above the docked composer. */
 .ff-workspace-greeting { display: none; }
-/* The code rain paints behind the new-session page; the greeting and composer stay above it. */
 .ff-workspace.is-empty .ff-workspace-greeting { position: relative; z-index: 1; }
 .ff-workspace.is-empty .ff-workspace-composer { z-index: 1; }
 .ff-workspace.is-empty .ff-workspace-greeting {
@@ -646,9 +677,10 @@ body {
   50% { transform: translateY(-8px); }
 }
 
-/* Portrait next to the sidebar toggle, with the model connection dot. */
-.ff-page-role { position: relative; width: 30px; height: 30px; }
-.ff-page-role-avatar { display: block; width: 30px; height: 30px; border-radius: 50%; object-fit: cover; }
+/* Firefly's portrait beside the sidebar toggle, with the model connection dot on its corner. */
+/* Sits at the far right of the sidebar's title-bar strip, after the mode switch. */
+.ff-page-role { position: relative; flex: none; width: 28px; height: 28px; margin-left: auto; margin-right: 4px; app-region: no-drag; }
+.ff-page-role-avatar { display: block; width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
 .ff-model-connection {
   position: absolute;
   right: -6px;
@@ -673,8 +705,7 @@ body {
 .ff-model-connection[data-state="connected"] .ff-model-connection__dot,
 .ff-model-connection[data-state="configured"] .ff-model-connection__dot { background: var(--ff-status-connected); }
 .ff-model-connection[data-state="failed"] .ff-model-connection__dot { background: var(--ff-danger); }
-/* The 24px hit area is almost empty: the visible part is the 14px status dot on the portrait's corner. Drawing the ring on the whole button
-   put a large circle off-centre over the portrait, so the ring goes on the dot instead. */
+/* The 24px hit area is almost empty: the visible part is the 10px status dot. Drawing the ring on the dot itself keeps focus clear. */
 .ff-page-role .ff-model-connection:focus-visible { outline: none; }
 .ff-page-role .ff-model-connection:focus-visible .ff-model-connection__dot { outline: var(--ff-focus-ring); outline-offset: 1px; }
 .ff-model-connection__text {
@@ -686,9 +717,8 @@ body {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* Hover strip that unfolds the hidden sidebar. */
-/* The activity rail stays put, so the strip that unfolds the hidden sidebar runs along the rail's right edge. */
-.ff-page-edge { position: absolute; top: var(--ff-app-titlebar-height); bottom: 0; left: calc(var(--ff-workspace-gutter) + 48px); z-index: 39; width: 10px; app-region: no-drag; }
+/* Hover strip that unfolds the hidden sidebar along the window's left edge. */
+.ff-page-edge { position: absolute; top: var(--ff-app-titlebar-height); bottom: 0; left: var(--ff-workspace-gutter); z-index: 39; width: 10px; app-region: no-drag; }
 .ff-page button:focus-visible {
   outline: 2px solid var(--ff-accent);
   outline-offset: 2px;
@@ -703,18 +733,18 @@ body {
 .ff-dock-separator:focus-visible::after { background: var(--ff-accent); }
 
 @media (max-width: 900px) {
-  /* The narrow overlay opens right of the activity rail, never over it: the rail holds the only panel entries. */
+  /* The narrow overlay opens from the left gutter below the title bar. */
   .ff-page-sidebar {
     position: absolute;
     top: var(--ff-app-titlebar-height);
     bottom: 8px;
-    left: calc(var(--ff-workspace-gutter) + 48px);
+    left: var(--ff-workspace-gutter);
     z-index: 40;
     box-sizing: border-box;
-    padding: 8px;
+    padding: 8px 0 0;
     border: 1px solid var(--ff-border);
     border-radius: 12px;
-    background: var(--ff-bg-page);
+    background: var(--ff-layer-frame);
     box-shadow: var(--ff-shadow-control-hover);
     app-region: no-drag;
   }
@@ -726,8 +756,6 @@ body {
 }
 
 .ff-page-dock.is-compact .ff-workspace-composer { padding: 12px; }
-/* The row under the composer (model, permission, collapse, move) takes the place of the bottom padding. */
-.ff-workspace .ff-workspace-composer:has(.ff-composer__below) { padding-bottom: 0; }
 .ff-page-dock.is-compact textarea.ant-sender-input { max-height: min(120px, 12vh) !important; overflow-y: auto !important; }
 .ff-page-dock.is-compact .ff-message-list { padding: 12px; }
 
@@ -740,12 +768,11 @@ body {
 /* Same scale as the run results below it: 13px text, a compact button, and the panel's 16px side padding. */
 .ff-workspace-empty { padding: 12px 16px 4px; color: var(--ff-text-muted); font: 400 var(--ff-fs-ui)/1.6 var(--rb-font-sans, sans-serif); }
 .ff-workspace-empty p { margin: 0 0 8px; }
-.ff-workspace-empty button { padding: 5px 10px; border: 1px solid var(--ff-border); border-radius: 8px; background: var(--ff-surface); color: var(--ff-text); cursor: pointer; font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif); }
 :root[data-ui-colors] .ff-compressing-context,
 :root[data-ui-colors] .ff-workspace-empty button {
   background: var(--ff-bg-workspace);
 }
-.ant-popover-inner, .ant-dropdown-menu, .ant-modal-content, .ant-sender, .ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-tooltip-inner { border-radius: 12px !important; }
+.ant-modal-content, .ant-sender, .ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-tooltip-inner { border-radius: 12px !important; }
 @media (max-width: 900px) { .ff-sidebar-resizer { display: none; } }
 
 .ff-right-inspector .ff-code-git--docked:not(.ff-code-git--collapsed) .ff-code-git__body { max-height: none; }
@@ -759,22 +786,27 @@ body {
 .ant-popover .ant-popover-inner,
 .ant-dropdown .ant-dropdown-menu,
 .ant-select-dropdown {
-  padding: 6px;
-  border: 1px solid rgba(var(--ff-accent-rgb), 0.08);
-  border-radius: 16px;
-  background: var(--ff-popover, var(--ff-palette-f1f2f6));
-  box-shadow: 0 10px 34px var(--ff-palette-3d3e55-14), 0 1px 3px var(--ff-palette-3d3e55-6);
+  padding: var(--ff-menu-pad, 6px);
+  border: 1px solid var(--ff-menu-border, var(--ff-border));
+  border-radius: var(--ff-menu-radius, 14px);
+  background: var(--ff-menu-bg, var(--ff-popover));
+  box-shadow: var(--ff-menu-shadow, var(--ff-shadow-popover));
 }
 .ant-dropdown .ant-dropdown-menu-item,
+.ant-dropdown .ant-dropdown-menu-submenu-title,
 .ant-select-dropdown .ant-select-item {
-  min-height: 34px;
-  border-radius: 10px;
+  min-height: var(--ff-menu-item-h, 32px);
+  border-radius: var(--ff-menu-item-radius, 8px);
   color: var(--ff-text-secondary, var(--ff-text));
   font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
 }
 .ant-dropdown .ant-dropdown-menu-item:hover,
+.ant-dropdown .ant-dropdown-menu-submenu-title:hover,
 .ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
 .ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) { background: var(--ff-bg-active); color: var(--ff-text); font-weight: 600; }
+.ant-dropdown .ant-dropdown-menu-item-divider { margin: 4px 6px; background: var(--ff-menu-border, var(--ff-border)); }
+.ant-dropdown .ant-dropdown-menu-item-danger { color: var(--ff-ctl-error, var(--ff-danger)); }
+.ant-dropdown .ant-dropdown-menu-item-danger:hover { background: color-mix(in srgb, var(--ff-ctl-error, var(--ff-danger)) 12%, transparent); color: var(--ff-ctl-error, var(--ff-danger)); }
 
 .ff-page button:focus-visible { outline: var(--ff-focus-ring); outline-offset: 1px; }
 

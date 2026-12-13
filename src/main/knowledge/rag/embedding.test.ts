@@ -100,7 +100,7 @@ describe("embedding providers", () => {
     expect(isLocalEmbeddingProvider(local!)).toBe(true);
     expect(getEmbeddingProvider("cloud", "https://other.invalid", "key")).toBe(local);
     expect(await getEmbeddingProviderIdentity()).toEqual(local!.cacheIdentity);
-    expect(getEmbeddingWorkerConfig()).toEqual({ provider: "local", modelKey: "bgem3" });
+    expect(getEmbeddingWorkerConfig()).toEqual({ provider: "local", modelKey: "bgem3", modelsRoot: "fixture-models" });
     switchEmbeddingModel("unsupported");
     expect(getEmbeddingProvider()).toBe(local);
     switchEmbeddingModel("bgem3");

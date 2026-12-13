@@ -11,6 +11,7 @@ import { useBrowserWorkspaceActivation } from "../workspace/useBrowserWorkspaceA
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
 import { ComposerSlot } from "../components/ComposerSlot";
 import { FloatingComposer } from "../components/FloatingComposer";
+import { EmptyGreeting } from "../components/EmptyGreeting";
 import { usePresence } from "../components/use-presence";
 import { buildStepProgressSummary } from "../components/step-progress";
 import { CodeGitPanel } from "../components/CodeGitPanel";
@@ -27,7 +28,6 @@ import {
 import { ChatMessageList } from "../components/ChatMessageList";
 import { ChatPageNavigation, type ChatPagePanel } from "../components/ChatPageNavigation";
 import { useNavigationHistory } from "./useNavigationHistory";
-import { CodeRain } from "../components/CodeRain";
 import { sessionsNeedingInput } from "./sidebar-status";
 import {
   ContextCompressionNotice,
@@ -117,6 +117,7 @@ import {
 import { usePendingQueue } from "./use-pending-queue";
 import "../../../components/ui/SidebarToggle.css";
 import { InspectorToggle } from "../../../components/ui/InspectorToggle";
+import { sharedChatTtsController } from "../components/chat-tts-controller";
 import { OpenWorkspaceMenu } from "../components/OpenWorkspaceMenu";
 import { sameSessionList } from "./session-list-equality";
 import "./chat-page.css";
@@ -142,7 +143,7 @@ const OVERVIEW_OPEN_KEY = "ff.chat.overviewOpen";
 /** How long the right dock stays mounted while it collapses after its last tab closes; covers the 220ms width motion. */
 const DOCK_EXIT_MS = 240;
 /** How long the overview cards take to slide out; matches ff-chat-cards-out. */
-const CARDS_EXIT_MS = 200;
+const CARDS_EXIT_MS = 120;
 /** How long the dock takes to widen for a newly opened panel; matches the pane width transition. */
 const DOCK_WIDEN_MS = 240;
 /** The narrowest the conversation (messages + composer) may get from dragging the dock separator, in px. */
@@ -242,7 +243,7 @@ export function ChatPage() {
   // 计划模式（Plan Mode 二期）：会话级计划面板内容与阶段（review → executing → completed）。
   const [planReviewBySession, setPlanReviewBySession] = useState<PlanReviewBySession>({});
   const [planDrawerOpen, setPlanDrawerOpen] = useState(false);
-  const [interruptedRun, setInterruptedRun] = useState<{ runId: string; rounds: number; todoCount: number } | null>(null);
+  const [interruptedRun, setInterruptedRun] = useState<{ runId: string; rounds: number; todoCount: number; desktopMode?: string; sessionId: string } | null>(null);
   // 会话守卫冲突（SESSION_RUN_ACTIVE）：主进程拒绝了并发 run，
   // 等用户决定是否终止旧 run 并接管重开本轮。仅 UX 层；正确性由主进程守卫保证。
   type Takeover = {
@@ -323,6 +324,49 @@ export function ChatPage() {
     sessionId: activeSessionId, scopeKey, activeScope: activeScopeRef, drafts,
     messages: messagesBySession, interactions: interactionsBySession, patchAttachments: updateMessageAttachments,
   });
+
+  const [stopNotice, setStopNotice] = useState<"stoppedWrite" | "approvalStale" | "approvalUnknown">();
+  const receiptEpoch = useRef(0);
+  const pendingStop = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    receiptEpoch.current++;
+    setStopNotice(undefined);
+    return () => { receiptEpoch.current++; };
+  }, [activeSessionId]);
+  useLayoutEffect(() => {
+    if (composerInteraction) {
+      receiptEpoch.current++;
+      setStopNotice(undefined);
+    }
+  }, [composerInteraction?.id]);
+
+  async function rejectAndStop(id: string) {
+    const api = settingsApprovalApi();
+    const card = composerInteraction;
+    if (!activeSessionId || interactionBusy || pendingStop.current === id || card?.kind !== "permission"
+      || card.id !== id || !card.canRejectAndStop || !card.runId || !card.toolCallId) return;
+    const epoch = receiptEpoch.current;
+    pendingStop.current = id;
+    setInteractionBusyForSession(activeSessionId, true);
+    try {
+      const result = await api?.rejectAndStopApproval?.(id, activeSessionId, card.runId, card.toolCallId);
+      if (result?.ok === true && result.summary === "write-file") {
+        clearInteractionForSession(activeSessionId, id);
+        if (epoch === receiptEpoch.current) setStopNotice("stoppedWrite");
+      } else if (epoch === receiptEpoch.current) {
+        setStopNotice(result?.ok === false ? "approvalStale" : "approvalUnknown");
+      }
+    } catch {
+      if (epoch === receiptEpoch.current) setStopNotice("approvalUnknown");
+    } finally {
+      if (pendingStop.current === id) pendingStop.current = undefined;
+      setInteractionsBySession(current => {
+        const active = current[activeSessionId]?.interaction;
+        return active?.kind === "permission" && active.id === id
+          ? setSessionInteractionBusy(current, activeSessionId, false) : current;
+      });
+    }
+  }
 
   // 渲染态消息快照 ref：待发队列流程查询消息是否已在视图（刷新恢复时不重复追加）
   const messagesBySessionRef = useRef(messagesBySession);
@@ -519,18 +563,28 @@ export function ChatPage() {
   }, []);
 
   useEffect(() => {
+    sharedChatTtsController.ensureSubscribed();
+    sharedChatTtsController.setActiveSessionId(activeSessionId ?? null);
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    sharedChatTtsController.stop();
+  }, [mode]);
+
+  useEffect(() => {
     const sessionId = activeSessionId;
     const api = aguiApi();
-    if (!sessionId || !api?.getInterruptedRun || mode === "chat") {
+    if (!sessionId || !api?.getInterruptedRun) {
       setInterruptedRun(null);
       return;
     }
     let active = true;
     void api.getInterruptedRun(sessionId).then((run) => {
-      if (active) setInterruptedRun(run ? { runId: run.runId, rounds: run.rounds, todoCount: run.todoCount } : null);
+      const eligible = run && (run.desktopMode ? run.desktopMode === mode : mode !== "chat");
+      if (active) setInterruptedRun(eligible ? { runId: run.runId, rounds: run.rounds, todoCount: run.todoCount, desktopMode: run.desktopMode, sessionId } : null);
     }).catch(() => { if (active) setInterruptedRun(null); });
     return () => { active = false; };
-  }, [activeSessionId, mode]);
+  }, [activeSessionId, mode, runRegistryVersion]);
 
   useEffect(() => {
     const api = window.plugins;
@@ -661,6 +715,9 @@ export function ChatPage() {
   }
 
   async function selectSession(sessionId: string, targetMode: ConversationMode = mode, expectedGeneration?: number): Promise<SessionSelectionResult> {
+    if (sessionId !== activeSessionIdsRef.current[targetMode] || targetMode !== activeModeRef.current) {
+      sharedChatTtsController.stop();
+    }
     const generation = expectedGeneration ?? ++sessionSelectionGeneration.current;
     if (generation !== sessionSelectionGeneration.current) return "stale";
     const store = chatStore();
@@ -1069,10 +1126,14 @@ export function ChatPage() {
     const parsedMessage = parseComposerMessage(mode, content);
     const message = parsedMessage.rawContent;
     if (!message) return;
+    sharedChatTtsController.stop();
 
     const targetMode = mode;
+    const desktopContinuation = interruptedRun && interruptedRun.sessionId === activeSessionId && interruptedRun.desktopMode === targetMode
+      && attachments.length === 0 && /^(继续|继续上次任务|continue|resume last task)$/i.test(content.trim())
+      ? interruptedRun.runId : undefined;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
-      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId);
+      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? desktopContinuation);
     const sessionId = await ensureSession(targetMode);
 
     // 如果新建任务时已选好工作区但尚未创建 session，在这里一并绑定。
@@ -1108,6 +1169,7 @@ export function ChatPage() {
    */
 
   async function cancelCurrentRun() {
+    sharedChatTtsController.stop();
     const sessionId = activeSessionId;
     if (!sessionId) return;
     const run = activeRunsBySession.current[sessionId];
@@ -1486,7 +1548,7 @@ export function ChatPage() {
   const navOpenApiSettings = useCallback(() => sidebarApi()?.openSettings("api"), []);
   const activeSessionTitle = sessions.find(session => session.id === activeSessionId)?.title
     || (activeSession && activeSession.id === activeSessionId ? activeSession.title : "")
-    || t("chatPage.newTaskTitle");
+    || (mode === "chat" ? t("chatPage.newChatTitle") : t("chatPage.newTaskTitle"));
   const selectedModelProfileId = activeSession?.id === activeSessionId && activeSession
     ? activeSession.modelProfileId : pendingModelProfileByMode[mode];
 
@@ -1588,11 +1650,9 @@ export function ChatPage() {
           <PanelSidebarSlotContext.Provider value={panelSlot}><ChatPagePanelHost panel={activePanel} /></PanelSidebarSlotContext.Provider>
         ) : (
         <div className="ff-workspace-body">
-        {/* The rain spans the dialog and the overview cards, so it shows through the gaps around the floating cards. */}
-        {!hasMessages && <CodeRain />}
         <div className="ff-workspace-content">
         <RunRecoveryNotices
-          interruptedRun={interruptedRun}
+          interruptedRun={interruptedRun?.sessionId === activeSessionId ? interruptedRun : null}
           sessionTakeover={activeSessionId ? takeoverNotices[activeSessionId] : undefined}
           isRunning={isCurrentScopeRunning}
           onResume={(runId) => void sendMessage(t("chatPage.resumeLastTaskMessage"), runId)}
@@ -1623,10 +1683,11 @@ export function ChatPage() {
           onStop={(id) => void window.plugins?.stopV2Borrowing?.({ id })}
         />
         <ContextCompressionNotice visible={isCompressingContext} />
-        {!hasMessages && <div className="ff-workspace-greeting">
-          <h2 className="ff-workspace-greeting__title">{t(mode === "chat" ? "chatPage.emptyGreeting" : "chatPage.emptyGreetingTask")}</h2>
-          <p className="ff-workspace-greeting__hint">{t(`chatPage.emptyHint.${mode}`)}</p>
-        </div>}
+        {!hasMessages && <EmptyGreeting mode={mode} onPick={(text) => {
+          // Only fills the composer: the user reads it, edits it if they like, and sends it themselves.
+          setDrafts((current) => ({ ...current, [scopeKey]: text }));
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".ff-workspace-composer textarea")?.focus());
+        }} />}
         {mode === "chat" && (pendingTemporary || activeSession?.temporary === true) && (
           <p className="ff-temporary-chat-banner" role="status">
             <MessageSquareDashed size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -1645,7 +1706,11 @@ export function ChatPage() {
               <DownOutlined />
             </button>
           )}
-          <FloatingComposer floating={hasMessages} attention={Boolean(composerInteraction)}>
+          <FloatingComposer floating={hasMessages} attention={Boolean(composerInteraction || stopNotice)}>
+          {stopNotice && <div role="status">
+            {t(`interaction.${stopNotice}`)}
+            <button type="button" onClick={() => setStopNotice(undefined)}>{t("interaction.closeReceipt")}</button>
+          </div>}
           <ComposerSlot
             composer={<ChatComposer
             value={draft}
@@ -1703,6 +1768,7 @@ export function ChatPage() {
             onAnswer={answerInteraction}
             onIgnore={(id) => answerInteraction(id, "")}
             onPermissionDecision={(id, allowed) => {
+              if (allowed === "reject-and-stop") { void rejectAndStop(id); return; }
               if (!activeSessionId) return;
               const settings = settingsApprovalApi();
               if (!settings) return;
@@ -1786,7 +1852,7 @@ export function ChatPage() {
                         planPhase={planReviewBySession[activeSessionId]?.phase}
                         onOpenPlan={() => { setPlanDrawerOpen(true); setActiveTabId(planTabId); }} />
                     : <div className="ff-workspace-empty"><p>{t("workspace.chooseProject")}</p>
-                        {mode !== "chat" && <button type="button" onClick={() => void chooseWorkspace()}>{t("workspace.chooseFolder")}</button>}</div>}
+                        {mode !== "chat" && <button type="button" className="ff-btn ff-btn--secondary ff-btn--sm" onClick={() => void chooseWorkspace()}>{t("workspace.chooseFolder")}</button>}</div>}
                   <WorkspaceResultsIndex outputs={workspaceOutputs} workspaceRoot={activeSession?.workspaceBinding?.workspaceRoot}
                     onOpenFile={openFileTab} onOpenDiff={openResultDiff} onOpenChanges={openChangesTab} />
                 </div>}

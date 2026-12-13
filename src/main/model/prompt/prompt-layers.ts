@@ -1,3 +1,4 @@
+import { projectDesktopObservation } from "./desktop-observation";
 import { createHash } from "crypto";
 import type { ChatMessage, ChatRequest, ToolSpec } from "../providers/types";
 import { toModelVisibleMessage, isTrustedInternalTranscriptMessage } from "./internal-transcript";
@@ -55,6 +56,8 @@ export function composePromptLayers(layers: PromptLayers, persistedMessages: rea
   const prefix = buildStableSystemPrefix(layers);
   const prefixMessages: ChatMessage[] = prefix ? [{ role: "system", content: prefix }] : [];
   const messages: ChatMessage[] = [...prefixMessages, ...persistedMessages.map((persisted) => {
+    const observation = projectDesktopObservation(persisted);
+    if (observation) return observation;
     const projected = toModelVisibleMessage(persisted);
     return isTrustedInternalTranscriptMessage(persisted) ? trustPromptContext(projected) : projected;
   })];

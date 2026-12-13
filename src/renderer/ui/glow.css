@@ -48,9 +48,9 @@
 :root[data-ui-theme="pearl-white"] .ff-interaction-panel__options button.is-selected { border-color: rgba(var(--ff-glow-rgb), 0.5); }
 :root[data-ui-theme="pearl-white"] :is(.ff-model-list__item > svg, .ff-effort__value) { color: var(--ff-glow); }
 
-/* The send button: the one place a button takes the glow, since sending is what lights Firefly up. */
-:root[data-ui-theme="pearl-white"] .ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-glow); color: var(--ff-white); }
-:root[data-ui-theme="pearl-white"] .ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: color-mix(in srgb, var(--ff-glow) 88%, var(--ff-black)); }
+/* The send button takes the same action colour as every other primary button (--ff-action in controls.css). */
+.ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-action); color: var(--ff-action-fg); }
+.ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: var(--ff-action-hover); color: var(--ff-action-fg); }
 
 /* Focus rings and things that are running or listening. */
 :root[data-ui-theme="pearl-white"] :focus-visible { outline-color: var(--ff-glow); }
@@ -58,8 +58,6 @@
 :root[data-ui-theme="pearl-white"] :is(.ff-overview-list__pulse, .ff-panel-sidebar__dot.is-on) { background: var(--ff-glow); }
 :root[data-ui-theme="pearl-white"] .ff-composer__mic[aria-pressed="true"] { background: rgba(var(--ff-glow-rgb), 0.14); color: var(--ff-glow); }
 
-/* The code rain reads this for the glyphs a ripple lights up. */
-.ff-code-rain { --ff-code-rain-glow: var(--ff-glow-soft); }
 
 /* ===== Theme switch: the window cross-fades between the two palettes (ui/theme.ts starts the view transition). */
 ::view-transition-old(root),
@@ -74,7 +72,6 @@
 :root[data-ui-theme="firefly-dark"] .ff-composer-shell { border-color: var(--ff-dark-composer-border); box-shadow: 0 8px 28px var(--ff-black-alpha-28); }
 :root[data-ui-theme="firefly-dark"] .ff-composer-shell:hover { border-color: var(--ff-dark-composer-border-hover); }
 :root[data-ui-theme="firefly-dark"] .ff-composer-shell:focus-within { border-color: var(--ff-dark-composer-border-hover); box-shadow: 0 8px 28px var(--ff-black-alpha-32), 0 0 0 3px rgba(var(--ff-glow-rgb), 0.08); }
-:root[data-ui-theme="firefly-dark"] .ff-message--user .ant-bubble-content { background: var(--ff-dark-user-bubble); color: var(--ff-text); }
 /* Light text on a dark ground looks bolder than the same weight in the light theme; reading text sits a touch finer. */
 :root[data-ui-theme="firefly-dark"] .ff-message-markdown,
 :root[data-ui-theme="firefly-dark"] .ff-message-markdown :is(p, li, td, blockquote) { font-weight: 360; }
@@ -82,26 +79,25 @@
 /* Dark theme: a near-black frame (sidebar, rail, right panel) around a slightly lifted neutral panel for the
    conversation. Greys only; firefly green is kept for the send button, primary buttons and switches. */
 :root[data-ui-theme="firefly-dark"] .ff-page-main {
-  --ff-bg-workspace: #1f1f1f;
-  --ff-surface: #2a2a2a;
+  --ff-bg-workspace: var(--ff-layer-main);
+  --ff-surface: var(--ff-layer-raised);
   --ff-bg-subtle: #262626;
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-popover: #2a2a2a;
-  --ff-border: rgba(255, 255, 255, 0.08);
+  --ff-popover: var(--ff-layer-float);
+  --ff-border: var(--ff-layer-line);
   background: var(--ff-bg-workspace);
 }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-overview-card { background: var(--ff-dark-main-card); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-overview-card:hover { border-color: var(--ff-dark-main-card-hover); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { border-color: var(--ff-dark-main-composer-border); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-message--user .ant-bubble-content { background: var(--ff-dark-main-user-bubble); }
 /* The overview cards column is the right-hand side when the panel is closed: it shares the frame's near-black. */
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-chat-cards {
-  --ff-bg-workspace: #181818;
-  --ff-surface: #2a2a2a;
+  --ff-bg-workspace: var(--ff-layer-side);
+  --ff-surface: var(--ff-layer-raised);
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-border: rgba(255, 255, 255, 0.08);
+  --ff-border: var(--ff-layer-line);
   align-self: stretch;
   background: var(--ff-dark-ink-bg-1);
 }
@@ -144,9 +140,8 @@
 }
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-arrow::before { background: var(--ff-dark-main-bg); }
 :root[data-ui-theme="firefly-dark"] .ant-popover { --ff-bg-hover: var(--ff-dark-main-hover); --ff-bg-active: var(--ff-dark-main-active); --ff-border: var(--ff-dark-popover-border); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-dark-main-bg); border-color: var(--ff-dark-popover-border); }
+:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-layer-raised); border-color: var(--ff-dark-popover-border); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell:hover { border-color: var(--ff-dark-popover-border-hover); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer__project-strip { background: var(--ff-dark-main-bg); border-color: var(--ff-dark-popover-border); }
 /* This antd version paints the popover on .ant-popover-container (not -inner): give it the same near-black and hairline. */
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-container {
   background: var(--ff-dark-main-bg);
@@ -186,13 +181,13 @@
   .model-card__badge, .model-card.is-default .model-card__name, .model-card__pill:hover:not(:disabled),
   .skill-card__source--builtin, .scheduled-btn:hover:not(:disabled), .scheduled-kind__option.is-selected,
   .plugin-panel__registry-link, .plugin-card-ui__downloads, .plugin-card-ui__details summary,
-  .plugin-panel__source-chip:hover:not(:disabled), .plugin-panel__source-chip.is-used, .plugin-card-ui__button:hover:not(:disabled),
+  .plugin-panel__source-chip:hover:not(:disabled), .plugin-panel__source-chip.is-used,
   .ff-code-git__toggle:hover, .ff-code-git-modal__hint code, .ff-app-update-entry
 ) { color: var(--ff-text); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-quiz-objective::before { color: var(--ff-text); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-task-delegation.is-completed .ff-task-delegation__marker { color: var(--ff-success); }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-activity-rail__user .ff-user-avatar-circle.is-placeholder { border-color: var(--ff-border); background: var(--ff-bg-active); }
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-activity-rail__user .ff-user-avatar-circle.is-placeholder span { color: var(--ff-text); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-sidebar-user .ff-user-avatar-circle.is-placeholder { border-color: var(--ff-border); background: var(--ff-bg-active); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-sidebar-user .ff-user-avatar-circle.is-placeholder span { color: var(--ff-text); }
 /* Borders, dots and drag handles that lit up in emerald. */
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-plan-entry:hover, .ff-panel-empty__card:hover:not(:disabled), .ff-panel-sidebar__search:focus-within) { border-color: var(--ff-neutral-line); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-right-inspector__dot.is-review, .ff-plan-entry__dot.is-review, .ff-right-inspector__dirty, .ff-message-list__channel-dot) { background: var(--ff-text-muted); }
@@ -204,7 +199,7 @@
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-scroll-pill:active { background: var(--ff-bg-active); }
 
 /* ===== Default dark: the two deliberate emerald spots in the conversation (as in Codex). =====
-   The user's own message is a solid emerald pill with the send button's near-black text; file names and file links in
+   The user's own message is a solid emerald pill with the send button's near-black text (the same pair as --ff-user-bubble-* in this theme; the light theme uses a pale green card); file names and file links in
    messages and in the run panel are emerald text with an underline on hover. */
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message--user .ant-bubble-content,
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion { background: var(--ff-accent); color: var(--ff-on-accent); }

@@ -93,11 +93,12 @@ async function bridge(options: {
     effects?: any;
     pendingTurns?: any;
     memory?: any;
+    ttsAutoRead?: any;
 } = {}) {
     const module = await import("./agui-bridge");
     const build = options.build ?? vi.fn(async () => built()), effects = options.effects ?? vi.fn(async () => ({})), sent: any[] = [];
     const sender = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false, send: vi.fn((_channel: string, event: any) => { sent.push(event); }) });
-    module.registerAgUiIpc(build, effects, () => null, undefined, undefined, options.pendingTurns, options.memory);
+    module.registerAgUiIpc(build, effects, () => null, undefined, undefined, options.pendingTurns, options.memory, options.ttsAutoRead);
     const run = (id = "conversation", patch: any = {}) => wire.handlers.get(IPC.AGUI_RUN)({ sender, senderFrame: sender.mainFrame }, { messages: [{ role: "user", content: question }], sessionId: id, ...patch });
     return { module, build, effects, sent, sender, run, cancel: (id?: string) => wire.handlers.get(IPC.AGUI_CANCEL)({}, id), adjust: (payload: any) => wire.handlers.get(IPC.CHATS_PENDING_ADJUST)({ sender }, payload), idle: async () => vi.waitFor(() => expect(module.hasActiveConversationRun()).toEqual(false)) };
 }
@@ -1026,4 +1027,43 @@ it("does not publish a persisted turn after Main rejects the write and a rendere
   expect(publisher.publishTurnFinished).not.toHaveBeenCalled();
   expect(pendingTurns.pendingCount()).toBe(0);
   expect(f.module.hasActiveConversationRun()).toBe(false);
+});
+
+it("forwards only public answer deltas to ttsAutoRead and excludes thinking, tool output, and candidate_text", async () => {
+  session("conversation", "work", [user("input"), { ...answer("output", ""), answersUserMessageId: "input" }]);
+  const ttsAutoRead = {
+    startAutoReadRun: vi.fn(() => true),
+    pushAutoReadDelta: vi.fn(),
+    finishAutoReadRun: vi.fn(),
+    abortAutoReadRun: vi.fn(),
+  };
+  wire.events = [
+    { type: "CUSTOM", name: "firefly.candidate_text", value: { text: "candidate secret" } },
+    { type: "CUSTOM", name: "firefly.process_text", value: { text: "process secret" } },
+    { type: "TOOL_CALL_START", toolCallId: "t1", toolCallName: "read_file" },
+    { type: "TOOL_CALL_RESULT", toolCallId: "t1", content: "tool output secret" },
+    { type: "TEXT_MESSAGE_START", messageId: "answer" },
+    { type: "TEXT_MESSAGE_CONTENT", delta: "<think>hidden reasoning</think>" },
+    { type: "TEXT_MESSAGE_CONTENT", delta: "正式回答第一句。" },
+    { type: "TEXT_MESSAGE_CONTENT", delta: "第二句" },
+    { type: "TEXT_MESSAGE_END" },
+  ];
+  const f = await bridge({ ttsAutoRead });
+  const ack = await f.run("conversation", { mode: "work", userTurnId: "input", assistantTurnId: "output" });
+  await f.idle();
+
+  expect(ttsAutoRead.startAutoReadRun).toHaveBeenCalledWith({
+    ownerId: 7,
+    sessionId: "conversation",
+    runId: ack.runId,
+    mode: "work",
+  });
+  const spoken = ttsAutoRead.pushAutoReadDelta.mock.calls.map((c) => c[1]).join("");
+  expect(spoken).toBe("正式回答第一句。第二句");
+  expect(spoken).not.toContain("candidate secret");
+  expect(spoken).not.toContain("process secret");
+  expect(spoken).not.toContain("tool output secret");
+  expect(spoken).not.toContain("hidden reasoning");
+  expect(ttsAutoRead.finishAutoReadRun).toHaveBeenCalledWith(ack.runId);
+  expect(ttsAutoRead.abortAutoReadRun).not.toHaveBeenCalled();
 });

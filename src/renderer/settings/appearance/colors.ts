@@ -16,6 +16,7 @@ export function bindUiColorControls(root: HTMLElement, save: (colors: UiColors) 
   };
   function render() {
     enabled.checked = current.enabled;
+    reset.disabled = !current.enabled;
     const set = uiColorSet(current, scheme());
     fieldset.dataset.colorScheme = scheme();
     for (const key of keys) for (const suffix of ["", "-hex"]) {

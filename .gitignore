@@ -30,6 +30,7 @@ build/*
 # 打包前在本机构建或下载、再交给 electron-builder 的二进制与资源。
 resources/bin/*.exe
 resources/bin/mpv/
+resources/bin/cua-driver/
 resources/opencode/
 resources/mingit/
 resources/plugin-marketplace/
@@ -37,6 +38,7 @@ scripts/plugin-marketplace/.test-source-*/
 .cache/mpv/
 .cache/mingit/
 .cache/music-component/
+.cache/cua-driver/
 
 # ── 测试、调试与一次性产物 ─────────────────────────────
 coverage/

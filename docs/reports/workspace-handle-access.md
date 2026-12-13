@@ -8,7 +8,7 @@ No commit, push, checkout, stash, reset, dependency installation, permission cha
 
 The Windows handle guarantee applies only to the five migrated operations listed below. It does not cover every tool using a restricted permission level.
 
-The research report at `E:/Codex/Firefly_Agent-skills-layout/output/rewrite-tools/research-toctou.out` was read completely as UTF-8 before implementation. Its double-swap counterexample is addressed by binding traversal and data I/O to handles, rather than comparing an opened file against a subsequently resolved path.
+The research report (`<task-dir>/output/rewrite-tools/research-toctou.out`) was read completely as UTF-8 before implementation. Its double-swap counterexample is addressed by binding traversal and data I/O to handles, rather than comparing an opened file against a subsequently resolved path.
 
 | Effective permission condition | Access mechanism |
 | --- | --- |
@@ -128,7 +128,7 @@ Observed tests-first evidence:
 - `junction_rejection_requires_working_helper` and the other alias cases now perform ordinary reads/writes with the same root/context before rejection and require `reparse-point` / `hard-link`. Their actual alias assertions remain **unverified here** because the sandbox denies link creation. For the root-alias case, the same root spelling/context first succeeds as a plain directory before it is replaced with a junction.
 - A real missing-release-executable probe confirmed required mode (`FIREFLY_REQUIRE_WORKSPACE_HELPER=1`) fails the named rejection test (exit 1); optional mode skips it (exit 0) and prints the build instruction. The generated release executable was restored afterward. Other tests excluded by that name filter were also skipped; those are not acceptance passes.
 
-Fresh logs, exit records, pre-edit copies and JSON results: `output/workspace-handle-fixes/` (ignored local artifacts). All Vitest invocations set `FIREFLY_TEST_BASH=E:\Git\bin\bash.exe`; real-helper checks set `FIREFLY_REQUIRE_WORKSPACE_HELPER=1` except the explicit optional-missing probe. `TEMP` / `TMP` point to `E:\Codex\Firefly_Agent-hdl\output\workspace-handle-fixes\tmp`.
+Fresh logs, exit records, pre-edit copies and JSON results: `output/workspace-handle-fixes/` (ignored local artifacts). All Vitest invocations set `FIREFLY_TEST_BASH=E:\Git\bin\bash.exe`; real-helper checks set `FIREFLY_REQUIRE_WORKSPACE_HELPER=1` except the explicit optional-missing probe. `TEMP` / `TMP` point to `<worktree>\output\workspace-handle-fixes\tmp`.
 
 | Check actually run | Fresh result |
 | --- | --- |
@@ -146,7 +146,7 @@ Fresh logs, exit records, pre-edit copies and JSON results: `output/workspace-ha
 | Seven pinned files / three workflow files | **PASS**, all 10 raw SHA-256 values unchanged from this turn's pre-edit snapshot; all seven approved canonical-LF hashes also match |
 | `git diff --check` | **PASS** |
 
-The final full Cargo run used a freshly created local E-drive directory, with **both** `FF_WORKSPACE_TEST_ROOT` and `FF_HISTORY_TEST_ROOT` set to `E:\Codex\Firefly_Agent-hdl\output\workspace-handle-fixes\native-review-final-20261021`. Six history tests fail canonicalizing their fixtures (`access denied`); three workspace race tests fail creating junctions. The full-run failure names are:
+The final full Cargo run used a freshly created local E-drive directory, with **both** `FF_WORKSPACE_TEST_ROOT` and `FF_HISTORY_TEST_ROOT` set to `<worktree>\output\workspace-handle-fixes\native-review-final-20261021`. Six history tests fail canonicalizing their fixtures (`access denied`); three workspace race tests fail creating junctions. The full-run failure names are:
 
 - `history_read::observed_contract_tests::{captured_bytes_remain_immutable_with_a_preexisting_writable_mapping, deterministic_held_root_ancestor_leaf_races_read_only_authorized_handle, existing_aliases_and_invalid_budget_never_enter_content_read, maximum_bound_and_oversize_are_checked_before_data_read, new_hardlink_observed_at_leaf_barrier_is_rejected_before_content_read, presence_requests_attributes_only_without_content_reads_or_write_rights}`.
 - `workspace_access::windows_backend::tests::{parent_open_create_race_cannot_create_in_external_directory, research_double_swap_is_rejected_before_external_open_then_second_swap_is_denied, swapped_unopened_component_fails_read_stat_list_image_and_write_prepare}`.
@@ -277,42 +277,42 @@ Before claiming security acceptance, rerun the recorded checks on a Windows loca
 
 The complete 36-file inventory follows. Generated binaries, logs and fixtures stay in ignored build/output directories.
 
-- [docs/reports/workspace-handle-access.md](E:/Codex/Firefly_Agent-hdl/docs/reports/workspace-handle-access.md)
-- [docs/superpowers/plans/workspace-handle-access.md](E:/Codex/Firefly_Agent-hdl/docs/superpowers/plans/workspace-handle-access.md)
-- [electron-builder.yml](E:/Codex/Firefly_Agent-hdl/electron-builder.yml)
-- [native/Cargo.toml](E:/Codex/Firefly_Agent-hdl/native/Cargo.toml)
-- [native/src/bin/firefly-workspace.rs](E:/Codex/Firefly_Agent-hdl/native/src/bin/firefly-workspace.rs)
-- [native/src/handle_fs.rs](E:/Codex/Firefly_Agent-hdl/native/src/handle_fs.rs)
-- [native/src/history_read.rs](E:/Codex/Firefly_Agent-hdl/native/src/history_read.rs)
-- [native/src/lib.rs](E:/Codex/Firefly_Agent-hdl/native/src/lib.rs)
-- [native/src/workspace_access.rs](E:/Codex/Firefly_Agent-hdl/native/src/workspace_access.rs)
-- [native/src/workspace_access/windows_backend.rs](E:/Codex/Firefly_Agent-hdl/native/src/workspace_access/windows_backend.rs)
-- [native/src/workspace_access/windows_tests.rs](E:/Codex/Firefly_Agent-hdl/native/src/workspace_access/windows_tests.rs)
-- [native/tests/support/workspace_links.rs](E:/Codex/Firefly_Agent-hdl/native/tests/support/workspace_links.rs)
-- [native/tests/workspace_handle_contract.rs](E:/Codex/Firefly_Agent-hdl/native/tests/workspace_handle_contract.rs)
-- [package.json](E:/Codex/Firefly_Agent-hdl/package.json)
-- [scripts/build/workspace-helper.mjs](E:/Codex/Firefly_Agent-hdl/scripts/build/workspace-helper.mjs)
-- [scripts/build/workspace-helper.test.mjs](E:/Codex/Firefly_Agent-hdl/scripts/build/workspace-helper.test.mjs)
-- [scripts/packaging/electron-builder-config.test.mjs](E:/Codex/Firefly_Agent-hdl/scripts/packaging/electron-builder-config.test.mjs)
-- [scripts/verify/history-helpers.mjs](E:/Codex/Firefly_Agent-hdl/scripts/verify/history-helpers.mjs)
-- [scripts/verify/workspace-helper.mjs](E:/Codex/Firefly_Agent-hdl/scripts/verify/workspace-helper.mjs)
-- [src/main/orchestrator/harness/write-ownership.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/harness/write-ownership.ts)
-- [src/main/orchestrator/review/run-review-tracker.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/review/run-review-tracker.ts)
-- [src/main/orchestrator/review/workspace-review-source.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/review/workspace-review-source.ts)
-- [src/main/orchestrator/review/workspace-review.test.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/review/workspace-review.test.ts)
-- [src/main/orchestrator/tools/apply-patch-tools.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/apply-patch-tools.ts)
-- [src/main/orchestrator/tools/ast-grep-tools.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/ast-grep-tools.ts)
-- [src/main/orchestrator/tools/document-tools.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/document-tools.ts)
-- [src/main/orchestrator/tools/fs-tools.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/fs-tools.ts)
-- [src/main/orchestrator/tools/life-tools.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/life-tools.ts)
-- [src/main/orchestrator/tools/registry/file-write-evidence.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/registry/file-write-evidence.ts)
-- [src/main/orchestrator/tools/workspace-boundary.test.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/workspace-boundary.test.ts)
-- [src/main/orchestrator/tools/workspace-boundary.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/workspace-boundary.ts)
-- [src/main/orchestrator/tools/workspace-handle-callers.test.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/workspace-handle-callers.test.ts)
-- [src/main/orchestrator/tools/workspace-handle-downgrade.test.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/workspace-handle-downgrade.test.ts)
-- [src/main/orchestrator/tools/workspace-handle.integration.test.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/workspace-handle.integration.test.ts)
-- [src/main/orchestrator/tools/workspace-handle.test.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/workspace-handle.test.ts)
-- [src/main/orchestrator/tools/workspace-handle.ts](E:/Codex/Firefly_Agent-hdl/src/main/orchestrator/tools/workspace-handle.ts)
+- [docs/reports/workspace-handle-access.md](../../docs/reports/workspace-handle-access.md)
+- [docs/superpowers/plans/workspace-handle-access.md](../../docs/superpowers/plans/workspace-handle-access.md)
+- [electron-builder.yml](../../electron-builder.yml)
+- [native/Cargo.toml](../../native/Cargo.toml)
+- [native/src/bin/firefly-workspace.rs](../../native/src/bin/firefly-workspace.rs)
+- [native/src/handle_fs.rs](../../native/src/handle_fs.rs)
+- [native/src/history_read.rs](../../native/src/history_read.rs)
+- [native/src/lib.rs](../../native/src/lib.rs)
+- [native/src/workspace_access.rs](../../native/src/workspace_access.rs)
+- [native/src/workspace_access/windows_backend.rs](../../native/src/workspace_access/windows_backend.rs)
+- [native/src/workspace_access/windows_tests.rs](../../native/src/workspace_access/windows_tests.rs)
+- [native/tests/support/workspace_links.rs](../../native/tests/support/workspace_links.rs)
+- [native/tests/workspace_handle_contract.rs](../../native/tests/workspace_handle_contract.rs)
+- [package.json](../../package.json)
+- [scripts/build/workspace-helper.mjs](../../scripts/build/workspace-helper.mjs)
+- [scripts/build/workspace-helper.test.mjs](../../scripts/build/workspace-helper.test.mjs)
+- [scripts/packaging/electron-builder-config.test.mjs](../../scripts/packaging/electron-builder-config.test.mjs)
+- [scripts/verify/history-helpers.mjs](../../scripts/verify/history-helpers.mjs)
+- [scripts/verify/workspace-helper.mjs](../../scripts/verify/workspace-helper.mjs)
+- [src/main/orchestrator/harness/write-ownership.ts](../../src/main/orchestrator/harness/write-ownership.ts)
+- [src/main/orchestrator/review/run-review-tracker.ts](../../src/main/orchestrator/review/run-review-tracker.ts)
+- [src/main/orchestrator/review/workspace-review-source.ts](../../src/main/orchestrator/review/workspace-review-source.ts)
+- [src/main/orchestrator/review/workspace-review.test.ts](../../src/main/orchestrator/review/workspace-review.test.ts)
+- [src/main/orchestrator/tools/apply-patch-tools.ts](../../src/main/orchestrator/tools/apply-patch-tools.ts)
+- [src/main/orchestrator/tools/ast-grep-tools.ts](../../src/main/orchestrator/tools/ast-grep-tools.ts)
+- [src/main/orchestrator/tools/document-tools.ts](../../src/main/orchestrator/tools/document-tools.ts)
+- [src/main/orchestrator/tools/fs-tools.ts](../../src/main/orchestrator/tools/fs-tools.ts)
+- [src/main/orchestrator/tools/life-tools.ts](../../src/main/orchestrator/tools/life-tools.ts)
+- [src/main/orchestrator/tools/registry/file-write-evidence.ts](../../src/main/orchestrator/tools/registry/file-write-evidence.ts)
+- [src/main/orchestrator/tools/workspace-boundary.test.ts](../../src/main/orchestrator/tools/workspace-boundary.test.ts)
+- [src/main/orchestrator/tools/workspace-boundary.ts](../../src/main/orchestrator/tools/workspace-boundary.ts)
+- [src/main/orchestrator/tools/workspace-handle-callers.test.ts](../../src/main/orchestrator/tools/workspace-handle-callers.test.ts)
+- [src/main/orchestrator/tools/workspace-handle-downgrade.test.ts](../../src/main/orchestrator/tools/workspace-handle-downgrade.test.ts)
+- [src/main/orchestrator/tools/workspace-handle.integration.test.ts](../../src/main/orchestrator/tools/workspace-handle.integration.test.ts)
+- [src/main/orchestrator/tools/workspace-handle.test.ts](../../src/main/orchestrator/tools/workspace-handle.test.ts)
+- [src/main/orchestrator/tools/workspace-handle.ts](../../src/main/orchestrator/tools/workspace-handle.ts)
 
 ## Pinned-file confirmation
 

@@ -11,7 +11,7 @@
     "summaryEditFile": "Edited {{count}} files",
     "summaryFallback": "Completed {{count}} actions",
     "summaryListDir": "Browsed {{count}} directories",
-    "summaryReadFile": "Read {{count}} files",
+    "summaryReadFile": "Files read: {{count}}",
     "summaryReadToolResult": "Read {{count}} tool results",
     "summaryRunShell": "Ran {{count}} commands",
     "summarySearchCode": "Searched {{count}} times",
@@ -200,8 +200,17 @@
   "chatPage": {
     "defaultWorkspaceName": "Project folder",
     "dropNoFiles": "No files were recognized to attach.",
-    "emptyGreeting": "What can I help with?",
-    "emptyGreetingTask": "What are we building?",
+    "greeting": {
+      "morning": { "chat": "Good morning. What can I help with?", "task": "Good morning. What are we building?" },
+      "afternoon": { "chat": "Good afternoon. What can I help with?", "task": "Good afternoon. What are we building?" },
+      "evening": { "chat": "Good evening. What can I help with?", "task": "Good evening. What are we building?" }
+    },
+    "suggestionsLabel": "Fill the composer with a starting point",
+    "suggestions": {
+      "chat": { "a": "Talk with me about my day", "b": "Help me decide what to cook tonight", "c": "Tell me a light little story" },
+      "work": { "a": "Organise the notes in this folder", "b": "Draft my study plan for this week", "c": "Summarise the key points of a document" },
+      "code": { "a": "Read this project and explain its structure", "b": "Find a failing test and fix it", "c": "Write a commit message for my latest changes" }
+    },
     "emptyHint": {
       "chat": "Chat about anything, or ask me to look something up or write something.",
       "code": "Pick a project folder and tell me what to change.",
@@ -309,6 +318,8 @@
     "attachmentsLabel": "Files ready to send",
     "floatingCollapse": "Fold the composer",
     "floatingExpand": "Open the composer",
+    "floatingMenu": "Composer options",
+    "floatingReset": "Reset position",
     "floatingMove": "Move the composer (double-click to reset; use arrow keys for fine adjustments)",
     "obsidianChoose": "Choose Obsidian vault",
     "obsidianLibrary": "Obsidian vault",
@@ -538,6 +549,7 @@
     "errWriteFailed": "Save failed. Your draft is preserved; check file permissions and try again.",
     "keepEditing": "Keep editing",
     "loading": "Reading directory…",
+    "noWorkspaceHint": "Bind a local folder to browse and preview workspace files here.",
     "previewLinesHint": "Large file, showing first {{count}} lines",
     "previewLoading": "Reading file…",
     "refresh": "Refresh files",
@@ -555,8 +567,16 @@
     "agentLabel": "From sub-agent",
     "allow": "Allow",
     "askingTitle": "I need to ask you something",
+    "collapse": "Fold away and answer later",
+    "expandPending": "A request is waiting, open it",
     "customAnswerLabel": "Something else",
     "customAnswerPlaceholder": "Type your answer…",
+    "rejectAndStop": "Reject and view summary",
+    "stopHint": "Stop remaining actions in this run. Completed actions will not be undone.",
+    "stoppedWrite": "File write rejected. Remaining actions stopped. Completed actions were not undone.",
+    "approvalStale": "Approval already handled or expired.",
+    "approvalUnknown": "Result unconfirmed. Check the task status.",
+    "closeReceipt": "Close",
     "deny": "Deny",
     "nextQuestion": "Next question",
     "pagerAria": "Switch question",
@@ -602,6 +622,12 @@
     "activityProcessedTitle": "Finished — {{elapsed}}",
     "activityProcessingTitle": "Working on it — {{elapsed}}",
     "assistantStickerAlt": "Firefly sticker",
+    "memoryUseLabel": "What this reply referenced",
+    "memoryUseFacts": "Memories included: {{count}}",
+    "memoryUseExcerpted": "Only excerpts from some earlier conversations were included.",
+    "memoryUseHistory": "History excerpts included: {{count}}",
+    "memoryUsePartial": "History search did not cover everything.",
+    "memoryUseLimit": "This shows what was sent with the request, not what the model relied on.",
     "attachmentDirect": "Sent to the main model",
     "attachmentDone": "Image analysis complete",
     "attachmentErrorFallback": "Image analysis failed",
@@ -644,8 +670,19 @@
     "userStickerAlt": "Your sticker"
   },
   "modelEffort": {
+    "meaningAuto": "Let the model decide when and how deeply to think",
+    "meaningHigh": "Deep thinking for complex reasoning and coding",
+    "meaningLow": "Light thinking for faster responses",
+    "meaningMax": "Maximum thinking depth, takes longer",
+    "meaningMedium": "Balanced thinking for speed and quality",
+    "meaningMinimal": "Minimal thinking for quick, simple questions",
+    "meaningOff": "Turn off thinking for direct replies",
+    "meaningOn": "Enable thinking before answering",
+    "meaningXhigh": "Extra-deep thinking for hard problems",
     "reset": "Back to automatic",
     "sliderLabel": "Thinking effort",
+    "triggerLabel": "Thinking: {{level}}",
+    "triggerTitle": "Thinking effort: {{level}} (click to adjust)",
     "unsupported": "This model does not support adjusting thinking effort"
   },
   "modelPanel": {
@@ -666,8 +703,11 @@
     "unknownProvider": "Unknown provider"
   },
   "modelSelector": {
+    "addModel": "Add model",
+    "addModelTitle": "Open model settings to add a model",
     "chooseModel": "Choose a model",
     "emptyHint": "Save a model in settings first",
+    "switchShort": "Switch",
     "switchTitle": "Switch model for this chat"
   },
   "openWorkspace": {
@@ -1179,7 +1219,9 @@
     "deleteSectionQuestion": "Delete this section?",
     "dragToReorder": "Drag to reorder",
     "emptyConversations": "No chats yet",
+    "emptyConversationsHint": "Start a new conversation or just type in the box on the right. It will be kept here.",
     "emptyProjects": "No project tasks yet",
+    "emptyProjectsHint": "Start a task and it will be grouped by project here.",
     "emptySection": "No conversations yet. Right-click one to move it here",
     "emptyTier": "Nothing here yet",
     "exportFailed": "Export failed: task is unfinished or cannot be saved",
@@ -1546,7 +1588,17 @@
       "running": "Running",
       "success": "Succeeded"
     },
+    "resultSummary": {
+      "listed": "Entries listed: {{count}}",
+      "read": "Files read: {{count}}",
+      "changed": "Files changed: {{count}}",
+      "command": "Command completed",
+      "completed": "Tool completed",
+      "running": "Tool running",
+      "error": "Tool failed"
+    },
     "toolSummary": "Tool result summary",
+    "viewRawOutput": "View raw output",
     "unmodifiedLines": "{{count}} unmodified lines",
     "versionUnavailable": "Unavailable",
     "writeEvents": "Tool events",

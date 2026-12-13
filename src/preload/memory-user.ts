@@ -61,22 +61,6 @@ export function createMemoryPanelApi(ipcRenderer: MemoryUserIpcRenderer) {
         deleteImportedDoc: (importId: string, fileName?: string) => {
             return ipcRenderer.invoke(IPC.MEMORY_PANEL_DELETE_IMPORTED_DOC, { importId, fileName });
         },
-        shadowState: () => {
-            return ipcRenderer.invoke(IPC.MEMORY_SHADOW_STATE);
-        },
-        shadowConfigure: (request: {
-            enabled: boolean;
-            dailyCap: number;
-            expectedRevision: number;
-        }) => {
-            return ipcRenderer.invoke(IPC.MEMORY_SHADOW_CONFIGURE, request);
-        },
-        shadowExport: () => {
-            return ipcRenderer.invoke(IPC.MEMORY_SHADOW_EXPORT);
-        },
-        shadowClear: () => {
-            return ipcRenderer.invoke(IPC.MEMORY_SHADOW_CLEAR);
-        },
     };
 }
 

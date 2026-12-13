@@ -43,6 +43,10 @@ export function createSettingsApprovalMethods(ipcRenderer: Electron.IpcRenderer)
                 return ipcRenderer.removeListener(IPC.PERMISSION_APPROVAL_REQUEST, forwardEvent);
             };
         },
+        rejectAndStopApproval: (id: string, sessionId: string, runId: string, toolCallId: string):
+            Promise<import("../../shared/permission-approval").RejectAndStopReceipt> => {
+            return ipcRenderer.invoke(IPC.PERMISSION_APPROVAL_RESOLVE, { intent: "reject-and-stop", id, sessionId, runId, toolCallId });
+        },
         resolvePermissionApproval: (entityId: string, allowed: boolean): Promise<{
             ok: boolean;
         }> => {

@@ -9,7 +9,6 @@ import { resolveDefaultModelProfile } from "../../model/config/model-catalog";
 import { requireChannelMemoryIngress, type ChannelsMemoryHost } from "../../agent/memory-runtime/channel-memory-ingress";
 import type { LifecyclePublisher } from "../../agent/runtime/lifecycle-publisher";
 import { FireflyAgent } from "../../agent/runtime/firefly-agent";
-import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "../../agent/runtime/image-caption";
 import { resolveCaptionVisionConfig, resolveImageRoute } from "../../model/vision/image-router";
 import { indexConversationTurn } from "../../agent/tools/history-tools";
@@ -86,9 +85,6 @@ export function createChannelsSubsystem(deps: ChannelsSubsystemDeps, lifecycle?:
     const result: ChannelAgentResult = { text: "", sticker: null };
     const sandbox = loadChannelsSettings().toolSandbox;
     const policy = resolveChannelAgentPolicy(sandbox, { channel: message.channel, chatType: message.chatType });
-    const registeredTools = toolRegistry.getEnabledTools();
-    const permittedTools = policy.exposeTools ? registeredTools : [];
-    logger.info(LogTag.Channels, "bot run:", `msg.channel=${message.channel} sandbox=${sandbox} tools=${permittedTools.length}/${registeredTools.length} priorMsgs=${prior?.length ?? 0}`);
     const history = (deps.memory ? [] : prior ?? []).filter((entry) => typeof entry.content === "string" && entry.content.trim().length > 0)
       .map((entry) => ({ role: entry.role as "user" | "assistant" | "system", content: entry.content }));
     const saved = loadModelSettings();
@@ -119,8 +115,9 @@ export function createChannelsSubsystem(deps: ChannelsSubsystemDeps, lifecycle?:
         channel: message.channel, executionMode: policy.executionMode, ...(deps.memory || policy.executionMode === "chat" ? { userTurnId, assistantTurnId } : {}),
       };
       const { options } = preparedMemory ? await deps.agentRuntime.buildOptions(request, { attachmentGrant: preparedMemory.attachmentGrant }) : await deps.agentRuntime.buildOptions(request);
-      options.tools = policy.exposeTools ? [...(options.capabilities?.tools ?? permittedTools)] : [];
-      enforceChannelAgentPolicy(options, policy);
+      const grant = preparedMemory?.attachmentGrant;
+      enforceChannelAgentPolicy(options, policy, grant ? { grant, sessionId: identifier, userTurnId } : undefined);
+      logger.info(LogTag.Channels, "bot run:", `channel=${message.channel} sandbox=${sandbox} tools=${options.tools?.length ?? 0}`);
       if (preparedMemory) Object.assign(options, { runId, conversationId: identifier, userTurnId, assistantTurnId,
         signal: preparedMemory.signal, transcriptSink: preparedMemory.transcriptSink, openMemoryRun: preparedMemory.openMemoryRun });
       const thread = `thread-${identifier}-${Date.now()}`;

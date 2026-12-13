@@ -50,7 +50,7 @@
 .skill-card__icon {
   border-radius: 12px;
   font-size: var(--ff-fs-title);
-  font-weight: 700;
+  font-weight: 600;
   height: 38px;
   justify-content: center;
   width: 38px;
@@ -72,26 +72,6 @@
 .skill-card__meta {
   gap: 8px;
   margin-top: 2px;
-}
-
-.skill-panel__heading-icon {
-  grid-row: span 2;
-  height: 38px;
-  object-fit: contain;
-  width: 38px;
-}
-
-.skill-panel__title {
-  color: var(--ff-text, var(--ff-text));
-  font-size: var(--ff-fs-display);
-  font-weight: 700;
-  margin: 0;
-}
-
-.skill-panel__subtitle {
-  color: var(--ff-text-muted, var(--ff-text-muted));
-  font-size: var(--ff-fs-caption);
-  margin: 6px 0 0;
 }
 
 .skill-panel__loading, .skill-panel__empty {

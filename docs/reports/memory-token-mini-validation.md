@@ -9,7 +9,7 @@ This is the fresh acceptance for the user-selected `firefly-mini-v1.1.x` target.
 
 - Repository: `Serendipity-wu02/Firefly-Agent` (the configured underscore URL redirects to this canonical repository).
 - Local implementation/acceptance base: `7cecb37528a336f6d1df574e4d6fc5e64ebf8ed0`, verified from the remote mini branch after the initial Claude window/spacing PRs merged.
-- Worktree: `E:/Codex/2026-10-17/task/firefly-memory-mini-pr`; branch `codex/memory-token-mini-20261017`.
+- Worktree: `<worktree>`; branch `codex/memory-token-mini-20261017`.
 - Frozen final source/actual-Electron commit: `3ab888fdfcd37775d5c17defe7490185f39b3856`. The independent review inspected `fdce10837af7ccc09b706717d9ae62888d9bf3b0`; its three findings were repaired through RED/GREEN in3ab. Subsequent changes for delivery are documentation/evidence only, subject to the final range audit.
 - Explicit user publication authorization selected mini, normal push and a formal PR. No merge, force push, branch deletion, deployment, packaging, installation or existing-instance restart is performed.
 - The requested model is `gpt-6.1-sol/max`; the model capability inventory and fresh independent-review dispatch accept that pair. Effective sampling metadata for the implementation turn is not exposed by this host; no lower configuration was requested or silently substituted.

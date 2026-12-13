@@ -27,39 +27,37 @@ describe("连接手机页结构", () => {
     document.body.innerHTML = html;
   });
 
-  it("puts the overview card first, with every shared setting inside it", () => {
-    const first = channelsPanel().querySelector<HTMLElement>(".channels-card");
-    expect(first?.classList.contains("channels-overview")).toBe(true);
+  it("lists every shared setting in rows of the 公共设置 section card", () => {
+    const heading = [...channelsPanel().querySelectorAll<HTMLElement>(".settings-group-title")].find((node) => node.textContent?.trim() === "公共设置");
+    const card = heading!.nextElementSibling as HTMLElement;
+    expect(card.classList.contains("settings-list")).toBe(true);
     for (const id of ["channels-rate-user", "channels-rate-channel", "channels-sticker-enabled", "channels-mirror-desktop", "channels-tool-sandbox-off", "channels-tool-sandbox-all"]) {
-      expect(first!.querySelector(`#${id}`), id).not.toBeNull();
+      expect(card.querySelector(`#${id}`), id).not.toBeNull();
     }
-    expect(first!.querySelector("#channels-context-source")).toBeNull();
+    expect(card.querySelector("#channels-context-source")).toBeNull();
   });
 
-  it("shows the Firefly mobile app card right after the overview, as coming soon with pairing disabled", () => {
+  it("shows the Firefly mobile app as a row of the overview card, as coming soon with pairing disabled", () => {
     const app = document.getElementById("channels-app-card");
-    expect(app).not.toBeNull();
-    expect(app!.previousElementSibling?.classList.contains("channels-overview")).toBe(true);
+    expect(app!.classList.contains("setting-row")).toBe(true);
+    expect(app!.parentElement?.previousElementSibling?.textContent?.trim()).toBe("连接概览");
     expect(app!.querySelector("#channels-app-status")?.getAttribute("data-i18n")).toBe("panel.channels.appStatusComingSoon");
     expect((document.getElementById("channels-app-pair") as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("groups the third-party channels under an 其它渠道 heading after the app card", () => {
-    const heading = channelsPanel().querySelector<HTMLElement>(".settings-group-title");
-    expect(heading?.textContent?.trim()).toBe("其它渠道");
-    expect(heading!.nextElementSibling?.id).toBe("channels-wechat-card");
-  });
-
-  it.each(CHANNEL_CARD_IDS)("renders %s as a collapsed fold card with its status and switch in the title row", (id) => {
+  it.each(CHANNEL_CARD_IDS)("renders %s as a collapsed fold section: heading, status and switch in the title row, a row card inside", (id) => {
     const card = document.getElementById(`channels-${id}-card`);
     expect(card?.tagName).toBe("DETAILS");
     expect(card!.hasAttribute("open")).toBe(false);
     const summary = card!.querySelector(":scope > summary");
     expect(summary).not.toBeNull();
+    expect(summary!.querySelector(":scope > h2.settings-group-title")).not.toBeNull();
     expect(summary!.querySelector(`#channels-${id}-status`)).not.toBeNull();
     expect(summary!.querySelector(".switch input[type=checkbox]")).not.toBeNull();
-    // 凭据 / 配对区域只在展开后可见，因此必须位于 summary 之外
-    expect(card!.querySelector(`:scope > .channels-card__body #channels-${id}-status`)).toBeNull();
+    // 凭据 / 配对区域只在展开后可见，因此必须位于 summary 之外，在这一节自己的行卡片里
+    const list = card!.querySelector(":scope > .settings-list");
+    expect(list).not.toBeNull();
+    expect(list!.querySelector(`#channels-${id}-status`)).toBeNull();
   });
 
   it("keeps the WeChat QR modal inside the WeChat card so the card can be opened for scanning", () => {
@@ -89,7 +87,7 @@ describe("连接手机页的 id 契约", () => {
 
 describe("channel guidance rendered in the settings page", () => {
   const hints = [
-    ["toolPermissionAllDesc", "已准入的私聊开启后使用 Work，工具直接执行，可读写文件、运行命令；渠道无法交互审批。QQ 和官方 QQ 群聊始终禁用工具。请仅对可信身份开启。"],
+    ["toolPermissionAllDesc", "开启后仅可统计本条已授权附件的图片和文档数量，不能读取本机文件、运行命令或请求审批。QQ 和官方 QQ 群聊始终禁用工具。"],
     ["qqToken", "Access Token（非回环监听必填）"],
     ["qqHint2", "群聊仅响应白名单群中的 @，并强制禁用工具；记忆按账号、发送者、群和线程隔离。请只添加可信群。"],
     ["qqBotHint1", "在 q.qq.com 创建机器人后填入 AppID / AppSecret。请遵守平台账号与内容规则。"],

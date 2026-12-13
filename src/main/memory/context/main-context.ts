@@ -432,5 +432,16 @@ export function createMainContext(options:ContextOptions){
  // Trusted producer already read the committed source before taking its canonical store lease.
  // Never re-enter provider I/O here: channel providers share that non-reentrant store lease.
  async function recordHistoryUser(token:object,sourceRef:BoundSourceRef,entry:TranscriptEntry){const a=actor(token);checkedRef(a,sourceRef);return options.actorAuthority.coordinate(()=>command(a,'historyUserOrigin',{sourceRef,entry},randomUUID()))}
- return {recordHistoryUser,invokeClaimedRequest,beginHistoryResponse,prepareHistoryResponseStep,validateHistoryResponseStep,observeResponseMutation,endHistoryResponse,assemble,validateForDispatch,validateResponse,commitResponse,bindResponseProgress,dispatch,captureTranscript,prepareTranscriptChange,prepareTranscriptChanges,transcriptGeneration,deleteTranscript,prepareSummary,commitSummary,readSummaryInput,selectSummaryInput,validateSummaryIds};
+ /** Metadata about the selected frame, not about which evidence influenced the model. */
+ function describeMemoryUse(token:object,snapshot:object) {
+  const state=snapshotState(token,snapshot);
+  let historyMatches=0,historyExcerpted=false;
+  for(const cap of state.historyTokens){
+   const {dependencies}=readHistoryEvidence(options.actorAuthority,token,cap);
+   historyMatches+=dependencies.length;
+   historyExcerpted ||= dependencies.some(dep=>dep.excerpt!==undefined);
+  }
+  return {facts:state.facts.length,historyMatches,...(historyExcerpted?{historyExcerpted:true as const}:{})};
+ }
+ return {describeMemoryUse,recordHistoryUser,invokeClaimedRequest,beginHistoryResponse,prepareHistoryResponseStep,validateHistoryResponseStep,observeResponseMutation,endHistoryResponse,assemble,validateForDispatch,validateResponse,commitResponse,bindResponseProgress,dispatch,captureTranscript,prepareTranscriptChange,prepareTranscriptChanges,transcriptGeneration,deleteTranscript,prepareSummary,commitSummary,readSummaryInput,selectSummaryInput,validateSummaryIds};
 }
