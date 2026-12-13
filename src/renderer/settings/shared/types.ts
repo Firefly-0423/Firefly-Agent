@@ -156,6 +156,9 @@ export type SettingsApi = {
   // 窗口及通用配置。
   close: () => void; minimize: () => void;
   getGeneral: () => Promise<GeneralSettings>;
+  getDesktopGrant?: () => Promise<import("../../../shared/desktop-control").DesktopControlSettingsStatus>;
+  selectDesktopControlMode?: (mode: "readonly" | "background" | "foreground") => Promise<import("../../../shared/desktop-control").DesktopControlSettingsStatus>;
+  revokeDesktopControl?: () => Promise<import("../../../shared/desktop-control").DesktopControlSettingsStatus>;
   saveGeneral: (config: Partial<GeneralSettings>) => Promise<GeneralSettings>;
   getConfig: () => Promise<ModelSettings>;
   saveConfig: (config: Partial<ModelSettings>) => Promise<ModelSettings>;

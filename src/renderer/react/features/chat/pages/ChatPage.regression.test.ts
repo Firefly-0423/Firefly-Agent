@@ -73,7 +73,7 @@ let dispatching: Record<string, string | undefined>;
 let runCalls: Array<Parameters<AguiApi["run"]>[0]>;
 let acks: Array<Ack | Promise<Ack> | Error>;
 let enqueueReplies: Array<"ok" | "error" | Error | Promise<void>>;
-let interrupted: Record<string, { runId: string; rounds: number; todoCount: number } | null>;
+let interrupted: Record<string, { runId: string; rounds: number; todoCount: number; desktopMode?: string } | null>;
 let uuid: number;
 let approvalListeners: Set<(request: PermissionApprovalRequest) => void>;
 /** window.settings is the full settings bridge; ChatPage only reads its approval half, installed in installBridges. */
@@ -416,12 +416,12 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
     expect(sessions["session-a"].messages.map(item => [item.role, item.runSnapshot?.terminalStatus])).toEqual([["user", undefined], ["user", undefined], ["model", "success"]]);
   });
 
-  test("B1 chat: no task resume entry is offered and the interrupted run is not even looked up", async () => {
+  test("B1 chat: no resume entry is offered for a non-desktop interruption", async () => {
     sessions = { "session-a": session("session-a", "chat"), "session-b": session("session-b", "chat") };
     interrupted["session-a"] = { runId: "run-old", rounds: 3, todoCount: 0 };
     await mount("chat");
     expect(buttonByText(t("workspaceNotices.resumeTask"))).toBeUndefined();
-    expect(page.agui!.getInterruptedRun).not.toHaveBeenCalled();
+    expect(page.agui!.getInterruptedRun).toHaveBeenCalledWith("session-a");
     expect(runCalls).toEqual([]);
   });
   test.each([false, true])("B4: a takeover timeout pauses only the original session (old run finished before reply: %s)", async (endedBeforeReply) => {
@@ -722,4 +722,15 @@ describe("ChatPage package G: approval ownership", () => {
     expect(runCalls.map(call => call.sessionId)).toEqual(["session-a"]);
     expect(sessions["session-b"].messages).toEqual([]);
   });
+});
+
+test("an explicit continue message reopens the interrupted desktop task in its own Chat session", async () => {
+  sessions = { "session-a": session("session-a", "chat"), "session-b": session("session-b", "chat") };
+  interrupted["session-a"] = { runId: "desktop-old", rounds: 2, todoCount: 0, desktopMode: "chat" };
+  await mount("chat");
+  await type("\u7ee7\u7eed");
+  await click("#send");
+  await flush();
+  expect(runCalls).toHaveLength(1);
+  expect(runCalls[0]).toMatchObject({ sessionId: "session-a", resumeFromRunId: "desktop-old" });
 });

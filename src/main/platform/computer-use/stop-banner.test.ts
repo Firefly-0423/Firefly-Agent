@@ -77,6 +77,35 @@ describe("createComputerUseBannerController", () => {
     });
   });
 
+  it("shows the operating edge only for observation and input, including instant hide on stop", () => {
+    const { win } = createFakeBannerWindow();
+    const operatingEdge = { preload: vi.fn(), setVisible: vi.fn(), dispose: vi.fn() };
+    const banner = createComputerUseBannerController({
+      createWindow: () => win,
+      onTriggerStop: vi.fn(),
+      operatingEdge,
+    });
+
+    banner.show("waiting-approval");
+    expect(operatingEdge.preload).toHaveBeenCalledOnce();
+    expect(operatingEdge.setVisible).toHaveBeenLastCalledWith(false);
+    banner.setStatus("observing");
+    expect(operatingEdge.setVisible).toHaveBeenLastCalledWith(true);
+    banner.setStatus("acting");
+    expect(operatingEdge.setVisible).toHaveBeenLastCalledWith(true);
+    banner.setStopping();
+    expect(operatingEdge.setVisible).toHaveBeenLastCalledWith(false);
+    banner.setStatus("paused");
+    expect(operatingEdge.setVisible).toHaveBeenLastCalledWith(false);
+    banner.setStatus("unknown-result");
+    expect(operatingEdge.setVisible).toHaveBeenLastCalledWith(false);
+    banner.show("acting");
+    banner.hide();
+    expect(operatingEdge.setVisible).toHaveBeenLastCalledWith(false);
+    banner.dispose();
+    expect(operatingEdge.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("revokes first on stop click, shows 已停止 only after driver confirms, and auto-hides", async () => {
     vi.useFakeTimers();
     const { win } = createFakeBannerWindow();
@@ -139,6 +168,21 @@ describe("createComputerUseBannerController", () => {
     vi.advanceTimersByTime(10_000);
     expect(banner.getSnapshot().visible).toBe(true);
     expect(win.hide).not.toHaveBeenCalled();
+  });
+
+  it("reserves a taller window for unconfirmed exit without changing stop authority", () => {
+    const { win } = createFakeBannerWindow();
+    const positionWindow = vi.fn();
+    const banner = createComputerUseBannerController({ createWindow: () => win, positionWindow, onTriggerStop: vi.fn() });
+    banner.show("acting");
+    expect(positionWindow).toHaveBeenLastCalledWith(win, false);
+    banner.setStoppedConfirmed({ generation: 4, processExited: false, processTreeReaped: false });
+    expect(positionWindow).toHaveBeenLastCalledWith(win, true);
+    banner.setStopping();
+    expect(positionWindow).toHaveBeenLastCalledWith(win, false);
+    banner.setStoppedConfirmed({ generation: 4, processExited: true, processTreeReaped: true });
+    expect(positionWindow).toHaveBeenLastCalledWith(win, false);
+    banner.dispose();
   });
 
   it("returns current snapshot via IPC get-state", () => {

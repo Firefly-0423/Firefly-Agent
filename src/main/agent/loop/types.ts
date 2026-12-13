@@ -114,6 +114,8 @@ export type AgentLoopInput = {
   executionLedger?: import("./execution-ledger").ExecutionLedger;
   checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<boolean>;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
+  /** Trusted current desktop observation, in-memory only; never checkpointed. */
+  takeDesktopImage?: () => ChatMessage | undefined;
   planState?: import("../tools/plan-mode").PlanStateName;
   includeInteractiveTools?: boolean;
   requestUserClarification?: (card: unknown) => Promise<unknown>;

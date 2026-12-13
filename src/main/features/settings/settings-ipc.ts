@@ -41,6 +41,8 @@ import type { syncPlaywrightMcp } from "../../agent/mcp/sync-mcp-builtin";
 import { logger, LogTag } from "../../base/logging/logger";
 
 export interface SettingsIpcDependencies {
+  desktopControl?: import("../../platform/computer-use/desktop-control-grant").DesktopControlGrant;
+  getDesktopControlAvailableModes?: () => readonly import("../../../shared/desktop-control").DesktopWriteMode[];
   /** 每次经由 getter 实时读取，注册时可能尚为 null。 */
   get windowManager(): WindowManager | null;
   getGeneralSettings: () => GeneralSettings;
@@ -191,6 +193,25 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     return profileList(saved, isSettingsSender(event));
   });
 
+  const desktop = (event: IpcMainInvokeEvent) => {
+    if (!isSettingsSender(event) || !deps.desktopControl) throw Error("DESKTOP_CONTROL_FORBIDDEN");
+    return deps.desktopControl;
+  };
+  const desktopAvailableModes = () => deps.getDesktopControlAvailableModes?.() ?? [];
+  ipc.handle(IPC.DESKTOP_CONTROL_GET, event => ({ ...desktop(event).status(), availableModes: desktopAvailableModes() }));
+  ipc.handle(IPC.DESKTOP_CONTROL_SELECT_MODE, (event, mode: unknown) => {
+    const ctl = desktop(event);
+    const availableModes = desktopAvailableModes();
+    if ((mode === "foreground" || mode === "background") && !availableModes.includes(mode))
+      throw Error("DESKTOP_CONTROL_MODE_UNAVAILABLE");
+    return { ...ctl.selectMode(mode), availableModes };
+  });
+  ipc.handle(IPC.DESKTOP_CONTROL_REVOKE, event => {
+    const ctl = desktop(event);
+    ctl.revoke();
+    return { ...ctl.status(), availableModes: desktopAvailableModes() };
+  });
+
   // ---- 通用设置读取 ----
   ipc.handle(IPC.SETTINGS_GET_GENERAL, (event: IpcMainInvokeEvent) => {
     const settingsDoc = settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null;
@@ -284,6 +305,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
       throw new Error("GENERAL_SETTINGS_INVALID");
     }
+    if ("desktopControlGrant" in settings || "computerUseEnabled" in settings) throw Error("DESKTOP_CONTROL_FORBIDDEN");
     if ("plugins" in settings) {
       // 在任何落盘或副作用发生之前整体拒绝。
       throw new Error("GENERAL_SETTINGS_PLUGINS_FORBIDDEN");

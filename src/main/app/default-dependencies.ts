@@ -1,3 +1,8 @@
+import { availableDesktopControlModes } from "../platform/computer-use/desktop-control-availability";
+import { DesktopControlGrant } from "../platform/computer-use/desktop-control-grant";
+import { createDesktopControlOwner, type DesktopControlOwner } from "../agent/runtime/desktop-control-owner";
+import { createDesktopControlTool } from "../agent/runtime/desktop-control-tool";
+import { createForegroundExecutor, listDesktopWindows } from "../platform/computer-use/foreground-executor";
 import { createSidebarLayoutStore } from "../features/sessions/sidebar-layout-store";
 import { registerSidebarLayoutIpc } from "../features/sessions/sidebar-layout-ipc";
 import { SIDEBAR_LAYOUT_IPC } from "../../shared/sidebar-layout";
@@ -20,7 +25,7 @@ import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/me
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { getStorageContext } from "../base/storage/storage-context";
-import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, Menu, powerMonitor, screen, shell } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -88,8 +93,9 @@ import { createApprovalReview } from "../platform/toast/approval-review";
 import { answerApproval, getPendingApproval } from "../platform/permission/permission";
 import { toastEvents } from "../platform/interaction/toast-events";
 import { createToastWindowShell } from "../platform/windows/create-toast-window";
-import { createComputerUseBannerWindowShell } from "../platform/windows/create-computer-use-banner-window";
-import { createCuaComputerUseDriver } from "../platform/computer-use/cua-driver";
+import { clearComputerUseBannerPath, createComputerUseBannerWindowShell, positionComputerUseBannerWindow } from "../platform/windows/create-computer-use-banner-window";
+import { createComputerUseOperatingEdge } from "../platform/windows/computer-use-operating-edge";
+import { createBackgroundExecutor, createCuaComputerUseDriver } from "../platform/computer-use/cua-driver";
 import { resolveCuaSupervisorPath } from "../platform/computer-use/job-supervisor";
 import type { ComputerUseDriver } from "../platform/computer-use/driver";
 import { ComputerUseLeaseGate } from "../platform/computer-use/lease-gate";
@@ -126,7 +132,7 @@ import { createGitService } from "../platform/git/git-service";
 import { resolveGitExecutable, type ResolvedGitExecutable } from "../platform/git/git-executable";
 import { registerCodeGitIpc } from "../platform/git/code-git-ipc";
 import { installSingleInstanceGuard } from "../base/identity/single-instance";
-import { createWindowManager } from "../platform/windows/window-manager";
+import { createWindowManager, type WindowManager } from "../platform/windows/window-manager";
 import { createTray } from "../platform/windows/tray";
 import { ADMISSION_ROOT } from "../features/diagnostics/memory-online-once/runner";
 import { createMainProbeEntry } from "../features/diagnostics/memory-online-once/main-entry";
@@ -472,6 +478,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
   // ---- 电脑操作安全门与急停（C1：总开关默认关闭，输入保持禁用） ----
   let computerUseDriver: ComputerUseDriver | null = null;
+  let desktopOwner: DesktopControlOwner | undefined;
   const getOrCreateComputerUseDriver = (): ComputerUseDriver => {
     if (!computerUseDriver) {
       computerUseDriver = createCuaComputerUseDriver({
@@ -485,6 +492,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   let computerUseInputReady = (): boolean => false;
   let onComputerUseLeaseAcquired: (() => void) | undefined;
   let onComputerUseLeaseEnded: (() => void) | undefined;
+  const desktopControl = new DesktopControlGrant(
+    () => loadGeneralSettings().desktopControlGrant,
+    value => saveGeneralSettings({ desktopControlGrant: value }),
+  );
   const computerUseGate = new ComputerUseLeaseGate({
     enabled: Boolean(loadGeneralSettings().computerUseEnabled),
     inputEnabled: false,
@@ -494,7 +505,23 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   });
   const computerUseEmergencyStop = new ComputerUseEmergencyStopController({
     gate: computerUseGate,
-    getDriver: () => computerUseDriver,
+    getDriver: source => {
+      const driver = computerUseDriver;
+      const target = desktopOwner?.captureStopTarget();
+      if (!target) return driver;
+      const generation = computerUseGate.getGeneration();
+      return {
+        isCurrent: target.isCurrent,
+        cancel: async () => {
+          const reason = source === "shortcut" || source === "banner" ? "interrupted" : undefined;
+          await Promise.all([target.stop(reason), driver?.cancel()]);
+        },
+        emergencyStop: async () => {
+          const [, report] = await Promise.all([target.stop(), driver?.emergencyStop()]);
+          return report ?? { generation, processExited: true, processTreeReaped: true };
+        },
+      };
+    },
     shortcut: globalShortcut,
     accelerator: DEFAULT_EMERGENCY_STOP_ACCELERATOR,
   });
@@ -504,18 +531,137 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   onComputerUseLeaseEnded = () => {
     computerUseEmergencyStop.unregisterShortcut();
   };
+  let foregroundDisplay: ReturnType<typeof screen.getPrimaryDisplay> | undefined;
   const computerUseBanner = createComputerUseBannerController({
     createWindow: createComputerUseBannerWindowShell,
+    positionWindow: (win, detailed) => positionComputerUseBannerWindow(win, detailed, foregroundDisplay?.workArea),
+    operatingEdge: createComputerUseOperatingEdge(() => foregroundDisplay?.bounds),
     onTriggerStop: () => computerUseEmergencyStop.trigger("banner"),
     accelerator: DEFAULT_EMERGENCY_STOP_ACCELERATOR,
   });
   computerUseEmergencyStop.attachBanner(computerUseBanner);
+  const desktopLocations = () => {
+    const appPath = app.getAppPath();
+    return { appPath, binaryPath: path.join(appPath, "native", "target", "debug", "firefly-desktop-input.exe"),
+      resourcesDirectory: path.join(appPath, "resources"), manifestPath: path.join(appPath, "vendor", "cua-driver-manifest.json") };
+  };
+  function getDesktopControlAvailableModes() {
+    const locations = desktopLocations();
+    const isFile = (file: string) => {
+      const entry = fs.lstatSync(file, { throwIfNoEntry: false });
+      return entry?.isFile() === true && !entry.isSymbolicLink();
+    };
+    return availableDesktopControlModes({
+      platform: process.platform, arch: process.arch, packaged: app.isPackaged,
+      development: getStorageContext().profile.kind === "development", registered: !!desktopOwner,
+      hasInputHelper: () => isFile(locations.binaryPath),
+      hasBackgroundDriver: () => !!resolveCuaSupervisorPath(locations) && isFile(locations.manifestPath)
+        && isFile(path.join(locations.resourcesDirectory, "bin", "cua-driver", "cua-driver.exe")),
+    });
+  }
+  function registerDesktopControl(windowManager: WindowManager): void {
+    if (process.platform !== "win32" || app.isPackaged || desktopOwner || getStorageContext().profile.kind !== "development") return;
+    const { appPath, binaryPath, resourcesDirectory, manifestPath } = desktopLocations();
+    const owner = createDesktopControlOwner({
+      getGrant: () => desktopControl.getGrant(),
+      getSelectedMode: () => desktopControl.selectedMode,
+      async authorize(mode, access) {
+        const host = reactChatWindow;
+        if (!host || host.isDestroyed() || !access.valid() || desktopControl.selectedMode !== mode) return null;
+        const before = desktopControl.getGrant();
+        const result = await dialog.showMessageBox(host, {
+          type: "warning", title: "流萤 · 桌面控制", defaultId: 0, cancelId: 0,
+          buttons: ["取消", "允许 24 小时"], signal: access.signal,
+          message: mode === "foreground" ? "允许流萤查看整个显示器并操作实际鼠标和键盘？" : "允许流萤在后台操作选定窗口？",
+          detail: mode === "foreground"
+            ? "操作时，目标显示器的整屏截图会发送给当前模型，屏幕上的其他应用也可能被看到。授权有效 24 小时，不逐步询问；可随时停止或在设置撤权。"
+            : "不会接管前台或真实鼠标。24 小时内无需重复批准，可在设置撤权。",
+        });
+        if (result.response !== 1 || !access.valid() || reactChatWindow !== host || desktopControl.selectedMode !== mode) return null;
+        if (mode === "foreground") {
+          // Windows may still be compositing the dismissed native dialog.
+          // Never send that transition frame as the first authorized observation.
+          await new Promise<void>(resolve => setTimeout(resolve, 180));
+          if (!access.valid() || reactChatWindow !== host || desktopControl.selectedMode !== mode) return null;
+        }
+        try { return desktopControl.grant(mode, before); }
+        catch { return null; }
+      },
+      grantSignal: () => desktopControl.signal,
+      isGrantCurrent: grant => grant.mode !== "readonly" && desktopControl.accepts(grant, grant.mode),
+      getForegroundDisplay() {
+        foregroundDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+        const { x, y, width, height } = screen.dipToScreenRect(null, foregroundDisplay.bounds);
+        return { left: x, top: y, width, height };
+      },
+      screenExecutor: () => createForegroundExecutor({ binaryPath, authority: desktopControl,
+        clearBannerPath: (display, action) => clearComputerUseBannerPath(display, action, foregroundDisplay?.workArea) }),
+      executor: () => createBackgroundExecutor({ resourcesDirectory, manifestPath, binaryPath,
+          supervisorPath: resolveCuaSupervisorPath({ appPath, resourcesDirectory }) ?? undefined }, desktopControl),
+      async refreshWindow(window, signal) {
+        const candidates = await listDesktopWindows(binaryPath, signal);
+        return candidates.find(next => next.hwnd === window.hwnd && next.pid === window.pid
+          && next.processStart === window.processStart && next.app === window.app
+          && next.windowClass === window.windowClass) ?? null;
+      },
+      async pick(mode, signal) {
+        const host = reactChatWindow;
+        if (!host || host.isDestroyed() || !host.isVisible() || signal.aborted) return null;
+        const windows = await listDesktopWindows(binaryPath, signal);
+        if (!windows.length || signal.aborted || host.isDestroyed() || reactChatWindow !== host) return null;
+        return new Promise(resolve => {
+          let done = false;
+          const finish = (selected: typeof windows[number] | null) => {
+            if (done) return;
+            done = true;
+            signal.removeEventListener("abort", abort);
+            resolve(signal.aborted ? null : selected);
+          };
+          const title = mode === "foreground" ? "前台控制" : "后台控制 · 选择目标窗口";
+          const menu = Menu.buildFromTemplate([{ label: title, enabled: false },
+            ...windows.slice(0, 32).map(w => ({ label: w.title.replace(/[\\r\\n&]/g, " ").slice(0, 120), click: () => finish(w) })),
+            { type: "separator" }, { label: "取消", click: () => finish(null) }]);
+          const abort = () => { finish(null); if (!host.isDestroyed()) menu.closePopup(host); };
+          signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+          else menu.popup({ window: host, callback: () => finish(null) });
+        });
+      },
+      beginForeground() {
+        computerUseBanner.preload();
+        if (!computerUseEmergencyStop.isBannerAlive() || !computerUseEmergencyStop.registerShortcut()) return null;
+        const pet = BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && windowManager.isPetWindowSender(w.webContents.id));
+        const restorePet = !!pet?.isVisible();
+        if (restorePet) pet!.hide();
+        computerUseBanner.setStatus("observing");
+        return {
+          acting: () => computerUseBanner.setStatus("acting"),
+          release(reaped) {
+            if (!reaped) {
+              computerUseBanner.setStoppedConfirmed({ generation: computerUseGate.getGeneration(), processExited: false, processTreeReaped: false });
+              return;
+            }
+            computerUseEmergencyStop.unregisterShortcut();
+            if (restorePet && pet && !pet.isDestroyed()) pet.showInactive();
+            computerUseBanner.hide();
+            foregroundDisplay = undefined;
+          },
+        };
+      },
+    });
+    desktopOwner = owner;
+    toolRegistry.register(createDesktopControlTool(owner, () => {
+      const mode = desktopControl.selectedMode;
+      return mode !== "readonly" && getDesktopControlAvailableModes().includes(mode);
+    }));
+  }
   computerUseInputReady = () => computerUseEmergencyStop.isShortcutRegistered() && computerUseEmergencyStop.isBannerAlive()
     && resolveCuaSupervisorPath({ resourcesDirectory: process.resourcesPath, appPath: app.getAppPath() }) !== null;
   shutdown.register({
     id: "computer-use-emergency-stop",
     phase: "stopActiveWork",
     dispose: async () => {
+      desktopControl.dispose();
       await computerUseEmergencyStop.dispose();
       computerUseBanner.dispose();
       computerUseDriver = null;
@@ -792,6 +938,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     });
 
     const releaseSettingsConnections = registerSettingsIpc({
+      desktopControl,
+      getDesktopControlAvailableModes,
       ipc,
       windowManager: shell.windowManager,
       getGeneralSettings: loadGeneralSettings,
@@ -1186,6 +1334,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           registerSettingsRelatedIpc(input, shell);
           registerWorkspaceAndRunIpc(input);
           computerUseBanner.registerIpc(input.ipc);
+          registerDesktopControl(shell.windowManager);
           const onLockScreen = () => {
             void computerUseEmergencyStop.trigger("lock-screen");
           };

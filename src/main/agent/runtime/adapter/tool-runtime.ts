@@ -1,4 +1,8 @@
+import { desktopWindowObservation } from "../../../model/prompt/desktop-observation";
 import { app } from "electron";
+import type { ChatMessage } from "../../../model/providers/types";
+import { desktopToolId, type DesktopRunAccess } from "../desktop-control-owner";
+import { registeredDesktopControl } from "../desktop-control-tool";
 import type { BaseEvent } from "@ag-ui/core";
 import type { ApprovalOrigin } from "../../../../shared/permission-approval";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
@@ -28,6 +32,9 @@ export interface PreparedToolRuntime {
   signal: AbortSignal;
   /** Stop only this Main execution's owned work before error/cancellation drain. */
   quiesceExecution: () => void;
+  takeDesktopImage(): ChatMessage | undefined;
+  closeDesktop(): Promise<void>;
+  foregroundDesktopState(): { observed: boolean; stopped: boolean; recoverable: boolean };
   toolContext: ToolContext;
   checkPermission: NonNullable<AgentLoopInput["checkPermission"]>;
   toolOutputStore: FileToolOutputStore;
@@ -112,6 +119,50 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     return strictPolicy.isGrantActive();
   };
+  const desktopGoal = prepared.foregroundDesktopGoal ?? extractLastUserQuery(options.messages).slice(0, 2400);
+  let desktopRecoverable = false;
+  let desktopObserved = false;
+  let desktopStopped = false;
+  let img: { message: ChatMessage; valid: () => boolean } | undefined;
+  const desktop = tools.find(t => t.id === desktopToolId && !t.pluginMeta);
+  const installedDesktop = desktop && registeredDesktopControl(desktop);
+  const desktopAccess: DesktopRunAccess = {
+    runId, scope: `${options.conversationMode}:${threadId}`, signal,
+    valid: () => !signal.aborted && app.isPackaged === false && !!installedDesktop
+      && !!(options.isDesktopControlCurrent ?? options.isDesktopApprovalCurrent)?.()
+      && ((options.executionMode === "work" && (options.conversationMode === "work" || options.conversationMode === "code"))
+        || (options.executionMode === "chat" && options.conversationMode === "chat"
+          && !!options.isDesktopControlCurrent && installedDesktop.owner.selectedMode() === "foreground"))
+      && threadId === options.conversationId && runId === options.runId && !strictPolicy
+      && options.interactiveTools !== false && !options.channelToolsOnly && !options.usagePluginId
+      && options.approvals !== "refuse" && (!options.resumeFromRunId
+        || (prepared.foregroundDesktopRecovery === true && installedDesktop.owner.selectedMode() === "foreground")) && !options.controlledResponses
+      && !isPlanReadOnly(threadId) && toolRegistry.getById(desktopToolId) === desktop
+      && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny",
+    recoverable: () => { desktopRecoverable = true; },
+    interrupt: () => {
+      desktopStopped = true;
+      quiesceExecution();
+    },
+    receiveImage: (image, valid) => {
+      if (!desktopAccess.valid() || !valid() || image.png.length > 12 * 1024 * 1024) return;
+      if (!desktopObserved) {
+        prepared.runStore.checkpoint(runId, { foregroundDesktopObserved: true, foregroundDesktopGoal: desktopGoal });
+        desktopObserved = true;
+      }
+      const current = () => desktopAccess.valid() && valid();
+      img = { valid: current, message: desktopWindowObservation(runId, threadId, image.png, current, desktopGoal) };
+    },
+  };
+  const takeDesktopImage = () => {
+    if (!desktopAccess.valid() || !img?.valid()) { img = undefined; return undefined; }
+    logger.info(LogTag.Runtime, "desktop-control.vision: live display image proposed for model request");
+    return img.message;
+  };
+  const closeDesktop = async () => {
+    img = undefined;
+    await installedDesktop?.owner.stopRun(desktopAccess);
+  };
   const isComputerUseTool = (toolId: string): boolean => toolId === "computer_use" || toolId.startsWith("computer_use_");
   const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
     toolId: string,
@@ -134,6 +185,13 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       return false;
     }
     if (policyForTool(fileAccessLevel, policyTarget) === "deny") return false;
+    if (toolId === desktopToolId) {
+      if (!installedDesktop || !origin?.toolCallId || origin.childRunId || origin.agentId
+        || !desktopAccess.valid() || invocationSignal?.aborted || !tool.isAvailable?.()
+        || policyForTool(getCurrentLevel(), policyTarget) === "deny") return false;
+      installedDesktop.pending.set(args, desktopAccess);
+      return true;
+    }
     const computerUse = isComputerUseTool(toolId);
     if (options.permissionMode === "allow_all" && !computerUse) return true;
     const policies = [policyForTool(fileAccessLevel, policyTarget), policyForTool(getCurrentLevel(), policyTarget)];
@@ -178,6 +236,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const executionCoordinator = options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
   const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, _args, approvalRequired) => {
+    if (toolId === desktopToolId) return desktopAccess.valid() && !!desktop?.isAvailable?.() && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
@@ -223,6 +282,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     })
     : undefined;
 
-  return { signal, quiesceExecution, toolContext, checkPermission: permissionCheck, toolOutputStore, agentExecutor,
+  return { signal, quiesceExecution, takeDesktopImage, closeDesktop,
+    foregroundDesktopState: () => ({ observed: desktopObserved, stopped: desktopStopped, recoverable: desktopRecoverable }), toolContext, checkPermission: permissionCheck, toolOutputStore, agentExecutor,
     agentDefinitions: profiles.map(({ id, nickname, description }) => ({ id, nickname, description })) };
 }

@@ -46,6 +46,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     },
     signal: runtime.signal,
     quiesceExecution: runtime.quiesceExecution,
+    takeDesktopImage: runtime.takeDesktopImage,
     onEvent: (event: AgentLoopEvent) => { if (!signal.aborted) sendAgentLoopEventAsAgui(event, message, thread, run, sendBaseEvent); },
     onCheckpoint: (checkpoint) => {
       journal.checkpoint(run, {
@@ -74,7 +75,11 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     ...(options.transcriptSink ? { transcriptSink: options.transcriptSink } : {}),
     ...(options.memoryRun ? { memoryRun: options.memoryRun } : {}),
   };
-  const completed = await runAgentLoop(invocation);
+  const completed = await runAgentLoop(invocation).finally(() => runtime.closeDesktop()).catch(error => {
+    if (runtime.foregroundDesktopState().observed || preparation.foregroundDesktopRecovery)
+      journal.markTerminal(run, "interrupted");
+    throw error;
+  });
   const completionReason = mapTerminateReason(completed.terminateReason);
   const unresolved = completed.finalState.uncertainEffects.length > 0;
   let terminal = completed.terminal ?? mapTerminateReasonToTerminal(completed.terminateReason, unresolved, completed.failure);
@@ -87,7 +92,10 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       status = "failed";
     }
   }
-  const session = journal.markTerminal(run, status);
+  const desktop = runtime.foregroundDesktopState();
+  const canResumeDesktop = (desktop.observed || preparation.foregroundDesktopRecovery)
+    && (desktop.stopped || desktop.recoverable || status === "failed");
+  const session = journal.markTerminal(run, canResumeDesktop ? "interrupted" : status);
   try {
     const review = getRunReviewTracker(app.getPath("userData"));
     const reviewStatus: ReviewRunStatus = status;

@@ -243,7 +243,7 @@ export function ChatPage() {
   // 计划模式（Plan Mode 二期）：会话级计划面板内容与阶段（review → executing → completed）。
   const [planReviewBySession, setPlanReviewBySession] = useState<PlanReviewBySession>({});
   const [planDrawerOpen, setPlanDrawerOpen] = useState(false);
-  const [interruptedRun, setInterruptedRun] = useState<{ runId: string; rounds: number; todoCount: number } | null>(null);
+  const [interruptedRun, setInterruptedRun] = useState<{ runId: string; rounds: number; todoCount: number; desktopMode?: string; sessionId: string } | null>(null);
   // 会话守卫冲突（SESSION_RUN_ACTIVE）：主进程拒绝了并发 run，
   // 等用户决定是否终止旧 run 并接管重开本轮。仅 UX 层；正确性由主进程守卫保证。
   type Takeover = {
@@ -574,16 +574,17 @@ export function ChatPage() {
   useEffect(() => {
     const sessionId = activeSessionId;
     const api = aguiApi();
-    if (!sessionId || !api?.getInterruptedRun || mode === "chat") {
+    if (!sessionId || !api?.getInterruptedRun) {
       setInterruptedRun(null);
       return;
     }
     let active = true;
     void api.getInterruptedRun(sessionId).then((run) => {
-      if (active) setInterruptedRun(run ? { runId: run.runId, rounds: run.rounds, todoCount: run.todoCount } : null);
+      const eligible = run && (run.desktopMode ? run.desktopMode === mode : mode !== "chat");
+      if (active) setInterruptedRun(eligible ? { runId: run.runId, rounds: run.rounds, todoCount: run.todoCount, desktopMode: run.desktopMode, sessionId } : null);
     }).catch(() => { if (active) setInterruptedRun(null); });
     return () => { active = false; };
-  }, [activeSessionId, mode]);
+  }, [activeSessionId, mode, runRegistryVersion]);
 
   useEffect(() => {
     const api = window.plugins;
@@ -1128,8 +1129,11 @@ export function ChatPage() {
     sharedChatTtsController.stop();
 
     const targetMode = mode;
+    const desktopContinuation = interruptedRun && interruptedRun.sessionId === activeSessionId && interruptedRun.desktopMode === targetMode
+      && attachments.length === 0 && /^(继续|继续上次任务|continue|resume last task)$/i.test(content.trim())
+      ? interruptedRun.runId : undefined;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
-      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId);
+      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? desktopContinuation);
     const sessionId = await ensureSession(targetMode);
 
     // 如果新建任务时已选好工作区但尚未创建 session，在这里一并绑定。
@@ -1648,7 +1652,7 @@ export function ChatPage() {
         <div className="ff-workspace-body">
         <div className="ff-workspace-content">
         <RunRecoveryNotices
-          interruptedRun={interruptedRun}
+          interruptedRun={interruptedRun?.sessionId === activeSessionId ? interruptedRun : null}
           sessionTakeover={activeSessionId ? takeoverNotices[activeSessionId] : undefined}
           isRunning={isCurrentScopeRunning}
           onResume={(runId) => void sendMessage(t("chatPage.resumeLastTaskMessage"), runId)}

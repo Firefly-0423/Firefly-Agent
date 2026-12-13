@@ -343,3 +343,29 @@ describe("insertion receipts (#96)", () => {
     store.markTerminal("audit-silver", "completed");
   });
 });
+
+it("offers only the latest interrupted desktop task for the original mode", () => {
+  const f = storage();
+  f.store.checkpoint("audit-bronze", { foregroundDesktopObserved: true });
+  f.store.markTerminal("audit-bronze", "interrupted");
+  const reopened = new AgentRunStore(f.root, { now: f.tick });
+  expect(reopened.getLatestInterrupted("dialog-bronze", "work")?.runId).toBe("audit-bronze");
+  expect(reopened.getLatestInterrupted("dialog-bronze", "chat")).toBeNull();
+  const prior = reopened.get("audit-bronze")!;
+  reopened.create({ ...prior, runId: "resume-new" });
+  reopened.markTerminal("resume-new", "completed");
+  expect(reopened.getLatestInterrupted("dialog-bronze", "work")).toBeNull();
+});
+
+it("keeps a resumed desktop goal through a second interruption before the first fresh frame", () => {
+  const f = storage();
+  f.store.checkpoint("audit-bronze", { foregroundDesktopObserved: true, foregroundDesktopGoal: "do A, then B" });
+  f.store.markTerminal("audit-bronze", "interrupted");
+  const prior = f.store.get("audit-bronze")!;
+  f.store.create({ ...prior, runId: "resumed", resumedFromRunId: prior.runId, messages: [{ role: "user", content: "continue" }] });
+  f.store.markTerminal("resumed", "interrupted");
+  const restored = new AgentRunStore(f.root).getLatestInterrupted("dialog-bronze", "work");
+  expect(restored?.runId).toBe("resumed");
+  expect(restored?.foregroundDesktopGoal).toBe("do A, then B");
+  expect(restored?.foregroundDesktopObserved).toBeUndefined();
+});

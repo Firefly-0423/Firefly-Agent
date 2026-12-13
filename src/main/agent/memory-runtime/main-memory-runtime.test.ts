@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { composePromptLayers } from "../../model/prompt/prompt-layers";
+import { desktopWindowObservation } from "../../model/prompt/desktop-observation";
+import { composePromptLayers, readTrustedPromptContext } from "../../model/prompt/prompt-layers";
 import { createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { OpenAICompatAdapter } from "../../model/providers/openai-adapter";
@@ -660,4 +661,33 @@ it("never publishes observer starts for rejected counting or forged call observe
   f.onCount(async () => { f.drift(); }); trusted.length = 0;
   await expect(run.call(input)).rejects.toThrow(/MEMORY_/);
   expect(trusted).toEqual([]); expect(f.sent).toHaveLength(1);
+});
+
+it.each(["persistent", "temporary"] as const)("carries one live desktop observation through %s counting and egress, not trusted context or following turns", async mode => {
+  const f = await fixture(mode, mode === "temporary"), run = await f.runtime.openRun(f.grant()), input = f.input();
+  const image = desktopWindowObservation("run-a", "session-a", Buffer.from("synthetic"), () => true);
+  const composed = composePromptLayers({ stablePrefix: "fixed rules" }, [image]);
+  expect(readTrustedPromptContext(composed.messages)).toEqual([]);
+  input.request.messages = composed.messages as typeof input.request.messages;
+  await run.call(input);
+  expect(f.sent[0].split("data:image/png;base64,c3ludGhldGlj")).toHaveLength(2);
+  expect(f.counted).toContain(f.sent[0]);
+  expect(JSON.stringify(f.commands)).not.toContain("data:image/png");
+  const next = f.input();
+  next.request.messages = structuredClone(composed.messages) as typeof next.request.messages;
+  await run.call(next);
+  expect(f.sent[1]).not.toContain("data:image/png");
+  expect(f.sent[1]).not.toContain("最新画面");
+});
+it("refuses cross-session or retired desktop observations before dispatch", async () => {
+  const f = await fixture(), run = await f.runtime.openRun(f.grant()), input = f.input();
+  let current = true;
+  const frame = (id:string) => composePromptLayers({stablePrefix:"rules"},
+    [desktopWindowObservation("run-a",id,Buffer.from("synthetic"),()=>current)]).messages as typeof input.request.messages;
+  input.request.messages = frame("other");
+  await expect(run.call(input)).rejects.toThrow("MEMORY_CONTEXT_OBSERVATION_INVALID");
+  input.request.messages = frame("session-a");
+  f.onCount(async()=>{current=false;});
+  await expect(run.call(input)).rejects.toThrow();
+  expect(f.sent).toHaveLength(0);
 });

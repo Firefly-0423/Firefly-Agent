@@ -87,6 +87,9 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         getGeneral: () => {
             return ipcRenderer.invoke(IPC.SETTINGS_GET_GENERAL);
         },
+        getDesktopGrant: () => ipcRenderer.invoke(IPC.DESKTOP_CONTROL_GET),
+        selectDesktopControlMode: (mode: string) => ipcRenderer.invoke(IPC.DESKTOP_CONTROL_SELECT_MODE, mode),
+        revokeDesktopControl: () => ipcRenderer.invoke(IPC.DESKTOP_CONTROL_REVOKE),
         saveGeneral: (settings: unknown) => {
             return ipcRenderer.invoke(IPC.SETTINGS_SAVE_GENERAL, settings);
         },

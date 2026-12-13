@@ -10,7 +10,7 @@ import { ENTER_PLAN_MODE_TOOL_ID, WRITE_PLAN_TOOL_ID, executeEnterPlanMode, exec
 import { executeReadToolResult, READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { resolveSideEffect } from "./side-effect-resolver";
 import { extractFileChangesFromOutput } from "../../tooling/registry/tool-evidence";
-import { findBlockingUncertainEffect } from "./uncertain-effect-guard";
+import { findBlockingUncertainEffect, isNonWritingDesktopCall } from "./uncertain-effect-guard";
 import { ExecutionLedger } from "./execution-ledger";
 import { executeToolDefinition } from "../../tooling/registry/tool-executor";
 import type { ToolOutputStore } from "./tool-output/tool-output-store";
@@ -115,9 +115,14 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   }
   const definition = ctx.tools.find((entry) => entry.id === call.name);
   const identity = toolCallFingerprint(call.name, parsed);
-  const uncertain = findBlockingUncertainEffect(ctx.state, identity, call.name);
+  // snapshotId changes even for an otherwise identical physical write.
+  const uncertain = call.name === "computer_use_desktop"
+    ? !isNonWritingDesktopCall(call.name, parsed) && ctx.state.uncertainEffects.find(entry => entry.toolName === call.name)
+    : findBlockingUncertainEffect(ctx.state, identity, call.name);
   if (uncertain) return { outcome: "not_executed", category: "runtime_safety", tool: call.name,
-    message: `该副作用已有一次未确认结果（${uncertain?.id ?? "unknown"}），在 reconcile 或 ask 用户前不能重复执行` };
+    message: call.name === "computer_use_desktop"
+      ? `桌面操作结果未确认（${uncertain.id}），可先 observe 核对；继续写入前必须通过 confirm_uncertain_effect 获得明确同意。`
+      : `该副作用已有一次未确认结果（${uncertain?.id ?? "unknown"}），在 reconcile 或 ask 用户前不能重复执行` };
   if (!definition) return { outcome: "failure", category: "not_found", tool: call.name, message: `工具 "${call.name}" 未注册` };
   if (definition.validateArgs) {
     const checked = definition.validateArgs(parsed);

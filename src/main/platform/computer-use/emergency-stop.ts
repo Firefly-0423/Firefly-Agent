@@ -23,9 +23,14 @@ export interface EmergencyStopResult {
   processExitDurationMs: number;
 }
 
+type StopTarget = Pick<ComputerUseDriver, "cancel" | "emergencyStop"> & {
+  /** False once the desktop owner has started another run, even if that run has ended. */
+  isCurrent?(): boolean;
+};
+
 export interface EmergencyStopControllerOptions {
   gate: ComputerUseLeaseGate;
-  getDriver: () => ComputerUseDriver | null | undefined;
+  getDriver: (source?: EmergencyStopSource) => StopTarget | null | undefined;
   shortcut: ShortcutRegistrar;
   accelerator?: string;
   banner?: BannerStopHandle;
@@ -70,7 +75,7 @@ function mapSourceToRevocationReason(source: EmergencyStopSource): GateRevocatio
  */
 export class ComputerUseEmergencyStopController {
   private readonly gate: ComputerUseLeaseGate;
-  private readonly getDriver: () => ComputerUseDriver | null | undefined;
+  private readonly getDriver: EmergencyStopControllerOptions["getDriver"];
   private readonly shortcut: ShortcutRegistrar;
   private accelerator: string;
   private banner?: BannerStopHandle;
@@ -82,9 +87,8 @@ export class ComputerUseEmergencyStopController {
   private readonly defaultProcessName: string;
 
   private shortcutRegistered = false;
-  private inFlightStop: Promise<EmergencyStopResult> | null = null;
+  private inFlightStop: { promise: Promise<EmergencyStopResult>; current: () => boolean } | null = null;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  private recoveryInFlight = false;
   private disposed = false;
 
   constructor(options: EmergencyStopControllerOptions) {
@@ -113,6 +117,8 @@ export class ComputerUseEmergencyStopController {
     generation: number,
     revokedAt: number,
     initialReport: StopReport,
+    driver: StopTarget,
+    current: () => boolean,
   ): void {
     this.clearRecoveryWatch();
     if (this.disposed) return;
@@ -129,47 +135,31 @@ export class ComputerUseEmergencyStopController {
     };
 
     const tick = async () => {
-      if (this.disposed || this.recoveryInFlight) return;
-      this.recoveryInFlight = true;
-      try {
-        const driver = this.getDriver();
-        if (!driver) {
-          const confirmed: StopReport = { generation, processExited: true, processTreeReaped: true };
-          this.banner?.setStoppedConfirmed(confirmed);
-          this.onRecovered?.({
-            source,
-            generation,
-            report: confirmed,
-            revokeDurationMs: 0,
-            processExitDurationMs: Math.max(0, this.now() - revokedAt),
-          });
-          return;
-        }
-        const report = await driver.emergencyStop().catch(
-          (): StopReport => ({ generation, processExited: false, processTreeReaped: false, remainingProcessName: lastProcessName }),
-        );
-        if (report.remainingProcessName) {
-          lastProcessName = report.remainingProcessName;
-        }
-        if (report.processExited && report.processTreeReaped) {
-          this.banner?.setStoppedConfirmed(report);
-          this.onRecovered?.({
-            source,
-            generation,
-            report,
-            revokeDurationMs: 0,
-            processExitDurationMs: Math.max(0, this.now() - revokedAt),
-          });
-          return;
-        }
-        if (this.now() - startedWatchAt >= this.recoveryTimeoutMs) {
-          this.banner?.setStopManualRequired?.(lastProcessName);
-          return;
-        }
-        scheduleNext();
-      } finally {
-        this.recoveryInFlight = false;
+      if (this.disposed || !current()) return;
+      // Keep probing the stop owner; a missing or replaced registration is not exit proof.
+      const report = await driver.emergencyStop().catch(
+        (): StopReport => ({ generation, processExited: false, processTreeReaped: false, remainingProcessName: lastProcessName }),
+      );
+      if (this.disposed || !current()) return;
+      if (report.remainingProcessName) {
+        lastProcessName = report.remainingProcessName;
       }
+      if (report.processExited && report.processTreeReaped) {
+        this.banner?.setStoppedConfirmed(report);
+        this.onRecovered?.({
+          source,
+          generation,
+          report,
+          revokeDurationMs: 0,
+          processExitDurationMs: Math.max(0, this.now() - revokedAt),
+        });
+        return;
+      }
+      if (this.now() - startedWatchAt >= this.recoveryTimeoutMs) {
+        this.banner?.setStopManualRequired?.(lastProcessName);
+        return;
+      }
+      scheduleNext();
     };
 
     if (this.recoveryTimeoutMs <= 0) {
@@ -241,8 +231,8 @@ export class ComputerUseEmergencyStopController {
    * 4. Confirm stopped state to banner only after driver confirms no further dispatch
    */
   trigger(source: EmergencyStopSource): Promise<EmergencyStopResult> {
-    if (this.inFlightStop) {
-      return this.inFlightStop;
+    if (this.inFlightStop?.current()) {
+      return this.inFlightStop.promise;
     }
     this.clearRecoveryWatch();
     const startedAt = this.now();
@@ -253,13 +243,18 @@ export class ComputerUseEmergencyStopController {
     const revokedAt = this.now();
     this.banner?.setStopping?.();
 
+    const driver = this.getDriver(source);
+    const current = () => this.gate.getGeneration() === generation && driver?.isCurrent?.() !== false;
     const run = (async (): Promise<EmergencyStopResult> => {
-      const driver = this.getDriver();
       let report: StopReport = { generation, processExited: true, processTreeReaped: true };
       if (driver) {
         // Step 2 & 3: Cancel in-flight request and immediately reap driver process tree without waiting ~2s for MCP stdio EOF.
         const cancelPromise = driver.cancel().catch(() => undefined);
-        report = await driver.emergencyStop().catch((): StopReport => ({ generation, processExited: false, processTreeReaped: false }));
+        report = await driver.emergencyStop().catch((error): StopReport => ({
+          generation, processExited: false, processTreeReaped: false,
+          ...(error instanceof Error && error.message === "desktop_release_unconfirmed"
+            ? { remainingProcessName: "firefly-desktop-input.exe" } : {}),
+        }));
         await cancelPromise;
       }
       const exitedAt = this.now();
@@ -270,20 +265,22 @@ export class ComputerUseEmergencyStopController {
         revokeDurationMs: Math.max(0, revokedAt - startedAt),
         processExitDurationMs: Math.max(0, exitedAt - revokedAt),
       };
+      // The old stop may complete while a newly acquired session owns the banner.
+      if (!current()) return result;
       // Step 4: Only after driver confirms no further dispatch does banner show 已停止.
       this.banner?.setStoppedConfirmed(report);
       this.onStopped?.(result);
-      if ((!report.processExited || !report.processTreeReaped) && source !== "quit" && !this.disposed) {
-        this.startRecoveryWatch(source, generation, revokedAt, report);
+      if (driver && (!report.processExited || !report.processTreeReaped) && source !== "quit" && !this.disposed) {
+        this.startRecoveryWatch(source, generation, revokedAt, report, driver, current);
       }
       return result;
     })().finally(() => {
-      if (this.inFlightStop === run) {
+      if (this.inFlightStop?.promise === run) {
         this.inFlightStop = null;
       }
     });
 
-    this.inFlightStop = run;
+    this.inFlightStop = { promise: run, current };
     return run;
   }
 

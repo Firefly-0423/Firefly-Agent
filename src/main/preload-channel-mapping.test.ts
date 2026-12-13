@@ -144,6 +144,9 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.resolveInputModalities", op: "invoke", channel: IPC.SETTINGS_RESOLVE_INPUT_MODALITIES, callArgs: [{ provider: "openai", model: "gpt-4o", inputModalities: ["text", "image"], inputModalitiesSource: "user" }], expectedArgs: [{ provider: "openai", model: "gpt-4o", inputModalities: ["text", "image"], inputModalitiesSource: "user" }] },
   { path: "settings.testConnection", op: "invoke", channel: IPC.SETTINGS_TEST_CONNECTION, callArgs: [{ provider: "anthropic", baseUrl: "https://api.example.com", model: "claude", apiKey: "sk-test" }], expectedArgs: [{ provider: "anthropic", baseUrl: "https://api.example.com", model: "claude", apiKey: "sk-test" }] },
   { path: "settings.getGeneral", op: "invoke", channel: IPC.SETTINGS_GET_GENERAL, callArgs: [], expectedArgs: [] },
+  { path: "settings.getDesktopGrant", op: "invoke", channel: IPC.DESKTOP_CONTROL_GET, callArgs: [], expectedArgs: [] },
+  { path: "settings.selectDesktopControlMode", op: "invoke", channel: IPC.DESKTOP_CONTROL_SELECT_MODE, callArgs: ["background"], expectedArgs: ["background"] },
+  { path: "settings.revokeDesktopControl", op: "invoke", channel: IPC.DESKTOP_CONTROL_REVOKE, callArgs: [], expectedArgs: [] },
   { path: "settings.saveGeneral", op: "invoke", channel: IPC.SETTINGS_SAVE_GENERAL, callArgs: [{ chatFontSize: 15 }], expectedArgs: [{ chatFontSize: 15 }] },
   { path: "settings.getTimeoutSettings", op: "invoke", channel: IPC.SETTINGS_GET_TIMEOUT_SETTINGS, callArgs: [], expectedArgs: [] },
   { path: "settings.saveTimeoutSettings", op: "invoke", channel: IPC.SETTINGS_SAVE_TIMEOUT_SETTINGS, callArgs: [{ requestTimeoutMs: 30000 }], expectedArgs: [{ requestTimeoutMs: 30000 }] },
@@ -379,10 +382,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(238);
+    expect(mapped).toHaveLength(241);
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(282);
+    expect(allExposedFunctions).toHaveLength(285);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

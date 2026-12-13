@@ -12,10 +12,14 @@
 </head>
 <body>
   <div id="cu-banner" class="cu-banner" role="status" aria-live="polite">
-    <span class="cu-banner__dot" aria-hidden="true"></span>
-    <span class="cu-banner__title">流萤正在操作</span>
-    <span class="cu-banner__sep" aria-hidden="true">·</span>
-    <span id="cu-banner-status" class="cu-banner__status">观察中</span>
+    <div>
+      <div class="cu-banner__headline">
+        <span class="cu-banner__dot" aria-hidden="true"></span>
+        <span id="cu-banner-title">流萤桌面控制</span>
+        <span id="cu-banner-status" class="cu-banner__status">观察中</span>
+      </div>
+      <p id="cu-banner-detail" class="cu-banner__detail" hidden></p>
+    </div>
     <button id="cu-banner-stop" class="cu-banner__stop" type="button">停止</button>
   </div>
   <script type="module" src="./banner.ts"></script>
