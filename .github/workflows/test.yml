@@ -2,9 +2,9 @@ name: Test
 
 on:
   push:
-    branches: [main, firefly-demo, "dev/**"]
+    branches: [main, firefly-demo, dev, "dev/**"]
   pull_request:
-    branches: [main, firefly-demo, "dev/**"]
+    branches: [main, firefly-demo, dev, "dev/**"]
 
 permissions:
   contents: read
