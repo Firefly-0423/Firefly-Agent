@@ -3,10 +3,9 @@ import fs from "node:fs";
 import { it as test } from "vitest";
 import YAML from "yaml";
 
-// The repo keeps two long-lived branches: every PR lands on firefly-demo, which the owner then merges into main.
-// Version integration branches (dev/firefly-1.2.0 and later) also run the full Test workflow on push and on PRs into them.
+// The full Test workflow covers the integration branch (dev), version branches (dev/**), main, and the legacy demo trigger.
 const workflowBranches: Array<[string, string, string[]]> = [
-  ["test.yml", "windows-latest", ["main", "firefly-demo", "dev/**"]],
+  ["test.yml", "windows-latest", ["main", "firefly-demo", "dev", "dev/**"]],
   ["plugin-sdk.yml", "ubuntu-latest", ["main", "firefly-demo"]],
 ];
 for (const [file, runner, branches] of workflowBranches) {
