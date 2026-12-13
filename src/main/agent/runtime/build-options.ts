@@ -1,3 +1,4 @@
+import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import {prepareMainAttachmentProjection,reprepareMainAttachmentProjection,readMainAttachmentGrant,type MainAttachmentGrant,type MainAttachmentSource} from "../../memory/context/main-attachment-projection";
 import type {PendingChatAttachment} from "../../../shared/chat-types";
 import { existsSync } from "fs";
@@ -37,7 +38,7 @@ import type { StickerEmbeddingEntry } from "../../knowledge/stickers/sticker-emb
 import { isPlanReadOnly, getPlanState } from "../tools/plan-mode";
 import { policyForTool } from "../../platform/permission/permission-policy";
 import { resolveTranscriptRetainTokens, type MaterializedTranscript } from "../loop/conversation-transcript-context";
-import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "../../../shared/context-window";
+import { resolveRunContextWindow } from "../../model/config/ollama-show";
 import type { UncertainEffect } from "../loop/types";
 import { logger, LogTag } from "../../base/logging/logger";
 
@@ -246,7 +247,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const model = deps.loadModelSettings(input.modelProfileId);
   const style = deps.loadGeneralSettings();
   if (!model.baseUrl) throw new Error("还没有填写 API URL，请先在设置里保存 API 配置。");
-  const retain = resolveTranscriptRetainTokens(model.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS);
+  const contextWindowTokens = await resolveRunContextWindow(model);
+  const retain = resolveTranscriptRetainTokens(contextWindowTokens, isLocalModelEndpoint(model) && model.explicitTransport !== "anthropic");
   const canonical = input.useTranscriptContext && input.sessionId ? await requireBuildModelContext(deps)(input.sessionId, retain) : undefined;
   let history = canonical?.messages ?? deps.normalizeChatMessages(input.messages);
   if (source) {
@@ -428,7 +430,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   return {
     options: {
       settings: { provider: model.provider, baseUrl: model.baseUrl, model: model.model, apiKey: model.apiKey, explicitTransport: model.explicitTransport,
-        reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, contextWindowTokens: model.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS },
+        reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, contextWindowTokens },
       maxParallelToolCalls: typeof general.maxParallelToolCalls === "number" ? Math.max(1, Math.min(8, Math.trunc(general.maxParallelToolCalls))) : 4,
       ...(typeof general.maxToolRounds === "number" && general.maxToolRounds >= 0 ? { maxToolRounds: Math.trunc(general.maxToolRounds) } : {}),
       ...(typeof general.runTimeoutMinutes === "number" && general.runTimeoutMinutes >= 0 ? { runTimeoutMs: Math.trunc(general.runTimeoutMinutes) * 60_000 } : {}),

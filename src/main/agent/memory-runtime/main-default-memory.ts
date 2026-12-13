@@ -326,14 +326,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         },
       });
       const runtime = createMainMemoryRuntime({ actorAuthority, registry, transport: backend.transport, runAuthority, clock,
-        resolveModel: grant => models.bind(runAuthority.require(grant).identity.modelProfileId),
+        resolveModel: (grant, localRunWindow) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow),
         createTemporaryCapture: ({ run }) => {
           const id = run.identity.sessionId, state = temporaryRecords.get(id), target = captureTargets.get(run);
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
           return createTemporaryRunCapture({ ...target, store: options.store, runReader: options.runReader,
             onClose: () => { state.active = false; captureTargets.delete(run); grantsByContext.delete(run); } });
         },
-        createCapture: ({ context, run }) => {
+        createCapture: ({ context, run, modelBudget }) => {
           const id = run.identity.sessionId, state = records.get(id), target = captureTargets.get(run);
           const channelEntry = run.identity.entry === "channel" ? channelRunEntries.get(channelKey(id, run.identity.runId)) : undefined;
           const backgroundEntry = backgroundRunEntries.get(channelKey(id, run.identity.runId));
@@ -352,7 +352,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 // Runs that never succeed leave their entry behind; keep only the newest few.
                 while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
               } } : {}),
-              summary: { protectedRecentTurns: models.bind(run.identity.modelProfileId).budget.minRecentCompleteTurns },
+              summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns },
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
                 return registry.capture(state.access, router.token, { providerId: PROVIDER, sessionId: id, messageId: current.userTurnId });
@@ -534,7 +534,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId!, modelProfileId: profileId, sessionMode: "temporary" },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens: [], signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant);
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens });
       try { memoryRun.bindSink(input.transcriptSink!); } catch (error) { await memoryRun.close(); throw error; }
       liveRuns.set(memoryRun, { grant });
       return memoryRun;
@@ -578,7 +578,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens, signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant);
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens });
       try {
         memoryRun.bindSink(input.transcriptSink);
         if (input.pollRunAdjustments) {
@@ -691,7 +691,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens: [], signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { localRunWindow: current.settings.contextWindowTokens }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant);
                 if (run) await run.close();
@@ -825,7 +825,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens, signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant, { createModelExecutionObserver: input.createModelExecutionObserver }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant); if (run) await run.close();
                 captureTargets.delete(runContext); grantsByContext.delete(runContext); throw error;

@@ -1,3 +1,5 @@
+import { fitLocalContextReserves } from "../../../shared/context-window";
+import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { promptTokensOf } from "./context-usage";
 import type { ToolSpec, ChatResponse, ChatMessage } from "../../model/providers/types";
 import { causeCodes } from "../../model/providers/error-chain";
@@ -223,6 +225,9 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
 
 function createRun(input: AgentLoopInput): AgentLoopRun {
   const limits: AgentLoopConfig = { ...DEFAULT_AGENT_LOOP_CONFIG, ...input.config };
+  if (isLocalModelEndpoint(input.vendorConfig) && input.vendorConfig.explicitTransport !== "anthropic") {
+    Object.assign(limits, fitLocalContextReserves(limits.contextWindowTokens, limits.reservedOutputTokens, limits.safetyMarginTokens));
+  }
   const restored: AgentState = input.initialState ? deepClone(input.initialState) : { todoItems: [], uncertainEffects: [] };
   const registered: ToolSpec[] = input.tools.map((definition) => ({ name: definition.id, description: definition.description,
     parameters: { type: "object" as const, properties: definition.inputSchema.properties, required: definition.inputSchema.required } }));

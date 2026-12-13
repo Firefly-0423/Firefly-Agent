@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseOllamaContextLength, parseOllamaRunningContextLength, probeOllamaContextWindow, resolveOllamaShowUrl } from "./ollama-show";
+import { parseOllamaContextLength, parseOllamaRunningContextLength, probeOllamaContextWindow, resolveOllamaShowUrl, resolveRunContextWindow } from "./ollama-show";
 
 describe("ollama /api/show probe", () => {
   it("resolves /api/show only for loopback HTTP(S) URLs", () => {
@@ -13,7 +13,7 @@ describe("ollama /api/show probe", () => {
   it.each([
     { name: "explicit num_ctx", body: { parameters: "num_ctx                        16384\ntemperature 0.7", model_info: { "llama.context_length": 131_072 } }, expected: 16_384 },
     { name: "architecture limit only", body: { model_info: { "qwen2.context_length": 131_072 } }, expected: undefined },
-    { name: "num_ctx below the minimum", body: { parameters: "num_ctx 2048", model_info: { "llama.context_length": 32_768 } }, expected: undefined },
+    { name: "explicit small num_ctx", body: { parameters: "num_ctx 2048", model_info: { "llama.context_length": 32_768 } }, expected: 2_048 },
     { name: "empty body", body: {}, expected: undefined },
     { name: "null body", body: null, expected: undefined },
   ])("reads only an explicit num_ctx from /api/show: $name", ({ body, expected }) => {
@@ -31,14 +31,22 @@ describe("ollama /api/show probe", () => {
     expect(parseOllamaRunningContextLength(null, "qwen3:8b")).toBeUndefined();
   });
 
-  it("uses /api/ps when num_ctx is not set and never saves the metadata limit", async () => {
+  it("prefers the matching model's live 2K window over a conflicting 32K configuration", async () => {
+    const request = vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/api/ps")
+      ? { models: [{ name: "other", context_length: 65_536 }, { name: "qwen3:8b", context_length: 2_048 }] }
+      : { parameters: "num_ctx 32768" })));
+    await expect(probeOllamaContextWindow({ baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" },
+      { fetchImpl: request as unknown as typeof fetch })).resolves.toBe(2_048);
+    expect(request.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:11434/api/ps"]);
+  });
+
+  it("reads the running window first and leaves architecture metadata unknown", async () => {
     const routes = (ps: unknown) => vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/api/show")
       ? { model_info: { "qwen3.context_length": 131_072 } }
       : ps), { status: 200 }));
     const loaded = routes({ models: [{ name: "qwen3:8b", model: "qwen3:8b", context_length: 8_192 }] });
     await expect(probeOllamaContextWindow({ baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" }, { fetchImpl: loaded as unknown as typeof fetch })).resolves.toBe(8_192);
     expect(loaded.mock.calls.map(([url, init]) => [url, (init as RequestInit).method])).toStrictEqual([
-      ["http://127.0.0.1:11434/api/show", "POST"],
       ["http://127.0.0.1:11434/api/ps", "GET"],
     ]);
 
@@ -77,5 +85,18 @@ describe("ollama /api/show probe", () => {
       { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" },
       { fetchImpl: fetch404 as unknown as typeof fetch },
     )).resolves.toBeUndefined();
+  });
+});
+
+describe("local run budget", () => {
+  const model = { provider: "自定义端点（本地）", baseUrl: "http://127.0.0.1:11434/v1", model: "test:latest" };
+  it("honors the lower of the observed allocation and the manual limit", async () => {
+    await expect(resolveRunContextWindow({ ...model, contextWindowTokens: 32_768 }, vi.fn().mockResolvedValue(2_048))).resolves.toBe(2_048);
+    await expect(resolveRunContextWindow({ ...model, contextWindowTokens: 2_048 }, vi.fn().mockResolvedValue(32_768))).resolves.toBe(2_048);
+  });
+  it("requires a verified or explicit window rather than inventing 32K", async () => {
+    const unknown = vi.fn().mockResolvedValue(undefined);
+    await expect(resolveRunContextWindow(model, unknown)).rejects.toThrow("本地模型上下文容量未知");
+    await expect(resolveRunContextWindow({ ...model, contextWindowTokens: 65_536 }, unknown)).resolves.toBe(65_536);
   });
 });

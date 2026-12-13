@@ -9,9 +9,6 @@ import { isLocalModelEndpoint } from "./custom-endpoint-state";
 /** 默认上下文窗口（Token）：1M。云端档案未单独设置时使用。 */
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 1_000_000;
 
-/** 本地模型默认上下文窗口（Token）：32K。本地端点未单独设置时使用。 */
-export const LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS = 32_768;
-
 /** 用户可设置的最小 / 最大上下文窗口（Token）。上限固定 1M。 */
 export const MIN_CONTEXT_WINDOW_TOKENS = 4_096;
 export const MAX_CONTEXT_WINDOW_TOKENS = 1_000_000;
@@ -26,9 +23,9 @@ export const AUTO_COMPACT_THRESHOLD = 0.85;
 export const LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS = 256_000;
 
 /** 合法值取整并夹到 [最小, 最大]；非数字或小于最小值返回 undefined（回退默认）。 */
-export function parseContextWindowTokens(value: unknown): number | undefined {
+export function parseContextWindowTokens(value: unknown, options: { local?: boolean } = {}): number | undefined {
   const raw = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < MIN_CONTEXT_WINDOW_TOKENS) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < (options.local ? 1 : MIN_CONTEXT_WINDOW_TOKENS)) return undefined;
   return Math.min(MAX_CONTEXT_WINDOW_TOKENS, Math.round(raw));
 }
 
@@ -36,8 +33,8 @@ export function resolveContextWindowTokens(value: unknown, fallback = DEFAULT_CO
   return parseContextWindowTokens(value) ?? fallback;
 }
 
-export function defaultContextWindowTokensForEndpoint(endpoint: { provider?: string; baseUrl?: string }): number {
-  return isLocalModelEndpoint(endpoint) ? LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS : DEFAULT_CONTEXT_WINDOW_TOKENS;
+export function defaultContextWindowTokensForEndpoint(endpoint: { provider?: string; baseUrl?: string }): number | undefined {
+  return isLocalModelEndpoint(endpoint) ? undefined : DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
 type WindowSource = { provider?: string; baseUrl?: string; contextWindowTokens?: number };
@@ -45,11 +42,11 @@ type WindowSource = { provider?: string; baseUrl?: string; contextWindowTokens?:
 /**
  * Window for a saved profile: its own value, else the endpoint default.
  * A cloud profile inherits the top-level value only when the top level is itself a cloud endpoint,
- * because a local top level carries the local default, not a choice that applies to cloud models.
+ * because a local top level does not declare a capacity for cloud models.
  */
-export function profileContextWindowTokens(profile: WindowSource, settings: WindowSource): number {
+export function profileContextWindowTokens(profile: WindowSource, settings: WindowSource): number | undefined {
   if (profile.contextWindowTokens !== undefined) return profile.contextWindowTokens;
-  if (isLocalModelEndpoint(profile)) return LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS;
+  if (isLocalModelEndpoint(profile)) return undefined;
   return isLocalModelEndpoint(settings) ? DEFAULT_CONTEXT_WINDOW_TOKENS : settings.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
@@ -77,4 +74,13 @@ export function formatContextWindowTokens(tokens: number): string {
   if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`;
   if (tokens >= 1_000_000) return `${Math.round(tokens / 100_000) / 10}M`;
   return `${Math.round(tokens / 1000)}k`;
+}
+
+/** Keep existing reserves unless a small local window would have no input room. */
+export function fitLocalContextReserves(window: number, reservedOutputTokens: number, safetyMarginTokens: number) {
+  if (window > reservedOutputTokens + safetyMarginTokens) return { reservedOutputTokens, safetyMarginTokens };
+  return {
+    reservedOutputTokens: Math.max(1, Math.min(reservedOutputTokens, Math.floor(window / 4))),
+    safetyMarginTokens: Math.min(safetyMarginTokens, Math.floor(window / 16)),
+  };
 }

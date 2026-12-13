@@ -1,4 +1,4 @@
-import {getCustomEndpointMode,getCustomEndpointPresentation} from "../../../shared/custom-endpoint-state";
+import {getCustomEndpointMode,getCustomEndpointPresentation,isLocalModelEndpoint} from "../../../shared/custom-endpoint-state";
 import { createHash, randomBytes } from "node:crypto";
 import type { ModelSettings } from "../../model/config/model-settings";
 import { getAdapterForConfig } from "../../model/providers";
@@ -6,7 +6,7 @@ import { resolveTransport } from "../../model/providers/transport-detector";
 import type { VendorConfig } from "../../model/providers/types";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { DEFAULT_AGENT_LOOP_CONFIG } from "../loop/types";
-import { autoCompactTriggerTokens, profileContextWindowTokens } from "../../../shared/context-window";
+import { autoCompactTriggerTokens, fitLocalContextReserves, profileContextWindowTokens } from "../../../shared/context-window";
 import type { MainMemoryModelBinding } from "./main-memory-runtime";
 import { resolveMemoryCounter } from "./model-counting";
 interface Options {
@@ -25,22 +25,28 @@ export function createProductionModelRegistry(options:Options) {
   const profile=matches[0],config:VendorConfig=vendorConfigFromSettings(profile);
   const window=profileContextWindowTokens(profile,settings);
   const customMode=getCustomEndpointMode(config.provider),keyOptional=customMode!==null&&getCustomEndpointPresentation(customMode).apiKeyOptional;
-  if(!config.provider?.trim()||!config.model?.trim()||!config.baseUrl?.trim()||(!keyOptional&&!config.apiKey?.trim())||!Number.isSafeInteger(window)||window<1)return denied();
+  if(!config.provider?.trim()||!config.model?.trim()||!config.baseUrl?.trim()||(!keyOptional&&!config.apiKey?.trim())||(window!==undefined&&(!Number.isSafeInteger(window)||window<1)))return denied();
   const fingerprint=createHash("sha256").update(salt).update(JSON.stringify({config,window,timeout:settings.chatRequestTimeoutSec,epoch})).digest("hex");
   const previous=records.get(id);let record=previous;
   if(!record||record.fingerprint!==fingerprint){record={fingerprint,revision:(previous?.revision??0)+1};records.set(id,record)}
   return {config,window,revision:record.revision,fingerprint};
  }
  function profile(id:string) {const value=read(id);return value?Object.freeze({id,revision:value.revision}):null}
- function bind(id:string):MainMemoryModelBinding {
+ function bind(id:string,localRunWindow?:number):MainMemoryModelBinding {
   const value=read(id);if(!value)return denied();
   const config=Object.freeze(value.config),transport=resolveTransport(config);
-  const reservedOutputTokens=Math.max(options.reservedOutputTokens??DEFAULT_AGENT_LOOP_CONFIG.reservedOutputTokens,transport==="anthropic"?32768:0);
-  const safetyMarginTokens=options.safetyMarginTokens??DEFAULT_AGENT_LOOP_CONFIG.safetyMarginTokens;
-  if(!Number.isSafeInteger(reservedOutputTokens)||reservedOutputTokens<1||!Number.isSafeInteger(safetyMarginTokens)||safetyMarginTokens<0||reservedOutputTokens+safetyMarginTokens>=value.window)return denied();
+  const local=isLocalModelEndpoint(config);
+  const window=local&&localRunWindow!==undefined&&Number.isSafeInteger(localRunWindow)&&localRunWindow>0
+   ? Math.min(value.window??localRunWindow,localRunWindow):value.window;
+  if(window===undefined)return denied();
+  const output=options.reservedOutputTokens??DEFAULT_AGENT_LOOP_CONFIG.reservedOutputTokens;
+  const margin=options.safetyMarginTokens??DEFAULT_AGENT_LOOP_CONFIG.safetyMarginTokens;
+  const {reservedOutputTokens,safetyMarginTokens}=local&&transport!=="anthropic"&&Number.isSafeInteger(output)&&output>0&&Number.isSafeInteger(margin)&&margin>=0
+   ?fitLocalContextReserves(window,output,margin):{reservedOutputTokens:Math.max(output,transport==="anthropic"?32768:0),safetyMarginTokens:margin};
+  if(!Number.isSafeInteger(reservedOutputTokens)||reservedOutputTokens<1||!Number.isSafeInteger(safetyMarginTokens)||safetyMarginTokens<0||reservedOutputTokens+safetyMarginTokens>=window)return denied();
   const assertCurrent=()=>{const current=read(id);if(!current||current.fingerprint!==value.fingerprint||current.revision!==value.revision)throw new Error("MEMORY_RUN_PROFILE_CHANGED")};
   // S 超过窗口的 85%（且不超过扣除预留后的可用输入）就进入摘要，不等到顶才压缩。
-  const budget=Object.freeze({admissionMode:"bounded" as const,maxContextTokens:value.window,reservedOutputTokens,safetyMarginTokens,maxSTokens:autoCompactTriggerTokens(value.window,{reservedOutputTokens,safetyMarginTokens}),minRecentCompleteTurns:1});
+  const budget=Object.freeze({admissionMode:"bounded" as const,maxContextTokens:window,reservedOutputTokens,safetyMarginTokens,maxSTokens:autoCompactTriggerTokens(window,{reservedOutputTokens,safetyMarginTokens}),minRecentCompleteTurns:1});
   // No verified output-limit contract is inferred from a model name. Exact adapters
   // remain available separately; production defaults to honestly labeled estimates.
   return Object.freeze({profileId:id,revision:value.revision,config,adapter:getAdapterForConfig(config),budget,

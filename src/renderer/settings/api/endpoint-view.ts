@@ -122,7 +122,8 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
       transportHint.textContent = t("settings.customEndpoint.transportHint");
       baseUrlResetBtn.title = t("settings.customEndpoint.baseUrlResetTitle");
       apiNoteText.textContent = t("settings.customEndpoint.note");
-      contextWindowInput.placeholder = mode === "local" ? "32768" : "1000000";
+      contextWindowInput.placeholder = mode === "local" ? t("panel.api.field.model.localContextWindowPlaceholder") : "1000000";
+      contextWindowInput.min = mode === "local" ? "1" : "4096";
       if (localLlmPresets) {
         localLlmPresets.hidden = mode !== "local";
         const currentUrl = baseUrlInput.value.trim().replace(/\/+$/, "");
@@ -135,6 +136,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     }
     if (localLlmPresets) localLlmPresets.hidden = true;
     contextWindowInput.placeholder = "1000000";
+    contextWindowInput.min = "4096";
     apiKeyLabel.textContent = "API Key";
     apiKeyHint.textContent = t("settings.api.keyHint.default");
     apiKeyInput.placeholder = "sk-...";

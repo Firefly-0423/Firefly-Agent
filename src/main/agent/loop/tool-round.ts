@@ -15,6 +15,12 @@ import { isToolBreakerTripped, nextToolFailureStreak, toolBreakerMessage } from 
 import { isCancellationError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { AgentLoopRun } from "./agent-loop";
 import { extractTaskResult } from "./task-result-evidence";
+import { buildStableSystemPrefix } from "../../model/prompt/prompt-layers";
+import { computeTokenBudget } from "./compaction";
+import { estimateMessageTokens, estimateTokens } from "./context-manager";
+import { toolOutputRecordId, toolOutputResultRef } from "./tool-output/file-tool-output-store";
+import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
+import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
 
 export type ToolRoundOutcome = "cancelled" | "completed";
 type FileReadEvidence = { path: string; canonicalPath: string; sha256: string; startLine: number; endLine: number; totalLines: number };
@@ -54,6 +60,7 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
   }
   const buffered = run.streamController.flushProgressBufferAsProgress();
   if (buffered) host.onEvent?.({ type: "progress_text", content: buffered });
+  const readBudget = workReadBudget(run, ordinary);
   let scheduled: ToolCallScheduleResult;
   try {
     scheduled = await scheduleToolCalls({
@@ -63,9 +70,9 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
         const mode = classifyToolExecutionMode(call, host.tools);
         return mode === "delegation" && !host.toolContext?.execution ? "exclusive" : mode;
       },
-      execute: (invocation) => executeToolCallWithRetry(run, invocation),
+      execute: (invocation) => executeToolCallWithRetry(run, invocation, readBudget),
       closeGroup: (group) => host.toolContext?.execution?.coordinator.closeGroup(group) ?? Promise.resolve(),
-      commit: ({ call }, result) => commitToolResult(run, call, result),
+      commit: ({ call }, result) => commitToolResult(run, call, result, readBudget),
       notExecuted: async ({ call }, reason): Promise<ToolDispatchResult> => reason === "execution_error"
         ? { outcome: "failure", category: "fatal", tool: call.name, message: "工具执行异常，结果不可用（execution error）" }
         : { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: reason },
@@ -137,7 +144,79 @@ async function runAskUserRound(run: AgentLoopRun, askCalls: ToolCall[], otherCal
     status: observed.outcome === "unknown" ? "unknown" : observed.outcome === "not_executed" ? "not_executed" : "committed" });
   notifyToolFinished(run, selected, observed.outcome, began);
 }
-async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallExecution): Promise<ToolDispatchResult> {
+// Allocate once, before parallel reads start. Measured usage includes provider-side
+// context the local estimate cannot see; neither is a guarantee for the next turn.
+function workReadBudget(run: AgentLoopRun, calls: ToolCall[]): number | undefined {
+  const { toolContext, toolOutputStore, allowedBuiltinToolIds } = run.toolDispatchContext;
+  if (toolContext?.mode !== "work" || !toolOutputStore || !toolContext.conversationId || !toolContext.runId
+      || !calls.some(call => call.name === "read_file" || call.name === READ_TOOL_RESULT_TOOL_ID)
+      || (allowedBuiltinToolIds && !allowedBuiltinToolIds.has(READ_TOOL_RESULT_TOOL_ID))) return;
+  const prefix = buildStableSystemPrefix(run.input.promptLayers ?? { stablePrefix: run.input.systemPrompt });
+  const { contextWindowTokens, reservedOutputTokens, safetyMarginTokens } = run.config;
+  const budget = computeTokenBudget(prefix, run.allToolSpecs, run.messages, contextWindowTokens, reservedOutputTokens, safetyMarginTokens);
+  const estimate = budget.estimatedInput + estimateTokens(run.pluginContext?.value ?? "")
+    + run.messages.reduce((sum, message) => sum + (message.toolCalls?.length ? estimateTokens(JSON.stringify(message.toolCalls)) : 0), 0);
+  const usage = run.measuredUsage;
+  const measured = usage && Number.isSafeInteger(usage.inputTokens) && usage.inputTokens > 0
+    ? usage.inputTokens + Math.max(0, usage.outputTokens || 0) : 0;
+  return Math.max(0, Math.floor((budget.usableInputBudget - Math.max(estimate, measured)) / calls.length));
+}
+
+// Measure the serialized receipt, including escaped text, references and the
+// continuation hint. Even a zero-body receipt has an irreducible cost.
+function fitReadPreview<T>(high: number, project: (count: number) => T, fits: (candidate: T) => boolean): T {
+  let low = 0;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(project(mid))) low = mid;
+    else high = mid - 1;
+  }
+  return project(low);
+}
+
+function readContinuation(offset: number, count: number): string {
+  return count > 0 ? `按需用 read_tool_result 从 offset=${offset + count} 续读。`
+    : `上下文不足，本轮停止读取；腾出空间后用 read_tool_result 从 offset=${offset} 恢复。`;
+}
+
+function limitWorkRead(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult, budget?: number): ToolDispatchResult {
+  const context = run.toolDispatchContext.toolContext;
+  if (budget === undefined || call.name !== "read_file" || result.outcome !== "success" || !context?.conversationId || !context.runId
+      || result.output === undefined || result.preview === undefined || result.message !== result.preview || result.toolOutputRef) return result;
+  const fullOutputRef = toolOutputResultRef(toolOutputRecordId(context.conversationId, context.runId, call.id));
+  const fits = (candidate: ToolDispatchResult) =>
+    estimateMessageTokens([toolResultMessage(call, { ...candidate, fullOutputRef })]) <= budget;
+  if (fits(result)) return result;
+  const points = Array.from(result.output);
+  return fitReadPreview(Math.min(points.length, Array.from(result.preview).length), count => ({
+    ...result, truncated: true, preview: points.slice(0, count).join(""),
+    message: `共 ${points.length} 个 Unicode 码点；${readContinuation(0, count)}`,
+  }), fits);
+}
+
+// Rereads already refer to the stored original. Only bound their model-facing
+// projection; never persist a page as another result or expose it in tool_end.
+function workReadResultMessage(call: ToolCall, result: ToolDispatchResult, budget?: number): ChatMessage {
+  const paired = toolResultMessage(call, result);
+  if (budget === undefined || call.name !== READ_TOOL_RESULT_TOOL_ID || result.outcome !== "success"
+      || !result.output || estimateMessageTokens([paired]) <= budget) return paired;
+  const page = JSON.parse(result.output) as ReadToolOutputResult | FindToolOutputResult;
+  const project = (partial: typeof page, message: string) =>
+    toolResultMessage(call, { ...result, message, truncated: true, preview: JSON.stringify(partial) });
+  const fits = (candidate: ChatMessage) => estimateMessageTokens([candidate]) <= budget;
+  if ("matches" in page) {
+    if (!page.matches.length) return paired;
+    return fitReadPreview(page.matches.length, count => project({
+      ...page, matches: page.matches.map((match, i) => i < count ? match : { ...match, preview: "" }),
+    }, `匹配 ${page.matches.length} 处，显示 ${count} 段预览；${count ? "可按 offset 读取对应片段。" : "本轮停止读取，腾出空间后按 offset 恢复。"}`), fits);
+  }
+  if (!page.content) return paired;
+  const points = Array.from(page.content);
+  return fitReadPreview(points.length, count => project({ ...page, content: points.slice(0, count).join("") },
+    readContinuation(page.offset, count)), fits);
+}
+
+async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallExecution, readBudget?: number): Promise<ToolDispatchResult> {
   const invocation = execution.call;
   if (tryParseToolCallArgs(invocation) === undefined) return dispatchToolCall(invocation, run.toolDispatchContext);
   const failures = run.state.toolFailureStreaks?.[invocation.name];
@@ -176,7 +255,7 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
     if (host.signal?.aborted) break;
     observed = await invoke();
   }
-  return persistToolDispatchResult(invocation, observed, run.toolDispatchContext);
+  return persistToolDispatchResult(invocation, limitWorkRead(run, invocation, observed, readBudget), run.toolDispatchContext);
 }
 function readFileEvidence(call: ToolCall, result: ToolDispatchResult): FileReadEvidence | undefined {
   if (call.name !== "read_file" || result.outcome !== "success" || typeof result.output !== "string") return undefined;
@@ -191,7 +270,7 @@ function readFileEvidence(call: ToolCall, result: ToolDispatchResult): FileReadE
   } catch { return undefined; }
   return undefined;
 }
-async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult): Promise<ToolScheduleCommitDecision> {
+async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult, readBudget?: number): Promise<ToolScheduleCommitDecision> {
   const host = run.input;
   const effect = result.toolSideEffect ?? resolveCallSideEffect(run, call);
   const counters = (run.state.toolFailureStreaks ??= {});
@@ -201,7 +280,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   if (result.toolOutputRef && !run.toolOutputs.some((entry) => entry.recordId === result.toolOutputRef?.recordId)) run.toolOutputs.push(result.toolOutputRef);
   host.onEvent?.({ type: "tool_end", toolCallId: call.id, outcome: result.outcome, preview: (result.preview ?? result.message).slice(0, 200),
     changes: extractFileChangesFromOutput(result.output), taskResult: extractTaskResult(call.name, result.output, host.toolContext?.execution?.scope.parentRunId ?? host.runId) });
-  const paired = toolResultMessage(call, result);
+  const paired = workReadResultMessage(call, result, readBudget);
   const fileRead = readFileEvidence(call, result);
   await commitToolResultMessage(run, { call, message: paired, outcome: result.outcome,
     ...(result.fullOutputRef ? { fullRef: result.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
@@ -233,6 +312,12 @@ export function contentTrustFor(toolName: string, outcome?: unknown): "user_resp
 function toolResultMessage(call: ToolCall, observation: ToolObservation | { outcome: string; reason: string }): ChatMessage {
   const visible = { ...observation } as Record<string, unknown>;
   if (visible.truncated === true) visible.output = visible.preview ?? visible.message;
+  // The dispatcher mirrors the read body for UI previews. Keep one bounded copy in
+  // the paired tool message without altering local evidence or distinct diagnostics.
+  if ((call.name === "read_file" || call.name === READ_TOOL_RESULT_TOOL_ID) && visible.outcome === "success" && typeof visible.output === "string") {
+    if (visible.message === visible.output) delete visible.message;
+    if (visible.preview === visible.output) delete visible.preview;
+  }
   delete visible.rawResult;
   delete visible.toolOutputRef;
   // Set the host-owned label after copying so external content cannot forge it.
