@@ -20,6 +20,7 @@ import { initializeStorageContext } from "../../base/storage/storage-context";
 import { resolveRuntimeProfile } from "../../base/identity/runtime-profile";
 import type { FireflyRunOptions } from "../runtime/firefly-agent";
 import type { ModelSettings } from "../../model/config/model-settings";
+import { getCustomEndpointProvider } from "../../../shared/custom-endpoint-state";
 import { JSDOM } from "jsdom";
 import { createMemoryEntriesPanel } from "../../../renderer/settings/memory/entries-panel";
 import { createMemorySettingsIpc } from "../../memory/policy/memory-settings-ipc";
@@ -35,7 +36,7 @@ const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
@@ -53,14 +54,21 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { witho
   const sessions = new Map<string, any>([["session-a", { id: "session-a", mode, messages: [], modelProfileId: "luna" }]]);
   const select = (id = "session-a") => targets.setActive({ sender: sender as any, sessionId: id, mode: sessions.get(id).mode, rendererTargetId: "renderer-" + id });
   select();
-  const config = { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
+  const config = options.localAuto
+    ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
+    : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
   const store = new ConversationTranscriptStore(storage.dataRoot), runStore = new AgentRunStore(root);
   let opened = 0, closed = 0, nativeStarts = 0;
   let unavailable = false, nativeError: string | undefined;
-  const sent: string[] = [], sentSignals: AbortSignal[] = [];
+  const sent: string[] = [], sentSignals: AbortSignal[] = [], probes: string[] = [];
   let respond = async (_request?:Request) => Response.json({ choices: [{ message: { role: "assistant", content: "synthetic answer" }, finish_reason: "stop" }] });
-  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init); sentSignals.push(request.signal); sent.push(await request.clone().text()); return respond(request); });
+  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init);
+    if (options.localAuto && new URL(request.url).pathname === "/api/ps") {
+      probes.push(request.url);
+      return Response.json({ models: [{ name: config.model, context_length: 8192 }] });
+    }
+    sentSignals.push(request.signal); sent.push(await request.clone().text()); return respond(request); });
   const historyCommands: any[] = [];
   const makeMemory = () => createMainDefaultMemory({ getChatWindow: () => ({ webContents: sender, isDestroyed: () => false }) as any,
     getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), lookupSessionTitles: ids => new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
@@ -91,12 +99,12 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { witho
     await store.append(id, { id: messageId, kind: "user", turnId: messageId, revision: 1, at, payload: { text: content } });
   }
   function input(id = "session-a", runId = "run-a"): FireflyRunOptions {
-    return { settings: { ...config, contextWindowTokens: 128000 }, conversationId: id, conversationMode: sessions.get(id).mode, runId,
+    return { settings: { ...config, contextWindowTokens: options.localAuto ? 8192 : 128000 }, conversationId: id, conversationMode: sessions.get(id).mode, runId,
       transcriptSink: createTranscriptSink({ store, conversationId: id, runId, assistantTurnId: "assistant-" + runId }),
       messages: [{ role: "user", content: "caller history is not authority" }], timeoutMs: 5000, toolSystemContent: "", soulSystemBaseContent: "" };
   }
   const call = () => ({ adapter: getAdapterForConfig(config), config, request: { model: config.model, stream: false, messages: [{ role: "user" as const, content: "caller history is not authority" }] }, timeoutMs: 5000 });
-  return { ...f, get memory() { return memory; }, runStore, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, store, user, input, call, select, sent, sentSignals, historyCommands,
+  return { ...f, get memory() { return memory; }, runStore, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, store, user, input, call, select, sent, sentSignals, probes, historyCommands,
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
     nativeFailure: (code: string) => { nativeError = code; }, unavailable: () => { unavailable = true; }, respond: (fn: typeof respond) => { respond = fn; },
     get opened() { return opened; }, get closed() { return closed; }, get nativeStarts() { return nativeStarts; } };
@@ -1132,6 +1140,25 @@ async function finishTurn(f: Awaited<ReturnType<typeof fixture>>, text: string, 
   f.respond(async () => extractionAnswer(quote));
   return run;
 }
+
+it.each(["live", "restart"] as const)("uses auto-detected local context for natural extraction (%s)", async phase => {
+  const f = await fixture("chat", { localAuto: true }), quote = "我平时用 VS Code";
+  if (phase === "restart") f.pauseNatural("dispatch");
+  const run = await finishTurn(f, quote);
+  const before = f.sent.length;
+  await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
+  await run.close();
+  if (phase === "restart") {
+    expect(f.repo.readRows("jobs", MEMORY_SCOPE).some(row => (row.payload as { phase?: string }).phase === "unsent")).toBe(true);
+    expect(f.sent.length).toBe(before);
+    f.pauseNatural();
+    await f.restart();
+  }
+  await expect.poll(async () => (await f.memory.settingsHost.getState(f.settingsEvent)).candidates).toMatchObject([{ attribute: "tool", value: "VS Code" }]);
+  expect(f.sent.length).toBe(before + 1);
+  expect(f.probes).toHaveLength(phase === "restart" ? 2 : 1);
+  expect(f.settings.modelProfiles![0].contextWindowTokens).toBeUndefined();
+});
 
 it("ordinary Chat proposes a new natural fact after retirement, then settings confirmation reaches another session's request", async () => {
   const f = await fixture("chat"), run = await finishTurn(f, "我平时用 VS Code");

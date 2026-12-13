@@ -21,7 +21,7 @@ const profile: AgentProfile = {
   persistent: true, timeoutMs: 0, maxConcurrency: 1,
 };
 const models = {
-  modelProfiles: [{ id: "saved-code", provider: "fixture", baseUrl: "http://127.0.0.1:12345", model: "fixture-model", apiKey: "", contextWindowTokens: 64000 }],
+  modelProfiles: [{ id: "saved-code", provider: "fixture", baseUrl: "https://synthetic.invalid/v1", model: "fixture-model", apiKey: "", contextWindowTokens: 64000 }],
   agentModelProfiles: { coding: "saved-code" },
 };
 function setup() {
@@ -31,7 +31,7 @@ function setup() {
     inputSchema: { type: "object", properties: {} }, execute: async () => "fixture", effectKind: "read" };
   const parent: ChildSessionParent = {
     parentConversationId: "conversation", parentRunId: "run", mode: "code", systemPrompt: "parent persona",
-    vendorConfig: { provider: "fixture", model: "parent-model", baseUrl: "http://127.0.0.1:12345", apiKey: "" },
+    vendorConfig: { provider: "fixture", model: "parent-model", baseUrl: "https://synthetic.invalid/v1", apiKey: "" },
     tools: [read], resolvedWorkspaceRoot: root, checkPermission: vi.fn(async () => false), includeInteractiveTools: false,
   };
   return { store: new TaskSessionStore(root), parent, read };
@@ -127,7 +127,7 @@ describe("persistent specialist runtime", () => {
     // The memory runtime binds vendorConfigFromSettings(profile) and refuses any other shape with
     // MEMORY_CONTEXT_REQUEST_CHANGED; a profile with reasoning levels used to lose them here.
     const { store, parent } = setup();
-    const saved = { id: "saved-reasoning", provider: "fixture", baseUrl: "http://127.0.0.1:12345", model: "fixture-model", apiKey: "",
+    const saved = { id: "saved-reasoning", provider: "fixture", baseUrl: "https://synthetic.invalid/v1", model: "fixture-model", apiKey: "",
       reasoning: { mode: "on", effort: "high" }, reasoningLevels: { efforts: ["low", "high"] } } as const;
     const runLoop = vi.fn(complete);
     const execute = createAgentExecutor({ parent, store, profiles: [profile], runLoop,
@@ -135,6 +135,28 @@ describe("persistent specialist runtime", () => {
     await execute({ agentId: profile.id, prompt: "Inspect fixture" });
     expect(runLoop.mock.calls[0][0].vendorConfig).toStrictEqual(vendorConfigFromSettings(structuredClone(saved) as never));
   });
+  it("probes the routed partner model rather than the parent model", async () => {
+    const { store, parent } = setup();
+    const local = { ...models.modelProfiles[0], id: "local-partner",
+      baseUrl: "http://127.0.0.1:11434/v1", model: "partner-model", contextWindowTokens: undefined };
+    const fetchProbe = vi.fn(async () => Response.json({ models: [
+      { name: "parent-model", context_length: 32768 },
+      { name: "partner-model", context_length: 8192 },
+    ] }));
+    vi.stubGlobal("fetch", fetchProbe);
+    try {
+      const runLoop = vi.fn(complete);
+      const execute = createAgentExecutor({ parent, store, profiles: [profile], runLoop,
+        modelSettings: { ...models, modelProfiles: [...models.modelProfiles, local], specialistModelProfiles: { [profile.id]: local.id } } });
+      expect((await execute({ agentId: profile.id, prompt: "Inspect fixture" })).status).toBe("completed");
+      expect(fetchProbe).toHaveBeenCalledTimes(1);
+      expect(runLoop).toHaveBeenCalledWith(expect.objectContaining({
+        vendorConfig: expect.objectContaining({ model: "partner-model" }),
+        config: expect.objectContaining({ contextWindowTokens: 8192 }),
+      }));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("reuses one private transcript and selected model while inheriting permission boundaries", async () => {
     const { store, parent, read } = setup();
     const runLoop = vi.fn(complete);

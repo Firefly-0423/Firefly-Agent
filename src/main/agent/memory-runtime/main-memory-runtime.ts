@@ -60,8 +60,8 @@ export interface MainMemoryRuntimeOptions {
   registry: ReturnType<typeof createMainSourceRegistry>;
   transport: ContextTransport;
   runAuthority: MemoryRunAuthority;
-  resolveModel(grant: MemoryRunGrant): MainMemoryModelBinding;
-  createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext> }): MainMemoryCapture;
+  resolveModel(grant: MemoryRunGrant, localRunWindow?: number): MainMemoryModelBinding;
+  createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext>; modelBudget: ContextBudget }): MainMemoryCapture;
   createTemporaryCapture?(input: { run: Readonly<MemoryRunContext> }): MainMemoryTemporaryCapture;
   clock?: () => number;
   onModelExecution?: PreparedModelCallInput["onModelExecution"];
@@ -70,6 +70,8 @@ export interface MainMemoryRuntimeOptions {
 }
 /** Trusted Main observer allocation. No IDs or callbacks are accepted from model/IPC call DTOs. */
 export interface MainMemoryRunOptions {
+  /** Resolved by Main, never accepted from IPC/model calls. */
+  localRunWindow?: number;
   createModelExecutionObserver?: () => PreparedModelCallInput["onModelExecution"];
 }
 export interface MainMemoryRuntime {
@@ -134,7 +136,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const actor = options.actorAuthority.requireActor(run.actorToken);
     const key = canonicalJson({ scope: actor.scopeKey, actor: actor.actorKey, provider: actor.providerId, session: actor.sessionId, run: run.identity.runId });
     if (usedRuns.has(key)) contextFail("MEMORY_CONTEXT_RUN_REUSED");
-    try { supplied = options.resolveModel(grant); supplied.assertCurrent(); }
+    try { supplied = options.resolveModel(grant, runOptions.localRunWindow); supplied.assertCurrent(); }
     catch (error) { return safeFailure(error, "MEMORY_RUN_PROFILE_DENIED"); }
     if (supplied.profileId !== run.identity.modelProfileId || !Number.isSafeInteger(supplied.revision) || supplied.revision < 1) contextFail("MEMORY_RUN_PROFILE_DENIED");
     if (supplied.revision !== run.profileRevision) contextFail("MEMORY_RUN_PROFILE_CHANGED");
@@ -200,7 +202,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       prepare: (units: ContextUnit[], facts: ContextFact[]) => prepare(units, facts), prepareS: (units: ContextUnit[]) => prepare(units, [], true) };
     const context = temporary ? undefined : createMainContext(contextOptions);
     let capture: MainMemoryCapture | MainMemoryTemporaryCapture;
-    try { capture = temporary ? options.createTemporaryCapture!({ run }) : options.createCapture({ context: context!, run });
+    try { capture = temporary ? options.createTemporaryCapture!({ run }) : options.createCapture({ context: context!, run, modelBudget: budget });
       if (!capture || (temporary ? typeof (capture as MainMemoryTemporaryCapture).captureTemporary : typeof (capture as MainMemoryCapture).capture) !== "function") contextFail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED"); assertCurrent(); }
     catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_UNSUPPORTED", signal); }
     usedRuns.add(key);

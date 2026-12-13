@@ -26,7 +26,7 @@ afterEach(() => { if (fixture.root) fs.rmSync(fixture.root, { recursive: true, f
 
 it("uses Main's real factory, shared store and child Harness for all twelve identities and persistent resume", async () => {
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-specialist-main-"));
-  saveModelSettings({ modelProfiles: [{ id: "fixture-saved", provider: "fixture", baseUrl: "http://127.0.0.1:12345", model: "offline-fixture", apiKey: "" }],
+  saveModelSettings({ modelProfiles: [{ id: "fixture-saved", provider: "fixture", baseUrl: "https://synthetic.invalid/v1", model: "offline-fixture", apiKey: "" }],
     agentModelProfiles: { reasoning: "fixture-saved", coding: "fixture-saved", document: "fixture-saved", research: "fixture-saved", vision: "fixture-saved", fast: "fixture-saved" } });
   const runtime = prepareToolRuntime({
     options: { conversationId: "public-conversation", conversationMode: "work", messages: [],

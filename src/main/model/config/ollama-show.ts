@@ -1,7 +1,11 @@
-import { parseContextWindowTokens } from "../../../shared/context-window";
-import { isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
+import { DEFAULT_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS } from "../../../shared/context-window";
+import { isLocalModelEndpoint, isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
 
 const PROBE_TIMEOUT_MS = 3_000;
+
+function parsePositiveContextSize(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
 
 /**
  * Derive an Ollama API URL (`/api/show`, `/api/ps`) from a loopback base URL
@@ -33,7 +37,7 @@ export function parseOllamaContextLength(body: unknown): number | undefined {
   const parameters = (body as Record<string, unknown>).parameters;
   if (typeof parameters !== "string") return undefined;
   const match = /^\s*num_ctx\s+(\d+)\b/m.exec(parameters);
-  return match ? parseContextWindowTokens(Number(match[1])) : undefined;
+  return match ? parsePositiveContextSize(Number(match[1])) : undefined;
 }
 
 /** Context length the server actually allocated for a loaded model, from `/api/ps`. */
@@ -45,20 +49,20 @@ export function parseOllamaRunningContextLength(body: unknown, model: string): n
     if (!entry || typeof entry !== "object") continue;
     const record = entry as Record<string, unknown>;
     if (record.name !== model && record.model !== model) continue;
-    return parseContextWindowTokens(record.context_length);
+    const allocated = parsePositiveContextSize(record.context_length);
+    if (allocated !== undefined) return allocated;
   }
   return undefined;
 }
 
 async function fetchJson(url: string, init: RequestInit, fetchImpl: typeof fetch): Promise<unknown> {
-  const response = await fetchImpl(url, init);
+  const response = await fetchImpl(url, { ...init, redirect: "error" });
   return response.ok ? response.json() : undefined;
 }
 
 /**
- * Probe a loopback Ollama endpoint for the context window a model really runs with:
- * an explicit `num_ctx` from `/api/show`, else the allocated `context_length` of the loaded model in `/api/ps`.
- * Never throws; returns `undefined` when neither is known, so callers keep the local default.
+ * Prefer the allocated window of the matching loaded model. For a cold model,
+ * use explicitly configured num_ctx, not the architecture limit. Unknown stays undefined.
  */
 export async function probeOllamaContextWindow(
   input: { baseUrl: string; model: string },
@@ -73,21 +77,35 @@ export async function probeOllamaContextWindow(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? PROBE_TIMEOUT_MS);
   try {
-    const configured = parseOllamaContextLength(await fetchJson(showUrl, {
+    const allocated = parseOllamaRunningContextLength(await fetchJson(psUrl, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    }, fetchImpl).catch(() => undefined), model);
+    if (allocated !== undefined) return allocated;
+    return parseOllamaContextLength(await fetchJson(showUrl, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({ model, name: model }),
       signal: controller.signal,
     }, fetchImpl).catch(() => undefined));
-    if (configured !== undefined) return configured;
-    return parseOllamaRunningContextLength(await fetchJson(psUrl, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    }, fetchImpl), model);
   } catch {
     return undefined;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Resolve the budget before a run, without persisting a transient Ollama allocation. */
+export async function resolveRunContextWindow(
+  model: { provider: string; baseUrl: string; model: string; contextWindowTokens?: number },
+  probe = probeOllamaContextWindow,
+): Promise<number> {
+  if (!isLocalModelEndpoint(model)) return model.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const configured = parsePositiveContextSize(model.contextWindowTokens);
+  const available = await probe(model);
+  if (available === undefined && configured === undefined) {
+    throw new Error("本地模型上下文容量未知。请先加载模型，或在模型设置里填写上下文上限。");
+  }
+  return Math.min(available ?? Infinity, configured ?? Infinity, MAX_CONTEXT_WINDOW_TOKENS);
 }

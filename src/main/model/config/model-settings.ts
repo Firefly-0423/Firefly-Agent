@@ -6,8 +6,9 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { RuntimeProfile } from "../../base/identity/runtime-profile";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "./";
-import { profileContextWindowTokens, LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint, parseContextWindowTokens, resolveContextWindowTokens } from "../../../shared/context-window";
+import { profileContextWindowTokens, LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint, parseContextWindowTokens } from "../../../shared/context-window";
 import { foldReasoning, normalizeReasoningLevels, normalizeReasoningPreference, type ReasoningLevelsConfig, type ReasoningPreference } from "../../../shared/reasoning";
+import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import type { StickerSize } from "../../../shared/sticker-types";
 import { getSettingsPath } from "../../base/storage/settings-store";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -30,7 +31,7 @@ export type ProviderProfile = {
   inputModalitiesSource?: InputModalitySource; // inputModalities 的来源，仅用于界面说明：厂商接口记录或用户手动覆盖
   /** 显式声明的输入模态（图片 / 仅文本）。未声明时按内置目录，再回落到仅文本（见 resolveInputModalities）。只存一份，用户覆盖会替换厂商接口的记录。 */
   inputModalities?: InputModality[];
-  /** 上下文窗口（token）。档案级字段，范围 4096 到 1M；未设置时回退到顶层 ModelSettings.contextWindowTokens（默认 1M）。 */
+  /** 上下文窗口（token）。档案级字段。云端未设置时回退到顶层；本地未配置时保持未知。 */
   contextWindowTokens?: number;
   /**
    * 这个 API 真正支持的推理档位，由用户在 API 设置里声明。未声明时按型号名回退到 shared/reasoning 的规则表；
@@ -55,8 +56,8 @@ export type ModelSettings = {
   // 图片能力相关：inputModalities 的镜像，真值同样在 perProvider[provider] 里
   inputModalitiesSource?: InputModalitySource;
   inputModalities?: InputModality[];
-  /** 上下文窗口（token）。默认 1M，上限 1M，取值规则来自 shared/context-window。 */
-  contextWindowTokens: number;
+  /** 云端默认 1M；本地未配置时不假定容量。 */
+  contextWindowTokens?: number;
   /**
    * 上下文窗口迁移标记。没有这个字段就是旧存档：旧设置页把“留空”固化为 256000 写进每个档案，
    * 读取时把恰好是 256000 的值视为未设置、回到默认 1M；写盘后会带上 2，之后用户手填的 256000 原样保留。
@@ -176,11 +177,11 @@ function normalizeProviderProfile(input: Partial<ProviderProfile> | null | undef
     explicitTransport,
     reasoning: normalizeReasoningPreference((input as { reasoning?: unknown })?.reasoning),
     reasoningLevels: normalizeReasoningLevels((input as { reasoningLevels?: unknown })?.reasoningLevels),
-    // 非法值记为 undefined（回退全局设置），并夹在 4096 到 1M 之间，和界面输入框保持一致。
+    // 本地模型可以显式声明小于 4K 的窗口；云端保留现有限制。
     // 旧存档里恰好是 256000 的值，是旧版固化下来的默认，按未设置处理。
     contextWindowTokens: legacyContextWindow && rawContextWindow === LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS
       ? undefined
-      : parseContextWindowTokens(rawContextWindow),
+      : parseContextWindowTokens(rawContextWindow, { local: isLocalModelEndpoint({ provider, baseUrl: input?.baseUrl }) }),
     // 输入模态声明：非法时不写入（回退到内置目录），规则见 normalizeDeclaredInputModalities
     ...normalizeDeclaredInputModalities(input?.inputModalities, input?.inputModalitiesSource),
   };
@@ -230,7 +231,8 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
       .map((item) => ({ ...normalizeProviderProfile(item, item.provider, legacyContextWindow), id: item.id, provider: item.provider }))
     : [];
 
-  const defaultWindow = defaultContextWindowTokensForEndpoint({ provider, baseUrl: profile.baseUrl });
+  const endpoint = { provider, baseUrl: profile.baseUrl };
+  const defaultWindow = defaultContextWindowTokensForEndpoint(endpoint);
   return {
     mode, schemaVersion: MODEL_SETTINGS_SCHEMA_VERSION, provider, displayName: profile.displayName,
     baseUrl: profile.baseUrl, model: profile.model, apiKey: profile.apiKey, explicitTransport: profile.explicitTransport,
@@ -257,7 +259,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
     disableMaxToken: input?.disableMaxToken,
     contextWindowTokens: legacyContextWindow && input?.contextWindowTokens === LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS
       ? defaultWindow
-      : resolveContextWindowTokens(input?.contextWindowTokens, defaultWindow),
+      : (parseContextWindowTokens(input?.contextWindowTokens, { local: isLocalModelEndpoint(endpoint) }) ?? defaultWindow),
     contextWindowVersion: 2,
   };
 }
@@ -298,7 +300,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
     ...settings,
     provider: profile.provider, displayName: profile.displayName, baseUrl: profile.baseUrl, model: profile.model,
     apiKey: profile.apiKey, explicitTransport: profile.explicitTransport, reasoning: profile.reasoning, reasoningLevels: profile.reasoningLevels,
-    // 档案级的上下文窗口覆盖顶层值；本地端点未设置时默认 32K，云端档案沿用全局值（默认 1M）。
+    // 档案级的上下文窗口覆盖顶层值；本地端点未设置时保持未知，云端档案沿用全局值（默认 1M）。
     contextWindowTokens: profileContextWindowTokens(profile, settings),
     inputModalities: profile.inputModalities,
     inputModalitiesSource: profile.inputModalitiesSource,

@@ -18,6 +18,7 @@ import { buildAlwaysOnContext, buildMemoryInjection, buildWorldbookContext } fro
 import { loadPromptFile } from "../../base/prompts/prompt-loader";
 import type { GeneralSettings } from "../../platform/settings/general-settings";
 import { loadModelSettings, getDefaultModelProfile, resolveModelSettingsProfile } from "../../model/config/model-settings";
+import { resolveRunContextWindow } from "../../model/config/ollama-show";
 import { loadUserProfile } from "../../base/storage/settings-store";
 import { createProactiveChatService } from "./proactive-service";
 import type { ProactiveChatService, ProactiveCommitInput, ProactiveCommitResult } from "./proactive-service";
@@ -283,7 +284,7 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
         signal,
       });
       memoryRun = await prepared.openMemoryRun({
-        settings: { ...vendorConfig, contextWindowTokens: resolved.contextWindowTokens },
+        settings: { ...vendorConfig, contextWindowTokens: await resolveRunContextWindow(resolved) },
         messages,
         runId,
         conversationId: prepared.sessionId,

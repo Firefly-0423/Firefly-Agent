@@ -331,7 +331,8 @@
               "done": "已从厂商获取 {{count}} 个型号，点下面的列表选择。",
               "button": "获取可用模型"
             },
-            "contextWindowHint": "按档案保存；留空按默认 1M（1000000），可填 4096–1000000。上下文用到窗口的 85% 时自动压缩。",
+            "contextWindowHint": "按档案保存。云端留空默认 1M；本地留空时尝试探测实际容量，探测不到可手填上限。",
+            "localContextWindowPlaceholder": "留空自动探测",
             "contextWindow": "上下文窗口（Token）"
           },
           "baseUrl": {

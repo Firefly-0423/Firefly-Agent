@@ -49,6 +49,11 @@ function response(body: Record<string, unknown>, res: ServerResponse): void {
 async function fixture(handler: (body: Record<string, unknown>, res: ServerResponse, req: IncomingMessage) => Promise<void> | void, options: { tools?: ToolDefinition[] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-synthetic-parallel-model-"));
   const server = http.createServer(async (req, res) => {
+    // The fixture serves chat, not Ollama metadata; keep probes outside model counters.
+    if (req.url === "/api/ps" || req.url === "/api/show") {
+      res.writeHead(404).end();
+      return;
+    }
     try {
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
       await handler(JSON.parse(Buffer.concat(chunks).toString("utf8")), res, req);

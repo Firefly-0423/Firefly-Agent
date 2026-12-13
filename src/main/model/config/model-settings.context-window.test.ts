@@ -42,7 +42,7 @@ describe("context window settings", () => {
     expect(settings.modelProfiles?.find((p) => p.id === "tiny")?.contextWindowTokens).toBeUndefined();
   });
 
-  it("defaults unconfigured local profiles to 32K while keeping cloud profiles at 1M", () => {
+  it("leaves unconfigured local capacity unknown, preserving explicit small and large limits", () => {
     const localProfile = {
       id: "local-ollama",
       provider: CUSTOM_ENDPOINT_PROVIDERS.local,
@@ -52,21 +52,22 @@ describe("context window settings", () => {
     };
     const settings = normalizeModelSettings({
       provider: "GLM（智谱）",
-      modelProfiles: [profile("cloud-a"), localProfile, { ...localProfile, id: "local-explicit", contextWindowTokens: 65_536 }],
+      modelProfiles: [profile("cloud-a"), localProfile, { ...localProfile, id: "local-explicit", contextWindowTokens: 65_536 }, { ...localProfile, id: "local-small", contextWindowTokens: 2_048 }],
     } as never);
 
     expect(settings.contextWindowTokens).toBe(1_000_000);
     expect(resolveModelSettingsProfile(settings, "cloud-a").contextWindowTokens).toBe(1_000_000);
-    expect(resolveModelSettingsProfile(settings, "local-ollama").contextWindowTokens).toBe(32_768);
+    expect(resolveModelSettingsProfile(settings, "local-ollama").contextWindowTokens).toBeUndefined();
     expect(resolveModelSettingsProfile(settings, "local-explicit").contextWindowTokens).toBe(65_536);
+    expect(resolveModelSettingsProfile(settings, "local-small").contextWindowTokens).toBe(2_048);
 
     const localTopLevel = normalizeModelSettings({
       provider: CUSTOM_ENDPOINT_PROVIDERS.local,
       baseUrl: "http://127.0.0.1:11434/v1",
       modelProfiles: [profile("cloud-b"), localProfile],
     } as never);
-    expect(localTopLevel.contextWindowTokens).toBe(32_768);
-    expect(resolveModelSettingsProfile(localTopLevel, "local-ollama").contextWindowTokens).toBe(32_768);
+    expect(localTopLevel.contextWindowTokens).toBeUndefined();
+    expect(resolveModelSettingsProfile(localTopLevel, "local-ollama").contextWindowTokens).toBeUndefined();
     expect(resolveModelSettingsProfile(localTopLevel, "cloud-b").contextWindowTokens).toBe(1_000_000);
   });
 });

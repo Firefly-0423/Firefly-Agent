@@ -18,7 +18,6 @@ import { canonicalJson } from "../../memory/core/repository-types";
 import { app, BrowserWindow, type WebContents, dialog, shell } from "electron";
 import { randomUUID } from "crypto";
 import { IPC } from "../../../shared/ipc-channels";
-import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "../../../shared/context-window";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import type { ChatMessage, ChatSession, ConversationMode, ConversationWorkspaceBinding, PendingChatMessage } from "../../../shared/chat-types";
 import * as chatsStore from "./chats-store";
@@ -28,6 +27,7 @@ import * as path from "path";
 import { createWorkMarkdownSnapshot } from "./work-markdown-export";
 import { inspectWorkReadDocument, isWorkReadScopeCurrent, WORK_READ_PAGE_LINES } from "./work-read-scope";
 import { getDefaultModelProfile, loadModelSettings, resolveModelSettingsProfile } from "../../model/config/model-settings";
+import { resolveRunContextWindow } from "../../model/config/ollama-show";
 import { FileToolOutputStore } from "../../agent/loop/tool-output/file-tool-output-store";
 import { getAgentRunStore } from "../../agent/loop/run-store";
 import { projectRunInsertions } from "./run-insertion-projection";
@@ -166,7 +166,8 @@ async function compactSession(sessionId: string, memory: ChatsIpcOptions["memory
     });
 
     // 摘要失败直接返回错误，不落库也不动原消息，历史安全优先
-    const summary = await callSummarizeModel(history, adapter, settings);
+    const contextWindowTokens = await resolveRunContextWindow(settings);
+    const summary = await callSummarizeModel(history, adapter, { ...settings, contextWindowTokens });
     const summaryMessage: ChatMessage = {
       id: `compact-${randomUUID().slice(0, 8)}`, role: "model",
       content: `[此前对话已压缩为记忆摘要]\n${summary}`, at: Date.now(),
@@ -188,7 +189,7 @@ async function compactSession(sessionId: string, memory: ChatsIpcOptions["memory
       }));
     const snapshot = buildContextUsageSnapshot({
       phase: "terminal",
-      contextWindowTokens: previous?.contextWindowTokens ?? settings.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS,
+      contextWindowTokens,
       personaContent: "",
       messages: modelMessages as never,
     });
