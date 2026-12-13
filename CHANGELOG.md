@@ -1,8 +1,25 @@
 # 更新日志 / Changelog
 
-- 适用版本：`v1.2.1`（1.2.1 一节涵盖 `v1.2.0` 之后合入 `dev/firefly-1.2.0` 的 #157–#173；1.2.0 一节保持原样）。
+- 当前版本：`v1.2.2`（1.2.1 一节涵盖 `v1.2.0` 之后合入 `dev/firefly-1.2.0` 的 #157–#173；1.2.0 一节保持原样）。
 
 ---
+
+## 1.2.2
+
+### 中文
+
+- **Work 读取长文件更稳**：按剩余上下文空间分页，不再把同一段文件正文重复塞进模型请求。
+- **本地模型容量按实际配置处理**：Ollama 优先使用模型加载后的容量，保留用户设置的更小上限；聊天、后台记忆提取和伙伴任务不再使用不适合该模型的固定默认值。
+- **本地向量模型可按需下载**：在设置里下载并切换 BGE-M3，无需预先手动放置模型文件。
+
+### English
+
+- **More reliable long-file reads in Work**: output is paged to fit the remaining context, without repeatedly sending the same file text.
+- **Local model context budgets follow the selected model**: Firefly uses Ollama's reported allocation while respecting a smaller user limit. Chat, background memory extraction and companion tasks no longer make the same fixed-window assumptions.
+- **On-demand local embedding downloads**: download and select BGE-M3 in Settings without manually placing model files.
+
+---
+
 
 ## 1.2.1
 
