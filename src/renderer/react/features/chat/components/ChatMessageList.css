@@ -1420,6 +1420,7 @@
   display: flex;
 }
 
+.ff-message-actions--live-tts .ff-copy-button,
 .ff-message:hover .ff-copy-button,
 .ff-message:hover .ff-last-turn-action,
 .ff-message:focus-within .ff-copy-button,

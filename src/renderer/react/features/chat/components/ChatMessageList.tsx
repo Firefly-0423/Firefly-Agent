@@ -74,7 +74,12 @@ interface ChatMessageListProps {
 
 
 const fireflyAvatarUrl = resolveAsset("avatars/firefly-avatar.png");
-export interface LastTurnIds { userMessageId: string | null; assistantMessageId: string | null; }
+export interface LastTurnIds {
+  userMessageId: string | null;
+  assistantMessageId: string | null;
+  /** Automatic reading can start before the answer is revisable and also runs in Work/Code. */
+  latestAnswerId?: string;
+}
 export const LastTurnIdsContext = createContext<LastTurnIds>({ userMessageId: null, assistantMessageId: null });
 
 export function LastTurnEditAction(props: {
@@ -94,6 +99,7 @@ export function AssistantTtsControls(props: {
   messageId?: string;
   /** This is the conversation's latest answer, the one automatic reading speaks. */
   latestAnswer?: boolean;
+  streaming?: boolean;
   controller?: ChatTtsController;
 }) {
   const controller = props.controller ?? sharedChatTtsController;
@@ -114,12 +120,13 @@ export function AssistantTtsControls(props: {
 
   // Automatic reading always reads the latest answer, so its pause and stop controls live there.
   const autoReadingHere = Boolean(props.latestAnswer && snapshot.autoReading);
+  if (props.streaming && !autoReadingHere) return null;
   const autoReadErrorHere = Boolean(props.latestAnswer && snapshot.autoReadErrorSessionId === conversationId);
   const isThisMessage = snapshot.activeMessageId === messageId || autoReadingHere || autoReadErrorHere;
   const stopHere = () => (autoReadingHere ? controller.stop() : controller.stop(messageId));
   const state = isThisMessage ? snapshot.state : "idle";
 
-  return (
+  const controls = (
     <>
       {(state === "idle" || state === "error") && (
         <button
@@ -192,6 +199,7 @@ export function AssistantTtsControls(props: {
       )}
     </>
   );
+  return props.streaming ? <div className="ff-message-actions ff-message-actions--live-tts">{controls}</div> : controls;
 }
 
 export function AssistantMessageFooter(props: {
@@ -202,7 +210,12 @@ export function AssistantMessageFooter(props: {
   const ids = useContext(LastTurnIdsContext);
   const text = props.content.trim();
   const regenerate = Boolean(props.messageId && props.messageId === ids.assistantMessageId);
-  if (props.streaming || (!text && !regenerate)) { return null; }
+  const latestAnswer = Boolean(props.messageId && props.messageId === ids.latestAnswerId);
+  if (props.streaming) {
+    if (!latestAnswer) return null;
+    return <AssistantTtsControls conversationId={props.conversationId} messageId={props.messageId} latestAnswer streaming />;
+  }
+  if (!text && !regenerate) { return null; }
   const requestAgain = () => {
     if (!ids.userMessageId || !ids.assistantMessageId) { return; }
     void props.onRegenerateLastResponse?.(ids.userMessageId, ids.assistantMessageId);
@@ -210,7 +223,7 @@ export function AssistantMessageFooter(props: {
   return <div className="ff-message-actions">
     {text && <CopyButton text={text} />}
     {text && <AssistantTtsControls conversationId={props.conversationId} messageId={props.messageId}
-      latestAnswer={Boolean(props.messageId && props.messageId === ids.assistantMessageId)} />}
+      latestAnswer={latestAnswer} />}
     {regenerate && <LastTurnActionButton kind="regenerate" disabled={props.revisionBusy} onClick={requestAgain} />}
   </div>;
 }
@@ -894,9 +907,11 @@ export function ChatMessageList({
   const [editingId, changeEditingId] = useState<string | null>(null);
   const [draft, changeDraft] = useState("");
   const revisable = useMemo(() => resolveRevisableLastTurn(messages, mode), [messages, mode]);
+  const latestAnswerId = messages.findLast(message => message.role === "assistant")?.id;
   const turnIds = useMemo<LastTurnIds>(() => ({
     userMessageId: revisable?.userMessageId ?? null, assistantMessageId: revisable?.assistantMessageId ?? null,
-  }), [revisable?.userMessageId, revisable?.assistantMessageId]);
+    latestAnswerId,
+  }), [revisable?.userMessageId, revisable?.assistantMessageId, latestAnswerId]);
   const expandReasoning = useCallback((id: string, open: boolean) => {
     changeExpanded((previous) => updateReasoningExpanded(previous, id, open));
   }, []);

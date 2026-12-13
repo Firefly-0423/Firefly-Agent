@@ -6,8 +6,8 @@ import type { ChatTtsApi, TtsPlaybackEvent } from "../../../../../shared/tts-typ
 import { ChatTtsService } from "../../../../../main/features/chat/chat-tts-service";
 import type { TtsSettings } from "../../../../../main/platform/settings/tts-settings";
 import type { TtsSynthesisRequest } from "../../../../../main/platform/speech/tts/tts-engine";
-import { AssistantTtsControls } from "./ChatMessageList";
-import { ChatTtsController } from "./chat-tts-controller";
+import { AssistantTtsControls, ChatMessageList } from "./ChatMessageList";
+import { ChatTtsController, sharedChatTtsController } from "./chat-tts-controller";
 
 describe("AssistantTtsControls & ChatTtsController", () => {
   const createdUrls: string[] = [];
@@ -77,6 +77,53 @@ describe("AssistantTtsControls & ChatTtsController", () => {
     container.remove();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it.each(["chat", "work", "code"] as const)("lets %s pause, resume and stop only the live automatic reading before the reply settles", async (mode) => {
+    let emit!: (event: TtsPlaybackEvent) => void;
+    const stop = vi.fn(async () => ({ ok: true }));
+    const play = vi.fn();
+    vi.stubGlobal("chatTts", { play, stop, onEvent: (cb: typeof emit) => { emit = cb; return () => {}; } });
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+    for (const name of ["ResizeObserver", "IntersectionObserver"]) {
+      vi.stubGlobal(name, class { observe() {} unobserve() {} disconnect() {} });
+    }
+    root = createRoot(container);
+    const render = (streaming: boolean) => act(async () => {
+      root!.render(createElement(ChatMessageList, { mode, preferredAddress: "", conversationId: "session", messages: [
+        { id: "old", role: "assistant", content: "Previous answer" },
+        { id: "user", role: "user", content: "Ask" },
+        { id: "live", role: "assistant", content: "Current answer", streaming },
+      ] }));
+    });
+    const labels = (answer: number) => [...container.querySelectorAll(".ff-message--assistant")[answer]!
+      .querySelectorAll("button")].map(button => button.getAttribute("aria-label"));
+    const click = (label: string) => act(async () => { container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(); });
+    const segment = (segmentIndex: number): TtsPlaybackEvent => ({ type: "segment", runId: "auto-" + mode, sessionId: "session",
+      playbackId: "pb-" + mode, segmentIndex, format: "mp3", mimeType: "audio/mpeg", audioBytes: new Uint8Array([1, 2, 3]) });
+    try {
+      await render(true);
+      expect(labels(1)).toEqual([]);
+      await act(async () => { emit(segment(0)); });
+      expect(labels(0)).toEqual(["复制", "朗读"]);
+      expect(labels(1)).toEqual(["暂停朗读", "停止朗读"]);
+      await click("暂停朗读");
+      await act(async () => { emit(segment(1)); });
+      expect(labels(1)).toEqual(["继续朗读", "停止朗读"]);
+      expect(audioInstances[0]!.paused).toBe(true);
+      await click("继续朗读");
+      expect(audioInstances[0]!.paused).toBe(false);
+      await click("停止朗读");
+      expect(stop.mock.calls).toEqual([[{}]]);
+      await act(async () => { emit(segment(2)); });
+      expect(audioInstances).toHaveLength(1);
+      expect(labels(1)).toEqual([]);
+      await render(false);
+      expect(labels(1)).toEqual(mode === "chat" ? ["复制", "朗读", "重新生成最后一条回复"] : ["复制", "朗读"]);
+      expect(play).not.toHaveBeenCalled();
+    } finally {
+      act(() => sharedChatTtsController.dispose());
+    }
   });
 
   it("supports play, pause, resume, stop and revokes Blob URLs", async () => {
