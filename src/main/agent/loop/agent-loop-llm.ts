@@ -1,3 +1,4 @@
+import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
 import { getAdapterForConfig, streamChatWithSdk, resolveTransport } from "../../model/providers";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
 import type { VendorConfig, ToolSpec, ChatResponse, ChatRequest, ChatMessage } from "../../model/providers/types";
@@ -17,6 +18,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   memoryRun?: MainMemoryRun): Promise<ChatResponse> {
   const adapter = getAdapterForConfig(vendorConfig);
   const composed = composePromptLayers(promptLayers, messages);
+  const observation = liveDesktopObservation(composed.messages);
   const maximum = resolveRequestMaxTokens(vendorConfig);
   const initial: ChatRequest = { model: vendorConfig.model, messages: composed.messages,
     tools: normalizeToolSpecsForCache(tools), stream: true,
@@ -37,7 +39,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   };
   try {
     const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : streamChatWithSdk;
-    return account(await dispatch({ adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
+    return account(await dispatch({ ...(observation ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
       onDelta: (patch) => {
         if (patch.type !== "usage" && (!("delta" in patch) || patch.delta.length > 0)) {
           streamed = true;
@@ -56,6 +58,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   firstToken = undefined;
   const retry: ChatRequest = { ...outgoing, stream: false };
   if (memoryRun) return account(await memoryRun.call({ adapter, request: retry, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
+  observation?.assertCurrent();
   const serialized = adapter.buildRequest(retry, vendorConfig);
   const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body,
     signal: config.modelRequestTimeoutMs > 0

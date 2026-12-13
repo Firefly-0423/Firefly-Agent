@@ -37,6 +37,19 @@ const scopeFor = (coordinator: RunExecutionCoordinator) => ({
 });
 
 describe("Dispatch facts and model-visible output", () => {
+  it("requires explicit resolution before any desktop write on a new frame, but permits observation and finish", async () => {
+    const execute = vi.fn(async () => "safe");
+    const ctx = setup(execute, "external_side_effect");
+    const name = "computer_use_desktop";
+    ctx.tools = [{ ...ctx.tools[0], id: name }];
+    ctx.state.uncertainEffects.push({ id: "first:act", toolCallId: "act", toolName: name, fingerprint: "old", message: "unknown" });
+    const invoke = (args: object) => dispatchToolCall({ ...request("again", args), name }, ctx);
+    expect((await invoke({ kind: "click", snapshotId: "fresh", x: 8, y: 3 })).outcome).toBe("not_executed");
+    expect((await invoke({ kind: "type", snapshotId: "fresh", text: "hello" })).outcome).toBe("not_executed");
+    expect((await invoke({ kind: "observe" })).outcome).toBe("success");
+    expect((await invoke({ kind: "finish" })).outcome).toBe("success");
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
   it.each(["not_applied", "unknown"] as const)("strict run_shell forces no_retry for %s effects and never replays uncertain execution", async effect => {
     const execute = vi.fn(async () => { throw new ToolExecutionError("E_WORKSPACE_SHELL_TEST", "strict shell failure", "runtime_safety", true, effect); });
     const ctx = setup(execute, "unknown");

@@ -1,3 +1,6 @@
+import { BackgroundExecutor } from "./background-executor";
+import type { DesktopControlGrant } from "./desktop-control-grant";
+import type { BackgroundCommand } from "./cua-protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, type StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -98,6 +101,20 @@ class CuaBackend implements DriverBackend {
       throw error instanceof DriverFault ? error : new DriverFault(signal.aborted ? "cancelled" : "disconnected");
     }
   }
+  async backgroundSnapshot(pid: number, hwnd: number, signal: AbortSignal) {
+    return this.call("get_window_state", { pid, window_id:hwnd, include_screenshot:false,
+      include_accessibility_tree:true, tree_format:"elements", max_elements:MAX_ITEMS, max_depth:12 },signal);
+  }
+  async backgroundWrite(command: BackgroundCommand, signal: AbortSignal) {
+    // Never reconnect for a write: element tokens are scoped to the admitting process.
+    if (signal.aborted || !this.ready || !this.supervised || !this.client || !this.accepted.includes(command.name)) {
+      return { structuredContent: { code:"background_unavailable" } };
+    }
+    const client = this.client;
+    const result = await client.callTool(command,undefined,{signal,timeout:REQUEST_TIMEOUT_MS});
+    if (signal.aborted || !this.ready || this.client !== client) throw new DriverFault("disconnected");
+    return result;
+  }
   async applications(signal: AbortSignal) {
     const result = await this.call("list_apps", {}, signal);
     return items(result.apps).map(app => {
@@ -129,6 +146,18 @@ class CuaBackend implements DriverBackend {
     // C/D must apply trusted application and sensitive-flow policy before model use.
     return nodes.filter(node => node.is_password !== true && (node.role !== "Edit" || node.is_password === false))
       .map(node => ({ role: text(node.role, 64), name: node.label === undefined ? "" : text(node.label) }));
+  }
+  /** Background stop recovery may only probe its own retired supervisor, never signal a reused PID. */
+  backgroundExitProbe(): () => boolean {
+    const owner = this.retired;
+    const pid = owner?.pid;
+    if (!this.supervised || !owner || !pid || !owner.transport) return () => false;
+    return () => {
+      if (this.retired !== owner || this.transport || this.stopping) return false;
+      try { process.kill(pid, 0); }
+      catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+      return false;
+    };
   }
   async close(
     reasonOrOptions: DriverReason | { immediate?: boolean } = "disconnected",
@@ -231,4 +260,39 @@ export function createCuaDriverForTesting(
   options: { supervisorPath?: string } = {},
 ): ComputerUseDriver {
   return assemble(async () => wrapWithJobSupervisor(structuredClone(parameters), options.supervisorPath));
+}
+
+export function createBackgroundExecutor(locations: Parameters<typeof createCuaComputerUseDriver>[0] & { binaryPath: string }, authority: DesktopControlGrant) {
+  const backend = new CuaBackend(async()=>{
+    const command = await verifyBundledCuaDriver(locations.resourcesDirectory,locations.manifestPath);
+    const owner = wrapWithJobSupervisor({command,args:[...CUA_ARGS],env:{CUA_TELEMETRY:"off",CUA_DRIVER_RS_TELEMETRY_ENABLED:"0"}},
+      locations.supervisorPath ?? resolveCuaSupervisorPath(locations));
+    if (!owner.supervised) throw new DriverFault("unavailable");
+    return owner;
+  });
+  let exitProbe: (() => boolean) | undefined;
+  return new BackgroundExecutor(authority, {
+    async live(target,signal) {
+      // Read-only native re-enumeration also rejects elevated, hidden and system windows.
+      // Compare process creation time, not the title (which ordinary edits may change).
+      const { listDesktopWindows } = await import("./foreground-executor");
+      const windows = await listDesktopWindows(locations.binaryPath,signal);
+      return windows.some(w => w.pid === target.pid && w.hwnd === target.hwnd && w.processStart === target.processStart
+        && w.app === target.app && w.windowClass === target.windowClass);
+    },
+    observe: (target,signal) => backend.backgroundSnapshot(target.pid,target.hwnd,signal),
+    write: (command,signal) => backend.backgroundWrite(command,signal),
+    close: async () => {
+      if (exitProbe) {
+        if (!exitProbe()) throw Error("desktop_exit_unconfirmed");
+        return;
+      }
+      exitProbe = () => false;
+      const report = await backend.close({ immediate: true });
+      if (!report.processExited) {
+        exitProbe = backend.backgroundExitProbe();
+        throw Error("desktop_exit_unconfirmed");
+      }
+    },
+  });
 }

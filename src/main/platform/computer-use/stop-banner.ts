@@ -11,7 +11,9 @@ import type { BannerStopHandle } from "./emergency-stop";
 
 export interface ComputerUseBannerControllerDeps {
   createWindow(): BrowserWindow;
+  positionWindow?(window: BrowserWindow, detailed: boolean): void;
   onTriggerStop: () => void | Promise<unknown>;
+  operatingEdge?: { preload?(): void; setVisible(visible: boolean): void; dispose(): void };
   accelerator?: string;
   autoHideDelayMs?: number;
 }
@@ -55,6 +57,7 @@ export function createComputerUseBannerController(
     if (disposed) return null;
     if (!win || win.isDestroyed()) {
       win = deps.createWindow();
+      try { deps.operatingEdge?.preload?.(); } catch { /* Decoration cannot block stopping. */ }
     }
     return win;
   }
@@ -69,9 +72,18 @@ export function createComputerUseBannerController(
   }
 
   function syncVisibility(): void {
+    try {
+      deps.operatingEdge?.setVisible(snapshot.visible && !snapshot.stopPending
+        && (snapshot.status === "observing" || snapshot.status === "acting"));
+    } catch {
+      // A decoration failure must not prevent the stop banner or revoke path.
+    }
     if (snapshot.visible) {
       const target = ensureWindow();
       if (!target) return;
+      try {
+        deps.positionWindow?.(target, snapshot.status === "stop-unconfirmed" && !snapshot.stopPending);
+      } catch { /* Layout failure must not disable stopping. */ }
       if (!target.isVisible()) {
         target.showInactive();
       }
@@ -217,6 +229,11 @@ export function createComputerUseBannerController(
 
     dispose(): void {
       disposed = true;
+      try {
+        deps.operatingEdge?.dispose();
+      } catch {
+        // Continue to close the stop banner during shutdown.
+      }
       clearAutoHideTimer();
       if (win && !win.isDestroyed()) {
         try {

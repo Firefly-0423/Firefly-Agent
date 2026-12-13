@@ -1844,6 +1844,18 @@
                     id="launch-at-login"
                     type="checkbox" /><span class="switch__track"><span class="switch__thumb"></span></span></span>
             </label>
+            <div class="setting-row is-hidden" id="desktop-control-row">
+              <div>
+                <strong>桌面控制</strong>
+                <span id="desktop-grant-status" role="status">只读</span>
+                <button type="button" class="language-option" id="desktop-control-revoke" hidden>撤销授权</button>
+              </div>
+              <div role="group" aria-label="桌面控制" id="desktop-control-modes">
+                <button type="button" class="language-option" data-control="readonly">只读</button>
+                <button type="button" class="language-option" data-control="background">后台控制</button>
+                <button type="button" class="language-option" data-control="foreground">前台控制</button>
+              </div>
+            </div>
           </div>
           <div
               id="desktop-save-status" class="save-status" role="status"

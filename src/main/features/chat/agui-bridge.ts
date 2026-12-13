@@ -309,6 +309,7 @@ export function registerAgUiIpc(
       rounds: checkpoint.rounds,
       todoCount: checkpoint.state.todoItems.length,
       updatedAt: checkpoint.updatedAt,
+      ...(checkpoint.foregroundDesktopObserved || typeof checkpoint.foregroundDesktopGoal === "string" ? { desktopMode: checkpoint.request.mode } : {}),
     } : null;
   });
 
@@ -552,8 +553,8 @@ export function registerAgUiIpc(
     runOptions.signal = abortSource.signal;
     const target = activeChatTargetRegistry.getActive();
     if (target?.sessionId === conversationId && target.webContentsId === origin.id
-      && !runOptions.controlledResponses && !request.resumeFromRunId && executionMode === "work") {
-      runOptions.isDesktopApprovalCurrent = senderId => {
+      && !runOptions.controlledResponses) {
+      const isCurrent = (senderId?: number) => {
         const current = activeChatTargetRegistry.getActive();
         const window = resolveChatWindow();
         return !abortSource.signal.aborted && !origin.isDestroyed()
@@ -562,6 +563,8 @@ export function registerAgUiIpc(
           && current?.sessionId === conversationId && current.rendererTargetId === target.rendererTargetId
           && runsByConversation.get(conversationId)?.runId === executionId;
       };
+      runOptions.isDesktopControlCurrent = isCurrent;
+      if (executionMode === "work" && !request.resumeFromRunId) runOptions.isDesktopApprovalCurrent = isCurrent;
     }
     if (conversationMode !== "chat") {
       const notifyInsertionChanged = () => {

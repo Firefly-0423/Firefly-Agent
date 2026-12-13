@@ -57,7 +57,7 @@ export type CandidateTextEventValue =
 
 export type AguiApi = {
   getRunStatus?: (request: import("../../../../../shared/run-status").RunStatusRequest) => Promise<import("../../../../../shared/run-status").RunStatusItem[]>;
-  getInterruptedRun?: (sessionId: string) => Promise<{ runId: string; rounds: number; todoCount: number; updatedAt: number } | null>;
+  getInterruptedRun?: (sessionId: string) => Promise<{ runId: string; rounds: number; todoCount: number; updatedAt: number; desktopMode?: string } | null>;
   reportRunPersisted?: (payload: { runId: string; finalMessageId?: string }) => void;
   cancel: (runId?: string) => Promise<unknown>;
   onEvent: (callback: (event: AguiEvent) => void) => () => void;

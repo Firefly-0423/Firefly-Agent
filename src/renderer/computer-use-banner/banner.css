@@ -1,32 +1,40 @@
-html,
-body {
+html, body {
   width: 100%;
   height: 100%;
   margin: 0;
-  padding: 0;
-  overflow: hidden;
   background: transparent;
 }
 
 body {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  align-items: start;
+  justify-items: center;
 }
 
 .cu-banner {
-  display: inline-flex;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--rb-space-xs);
-  padding: 6px 12px;
-  border-radius: var(--rb-radius-full);
+  gap: 12px;
+  width: calc(100% - 12px);
+  padding: 10px 12px;
+  margin-top: 4px;
+  border-radius: 13px;
   border: 1px solid var(--rb-border-strong);
   background: var(--rb-bg-1);
   color: var(--rb-text-strong);
   box-shadow: var(--rb-shadow-elevated);
   font: var(--rb-text-small-em);
   user-select: none;
-  white-space: nowrap;
+}
+
+.cu-banner__headline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  row-gap: 2px;
 }
 
 .cu-banner__dot {
@@ -51,32 +59,103 @@ body {
   background: var(--rb-text-faint);
 }
 
-.cu-banner__title {
-  color: var(--rb-text-strong);
-}
-
-.cu-banner__sep {
-  color: var(--rb-text-muted);
-}
-
-.cu-banner__status {
+.cu-banner__status, .cu-banner__detail {
   color: var(--rb-text-muted);
   font: var(--rb-text-micro);
 }
 
+.cu-banner__detail {
+  margin: 6px 0 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .cu-banner__stop {
-  margin-left: var(--rb-space-xxs);
-  padding: 2px 10px;
+  min-height: 28px;
+  padding: 4px 10px;
   border: none;
   border-radius: var(--rb-radius-full);
   background: var(--color-danger);
   color: var(--rb-text-on-pink);
   font: var(--rb-text-micro);
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .cu-banner__stop:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+/* The active capsule must never mask the distinct paused, stopped, or warning states. */
+.cu-banner[data-operating="true"] {
+  max-width: 304px;
+  min-height: 44px;
+  padding: 5px 6px 5px 15px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--cu-operating-gradient);
+  color: #122e32;
+  box-shadow: 0 3px 10px #09191e40;
+}
+
+.cu-banner[data-operating="true"] .cu-banner__dot {
+  border-radius: 2px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+
+.cu-banner[data-operating="true"] .cu-banner__status {
+  display: none;
+}
+
+.cu-banner[data-operating="true"] .cu-banner__stop {
+  min-width: 52px;
+  min-height: 34px;
+  background: #193941;
+  color: #f2feff;
+}
+
+.cu-banner[data-status="stop-unconfirmed"][data-stop-pending="false"] {
+  min-height: 54px;
+  padding: 8px 10px;
+  border: 1px solid #3d4750;
+  border-radius: 14px;
+  background: #222b34;
+  color: #ffe1ae;
+}
+
+.cu-banner[data-status="stop-unconfirmed"][data-stop-pending="false"] .cu-banner__headline {
+  flex-wrap: nowrap;
+}
+
+.cu-banner[data-status="stop-unconfirmed"][data-stop-pending="false"] .cu-banner__dot {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #493b28;
+  color: #ffcd83;
+  font: 600 var(--ff-fs-title)/1 "Segoe UI Symbol", sans-serif;
+}
+
+.cu-banner[data-status="stop-unconfirmed"][data-stop-pending="false"] .cu-banner__dot::after {
+  content: "\26A0";
+}
+
+.cu-banner[data-status="stop-unconfirmed"][data-stop-pending="false"] .cu-banner__status {
+  min-width: 0;
+  color: inherit;
+  font-size: var(--ff-fs-title);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.cu-banner[data-status="stop-unconfirmed"][data-stop-pending="false"] .cu-banner__stop {
+  min-height: 34px;
+  padding: 4px 14px;
+  background: #ffd397;
+  color: #2f271c;
 }

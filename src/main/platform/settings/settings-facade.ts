@@ -1,3 +1,4 @@
+import { normalizeDesktopControlRecord } from "../computer-use/desktop-control-grant";
 import * as fs from "fs";
 import * as path from "path";
 import { DEFAULT_UI_COLORS, normalizeUiColors } from "../../../shared/ui-colors";
@@ -259,7 +260,8 @@ export function normalizeGeneralSettings(
     ...normalizeChatAppearance(input),
     toolModeOverrides: cleanModeOverrides(src.toolModeOverrides, ["chat", "work", "code"]) as ToolModeOverrides,
     chatToolsEnabled: Boolean(src.chatToolsEnabled),
-    computerUseEnabled: Boolean(src.computerUseEnabled),
+    computerUseEnabled: src.computerUseEnabled === true,
+    desktopControlGrant: normalizeDesktopControlRecord(src.desktopControlGrant),
     skillModeOverrides: cleanModeOverrides(src.skillModeOverrides, ["work", "code"]) as SkillModeOverrides,
     lspServerOverrides: normalizeLspServerOverrides(src.lspServerOverrides),
   };

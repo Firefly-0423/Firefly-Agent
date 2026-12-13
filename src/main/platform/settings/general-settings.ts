@@ -26,6 +26,7 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   chatToolsEnabled: boolean;
   /** 电脑操作总开关，默认关闭。 */
   computerUseEnabled: boolean;
+  desktopControlGrant?: import("../../../shared/desktop-control").DesktopControlRecord;
   /** 邮件发送插件开关。 */
   emailEnabled: boolean;
   emailFromName: string;

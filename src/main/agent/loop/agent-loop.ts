@@ -319,7 +319,9 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
   let thinking = false;
   const prefix = new ChatTimeStreamPrefixFilter();
   try {
-    return await callLLM(run.input.vendorConfig, promptLayers, run.messages, run.allToolSpecs, run.config, run.input.signal,
+    const observation = run.input.takeDesktopImage?.();
+    const modelMessages = observation ? [...run.messages, observation] : run.messages;
+    return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
       (delta) => {
         if (!thinking) { thinking = true; run.input.onEvent?.({ type: "reasoning_start", messageId: reasoningId }); }
         run.input.onEvent?.({ type: "reasoning_delta", messageId: reasoningId, delta });

@@ -3004,3 +3004,8 @@ button:disabled, .save-btn:disabled, .ghost-btn:disabled {
 .switch-with-label__text {
   color: var(--rb-text-muted); font-size: var(--ff-fs-ui);
 }
+
+/* Hide unsupported desktop modes before Settings receives Main's availability. */
+#desktop-control-row.is-hidden,
+#desktop-control-modes .is-hidden,
+#desktop-control-revoke[hidden] { display: none; }

@@ -22,16 +22,22 @@ export type AgentRunSession = {
    * delivered; a run saved before this field existed has none and its deliveries are unknown.
    */
   insertions?: RunInsertionReceipt[];
+  foregroundDesktopObserved?: true;
+  /** Original bounded text, retained through a restart before the next fresh screenshot. */
+  foregroundDesktopGoal?: string;
   resumedFromRunId?: string; completedAt?: number; updatedAt: number; createdAt: number;
   request: AgentRunRequestSnapshot; cache: AgentLoopCacheState; rounds: number; toolCalls: PersistedToolCall[];
   toolOutputs: ToolOutputRef[]; state: AgentState; messages: ChatMessage[]; status: AgentRunStatus;
   runId: string; conversationId: string; schemaVersion: 1;
 };
 export type CreateAgentRunInput = {
+  foregroundDesktopGoal?: string;
   resumedFromRunId?: string; cache?: AgentLoopCacheState; state?: AgentState; request: AgentRunRequestSnapshot;
   messages: ChatMessage[]; runId: string; conversationId: string;
 };
 export type AgentRunCheckpoint = {
+  foregroundDesktopGoal?: string;
+  foregroundDesktopObserved?: true;
   insertions?: RunInsertionReceipt[];
   request?: AgentRunRequestSnapshot; cache?: AgentLoopCacheState; rounds?: number; toolOutputs?: ToolOutputRef[];
   todoItems?: AgentState["todoItems"]; state?: AgentState; messages?: ChatMessage[];
@@ -107,6 +113,7 @@ export class AgentRunStore {
       schemaVersion: 1, conversationId: input.conversationId, runId: input.runId, status: "running",
       messages: copy(input.messages), state: copy(input.state ?? { todoItems: [], uncertainEffects: [] }),
       toolOutputs: [], toolCalls: [], insertions: [], rounds: 0, cache: copy(input.cache ?? INITIAL_AGENT_LOOP_CACHE_STATE), request: copy(input.request),
+      ...(input.resumedFromRunId && typeof input.foregroundDesktopGoal === "string" ? { foregroundDesktopGoal: input.foregroundDesktopGoal.slice(0, 2400) } : {}),
       ...(input.resumedFromRunId ? { resumedFromRunId: input.resumedFromRunId } : {}), createdAt: timestamp, updatedAt: timestamp,
     };
     this.persist(created, "now");
@@ -136,13 +143,22 @@ export class AgentRunStore {
       toolCalls: copy(session.toolCalls), insertions: copy(session.insertions ?? []),
     });
   }
-  getLatestInterrupted(conversationId: string): AgentRunSession | null {
-    const latest = Array.from(this.rows.values()).filter((entry) => entry.conversationId === conversationId && entry.status === "interrupted")
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    return latest ? this.get(latest.runId) : null;
+  getLatestInterrupted(conversationId: string, desktopMode?: string): AgentRunSession | null {
+    const rows = Array.from(this.rows.values()).filter(row => row.conversationId === conversationId)
+      .reverse().sort((a, b) => b.updatedAt - a.updatedAt);
+    const candidate = rows.find(row => row.status === "interrupted");
+    const run = candidate ? this.get(candidate.runId) : null;
+    if (run?.foregroundDesktopObserved === true || typeof run?.foregroundDesktopGoal === "string") {
+      if (candidate !== rows[0] || (desktopMode && run.request.mode !== desktopMode)) return null;
+    } else if (desktopMode) return null;
+    return run;
   }
   checkpoint(runId: string, patch: AgentRunCheckpoint): AgentRunSession {
     const current = this.mustLoad(runId);
+    if (patch.foregroundDesktopObserved === true) {
+      current.foregroundDesktopObserved = true;
+      if (typeof patch.foregroundDesktopGoal === "string") current.foregroundDesktopGoal ??= patch.foregroundDesktopGoal.slice(0, 2400);
+    }
     if (patch.messages !== undefined) current.messages = copy(patch.messages);
     if (patch.insertions !== undefined) current.insertions = copy(patch.insertions);
     if (patch.state !== undefined) current.state = copy(patch.state);
@@ -178,7 +194,7 @@ export class AgentRunStore {
     this.journal(current, `compaction_${input.status}`, { messageCountBefore: input.messageCountBefore,
       ...(input.messageCountAfter !== undefined ? { messageCountAfter: input.messageCountAfter } : {}) });
   }
-  markTerminal(runId: string, status: Exclude<AgentRunStatus, "running" | "interrupted">): AgentRunSession {
+  markTerminal(runId: string, status: Exclude<AgentRunStatus, "running">): AgentRunSession {
     const current = this.mustLoad(runId);
     current.status = status;
     current.completedAt = this.clock();

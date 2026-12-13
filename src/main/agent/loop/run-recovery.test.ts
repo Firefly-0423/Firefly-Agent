@@ -20,6 +20,13 @@ function interrupted(calls: Array<Omit<PersistedToolCall, "updatedAt">> = []): A
 }
 
 describe("Explicit recovery of an interrupted run", () => {
+  it("does not mistake an interrupted desktop observation for an uncertain write", () => {
+    const session = interrupted([{ toolName: "computer_use_desktop", toolCallId: "screen", sideEffect: "non_idempotent_side_effect", status: "started" }]);
+    session.foregroundDesktopObserved = true;
+    session.messages[0].toolCalls![0].arguments = JSON.stringify({ kind: "observe" });
+    const recovered = prepareAgentRunRecovery(session, { workspaceRoot: workspace });
+    expect(recovered.state.uncertainEffects).toEqual([]);
+  });
   it("records unknown external work and a paired result without scheduling a replay", () => {
     const original = interrupted([{ toolCallId: "delivery-copper", toolName: "send_email", sideEffect: "non_idempotent_side_effect", status: "started" }]);
     const recovered = prepareAgentRunRecovery(original, { workspaceRoot: workspace });

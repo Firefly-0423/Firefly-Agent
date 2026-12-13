@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(state.directory, { recursive: true, force: true }));
 
-async function setup() {
+async function setup(available: () => readonly ("foreground" | "background")[] = () => ["foreground", "background"]) {
   const model = await import("../../model/config/model-settings");
   const general = await import("./settings-facade");
   model.saveModelSettings({ modelProfiles: [
@@ -35,13 +35,17 @@ async function setup() {
   const from = (win: typeof settings) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
   const handlers = new Map<string, (...args: any[]) => any>();
   const { registerSettingsIpc } = await import("../../features/settings/settings-ipc");
+  const { DesktopControlGrant } = await import("../computer-use/desktop-control-grant");
+  const desktopControl = new DesktopControlGrant(() => general.loadGeneralSettings().desktopControlGrant,
+    value => general.saveGeneralSettings({ desktopControlGrant: value }));
   registerSettingsIpc({
+    desktopControl, getDesktopControlAvailableModes: available,
     ipc: { handle: (channel: string, handler: (...args: any[]) => any) => handlers.set(channel, handler), on: vi.fn() },
     getModelSettings: model.loadModelSettings, saveModelSettings: model.saveModelSettings,
     getGeneralSettings: general.loadGeneralSettings, saveGeneralSettings: general.saveGeneralSettings,
     windowManager: { isPetWindowSender: (id: number) => id === pet.webContents.id },
   } as never);
-  return { handlers, settings, chat, pet, from, host, model, general };
+  return { desktopControl, handlers, settings, chat, pet, from, host, model, general };
 }
 
 it.each([true, false])("returns editable credentials only to the settings document (development=%s)", async (isDev) => {
@@ -116,4 +120,47 @@ it("keeps full config and profile saves confined to settings while preserving it
   expect(config.modelProfiles[0].apiKey).toBe("new-model-secret");
   const general = await h.handlers.get(IPC.SETTINGS_SAVE_GENERAL)!(h.from(h.settings), { language: "zh-CN" });
   expect(general.emailSmtpPass).toBe("mail-secret");
+});
+
+it("blocks generic settings escalation and desktop control from chat and subframes", async () => {
+  const h = await setup();
+  for (const win of [h.settings, h.chat]) {
+    await expect(h.handlers.get(IPC.SETTINGS_SAVE_GENERAL)!(h.from(win), {desktopControlGrant: {mode:"foreground"}})).rejects.toThrow("DESKTOP_CONTROL_FORBIDDEN");
+  }
+  for (const event of [h.from(h.chat), {...h.from(h.settings), senderFrame:{url:"http://localhost:5173/settings/"}}]) {
+    expect(() => h.handlers.get(IPC.DESKTOP_CONTROL_SELECT_MODE)!(event,"foreground")).toThrow("DESKTOP_CONTROL_FORBIDDEN");
+  }
+});
+
+it("the settings IPC selects a mode without asking or granting; explicit revoke preserves selection", async()=>{
+  const h=await setup(); const event=h.from(h.settings);
+  expect(h.handlers.has("desktop-control:grant")).toBe(false);
+  const choose=h.handlers.get(IPC.DESKTOP_CONTROL_SELECT_MODE)!;
+  expect(choose(event,"background")).toMatchObject({mode:"background",grantStatus:"pending"});
+  expect(h.general.loadGeneralSettings().desktopControlGrant).toMatchObject({mode:"readonly",selectedMode:"background"});
+  expect(()=>choose(event,"invalid")).toThrow("INVALID_DESKTOP_MODE");
+  const granted=h.desktopControl.grant("background",h.desktopControl.getGrant());
+  expect(choose(event,"background")).toMatchObject({grantStatus:"active",expiresAt:granted.expiresAt});
+  expect(h.handlers.get(IPC.DESKTOP_CONTROL_REVOKE)!(event)).toMatchObject({mode:"background",grantStatus:"pending"});
+  expect(choose(event,"readonly")).toMatchObject({mode:"readonly",grantStatus:"readonly"});
+  h.desktopControl.dispose();
+});
+
+it("reports runtime desktop capabilities, rejects unavailable modes, and still lets an active grant be revoked", async () => {
+  let modes: ("foreground" | "background")[] = ["foreground"];
+  const h = await setup(() => modes);
+  const event = h.from(h.settings);
+  const get = h.handlers.get(IPC.DESKTOP_CONTROL_GET)!;
+  const choose = h.handlers.get(IPC.DESKTOP_CONTROL_SELECT_MODE)!;
+  try {
+    expect(get(event)).toMatchObject({ availableModes: ["foreground"] });
+    expect(() => choose(event, "background")).toThrow("DESKTOP_CONTROL_MODE_UNAVAILABLE");
+    expect(get(event)).toMatchObject({ mode: "readonly" });
+    choose(event, "foreground");
+    h.desktopControl.grant("foreground", h.desktopControl.getGrant());
+    modes = [];
+    expect(get(event)).toMatchObject({ availableModes: [], grantStatus: "active" });
+    expect(() => choose(event, "foreground")).toThrow("DESKTOP_CONTROL_MODE_UNAVAILABLE");
+    expect(h.handlers.get(IPC.DESKTOP_CONTROL_REVOKE)!(event)).toMatchObject({ availableModes: [], grantStatus: "pending" });
+  } finally { h.desktopControl.dispose(); }
 });

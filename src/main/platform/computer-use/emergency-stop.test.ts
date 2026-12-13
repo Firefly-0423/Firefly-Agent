@@ -306,6 +306,98 @@ describe("ComputerUseEmergencyStopController", () => {
     vi.useRealTimers();
   });
 
+  it("retains the original worker when checking delayed release, and names it on timeout", async () => {
+    vi.useFakeTimers();
+    const driver = makeFakeDriver();
+    driver.emergencyStop = vi.fn(async () => { throw Error("desktop_release_unconfirmed"); });
+    const banner = { isAlive: () => true, setStoppedConfirmed: vi.fn(), setStopManualRequired: vi.fn() };
+    const onRecovered = vi.fn();
+    const getDriver = vi.fn().mockReturnValueOnce(driver).mockReturnValue(null);
+    const controller = new ComputerUseEmergencyStopController({
+      gate: new ComputerUseLeaseGate({ enabled: true, inputEnabled: true }),
+      getDriver, shortcut: { register: () => true, unregister: vi.fn() }, banner,
+      recoveryTimeoutMs: 500, recoveryPollIntervalMs: 250, now: () => Date.now(), onRecovered,
+    });
+    try {
+      expect((await controller.trigger("banner")).report).toMatchObject({
+        processExited: false, processTreeReaped: false, remainingProcessName: "firefly-desktop-input.exe",
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(onRecovered).not.toHaveBeenCalled();
+      expect(banner.setStopManualRequired).toHaveBeenCalledWith("firefly-desktop-input.exe");
+      expect(driver.emergencyStop).toHaveBeenCalledTimes(3);
+    } finally { await controller.dispose(); vi.useRealTimers(); }
+  });
+
+  it("does not probe a superseded desktop target or alter the new run's banner", async () => {
+    vi.useFakeTimers();
+    let current = true;
+    const driver = { ...makeFakeDriver(), isCurrent: () => current };
+    driver.emergencyStop = vi.fn().mockRejectedValueOnce(Error("desktop_release_unconfirmed"))
+      .mockResolvedValue({ generation: 1, processExited: true, processTreeReaped: true });
+    const banner = { isAlive: () => true, setStoppedConfirmed: vi.fn(), setStopManualRequired: vi.fn() };
+    const controller = new ComputerUseEmergencyStopController({
+      gate: new ComputerUseLeaseGate({ enabled: true, inputEnabled: true }),
+      getDriver: () => driver, shortcut: { register: () => true, unregister: vi.fn() }, banner,
+    });
+    try {
+      await controller.trigger("banner");
+      current = false;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(driver.emergencyStop).toHaveBeenCalledOnce();
+      expect(banner.setStoppedConfirmed).toHaveBeenCalledOnce();
+      expect(banner.setStopManualRequired).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([true, false])("ignores superseded in-flight recovery proof (reaped=%s)", async reaped => {
+    vi.useFakeTimers();
+    let current = true;
+    let finish!: (report: StopReport) => void;
+    const driver = { ...makeFakeDriver(), isCurrent: () => current };
+    driver.emergencyStop = vi.fn().mockRejectedValueOnce(Error("desktop_release_unconfirmed"))
+      .mockImplementationOnce(() => new Promise<StopReport>(resolve => { finish = resolve; }));
+    const banner = { isAlive: () => true, setStoppedConfirmed: vi.fn(), setStopManualRequired: vi.fn() };
+    const onRecovered = vi.fn();
+    const controller = new ComputerUseEmergencyStopController({
+      gate: new ComputerUseLeaseGate({ enabled: true, inputEnabled: true }),
+      getDriver: () => driver, shortcut: { register: () => true, unregister: vi.fn() }, banner,
+      recoveryTimeoutMs: 250, recoveryPollIntervalMs: 250, now: () => Date.now(), onRecovered,
+    });
+    try {
+      await controller.trigger("banner");
+      await vi.advanceTimersByTimeAsync(250);
+      current = false;
+      finish({ generation: 1, processExited: reaped, processTreeReaped: reaped });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(driver.emergencyStop).toHaveBeenCalledTimes(2);
+      expect(banner.setStoppedConfirmed).toHaveBeenCalledOnce();
+      expect(banner.setStopManualRequired).not.toHaveBeenCalled();
+      expect(onRecovered).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("drops late stop reports without swallowing the next run's emergency shortcut", async () => {
+    let current = true;
+    const oldDriver = { ...makeFakeDriver(), isCurrent: () => current };
+    const nextDriver = makeFakeDriver();
+    let finish!: (report: StopReport) => void;
+    oldDriver.emergencyStop = vi.fn(() => new Promise<StopReport>(resolve => { finish = resolve; }));
+    const banner = { isAlive: () => true, setStoppedConfirmed: vi.fn() };
+    const controller = new ComputerUseEmergencyStopController({
+      gate: new ComputerUseLeaseGate({ enabled: true, inputEnabled: true }),
+      getDriver: () => current ? oldDriver : nextDriver,
+      shortcut: { register: () => true, unregister: vi.fn() }, banner,
+    });
+    const old = controller.trigger("banner");
+    current = false;
+    const next = controller.trigger("shortcut");
+    finish({ generation: 1, processExited: true, processTreeReaped: true });
+    await Promise.all([old, next]);
+    expect(nextDriver.emergencyStop).toHaveBeenCalledOnce();
+    expect(banner.setStoppedConfirmed).toHaveBeenCalledOnce();
+  });
+
   it("shows manual-stop hint naming the still-running process after recovery timeout", async () => {
     vi.useFakeTimers();
     const { createComputerUseBannerController } = await import("./stop-banner");
