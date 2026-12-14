@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import type { ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -15,7 +16,8 @@ class Child extends EventEmitter {
   pid = 12345;
   stdin = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() });
   stdout = new EventEmitter();
-  stderr = new EventEmitter();
+  readonly rawStderr = new PassThrough();
+  stderr = this.rawStderr;
   kill = vi.fn();
 }
 let manager: Manager;
@@ -28,7 +30,12 @@ function start(extra: Partial<Parameters<Manager["startShellJob"]>[0]> = {}) {
     spec: { command: "fixture.exe", args: ["arg"], env: { FIXTURE: "yes" }, cwd: dir, windowsVerbatimArguments: false, ranViaSandbox: false },
     logDir: dir, ...extra });
   completions.push(job.completion);
-  return { ...job, child: children.at(-1)! };
+  const child = children.at(-1)!;
+  if (mocks.spawn.mock.lastCall?.[1]?.includes("-EncodedCommand")) {
+    // Ordinary lifecycle tests model the started native target.
+    child.rawStderr.write(Buffer.from("\x1eFIREFLY_WINDOWS_JOB_READY_V1\n"));
+  }
+  return { ...job, child };
 }
 beforeEach(async () => {
   vi.resetModules(); vi.clearAllMocks();
@@ -48,7 +55,7 @@ afterEach(async () => {
   manager?.disposeAllShellJobs();
   for (const child of children) child.emit("close", 0);
   await Promise.all(completions);
-  vi.useRealTimers(); vi.restoreAllMocks();
+  vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs();
   // Only the unique directory created by this test is removed.
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -207,6 +214,38 @@ describe("shell job lifecycle", () => {
   });
 });
 
+describe("Windows shell-job handoff", () => {
+  it("recognizes a split initial READY, but forwards identical target bytes after commitment", async () => {
+    const { spawnWindowsShellJob } = await import("./windows-shell-job");
+    const child = spawnWindowsShellJob({ command: "fixture.exe", args: [], cwd: dir, env: {},
+      windowsVerbatimArguments: false, ranViaSandbox: false }, path.join(dir, "unused-error.txt"));
+    const raw = children.at(-1)!.rawStderr;
+    const output: Buffer[] = [];
+    child.stderr!.on("data", (chunk: Buffer) => output.push(chunk));
+    const marker = Buffer.from("\x1eFIREFLY_WINDOWS_JOB_READY_V1\n");
+    raw.write(marker.subarray(0, 4));
+    expect(child.stdin!.write).toHaveBeenCalledTimes(1);
+    raw.write(Buffer.concat([marker.subarray(4), marker, Buffer.from([0, 255])]));
+    expect(child.stdin!.write).toHaveBeenCalledTimes(2);
+    expect(child.stdin!.write).toHaveBeenLastCalledWith("FIREFLY_WINDOWS_JOB_START_V1\n");
+    expect(Buffer.concat(output)).toEqual(Buffer.concat([marker, Buffer.from([0, 255])]));
+    raw.end();
+  });
+
+  it("keeps the supervisor environment minimal and forwards only approved build discovery variables to its target", async () => {
+    const { spawnWindowsShellJob } = await import("./windows-shell-job");
+    const child = spawnWindowsShellJob({ command: "fixture.exe", args: [], cwd: dir,
+      env: { SystemRoot: "C:\\Windows", PATH: "C:\\fixture\\bin", Path: "unused-duplicate", JAVA_HOME: "C:\\fixture\\jdk", FIREFLY_TEST_CREDENTIAL: "public-fixture-only" },
+      windowsVerbatimArguments: false, ranViaSandbox: false }, path.join(dir, "unused-error.txt"));
+    expect(mocks.spawn.mock.lastCall?.[2].env).toEqual({ SystemRoot: "C:\\Windows", PATH: "C:\\fixture\\bin" });
+    const [wire] = vi.mocked(child.stdin!.write).mock.calls[0];
+    const [version, ...fields] = String(wire).trim().split(".");
+    expect(version).toBe("FFJ1");
+    const env = Buffer.from(fields[4], "base64").toString("utf16le");
+    expect(env.split("\0").filter(Boolean).sort()).toEqual(["JAVA_HOME=C:\\fixture\\jdk", "PATH=C:\\fixture\\bin", "SystemRoot=C:\\Windows"].sort());
+  });
+});
+
 describe("killTree", () => {
   it("ignores missing children and missing PIDs", () => {
     manager.killTree(undefined); manager.killTree(null); manager.killTree({} as ChildProcess);
@@ -214,8 +253,10 @@ describe("killTree", () => {
   });
   it("kills a Windows process tree without invoking a shell", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("FIREFLY_TEST_CREDENTIAL", "public-fixture-only");
     manager.killTree(new Child() as unknown as ChildProcess);
-    expect(mocks.spawn).toHaveBeenCalledWith("taskkill", ["/pid", "12345", "/T", "/F"], { windowsHide: true, shell: false, stdio: "ignore" });
+    expect(mocks.spawn).toHaveBeenCalledWith("taskkill", ["/pid", "12345", "/T", "/F"], { windowsHide: true, shell: false, stdio: "ignore", env: expect.any(Object) });
+    expect(mocks.spawn.mock.lastCall?.[2].env).not.toHaveProperty("FIREFLY_TEST_CREDENTIAL");
   });
   it("uses the Unix process group and falls back to direct kill when it is absent", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");

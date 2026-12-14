@@ -6,9 +6,10 @@ import type { IpcScope } from "../../base/ipc/ipc-scope";
 import { isDev } from "../../base/identity/env";
 import type { McpServerConfig } from "./mcp-adapter";
 import type { McpFailureReason } from "./mcp-failure";
+import { hasMcpCredentialArgument, mcpStdioNeedsGrant } from "./mcp-credentials";
 import { addMcpServer, listMcpServerConfigs, listMcpServers, removeMcpServer, setMcpServerEnabled } from "./mcp-manager";
 
-const keys = new Set(["id", "name", "transport", "command", "args", "env", "cwd", "url"]);
+const keys = new Set(["id", "name", "transport", "command", "args", "env", "cwd", "url", "token"]);
 const failure = (code: string, reason?: McpFailureReason) => ({ ok: false as const, code, error: code, ...(reason ? { reason } : {}) });
 function record(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -18,16 +19,17 @@ function record(value: unknown): value is Record<string, unknown> {
 function text(value: unknown, limit: number, blank = false): value is string {
   return typeof value === "string" && value.length <= limit && !value.includes("\0") && (blank || value.trim().length > 0);
 }
-function parseConfig(input: unknown): McpServerConfig | undefined {
+function parseConfig(input: unknown): { config: McpServerConfig; token?: string } | undefined {
   if (!record(input) || Object.keys(input).some(key => !keys.has(key)) || !text(input.id, 128) || !text(input.name, 256)) return;
   if (input.transport !== "stdio" && input.transport !== "sse" && input.transport !== "http") return;
   const config: McpServerConfig = { id: input.id, name: input.name, transport: input.transport };
   if (input.transport === "stdio") {
-    if (!text(input.command, 8192) || input.url !== undefined) return;
+    if (!text(input.command, 8192) || input.url !== undefined || input.token !== undefined) return;
     config.command = input.command;
     if (input.args !== undefined) {
       if (!Array.isArray(input.args) || input.args.length > 256 || ![...input.args].every(value => text(value, 8192, true))) return;
       config.args = [...input.args];
+      if (hasMcpCredentialArgument(config.args)) return;
     }
     if (input.cwd !== undefined) {
       if (!text(input.cwd, 8192)) return;
@@ -43,15 +45,20 @@ function parseConfig(input: unknown): McpServerConfig | undefined {
     if (!text(input.url, 8192) || [input.command, input.args, input.env, input.cwd].some(value => value !== undefined)) return;
     const url = new URL(input.url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) return;
+    if (input.token !== undefined && (!text(input.token, 8192) || url.protocol !== "https:" || /[\u0000-\u0020\u007f]/.test(input.token))) return;
     config.url = input.url;
   }
-  return Buffer.byteLength(JSON.stringify(config), "utf8") <= 64 * 1024 ? config : undefined;
+  return Buffer.byteLength(JSON.stringify(input), "utf8") <= 64 * 1024 ? { config, ...(typeof input.token === "string" ? { token: input.token } : {}) } : undefined;
 }
 
+const stdioWarning = "本次启动会把该服务的凭证交给此进程。此进程或其启动的程序可能读取、保存或转发它们。授权仅限此次启动，重连和重启不会自动授予。";
 function describeConfig(config: McpServerConfig): string {
   return config.transport === "stdio"
     ? `程序：${JSON.stringify(config.command)}\n参数：${JSON.stringify(config.args ?? [])}\n工作目录：${JSON.stringify(config.cwd ?? "默认")}\n环境变量名称：${JSON.stringify(Object.keys(config.env ?? {}))}`
-    : `地址：${new URL(config.url!).origin}${new URL(config.url!).pathname}`;
+    : config.quarantined || !config.url ? "旧地址需重新配置。" : (() => {
+      try { const target = new URL(config.url); return `地址：${target.origin}${target.pathname}`; }
+      catch { return "旧地址需重新配置。"; }
+    })();
 }
 
 export function registerMcpManagementIpc(deps: {
@@ -105,13 +112,15 @@ export function registerMcpManagementIpc(deps: {
   }
   deps.ipc.handle(IPC.MCP_ADD_SERVER, (event: IpcMainInvokeEvent, input: unknown) => {
     if (!safeOwner(event)) return failure("MCP_FORBIDDEN");
-    let config: McpServerConfig | undefined;
-    try { config = parseConfig(input); } catch { return failure("MCP_INVALID_REQUEST"); }
-    if (!config) return failure("MCP_INVALID_REQUEST");
-    if (config.id === "playwright-mcp") return failure("MCP_BUILTIN_MANAGED");
-    const approved = config;
-    const detail = describeConfig(approved);
-    return mutate(event, `添加并连接 MCP：${JSON.stringify(approved.name)}`, detail, () => addMcpServer(approved));
+    let request: ReturnType<typeof parseConfig>;
+    try { request = parseConfig(input); } catch { return failure("MCP_INVALID_REQUEST"); }
+    if (!request) return failure("MCP_INVALID_REQUEST");
+    const { config: approved, token } = request;
+    if (approved.id === "playwright-mcp") return failure("MCP_BUILTIN_MANAGED");
+    const needsStdio = mcpStdioNeedsGrant(approved);
+    const detail = describeConfig(approved) + (needsStdio ? "\n\n" + stdioWarning : token ? "\n\n凭证仅由主进程发送至此 HTTPS 服务。" : "");
+    return mutate(event, `添加并连接 MCP：${JSON.stringify(approved.name)}`, detail, () => (token || needsStdio)
+      ? addMcpServer(approved, { token, allowStdioOnce: needsStdio }) : addMcpServer(approved));
   });
   deps.ipc.handle(IPC.MCP_REMOVE_SERVER, (event: IpcMainInvokeEvent, input: unknown) => {
     if (!safeOwner(event)) return failure("MCP_FORBIDDEN");
@@ -127,8 +136,13 @@ export function registerMcpManagementIpc(deps: {
     let stored: McpServerConfig | undefined;
     try { stored = listMcpServerConfigs().find(config => config.id === id); } catch { return failure("MCP_OPERATION_FAILED"); }
     if (!stored) return failure("MCP_NOT_FOUND");
+    if (stored.quarantined && enabled) return failure("MCP_ENDPOINT_RECONFIGURE_REQUIRED");
     // Starting a program asks for confirmation again, showing exactly what will run; stopping one does not.
-    return mutate(event, `${enabled ? "启用并连接" : "停用"} MCP：${JSON.stringify(stored.name)}`, describeConfig(stored), () => setMcpServerEnabled(id, enabled), { confirm: enabled });
+    const needsStdio = enabled && mcpStdioNeedsGrant(stored);
+    const approvedSnapshot = JSON.stringify(stored);
+    return mutate(event, `${enabled ? "启用并连接" : "停用"} MCP：${JSON.stringify(stored.name)}`,
+      describeConfig(stored) + (needsStdio ? "\n\n" + stdioWarning : ""),
+      () => enabled ? setMcpServerEnabled(id, true, needsStdio, approvedSnapshot) : setMcpServerEnabled(id, false), { confirm: enabled });
   });
   deps.ipc.handle(IPC.MCP_LIST_SERVERS, (event: IpcMainInvokeEvent) => {
     if (!safeOwner(event)) throw new Error("MCP_FORBIDDEN");

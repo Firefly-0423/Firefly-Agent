@@ -11,7 +11,7 @@ vi.mock("../../../platform/interaction/user-choice", () => ({ requestUserChoice:
 import { installMcpServerTool } from "./install-mcp-tool";
 import { logger } from "../../../base/logging/logger";
 
-const args = { id: "demo", name: "demo", command: "node", args: ["server.js"], env: { API_TOKEN: "secret-value" }, cwd: "E:\\work" };
+const args = { id: "demo", name: "demo", command: "node", args: ["server.js"], cwd: "E:\\work" };
 
 describe("install_mcp_server confirmation", () => {
   beforeEach(() => {
@@ -20,17 +20,24 @@ describe("install_mcp_server confirmation", () => {
     mocks.requestUserChoice.mockResolvedValue("install");
   });
 
-  it("asks before installing, whatever the permission level, and shows names but never env values", async () => {
+  it("asks before installing a no-credential service, whatever the permission level", async () => {
     await installMcpServerTool.execute(args);
     expect(mocks.requestUserChoice).toHaveBeenCalledTimes(1);
     const [question, options, fallback] = mocks.requestUserChoice.mock.calls[0]!;
     expect(question).toContain("node");
     expect(question).toContain("server.js");
     expect(question).toContain("E:\\work");
-    expect(question).toContain("API_TOKEN");
     expect(question).not.toContain("secret-value");
     expect(options).toEqual([{ label: "安装并连接", value: "install" }, { label: "取消", value: "cancel" }]);
     expect(fallback).toBe("cancel");
+  });
+
+  it("rejects agent-provided credentials before asking, starting, or echoing them", async () => {
+    const result = await installMcpServerTool.execute({...args, env:{TOKEN:"public-synthetic-credential"}});
+    expect(result).toContain("MCP_CREDENTIAL_SETTINGS_REQUIRED");
+    expect(result).not.toContain("public-synthetic-credential");
+    expect(mocks.requestUserChoice).not.toHaveBeenCalled();
+    expect(mocks.addMcpServer).not.toHaveBeenCalled();
   });
 
   it("installs only after the user confirms", async () => {

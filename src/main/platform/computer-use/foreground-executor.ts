@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import path from "node:path";
@@ -204,7 +205,7 @@ class InputWorker implements InputPort {
     signal.throwIfAborted();
     this.running=new Promise<Buffer>((resolve,reject)=>{
       if(request.op==="act_display")this.releaseUnconfirmed=true;
-      const worker=spawn(this.binary,[],{stdio:["pipe","pipe","ignore"],shell:false,windowsHide:true});
+      const worker=spawn(this.binary,[],{stdio:["pipe","pipe","ignore"],shell:false,windowsHide:true,env:buildMinimalHelperEnv()});
       const chunks:Buffer[]=[];
       const cap=request.op==="capture_display" ? 64*1024*1024+4096 : 1024*1024;
       let size=0,failed=false;

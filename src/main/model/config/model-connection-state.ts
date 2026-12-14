@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getCustomEndpointMode } from "../../../shared/custom-endpoint-state";
 import { normalizeReasoningPreference } from "../../../shared/reasoning";
 import type { ModelConnectionSnapshot, ModelProfileConnection } from "../../../shared/model-connection-types";
 import { getCapabilityOrOpenAI } from "../providers/capabilities";
@@ -9,8 +10,11 @@ import type { SavedModelProfile } from "./model-catalog";
 export function normalizeConnectionConfig(input: unknown): VendorConfig {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
   const raw = input as Record<string, unknown>;
-  const strings = ["provider", "baseUrl", "model", "apiKey"] as const;
-  if (strings.some((key) => typeof raw[key] !== "string" || !(raw[key] as string).trim())) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
+  const strings = ["provider", "baseUrl", "model"] as const;
+  if (strings.some((key) => typeof raw[key] !== "string" || !(raw[key] as string).trim())
+    || typeof raw.apiKey !== "string" || (!raw.apiKey.trim() && getCustomEndpointMode((raw.provider as string).trim()) !== "local")) {
+    throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
+  }
   if (raw.explicitTransport !== undefined && !["openai", "anthropic", "responses"].includes(raw.explicitTransport as string)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
   const reasoning = normalizeReasoningPreference(raw.reasoning);
   if (raw.reasoning !== undefined) {

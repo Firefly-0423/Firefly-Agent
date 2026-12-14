@@ -6,7 +6,6 @@ import { setGetCurrentAppIconPath } from "../../platform/windows/window-state";
 import { normalizeChatDisplay } from "../../../shared/chat-appearance";
 import { updateLocaleContext } from "../../base/identity/locale-context";
 import { validateSearchApiKey } from "../../platform/settings/search-backend-filter";
-import { addMcpServer, listMcpServers, removeMcpServer } from "../../agent/mcp/mcp-manager";
 import { getAppIconPath } from "../../platform/windows/app-icon";
 import { loadTrayIcon } from "../../platform/windows/tray-icon";
 import { syncBuiltInToolToggles } from "../../agent/tools/tool-registration";
@@ -25,8 +24,6 @@ export interface GeneralSettingsLifecycleDependencies {
 }
 
 type Deps = GeneralSettingsLifecycleDependencies;
-
-const MINIMAX_MCP_ID = "minimax-web-search";
 
 /** 对象类设置用 JSON 形态比较是否变化。 */
 const jsonChanged = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
@@ -65,77 +62,11 @@ export function applyUiIcon(iconSetting: UiIcon, deps: Deps): void {
   deps.windowManager?.setIconForAllWindows(image);
 }
 
-/** 生成 MiniMax 搜索 MCP 的注册参数，密钥在此统一去除首尾空白。 */
-function minimaxRegistration(rawKey: string) {
-  const env = { MINIMAX_API_KEY: rawKey.trim(), MINIMAX_API_HOST: "https://api.minimaxi.com" };
-  return { id: MINIMAX_MCP_ID, name: "MiniMax搜索", transport: "stdio" as const, command: "uvx", args: ["minimax-coding-plan-mcp", "-y"], env };
-}
-
-/** 依据“选用 MiniMax”和“已注册”两个开关，同步 MCP 服务，并返回一段描述结果的字符串。 */
+/** Compatibility result for Settings; both built-in tools now read the protected key on demand. */
 export async function syncVolcanoSearchMcp(settings: GeneralSettings): Promise<{ mcpSyncResult: string }> {
-  const selected = settings.searchEngine === "minimax";
-  const installed = listMcpServers().some((server) => server.id === MINIMAX_MCP_ID);
-
-  if (selected) {
-    const verdict = validateSearchApiKey(settings.searchMinimaxKey, "MiniMax API Key");
-    const { length, trimmed, hasNonAscii, hasControlChars } = verdict.diagnostics;
-    logger.info(LogTag.Firefly, `MiniMax Key 校验: length=${length} trimmed=${trimmed} nonAscii=${hasNonAscii} controlChars=${hasControlChars}`);
-    if (!verdict.valid) {
-      console.error(`[Firefly] MiniMax Key 校验失败: ${verdict.error}`);
-      if (installed) {
-        try { await removeMcpServer(MINIMAX_MCP_ID); } catch (err) { console.error("[Firefly] MiniMax 搜索 MCP 移除异常:", err); }
-      }
-      return { mcpSyncResult: `key_invalid: ${verdict.error}` };
-    }
-  }
-
-  // 情形一：选用且未注册 -> 注册
-  if (selected && !installed) {
-    logger.info(LogTag.Firefly, "注册 MiniMax 搜索 MCP Server...");
-    try {
-      const reply = await addMcpServer(minimaxRegistration(settings.searchMinimaxKey));
-      if (!reply.ok) {
-        console.error("[Firefly] MiniMax 搜索 MCP 注册失败:", reply.error);
-        return { mcpSyncResult: `register_failed: ${reply.error}` };
-      }
-      logger.info(LogTag.Firefly, "MiniMax 搜索 MCP 注册成功，工具:", reply.toolIds?.join(", "));
-      return { mcpSyncResult: `registered: ${reply.toolIds?.join(", ") ?? "none"}` };
-    } catch (err) {
-      console.error("[Firefly] MiniMax 搜索 MCP 注册异常:", err);
-      return { mcpSyncResult: `register_exception: ${err}` };
-    }
-  }
-
-  // 情形二：未选用但已注册 -> 移除
-  if (!selected && installed) {
-    logger.info(LogTag.Firefly, "移除 MiniMax 搜索 MCP Server...");
-    try {
-      await removeMcpServer(MINIMAX_MCP_ID);
-      return { mcpSyncResult: "removed" };
-    } catch (err) {
-      console.error("[Firefly] MiniMax 搜索 MCP 移除异常:", err);
-      return { mcpSyncResult: `remove_exception: ${err}` };
-    }
-  }
-
-  // 情形三：选用且已注册 -> 以新密钥重注册
-  if (selected && installed) {
-    logger.info(LogTag.Firefly, "MiniMax 搜索 key 变化，重新注册 MCP Server...");
-    try {
-      await removeMcpServer(MINIMAX_MCP_ID);
-      const outcome = await addMcpServer(minimaxRegistration(settings.searchMinimaxKey));
-      if (!outcome.ok) {
-        console.error("[Firefly] MiniMax 搜索 MCP 重新注册失败:", outcome.error);
-        return { mcpSyncResult: `reregister_failed: ${outcome.error}` };
-      }
-      return { mcpSyncResult: "reregistered" };
-    } catch (err) {
-      console.error("[Firefly] MiniMax 搜索 MCP 重新注册异常:", err);
-      return { mcpSyncResult: `reregister_exception: ${err}` };
-    }
-  }
-
-  return { mcpSyncResult: "no_change" };
+  if (settings.searchEngine !== "minimax") return { mcpSyncResult: "no_change" };
+  const result = validateSearchApiKey(settings.searchMinimaxKey, "MiniMax API Key");
+  return { mcpSyncResult: result.valid ? "host_ready" : `key_invalid: ${result.error}` };
 }
 
 /** 把当前公开的模型配置推送给辅助窗口。 */

@@ -192,7 +192,7 @@ describe("adding servers", () => {
 
   it("connects, persists and reports the discovered tool ids", async () => {
     const f = await fixture([]);
-    const config = server("new", { args: ["--serve"], env: { MODE: "test" } });
+    const config = server("new", { args: ["--serve"] });
     adapter.connect.mockResolvedValue(["new-tool-1", "new-tool-2"]);
 
     await expect(f.manager.addMcpServer(config)).resolves.toEqual({

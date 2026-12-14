@@ -42,7 +42,8 @@ describe("verification permissions and executable resolution", () => {
   it("executes after approval and preserves executable, arguments and cwd", async () => {
     const pending = runner.runStep(step({ trust: "custom" }), { ...options, onApprovalRequest: async () => true });
     await Promise.resolve();
-    expect(spawn).toHaveBeenCalledWith("fixture-cli", ["--check"], expect.objectContaining({ cwd: process.cwd(), shell: false, stdio: ["ignore", "pipe", "pipe"], env: expect.objectContaining({ ELECTRON_RUN_AS_NODE: "1" }) }));
+    expect(spawn).toHaveBeenCalledWith("fixture-cli", ["--check"], expect.objectContaining({ cwd: process.cwd(), shell: false, stdio: ["ignore", "pipe", "pipe"], env: expect.any(Object) }));
+    expect(vi.mocked(spawn).mock.calls[0][2]?.env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
     child.emit("close", 0);
     expect(await pending).toMatchObject({ passed: true, skipped: false, exitCode: 0 });
   });
@@ -55,6 +56,7 @@ describe("verification permissions and executable resolution", () => {
     expect(resolved.args.slice(1)).toEqual(cli === "vitest" ? ["run"] : []);
     const pending = runner.runStep(step({ executable }), options);
     expect(vi.mocked(spawn).mock.calls[0].slice(0, 2)).toEqual([process.execPath, [...resolved.args, "--check"]]);
+    expect(vi.mocked(spawn).mock.calls[0][2]?.env).toMatchObject({ ELECTRON_RUN_AS_NODE: "1" });
     child.emit("close", 0); await pending;
   });
 

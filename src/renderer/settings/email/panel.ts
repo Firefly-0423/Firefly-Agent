@@ -3,6 +3,7 @@ import {
   emailSmtpSecureInput, emailSmtpUserInput, emailSmtpPassInput, emailFromNameInput,
 } from "./dom";
 import { pluginsState } from "../plugins/state";
+import { bindCredentialClear, bindCredentialReplacement, showCredentialState } from "../shared/credential-field";
 
 export function syncEmailConfigVisibility(): void {
   if (!emailConfig) return;
@@ -27,8 +28,8 @@ export async function loadEmailConfig(): Promise<void> {
       if (emailSmtpHostInput) emailSmtpHostInput.value = String(stored.emailSmtpHost ?? "");
       if (emailSmtpPortInput) emailSmtpPortInput.value = String(stored.emailSmtpPort ?? 465);
       if (emailSmtpSecureInput) emailSmtpSecureInput.checked = Boolean(stored.emailSmtpSecure);
-      if (emailSmtpUserInput) emailSmtpUserInput.value = String(stored.emailSmtpUser ?? "");
-      if (emailSmtpPassInput) emailSmtpPassInput.value = String(stored.emailSmtpPass ?? "");
+      if (emailSmtpUserInput) showCredentialState(emailSmtpUserInput, Boolean(stored.emailSmtpUser));
+      if (emailSmtpPassInput) showCredentialState(emailSmtpPassInput, Boolean(stored.emailSmtpPass));
       if (emailFromNameInput) emailFromNameInput.value = String(stored.emailFromName ?? "");
     }
     syncEmailConfigVisibility();
@@ -55,7 +56,11 @@ bindMailInput(emailSmtpPortInput, "emailSmtpPortTimer", "emailSmtpPort", element
 emailSmtpSecureInput?.addEventListener("change", function () {
   void saveEmailField("emailSmtpSecure", this.checked);
 });
-bindMailInput(emailSmtpUserInput, "emailSmtpUserTimer", "emailSmtpUser", element => element.value.trim());
-bindMailInput(emailSmtpPassInput, "emailSmtpPassTimer", "emailSmtpPass", element => element.value.trim());
+for (const [input, field] of [[emailSmtpUserInput, "emailSmtpUser"], [emailSmtpPassInput, "emailSmtpPass"]] as const) {
+  if (!input) continue;
+  const save = (value: string) => window.settings!.saveGeneral({ [field]: value });
+  bindCredentialClear(input, save);
+  bindCredentialReplacement(input, save);
+}
 bindMailInput(emailFromNameInput, "emailFromNameTimer", "emailFromName", element => element.value.trim());
 void loadEmailConfig();

@@ -220,7 +220,12 @@ export function ChatPage() {
 
   const [workspaceNames, setWorkspaceNames] = useState<Partial<Record<ConversationMode, string>>>({});
   /** 点了“临时聊天”但还没发第一条消息：会话在发送时才创建，届时带上 temporary。 */
-  const [pendingTemporary, setPendingTemporary] = useState(false);
+  const [pendingTemporary, publishPendingTemporary] = useState(false);
+  const pendingTemporaryRef = useRef(false);
+  const setPendingTemporary = useCallback((value: boolean) => {
+    pendingTemporaryRef.current = value;
+    publishPendingTemporary(value);
+  }, []);
   const [pendingWorkspaceByMode, setPendingWorkspaceByMode] = useState<
     Partial<Record<ConversationMode, { path: string; displayName?: string }>>
   >({});
@@ -862,6 +867,8 @@ export function ChatPage() {
       list: mode => store.list({ mode }),
       generation: () => sessionSelectionGeneration.current,
       active: mode => activeSessionIdsRef.current[mode],
+      isTemporary: async id => (await store.get(id))?.temporary === true,
+      hasPendingTemporary: () => pendingTemporaryRef.current,
       apply: (mode, listed) => {
         setSessionListErrors(current => current[mode] ? { ...current, [mode]: false } : current);
         setSessionsByMode(current => {
@@ -963,12 +970,12 @@ export function ChatPage() {
   });
 
   async function ensureSession(targetMode: ConversationMode): Promise<string> {
+    const temporary = targetMode === "chat" && pendingTemporaryRef.current;
     const existing = activeSessionIdsRef.current[targetMode];
-    if (existing) return existing;
+    if (existing && !temporary) return existing;
     const store = chatStore();
     if (!store) throw new Error(t("chatPage.errorChatStoreUnavailable"));
     const hasPendingWorkspace = !!pendingWorkspaceByMode[targetMode];
-    const temporary = targetMode === "chat" && pendingTemporary;
     let session: ChatSession;
     try {
       session = await store.create({
@@ -982,16 +989,13 @@ export function ChatPage() {
       });
     } catch (error) {
       // 受控记忆模式不托管临时会话：不要悄悄退化成会落盘的普通聊天。
-      if (temporary) {
-        setPendingTemporary(false);
-        throw new Error(t("chatPage.temporaryUnavailable"));
-      }
+      if (temporary) throw new Error(t("chatPage.temporaryUnavailable"));
       throw error;
     }
-    if (temporary) setPendingTemporary(false);
     await applyPendingModelProfile(store, session.id, targetMode);
     await refreshSessions(targetMode, false);
-    await selectSession(session.id, targetMode);
+    const selected = await selectSession(session.id, targetMode);
+    if (temporary && selected === "selected") setPendingTemporary(false);
     return session.id;
   }
 
@@ -1043,17 +1047,18 @@ export function ChatPage() {
     }
   }
 
-  async function createNewTask(workspace?: { path: string; displayName?: string }) {
+  async function createNewTask(workspace?: { path: string; displayName?: string }, temporary = false) {
     const targetMode = mode;
     const store = chatStore();
     if (!store) return;
 
-    setPendingTemporary(false);
+    if (temporary) sessionSelectionGeneration.current++;
+    setPendingTemporary(temporary);
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
     // 否则沿用之前通过 chooseWorkspace 选好的待绑定目录。
     const activeId = activeSessionIdsRef.current[targetMode];
-    const activeSession = activeId ? await store.get(activeId) : null;
+    const activeSession = activeId && !temporary ? await store.get(activeId) : null;
     const inheritedWorkspace = inheritedTaskWorkspace(workspace, activeSession?.workspaceBinding, pendingWorkspaceByMode[targetMode]);
 
     setActiveSessionIds((current) => {
@@ -1113,8 +1118,7 @@ export function ChatPage() {
   /** 回到欢迎页，下一条消息开出一个不落盘、不进记忆的临时会话（仅 Chat 模式）。 */
   async function startTemporaryChat() {
     if (mode !== "chat") return;
-    await createNewTask();
-    setPendingTemporary(true);
+    await createNewTask(undefined, true);
   }
 
   const sessionMutations = sessionActions(chatStore, (target, select) => refreshSessionsRef.current(target, select));
@@ -1688,7 +1692,7 @@ export function ChatPage() {
           setDrafts((current) => ({ ...current, [scopeKey]: text }));
           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".ff-workspace-composer textarea")?.focus());
         }} />}
-        {mode === "chat" && (pendingTemporary || activeSession?.temporary === true) && (
+        {mode === "chat" && (pendingTemporary || (activeSession?.id === activeSessionId && activeSession?.temporary === true)) && (
           <p className="ff-temporary-chat-banner" role="status">
             <MessageSquareDashed size={14} strokeWidth={1.8} aria-hidden="true" />
             {t("chatPage.temporaryBanner")}
@@ -1797,7 +1801,7 @@ export function ChatPage() {
         {cardsPresence.mounted && (
           <aside className={`ff-chat-cards${cardsPresence.leaving ? " is-leaving" : ""}`} aria-label={t("sessionOverview.title")} inert={cardsPresence.leaving || undefined}>
             <SessionOverviewPanel usage={latestContextUsage} outputs={workspaceOutputs} onOpenChange={openResultDiff} onOpenTask={openTaskInRun}
-              environment={{ mode, workspaceName: activeSession?.workspaceBinding?.displayName, temporary: activeSession?.temporary }}
+              environment={{ mode, workspaceName: activeSession?.workspaceBinding?.displayName, temporary: pendingTemporary || (activeSession?.id === activeSessionId && activeSession?.temporary === true) }}
               onOpenEnvironment={activeSession?.workspaceBinding ? openFilesTab : mode !== "chat" ? () => void chooseWorkspace() : undefined}
               onOpenConnectors={() => sidebarApi()?.openSettings("mcp")}
               onOpenOutputFile={openOutputFile} workspaceRoot={activeSession?.workspaceBinding?.workspaceRoot}

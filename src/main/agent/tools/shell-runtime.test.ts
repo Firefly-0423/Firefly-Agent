@@ -21,6 +21,7 @@ beforeEach(() => {
   mocks.spawn.mockReset();
   mocks.existsSync.mockReset();
   vi.stubEnv("PATH", [path.dirname(firstPath), path.dirname(secondPath)].join(path.delimiter));
+  vi.stubEnv("FIREFLY_TEST_CREDENTIAL", "fixture-only");
   vi.stubEnv("ProgramFiles", "");
   vi.stubEnv("ProgramFiles(x86)", "");
   vi.stubEnv("LOCALAPPDATA", "");
@@ -40,8 +41,9 @@ describe("Bash executable probing", () => {
     let settled = false;
     const pending = resolveShellExecutable("bash").then(result => { settled = true; return result; });
     expect(mocks.spawn).toHaveBeenCalledWith(firstPath, ["--noprofile", "--norc", "-lc", "printf firefly-bash-probe"], {
-      shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+      shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: expect.objectContaining({ PATH: process.env.PATH }),
     });
+    expect(mocks.spawn.mock.calls[0][2].env).not.toHaveProperty("FIREFLY_TEST_CREDENTIAL");
     child.stdout.emit("data", Buffer.from("firefly-"));
     child.stdout.emit("data", Buffer.from("bash-probe"));
     child.emit("exit", 0);

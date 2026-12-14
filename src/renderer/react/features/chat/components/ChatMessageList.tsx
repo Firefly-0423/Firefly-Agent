@@ -241,14 +241,19 @@ class MarkdownRenderBoundary extends Component<{ content: string; children: Reac
   }
 }
 
-export function MarkdownContent({ content, streaming }: { content: string; streaming?: boolean }) {
+type MarkdownContentProps = { content: string; streaming?: boolean };
+export function MarkdownContent({ content, streaming, blockInlineImages = false }: MarkdownContentProps & { blockInlineImages?: boolean }) {
   reportChatPerfRender("markdownRenders");
   const normalized = useMemo(() => normalizeModelMarkdown(content), [content]);
   return <MarkdownRenderBoundary content={normalized}>
     <MessageStreamingContext.Provider value={Boolean(streaming)}>
-      <StreamdownMessageContent content={normalized} streaming={Boolean(streaming)} />
+      <StreamdownMessageContent content={normalized} streaming={Boolean(streaming)} blockInlineImages={blockInlineImages} />
     </MessageStreamingContext.Provider>
   </MarkdownRenderBoundary>;
+}
+
+function ChatMarkdownContent(props: MarkdownContentProps) {
+  return <MarkdownContent {...props} blockInlineImages />;
 }
 
 interface EnabledSticker { id: string; src: string; }
@@ -289,7 +294,7 @@ export function SegmentedReply({ content, streaming }: { content: string; stream
   const segments = useMemo(() => splitChatSegments(normalizeModelMarkdown(content)), [content]);
   return <div className="ff-chat-segments">
     {segments.map((segment, index) => <div className="ff-chat-segment" key={index}>
-      <MarkdownContent content={segment} streaming={streaming && index === segments.length - 1} />
+      <ChatMarkdownContent content={segment} streaming={streaming && index === segments.length - 1} />
     </div>)}
   </div>;
 }
@@ -314,7 +319,7 @@ function AssistantContent(props: {
     {props.channelSource && <ChannelSourceLabel source={props.channelSource} direction="outgoing" />}
     {props.content && (props.segmented
       ? <SegmentedReply content={props.content} streaming={props.streaming} />
-      : <MarkdownContent content={props.content} streaming={props.streaming} />)}
+      : <ChatMarkdownContent content={props.content} streaming={props.streaming} />)}
     <StickerImage src={props.stickerUrl} unavailable={props.stickerUnavailable}
       alt={t("messageList.assistantStickerAlt")} className="ff-message__sticker" />
   </div>;
@@ -365,7 +370,7 @@ function ReasoningContent(props: { content: string; loading: boolean; expanded: 
   return <Think rootClassName={`ff-message-reasoning${props.loading ? " is-live" : ""}`}
     title={title} icon={icon} blink={props.loading} expanded={props.expanded}
     onExpand={props.onExpand} destroyOnHidden>
-    {props.content && <MarkdownContent content={props.content} streaming={props.loading} />}
+    {props.content && <ChatMarkdownContent content={props.content} streaming={props.loading} />}
   </Think>;
 }
 function useRunActivityNow(processing: boolean): number {
@@ -390,7 +395,7 @@ function FlatTimelineProcess({ message }: { message: ProcessMessageRecord }) {
   const { t } = useTranslation();
   return <div className="ff-run-activity__process">
     {message.interrupted && <div className="ff-run-activity__process-label">{t("messageList.interruptedCandidate")}</div>}
-    <MarkdownContent content={message.content} />
+    <ChatMarkdownContent content={message.content} />
   </div>;
 }
 
@@ -642,7 +647,7 @@ function UserContent({ content, stickerUrl, stickerUnavailable, attachments = []
   const { t } = useTranslation();
   return <div className="ff-message__user-body">
     {channelSource && <ChannelSourceLabel source={channelSource} direction="incoming" />}
-    <UserAttachments attachments={attachments} />{content && <MarkdownContent content={content} />}
+    <UserAttachments attachments={attachments} />{content && <ChatMarkdownContent content={content} />}
     <StickerImage src={stickerUrl} unavailable={stickerUnavailable}
       alt={t("messageList.userStickerAlt")} className="ff-message__sticker" />
   </div>;
@@ -743,7 +748,7 @@ function createRoles(
   const sAudit = {
     placement: "start" as const, variant: "borderless" as const,
     contentRender: (content: string, info: RoleInfo) => <details open>
-      <summary>{t(`messageList.sSettlement${info.extraInfo?.state ?? "unknown"}`)}</summary><MarkdownContent content={content} />
+      <summary>{t(`messageList.sSettlement${info.extraInfo?.state ?? "unknown"}`)}</summary><ChatMarkdownContent content={content} />
     </details>,
   };
   const activity = {

@@ -2,8 +2,8 @@
 // 从 settings.ts 拆分出来，依赖 ./dom 中的 plugins DOM 引用，以及 ./state 中的防抖计时器。
 // 这是一个带副作用的模块：加载时就会绑定事件并做一次初始读取。
 
+import { bindCredentialClear, bindCredentialReplacement, showCredentialState } from "../shared/credential-field";
 import { weatherEnabledCheckbox, weatherConfig, weatherSourceSelect, amapFields, amapKeyInput, travelEnabledCheckbox, travelConfig, travelAmapKeyInput, playwrightMcpCheckbox, musicEnabledCheckbox } from "./dom";
-import { pluginsState } from "./state";
 
 type GeneralConfig = NonNullable<Awaited<ReturnType<NonNullable<Window["settings"]>["getGeneral"]>>>;
 
@@ -48,7 +48,7 @@ export function loadWeatherConfig(): Promise<void> {
     if (cfg) {
       if (weatherEnabledCheckbox) weatherEnabledCheckbox.checked = Boolean(cfg.weatherEnabled);
       if (weatherSourceSelect) weatherSourceSelect.value = cfg.weatherSource === "amap" ? "amap" : "open-meteo";
-      if (amapKeyInput) amapKeyInput.value = String(cfg.amapKey ?? "");
+      if (amapKeyInput) showCredentialState(amapKeyInput, Boolean(cfg.amapKey));
     }
     syncWeatherConfigVisibility();
   }, (err) => console.warn("[plugins] 加载天气配置失败", err));
@@ -68,7 +68,7 @@ export function loadTravelConfig(): Promise<void> {
   return readGeneralConfig((cfg) => {
     if (cfg) {
       if (travelEnabledCheckbox) travelEnabledCheckbox.checked = Boolean(cfg.travelEnabled);
-      if (travelAmapKeyInput) travelAmapKeyInput.value = String(cfg.amapKey ?? "");
+      if (travelAmapKeyInput) showCredentialState(travelAmapKeyInput, Boolean(cfg.amapKey));
     }
     syncTravelConfigVisibility();
   }, (err) => console.warn("[plugins] 加载出行配置失败", err));
@@ -104,31 +104,10 @@ weatherSourceSelect?.addEventListener("change", function () {
   syncWeatherFieldsVisibility();
   void saveWeatherField("weatherSource", this.value);
 });
-amapKeyInput?.addEventListener("change", function () {
-  void saveWeatherField("amapKey", this.value.trim());
-});
-// 防抖保存：粘贴后 800ms 自动保存
-amapKeyInput?.addEventListener("input", function () {
-  clearTimeout(pluginsState.amapKeyDebounceTimer);
-  pluginsState.amapKeyDebounceTimer = setTimeout(() => {
-    void saveWeatherField("amapKey", this.value.trim());
-  }, 800);
-});
 
 travelEnabledCheckbox?.addEventListener("change", function () {
   syncTravelConfigVisibility();
   void saveTravelField("travelEnabled", this.checked);
-});
-travelAmapKeyInput?.addEventListener("change", function () {
-  // 存到同一个 amapKey 字段（与天气查询共用）
-  void saveTravelField("amapKey", this.value.trim());
-});
-// 防抖保存：粘贴后 800ms 自动保存
-travelAmapKeyInput?.addEventListener("input", function () {
-  clearTimeout(pluginsState.travelAmapKeyDebounceTimer);
-  pluginsState.travelAmapKeyDebounceTimer = setTimeout(() => {
-    void saveTravelField("amapKey", this.value.trim());
-  }, 800);
 });
 
 musicEnabledCheckbox?.addEventListener("change", function () {
@@ -138,6 +117,16 @@ musicEnabledCheckbox?.addEventListener("change", function () {
 playwrightMcpCheckbox?.addEventListener("change", function () {
   void saveBuiltinMcpField("playwrightMcpEnabled", this.checked);
 });
+
+const amapFieldsSharingKey = [amapKeyInput, travelAmapKeyInput];
+for (const input of amapFieldsSharingKey) if (input) {
+  const save = async (value: string) => {
+    await window.settings!.saveGeneral({ amapKey: value });
+    for (const field of amapFieldsSharingKey) if (field && field !== input) showCredentialState(field, Boolean(value), true);
+  };
+  bindCredentialClear(input, save);
+  bindCredentialReplacement(input, save);
+}
 
 // 模块加载时各读取一次配置，顺序：天气 → 出行 → 内置 MCP
 for (const load of [loadWeatherConfig, loadTravelConfig, loadBuiltinMcpToggles]) void load();

@@ -19,7 +19,6 @@ export {
 } from "./paths";
 export {
   createPluginSecretsService,
-  resolveElectronSafeStorage,
   type PluginSecretsService,
   type PluginSecretsServiceOptions,
   type SafeStorageLike,

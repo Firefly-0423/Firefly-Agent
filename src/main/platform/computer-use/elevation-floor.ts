@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { promisify } from "node:util";
 import type { ComputerUseLeaseGate, TargetWindowIdentity } from "./lease-gate";
 
@@ -213,7 +214,7 @@ public static class FireflyWinCheck {
     const { stdout } = await execFileAsync(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", script],
-      { timeout: 5_000, windowsHide: true },
+      { timeout: 5_000, windowsHide: true, env: buildMinimalHelperEnv() },
     );
     const [deskRaw, drvRaw, tgtRaw] = stdout.trim().split("|");
     const isAccessible = Boolean(deskRaw && deskRaw !== "INACCESSIBLE");

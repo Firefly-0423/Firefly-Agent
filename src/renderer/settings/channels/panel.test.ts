@@ -27,7 +27,7 @@ function connect(requirement: QqListenAuthRequirement) {
     channelsGetStatus: vi.fn(async () => ({})), channelsLogGet: vi.fn(async () => []), channelsContextBindingsGet: vi.fn(async () => []),
     channelsSaveConfig: vi.fn(async (_config: unknown) => ({})), channelsRestart: vi.fn(async () => ({ ok: true })),
     channelsQqResolveAuthRequirement: vi.fn(async (_request: unknown) => requirement),
-    onChannelsInstallProgress: () => () => undefined, onChannelsStatusChanged: () => () => undefined,
+    onChannelsInstallProgress: () => () => undefined, onChannelsStatusChanged: vi.fn((_receive: (status: unknown) => void) => () => undefined),
     onChannelsWechatQrcode: () => () => undefined, onChannelsWechatLoginDone: () => () => undefined,
   };
   Object.assign(window, { settings: api });
@@ -80,4 +80,80 @@ test("listen resolution failure explains WSL requirements and blocks persistence
   expect(api.channelsQqResolveAuthRequirement.mock.calls).toHaveLength(1);
   expect(api.channelsSaveConfig.mock.calls).toHaveLength(0);
   expect(document.querySelector("#channels-qq-feedback")!.textContent).toContain("WSL");
+});
+
+test("keeps the replacement field collapsed and uses a newer startup status over the initial config read", async () => {
+  document.body.innerHTML = readFileSync(resolve(__dirname, "../index.html"), "utf8");
+  const api = connect({ ok: true, requiresAccessToken: false });
+  const fixture = await api.channelsGetConfig();
+  let finish!: (value: typeof fixture) => void;
+  api.channelsGetConfig.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { loadChannelsPanel } = await import("./panel");
+  const loading = loadChannelsPanel();
+  const emit = api.onChannelsStatusChanged.mock.calls[0]?.[0];
+  expect(emit).toBeTypeOf("function");
+  emit!({ inboundSharedSecret: { phase: "configured" } });
+  finish(fixture);
+  await loading;
+  const editor = document.querySelector<HTMLElement>("#channels-shared-secret-editor")!;
+  const input = document.querySelector<HTMLInputElement>("#channels-shared-secret")!;
+  const status = document.querySelector<HTMLElement>("#channels-shared-secret-status")!;
+  expect(editor.hidden).toBe(true);
+  expect(input.value).toBe("");
+  expect(status.dataset.configured).toBe("true");
+  document.querySelector<HTMLButtonElement>("#channels-shared-secret-edit")!.click();
+  expect(editor.hidden).toBe(false);
+  expect(document.activeElement).toBe(input);
+  input.value = "fixture-not-saved";
+  document.querySelector<HTMLButtonElement>("#channels-shared-secret-cancel")!.click();
+  expect(editor.hidden).toBe(true);
+  expect(input.value).toBe("");
+  expect(api.channelsSaveConfig).not.toHaveBeenCalled();
+});
+
+test("clears only after confirmation, and saves a typed replacement without exposing it again", async () => {
+  document.body.innerHTML = readFileSync(resolve(__dirname, "../index.html"), "utf8");
+  const api = connect({ ok: true, requiresAccessToken: false });
+  const fixture = await api.channelsGetConfig();
+  api.channelsGetConfig.mockResolvedValue({ ...fixture, hasSharedSecret: true } as typeof fixture);
+  const { loadChannelsPanel } = await import("./panel");
+  await loadChannelsPanel();
+  const clear = document.querySelector<HTMLButtonElement>("#channels-shared-secret-clear")!;
+  clear.click();
+  expect(api.channelsSaveConfig).not.toHaveBeenCalled();
+  document.querySelector<HTMLButtonElement>("#ff-modal-cancel")!.click();
+  await Promise.resolve();
+  expect(api.channelsSaveConfig).not.toHaveBeenCalled();
+  clear.click();
+  document.querySelector<HTMLButtonElement>("#ff-modal-confirm")!.click();
+  await vi.waitFor(() => expect(clear.hidden).toBe(true));
+  expect(api.channelsSaveConfig).toHaveBeenCalledExactlyOnceWith({ sharedSecret: "" });
+  document.querySelector<HTMLButtonElement>("#channels-shared-secret-edit")!.click();
+  const input = document.querySelector<HTMLInputElement>("#channels-shared-secret")!;
+  const editor = document.querySelector<HTMLFormElement>("#channels-shared-secret-editor")!;
+  api.channelsSaveConfig.mockResolvedValueOnce({ hasSharedSecret: true });
+  input.value = "replacement-fixture";
+  editor.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(editor.hidden).toBe(true));
+  expect(api.channelsSaveConfig).toHaveBeenLastCalledWith({ sharedSecret: "replacement-fixture" });
+  expect(input.value).toBe("");
+  expect(clear.hidden).toBe(false);
+});
+
+test("a failed credential-state read offers a retry without rebinding channel listeners", async () => {
+  document.body.innerHTML = readFileSync(resolve(__dirname, "../index.html"), "utf8");
+  const api = connect({ ok: true, requiresAccessToken: false });
+  const value = await api.channelsGetConfig();
+  api.channelsGetConfig.mockRejectedValueOnce(new Error("fixture read failure"))
+    .mockResolvedValueOnce({ ...value, hasSharedSecret: true } as typeof value);
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { loadChannelsPanel } = await import("./panel");
+  await loadChannelsPanel();
+  const edit = document.querySelector<HTMLButtonElement>("#channels-shared-secret-edit")!;
+  const status = document.querySelector<HTMLElement>("#channels-shared-secret-status")!;
+  expect(status.textContent).toBe("读取失败");
+  expect(edit.textContent).toBe("重试");
+  edit.click();
+  await vi.waitFor(() => expect(status.dataset.configured).toBe("true"));
+  expect(api.onChannelsStatusChanged).toHaveBeenCalledTimes(1);
 });

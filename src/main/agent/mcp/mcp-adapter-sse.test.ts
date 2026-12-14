@@ -43,11 +43,11 @@ describe("MCP transport configuration and remote failures", () => {
   });
 
   it("rejects http configuration without a URL", async () => {
-    await expect(connectMcpServer({ id: "agenda-invalid", name: "Missing endpoint", transport: "http" })).rejects.toThrow(/http transport requires url/);
+    await expect(connectMcpServer({ id: "agenda-invalid", name: "Missing endpoint", transport: "http" })).rejects.toThrow(/MCP_ENDPOINT_REQUIRED/);
   });
 
   it("rejects SSE configuration without a URL", async () => {
-    await expect(connectMcpServer({ id: "agenda-invalid", name: "Missing calendar endpoint", transport: "sse" })).rejects.toThrow(/sse transport requires url/);
+    await expect(connectMcpServer({ id: "agenda-invalid", name: "Missing calendar endpoint", transport: "sse" })).rejects.toThrow(/MCP_ENDPOINT_REQUIRED/);
   });
 
   it("rejects a registered tool execution when the MCP result marks an error", async () => {

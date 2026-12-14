@@ -1,5 +1,23 @@
 {
   "settings": {
+    "credentials": {
+      "channelRetry": "重试",
+      "channelLoadFailed": "读取失败",
+      "configured": "已配置（输入新值可替换）",
+      "notConfigured": "未配置",
+      "clear": "清除已保存的凭证",
+      "replace": "保存新凭证",
+      "channelShared": "渠道入站共享密钥",
+      "channelLoading": "读取中",
+      "channelConfigured": "已配置",
+      "channelSet": "设置",
+      "channelReplace": "替换",
+      "channelClear": "清除",
+      "channelNew": "新共享密钥",
+      "channelCancel": "取消",
+      "channelSave": "保存",
+      "channelClearConfirm": "清除共享密钥？设置新密钥前，所有入站请求都会被拒绝。"
+    },
     "app": {
       "title": "流萤 · 设置"
     },
@@ -1083,6 +1101,13 @@
       "byFeature": "按功能"
     },
     "mcpUi": {
+      "credentialQuarantined": "旧地址不符合当前要求。请使用受支持的地址重新添加。",
+      "addWithCredential": "添加需凭证的服务",
+      "credentialTitle": "MCP 凭证",
+      "remoteCredentialPrompt": "填写 HTTPS 服务的 Bearer Token。流萤会保存到本机系统保险库。",
+      "stdioCredentialPrompt": "填写该服务需要的凭证环境变量（JSON 对象）。每次启动都会单独审批。",
+      "credentialFormat": "请输入值均为字符串的 JSON 对象。",
+      "stdioCredentialApproval": "此服务启动时会向它的本地进程传入凭证，每次都需要单独批准。",
       "unnamed": "未命名 MCP",
       "title": "MCP 服务器",
       "runTitle": "确认运行 MCP 服务",

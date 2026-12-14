@@ -7,7 +7,7 @@ import { IPC } from "../../../shared/ipc-channels";
 // 输入模态声明的落盘行为：档案保存 / 默认档案切换 / 全局保存 / 旧存档与非法值。
 // 用真实临时目录（与 settings-read-ipc.test.ts 同一做法），不 mock 存储层。
 const state = vi.hoisted(() => ({ directory: "" }));
-vi.mock("electron", () => ({ app: { getPath: () => state.directory }, BrowserWindow: {}, dialog: {}, shell: {} }));
+vi.mock("electron", () => ({ app: { getPath: () => state.directory }, safeStorage: { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret", encryptString: (text: string) => Buffer.from(JSON.stringify([text])), decryptString: (encrypted: Buffer) => JSON.parse(encrypted.toString())[0] }, BrowserWindow: {}, dialog: {}, shell: {} }));
 vi.mock("../../base/identity/env", () => ({ isDev: true }));
 
 beforeEach(() => {

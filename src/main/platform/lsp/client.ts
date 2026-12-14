@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
+import { buildToolExecutionEnv } from "../../base/security/child-process-env";
 import {
   createMessageConnection,
   type MessageConnection,
@@ -25,7 +26,7 @@ export interface LspChildProcess extends LspProcessStreams {
   kill(signal?: NodeJS.Signals | number): boolean;
 }
 
-type LspSpawnOptions = { cwd: string; shell: false; windowsHide: true; stdio: ["pipe", "pipe", "pipe"] };
+type LspSpawnOptions = { cwd: string; env: NodeJS.ProcessEnv; shell: false; windowsHide: true; stdio: ["pipe", "pipe", "pipe"] };
 
 export interface LspClientOptions {
   server: ResolvedLspServer;
@@ -178,6 +179,7 @@ export class LspClient {
   private spawnServerProcess(): LspChildProcess {
     return this.spawnImpl(this.options.server.executablePath, [...this.options.server.args], {
       cwd: this.options.workspaceRoot,
+      env: buildToolExecutionEnv(),
       shell: false,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],

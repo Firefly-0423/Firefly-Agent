@@ -770,21 +770,22 @@
               </div>
             </label>
 
-            <label
+            <div
                         class="field"
                         data-provider-field="key">
-              <span
+              <label for="api-key"
                           id="api-key-label"><span
-                            data-i18n="panel.api.field.apiKey.label">API Key</span></span>
+                            data-i18n="panel.api.field.apiKey.label">API Key</span></label>
               <input
                           id="api-key" class="ff-input ff-input--lg"
                           autocomplete="off" placeholder="sk-..." type="password"
                           aria-describedby="api-key-hint"
                           data-i18n-placeholder="panel.api.field.apiKey.placeholder" />
+              <label><input id="api-key-clear" type="checkbox" disabled /><span data-i18n="settings.credentials.clear">清除已保存的凭证</span></label>
               <span
                           id="api-key-hint" class="form-hint"><span
                             data-i18n="panel.api.field.apiKey.hint">填写对应平台创建的 API Key</span></span>
-            </label>
+            </div>
 
             <label
                         class="field field--full base-url-field"
@@ -2675,6 +2676,27 @@
           <h2 class="settings-group-title"><span
                 data-i18n="panel.channels.publicTitle">公共设置</span></h2>
           <div class="settings-list channels-fields">
+            <div class="setting-row channels-credential-row">
+              <div class="channels-credential-summary">
+                <strong data-i18n="settings.credentials.channelShared">渠道入站共享密钥</strong>
+                <span class="channels-credential-status" id="channels-shared-secret-status" role="status">读取中</span>
+              </div>
+              <div class="channels-credential-actions">
+                <button id="channels-shared-secret-edit" class="secondary-button" type="button"
+                  aria-controls="channels-shared-secret-editor" aria-expanded="false" disabled>设置</button>
+                <button id="channels-shared-secret-clear" class="ghost-btn" type="button"
+                  data-i18n="settings.credentials.channelClear" hidden>清除</button>
+              </div>
+              <form id="channels-shared-secret-editor" class="channels-credential-editor" hidden>
+                <input id="channels-shared-secret" class="form-input" type="password" autocomplete="new-password"
+                  aria-label="新共享密钥" data-i18n-aria-label="settings.credentials.channelNew" />
+                <button id="channels-shared-secret-cancel" class="ghost-btn" type="button"
+                  data-i18n="settings.credentials.channelCancel">取消</button>
+                <button id="channels-shared-secret-save" class="primary-button" type="submit"
+                  data-i18n="settings.credentials.channelSave" disabled>保存</button>
+              </form>
+              <div id="channels-shared-secret-feedback" class="channels-credential-feedback" role="alert" hidden></div>
+            </div>
             <label class="setting-row">
               <div><strong><span
                       data-i18n="panel.channels.rateUser">限速 (每用户 / 分钟)</span></strong></div>

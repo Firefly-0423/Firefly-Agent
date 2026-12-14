@@ -364,6 +364,8 @@ function displayInputDialog(request: Extract<BlockingDialogRequest, { kind: "inp
   else symbol.innerHTML = pencilGlyph;
   heading.textContent = config.title;
   copy.textContent = config.message;
+  field.type = config.sensitive ? "password" : "text";
+  field.autocomplete = config.sensitive ? "new-password" : "off";
   field.value = config.defaultValue || "";
   field.placeholder = config.placeholder || "";
   dismissButton.textContent = config.cancelText || "取消";
@@ -379,6 +381,7 @@ function displayInputDialog(request: Extract<BlockingDialogRequest, { kind: "inp
     dismissButton.removeEventListener("click", dismiss);
     acceptButton.removeEventListener("click", accept);
     field.removeEventListener("keydown", enter);
+    field.value = "";
     layer.classList.add("is-hidden");
     completeQueuedRequest(request, () => request.resolve(answer));
   };

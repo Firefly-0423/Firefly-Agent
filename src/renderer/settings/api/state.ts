@@ -7,7 +7,7 @@ import type { CustomEndpointMode } from "../custom-endpoint-state";
 export interface SavedProfileLite {
   id: string; provider: string;
   displayName?: string; baseUrl: string;
-  model: string; apiKey: string;
+  model: string; apiKey: string; hasApiKey?: boolean;
   explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;
   reasoningLevels?: ReasoningLevelsConfig; contextWindowTokens?: number;
   inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource;

@@ -25,7 +25,7 @@ describe("MCP management list", () => {
   it("shows persisted disconnected servers without config secrets or writes", async () => {
     const { manager, storage } = await fixture();
     const original = fs.readFileSync(storage.files.mcp, "utf8");
-    expect(manager.listMcpServers()).toEqual([{ id: "stored", name: "Stored server", connected: false, toolCount: 0, toolIds: [], enabled: true }]);
+    expect(manager.listMcpServers()).toEqual([{ id: "stored", name: "Stored server", connected: false, toolCount: 0, toolIds: [], enabled: true, needsStdioCredentialApproval:true }]);
     expect(fs.readFileSync(storage.files.mcp, "utf8")).toBe(original);
     expect(fs.existsSync(`${storage.files.mcp}.bak`)).toBe(false);
   });
@@ -59,7 +59,7 @@ describe("MCP management list", () => {
       rename(from, to);
     });
     await expect(manager.removeMcpServer("stored")).rejects.toThrow("ATOMIC_JSON_WRITE_FAILED");
-    expect(manager.listMcpServers()).toEqual([{ id: "stored", name: "Stored server", connected: false, toolCount: 0, toolIds: [], enabled: true }]);
+    expect(manager.listMcpServers()).toEqual([{ id: "stored", name: "Stored server", connected: false, toolCount: 0, toolIds: [], enabled: true, needsStdioCredentialApproval:true }]);
     expect(JSON.parse(fs.readFileSync(storage.files.mcp, "utf8"))).toEqual([config]);
   });
 });

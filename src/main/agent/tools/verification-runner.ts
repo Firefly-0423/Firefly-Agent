@@ -1,4 +1,5 @@
 import spawn from "cross-spawn";
+import { buildToolExecutionEnv } from "../../base/security/child-process-env";
 import * as path from "path";
 import * as fs from "fs";
 import { policyFor, type AgentFileAccessLevel } from "../../platform/permission/permission-policy";
@@ -160,7 +161,8 @@ export class VerificationRunner {
       let output = "", errors = "", expired = false;
       let process_: ReturnType<typeof spawn> | null = null;
       try {
-        const environment = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+        const environment = buildToolExecutionEnv();
+        if (executable === process.execPath) environment.ELECTRON_RUN_AS_NODE = "1";
         process_ = spawn(executable, args, { cwd: step.cwd, env: environment, shell: false, stdio: ["ignore", "pipe", "pipe"] });
       } catch (failure) {
         complete({ stepId: step.id, type: step.type, passed: false, skipped: false, trust: step.trust, executable: step.executable,

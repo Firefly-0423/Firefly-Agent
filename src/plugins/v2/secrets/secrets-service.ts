@@ -210,28 +210,6 @@ function openSealedSecret(plaintext: string, pluginId: string, key: string): str
 }
 
 /**
- * Lazily resolves Electron's `safeStorage` for production host wiring.
- */
-export function resolveElectronSafeStorage(): SafeStorageLike | undefined {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const electron = require("electron") as { safeStorage?: SafeStorageLike };
-    const candidate = electron?.safeStorage;
-    if (
-      candidate &&
-      typeof candidate.isEncryptionAvailable === "function" &&
-      typeof candidate.encryptString === "function" &&
-      typeof candidate.decryptString === "function"
-    ) {
-      return candidate;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * Creates the Firefly 1.2.0 host-side plugin secrets service.
  *
  * Secrets are stored per plugin under `<dataRoot>/plugin-secrets/<pluginId>.json`

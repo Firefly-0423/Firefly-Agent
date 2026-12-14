@@ -3,6 +3,10 @@
 日期：2026-10-20
 Review baseline: `codex/sec-c5` at `7f9ebdfb4491fd90d444bbe7ea8669326a66e9f9`, compared with the uncommitted working tree. The initial working tree was clean. The user-named comparison worktree was `<comparison-worktree>`, branch `codex/own-names`, HEAD `114cbe883af293ddd702c10fdfd67edf6ee9ffdc` (a different revision, not assumed identical). No commits or pushes were made.
 
+## 当前行为补充（P0-1）
+
+下文保留 2026-10-20 的历史记录，不代表当前策略。现在新增凭证只能用系统保护写入，系统保护不可用时拒绝新增或覆盖，原有文件留待迁移。MCP 使用加密保管库引用；需要凭证的远程服务由主进程向已确认的 HTTPS 服务发送。第三方本地 MCP 如必须使用凭证环境变量，须在设置里对每次启动单独确认，重启不自动继续授权。插件仅有自己的已授权凭证契约，不能通过该契约获取其它宿主凭证。
+
 ## Outcome and scope
 
 Finding 5 (P2) is addressed for model settings, general settings, and WeChat iLink credentials when Electron safeStorage is available. The explicitly requested plaintext fallback remains supported and emits `CREDENTIAL_STORAGE_PLAINTEXT` at warning level. The additional settings IPC concern is addressed by checking owned windows, main frames, and shipped document URLs, and masking credentials for the chat/pet callers that do not edit them.

@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import path from "node:path";
 import { app } from "electron";
 import type { StrictWorkspacePolicy, ToolContext } from "../../tooling/registry/tool-context";
@@ -256,7 +257,7 @@ export function createWorkspaceHandleBridge(options: {
         args.push("--strict", "--expected-device-id", expectedIdentity.deviceId, "--expected-file-id", expectedIdentity.fileId);
       }
       child = spawn(binary, args, {
-        shell: false, windowsHide: true, cwd: path.dirname(binary), stdio: ["pipe", "pipe", "pipe"],
+        shell: false, windowsHide: true, cwd: path.dirname(binary), env: buildMinimalHelperEnv(), stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) { throw boundary(false, (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "io"); }
     let pending: { type: string; resolve(v: Record<string, unknown>): void; reject(error: unknown): void } | undefined;

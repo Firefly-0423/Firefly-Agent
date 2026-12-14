@@ -4,6 +4,7 @@ import type { IpcScope } from "../../base/ipc/ipc-scope";
 import type { DispatchFn } from "./manager";
 
 const mocks = vi.hoisted(() => ({
+  settingsSender: { isDestroyed: () => false, mainFrame: { url: "http://localhost:5173/settings/" } },
   ipcHandlers: new Map<string, (...args: any[]) => any>(),
   registered: [] as any[],
   windows: [] as any[],
@@ -36,6 +37,9 @@ const mocks = vi.hoisted(() => ({
   unbind: vi.fn(),
 }));
 
+vi.mock("../../base/identity/env", () => ({ isDev: true }));
+vi.mock("../../platform/windows/window-state", () => ({ settingsWindow: { webContents: mocks.settingsSender, isDestroyed: () => false } }));
+const trustedSettingsEvent = () => ({ sender: mocks.settingsSender, senderFrame: mocks.settingsSender.mainFrame });
 vi.mock("electron", () => ({
   BrowserWindow: {
     getFocusedWindow: () => mocks.focused,
@@ -59,7 +63,7 @@ vi.mock("./conversation-binding-api", () => ({
   getContextBindingSnapshot: mocks.snapshot,
   unbindContextConversation: mocks.unbind,
 }));
-vi.mock("./inbound-server", () => ({ startInboundServer: mocks.startInbound, stopInboundServer: mocks.stopInbound }));
+vi.mock("./inbound-server", () => ({ startInboundServer: mocks.startInbound, stopInboundServer: mocks.stopInbound, updateInboundSharedSecret: vi.fn() }));
 vi.mock("./adapters/feishu", () => ({ FeishuAdapter: class { id = "feishu"; } }));
 vi.mock("./adapters/wechat/ilink-bot-adapter", () => ({
   ILinkBotAdapter: class {
@@ -140,7 +144,7 @@ beforeEach(() => {
     qq: { accessToken: "qq-token", listenMode: "reverse" },
     qqbot: { appSecret: "qqbot-secret", appId: "app" },
     wechat: { enabled: true },
-    feishu: { enabled: false },
+    feishu: { enabled: false, appSecret: "feishu-fixture" },
   });
   mocks.manager.getAllStatus.mockReturnValue({ wechat: { enabled: true, phase: "running" } });
   mocks.withPendingSenders.mockImplementation((status: any) => ({ ...status, pending: [] }));
@@ -198,10 +202,11 @@ describe("initializeChannels", () => {
 
   it("returns a public config with secrets masked but presence flags kept", async () => {
     await setup();
-    const config = handler(IPC.CHANNELS_GET_CONFIG)();
+    const config = handler(IPC.CHANNELS_GET_CONFIG)(trustedSettingsEvent());
     expect(config.qq).toMatchObject({ accessToken: undefined, hasAccessToken: true, listenMode: "reverse" });
     expect(config.qqbot).toMatchObject({ appSecret: undefined, hasAppSecret: true, appId: "app" });
-    expect(config.sharedSecret).toBe("secret");
+    expect(config).toMatchObject({ sharedSecret: undefined, hasSharedSecret: true, feishu: { appSecret: undefined, hasAppSecret: true } });
+    expect(JSON.stringify(config)).not.toContain("feishu-fixture");
   });
 
   it("saves config patches, reloads the dispatcher and returns the masked view", async () => {
@@ -209,7 +214,7 @@ describe("initializeChannels", () => {
     const reloadDispatcherSettings = vi.fn();
     init.initializeChannels({ ipc: fakeIpc(), handleIncoming: async () => null, reloadDispatcherSettings });
     const patch = { wechat: { enabled: false } };
-    const result = handler(IPC.CHANNELS_SAVE_CONFIG)(null, patch);
+    const result = handler(IPC.CHANNELS_SAVE_CONFIG)(trustedSettingsEvent(), patch);
     expect(mocks.saveSettings).toHaveBeenCalledWith(patch);
     expect(reloadDispatcherSettings).toHaveBeenCalledTimes(1);
     expect(result.qq.hasAccessToken).toBe(true);
@@ -279,9 +284,9 @@ describe("initializeChannels", () => {
   it("delegates QQ and QQ Bot test connections to their adapters", async () => {
     await setup();
     mocks.qq.testConnection.mockResolvedValueOnce({ ok: true, latencyMs: 12 });
-    expect(await handler(IPC.CHANNELS_QQ_TEST_CONNECTION)()).toEqual({ ok: true, latencyMs: 12 });
+    expect(await handler(IPC.CHANNELS_QQ_TEST_CONNECTION)(trustedSettingsEvent())).toEqual({ ok: true, latencyMs: 12 });
     mocks.qqbot.testConnection.mockResolvedValueOnce({ ok: false, error: "offline" });
-    expect(await handler(IPC.CHANNELS_QQBOT_TEST_CONNECTION)()).toEqual({ ok: false, error: "offline" });
+    expect(await handler(IPC.CHANNELS_QQBOT_TEST_CONNECTION)(trustedSettingsEvent())).toEqual({ ok: false, error: "offline" });
   });
 
   it("normalizes the message-log limit and clears the log", async () => {
@@ -397,4 +402,29 @@ describe("startChannels / shutdownChannels", () => {
     expect(mocks.manager.startAll).toHaveBeenCalledTimes(2);
     expect(mocks.startInbound).toHaveBeenCalledTimes(2);
   });
+});
+
+it("rejects non-Settings channels config callers before reading or saving fixture credentials", async () => {
+  await setup();
+  expect(() => handler(IPC.CHANNELS_GET_CONFIG)({})).toThrow("CHANNELS_SETTINGS_FORBIDDEN");
+  expect(() => handler(IPC.CHANNELS_SAVE_CONFIG)({}, { sharedSecret: "replacement-fixture" })).toThrow("CHANNELS_SETTINGS_FORBIDDEN");
+  expect(() => handler(IPC.CHANNELS_SAVE_CONFIG)(trustedSettingsEvent(), { sharedSecret: null })).toThrow("CHANNELS_SETTINGS_INVALID");
+  expect(mocks.loadSettings).not.toHaveBeenCalled();
+  expect(mocks.saveSettings).not.toHaveBeenCalled();
+});
+
+it("publishes only configured state when inbound initialization and explicit clear change it", async () => {
+  const send = vi.fn();
+  mocks.windows = [windowWithSend(send)];
+  const init = await setup();
+  mocks.startInbound.mockImplementationOnce(async (onCredentialState: (configured: boolean) => void) => {
+    onCredentialState(true);
+    return { port: 4567 };
+  });
+  await init.startChannels();
+  expect(send).toHaveBeenCalledWith(IPC.CHANNELS_STATUS_CHANGED, expect.objectContaining({ inboundSharedSecret: { phase: "configured" } }));
+  mocks.saveSettings.mockReturnValueOnce({ sharedSecret: "" });
+  handler(IPC.CHANNELS_SAVE_CONFIG)(trustedSettingsEvent(), { sharedSecret: "" });
+  expect(send).toHaveBeenLastCalledWith(IPC.CHANNELS_STATUS_CHANGED, expect.objectContaining({ inboundSharedSecret: { phase: "unconfigured" } }));
+  for (const [, payload] of send.mock.calls) expect(JSON.stringify(payload)).not.toContain("sharedSecret");
 });

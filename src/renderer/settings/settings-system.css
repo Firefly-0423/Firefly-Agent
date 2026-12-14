@@ -1109,3 +1109,33 @@ body { font-size: var(--ff-ui-font-size, 16px); }
     max-width: none;
   }
 }
+
+/* Keep the inbound credential in a native settings row. */
+.settings-shell .channels-credential-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+}
+.channels-credential-summary, .channels-credential-actions, .channels-credential-editor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.channels-credential-status {
+  border-radius: 999px;
+  padding: 2px 7px;
+  color: var(--st-dot-idle);
+  border: 1px solid currentColor;
+  font-size: var(--ff-fs-caption, 11px);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.channels-credential-status[data-configured="true"] { color: var(--st-dot-ok); }
+.channels-credential-actions { justify-content: flex-end; }
+.channels-credential-editor, .channels-credential-feedback { grid-column: 1 / -1; margin-top: 8px; }
+.channels-credential-editor { width: min(100%, 420px); justify-self: end; }
+.settings-shell .channels-credential-editor > .form-input { flex: 1 1 160px; min-width: 0; }
+.channels-credential-row [hidden] { display: none !important; }
+.channels-credential-feedback { color: var(--st-dot-bad); font-size: var(--ff-fs-caption, 11px); }

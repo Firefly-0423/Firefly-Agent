@@ -96,7 +96,8 @@ describe("MCP Main management boundary", () => {
     input.args[0] = "mutated.js"; input.env.PUBLIC_FIXTURE = "changed";
     complete({ response: 1 });
     expect(await pending).toEqual({ ok: true, toolIds: ["public_tool"] });
-    expect(mocks.add).toHaveBeenCalledWith({ ...config(), env: { PUBLIC_FIXTURE: "safe" } });
+    expect(mocks.add).toHaveBeenCalledWith({ ...config(), env: { PUBLIC_FIXTURE: "safe" } }, {token:undefined,allowStdioOnce:true});
+    expect(mocks.confirm.mock.calls[0][1].detail).toContain("授权仅限此次启动");
     expect(mocks.confirm.mock.calls[0][0]).toBe(f.window);
     expect(mocks.confirm.mock.calls[0][1].detail).toContain("public-server.js");
     expect(mocks.confirm.mock.calls[0][1].detail).not.toContain("PUBLIC_FIXTURE=safe");
@@ -191,7 +192,7 @@ describe("MCP enable and disable boundary", () => {
     expect(mocks.confirm.mock.calls[0][1].detail).not.toContain("safe");
     complete({ response: 1 });
     expect(await pending).toEqual({ ok: true, toolIds: ["public_tool"] });
-    expect(mocks.setEnabled).toHaveBeenCalledWith("public-smoke", true);
+    expect(mocks.setEnabled).toHaveBeenCalledWith("public-smoke", true, true, JSON.stringify({...config(),env:{PUBLIC_FIXTURE:"safe"}}));
   });
 
   it("canceling the native approval does not start the server", async () => {

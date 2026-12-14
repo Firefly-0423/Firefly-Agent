@@ -4,6 +4,7 @@ import { getStorageContext } from "../../base/storage/storage-context";
 import { connectMcpServer, disconnectMcpServer, getMcpServerStates, McpServerConfig } from "./mcp-adapter";
 import { logger, LogTag } from "../../base/logging/logger";
 import { classifyMcpFailure, type McpFailureReason } from "./mcp-failure";
+import { authorizeMcpCredential, forgetMcpCredential, isLegacyMiniMaxBuiltin, mcpHasUnprotectedValues, mcpStdioNeedsGrant, protectedMcpConfig } from "./mcp-credentials";
 
 const LOG_PREFIX = "[MCP Manager]";
 
@@ -30,6 +31,8 @@ function validConfigs(value: unknown): boolean {
     ids.add(item.id);
     if (["command", "cwd", "url"].some((key) => item[key] !== undefined && typeof item[key] !== "string")) return false;
     if (item.args !== undefined && (!Array.isArray(item.args) || !item.args.every((arg: unknown) => typeof arg === "string"))) return false;
+    if (item.quarantined !== undefined && item.quarantined !== true) return false;
+    if (item.vaultRef !== undefined && (typeof item.vaultRef !== "string" || !/^[0-9a-f-]{36}$/.test(item.vaultRef))) return false;
     if (item.env !== undefined && (!record(item.env) || !Object.values(item.env).every((entry) => typeof entry === "string"))) return false;
     return item.enabled === undefined || typeof item.enabled === "boolean";
   });
@@ -48,8 +51,33 @@ function loadConfigs(): McpServerConfig[] {
     return [];
   }
 }
-function saveConfigs(configs: McpServerConfig[]): void {
-  configStore().write(configs); // propagate write failure; never report a false success
+function saveConfigs(configs: McpServerConfig[], backup: "previous" | "next" = "previous"): void {
+  if (configs.some(mcpHasUnprotectedValues)) throw Error("MCP_CREDENTIAL_MIGRATION_REQUIRED");
+  configStore().write(configs, { backup });
+}
+function releaseCredential(config: McpServerConfig): void {
+  try { forgetMcpCredential(config); } catch { logger.warn(LogTag.MCP, "MCP_CREDENTIAL_CLEANUP_PENDING"); }
+}
+function migrateMcpConfigs(configs: McpServerConfig[]): McpServerConfig[] {
+  const created: McpServerConfig[] = [];
+  const remaining = configs.filter(config => !isLegacyMiniMaxBuiltin(config));
+  try {
+    const protectedConfigs = remaining.map(config => {
+      const next = protectedMcpConfig(config, undefined, true);
+      if (next.created) created.push(next.config);
+      return next.config;
+    });
+    if (created.length || remaining.length !== configs.length) saveConfigs(protectedConfigs, "next");
+    return protectedConfigs;
+  } catch {
+    created.forEach(releaseCredential);
+    logger.warn(LogTag.MCP, "MCP_CREDENTIAL_MIGRATION_PENDING");
+    return remaining;
+  }
+}
+function connectStoredMcp(config: McpServerConfig, allowStdioOnce = false) {
+  const credentials = authorizeMcpCredential(config, allowStdioOnce);
+  return credentials ? connectMcpServer(config, undefined, credentials) : connectMcpServer(config);
 }
 /**
  * 按固定 id 白名单清理已下线的内置 MCP server 配置。
@@ -62,10 +90,13 @@ export function pruneMcpServersByIds(serverIds: string[]): Promise<string[]> {
   return queueManagerOperation(() => pruneMcpServersByIdsNow(ids));
 }
 async function pruneMcpServersByIdsNow(serverIds: string[]): Promise<string[]> {
-  const configs = loadConfigs();
+  const configs = migrateMcpConfigs(loadConfigs());
   const removed = configs.filter((c) => serverIds.includes(c.id)).map((c) => c.id);
   const kept = configs.filter((c) => !serverIds.includes(c.id));
-  if (removed.length > 0) saveConfigs(kept);
+  if (removed.length > 0) {
+    saveConfigs(kept);
+    configs.filter(c => removed.includes(c.id)).forEach(releaseCredential);
+  }
   // 若同 id 的实例仍处于连接状态则一并断开（启动阶段通常还没连，早先注册过的才会残留）
   for (const id of removed) {
     try { await disconnectMcpServer(id); } catch { /* 断开失败不影响清理结果 */ }
@@ -94,16 +125,17 @@ function configsForRestore(): ReturnType<typeof loadConfigs> | null {
 }
 
 async function initMcpManagerNow(signal?: AbortSignal): Promise<void> {
-  const configs = configsForRestore();
-  if (!configs) return;
+  const pending = configsForRestore();
+  if (!pending) return;
+  const configs = migrateMcpConfigs(pending);
   let connected = 0;
   let failed = 0;
 
   for (const config of configs) {
     if (config.enabled === false) continue;
-    if (signal?.aborted) { logger.info(LogTag.MCP, "restore aborted, remaining servers skipped:", config.name); break; }
+    if (signal?.aborted) { logger.info(LogTag.MCP, "restore aborted, remaining servers skipped"); break; }
     try {
-      await connectMcpServer(config);
+      await connectStoredMcp(config);
       lastFailures.delete(config.id); connected += 1;
       // 建立连接之后再看一次中止信号：若已进入退出流程，就立即断开这条迟到的连接
       if (signal?.aborted) {
@@ -123,7 +155,8 @@ async function initMcpManagerNow(signal?: AbortSignal): Promise<void> {
 /**
  * 添加一个新的 MCP server 配置，连接并持久化。
  */
-export function addMcpServer(config: McpServerConfig): Promise<{
+type McpSettingsApproval = { token?: string; allowStdioOnce?: boolean };
+export function addMcpServer(config: McpServerConfig, approval: McpSettingsApproval = {}): Promise<{
   ok: boolean;
   toolIds?: string[];
   error?: string;
@@ -135,9 +168,10 @@ export function addMcpServer(config: McpServerConfig): Promise<{
     env: config.env === undefined ? undefined : { ...config.env },
     effectKindOverrides: config.effectKindOverrides === undefined ? undefined : { ...config.effectKindOverrides },
   };
-  return queueManagerOperation(() => addMcpServerNow(snapshot));
+  const accepted = { ...approval };
+  return queueManagerOperation(() => addMcpServerNow(snapshot, accepted));
 }
-async function addMcpServerNow(config: McpServerConfig): Promise<{
+async function addMcpServerNow(config: McpServerConfig, approval: McpSettingsApproval): Promise<{
   ok: boolean;
   toolIds?: string[];
   error?: string;
@@ -146,20 +180,25 @@ async function addMcpServerNow(config: McpServerConfig): Promise<{
   logger.info(LogTag.MCP, "添加 MCP server:", config.name);
 
   // 同 id 已存在则直接拒绝
-  const configs = loadConfigs();
+  const configs = migrateMcpConfigs(loadConfigs());
+  if (configs.some(mcpHasUnprotectedValues)) return {ok:false,error:"MCP_CREDENTIAL_MIGRATION_REQUIRED",reason:"permission-denied"};
   if (configs.some((c) => c.id === config.id)) return { ok: false, error: `已存在相同 ID 的 MCP server: ${config.id}` };
 
   let connected = false;
+  let accepted: ReturnType<typeof protectedMcpConfig> | undefined;
   try {
-    const toolIds = await connectMcpServer(config);
+    if (config.vaultRef || (mcpStdioNeedsGrant(config) && !approval.allowStdioOnce)) throw Error("MCP_STDIO_CREDENTIAL_GRANT_REQUIRED");
+    accepted = protectedMcpConfig(config, approval.token);
+    const toolIds = await connectStoredMcp(accepted.config, approval.allowStdioOnce);
     connected = true;
-    saveConfigs([...configs, config]);
+    saveConfigs([...configs, accepted.config]);
     return { ok: true, toolIds };
   } catch (err) {
     if (connected) {
       try { await disconnectMcpServer(config.id); }
       catch { logger.warn(LogTag.MCP, "failed to disconnect unpersisted MCP server", { serverId: config.id }); }
     }
+    if (accepted?.created) releaseCredential(accepted.config);
     const error = connected ? "ATOMIC_JSON_WRITE_FAILED" : "MCP_CONNECTION_FAILED";
     return { ok: false, error, reason: classifyMcpFailure(err) };
   }
@@ -181,7 +220,10 @@ async function removeMcpServerNow(serverId: string): Promise<{ ok: boolean; erro
 
   await disconnectMcpServer(serverId);
 
-  saveConfigs(loadConfigs().filter((c) => c.id !== serverId));
+  const configs = loadConfigs();
+  saveConfigs(configs.filter((c) => c.id !== serverId), configs.some(mcpHasUnprotectedValues) ? "next" : "previous");
+  const removed = configs.find(c => c.id === serverId);
+  if (removed) releaseCredential(removed);
   lastFailures.delete(serverId);
   return { ok: true };
 }
@@ -192,11 +234,14 @@ async function removeMcpServerNow(serverId: string): Promise<{ ok: boolean; erro
  * 已启用但未连接的 server 再次启用即重新连接。
  * 停用：先断开并撤下工具，再保存 enabled=false；保存失败时抛出，调用方重新读取状态。
  */
-export function setMcpServerEnabled(serverId: string, enabled: boolean): Promise<{ ok: boolean; toolIds?: string[]; error?: string; reason?: McpFailureReason }> {
-  return queueManagerOperation(() => setMcpServerEnabledNow(serverId, enabled));
+export function setMcpServerEnabled(serverId: string, enabled: boolean, allowStdioOnce = false, approvedSnapshot?: string): Promise<{ ok: boolean; toolIds?: string[]; error?: string; reason?: McpFailureReason }> {
+  return queueManagerOperation(() => setMcpServerEnabledNow(serverId, enabled, allowStdioOnce, approvedSnapshot));
 }
-async function setMcpServerEnabledNow(serverId: string, enabled: boolean): Promise<{ ok: boolean; toolIds?: string[]; error?: string; reason?: McpFailureReason }> {
-  const configs = loadConfigs();
+async function setMcpServerEnabledNow(serverId: string, enabled: boolean, allowStdioOnce: boolean, approvedSnapshot?: string): Promise<{ ok: boolean; toolIds?: string[]; error?: string; reason?: McpFailureReason }> {
+  const loaded = loadConfigs();
+  const original = loaded.find(config => config.id === serverId);
+  if (approvedSnapshot !== undefined && JSON.stringify(original) !== approvedSnapshot) return {ok:false,error:"MCP_SETTINGS_CHANGED",reason:"permission-denied"};
+  const configs = migrateMcpConfigs(loaded);
   const index = configs.findIndex(c => c.id === serverId);
   if (index < 0) return { ok: false, error: "MCP_SERVER_NOT_FOUND" };
   const config = configs[index];
@@ -213,7 +258,7 @@ async function setMcpServerEnabledNow(serverId: string, enabled: boolean): Promi
   let toolIds: string[] | undefined;
   if (!alreadyConnected) {
     try {
-      toolIds = await connectMcpServer(config);
+      toolIds = await connectStoredMcp(config, allowStdioOnce);
     } catch (err) {
       lastFailures.set(serverId, classifyMcpFailure(err));
       return { ok: false, error: "MCP_CONNECTION_FAILED", reason: classifyMcpFailure(err) };
@@ -236,6 +281,8 @@ async function setMcpServerEnabledNow(serverId: string, enabled: boolean): Promi
 
 type McpServerSummary = {
   failure?: McpFailureReason;
+  needsStdioCredentialApproval?: true;
+  quarantined?: true;
   enabled: boolean;
   toolIds: string[];
   toolCount: number;
@@ -264,6 +311,8 @@ export function listMcpServers(): McpServerSummary[] {
         toolCount: state?.toolCount ?? 0,
         toolIds: [...(state?.toolIds ?? [])],
         enabled: config.enabled !== false,
+        ...(config.quarantined ? {quarantined:true as const} : {}),
+        ...(!connected && mcpStdioNeedsGrant(config) ? { needsStdioCredentialApproval: true as const } : {}),
         ...(failure ? { failure } : {}),
       };
     }),

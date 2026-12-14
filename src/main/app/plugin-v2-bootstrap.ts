@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { app, dialog, safeStorage, type WebContents } from "electron";
+import { app, dialog, type WebContents } from "electron";
+import { hostCredentialProtection as safeStorage } from "../platform/security/host-credential-vault";
 import type { IpcScope } from "../base/ipc/ipc-scope";
 import { getStorageContext } from "../base/storage/storage-context";
 import { loadModelSettings } from "../model/config/model-settings";

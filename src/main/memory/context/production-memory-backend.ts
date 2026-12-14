@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { hostCredentialProtection, type HostCredentialProtection } from "../../platform/security/host-credential-vault";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { MemoryClient } from "../core/worker-client";
 import type { KeyProtection } from "../core/key-provider";
 import { getStorageContext, type StorageContext } from "../../base/storage/storage-context";
@@ -11,16 +13,11 @@ import type { NativeHistoryEndpoint, NativeHistoryEndpointFactory } from "../sou
 type MemoryTransport = Pick<MemoryClient,
   "sourceCommand" | "policyCommand" | "recallCommand" | "historyCommand" | "contextCommand">;
 export type ProductionMemoryWorker = MemoryTransport & Pick<MemoryClient, "close"> & Partial<Pick<MemoryClient, "memoryBatchCommand">>;
-interface SafeStorage {
-  isEncryptionAvailable(): boolean;
-  encryptString(plaintext: string): Buffer;
-  decryptString(encrypted: Buffer): string;
-}
 export interface ProductionMemoryBackendOptions {
   /** Main-only injection. Production uses the installed StorageContext and MemoryClient.open. */
   storage?: StorageContext;
   app?: { isPackaged: boolean; getAppPath(): string };
-  safeStorage?: SafeStorage;
+  safeStorage?: HostCredentialProtection;
   resourcesPath?: string;
   helperPath?: string;
   helperExists?: (helperPath: string) => boolean;
@@ -55,9 +52,8 @@ export async function openProductionMemoryBackend(
   const batchEnabled = options.enableBatchJournal === true;
   if (batchEnabled && (!["test","smoke"].includes(storage.profile.kind) || !storage.profile.isolationRoot))
     throw Error("MEMORY_BATCH_SCOPE_DENIED");
-  const electron = options.app && options.safeStorage ? undefined : await import("electron");
-  const app = options.app ?? electron!.app;
-  const safeStorage = options.safeStorage ?? electron!.safeStorage;
+  const app = options.app ?? (await import("electron")).app;
+  const safeStorage = options.safeStorage ?? hostCredentialProtection;
   const protection: KeyProtection = {
     async protect(bytes) {
       if (!safeStorage.isEncryptionAvailable()) throw Error("MEMORY_KEY_PROTECTION_UNAVAILABLE");
@@ -80,7 +76,7 @@ export async function openProductionMemoryBackend(
       spawn: input => options.spawn
         ? options.spawn({ helperPath, ...input })
         : spawn(helperPath, ["--root", input.root, "--parent-pid", String(process.pid), "--idle-ms", String(input.idleMs)], {
-          windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true, env: buildMinimalHelperEnv(), stdio: ["pipe", "pipe", "pipe"],
         }),
     });
     const operations = new Set<Promise<unknown>>();

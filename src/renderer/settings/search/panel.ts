@@ -1,3 +1,4 @@
+import { bindCredentialClear, bindCredentialReplacement, showCredentialState } from "../shared/credential-field";
 import {
   searchEnabledCheckbox, searchConfig,
   searchEngineSelect, searchBochaKeyInput, searchTavilyKeyInput,
@@ -11,7 +12,7 @@ const searchProviders = [
   { engine: "tavily", row: searchTavilyRow, input: searchTavilyKeyInput, field: "searchTavilyKey" },
   { engine: "minimax", row: searchMinimaxRow, input: searchMinimaxKeyInput, field: "searchMinimaxKey" },
   { engine: "anySearch", row: searchAnySearchRow, input: searchAnySearchKeyInput, field: "searchAnySearchKey" },
-];
+] as const;
 let persistedEngine = "off";
 let rememberedProvider = "bocha";
 let selectionPending = false;
@@ -50,10 +51,7 @@ export async function loadSearchConfig(): Promise<void> {
     persistedEngine = restoredEngine;
     if (restoredEngine !== "off") rememberedProvider = restoredEngine;
     if (searchEngineSelect) searchEngineSelect.value = rememberedProvider;
-    if (searchBochaKeyInput) searchBochaKeyInput.value = String(stored.searchBochaKey ?? "");
-    if (searchTavilyKeyInput) searchTavilyKeyInput.value = String(stored.searchTavilyKey ?? "");
-    if (searchMinimaxKeyInput) searchMinimaxKeyInput.value = String(stored.searchMinimaxKey ?? "");
-    if (searchAnySearchKeyInput) searchAnySearchKeyInput.value = String(stored.searchAnySearchKey ?? "");
+    for (const { field, input } of searchProviders) if (input) showCredentialState(input, Boolean(stored[field]));
     if (searchEnabledCheckbox) searchEnabledCheckbox.checked = restoredEngine !== "off";
     syncSearchConfigVisibility();
   } catch (failure) {
@@ -99,15 +97,10 @@ function changedSearchProvider(): void {
 searchEnabledCheckbox?.addEventListener("change", changedSearchEnablement);
 searchEngineSelect?.addEventListener("change", changedSearchProvider);
 
-const credentialTimers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
-for (const { engine, input, field } of searchProviders) {
-  if (input === null) continue;
-  const persist = (): void => { void saveSearchField(field, input.value.trim()); };
-  input.addEventListener("change", persist);
-  input.addEventListener("blur", persist);
-  input.addEventListener("input", () => {
-    clearTimeout(credentialTimers[engine]);
-    credentialTimers[engine] = setTimeout(persist, 800);
-  });
+for (const { input, field } of searchProviders) {
+  if (!input) continue;
+  const save = (value: string) => window.settings!.saveGeneral({ [field]: value });
+  bindCredentialClear(input, save);
+  bindCredentialReplacement(input, save);
 }
 void loadSearchConfig();

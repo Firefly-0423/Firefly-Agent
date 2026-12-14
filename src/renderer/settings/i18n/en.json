@@ -1,5 +1,23 @@
 {
   "settings": {
+    "credentials": {
+      "channelRetry": "Retry",
+      "channelLoadFailed": "Could not read",
+      "configured": "Configured (enter a new value to replace)",
+      "notConfigured": "Not configured",
+      "clear": "Clear saved credential",
+      "replace": "Save new credential",
+      "channelShared": "Inbound channel shared secret",
+      "channelLoading": "Loading",
+      "channelConfigured": "Configured",
+      "channelSet": "Set",
+      "channelReplace": "Replace",
+      "channelClear": "Clear",
+      "channelNew": "New shared secret",
+      "channelCancel": "Cancel",
+      "channelSave": "Save",
+      "channelClearConfirm": "Clear this shared secret? Incoming requests will be rejected until a new secret is saved."
+    },
     "dropdown": {
       "filter": "Search"
     },
@@ -12,6 +30,13 @@
       "placeholder": "Pick a date"
     },
     "mcpUi": {
+      "credentialQuarantined": "This old endpoint is no longer accepted. Add it again with a supported address.",
+      "addWithCredential": "Add with credentials",
+      "credentialTitle": "MCP credentials",
+      "remoteCredentialPrompt": "Enter your HTTPS server's bearer token. Firefly keeps it in the local system vault.",
+      "stdioCredentialPrompt": "Enter a JSON object containing this server's credential environment variables. Each launch requires separate approval.",
+      "credentialFormat": "Enter a JSON object with string values.",
+      "stdioCredentialApproval": "This server needs approval each time to pass its credentials to its local process.",
       "title": "MCP servers",
       "hint": "Manage saved servers and current connection status. Adding a server runs a local command. Only connect services you trust.",
       "add": "Add MCP server",

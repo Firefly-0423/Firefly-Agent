@@ -16,7 +16,7 @@ describe("Git command selection", () => {
     expect(check.mock.calls).toEqual([["git"], [embedded]]);
     expect(selected).toEqual({
       source: "bundled", command: embedded, version: "2.49.2.windows.1",
-      env: { ...process.env, GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_NOSYSTEM: "1" },
+      env: { GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_NOSYSTEM: "1" },
     });
   });
 

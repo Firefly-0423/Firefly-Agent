@@ -16,7 +16,7 @@ export class AtomicJsonStore<T> {
     } catch (error) { throw new Error("ATOMIC_JSON_EXISTING_INVALID", { cause: error }); }
   }
   read(fallback: T): T { return this.existing()?.value ?? fallback; }
-  write(value: T): void {
+  write(value: T, options: { backup?: "previous" | "next" } = {}): void {
     if (!this.validate(value)) throw new Error("ATOMIC_JSON_SHAPE_INVALID");
     const previous = this.existing(); // invalid existing data is never overwritten
     let bytes: string;
@@ -33,7 +33,8 @@ export class AtomicJsonStore<T> {
       // https://nodejs.org/docs/latest-v24.x/api/fs.html#fswritefilesyncfile-data-options
       fs.writeFileSync(temporary, bytes, { encoding: "utf8", flag: "wx", mode: 0o600, flush: true });
       if (previous) {
-        fs.writeFileSync(backupTemporary, previous.bytes, { encoding: "utf8", flag: "wx", mode: 0o600, flush: true });
+        // Credential migrations must not retain the previous plaintext as a backup.
+        fs.writeFileSync(backupTemporary, options.backup === "next" ? bytes : previous.bytes, { encoding: "utf8", flag: "wx", mode: 0o600, flush: true });
         fs.renameSync(backupTemporary, `${this.file}.bak`);
       }
       fs.renameSync(temporary, this.file);

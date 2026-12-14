@@ -89,3 +89,5 @@ export const modelRequestTimeoutSecReset = control<HTMLButtonElement>("model-req
 export const toggleEnableThinking = control<HTMLInputElement>("toggle-enable-thinking");
 export const toggleDisableThinking = control<HTMLInputElement>("toggle-disable-thinking");
 export const toggleDisableMaxToken = control<HTMLInputElement>("toggle-disable-max-token");
+
+export const apiKeyClearInput = control<HTMLInputElement | null>("api-key-clear");

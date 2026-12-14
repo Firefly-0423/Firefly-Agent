@@ -76,12 +76,15 @@ describe("启动与握手", () => {
   it("用解析出的可执行文件、参数和安全选项启动进程", async () => {
     const server = scriptedServer();
     const { client, spawnImpl } = build(server);
-    await client.initialize();
+    vi.stubEnv("FIREFLY_TEST_CREDENTIAL", "public-fixture-only");
+    vi.stubEnv("JAVA_HOME", "/fixture/jdk");
+    try { await client.initialize(); } finally { vi.unstubAllEnvs(); }
     expect(spawnImpl).toHaveBeenCalledTimes(1);
     const [cmd, args, options] = spawnImpl.mock.calls[0] as unknown as [string, string[], Record<string, unknown>];
     expect(cmd).toBe("/usr/bin/scripted");
     expect(args).toEqual(["--flag", "value"]);
-    expect(options).toMatchObject({ cwd: tmp, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    expect(options).toMatchObject({ cwd: tmp, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { JAVA_HOME: "/fixture/jdk" } });
+    expect(options.env).not.toHaveProperty("FIREFLY_TEST_CREDENTIAL");
     await client.dispose();
   });
 

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { buildToolExecutionEnv } from "../../base/security/child-process-env";
 
 const runProcess = promisify(execFile);
 
@@ -21,7 +22,7 @@ export type ResolveGitExecutableDeps = {
 /** 运行 `<command> --version`，成功返回去空白的输出，失败或超时（3 秒）返回 null。 */
 export async function probeGitExecutable(command: string): Promise<string | null> {
   try {
-    const result = await runProcess(command, ["--version"], { windowsHide: true, timeout: 3_000 });
+    const result = await runProcess(command, ["--version"], { env: buildToolExecutionEnv(), windowsHide: true, timeout: 3_000 });
     return result.stdout.trim() || null;
   } catch {
     return null;
@@ -55,7 +56,6 @@ export async function resolveGitExecutable(
 
 function isolatedBundledEnv(): NodeJS.ProcessEnv {
   return {
-    ...process.env,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "NUL",
   };

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { safeStorage } from "electron";
+import { hostCredentialProtection } from "../security/host-credential-vault";
 import { logger, LogTag } from "../../base/logging/logger";
+import { LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
 
 export const MODEL_CREDENTIAL_FIELDS = new Set(["apiKey"]);
 export const TTS_CREDENTIAL_FIELDS = new Set(["apiKey"]);
@@ -12,12 +13,7 @@ export const GENERAL_CREDENTIAL_FIELDS = new Set([
   "asrAliyunAppKey", "asrAliyunAccessKeyId", "asrAliyunAccessKeySecret",
 ]);
 
-function encryptionAvailable(): boolean {
-  try {
-    return safeStorage.isEncryptionAvailable()
-      && !(process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text");
-  } catch { return false; }
-}
+export function encryptionAvailable(): boolean { return hostCredentialProtection.isEncryptionAvailable(); }
 
 function mapCredentials(value: unknown, fields: ReadonlySet<string>, map: (secret: unknown) => unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => mapCredentials(item, fields, map));
@@ -31,28 +27,16 @@ function mapCredentials(value: unknown, fields: ReadonlySet<string>, map: (secre
 export function decodeCredentials<T>(value: T, fields: ReadonlySet<string>): T {
   return mapCredentials(value, fields, (secret) => {
     if (!secret || typeof secret !== "object") return secret;
-    const encrypted = secret as { $safeStorage?: unknown; ciphertext?: unknown };
-    if (encrypted.$safeStorage !== 1 || typeof encrypted.ciphertext !== "string"
-      || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encrypted.ciphertext)
-      || !encrypted.ciphertext || !encryptionAvailable()) {
-      throw new Error("CREDENTIAL_STORAGE_UNREADABLE");
-    }
-    try { return safeStorage.decryptString(Buffer.from(encrypted.ciphertext, "base64")); }
-    catch { throw new Error("CREDENTIAL_STORAGE_UNREADABLE"); }
+    return hostCredentialProtection.unseal(secret);
   }) as T;
 }
 
+function needsProtection(secret: unknown, fields: ReadonlySet<string>): secret is string {
+  return typeof secret === "string" && secret !== "" && !(fields === MODEL_CREDENTIAL_FIELDS && secret === LOCAL_ENDPOINT_NO_AUTH);
+}
+
 function encodeCredentials(value: unknown, fields: ReadonlySet<string>): unknown {
-  const available = encryptionAvailable();
-  let plaintext = false;
-  const encoded = mapCredentials(value, fields, (secret) => {
-    if (typeof secret !== "string" || !secret) return secret;
-    if (!available) { plaintext = true; return secret; }
-    try { return { $safeStorage: 1, ciphertext: safeStorage.encryptString(secret).toString("base64") }; }
-    catch { throw new Error("CREDENTIAL_STORAGE_ENCRYPT_FAILED"); }
-  });
-  if (plaintext) logger.warn(LogTag.Runtime, "CREDENTIAL_STORAGE_PLAINTEXT: safeStorage unavailable; reusable credentials remain plaintext");
-  return encoded;
+  return mapCredentials(value, fields, secret => needsProtection(secret, fields) ? hostCredentialProtection.seal(secret) : secret);
 }
 
 function atomicWrite(file: string, value: unknown): void {
@@ -72,7 +56,7 @@ function atomicWrite(file: string, value: unknown): void {
 }
 
 /** Never downgrade or overwrite a file whose existing credentials cannot be decrypted. */
-export function writeCredentials(file: string, value: unknown, fields: ReadonlySet<string>): void {
+export function writeCredentials(file: string, value: unknown, fields: ReadonlySet<string>, _options: { requireEncryption?: boolean } = {}): void {
   try { decodeCredentials(JSON.parse(fs.readFileSync(file, "utf8")), fields); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   atomicWrite(file, encodeCredentials(value, fields));
@@ -82,12 +66,12 @@ export function writeCredentials(file: string, value: unknown, fields: ReadonlyS
 export function migrateCredentials(file: string, original: string, decoded: unknown, fields: ReadonlySet<string>): void {
   let hasPlaintext = false;
   mapCredentials(JSON.parse(original), fields, (secret) => {
-    if (typeof secret === "string" && secret) hasPlaintext = true;
+    if (needsProtection(secret, fields)) hasPlaintext = true;
     return secret;
   });
   if (!hasPlaintext) return;
   if (!encryptionAvailable()) {
-    logger.warn(LogTag.Runtime, "CREDENTIAL_STORAGE_PLAINTEXT: safeStorage unavailable; reusable credentials remain plaintext");
+    logger.warn(LogTag.Runtime, "CREDENTIAL_STORAGE_MIGRATION_PENDING: system protection unavailable; legacy file unchanged");
     return;
   }
   try {
@@ -99,7 +83,16 @@ export function migrateCredentials(file: string, original: string, decoded: unkn
   }
 }
 
+/** Main-only legacy document owner. A failed migration does not rewrite unreadable data. */
+export async function readCredentialDocument<T>(file: string, fields: ReadonlySet<string>): Promise<T> {
+  const original = await fs.promises.readFile(file, "utf8");
+  const decoded = decodeCredentials(JSON.parse(original), fields) as T;
+  migrateCredentials(file, original, decoded, fields);
+  return decoded;
+}
+
 /** Keep the renderer's existing field types and configured/not-configured checks. */
 export function maskCredentials<T>(value: T, fields: ReadonlySet<string>): T {
-  return mapCredentials(value, fields, (secret) => typeof secret === "string" && secret ? "********" : secret) as T;
+  return mapCredentials(value, fields, (secret) => needsProtection(secret, fields) ? "********"
+    : fields === MODEL_CREDENTIAL_FIELDS && secret === LOCAL_ENDPOINT_NO_AUTH ? "" : secret) as T;
 }

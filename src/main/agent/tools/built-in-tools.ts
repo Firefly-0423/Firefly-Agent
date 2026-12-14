@@ -1,11 +1,13 @@
 export { setUserTimezoneConfig, currentUserTimezone } from "./builtin-tools/timezone";
 export { setWeatherConfig, type WeatherCardData } from "./builtin-tools/weather-tool";
 export { setSearchConfig } from "./builtin-tools/web-search-tool";
+export { configureMiniMaxCodingPlan } from "./builtin-tools/minimax-coding-plan-tools";
 
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import "./legacy-memory-tools";
 import { logger, LogTag } from "../../base/logging/logger";
 import { weatherTool } from "./builtin-tools/weather-tool";
+import { miniMaxCodingPlanTools } from "./builtin-tools/minimax-coding-plan-tools";
 import { webSearchTool } from "./builtin-tools/web-search-tool";
 import { fetchUrlTool } from "./builtin-tools/fetch-url-tool";
 import { downloadFileTool } from "./builtin-tools/download-file-tool";
@@ -23,4 +25,4 @@ for (const definition of [
   toolRegistry.register(definition);
 }
 logger.info(LogTag.BuiltinTools, "registered: fetch_url / download_file / run_shell / install_mcp_server");
-for (const definition of [weatherTool, webSearchTool]) toolRegistry.register(definition);
+for (const definition of [weatherTool, webSearchTool, ...miniMaxCodingPlanTools]) toolRegistry.register(definition);

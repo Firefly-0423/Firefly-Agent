@@ -15,6 +15,15 @@ let saveProfile: ReturnType<typeof vi.fn>;
 let deleteProfile: ReturnType<typeof vi.fn>;
 let saveGeneral: ReturnType<typeof vi.fn>;
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const publicProfiles = () => profiles.map(profile => ({
+  ...profile, apiKey: profile.apiKey ? "********" : "", hasApiKey: Boolean(profile.apiKey),
+}));
+const expectStoredCredential = () => {
+  const input = element<HTMLInputElement>("api-key");
+  expect(input.value).toBe("");
+  expect(input.placeholder).toBe("已配置（输入新值可替换）");
+  expect(element<HTMLInputElement>("api-key-clear").disabled).toBe(false);
+};
 
 beforeEach(async () => {
   vi.resetModules();
@@ -26,16 +35,18 @@ beforeEach(async () => {
   saveProfile = vi.fn(async profile => {
     const id = profile.id || "new-profile";
     const added = !profile.id;
-    profiles = [...profiles.filter(item => item.id !== id), { ...profile, id }];
-    return { added, profiles, defaultModelProfileId: "existing" };
+    const previous = profiles.find(item => item.id === id);
+    const apiKey = profile.clearApiKey ? "" : profile.apiKey || previous?.apiKey || "";
+    profiles = [...profiles.filter(item => item.id !== id), { ...profile, id, apiKey }];
+    return { added, profiles: publicProfiles(), defaultModelProfileId: "existing" };
   });
-  deleteProfile = vi.fn(async id => { profiles = profiles.filter(item => item.id !== id); return { profiles }; });
+  deleteProfile = vi.fn(async id => { profiles = profiles.filter(item => item.id !== id); return { profiles: publicProfiles() }; });
   window.settings = {
-    getConfig: async () => ({ ...profiles[0], mode: "auto", stickerEnabled: false }),
+    getConfig: async () => ({ ...publicProfiles()[0], mode: "auto", stickerEnabled: false }),
     getGeneral: async () => general,
     saveGeneral,
     saveConfig: async config => config,
-    listModelProfiles: async () => ({ profiles, defaultModelProfileId: "existing" }),
+    listModelProfiles: async () => ({ profiles: publicProfiles(), defaultModelProfileId: "existing" }),
     saveModelProfile: saveProfile,
     deleteModelProfile: deleteProfile,
     getAgentRouting: async () => ({ profiles: [], routes: [], agents: SPECIALIST_AGENTS.map(agent => ({ ...agent })) }),
@@ -86,7 +97,7 @@ it("loads an existing model and protocol for editing without showing new-provide
   edit.focus();
   edit.click();
   expect(element<HTMLInputElement>("model-input").value).toBe("old-manual-model");
-  expect(element<HTMLInputElement>("api-key").value).toBe("fixture-key");
+  expectStoredCredential();
   expect(document.querySelector('[data-value="responses"]')?.getAttribute("aria-pressed")).toBe("true");
   expect(document.querySelector<HTMLElement>(".provider-tabs")?.hidden).toBe(true);
   expect(document.activeElement).toBe(element("api-key"));
@@ -114,8 +125,9 @@ it("opens the Custom API page with the keyboard and edits the original single-mo
   element<HTMLInputElement>("model-input").value = "updated-manual-model";
   element<HTMLFormElement>("api-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(element("save-status").classList.contains("is-ok")).toBe(true));
-  expect(saveProfile.mock.calls.at(-1)?.[0]).toMatchObject({ id: "existing", model: "updated-manual-model", explicitTransport: "responses", apiKey: "fixture-key" });
+  expect(saveProfile.mock.calls.at(-1)?.[0]).toMatchObject({ id: "existing", model: "updated-manual-model", explicitTransport: "responses", apiKey: "" });
   expect(profiles).toHaveLength(1);
+  expect(profiles[0].apiKey).toBe("fixture-key");
 });
 
 it("keeps rows on delete failure and removes only the selected profile on success", async () => {
@@ -266,7 +278,7 @@ it("expands a new draft under the list in place of the add button, then moves in
   await vi.waitFor(() => expect(element("save-status").classList.contains("is-ok")).toBe(true));
   expect(element("profile-editor").parentElement).toBe(document.querySelector('[data-profile-id="new-profile"]'));
   expect(element<HTMLButtonElement>("add-profile-btn").hidden).toBe(false);
-  expect(element<HTMLInputElement>("api-key").value).toBe("inline-new-key");
+  expectStoredCredential();
 });
 
 it("moves the editor between cards when another profile is chosen", async () => {
@@ -277,7 +289,7 @@ it("moves the editor between cards when another profile is chosen", async () => 
   await vi.waitFor(() => expect(element("profile-draft-state").dataset.state).toBe("saved"));
   profileButton().click();
   expect(element("profile-editor").parentElement).toBe(document.querySelector('[data-profile-id="existing"]'));
-  expect(element<HTMLInputElement>("api-key").value).toBe("fixture-key");
+  expectStoredCredential();
 });
 
 it("keeps a changed profile when discard is canceled and starts a clean draft only after confirmation", async () => {
@@ -371,7 +383,7 @@ it("keeps a failed save dirty and clears the discard guard only after a successf
   await vi.waitFor(() => expect(element("save-status").classList.contains("is-ok")).toBe(true));
   profileButton().click();
   expect(modalIsOpen()).toBe(false);
-  expect(element<HTMLInputElement>("api-key").value).toBe("fixture-key");
+  expectStoredCredential();
 });
 
 it("keeps edits made during an in-flight save dirty and prevents selection races", async () => {
@@ -431,7 +443,7 @@ it("uses one discard prompt for repeated switch attempts and keeps the original 
   element<HTMLButtonElement>("provider-custom-tab").click();
   expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
   element<HTMLButtonElement>("ff-modal-confirm").click();
-  await vi.waitFor(() => expect(element<HTMLInputElement>("api-key").value).toBe("fixture-key"));
+  await vi.waitFor(expectStoredCredential);
   expect(modalIsOpen()).toBe(false);
 });
 
@@ -506,19 +518,19 @@ it("keeps pending save feedback accurate while a newer change is made and submit
 });
 
 
-it("refreshes a clean saved editor from Main without replacing its key from the catalog", async () => {
+it("refreshes a clean saved editor from Main without putting a credential back into the input", async () => {
   openExisting();
   const key = element<HTMLInputElement>("api-key");
   key.value = "submitted-key";
   saveProfile.mockImplementationOnce(async profile => {
     profiles = [{ ...profile, id: "existing", displayName: "Canonical name", model: "canonical-model", apiKey: "not-for-input" }];
-    return { added: false, profiles, defaultModelProfileId: "existing" };
+    return { added: false, profiles: publicProfiles(), defaultModelProfileId: "existing" };
   });
   submitProfile();
   await vi.waitFor(() => expect(element("save-status").classList.contains("is-ok")).toBe(true));
   expect(element<HTMLInputElement>("display-name").value).toBe("Canonical name");
   expect(element<HTMLInputElement>("model-input").value).toBe("canonical-model");
-  expect(key.value).toBe("submitted-key");
+  expectStoredCredential();
   expect(element("profile-draft-state").dataset.state).toBe("saved");
 });
 

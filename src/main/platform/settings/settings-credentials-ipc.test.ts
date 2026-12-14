@@ -6,7 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IPC } from "../../../shared/ipc-channels";
 
 const state = vi.hoisted(() => ({ directory: "", isDev: true }));
-vi.mock("electron", () => ({ app: { getPath: () => state.directory, getAppPath: () => state.directory }, BrowserWindow: {}, dialog: {}, shell: {} }));
+vi.mock("electron", () => ({ app: { getPath: () => state.directory, getAppPath: () => state.directory }, safeStorage: {
+  isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret",
+  encryptString: (value: string) => Buffer.from(JSON.stringify([value])),
+  decryptString: (value: Buffer) => JSON.parse(value.toString())[0],
+}, BrowserWindow: {}, dialog: {}, shell: {} }));
 vi.mock("../../base/identity/env", () => ({ get isDev() { return state.isDev; } }));
 beforeEach(() => {
   vi.resetModules();
@@ -48,13 +52,13 @@ async function setup(available: () => readonly ("foreground" | "background")[] =
   return { desktopControl, handlers, settings, chat, pet, from, host, model, general };
 }
 
-it.each([true, false])("returns editable credentials only to the settings document (development=%s)", async (isDev) => {
+it.each([true, false])("returns only protected credential views even to the settings document (development=%s)", async (isDev) => {
   state.isDev = isDev;
   const h = await setup();
   h.settings.webContents.mainFrame.url += "#api";
-  expect(h.handlers.get(IPC.SETTINGS_MODEL_PROFILES_LIST)!(h.from(h.settings)).profiles[0].apiKey).toBe("model-secret");
-  expect(h.handlers.get(IPC.SETTINGS_GET_GENERAL)!(h.from(h.settings))).toMatchObject({ emailSmtpPass: "mail-secret", asrMosslandKey: "asr-secret" });
-  expect(h.handlers.get(IPC.SETTINGS_GET_CONFIG)!(h.from(h.settings)).modelProfiles[0].apiKey).toBe("model-secret");
+  expect(h.handlers.get(IPC.SETTINGS_MODEL_PROFILES_LIST)!(h.from(h.settings)).profiles[0]).toMatchObject({ apiKey: "********", hasApiKey: true });
+  expect(h.handlers.get(IPC.SETTINGS_GET_GENERAL)!(h.from(h.settings))).toMatchObject({ emailSmtpPass: "********", asrMosslandKey: "********" });
+  expect(h.handlers.get(IPC.SETTINGS_GET_CONFIG)!(h.from(h.settings)).modelProfiles[0]).toMatchObject({ apiKey: "********", hasApiKey: true });
   for (const win of [h.chat, h.pet]) {
     const view = h.handlers.get(IPC.SETTINGS_GET_GENERAL)!(h.from(win));
     expect(view).toMatchObject({ language: "en", emailSmtpPass: "********", asrMosslandKey: "********", searchBochaKey: "********" });
@@ -114,12 +118,12 @@ it("keeps full config and profile saves confined to settings while preserving it
     expect(() => h.handlers.get(channel)!(h.from(h.chat), {})).toThrow("MODEL_SETTINGS_FORBIDDEN");
   }
   const saved = h.handlers.get(IPC.SETTINGS_MODEL_PROFILE_SAVE)!(h.from(h.settings), { id: "one", provider: "fixture", model: "edited", apiKey: "new-model-secret" });
-  expect(saved.profiles[0]).toMatchObject({ id: "one", model: "edited", apiKey: "new-model-secret" });
+  expect(saved.profiles[0]).toMatchObject({ id: "one", model: "edited", apiKey: "********", hasApiKey: true });
   const config = h.handlers.get(IPC.SETTINGS_SAVE_CONFIG)!(h.from(h.settings), { stickerEnabled: true });
   expect(config).toMatchObject({ stickerEnabled: true, modelProfiles: expect.any(Array) });
-  expect(config.modelProfiles[0].apiKey).toBe("new-model-secret");
+  expect(config.modelProfiles[0]).toMatchObject({ apiKey: "********", hasApiKey: true });
   const general = await h.handlers.get(IPC.SETTINGS_SAVE_GENERAL)!(h.from(h.settings), { language: "zh-CN" });
-  expect(general.emailSmtpPass).toBe("mail-secret");
+  expect(general.emailSmtpPass).toBe("********");
 });
 
 it("blocks generic settings escalation and desktop control from chat and subframes", async () => {
@@ -163,4 +167,38 @@ it("reports runtime desktop capabilities, rejects unavailable modes, and still l
     expect(() => choose(event, "foreground")).toThrow("DESKTOP_CONTROL_MODE_UNAVAILABLE");
     expect(h.handlers.get(IPC.DESKTOP_CONTROL_REVOKE)!(event)).toMatchObject({ availableModes: [], grantStatus: "pending" });
   } finally { h.desktopControl.dispose(); }
+});
+
+it("preserves an omitted key at the same endpoint, blocks repointing it, and only clears on explicit intent", async () => {
+  const h = await setup();
+  const save = h.handlers.get(IPC.SETTINGS_MODEL_PROFILE_SAVE)!;
+  const event = h.from(h.settings);
+  const draft = { id: "one", provider: "fixture", model: "edited", baseUrl: "" };
+  save(event, draft);
+  expect(h.model.loadModelSettings().modelProfiles?.[0]).toMatchObject({ model: "edited", apiKey: "model-secret" });
+  expect(() => save(event, { ...draft, baseUrl: "https://fixture.invalid/v1" })).toThrow("MODEL_PROFILE_ENDPOINT_CHANGED");
+  expect(h.model.loadModelSettings().modelProfiles?.[0]).toMatchObject({ baseUrl: "", apiKey: "model-secret" });
+  const cleared = save(event, { ...draft, clearApiKey: true });
+  expect(cleared.profiles[0]).toMatchObject({ apiKey: "", hasApiKey: false });
+  expect(h.model.loadModelSettings().modelProfiles?.[0].apiKey).toBe("");
+});
+
+it("removes replaced and explicitly cleared credentials from the default model's saved mirrors", async () => {
+  const h = await setup();
+  h.model.setDefaultModelProfile("one");
+  const save = h.handlers.get(IPC.SETTINGS_MODEL_PROFILE_SAVE)!;
+  const event = h.from(h.settings);
+  const draft = { id: "one", provider: "fixture", model: "edited", baseUrl: "" };
+  save(event, { ...draft, apiKey: "replacement-fixture" });
+  let current = h.model.loadModelSettings();
+  expect(current.apiKey).toBe("replacement-fixture");
+  expect(current.perProvider?.fixture.apiKey).toBe("replacement-fixture");
+  expect(() => save(event, { ...draft, apiKey: "new-input-fixture", clearApiKey: true })).toThrow("MODEL_CREDENTIAL_UPDATE_CONFLICT");
+  save(event, { ...draft, clearApiKey: true });
+  vi.resetModules();
+  const fresh = await import("../../model/config/model-settings");
+  current = fresh.loadModelSettings();
+  expect(current).toMatchObject({ defaultModelProfileId: "one", apiKey: "", perProvider: { fixture: { apiKey: "" } } });
+  expect(current.modelProfiles?.find(item => item.id === "one")?.apiKey).toBe("");
+  expect(current.modelProfiles?.find(item => item.id === "two")?.apiKey).toBe("other-model-secret");
 });

@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   general: {} as Record<string, unknown>,
   weather: {} as Record<string, unknown>,
   search: {} as Record<string, unknown>,
+  minimax: vi.fn<(enabled: () => boolean, key: () => string) => void>(),
   timezone: undefined as (() => string | undefined) | undefined,
   travel: {} as Record<string, unknown>,
   email: {} as Record<string, unknown>,
@@ -39,6 +40,7 @@ vi.mock("../agent/tools/built-in-tools", () => ({
   setUserTimezoneConfig: (getter: () => string | undefined) => {
     h.timezone = getter;
   },
+  configureMiniMaxCodingPlan: h.minimax,
   setSearchConfig: (
     engine: () => string,
     bocha: () => string,
@@ -160,6 +162,11 @@ describe("bootstrapConfigGetters", () => {
     expect(h.choiceCard).toEqual(expect.any(Function));
     expect(h.choiceDismiss).toEqual(expect.any(Function));
     expect(h.search.engine).toEqual(expect.any(Function));
+    const [miniMaxEnabled, miniMaxKey] = h.minimax.mock.lastCall!;
+    expect(miniMaxEnabled()).toBe(false);
+    h.general = { ...h.general, searchEngine: "minimax", searchMinimaxKey: "fake-minimax-key" };
+    expect(miniMaxEnabled()).toBe(true);
+    expect(miniMaxKey()).toBe("fake-minimax-key");
     expect(h.travel.key).toEqual(expect.any(Function));
     expect(h.email.host).toEqual(expect.any(Function));
     expect(h.asr).toEqual(expect.any(Function));

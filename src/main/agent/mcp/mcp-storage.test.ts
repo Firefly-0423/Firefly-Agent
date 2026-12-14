@@ -15,7 +15,7 @@ async function setup() {
   const profile = resolveRuntimeProfile({ isPackaged: true, env: {}, productionAppData: temporary(), argv: ["--firefly-profile=test", `--firefly-isolation-root=${root}`] });
   return initializeStorageContext(profile);
 }
-const config = { id: "test-server", name: "Test server", transport: "stdio" as const, command: "fixture-command", args: ["fixture"], env: { FIXTURE_KEY: "fixture-value" } };
+const config = { id: "test-server", name: "Test server", transport: "stdio" as const, command: "fixture-command", args: ["fixture"] };
 describe("MCP persistent boundary", () => {
   it.each([["sse"], { kind: "stdio" }])("rejects non-string transport types (%j)", async (transport) => {
     const storage = await setup(); fs.mkdirSync(storage.configRoot, { recursive: true });

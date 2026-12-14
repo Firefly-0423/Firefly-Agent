@@ -1,3 +1,4 @@
+import { bindSharedCredential } from "./shared-credential";
 import { channelsState } from "./state";
 import * as fields from "./dom";
 import {
@@ -244,6 +245,17 @@ export async function loadChannelsPanel(): Promise<void> {
   channelsState.initialized = true;
   applyAppChannelCard();
   const senders = initSenderPanels(bridge);
+  const credential = bindSharedCredential(bridge);
+  let sawCredentialStatus = false;
+  bridge.onChannelsStatusChanged(current => {
+    const snapshot = current as ChannelSnapshot;
+    const phase = snapshot.inboundSharedSecret?.phase;
+    if (phase === "configured" || phase === "unconfigured") {
+      sawCredentialStatus = true;
+      credential.update(phase === "configured");
+    }
+    renderStatusSnapshot(snapshot, senders);
+  });
   let hadQqToken = false;
   try {
     const config = await bridge.channelsGetConfig();
@@ -260,7 +272,7 @@ export async function loadChannelsPanel(): Promise<void> {
     if (fields.channelsFeishuAppIdEl) fields.channelsFeishuAppIdEl.value = config.feishu.appId ?? "";
     if (fields.channelsFeishuAppSecretEl) {
       fields.channelsFeishuAppSecretEl.value = "";
-      fields.channelsFeishuAppSecretEl.placeholder = config.feishu.appSecret ? "已保存（输入新值会覆盖）" : "点击保存配置时加密保存";
+      fields.channelsFeishuAppSecretEl.placeholder = config.feishu.hasAppSecret ? "已保存（输入新值会覆盖）" : "点击保存配置时加密保存";
     }
     if (fields.channelsQqListenModeEl) fields.channelsQqListenModeEl.value = config.qq?.listenMode ?? "auto";
     if (fields.channelsQqCustomHostEl) fields.channelsQqCustomHostEl.value = config.qq?.customHost ?? "";
@@ -279,12 +291,13 @@ export async function loadChannelsPanel(): Promise<void> {
     if (fields.channelsQqBotAllowAnyPrivateEl) fields.channelsQqBotAllowAnyPrivateEl.checked = !!config.qqbot?.allowAnyPrivate;
     if (fields.channelsQqBotUserAllowlistEl) fields.channelsQqBotUserAllowlistEl.value = (config.qqbot?.allowedUserOpenids ?? []).join("\n");
     if (fields.channelsQqBotGroupAllowlistEl) fields.channelsQqBotGroupAllowlistEl.value = (config.qqbot?.allowedGroupOpenids ?? []).join("\n");
+    if (!sawCredentialStatus) credential.update(Boolean(config.hasSharedSecret));
     const current = await bridge.channelsGetStatus() as ChannelSnapshot;
     renderStatusSnapshot(current, senders);
     expandInitialChannelCard(current);
     void refreshChannelsLog();
     void refreshContextBindings();
-  } catch (failure) { console.warn("[Channels] loadChannelsPanel 失败:", failure); }
+  } catch (failure) { credential.readFailed(); console.warn("[Channels] loadChannelsPanel 失败:", failure); }
 
   // 按初始化顺序登记各组控件与订阅。
   bindSharedControls(bridge);
@@ -294,7 +307,6 @@ export async function loadChannelsPanel(): Promise<void> {
         : progress.channel === "qq" ? fields.channelsQqStatusEl : null;
     if (indicator) renderChannelStatus(indicator, "starting", `${progress.phase} ${progress.pct}%`);
   });
-  bridge.onChannelsStatusChanged(current => renderStatusSnapshot(current as ChannelSnapshot, senders));
   bindFeishuControls(bridge);
   bindWechatControls(bridge);
   bindQqControls(bridge, hadQqToken);

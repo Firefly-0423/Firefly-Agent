@@ -8,7 +8,7 @@ import { type ApiTransport } from "../../../shared/api-endpoint";
 import { apiState, type SavedProfileLite } from "./state";
 import { bindReasoningLevels, readReasoningLevels, writeReasoningLevels } from "./reasoning-levels";
 import { declarationOf } from "./input-modalities";
-import { apiForm, apiRuntimeForm, presetCards, displayNameInput, baseUrlInput, contextWindowInput, apiKeyInput, testConnectionBtn, transportSelect, toggleEnableThinking, toggleDisableThinking, toggleDisableMaxToken } from "./dom";
+import { apiForm, apiRuntimeForm, presetCards, displayNameInput, baseUrlInput, contextWindowInput, apiKeyInput, apiKeyClearInput, testConnectionBtn, transportSelect, toggleEnableThinking, toggleDisableThinking, toggleDisableMaxToken } from "./dom";
 import { applySuggestedContextWindow } from "./context-window-suggestion";
 import type { ModelSettings, ProviderProfile } from "../shared/types";
 import { attachCardSelect } from "../shared/dropdown";
@@ -39,7 +39,18 @@ export function initApiPanel() {
   bindExclusiveToggle(toggleEnableThinking, toggleDisableThinking);
   bindExclusiveToggle(toggleDisableThinking, toggleEnableThinking);
 
-  async function testActiveConnection(button: HTMLButtonElement): Promise<void> {
+  let testing = false;
+  const syncCredentialChoice = (): void => {
+    const clearing = Boolean(apiKeyClearInput?.checked);
+    apiKeyInput.disabled = clearing;
+    if (apiKeyClearInput) apiKeyClearInput.disabled = !apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey || (!clearing && Boolean(apiKeyInput.value.trim()));
+    if (testConnectionBtn) testConnectionBtn.disabled = testing || clearing;
+  };
+  apiKeyClearInput?.addEventListener("change", syncCredentialChoice);
+  apiKeyInput.addEventListener("input", syncCredentialChoice);
+
+  async function testActiveConnection(): Promise<void> {
+    if (testing || apiKeyClearInput?.checked) return;
     const provider = apiState.activeProvider;
     const baseUrl = baseUrlInput.value;
     const model = getCurrentModelValue().trim();
@@ -57,13 +68,14 @@ export function initApiPanel() {
       setSaveStatus(t(!baseUrl ? "settings.api.needUrlBeforeTest" : "settings.api.needModelBeforeTest"), "is-error");
       return;
     }
-    if (!await saveTimeoutSettings(true)) return;
-    setSaveStatus(t("settings.api.testing"));
-    button.disabled = true;
+    testing = true;
+    syncCredentialChoice();
     const failed = (error: string): void => setSaveStatus(t("settings.api.testFailed", { error }), "is-error");
     try {
+      if (!await saveTimeoutSettings(true) || apiKeyClearInput?.checked) return;
+      setSaveStatus(t("settings.api.testing"));
       const response = await window.settings!.testConnection!({
-        provider, baseUrl, model, apiKey,
+        provider, baseUrl, model, apiKey, ...(profileId ? { profileId } : {}),
         explicitTransport: transportSelect.value as ProviderProfile["explicitTransport"],
         reasoning: apiState.editingReasoning,
       });
@@ -78,12 +90,12 @@ export function initApiPanel() {
     } catch (failure) {
       failed(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      button.disabled = false;
+      testing = false;
+      syncCredentialChoice();
     }
   }
   if (testConnectionBtn) {
-    const trigger = testConnectionBtn;
-    trigger.addEventListener("click", () => void testActiveConnection(trigger));
+    testConnectionBtn.addEventListener("click", () => void testActiveConnection());
   }
 
   bindReasoningLevels();
@@ -129,7 +141,8 @@ export function initApiPanel() {
         displayName: displayNameInput.value.trim() || findPreset(apiState.activeProvider).shortName,
         baseUrl: baseUrlInput.value.trim(),
         model: getCurrentModelValue().trim(),
-        apiKey: getApiKeyForRequest(),
+        apiKey: apiKeyClearInput?.checked ? "" : getApiKeyForRequest(),
+        ...(apiKeyClearInput?.checked ? { clearApiKey: true } : {}),
         explicitTransport: transportSelect.value as ApiTransport,
         reasoning: apiState.editingReasoning,
         // 没声明（自动）= undefined：保存时清掉旧声明，回到按型号名判断。
@@ -165,11 +178,11 @@ export function initApiPanel() {
       if (!isCurrentProfilePanel()) return;
       if (isEditing || result.added) {
         // Follow the refreshed Main values only when no newer profile edit exists.
-        // The key remains the submitted input; catalog credentials are never copied here.
+        // Keep concurrent edits intact; after a successful save the submitted key is no longer needed.
         if (profileDraftSnapshot() === submittedDraft) {
           const saved = apiState.profiles.find(profile => profile.id === apiState.editingProfileId);
           if (saved) {
-            applyPreset(saved.provider, saved.model, apiKeyInput.value, saved.baseUrl, saved.displayName,
+            applyPreset(saved.provider, saved.model, "", saved.baseUrl, saved.displayName,
               saved.explicitTransport);
             contextWindowInput.value = saved.contextWindowTokens ? String(saved.contextWindowTokens) : "";
             writeReasoningLevels(saved.reasoningLevels);

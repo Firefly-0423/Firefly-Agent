@@ -1,10 +1,11 @@
 import type { ExecutionScope } from "../../../tooling/execution/execution-coordinator";
 import { spawn, type ChildProcess } from "child_process";
+import { buildMinimalHelperEnv } from "../../../base/security/child-process-env";
 import { app } from "electron";
 import * as path from "path";
 import * as fs from "fs";
 import { logger, LogTag } from "../../../base/logging/logger";
-import { spawnWindowsShellJob } from "./windows-shell-job";
+import { hasWindowsShellLaunchCommit, spawnWindowsShellJob } from "./windows-shell-job";
 
 export const SHELL_JOB_LOG_MAX_BYTES = 64 * 1024 * 1024;
 export const SHELL_JOB_TOTAL_TIMEOUT_MS = 30 * 60_000;
@@ -41,7 +42,7 @@ export function killTree(child: ChildProcess | undefined | null): void {
   if (windowsJobs.has(child)) { child.stdin!.end(); return; }
   switch (process.platform) {
     case "win32":
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, shell: false, stdio: "ignore" });
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, shell: false, env: buildMinimalHelperEnv(), stdio: "ignore" });
       break;
     default:
       try { process.kill(-child.pid, "SIGKILL"); }
@@ -150,15 +151,24 @@ export function startShellJob(opts: {
   jobs.set(id, record);
   const managedWindowsJob = process.platform === "win32" && !opts.spec.ranViaSandbox;
   const startupErrorFile = `${file}.startup-error`;
-  const processHandle = managedWindowsJob
-    ? spawnWindowsShellJob(opts.spec, startupErrorFile)
-    : spawn(opts.spec.command, opts.spec.args, {
-      cwd: opts.spec.cwd || undefined, shell: false, windowsHide: true,
-      ...(process.platform !== "win32" ? { detached: true } : {}),
-      env: opts.spec.env,
-      ...(opts.spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  let processHandle: ChildProcess;
+  try {
+    processHandle = managedWindowsJob
+      ? spawnWindowsShellJob(opts.spec, startupErrorFile)
+      : spawn(opts.spec.command, opts.spec.args, {
+        cwd: opts.spec.cwd || undefined, shell: false, windowsHide: true,
+        ...(process.platform !== "win32" ? { detached: true } : {}),
+        env: opts.spec.env,
+        ...(opts.spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+  } catch (failure) {
+    // A synchronous input rejection owns no process but must close its log.
+    settleJob(record, "failed", { reason: "spawn_error: " + (failure instanceof Error ? failure.message : "cannot start shell") });
+    closedProcess = true;
+    checkCompletion();
+    return { jobId: id, logFile: file, completion: completed };
+  }
   if (managedWindowsJob) windowsJobs.add(processHandle);
   record.child = processHandle;
   const duration = Math.min(Math.max(opts.totalMs ?? SHELL_JOB_TOTAL_TIMEOUT_MS, 1_000), SHELL_JOB_TOTAL_TIMEOUT_MS);
@@ -179,6 +189,9 @@ export function startShellJob(opts: {
         }
       }
       try { fs.unlinkSync(startupErrorFile); } catch { /* absent or already removed */ }
+      if (!hasWindowsShellLaunchCommit(processHandle)) {
+        settleJob(record, "failed", { reason: "spawn_error: Windows shell supervisor exited before launch" });
+      }
     }
     settleJob(record, "exited", { exitCode: code });
     closedProcess = true;
