@@ -2,6 +2,7 @@ const { openSync, writeSync, closeSync } = require("node:fs");
 const path = require("node:path");
 const { ChildProcess } = require("node:child_process");
 const { syncBuiltinESMExports } = require("node:module");
+const { instrumentWindowsJobSupervisor, shouldTraceWindowsJob } = require("./trace-windows-job-supervisor.cjs");
 const output = process.env.FIREFLY_VITEST_DIAGNOSTICS;
 // appendFileSync calls the mutable fs.writeFileSync export in Node. Capture the
 // low-level operations before tests install I/O spies, and keep our own descriptor.
@@ -42,8 +43,10 @@ for (const method of ["exit", "abort", "kill"]) {
     return original.apply(this, args);
   };
 }
+let windowsJobPhaseProbe = false;
 const originalSpawn = ChildProcess.prototype.spawn;
 ChildProcess.prototype.spawn = function (...args) {
+  if (windowsJobPhaseProbe) args[0] = instrumentWindowsJobSupervisor(args[0], output);
   const result = originalSpawn.apply(this, args);
   const executable = args[0].file;
   const isBash = path.basename(executable) === "bash.exe";
@@ -81,8 +84,10 @@ process.send = function (message, ...args) {
   return originalSend.call(this, message, ...args);
 };
 process.on("message", message => {
-  if (phaseProbeEnabled || !message?.__vitest_worker_request__ || message.type !== "run") return;
+  if (!message?.__vitest_worker_request__ || message.type !== "run") return;
   const files = message.context.files.map(file => path.basename(file.filepath));
+  windowsJobPhaseProbe = shouldTraceWindowsJob(process.platform, process.env.FIREFLY_TRACE_WINDOWS_JOB_PHASES, files);
+  if (phaseProbeEnabled) return;
   if (!files.some(file => phaseFiles.has(file))) return;
   phaseProbeEnabled = true;
   installPhaseProbe(files);

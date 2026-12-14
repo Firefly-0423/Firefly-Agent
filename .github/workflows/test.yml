@@ -129,6 +129,7 @@ jobs:
       # 真实 SQLite 集成测试因此反复超时。这只改变临时文件所在磁盘，不放宽任何断言或门禁。
       - name: Run full test suite
         env:
+          FIREFLY_TRACE_WINDOWS_JOB_PHASES: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 235 && '1' || '0' }}
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: ./scripts/ci/run-vitest.ps1
