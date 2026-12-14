@@ -2,7 +2,6 @@ const { openSync, writeSync, closeSync } = require("node:fs");
 const path = require("node:path");
 const { ChildProcess } = require("node:child_process");
 const { syncBuiltinESMExports } = require("node:module");
-const { instrumentWindowsJobSupervisor, shouldTraceWindowsJob } = require("./trace-windows-job-supervisor.cjs");
 const output = process.env.FIREFLY_VITEST_DIAGNOSTICS;
 // appendFileSync calls the mutable fs.writeFileSync export in Node. Capture the
 // low-level operations before tests install I/O spies, and keep our own descriptor.
@@ -43,33 +42,9 @@ for (const method of ["exit", "abort", "kill"]) {
     return original.apply(this, args);
   };
 }
-let windowsJobPhaseProbe = false;
 const originalSpawn = ChildProcess.prototype.spawn;
 ChildProcess.prototype.spawn = function (...args) {
-  const plainOptions = args[0];
-  if (windowsJobPhaseProbe) args[0] = instrumentWindowsJobSupervisor(plainOptions, output);
   const result = originalSpawn.apply(this, args);
-  if (args[0] !== plainOptions && this.stdin) {
-    const input = this.stdin, childPid = this.pid;
-    const originalWrite = input.write;
-    const originalEnd = input.end;
-    // Capture only timing/length/queue state for the matched synthetic launch.
-    input.write = function (data, ...params) {
-      if (typeof data !== "string" || params.length !== 0) return originalWrite.call(this, data, ...params);
-      const bytes = Buffer.byteLength(data);
-      write("job-input-write", { childPid, bytes, queued: this.writableLength });
-      const accepted = originalWrite.call(this, data, error => {
-        write("job-input-written", { childPid, ok: !error, queued: this.writableLength });
-      });
-      write("job-input-enqueued", { childPid, accepted, queued: this.writableLength });
-      return accepted;
-    };
-    input.end = function (...params) {
-      write("job-input-end", { childPid, queued: this.writableLength });
-      return originalEnd.apply(this, params);
-    };
-    input.once("finish", () => write("job-input-finish", { childPid }));
-  }
   const executable = args[0].file;
   const isBash = path.basename(executable) === "bash.exe";
   write("child-spawn", {
@@ -106,10 +81,8 @@ process.send = function (message, ...args) {
   return originalSend.call(this, message, ...args);
 };
 process.on("message", message => {
-  if (!message?.__vitest_worker_request__ || message.type !== "run") return;
+  if (phaseProbeEnabled || !message?.__vitest_worker_request__ || message.type !== "run") return;
   const files = message.context.files.map(file => path.basename(file.filepath));
-  windowsJobPhaseProbe = shouldTraceWindowsJob(process.platform, process.env.FIREFLY_TRACE_WINDOWS_JOB_PHASES, files);
-  if (phaseProbeEnabled) return;
   if (!files.some(file => phaseFiles.has(file))) return;
   phaseProbeEnabled = true;
   installPhaseProbe(files);

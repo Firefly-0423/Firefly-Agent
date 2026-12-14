@@ -1,7 +1,15 @@
 import { spawn, type ChildProcess } from "child_process";
 import { buildMinimalHelperEnv, buildToolExecutionEnv } from "../../../base/security/child-process-env";
 import * as path from "path";
+import { Transform } from "node:stream";
 import type { ShellSpawnSpec } from "./shell-job-manager";
+
+const READY = "FIREFLY_WINDOWS_JOB_READY_V1";
+const START = "FIREFLY_WINDOWS_JOB_START_V1";
+const ENVELOPE_VERSION = "FFJ1";
+const MAX_ENVELOPE_CHARS = 1024 * 1024;
+const committedWindowsShellJobs = new WeakSet<ChildProcess>();
+const readyFrame = Buffer.from("\x1e" + READY + "\n", "ascii");
 
 // A PID tree cannot recover descendants whose intermediate parents have exited.
 // Windows 10+ assigns JOB_LIST at process creation, before any user code runs:
@@ -13,8 +21,7 @@ const supervisor = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try {
-  $payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())) | ConvertFrom-Json
-  Add-Type -TypeDefinition @'
+  $source = @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -62,7 +69,55 @@ public static class FireflyShellJob {
     Check(DuplicateHandle(new IntPtr(-1), h, new IntPtr(-1), out copy, 0, true, 2));
     return copy;
   }
-  public static int Run(string executable, string command, string cwd, string env) {
+  // Read a bounded wire envelope from the private Main pipe. Keep it data,
+  // never PowerShell or compiler input. A missing LF means an incomplete request.
+  static string ReadEnvelope() {
+    var value = new StringBuilder();
+    int c;
+    while ((c = Console.In.Read()) >= 0 && c != '\n') {
+      if (value.Length == ${MAX_ENVELOPE_CHARS}
+        || !(c == '.' || c == '+' || c == '/' || c == '=' || (c >= 'A' && c <= 'Z')
+          || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) throw new FormatException();
+      value.Append((char)c);
+    }
+    if (c < 0) throw new FormatException();
+    return value.ToString();
+  }
+  static string DecodeField(string wire) {
+    byte[] bytes = Convert.FromBase64String(wire);
+    if (bytes.Length % 2 != 0) throw new FormatException();
+    // Windows APIs consume UTF-16 code units, including synthetic env boundaries.
+    var text = new char[bytes.Length / 2];
+    Buffer.BlockCopy(bytes, 0, text, 0, bytes.Length);
+    return new string(text);
+  }
+  public static int RunFromControl() {
+    string errorFile = null;
+    string executable, command, cwd, env;
+    try {
+      string[] fields = ReadEnvelope().Split(new[] {'.'}, 7);
+      if (fields.Length != 6 || fields[0] != "${ENVELOPE_VERSION}") throw new FormatException();
+      errorFile = DecodeField(fields[1]);
+      executable = DecodeField(fields[2]);
+      command = DecodeField(fields[3]);
+      cwd = DecodeField(fields[4]);
+      env = DecodeField(fields[5]);
+      if (String.IsNullOrEmpty(errorFile) || errorFile.Contains("\0") || executable.Contains("\0")
+        || String.IsNullOrEmpty(command) || command.Contains("\0")
+        || String.IsNullOrEmpty(cwd) || cwd.Contains("\0")
+        || !env.EndsWith("\0\0", StringComparison.Ordinal)) throw new FormatException();
+    } catch (FormatException) {
+      Console.Error.WriteLine("Invalid Windows shell startup frame");
+      return 1;
+    }
+    try {
+      return Run(executable, command, cwd, env);
+    } catch (Exception error) {
+      System.IO.File.WriteAllText(errorFile, error.Message);
+      return 1;
+    }
+  }
+  static int Run(string executable, string command, string cwd, string env) {
     IntPtr job = CreateJobObject(IntPtr.Zero, null);
     if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
     IntPtr attributes = IntPtr.Zero, handles = IntPtr.Zero, jobList = IntPtr.Zero;
@@ -99,6 +154,13 @@ public static class FireflyShellJob {
       startup.Flags = 0x100; // STARTF_USESTDHANDLES
       startup.Input = input; startup.Output = output; startup.Error = error;
       startup.Attributes = attributes;
+      // An open pipe alone is not permission to launch. Main commits only
+      // after this private frame; a stop before commitment leaves only EOF.
+      byte[] ready = Encoding.ASCII.GetBytes("\u001e${READY}\n");
+      var diagnostics = Console.OpenStandardError();
+      diagnostics.Write(ready, 0, ready.Length);
+      diagnostics.Flush();
+      if (Console.In.ReadLine() != "${START}") return 1;
       Thread control = new Thread(() => {
         // 父进程关闭控制管道时会抛 IOException，这和读到结尾一样，都表示该结束作业了。
         try { while (Console.In.Read() >= 0) {} } catch (System.IO.IOException) {}
@@ -142,17 +204,66 @@ public static class FireflyShellJob {
   }
 }
 '@
-  exit [FireflyShellJob]::Run($payload.executable, $payload.command, $payload.cwd, $payload.env)
+  # Windows PowerShell 5.1 ships this .NET Framework compiler. Compile only
+  # the fixed source, without cold Utility-module command discovery/import.
+  $provider = [Microsoft.CSharp.CSharpCodeProvider]::new()
+  $options = [CodeDom.Compiler.CompilerParameters]::new()
+  $options.GenerateInMemory = $true
+  $null = $options.ReferencedAssemblies.Add([ComponentModel.Win32Exception].Assembly.Location)
+  try { $compiled = $provider.CompileAssemblyFromSource($options, $source) }
+  finally { $provider.Dispose() }
+  if ($compiled.Errors.HasErrors) { throw 'Windows shell supervisor compilation failed' }
+  exit [int]$compiled.CompiledAssembly.GetType('FireflyShellJob').GetMethod('RunFromControl').Invoke($null, $null)
 } catch {
-  [IO.File]::WriteAllText($payload.errorFile, $_.Exception.Message)
+  [Console]::Error.WriteLine('Windows shell supervisor initialization failed')
   exit 1
 }
 `;
+
+/** Consume only the supervisor's initial private frame, before any target can emit bytes. */
+function hideReadyFrame(child: ChildProcess): void {
+  const stderr = child.stderr!;
+  const control = child.stdin!;
+  let matched = 0;
+  let settled = false;
+  const filtered = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      if (settled) return done(null, chunk);
+      const prefix = chunk.subarray(0, readyFrame.length - matched);
+      if (!prefix.equals(readyFrame.subarray(matched, matched + prefix.length))) {
+        settled = true;
+        control.end();
+        return done(null, matched ? Buffer.concat([readyFrame.subarray(0, matched), chunk]) : chunk);
+      }
+      matched += prefix.length;
+      if (matched !== readyFrame.length) return done();
+      settled = true;
+      // This synchronous check/write pair is the Main-side launch commit.
+      // Writable.end() marks writableEnded immediately, even with writes queued.
+      if (!control.writableEnded && !control.destroyed) {
+        committedWindowsShellJobs.add(child);
+        control.write(START + "\n");
+      }
+      return done(null, chunk.subarray(prefix.length));
+    },
+  });
+  stderr.once("error", () => {
+    if (!settled) control.end();
+    stderr.unpipe(filtered);
+    filtered.end();
+  });
+  child.stderr = filtered;
+  stderr.pipe(filtered);
+}
 
 /** MSVCRT argument quoting, matching Node/libuv when verbatim is disabled. */
 function quoteArgument(value: string): string {
   if (value && !/[\s"]/.test(value)) return value;
   return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, "$1$1")}"`;
+}
+
+export function hasWindowsShellLaunchCommit(child: ChildProcess): boolean {
+  return committedWindowsShellJobs.has(child);
 }
 
 export function spawnWindowsShellJob(spec: ShellSpawnSpec, errorFile: string): ChildProcess {
@@ -161,14 +272,20 @@ export function spawnWindowsShellJob(spec: ShellSpawnSpec, errorFile: string): C
     throw new TypeError("Shell command and arguments must not contain null bytes");
   }
   const jobEnv = buildToolExecutionEnv(spec.env, { platform: "win32" });
+  const command = [quoteArgument(spec.command), ...spec.args.map((arg) => spec.windowsVerbatimArguments ? arg : quoteArgument(arg))].join(" ");
+  // Preserve the explicit allowlisted environment rather than PowerShell's.
+  const env = Object.entries(jobEnv).map(([key, value]) => `${key}=${value}`).join("\0") + "\0\0";
+  const fields = [errorFile, path.isAbsolute(spec.command) ? spec.command : "", command, spec.cwd || process.cwd(), env];
+  // All field contents stay on the private pipe. Separators cannot occur in base64.
+  const size = ENVELOPE_VERSION.length + fields.reduce((size, field) =>
+    size + 1 + 4 * Math.ceil(Buffer.byteLength(field, "utf16le") / 3), 0);
+  if (size > MAX_ENVELOPE_CHARS) throw new RangeError("Windows shell startup frame is too large");
+  const frame = [ENVELOPE_VERSION, ...fields.map((field) => Buffer.from(field, "utf16le").toString("base64"))].join(".");
   const child = spawn(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(supervisor, "utf16le").toString("base64")],
     { cwd: spec.cwd || undefined, env: buildMinimalHelperEnv(jobEnv, "win32"), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
-  const command = [quoteArgument(spec.command), ...spec.args.map((arg) => spec.windowsVerbatimArguments ? arg : quoteArgument(arg))].join(" ");
-  // JSON is data on a private pipe, never interpolated into PowerShell/C# code.
-  // Preserve the supplied environment rather than PowerShell's modified one.
-  const env = Object.entries(jobEnv).map(([key, value]) => `${key}=${value}`).join("\0") + "\0\0";
   child.stdin!.on("error", () => { /* supervisor may fail/exit before reading */ });
-  child.stdin!.write(Buffer.from(JSON.stringify({ executable: path.isAbsolute(spec.command) ? spec.command : null, command, cwd: spec.cwd || process.cwd(), env, errorFile })).toString("base64") + "\n");
+  hideReadyFrame(child);
+  child.stdin!.write(frame + "\n");
   return child;
 }
