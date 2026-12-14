@@ -5,6 +5,7 @@ import type { ChatSession } from "../../../shared/chat-types";
 import { emptyCodeGitStatus, MAX_UNTRACKED_LINE_STATS } from "../../../shared/code-git-types";
 import type { CodeGitChangeKind, CodeGitFileChange, CodeGitStatus } from "../../../shared/code-git-types";
 import type { ResolvedGitExecutable } from "./git-executable";
+import { buildToolExecutionEnv } from "../../base/security/child-process-env";
 import { createGitWorkspaceWatcher } from "./git-workspace-watcher";
 import type { GitWorkspaceWatcher } from "./git-workspace-watcher";
 
@@ -399,12 +400,10 @@ function createSimpleGitClient(input: { workspaceRoot: string; executable: Resol
     baseDir: input.workspaceRoot,
     allowEnvironment: passthroughEnv,
   });
-  if (bundled) {
-    git.env({
-      GIT_CONFIG_NOSYSTEM: bundled.GIT_CONFIG_NOSYSTEM,
-      GIT_CONFIG_GLOBAL: bundled.GIT_CONFIG_GLOBAL,
-    });
-  }
+  git.env({
+    ...buildToolExecutionEnv(),
+    ...(bundled ? { GIT_CONFIG_NOSYSTEM: bundled.GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL: bundled.GIT_CONFIG_GLOBAL } : {}),
+  });
 
   // rev-parse -q --verify exits 1 silently for a missing ref; simple-git resolves that with empty output.
   const readRef = async (ref: string) => (await git.raw(["rev-parse", "-q", "--verify", ref]).catch(() => "")).trim();

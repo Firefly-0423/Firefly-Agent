@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { promisify } from "node:util";
 import type { ComputerUseActionKind, TargetWindowIdentity } from "./lease-gate";
 
@@ -198,7 +199,7 @@ export async function probeFocusedControlWindows(): Promise<FocusedControlState>
     const { stdout } = await execFileAsync(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", script],
-      { timeout: 3_000, windowsHide: true },
+      { timeout: 3_000, windowsHide: true, env: buildMinimalHelperEnv() },
     );
     const line = stdout.trim();
     if (!line || line === "UNKNOWN") {

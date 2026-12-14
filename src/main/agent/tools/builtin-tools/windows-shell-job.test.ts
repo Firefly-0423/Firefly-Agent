@@ -10,6 +10,7 @@ vi.mock("../../../base/logging/logger", () => ({ logger: { info: vi.fn(), warn: 
 
 import { disposeAllShellJobs, startShellJob, waitForShellJob, type ShellSpawnSpec } from "./shell-job-manager";
 import { spawnWindowsShellJob } from "./windows-shell-job";
+import { buildToolExecutionEnv } from "../../../base/security/child-process-env";
 
 describe.runIf(process.platform === "win32")("Windows job supervisor compatibility and ownership", () => {
   let dir: string;
@@ -31,7 +32,7 @@ describe.runIf(process.platform === "win32")("Windows job supervisor compatibili
   });
 
   function spec(args: string[]): ShellSpawnSpec {
-    return { command: process.execPath, args, env: { ...process.env }, cwd: dir, windowsVerbatimArguments: false, ranViaSandbox: false };
+    return { command: process.execPath, args, env: buildToolExecutionEnv(), cwd: dir, windowsVerbatimArguments: false, ranViaSandbox: false };
   }
 
   function run(spawnSpec: ShellSpawnSpec) {
@@ -49,26 +50,26 @@ describe.runIf(process.platform === "win32")("Windows job supervisor compatibili
     return { child, done };
   }
 
-  it("preserves argv, cwd, supplied environment, EOF stdin, raw output and nonzero exit", async () => {
+  it("preserves argv, cwd, allowed environment, EOF stdin, raw output and nonzero exit", async () => {
     const script = path.join(dir, "arguments.cjs");
     const args = ["", "a b", 'a"b', 'a\\"b', "a b\\", "流萤", "$();'&|<>`"];
     fs.writeFileSync(script, `
       const fs = require('fs');
-      console.log(JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: process.env.FIREFLY_JOB_TEST, psModule: process.env.PSModulePath, stdin: fs.readFileSync(0).length }));
+      console.log(JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), jdk: process.env.JAVA_HOME, fixtureExcluded: process.env.FIREFLY_TEST_CREDENTIAL === undefined, psModuleExcluded: process.env.PSModulePath === undefined, stdin: fs.readFileSync(0).length }));
       process.stderr.write(Buffer.from([0, 255, 13, 10]));
       process.exitCode = 23;
     `);
     const spawnSpec = spec([script, ...args]);
-    spawnSpec.env.FIREFLY_JOB_TEST = "环境\n$()";
-    // PowerShell normally rewrites this variable; the target must receive the
-    // supplied environment, not its supervisor's mutated environment.
+    spawnSpec.env.JAVA_HOME = "环境\n$()";
+    spawnSpec.env.FIREFLY_TEST_CREDENTIAL = "public-fixture-only";
+    // The payload gets its allowed environment, not PowerShell's rewritten module path.
     for (const key of Object.keys(spawnSpec.env)) {
       if (key.toUpperCase() === "PSMODULEPATH") delete spawnSpec.env[key];
     }
     spawnSpec.env.PSModulePath = "original-module-path";
     const result = await run(spawnSpec).done;
     expect(result.code).toBe(23);
-    expect(JSON.parse(result.stdout.toString())).toEqual({ args, cwd: dir, env: "环境\n$()", psModule: "original-module-path", stdin: 0 });
+    expect(JSON.parse(result.stdout.toString())).toEqual({ args, cwd: dir, jdk: "环境\n$()", fixtureExcluded: true, psModuleExcluded: true, stdin: 0 });
     expect(result.stderr).toEqual(Buffer.from([0, 255, 13, 10]));
   }, 15_000);
 

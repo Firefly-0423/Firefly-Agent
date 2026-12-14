@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { existsSync, lstatSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -210,7 +211,7 @@ export class TakeoverMonitor {
     const spawnFn =
       this.options.spawnProcess ??
       ((cmd: string, spawnArgs: string[]) =>
-        spawn(cmd, spawnArgs, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
+        spawn(cmd, spawnArgs, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: buildMinimalHelperEnv() }));
 
     const child = spawnFn(this.options.binaryPath, args);
     this.child = child;

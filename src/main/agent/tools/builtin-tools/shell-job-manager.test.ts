@@ -48,7 +48,7 @@ afterEach(async () => {
   manager?.disposeAllShellJobs();
   for (const child of children) child.emit("close", 0);
   await Promise.all(completions);
-  vi.useRealTimers(); vi.restoreAllMocks();
+  vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs();
   // Only the unique directory created by this test is removed.
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -207,6 +207,19 @@ describe("shell job lifecycle", () => {
   });
 });
 
+describe("Windows shell-job handoff", () => {
+  it("keeps the supervisor environment minimal and forwards only approved build discovery variables to its target", async () => {
+    const { spawnWindowsShellJob } = await import("./windows-shell-job");
+    const child = spawnWindowsShellJob({ command: "fixture.exe", args: [], cwd: dir,
+      env: { SystemRoot: "C:\\Windows", PATH: "C:\\fixture\\bin", Path: "unused-duplicate", JAVA_HOME: "C:\\fixture\\jdk", FIREFLY_TEST_CREDENTIAL: "public-fixture-only" },
+      windowsVerbatimArguments: false, ranViaSandbox: false }, path.join(dir, "unused-error.txt"));
+    expect(mocks.spawn.mock.lastCall?.[2].env).toEqual({ SystemRoot: "C:\\Windows", PATH: "C:\\fixture\\bin" });
+    const [wire] = vi.mocked(child.stdin!.write).mock.calls[0];
+    const parsed = JSON.parse(Buffer.from(String(wire).trim(), "base64").toString("utf8"));
+    expect(parsed.env.split("\0").filter(Boolean).sort()).toEqual(["JAVA_HOME=C:\\fixture\\jdk", "PATH=C:\\fixture\\bin", "SystemRoot=C:\\Windows"].sort());
+  });
+});
+
 describe("killTree", () => {
   it("ignores missing children and missing PIDs", () => {
     manager.killTree(undefined); manager.killTree(null); manager.killTree({} as ChildProcess);
@@ -214,8 +227,10 @@ describe("killTree", () => {
   });
   it("kills a Windows process tree without invoking a shell", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("FIREFLY_TEST_CREDENTIAL", "public-fixture-only");
     manager.killTree(new Child() as unknown as ChildProcess);
-    expect(mocks.spawn).toHaveBeenCalledWith("taskkill", ["/pid", "12345", "/T", "/F"], { windowsHide: true, shell: false, stdio: "ignore" });
+    expect(mocks.spawn).toHaveBeenCalledWith("taskkill", ["/pid", "12345", "/T", "/F"], { windowsHide: true, shell: false, stdio: "ignore", env: expect.any(Object) });
+    expect(mocks.spawn.mock.lastCall?.[2].env).not.toHaveProperty("FIREFLY_TEST_CREDENTIAL");
   });
   it("uses the Unix process group and falls back to direct kill when it is absent", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");

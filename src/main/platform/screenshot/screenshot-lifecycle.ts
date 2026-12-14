@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import * as fs from "fs";
 import * as path from "node:path";
 import { randomUUID } from "crypto";
@@ -65,7 +66,7 @@ export function initializeScreenshotService(
   const ipc = options.ipc ?? createIpcScope();
   const outputDirectory = screenshotDirectoryUnderUserData();
   const spawnHelper = (command: string, args: string[]) =>
-    spawn(command, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    spawn(command, args, { windowsHide: true, env: buildMinimalHelperEnv(), stdio: ["pipe", "pipe", "pipe"] });
 
   // 校验结果并补上可直接显示的 data URL：React 开发页运行在 http://，会拦截 file:// 图片。
   const validateForRenderer = (data: ScreenshotInsertData): ScreenshotInsertData => {

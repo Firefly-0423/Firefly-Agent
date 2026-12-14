@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import fs from "fs";
 import path from "path";
 
@@ -48,7 +49,7 @@ function probeBash(executable: string): Promise<boolean> {
       complete(success);
     };
     const probe = spawn(executable, ["--noprofile", "--norc", "-lc", "printf firefly-bash-probe"], {
-      shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+      shell: false, windowsHide: true, env: buildMinimalHelperEnv(), stdio: ["ignore", "pipe", "ignore"],
     });
     let response = "";
     probe.stdout?.on("data", (part: Buffer) => { response += part.toString("utf8"); });

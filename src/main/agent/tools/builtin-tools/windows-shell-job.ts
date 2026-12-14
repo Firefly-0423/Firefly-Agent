@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "child_process";
+import { buildMinimalHelperEnv, buildToolExecutionEnv } from "../../../base/security/child-process-env";
 import * as path from "path";
 import type { ShellSpawnSpec } from "./shell-job-manager";
 
@@ -159,20 +160,14 @@ export function spawnWindowsShellJob(spec: ShellSpawnSpec, errorFile: string): C
   if ([spec.command, ...spec.args].some((value) => value.includes("\0"))) {
     throw new TypeError("Shell command and arguments must not contain null bytes");
   }
+  const jobEnv = buildToolExecutionEnv(spec.env, { platform: "win32" });
   const child = spawn(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(supervisor, "utf16le").toString("base64")],
-    { cwd: spec.cwd || undefined, env: spec.env, windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+    { cwd: spec.cwd || undefined, env: buildMinimalHelperEnv(jobEnv, "win32"), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
   const command = [quoteArgument(spec.command), ...spec.args.map((arg) => spec.windowsVerbatimArguments ? arg : quoteArgument(arg))].join(" ");
   // JSON is data on a private pipe, never interpolated into PowerShell/C# code.
   // Preserve the supplied environment rather than PowerShell's modified one.
-  const seenKeys = new Set<string>();
-  const env = Object.keys(spec.env).sort().filter((key) => {
-    const normalized = key.toUpperCase();
-    if (spec.env[key] === undefined || seenKeys.has(normalized)) return false;
-    seenKeys.add(normalized);
-    return true;
-  })
-    .map((key) => `${key}=${spec.env[key]}`).join("\0") + "\0\0";
+  const env = Object.entries(jobEnv).map(([key, value]) => `${key}=${value}`).join("\0") + "\0\0";
   child.stdin!.on("error", () => { /* supervisor may fail/exit before reading */ });
   child.stdin!.write(Buffer.from(JSON.stringify({ executable: path.isAbsolute(spec.command) ? spec.command : null, command, cwd: spec.cwd || process.cwd(), env, errorFile })).toString("base64") + "\n");
   return child;

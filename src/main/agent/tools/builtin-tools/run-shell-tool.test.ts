@@ -226,3 +226,41 @@ describe("background shell", () => {
     expect(mocks.background.mock.calls[0][0]).toMatchObject({ executionScope: scope, signal: ctrl.signal });
   });
 });
+
+
+describe("child process environment", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps explicitly supported build inputs at the direct spawn boundary without ambient credentials", async () => {
+    vi.stubEnv("JAVA_HOME", "/fixture/jdk");
+    vi.stubEnv("FIREFLY_TEST_CREDENTIAL", "synthetic-fixture-only");
+    const { pending } = await launch();
+    const env = mocks.spawn.mock.calls[0][2].env;
+    expect(env.JAVA_HOME).toBe("/fixture/jdk");
+    expect(Object.hasOwn(env, "FIREFLY_TEST_CREDENTIAL")).toBe(false);
+    child.emit("close", 0);
+    await pending;
+  });
+
+  it("sanitizes the sandbox broker environment while preserving the returned argv", async () => {
+    mocks.level.mockReturnValue("read-only");
+    mocks.wrap.mockResolvedValue({ ok: true, argv: ["sandbox.exe", "wrapped"], env: {
+      PATH: "/fixture/bin", FIREFLY_TEST_CREDENTIAL: "synthetic-fixture-only",
+    } });
+    const { pending } = await launch({}, {} as ToolContext);
+    expect(mocks.spawn.mock.calls[0].slice(0, 2)).toEqual(["sandbox.exe", ["wrapped"]]);
+    expect(mocks.spawn.mock.calls[0][2].env).toEqual({ PATH: "/fixture/bin" });
+    child.emit("close", 0);
+    await pending;
+  });
+
+  it("shares the tool environment between foreground and the background job launcher", async () => {
+    vi.stubEnv("PNPM_HOME", "/fixture/pnpm");
+    vi.stubEnv("FIREFLY_TEST_CREDENTIAL", "synthetic-fixture-only");
+    const result = await run({ command: "echo fixture", run_in_background: true });
+    expect(result.success).toBe(true);
+    const { env } = mocks.background.mock.calls[0][0].spec;
+    expect(env.PNPM_HOME).toBe("/fixture/pnpm");
+    expect(Object.hasOwn(env, "FIREFLY_TEST_CREDENTIAL")).toBe(false);
+  });
+});

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {spawn} from "node:child_process";
+import {buildMinimalHelperEnv} from "../../base/security/child-process-env";
 import type {OpenLease} from "./key-provider";
 const SYSTEM_ROOT="C:\\Windows";
 const SCRIPT=`
@@ -36,7 +37,10 @@ export function windowsHelperConfig(tempRoot:string):{binary:string;cwd:string;e
  }catch{throw new Error("MEMORY_HELPER_PATH_INVALID")}
  fs.mkdirSync(tempRoot,{recursive:true});
  const root=fs.realpathSync.native(tempRoot);
- return {binary,cwd:root,env:{...process.env,TEMP:root,TMP:root,TMPDIR:root,APPDATA:path.join(root,"appdata"),LOCALAPPDATA:path.join(root,"localappdata"),PSModuleAnalysisCachePath:path.join(root,"ps-modules"),DOTNET_CLI_HOME:root,DOTNET_SKIP_FIRST_TIME_EXPERIENCE:"1",POWERSHELL_TELEMETRY_OPTOUT:"1"}};
+ const isolated={TEMP:root,TMP:root,TMPDIR:root,APPDATA:path.join(root,"appdata"),LOCALAPPDATA:path.join(root,"localappdata"),PSModuleAnalysisCachePath:path.join(root,"ps-modules"),DOTNET_CLI_HOME:root,DOTNET_SKIP_FIRST_TIME_EXPERIENCE:"1",POWERSHELL_TELEMETRY_OPTOUT:"1"};
+ const env=buildMinimalHelperEnv();const isolatedKeys=new Set(Object.keys(isolated).map(key=>key.toUpperCase()));
+ for(const key of Object.keys(env))if(isolatedKeys.has(key.toUpperCase()))delete env[key];
+ return {binary,cwd:root,env:{...env,...isolated}};
 }
 export async function acquireMemoryOpenLease(canonicalDataRoot:string,tempRoot:string,purpose:"Open"|"Writer"="Open"):Promise<OpenLease>{
  const config=windowsHelperConfig(tempRoot);

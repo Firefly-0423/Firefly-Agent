@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import { buildToolExecutionEnv } from "../../../base/security/child-process-env";
 import { resolveContainedPath } from "../path-containment";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
@@ -88,12 +89,12 @@ async function resolveExecutionPlan(command: string, cwd: string | undefined, re
 }
 function buildSpawnSpec(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutable): ShellSpawnSpec {
   if (plan.kind === "sandboxed") return {
-    command: plan.argv[0], args: plan.argv.slice(1), env: { ...plan.env }, cwd: plan.cwd,
+    command: plan.argv[0], args: plan.argv.slice(1), env: buildToolExecutionEnv(plan.env), cwd: plan.cwd,
     windowsVerbatimArguments: false, ranViaSandbox: true,
   };
   const invocation = buildDirectShellInvocation(resolvedShell, plan.command);
   return {
-    command: invocation.command, args: invocation.args, env: { ...process.env }, cwd: plan.cwd,
+    command: invocation.command, args: invocation.args, env: buildToolExecutionEnv(), cwd: plan.cwd,
     windowsVerbatimArguments: invocation.windowsVerbatimArguments, ranViaSandbox: false,
   };
 }

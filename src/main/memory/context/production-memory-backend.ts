@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { MemoryClient } from "../core/worker-client";
 import type { KeyProtection } from "../core/key-provider";
 import { getStorageContext, type StorageContext } from "../../base/storage/storage-context";
@@ -80,7 +81,7 @@ export async function openProductionMemoryBackend(
       spawn: input => options.spawn
         ? options.spawn({ helperPath, ...input })
         : spawn(helperPath, ["--root", input.root, "--parent-pid", String(process.pid), "--idle-ms", String(input.idleMs)], {
-          windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true, env: buildMinimalHelperEnv(), stdio: ["pipe", "pipe", "pipe"],
         }),
     });
     const operations = new Set<Promise<unknown>>();

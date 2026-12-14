@@ -4,6 +4,7 @@ import OpenAI from "openai";
 import path from "node:path";
 import fs from "node:fs";
 import {spawn} from "node:child_process";
+import {buildMinimalHelperEnv} from "../../base/security/child-process-env";
 import {createHash,randomBytes} from "node:crypto";
 import {MemoryClient} from "../../memory/core/worker-client";
 import {getStorageContext,type StorageContext} from "../../base/storage/storage-context";
@@ -66,7 +67,7 @@ export async function openDesktopMemoryBackend(options:Options):Promise<DesktopM
   const embedding=createLocalEmbeddingProvider('bgem3');if(!embedding)throw Error('MEMORY_HISTORY_VECTOR_UNAVAILABLE');
   const [,reranker]=await Promise.all([embedding.embed('local memory model initialization'),createStandardReranker()]);
   // Resident helpers: one process serves many reads, each still proven from disk.
-  const endpointFactory=createNativeHistorySessionPool({spawn:input=>spawn(helper,['--root',input.root,'--parent-pid',String(process.pid),'--idle-ms',String(input.idleMs)],{windowsHide:true,stdio:['pipe','pipe','pipe']})});
+  const endpointFactory=createNativeHistorySessionPool({spawn:input=>spawn(helper,['--root',input.root,'--parent-pid',String(process.pid),'--idle-ms',String(input.idleMs)],{windowsHide:true,env:buildMinimalHelperEnv(),stdio:['pipe','pipe','pipe']})});
   return {transport:{sourceCommand:c=>worker.sourceCommand(c),policyCommand:c=>worker.policyCommand(c),recallCommand:c=>worker.recallCommand(c),historyCommand:c=>worker.historyCommand(c),contextCommand:c=>worker.contextCommand(c)},binding,localRetrieval:{embedding,reranker},endpointFactory,
    request:input=>{binding.assertCurrent();if(input.settings.model!==limits.model||input.executionMode!=='chat')unsupported();return {model:limits.model,maxTokens:limits.budget.reservedOutputTokens,stream:true,messages:[{role:'system',content:[input.soulSystemBaseContent,input.skillLayerContent].filter(Boolean).join('\n\n')}]}},
    close:async()=>{try{await endpointFactory.close()}finally{await worker.close();salt.fill(0)}},

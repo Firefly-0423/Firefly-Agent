@@ -1,5 +1,6 @@
 import type { ExecutionScope } from "../../../tooling/execution/execution-coordinator";
 import { spawn, type ChildProcess } from "child_process";
+import { buildMinimalHelperEnv } from "../../../base/security/child-process-env";
 import { app } from "electron";
 import * as path from "path";
 import * as fs from "fs";
@@ -41,7 +42,7 @@ export function killTree(child: ChildProcess | undefined | null): void {
   if (windowsJobs.has(child)) { child.stdin!.end(); return; }
   switch (process.platform) {
     case "win32":
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, shell: false, stdio: "ignore" });
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, shell: false, env: buildMinimalHelperEnv(), stdio: "ignore" });
       break;
     default:
       try { process.kill(-child.pid, "SIGKILL"); }

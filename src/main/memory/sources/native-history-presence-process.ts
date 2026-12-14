@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import path from "node:path";
 import type { PresenceEndpoint, PresenceSession } from "./native-history-coverage";
 
@@ -13,7 +14,7 @@ export function createNativeHistoryPresenceEndpoint(helperPath: string): Presenc
       if (signal.aborted) throw new Error("PRESENCE_CANCELLED");
       if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 30000) throw new Error("PRESENCE_INVALID_BUDGET");
       const child = spawn(helperPath, ["--root", root, "--parent-pid", String(process.pid), "--deadline-ms", String(deadlineMs)], {
-        shell: false, windowsHide: true, cwd: path.dirname(helperPath), stdio: ["pipe", "pipe", "pipe"],
+        shell: false, windowsHide: true, env: buildMinimalHelperEnv(), cwd: path.dirname(helperPath), stdio: ["pipe", "pipe", "pipe"],
       });
       let waiter: { resolve(value: unknown): void; reject(error: Error): void } | undefined;
       let failure: Error | undefined;
