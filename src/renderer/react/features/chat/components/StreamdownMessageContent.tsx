@@ -2,7 +2,7 @@ import React, { createContext, isValidElement, useContext, type ReactNode } from
 import { CodeHighlighter } from "@ant-design/x";
 import { createMathPlugin } from "@streamdown/math";
 import { Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks, useIsCodeFenceIncomplete, type Components, type ControlsConfig } from "streamdown";
-import type { PluggableList } from "unified";
+import type { PluggableList, Plugin } from "unified";
 import { FileLinkContext, MessageStreamingContext } from "./message-contexts";
 import { codeHighlightTheme } from "./code-highlight-theme";
 import { MermaidBlock } from "./MermaidBlock";
@@ -11,7 +11,7 @@ import { parseFileLinkHref, relativePathInsideWorkspace } from "./file-link";
 import { decodeStreamdownFileHref, encodeStreamdownFileLinksInHast } from "./streamdown-file-link";
 import "./StreamdownMessageContent.css";
 
-interface StreamdownMessageContentProps { content: string; streaming: boolean }
+interface StreamdownMessageContentProps { content: string; streaming: boolean; blockInlineImages?: boolean }
 
 function nodeText(node: ReactNode): string {
   switch (typeof node) {
@@ -115,8 +115,18 @@ const chatControls: ControlsConfig = { table: false };
 const messageComponents: Components = {
   a: props => <StreamdownAnchor {...props} />, pre: props => <StreamdownPre {...props} />,
 };
-const rehypePlugins: PluggableList = [defaultRehypePlugins.raw, encodeStreamdownFileLinksInHast,
-  defaultRehypePlugins.sanitize, defaultRehypePlugins.harden];
+const commonRehypePlugins: PluggableList = [defaultRehypePlugins.raw, encodeStreamdownFileLinksInHast, defaultRehypePlugins.sanitize];
+const previewRehypePlugins: PluggableList = [...commonRehypePlugins, defaultRehypePlugins.harden];
+const [harden, defaultHardenOptions] = defaultRehypePlugins.harden as [Plugin, Record<string, unknown>];
+// Chat stickers, attachments and plugin images use structured renderers, not Markdown.
+const chatRehypePlugins: PluggableList = [...commonRehypePlugins, [harden, {
+  ...defaultHardenOptions, allowedImagePrefixes: [], allowDataImages: false, imageBlockPolicy: "text-only",
+}]];
+const chatMessageComponents: Components = {
+  ...messageComponents,
+  img: ({ alt }) => alt ? <span>{alt}</span> : null,
+  source: () => null,
+};
 
 // A definition may sit inside block quotes or list items ("> [dest]: …", "- [dest]: …"), and its destination may sit on
 // the next line. Over-matching only costs whole-document parsing, so the container prefix is loose.
@@ -133,14 +143,15 @@ function hasReferenceDefinitions(content: string): boolean {
   return REFERENCE_DEFINITION.test(stripMarkdownCode(content));
 }
 
-export function StreamdownMessageContent({ content, streaming }: StreamdownMessageContentProps) {
+export function StreamdownMessageContent({ content, streaming, blockInlineImages = false }: StreamdownMessageContentProps) {
   const wholeDocument = hasReferenceDefinitions(content);
   const blockParser = wholeDocument ? WHOLE_DOCUMENT_BLOCKS : parseMarkdownIntoBlocks;
   const documentEnd = wholeDocument ? { end: content.trimEnd().length, fenceOpen: streaming && hasUnclosedFence(content) } : undefined;
   // Keep a single streaming block tree from start through completion so finished blocks retain DOM identity;
   // per-character blurIn stays off so text renders crisply as frames reveal it.
   return <WholeDocumentEndContext.Provider value={documentEnd}><Streamdown className="ff-message-markdown ff-streamdown-message" controls={chatControls}
-    rehypePlugins={rehypePlugins} components={messageComponents} plugins={messagePlugins}
+    rehypePlugins={blockInlineImages ? chatRehypePlugins : previewRehypePlugins}
+    components={blockInlineImages ? chatMessageComponents : messageComponents} plugins={messagePlugins}
     animated={false} isAnimating={streaming} parseIncompleteMarkdown={streaming}
     parseMarkdownIntoBlocksFn={blockParser} tableMaxHeight={0} mode="streaming">
     {content}

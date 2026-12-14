@@ -74,14 +74,14 @@ export function AskUserPanel({ interaction, disabled = false, onAnswer }: AskPan
       <span className="ff-interaction-panel__status">{t("interaction.askingTitle")}</span>
       <QuestionPager page={askPageIndex} count={askQuestions.length} disabled={disabled} setPage={changeAskPage} />
     </div>
-    {interaction.intro && <div className="ff-interaction-panel__intro"><MarkdownContent content={interaction.intro} /></div>}
-    <div className="ff-interaction-panel__question"><MarkdownContent content={question.question} /></div>
+    {interaction.intro && <div className="ff-interaction-panel__intro"><MarkdownContent blockInlineImages content={interaction.intro} /></div>}
+    <div className="ff-interaction-panel__question"><MarkdownContent blockInlineImages content={question.question} /></div>
     {question.options.length > 0 && <div aria-label={question.question} role={question.multiple ? "group" : "radiogroup"} className="ff-interaction-panel__options">
       {question.options.map((option, index) => <button onClick={() => setAnswers(values => selectAskOption(values, question, option.id))}
         disabled={disabled} aria-checked={draft.optionIds.includes(option.id)} role={question.multiple ? "checkbox" : "radio"}
         className={draft.optionIds.includes(option.id) ? "is-selected" : ""} key={option.id} type="button">
         <span className="ff-interaction-panel__option-index">{index + 1}.</span>
-        <div className="ff-interaction-panel__option-body"><MarkdownContent content={option.label} />{option.description && <small>{option.description}</small>}</div>
+        <div className="ff-interaction-panel__option-body"><MarkdownContent blockInlineImages content={option.label} />{option.description && <small>{option.description}</small>}</div>
       </button>)}
     </div>}
     {question.allowCustomInput !== false && <label className="ff-interaction-panel__custom-answer">
@@ -167,17 +167,17 @@ function renderGradedQuiz({ questions, drafts, graded, t }: {
       const labels = { true: t("interaction.quizTrueLabel"), false: t("interaction.quizFalseLabel") };
       const answer = draftAnswerLabel(question, drafts[question.id], labels);
       return <div className={`ff-quiz-graded__item is-${grading}`} key={question.id}>
-        <div className="ff-interaction-panel__question"><MarkdownContent content={question.question} /></div>
+        <div className="ff-interaction-panel__question"><MarkdownContent blockInlineImages content={question.question} /></div>
         <div className="ff-quiz-graded__meta">
           <span className={`ff-quiz-badge is-${grading}`}>
             {grading === "correct" ? t("interaction.quizGradedCorrect") : grading === "incorrect" ? t("interaction.quizGradedIncorrect") : t("interaction.quizGradedPending")}
           </span>
-          <div className="ff-quiz-graded__answer">{t("interaction.quizYourAnswer")}：<MarkdownContent content={answer ?? ""} /></div>
+          <div className="ff-quiz-graded__answer">{t("interaction.quizYourAnswer")}：<MarkdownContent blockInlineImages content={answer ?? ""} /></div>
           {result?.correctAnswer !== undefined && <div className="ff-quiz-graded__answer">
-            {t("interaction.quizCorrectAnswer")}：<MarkdownContent content={describeQuizAnswerValue(question, result.correctAnswer, labels)} />
+            {t("interaction.quizCorrectAnswer")}：<MarkdownContent blockInlineImages content={describeQuizAnswerValue(question, result.correctAnswer, labels)} />
           </div>}
         </div>
-        {result?.explanation && grading !== "pending_model" && <div className="ff-quiz-graded__explanation"><MarkdownContent content={result.explanation} /></div>}
+        {result?.explanation && grading !== "pending_model" && <div className="ff-quiz-graded__explanation"><MarkdownContent blockInlineImages content={result.explanation} /></div>}
         {grading === "pending_model" && <p className="ff-quiz-graded__pending">{t("interaction.quizPendingHint")}</p>}
       </div>;
     })}</div>
@@ -249,8 +249,8 @@ export function PopQuizPanel({ interaction, disabled = false, onSubmit, onSkip }
       <QuestionPager page={quizPageIndex} count={quizQuestions.length} disabled={locked} setPage={changeQuizPage} />
     </div>
     {interaction.intro && <p className="ff-interaction-panel__intro">{interaction.intro}</p>}
-    <div className="ff-interaction-panel__question"><MarkdownContent content={activeQuestion.question} /></div>
-    {activeQuestion.learningObjective && <div className="ff-quiz-objective">{t("interaction.quizObjectiveLabel")}：<MarkdownContent content={activeQuestion.learningObjective} /></div>}
+    <div className="ff-interaction-panel__question"><MarkdownContent blockInlineImages content={activeQuestion.question} /></div>
+    {activeQuestion.learningObjective && <div className="ff-quiz-objective">{t("interaction.quizObjectiveLabel")}：<MarkdownContent blockInlineImages content={activeQuestion.learningObjective} /></div>}
     {(activeQuestion.type === "choice" || activeQuestion.type === "multi") && <div aria-label={activeQuestion.question}
       role={activeQuestion.type === "multi" ? "group" : "radiogroup"} className="ff-interaction-panel__options">
       {activeQuestion.options.map((option, index) => {
@@ -258,7 +258,7 @@ export function PopQuizPanel({ interaction, disabled = false, onSubmit, onSkip }
         return <button onClick={() => setAnswers(values => selectQuizOption(values, activeQuestion, option.id))} disabled={locked}
           aria-checked={selected} role={activeQuestion.type === "multi" ? "checkbox" : "radio"} className={selected ? "is-selected" : ""} key={option.id} type="button">
           <span className="ff-interaction-panel__option-index">{index + 1}.</span>
-          <div className="ff-interaction-panel__option-body"><MarkdownContent content={option.label} /></div>
+          <div className="ff-interaction-panel__option-body"><MarkdownContent blockInlineImages content={option.label} /></div>
         </button>;
       })}
     </div>}

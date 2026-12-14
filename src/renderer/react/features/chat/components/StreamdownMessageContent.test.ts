@@ -16,11 +16,11 @@ vi.mock("./SvgCardBlock", () => ({ SvgCardBlock: () => null }));
 import { FileLinkContext, MessageStreamingContext } from "./message-contexts";
 import { StreamdownMessageContent } from "./StreamdownMessageContent";
 
-function display(content: string, streaming = false, workspaceRoot?: string) {
+function display(content: string, streaming = false, workspaceRoot?: string, blockInlineImages = false) {
   return renderToStaticMarkup(React.createElement(FileLinkContext.Provider,
     { value: { workspaceRoot, openFile: vi.fn() } },
     React.createElement(MessageStreamingContext.Provider, { value: streaming },
-      React.createElement(StreamdownMessageContent, { streaming, content }))));
+      React.createElement(StreamdownMessageContent, { streaming, content, blockInlineImages }))));
 }
 
 test("renders prose and tables with unprefixed utilities and no table toolbar", () => {
@@ -72,4 +72,28 @@ test("keeps workspace navigation usable and removes executable link or script co
   const hostile = display("[Run](javascript:alert(9))\n\n<script>alert(9)</script>");
   expect(hostile).not.toMatch(/href="javascript:/i);
   expect(hostile).not.toContain("<script");
+});
+
+test.each([
+  ["built-in sticker path in Markdown", "![Fixture illustration](/stickers/happy.png)"],
+  ["sticker scheme in Markdown", "![Fixture illustration](local-sticker:///fixture.png)"],
+  ["inline bitmap", "![Fixture illustration](data:image/png;base64,AA==)"],
+  ["inline object URL", "![Fixture illustration](blob:https://images.example.invalid/fixture)"],
+  ["responsive image markup", '<picture><source srcset="https://images.example.invalid/fixture.png 2x"><img src="https://images.example.invalid/fixture.png" alt="Fixture illustration"></picture>'],
+])("chat keeps alternative text but emits no automatic image for %s", (_kind, markdown) => {
+  const html = display(markdown, false, undefined, true);
+  expect(html).toContain("Fixture illustration");
+  expect(html).not.toMatch(/<img\b|<source\b|\bsrcset=|rel="preload"[^>]*as="image"/i);
+});
+
+test("chat image policy leaves ordinary, reference, and workspace file links clickable", () => {
+  const html = display("[Manual](https://docs.example.invalid/guide)\n\n[More][ref]\n\n[File](file:///D:/Studio/lib/main.ts#L8)\n\n[ref]: https://docs.example.invalid/reference", false, "D:/Studio", true);
+  expect(html).toContain('href="https://docs.example.invalid/guide"');
+  expect(html).toContain('href="https://docs.example.invalid/reference"');
+  expect(html).toMatch(/<button[^>]*ff-file-link/);
+});
+
+test("standalone Markdown preview keeps its existing image rendering", () => {
+  const html = display("![Local fixture](/docs/images/fixture.png)");
+  expect(html).toMatch(/<img\b[^>]*alt="Local fixture"[^>]*src="\/docs\/images\/fixture.png"/);
 });

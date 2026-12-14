@@ -7,7 +7,7 @@ import { assistantRenderStages, resolveReasoningExpanded, updateReasoningExpande
 const observations = vi.hoisted(() => ({ markdown: [] as any[], math: vi.fn(), highlight: vi.fn() }));
 vi.mock("@streamdown/math", () => ({ createMathPlugin: observations.math.mockReturnValue({}) }));
 vi.mock("streamdown", () => ({
-  defaultRehypePlugins: { raw: () => null, sanitize: () => null, harden: () => null },
+  defaultRehypePlugins: { raw: () => null, sanitize: () => null, harden: [() => null, {}] },
   parseMarkdownIntoBlocks: (markdown: string) => (markdown ? [markdown] : []),
   useIsCodeFenceIncomplete: () => false,
   Streamdown: (props: any) => {

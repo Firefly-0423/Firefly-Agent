@@ -451,3 +451,36 @@ test("shows the memory-use disclosure only for a safe actual receipt", () => {
   expect(items(reply({ contextUsage }))[0].extraInfo).toMatchObject({ memoryUse: receipt });
   expect(items(reply({ contextUsage: { ...contextUsage, phase: "preRequest" } }))[0].extraInfo).not.toHaveProperty("memoryUse");
 });
+
+test.each([
+  ["model output", "assistant", undefined],
+  ["typed user text", "user", undefined],
+  ["mirrored channel text", "user", { channel: "wechat", chatType: "private" }],
+] as const)("does not render an automatic image from %s, but preserves the description and manual link", (_source, role, channelSource) => {
+  const content = "![Fixture illustration](https://images.example.invalid/fixture.png)\n\n[Open manually](https://docs.example.invalid/guide)";
+  renderToStaticMarkup(React.createElement(ChatMessageList, {
+    messages: [{ id: "image-fixture", role, content, channelSource }],
+    conversationId: "image-policy", mode: "chat", preferredAddress: "",
+  }));
+  const roles = bubbleListCalls.at(-1)?.role as Record<string, {
+    contentRender: (markdown: string, info: { extraInfo: { channelSource?: ChatMessageChannelSource } }) => React.ReactNode;
+  }>;
+  const html = renderToStaticMarkup(roles[role].contentRender(content, { extraInfo: { channelSource } }));
+  expect(html).not.toMatch(/<img\b|rel="preload"[^>]*as="image"/);
+  expect(html).not.toContain("images.example.invalid");
+  expect(html).toContain("Fixture illustration");
+  expect(html).toContain('href="https://docs.example.invalid/guide"');
+});
+
+
+test("the Chat question panel keeps Markdown alternative text without emitting an image request", async () => {
+  const { AskUserPanel } = await import("./InteractionPanel");
+  const content = "![Question illustration](https://images.example.invalid/question.png)";
+  const markup = renderToStaticMarkup(React.createElement(AskUserPanel, { interaction: {
+    kind: "ask", id: "image-question", runId: "fixture-run", revision: 1, responseKind: "submission",
+    question: content, options: [{ id: "safe", label: "Continue normally" }],
+  } }));
+  expect(markup).toContain("Question illustration");
+  expect(markup).not.toMatch(/<img\b|rel="preload"[^>]*as="image"/);
+  expect(markup).not.toMatch(/(?:src|srcset|href)="[^"]*images[.]example[.]invalid/);
+});
