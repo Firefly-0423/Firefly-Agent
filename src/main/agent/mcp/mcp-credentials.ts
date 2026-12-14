@@ -99,6 +99,12 @@ export function mcpStdioNeedsGrant(config: McpServerConfig): boolean {
   return config.transport === "stdio" && Boolean(config.vaultRef || mcpHasUnprotectedValues(config));
 }
 
+// Exempt only documented runtime flags with a fixed public value; unknown
+// fields or unexpected values remain sensitive regardless of their length.
+function isPublicRuntimeEnvOption(key: string, value: string): boolean {
+  return (key === "PYTHONUNBUFFERED" || key === "PYTHONDONTWRITEBYTECODE") && (value === "0" || value === "1");
+}
+
 export interface McpCredentialAccess {
   prepareStdio?: () => Record<string, string>;
   getToken?: () => string;
@@ -114,7 +120,9 @@ export function authorizeMcpCredential(config: McpServerConfig, allowStdioOnce =
   const data = read(config);
   const makeRedactor = () => {
     const { env, token, query } = read(config);
-    const values = Object.values(env ?? {});
+    const values = Object.entries(env ?? {})
+      .filter(([key, value]) => !isPublicRuntimeEnvOption(key, value))
+      .map(([, value]) => value);
     if (token) values.push(token);
     if (query) values.push(...new URLSearchParams(query).values());
     const known = [...new Set(values.filter(Boolean).flatMap(secret => {

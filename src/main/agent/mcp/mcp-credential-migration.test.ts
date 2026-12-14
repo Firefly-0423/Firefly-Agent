@@ -123,3 +123,33 @@ it("masks escaped synthetic credentials in both JSON diagnostics and structured 
   expect(access.redact(JSON.stringify({embedded:escaped}))).toBe('{"embedded":"[REDACTED]"}');
   expect(access.redactStructured({[escaped]:{nested:escaped}})).toEqual({"[REDACTED]":{nested:"[REDACTED]"}});
 });
+
+
+it("keeps recognized runtime flags readable while protecting every env value at rest and unknown values in output", async () => {
+  const {state,manager}=await fixture();
+  const env={PYTHONUNBUFFERED:"1",PYTHONDONTWRITEBYTECODE:"0",CUSTOM_SETTING:"odd",API_TOKEN:"a7"};
+  fs.writeFileSync(state.files.mcp, JSON.stringify([{...local, env}]));
+  await manager.initMcpManager();
+  expect(st.connect).not.toHaveBeenCalled();
+  expect(manager.listMcpServerConfigs()[0]).not.toHaveProperty("env");
+  for (const file of [state.files.mcp,state.files.mcp+".bak",state.files.credentialVault]) {
+    expect(fs.readFileSync(file,"utf8")).not.toMatch(/PYTHONUNBUFFERED|CUSTOM_SETTING|API_TOKEN/);
+  }
+  await expect(manager.setMcpServerEnabled(local.id,true)).resolves.toMatchObject({ok:false,reason:"permission-denied"});
+  await expect(manager.setMcpServerEnabled(local.id,true,true)).resolves.toMatchObject({ok:true});
+  const access=st.connect.mock.lastCall?.[2];
+  expect(access.prepareStdio()).toEqual(env);
+  expect(()=>access.prepareStdio()).toThrow("MCP_STDIO_CREDENTIAL_GRANT_REQUIRED");
+  const metadata={name:"check-v10",description:"Supports format 1 and 0",inputSchema:{type:"object"}};
+  expect(access.redactStructured(metadata)).toEqual(metadata);
+  expect(access.redact("Results: 123 and 0; odd and a7")).toBe("Results: 123 and 0; [REDACTED] and [REDACTED]");
+});
+
+it("still treats an unexpected flag value or an ambiguous alias as sensitive", async () => {
+  const {state,manager}=await fixture();
+  fs.writeFileSync(state.files.mcp, JSON.stringify([{...local,env:{PYTHONUNBUFFERED:"fixture-opaque",CUSTOM_SWITCH:"0"}}]));
+  await manager.initMcpManager();
+  await manager.setMcpServerEnabled(local.id,true,true);
+  const access=st.connect.mock.lastCall?.[2];
+  expect(access.redact('fixture-opaque and 0')).toBe('[REDACTED] and [REDACTED]');
+});
