@@ -18,9 +18,9 @@ it("offers only implemented providers, keeps local explicitly unavailable and ma
 it("loads shared values and saves only an explicit ASR form submission",async()=>{
  const saves:any[]=[];const saved={asrEngine:"mossland",asrMosslandKey:"fixture-old",asrAliyunAppKey:"fixture-app",asrAliyunAccessKeyId:"fixture-id",asrAliyunAccessKeySecret:"fixture-secret",asrLanguage:"en"};
  await bindDesktopAsrSettings(document,{getGeneral:async()=>saved,saveGeneral:async patch=>{saves.push(patch);return patch;}} as never);
- expect(field("asrMosslandKey").value).toBe("fixture-old"); expect(saves).toEqual([]);
+ expect(field("asrMosslandKey").value).toBe(""); expect(field("asrMosslandKey").dataset.credentialConfigured).toBe("true"); expect(saves).toEqual([]);
  field("asrMosslandKey").value=" fixture-new ";form().dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));await vi.waitFor(()=>expect(saves).toHaveLength(1));
- expect(saves[0]).toEqual({...saved,asrMosslandKey:"fixture-new"});
+ expect(saves[0]).toEqual({ asrEngine: "mossland", asrLanguage: "en", asrMosslandKey: "fixture-new" });
 });
 it("keeps existing local config visible without silently enabling an unimplemented service",async()=>{
  const save=vi.fn();await bindDesktopAsrSettings(document,{getGeneral:async()=>({asrEngine:"local"}),saveGeneral:save} as never);

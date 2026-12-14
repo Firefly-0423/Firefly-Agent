@@ -18,7 +18,9 @@ async function toggle(checked: boolean): Promise<void> {
 }
 async function load(): Promise<void> {
   await import("./panel");
-  await vi.waitFor(() => expect((document.getElementById("search-tavily-key") as HTMLInputElement).value).toBe("synthetic-key"));
+  const input = document.getElementById("search-tavily-key") as HTMLInputElement;
+  await vi.waitFor(() => expect(input.dataset.credentialConfigured).toBe("true"));
+  expect(input.value).toBe("");
 }
 
 describe("search enable persistence", () => {
@@ -98,4 +100,24 @@ describe("search enable persistence", () => {
     expect(settings.searchEngine).toBe("tavily");
     expect(document.getElementById("search-tavily-row")?.style.display).toBe("flex");
   });
+});
+
+it("commits a search credential on change only, not while typing or again on blur", async () => {
+  document.body.innerHTML = html;
+  const saveGeneral = vi.fn(async () => undefined);
+  Object.defineProperty(window, "settings", { configurable:true, value:{getGeneral:vi.fn(async()=>({})), saveGeneral} });
+  vi.resetModules();
+  vi.useFakeTimers();
+  try {
+    await import("./panel"); await Promise.resolve();
+    const key = document.querySelector<HTMLInputElement>("#search-tavily-key")!;
+    key.value = "prefix"; key.dispatchEvent(new Event("input"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(saveGeneral).not.toHaveBeenCalled();
+    expect(key.value).toBe("prefix");
+    key.value = "prefix-complete"; key.dispatchEvent(new Event("change")); key.dispatchEvent(new Event("blur"));
+    await Promise.resolve(); await Promise.resolve();
+    expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({ searchTavilyKey:"prefix-complete" });
+    expect(key.value).toBe("");
+  } finally { vi.useRealTimers(); delete window.settings; }
 });

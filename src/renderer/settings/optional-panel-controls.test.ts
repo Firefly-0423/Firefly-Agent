@@ -46,7 +46,7 @@ it("keeps email fields independently debounced and reads the bound input at save
   ]);
 });
 
-it("keeps plugin toggle and delayed input values on their own event targets", async () => {
+it("keeps plugin toggles separate from committed shared credential edits", async () => {
   const weather = input("plugin-weather-enabled");
   const key = input("amap-key");
   const travelKey = input("travel-amap-key");
@@ -63,6 +63,18 @@ it("keeps plugin toggle and delayed input values on their own event targets", as
   browser.checked = true;
   browser.dispatchEvent(new Event("change"));
   await vi.advanceTimersByTimeAsync(800);
+  expect(saveGeneral.mock.calls).toEqual([
+    [{ weatherEnabled: true }],
+    [{ playwrightMcpEnabled: true }],
+  ]);
+  expect(key.value).toBe(" synthetic-weather-fixture ");
+  expect(travelKey.value).toBe(" synthetic-travel-fixture ");
+  key.dispatchEvent(new Event("change"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(key.value).toBe("");
+  expect(travelKey.value).toBe(" synthetic-travel-fixture ");
+  travelKey.dispatchEvent(new Event("change"));
+  await vi.advanceTimersByTimeAsync(0);
   expect(saveGeneral.mock.calls).toEqual([
     [{ weatherEnabled: true }],
     [{ playwrightMcpEnabled: true }],

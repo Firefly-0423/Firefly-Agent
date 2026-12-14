@@ -7,7 +7,7 @@ const sandbox = vi.hoisted(() => ({ directory: "" }));
 vi.mock("electron", () => ({
   app: { getPath: () => sandbox.directory, isReady: () => true },
   safeStorage: {
-    isEncryptionAvailable: () => true,
+    isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret",
     encryptString: (plain: string) => Buffer.from(JSON.stringify({ fixture: plain })),
     decryptString: (bytes: Buffer) => JSON.parse(bytes.toString()).fixture,
   },
@@ -92,4 +92,14 @@ it.each([["all", "all"], ["unknown-policy", "off"], ["safe-only", "off"]] as con
 it("round-trips the explicit tools-off preference", () => {
   saveChannelsSettings({ toolSandbox: "off" });
   expect(loadChannelsSettings().toolSandbox).toEqual("off");
+});
+
+it("persists explicit clearing separately from never-initialized data, through unrelated settings writes", () => {
+  expect(loadChannelsSettings()).toMatchObject({ sharedSecret: "", sharedSecretInitialized: false });
+  saveChannelsSettings({ sharedSecret: "replacement-fixture" });
+  expect(loadChannelsSettings()).toMatchObject({ sharedSecretInitialized: true });
+  saveChannelsSettings({ sharedSecret: "" });
+  saveChannelsSettings({ mirrorToDesktop: false });
+  expect(loadChannelsSettings()).toMatchObject({ sharedSecret: "", sharedSecretInitialized: true });
+  expect(JSON.parse(fs.readFileSync(file(), "utf8"))).toMatchObject({ sharedSecret: "", sharedSecretInitialized: true });
 });

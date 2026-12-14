@@ -1,5 +1,23 @@
 {
   "settings": {
+    "credentials": {
+      "channelRetry": "Retry",
+      "channelLoadFailed": "Could not read",
+      "configured": "Configured (enter a new value to replace)",
+      "notConfigured": "Not configured",
+      "clear": "Clear saved credential",
+      "replace": "Save new credential",
+      "channelShared": "Inbound channel shared secret",
+      "channelLoading": "Loading",
+      "channelConfigured": "Configured",
+      "channelSet": "Set",
+      "channelReplace": "Replace",
+      "channelClear": "Clear",
+      "channelNew": "New shared secret",
+      "channelCancel": "Cancel",
+      "channelSave": "Save",
+      "channelClearConfirm": "Clear this shared secret? Incoming requests will be rejected until a new secret is saved."
+    },
     "dropdown": {
       "filter": "Search"
     },

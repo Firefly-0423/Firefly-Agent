@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ directory: "", available: true, encrypt: vi.fn(), decrypt: vi.fn() }));
 vi.mock("electron", () => ({ app: { getPath: () => state.directory }, safeStorage: {
-  isEncryptionAvailable: () => state.available, encryptString: state.encrypt, decryptString: state.decrypt,
+  isEncryptionAvailable: () => state.available, getSelectedStorageBackend: () => "gnome_libsecret", encryptString: state.encrypt, decryptString: state.decrypt,
 } }));
 vi.mock("../../base/logging/logger", () => ({ logger: { warn: vi.fn() }, LogTag: { Runtime: "runtime" } }));
 beforeEach(() => {
@@ -64,14 +64,15 @@ for (const kind of ["model", "general"] as const) describe(`${kind} encrypted se
     expect(secret((await store()).load())).toBe(kind === "model" ? "profile-secret" : "mail-pass");
   });
 
-  it("supports plaintext fallback, then encrypts on the next save without changing runtime values", async () => {
+  it("reads old plaintext without rewriting it, then encrypts when OS storage becomes available", async () => {
     state.available = false;
     const file = path.join(state.directory, filename);
     fs.writeFileSync(file, JSON.stringify(legacy));
     const m = await store();
     const expected = secret(m.load());
-    m.save();
-    expect(secret(JSON.parse(fs.readFileSync(file, "utf8")))).toBe(expected);
+    const original = fs.readFileSync(file, "utf8");
+    expect(m.save).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+    expect(fs.readFileSync(file, "utf8")).toBe(original);
     state.available = true;
     m.save();
     expect(secret(JSON.parse(fs.readFileSync(file, "utf8")))).toMatchObject({ $safeStorage: 1 });

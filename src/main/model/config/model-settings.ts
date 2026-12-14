@@ -316,7 +316,19 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
   // 带 id 且档案存在则更新。表单是整体提交的，所以字段直接全量覆盖，不做去重。
   if (input.id) {
     const updated = updateModelProfile(listSavedModelProfiles(existing), profile);
-    if (updated) return { settings: saveModelSettings({ modelProfiles: updated }), added: true };
+    if (updated) {
+      if (existing.defaultModelProfileId !== profile.id) return { settings: saveModelSettings({ modelProfiles: updated }), added: true };
+      const previous = listSavedModelProfiles(existing).find(item => item.id === profile.id);
+      const perProvider: Record<string, ProviderProfile> = { [profile.provider]: profile };
+      if (previous && previous.provider !== profile.provider) {
+        const oldMirror = existing.perProvider?.[previous.provider];
+        if (oldMirror?.apiKey === previous.apiKey && oldMirror.baseUrl === previous.baseUrl) {
+          perProvider[previous.provider] = { ...oldMirror, apiKey: "" };
+        }
+      }
+      // Update the default profile and all live request views in the same atomic write.
+      return { settings: saveModelSettings({ ...profile, modelProfiles: updated, perProvider }), added: true };
+    }
     // id 已经不存在（档案被删了等情况），就走新增路径，保留这个 id
   }
 
@@ -491,7 +503,7 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
 
   const next = normalizeModelSettings(merged);
   const target = getSettingsPath();
-  writeCredentials(target, next, MODEL_CREDENTIAL_FIELDS);
+  writeCredentials(target, next, MODEL_CREDENTIAL_FIELDS, { requireEncryption: true });
   Object.assign(existing, next);
   refreshModelConnections(next);
   return next;

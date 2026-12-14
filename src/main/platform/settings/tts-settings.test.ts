@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   app: { getPath: () => state.directory },
   safeStorage: {
-    isEncryptionAvailable: () => state.available,
+    isEncryptionAvailable: () => state.available, getSelectedStorageBackend: () => "gnome_libsecret",
     encryptString: state.encrypt,
     decryptString: state.decrypt,
   },

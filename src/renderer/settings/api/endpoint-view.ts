@@ -1,3 +1,4 @@
+import { LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
 import type {} from "../../global";
 import { applyProviderEditorLayout } from "./provider-editor";
 import { resolveApiEndpoint, type ApiTransport } from "../../../shared/api-endpoint";
@@ -73,12 +74,10 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     return modelInput.value;
   }
 
-  const LOCAL_ENDPOINT_AUTH_FALLBACK = "__FIREFLY_LOCAL_NO_AUTH__";
-
   function getApiKeyForRequest(): string {
     const key = apiKeyInput.value.trim();
-    if (getCustomEndpointMode(apiState.activeProvider) !== "local" || key) return key;
-    return LOCAL_ENDPOINT_AUTH_FALLBACK;
+    if (apiState.editingProfileId || getCustomEndpointMode(apiState.activeProvider) !== "local" || key) return key;
+    return LOCAL_ENDPOINT_NO_AUTH;
   }
 
   function validateActiveCustomEndpoint(): string | null {
@@ -86,7 +85,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     return kind ? validateCustomEndpointConfig(kind, {
       baseUrl: baseUrlInput.value,
       model: getCurrentModelValue(),
-      apiKey: apiKeyInput.value,
+      apiKey: apiKeyInput.value || (apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey ? "configured" : ""),
     }) : null;
   }
 
@@ -182,9 +181,13 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     fillModelOptions(chosen, preferredModel);
     const custom = getCustomEndpointMode(chosen.providerName);
     // 无鉴权的本地标记不显示在输入框；切换档案必须清掉上一份密钥。
-    apiKeyInput.value = custom === "local" && preferredApiKey === LOCAL_ENDPOINT_AUTH_FALLBACK ? "" : preferredApiKey ?? "";
+    apiKeyInput.value = (preferredApiKey === LOCAL_ENDPOINT_NO_AUTH || preferredApiKey === "********") ? "" : preferredApiKey ?? "";
     transportSelect.value = protocol;
     applyCustomEndpointUI(chosen);
+    const hasKey = Boolean(apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey);
+    if (hasKey) apiKeyInput.placeholder = t("settings.credentials.configured");
+    const clear = apiForm.querySelector<HTMLInputElement>("#api-key-clear");
+    if (clear) { clear.checked = false; clear.disabled = !hasKey; clear.dispatchEvent(new Event("change")); }
     updateEndpointPreview();
     showPresetWebsite(chosen);
     apiState.activeProvider = chosen.providerName;

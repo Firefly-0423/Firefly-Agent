@@ -25,31 +25,18 @@ it("starts with an existing isolated directory and no settings document", () => 
   expect(fs.existsSync(file())).toEqual(false);
 });
 
-it("round-trips a fallback credential without exposing plaintext or using the keychain", () => {
-  saveChannelsSettings({ feishu: { enabled: true, appSecret: "fallback-contract-value" } });
-  const raw = readDisk();
-  expect(raw).not.toContain("fallback-contract-value");
-  expect(raw).toMatch(/"appSecret":\s*"(enc|obf2):/);
-  expect(raw).toContain('"appSecret": "obf2:');
-  expect(loadChannelsSettings().feishu.appSecret).toEqual("fallback-contract-value");
+it("never writes a new weakly protected channel credential", () => {
+  expect(() => saveChannelsSettings({ feishu: { appSecret: "test-fixture" } })).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(fs.existsSync(file())).toBe(false);
   expect(safeStorage.encryptString).not.toHaveBeenCalled();
-  expect(safeStorage.decryptString).not.toHaveBeenCalled();
 });
 
-it("retains the same fallback ciphertext through repeated unrelated updates", () => {
-  saveChannelsSettings({ feishu: { enabled: true, appSecret: "preserved-fallback-contract" } });
-  const first = JSON.parse(readDisk()).feishu.appSecret;
-  expect(loadChannelsSettings().feishu.appSecret).toEqual("preserved-fallback-contract");
-  saveChannelsSettings({ rateLimitPerUser: 27 });
-  expect(loadChannelsSettings().feishu.appSecret).toEqual("preserved-fallback-contract");
-  expect(JSON.parse(readDisk()).feishu.appSecret).toMatch(/^obf2:/);
-  expect(JSON.parse(readDisk()).feishu.appSecret).toEqual(first);
-});
-
-it("keeps credentials while changing public fields and the enable switch", () => {
-  saveChannelsSettings({ feishu: { enabled: true, appSecret: "stable-fallback-contract" } });
-  saveChannelsSettings({ feishu: { enabled: false, appId: "cli_fallback_updated" } });
-  expect(loadChannelsSettings().feishu).toMatchObject({ enabled: false, appId: "cli_fallback_updated", appSecret: "stable-fallback-contract" });
+it("keeps an existing legacy shared credential readable but cannot overwrite its file without safeStorage", () => {
+  const legacy = '{"sharedSecret":"legacy-fixture","inboundPort":8080}';
+  fs.writeFileSync(file(), legacy);
+  expect(loadChannelsSettings().sharedSecret).toBe("legacy-fixture");
+  expect(() => saveChannelsSettings({ rateLimitPerUser: 27 })).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(readDisk()).toBe(legacy);
 });
 
 it("refuses to overwrite an encrypted credential that this environment cannot decrypt", () => {
@@ -57,4 +44,9 @@ it("refuses to overwrite an encrypted credential that this environment cannot de
   fs.writeFileSync(file(), raw);
   expect(() => saveChannelsSettings({ rateLimitPerUser: 27 })).toThrow("CHANNELS_SETTINGS_READ_FAILED");
   expect(readDisk()).toEqual(raw);
+});
+
+it("does not create a new shared credential if OS encryption is unavailable", () => {
+  expect(() => saveChannelsSettings({ sharedSecret: "test-fixture" })).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(fs.existsSync(file())).toBe(false);
 });

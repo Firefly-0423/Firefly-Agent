@@ -33,7 +33,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
   function profileDraftSnapshot(): string {
     return JSON.stringify([
       apiState.activeProvider, displayNameInput.value, baseUrlInput.value,
-      modelInput.value, apiKeyInput.value, transportSelect.value,
+      modelInput.value, apiKeyInput.value, apiForm.querySelector<HTMLInputElement>("#api-key-clear")?.checked, transportSelect.value,
       contextWindowInput.value,
       readReasoningLevels() ?? null,
       inputModalities.declared() ?? null,
@@ -152,7 +152,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
   /** 载入档案到编辑表单。 */
   function editProfile(profile: SavedProfileLite): void {
     Object.assign(apiState, { editorOpen: true, editingProfileId: profile.id, editingReasoning: profile.reasoning });
-    applyPreset(profile.provider, profile.model, profile.apiKey, profile.baseUrl, profile.displayName, profile.explicitTransport);
+    applyPreset(profile.provider, profile.model, "", profile.baseUrl, profile.displayName, profile.explicitTransport);
     // 档案级字段：未定义 = 老档案，留空按默认值
     contextWindowInput.value = profile.contextWindowTokens ? String(profile.contextWindowTokens) : "";
     writeReasoningLevels(profile.reasoningLevels);

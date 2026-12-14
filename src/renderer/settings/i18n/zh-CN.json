@@ -1,5 +1,23 @@
 {
   "settings": {
+    "credentials": {
+      "channelRetry": "重试",
+      "channelLoadFailed": "读取失败",
+      "configured": "已配置（输入新值可替换）",
+      "notConfigured": "未配置",
+      "clear": "清除已保存的凭证",
+      "replace": "保存新凭证",
+      "channelShared": "渠道入站共享密钥",
+      "channelLoading": "读取中",
+      "channelConfigured": "已配置",
+      "channelSet": "设置",
+      "channelReplace": "替换",
+      "channelClear": "清除",
+      "channelNew": "新共享密钥",
+      "channelCancel": "取消",
+      "channelSave": "保存",
+      "channelClearConfirm": "清除共享密钥？设置新密钥前，所有入站请求都会被拒绝。"
+    },
     "app": {
       "title": "流萤 · 设置"
     },

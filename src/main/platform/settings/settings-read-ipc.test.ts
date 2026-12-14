@@ -5,7 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IPC } from "../../../shared/ipc-channels";
 
 const state = vi.hoisted(() => ({ directory: "" }));
-vi.mock("electron", () => ({ app: { getPath: () => state.directory, getAppPath: () => process.cwd() }, BrowserWindow: {}, dialog: {}, shell: {} }));
+vi.mock("electron", () => ({ app: { getPath: () => state.directory, getAppPath: () => process.cwd() }, safeStorage: {
+  isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret",
+  encryptString: (value: string) => Buffer.from(JSON.stringify([value])),
+  decryptString: (value: Buffer) => JSON.parse(value.toString())[0],
+}, BrowserWindow: {}, dialog: {}, shell: {} }));
 vi.mock("../../base/identity/env", () => ({ isDev: true }));
 beforeEach(() => {
   vi.resetModules();

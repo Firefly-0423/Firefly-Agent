@@ -3,8 +3,13 @@ import type { ModelSettings } from "./model-settings";
 
 const io = vi.hoisted(() => ({ stat: vi.fn(), read: vi.fn(), write: vi.fn(), mkdir: vi.fn(), rename: vi.fn(), unlink: vi.fn() }));
 vi.mock("node:fs", () => ({ default: { statSync: io.stat, readFileSync: io.read, writeFileSync: io.write, mkdirSync: io.mkdir, renameSync: io.rename, unlinkSync: io.unlink } }));
-// 凭据存储在写盘前会询问系统加密是否可用；这里固定为不可用，走明文回退路径。
-vi.mock("electron", () => ({ safeStorage: { isEncryptionAvailable: () => false } }));
+// 使用隔离的系统加密替身；检查规范化数据时读取解密视图。
+vi.mock("electron", () => ({ safeStorage: {
+  isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret",
+  encryptString: (value: string) => Buffer.from(JSON.stringify([value])),
+  decryptString: (value: Buffer) => JSON.parse(value.toString())[0],
+},  }));
+import { decodeCredentials, MODEL_CREDENTIAL_FIELDS } from "../../platform/settings/credential-storage";
 vi.mock("../../base/storage/settings-store", () => ({ getSettingsPath: () => "E:/synthetic/model-settings.json" }));
 vi.mock("../../base/logging/logger", () => ({ logger: { warn: vi.fn(), info: vi.fn() }, LogTag: { Runtime: "runtime" } }));
 
@@ -12,7 +17,7 @@ let m: typeof import("./model-settings");
 const profile = { id: "p1", provider: "Custom", baseUrl: "https://model.example/v1", model: "fixture", apiKey: "fake-key", explicitTransport: "openai" as const };
 const source = { kind: "production" as const, applicationName: "Firefly", appData: "E:/synthetic", userData: "E:/synthetic/Firefly", sessionData: "E:/synthetic/Firefly", logs: "E:/synthetic/logs" };
 function disk(input: unknown) { io.stat.mockReturnValue({ size: 100 }); io.read.mockReturnValue(JSON.stringify(input)); }
-function saved() { return JSON.parse(String(io.write.mock.calls.at(-1)?.[1])) as ModelSettings; }
+function saved() { return decodeCredentials(JSON.parse(String(io.write.mock.calls.at(-1)?.[1])), MODEL_CREDENTIAL_FIELDS) as ModelSettings; }
 beforeEach(async () => {
   vi.resetModules(); Object.values(io).forEach(mock => mock.mockReset());
   io.stat.mockImplementation(() => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); });
@@ -27,8 +32,8 @@ describe("model settings normalization", () => {
     disk(legacy);
     const loaded = m.loadModelSettings();
     expect(loaded).toEqual(m.normalizeModelSettings({ schemaVersion: 2, modelProfiles: [profile], defaultModelProfileId: "p1" }));
-    expect(io.read).toHaveBeenCalledOnce();
-    expect(io.write).not.toHaveBeenCalled();
+    expect(io.read).toHaveBeenCalled();
+    expect(saved().modelProfiles?.[0].apiKey).toBe("fake-key");
   });
   it.each([undefined, null, {}])("supplies product defaults for %j", input => {
     expect(m.normalizeModelSettings(input)).toMatchObject({ mode: "auto", schemaVersion: 2, provider: "MiniMax（稀宇科技）",

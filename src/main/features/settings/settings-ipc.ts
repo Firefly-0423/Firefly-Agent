@@ -17,6 +17,8 @@ import { initReranker, getRerankerInstallStatus } from "../../knowledge/rag/rera
 import { switchEmbeddingModel } from "../../knowledge/rag";
 import { getLocalModelDownloadService } from "../../knowledge/rag/model-download-service";
 import type { LocalModelId } from "../../../shared/model-connection-types";
+import { getCustomEndpointMode, LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
+import { getCapabilityOrOpenAI } from "../../model/providers/capabilities";
 import { testVendorConnection } from "../../model/providers/test-connection";
 import { fetchVendorModels, type FetchModelsInput } from "../../model/config/fetch-vendor-models";
 import type { VendorConfig } from "../../model/providers";
@@ -70,7 +72,7 @@ function fontDisplayName(filePath: string): string {
 }
 
 /** 为 UI 生成档案视图：补充图片输入能力判定与依据，档案本身不被改写。 */
-function profileViews(settings: ModelSettings, includeSecrets: boolean) {
+function profileViews(settings: ModelSettings) {
   return listSavedModelProfiles(settings).map((profile) => {
     const judged = resolveInputModalities({
       model: profile.model,
@@ -78,12 +80,36 @@ function profileViews(settings: ModelSettings, includeSecrets: boolean) {
       declaredSource: profile.inputModalitiesSource,
       declared: profile.inputModalities,
     });
-    return { ...(includeSecrets ? profile : maskCredentials(profile, MODEL_CREDENTIAL_FIELDS)), multimodal: judged.image, multimodalSource: judged.source };
+    return { ...maskCredentials(profile, MODEL_CREDENTIAL_FIELDS), hasApiKey: hasReusableModelKey(profile.apiKey), multimodal: judged.image, multimodalSource: judged.source };
   });
+}
+
+function publicModelSettings(settings: ModelSettings) {
+  return { ...maskCredentials(settings, MODEL_CREDENTIAL_FIELDS), modelProfiles: settings.modelProfiles?.map(profile => ({
+    ...maskCredentials(profile, MODEL_CREDENTIAL_FIELDS), hasApiKey: hasReusableModelKey(profile.apiKey),
+  })) };
 }
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function hasReusableModelKey(key: string): boolean { return Boolean(key && key !== LOCAL_ENDPOINT_NO_AUTH); }
+
+function modelRequestCredential(input: Pick<VendorConfig, "apiKey" | "baseUrl" | "provider" | "explicitTransport"> & { profileId?: string }, getSettings: () => ModelSettings): Pick<VendorConfig, "apiKey" | "baseUrl"> {
+  const newKey = asText(input.apiKey).trim();
+  const baseUrl = asText(input.baseUrl);
+  if (newKey === "********") throw new Error("CREDENTIAL_PLACEHOLDER_FORBIDDEN");
+  if (newKey || !input.profileId) return { apiKey: newKey, baseUrl };
+  const profiles = listSavedModelProfiles(getSettings()).filter(profile => profile.id === input.profileId);
+  if (profiles.length !== 1) throw new Error("MODEL_PROFILE_NOT_FOUND");
+  const saved = profiles[0];
+  const endpoint = (url: string) => asText(url).trim().replace(/\/+$/, "");
+  const transport = (config: typeof input) => config.explicitTransport ?? getCapabilityOrOpenAI(config.provider).transport;
+  const sameEndpoint = saved.provider === input.provider && transport(saved) === transport(input)
+    && endpoint(saved.baseUrl) === endpoint(baseUrl);
+  if (hasReusableModelKey(saved.apiKey) && !sameEndpoint) throw new Error("MODEL_PROFILE_ENDPOINT_CHANGED");
+  return sameEndpoint ? { apiKey: saved.apiKey, baseUrl: saved.baseUrl } : { apiKey: "", baseUrl };
 }
 
 function assertValidLocalModelId(modelId: unknown): LocalModelId {
@@ -138,8 +164,8 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     sendToAuxWindows(IPC.MODEL_CONFIG_CHANGED, getPublicModelConfig(settings));
   };
 
-  const profileList = (settings: ModelSettings, includeSecrets: boolean) => ({
-    profiles: profileViews(settings, includeSecrets),
+  const profileList = (settings: ModelSettings) => ({
+    profiles: profileViews(settings),
     defaultModelProfileId: settings.defaultModelProfileId,
   });
 
@@ -154,12 +180,12 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
   ipc.handle(IPC.SETTINGS_GET_CONFIG, (event: IpcMainInvokeEvent) => {
     assertModelSettingsSender(event);
     assertModelSettingsReadable();
-    return getModelSettings();
+    return publicModelSettings(getModelSettings());
   });
   ipc.handle(IPC.SETTINGS_MODEL_PROFILES_LIST, (event: IpcMainInvokeEvent) => {
     assertModelSettingsSender(event, true);
     assertModelSettingsReadable();
-    return profileList(getModelSettings(), isSettingsSender(event));
+    return profileList(getModelSettings());
   });
   ipc.handle(IPC.SETTINGS_AGENT_ROUTING_GET, guardModelRead(() => getAgentRoutingView(getModelSettings())));
   ipc.handle(
@@ -168,12 +194,17 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
   );
   ipc.handle(IPC.SETTINGS_MODEL_PROFILE_SAVE, (event: IpcMainInvokeEvent, profile) => {
     assertModelSettingsSender(event);
-    const outcome = saveModelProfile(profile as Parameters<typeof saveModelProfile>[0]);
+    const input = profile as Parameters<typeof saveModelProfile>[0] & { clearApiKey?: boolean };
+    const requestedKey = input.apiKey === LOCAL_ENDPOINT_NO_AUTH ? "" : asText(input.apiKey).trim();
+    if (input.clearApiKey === true && requestedKey) throw new Error("MODEL_CREDENTIAL_UPDATE_CONFLICT");
+    const stored = input.clearApiKey === true ? "" : modelRequestCredential({ ...input, apiKey: requestedKey, profileId: input.id }, getModelSettings).apiKey;
+    const apiKey = !stored && getCustomEndpointMode(input.provider) === "local" ? LOCAL_ENDPOINT_NO_AUTH : stored;
+    const outcome = saveModelProfile({ ...input, apiKey });
     const newest = outcome.settings.modelProfiles?.at(-1);
-    if (outcome.added && outcome.settings.defaultModelProfileId === newest?.id) {
+    if (outcome.added && outcome.settings.defaultModelProfileId === (input.id || newest?.id)) {
       pushModelConfig(outcome.settings);
     }
-    return { added: outcome.added, ...profileList(outcome.settings, true) };
+    return { added: outcome.added, ...profileList(outcome.settings) };
   });
   ipc.handle(IPC.SETTINGS_MODEL_PROFILE_DELETE, (event: IpcMainInvokeEvent, id: unknown) => {
     assertModelSettingsSender(event, true);
@@ -183,14 +214,14 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     const nextDefault = current.defaultModelProfileId === id ? kept[0]?.id : current.defaultModelProfileId;
     const saved = saveModelSettings({ modelProfiles: kept, defaultModelProfileId: nextDefault });
     pushModelConfig(saved);
-    return profileList(saved, isSettingsSender(event));
+    return profileList(saved);
   });
   ipc.handle(IPC.SETTINGS_MODEL_PROFILE_SET_DEFAULT, (event: IpcMainInvokeEvent, id: unknown) => {
     assertModelSettingsSender(event, true);
     if (typeof id !== "string") { return null; }
     const saved = setDefaultModelProfile(id);
     pushModelConfig(saved);
-    return profileList(saved, isSettingsSender(event));
+    return profileList(saved);
   });
 
   const desktop = (event: IpcMainInvokeEvent) => {
@@ -228,7 +259,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     };
     if (!callerAllowed) { throw new Error("GENERAL_SETTINGS_FORBIDDEN"); }
     const settings = readCurrent();
-    return isSettingsSender(event) ? settings : maskCredentials(settings, GENERAL_CREDENTIAL_FIELDS);
+    return maskCredentials(settings, GENERAL_CREDENTIAL_FIELDS);
   });
 
   ipc.handle(IPC.SETTINGS_GET_TIMEOUT_SETTINGS, () => getTimeoutSettings());
@@ -313,9 +344,16 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (!isGeneralWriter(event)) {
       throw new Error("GENERAL_SETTINGS_FORBIDDEN");
     }
+    const credentialFields = Object.keys(settings).filter(key => GENERAL_CREDENTIAL_FIELDS.has(key));
+    if (credentialFields.length && !isSettingsSender(event)) throw new Error("GENERAL_SETTINGS_FORBIDDEN");
+    for (const key of credentialFields) {
+      const credential = (settings as Record<string, unknown>)[key];
+      if (typeof credential !== "string") throw new Error("GENERAL_SETTINGS_INVALID");
+      if (credential === "********") throw new Error("CREDENTIAL_PLACEHOLDER_FORBIDDEN");
+    }
     const saved = saveGeneralSettings(settings);
     await runPostSaveHooks(settings, saved);
-    return isSettingsSender(event) ? saved : maskCredentials(saved, GENERAL_CREDENTIAL_FIELDS);
+    return maskCredentials(saved, GENERAL_CREDENTIAL_FIELDS);
   });
 
   function savePetSetting(patch: () => Partial<ReturnType<typeof getGeneralSettings>>) {
@@ -339,9 +377,13 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
   ipc.handle(IPC.MODEL_CONFIG_GET, guardModelRead(() => getPublicModelConfig()));
   ipc.handle(IPC.SETTINGS_SAVE_CONFIG, (event: IpcMainInvokeEvent, settings: Partial<ModelSettings>) => {
     assertModelSettingsSender(event);
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("MODEL_SETTINGS_INVALID");
+    if (Object.keys(settings).some(key => !["thinkingOverride", "disableMaxToken", "stickerEnabled", "stickerSize", "stickerSimilarityThreshold", "embeddingDimensions"].includes(key))) {
+      throw new Error("MODEL_SETTINGS_GLOBAL_FIELDS_ONLY");
+    }
     const saved = saveModelSettings(settings);
     pushModelConfig(saved);
-    return saved;
+    return publicModelSettings(saved);
   });
 
   const unsubscribeConnections = onModelConnectionChanged((snapshot) => {
@@ -378,13 +420,14 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (observed !== expected) { throw new Error("MODEL_CONNECTION_FORBIDDEN"); }
   };
 
-  ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (event: IpcMainInvokeEvent, cfg: VendorConfig) => {
+  ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (event: IpcMainInvokeEvent, cfg: VendorConfig & { profileId?: string }) => {
     assertSettingsSender(event);
-    return testModelConnection(cfg, testVendorConnection);
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
+    return testModelConnection({ ...cfg, ...modelRequestCredential(cfg, getModelSettings) }, testVendorConnection);
   });
 
   // 设置页“获取模型列表”：只返回厂商给出的 id 与展示名，不回传任何密钥。
-  ipc.handle(IPC.SETTINGS_FETCH_MODELS, async (event: IpcMainInvokeEvent, input: FetchModelsInput) => {
+  ipc.handle(IPC.SETTINGS_FETCH_MODELS, async (event: IpcMainInvokeEvent, input: FetchModelsInput & { profileId?: string }) => {
     assertSettingsSender(event);
     if (!input || typeof input !== "object") {
       return { ok: false, error: "MISSING_BASE_URL" };
@@ -393,8 +436,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     const explicitTransport = transport === "openai" || transport === "anthropic" || transport === "responses" ? transport : undefined;
     return fetchVendorModels({
       provider: asText(input.provider),
-      baseUrl: asText(input.baseUrl),
-      apiKey: asText(input.apiKey),
+      ...modelRequestCredential({ ...input, provider: asText(input.provider), baseUrl: asText(input.baseUrl), explicitTransport }, getModelSettings),
       explicitTransport,
     });
   });

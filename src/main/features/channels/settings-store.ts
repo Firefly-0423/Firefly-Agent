@@ -1,9 +1,9 @@
 import * as fs from "fs";
-import { randomUUID } from "node:crypto";
 import * as path from "path";
 import { app, safeStorage } from "electron";
 import type { ChannelId } from "../../conversation/channels/channel-types";
 import { normalizeQqListenMode, type QqListenMode } from "../../../shared/qq-listen";
+import { decodeCredentials, encryptionAvailable, writeCredentials } from "../../platform/settings/credential-storage";
 import { normalizeSenderIds } from "./sender-gate";
 export type { QqListenMode };
 
@@ -24,6 +24,8 @@ export type ChannelToolSandbox = "off" | "all";
 export type ChannelsSettings = {
   toolSandbox: ChannelToolSandbox; mirrorToDesktop: boolean; stickerEnabled: boolean;
   rateLimitPerChannel: number; rateLimitPerUser: number; sharedSecret: string; inboundPort: number;
+  /** An initialized but empty secret means the user explicitly cleared it. */
+  sharedSecretInitialized: boolean;
   qqbot: QqBotChannelConfig; qq: QqChannelConfig; feishu: FeishuChannelConfig; wechat: WechatChannelConfig;
 };
 export type ChannelConfigPatch = Partial<{
@@ -38,17 +40,13 @@ const defaults: ChannelsSettings = {
   qq: { enabled: false, listenMode: "auto", port: 6200, allowedPrivateUserIds: [], allowedGroupIds: [], groupRequireMention: true,
     groupReplyStyle: "reply-and-mention", groupToolPolicy: "off", groupMemoryPolicy: "shared-personal" },
   qqbot: { enabled: false, allowAnyPrivate: false, allowedUserOpenids: [], allowedGroupOpenids: [] },
-  inboundPort: 0, sharedSecret: "", rateLimitPerUser: 10, rateLimitPerChannel: 100, stickerEnabled: false, mirrorToDesktop: true, toolSandbox: "off",
+  inboundPort: 0, sharedSecret: "", sharedSecretInitialized: false, rateLimitPerUser: 10, rateLimitPerChannel: 100, stickerEnabled: false, mirrorToDesktop: true, toolSandbox: "off",
 };
 const encryptedPrefix = "enc:";
 const obscuredPrefix = "obf2:";
-let encryptionAvailable: boolean | null = null;
+const sharedCredentialFields = new Set(["sharedSecret"]);
 function isSafeStorageAvailable(): boolean {
-  if (encryptionAvailable !== null) return encryptionAvailable;
-  if (!app.isReady()) return false;
-  try { encryptionAvailable = safeStorage.isEncryptionAvailable(); }
-  catch { encryptionAvailable = false; }
-  return encryptionAvailable;
+  return app.isReady() && encryptionAvailable();
 }
 function getMachineKey(): Buffer {
   const material = `${app.getPath("userData")}::${app.getName()}::firefly-bot-secret`;
@@ -60,11 +58,6 @@ function xorBytes(bytes: Buffer, key: Buffer): Buffer {
   for (let offset = 0; offset < bytes.length; offset++) transformed[offset] = bytes[offset] ^ key[offset % key.length];
   return transformed;
 }
-function obfuscate(plaintext: string): string {
-  const key = getMachineKey();
-  const bytes = Buffer.from(plaintext, "utf8");
-  return obscuredPrefix + xorBytes(bytes, key).toString("base64");
-}
 function deobfuscate(encoded: string): string {
   const key = getMachineKey();
   const payload = encoded.slice(obscuredPrefix.length);
@@ -73,11 +66,9 @@ function deobfuscate(encoded: string): string {
 }
 function encryptField(plaintext: string): string {
   if (!plaintext) return "";
-  if (isSafeStorageAvailable()) {
-    try { return encryptedPrefix + safeStorage.encryptString(plaintext).toString("base64"); }
-    catch (failure) { console.warn("[ChannelsSettings] safeStorage.encryptString 失败, 回退混淆:", failure); }
-  }
-  return obfuscate(plaintext);
+  if (!isSafeStorageAvailable()) throw new Error("CREDENTIAL_STORAGE_UNAVAILABLE");
+  try { return encryptedPrefix + safeStorage.encryptString(plaintext).toString("base64"); }
+  catch { throw new Error("CREDENTIAL_STORAGE_ENCRYPT_FAILED"); }
 }
 function decryptField(encoded: string): string {
   if (!encoded) return "";
@@ -154,6 +145,7 @@ function normalize(input: Partial<ChannelsSettings> | null | undefined): Channel
       allowedGroupOpenids: ids(qqbot?.allowedGroupOpenids, /^[A-Za-z0-9_-]{8,64}$/),
     },
     inboundPort: integer(input?.inboundPort, 0, 0, 65535), sharedSecret: typeof input?.sharedSecret === "string" ? input.sharedSecret : "",
+    sharedSecretInitialized: input?.sharedSecretInitialized === true || (typeof input?.sharedSecret === "string" && input.sharedSecret.length > 0),
     rateLimitPerUser: integer(input?.rateLimitPerUser, 10, 1, 1000), rateLimitPerChannel: integer(input?.rateLimitPerChannel, 100, 1, 10000),
     stickerEnabled: boolean(input?.stickerEnabled, false), mirrorToDesktop: boolean(input?.mirrorToDesktop, true), toolSandbox: sandbox(input?.toolSandbox),
   };
@@ -163,41 +155,49 @@ export function loadChannelsSettings(): ChannelsSettings {
   try {
     const source = filePath();
     if (!fs.existsSync(source)) return { ...defaults };
-    const parsed = JSON.parse(fs.readFileSync(source, "utf8")) as Partial<ChannelsSettings>;
-    const settings = normalize(parsed);
+    const original = fs.readFileSync(source, "utf8");
+    const parsed = JSON.parse(original) as Partial<ChannelsSettings>;
+    const settings = normalize(decodeCredentials(parsed, sharedCredentialFields));
     if (settings.feishu.appSecret) settings.feishu.appSecret = decryptField(settings.feishu.appSecret);
     if (settings.qq.accessToken) settings.qq.accessToken = decryptField(settings.qq.accessToken);
     if (settings.qqbot.appSecret) settings.qqbot.appSecret = decryptField(settings.qqbot.appSecret);
+    const needsMigration = Boolean(typeof parsed.sharedSecret === "string" && parsed.sharedSecret)
+      || [parsed.feishu?.appSecret, parsed.qq?.accessToken, parsed.qqbot?.appSecret].some(key => key?.startsWith(obscuredPrefix));
+    if (needsMigration && isSafeStorageAvailable()) {
+      try {
+        const migrated = {
+          ...parsed, sharedSecret: settings.sharedSecret, sharedSecretInitialized: settings.sharedSecretInitialized,
+          feishu: parsed.feishu && { ...parsed.feishu, appSecret: encryptField(settings.feishu.appSecret ?? "") },
+          qq: parsed.qq && { ...parsed.qq, accessToken: encryptField(settings.qq.accessToken ?? "") },
+          qqbot: parsed.qqbot && { ...parsed.qqbot, appSecret: encryptField(settings.qqbot.appSecret ?? "") },
+        };
+        if (fs.readFileSync(source, "utf8") === original) writeCredentials(source, migrated, sharedCredentialFields, { requireEncryption: true });
+      } catch { /* Preserve original bytes if encryption or atomic migration fails. */ }
+    }
     return settings;
   } catch { throw new Error("CHANNELS_SETTINGS_READ_FAILED"); }
 }
-export function saveChannelsSettings(patch: Partial<ChannelsSettings>): ChannelsSettings {
+export function saveChannelsSettings(patch: ChannelConfigPatch): ChannelsSettings {
   const previous = loadChannelsSettings();
-  const combined: Partial<ChannelsSettings> = { ...previous, ...patch };
-  if (patch.wechat) combined.wechat = { ...previous.wechat, ...patch.wechat };
-  if (patch.feishu) combined.feishu = { ...previous.feishu, ...patch.feishu };
-  if (patch.qq) combined.qq = { ...previous.qq, ...patch.qq };
-  if (patch.qqbot) combined.qqbot = { ...previous.qqbot, ...patch.qqbot };
+  const combined: ChannelsSettings = { ...previous, ...patch,
+    sharedSecretInitialized: previous.sharedSecretInitialized || typeof patch.sharedSecret === "string",
+    wechat: { ...previous.wechat, ...patch.wechat }, feishu: { ...previous.feishu, ...patch.feishu },
+    qq: { ...previous.qq, ...patch.qq }, qqbot: { ...previous.qqbot, ...patch.qqbot },
+  };
   if (typeof combined.feishu?.appSecret === "string" && combined.feishu.appSecret) {
     const secret = combined.feishu.appSecret;
-    if (!secret.startsWith(encryptedPrefix) && !secret.startsWith(obscuredPrefix)) combined.feishu.appSecret = encryptField(secret);
+    combined.feishu.appSecret = encryptField(secret);
   }
   if (typeof combined.qq?.accessToken === "string" && combined.qq.accessToken) {
     const secret = combined.qq.accessToken;
-    if (!secret.startsWith(encryptedPrefix) && !secret.startsWith(obscuredPrefix)) combined.qq.accessToken = encryptField(secret);
+    combined.qq.accessToken = encryptField(secret);
   }
   if (typeof combined.qqbot?.appSecret === "string" && combined.qqbot.appSecret) {
     const secret = combined.qqbot.appSecret;
-    if (!secret.startsWith(encryptedPrefix) && !secret.startsWith(obscuredPrefix)) combined.qqbot.appSecret = encryptField(secret);
+    combined.qqbot.appSecret = encryptField(secret);
   }
   const persisted = normalize(combined);
-  fs.mkdirSync(path.dirname(filePath()), { recursive: true });
-  const destination = filePath();
-  const staging = `${destination}.update-${randomUUID()}`;
-  try {
-    fs.writeFileSync(staging, JSON.stringify(persisted, null, 2), { encoding: "utf8", flag: "wx" });
-    fs.renameSync(staging, destination);
-  } finally { fs.rmSync(staging, { force: true }); }
+  writeCredentials(filePath(), persisted, sharedCredentialFields, { requireEncryption: true });
   return {
     ...persisted,
     feishu: { ...persisted.feishu, appSecret: decryptField(persisted.feishu.appSecret ?? "") },

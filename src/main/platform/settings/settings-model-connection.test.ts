@@ -3,10 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../shared/custom-endpoint-state";
 import { IPC } from "../../../shared/ipc-channels";
 
 const fixture = vi.hoisted(() => ({ directory: "", test: vi.fn() }));
-vi.mock("electron", () => ({ app: { getPath: () => fixture.directory, getAppPath: () => fixture.directory }, BrowserWindow: {}, dialog: {}, shell: {} }));
+vi.mock("electron", () => ({ app: { getPath: () => fixture.directory, getAppPath: () => fixture.directory }, safeStorage: {
+  isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret",
+  encryptString: (value: string) => Buffer.from(JSON.stringify([value])),
+  decryptString: (value: Buffer) => JSON.parse(value.toString())[0],
+}, BrowserWindow: {}, dialog: {}, shell: {} }));
 vi.mock("../../base/identity/env", () => ({ isDev: false }));
 vi.mock("../../model/providers/test-connection", () => ({ testVendorConnection: fixture.test }));
 let dispose: (() => void) | undefined;
@@ -170,4 +175,21 @@ it("verifies the existing local endpoint auth sentinel through the explicit test
   expect(await h.test(local)).toMatchObject({ ok: true });
   expect(h.snapshot().profiles[0].state).toBe("connected");
   expect(h.model.getPublicModelConfig().connected).toBe(true);
+});
+it("uses the stored key only for the matching profile and normalizes its saved endpoint before the request", async () => {
+  const h = await setup();
+  const draft = { ...config, profileId: "p1", apiKey: "", baseUrl: " https://fixture.invalid/v1/ " };
+  await expect(h.test(draft)).resolves.toMatchObject({ ok: true });
+  expect(fixture.test).toHaveBeenCalledOnce();
+  expect(fixture.test.mock.calls[0][0]).toMatchObject({ baseUrl: config.baseUrl, apiKey: config.apiKey });
+  expect(h.snapshot().profiles[0].state).toBe("connected");
+  await expect(h.test({ ...draft, baseUrl: "https://other-fixture.invalid/v1" })).rejects.toThrow("MODEL_PROFILE_ENDPOINT_CHANGED");
+  expect(fixture.test).toHaveBeenCalledOnce();
+});
+
+it("lets an intentionally configured local profile test its endpoint without a saved key", async () => {
+  const local = { ...config, provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://127.0.0.1:12345/v1", apiKey: "" };
+  const h = await setup([{ id: "p1", ...local }]);
+  await expect(h.test({ ...local, profileId: "p1" })).resolves.toMatchObject({ ok: true });
+  expect(fixture.test.mock.calls[0][0]).toMatchObject({ baseUrl: local.baseUrl, apiKey: "" });
 });

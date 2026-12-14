@@ -38,3 +38,6 @@ export function isLocalModelEndpoint(config: { provider?: string; baseUrl?: stri
   if (typeof config.provider === "string" && getCustomEndpointMode(config.provider) === "local") return true;
   return isLoopbackBaseUrl(config.baseUrl);
 }
+
+/** Non-secret marker for a local profile deliberately configured without authentication. */
+export const LOCAL_ENDPOINT_NO_AUTH = "__FIREFLY_LOCAL_NO_AUTH__";

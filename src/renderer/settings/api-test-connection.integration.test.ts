@@ -304,3 +304,27 @@ describe("settings api testActiveConnection integration (T4)", () => {
     expect(contextWindow.value).toBe("");
   });
 });
+
+it("clear and replacement are mutually exclusive and pending clear never tests a stored credential", async () => {
+  const testConnection = vi.fn(), fetchModels = vi.fn();
+  await mountSettingsPage({settings:{testConnection, fetchModels, listModelProfiles: vi.fn(async () => ({
+    profiles: [{ id:"credential-fixture", provider:CUSTOM_ENDPOINT_PROVIDERS.cloud, model:"fixture", baseUrl:"https://fixture.invalid/v1", apiKey:"********",hasApiKey:true }],
+    defaultModelProfileId: "credential-fixture",
+  }))}});
+  try {
+    document.querySelector<HTMLButtonElement>('[data-profile-id="credential-fixture"] [data-profile-action="edit"]')!.click();
+    const clear = byId<HTMLInputElement>("api-key-clear"), key = byId<HTMLInputElement>("api-key");
+    const test = byId<HTMLButtonElement>("test-connection-btn"), fetch = byId<HTMLButtonElement>("fetch-models-btn");
+    clear.click();
+    expect(key.disabled).toBe(true);
+    expect(test.disabled).toBe(true);
+    expect(fetch.disabled).toBe(true);
+    test.dispatchEvent(new Event("click")); fetch.dispatchEvent(new Event("click"));
+    await flushMicrotasks();
+    expect(testConnection).not.toHaveBeenCalled(); expect(fetchModels).not.toHaveBeenCalled();
+    clear.click();
+    key.value = "replacement-fixture"; key.dispatchEvent(new Event("input"));
+    expect(clear.disabled).toBe(true);
+    expect(clear.checked).toBe(false);
+  } finally { cleanupSettingsPage(); }
+});

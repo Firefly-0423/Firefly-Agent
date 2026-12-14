@@ -285,7 +285,7 @@ function readFromDisk(): GeneralSettings {
     const merged = applyInstallerLaunchAtLoginSelection(existing as Partial<GeneralSettings>, installerChoice);
     if (installerChoice !== null) {
       // 只写回安装程序的明确选择，不要顺带重写已经保存的其它键。
-      writeCredentials(filePath, merged, GENERAL_CREDENTIAL_FIELDS);
+      writeCredentials(filePath, merged, GENERAL_CREDENTIAL_FIELDS, { requireEncryption: true });
     } else if (present) {
       migrateCredentials(filePath, raw, existing, GENERAL_CREDENTIAL_FIELDS);
     }
@@ -323,7 +323,7 @@ export function saveGeneralSettings(partial: Partial<GeneralSettings>): GeneralS
   const before = loadGeneralSettings();
   assertGeneralSettingsReadable();
   const next = normalizeGeneralSettings({ ...before, ...partial });
-  writeCredentials(getGeneralSettingsPath(), next, GENERAL_CREDENTIAL_FIELDS);
+  writeCredentials(getGeneralSettingsPath(), next, GENERAL_CREDENTIAL_FIELDS, { requireEncryption: true });
   settingsCache = next;
   emitChange(before, next);
   return next;

@@ -87,8 +87,14 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       if (error === "BAD_RESPONSE") return t("settings.panel.api.field.model.fetch.empty");
       return t("settings.panel.api.field.model.fetch.network");
     }
+    let fetching = false;
+    const clearCredential = document.querySelector<HTMLInputElement>("#api-key-clear");
+    const updateFetchDisabled = () => {
+      if (fetchModelsBtn) fetchModelsBtn.disabled = fetching || Boolean(clearCredential?.checked);
+    };
+    clearCredential?.addEventListener("change", updateFetchDisabled);
     fetchModelsBtn?.addEventListener("click", async () => {
-      if (!fetchModelsBtn || !fetchModelsStatus) return;
+      if (!fetchModelsBtn || !fetchModelsStatus || fetching || clearCredential?.checked) return;
       const show = (text: string, tone: "" | "is-error" | "is-ok" = "") => {
         fetchModelsStatus.textContent = text;
         fetchModelsStatus.classList.remove("is-error", "is-ok");
@@ -96,7 +102,8 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       };
       show(t("settings.panel.api.field.model.fetch.loading"));
       modelPicker?.close();
-      fetchModelsBtn.disabled = true;
+      fetching = true;
+      updateFetchDisabled();
       const generation = fetchModelsGeneration;
       const requestedEndpoint = currentEndpoint();
       try {
@@ -104,10 +111,12 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
           provider: apiState.activeProvider,
           baseUrl: baseUrlInput.value.trim(),
           apiKey: getApiKeyForRequest(),
+          ...(apiState.editingProfileId ? { profileId: apiState.editingProfileId } : {}),
           explicitTransport: transportSelect.value as ApiTransport,
         });
         // 等待期间切到了别的档案：结果属于上一个档案，丢掉，不要写进现在这个档案的候选里
         if (generation !== fetchModelsGeneration) return;
+        if (clearCredential?.checked) { show(""); return; }
         // The address changed while waiting: these models belong to the old endpoint.
         if (currentEndpoint() !== requestedEndpoint) { show(""); return; }
         if (!result) { show(fetchModelsErrorText("NETWORK"), "is-error"); return; }
@@ -130,7 +139,8 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       } catch {
         if (generation === fetchModelsGeneration) show(fetchModelsErrorText("NETWORK"), "is-error");
       } finally {
-        fetchModelsBtn.disabled = false;
+        fetching = false;
+        updateFetchDisabled();
       }
     });
 

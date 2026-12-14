@@ -55,14 +55,17 @@ async function openSettings() {
     { id: "daily-profile", provider, displayName: "Daily", model: "daily-model", baseUrl: "https://daily.example/v1", apiKey: "daily-secret", explicitTransport: "openai" },
     { id: "backup-profile", provider, displayName: "Backup", model: "backup-model", baseUrl: "https://backup.example/v1", apiKey: "backup-secret", explicitTransport: "responses" },
   ];
+  const publicProfiles = () => catalog.map(profile => ({
+    ...profile, apiKey: profile.apiKey ? "********" : "", hasApiKey: Boolean(profile.apiKey),
+  }));
   const save = vi.fn(async (entry: typeof catalog[number]) => {
-    catalog = catalog.map(profile => profile.id === entry.id ? entry : profile);
-    return { profiles: catalog, added: false, defaultModelProfileId: "daily-profile" };
+    catalog = catalog.map(profile => profile.id === entry.id ? { ...entry, apiKey: entry.apiKey || profile.apiKey } : profile);
+    return { profiles: publicProfiles(), added: false, defaultModelProfileId: "daily-profile" };
   });
   Object.assign(window, { settings: {
-    getConfig: async () => ({ ...catalog[0], stickerEnabled: false }), getGeneral: async () => ({ language: "zh-CN" }),
+    getConfig: async () => ({ ...publicProfiles()[0], stickerEnabled: false }), getGeneral: async () => ({ language: "zh-CN" }),
     saveGeneral: async (patch: unknown) => patch, saveConfig: async (patch: unknown) => patch,
-    listModelProfiles: async () => ({ profiles: catalog, defaultModelProfileId: "daily-profile" }), saveModelProfile: save,
+    listModelProfiles: async () => ({ profiles: publicProfiles(), defaultModelProfileId: "daily-profile" }), saveModelProfile: save,
     getTimeoutSettings: async () => DEFAULT_TIMEOUT_SETTINGS, saveTimeoutSettings: async (patch: unknown) => patch,
     getAgentRouting: async () => ({ profiles: [], routes: [], agents: SPECIALIST_AGENTS.map(agent => ({ ...agent })) }),
     channelsGetConfig: async () => ({ wechat: {}, feishu: {}, qq: {} }), channelsGetStatus: async () => ({}), channelsLogGet: async () => [],
@@ -79,11 +82,13 @@ async function openSettings() {
 test("editing one of two same-provider profiles saves its catalog id and preserves the other profile", async () => {
   const app = await openSettings();
   document.querySelector<HTMLButtonElement>('[data-profile-id="backup-profile"] [data-profile-action="edit"]')!.click();
-  expect(field<HTMLInputElement>("api-key").value).toEqual("backup-secret");
+  expect(field<HTMLInputElement>("api-key").value).toEqual("");
+  expect(field<HTMLInputElement>("api-key-clear").disabled).toBe(false);
   field<HTMLInputElement>("model-input").value = "revised-backup-model";
   field("api-form").dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
   await vi.waitFor(() => expect(app.save).toHaveBeenCalledTimes(1));
-  expect(app.save.mock.calls[0][0]).toMatchObject({ id: "backup-profile", model: "revised-backup-model", apiKey: "backup-secret" });
+  expect(app.save.mock.calls[0][0]).toMatchObject({ id: "backup-profile", model: "revised-backup-model", apiKey: "" });
+  expect(app.profiles().find(profile => profile.id === "backup-profile")?.apiKey).toBe("backup-secret");
   expect(app.profiles()).toHaveLength(2);
   expect(app.profiles().find(profile => profile.id === "daily-profile")).toMatchObject({ model: "daily-model", apiKey: "daily-secret", baseUrl: "https://daily.example/v1" });
   await vi.waitFor(() => expect(field("save-status").classList.contains("is-ok")).toEqual(true));

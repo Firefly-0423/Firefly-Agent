@@ -3,14 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ available: true, encrypt: vi.fn(), decrypt: vi.fn(), warn: vi.fn() }));
+const state = vi.hoisted(() => ({ available: true, backend: vi.fn(), encrypt: vi.fn(), decrypt: vi.fn(), warn: vi.fn() }));
 vi.mock("electron", () => ({ safeStorage: {
   isEncryptionAvailable: () => state.available,
+  getSelectedStorageBackend: state.backend,
   encryptString: state.encrypt,
   decryptString: state.decrypt,
 } }));
 vi.mock("../../base/logging/logger", () => ({ logger: { warn: state.warn }, LogTag: { Runtime: "runtime" } }));
-import { decodeCredentials, migrateCredentials, writeCredentials } from "./credential-storage";
+import { decodeCredentials, maskCredentials, migrateCredentials, MODEL_CREDENTIAL_FIELDS, writeCredentials } from "./credential-storage";
+import { LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
 
 let directory: string;
 let file: string;
@@ -19,6 +21,7 @@ beforeEach(() => {
   directory = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-credentials-"));
   file = path.join(directory, "settings.json");
   state.available = true;
+  state.backend.mockReset().mockReturnValue("gnome_libsecret");
   state.encrypt.mockReset().mockImplementation((text: string) => Buffer.from(`encrypted:${text}`));
   state.decrypt.mockReset().mockImplementation((bytes: Buffer) => {
     if (!bytes.toString().startsWith("encrypted:")) throw new Error("decrypt failed");
@@ -90,4 +93,51 @@ it("refuses malformed encrypted values and never replaces a concurrently updated
   fs.writeFileSync(file, current);
   migrateCredentials(file, old, JSON.parse(old), fields);
   expect(fs.readFileSync(file, "utf8")).toBe(current);
+});
+
+it("never creates or replaces a credential document in strict mode when encryption is unavailable", () => {
+  state.available = false;
+  expect(() => writeCredentials(file, { apiKey: "fixture" }, fields, { requireEncryption: true })).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(fs.existsSync(file)).toBe(false);
+  const original = '{"apiKey":"legacy","public":true}';
+  fs.writeFileSync(file, original);
+  expect(() => writeCredentials(file, { apiKey: "replacement" }, fields, { requireEncryption: true })).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(fs.readFileSync(file, "utf8")).toBe(original);
+  expect(fs.readdirSync(directory)).toEqual(["settings.json"]);
+});
+
+it.skipIf(process.platform !== "linux").each(["basic_text", "unknown", undefined])(
+  "refuses new Linux credentials without a recognized keyring (%s)",
+  (backend) => {
+    state.backend.mockReturnValue(backend);
+    expect(() => writeCredentials(file, { apiKey: "fixture" }, fields, { requireEncryption: true }))
+      .toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+    expect(fs.existsSync(file)).toBe(false);
+  },
+);
+
+it.skipIf(process.platform !== "linux")("fails closed when Linux keyring detection throws", () => {
+  state.backend.mockImplementation(() => { throw new Error("unavailable"); });
+  expect(() => writeCredentials(file, { apiKey: "fixture" }, fields, { requireEncryption: true }))
+    .toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(fs.existsSync(file)).toBe(false);
+});
+
+it("preserves the non-credential marker for a no-auth local model", () => {
+  state.available = false;
+  const localModel = { apiKey: LOCAL_ENDPOINT_NO_AUTH };
+  writeCredentials(file, localModel, MODEL_CREDENTIAL_FIELDS, { requireEncryption: true });
+  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(localModel);
+  expect(maskCredentials(localModel, MODEL_CREDENTIAL_FIELDS)).toEqual({ apiKey: "" });
+  expect(state.encrypt).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform !== "linux")("keeps original mixed credentials if the keyring becomes unavailable during migration", () => {
+  const encrypted = { $safeStorage: 1, ciphertext: Buffer.from("encrypted:existing").toString("base64") };
+  const original = JSON.stringify({ apiKey: "legacy", saved: { apiKey: encrypted } });
+  fs.writeFileSync(file, original);
+  state.backend.mockReturnValueOnce("gnome_libsecret").mockReturnValueOnce("unknown");
+  migrateCredentials(file, original, { apiKey: "legacy", saved: { apiKey: "existing" } }, fields);
+  expect(fs.readFileSync(file, "utf8")).toBe(original);
+  expect(fs.readdirSync(directory)).toEqual(["settings.json"]);
 });

@@ -40,7 +40,7 @@ type ProfileDetails = {
 
 type ModelProfileDraft = {
   id?: string; provider: string; displayName?: string; baseUrl: string; model: string;
-  apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;
+  apiKey: string; clearApiKey?: boolean; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;
   reasoningLevels?: ReasoningLevelsConfig; contextWindowTokens?: number;
   inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource;
 };
@@ -173,9 +173,9 @@ export type SettingsApi = {
   saveModelProfile?: (profile: ModelProfileDraft) => Promise<{ added: boolean; profiles: unknown[]; defaultModelProfileId?: string }>;
   deleteModelProfile?: (id: string) => Promise<unknown>;
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
-  fetchModels?: (input: { provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
+  fetchModels?: (input: { profileId?: string; provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
+  testConnection?: (config: { profileId?: string; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;

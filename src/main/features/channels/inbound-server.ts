@@ -10,13 +10,17 @@ export interface InboundServerHandle { close(): Promise<void>; port: number; }
 const handlers: Array<{ channel: ChannelId; normalize: NormalizeFn }> = [];
 let listener: http.Server | null = null;
 let handle: InboundServerHandle | null = null;
+let activeSharedSecret = "";
+
+/** Reflect a committed credential change without waiting for application restart. */
+export function updateInboundSharedSecret(secret: string): void { activeSharedSecret = secret; }
 export function registerInboundRoute(channel: ChannelId, normalize: NormalizeFn): void {
   const position = handlers.findIndex((entry) => entry.channel === channel);
   if (position >= 0) handlers[position] = { channel, normalize };
   else handlers.push({ channel, normalize });
 }
 function checkSecret(request: http.IncomingMessage, secret: string): boolean {
-  if (!secret) return true;
+  if (!secret) return false;
   const supplied = request.headers["x-firefly-channel-secret"];
   if (typeof supplied !== "string") return false;
   const wanted = Buffer.from(secret, "utf8");
@@ -72,11 +76,19 @@ async function handleRequest(request: http.IncomingMessage, response: http.Serve
     sendJson(response, 500, { ok: false, error: "handler failed" });
   }
 }
-export async function startInboundServer(): Promise<InboundServerHandle> {
+export async function startInboundServer(onCredentialState?: (configured: boolean) => void): Promise<InboundServerHandle> {
+  if (handle && listener) {
+    onCredentialState?.(Boolean(activeSharedSecret));
+    return handle;
+  }
   const settings = loadChannelsSettings();
   let secret = settings.sharedSecret;
-  if (!secret) { secret = randomBytes(32).toString("hex"); saveChannelsSettings({ sharedSecret: secret }); }
-  if (handle && listener) return handle;
+  if (!secret && !settings.sharedSecretInitialized) {
+    secret = randomBytes(32).toString("hex");
+    saveChannelsSettings({ sharedSecret: secret });
+  }
+  updateInboundSharedSecret(secret);
+  onCredentialState?.(Boolean(secret));
   const candidates: Array<number | "random"> = [];
   if (settings.inboundPort > 0) candidates.push(settings.inboundPort);
   candidates.push("random");
@@ -90,7 +102,7 @@ export async function startInboundServer(): Promise<InboundServerHandle> {
     }
     const requested = candidate === "random" ? 0 : candidate;
     listener = http.createServer((request, response) => {
-      handleRequest(request, response, secret).catch((failure) => {
+      handleRequest(request, response, activeSharedSecret).catch((failure) => {
         console.error("[InboundServer]", "unhandled:", failure);
         try { sendJson(response, 500, { ok: false, error: "internal" }); }
         catch { /* 对端可能已经关闭连接。 */ }

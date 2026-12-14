@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ directory: "", available: true, encrypt: vi.fn(), decrypt: vi.fn(), poll: vi.fn(), warn: vi.fn() }));
 vi.mock("electron", () => ({ app: { getPath: () => state.directory }, safeStorage: {
-  isEncryptionAvailable: () => state.available, encryptString: state.encrypt, decryptString: state.decrypt,
+  isEncryptionAvailable: () => state.available, getSelectedStorageBackend: () => "gnome_libsecret", encryptString: state.encrypt, decryptString: state.decrypt,
 } }));
 vi.mock("../../../../base/logging/logger", () => ({ logger: { warn: state.warn, info: vi.fn() }, LogTag: { Runtime: "runtime", Wechat: "wechat" } }));
 vi.mock("./ilink-protocol-client", async (original) => ({ ...(await original<typeof import("./ilink-protocol-client")>()), pollQrStatus: state.poll }));

@@ -50,6 +50,7 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
             return ipcRenderer.invoke(IPC.SETTINGS_MODEL_PROFILE_SET_DEFAULT, entityId);
         },
         fetchModels: (request: {
+            profileId?: string;
             provider: string;
             baseUrl: string;
             apiKey: string;
@@ -66,6 +67,7 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
             return ipcRenderer.invoke(IPC.SETTINGS_RESOLVE_INPUT_MODALITIES, request);
         },
         testConnection: (settings: {
+            profileId?: string;
             provider: string;
             baseUrl: string;
             model: string;

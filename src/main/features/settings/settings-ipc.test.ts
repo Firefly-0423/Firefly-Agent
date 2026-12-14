@@ -78,7 +78,7 @@ afterEach(() => {
 
 describe("settings IPC", () => {
   it("returns model, profile, routing, UI and connection views with read guards", () => {
-    expect(invoke(IPC.SETTINGS_GET_CONFIG)).toBe(model);
+    expect(invoke(IPC.SETTINGS_GET_CONFIG)).toMatchObject({ defaultModelProfileId: model.defaultModelProfileId });
     expect(invoke(IPC.SETTINGS_MODEL_PROFILES_LIST)).toMatchObject({ defaultModelProfileId: "first", profiles: [{ id: "first", multimodal: true }, { id: "second", multimodal: true }] });
     expect(invoke(IPC.SETTINGS_AGENT_ROUTING_GET)).toBe(model);
     expect(invoke(IPC.UI_COLORS_GET)).toBe(general.uiColors); expect(invoke(IPC.UI_THEME_GET)).toBe("dark"); expect(invoke(IPC.UI_FONT_GET)).toEqual(DEFAULT_UI_FONT);
@@ -107,8 +107,9 @@ describe("settings IPC", () => {
   it("preserves the default when deleting a different profile and broadcasts saved config", () => {
     invoke(IPC.SETTINGS_MODEL_PROFILE_DELETE, "second");
     expect(model.defaultModelProfileId).toBe("first");
-    expect(invoke(IPC.SETTINGS_SAVE_CONFIG, { model: "changed" })).toMatchObject({ model: "changed" });
-    expect(settingsHost.webContents.send).toHaveBeenLastCalledWith(IPC.MODEL_CONFIG_CHANGED, { model: "changed" });
+    expect(invoke(IPC.SETTINGS_SAVE_CONFIG, { stickerEnabled: true })).toMatchObject({ stickerEnabled: true });
+    expect(settingsHost.webContents.send).toHaveBeenLastCalledWith(IPC.MODEL_CONFIG_CHANGED, { model: "fixture-model" });
+    expect(() => invoke(IPC.SETTINGS_SAVE_CONFIG, { model: "changed" })).toThrow("MODEL_SETTINGS_GLOBAL_FIELDS_ONLY");
   });
 
   it("broadcasts newly added default profiles but not other profile edits", () => {
@@ -129,7 +130,7 @@ describe("settings IPC", () => {
   });
 
   it("reads general settings only for an owned host document", () => {
-    expect(invoke(IPC.SETTINGS_GET_GENERAL)).toBe(general);
+    expect(invoke(IPC.SETTINGS_GET_GENERAL)).toEqual(general);
     expect(fixture.assertGeneral).toHaveBeenCalledOnce();
     const foreign = host("settings");
     expect(() => invoke(IPC.SETTINGS_GET_GENERAL, undefined, { sender: foreign.webContents, senderFrame: foreign.webContents.mainFrame })).toThrow(new Error("GENERAL_SETTINGS_FORBIDDEN"));
