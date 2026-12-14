@@ -128,12 +128,11 @@ describe("MCP connection ownership", () => {
     const pending = gate();
     fixture.nextConnect = () => pending.promise;
     const mutable: McpServerConfig = {
-      ...config, args: ["original"], env: { SYNTHETIC: "original" },
+      ...config, args: ["original"],
       effectKindOverrides: { inspect: "read" },
     };
     const connecting = connectMcpServer(mutable);
     mutable.args![0] = "changed";
-    mutable.env!.SYNTHETIC = "changed";
     mutable.effectKindOverrides!.inspect = "mutation";
     pending.resolve();
     await connecting;
@@ -144,8 +143,8 @@ describe("MCP connection ownership", () => {
   });
 
   it("does not reconnect for equivalent map order and optional empty collections", async () => {
-    await connectMcpServer({ ...config, env: { A: "1", B: "2" } });
-    await connectMcpServer({ ...config, env: { B: "2", A: "1" }, args: [], effectKindOverrides: {} });
+    await connectMcpServer({ ...config, effectKindOverrides: { A: "read", B: "unknown" } });
+    await connectMcpServer({ ...config, effectKindOverrides: { B: "unknown", A: "read" }, args: [], env: {} });
     expect(fixture.clients).toHaveLength(1);
     expect(await toolRegistry.getById("fixture-inspect")?.execute({})).toBe("client-0");
   });
@@ -177,7 +176,7 @@ describe("MCP connection ownership", () => {
   it.each([
     { command: "changed-node" },
     { args: ["changed-arg"] },
-    { env: { SYNTHETIC: "changed" } },
+    { vaultRef: "synthetic-changed-ref" },
     { cwd: "synthetic-directory" },
     { transport: "sse" as const, url: "https://synthetic.invalid" },
     { effectKindOverrides: { inspect: "read" as const } },
@@ -185,7 +184,8 @@ describe("MCP connection ownership", () => {
   ])("replaces the owned client when configuration changes: %j", async (change) => {
     await connectMcpServer(config);
     const oldTool = toolRegistry.getById("fixture-inspect")!;
-    await connectMcpServer({ ...config, ...change });
+    const next = { ...config, ...change };
+    await connectMcpServer(next, undefined, next.vaultRef ? {prepareStdio:()=>({})} : undefined);
     expect(fixture.clients).toHaveLength(2);
     expect(fixture.clients[0].close).toHaveBeenCalledTimes(1);
     expect(await toolRegistry.getById("fixture-inspect")?.execute({})).toBe("client-1");

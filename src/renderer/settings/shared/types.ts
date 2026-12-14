@@ -59,7 +59,7 @@ type SkillCatalogEntry = {
 };
 type McpServerEntry = {
   id: string; name: string; connected: boolean; toolCount: number;
-  toolIds: string[]; enabled?: boolean; failure?: string;
+  toolIds: string[]; enabled?: boolean; failure?: string; needsStdioCredentialApproval?: boolean; quarantined?: boolean;
 };
 type ContextBindingCatalog = {
   externalChats: Array<{

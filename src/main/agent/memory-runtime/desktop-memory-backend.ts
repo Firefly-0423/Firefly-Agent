@@ -4,6 +4,7 @@ import OpenAI from "openai";
 import path from "node:path";
 import fs from "node:fs";
 import {spawn} from "node:child_process";
+import {hostCredentialProtection as safeStorage} from "../../platform/security/host-credential-vault";
 import {buildMinimalHelperEnv} from "../../base/security/child-process-env";
 import {createHash,randomBytes} from "node:crypto";
 import {MemoryClient} from "../../memory/core/worker-client";
@@ -49,7 +50,7 @@ export async function openDesktopMemoryBackend(options:Options):Promise<DesktopM
  if(options.admissionMode!==undefined&&options.admissionMode!=="openrouter-bounded")unsupported();
  const bounded=options.admissionMode==="openrouter-bounded";
  if(bounded&&(!["test","smoke"].includes(storage.profile.kind)||!storage.profile.isolationRoot))throw Error("MEMORY_CONTEXT_PROFILE_DENIED");
- const {app,safeStorage}=await import('electron');
+ const {app}=await import('electron');
  const settings=()=>resolveModelSettingsProfile((options.settings??loadModelSettings)(),options.profileId()),initial=settings(),limits=bounded?desktopOpenRouterContract(initial,storage.profile):desktopResponsesContract(initial);
  const helper=options.helper??desktopHistoryHelperPath(app,process.resourcesPath);
  if(!fs.existsSync(helper))throw Error('MEMORY_HISTORY_NATIVE_UNAVAILABLE');

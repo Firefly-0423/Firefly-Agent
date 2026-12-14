@@ -3,7 +3,7 @@ import { IPC } from "../../shared/ipc-channels";
 import type { GeneralSettings } from "../platform/settings/general-settings";
 import { loadModelSettings } from "../model/config/model-settings";
 import { loadUserProfile } from "../base/storage/settings-store";
-import { setSearchConfig, setUserTimezoneConfig, setWeatherConfig } from "../agent/tools/built-in-tools";
+import { setSearchConfig, configureMiniMaxCodingPlan, setUserTimezoneConfig, setWeatherConfig } from "../agent/tools/built-in-tools";
 import { setEmailConfig } from "../agent/tools/email-tools";
 import { setTravelConfig } from "../agent/tools/travel-tools";
 import { resolveVendorRuntimeSettings, setVendorRuntimeSettingsGetter } from "../model/providers/runtime-settings";
@@ -38,6 +38,7 @@ export function bootstrapConfigGetters(environment: BootstrapConfigContext): voi
   setChoiceCardSender((choice) => sendChatCustomEvent("firefly.choice", choice));
   setChoiceDismissSender((settled) => sendChatCustomEvent("firefly.choice.dismiss", settled));
   setSearchConfig(setting("searchEngine"), setting("searchBochaKey"), setting("searchTavilyKey"), setting("searchAnySearchKey"));
+  configureMiniMaxCodingPlan(() => readSettings().searchEngine === "minimax", setting("searchMinimaxKey"));
   setTravelConfig(setting("amapKey"), setting("travelEnabled"));
   setEmailConfig(
     setting("emailEnabled"), setting("emailSmtpHost"), setting("emailSmtpPort"), setting("emailSmtpSecure"),

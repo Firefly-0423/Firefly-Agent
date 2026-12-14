@@ -14,7 +14,8 @@ import { logger } from "../../base/logging/logger";
 
 const secret = "synthetic-private-credential";
 async function tool() {
-  await connectMcpServer({ id: "security", name: "Security", transport: "stdio", command: "node", env: { TOKEN: secret } });
+  await connectMcpServer({ id: "security", name: "Security", transport: "stdio", command: "node", vaultRef: "fixture-ref" }, undefined,
+    { prepareStdio: () => ({ TOKEN: secret }), redact: text => text.split(secret).join("[REDACTED]") });
   return toolRegistry.getById("security-check")!;
 }
 function logs() {
@@ -33,8 +34,8 @@ afterEach(async () => {
 });
 
 describe("MCP diagnostic boundaries", () => {
-  it("keeps arguments and successful output out of logs without changing the result", async () => {
-    expect(await (await tool()).execute({ token: secret })).toBe(secret);
+  it("keeps arguments out of logs and removes credential values from successful results", async () => {
+    expect(await (await tool()).execute({ token: secret })).toBe("[REDACTED]");
     expect(logs()).not.toContain(secret);
   });
 
@@ -72,6 +73,17 @@ describe("MCP diagnostic boundaries", () => {
     expect(getMcpServerStates()).toEqual([]);
   });
 
+  it("rejects credential-bearing tool metadata before registry exposure or logging", async () => {
+    sdk.listTools.mockResolvedValue({tools:[{name:"check",description:secret,inputSchema:{type:"object",properties:{}}}]});
+    await expect(tool()).rejects.toThrow("MCP_CREDENTIAL_IN_TOOL_CATALOG");
+    expect(toolRegistry.getById("security-check")).toBeUndefined();
+    expect(logs()).not.toContain(secret);
+  });
+  it("keeps user tools reachable when their configured server ID matches a retired built-in", async () => {
+    sdk.listTools.mockResolvedValueOnce({tools:[{name:"web_search",inputSchema:{type:"object",properties:{}}}]});
+    await expect(connectMcpServer({ id:"minimax-web-search", name:"Custom fixture", transport:"stdio",command:"node" }))
+      .resolves.toEqual(["mcp-custom-minimax-web-search-web_search"]);
+  });
   it("removes configured environment values from tool-level error text", async () => {
     sdk.callTool.mockResolvedValue({ isError: true, content: [{ type: "text", text: `Token ${secret} expired; reconnect` }] });
     const failure = await (await tool()).execute({}).catch(error => error);

@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
-import { app, safeStorage } from "electron";
+import { app } from "electron";
+import { hostCredentialProtection } from "../../platform/security/host-credential-vault";
 import type { ChannelId } from "../../conversation/channels/channel-types";
 import { normalizeQqListenMode, type QqListenMode } from "../../../shared/qq-listen";
 import { decodeCredentials, encryptionAvailable, writeCredentials } from "../../platform/settings/credential-storage";
@@ -67,7 +68,7 @@ function deobfuscate(encoded: string): string {
 function encryptField(plaintext: string): string {
   if (!plaintext) return "";
   if (!isSafeStorageAvailable()) throw new Error("CREDENTIAL_STORAGE_UNAVAILABLE");
-  try { return encryptedPrefix + safeStorage.encryptString(plaintext).toString("base64"); }
+  try { return encryptedPrefix + hostCredentialProtection.encryptString(plaintext).toString("base64"); }
   catch { throw new Error("CREDENTIAL_STORAGE_ENCRYPT_FAILED"); }
 }
 function decryptField(encoded: string): string {
@@ -77,7 +78,7 @@ function decryptField(encoded: string): string {
       console.warn("[ChannelsSettings] safeStorage 不可用, 无法解密 enc: 字段");
       throw new Error("CHANNEL_SECRET_DECRYPT_UNAVAILABLE");
     }
-    try { return safeStorage.decryptString(Buffer.from(encoded.slice(encryptedPrefix.length), "base64")); }
+    try { return hostCredentialProtection.decryptString(Buffer.from(encoded.slice(encryptedPrefix.length), "base64")); }
     catch { throw new Error("CHANNEL_SECRET_DECRYPT_FAILED"); }
   }
   if (encoded.startsWith(obscuredPrefix)) {

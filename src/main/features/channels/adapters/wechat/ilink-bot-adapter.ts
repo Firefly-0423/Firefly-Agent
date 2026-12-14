@@ -16,7 +16,9 @@ import { createChannelMemoryAccountIdentity, type ChannelAdapter, type ChannelMe
 import { logger, LogTag } from "../../../../base/logging/logger";
 import { loadChannelsSettings } from "../../settings-store";
 import { admitSender } from "../../sender-gate";
-import { decodeCredentials, migrateCredentials, writeCredentials, GENERAL_CREDENTIAL_FIELDS } from "../../../../platform/settings/credential-storage";
+import { encryptionAvailable, readCredentialDocument, writeCredentials } from "../../../../platform/settings/credential-storage";
+import { loadGeneralSettings } from "../../../../platform/settings/settings-facade";
+import { loadTtsSettings } from "../../../../platform/settings/tts-settings";
 
 const LOG_PREFIX = "[WechatBot]";
 type PendingInboundMedia = { expiresAt: number; messageId: string; media: InboundMediaDescriptor };
@@ -435,10 +437,8 @@ function credPath(): string { return path.join(app.getPath("userData"), "weixin"
 const CREDENTIAL_FIELDS = new Set(["botToken"]);
 export async function loadCredentials(): Promise<Credentials | null> {
   try {
-    const bytes = await fs.readFile(credPath(), "utf8");
-    const account = decodeCredentials(JSON.parse(bytes), CREDENTIAL_FIELDS) as Credentials;
+    const account = await readCredentialDocument<Credentials>(credPath(), CREDENTIAL_FIELDS);
     if (typeof account?.botToken !== "string" || !account.botToken || typeof account.ilinkBotId !== "string" || !account.ilinkBotId) return null;
-    migrateCredentials(credPath(), bytes, account, CREDENTIAL_FIELDS);
     return account;
   } catch (failure) {
     if ((failure as NodeJS.ErrnoException).code !== "ENOENT") logger.warn(LogTag.Wechat, "WeChat credentials unreadable; original file retained");
@@ -459,12 +459,11 @@ function loadWechatPreferredName(): string {
 }
 function isWechatAsrConfigured(): boolean {
   try {
-    const filename = path.join(app.getPath("userData"), "app-settings.json");
-    const bytes = require("node:fs").readFileSync(filename, "utf8") as string;
-    const config = decodeCredentials(JSON.parse(bytes), GENERAL_CREDENTIAL_FIELDS) as { asrEngine?: unknown; asrAliyunAppKey?: unknown; asrAliyunAccessKeyId?: unknown; asrAliyunAccessKeySecret?: unknown; asrMosslandKey?: unknown; ttsMosslandKey?: unknown };
+    const config = loadGeneralSettings();
     if (config.asrEngine === "local") return true;
+    if (!encryptionAvailable()) return false;
     if (config.asrEngine === "mossland") {
-      const secret = config.asrMosslandKey ?? config.ttsMosslandKey;
+      const secret = config.asrMosslandKey || loadTtsSettings().mossland.apiKey;
       return Boolean(typeof secret === "string" && secret.trim());
     }
     if (config.asrEngine !== "aliyun") return false;

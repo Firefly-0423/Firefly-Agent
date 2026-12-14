@@ -24,9 +24,11 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
   section.className = "mcp-management";
   section.setAttribute("aria-labelledby", "mcp-panel-title");
   // All interpolated content below uses textContent, never service-provided HTML.
-  section.innerHTML = '<div class="mcp-management__toolbar"><button type="button" class="btn-secondary" id="mcp-refresh-btn"></button></div><p id="mcp-server-feedback" role="status" aria-live="polite"></p><div id="mcp-server-list" class="plugin-list"></div>';
+  section.innerHTML = '<div class="mcp-management__toolbar"><button type="button" class="btn-secondary" id="mcp-refresh-btn"></button><button type="button" class="btn-secondary" id="mcp-add-credentials"></button></div><p id="mcp-server-feedback" role="status" aria-live="polite"></p><div id="mcp-server-list" class="plugin-list"></div>';
   host.append(section);
   const refreshButton = section.querySelector<HTMLButtonElement>("#mcp-refresh-btn")!;
+  const addCredentials = section.querySelector<HTMLButtonElement>("#mcp-add-credentials")!;
+  addCredentials.addEventListener("click", () => { void add(true); });
   const feedback = section.querySelector<HTMLElement>("#mcp-server-feedback")!;
   const list = section.querySelector<HTMLElement>("#mcp-server-list")!;
   let disposed = false;
@@ -42,6 +44,8 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
     if (!alive()) return;
     addButton!.textContent = label("add");
     addButton!.disabled = pending || !window.settings?.addMcpServer;
+    addCredentials.textContent = label("addWithCredential");
+    addCredentials.disabled = addButton!.disabled;
     refreshButton.textContent = label(loading ? "loading" : "refresh");
     refreshButton.disabled = pending || loading || !window.settings?.listMcpServers;
     section.setAttribute("aria-busy", String(pending || loading));
@@ -57,12 +61,18 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       name.textContent = server.name;
       const status = document.createElement("p");
       const reason = knownReason(server.failure);
-      status.textContent = !server.enabled ? label("disabled")
+      status.textContent = server.quarantined ? label("credentialQuarantined") : !server.enabled ? label("disabled")
         : server.connected ? label("connected", { count: server.toolCount })
         : reason ? label("disconnectedReason", { reason: label(`failure.${reason}`) })
         : label("disconnected", { count: server.toolCount });
       status.className = "mcp-server-status";
       body.append(name, status);
+      if (server.needsStdioCredentialApproval) {
+        const note = document.createElement("p");
+        note.className = "panel-hint";
+        note.textContent = label("stdioCredentialApproval");
+        body.append(note);
+      }
       card.append(body);
       // This built-in is owned by syncPlaywrightMcp and its existing toggle.
       if (server.id === "playwright-mcp") {
@@ -91,10 +101,12 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
           button.addEventListener("click", run);
           return button;
         };
-        if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
-        else {
-          if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
-          actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
+        if (!server.quarantined) {
+          if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
+          else {
+            if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
+            actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
+          }
         }
         const removeButton = document.createElement("button");
         removeButton.type = "button";
@@ -129,7 +141,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       if (!Array.isArray(result)) throw new Error("MCP_LIST_INVALID");
       // Explicit projection: commands, env and arbitrary extra fields never enter UI state.
       servers = result.map(server => ({ id: server.id, name: server.name, connected: server.connected, toolCount: server.toolCount, toolIds: [],
-        enabled: server.enabled !== false, ...(knownReason(server.failure) ? { failure: knownReason(server.failure) } : {}) }));
+        enabled: server.enabled !== false, needsStdioCredentialApproval: server.needsStdioCredentialApproval === true, quarantined: server.quarantined === true, ...(knownReason(server.failure) ? { failure: knownReason(server.failure) } : {}) }));
       loaded = true;
       readError = false;
     } catch {
@@ -169,7 +181,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
     await showAlert({ tone: "error", title: label(`${action}Failed`), message });
   }
 
-  async function add(): Promise<void> {
+  async function add(withCredential = false): Promise<void> {
     if (!begin()) return;
     try {
       if (!window.settings?.addMcpServer) { await failure("add"); return; }
@@ -182,15 +194,29 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       const nameInput = await showInputModal({ title: label("nameTitle"), message: label("namePrompt"), placeholder: label("namePlaceholder") });
       if (!alive() || nameInput === null) return;
       const name = nameInput.trim() || label("unnamed");
+      let token: string | undefined, env: Record<string, string> | undefined;
+      if (withCredential) {
+        const privateValue = await showInputModal({ title: label("credentialTitle"), sensitive: true,
+          message: label(remote ? "remoteCredentialPrompt" : "stdioCredentialPrompt") });
+        if (!alive() || privateValue === null || !privateValue.trim()) return;
+        if (remote) token = privateValue.trim();
+        else {
+          try {
+            const values: unknown = JSON.parse(privateValue);
+            if (!values || typeof values !== "object" || Array.isArray(values) || !Object.keys(values).length || Object.values(values).some(value => typeof value !== "string")) throw Error();
+            env = values as Record<string, string>;
+          } catch { await showAlert({ tone: "warning", title: label("credentialTitle"), message: label("credentialFormat") }); return; }
+        }
+      }
       const approved = await showConfirm(remote
-        ? { tone: "warning", dangerous: true, title: label("connectTitle"), message: label("connectMessage", { url: remote.url }), confirmText: label("connect"), cancelText: label("cancel") }
+        ? { tone: "warning", dangerous: true, title: label("connectTitle"), message: label("connectMessage", { url: remote.url.split("?")[0] }), confirmText: label("connect"), cancelText: label("cancel") }
         : { tone: "warning", dangerous: true, title: label("runTitle"), message: label("runMessage", { command: command.trim() }), confirmText: label("run"), cancelText: label("cancel") });
       if (!alive() || !approved) return;
       invalidateRead();
       const id = `mcp-${crypto.randomUUID()}`;
       const result = await window.settings.addMcpServer(remote
-        ? { id, name, transport: remote.transport, url: remote.url }
-        : { id, name, transport: "stdio", command: parsed!.command, args: parsed!.args });
+        ? { id, name, transport: remote.transport, url: remote.url, ...(token ? { token } : {}) }
+        : { id, name, transport: "stdio", command: parsed!.command, args: parsed!.args, ...(env ? { env } : {}) });
       if (!alive()) return;
       await refresh();
       if (!alive()) return;

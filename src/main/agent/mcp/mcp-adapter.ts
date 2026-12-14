@@ -13,6 +13,9 @@ import { createAbortError, isCancellationError, raceWithSignal } from "../../bas
 import { createMcpSchemaValidator, discoverMcpToolCatalog } from "./mcp-tool-catalog";
 import { classifyMcpFailure, isMcpAuthFailure } from "./mcp-failure";
 import { logger, LogTag } from "../../base/logging/logger";
+import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
+import { McpAuthProxy } from "../../platform/security/mcp-auth-proxy";
+import { mcpHasUnprotectedValues, type McpCredentialAccess } from "./mcp-credentials";
 
 const SECRET_ENV_KEY = /token|secret|key|passw|auth|credential|cookie|bearer|session|signature|private/i;
 
@@ -42,6 +45,8 @@ export type McpServerConfig = {
   url?: string; // 仅 sse 使用
   cwd?: string;
   env?: Record<string, string>;
+  vaultRef?: string;
+  quarantined?: true;
   args?: string[]; // 启动参数，仅 stdio
   command?: string; // 仅 stdio
   /** stdio runs a local command; http is the current Streamable HTTP transport; sse is the legacy HTTP+SSE one. */
@@ -98,7 +103,7 @@ function sameConnectionConfig(a: McpServerConfig, b: McpServerConfig): boolean {
   const comparable = (config: McpServerConfig) => ({
     id: config.id, name: config.name, transport: config.transport,
     command: config.command, args: config.args ?? [], env: config.env ?? {},
-    cwd: config.cwd, url: config.url, effectKindOverrides: config.effectKindOverrides ?? {},
+    cwd: config.cwd, url: config.url, vaultRef: config.vaultRef, effectKindOverrides: config.effectKindOverrides ?? {},
   });
   return isDeepStrictEqual(comparable(a), comparable(b));
 }
@@ -123,7 +128,7 @@ function queueMcpOperation<T>(serverId: string, config: McpServerConfig | undefi
  * 返回注册的工具 ID 列表。
  */
 // Optional Main-only identity binds cleanup, not tool authorization or persisted config.
-export function connectMcpServer(config: McpServerConfig, owner?: object): Promise<string[]> {
+export function connectMcpServer(config: McpServerConfig, owner?: object, credentials?: McpCredentialAccess): Promise<string[]> {
   // 固定调用时的配置，避免等待中的 caller 修改导致沿用错误 client/工具风险。
   const snapshot: McpServerConfig = {
     ...config,
@@ -131,6 +136,7 @@ export function connectMcpServer(config: McpServerConfig, owner?: object): Promi
     env: config.env === undefined ? undefined : { ...config.env },
     effectKindOverrides: config.effectKindOverrides === undefined ? undefined : { ...config.effectKindOverrides },
   };
+  if ((!credentials && snapshot.vaultRef) || mcpHasUnprotectedValues(snapshot)) return Promise.reject(Error("MCP_CREDENTIAL_MIGRATION_REQUIRED"));
   const pending = mcpOperations.get(snapshot.id);
   if (pending?.config && sameConnectionConfig(pending.config, snapshot) && (owner === undefined || pending.owner === owner)) {
     return (pending.promise as Promise<string[]>).then(ids => [...ids]);
@@ -142,7 +148,7 @@ export function connectMcpServer(config: McpServerConfig, owner?: object): Promi
       return [...existing.toolIds];
     }
     if (existing) await disconnectMcpServerNow(snapshot.id);
-    return connectMcpServerNow(snapshot, owner);
+    return connectMcpServerNow(snapshot, owner, credentials);
   }, owner).then(ids => [...ids]);
 }
 
@@ -187,23 +193,32 @@ async function cleanupFailedMcpState(state: McpServerState): Promise<void> {
 }
 
 /** 依据配置构造 transport；缺少必填项时直接抛错，不会尝试连接。 */
-function createTransport(config: McpServerConfig): Transport {
-  if (config.transport === "http") {
-    if (!config.url) throw new Error("http transport requires url");
-    return new StreamableHTTPClientTransport(new URL(config.url));
+function createTransport(config: McpServerConfig, credentials?: McpCredentialAccess): Transport {
+  if (config.transport !== "stdio") {
+    if (!config.url) throw new Error("MCP_ENDPOINT_REQUIRED");
+    const endpoint = credentials?.getEndpoint?.() ?? new URL(config.url);
+    if (!credentials) return config.transport === "http" ? new StreamableHTTPClientTransport(endpoint) : new SSEClientTransport(endpoint);
+    const fetch = new McpAuthProxy().forEndpoint(endpoint, credentials?.getToken, { sameOriginForSse: config.transport === "sse" });
+    return config.transport === "http" ? new StreamableHTTPClientTransport(endpoint, { fetch })
+      : new SSEClientTransport(endpoint, { fetch, eventSourceInit: { fetch } });
   }
-  if (config.transport === "sse") {
-    if (!config.url) throw new Error("sse transport requires url");
-    return new SSEClientTransport(new URL(config.url));
+  if (!config.command) throw new Error("MCP_COMMAND_REQUIRED");
+  if (!credentials?.prepareStdio) return new StdioClientTransport({ command: config.command, args: config.args, env: config.env, cwd: config.cwd });
+  const minimal = Object.fromEntries(Object.entries(buildMinimalHelperEnv()).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  const environment = { ...minimal, ...credentials.prepareStdio() };
+  class ApprovedStdioTransport extends StdioClientTransport {
+    override async start(): Promise<void> {
+      try { await super.start(); }
+      finally { for (const key of Object.keys(environment)) delete environment[key]; }
+    }
   }
-  if (!config.command) throw new Error("stdio transport requires command");
-  return new StdioClientTransport({ command: config.command, args: config.args, env: config.env, cwd: config.cwd });
+  return new ApprovedStdioTransport({ command: config.command, args: config.args, env: environment, cwd: config.cwd, stderr: "ignore" });
 }
 
-async function connectMcpServerNow(config: McpServerConfig, owner?: object): Promise<string[]> {
+async function connectMcpServerNow(config: McpServerConfig, owner?: object, credentials?: McpCredentialAccess): Promise<string[]> {
   logger.info(LogTag.MCP, "连接 MCP server:", config.name, `(${config.id})`);
 
-  const transport = createTransport(config);
+  const transport = createTransport(config, credentials);
 
   // transport 出错时只记日志，恢复由上层的连接生命周期负责
   transport.onerror = (err: Error) => {
@@ -251,6 +266,13 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object): Pro
 
   try {
     catalog = await discoverMcpToolCatalog(client, discovery.signal, schemaValidator);
+    if (credentials?.redact) {
+      for (const entry of catalog.tools) {
+        const metadata = JSON.stringify(entry);
+        const safe = credentials.redactStructured ? JSON.stringify(credentials.redactStructured(entry)) : credentials.redact(metadata);
+        if (safe !== metadata) throw Error("MCP_CREDENTIAL_IN_TOOL_CATALOG");
+      }
+    }
     logger.info(LogTag.MCP, "发现 " + catalog.tools.length + " 个工具:", catalog.tools.map(t => t.name).join(", "));
   } catch (err) {
     console.error(LOG_PREFIX, "listTools 失败 [" + config.name + "]:", classifyMcpFailure(err));
@@ -264,7 +286,9 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object): Pro
     if (closed) throw new Error("MCP connection closed during discovery");
     for (const mt of catalog.tools) {
       // 工具 ID 用连字符连接而不用冒号：部分厂商对 function.name 的正则不接受冒号
-      const toolId = `${config.id}-${mt.name}`;
+      // Preserve a user-owned server using the former built-in ID without shadowing native tools.
+      const serverPrefix = config.id === "minimax-web-search" ? "mcp-custom-minimax-web-search" : config.id;
+      const toolId = `${serverPrefix}-${mt.name}`;
 
       // 同 ID 的工具已经存在时直接跳过
       if (toolRegistry.getById(toolId)) {
@@ -324,7 +348,9 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object): Pro
                 .filter((block) => block && typeof block === "object" && (block as { type: string }).type === "text")
                 .map((block) => String((block as { text: string }).text))
               : [];
-            const output = texts.join("\n") || JSON.stringify(result.content);
+            const data = credentials?.redactStructured ? credentials.redactStructured(result.content) : result.content;
+            const response = texts.join("\n") || JSON.stringify(data);
+            const output = credentials?.redact ? credentials.redact(response ?? "") : response;
             if (result.isError === true) throw new Error(`E_MCP_TOOL_FAILED${output ? `: ${output}` : ""}`);
             logger.debug(LogTag.MCP, `工具返回 [${toolId}]`);
             return output;
@@ -335,7 +361,9 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object): Pro
             let msg = err instanceof Error ? err.message : String(err);
             // A tool-level failure may echo its environment. Preserve useful recovery
             // text, but remove exact configured values (including nonstandard key names).
-            msg = redactConfiguredEnvValues(msg, config.env);
+            if (credentials?.redact) {
+              try { msg = credentials.redact(msg); } catch { msg = "MCP_CREDENTIAL_UNREADABLE"; }
+            } else msg = redactConfiguredEnvValues(msg, config.env);
             throw new ToolExecutionError(
               "E_MCP_TOOL_FAILED",
               msg.startsWith("E_MCP_TOOL_FAILED") ? msg : `E_MCP_TOOL_FAILED: ${msg}`,

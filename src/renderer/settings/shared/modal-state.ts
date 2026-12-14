@@ -8,7 +8,7 @@ export interface HtmlModalOptions {
 
 export interface InputModalOptions {
   title: string; message: string;
-  placeholder?: string; defaultValue?: string;
+  placeholder?: string; defaultValue?: string; sensitive?: boolean;
   icon?: string; confirmText?: string; cancelText?: string;
 }
 

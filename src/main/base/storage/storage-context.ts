@@ -10,7 +10,7 @@ export interface StorageContext {
   readonly logsRoot: string;
   readonly sessionRoot: string;
   readonly memory: Readonly<{ dataRoot: string; indexRoot: string; tempRoot: string }>;
-  readonly files: Readonly<{ mcp: string; tokenUsage: string; contentManifest: string; historyBudgetStats: string; chatWindowState: string; skillDescriptionsZh: string; pluginState: string; mainLog: string }>;
+  readonly files: Readonly<{ mcp: string; credentialVault: string; tokenUsage: string; contentManifest: string; historyBudgetStats: string; chatWindowState: string; skillDescriptionsZh: string; pluginState: string; mainLog: string }>;
 }
 /** Logical ownership only: config/data/state retain the existing production layout. */
 export function createStorageContext(profile: RuntimeProfile): StorageContext {
@@ -41,6 +41,7 @@ export function createStorageContext(profile: RuntimeProfile): StorageContext {
     memory,
     files: Object.freeze({
       get mcp() { return ownedFile(profile.userData, "mcp-servers.json"); },
+      get credentialVault() { return ownedFile(profile.userData, "host-credential-vault.json"); },
       get tokenUsage() { return ownedFile(profile.userData, "token-usage.json"); },
       get contentManifest() { return ownedFile(profile.userData, "content-manifest.json"); },
       get historyBudgetStats() { return ownedFile(profile.userData, "memory-history-budget.json"); },

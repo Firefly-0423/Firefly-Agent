@@ -260,7 +260,7 @@ describe("MCP_ADD_SERVER validation", () => {
       args: ["", "  ", "x".repeat(8192)],
       cwd: "C:/work",
       env: { KEY: "", OTHER: " " },
-    });
+    }, {token:undefined,allowStdioOnce:true});
   });
 
   it("refuses the built-in Playwright server before prompting", () => {
@@ -290,7 +290,8 @@ describe("MCP_ADD_SERVER validation", () => {
     expect(detail).toContain("工作目录：\"C:/work\"");
     expect(detail).toContain("环境变量名称：[\"TOKEN\"]");
     expect(detail).not.toContain("secret");
-    expect(m.add).toHaveBeenCalledWith(validStdio({ args: ["serve", "--flag"], cwd: "C:/work", env: { TOKEN: "secret" } }));
+    expect(detail).toContain("授权仅限此次启动");
+    expect(m.add).toHaveBeenCalledWith(validStdio({ args: ["serve", "--flag"], cwd: "C:/work", env: { TOKEN: "secret" } }), {token:undefined,allowStdioOnce:true});
   });
 
   it("uses default args, cwd and env in the summary when omitted", async () => {
@@ -449,7 +450,7 @@ describe("MCP_SET_ENABLED", () => {
         detail: expect.stringContaining("程序：\"node\""),
       }),
     );
-    expect(m.setEnabled).toHaveBeenCalledWith("saved", true);
+    expect(m.setEnabled).toHaveBeenCalledWith("saved", true, false, expect.any(String));
   });
 
   it("disables without confirmation", async () => {

@@ -1,14 +1,11 @@
-import * as path from "path";
+import { resolvePlaywrightMcpCliPath } from "./mcp-builtin-paths";
+export { resolvePlaywrightMcpCliPath } from "./mcp-builtin-paths";
 import { addMcpServer, removeMcpServer, listMcpServerConfigs } from "./mcp-manager";
 import type { McpServerConfig } from "./mcp-adapter";
 import { classifyMcpFailure } from "./mcp-failure";
 import { logger, LogTag } from "../../base/logging/logger";
 export const PLAYWRIGHT_MCP_ID = "playwright-mcp";
 export const REMOVED_BUILTIN_MCP_IDS: readonly string[] = ["firecrawl-hosted"];
-export function resolvePlaywrightMcpCliPath(): string {
-  const packageRoot = path.dirname(require.resolve("@playwright/mcp/package.json"));
-  return path.join(packageRoot, "cli.js").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
-}
 export function buildPlaywrightMcpConfig(): McpServerConfig {
   return { id: PLAYWRIGHT_MCP_ID, name: "Playwright 浏览器", transport: "stdio", command: process.execPath,
     args: [resolvePlaywrightMcpCliPath(), "--isolated", "--headless", "--browser", "msedge"], env: { ELECTRON_RUN_AS_NODE: "1" } };

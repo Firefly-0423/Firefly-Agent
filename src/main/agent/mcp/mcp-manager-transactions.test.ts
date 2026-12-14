@@ -125,13 +125,13 @@ describe("MCP manager configuration transactions", () => {
   });
   it("keeps the submitted config stable while callers mutate it during a queued connection", async () => {
     const f = await fixture();
-    const submitted = { ...config("a"), args: ["original"], env: { KEY: "original" } };
+    const submitted = { ...config("a"), args: ["original"] };
     const addition = f.manager.addMcpServer(submitted);
     await f.aStarted.promise;
-    submitted.command = "mutated"; submitted.args[0] = "mutated"; submitted.env.KEY = "mutated";
+    submitted.command = "mutated"; submitted.args[0] = "mutated";
     f.a.resolve();
     expect((await addition).ok).toBe(true);
-    expect(await coldConfigs(f)).toEqual([{ ...config("a"), args: ["original"], env: { KEY: "original" } }]);
+    expect(await coldConfigs(f)).toEqual([{ ...config("a"), args: ["original"] }]);
   });
   it("does not leave a removed server connected when startup restoration overlaps removal", async () => {
     const f = await fixture(); f.b.resolve();

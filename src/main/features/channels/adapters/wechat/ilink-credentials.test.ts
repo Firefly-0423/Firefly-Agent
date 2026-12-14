@@ -42,12 +42,14 @@ it("encrypts QR login tokens before storing them", async () => {
   expect(await loadCredentials()).toEqual(credentials);
 });
 
-it("keeps plaintext login working with a warning if safeStorage is unavailable", async () => {
+it("refuses new QR credentials and retains the prior login while system protection is unavailable", async () => {
+  const previous = JSON.stringify({ ...credentials, ilinkBotId:"earlier-fixture" });
+  fs.writeFileSync(file,previous);
   state.available = false;
-  await new ILinkBotAdapter().login("qr-fixture");
-  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(credentials);
-  expect(await loadCredentials()).toEqual(credentials);
-  expect(state.warn).toHaveBeenCalledWith("runtime", expect.stringContaining("CREDENTIAL_STORAGE_PLAINTEXT"));
+  await expect(new ILinkBotAdapter().login("qr-fixture")).rejects.toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(fs.readFileSync(file,"utf8")).toBe(previous);
+  expect(await loadCredentials()).toEqual(JSON.parse(previous));
+  expect(state.warn).toHaveBeenCalledWith("runtime", expect.stringContaining("CREDENTIAL_STORAGE_MIGRATION_PENDING"));
 });
 
 it.each(["unavailable", "corrupt"])("preserves existing encrypted login and refuses replacement when %s", async (failure) => {
@@ -69,7 +71,7 @@ it("retains usable legacy credentials when migration encryption fails", async ()
   expect(fs.readFileSync(file, "utf8")).toBe(original);
 });
 
-it("recognizes encrypted ASR credentials in the direct WeChat settings reader", () => {
+it("uses the Settings owner for encrypted ASR and fails closed if system protection is revoked", () => {
   writeCredentials(path.join(state.directory, "app-settings.json"), {
     asrEngine: "aliyun", asrAliyunAppKey: "app-key", asrAliyunAccessKeyId: "id", asrAliyunAccessKeySecret: "asr-secret",
   }, GENERAL_CREDENTIAL_FIELDS);

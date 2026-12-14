@@ -50,15 +50,18 @@ it("migrates legacy JSON without normalizing away unknown settings", () => {
   expect(JSON.parse(fs.readFileSync(file, "utf8")).apiKey).not.toBe("legacy");
 });
 
-it("keeps plaintext working and warns when encryption is unavailable, then migrates on retry", () => {
+it("refuses new plaintext when system encryption is unavailable and retries migration without replacing legacy bytes", () => {
   state.available = false;
-  writeCredentials(file, { apiKey: "legacy" }, fields);
-  const original = fs.readFileSync(file, "utf8");
-  expect(JSON.parse(original)).toEqual({ apiKey: "legacy" });
-  expect(state.warn).toHaveBeenCalledWith("runtime", expect.stringContaining("CREDENTIAL_STORAGE_PLAINTEXT"));
+  expect(() => writeCredentials(file, { apiKey: "fixture-replacement" }, fields)).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+  expect(fs.existsSync(file)).toBe(false);
+  const original = '{"apiKey":"fixture-legacy"}';
+  fs.writeFileSync(file, original);
+  migrateCredentials(file, original, JSON.parse(original), fields);
+  expect(fs.readFileSync(file,"utf8")).toBe(original);
+  expect(state.warn).toHaveBeenCalledWith("runtime", expect.stringContaining("CREDENTIAL_STORAGE_MIGRATION_PENDING"));
   state.available = true;
   migrateCredentials(file, original, JSON.parse(original), fields);
-  expect(JSON.parse(fs.readFileSync(file, "utf8")).apiKey).not.toBe("legacy");
+  expect(JSON.parse(fs.readFileSync(file, "utf8")).apiKey).not.toBe("fixture-legacy");
 });
 
 it.each(["unavailable", "decrypt", "encrypt", "write", "rename"])("preserves an existing encrypted file on %s failure", (failure) => {

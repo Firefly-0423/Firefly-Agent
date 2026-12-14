@@ -1101,6 +1101,13 @@
       "byFeature": "按功能"
     },
     "mcpUi": {
+      "credentialQuarantined": "旧地址不符合当前要求。请使用受支持的地址重新添加。",
+      "addWithCredential": "添加需凭证的服务",
+      "credentialTitle": "MCP 凭证",
+      "remoteCredentialPrompt": "填写 HTTPS 服务的 Bearer Token。流萤会保存到本机系统保险库。",
+      "stdioCredentialPrompt": "填写该服务需要的凭证环境变量（JSON 对象）。每次启动都会单独审批。",
+      "credentialFormat": "请输入值均为字符串的 JSON 对象。",
+      "stdioCredentialApproval": "此服务启动时会向它的本地进程传入凭证，每次都需要单独批准。",
       "unnamed": "未命名 MCP",
       "title": "MCP 服务器",
       "runTitle": "确认运行 MCP 服务",

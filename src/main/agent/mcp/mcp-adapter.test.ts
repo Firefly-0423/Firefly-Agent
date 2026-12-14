@@ -49,8 +49,8 @@ afterEach(async () => {
 
 describe("MCP adapter", () => {
   it.each([
-    [{ ...config, command: undefined }, "stdio transport requires command"],
-    [{ ...config, transport: "sse", url: undefined }, "sse transport requires url"],
+    [{ ...config, command: undefined }, "MCP_COMMAND_REQUIRED"],
+    [{ ...config, transport: "sse", url: undefined }, "MCP_ENDPOINT_REQUIRED"],
   ] as const)("rejects missing transport configuration %#", async (input, message) => {
     await expect(connectMcpServer(input)).rejects.toThrow(new Error(message));
     expect(getMcpServerStates()).toEqual([]);
@@ -77,7 +77,7 @@ describe("MCP adapter", () => {
   });
 
   it("rejects a malformed SSE URL without publishing state", async () => {
-    await expect(connectMcpServer({ ...config, transport: "sse", url: "invalid" })).rejects.toMatchObject({ code: "ERR_INVALID_URL" });
+    await expect(connectMcpServer({ ...config, transport: "sse", url: "invalid" })).rejects.toThrow("MCP_CREDENTIAL_MIGRATION_REQUIRED");
     expect(getMcpServerStates()).toEqual([]);
   });
 
