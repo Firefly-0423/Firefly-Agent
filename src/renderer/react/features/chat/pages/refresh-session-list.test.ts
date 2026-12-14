@@ -49,3 +49,29 @@ it("does not restore stale history if the user switches during the temporary-cha
   expect(select).not.toHaveBeenCalled();
   expect(clear).not.toHaveBeenCalled();
 });
+
+it("does not auto-select saved history while the first temporary message is pending", async () => {
+  const select = vi.fn(), clear = vi.fn(), apply = vi.fn();
+  await refreshSessionList("chat", true, undefined, {
+    list: async () => [{ id: "saved" }],
+    generation: () => 2, active: () => undefined,
+    hasPendingTemporary: () => true,
+    apply, select, clear,
+  });
+  expect(apply).toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+});
+
+it("discards a passive history response if selection changes while fetching the list", async () => {
+  let generation = 2;
+  const select = vi.fn(), clear = vi.fn(), apply = vi.fn();
+  await refreshSessionList("chat", true, undefined, {
+    list: async () => { generation++; return [{ id: "saved" }]; },
+    generation: () => generation, active: () => undefined,
+    apply, select, clear,
+  });
+  expect(apply).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+});
