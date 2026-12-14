@@ -862,6 +862,7 @@ export function ChatPage() {
       list: mode => store.list({ mode }),
       generation: () => sessionSelectionGeneration.current,
       active: mode => activeSessionIdsRef.current[mode],
+      isTemporary: async id => (await store.get(id))?.temporary === true,
       apply: (mode, listed) => {
         setSessionListErrors(current => current[mode] ? { ...current, [mode]: false } : current);
         setSessionsByMode(current => {

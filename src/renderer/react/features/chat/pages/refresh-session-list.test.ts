@@ -20,3 +20,32 @@ it("clears the selected session only when selection was requested and the list i
   await refreshSessionList("work", true, undefined, host);
   expect(clear).toHaveBeenCalledWith("work");
 });
+
+it("preserves the active temporary chat during store refresh without adding it to history", async () => {
+  const entries = [{ id: "saved" }];
+  const apply = vi.fn(), select = vi.fn(), clear = vi.fn();
+  await refreshSessionList("chat", true, 2, {
+    list: vi.fn(async () => entries),
+    generation: () => 2,
+    active: () => "temporary",
+    isTemporary: async (id: string) => id === "temporary",
+    apply, select, clear,
+  });
+  expect(apply).toHaveBeenCalledWith("chat", entries);
+  expect(select).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+});
+
+it("does not restore stale history if the user switches during the temporary-chat check", async () => {
+  let active = "temporary";
+  const select = vi.fn(), clear = vi.fn();
+  await refreshSessionList("chat", true, 2, {
+    list: async () => [{ id: "saved" }],
+    generation: () => 2,
+    active: () => active,
+    isTemporary: async () => { active = "new-session"; return false; },
+    apply: vi.fn(), select, clear,
+  });
+  expect(select).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+});
