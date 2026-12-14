@@ -46,7 +46,14 @@ Write-FireflyPhase 'powershell-enter'
 `;
     const source = bytes.toString("utf16le")
       .replace("$ProgressPreference = 'SilentlyContinue'\n", current => current + psTrace)
-      .replace("  Add-Type -TypeDefinition", current => "  Write-FireflyPhase 'payload-ready'\n" + current)
+      .replace("  $payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())) | ConvertFrom-Json", () => String.raw`
+  Write-FireflyPhase 'read-enter'
+  $rawLine = [Console]::ReadLine()
+  Write-FireflyPhase 'read-return'
+  $payloadText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($rawLine))
+  Write-FireflyPhase 'decode-return'
+  $payload = $payloadText | ConvertFrom-Json
+  Write-FireflyPhase 'payload-ready'`)
       .replace("  public static int Run(string executable, string command, string cwd, string env) {", () =>
         csTrace + "  public static int Run(string executable, string command, string cwd, string env, string phaseSink, long traceStart, int supervisorPid) {")
       .replace("        Check(CreateProcess(", current => '        Phase(phaseSink, traceStart, supervisorPid, "target-create-start");\n' + current)

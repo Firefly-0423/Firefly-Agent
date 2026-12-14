@@ -46,8 +46,30 @@ for (const method of ["exit", "abort", "kill"]) {
 let windowsJobPhaseProbe = false;
 const originalSpawn = ChildProcess.prototype.spawn;
 ChildProcess.prototype.spawn = function (...args) {
-  if (windowsJobPhaseProbe) args[0] = instrumentWindowsJobSupervisor(args[0], output);
+  const plainOptions = args[0];
+  if (windowsJobPhaseProbe) args[0] = instrumentWindowsJobSupervisor(plainOptions, output);
   const result = originalSpawn.apply(this, args);
+  if (args[0] !== plainOptions && this.stdin) {
+    const input = this.stdin, childPid = this.pid;
+    const originalWrite = input.write;
+    const originalEnd = input.end;
+    // Capture only timing/length/queue state for the matched synthetic launch.
+    input.write = function (data, ...params) {
+      if (typeof data !== "string" || params.length !== 0) return originalWrite.call(this, data, ...params);
+      const bytes = Buffer.byteLength(data);
+      write("job-input-write", { childPid, bytes, queued: this.writableLength });
+      const accepted = originalWrite.call(this, data, error => {
+        write("job-input-written", { childPid, ok: !error, queued: this.writableLength });
+      });
+      write("job-input-enqueued", { childPid, accepted, queued: this.writableLength });
+      return accepted;
+    };
+    input.end = function (...params) {
+      write("job-input-end", { childPid, queued: this.writableLength });
+      return originalEnd.apply(this, params);
+    };
+    input.once("finish", () => write("job-input-finish", { childPid }));
+  }
   const executable = args[0].file;
   const isBash = path.basename(executable) === "bash.exe";
   write("child-spawn", {

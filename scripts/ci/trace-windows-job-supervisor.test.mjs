@@ -7,6 +7,7 @@ import { instrumentWindowsJobSupervisor, shouldTraceWindowsJob } from "./trace-w
 // A synthetic transformation fixture, not a second copy of the production supervisor.
 const script = [
   "$ProgressPreference = 'SilentlyContinue'",
+  "  $payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())) | ConvertFrom-Json",
   "  Add-Type -TypeDefinition",
   "  public static int Run(string executable, string command, string cwd, string env) {",
   "        Check(CreateProcess(",
@@ -39,7 +40,7 @@ test("exactly recognized supervisor bytes receive fixed phases without changes t
   assert.equal(result.envPairs, options.envPairs);
   assert.equal(result.stdio, options.stdio);
   assert.equal(Buffer.from(options.args.at(-1), "base64").toString("utf16le"), script);
-  for (const phase of ["powershell-enter", "payload-ready", "compiler-ready", "target-create-start", "target-created", "target-exited", "job-drained"]) {
+  for (const phase of ["powershell-enter", "read-enter", "read-return", "decode-return", "payload-ready", "compiler-ready", "target-create-start", "target-created", "target-exited", "job-drained"]) {
     assert.ok(instrumented.includes(phase), phase);
   }
   assert.doesNotMatch(instrumented, /SYNTHETIC_TEST_INPUT/);
