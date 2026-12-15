@@ -367,10 +367,10 @@ test.each([
   vi.mocked(api.marketInstall).mockResolvedValue({ ok: true, plugin: { id: "catalog-toolkit", name: "Catalog toolkit", version: "4.6.0" } });
   await mount(api); await nav(true); await click(actionButtons()[0]);
   const state = kind === "new" ? "首次安装后默认停用，请确认来源可信后再启用。"
-    : configured ? "当前插件配置为启用。将保留启用设置并尝试切换至新版本，失败时自动回滚。"
+    : configured ? "当前插件正在启用。若包内容、等级或权限发生变化，更新后将停用并需重新确认启用；仅完全同内容覆盖时保留启用。"
       : "当前插件配置为停用。将保留停用设置，需从已安装列表手动启用。";
-  const transition = kind === "market" ? "新版本包将安装并切换；若新版本启动失败将自动回滚到旧版本。"
-    : kind === "local" ? "新版本包将安装并切换；若新版本启动失败将自动回滚到当前版本。" : "";
+  const transition = kind === "market" ? "将安装新版本包；若包内容或权限发生变化，插件会先停用并需要重新确认后才能启用。"
+    : kind === "local" ? "将安装替换包；若包内容或权限发生变化，插件会先停用并需要重新确认后才能启用。" : "";
   expect(feedback.confirm).toHaveBeenCalledExactlyOnceWith({
     title: label, confirmText: label, cancelText: "取消", dangerous: true,
     message: [`确定${label} Catalog toolkit v4.6.0 吗？`, state, transition, "声明的能力：filesystem, network", warning].filter(Boolean).join("\n\n"),
@@ -385,7 +385,10 @@ test.each([
     expect(host.querySelector(".plugin-panel__notices")?.textContent).not.toContain("默认停用");
   } else {
     expect(message).toContain("首次安装后默认停用");
-    expect(host.querySelector(".plugin-panel__subtitle")?.textContent).toContain("首次安装后默认停用");
+    const subtitle = host.querySelector(".plugin-panel__subtitle")?.textContent ?? "";
+    expect(subtitle).toContain("首次安装后默认停用");
+    expect(subtitle).toContain("重新确认启用");
+    expect(subtitle).not.toContain("保留启停设置");
     expect(host.textContent).toContain("“Catalog toolkit”安装成功，默认停用中，可返回插件列表启用。");
   }
   expect(api.list).toHaveBeenCalledTimes(2);
