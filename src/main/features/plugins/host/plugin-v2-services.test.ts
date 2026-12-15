@@ -776,6 +776,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
     const startSpy = vi.fn(async () => {});
     const stopSpy = vi.fn(async () => {});
     const statusMap = new Map<string, string>();
+    let checkLaunch!: (id: string) => Promise<void>;
     const makeController = (overrides?: { packageFs?: Partial<typeof import("node:fs/promises")> }) =>
       createPluginV2HostController({
         dataRoot: dir,
@@ -791,8 +792,9 @@ describe("plugin-v2-services P0-3C auth gate", () => {
         getActiveChatTarget: () => ({ sessionId: "s-1", mode: "work" }),
         confirmFirstUse: async () => true,
         ...(overrides?.packageFs ? { packageFs: overrides.packageFs as never } : {}),
-        createHostManager: () =>
-          ({
+        createHostManager: ({ authorizeLaunch }) => {
+          checkLaunch = authorizeLaunch!;
+          return {
             start: async (id: string) => {
               await startSpy(id);
               statusMap.set(id, "enabled");
@@ -804,13 +806,15 @@ describe("plugin-v2-services P0-3C auth gate", () => {
             status: (id: string) => (statusMap.get(id) as never) ?? "stopped",
             call: vi.fn(),
             onStatusChange: () => () => {},
-          }) as never,
+          } as never;
+        },
       });
     return {
       dir,
       startSpy,
       stopSpy,
       makeController,
+      authorizeLaunch: (id: string) => checkLaunch(id),
       cleanup: () => rmSync(dir, { recursive: true, force: true }),
     };
   }
@@ -1071,6 +1075,65 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       });
       expect(fx.startSpy).toHaveBeenCalledTimes(0);
       c1.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("rejects a direct host relaunch after code changes and persists reapproval", async () => {
+    const fx = createGateFixture();
+    const controller = fx.makeController();
+    try {
+      const id = "dev.test.relaunch";
+      const src = join(fx.dir, "src");
+      writeTestPluginDir(src, { id });
+      await controller.importFromPath(src);
+      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins()[0].contentSha256 });
+      await fx.authorizeLaunch(id);
+      writeFileSync(join(fx.dir, "plugins", id, "1.0.0", "index.mjs"), "export default { changed: true };");
+      await expect(fx.authorizeLaunch(id)).rejects.toMatchObject({ code: "ERR_INVALID_ARGUMENT" });
+      const reopened = fx.makeController();
+      expect(reopened.getPlugin(id)).toMatchObject({ enabled: false, reapprovalRequired: true });
+      reopened.dispose();
+    } finally {
+      controller.dispose();
+      fx.cleanup();
+    }
+  });
+
+  it("failed changed-content swap restarts the approved old package", async () => {
+    const fx = createGateFixture();
+    try {
+      const id = "dev.test.postswap-tamper";
+      const srcDir = join(fx.dir, "src-v1");
+      writeTestPluginDir(srcDir, { id, version: "1.0.0", mainCode: "export default { v: 1 };\n" });
+
+      let failSwap = false;
+      const fsPromises = await import("node:fs/promises");
+      const controller = fx.makeController({
+        packageFs: {
+          ...fsPromises,
+          rename: async (oldPath, newPath) => {
+            if (failSwap && String(newPath).endsWith(join(id, "1.0.0"))) {
+              failSwap = false;
+              throw new Error("swap blocked");
+            }
+            await fsPromises.rename(oldPath, newPath);
+          },
+        },
+      });
+      await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
+      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      fx.startSpy.mockClear();
+
+      writeFileSync(join(srcDir, "index.mjs"), "export default { v: 2 };");
+      failSwap = true;
+      const result = await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
+      expect(result).toMatchObject({ ok: false, installation: "rejected", activation: "rolled-back" });
+      expect(controller.getPlugin(id)?.enabled).toBe(true);
+      expect(fx.startSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSync(join(fx.dir, "plugins", id, "1.0.0", "index.mjs"), "utf8")).toContain("v: 1");
+      controller.dispose();
     } finally {
       fx.cleanup();
     }

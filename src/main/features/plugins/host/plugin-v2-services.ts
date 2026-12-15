@@ -1038,8 +1038,27 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     };
   };
 
+  // Crash retries bypass the controller's startup and upgrade preflights.
+  async function authorizeLaunch(id: string): Promise<void> {
+    const stored = stateStore.get(id);
+    if (!stored?.enabled || stored.reapprovalRequired) {
+      throw new PluginError("ERR_UNAVAILABLE", "插件未启用或需要重新确认启用");
+    }
+    const check = await verifyApprovedStartOnDisk(stored);
+    if (stateStore.get(id)?.revision !== stored.revision) {
+      throw new PluginError("ERR_UNAVAILABLE", "校验期间插件状态已变化");
+    }
+    if (!check.ok) {
+      lastErrors.set(id, check.reason);
+      void fenceWorkspaceAutoRuns(id);
+      stateStore.requireReapproval(id);
+      throw new PluginError("ERR_INVALID_ARGUMENT", check.reason);
+    }
+  }
+
   const hostDeps: HostDependencies = {
     resolvePlugin: resolvePluginDefinition,
+    authorizeLaunch,
     fork: () => { throw new Error("Unused when createElectronPluginHost is used"); },
     createChannel: () => { throw new Error("Unused when createElectronPluginHost is used"); },
     getAppMetrics: () => [],
@@ -1050,6 +1069,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     ? deps.createHostManager(hostDeps)
     : createElectronPluginHost({
         resolvePlugin: resolvePluginDefinition,
+        authorizeLaunch,
         configureRpc,
       });
   hostManagerRef = hostManager;
@@ -1746,57 +1766,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         const toolRisksExpanded = hasExpandedToolRisks(existing.manifest, manifest);
         const requiresReapproval = digestChanged || nativeEscalated || permissionsExpanded || toolRisksExpanded;
 
-        if (requiresReapproval) {
-          suppressingFaultSync.add(manifest.id);
-          try {
-            await fenceWorkspaceAutoRuns(manifest.id);
-            await stopPlugin(manifest.id, "upgrade");
-            try {
-              await imported.swap?.();
-              stateStore.install({
-                manifest,
-                installDir,
-                enabled: false,
-                contentSha256: imported.contentSha256,
-                approvedStart: null,
-                reapprovalRequired: true,
-                origin,
-                sourceKind,
-                ...(sourceId ? { sourceId } : {}),
-              });
-            } catch (swapError) {
-              await imported.rollback().catch(() => {});
-              try {
-                stateStore.restoreSnapshot(withLatestUserChoices(existing));
-              } catch { /* Best effort: original error is reported. */ }
-              return {
-                ok: false,
-                installation: "rejected",
-                error: swapError instanceof Error ? swapError.message : String(swapError),
-              };
-            }
-          } finally {
-            suppressingFaultSync.delete(manifest.id);
-          }
-          await imported.commit().catch((err: unknown) => {
-            logger.warn(LogTag.Plugins, `Failed to remove the upgrade backup for ${manifest.id}`, err);
-          });
-          if (oldInstallDir !== path.resolve(installDir)) {
-            await removeDirIfSafe(oldInstallDir, path.join(pluginsRoot, manifest.id)).catch(() => {});
-          }
-          faultedIds.delete(manifest.id);
-          lastErrors.delete(manifest.id);
-          deps.onOverviewChanged?.();
-          return {
-            ok: true,
-            installation: "committed",
-            activation: "reapproval-required",
-            reapprovalRequired: true,
-            plugin: { id: manifest.id, name: manifest.name, version: manifest.version },
-          };
-        }
-
-        // Upgrade while active (exact same content & risk profile): fence grants -> stop old -> activate new -> on failure transactionally roll back files + state before restarting old.
+        // Both replacement modes must restore the running package if swap or persistence fails.
         suppressingFaultSync.add(manifest.id);
         try {
           await fenceWorkspaceAutoRuns(manifest.id);
@@ -1806,20 +1776,24 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
           const installedState = stateStore.install({
             manifest,
             installDir,
-            enabled: true,
+            enabled: !requiresReapproval,
             contentSha256: imported.contentSha256,
-            approvedStart: existing.approvedStart,
+            approvedStart: requiresReapproval ? null : existing.approvedStart,
+            ...(requiresReapproval ? { reapprovalRequired: true } : {}),
             origin,
             sourceKind,
             ...(sourceId ? { sourceId } : {}),
           });
-          const preStart = await verifyApprovedStartOnDisk(installedState);
-          if (!preStart.ok) {
-            throw new PluginError("ERR_INVALID_ARGUMENT", preStart.reason);
+          if (!requiresReapproval) {
+            const preStart = await verifyApprovedStartOnDisk(installedState);
+            if (!preStart.ok) {
+              throw new PluginError("ERR_INVALID_ARGUMENT", preStart.reason);
+            }
+            startedPluginIds.add(manifest.id);
+            await hostManager.start(manifest.id);
           }
-          startedPluginIds.add(manifest.id);
-          await hostManager.start(manifest.id);
         } catch (upgradeError) {
+          const failure = requiresReapproval ? "插件换包失败" : "新版本启动失败";
           const reason = describeActivationFailure(upgradeError);
           await stopPlugin(manifest.id, "upgrade").catch(() => {});
 
@@ -1867,7 +1841,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
               }
               faultedIds.delete(manifest.id);
               suppressingFaultSync.delete(manifest.id);
-              const message = `新版本启动失败（${reason}），且旧版本启动前校验失败（${preStart.reason}）`;
+              const message = `${failure}（${reason}），且旧版本启动前校验失败（${preStart.reason}）`;
               lastErrors.set(manifest.id, message);
               deps.onRunningStateChange?.(manifest.id, false);
               deps.onOverviewChanged?.();
@@ -1889,7 +1863,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             if (!restartError) {
               faultedIds.delete(manifest.id);
               suppressingFaultSync.delete(manifest.id);
-              const message = `新版本启动失败，已回滚至 v${existing.version}：${reason}`;
+              const message = `${failure}，已回滚至 v${existing.version}：${reason}`;
               // The old version is running again: the error belongs to this action only (returned below), not to the card.
               lastErrors.delete(manifest.id);
               deps.onOverviewChanged?.();
@@ -1909,7 +1883,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             }
             faultedIds.add(manifest.id);
             suppressingFaultSync.delete(manifest.id);
-            const message = `新版本启动失败（${reason}），且旧版本恢复失败（${restartError}）`;
+            const message = `${failure}（${reason}），且旧版本恢复失败（${restartError}）`;
             lastErrors.set(manifest.id, message);
             deps.onRunningStateChange?.(manifest.id, false);
             deps.onOverviewChanged?.();
@@ -1934,7 +1908,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             fileRollbackError ? `文件回滚失败（${fileRollbackError}）` : (!filesVerified ? "旧版本文件校验未通过" : ""),
             stateRollbackError ? `状态回滚失败（${stateRollbackError}）` : (!stateVerified ? "插件状态文件校验未通过" : ""),
           ].filter(Boolean).join("；");
-          const message = `新版本启动失败（${reason}），且回滚未完成（${rollbackProblems}），已停用（异常）`;
+          const message = `${failure}（${reason}），且回滚未完成（${rollbackProblems}），已停用（异常）`;
           lastErrors.set(manifest.id, message);
           deps.onRunningStateChange?.(manifest.id, false);
           deps.onOverviewChanged?.();
@@ -1948,7 +1922,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         faultedIds.delete(manifest.id);
         suppressingFaultSync.delete(manifest.id);
 
-        // The new instance is running on the swapped files; removing the backup is cleanup, so a failure must not report the upgrade as failed.
+        // Backup cleanup cannot undo a committed replacement.
         await imported.commit().catch((err: unknown) => {
           logger.warn(LogTag.Plugins, `Failed to remove the upgrade backup for ${manifest.id}`, err);
         });
@@ -1960,7 +1934,9 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         return {
           ok: true,
           installation: "committed",
-          activation: "running",
+          ...(requiresReapproval
+            ? { activation: "reapproval-required" as const, reapprovalRequired: true as const }
+            : { activation: "running" as const }),
           plugin: { id: manifest.id, name: manifest.name, version: manifest.version },
         };
       } finally {

@@ -32,6 +32,7 @@ export interface PluginDefinition {
   native?: boolean;
 }
 export interface HostDependencies {
+  authorizeLaunch?(id: string): Promise<void>;
   resolvePlugin(id: string): PluginDefinition;
   fork(entry: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; serviceName: string; stdio: "ignore" }): HostChild;
   createChannel(): { port1: HostPort; port2: HostPort };
@@ -133,7 +134,11 @@ export class PluginHostManager {
     if (record.restartTimer) clearTimeout(record.restartTimer);
     record.restartTimer = undefined;
     const runtime = record.runtime;
-    if (!runtime) { this.setStatus(id, record, "disabled"); return Promise.resolve(); }
+    if (!runtime) {
+      this.setStatus(id, record, "disabled");
+      // Drain a pending authorization before a replacement can start.
+      return record.starting?.catch(() => {}) ?? Promise.resolve();
+    }
     this.setStatus(id, record, "stopping");
     runtime.rejectStartup(unavailable());
     if (runtime.startupTimer) clearTimeout(runtime.startupTimer);
@@ -192,6 +197,10 @@ export class PluginHostManager {
     let child: HostChild | undefined;
     let ports: { port1: HostPort; port2: HostPort } | undefined;
     try {
+      if (this.dependencies.authorizeLaunch) {
+        await this.dependencies.authorizeLaunch(id);
+        if (record.state !== "starting") throw unavailable();
+      }
       const definition = this.dependencies.resolvePlugin(id);
       const limit = definition.memoryLimitMb ?? 512;
       if (!Number.isFinite(limit) || limit <= 0) throw new PluginError("ERR_INVALID_ARGUMENT", "Invalid plugin memory limit");

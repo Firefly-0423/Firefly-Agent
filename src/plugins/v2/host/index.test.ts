@@ -35,7 +35,7 @@ class Child extends EventEmitter {
     port.start();
   }
 }
-function setup(failChannel = false, forceKill = vi.fn(), configureRpc?: () => (() => void)) {
+function setup(failChannel = false, forceKill = vi.fn(), configureRpc?: () => (() => void), authorizeLaunch?: (id: string) => Promise<void>) {
   const children: Child[] = [];
   const options: any[] = [];
   let metrics: any[] = [];
@@ -64,7 +64,7 @@ function setup(failChannel = false, forceKill = vi.fn(), configureRpc?: () => ((
     getAppMetrics: () => metrics,
     environment: { SystemRoot: "C:\\Windows", SECRET: "secret", HTTP_PROXY: "proxy", FIREFLY_KEY: "key" },
     memoryPollMs: 100,
-    forceKill, configureRpc,
+    forceKill, configureRpc, authorizeLaunch,
   });
   return { manager, children, options, forceKill, setMetrics: (m: any[]) => { metrics = m; } };
 }
@@ -117,6 +117,31 @@ describe("plugin host", () => {
     expect(children[0].frames.filter(frame => frame.method === "channel.send")).toHaveLength(1);
     expect(manager.status("p")).toBe("disabled");
   });
+  it("stopping during launch authorization prevents a late fork", async () => {
+    let approve!: () => void;
+    const pending = new Promise<void>((resolve) => { approve = resolve; });
+    const { manager, children } = setup(false, vi.fn(), undefined, () => pending);
+    const starting = manager.start("p");
+    const stopped = manager.stop("p");
+    approve();
+    await stopped;
+    await expect(starting).rejects.toMatchObject({ code: "ERR_UNAVAILABLE" });
+    expect(children).toHaveLength(0);
+    expect(manager.status("p")).toBe("disabled");
+  });
+
+  it("does not fork on crash retry when launch approval fails", async () => {
+    vi.useFakeTimers();
+    const authorize = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("changed"));
+    const { manager, children } = setup(false, vi.fn(), undefined, authorize);
+    await manager.start("p");
+    children[0].emit("exit", 1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(authorize.mock.calls).toEqual([["p"], ["p"]]);
+    expect(children).toHaveLength(1);
+    expect(manager.status("p")).toBe("disabled-fault");
+  });
+
   it("disposes service registrations exactly once on stop and crash before restarting", async () => {
     vi.useFakeTimers();
     const cleanup = vi.fn(); const configure = vi.fn(() => cleanup);
