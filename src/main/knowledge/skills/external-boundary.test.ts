@@ -30,7 +30,9 @@ const hash = (file: string) => createHash("sha256").update(fs.readFileSync(path.
 // each diff against the previous preimage was checked to contain import lines only before the hashes were refreshed.
 const unchangedBoundaries = {
   // #147 binds the official v2 catalog to exact, non-redirecting repository package paths.
-  "src/main/features/plugins/host/plugin-marketplace.ts": "cbbb8fba8778ce80ccb4b4cab66527f7cebf28422cd3c9a9ee375cada61c4e21",
+  // P0-3A (2026-12-15): switched MARKET_V2_REPOSITORY_ROOT from marketplace-v2/marketplace/ to main/marketplace/;
+  // all package binding, redirect refusal, SHA-256 verification and size/timeout limits remain unchanged.
+  "src/main/features/plugins/host/plugin-marketplace.ts": "1d17b8fa2b8716b7e55a118db9e7f033b5fffac2d66bc32af61729b12ab93752",
   "src/main/platform/browser/browser-request-policy.ts": "9ce32fdba4722e49b7c96d27ad7a2058fae3d62a4186d44aac98e49d7e62bdf1",
   // Reviewed window-browser tools change: browser-startup-config only forwards the optional acceptDownload callback, and
   // electron-browser-guest only attaches the per-page tools object. No navigation, network or sandbox setting changed here;
@@ -62,8 +64,8 @@ const unchangedBoundaries = {
 } as const;
 it.each(Object.entries(unchangedBoundaries))("no_execution_or_permission_expansion: %s exactly matches approved boundary preimage", (file, expected) => { expect(hash(file)).toBe(expected); });
 it("no_execution_or_permission_expansion native executable marketplace uses exactly the approved catalog and repository rename release prefixes, and fixed source data does not broaden it", () => {
-  expect(MARKET_V2_REPOSITORY_ROOT).toBe("https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/marketplace-v2/marketplace/");
-  expect(MARKET_REGISTRY_URLS).toEqual(["https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/marketplace-v2/marketplace/registry.json"]);
+  expect(MARKET_V2_REPOSITORY_ROOT).toBe("https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/");
+  expect(MARKET_REGISTRY_URLS).toEqual(["https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/registry.json"]);
   expect(MARKET_ZIP_URL_PREFIXES).toEqual(["https://github.com/Firefly-0423/firefly-plugins/releases/download/"]);
   // Reviewed source change (2026-10-29, docs/superpowers/specs/firefly-skills-market-source.md): Firefly's own
   // Skill repository joins as a Claude-catalog source under the Firefly-native policy. Its Firefly metadata (modes,

@@ -1,10 +1,10 @@
 # 插件在线目录的发布方式
 
-插件市场是独立仓库 [Firefly-0423/firefly-plugins](https://github.com/Firefly-0423/firefly-plugins)。1.2.0 使用独立的 `marketplace-v2` 分支目录。入口和下载规则在 `src/main/features/plugins/host/plugin-marketplace.ts`，由 `src/main/knowledge/skills/external-boundary.test.ts` 核对。
+插件市场是独立仓库 [Firefly-0423/firefly-plugins](https://github.com/Firefly-0423/firefly-plugins)。1.2.x 使用 `main` 分支的 `marketplace/` 目录。入口和下载规则在 `src/main/features/plugins/host/plugin-marketplace.ts`，由 `src/main/knowledge/skills/external-boundary.test.ts` 核对。
 
 | 内容 | 位置 |
 |---|---|
-| 目录 | `https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/marketplace-v2/marketplace/registry.json` |
+| 目录 | `https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/registry.json` |
 | 插件包 | 同一分支 `marketplace/packages/<id>-<version>.ffplugin`，或现有官方 GitHub Release 资源 |
 
 仓库直装的下载地址由固定目录、已校验的 ID 和版本共同确定，也只允许官方 v2 目录使用。仓库文件禁止重定向。Release 包仍沿用已有的 URL 和重定向校验；两种包均须匹配 SHA-256，并经过同一导入器校验清单、身份和 `native: false`。目录和包有大小与超时上限，首次安装默认停用。
@@ -25,6 +25,6 @@
 
 ## 发布新插件或新版本
 
-在 `firefly-plugins` 的 `marketplace-v2` 上提交插件源码与构建结果。运行 `npm run build` 和 `npm run build:repository-catalog`，一起提交 `marketplace/registry.json` 与新增的 `.ffplugin`，再运行 `npm test` 和 `npm run check`。已经上线的同名包保持原字节；更新插件须提升版本。旧版客户端使用 `main/registry.json`。
+在 `firefly-plugins` 的 `main` 上提交插件源码与构建结果。运行 `npm run build` 和 `npm run build:repository-catalog`，一起提交 `marketplace/registry.json` 与新增的 `.ffplugin`，再运行 `npm test` 和 `npm run check`。已经上线的同名包保持原字节；更新插件须提升版本。旧版客户端使用根目录 `main/registry.json`。
 
 若某个插件也要随应用离线提供，再把同一版本复制到本仓库 `examples/<id>/`，并在 `CATALOG_PLUGIN_IDS` 和上表中登记。

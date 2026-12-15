@@ -69,7 +69,7 @@ afterEach(() => {
 
 describe("marketplace trusted bundled catalog", () => {
   it("installs a repository package only from its official catalog and exact name", async () => {
-    const catalog = "https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/marketplace-v2/marketplace/registry.json";
+    const catalog = "https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/registry.json";
     const pkg = new URL("packages/dev.firefly.demo-1.0.0.ffplugin", catalog).href;
     const fetchImpl = vi.fn<MarketplaceFetch>(async url => url === pkg ? new Response(bytes) : json(registry([entry({ package: pkg })])));
     const f = fixture({ registryUrls: [catalog], fetchImpl });
@@ -84,7 +84,7 @@ describe("marketplace trusted bundled catalog", () => {
 
   it.each(["wrong.ffplugin", "dev.firefly.demo-1.0.0.ffplugin?extra=1", "redirect"])(
     "rejects an unofficial repository package destination: %s", async (destination) => {
-      const catalog = "https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/marketplace-v2/marketplace/registry.json";
+      const catalog = "https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/registry.json";
       const expected = new URL("packages/dev.firefly.demo-1.0.0.ffplugin", catalog).href;
       const pkg = destination === "redirect" ? expected : new URL("packages/" + destination, catalog).href;
       const fetchImpl = vi.fn<MarketplaceFetch>(async url => url === catalog
