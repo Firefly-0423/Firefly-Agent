@@ -1123,7 +1123,16 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     }
     const dataDir = path.join(deps.dataRoot, "plugin-data", id);
     const hasDataDir = fs.existsSync(dataDir);
-    const diskVerified = inspectAndHashPackageSync(installDir, { hostVersion });
+    let diskVerified: ReturnType<typeof inspectAndHashPackageSync>;
+    try {
+      diskVerified = inspectAndHashPackageSync(installDir, { hostVersion });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      diskVerified = {
+        ok: false,
+        errors: [{ code: "file_missing", path: "", message: `读取插件包失败: ${reason}` }],
+      };
+    }
     const match = diskVerified.ok ? checkRegisteredPackageMatch(stored, diskVerified) : undefined;
     const activeManifest = diskVerified.ok && match?.ok ? diskVerified.manifest : stored.manifest;
     const diskSha256 = diskVerified.ok && match?.ok ? diskVerified.contentSha256 : undefined;

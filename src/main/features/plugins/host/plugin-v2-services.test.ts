@@ -1386,4 +1386,45 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("isolates single-plugin file read failures so listPlugins and other plugins still work", async () => {
+    const fx = createGateFixture();
+    try {
+      const goodId = "dev.test.good-neighbor";
+      const badId = "dev.test.broken-disk";
+      const goodSrc = join(fx.dir, "src-good");
+      const badSrc = join(fx.dir, "src-bad");
+      writeTestPluginDir(goodSrc, { id: goodId });
+      writeTestPluginDir(badSrc, { id: badId });
+
+      const controller = fx.makeController();
+      await controller.importFromPath(goodSrc);
+      await controller.importFromPath(badSrc);
+
+      // Corrupt plugin B on disk (remove its entry file)
+      rmSync(join(fx.dir, "plugins", badId, "1.0.0", "index.mjs"));
+
+      const list = controller.listPlugins();
+      expect(list).toHaveLength(2);
+      const goodSnap = list.find((p) => p.id === goodId);
+      const badSnap = list.find((p) => p.id === badId);
+      expect(goodSnap?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(goodSnap?.reapprovalRequired).toBeUndefined();
+      expect(badSnap?.contentSha256).toBeUndefined();
+      expect(badSnap?.reapprovalRequired).toBe(true);
+      expect(badSnap?.error).toBeTruthy();
+
+      // Plugin A still enables normally while plugin B cannot start
+      await controller.enablePlugin(goodId, { expectedSha256: goodSnap!.contentSha256 });
+      expect(fx.startSpy).toHaveBeenCalledTimes(1);
+      expect(fx.startSpy).toHaveBeenCalledWith(goodId);
+      await expect(controller.enablePlugin(badId, { expectedSha256: goodSnap!.contentSha256 })).rejects.toMatchObject({
+        code: "ERR_INVALID_ARGUMENT",
+      });
+      expect(fx.startSpy).toHaveBeenCalledTimes(1);
+      controller.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
 });

@@ -453,7 +453,19 @@ export async function scanPackageStaticGuardrails(
     const ext = path.extname(relativeFile).toLowerCase();
     if (!SCANNABLE_JS_EXTENSIONS.has(ext)) continue;
     const fullPath = path.resolve(root, ...relativeFile.split("/"));
-    const source = await readFile(fullPath, "utf8");
+    let source: string;
+    try {
+      source = await readFile(fullPath, "utf8");
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      errors.push({
+        code: "file_missing",
+        path: "",
+        file: relativeFile,
+        message: `无法读取插件文件 ${relativeFile}: ${reason}`,
+      });
+      continue;
+    }
     errors.push(...scanSourceForGuardrailViolations(source, relativeFile));
   }
   return errors;
@@ -472,7 +484,19 @@ export function scanPackageStaticGuardrailsSync(
     const ext = path.extname(relativeFile).toLowerCase();
     if (!SCANNABLE_JS_EXTENSIONS.has(ext)) continue;
     const fullPath = path.resolve(root, ...relativeFile.split("/"));
-    const source = readFileSync(fullPath, "utf8");
+    let source: string;
+    try {
+      source = readFileSync(fullPath, "utf8");
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      errors.push({
+        code: "file_missing",
+        path: "",
+        file: relativeFile,
+        message: `无法读取插件文件 ${relativeFile}: ${reason}`,
+      });
+      continue;
+    }
     errors.push(...scanSourceForGuardrailViolations(source, relativeFile));
   }
   return errors;

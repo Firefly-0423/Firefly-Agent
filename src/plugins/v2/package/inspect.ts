@@ -46,9 +46,14 @@ export async function inspectPackage(dir: string, options: { hostVersion: string
   const parsed = parseAndValidateManifest(text, options);
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
 
-  const boundary = await checkPackageBoundary(root, parsed.manifest);
-  if (boundary.errors.length > 0) return { ok: false, errors: boundary.errors };
-  return { ok: true, manifest: parsed.manifest, files: boundary.files, errors: [] };
+  try {
+    const boundary = await checkPackageBoundary(root, parsed.manifest);
+    if (boundary.errors.length > 0) return { ok: false, errors: boundary.errors };
+    return { ok: true, manifest: parsed.manifest, files: boundary.files, errors: [] };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return fail("file_missing", `读取插件包目录失败: ${reason}`);
+  }
 }
 
 /** 同步读取并校验一个插件包目录：清单结构 + 包边界。 */
@@ -70,7 +75,12 @@ export function inspectPackageSync(dir: string, options: { hostVersion: string }
   const parsed = parseAndValidateManifest(text, options);
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
 
-  const boundary = checkPackageBoundarySync(root, parsed.manifest);
-  if (boundary.errors.length > 0) return { ok: false, errors: boundary.errors };
-  return { ok: true, manifest: parsed.manifest, files: boundary.files, errors: [] };
+  try {
+    const boundary = checkPackageBoundarySync(root, parsed.manifest);
+    if (boundary.errors.length > 0) return { ok: false, errors: boundary.errors };
+    return { ok: true, manifest: parsed.manifest, files: boundary.files, errors: [] };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return fail("file_missing", `读取插件包目录失败: ${reason}`);
+  }
 }

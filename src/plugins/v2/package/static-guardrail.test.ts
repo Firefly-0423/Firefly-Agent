@@ -5,6 +5,8 @@ import {
   ALLOWED_BUILTIN_MODULES,
   FORBIDDEN_BUILTIN_MODULES,
   isForbiddenBuiltinSpecifier,
+  scanPackageStaticGuardrails,
+  scanPackageStaticGuardrailsSync,
   scanSourceForGuardrailViolations,
 } from "./static-guardrail";
 import {
@@ -140,4 +142,18 @@ describe("static-guardrail: inspectPackage integration", () => {
       expect(result.ok).toBe(true);
     },
   );
+
+  it("turns unreadable or missing JS files into structured ManifestError instead of throwing", async () => {
+    const root = createPackage(ws.base, {
+      manifest: goodManifest({ native: false }),
+      files: GOOD_FILES,
+    });
+    const asyncErrors = await scanPackageStaticGuardrails(root, ["missing.mjs"], { native: false });
+    expect(asyncErrors).toHaveLength(1);
+    expect(asyncErrors[0]).toMatchObject({ code: "file_missing", file: "missing.mjs" });
+
+    const syncErrors = scanPackageStaticGuardrailsSync(root, ["missing.mjs"], { native: false });
+    expect(syncErrors).toHaveLength(1);
+    expect(syncErrors[0]).toMatchObject({ code: "file_missing", file: "missing.mjs" });
+  });
 });
