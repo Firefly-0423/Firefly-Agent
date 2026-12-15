@@ -679,3 +679,62 @@ describe("plugin-v2-services manifest main separators", () => {
     } finally { fx.cleanup(); }
   });
 });
+
+describe("plugin-v2-services native tier resolution", () => {
+  function createNativeResolverFixture(native?: boolean) {
+    const dir = mkdtempSync(join(tmpdir(), "firefly-plugin-v2-native-"));
+    let resolvePlugin: ((id: string) => { native?: boolean }) | undefined;
+    const controller = createPluginV2HostController({
+      dataRoot: dir,
+      stateFile: join(dir, "state.json"),
+      scheduleStateFile: join(dir, "schedules.json"),
+      schedulerStore: { list: () => [], get: () => undefined, add: vi.fn(), update: vi.fn(), remove: vi.fn(), listHistory: () => [] } as never,
+      llmClient: { chatNonStream: vi.fn() },
+      buildRunOptions: vi.fn() as never,
+      loadModelSettings: () => createTestSettings(),
+      loadGeneralSettings: () => ({}),
+      listSessions: () => [],
+      getSession: () => undefined as never,
+      getActiveChatTarget: () => ({ sessionId: "s-1", mode: "work" }),
+      confirmFirstUse: async () => true,
+      createHostManager: (hostDeps: any) => {
+        resolvePlugin = hostDeps.resolvePlugin;
+        return { start: vi.fn(async () => {}), stop: vi.fn(async () => {}), status: vi.fn(() => "stopped" as const), call: vi.fn(), onStatusChange: () => () => {} } as never;
+      },
+    });
+    controller.installPlugin({
+      schemaVersion: 1,
+      id: "dev.test.native-tier",
+      name: "Native Tier",
+      version: "1.0.0",
+      main: "index.mjs",
+      permissions: [],
+      ...(native === undefined ? {} : { native }),
+    });
+    return {
+      resolve: () => resolvePlugin!("dev.test.native-tier"),
+      cleanup: () => {
+        controller.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("resolves approved native: true plugin with native: true (Tier 1)", () => {
+    const fx = createNativeResolverFixture(true);
+    try {
+      expect(fx.resolve().native).toBe(true);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it.each([false, undefined])("resolves native: %s plugin with native: false (Tier 0)", (native) => {
+    const fx = createNativeResolverFixture(native);
+    try {
+      expect(fx.resolve().native).toBe(false);
+    } finally {
+      fx.cleanup();
+    }
+  });
+});

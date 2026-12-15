@@ -1005,6 +1005,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       entry: runtimeEntry,
       main: mainPath,
       version: stored.version,
+      native: stored.manifest.native === true,
       permissions: [...stored.grantedPermissions],
       dataDir: path.join(deps.dataRoot, "plugin-data", id),
     };
