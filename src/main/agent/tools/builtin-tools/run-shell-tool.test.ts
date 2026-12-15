@@ -4,6 +4,10 @@ import type { ToolContext } from "../../../tooling/registry/tool-context";
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), wrap: vi.fn(), level: vi.fn(), readOnly: vi.fn(), resolve: vi.fn(), direct: vi.fn(), kill: vi.fn(), background: vi.fn() }));
 vi.mock("child_process", () => ({ spawn: mocks.spawn }));
+vi.mock("./windows-shell-job", () => ({
+  hasWindowsShellLaunchCommit: () => true,
+  spawnWindowsShellJob: (spec: { command: string; args: string[]; env: NodeJS.ProcessEnv }) => mocks.spawn(spec.command, spec.args, { env: spec.env }),
+}));
 vi.mock("../../sandbox/sandbox-exec", () => ({ wrapWithSandbox: mocks.wrap }));
 vi.mock("../../../platform/permission/permission", () => ({ getCurrentLevel: mocks.level }));
 vi.mock("../plan-mode", () => ({ isPlanReadOnly: mocks.readOnly }));
@@ -18,6 +22,7 @@ class Child extends EventEmitter {
 }
 let child: Child;
 const ctx = (extra: Partial<ToolContext> = {}): ToolContext => ({ userQuery: "fixture", permissionMode: "allow_all", ...extra });
+const restricted = (): ToolContext => ({ userQuery: "fixture", resolvedWorkspaceRoot: process.cwd() });
 const run = async (args: Record<string, unknown>, context?: ToolContext) => JSON.parse(await runShellTool.execute(args, context));
 async function launch(args: Record<string, unknown> = {}, context = ctx()) {
   const pending = run({ command: "echo fixture", ...args }, context);
@@ -48,6 +53,39 @@ describe("resolveTimeoutPolicy", () => {
 });
 
 describe("run_shell input and authorization", () => {
+  it("rechecks current authorization, policy and permit inside the SRT launch commitment", async () => {
+    mocks.level.mockReturnValue("read-only");
+    const revalidateToolPermission = vi.fn(() => true), recheck = vi.fn(), release = vi.fn();
+    const completion = Promise.withResolvers<void>();
+    mocks.background.mockReturnValue({ jobId: "synthetic", logFile: "synthetic", completion: completion.promise });
+    mocks.wrap.mockResolvedValue({ ok: true, argv: ["srt-win.exe", "exec"], env: {}, recheck, release });
+    const args = { command: "echo command", run_in_background: true };
+    const assertPermit = vi.fn();
+    const context = { ...restricted(), revalidateToolPermission,
+      execution: { coordinator: { assertPermit, retainUntil: vi.fn() }, permit: {}, scope: {} } } as unknown as ToolContext;
+    expect(await run(args, context)).toMatchObject({ ranInBackground: true });
+    const { beforeSandboxStart } = mocks.background.mock.calls[0][0].spec;
+    assertPermit.mockClear(); revalidateToolPermission.mockClear();
+    beforeSandboxStart();
+    expect(assertPermit).toHaveBeenCalledWith(context.execution!.permit, "exclusive");
+    expect(revalidateToolPermission).toHaveBeenCalledWith("run_shell", args, false);
+    expect(recheck).toHaveBeenCalledOnce();
+    revalidateToolPermission.mockReturnValue(false);
+    expect(beforeSandboxStart).toThrow(expect.objectContaining({ code: "E_PERMISSION_CHANGED" }));
+    expect(release).not.toHaveBeenCalled();
+    completion.resolve(); await completion.promise;
+    expect(release).toHaveBeenCalledOnce();
+  });
+  it("does not acknowledge a known failed background launch as running", async () => {
+    mocks.level.mockReturnValue("read-only");
+    const release = vi.fn();
+    mocks.wrap.mockResolvedValue({ ok: true, argv: ["srt-win.exe", "exec"], env: {}, release });
+    mocks.background.mockReturnValue({ jobId: "synthetic", logFile: "synthetic", completion: Promise.resolve(), rejected: true });
+    const result = await run({ command: "echo blocked", run_in_background: true }, restricted());
+    expect(result).toMatchObject({ success: false, errorCode: "E_SHELL_REJECTED", effectState: "not_applied" });
+    expect(result.jobId).toBeUndefined(); expect(release).toHaveBeenCalledOnce();
+  });
+
   it.each([{}, { command: " " }, { command: 0 }])("rejects empty commands %j", async args => {
     expect(await runShellTool.execute(args)).toBe("[错误] command 不能为空");
     expect(mocks.spawn).not.toHaveBeenCalled();
@@ -93,18 +131,30 @@ describe("run_shell input and authorization", () => {
   });
   it.each(["disabled", "not_ready", "wrap_failed"])("fails closed for sandbox %s", async reason => {
     mocks.level.mockReturnValue("read-only"); mocks.wrap.mockResolvedValue({ ok: false, reason });
-    const result = await run({ command: "git status", run_in_background: true });
+    const result = await run({ command: "git status", run_in_background: true }, restricted());
     expect(result).toMatchObject({ success: false, errorCode: "E_SHELL_REJECTED", effectState: "not_applied", exitCode: -1, stdout: "", sandboxed: false });
     expect(mocks.spawn).not.toHaveBeenCalled(); expect(mocks.background).not.toHaveBeenCalled();
   });
   it("fails closed if the sandbox wrapper throws", async () => {
     mocks.level.mockReturnValue("read-only"); mocks.wrap.mockRejectedValue(new Error("broken wrapper"));
-    expect(await run({ command: "git status" })).toMatchObject({ errorCode: "E_SHELL_REJECTED", stderr: "[拒绝] 沙箱包装异常，该命令已终止（未执行）" });
+    expect(await run({ command: "git status" }, restricted())).toMatchObject({ errorCode: "E_SHELL_REJECTED", stderr: "[拒绝] 沙箱包装异常，该命令已终止（未执行）" });
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
 });
 
 describe("foreground shell results", () => {
+  it.runIf(process.platform === "win32")("post-START errors are unknown and retain the session until close", async () => {
+    const release = vi.fn(), quarantine = vi.fn();
+    mocks.level.mockReturnValue("read-only");
+    mocks.wrap.mockResolvedValue({ ok: true, argv: ["srt-win.exe", "exec"], env: {}, release, quarantine });
+    const { pending } = await launch({}, restricted());
+    child.emit("error", Error("synthetic supervisor failure"));
+    expect(release).not.toHaveBeenCalled();
+    child.emit("close", null);
+    expect(await pending).toMatchObject({ errorCode: "E_SHELL_CLEANUP_UNVERIFIED", effectState: "unknown", retryable: false });
+    expect(release).toHaveBeenCalledOnce(); expect(quarantine).toHaveBeenCalledOnce();
+  });
+
   it("defaults to cmd, trims the command, decodes UTF-8 and keeps stdout last", async () => {
     const { pending } = await launch({ command: " echo fixture ", cwd: "E:/fixture" });
     child.stdout.emit("data", Buffer.from("hello中")); child.stderr.emit("data", Buffer.from("warning")); child.emit("close", 0);
@@ -152,19 +202,19 @@ describe("foreground shell results", () => {
   });
   it("executes a wrapped shell and reports sandbox telemetry", async () => {
     mocks.level.mockReturnValue("read-only");
-    const { pending } = await launch({ shell: "bash" }, {} as ToolContext);
+    const { pending } = await launch({ shell: "bash" }, restricted());
     child.stdout.emit("data", Buffer.from([0xd6, 0xd0])); child.emit("close", 0);
     expect(await pending).toMatchObject({ success: true, shell: "bash", stdout: "中", sandboxed: true });
-    // 第五个参数是受信任的工作区根；本用例的上下文没有提供，因此为 undefined。
-    expect(mocks.wrap).toHaveBeenCalledWith("echo fixture", undefined, "bash.exe", "read-only", undefined);
+    expect(mocks.wrap).toHaveBeenCalledWith("echo fixture", process.cwd(), "bash.exe", "read-only", process.cwd());
   });
-  it("lets an approved per-action invocation run directly when the sandbox is disabled", async () => {
+  it.each([true, false])("an approved per-action call cannot bypass a disabled sandbox, background=%s", async background => {
     mocks.level.mockReturnValue("per-action"); mocks.wrap.mockResolvedValue({ ok: false, reason: "disabled" });
-    const args = { command: "echo fixture" };
-    const pending = run(args, { userQuery: "fixture", authorizedToolCall: { toolId: "run_shell", args, approvalRequired: true } });
-    for (let i = 0; i < 10 && mocks.spawn.mock.calls.length === 0; i++) await Promise.resolve();
-    expect(mocks.spawn).toHaveBeenCalledTimes(1); child.emit("close", 0);
-    expect(await pending).toMatchObject({ success: true, sandboxed: false });
+    const args = { command: "echo fixture", run_in_background: background };
+    const approval = { authorizedToolCall: { toolId: "run_shell", args, approvalRequired: true } };
+    expect(await run(args, { userQuery: "fixture", ...approval })).toMatchObject({ errorCode: "E_WORKSPACE_REQUIRED" });
+    expect(mocks.wrap).not.toHaveBeenCalled();
+    expect(await run(args, { ...restricted(), ...approval })).toMatchObject({ errorCode: "E_SHELL_REJECTED", effectState: "not_applied" });
+    expect(mocks.spawn).not.toHaveBeenCalled(); expect(mocks.background).not.toHaveBeenCalled();
   });
   it("enforces independent output budgets and preserves stderr when stdout overflows", async () => {
     const { pending } = await launch();
@@ -247,7 +297,7 @@ describe("child process environment", () => {
     mocks.wrap.mockResolvedValue({ ok: true, argv: ["sandbox.exe", "wrapped"], env: {
       PATH: "/fixture/bin", FIREFLY_TEST_CREDENTIAL: "synthetic-fixture-only",
     } });
-    const { pending } = await launch({}, {} as ToolContext);
+    const { pending } = await launch({}, restricted());
     expect(mocks.spawn.mock.calls[0].slice(0, 2)).toEqual(["sandbox.exe", ["wrapped"]]);
     expect(mocks.spawn.mock.calls[0][2].env).toEqual({ PATH: "/fixture/bin" });
     child.emit("close", 0);

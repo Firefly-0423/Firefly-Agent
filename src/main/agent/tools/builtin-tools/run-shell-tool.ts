@@ -13,7 +13,11 @@ import { decodeShellOutputBytes } from "../../../base/utils/shell-output-decodin
 import { logger, LogTag } from "../../../base/logging/logger";
 import { buildDirectShellInvocation, resolveShellExecutable, type ResolvedShellExecutable, type ShellKind } from "../shell-runtime";
 import { killTree, startShellJob, type ShellSpawnSpec } from "./shell-job-manager";
-import { runWorkspaceAutoShell } from "../../sandbox/workspace-auto-shell";
+import { hasWindowsShellLaunchCommit, spawnWindowsShellJob } from "./windows-shell-job";
+import { unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const LOG_PREFIX = "[BuiltinTools]";
 const SHELL_IDLE_TIMEOUT_MS = 2 * 60_000;
@@ -63,7 +67,7 @@ function shellFailure(code: string, category: ToolErrorCategory, effects: ToolEf
   return { success: false, errorCode: code, category, effectState: effects, retryable: false as const };
 }
 type ExecutionPlan =
-  | { kind: "sandboxed"; command: string; cwd?: string; requestedShell: ShellKind; argv: string[]; env: NodeJS.ProcessEnv }
+  | { kind: "sandboxed"; command: string; cwd?: string; requestedShell: ShellKind; sandbox: Extract<SandboxWrapOutcome, { ok: true }> }
   | { kind: "direct"; command: string; cwd?: string; requestedShell: ShellKind }
   | { kind: "rejected"; command: string; cwd?: string; requestedShell: ShellKind; reason: string };
 type ExecutablePlan = Exclude<ExecutionPlan, { kind: "rejected" }>;
@@ -77,19 +81,20 @@ async function resolveExecutionPlan(command: string, cwd: string | undefined, re
     logger.warn(LogTag.BuiltinTools, `[run_shell] wrapWithSandbox threw unexpectedly, fail-closed: ${detail}`);
     return { ...details, kind: "rejected", reason: "沙箱包装异常，该命令已终止（未执行）" };
   }
-  if (wrapped.ok) return { ...details, kind: "sandboxed", argv: wrapped.argv, env: wrapped.env };
-  if (wrapped.reason === "disabled" && level === "per-action") return { ...details, kind: "direct" };
+  if (wrapped.ok) return { ...details, kind: "sandboxed", sandbox: wrapped };
   const rejection: Record<"disabled" | "not_ready" | "wrap_failed", string> = {
-    "disabled": "沙箱未启用，该命令可能修改工作区，已终止",
-    "not_ready": "沙箱不可用（初始化失败），该命令已终止。请在设置中安装沙箱后重试。",
+    "disabled": "沙箱未启用，受限命令未执行",
+    "not_ready": "沙箱不可用或正在使用，受限命令未执行。",
     "wrap_failed": "沙箱包装失败，该命令已终止（未执行）",
   };
   logger.warn(LogTag.BuiltinTools, `[run_shell] fail-closed before spawn: reason=${wrapped.reason} detail=${wrapped.detail ?? "(none)"} level=${level} command="${command.slice(0, 200)}"`);
   return { ...details, kind: "rejected", reason: rejection[wrapped.reason] };
 }
-function buildSpawnSpec(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutable): ShellSpawnSpec {
+function buildSpawnSpec(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutable, assertAllowed?: () => void): ShellSpawnSpec {
   if (plan.kind === "sandboxed") return {
-    command: plan.argv[0], args: plan.argv.slice(1), env: buildToolExecutionEnv(plan.env), cwd: plan.cwd,
+    command: plan.sandbox.argv[0], args: plan.sandbox.argv.slice(1), env: buildToolExecutionEnv(plan.sandbox.env), cwd: plan.cwd,
+    beforeSandboxStart: () => { assertAllowed?.(); plan.sandbox.recheck?.(); },
+    onSandboxUnverified: plan.sandbox.quarantine,
     windowsVerbatimArguments: false, ranViaSandbox: true,
   };
   const invocation = buildDirectShellInvocation(resolvedShell, plan.command);
@@ -107,10 +112,11 @@ function executePlan(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutabl
       const shell = plan.requestedShell;
       const command = plan.command;
       const cwd = plan.cwd;
-      const launch = buildSpawnSpec(plan, resolvedShell);
+      const launch = buildSpawnSpec(plan, resolvedShell, assertAllowed);
       const sandboxed = launch.ranViaSandbox;
       assertAllowed?.();
-      const processHandle = spawn(launch.command, launch.args, {
+      const startupError = sandboxed && process.platform === "win32" ? join(tmpdir(), "firefly-srt-" + randomUUID() + ".error") : undefined;
+      const processHandle = startupError ? spawnWindowsShellJob(launch, startupError) : spawn(launch.command, launch.args, {
         cwd: launch.cwd || undefined, shell: false, windowsHide: true, env: launch.env,
         ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         stdio: ["ignore", "pipe", "pipe"],
@@ -160,6 +166,12 @@ function executePlan(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutabl
         if (stopped !== null) return;
         stopped = why;
         console.warn(LOG_PREFIX, `run_shell 终止(${why})，kill 进程树:`, command);
+        if (startupError) {
+          // Control EOF cancels before START or retires the entire assigned Job.
+          // A grace timer cannot certify cleanup; wait for supervisor close.
+          processHandle.stdin!.end();
+          return;
+        }
         killTree(processHandle);
         grace = setTimeout(() => { finish(buildResult(null)); }, SHELL_KILL_GRACE_MS);
       };
@@ -187,8 +199,30 @@ function executePlan(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutabl
       };
       processHandle.stdout?.on("data", (data: Buffer) => capture(data, false));
       processHandle.stderr?.on("data", (data: Buffer) => capture(data, true));
-      processHandle.on("error", error => { finish(buildResult(-1, error.message)); });
-      processHandle.on("close", code => { finish(buildResult(code)); });
+      let supervisorError = false;
+      processHandle.on("error", error => {
+        if (startupError) { supervisorError = true; return; }
+        finish(buildResult(-1, error.message));
+      });
+      processHandle.on("close", code => {
+        if (startupError) {
+          try { unlinkSync(startupError); supervisorError = true; }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") supervisorError = true; }
+          if (!hasWindowsShellLaunchCommit(processHandle)) {
+            finish({ ...buildResult(-1), ...shellFailure(stopped === "cancelled" ? "E_ABORTED" : stopped ? "E_TOOL_TIMEOUT" : "E_SHELL_REJECTED",
+              stopped === "cancelled" ? "runtime_safety" : stopped ? "timeout" : "permission_denied"),
+              stderr: "[拒绝] Windows 作业未提交启动，命令未执行" });
+            return;
+          }
+          if (supervisorError || code === null) {
+            launch.onSandboxUnverified?.();
+            finish({ ...buildResult(null), ...shellFailure("E_SHELL_CLEANUP_UNVERIFIED", "runtime_safety", "unknown"),
+              stderr: "[sandbox] Windows 作业已提交启动，未确认进程树清理，请勿重试" });
+            return;
+          }
+        }
+        finish(buildResult(code));
+      });
     })().catch(failure => {
       if (failure instanceof ToolExecutionError || (failure instanceof Error && failure.name === "AbortError")) { fail(failure); return; }
       const detail = failure instanceof Error ? failure.message : String(failure);
@@ -240,19 +274,7 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
   let cwd = args.cwd ? String(args.cwd) : undefined;
   const deadline = resolveTimeoutPolicy(args.timeout_ms);
   if (context?.strictWorkspacePolicy) {
-    const recheck = (): string | undefined => {
-      const policy = context.strictWorkspacePolicy!;
-      if (context.signal?.aborted) return "E_ABORTED";
-      if (!policy.allowedToolIds.has("run_shell")) return "E_WORKSPACE_TOOL_NOT_ALLOWED";
-      if (!policy.isGrantActive()) return "E_WORKSPACE_GRANT_REVOKED";
-      if (context.conversationId && isPlanReadOnly(context.conversationId)) return "E_PLAN_READ_ONLY";
-      if (context.fileAccessLevel === "read-only" || getCurrentLevel() === "read-only") return "E_FILESYSTEM_READ_ONLY";
-      if (!command || command.includes("\0")) return "E_WORKSPACE_SHELL_COMMAND_INVALID";
-      if (isCatastrophicCommand(command)) return "E_SHELL_REJECTED";
-      return undefined;
-    };
-    return runWorkspaceAutoShell({ command, cwd: args.cwd, shell: args.shell, background: args.run_in_background,
-      timeoutMs: deadline.totalMs, context, recheck });
+    throw new ToolExecutionError("E_WORKSPACE_TOOL_NOT_ALLOWED", "严格工作区授权不包含 Shell 命令。", "permission_denied", false, "not_applied", false);
   }
   if (deadline.explicitDeadline) logger.info(LogTag.BuiltinTools, `[run_shell] explicit deadline: raw=${String(args.timeout_ms)} → total=${deadline.totalMs}ms, idle detection disabled`);
   const shell = args.shell === undefined || args.shell === "cmd" ? "cmd" : args.shell === "bash" ? "bash" : null;
@@ -266,10 +288,9 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
     return rejectedShell(command, cwd, shell, "unknown", "该命令被系统禁止执行");
   }
   const level = resolveShellAccess(context, args);
-  // 受限档位下，授权根目录由 Main 持有，不能由模型给出的 cwd 推导；full / allow_all 与无可信工作区的旧调用方保持原行为。
+  // Only Main can supply a workspace binding. Neither cwd nor approval is a grant.
   const trustedRoot = level !== "full" ? context?.resolvedWorkspaceRoot : undefined;
-  // 带会话快照的受限调用必须有可信工作区：否则沙箱根会退回到由模型 cwd 推导，与文件工具的 E_WORKSPACE_REQUIRED 保持一致。
-  if (!trustedRoot && context?.fileAccessLevel !== undefined && level === "read-only") {
+  if (!trustedRoot && level !== "full") {
     return JSON.stringify({
       ...shellFailure("E_WORKSPACE_REQUIRED", "permission_denied"),
       command, cwd, shell, exitCode: -1,
@@ -297,6 +318,10 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
       if (!context.execution.permit) throw new Error("Shell process requires an active leaf permit");
       context.execution.coordinator.assertPermit(context.execution.permit, "exclusive");
     }
+    if (level !== "full" && (context?.strictWorkspacePolicy || context?.resolvedWorkspaceRoot !== trustedRoot
+      || (context?.revalidateToolPermission && context.revalidateToolPermission("run_shell", args, context.authorizedToolCall?.approvalRequired === true) !== true))) {
+      throw new ToolExecutionError("E_PERMISSION_CHANGED", "受限命令授权已失效。", "permission_denied");
+    }
     if (resolveShellAccess(context, args) !== level) throw new ToolExecutionError("E_PERMISSION_CHANGED", "命令准备期间权限已变化，请重新授权此次调用。", "permission_denied");
     if (trustedRoot && (resolveContainedPath(trustedRoot, requestedCwd as string) !== cwd
       || resolveContainedPath(trustedRoot, trustedRoot) !== sandboxWorkspaceRoot)) {
@@ -310,38 +335,46 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
   if (!resolvedShell) return JSON.stringify({ ...shellFailure("BASH_UNAVAILABLE", "not_found"), command, cwd, shell,
     exitCode: -1, timedOut: false, captureTruncated: false, effect, sandboxed: false,
     stderr: "[BASH_UNAVAILABLE] 未找到可用的 Bash。请安装 Git Bash，并确保 bash.exe 可执行。", stdout: "" });
-  if (args.run_in_background === true || args.run_in_background === "true") {
-    const plan: ExecutionPlan = level === "full" ? { kind: "direct", command, cwd, requestedShell: shell } : await resolveExecutionPlan(command, cwd, shell, resolvedShell, level, sandboxWorkspaceRoot);
-    assertAllowed();
-    if (plan.kind === "rejected") return rejectedShell(command, cwd, shell, effect, plan.reason);
-    const spec = buildSpawnSpec(plan, resolvedShell);
-    assertAllowed();
-    const started = startShellJob({ spec, command, shell, totalMs: deadline.totalMs,
-      executionScope: context?.execution?.scope, signal: context?.execution ? context.signal : undefined });
-    retainShellCompletion(context, started.completion);
-    logger.info(LogTag.BuiltinTools, `[run_shell] background ${started.jobId} started: command="${command}" totalMs=${deadline.totalMs}`);
-    return JSON.stringify({ success: true, command, cwd, shell, ranInBackground: true, jobId: started.jobId,
-      logFile: started.logFile, status: "running", totalTimeoutMs: deadline.totalMs, sandboxed: spec.ranViaSandbox,
-      note: "命令已在后台启动，不阻塞本轮。用 shell_job (action=status, job_id) 查询状态，可传 wait_ms=0-60000 阻塞等待；action=stop 终止。日志持续写入 logFile（stdout+stderr 合计上限 64MB，超限自动终止）。" });
-  }
-  if (level === "full") {
-    logger.info(LogTag.BuiltinTools, `[run_shell] full level → direct ${shell} (no sandbox)`);
-    const result = await executePlan({ kind: "direct", command, cwd, requestedShell: shell }, resolvedShell, context?.signal, deadline, assertAllowed, completion => retainShellCompletion(context, completion));
-    logger.info(LogTag.BuiltinTools, `[run_shell] [full] done: exitCode=${result.exitCode} timedOut=${result.timedOut} stdout.len=${result.stdout.length} stderr.len=${result.stderr.length}`);
-    return serializeShellResult(result, command, cwd, effect, false);
-  }
-  const plan = await resolveExecutionPlan(command, cwd, shell, resolvedShell, level, sandboxWorkspaceRoot);
-  assertAllowed();
+  const plan: ExecutionPlan = level === "full"
+    ? { kind: "direct", command, cwd, requestedShell: shell }
+    : await resolveExecutionPlan(command, cwd, shell, resolvedShell, level, sandboxWorkspaceRoot);
   if (plan.kind === "rejected") return rejectedShell(command, cwd, shell, effect, plan.reason);
-  const result = await executePlan(plan, resolvedShell, context?.signal, deadline, assertAllowed, completion => retainShellCompletion(context, completion));
-  logger.info(LogTag.BuiltinTools, `[run_shell] [${level}] done: exitCode=${result.exitCode} timedOut=${result.timedOut} stdout.len=${result.stdout.length} stderr.len=${result.stderr.length} sandboxed=${result.ranViaSandbox}`);
-  return serializeShellResult(result, command, cwd, effect, result.ranViaSandbox);
+  const release = plan.kind === "sandboxed" ? plan.sandbox.release : undefined;
+  let retained: Promise<void> | undefined;
+  const retain = (close: Promise<void>) => {
+    const lifetime = release ? close.finally(release) : close;
+    retained = lifetime;
+    retainShellCompletion(context, lifetime);
+  };
+  try {
+    assertAllowed();
+    if (args.run_in_background === true || args.run_in_background === "true") {
+      const spec = buildSpawnSpec(plan, resolvedShell, assertAllowed);
+      assertAllowed();
+      const started = startShellJob({ spec, command, shell, totalMs: deadline.totalMs,
+        executionScope: context?.execution?.scope, signal: context?.execution || spec.ranViaSandbox ? context?.signal : undefined });
+      retain(started.completion);
+      if (started.rejected) {
+        await retained;
+        return rejectedShell(command, cwd, shell, effect, "Windows 作业启动失败，命令未执行");
+      }
+      return JSON.stringify({ success: true, command, cwd, shell, ranInBackground: true, jobId: started.jobId,
+        logFile: started.logFile, status: "running", totalTimeoutMs: deadline.totalMs, sandboxed: spec.ranViaSandbox,
+        note: "命令已在后台启动，不阻塞本轮。用 shell_job (action=status, job_id) 查询状态，可传 wait_ms=0-60000 阻塞等待；action=stop 终止。日志持续写入 logFile（stdout+stderr 合计上限 64MB，超限自动终止）。" });
+    }
+    const result = await executePlan(plan, resolvedShell, context?.signal, deadline, assertAllowed, retain);
+    if (release) await retained;
+    return serializeShellResult(result, command, cwd, effect, result.ranViaSandbox);
+  } finally {
+    // Before handoff (revocation, setup failure) there is no OS child to await.
+    if (!retained) await release?.();
+  }
 }
 
 export const runShellTool: ToolDefinition = {
   "id": "run_shell",
   "name": "执行命令",
-  "description": "在用户电脑上执行一条 Shell 命令字符串。默认由 cmd.exe 解析；需要类 Unix 语法时可显式选择 bash。返回 exitCode + stdout + stderr。\n\ncmd 模式语义：\n- 管道：git status | findstr TODO\n- 重定向：npm run build > build.log 或 echo hello >> out.txt\n- 命令串联：cd src && dir 或 git add . && git commit -m msg\n- cmd 内建命令：dir / type / echo / del / copy / set 等可直接用\n- 环境变量：%VAR% 会被展开\n\nbash 模式语义：\n- 设置 shell=\"bash\"，可使用 pwd / grep / sed / awk、$VAR、POSIX 管道及脚本语法\n- 仅在检测到可用 Git Bash 时执行；不可用会明确返回 BASH_UNAVAILABLE，不会改用 cmd\n\n何时用：\n- git clone / git status / git log 等版本控制操作\n- npm install / npm run / pip install / node xxx.js 等开发操作\n- node --version / python --version 等查环境\n- 用户明确要求'跑一下这条命令'\n- 需要管道/重定向组合的命令\n- 建目录/建文件等文件工具做不到时的兜底（如 mkdir、echo 内容 > 文件、type nul > 新建空文件）\n\n不要用于：\n- 读文件 → read_file（更安全）\n- 列目录 → list_dir\n- 搜索代码内容 → search_text\n- 下载网页 → fetch_url\n- 启动常驻进程（dev server / npx serve / watch / tail -f）→ 前台模式会在 2 分钟无输出后被强制终止，确需后台长驻时传 run_in_background:true，随后用 shell_job 工具查询状态/终止\n- 能用专用工具完成的事\n\n超时行为：默认 2 分钟无任何输出即判卡死终止，30 分钟总上限。长时间无输出的任务（删除大目录/编译链接等）可传 timeout_ms（1000–1800000 毫秒）显式指定执行上限，设置后不再做无输出检测，仅受该上限约束。\n\n后台模式：传 run_in_background:true 后命令在后台启动，立即返回 jobId 与 logFile（输出流式写日志文件，stdout+stderr 合计上限 64MB，超限自动终止），不阻塞本轮对话。执行上限沿用 timeout_ms（未传则 30 分钟）。之后用 shell_job 工具查询状态（可带 wait_ms 阻塞等待）或终止任务。\n\n安全说明：非完全信任档位下，写副作用的命令会在沙箱中执行（限制文件系统访问范围）。灾难命令（format/shutdown/dd 等）一律拒绝。\n参数：command (完整命令行字符串，如 \"git status\")，cwd (可选工作目录)，shell (cmd 或 bash，默认 cmd)，timeout_ms (可选执行上限毫秒数，1000–1800000，设置后禁用无输出检测)，run_in_background (可选 true，后台执行并用 shell_job 管理)。",
+  "description": "在用户电脑上执行一条 Shell 命令字符串。默认由 cmd.exe 解析；需要类 Unix 语法时可显式选择 bash。返回 exitCode + stdout + stderr。\n\ncmd 模式语义：\n- 管道：git status | findstr TODO\n- 重定向：npm run build > build.log 或 echo hello >> out.txt\n- 命令串联：cd src && dir 或 git add . && git commit -m msg\n- cmd 内建命令：dir / type / echo / del / copy / set 等可直接用\n- 环境变量：%VAR% 会被展开\n\nbash 模式语义：\n- 设置 shell=\"bash\"，可使用 pwd / grep / sed / awk、$VAR、POSIX 管道及脚本语法\n- 仅在检测到可用 Git Bash 时执行；不可用会明确返回 BASH_UNAVAILABLE，不会改用 cmd\n\n何时用：\n- git clone / git status / git log 等版本控制操作\n- npm install / npm run / pip install / node xxx.js 等开发操作\n- node --version / python --version 等查环境\n- 用户明确要求'跑一下这条命令'\n- 需要管道/重定向组合的命令\n- 建目录/建文件等文件工具做不到时的兜底（如 mkdir、echo 内容 > 文件、type nul > 新建空文件）\n\n不要用于：\n- 读文件 → read_file（更安全）\n- 列目录 → list_dir\n- 搜索代码内容 → search_text\n- 下载网页 → fetch_url\n- 启动常驻进程（dev server / npx serve / watch / tail -f）→ 前台模式会在 2 分钟无输出后被强制终止，确需后台长驻时传 run_in_background:true，随后用 shell_job 工具查询状态/终止\n- 能用专用工具完成的事\n\n超时行为：默认 2 分钟无任何输出即判卡死终止，30 分钟总上限。长时间无输出的任务（删除大目录/编译链接等）可传 timeout_ms（1000–1800000 毫秒）显式指定执行上限，设置后不再做无输出检测，仅受该上限约束。\n\n后台模式：传 run_in_background:true 后命令在后台启动，立即返回 jobId 与 logFile（输出流式写日志文件，stdout+stderr 合计上限 64MB，超限自动终止），不阻塞本轮对话。执行上限沿用 timeout_ms（未传则 30 分钟）。之后用 shell_job 工具查询状态（可带 wait_ms 阻塞等待）或终止任务。\n\n安全说明：非完全信任档位下，所有命令都需要已绑定工作区与可用的沙箱。灾难命令（format/shutdown/dd 等）一律拒绝。\n参数：command (完整命令行字符串，如 \"git status\")，cwd (可选工作目录)，shell (cmd 或 bash，默认 cmd)，timeout_ms (可选执行上限毫秒数，1000–1800000，设置后禁用无输出检测)，run_in_background (可选 true，后台执行并用 shell_job 管理)。",
   "enabled": true,
   "risk": "shell",
   "modes": [
@@ -375,7 +408,7 @@ export const runShellTool: ToolDefinition = {
       },
       "run_in_background": {
         "type": "boolean",
-        "description": "可选 true：后台执行命令，立即返回 jobId 与 logFile 不阻塞本轮。输出流式写日志文件（合计上限 64MB）。之后用 shell_job 工具查询状态（action=status，可带 wait_ms 阻塞等待 0–60000 毫秒）或终止（action=stop）。后台任务不受无输出检测，执行上限沿用 timeout_ms（未传则 30 分钟），取消本轮对话不杀后台任务"
+        "description": "可选 true：后台执行命令，立即返回 jobId 与 logFile 不阻塞本轮。输出流式写日志文件（合计上限 64MB）。之后用 shell_job 工具查询状态（action=status，可带 wait_ms 阻塞等待 0–60000 毫秒）或终止（action=stop）。后台任务不受无输出检测，执行上限沿用 timeout_ms（未传则 30 分钟），受限任务取消时同时终止后台进程树"
       }
     },
     "required": [

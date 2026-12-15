@@ -30,7 +30,7 @@ describe.runIf(process.platform === "win32")("sandbox failure blocks process cre
     if (target.startsWith(resolve(tmpdir()) + "\\")) rmSync(target, { force: true, recursive: true });
   });
   async function invoke(command: string, background = false) {
-    return JSON.parse(await runShellTool.execute({ command, shell: "cmd", ...(background ? { run_in_background: true } : {}) }));
+    return JSON.parse(await runShellTool.execute({ command, shell: "cmd", ...(background ? { run_in_background: true } : {}) }, { userQuery: "synthetic", resolvedWorkspaceRoot: directory, fileAccessLevel: "read-only" }));
   }
   function blocked(result: Record<string, unknown>, message: string) {
     expect(boundary.spawn).toHaveBeenCalledTimes(0);
@@ -69,7 +69,8 @@ describe.runIf(process.platform === "win32")("sandbox failure blocks process cre
     boundary.wrap.mockResolvedValue({ ok: true, argv: ["missing-sandbox-contract-73.exe", "--execute", command], env: {} });
     const result = await invoke(command);
     expect(boundary.spawn).toHaveBeenCalledTimes(1);
-    expect(boundary.spawn).toHaveBeenCalledWith("missing-sandbox-contract-73.exe", ["--execute", command], expect.any(Object));
+    expect(boundary.spawn).toHaveBeenCalledWith(expect.stringMatching(/powershell\.exe$/i), expect.arrayContaining(["-EncodedCommand"]), expect.any(Object));
+    expect(result.success).toBe(false);
     expect(result.sandboxed).toBe(true);
     expect(existsSync(artifact)).toBe(false);
   });

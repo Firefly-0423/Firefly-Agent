@@ -1,191 +1,98 @@
-import * as fs from "fs";
-import * as path from "path";
+import * as path from "node:path";
 import { logger, LogTag } from "../../base/logging/logger";
 import { getCurrentLevel } from "../../platform/permission/permission";
 import type { AgentFileAccessLevel } from "../../platform/permission/permission-policy";
 import { fireflyEnvironment } from "../../../shared/firefly-environment";
+import { sandboxPolicy } from "./srt-policy";
 
-type SrtModule = any;
-let runtime: SrtModule | null = null;
-let windowsRuntime: any = null;
-let executablePath: string | null = null;
-let ready = false;
-let disabled = false;
-let initialized = false;
-let activeSession: string | null = null;
-let failureCount = 0;
-let failedSession: string | null = null;
-const failureLimit = 3;
+type Runtime = typeof import("@anthropic-ai/sandbox-runtime");
+let runtime: Runtime | undefined;
+let windowsRuntime: ReturnType<Runtime["resolveSrtWin"]> | undefined;
+let disabled = false, initialized = false, busy = false, unsafeReset = false;
+let failures = 0, failedSession: string | undefined;
 
-function isWindows(): boolean { return process.platform === "win32"; }
-function isSrtDisabledByEnv(): boolean {
-  const flag = fireflyEnvironment(process.env, "FIREFLY_SRT");
-  return flag === "0" || flag === "false";
-}
-function toUnpackedSrtWinPath(p: string): string {
-  const segment = `${path.sep}app.asar${path.sep}`;
-  if (!p.includes(segment)) return p;
-  return p.replace(segment, `${path.sep}app.asar.unpacked${path.sep}`);
-}
-function buildFilesystemConfigForLevel(cwd: string, level: AgentFileAccessLevel): { filesystem: any } | null {
-  logger.info(LogTag.Runtime, `[Sandbox] buildFilesystemConfigForLevel: level=${level} cwd=${cwd}`);
-  switch (level) {
-    case "read-only":
-      logger.info(LogTag.Runtime, `[Sandbox] fs config [${level}]: per-exec denies only; grants were applied at session initialization`);
-      return { filesystem: { denyRead: [], denyWrite: [] } };
-    case "per-action":
-      logger.info(LogTag.Runtime, "[Sandbox] fs config [per-action]: filesystem.disabled=true (user approved, fs unrestricted)");
-      return { filesystem: { disabled: true } };
-    case "full":
-      logger.info(LogTag.Runtime, "[Sandbox] fs config [full]: null (no sandbox, direct spawn)");
-      return null;
-  }
-}
-export function resolveSandboxSessionFilesystem(level: AgentFileAccessLevel, workspaceRoot: string): { allowWrite: string[]; denyRead: string[]; denyWrite: string[]; disabled?: boolean } {
-  switch (level) {
-    case "read-only": return { allowWrite: [], denyRead: [], denyWrite: [] };
-    case "per-action": return { allowWrite: [workspaceRoot], denyRead: [], denyWrite: [] };
-    case "full": return { allowWrite: [], denyRead: [], denyWrite: [], disabled: true };
-  }
-}
-function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string): SrtModule["SandboxRuntimeConfig"] {
-  try { fs.mkdirSync(workspaceRoot, { recursive: true }); }
-  catch (failure) { logger.warn(LogTag.Runtime, `[Sandbox] mkdir workspace root failed: ${workspaceRoot}`, failure); }
-  return { network: { allowedDomains: [], deniedDomains: [] }, filesystem: resolveSandboxSessionFilesystem(level, workspaceRoot),
-    windows: { srtWin: { path: executablePath ?? runtime.VENDORED_SRT_WIN_EXE } } };
-}
-async function initSandboxManager(level: AgentFileAccessLevel, workspaceRoot: string): Promise<void> {
-  if (!runtime) throw new Error("SRT module not loaded");
-  const configuration = buildSandboxConfig(level, workspaceRoot);
-  logger.info(LogTag.Runtime, `[Sandbox] initSandboxManager: workspaceRoot=${workspaceRoot} allowWrite=${configuration.filesystem.allowWrite.join(",")} srtWin=${configuration.windows.srtWin.path}`);
-  await runtime.SandboxManager.initialize(configuration);
-  activeSession = JSON.stringify({ level, workspaceRoot });
-  logger.info(LogTag.Runtime, "[Sandbox] SandboxManager.initialize completed");
+function unpacked(value: string): string {
+  const sep = path.sep;
+  return value.replace(sep + "app.asar" + sep, sep + "app.asar.unpacked" + sep);
 }
 
 export async function initSandbox(): Promise<void> {
   if (initialized) return;
   initialized = true;
-  if (!isWindows()) { logger.info(LogTag.Runtime, "[Sandbox] non-Windows platform, skipping"); return; }
-  if (isSrtDisabledByEnv()) { logger.info(LogTag.Runtime, "[Sandbox] disabled by FIREFLY_SRT env"); disabled = true; return; }
+  const flag = fireflyEnvironment(process.env, "FIREFLY_SRT");
+  disabled = process.platform !== "win32" || flag === "0" || flag === "false";
+  if (disabled) return;
   try {
-    runtime = await import("@anthropic-ai/sandbox-runtime");
-    executablePath = toUnpackedSrtWinPath(runtime.VENDORED_SRT_WIN_EXE as string);
-    windowsRuntime = runtime.resolveSrtWin({ path: executablePath });
-    const status = await runtime.checkWindowsSandboxStatusAsync({ srtWin: windowsRuntime });
-    logger.info(LogTag.Runtime, `[Sandbox] status: user.provisioned=${status.user.provisioned} wfp.state=${status.wfp.state}`);
-    if (!status.user.provisioned) { logger.info(LogTag.Runtime, "[Sandbox] not provisioned, will lazy-install on first workspace_mutation command"); return; }
-    logger.info(LogTag.Runtime, "[Sandbox] provisioned; will initialize ACL for the active workspace on first sandboxed command");
-  } catch (failure) {
-    const detail = failure instanceof Error ? failure.message : String(failure);
-    logger.error(LogTag.Runtime, `[Sandbox] init failed, staying not-ready: ${detail}`);
+    const sdk = await import("@anthropic-ai/sandbox-runtime");
+    windowsRuntime = sdk.resolveSrtWin({ path: unpacked(sdk.VENDORED_SRT_WIN_EXE) });
+    runtime = sdk;
+    await sdk.checkWindowsSandboxStatusAsync({ srtWin: windowsRuntime });
+  } catch {
+    logger.warn(LogTag.Runtime, "[Sandbox] SRT status unavailable; restricted launches require a fresh readiness check");
   }
-}
-export function isSandboxReady(): boolean { return !!runtime && !disabled; }
-
-// Workspaces run on separate queues, so several callers can see "not provisioned" at once; they must share one install
-// (it rotates the sandbox account password and may raise UAC) and all stand down together if it is cancelled.
-let installInFlight: Promise<boolean> | null = null;
-function installSandboxOnce(): Promise<boolean> {
-  if (!installInFlight) {
-    installInFlight = (async () => {
-      const installation = await runtime.installWindowsSandboxAsync({ srtWin: windowsRuntime });
-      if (installation.cancelled) { logger.warn(LogTag.Runtime, "[Sandbox] install cancelled (UAC dismissed)"); return false; }
-      logger.info(LogTag.Runtime, `[Sandbox] install completed: user.provisioned=${installation.user?.provisioned} wfp.state=${installation.wfp?.state}`);
-      return true;
-    })().finally(() => { installInFlight = null; });
-  }
-  return installInFlight;
 }
 
-export async function ensureSandboxReady(cwd: string = process.cwd(), level: AgentFileAccessLevel = getCurrentLevel(), trustedWorkspaceRoot?: string): Promise<boolean> {
-  if (disabled || !isWindows()) {
-    logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: skip (sandboxDisabled=${disabled} isWindows=${isWindows()})`);
-    return false;
-  }
-  const root = trustedWorkspaceRoot ? path.resolve(trustedWorkspaceRoot) : path.resolve(cwd);
-  const identity = JSON.stringify({ level, workspaceRoot: root });
-  if (ready && activeSession === identity) { logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: already ready"); return true; }
-  if (!runtime || !windowsRuntime) {
-    logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: srtModule=${!!runtime} srtWin=${!!windowsRuntime}, cannot proceed`);
-    return false;
-  }
-  if (failedSession !== null && failedSession !== identity) {
-    failureCount = 0;
-    failedSession = null;
-    logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: session key changed, retry budget restored");
-  }
-  if (failureCount >= failureLimit) {
-    logger.warn(LogTag.Runtime, `[Sandbox] ensureSandboxReady: ${failureCount} consecutive failures, stop retrying in this process (fail-closed)`);
-    return false;
-  }
-  try {
-    logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: checking status...");
-    const status = await runtime.checkWindowsSandboxStatusAsync({ srtWin: windowsRuntime });
-    logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: status user.provisioned=${status.user.provisioned} cred=${status.user.credPresent} wfp.state=${status.wfp.state}`);
-    // A half-provisioned machine (user exists, credential missing) can never initialize; the install is idempotent and rewrites the credential.
-    if (!status.user.provisioned || status.user.credPresent === false) {
-      logger.info(LogTag.Runtime, `[Sandbox] ${status.user.provisioned ? "credential missing, repairing" : "not provisioned"}: attempting install (UAC may prompt)`);
-      if (!await installSandboxOnce()) return false;
-    }
-    if (ready) { await runtime.SandboxManager.reset(); ready = false; activeSession = null; }
-    await initSandboxManager(level, root);
-    ready = true;
-    failureCount = 0;
-    failedSession = null;
-    logger.info(LogTag.Runtime, "[Sandbox] ready (lazy init)");
-    return true;
-  } catch (failure) {
-    const detail = failure instanceof Error ? failure.message : String(failure);
-    failureCount += 1;
-    failedSession = identity;
-    logger.error(LogTag.Runtime, `[Sandbox] lazy init failed (${failureCount}/${failureLimit}), staying not-ready: ${detail}`);
-    return false;
-  }
-}
-export type SandboxWrapOutcome = { ok: true; argv: string[]; env: NodeJS.ProcessEnv }
+export function isSandboxReady(): boolean { return !!runtime && !!windowsRuntime && !disabled && !unsafeReset; }
+export type SandboxWrapOutcome =
+  | { ok: true; argv: string[]; env: NodeJS.ProcessEnv; release: () => Promise<void>; recheck: () => void; quarantine: () => void }
   | { ok: false; reason: "disabled" | "not_ready" | "wrap_failed"; detail?: string };
 
-export async function wrapWithSandbox(command: string, cwd?: string, binShell?: string, level: AgentFileAccessLevel = getCurrentLevel(), trustedWorkspaceRoot?: string): Promise<SandboxWrapOutcome> {
-  logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: command="${command}" cwd=${cwd || "(undefined)"} level=${level}`);
-  if (disabled || !isWindows()) {
-    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: skip (sandboxDisabled=${disabled} isWindows=${isWindows()})`);
-    return { ok: false, reason: "disabled", detail: `sandboxDisabled=${disabled} isWindows=${isWindows()}` };
-  }
-  if (level === "full") {
-    logger.info(LogTag.Runtime, "[Sandbox] wrapWithSandbox: full level, skipping sandbox (direct spawn)");
-    return { ok: false, reason: "disabled", detail: "full level" };
-  }
-  const directory = cwd || process.cwd();
-  const available = await ensureSandboxReady(directory, level, trustedWorkspaceRoot);
-  if (!available || !runtime) {
-    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: sandbox not ready (ready=${available} srtModule=${!!runtime}), returning not_ready`);
-    return { ok: false, reason: "not_ready", detail: `ready=${available} srtModule=${!!runtime}` };
-  }
+// The Windows ACL session is process-wide, not scoped to an execution queue.
+// Acquire before the first await; only the owner may reset it, after actual close.
+export async function wrapWithSandbox(command: string, cwd?: string, binShell?: string,
+  level: AgentFileAccessLevel = getCurrentLevel(), trustedWorkspaceRoot?: string): Promise<SandboxWrapOutcome> {
+  if (disabled || process.platform !== "win32") return { ok: false, reason: "disabled" };
+  if (level === "full") return { ok: false, reason: "disabled", detail: "full level" };
+  const sdk = runtime, srtWin = windowsRuntime;
+  if (!sdk || !srtWin || unsafeReset || busy || !trustedWorkspaceRoot || !cwd) return { ok: false, reason: "not_ready" };
+  busy = true;
+  let handedOff = false, initializing = false, released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    try {
+      if (initializing) await sdk.SandboxManager.reset();
+    } catch {
+      unsafeReset = true;
+      logger.error(LogTag.Runtime, "[Sandbox] SRT reset failed; refusing further restricted launches");
+    } finally { busy = false; }
+  };
+  const key = JSON.stringify([level, trustedWorkspaceRoot]);
+  let reason: "not_ready" | "wrap_failed" = "not_ready";
   try {
-    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: command="${command}" resolvedCwd=${directory}`);
-    try { fs.mkdirSync(directory, { recursive: true }); }
-    catch (failure) { logger.warn(LogTag.Runtime, `[Sandbox] wrapWithSandbox: mkdir cwd failed: ${directory}`, failure); }
-    const restrictions = buildFilesystemConfigForLevel(directory, level);
-    if (!restrictions) {
-      logger.info(LogTag.Runtime, "[Sandbox] wrapWithSandbox: customConfig is null (full level fallback), returning not_ready");
-      return { ok: false, reason: "not_ready", detail: "customConfig is null" };
-    }
-    logger.info(LogTag.Runtime, "[Sandbox] wrapWithSandbox: calling wrapWithSandboxArgv...");
-    const wrapped = await runtime.SandboxManager.wrapWithSandboxArgv(command, binShell, restrictions, undefined, directory, undefined);
-    if (!wrapped || !Array.isArray(wrapped.argv) || wrapped.argv.length === 0) {
-      logger.warn(LogTag.Runtime, `[Sandbox] wrapWithSandbox: wrap returned empty argv for: ${command} (wrapped=${JSON.stringify(wrapped)})`);
-      return { ok: false, reason: "wrap_failed", detail: "empty argv" };
-    }
-    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: success, argv.length=${wrapped.argv.length} argv[0]=${wrapped.argv[0]}`);
-    return { ok: true, argv: wrapped.argv, env: wrapped.env };
-  } catch (failure) {
-    const detail = failure instanceof Error ? failure.message : String(failure);
-    logger.error(LogTag.Runtime, `[Sandbox] wrapWithSandbox: wrap failed: ${detail}`);
-    return { ok: false, reason: "wrap_failed", detail };
+    if (key === failedSession && failures >= 3) return { ok: false, reason };
+    if (key !== failedSession) failures = 0;
+    // Do not install, rotate credentials or prompt for elevation from a command.
+    const status = await sdk.checkWindowsSandboxStatusAsync({ srtWin });
+    if (!status.user.provisioned || !status.user.credPresent || !["installed", "cannot-read"].includes(status.wfp.state)) return { ok: false, reason };
+    const { filesystem, directory, identity } = sandboxPolicy(level, trustedWorkspaceRoot, cwd);
+    const recheck = () => {
+      if (released || unsafeReset || sandboxPolicy(level, trustedWorkspaceRoot, cwd).identity !== identity) {
+        throw Error("SRT_BINDING_CHANGED");
+      }
+    };
+    initializing = true;
+    await sdk.SandboxManager.initialize({
+      network: { allowedDomains: [], deniedDomains: [] }, filesystem, windows: { srtWin: { path: srtWin.exe } },
+    });
+    failedSession = undefined;
+    failures = 0;
+    reason = "wrap_failed";
+    const { denyRead, denyWrite } = filesystem;
+    const wrapped = await sdk.SandboxManager.wrapWithSandboxArgv(command, binShell,
+      { filesystem: { denyRead, denyWrite } }, undefined, directory, undefined);
+    const prefix = [srtWin.exe, ...srtWin.prependArgs, "exec"];
+    if (!Array.isArray(wrapped?.argv) || wrapped.argv.length <= prefix.length ||
+        !prefix.every((arg, i) => wrapped.argv[i] === arg) ||
+        !wrapped.argv.every(arg => typeof arg === "string" && !arg.includes("\0")) ||
+        !wrapped.env || typeof wrapped.env !== "object") return { ok: false, reason };
+    recheck();
+    handedOff = true;
+    return { ok: true, argv: wrapped.argv, env: wrapped.env, release, recheck, quarantine: () => { unsafeReset = true; } };
+  } catch {
+    if (reason === "not_ready") { failedSession = key; failures++; }
+    return { ok: false, reason };
+  } finally {
+    if (!handedOff) await release();
   }
-}
-export async function resetSandbox(): Promise<void> {
-  if (!runtime || !ready) return;
-  try { await runtime.SandboxManager.reset(); } catch { /* 关闭时保留原有容错。 */ }
 }

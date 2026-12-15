@@ -215,6 +215,42 @@ describe("shell job lifecycle", () => {
 });
 
 describe("Windows shell-job handoff", () => {
+  it.runIf(process.platform === "win32")("a delayed READY must pass the final SRT authorization before START", async () => {
+    const recheck = vi.fn(() => { throw Error("revoked"); });
+    const job = manager.startShellJob({ command: "echo protected", shell: "cmd", logDir: dir,
+      spec: { command: "srt-win.exe", args: ["exec"], env: {}, cwd: dir, windowsVerbatimArguments: false,
+        ranViaSandbox: true, beforeSandboxStart: recheck } });
+    completions.push(job.completion);
+    const child = children.at(-1)!;
+    expect(recheck).not.toHaveBeenCalled();
+    child.rawStderr.write(Buffer.from("\x1eFIREFLY_WINDOWS_JOB_READY_V1\n"));
+    expect(recheck).toHaveBeenCalledOnce();
+    expect(child.stdin.write).toHaveBeenCalledTimes(1);
+    expect(child.stdin.end).toHaveBeenCalledOnce();
+    expect(await manager.waitForShellJob(job.jobId, 0)).toMatchObject({ processSettled: false });
+    child.emit("close", 1); await job.completion;
+    expect(await manager.waitForShellJob(job.jobId, 0)).toMatchObject({ status: "failed", processSettled: true });
+  });
+  it.runIf(process.platform === "win32")("post-START supervisor errors never report a clean or unapplied job", async () => {
+    const quarantine = vi.fn();
+    const job = start({ spec: { command: "srt-win.exe", args: ["exec"], env: {}, cwd: dir, windowsVerbatimArguments: false,
+      ranViaSandbox: true, onSandboxUnverified: quarantine } });
+    fs.writeFileSync(job.logFile + ".startup-error", "synthetic");
+    job.child.emit("close", 1); await job.completion;
+    expect(await manager.waitForShellJob(job.jobId, 0)).toMatchObject({ status: "failed", reason: "E_SHELL_CLEANUP_UNVERIFIED", processSettled: true });
+    expect(quarantine).toHaveBeenCalledOnce();
+  });
+
+  it.runIf(process.platform === "win32")("SRT uses the owned Job and abort waits for close and log flush", async () => {
+    const controller = new AbortController();
+    const job = start({ signal: controller.signal, spec: { command: "srt-win.exe", args: ["exec"], env: {}, cwd: dir, windowsVerbatimArguments: false, ranViaSandbox: true } });
+    expect(mocks.spawn.mock.calls[0][1]).toContain("-EncodedCommand");
+    controller.abort();
+    expect(job.child.stdin.end).toHaveBeenCalledTimes(1);
+    expect(await manager.waitForShellJob(job.jobId, 0)).toMatchObject({ status: "stopped", processSettled: false });
+    job.child.emit("close", 1); await job.completion;
+    expect(await manager.waitForShellJob(job.jobId, 0)).toMatchObject({ status: "stopped", processSettled: true });
+  });
   it("recognizes a split initial READY, but forwards identical target bytes after commitment", async () => {
     const { spawnWindowsShellJob } = await import("./windows-shell-job");
     const child = spawnWindowsShellJob({ command: "fixture.exe", args: [], cwd: dir, env: {},

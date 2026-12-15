@@ -221,7 +221,7 @@ public static class FireflyShellJob {
 `;
 
 /** Consume only the supervisor's initial private frame, before any target can emit bytes. */
-function hideReadyFrame(child: ChildProcess): void {
+function hideReadyFrame(child: ChildProcess, beforeSandboxStart?: () => void): void {
   const stderr = child.stderr!;
   const control = child.stdin!;
   let matched = 0;
@@ -241,6 +241,10 @@ function hideReadyFrame(child: ChildProcess): void {
       // This synchronous check/write pair is the Main-side launch commit.
       // Writable.end() marks writableEnded immediately, even with writes queued.
       if (!control.writableEnded && !control.destroyed) {
+        // The child cannot launch before START. Repeat the host-owned checks at this boundary.
+        try { beforeSandboxStart?.(); }
+        catch { control.end(); return done(); }
+        if (control.writableEnded || control.destroyed) return done();
         committedWindowsShellJobs.add(child);
         control.write(START + "\n");
       }
@@ -285,7 +289,7 @@ export function spawnWindowsShellJob(spec: ShellSpawnSpec, errorFile: string): C
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(supervisor, "utf16le").toString("base64")],
     { cwd: spec.cwd || undefined, env: buildMinimalHelperEnv(jobEnv, "win32"), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
   child.stdin!.on("error", () => { /* supervisor may fail/exit before reading */ });
-  hideReadyFrame(child);
+  hideReadyFrame(child, spec.ranViaSandbox ? spec.beforeSandboxStart : undefined);
   child.stdin!.write(frame + "\n");
   return child;
 }

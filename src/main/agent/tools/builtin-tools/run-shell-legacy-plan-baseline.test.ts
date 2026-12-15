@@ -4,8 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import type { AgentFileAccessLevel } from "../../../platform/permission/permission-policy";
 
-// 回归基线：冻结旧版 resolveExecutionPlan 的“档位 × 沙箱结果 → 执行通道”映射。
-// 后续的严格沙箱通道不得悄悄改变这张表；per-action 在沙箱 disabled 时直接执行是旧版既有行为。
+// Restricted foreground and background calls must never downgrade to a naked shell.
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), wrap: vi.fn(), background: vi.fn() }));
 vi.mock("../../../platform/permission/permission", () => ({ getCurrentLevel: () => "full" }));
 vi.mock("child_process", async (original) => {
@@ -23,7 +22,7 @@ const rows: Row[] = [
   { level: "read-only", outcome: "ok", lane: "sandboxed" },
   { level: "per-action", outcome: "ok", lane: "sandboxed" },
   { level: "read-only", outcome: "disabled", lane: "rejected", stderr: "沙箱未启用" },
-  { level: "per-action", outcome: "disabled", lane: "direct" },
+  { level: "per-action", outcome: "disabled", lane: "rejected", stderr: "沙箱未启用" },
   { level: "read-only", outcome: "not_ready", lane: "rejected", stderr: "沙箱不可用" },
   { level: "per-action", outcome: "not_ready", lane: "rejected", stderr: "沙箱不可用" },
   { level: "read-only", outcome: "wrap_failed", lane: "rejected", stderr: "沙箱包装失败" },
@@ -47,15 +46,21 @@ describe.runIf(process.platform === "win32")("legacy run_shell execution plan ba
     else if (outcome === "throws") mocks.wrap.mockRejectedValue(new Error("injected"));
     else mocks.wrap.mockResolvedValue({ ok: false, reason: outcome });
   }
-  async function run(level: AgentFileAccessLevel) {
+  async function run(level: AgentFileAccessLevel, background = false) {
     // per-action 的 shell 需要绑定到当前调用参数的审批授权。
-    const args = { command: "echo BASELINE", shell: "cmd" };
+    const args = { command: "echo BASELINE", shell: "cmd", run_in_background: background };
     return JSON.parse(await runShellTool.execute(args, {
       userQuery: "baseline", conversationId: "legacy-baseline", resolvedWorkspaceRoot: root, fileAccessLevel: level,
       authorizedToolCall: { toolId: "run_shell", args, approvalRequired: true },
     } as never)) as { success: boolean; sandboxed: boolean; exitCode: number; stdout: string; stderr: string; errorCode?: string };
   }
 
+  it.each(rows.filter(row => row.lane === "rejected"))("background refuses $level / $outcome", async ({ level, outcome }) => {
+    arrange(outcome);
+    expect(await run(level, true)).toMatchObject({ success: false, errorCode: "E_SHELL_REJECTED", exitCode: -1, sandboxed: false });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.background).not.toHaveBeenCalled();
+  });
   it.each(rows)("$level with sandbox outcome $outcome uses the $lane lane", async ({ level, outcome, lane, stderr }) => {
     arrange(outcome);
     const result = await run(level);
@@ -72,7 +77,8 @@ describe.runIf(process.platform === "win32")("legacy run_shell execution plan ba
     expect(mocks.spawn).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ success: true, exitCode: 0, sandboxed: lane === "sandboxed" });
     expect(result.stdout).toContain("BASELINE");
-    expect(mocks.spawn.mock.calls[0][0]).toBe(cmd);
+    expect(mocks.spawn.mock.calls[0][0]).toMatch(/powershell\.exe$/i);
+    expect(mocks.spawn.mock.calls[0][1]).toContain("-EncodedCommand");
   });
 
   it("full never asks the sandbox and runs directly", async () => {

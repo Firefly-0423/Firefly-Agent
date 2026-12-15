@@ -5,9 +5,11 @@ import * as os from "node:os";
 import type { AgentFileAccessLevel } from "../../platform/permission/permission-policy";
 
 const host = vi.hoisted(() => ({
-  level: "read-only" as AgentFileAccessLevel, executable: "",
+  home: "", data: "", level: "read-only" as AgentFileAccessLevel, executable: "",
   locate: vi.fn(), status: vi.fn(), install: vi.fn(), initialize: vi.fn(), reset: vi.fn(), wrap: vi.fn(),
 }));
+vi.mock("node:os", async original => ({ ...await original<typeof import("node:os")>(), homedir: () => host.home }));
+vi.mock("../../base/storage/storage-context", () => ({ getStorageContext: () => ({ dataRoot: host.data, configRoot: host.data, sessionRoot: host.data }) }));
 vi.mock("../../base/logging/logger", () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() }, LogTag: { Runtime: "runtime" } }));
 vi.mock("../../platform/permission/permission", () => ({ getCurrentLevel: () => host.level }));
 vi.mock("@anthropic-ai/sandbox-runtime", () => ({
@@ -20,15 +22,16 @@ let sandbox: typeof import("./sandbox-exec");
 let savedPlatform: PropertyDescriptor | undefined, savedSetting: string | undefined;
 const roots: string[] = [];
 const workspace = () => { const root = fs.mkdtempSync(path.join(os.tmpdir(), "agenda-sandbox-")); roots.push(root); return root; };
-const healthy = { user: { provisioned: true, sid: "S-1-5-21-84" }, wfp: { state: "active" } };
-const wrapped = { argv: ["calendar-srt.exe", "--srt-win", "--", "cmd.exe", "/c", "echo calendar"], env: { FIREFLY_SANDBOX: "1" } };
+const healthy = { user: { provisioned: true, credPresent: true, sid: "S-1-5-21-84" }, wfp: { state: "installed" } };
+const wrapped = { argv: ["calendar-srt.exe", "--srt-win", "exec", "--", "cmd.exe", "/c", "echo calendar"], env: { FIREFLY_SANDBOX: "1" } };
 beforeEach(async () => {
   savedPlatform = Object.getOwnPropertyDescriptor(process, "platform"); savedSetting = process.env.FIREFLY_SRT;
   Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
   delete process.env.FIREFLY_SRT;
   vi.resetModules(); vi.resetAllMocks();
-  host.level = "read-only";
+  host.home = workspace(); host.data = workspace(); host.level = "read-only";
   host.executable = ["D:", "calendar-app", "app.asar", "vendor", "srt-win.exe"].join(path.sep);
+  wrapped.argv[0] = host.executable.replace("app.asar", "app.asar.unpacked");
   host.locate.mockImplementation(({ path: executable }: { path: string }) => ({ exe: executable, prependArgs: ["--srt-win"] }));
   host.status.mockResolvedValue(healthy); host.install.mockResolvedValue(healthy);
   host.initialize.mockResolvedValue(undefined); host.reset.mockResolvedValue(undefined); host.wrap.mockResolvedValue(wrapped);
@@ -38,6 +41,30 @@ afterEach(() => {
   if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
   if (savedSetting === undefined) delete process.env.FIREFLY_SRT; else process.env.FIREFLY_SRT = savedSetting;
   roots.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
+});
+
+it.each(["read-only", "per-action"] as const)("locks %s to a trusted root and repeats deny-only rules per execution", async level => {
+  const root = workspace(), sensitive = path.join(host.home, ".ssh");
+  fs.mkdirSync(sensitive);
+  await sandbox.initSandbox();
+  const result = await sandbox.wrapWithSandbox("echo ok", root, undefined, level, root);
+  expect(result.ok).toBe(true);
+  const { filesystem } = host.initialize.mock.calls[0][0];
+  expect(filesystem.allowWrite).toEqual(level === "read-only" ? [] : [root]);
+  expect(filesystem.denyRead).toEqual(expect.arrayContaining([sensitive, host.data]));
+  expect(filesystem.denyWrite).toEqual(expect.arrayContaining([sensitive, host.data]));
+  expect(filesystem.disabled).toBeUndefined();
+  expect(host.wrap.mock.calls[0][2]).toEqual({ filesystem: { denyRead: filesystem.denyRead, denyWrite: filesystem.denyWrite } });
+  expect(fs.existsSync(path.join(host.home, ".aws"))).toBe(false);
+});
+
+it("refuses a sensitive workspace, a workspace containing a protected root, and an absent binding", async () => {
+  const sensitive = path.join(host.home, ".aws"); fs.mkdirSync(sensitive);
+  await sandbox.initSandbox();
+  for (const root of [undefined, sensitive, host.home]) {
+    expect((await sandbox.wrapWithSandbox("echo denied", root ?? workspace(), undefined, "per-action", root)).ok).toBe(false);
+  }
+  expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
 });
 
 describe("Windows sandbox session grants", () => {
@@ -55,20 +82,122 @@ describe("Windows sandbox session grants", () => {
     expect(host.wrap.mock.calls[0][4]).toBe(cwd);
   });
 
-  it.each([
-    ["read-only", { allowWrite: [], denyRead: [], denyWrite: [] }],
-    ["per-action", { allowWrite: ["E:\\calendar-workspace"], denyRead: [], denyWrite: [] }],
-    ["full", { allowWrite: [], denyRead: [], denyWrite: [], disabled: true }],
-  ] as const)("resolves %s access without unrelated home or app grants", (level, expected) => {
-    expect(sandbox.resolveSandboxSessionFilesystem(level, "E:\\calendar-workspace")).toEqual(expected);
+
+  it("keeps the trusted permission snapshot when live settings become full", async () => {
+    const root = workspace(); await sandbox.initSandbox(); host.level = "full";
+    const result = await sandbox.wrapWithSandbox("echo calendar", root, undefined, "read-only", root);
+    expect(result).toMatchObject({ ok: true, ...wrapped });
+    expect(host.initialize.mock.calls[0][0].filesystem).toEqual({
+      allowRead: [root], allowWrite: [], denyRead: [host.data], denyWrite: [host.data, root],
+    });
+    expect(host.wrap).toHaveBeenCalledWith("echo calendar", undefined,
+      { filesystem: { denyRead: [host.data], denyWrite: [host.data, root] } }, undefined, root, undefined);
   });
 
-  it("keeps the trusted permission snapshot even when live settings have become full", async () => {
-    const root = workspace(); await sandbox.initSandbox(); host.level = "full";
-    expect(await sandbox.wrapWithSandbox("echo calendar", root, undefined, "read-only")).toMatchObject({ ok: true });
-    expect(host.initialize).toHaveBeenCalledWith(expect.objectContaining({ filesystem: { allowWrite: [], denyRead: [], denyWrite: [] } }));
-    expect(host.wrap).toHaveBeenCalledWith("echo calendar", undefined, { filesystem: { denyRead: [], denyWrite: [] } }, undefined, root, undefined);
+  it("never handles full access, and forwards the selected interpreter for restricted access", async () => {
+    const root = workspace(); await sandbox.initSandbox();
+    expect(await sandbox.wrapWithSandbox("echo calendar", root, undefined, "full", root))
+      .toEqual({ ok: false, reason: "disabled", detail: "full level" });
+    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
+    const bash = "D:\\Calendar Tools\\Git\\bin\\bash.exe";
+    expect((await sandbox.wrapWithSandbox("ls -l", root, bash, "read-only", root)).ok).toBe(true);
+    expect(host.wrap).toHaveBeenCalledWith("ls -l", bash, expect.anything(), undefined, root, undefined);
   });
+});
+
+describe("Process-wide SRT ownership", () => {
+  function launch(root: string, level: "read-only" | "per-action" = "read-only") {
+    return sandbox.wrapWithSandbox("echo ok", root, undefined, level, root);
+  }
+  it("keeps the ACL owner through initialization, running and asynchronous reset", async () => {
+    const first = workspace(), second = workspace();
+    await sandbox.initSandbox();
+    const pending = launch(first);
+    expect(await launch(second)).toEqual({ ok: false, reason: "not_ready" });
+    const owner = await pending;
+    if (!owner.ok) throw Error("session missing");
+    expect(await launch(first)).toEqual({ ok: false, reason: "not_ready" });
+    expect(await launch(second, "per-action")).toEqual({ ok: false, reason: "not_ready" });
+    expect(host.reset).not.toHaveBeenCalled();
+    const resetting = Promise.withResolvers<void>();
+    host.reset.mockReturnValueOnce(resetting.promise);
+    const releasing = owner.release();
+    expect(await launch(second)).toEqual({ ok: false, reason: "not_ready" });
+    resetting.resolve(); await releasing; await owner.release();
+    expect(host.reset).toHaveBeenCalledTimes(1);
+    const next = await launch(second, "per-action");
+    expect(next.ok).toBe(true);
+    expect(host.initialize.mock.calls[1][0].filesystem).toEqual({
+      allowRead: [], allowWrite: [second], denyRead: [host.data], denyWrite: [host.data],
+    });
+    await owner.release();
+    expect(await launch(first)).toEqual({ ok: false, reason: "not_ready" });
+    if (next.ok) await next.release();
+    expect(host.reset).toHaveBeenCalledTimes(2);
+  });
+  it("recalculates newly existing protected roots even for the same workspace", async () => {
+    const root = workspace(); await sandbox.initSandbox();
+    const first = await launch(root);
+    if (!first.ok) throw Error("session missing");
+    await first.release();
+    const extra = path.join(host.home, ".aws"); fs.mkdirSync(extra);
+    await launch(root);
+    expect(host.initialize.mock.calls[1][0].filesystem.denyRead).toContain(extra);
+  });
+  it("quarantines the manager after an unverified reset", async () => {
+    const root = workspace(); await sandbox.initSandbox();
+    const result = await launch(root);
+    if (!result.ok) throw Error("session missing");
+    host.reset.mockRejectedValueOnce(Error("reset failed"));
+    await result.release();
+    expect(sandbox.isSandboxReady()).toBe(false);
+    expect(await launch(workspace())).toEqual({ ok: false, reason: "not_ready" });
+    expect(host.initialize).toHaveBeenCalledTimes(1);
+  });
+  it.each([[], ["cmd.exe", "/c", "echo denied"], ["srt-win.exe", "not-exec"]])(
+    "rejects an absent or untrusted wrapper before launch (%s)", async (...argv) => {
+      await sandbox.initSandbox();
+      host.wrap.mockResolvedValueOnce({ argv, env: {} });
+      expect(await launch(workspace())).toEqual({ ok: false, reason: "wrap_failed" });
+      expect(host.reset).toHaveBeenCalledOnce();
+    },
+  );
+  it("refuses a missing/invalid or outside cwd without creating directories", async () => {
+    const root = workspace(); await sandbox.initSandbox();
+    for (const cwd of [workspace(), path.join(root, "absent"), path.join(root, "[literal]")]) {
+      expect((await sandbox.wrapWithSandbox("echo refused", cwd, undefined, "per-action", root)).ok).toBe(false);
+    }
+    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+  it("refuses before init and releases after initialization and wrap failures without disclosing details", async () => {
+    const root = workspace();
+    expect(await launch(root)).toEqual({ ok: false, reason: "not_ready" });
+    await sandbox.initSandbox();
+    host.initialize.mockRejectedValueOnce(Error("fixture-only"));
+    expect(await launch(root)).toEqual({ ok: false, reason: "not_ready" });
+    expect(host.wrap).not.toHaveBeenCalled();
+    host.wrap.mockRejectedValueOnce(Error("fixture-only"));
+    expect(await launch(root)).toEqual({ ok: false, reason: "wrap_failed" });
+    expect(host.reset).toHaveBeenCalledTimes(2);
+    expect((await launch(root)).ok).toBe(true);
+  });
+  it("stops after three readiness failures and restores the budget for another workspace", async () => {
+    await sandbox.initSandbox(); host.status.mockRejectedValue(Error("WFP query failed")); const root = workspace();
+    for (let attempt = 0; attempt < 4; attempt++) expect(await launch(root)).toEqual({ ok: false, reason: "not_ready" });
+    expect(host.status).toHaveBeenCalledTimes(4);
+    host.status.mockResolvedValue(healthy);
+    expect((await launch(workspace())).ok).toBe(true);
+    expect(host.status).toHaveBeenCalledTimes(5); expect(host.initialize).toHaveBeenCalledTimes(1);
+  });
+  it.each([{ provisioned: false }, { provisioned: true, credPresent: false }, { provisioned: true }])(
+    "rejects a non-ready host without UAC/account repair: %j", async user => {
+      host.status.mockResolvedValue({ user, wfp: { state: "absent" } }); await sandbox.initSandbox();
+      expect(await launch(workspace())).toEqual({ ok: false, reason: "not_ready" });
+      expect(host.install).not.toHaveBeenCalled(); expect(host.initialize).not.toHaveBeenCalled();
+      expect(host.wrap).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("Sandbox startup and explicit disable", () => {
@@ -83,7 +212,7 @@ describe("Sandbox startup and explicit disable", () => {
     host.status.mockRejectedValue(Error("Calendar sandbox status unavailable"));
     await sandbox.initSandbox();
     expect(sandbox.isSandboxReady()).toEqual(true);
-    await expect(sandbox.wrapWithSandbox("echo calendar", workspace())).resolves.toMatchObject({ ok: false, reason: "not_ready" });
+    await expect(sandbox.wrapWithSandbox("echo calendar", host.data, undefined, "per-action", host.data)).resolves.toMatchObject({ ok: false, reason: "not_ready" });
   });
 
   it("does not install at startup, probes only once and unpacks the vendored executable path", async () => {
@@ -92,185 +221,5 @@ describe("Sandbox startup and explicit disable", () => {
     expect(host.install).not.toHaveBeenCalled(); expect(sandbox.isSandboxReady()).toEqual(true);
     expect(host.status).toHaveBeenCalledTimes(1);
     expect(host.locate).toHaveBeenCalledWith({ path: ["D:", "calendar-app", "app.asar.unpacked", "vendor", "srt-win.exe"].join(path.sep) });
-  });
-});
-
-describe("Command wrapping and session reuse", () => {
-  it.each(["read-only", "per-action"] as const)("initializes %s grants and passes only the per-call filesystem policy", async (level) => {
-    host.level = level; await sandbox.initSandbox(); const root = workspace();
-    const result = await sandbox.wrapWithSandbox("echo calendar", root);
-    expect(result).toEqual({ ok: true, ...wrapped });
-    expect(host.initialize).toHaveBeenCalledWith(expect.objectContaining({
-      filesystem: { allowWrite: level === "read-only" ? [] : [root], denyRead: [], denyWrite: [] },
-      windows: { srtWin: { path: expect.stringContaining("app.asar.unpacked") } },
-    }));
-    expect(host.wrap).toHaveBeenCalledWith("echo calendar", undefined, { filesystem: level === "per-action" ? { disabled: true } : { denyRead: [], denyWrite: [] } }, undefined, root, undefined);
-    expect(sandbox.isSandboxReady()).toEqual(true);
-  });
-
-  it("bypasses sandbox work entirely for full access and forwards an explicitly selected shell otherwise", async () => {
-    host.level = "full"; await sandbox.initSandbox();
-    expect(await sandbox.wrapWithSandbox("echo calendar", workspace())).toEqual({ ok: false, reason: "disabled", detail: "full level" });
-    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
-    host.level = "read-only";
-    const root = workspace(), bash = "D:\\Calendar Tools\\Git\\bin\\bash.exe";
-    expect((await sandbox.wrapWithSandbox("ls -l", root, bash)).ok).toEqual(true);
-    expect(host.wrap).toHaveBeenCalledWith("ls -l", bash, expect.anything(), undefined, root, undefined);
-  });
-
-  it("reuses the same workspace session and reinitializes on workspace or permission changes", async () => {
-    await sandbox.initSandbox(); const first = workspace(), second = workspace();
-    await sandbox.wrapWithSandbox("echo morning", first); await sandbox.wrapWithSandbox("echo evening", first);
-    expect(host.initialize).toHaveBeenCalledTimes(1); expect(host.status).toHaveBeenCalledTimes(2); expect(host.wrap).toHaveBeenCalledTimes(2);
-    await sandbox.wrapWithSandbox("echo next", second);
-    expect(host.reset).toHaveBeenCalledTimes(1); expect(host.initialize).toHaveBeenCalledTimes(2);
-    host.level = "per-action"; await sandbox.wrapWithSandbox("echo per-action", second);
-    expect(host.reset).toHaveBeenCalledTimes(2); expect(host.initialize).toHaveBeenCalledTimes(3);
-    expect(host.initialize).toHaveBeenLastCalledWith(expect.objectContaining({ filesystem: { allowWrite: [second], denyRead: [], denyWrite: [] } }));
-  });
-});
-
-describe("Fail-closed wrapping and retry budgets", () => {
-  it("refuses commands before initialization and reports wrapping errors or an empty argv", async () => {
-    const root = workspace();
-    expect(await sandbox.wrapWithSandbox("echo calendar", root)).toMatchObject({ ok: false, reason: "not_ready" });
-    expect(host.wrap).not.toHaveBeenCalled();
-    await sandbox.initSandbox();
-    host.wrap.mockRejectedValueOnce(Error("Calendar wrapping failed"));
-    expect(await sandbox.wrapWithSandbox("echo calendar", root)).toEqual({ ok: false, reason: "wrap_failed", detail: "Calendar wrapping failed" });
-    host.wrap.mockResolvedValueOnce({ argv: [], env: {} });
-    expect(await sandbox.wrapWithSandbox("echo calendar", root)).toEqual({ ok: false, reason: "wrap_failed", detail: "empty argv" });
-  });
-
-  it("stops after three readiness failures and restores the budget for another workspace", async () => {
-    await sandbox.initSandbox(); host.status.mockRejectedValue(Error("Calendar WFP query failed")); const root = workspace();
-    for (let attempt = 0; attempt < 3; attempt++) expect(await sandbox.wrapWithSandbox("echo retry-" + attempt, root)).toMatchObject({ ok: false, reason: "not_ready" });
-    expect(host.status).toHaveBeenCalledTimes(4);
-    expect(await sandbox.wrapWithSandbox("echo exhausted", root)).toMatchObject({ ok: false, reason: "not_ready" });
-    expect(host.status).toHaveBeenCalledTimes(4); expect(sandbox.isSandboxReady()).toEqual(true);
-    host.status.mockResolvedValue(healthy);
-    expect((await sandbox.wrapWithSandbox("echo recovered", workspace())).ok).toEqual(true);
-    expect(host.status).toHaveBeenCalledTimes(5); expect(host.initialize).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([1, 3])("allows installation after %s UAC cancellations without consuming the error budget", async (cancellations) => {
-    host.status.mockResolvedValue({ user: { provisioned: false }, wfp: { state: "absent" } }); await sandbox.initSandbox();
-    const root = workspace();
-    for (let attempt = 0; attempt < cancellations; attempt++) {
-      host.install.mockResolvedValueOnce({ cancelled: true });
-      expect(await sandbox.wrapWithSandbox("echo install", root)).toMatchObject({ ok: false, reason: "not_ready" });
-      expect(host.install).toHaveBeenCalledTimes(attempt + 1);
-    }
-    host.install.mockResolvedValueOnce(healthy);
-    expect((await sandbox.wrapWithSandbox("echo installed", root)).ok).toEqual(true);
-    expect(host.install).toHaveBeenCalledTimes(cancellations + 1); expect(host.initialize).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    { name: "a missing credential is repaired by reinstalling", credPresent: false, installs: 1 },
-    { name: "a present credential does not reinstall", credPresent: true, installs: 0 },
-  ])("$name before initializing", async ({ credPresent, installs }) => {
-    await sandbox.initSandbox();
-    host.status.mockResolvedValue({ user: { provisioned: true, credPresent, sid: "S-1-5-21-84" }, wfp: { state: "active" } });
-    expect((await sandbox.wrapWithSandbox("echo repaired", workspace())).ok).toEqual(true);
-    expect(host.install).toHaveBeenCalledTimes(installs); expect(host.initialize).toHaveBeenCalledTimes(1);
-  });
-
-  it("leaves a half-provisioned sandbox not ready when the repair prompt is cancelled", async () => {
-    await sandbox.initSandbox();
-    host.status.mockResolvedValue({ user: { provisioned: true, credPresent: false }, wfp: { state: "active" } });
-    host.install.mockResolvedValueOnce({ cancelled: true });
-    expect(await sandbox.wrapWithSandbox("echo repair", workspace())).toMatchObject({ ok: false, reason: "not_ready" });
-    expect(host.initialize).not.toHaveBeenCalled();
-  });
-
-  it("shares one repair between two workspaces that both see a missing credential", async () => {
-    await sandbox.initSandbox();
-    host.status.mockResolvedValue({ user: { provisioned: true, credPresent: false }, wfp: { state: "active" } });
-    let finish!: (value: unknown) => void;
-    host.install.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-    const first = sandbox.wrapWithSandbox("echo one", workspace());
-    const second = sandbox.wrapWithSandbox("echo two", workspace());
-    await vi.waitFor(() => expect(host.status).toHaveBeenCalledTimes(3));
-    expect(host.install).toHaveBeenCalledTimes(1);
-    finish(healthy);
-    expect((await Promise.all([first, second])).map((outcome) => outcome.ok)).toEqual([true, true]);
-    expect(host.install).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns not-ready to every waiter and initializes nothing when the shared repair is cancelled", async () => {
-    await sandbox.initSandbox();
-    host.status.mockResolvedValue({ user: { provisioned: false }, wfp: { state: "active" } });
-    let finish!: (value: unknown) => void;
-    host.install.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-    const first = sandbox.wrapWithSandbox("echo one", workspace());
-    const second = sandbox.wrapWithSandbox("echo two", workspace());
-    await vi.waitFor(() => expect(host.status).toHaveBeenCalledTimes(3));
-    finish({ cancelled: true });
-    expect(await Promise.all([first, second])).toEqual([
-      expect.objectContaining({ ok: false, reason: "not_ready" }),
-      expect.objectContaining({ ok: false, reason: "not_ready" }),
-    ]);
-    expect(host.install).toHaveBeenCalledTimes(1);
-    expect(host.initialize).not.toHaveBeenCalled();
-    expect(host.wrap).not.toHaveBeenCalled();
-  });
-});
-
-describe("Sandbox shutdown cleanup", () => {
-  it("does nothing before readiness and releases an initialized session", async () => {
-    await sandbox.resetSandbox(); expect(host.reset).not.toHaveBeenCalled();
-    await sandbox.initSandbox(); await sandbox.wrapWithSandbox("echo calendar", workspace());
-    await sandbox.resetSandbox(); expect(host.reset).toHaveBeenCalledTimes(1);
-  });
-  it("absorbs reset errors during shutdown and keeps subsequent wrapping usable", async () => {
-    const next = workspace();
-    await sandbox.initSandbox(); await sandbox.wrapWithSandbox("echo calendar", workspace());
-    host.reset.mockRejectedValueOnce(Error("Calendar sandbox cleanup failed"));
-    await expect(sandbox.resetSandbox()).resolves.toBeUndefined();
-    expect(sandbox.isSandboxReady()).toBe(true);
-    host.level = "per-action";
-    expect(await sandbox.wrapWithSandbox("echo reinit", next)).toEqual({ ok: true, ...wrapped });
-    expect(host.reset).toHaveBeenCalledTimes(2);
-    expect(host.initialize).toHaveBeenCalledTimes(2);
-    expect(host.initialize).toHaveBeenLastCalledWith(expect.objectContaining({
-      filesystem: expect.objectContaining({ allowWrite: [next] }),
-    }));
-  });
-});
-
-// 回归基线：冻结旧版（SRT）按权限档位的文件系统映射，后续严格沙箱的改动不能悄悄改变它。
-describe("Legacy permission-level contract baseline", () => {
-  it.each([
-    {
-      level: "read-only" as const,
-      session: (_root: string) => ({ allowWrite: [] as string[], denyRead: [], denyWrite: [] }),
-      perExec: { filesystem: { denyRead: [], denyWrite: [] } },
-    },
-    {
-      level: "per-action" as const,
-      session: (root: string) => ({ allowWrite: [root], denyRead: [], denyWrite: [] }),
-      perExec: { filesystem: { disabled: true } },
-    },
-  ])("$level maps to its session grants and per-call policy", async ({ level, session, perExec }) => {
-    const root = workspace(); await sandbox.initSandbox();
-    expect(await sandbox.wrapWithSandbox("echo baseline", root, undefined, level, root)).toEqual({ ok: true, ...wrapped });
-    expect(host.initialize.mock.calls.map((call) => call[0].filesystem)).toEqual([session(root)]);
-    expect(host.wrap.mock.calls).toEqual([["echo baseline", undefined, perExec, undefined, root, undefined]]);
-  });
-
-  it("full never touches the sandbox runtime and reports the direct lane", async () => {
-    await sandbox.initSandbox();
-    expect(sandbox.resolveSandboxSessionFilesystem("full", "E:\\root")).toEqual({ allowWrite: [], denyRead: [], denyWrite: [], disabled: true });
-    expect(await sandbox.wrapWithSandbox("echo baseline", workspace(), undefined, "full")).toEqual({ ok: false, reason: "disabled", detail: "full level" });
-    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
-  });
-
-  it.each(["0", "false"])("FIREFLY_SRT=%s keeps wrapping disabled for every restricted level", async (setting) => {
-    process.env.FIREFLY_SRT = setting; await sandbox.initSandbox();
-    for (const level of ["read-only", "per-action"] as const) {
-      expect(await sandbox.wrapWithSandbox("echo baseline", workspace(), undefined, level)).toMatchObject({ ok: false, reason: "disabled" });
-    }
-    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
   });
 });

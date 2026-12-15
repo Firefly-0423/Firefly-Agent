@@ -17,9 +17,11 @@ export type ShellJobStatus = "running" | "exited" | "timed_out" | "stopped" | "f
 export interface ShellSpawnSpec {
   command: string; args: string[]; env: NodeJS.ProcessEnv; cwd?: string;
   windowsVerbatimArguments: boolean; ranViaSandbox: boolean;
+  beforeSandboxStart?: () => void;
+  onSandboxUnverified?: () => void;
 }
 export interface ShellJobSnapshot {
-  // Direct Windows jobs expose the supervisor PID.
+  // Windows jobs expose the supervisor PID.
   jobId: string; pid: number | null; status: ShellJobStatus; processSettled: boolean;
   exitCode: number | null; reason: string | null; totalBytes: number;
   logFile: string; command: string; shell: string; startedAt: string; durationMs: number; tail: string;
@@ -29,7 +31,7 @@ interface ShellJob {
   exitCode: number | null; reason: string | null; totalBytes: number; logMaxBytes: number;
   logFile: string; logStream: fs.WriteStream; child?: ChildProcess; totalTimer?: NodeJS.Timeout;
   startedAtMs: number; startedAtIso: string; terminalWaiters: Set<() => void>;
-  // Completion includes process close, log flush and direct Windows descendant cleanup.
+  // Completion includes process close, log flush and Windows descendant cleanup.
   completion: Promise<void>; processSettled: boolean; executionScope?: Readonly<ExecutionScope>;
 }
 const jobs = new Map<string, ShellJob>();
@@ -123,7 +125,7 @@ function snapshotJob(record: ShellJob): ShellJobSnapshot {
 export function startShellJob(opts: {
   spec: ShellSpawnSpec; command: string; shell: string; totalMs?: number; logDir?: string;
   logMaxBytes?: number; executionScope?: Readonly<ExecutionScope>; signal?: AbortSignal;
-}): { jobId: string; logFile: string; completion: Promise<void> } {
+}): { jobId: string; logFile: string; completion: Promise<void>; rejected?: true } {
   const directory = opts.logDir ?? defaultJobsDir();
   fs.mkdirSync(directory, { recursive: true });
   ensureLifecycle(directory);
@@ -149,7 +151,8 @@ export function startShellJob(opts: {
     executionScope: opts.executionScope ? Object.freeze({ ...opts.executionScope }) : undefined,
   };
   jobs.set(id, record);
-  const managedWindowsJob = process.platform === "win32" && !opts.spec.ranViaSandbox;
+  // SRT is also a child tree. Never send a bare taskkill to its launcher.
+  const managedWindowsJob = process.platform === "win32";
   const startupErrorFile = `${file}.startup-error`;
   let processHandle: ChildProcess;
   try {
@@ -167,7 +170,7 @@ export function startShellJob(opts: {
     settleJob(record, "failed", { reason: "spawn_error: " + (failure instanceof Error ? failure.message : "cannot start shell") });
     closedProcess = true;
     checkCompletion();
-    return { jobId: id, logFile: file, completion: completed };
+    return { jobId: id, logFile: file, completion: completed, ...(opts.spec.ranViaSandbox ? { rejected: true as const } : {}) };
   }
   if (managedWindowsJob) windowsJobs.add(processHandle);
   record.child = processHandle;
@@ -178,9 +181,25 @@ export function startShellJob(opts: {
   }, duration);
   processHandle.stdout?.on("data", (data: Buffer) => appendJobOutput(record, data));
   processHandle.stderr?.on("data", (data: Buffer) => appendJobOutput(record, data));
-  processHandle.on("error", failure => { settleJob(record, "failed", { reason: `spawn_error: ${failure.message}` }); });
+  let supervisorError = false;
+  processHandle.on("error", failure => {
+    if (managedWindowsJob && opts.spec.ranViaSandbox) { supervisorError = true; return; }
+    settleJob(record, "failed", { reason: `spawn_error: ${failure.message}` });
+  });
   processHandle.on("close", code => {
-    if (managedWindowsJob) {
+    if (managedWindowsJob && opts.spec.ranViaSandbox) {
+      try { fs.unlinkSync(startupErrorFile); supervisorError = true; }
+      catch (failure) { if ((failure as NodeJS.ErrnoException).code !== "ENOENT") supervisorError = true; }
+      if (!hasWindowsShellLaunchCommit(processHandle)) {
+        settleJob(record, "failed", { reason: "sandbox_launch_not_committed" });
+      } else if (supervisorError || code === null) {
+        // Includes errors *after* CreateProcess. Never label these as unapplied.
+        opts.spec.onSandboxUnverified?.();
+        const reason = "E_SHELL_CLEANUP_UNVERIFIED";
+        if (record.status === "running") settleJob(record, "failed", { reason });
+        else { record.status = "failed"; record.reason = reason; }
+      }
+    } else if (managedWindowsJob) {
       try {
         settleJob(record, "failed", { reason: `spawn_error: ${fs.readFileSync(startupErrorFile, "utf8")}` });
       } catch (failure) {
@@ -197,7 +216,7 @@ export function startShellJob(opts: {
     closedProcess = true;
     checkCompletion();
   });
-  if (opts.executionScope && opts.signal) {
+  if ((opts.executionScope || opts.spec.ranViaSandbox) && opts.signal) {
     const cancellation = opts.signal;
     const cancel = () => { stopShellJob(id); };
     if (cancellation.aborted) cancel();

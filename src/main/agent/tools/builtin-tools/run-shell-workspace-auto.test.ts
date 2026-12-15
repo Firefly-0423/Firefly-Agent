@@ -4,8 +4,8 @@ import { RunExecutionCoordinator } from "../../../tooling/execution/execution-co
 import { CommandSandboxClient, CommandSandboxQueueError, type ClientReceipts, type HelperChannel } from "../../../platform/command-sandbox/client";
 import { deriveCommandSandboxPolicy } from "../../../platform/command-sandbox/policy";
 import type { WindowsCommandSandbox, WindowsRunInput } from "../../../platform/command-sandbox/mxc-host";
-import { setWorkspaceAutoShellSandbox } from "../../sandbox/workspace-auto-shell";
-import { enterPlanDiscussing, resetPlanSessionsForTest } from "../plan-mode";
+import { runWorkspaceAutoShell, setWorkspaceAutoShellSandbox } from "../../sandbox/workspace-auto-shell";
+import { isPlanReadOnly, enterPlanDiscussing, resetPlanSessionsForTest } from "../plan-mode";
 import { runShellTool } from "./run-shell-tool";
 
 const mocks = vi.hoisted(() => ({ level: "full", spawn: vi.fn(() => { throw new Error("legacy spawn forbidden"); }),
@@ -25,12 +25,35 @@ function context(): ToolContext {
       rootPath: root, rootIdentity: identity, policyVersion: "workspace-auto-v1", allowedToolIds: new Set(["run_shell"]),
       allowReplay: false, isGrantActive: () => true } };
 }
+// The dormant adapter remains testable in isolation, never via the product dispatcher.
+async function dormantAdapter(args: Record<string, unknown>, ctx: ToolContext) {
+  return runWorkspaceAutoShell({
+    command: String(args.command), cwd: args.cwd, shell: args.shell,
+    background: args.run_in_background, timeoutMs: Number(args.timeout_ms ?? 1800000), context: ctx,
+    recheck: () => {
+      if (ctx.signal?.aborted) return "E_ABORTED";
+      if (!ctx.strictWorkspacePolicy!.allowedToolIds.has("run_shell")) return "E_WORKSPACE_TOOL_NOT_ALLOWED";
+      if (!ctx.strictWorkspacePolicy!.isGrantActive()) return "E_WORKSPACE_GRANT_REVOKED";
+      if (isPlanReadOnly(ctx.conversationId!)) return "E_PLAN_READ_ONLY";
+      if (ctx.fileAccessLevel === "read-only" || mocks.level === "read-only") return "E_FILESYSTEM_READ_ONLY";
+      return undefined;
+    },
+  });
+}
+
+it.each([false, true])("production strict shell refuses even with an injected backend and approval: background=%s", async background => {
+  const p = platform();
+  await expect(runShellTool.execute({ command: "echo denied", run_in_background: background }, context()))
+    .rejects.toMatchObject({ code: "E_WORKSPACE_TOOL_NOT_ALLOWED", category: "permission_denied", effectState: "not_applied", retryable: false });
+  for (const fn of [p.run, p.spawn, mocks.resolve, mocks.wrap, mocks.spawn, mocks.background]) expect(fn).not.toHaveBeenCalled();
+});
+
 function leaf(ctx = context()) {
   const coordinator = new RunExecutionCoordinator(root);
   const scope = { workspaceId: root, parentRunId: "run", childRunId: "run", groupId: "group", agentId: "main", toolCallId: "shell" };
   return { ctx, coordinator, scope,
     run: (args: Record<string, unknown> = { command: "echo hello" }) => coordinator.runLeaf(scope, "exclusive", ctx.signal,
-      async permit => runShellTool.execute(args, { ...ctx, execution: { coordinator, scope, permit } })) };
+      async permit => dormantAdapter(args, { ...ctx, execution: { coordinator, scope, permit } })) };
 }
 class Helper implements HelperChannel {
   sent: Record<string, unknown>[] = [];
@@ -139,7 +162,7 @@ it.each([
   if (name === "abort") ctx.signal = AbortSignal.abort();
   if (name === "capability unavailable") setWorkspaceAutoShellSandbox(undefined);
   const input = { command: "echo hello", ...args };
-  const pending = name === "missing permit" || name === "abort" ? runShellTool.execute(input, ctx) : leaf(ctx).run(input);
+  const pending = name === "missing permit" || name === "abort" ? dormantAdapter(input, ctx) : leaf(ctx).run(input);
   await expect(pending).rejects.toMatchObject({ code, effectState: "not_applied", retryable: false });
   expect(p.run).not.toHaveBeenCalled(); expect(p.spawn).not.toHaveBeenCalled();
 });
