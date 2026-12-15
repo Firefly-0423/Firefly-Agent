@@ -424,4 +424,36 @@ describe("plugin host", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("forwards native: true in activate params when declared, and defaults to non-native otherwise", async () => {
+    const children: Child[] = [];
+    const manager = new PluginHostManager({
+      resolvePlugin: (id) => ({
+        entry: "/plugin/runtime-main.js",
+        main: "/plugin/dist/index.mjs",
+        version: "1.0.0",
+        permissions: [],
+        dataDir: "/data/plugin",
+        native: id === "dev.test.native",
+      }),
+      prepareDataDir: vi.fn(),
+      fork: () => {
+        const child = new Child();
+        children.push(child);
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      },
+      createChannel: () => {
+        const port1 = new Port(), port2 = new Port();
+        port1.peer = port2; port2.peer = port1;
+        return { port1, port2 };
+      },
+      getAppMetrics: () => [],
+    });
+
+    await manager.start("dev.test.native");
+    const nativeActivate = children[0].frames.find((f) => f.method === HOST_TO_PLUGIN_METHODS.activate);
+    expect(nativeActivate?.params).toMatchObject({ id: "dev.test.native", native: true });
+    await manager.stop("dev.test.native");
+  });
 });

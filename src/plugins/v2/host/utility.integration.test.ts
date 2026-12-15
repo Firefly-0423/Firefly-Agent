@@ -199,3 +199,69 @@ app.whenReady().then(async () => {
   },
   25_000,
 );
+
+it.skipIf(!electron || !existsSync(electron))(
+  "Electron 43 utilityProcess.fork accepts --permission in execArgv without breaking startup, but does not enforce process.permission",
+  () => {
+    const directory = mkdtempSync(join(tmpdir(), "firefly-plugin-perm-"));
+    try {
+      const secretFile = join(directory, "secret.txt");
+      const child = join(directory, "child.cjs");
+      const runner = join(directory, "runner.cjs");
+      writeFileSync(secretFile, "probe-ok", "utf8");
+      writeFileSync(
+        child,
+        `const fs = require("node:fs");
+process.parentPort.on("message", () => {
+  let readOk = false;
+  try {
+    readOk = fs.readFileSync(${JSON.stringify(secretFile)}, "utf8") === "probe-ok";
+  } catch {
+    readOk = false;
+  }
+  process.parentPort.postMessage({
+    execArgv: process.execArgv,
+    hasProcessPermission: Boolean(process.permission),
+    readOk,
+  });
+});`,
+        "utf8",
+      );
+      const source = `
+const assert = require("node:assert/strict");
+const { app, utilityProcess } = require("electron");
+app.setPath("userData", ${JSON.stringify(directory)});
+app.whenReady().then(() => {
+  const childProc = utilityProcess.fork(${JSON.stringify(child)}, [], { execArgv: ["--permission"], stdio: "ignore" });
+  childProc.on("spawn", () => childProc.postMessage("probe"));
+  childProc.on("message", (msg) => {
+    assert.deepEqual(msg.execArgv, ["--permission"]);
+    assert.equal(msg.hasProcessPermission, false);
+    assert.equal(msg.readOk, true);
+    console.log("PERMISSION_PROBE_OK");
+    app.exit(0);
+  });
+  childProc.on("exit", (code) => {
+    if (code !== 0) app.exit(code || 1);
+  });
+});
+`;
+      buildSync({
+        stdin: { contents: source, resolveDir: process.cwd() },
+        outfile: runner,
+        platform: "node",
+        bundle: true,
+        external: ["electron"],
+        format: "cjs",
+      });
+      const env = { ...process.env };
+      delete (env as NodeJS.ProcessEnv).ELECTRON_RUN_AS_NODE;
+      const result = spawnSync(electron!, [runner], { env, timeout: 20_000, encoding: "utf8", windowsHide: true });
+      expect({ status: result.status, error: result.error?.message, stderr: result.stderr }).toMatchObject({ status: 0, error: undefined });
+      expect(result.stdout).toContain("PERMISSION_PROBE_OK");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  25_000,
+);

@@ -15,6 +15,7 @@ import {
   type PluginContextRuntime,
   type RuntimePluginContext,
 } from "./context";
+import { installRuntimeGuardrail, type RuntimeGuardrailHandle } from "./guardrail";
 
 export interface RuntimePluginModule {
   activate(ctx: RuntimePluginContext): void | Promise<void>;
@@ -103,6 +104,7 @@ export const defaultPluginLoader: PluginLoader = {
 export interface AttachPluginRuntimeOptions {
   loader?: PluginLoader;
   fallbackMain?: string;
+  guardrail?: RuntimeGuardrailHandle;
 }
 
 export interface AttachedPluginRuntime {
@@ -124,6 +126,7 @@ export function attachPluginRuntime(
   let stopController: AbortController | undefined;
   let plugin: RuntimePluginModule | undefined;
   let ctxRuntime: PluginContextRuntime | undefined;
+  let activeGuardrail: RuntimeGuardrailHandle | undefined;
   let activated = false;
 
   const reset = () => {
@@ -131,6 +134,8 @@ export function attachPluginRuntime(
     ctxRuntime = undefined;
     plugin = undefined;
     stopController = undefined;
+    activeGuardrail?.dispose();
+    activeGuardrail = undefined;
     activated = false;
   };
 
@@ -156,14 +161,26 @@ export function attachPluginRuntime(
     if (params.version !== undefined && typeof params.version !== "string") {
       throw new PluginError("ERR_INVALID_ARGUMENT", "activate version must be a string");
     }
+    if (params.native !== undefined && typeof params.native !== "boolean") {
+      throw new PluginError("ERR_INVALID_ARGUMENT", "activate native must be a boolean");
+    }
     if (
       params.permissions !== undefined
       && (!Array.isArray(params.permissions) || params.permissions.some((item) => typeof item !== "string"))
     ) {
       throw new PluginError("ERR_INVALID_ARGUMENT", "activate permissions must be an array of strings");
     }
+    const isNative = params.native === true;
     const version = typeof params.version === "string" && params.version.length > 0 ? params.version : "0.0.0";
     const permissions = Array.isArray(params.permissions) ? params.permissions : [];
+
+    // Defense-in-depth guardrail: install runtime module interception for non-native plugins
+    // before loading the plugin module; if native === true, release any pre-installed guardrail.
+    if (isNative) {
+      options.guardrail?.dispose();
+    } else {
+      activeGuardrail = options.guardrail ?? installRuntimeGuardrail();
+    }
 
     const controller = new AbortController();
     const proxyRuntime = createPluginContextProxy({
