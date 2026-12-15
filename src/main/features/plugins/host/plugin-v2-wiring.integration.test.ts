@@ -30,6 +30,28 @@ it.skipIf(!electron || !existsSync(electron))(
       mkdirSync(dataRoot, { recursive: true });
 
       writeFileSync(
+        join(pluginDir, "firefly.plugin.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          sdk: "^1.2.0",
+          id: pluginId,
+          name: "E2E Plugin",
+          version: "1.0.0",
+          main: "index.mjs",
+          tools: [
+            { name: "sync", title: "Sync", risk: ["network"], modes: ["work"] },
+            { name: "read_sessions", title: "Read Sessions", risk: ["network"], modes: ["work"] },
+            { name: "borrow_model", title: "Borrow Model", risk: ["network"], modes: ["work"] },
+          ],
+          context: [
+            { id: "e2e-ctx", title: "E2E Context", modes: ["work"], sources: ["user"] },
+          ],
+          permissions: ["sessions.read", "model.generate"],
+        }),
+        "utf8",
+      );
+
+      writeFileSync(
         pluginEntry,
         `export default {
   activate(ctx) {

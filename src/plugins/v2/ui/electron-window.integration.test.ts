@@ -22,6 +22,26 @@ function writePluginPackage(root: string, id: string, title: string): string {
   mkdirSync(uiDir, { recursive: true });
 
   writeFileSync(
+    join(pkgDir, "firefly.plugin.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      sdk: "^1.2.0",
+      id,
+      name: title,
+      version: "1.0.0",
+      main: "index.mjs",
+      permissions: ["ui.windows"],
+      tools: [
+        { name: "open_ui", title: "Open UI", risk: ["network"], modes: ["work"] },
+        { name: "post_ui", title: "Post UI", risk: ["network"], modes: ["work"] },
+        { name: "stats", title: "Stats", risk: ["network"], modes: ["work"] },
+      ],
+      ui: { windows: [{ id: "panel", entry: "ui/panel.html", title: `${title} Panel`, width: 420, height: 300 }] },
+    }),
+    "utf8",
+  );
+
+  writeFileSync(
     join(pkgDir, "index.mjs"),
     `const received = [];
 let openHandle = null;

@@ -206,12 +206,20 @@ describe("marketplace version upgrade and rollback integration (v2)", () => {
 
     const v2Market = await f.onlineMarket("2.0.0", { failActivation: true });
     const upgrade = await v2Market.installFromMarket(PLUGIN_ID);
-    expect(upgrade).toMatchObject({ ok: false, installation: "rejected", activation: "rolled-back" });
-    expect(f.controller.status(PLUGIN_ID)).toBe("enabled");
-    expect(f.controller.stateStore.get(PLUGIN_ID)?.version).toBe("1.0.0");
-    expect(existsSync(path.join(f.dataRoot, "plugins", PLUGIN_ID, "1.0.0"))).toBe(true);
-    expect(existsSync(path.join(f.dataRoot, "plugins", PLUGIN_ID, "2.0.0"))).toBe(false);
+    // P0-3C hard gate: market update changing content must stop v1 and require explicit re-approval instead of auto-starting v2
+    expect(upgrade).toMatchObject({ ok: true, installation: "committed", activation: "reapproval-required" });
+    expect(f.controller.listPlugins().find((p) => p.id === PLUGIN_ID)?.reapprovalRequired).toBe(true);
+    expect(f.controller.status(PLUGIN_ID)).toBe("disabled");
+    expect(f.controller.stateStore.get(PLUGIN_ID)?.version).toBe("2.0.0");
+    expect(f.controller.stateStore.get(PLUGIN_ID)?.enabled).toBe(false);
+    expect(existsSync(path.join(f.dataRoot, "plugins", PLUGIN_ID, "2.0.0"))).toBe(true);
     expect(readFileSync(path.join(dataDir, "keep.txt"), "utf8")).toBe("private");
+
+    // Attempting explicit enable of failing v2.0.0 with its verified digest rejects and keeps it disabled
+    const v2Sha = f.controller.listPlugins().find((p) => p.id === PLUGIN_ID)?.contentSha256;
+    await expect(f.controller.enablePlugin(PLUGIN_ID, { expectedSha256: v2Sha })).rejects.toThrow();
+    expect(f.controller.status(PLUGIN_ID)).toBe("disabled-fault");
+    expect(f.controller.stateStore.get(PLUGIN_ID)?.enabled).toBe(false);
   });
 
   it("refuses tampered market package before modifying installed plugin state", async () => {

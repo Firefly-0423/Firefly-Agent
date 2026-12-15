@@ -12,7 +12,7 @@ import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { checkRelativePathShape } from "../../../shared/plugin-manifest";
 import type { ManifestError, PluginManifestV1 } from "../../../shared/plugin-manifest";
-import { scanPackageStaticGuardrails } from "./static-guardrail";
+import { scanPackageStaticGuardrails, scanPackageStaticGuardrailsSync } from "./static-guardrail";
 
 const NATIVE_BINARY = /\.(node|dll)$/i;
 const MAIN_EXTENSIONS = [".mjs", ".cjs"];
@@ -210,5 +210,6 @@ export function checkPackageBoundarySync(
   }
 
   const scan = scanPackageSync(realRoot, manifest);
-  return { files: scan.files, errors: [...errors, ...scan.errors] };
+  const guardrailErrors = scanPackageStaticGuardrailsSync(realRoot, scan.files, manifest);
+  return { files: scan.files, errors: [...errors, ...scan.errors, ...guardrailErrors] };
 }

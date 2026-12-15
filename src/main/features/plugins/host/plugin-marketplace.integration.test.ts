@@ -199,10 +199,19 @@ describe("real v2 marketplace / importer / lifecycle loop", () => {
     expect(await marketV2.installFromMarket("dev.firefly.text-stats")).toMatchObject({
       ok: true,
       installation: "committed",
-      activation: "running",
+      activation: "reapproval-required",
       plugin: { version: "2.1.0" },
     });
 
+    expect(controller.listPlugins()[0]).toMatchObject({
+      version: "2.1.0",
+      status: "disabled",
+      origin: "market",
+      reapprovalRequired: true,
+    });
+    await controller.enablePlugin("dev.firefly.text-stats", {
+      expectedSha256: controller.listPlugins().find((p) => p.id === "dev.firefly.text-stats")?.contentSha256,
+    });
     expect(controller.listPlugins()[0]).toMatchObject({
       version: "2.1.0",
       status: "enabled",

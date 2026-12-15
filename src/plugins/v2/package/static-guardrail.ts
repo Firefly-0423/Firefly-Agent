@@ -7,6 +7,7 @@
  * or computed property/specifier construction (see `runtime/guardrail.ts` for runtime
  * module interception). Untrusted plugins remain gated on P0-2 OS sandbox verification.
  */
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ManifestError, PluginManifestV1 } from "../../../shared/plugin-manifest";
@@ -453,6 +454,25 @@ export async function scanPackageStaticGuardrails(
     if (!SCANNABLE_JS_EXTENSIONS.has(ext)) continue;
     const fullPath = path.resolve(root, ...relativeFile.split("/"));
     const source = await readFile(fullPath, "utf8");
+    errors.push(...scanSourceForGuardrailViolations(source, relativeFile));
+  }
+  return errors;
+}
+
+/** Synchronous sibling of `scanPackageStaticGuardrails` for `checkPackageBoundarySync`. */
+export function scanPackageStaticGuardrailsSync(
+  root: string,
+  files: readonly string[],
+  manifest: Pick<PluginManifestV1, "native">,
+): ManifestError[] {
+  if (manifest.native === true) return [];
+
+  const errors: ManifestError[] = [];
+  for (const relativeFile of files) {
+    const ext = path.extname(relativeFile).toLowerCase();
+    if (!SCANNABLE_JS_EXTENSIONS.has(ext)) continue;
+    const fullPath = path.resolve(root, ...relativeFile.split("/"));
+    const source = readFileSync(fullPath, "utf8");
     errors.push(...scanSourceForGuardrailViolations(source, relativeFile));
   }
   return errors;

@@ -681,7 +681,6 @@ describe("plugin-v2-services manifest main separators", () => {
   });
 });
 
-<<<<<<< HEAD
 describe("plugin-v2-services native tier resolution", () => {
   function createNativeResolverFixture(native?: boolean) {
     const dir = mkdtempSync(join(tmpdir(), "firefly-plugin-v2-native-"));
@@ -1303,6 +1302,88 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       controller.dispose();
     } finally {
       fx.cleanup();
+    }
+  });
+
+  it("3B+3C integration: blocks non-native package with forbidden import and preserves native: true tier with approvedStart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "firefly-p0-3bc-int-"));
+    try {
+      const startSpy = vi.fn(async () => {});
+      let lastResolved: { native?: boolean } | undefined;
+      const controller = createPluginV2HostController({
+        dataRoot: dir,
+        stateFile: join(dir, "plugin-state.json"),
+        scheduleStateFile: join(dir, "schedules.json"),
+        schedulerStore: { list: () => [], get: () => undefined, add: vi.fn(), update: vi.fn(), remove: vi.fn(), listHistory: () => [] } as never,
+        llmClient: { chatNonStream: vi.fn() },
+        buildRunOptions: vi.fn() as never,
+        loadModelSettings: () => createTestSettings(),
+        loadGeneralSettings: () => ({}),
+        listSessions: () => [],
+        getSession: () => undefined as never,
+        getActiveChatTarget: () => ({ sessionId: "s-1", mode: "work" }),
+        confirmFirstUse: async () => true,
+        createHostManager: (hostDeps: any) =>
+          ({
+            start: async (id: string) => {
+              lastResolved = hostDeps.resolvePlugin(id);
+              await startSpy(id);
+            },
+            stop: async () => {},
+            status: () => "stopped" as const,
+            call: vi.fn(),
+            onStatusChange: () => () => {},
+          }) as never,
+      });
+
+      // 1. Non-native plugin importing node:fs is blocked by 3B static guardrail on import
+      const badId = "dev.test.tier0-forbidden";
+      const badDir = join(dir, "src-bad");
+      writeTestPluginDir(badDir, {
+        id: badId,
+        native: false,
+        mainCode: 'import fs from "node:fs"; export default { fs };\n',
+      });
+      const badImport = await controller.importFromPath(badDir);
+      expect(badImport.ok).toBe(false);
+      expect(startSpy).toHaveBeenCalledTimes(0);
+
+      // Even if tampered on disk after clean install, sync snapshot/enable reject it via unified checkPackageBoundarySync
+      const sneakyId = "dev.test.tier0-sneaky";
+      const sneakyDir = join(dir, "src-sneaky");
+      writeTestPluginDir(sneakyId ? sneakyDir : sneakyDir, { id: sneakyId, native: false });
+      const sneakyImport = await controller.importFromPath(sneakyDir);
+      expect(sneakyImport.ok).toBe(true);
+      writeFileSync(join(dir, "plugins", sneakyId, "1.0.0", "index.mjs"), 'import fs from "node:fs"; export default { fs };\n', "utf8");
+      const sneakySha = await computePackageContentSha256(join(dir, "plugins", sneakyId, "1.0.0"), ["firefly.plugin.json", "index.mjs"]);
+      expect(controller.listPlugins().find((p) => p.id === sneakyId)?.contentSha256).toBeUndefined();
+      await expect(controller.enablePlugin(sneakyId, { expectedSha256: sneakySha })).rejects.toMatchObject({
+        code: "ERR_INVALID_ARGUMENT",
+      });
+      expect(startSpy).toHaveBeenCalledTimes(0);
+
+      // 2. Approved native: true plugin with fs import passes 3B guardrail, passes 3C digest gate, records approvedStart, and forwards native: true
+      const tier1Id = "dev.test.tier1-approved";
+      const tier1Dir = join(dir, "src-tier1");
+      writeTestPluginDir(tier1Dir, {
+        id: tier1Id,
+        native: true,
+        mainCode: 'import fs from "node:fs"; export default { fs };\n',
+      });
+      const tier1Import = await controller.importFromPath(tier1Dir);
+      expect(tier1Import.ok).toBe(true);
+      const tier1Sha = controller.listPlugins().find((p) => p.id === tier1Id)?.contentSha256;
+      expect(tier1Sha).toMatch(/^[a-f0-9]{64}$/);
+      const enabled = await controller.enablePlugin(tier1Id, { expectedSha256: tier1Sha });
+      expect(enabled.enabled).toBe(true);
+      expect(enabled.approvedStart?.native).toBe(true);
+      expect(enabled.approvedStart?.contentSha256).toBe(tier1Sha);
+      expect(startSpy).toHaveBeenCalledTimes(1);
+      expect(lastResolved?.native).toBe(true);
+
+      controller.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
