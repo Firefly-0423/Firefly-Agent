@@ -84,6 +84,8 @@ export function snapshotToListEntry(snap: PluginV2Snapshot): PluginListEntry {
     })),
     hasSecrets: snap.hasSecrets,
     hasDataDir: snap.hasDataDir,
+    ...(snap.contentSha256 ? { contentSha256: snap.contentSha256 } : {}),
+    ...(snap.reapprovalRequired ? { reapprovalRequired: true } : {}),
     ...(snap.error ? { error: snap.error } : {}),
   };
 }
@@ -124,13 +126,24 @@ export function registerPluginManagementIpc(deps: PluginManagementIpcDeps): void
 
   ipc.handle(
     IPC.PLUGINS_SET_ENABLED,
-    guardPluginIpcHandler(IPC.PLUGINS_SET_ENABLED, hosts, async ([id, enabled]) => {
-      if (typeof id !== "string" || !id || typeof enabled !== "boolean") {
+    guardPluginIpcHandler(IPC.PLUGINS_SET_ENABLED, hosts, async ([id, enabled, expectedSha256]) => {
+      if (
+        typeof id !== "string"
+        || !id
+        || typeof enabled !== "boolean"
+        || (expectedSha256 !== undefined && (typeof expectedSha256 !== "string" || !expectedSha256.trim()))
+      ) {
         return { ok: false, error: "参数格式非法" };
       }
       try {
-        if (enabled) await controller.enablePlugin(id);
-        else await controller.disablePlugin(id);
+        if (enabled) {
+          await controller.enablePlugin(
+            id,
+            expectedSha256 !== undefined ? { expectedSha256 } : undefined,
+          );
+        } else {
+          await controller.disablePlugin(id);
+        }
         return { ok: true, overview: overview() };
       } catch (error) {
         // Enabling starts the plugin, so the error can carry its own text; show the same safe wording as the card.

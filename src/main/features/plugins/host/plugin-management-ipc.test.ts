@@ -188,4 +188,49 @@ describe("registerPluginManagementIpc", () => {
       expect(controller.importFromPath).not.toHaveBeenCalled();
     });
   });
+
+  describe("P0-3C digest and re-approval IPC fields", () => {
+    it("passes expectedSha256 to controller.enablePlugin and rejects malformed digest", async () => {
+      const trusted = eventFrom(chatHost);
+      const sha = "b".repeat(64);
+      await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", true, sha)).resolves.toMatchObject({ ok: true });
+      expect(controller.enablePlugin).toHaveBeenCalledWith("dev.test.p", { expectedSha256: sha });
+
+      controller.enablePlugin.mockClear();
+      await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", true, "   ")).resolves.toMatchObject({ ok: false, error: "参数格式非法" });
+      expect(controller.enablePlugin).not.toHaveBeenCalled();
+    });
+
+    it("exposes contentSha256 and reapprovalRequired on snapshotToListEntry", async () => {
+      controller.listPlugins.mockReturnValueOnce([
+        {
+          id: "dev.test.p",
+          name: "P",
+          version: "1.0.0",
+          sdk: "^1.2.0",
+          description: "",
+          author: "",
+          native: false,
+          manifest: { schemaVersion: 1, id: "dev.test.p", name: "P", version: "1.0.0", main: "index.mjs", permissions: [] },
+          enabled: false,
+          status: "disabled",
+          grantedPermissions: [],
+          revision: 2,
+          modelRateLimit: 10,
+          origin: "market",
+          sourceKind: "curated-market",
+          installDir: "C:\\plugins\\dev.test.p\\1.0.0",
+          contentSha256: "c".repeat(64),
+          reapprovalRequired: true,
+          hasSecrets: false,
+          hasDataDir: false,
+        },
+      ]);
+      const res = await handlers.get(IPC.PLUGINS_LIST)!(eventFrom(chatHost)) as { plugins: Array<Record<string, unknown>> };
+      expect(res.plugins[0]).toMatchObject({
+        contentSha256: "c".repeat(64),
+        reapprovalRequired: true,
+      });
+    });
+  });
 });

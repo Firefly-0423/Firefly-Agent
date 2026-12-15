@@ -696,3 +696,68 @@ test("displays localized permission labels in marketplace details and install co
   expect(feedback.confirm).toHaveBeenCalledTimes(1);
   expect(feedback.confirm.mock.calls[0][0].message).toContain("声明的能力：桌面通知, 定时任务");
 });
+
+test("enable confirmation dialog shows digest prefix, native warning, permissions, re-approval notice, and passes expectedSha256", async () => {
+  const sha = "abcdef1234567890".repeat(4);
+  const entry = installed({
+    status: "disabled",
+    enabled: false,
+    native: true,
+    permissions: ["notifications", "workspace.read"],
+    contentSha256: sha,
+    reapprovalRequired: true,
+  });
+  const api = service([entry]);
+
+  await mount(api);
+  await click(actionButtons().find(b => b.textContent === "启用")!);
+
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("abcdef123456");
+  expect(dialog.textContent).toContain("原生模块");
+  expect(dialog.textContent).toContain("桌面通知");
+  expect(dialog.textContent).toContain("需要重新确认");
+
+  const confirmBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "信任并启用")!;
+  await click(confirmBtn);
+  expect(api.setEnabled).toHaveBeenCalledWith("archive-toolkit", true, sha);
+});
+
+test("market update requiring re-approval informs the user clearly", async () => {
+  const current = installed({ id: "catalog-toolkit", name: "Catalog toolkit", version: "1.0.0", origin: "market", configuredEnabled: true, enabled: true, status: "running" });
+  const api = service([current]);
+  vi.mocked(api.marketList).mockResolvedValue({
+    ok: true,
+    plugins: [catalog({ compatible: true, version: "2.0.0" })],
+  });
+  vi.mocked(api.marketInstall).mockResolvedValue({
+    ok: true,
+    installation: "committed",
+    activation: "reapproval-required",
+    plugin: { id: "catalog-toolkit", name: "Catalog toolkit", version: "2.0.0" },
+  });
+
+  await mount(api);
+  await nav(true);
+  await click(actionButtons()[0]);
+  expect(host.textContent).toContain("需要重新确认启用");
+});
+
+test("local import requiring re-approval surfaces notice", async () => {
+  const api = service([]);
+  vi.mocked(api.importZip).mockResolvedValue({
+    ok: true,
+    installation: "committed",
+    activation: "reapproval-required",
+    reapprovalRequired: true,
+    plugin: { id: "archive-toolkit", name: "Archive toolkit", version: "2.0.0" },
+  });
+
+  await mount(api);
+  const importBtn = buttons().find(b => b.textContent?.includes("导入插件") || b.textContent?.includes("导入 .ffplugin"))!;
+  await click(importBtn);
+  expect(feedback.notice).toHaveBeenCalledWith(expect.objectContaining({
+    tone: "info",
+    message: expect.stringContaining("重新确认启用"),
+  }));
+});

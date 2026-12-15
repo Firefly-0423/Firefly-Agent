@@ -46,6 +46,7 @@ import {
   type StopReason,
 } from "../../../../plugins/v2/host";
 import { resolveManifestPath } from "../../../../plugins/v2/package/boundary";
+import { inspectAndHashPackage } from "../../../../plugins/v2/package/content-hash";
 import { importPluginPackage, PLUGIN_HOST_VERSION, type ImporterFsOps } from "../../../../plugins/v2/package/importer";
 import {
   bindPluginScheduleRpc,
@@ -75,6 +76,10 @@ import {
   type PluginStateStore,
   type StoredPluginState,
 } from "../../../../plugins/v2/state";
+import {
+  computeApprovedStart,
+  computeToolsDigest,
+} from "../../../../plugins/v2/state/plugin-state-store";
 import {
   createPluginToolService,
   type PluginToolProgressEvent,
@@ -174,7 +179,8 @@ export type PluginV2ImportResult =
   | {
       ok: true;
       installation: "committed";
-      activation: "not-requested" | "running";
+      activation: "not-requested" | "running" | "reapproval-required";
+      reapprovalRequired?: boolean;
       plugin: { id: string; name: string; version: string };
     }
   | {
@@ -216,6 +222,8 @@ export interface PluginV2Snapshot {
   sourceKind: PluginSourceKind;
   sourceId?: string;
   installDir: string;
+  contentSha256?: string;
+  reapprovalRequired?: boolean;
   hasSecrets: boolean;
   hasDataDir: boolean;
   error?: string;
@@ -291,6 +299,24 @@ export function mapPluginModelRunOutcome(status: string | undefined): "completed
   if (status === "success") return "completed";
   if (status === "cancelled") return "cancelled";
   return "failed";
+}
+
+function hasExpandedPermissions(current: PluginManifestV1, incoming: PluginManifestV1): boolean {
+  const prev = new Set(current.permissions ?? []);
+  return (incoming.permissions ?? []).some((perm) => !prev.has(perm));
+}
+
+function hasExpandedToolRisks(current: PluginManifestV1, incoming: PluginManifestV1): boolean {
+  const prevTools = new Map<string, Set<string>>();
+  for (const tool of current.tools ?? []) {
+    prevTools.set(tool.name, new Set(tool.risk));
+  }
+  for (const tool of incoming.tools ?? []) {
+    const prevRisk = prevTools.get(tool.name);
+    if (!prevRisk) return true;
+    if (tool.risk.some((risk) => !prevRisk.has(risk))) return true;
+  }
+  return false;
 }
 
 function summarizeReplacement(
@@ -1115,6 +1141,8 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       sourceKind: stored.sourceKind ?? "local-package",
       ...(stored.sourceId ? { sourceId: stored.sourceId } : {}),
       installDir,
+      ...(stored.contentSha256 ? { contentSha256: stored.contentSha256 } : {}),
+      ...(stored.reapprovalRequired ? { reapprovalRequired: true } : {}),
       hasSecrets,
       hasDataDir,
       ...(lastErrors.get(id) ? { error: lastErrors.get(id) } : {}),
@@ -1189,13 +1217,81 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     }
   };
 
-  async function enablePluginUnlocked(id: string, opts?: { grantedPermissions?: readonly string[] }): Promise<StoredPluginState> {
+  const verifyApprovedStartOnDisk = async (
+    entry: StoredPluginState,
+  ): Promise<{ ok: true; contentSha256: string } | { ok: false; reason: string }> => {
+    const approved = entry.approvedStart;
+    if (!approved) {
+      return { ok: false, reason: "插件缺少启动授权记录，已停用，请重新确认启用" };
+    }
+    const installDir = path.resolve(entry.installDir ?? path.join(pluginsRoot, entry.manifest.id, entry.version));
+    const verified = await inspectAndHashPackage(installDir, { hostVersion });
+    if (!verified.ok) {
+      return {
+        ok: false,
+        reason: `插件包校验失败（${formatManifestErrors(verified.errors)}），已停用，请重新确认启用`,
+      };
+    }
+    const diskPermissions = [...(verified.manifest.permissions ?? [])].sort();
+    const approvedPermissions = [...approved.permissions].sort();
+    const mismatch = verified.manifest.id !== entry.manifest.id
+      || verified.contentSha256 !== approved.contentSha256
+      || (verified.manifest.native === true) !== approved.native
+      || JSON.stringify(diskPermissions) !== JSON.stringify(approvedPermissions)
+      || computeToolsDigest(verified.manifest) !== approved.toolsDigest;
+    if (mismatch) {
+      return {
+        ok: false,
+        reason: "插件磁盘内容或权限声明与已授权记录不一致，已停用，请重新确认启用",
+      };
+    }
+    return { ok: true, contentSha256: verified.contentSha256 };
+  };
+
+  async function enablePluginUnlocked(
+    id: string,
+    opts?: { grantedPermissions?: readonly string[]; expectedSha256?: string },
+  ): Promise<StoredPluginState> {
+    const existing = stateStore.get(id);
+    if (!existing) {
+      throw new PluginError("ERR_UNAVAILABLE", `Plugin "${id}" is not installed`);
+    }
     faultedIds.delete(id);
     lastErrors.delete(id);
+
+    const installDir = path.resolve(existing.installDir ?? path.join(pluginsRoot, id, existing.version));
+    const verified = await inspectAndHashPackage(installDir, { hostVersion });
+    if (!verified.ok) {
+      const msg = `插件包校验失败（${formatManifestErrors(verified.errors)}），拒绝启用`;
+      lastErrors.set(id, msg);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", msg);
+    }
+    if (verified.manifest.id !== existing.manifest.id) {
+      const msg = `插件清单 ID 不一致（期望 ${existing.manifest.id}，实际 ${verified.manifest.id}），拒绝启用`;
+      lastErrors.set(id, msg);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", msg);
+    }
+    if (
+      opts?.expectedSha256 !== undefined
+      && opts.expectedSha256.trim().toLowerCase() !== verified.contentSha256.toLowerCase()
+    ) {
+      const msg = "插件内容摘要与确认时不一致，可能已被修改，请刷新后重新确认启用";
+      lastErrors.set(id, msg);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", msg);
+    }
+
     if (opts?.grantedPermissions !== undefined) {
       await fenceWorkspaceAutoRuns(id);
     }
-    const updated = stateStore.enable(id, opts);
+    const approvedStart = computeApprovedStart(verified.manifest, verified.contentSha256);
+    const updated = stateStore.enable(id, {
+      ...(opts?.grantedPermissions !== undefined ? { grantedPermissions: opts.grantedPermissions } : {}),
+      contentSha256: verified.contentSha256,
+      approvedStart,
+    });
     startedPluginIds.add(id);
     try {
       await hostManager.start(id);
@@ -1476,6 +1572,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
               installDir,
               enabled: false,
               grantedPermissions: [],
+              contentSha256: imported.contentSha256,
               origin,
               sourceKind,
               ...(sourceId ? { sourceId } : {}),
@@ -1518,6 +1615,9 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
               manifest,
               installDir,
               enabled: false,
+              contentSha256: imported.contentSha256,
+              approvedStart: null,
+              ...(existing.approvedStart || existing.reapprovalRequired ? { reapprovalRequired: true } : {}),
               origin,
               sourceKind,
               ...(sourceId ? { sourceId } : {}),
@@ -1550,7 +1650,66 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
           };
         }
 
-        // Upgrade while active: fence grants -> stop old -> activate new -> on failure transactionally roll back files + state before restarting old.
+        const digestChanged = !existing.contentSha256
+          || existing.contentSha256 !== imported.contentSha256
+          || !existing.approvedStart
+          || existing.approvedStart.contentSha256 !== imported.contentSha256;
+        const nativeEscalated = existing.manifest.native !== true && manifest.native === true;
+        const permissionsExpanded = hasExpandedPermissions(existing.manifest, manifest);
+        const toolRisksExpanded = hasExpandedToolRisks(existing.manifest, manifest);
+        const requiresReapproval = digestChanged || nativeEscalated || permissionsExpanded || toolRisksExpanded;
+
+        if (requiresReapproval) {
+          suppressingFaultSync.add(manifest.id);
+          try {
+            await fenceWorkspaceAutoRuns(manifest.id);
+            await stopPlugin(manifest.id, "upgrade");
+            try {
+              await imported.swap?.();
+              stateStore.install({
+                manifest,
+                installDir,
+                enabled: false,
+                contentSha256: imported.contentSha256,
+                approvedStart: null,
+                reapprovalRequired: true,
+                origin,
+                sourceKind,
+                ...(sourceId ? { sourceId } : {}),
+              });
+            } catch (swapError) {
+              await imported.rollback().catch(() => {});
+              try {
+                stateStore.restoreSnapshot(withLatestUserChoices(existing));
+              } catch { /* Best effort: original error is reported. */ }
+              return {
+                ok: false,
+                installation: "rejected",
+                error: swapError instanceof Error ? swapError.message : String(swapError),
+              };
+            }
+          } finally {
+            suppressingFaultSync.delete(manifest.id);
+          }
+          await imported.commit().catch((err: unknown) => {
+            logger.warn(LogTag.Plugins, `Failed to remove the upgrade backup for ${manifest.id}`, err);
+          });
+          if (oldInstallDir !== path.resolve(installDir)) {
+            await removeDirIfSafe(oldInstallDir, path.join(pluginsRoot, manifest.id)).catch(() => {});
+          }
+          faultedIds.delete(manifest.id);
+          lastErrors.delete(manifest.id);
+          deps.onOverviewChanged?.();
+          return {
+            ok: true,
+            installation: "committed",
+            activation: "reapproval-required",
+            reapprovalRequired: true,
+            plugin: { id: manifest.id, name: manifest.name, version: manifest.version },
+          };
+        }
+
+        // Upgrade while active (exact same content & risk profile): fence grants -> stop old -> activate new -> on failure transactionally roll back files + state before restarting old.
         suppressingFaultSync.add(manifest.id);
         try {
           await fenceWorkspaceAutoRuns(manifest.id);
@@ -1561,6 +1720,8 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             manifest,
             installDir,
             enabled: true,
+            contentSha256: imported.contentSha256,
+            approvedStart: existing.approvedStart,
             origin,
             sourceKind,
             ...(sourceId ? { sourceId } : {}),
@@ -1693,7 +1854,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         releaseLock();
       }
     },
-    enablePlugin(id: string, opts?: { grantedPermissions?: readonly string[] }): Promise<StoredPluginState> {
+    enablePlugin(id: string, opts?: { grantedPermissions?: readonly string[]; expectedSha256?: string }): Promise<StoredPluginState> {
       return withPluginLock(id, () => enablePluginUnlocked(id, opts));
     },
     disablePlugin(id: string): Promise<StoredPluginState> {
@@ -1750,13 +1911,27 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       const enabled = stateStore.list().filter((entry) => entry.enabled);
       await Promise.allSettled(
         enabled.map(async (entry) => {
-          startedPluginIds.add(entry.manifest.id);
+          const id = entry.manifest.id;
+          const check = await verifyApprovedStartOnDisk(entry);
+          if (!check.ok) {
+            await fenceWorkspaceAutoRuns(id);
+            try {
+              stateStore.requireReapproval(id);
+            } catch {
+              /* Best-effort persist disabled state when startup gate rejects. */
+            }
+            lastErrors.set(id, check.reason);
+            logger.warn(LogTag.Plugins, `Refusing to start v2 plugin ${id}: ${check.reason}`);
+            deps.onOverviewChanged?.();
+            return;
+          }
+          startedPluginIds.add(id);
           try {
-            await hostManager.start(entry.manifest.id);
+            await hostManager.start(id);
           } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            lastErrors.set(entry.manifest.id, msg);
-            logger.warn(LogTag.Plugins, `Failed to start enabled v2 plugin ${entry.manifest.id}`, error);
+            lastErrors.set(id, msg);
+            logger.warn(LogTag.Plugins, `Failed to start enabled v2 plugin ${id}`, error);
           }
         }),
       );

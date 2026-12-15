@@ -778,9 +778,11 @@
       "channels": "Declared channels",
       "confirm": "Trust and enable",
       "context": "Declared context providers",
+      "digestPrefix": "Package digest prefix: {{digest}}",
       "nativeWarning": "High-risk warning: this plugin declares native modules (native: true) and may load native binary code.",
       "noneDeclared": "None declared",
       "permissions": "Declared permissions",
+      "reapprovalNotice": "Re-approval required: this plugin's contents, permissions, or native status changed, or its startup approval is missing. Review the details below before enabling.",
       "title": "Enable plugin: {{name}} v{{version}}",
       "tools": "Declared tools",
       "trustNotice": "Enabling a plugin means trusting its code. Once enabled, it runs in a child process and can access app capabilities matching granted permissions."
@@ -818,6 +820,7 @@
       "pluginId": "Plugin ID: {{id}}",
       "preserveDisabledState": "The plugin is currently configured as disabled. This setting is preserved; it will need to be enabled from the installed list.",
       "preserveEnabledState": "The enabled setting is preserved. The new version will be activated with rollback on failure.",
+      "reapprovalRequiredSuccess": "\"{{name}}\" was updated. Because its contents or permissions changed, it was disabled and requires re-approval before enabling.",
       "replaceHint": "A plugin with the same ID already exists locally — clicking will ask you to confirm the replacement",
       "replaceInstall": "Replace install",
       "replaceWarning": "The replacement package will be installed and activated; failures automatically roll back to the previous version.",
@@ -857,6 +860,8 @@
       "ui.windows": "Open plugin windows",
       "workspace.read": "Read workspace files"
     },
+    "reapprovalRequiredCard": "Package contents or permissions changed; re-approval is required before enabling.",
+    "reapprovalRequiredImportNotice": "\"{{name}}\" was updated and the previous instance was stopped. Because its contents or permissions changed, it is now disabled—re-approve and enable it from the list.",
     "refresh": "Refresh plugins",
     "refreshFailed": "Refresh failed: {{error}}",
     "registryLink": "Local folder or .ffplugin / .zip import is available; open the marketplace to browse its catalog.",

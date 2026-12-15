@@ -267,10 +267,8 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     controller.dispose();
   });
 
-  it("rolls back and re-enables old version when upgraded version fails activation, rebinding prior confirmations (D3)", async () => {
-    const harness = createFakeHostHarness((_mainPath, version) =>
-      version === "2.0.0" ? { ok: false, error: "v2 activation boom" } : { ok: true },
-    );
+  it("requires re-approval instead of auto-starting when an enabled plugin is upgraded to a new version (P0-3C)", async () => {
+    const harness = createFakeHostHarness(() => ({ ok: true }));
     const { controller } = makeController(harness);
     const v1Path = await writeArchivePlugin({
       id: "dev.firefly.up",
@@ -282,13 +280,8 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
 
     await controller.enablePlugin("dev.firefly.up");
     controller.setModelRateLimit("dev.firefly.up", 25);
-    const beforeUpgrade = controller.stateStore.get("dev.firefly.up")!;
-    controller.stateStore.confirmations.set("dev.firefly.up", "sessions.read", beforeUpgrade.revision);
     expect(controller.status("dev.firefly.up")).toBe("enabled");
-
-    const v1DataDir = path.join(dataRoot, "plugin-data", "dev.firefly.up");
-    mkdirSync(v1DataDir, { recursive: true });
-    writeFileSync(path.join(v1DataDir, "prefs.json"), '{"keep":true}', "utf8");
+    const startsBeforeUpgrade = harness.launched.length;
 
     const v2Path = await writeArchivePlugin({
       id: "dev.firefly.up",
@@ -297,6 +290,53 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       mainCode: "export default { version: '2.0.0', activate() {} };\n",
     });
     const upgradeRes = await importConfirmed(controller, v2Path);
+    expect(upgradeRes).toEqual({
+      ok: true,
+      installation: "committed",
+      activation: "reapproval-required",
+      reapprovalRequired: true,
+      plugin: { id: "dev.firefly.up", name: "Sample Plugin", version: "2.0.0" },
+    });
+
+    // Old process stopped with reason "upgrade", new version was NOT started
+    expect(harness.launched[0].stopReasons).toEqual(["upgrade"]);
+    expect(harness.launched).toHaveLength(startsBeforeUpgrade);
+    expect(controller.status("dev.firefly.up")).toBe("disabled");
+    const updated = controller.stateStore.get("dev.firefly.up")!;
+    expect(updated.version).toBe("2.0.0");
+    expect(updated.enabled).toBe(false);
+    expect(updated.approvedStart).toBeUndefined();
+    expect(updated.reapprovalRequired).toBe(true);
+    expect(updated.modelRateLimit).toBe(25);
+
+    await controller.stopAll("quit");
+    controller.dispose();
+  });
+
+  it("rolls back and re-enables old version when same-digest re-import fails activation, rebinding prior confirmations (D3)", async () => {
+    let failAttempt = false;
+    const harness = createFakeHostHarness(() => {
+      if (!failAttempt) return { ok: true };
+      failAttempt = false;
+      return { ok: false, error: "v2 activation boom" };
+    });
+    const { controller } = makeController(harness);
+    const v1Path = await writeArchivePlugin({
+      id: "dev.firefly.up.same",
+      version: "1.0.0",
+      permissions: ["sessions.read", "model.run", "secrets", "schedules"],
+      mainCode: "export default { version: '1.0.0', activate() {} };\n",
+    });
+    expect((await importConfirmed(controller, v1Path)).ok).toBe(true);
+
+    await controller.enablePlugin("dev.firefly.up.same");
+    controller.setModelRateLimit("dev.firefly.up.same", 25);
+    const beforeUpgrade = controller.stateStore.get("dev.firefly.up.same")!;
+    controller.stateStore.confirmations.set("dev.firefly.up.same", "sessions.read", beforeUpgrade.revision);
+    expect(controller.status("dev.firefly.up.same")).toBe("enabled");
+
+    failAttempt = true;
+    const upgradeRes = await importConfirmed(controller, v1Path);
     expect(upgradeRes).toEqual({
       ok: false,
       installation: "rejected",
@@ -308,56 +348,40 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       expect(upgradeRes.error).not.toContain("Internal plugin error");
     }
 
-    // Old version is restored, re-enabled, grants/confirmations/rate limit preserved, failed v2 removed
-    expect(controller.getPlugin("dev.firefly.up")!.error).toBeUndefined();
-    expect(controller.status("dev.firefly.up")).toBe("enabled");
-    const restored = controller.stateStore.get("dev.firefly.up")!;
+    expect(controller.getPlugin("dev.firefly.up.same")!.error).toBeUndefined();
+    expect(controller.status("dev.firefly.up.same")).toBe("enabled");
+    const restored = controller.stateStore.get("dev.firefly.up.same")!;
     expect(restored.version).toBe("1.0.0");
     expect(restored.enabled).toBe(true);
     expect(restored.modelRateLimit).toBe(25);
     expect(restored.revision).toBeGreaterThan(beforeUpgrade.revision);
-    expect(restored.grantedPermissions).toEqual(beforeUpgrade.grantedPermissions);
-    expect(restored.grantedPermissions).not.toContain("workspace.read");
-    expect(controller.stateStore.confirmations.get("dev.firefly.up", "sessions.read")).toBe(restored.revision);
-    expect(controller.stateStore.confirmations.get("dev.firefly.up", "model.run")).toBeUndefined();
-    expect(controller.stateStore.confirmations.get("dev.firefly.up", "workspace.read")).toBeUndefined();
-
-    const diskState = JSON.parse(readFileSync(controller.stateStore.filePath, "utf8"));
-    expect(diskState.plugins["dev.firefly.up"].version).toBe("1.0.0");
-    expect(diskState.plugins["dev.firefly.up"].revision).toBe(restored.revision);
-    expect(diskState.plugins["dev.firefly.up"].confirmations["sessions.read"]).toBe(restored.revision);
-
-    expect(existsSync(path.join(dataRoot, "plugins", "dev.firefly.up", "1.0.0"))).toBe(true);
-    expect(readFileSync(path.join(dataRoot, "plugins", "dev.firefly.up", "1.0.0", "index.mjs"), "utf8")).toContain("1.0.0");
-    expect(readFileSync(path.join(v1DataDir, "prefs.json"), "utf8")).toBe('{"keep":true}');
-    expect(existsSync(path.join(dataRoot, "plugins", "dev.firefly.up", "2.0.0"))).toBe(false);
-
-    // Old process stopped with reason "upgrade", v2 attempted and stopped, then old restarted
-    expect(harness.launched[0].stopReasons).toEqual(["upgrade"]);
-    expect(harness.launched[1].killCount).toBeGreaterThanOrEqual(1);
-    expect(harness.launched.map((c) => c.version)).toEqual(["1.0.0", "2.0.0", "1.0.0"]);
+    expect(controller.stateStore.confirmations.get("dev.firefly.up.same", "sessions.read")).toBe(restored.revision);
 
     await controller.stopAll("quit");
     controller.dispose();
   });
 
-  it("keeps a permission revoked and a rate limit changed during an upgrade when the upgrade rolls back", async () => {
+  it("keeps a permission revoked and a rate limit changed during a same-digest re-import when it rolls back", async () => {
     let releaseV2!: () => void;
+    let failAttempt = false;
     const v2Held = new Promise<void>((resolve) => { releaseV2 = resolve; });
-    const harness = createFakeHostHarness(async (_mainPath, version) => {
-      if (version !== "2.0.0") return { ok: true };
+    const harness = createFakeHostHarness(async () => {
+      if (!failAttempt) return { ok: true };
       await v2Held;
+      failAttempt = false;
       return { ok: false, error: "v2 activation boom" };
     });
     const { controller } = makeController(harness);
     const id = "dev.firefly.revokeduring";
     const permissions = ["sessions.read", "secrets"];
-    expect((await importConfirmed(controller, await writeArchivePlugin({ id, version: "1.0.0", permissions }))).ok).toBe(true);
+    const pkgPath = await writeArchivePlugin({ id, version: "1.0.0", permissions });
+    expect((await importConfirmed(controller, pkgPath)).ok).toBe(true);
     await controller.enablePlugin(id);
     expect(controller.stateStore.get(id)!.grantedPermissions).toEqual(expect.arrayContaining(permissions));
 
-    const upgrade = importConfirmed(controller, await writeArchivePlugin({ id, version: "2.0.0", permissions }));
-    await vi.waitFor(() => expect(harness.launched.map((c) => c.version)).toContain("2.0.0"));
+    failAttempt = true;
+    const upgrade = importConfirmed(controller, pkgPath);
+    await vi.waitFor(() => expect(harness.launched).toHaveLength(2));
     controller.revokePermission(id, "secrets");
     controller.setModelRateLimit(id, 7);
     releaseV2();
@@ -377,27 +401,10 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     controller.dispose();
   });
 
-  it("restores a grant the failed new version simply did not declare when the upgrade rolls back", async () => {
-    const harness = createFakeHostHarness((_mainPath, version) => (version === "2.0.0" ? { ok: false, error: "boom" } : { ok: true }));
-    const { controller } = makeController(harness);
-    const id = "dev.firefly.dropdecl";
-    expect((await importConfirmed(controller, await writeArchivePlugin({ id, version: "1.0.0", permissions: ["sessions.read", "secrets"] }))).ok).toBe(true);
-    await controller.enablePlugin(id);
-    expect(controller.stateStore.hasPermission(id, "secrets")).toBe(true);
-
-    const res = await importConfirmed(controller, await writeArchivePlugin({ id, version: "2.0.0", permissions: ["sessions.read"] }));
-
-    expect(res).toMatchObject({ ok: false, activation: "rolled-back" });
-    expect(controller.stateStore.get(id)!.version).toBe("1.0.0");
-    expect(controller.stateStore.hasPermission(id, "secrets")).toBe(true);
-
-    await controller.stopAll("quit");
-    controller.dispose();
-  });
-
-  it("fault-injects state write failure during upgrade rollback and marks disabled-fault without restarting old (D2)", async () => {
-    const harness = createFakeHostHarness((_mainPath, version) =>
-      version === "2.0.0" ? { ok: false, error: "v2 boom" } : { ok: true },
+  it("fault-injects state write failure during same-digest rollback and marks disabled-fault without restarting old (D2)", async () => {
+    let failAttempt = false;
+    const harness = createFakeHostHarness(() =>
+      failAttempt ? { ok: false, error: "v2 boom" } : { ok: true },
     );
     const { controller } = makeController(harness);
     const v1Path = await writeArchivePlugin({ id: "dev.firefly.failstate", version: "1.0.0" });
@@ -408,69 +415,29 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     let writeCalls = 0;
     vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(function (this: AtomicJsonStore<unknown>, data: unknown) {
       writeCalls += 1;
-      // 1st write inside upgrade: v2 stateStore.install; 2nd write: restoreSnapshot -> fail it!
+      // 1st write inside upgrade: stateStore.install; 2nd write: restoreSnapshot -> fail it!
       if (writeCalls === 2) {
         throw new Error("injected state write failure");
       }
       return origWrite.call(this, data);
     });
 
-    const v2Path = await writeArchivePlugin({ id: "dev.firefly.failstate", version: "2.0.0" });
-    const res = await importConfirmed(controller, v2Path);
+    failAttempt = true;
+    const res = await importConfirmed(controller, v1Path);
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.activation).toBe("failed");
       expect(res.error).toContain("已停用（异常）");
     }
 
-    // File rollback still ran despite state write failure; old version was NOT restarted
-    expect(existsSync(path.join(dataRoot, "plugins", "dev.firefly.failstate", "2.0.0"))).toBe(false);
     expect(existsSync(path.join(dataRoot, "plugins", "dev.firefly.failstate", "1.0.0"))).toBe(true);
-    expect(harness.launched.map((c) => c.version)).toEqual(["1.0.0", "2.0.0"]);
+    expect(harness.launched).toHaveLength(2);
     expect(harness.launched[1].killCount).toBeGreaterThanOrEqual(1);
     expect(controller.status("dev.firefly.failstate")).toBe("disabled-fault");
     expect(controller.getPlugin("dev.firefly.failstate")?.status).toBe("disabled-fault");
     expect(controller.stateStore.isEnabled("dev.firefly.failstate")).toBe(false);
     const diskState = JSON.parse(readFileSync(controller.stateStore.filePath, "utf8"));
     expect(diskState.plugins["dev.firefly.failstate"].enabled).toBe(false);
-
-    controller.dispose();
-  });
-
-  it("fault-injects removing new package failure during upgrade rollback and marks disabled-fault (D2)", async () => {
-    const harness = createFakeHostHarness((_mainPath, version) =>
-      version === "2.0.0" ? { ok: false, error: "v2 boom" } : { ok: true },
-    );
-    const v2Dir = path.join(dataRoot, "plugins", "dev.firefly.failrm", "2.0.0");
-    const { controller } = makeController(harness, undefined, {
-      packageFs: {
-        async rm(target, opts) {
-          if (path.resolve(String(target)) === path.resolve(v2Dir)) {
-            throw new Error("EBUSY removing v2");
-          }
-          return fsPromises.rm(target, opts);
-        },
-      },
-    });
-    const v1Path = await writeArchivePlugin({ id: "dev.firefly.failrm", version: "1.0.0" });
-    await importConfirmed(controller, v1Path);
-    await controller.enablePlugin("dev.firefly.failrm");
-
-    const v2Path = await writeArchivePlugin({ id: "dev.firefly.failrm", version: "2.0.0" });
-    const res = await importConfirmed(controller, v2Path);
-    expect(res.ok).toBe(false);
-    if (!res.ok) {
-      expect(res.activation).toBe("failed");
-      expect(res.error).toContain("EBUSY removing v2");
-    }
-
-    expect(existsSync(v2Dir)).toBe(true);
-    expect(harness.launched.map((c) => c.version)).toEqual(["1.0.0", "2.0.0"]);
-    expect(controller.status("dev.firefly.failrm")).toBe("disabled-fault");
-    expect(controller.getPlugin("dev.firefly.failrm")?.status).toBe("disabled-fault");
-    expect(controller.stateStore.isEnabled("dev.firefly.failrm")).toBe(false);
-    const diskState = JSON.parse(readFileSync(controller.stateStore.filePath, "utf8"));
-    expect(diskState.plugins["dev.firefly.failrm"].enabled).toBe(false);
 
     controller.dispose();
   });
@@ -499,12 +466,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     await controller.enablePlugin("dev.firefly.failbackup");
 
     failAttempt = true;
-    const v1Overwrite = await writeArchivePlugin({
-      id: "dev.firefly.failbackup",
-      version: "1.0.0",
-      mainCode: "export default { build: 'second' };\n",
-    });
-    const res = await importConfirmed(controller, v1Overwrite);
+    const res = await importConfirmed(controller, v1First);
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.activation).toBe("failed");
@@ -524,24 +486,27 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     controller.dispose();
   });
 
-  it("persists a bystander plugin as disabled when it faults while another plugin is being upgraded", async () => {
+  it("persists a bystander plugin as disabled when it faults while another plugin is being re-imported", async () => {
     const bystanderId = "dev.firefly.bystander";
-    const harness = createFakeHostHarness(async (mainPath, version) => {
+    let triggerBystanderFault = false;
+    const harness = createFakeHostHarness(async (mainPath) => {
       if (mainPath.includes(bystanderId)) return { ok: false, error: "bystander activation boom" };
-      if (version === "2.0.0") {
-        // Plugin B faults for real (host status -> disabled-fault) while A's upgrade activation is in flight.
+      if (triggerBystanderFault) {
+        triggerBystanderFault = false;
         await harness.managers[0].start(bystanderId).catch(() => {});
       }
       return { ok: true };
     });
     const { controller } = makeController(harness);
-    await importConfirmed(controller, await writeArchivePlugin({ id: "dev.firefly.upgrader", version: "1.0.0" }));
+    const upgraderPkg = await writeArchivePlugin({ id: "dev.firefly.upgrader", version: "1.0.0" });
+    await importConfirmed(controller, upgraderPkg);
     await controller.enablePlugin("dev.firefly.upgrader");
     await importConfirmed(controller, await writeArchivePlugin({ id: bystanderId, version: "1.0.0" }));
     controller.stateStore.enable(bystanderId);
     expect(controller.stateStore.isEnabled(bystanderId)).toBe(true);
 
-    const res = await importConfirmed(controller, await writeArchivePlugin({ id: "dev.firefly.upgrader", version: "2.0.0" }));
+    triggerBystanderFault = true;
+    const res = await importConfirmed(controller, upgraderPkg);
 
     expect(res).toMatchObject({ ok: true, activation: "running" });
     expect(controller.status(bystanderId)).toBe("disabled-fault");
@@ -579,25 +544,27 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       mainCode: "export default { build: 'new' };\n",
     }));
 
-    expect(res).toMatchObject({ ok: true, activation: "running" });
+    expect(res).toMatchObject({ ok: true, activation: "reapproval-required", reapprovalRequired: true });
     expect(filesSeenAtStop).toEqual(["export default { build: 'old' };\n"]);
     expect(readFileSync(installedMain, "utf8")).toContain("'new'");
     expect(readdirSync(path.join(dataRoot, "plugins", pluginId))).toEqual(["1.0.0"]);
+    expect(controller.stateStore.isEnabled(pluginId)).toBe(false);
 
     await controller.stopAll("quit");
     controller.dispose();
   });
 
-  it("keeps the old files and restarts the old instance when stopping it fails during a same-version overwrite", async () => {
+  it("keeps the old files and restarts the old instance when stopping it fails during a same-digest overwrite", async () => {
     const harness = createFakeHostHarness(() => ({ ok: true }));
     const { controller } = makeController(harness);
     const pluginId = "dev.firefly.stopfails";
     const installedMain = path.join(dataRoot, "plugins", pluginId, "1.0.0", "index.mjs");
-    await importConfirmed(controller, await writeArchivePlugin({
+    const pkgPath = await writeArchivePlugin({
       id: pluginId,
       version: "1.0.0",
       mainCode: "export default { build: 'old' };\n",
-    }));
+    });
+    await importConfirmed(controller, pkgPath);
     await controller.enablePlugin(pluginId);
 
     const realStop = harness.managers[0].stop.bind(harness.managers[0]);
@@ -608,11 +575,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       return realStop(id, reason);
     });
 
-    const res = await importConfirmed(controller, await writeArchivePlugin({
-      id: pluginId,
-      version: "1.0.0",
-      mainCode: "export default { build: 'new' };\n",
-    }));
+    const res = await importConfirmed(controller, pkgPath);
 
     expect(res).toMatchObject({ ok: false, installation: "rejected", activation: "rolled-back" });
     expect(readFileSync(installedMain, "utf8")).toContain("'old'");
@@ -778,10 +741,11 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     failCommit = true;
     const res = await importConfirmed(controller, await writeArchivePlugin({ id, version: "1.0.0", name: "Second Name", mainCode: "export default { build: 'second' };\n" }));
 
-    expect(res).toMatchObject({ ok: true, installation: "committed", activation: "running" });
-    expect(controller.status(id)).toBe("enabled");
+    expect(res).toMatchObject({ ok: true, installation: "committed", activation: "reapproval-required", reapprovalRequired: true });
+    expect(controller.status(id)).toBe("disabled");
     expect(controller.stateStore.get(id)?.manifest.name).toBe("Second Name");
-    expect(controller.stateStore.isEnabled(id)).toBe(true);
+    expect(controller.stateStore.isEnabled(id)).toBe(false);
+    expect(controller.stateStore.get(id)?.reapprovalRequired).toBe(true);
     const installed = path.join(dataRoot, "plugins", id, "1.0.0", "index.mjs");
     expect(readFileSync(installed, "utf8")).toContain("second");
 
@@ -1097,6 +1061,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     };
     const pkgDir = path.join(dataRoot, "plugins", "dev.firefly.uiwin", "1.0.0");
     mkdirSync(path.join(pkgDir, "ui"), { recursive: true });
+    writeFileSync(path.join(pkgDir, "firefly.plugin.json"), JSON.stringify(manifest), "utf8");
     writeFileSync(path.join(pkgDir, "index.mjs"), "export default { activate() {} };\n", "utf8");
     writeFileSync(path.join(pkgDir, "ui", "panel.html"), "<html></html>", "utf8");
     controller.installPlugin(manifest, pkgDir);
@@ -1149,14 +1114,16 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     });
     const id = "dev.firefly.startui";
     const pkgDir = path.join(dataRoot, "plugins", id, "1.0.0");
-    mkdirSync(path.join(pkgDir, "ui"), { recursive: true });
-    writeFileSync(path.join(pkgDir, "index.mjs"), "export default { activate() {} };\n", "utf8");
-    writeFileSync(path.join(pkgDir, "ui", "panel.html"), "<html></html>", "utf8");
-    controller.installPlugin({
+    const manifest = {
       schemaVersion: 1 as const, id, name: "Start UI", version: "1.0.0", sdk: "^1.2.0", main: "index.mjs",
       permissions: ["ui.windows" as const],
       ui: { windows: [{ id: "panel", entry: "ui/panel.html", title: "Panel" }] },
-    }, pkgDir);
+    };
+    mkdirSync(path.join(pkgDir, "ui"), { recursive: true });
+    writeFileSync(path.join(pkgDir, "firefly.plugin.json"), JSON.stringify(manifest), "utf8");
+    writeFileSync(path.join(pkgDir, "index.mjs"), "export default { activate() {} };\n", "utf8");
+    writeFileSync(path.join(pkgDir, "ui", "panel.html"), "<html></html>", "utf8");
+    controller.installPlugin(manifest, pkgDir);
 
     const enabling = controller.enablePlugin(id);
     await vi.waitFor(() => expect(harness.managers[0]?.status(id)).toBe("starting"));
@@ -1315,8 +1282,8 @@ describe("Plugin V2 local replacement confirmation", () => {
 
     const res = await controller.importFromPath(next, { confirmedReplacement: { sha256: asked.replace.packageSha256 } });
 
-    expect(res).toMatchObject({ ok: true, installation: "committed", activation: "running", plugin: { id: pluginId, version: "2.0.0" } });
-    expect(controller.stateStore.get(pluginId)).toMatchObject({ version: "2.0.0", origin: "local", enabled: true });
+    expect(res).toMatchObject({ ok: true, installation: "committed", activation: "reapproval-required", reapprovalRequired: true, plugin: { id: pluginId, version: "2.0.0" } });
+    expect(controller.stateStore.get(pluginId)).toMatchObject({ version: "2.0.0", origin: "local", enabled: false, reapprovalRequired: true });
     expect(readFileSync(path.join(dataRoot, "plugins", pluginId, "2.0.0", "index.mjs"), "utf8")).toContain("'new'");
 
     await controller.stopAll("quit");
@@ -1479,18 +1446,8 @@ describe("Plugin V2 lifecycle serialization per plugin id", () => {
     return harness.launched.filter((child) => child.killCount === 0 && child.stopReasons.length === 0).map((child) => child.version);
   }
 
-  it("two overlapping imports of one id end with the persisted version equal to the single running version", async () => {
-    let releaseFirstStart!: () => void;
-    const firstStartGate = new Promise<void>((resolve) => { releaseFirstStart = resolve; });
-    let gated = false;
-    const harness = createFakeHostHarness(async (_main, version) => {
-      // Hold whichever upgrade starts first; staging order is not deterministic, the lock order is.
-      if (version !== "1.0.0" && !gated) {
-        gated = true;
-        await firstStartGate;
-      }
-      return { ok: true };
-    });
+  it("two overlapping imports of one id serialize cleanly and require re-approval without auto-starting", async () => {
+    const harness = createFakeHostHarness(() => ({ ok: true }));
     const controller = await installEnabledV1(harness);
     const v2 = await writeArchivePlugin({ id: pluginId, version: "2.0.0" });
     const v3 = await writeArchivePlugin({ id: pluginId, version: "3.0.0" });
@@ -1499,18 +1456,18 @@ describe("Plugin V2 lifecycle serialization per plugin id", () => {
       controller.importFromPath(v2, { origin: "market", sourceId: "official" }),
       controller.importFromPath(v3, { origin: "market", sourceId: "official" }),
     ]);
-    await vi.waitFor(() => expect(harness.launched).toHaveLength(2));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    // The other import must wait instead of reading the old state and stopping/swapping in between.
-    expect(harness.launched).toHaveLength(2);
-    releaseFirstStart();
     const results = await imports;
 
-    for (const result of results) expect(result).toMatchObject({ ok: true, activation: "running" });
-    const persisted = controller.stateStore.get(pluginId)?.version;
-    expect(persisted).toBe(harness.launched[2]?.version);
-    expect(liveVersions(harness)).toEqual([persisted]);
-    expect(controller.status(pluginId)).toBe("enabled");
+    expect(results.map((r) => (r.ok ? r.activation : r.installation)).sort()).toEqual([
+      "not-requested",
+      "reapproval-required",
+    ]);
+    expect(harness.launched).toHaveLength(1);
+    const persisted = controller.stateStore.get(pluginId);
+    expect(persisted?.enabled).toBe(false);
+    expect(persisted?.reapprovalRequired).toBe(true);
+    expect(["2.0.0", "3.0.0"]).toContain(persisted?.version);
+    expect(controller.status(pluginId)).toBe("disabled");
   });
 
   it("a local import queued behind another sees the first result as the existing plugin", async () => {
