@@ -1124,19 +1124,25 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     const dataDir = path.join(deps.dataRoot, "plugin-data", id);
     const hasDataDir = fs.existsSync(dataDir);
     const diskVerified = inspectAndHashPackageSync(installDir, { hostVersion });
-    const diskSha256 = diskVerified.ok && diskVerified.manifest.id === id
-      ? diskVerified.contentSha256
-      : undefined;
+    const match = diskVerified.ok ? checkRegisteredPackageMatch(stored, diskVerified) : undefined;
+    const activeManifest = diskVerified.ok && match?.ok ? diskVerified.manifest : stored.manifest;
+    const diskSha256 = diskVerified.ok && match?.ok ? diskVerified.contentSha256 : undefined;
+    const mismatchReason = !diskVerified.ok
+      ? `插件包校验失败（${formatManifestErrors(diskVerified.errors)}），请重新导入插件`
+      : match && !match.ok
+        ? match.reason
+        : undefined;
+    const effectiveError = lastErrors.get(id) ?? mismatchReason;
     return {
       id,
-      name: stored.manifest.name,
-      version: stored.version,
-      sdk: stored.manifest.sdk,
-      description: stored.manifest.description ?? "",
-      author: stored.manifest.author?.name ?? "",
-      ...(stored.manifest.license ? { license: stored.manifest.license } : {}),
-      native: stored.manifest.native === true,
-      manifest: structuredClone(stored.manifest),
+      name: activeManifest.name,
+      version: activeManifest.version,
+      sdk: activeManifest.sdk,
+      description: activeManifest.description ?? "",
+      author: activeManifest.author?.name ?? "",
+      ...(activeManifest.license ? { license: activeManifest.license } : {}),
+      native: activeManifest.native === true,
+      manifest: structuredClone(activeManifest),
       enabled: stored.enabled,
       status: resolveStatus(id),
       grantedPermissions: [...stored.grantedPermissions],
@@ -1147,10 +1153,10 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       ...(stored.sourceId ? { sourceId: stored.sourceId } : {}),
       installDir,
       ...(diskSha256 ? { contentSha256: diskSha256 } : {}),
-      ...(stored.reapprovalRequired ? { reapprovalRequired: true } : {}),
+      ...(stored.reapprovalRequired || Boolean(mismatchReason) ? { reapprovalRequired: true } : {}),
       hasSecrets,
       hasDataDir,
-      ...(lastErrors.get(id) ? { error: lastErrors.get(id) } : {}),
+      ...(effectiveError ? { error: effectiveError } : {}),
     };
   };
 
@@ -1224,6 +1230,42 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
 
   const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
+  const canonicalJson = (value: unknown): string => {
+    if (value === null || typeof value !== "object") {
+      return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+  };
+
+  const checkRegisteredPackageMatch = (
+    stored: StoredPluginState,
+    verified: { manifest: PluginManifestV1; contentSha256: string },
+  ): { ok: true } | { ok: false; reason: string } => {
+    const hasStoredDigest = typeof stored.contentSha256 === "string" && stored.contentSha256.trim().length > 0;
+    const digestMismatch = hasStoredDigest
+      && verified.contentSha256.toLowerCase() !== stored.contentSha256!.trim().toLowerCase();
+    const mismatch = verified.manifest.id !== stored.manifest.id
+      || verified.manifest.version !== stored.version
+      || verified.manifest.main !== stored.main
+      || (verified.manifest.native === true) !== (stored.manifest.native === true)
+      || digestMismatch
+      || canonicalJson(verified.manifest) !== canonicalJson(stored.manifest);
+    if (mismatch) {
+      return {
+        ok: false,
+        reason: "插件磁盘内容或清单与已登记记录不一致，可能已被修改，请重新导入后重新确认启用",
+      };
+    }
+    return { ok: true };
+  };
+
   const verifyApprovedStartOnDisk = async (
     entry: StoredPluginState,
   ): Promise<{ ok: true; contentSha256: string } | { ok: false; reason: string }> => {
@@ -1238,6 +1280,10 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         ok: false,
         reason: `插件包校验失败（${formatManifestErrors(verified.errors)}），已停用，请重新确认启用`,
       };
+    }
+    const registeredMatch = checkRegisteredPackageMatch(entry, verified);
+    if (!registeredMatch.ok) {
+      return registeredMatch;
     }
     const diskPermissions = [...(verified.manifest.permissions ?? [])].sort();
     const approvedPermissions = [...approved.permissions].sort();
@@ -1284,11 +1330,17 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       deps.onOverviewChanged?.();
       throw new PluginError("ERR_INVALID_ARGUMENT", msg);
     }
-    if (verified.manifest.id !== existing.manifest.id) {
-      const msg = `插件清单 ID 不一致（期望 ${existing.manifest.id}，实际 ${verified.manifest.id}），拒绝启用`;
-      lastErrors.set(id, msg);
+    const registeredMatch = checkRegisteredPackageMatch(existing, verified);
+    if (!registeredMatch.ok) {
+      await fenceWorkspaceAutoRuns(id);
+      try {
+        stateStore.requireReapproval(id);
+      } catch {
+        /* Best-effort persist disabled state when registered package check rejects. */
+      }
+      lastErrors.set(id, registeredMatch.reason);
       deps.onOverviewChanged?.();
-      throw new PluginError("ERR_INVALID_ARGUMENT", msg);
+      throw new PluginError("ERR_INVALID_ARGUMENT", registeredMatch.reason);
     }
     if (expectedSha256 !== verified.contentSha256.toLowerCase()) {
       const msg = "插件内容摘要与确认时不一致，可能已被修改，请刷新后重新确认启用";

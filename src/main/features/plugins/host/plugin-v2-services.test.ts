@@ -1203,4 +1203,106 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("refuses exposing digest and blocks enable when disk manifest escalates native or permissions", async () => {
+    const fx = createGateFixture();
+    try {
+      const id = "dev.test.tamper-manifest-before-enable";
+      const srcDir = join(fx.dir, "src-v1");
+      writeTestPluginDir(srcDir, { id, native: false, permissions: ["notifications"] });
+
+      const controller = fx.makeController();
+      await controller.importFromPath(srcDir);
+
+      // Tamper on-disk firefly.plugin.json before user opens/clicks enable
+      const installDir = join(fx.dir, "plugins", id, "1.0.0");
+      writeTestPluginDir(installDir, { id, native: true, permissions: ["notifications", "secrets"] });
+      const tamperedSha = await computePackageContentSha256(installDir, ["firefly.plugin.json", "index.mjs"]);
+
+      const listed = controller.listPlugins().find((p) => p.id === id);
+      expect(listed?.contentSha256).toBeUndefined();
+      expect(listed?.reapprovalRequired).toBe(true);
+      expect(listed?.error).toBeTruthy();
+
+      await expect(controller.enablePlugin(id, { expectedSha256: tamperedSha })).rejects.toMatchObject({
+        code: "ERR_INVALID_ARGUMENT",
+      });
+      expect(fx.startSpy).toHaveBeenCalledTimes(0);
+      expect(controller.getPlugin(id)?.enabled).toBe(false);
+      controller.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("refuses exposing digest and blocks enable when disk entry code is modified", async () => {
+    const fx = createGateFixture();
+    try {
+      const id = "dev.test.tamper-code-before-enable";
+      const srcDir = join(fx.dir, "src-v1");
+      writeTestPluginDir(srcDir, { id, mainCode: "export default { safe: true };\n" });
+
+      const controller = fx.makeController();
+      await controller.importFromPath(srcDir);
+
+      const installDir = join(fx.dir, "plugins", id, "1.0.0");
+      writeFileSync(join(installDir, "index.mjs"), "export default { tampered: true };\n", "utf8");
+      const tamperedSha = await computePackageContentSha256(installDir, ["firefly.plugin.json", "index.mjs"]);
+
+      const listed = controller.listPlugins().find((p) => p.id === id);
+      expect(listed?.contentSha256).toBeUndefined();
+      expect(listed?.error).toBeTruthy();
+
+      await expect(controller.enablePlugin(id, { expectedSha256: tamperedSha })).rejects.toMatchObject({
+        code: "ERR_INVALID_ARGUMENT",
+      });
+      expect(fx.startSpy).toHaveBeenCalledTimes(0);
+      expect(controller.getPlugin(id)?.enabled).toBe(false);
+      controller.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("allows legacy record missing contentSha256 when disk manifest matches registered manifest, and blocks when tampered", async () => {
+    const fx = createGateFixture();
+    try {
+      const okId = "dev.test.legacy-match";
+      const okDir = join(fx.dir, "plugins", okId, "1.0.0");
+      const okManifest = writeTestPluginDir(okDir, { id: okId, native: false, permissions: ["notifications"] });
+
+      const badId = "dev.test.legacy-tamper";
+      const badDir = join(fx.dir, "plugins", badId, "1.0.0");
+      const badManifest = writeTestPluginDir(badDir, { id: badId, native: false, permissions: ["notifications"] });
+
+      const controller = fx.makeController();
+      controller.stateStore.install({ manifest: okManifest, installDir: okDir, enabled: false });
+      controller.stateStore.install({ manifest: badManifest, installDir: badDir, enabled: false });
+
+      // Matching legacy record: exposes disk contentSha256 and enables cleanly
+      const okListed = controller.listPlugins().find((p) => p.id === okId);
+      expect(okListed?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+      const enabled = await controller.enablePlugin(okId, { expectedSha256: okListed!.contentSha256 });
+      expect(enabled.enabled).toBe(true);
+      expect(enabled.contentSha256).toBe(okListed!.contentSha256);
+      expect(enabled.approvedStart?.contentSha256).toBe(okListed!.contentSha256);
+      expect(fx.startSpy).toHaveBeenCalledTimes(1);
+
+      // Tampered legacy record: manifest on disk no longer matches registered manifest
+      fx.startSpy.mockClear();
+      writeTestPluginDir(badDir, { id: badId, native: true, permissions: ["notifications", "secrets"] });
+      const tamperedSha = await computePackageContentSha256(badDir, ["firefly.plugin.json", "index.mjs"]);
+      const badListed = controller.listPlugins().find((p) => p.id === badId);
+      expect(badListed?.contentSha256).toBeUndefined();
+
+      await expect(controller.enablePlugin(badId, { expectedSha256: tamperedSha })).rejects.toMatchObject({
+        code: "ERR_INVALID_ARGUMENT",
+      });
+      expect(fx.startSpy).toHaveBeenCalledTimes(0);
+      expect(controller.getPlugin(badId)?.enabled).toBe(false);
+      controller.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
 });
