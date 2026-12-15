@@ -342,7 +342,11 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
   const executeSetEnabled = useCallback(async (plugin: PluginListEntry, target: boolean) => {
     if (!beginInstalled({ card: `${plugin.id}:toggle` })) return;
     try {
-      const response = target && plugin.contentSha256
+      if (target && !plugin.contentSha256) {
+        setInstalledFailure("插件内容摘要缺失，请刷新插件列表后重试");
+        return;
+      }
+      const response = target
         ? await api!.setEnabled(plugin.id, target, plugin.contentSha256)
         : await api!.setEnabled(plugin.id, target);
       if (!response.ok) setInstalledFailure(t("pluginPanel.toggleFailed", { error: response.error ?? t("pluginPanel.unknownError") }));

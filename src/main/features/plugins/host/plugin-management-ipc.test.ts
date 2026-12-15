@@ -87,7 +87,7 @@ describe("registerPluginManagementIpc", () => {
 
   it("returns the plugin's own message when enabling fails with an ordinary error", async () => {
     controller.enablePlugin.mockRejectedValueOnce(wrapPluginActivationError(new Error("activation fails on purpose")));
-    const result = await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true);
+    const result = await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true, "a".repeat(64));
     expect(result).toMatchObject({ ok: false, error: "插件自身报错：activation fails on purpose" });
   });
 
@@ -97,14 +97,14 @@ describe("registerPluginManagementIpc", () => {
     ["home-relative path", "cannot read ~\\Secret Dir\\token.json"],
   ])("does not leak path fragments from a failed enable (%s)", async (_name, message) => {
     controller.enablePlugin.mockRejectedValueOnce(wrapPluginActivationError(new Error(message)));
-    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true)) as { error: string };
+    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true, "a".repeat(64))) as { error: string };
     expect(result.error).toBe("插件自身报错：cannot read <路径>");
     expect(result.error).not.toMatch(/Jane|Doe|Secret|token|janedoe/);
   });
 
   it("does not echo a raw host error when enabling fails", async () => {
     controller.enablePlugin.mockRejectedValueOnce(new Error("ENOENT C:\\Users\\Jane Doe\\main.mjs"));
-    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true)) as { error: string };
+    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true, "a".repeat(64))) as { error: string };
     expect(result.error).toBe("插件启动失败");
   });
 
@@ -190,15 +190,24 @@ describe("registerPluginManagementIpc", () => {
   });
 
   describe("P0-3C digest and re-approval IPC fields", () => {
-    it("passes expectedSha256 to controller.enablePlugin and rejects malformed digest", async () => {
+    it("passes expectedSha256 to controller.enablePlugin and rejects missing or malformed digest", async () => {
       const trusted = eventFrom(chatHost);
       const sha = "b".repeat(64);
       await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", true, sha)).resolves.toMatchObject({ ok: true });
       expect(controller.enablePlugin).toHaveBeenCalledWith("dev.test.p", { expectedSha256: sha });
 
-      controller.enablePlugin.mockClear();
-      await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", true, "   ")).resolves.toMatchObject({ ok: false, error: "参数格式非法" });
-      expect(controller.enablePlugin).not.toHaveBeenCalled();
+      for (const badSha of [undefined, "", "   ", "abc", "g".repeat(64), 123]) {
+        controller.enablePlugin.mockClear();
+        await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", true, badSha)).resolves.toMatchObject({
+          ok: false,
+          error: "启用插件必须提供有效的内容摘要，请刷新插件列表后重试",
+        });
+        expect(controller.enablePlugin).not.toHaveBeenCalled();
+      }
+
+      controller.disablePlugin.mockClear();
+      await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", false)).resolves.toMatchObject({ ok: true });
+      expect(controller.disablePlugin).toHaveBeenCalledWith("dev.test.p");
     });
 
     it("exposes contentSha256 and reapprovalRequired on snapshotToListEntry", async () => {

@@ -195,7 +195,9 @@ describe("marketplace version upgrade and rollback integration (v2)", () => {
     const f = await setup();
     const v1Market = await f.onlineMarket("1.0.0");
     expect(await v1Market.installFromMarket(PLUGIN_ID)).toMatchObject({ ok: true });
-    await f.controller.enablePlugin(PLUGIN_ID);
+    await f.controller.enablePlugin(PLUGIN_ID, {
+      expectedSha256: f.controller.listPlugins().find((p) => p.id === PLUGIN_ID)?.contentSha256,
+    });
     expect(f.controller.status(PLUGIN_ID)).toBe("enabled");
 
     const dataDir = path.join(f.dataRoot, "plugin-data", PLUGIN_ID);

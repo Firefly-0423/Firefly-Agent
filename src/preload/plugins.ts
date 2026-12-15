@@ -55,8 +55,10 @@ export function createPluginsApi(ipcRenderer: PluginsIpcRenderer) {
         list: () => {
             return ipcRenderer.invoke(IPC.PLUGINS_LIST);
         },
-        setEnabled: (entityId: string, active: boolean) => {
-            return ipcRenderer.invoke(IPC.PLUGINS_SET_ENABLED, entityId, active);
+        setEnabled: (entityId: string, active: boolean, expectedSha256?: string) => {
+            return expectedSha256 === undefined
+                ? ipcRenderer.invoke(IPC.PLUGINS_SET_ENABLED, entityId, active)
+                : ipcRenderer.invoke(IPC.PLUGINS_SET_ENABLED, entityId, active, expectedSha256);
         },
         setPermission: (entityId: string, permission: string, granted: boolean) => {
             return ipcRenderer.invoke(IPC.PLUGINS_SET_PERMISSION, entityId, permission, granted);

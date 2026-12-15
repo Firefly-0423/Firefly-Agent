@@ -777,7 +777,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
     const startSpy = vi.fn(async () => {});
     const stopSpy = vi.fn(async () => {});
     const statusMap = new Map<string, string>();
-    const makeController = () =>
+    const makeController = (overrides?: { packageFs?: Partial<typeof import("node:fs/promises")> }) =>
       createPluginV2HostController({
         dataRoot: dir,
         stateFile: join(dir, "plugin-state.json"),
@@ -791,6 +791,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
         getSession: () => undefined as never,
         getActiveChatTarget: () => ({ sessionId: "s-1", mode: "work" }),
         confirmFirstUse: async () => true,
+        ...(overrides?.packageFs ? { packageFs: overrides.packageFs as never } : {}),
         createHostManager: () =>
           ({
             start: async (id: string) => {
@@ -866,7 +867,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
 
       const c1 = fx.makeController();
       await c1.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await c1.enablePlugin(id);
+      await c1.enablePlugin(id, { expectedSha256: c1.listPlugins().find((p) => p.id === id)?.contentSha256 });
       expect(fx.startSpy).toHaveBeenCalledTimes(1);
       c1.dispose();
 
@@ -904,7 +905,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       const c1 = fx.makeController();
       const imported = await c1.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
       expect(imported.ok).toBe(true);
-      await c1.enablePlugin(id);
+      await c1.enablePlugin(id, { expectedSha256: c1.listPlugins().find((p) => p.id === id)?.contentSha256 });
       c1.dispose();
 
       // Tamper firefly.plugin.json on disk to escalate native + permissions + tool risk
@@ -938,7 +939,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
 
       const c1 = fx.makeController();
       await c1.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await c1.enablePlugin(id);
+      await c1.enablePlugin(id, { expectedSha256: c1.listPlugins().find((p) => p.id === id)?.contentSha256 });
       c1.dispose();
 
       fx.startSpy.mockClear();
@@ -989,7 +990,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
 
       const controller = fx.makeController();
       await controller.importFromPath(v1Dir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await controller.enablePlugin(id);
+      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
       fx.startSpy.mockClear();
 
       // Market update changing contentSha256
@@ -1005,7 +1006,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       expect(controller.stateStore.get(id)?.approvedStart).toBeUndefined();
 
       // Re-approve and enable v2, then local replacement escalating native: true
-      await controller.enablePlugin(id);
+      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
       fx.startSpy.mockClear();
       fx.stopSpy.mockClear();
 
@@ -1022,6 +1023,165 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       expect(controller.getPlugin(id)?.enabled).toBe(false);
       expect(controller.getPlugin(id)?.reapprovalRequired).toBe(true);
       controller.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("enablePlugin rejects missing or non-64-hex expectedSha256 with ERR_INVALID_ARGUMENT and hostManager.start === 0", async () => {
+    const fx = createGateFixture();
+    try {
+      const id = "dev.test.require-sha";
+      const srcDir = join(fx.dir, "src-v1");
+      writeTestPluginDir(srcDir, { id });
+
+      const controller = fx.makeController();
+      await controller.importFromPath(srcDir);
+
+      for (const badOpts of [undefined, {}, { expectedSha256: "" }, { expectedSha256: "abc" }, { expectedSha256: "z".repeat(64) }]) {
+        await expect(controller.enablePlugin(id, badOpts)).rejects.toMatchObject({ code: "ERR_INVALID_ARGUMENT" });
+        expect(fx.startSpy).toHaveBeenCalledTimes(0);
+        expect(controller.getPlugin(id)?.enabled).toBe(false);
+      }
+      controller.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("listPlugins computes on-disk contentSha256 for legacy records and omits it when disk package is corrupted", async () => {
+    const fx = createGateFixture();
+    try {
+      const id = "dev.test.legacy-list";
+      const installDir = join(fx.dir, "plugins", id, "1.0.0");
+      const manifest = writeTestPluginDir(installDir, { id });
+
+      const c1 = fx.makeController();
+      c1.stateStore.install({ manifest, installDir, enabled: false });
+      expect(c1.stateStore.get(id)?.contentSha256).toBeUndefined();
+
+      const listed = c1.listPlugins().find((p) => p.id === id);
+      expect(listed?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+
+      // Corrupt disk package (remove main file) -> listPlugins omits digest and enablePlugin refuses
+      rmSync(join(installDir, "index.mjs"));
+      const corrupted = c1.listPlugins().find((p) => p.id === id);
+      expect(corrupted?.contentSha256).toBeUndefined();
+      await expect(c1.enablePlugin(id, { expectedSha256: listed!.contentSha256 })).rejects.toMatchObject({
+        code: "ERR_INVALID_ARGUMENT",
+      });
+      expect(fx.startSpy).toHaveBeenCalledTimes(0);
+      c1.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("same-content active upgrade rejects post-swap tamper before hostManager.start and rolls back", async () => {
+    const fx = createGateFixture();
+    try {
+      const id = "dev.test.postswap-tamper";
+      const srcDir = join(fx.dir, "src-v1");
+      writeTestPluginDir(srcDir, { id, version: "1.0.0", mainCode: "export default { v: 1 };\n" });
+
+      let tamperNextSwap = false;
+      const fsPromises = await import("node:fs/promises");
+      const controller = fx.makeController({
+        packageFs: {
+          ...fsPromises,
+          rename: async (oldPath, newPath) => {
+            await fsPromises.rename(oldPath, newPath);
+            if (tamperNextSwap && String(newPath).endsWith(join(id, "1.0.0"))) {
+              tamperNextSwap = false;
+              writeFileSync(join(String(newPath), "index.mjs"), "export default { tampered: true };\n", "utf8");
+            }
+          },
+        },
+      });
+      await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
+      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      fx.startSpy.mockClear();
+
+      tamperNextSwap = true;
+      const result = await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
+      expect(result).toMatchObject({ ok: false, installation: "rejected", activation: "rolled-back" });
+      // Called once ONLY for rollback restart of verified v1, NEVER for the tampered post-swap package
+      expect(fx.startSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSync(join(fx.dir, "plugins", id, "1.0.0", "index.mjs"), "utf8")).toContain("v: 1");
+      controller.dispose();
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("same-content upgrade rollback refuses hostManager.start when restored disk package is tampered or approvedStart is missing", async () => {
+    const fx = createGateFixture();
+    try {
+      const id = "dev.test.rollback-tamper";
+      const srcDir = join(fx.dir, "src-v1");
+      writeTestPluginDir(srcDir, { id, version: "1.0.0", mainCode: "export default { v: 1 };\n" });
+
+      let tamperOnRollback = false;
+      let failNextStart = false;
+      const fsPromises = await import("node:fs/promises");
+      const controller = fx.makeController({
+        packageFs: {
+          ...fsPromises,
+          rename: async (oldPath, newPath) => {
+            await fsPromises.rename(oldPath, newPath);
+            if (tamperOnRollback && String(newPath).endsWith(join(id, "1.0.0"))) {
+              tamperOnRollback = false;
+              writeFileSync(join(String(newPath), "index.mjs"), "export default { tamperedRollback: true };\n", "utf8");
+            }
+          },
+        },
+      });
+      fx.startSpy.mockImplementation(async () => {
+        if (failNextStart) {
+          failNextStart = false;
+          tamperOnRollback = true;
+          throw new Error("simulated new start failure");
+        }
+      });
+
+      await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
+      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      fx.startSpy.mockClear();
+
+      // Case 1: Rollback disk tamper
+      failNextStart = true;
+      const res1 = await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
+      expect(res1).toMatchObject({ ok: false, installation: "rejected", activation: "failed", reapprovalRequired: true });
+      // Only the failing upgrade start was attempted; rollback restart was blocked before hostManager.start
+      expect(fx.startSpy).toHaveBeenCalledTimes(1);
+      expect(controller.getPlugin(id)?.enabled).toBe(false);
+      expect(controller.getPlugin(id)?.reapprovalRequired).toBe(true);
+      controller.dispose();
+
+      // Case 2: Legacy enabled record missing approvedStart -> both upgrade start and rollback restart are blocked (start === 0)
+      const legacyId = "dev.test.rollback-no-approved";
+      const legacyDir = join(fx.dir, "plugins", legacyId, "1.0.0");
+      const legacyManifest = writeTestPluginDir(legacyDir, { id: legacyId, version: "1.0.0" });
+      const legacySrc = join(fx.dir, "legacy-src");
+      writeTestPluginDir(legacySrc, { id: legacyId, version: "1.0.0" });
+      const c2 = fx.makeController();
+      const legacyPkgSha = await computePackageContentSha256(legacyDir, ["firefly.plugin.json", "index.mjs"]);
+      c2.stateStore.install({
+        manifest: legacyManifest,
+        installDir: legacyDir,
+        enabled: true,
+        contentSha256: legacyPkgSha,
+        origin: "market",
+        sourceKind: "curated-market",
+        sourceId: "official",
+      });
+      fx.startSpy.mockClear();
+      const res2 = await c2.importFromPath(legacySrc, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
+      expect(res2).toMatchObject({ ok: true, installation: "committed", activation: "reapproval-required", reapprovalRequired: true });
+      expect(fx.startSpy).toHaveBeenCalledTimes(0);
+      expect(c2.getPlugin(legacyId)?.enabled).toBe(false);
+      expect(c2.getPlugin(legacyId)?.reapprovalRequired).toBe(true);
+      c2.dispose();
     } finally {
       fx.cleanup();
     }

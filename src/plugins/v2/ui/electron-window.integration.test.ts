@@ -195,6 +195,7 @@ app.whenReady().then(async () => {
     }, dir);
     await controller.enablePlugin(id, {
       grantedPermissions: ["ui.windows", "tool:open_ui", "tool:post_ui", "tool:stats"],
+      expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256,
     });
   };
 
@@ -338,6 +339,7 @@ app.whenReady().then(async () => {
     // 5. Re-enable Alpha, open window, and verify uninstall closes all windows too.
     await controller.enablePlugin("dev.firefly.alpha", {
       grantedPermissions: ["ui.windows", "tool:open_ui", "tool:post_ui", "tool:stats"],
+      expectedSha256: controller.listPlugins().find((p) => p.id === "dev.firefly.alpha")?.contentSha256,
     });
     await openA.execute({ tag: "reopened" });
     assert.deepEqual(controller.listOpenWindows("dev.firefly.alpha"), ["panel"]);

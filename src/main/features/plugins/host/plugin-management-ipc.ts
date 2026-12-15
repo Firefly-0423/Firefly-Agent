@@ -117,6 +117,8 @@ export function notifyPluginOverviewChanged(
   }
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
 export function registerPluginManagementIpc(deps: PluginManagementIpcDeps): void {
   const { ipc, hosts, controller } = deps;
   const overview = () => buildPluginOverview(controller);
@@ -127,20 +129,20 @@ export function registerPluginManagementIpc(deps: PluginManagementIpcDeps): void
   ipc.handle(
     IPC.PLUGINS_SET_ENABLED,
     guardPluginIpcHandler(IPC.PLUGINS_SET_ENABLED, hosts, async ([id, enabled, expectedSha256]) => {
-      if (
-        typeof id !== "string"
-        || !id
-        || typeof enabled !== "boolean"
-        || (expectedSha256 !== undefined && (typeof expectedSha256 !== "string" || !expectedSha256.trim()))
-      ) {
+      if (typeof id !== "string" || !id || typeof enabled !== "boolean") {
+        return { ok: false, error: "参数格式非法" };
+      }
+      const normalizedSha256 = typeof expectedSha256 === "string" ? expectedSha256.trim().toLowerCase() : undefined;
+      if (enabled) {
+        if (!normalizedSha256 || !SHA256_HEX_RE.test(normalizedSha256)) {
+          return { ok: false, error: "启用插件必须提供有效的内容摘要，请刷新插件列表后重试" };
+        }
+      } else if (expectedSha256 !== undefined && !normalizedSha256) {
         return { ok: false, error: "参数格式非法" };
       }
       try {
         if (enabled) {
-          await controller.enablePlugin(
-            id,
-            expectedSha256 !== undefined ? { expectedSha256 } : undefined,
-          );
+          await controller.enablePlugin(id, { expectedSha256: normalizedSha256! });
         } else {
           await controller.disablePlugin(id);
         }

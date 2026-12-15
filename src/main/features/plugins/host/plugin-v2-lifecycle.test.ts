@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+﻿import { execSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
@@ -12,7 +12,7 @@ import { PLUGIN_ACTIVATE_ERROR_PREFIX } from "../../../../shared/plugin-activati
 import type { ImporterFsOps } from "../../../../plugins/v2/package/importer";
 import { resolvePluginSecretsFile } from "../../../../plugins/v2/secrets/paths";
 import type { SafeStorageLike } from "../../../../plugins/v2/secrets";
-import { createPluginV2HostController, type PluginV2HostDependencies } from "./plugin-v2-services";
+import { createPluginV2HostController, type PluginV2HostController, type PluginV2HostDependencies } from "./plugin-v2-services";
 import type { HostChild, HostDependencies, HostPort } from "../../../../plugins/v2/host";
 import { PluginHostManager } from "../../../../plugins/v2/host";
 import { createPluginNotifications } from "../../../../plugins/v2/notifications";
@@ -31,6 +31,15 @@ afterEach(() => {
   vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
 });
+
+function enableWithDigest(
+  controller: PluginV2HostController,
+  id: string,
+  opts?: { grantedPermissions?: readonly string[] },
+) {
+  const expectedSha256 = controller.listPlugins().find((p) => p.id === id)?.contentSha256;
+  return controller.enablePlugin(id, { ...opts, expectedSha256 });
+}
 
 function createFakeSafeStorage(): SafeStorageLike {
   return {
@@ -278,7 +287,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     });
     expect((await importConfirmed(controller, v1Path)).ok).toBe(true);
 
-    await controller.enablePlugin("dev.firefly.up");
+    await enableWithDigest(controller, "dev.firefly.up");
     controller.setModelRateLimit("dev.firefly.up", 25);
     expect(controller.status("dev.firefly.up")).toBe("enabled");
     const startsBeforeUpgrade = harness.launched.length;
@@ -329,7 +338,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     });
     expect((await importConfirmed(controller, v1Path)).ok).toBe(true);
 
-    await controller.enablePlugin("dev.firefly.up.same");
+    await enableWithDigest(controller, "dev.firefly.up.same");
     controller.setModelRateLimit("dev.firefly.up.same", 25);
     const beforeUpgrade = controller.stateStore.get("dev.firefly.up.same")!;
     controller.stateStore.confirmations.set("dev.firefly.up.same", "sessions.read", beforeUpgrade.revision);
@@ -376,7 +385,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     const permissions = ["sessions.read", "secrets"];
     const pkgPath = await writeArchivePlugin({ id, version: "1.0.0", permissions });
     expect((await importConfirmed(controller, pkgPath)).ok).toBe(true);
-    await controller.enablePlugin(id);
+    await enableWithDigest(controller, id);
     expect(controller.stateStore.get(id)!.grantedPermissions).toEqual(expect.arrayContaining(permissions));
 
     failAttempt = true;
@@ -409,7 +418,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     const { controller } = makeController(harness);
     const v1Path = await writeArchivePlugin({ id: "dev.firefly.failstate", version: "1.0.0" });
     await importConfirmed(controller, v1Path);
-    await controller.enablePlugin("dev.firefly.failstate");
+    await enableWithDigest(controller, "dev.firefly.failstate");
 
     const origWrite = AtomicJsonStore.prototype.write;
     let writeCalls = 0;
@@ -463,7 +472,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       mainCode: "export default { build: 'first' };\n",
     });
     await importConfirmed(controller, v1First);
-    await controller.enablePlugin("dev.firefly.failbackup");
+    await enableWithDigest(controller, "dev.firefly.failbackup");
 
     failAttempt = true;
     const res = await importConfirmed(controller, v1First);
@@ -500,7 +509,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     const { controller } = makeController(harness);
     const upgraderPkg = await writeArchivePlugin({ id: "dev.firefly.upgrader", version: "1.0.0" });
     await importConfirmed(controller, upgraderPkg);
-    await controller.enablePlugin("dev.firefly.upgrader");
+    await enableWithDigest(controller, "dev.firefly.upgrader");
     await importConfirmed(controller, await writeArchivePlugin({ id: bystanderId, version: "1.0.0" }));
     controller.stateStore.enable(bystanderId);
     expect(controller.stateStore.isEnabled(bystanderId)).toBe(true);
@@ -529,7 +538,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       version: "1.0.0",
       mainCode: "export default { build: 'old' };\n",
     }));
-    await controller.enablePlugin(pluginId);
+    await enableWithDigest(controller, pluginId);
 
     const filesSeenAtStop: string[] = [];
     const realStop = harness.managers[0].stop.bind(harness.managers[0]);
@@ -565,7 +574,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       mainCode: "export default { build: 'old' };\n",
     });
     await importConfirmed(controller, pkgPath);
-    await controller.enablePlugin(pluginId);
+    await enableWithDigest(controller, pluginId);
 
     const realStop = harness.managers[0].stop.bind(harness.managers[0]);
     let stopCalls = 0;
@@ -736,7 +745,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     });
     const id = "dev.firefly.activecommitfail";
     await importConfirmed(controller, await writeArchivePlugin({ id, version: "1.0.0", name: "First Name", mainCode: "export default { build: 'first' };\n" }));
-    await controller.enablePlugin(id);
+    await enableWithDigest(controller, id);
 
     failCommit = true;
     const res = await importConfirmed(controller, await writeArchivePlugin({ id, version: "1.0.0", name: "Second Name", mainCode: "export default { build: 'second' };\n" }));
@@ -783,7 +792,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
 
     const pkgPath = await writeArchivePlugin({ id: "dev.firefly.keepsec", version: "1.0.0" });
     await importConfirmed(controller, pkgPath);
-    await controller.enablePlugin("dev.firefly.keepsec");
+    await enableWithDigest(controller, "dev.firefly.keepsec");
 
     // Write a secret and plugin-data file
     await controller.secretsService.set("dev.firefly.keepsec", "api_key", "super-secret");
@@ -848,7 +857,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
       permissions: ["secrets", "schedules"],
     });
     await importConfirmed(controller, pkgPath);
-    await controller.enablePlugin("dev.firefly.partialclean");
+    await enableWithDigest(controller, "dev.firefly.partialclean");
     controller.setModelRateLimit("dev.firefly.partialclean", 33);
     expect(controller.stateStore.get("dev.firefly.partialclean")!.grantedPermissions.length).toBeGreaterThan(0);
 
@@ -952,7 +961,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     const pkgPath = await writeArchivePlugin({ id: "dev.firefly.faulty", version: "1.0.0" });
     await importConfirmed(controller, pkgPath);
 
-    await expect(controller.enablePlugin("dev.firefly.faulty")).rejects.toMatchObject({
+    await expect(enableWithDigest(controller, "dev.firefly.faulty")).rejects.toMatchObject({
       code: "ERR_INTERNAL",
       message: `${PLUGIN_ACTIVATE_ERROR_PREFIX}Activation timed out`,
     });
@@ -1066,7 +1075,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     writeFileSync(path.join(pkgDir, "ui", "panel.html"), "<html></html>", "utf8");
     controller.installPlugin(manifest, pkgDir);
 
-    await controller.enablePlugin("dev.firefly.uiwin");
+    await enableWithDigest(controller, "dev.firefly.uiwin");
     await controller.openPluginWindow("dev.firefly.uiwin");
     expect(controller.listOpenWindows("dev.firefly.uiwin")).toEqual(["panel"]);
 
@@ -1125,7 +1134,7 @@ describe("Plugin V2 Lifecycle (Import, Upgrade Rollback, Uninstall, Permissions 
     writeFileSync(path.join(pkgDir, "ui", "panel.html"), "<html></html>", "utf8");
     controller.installPlugin(manifest, pkgDir);
 
-    const enabling = controller.enablePlugin(id);
+    const enabling = enableWithDigest(controller, id);
     await vi.waitFor(() => expect(harness.managers[0]?.status(id)).toBe("starting"));
     await controller.openPluginWindow(id);
 
@@ -1217,7 +1226,7 @@ describe("Plugin V2 local replacement confirmation", () => {
       mainCode: "export default { build: 'old' };\n",
     });
     expect((await controller.importFromPath(first, { origin: "market", sourceId: "official" })).ok).toBe(true);
-    await controller.enablePlugin(pluginId);
+    await enableWithDigest(controller, pluginId);
     return controller;
   }
 
@@ -1367,7 +1376,7 @@ describe("Plugin V2 desktop notifications wiring", () => {
   it("shows a notification titled with the installed plugin name when the permission is granted", async () => {
     const t = setup();
     await install(t.controller, ["notifications"]);
-    await t.controller.enablePlugin(pluginId);
+    await enableWithDigest(t.controller, pluginId);
     const link = t.connect();
 
     const pending = link.client.call("notifications.show", { title: "Done", body: "Finished" });
@@ -1386,7 +1395,7 @@ describe("Plugin V2 desktop notifications wiring", () => {
   it("refuses a plugin whose notifications permission is not granted, without creating a notification", async () => {
     const t = setup();
     await install(t.controller, ["notifications"]);
-    await t.controller.enablePlugin(pluginId, { grantedPermissions: [] });
+    await enableWithDigest(t.controller, pluginId, { grantedPermissions: [] });
     const link = t.connect();
 
     await expect(link.client.call("notifications.show", { title: "Done", body: "x" })).rejects.toMatchObject({ code: "ERR_PERMISSION" });
@@ -1399,7 +1408,7 @@ describe("Plugin V2 desktop notifications wiring", () => {
   it("refuses a plugin that does not declare the permission", async () => {
     const t = setup();
     await install(t.controller, ["secrets"]);
-    await t.controller.enablePlugin(pluginId);
+    await enableWithDigest(t.controller, pluginId);
     const link = t.connect();
 
     await expect(link.client.call("notifications.show", { title: "Done", body: "x" })).rejects.toMatchObject({ code: "ERR_UNDECLARED" });
@@ -1412,7 +1421,7 @@ describe("Plugin V2 desktop notifications wiring", () => {
   it("stops a pending notification and refuses new ones as soon as the permission is revoked while the plugin runs", async () => {
     const t = setup();
     await install(t.controller, ["notifications"]);
-    await t.controller.enablePlugin(pluginId);
+    await enableWithDigest(t.controller, pluginId);
     const link = t.connect();
 
     const pending = link.client.call("notifications.show", { title: "Done", body: "x" });
@@ -1438,7 +1447,7 @@ describe("Plugin V2 lifecycle serialization per plugin id", () => {
     const { controller } = makeController(harness);
     const first = await writeArchivePlugin({ id: pluginId, version: "1.0.0" });
     expect((await controller.importFromPath(first, { origin: "market", sourceId: "official" })).ok).toBe(true);
-    await controller.enablePlugin(pluginId);
+    await enableWithDigest(controller, pluginId);
     return controller;
   }
 
@@ -1540,7 +1549,7 @@ describe("Plugin V2 lifecycle serialization per plugin id", () => {
       await controller.importFromPath(await writeArchivePlugin({ id, version: "1.0.0" }));
     }
 
-    const enabling = Promise.all([controller.enablePlugin("dev.firefly.one"), controller.enablePlugin("dev.firefly.two")]);
+    const enabling = Promise.all([enableWithDigest(controller, "dev.firefly.one"), enableWithDigest(controller, "dev.firefly.two")]);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(maxInFlight).toBe(2);
     release();
@@ -1550,7 +1559,7 @@ describe("Plugin V2 lifecycle serialization per plugin id", () => {
   it("a failed task releases the lock so the next lifecycle call proceeds", async () => {
     const harness = createFakeHostHarness(() => ({ ok: true }));
     const { controller } = makeController(harness);
-    await expect(controller.enablePlugin("dev.firefly.missing")).rejects.toThrow();
+    await expect(enableWithDigest(controller, "dev.firefly.missing")).rejects.toThrow();
     const res = await controller.importFromPath(await writeArchivePlugin({ id: "dev.firefly.missing", version: "1.0.0" }));
     expect(res.ok).toBe(true);
   });

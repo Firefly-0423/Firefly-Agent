@@ -95,8 +95,10 @@ test.each([false, true])("distinguishes pending restart from failed activation; 
 });
 
 test("hides interface actions for headless plugins and opens enable trust confirmation before enabling", async () => {
+  const sha = "a".repeat(64);
   const api = service([installed({
     canOpen: false, configuredEnabled: false, enabled: false, status: "disabled", native: true,
+    contentSha256: sha,
     tools: [{ name: "scan", title: "Scan", risk: ["read"], modes: ["chat"] }],
     context: [{ id: "repo", title: "Repo Info", modes: ["chat"], sources: ["files"] }],
     channels: [{ id: "alerts", title: "Alerts" }],
@@ -120,7 +122,7 @@ test("hides interface actions for headless plugins and opens enable trust confir
   ]) expect(dialog.textContent).toContain(text);
   const confirmBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "信任并启用")!;
   await click(confirmBtn);
-  expect(api.setEnabled).toHaveBeenCalledExactlyOnceWith("archive-toolkit", true);
+  expect(api.setEnabled).toHaveBeenCalledExactlyOnceWith("archive-toolkit", true, sha);
   expect(api.list).toHaveBeenCalledTimes(2);
   expect(pluginToggleTarget(installed({ status: "failed" }))).toBe(true);
   expect(pluginToggleTarget(installed({ status: "disabled-fault" }))).toBe(true);
@@ -721,6 +723,25 @@ test("enable confirmation dialog shows digest prefix, native warning, permission
   const confirmBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "信任并启用")!;
   await click(confirmBtn);
   expect(api.setEnabled).toHaveBeenCalledWith("archive-toolkit", true, sha);
+});
+
+test("blocks enabling when contentSha256 is missing and prompts refresh", async () => {
+  const entry = installed({
+    configuredEnabled: false,
+    enabled: false,
+    status: "disabled",
+  });
+  const api = service([entry]);
+
+  await mount(api);
+  await click(actionButtons().find(b => b.textContent === "启用")!);
+
+  const dialog = host.querySelector('[role="dialog"]')!;
+  const confirmBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "信任并启用")!;
+  await click(confirmBtn);
+
+  expect(api.setEnabled).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("插件内容摘要缺失，请刷新插件列表后重试");
 });
 
 test("market update requiring re-approval informs the user clearly", async () => {

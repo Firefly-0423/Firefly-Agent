@@ -184,7 +184,9 @@ describe("real v2 marketplace / importer / lifecycle loop", () => {
       enabled: false,
     });
 
-    await controller.enablePlugin("dev.firefly.text-stats");
+    await controller.enablePlugin("dev.firefly.text-stats", {
+      expectedSha256: controller.listPlugins().find((p) => p.id === "dev.firefly.text-stats")?.contentSha256,
+    });
     expect(controller.status("dev.firefly.text-stats")).toBe("enabled");
 
     const pluginDataDir = path.join(dataRoot, "plugin-data", "dev.firefly.text-stats");
