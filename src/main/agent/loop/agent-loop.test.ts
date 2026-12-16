@@ -391,7 +391,7 @@ describe("Compaction and request diagnostics", () => {
       supportsThinking: true, thinkingField: null, cacheStrategy: "auto", testStrategy: "text", responsesEncryptedReasoning: true });
     provider.select.mockReturnValue(adapter as unknown as typeof provider.adapter);
     const output = [{ type: "compaction", id: "cmp_1", encrypted_content: "opaque" }];
-    const fetch = vi.fn(async () => Response.json({output}));
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({output}));
     vi.stubGlobal("fetch", fetch);
     sequence(response("Compacted"));
     const result = await run({ vendorConfig, messages: history(), config: smallWindow }).result;
@@ -406,6 +406,18 @@ describe("Compaction and request diagnostics", () => {
     expect(failed.terminateReason).toBe("error");
     expect(provider.stream).toHaveBeenCalledTimes(1);
     expect(checkpoints.at(-1)?.messages).toEqual(history());
+
+    const window = sentRequest(0).messages.filter(message => message.role === "assistant");
+    const next = [{ type: "compaction", id: "cmp_2", encrypted_content: "updated" }];
+    fetch.mockResolvedValueOnce(Response.json({ output: next }));
+    sequence(response("Recompacted"));
+    const grown = await run({ vendorConfig, messages: [...window, ...history()], config: smallWindow }).result;
+    expect(grown.finalAnswer).toBe("Recompacted");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const input = JSON.parse(String(fetch.mock.calls[2][1].body)).input;
+    expect(input[0]).toEqual(output[0]);
+    expect(input).toHaveLength(history().length + 1);
+    expect(JSON.parse(adapter.buildRequest(sentRequest(1), vendorConfig).body).input).toEqual(next);
   });
 
   it("persists a structured checkpoint and incremented cache epoch before asking the model again", async () => {

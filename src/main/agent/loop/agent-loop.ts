@@ -297,7 +297,7 @@ async function buildRoundPromptLayersWithPluginContext(run: AgentLoopRun): Promi
   return buildRoundPromptLayers(host, run.pluginContext.value);
 }
 function compactIfNeeded(run: AgentLoopRun, promptLayers: PromptLayers): Promise<void> | undefined {
-  if (run.input.memoryRun || hasResponsesCompaction(run.messages)) return undefined;
+  if (run.input.memoryRun) return undefined;
   const limits = run.config;
   const system = buildStableSystemPrefix(promptLayers);
   // Runtime context (plugin context) is sent with every request, so it counts toward the budget too.
@@ -311,12 +311,14 @@ ${runtime}` : system, run.allToolSpecs, run.messages, limits.contextWindowTokens
 async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budget: TokenBudget): Promise<void> {
   const host = run.input;
   const limits = run.config;
-  logger.info(LogTag.Runtime, `mid-loop compaction triggered (estimated=${budget.estimatedInput} budget=${budget.usableInputBudget})`);
-  const before = run.messages.length;
-  host.onCompactionLifecycle?.({ status: "started", messageCountBefore: before });
   const officialAdapter = !host.summarizeForProfile && isOfficialOpenAIEndpoint(host.vendorConfig.baseUrl)
     ? getAdapterForConfig(host.vendorConfig) : undefined;
   const native = officialAdapter && supportsNativeResponsesCompaction(officialAdapter, host.vendorConfig);
+  // Only native compact can replace an opaque Responses window without splitting it.
+  if (!native && hasResponsesCompaction(run.messages)) return;
+  logger.info(LogTag.Runtime, `mid-loop compaction triggered (estimated=${budget.estimatedInput} budget=${budget.usableInputBudget})`);
+  const before = run.messages.length;
+  host.onCompactionLifecycle?.({ status: "started", messageCountBefore: before });
   const signal = limits.modelRequestTimeoutMs > 0
     ? AbortSignal.any([...(host.signal ? [host.signal] : []), AbortSignal.timeout(limits.modelRequestTimeoutMs)])
     : host.signal;
