@@ -84,6 +84,30 @@ describe("model settings normalization", () => {
 });
 
 describe("settings persistence and model profiles", () => {
+  it("clears explicit Google caching on the saved unsupported model, not on other legacy profiles", () => {
+    const gemini = { ...profile, baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      explicitTransport: "google-genai" as const, model: "models/gemini-2.5-flash", googleContextCaching: true };
+    const legacy = { ...gemini, id: "legacy", model: "gemini-4-flash" };
+    disk({ ...gemini, schemaVersion: 2, modelProfiles: [gemini, legacy], defaultModelProfileId: gemini.id });
+    expect(m.loadModelSettings().modelProfiles?.[1].googleContextCaching).toBe(true);
+    expect(m.saveModelSettings({ stickerEnabled: true }).modelProfiles?.[1].googleContextCaching).toBe(true);
+    expect(m.saveModelProfile(gemini).settings.modelProfiles?.[0].googleContextCaching).toBe(true);
+    const changed = m.saveModelProfile({ ...gemini, model: "gemini-4-flash-preview" }).settings;
+    expect(changed.modelProfiles?.[0].googleContextCaching).toBeUndefined();
+    expect(changed.perProvider[gemini.provider].googleContextCaching).toBeUndefined();
+    expect(m.loadModelSettings().googleContextCaching).toBeUndefined();
+    expect(saved().modelProfiles?.[1].googleContextCaching).toBe(true);
+  });
+
+  it("disables explicit cache on a directly saved unsupported active model", () => {
+    const ready = { ...profile, baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      explicitTransport: "google-genai" as const, model: "gemini-3.1-pro-preview", googleContextCaching: true };
+    expect(m.saveModelSettings(ready).googleContextCaching).toBe(true);
+    expect(m.saveModelSettings({ model: "gemini-3.1-flash-image-preview" }).googleContextCaching).toBeUndefined();
+    expect(m.loadModelSettings().googleContextCaching).toBeUndefined();
+    expect(saved().perProvider[ready.provider].googleContextCaching).toBeUndefined();
+  });
+
   it("saves native Ollama alongside an identical legacy endpoint and clears only the native options", () => {
     const compat={ id:"retained-local", provider:"自定义端点（本地）", baseUrl:"http://127.0.0.1:11434", model:"local:latest", apiKey:"", explicitTransport:"openai" as const };
     disk({schemaVersion:2, contextWindowVersion:2, modelProfiles:[compat], defaultModelProfileId:compat.id});

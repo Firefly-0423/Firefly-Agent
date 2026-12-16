@@ -19,6 +19,7 @@ export interface DropdownSource<T> {
   isSelected(item: T): boolean;
   isDisabled(item: T): boolean;
   iconOf?(item: T): Element | null | undefined;
+  badgeOf?(item: T): Element | null | undefined;
   choose(item: T): void;
   /** Calls `sync` whenever the source changes. */
   watch(sync: () => void): void;
@@ -79,6 +80,12 @@ export function createDropdown<T>(anchor: HTMLElement, source: DropdownSource<T>
     label.className = "ff-select__text";
     label.textContent = text;
     nodes.push(label);
+    const badge = item !== undefined ? source.badgeOf?.(item) : undefined;
+    if (badge) {
+      const copy = badge.cloneNode(true) as HTMLElement;
+      copy.className = "ff-select__badge";
+      nodes.push(copy);
+    }
     return nodes;
   };
   const visibleOptions = () => [...list.querySelectorAll<HTMLLIElement>("[role=option]:not([hidden])")];
@@ -98,7 +105,7 @@ export function createDropdown<T>(anchor: HTMLElement, source: DropdownSource<T>
   function sync() {
     const current = usable();
     const selected = current.find(item => source.isSelected(item));
-    const wanted = current.map(item => `${source.valueOf(item)}\u0000${source.textOf(item)}\u0000${source.isDisabled(item) ? 1 : 0}`).join("\u0001");
+    const wanted = current.map(item => `${source.valueOf(item)}\u0000${source.textOf(item)}\u0000${source.badgeOf?.(item)?.textContent ?? ""}\u0000${source.isDisabled(item) ? 1 : 0}`).join("\u0001");
     if (signature !== wanted) {
       signature = wanted;
       list.replaceChildren(...current.map((item, index) => {
@@ -209,6 +216,7 @@ export interface CardSelectOptions {
   textOf(card: HTMLElement): string;
   isSelected(card: HTMLElement): boolean;
   iconOf?(card: HTMLElement): Element | null | undefined;
+  badgeOf?(card: HTMLElement): Element | null | undefined;
 }
 
 /** A dropdown over a group of picker cards (the cards are hidden and keep their state and handlers). */

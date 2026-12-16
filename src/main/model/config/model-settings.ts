@@ -10,7 +10,7 @@ import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "./";
 import { profileContextWindowTokens, LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint, parseContextWindowTokens } from "../../../shared/context-window";
 import { foldReasoning, normalizeReasoningLevels, normalizeReasoningPreference, type ReasoningLevelsConfig, type ReasoningPreference } from "../../../shared/reasoning";
 import { getCustomEndpointMode, isLocalModelEndpoint, LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
-import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint, type OllamaNativeOptions } from "../../../shared/api-endpoint";
+import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint, supportsGoogleExplicitContextCache, type OllamaNativeOptions } from "../../../shared/api-endpoint";
 import type { StickerSize } from "../../../shared/sticker-types";
 import { getSettingsPath } from "../../base/storage/settings-store";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -377,7 +377,9 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
     responsesNativeCompaction: input.responsesNativeCompaction ?? previousBinding?.responsesNativeCompaction,
     summarizerProfileId: input.summarizerProfileId ?? previousBinding?.summarizerProfileId,
     classifierProfileId: input.classifierProfileId ?? previousBinding?.classifierProfileId,
-    googleContextCaching: input.googleContextCaching ?? previousBinding?.googleContextCaching,
+    googleContextCaching: supportsGoogleExplicitContextCache(input.model)
+      ? input.googleContextCaching ?? previousBinding?.googleContextCaching
+      : undefined,
     ollamaNative: input.ollamaNative ?? previousBinding?.ollamaNative,
   }, input.provider), id: input.id ?? randomUUID(), provider: input.provider };
 
@@ -555,14 +557,19 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
   );
 
   const nickname = trimmedText(settings.displayName);
+  const incomingModel = typeof settings.model === "string" ? settings.model.trim() : incomingProfile.model;
+  const savesActiveModel = settings.model !== undefined || settings.provider !== undefined ||
+    settings.explicitTransport !== undefined || settings.googleContextCaching !== undefined || profileInput !== undefined;
   perProvider[currentProvider] = {
     baseUrl: typeof settings.baseUrl === "string" ? settings.baseUrl.trim() : incomingProfile.baseUrl,
-    model: typeof settings.model === "string" ? settings.model.trim() : incomingProfile.model,
+    model: incomingModel,
     apiKey: typeof settings.apiKey === "string" ? settings.apiKey.trim() : incomingProfile.apiKey,
     displayName: nickname || incomingProfile.displayName,
     explicitTransport: incomingExplicitTransport,
     responsesNativeCompaction: incomingProfile.responsesNativeCompaction,
-    ...(incomingExplicitTransport === "google-genai" && (settings.googleContextCaching ?? incomingProfile.googleContextCaching) === true ? { googleContextCaching: true } : {}),
+    ...(incomingExplicitTransport === "google-genai" &&
+      (!savesActiveModel || supportsGoogleExplicitContextCache(incomingModel)) &&
+      (settings.googleContextCaching ?? incomingProfile.googleContextCaching) === true ? { googleContextCaching: true } : {}),
     ...(incomingExplicitTransport === "ollama-native" && (settings.ollamaNative ?? incomingProfile.ollamaNative) ?
       { ollamaNative: settings.ollamaNative ?? incomingProfile.ollamaNative } : {}),
     ...(incomingProfile.anthropicNative ? { anthropicNative: incomingProfile.anthropicNative } : {}),
@@ -578,6 +585,7 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
   const target = getSettingsPath();
   writeCredentials(target, next, MODEL_CREDENTIAL_FIELDS, { requireEncryption: true });
   Object.assign(existing, next);
+  if (next.googleContextCaching === undefined) delete existing.googleContextCaching;
   refreshModelConnections(next);
   return next;
 }

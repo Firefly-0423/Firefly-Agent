@@ -1,6 +1,6 @@
 {
-  "settings.api.googleCache.label": "允许创建 Google 显式缓存",
-  "settings.api.googleCache.hint": "默认关闭，仅 Gemini 2.5 或 3 支持。仅缓存固定系统提示和工具定义，最长约 5 分钟，Google 可能收取创建和存储费用；不会缓存会话内容。",
+  "settings.api.googleCache.label": "允许 Gemini 显式缓存",
+  "settings.api.googleCache.hint": "默认关闭。仅缓存固定系统提示和工具定义，约 5 分钟。Google 可能收取写入和存储费用，不缓存会话内容。",
   "settings": {
     "credentials": {
       "channelRetry": "重试",
@@ -862,6 +862,7 @@
       }
     },
     "providerUi": {
+      "tagNative": "原生",
       "tagCustom": "自定义",
       "sectionModel": "模型",
       "sectionModelDesc": "选择模型名称、上下文窗口与思考强度。",

@@ -267,6 +267,7 @@ export function initApiPanel() {
     valueOf: card => card.dataset.provider,
     textOf: card => card.querySelector(".preset-card__name")?.textContent ?? card.dataset.provider ?? "",
     isSelected: card => card.classList.contains("is-active"),
+    badgeOf: card => card.querySelector(".preset-card__badge"),
     iconOf: card => card.querySelector(".preset-card__logo")?.firstElementChild ?? card.querySelector(".preset-card__logo"),
   });
   const transportCards = document.getElementById("transport-select");

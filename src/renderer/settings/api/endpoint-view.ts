@@ -54,7 +54,14 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
       name.className = "preset-card__name";
       name.textContent = preset.shortName;
       if (preset.disabled) name.textContent += t("settings.preset.disabledSuffix");
-      choice.appendChild(name);
+      choice.append(name);
+      if (preset.transport === "google-genai") {
+        const badge = document.createElement("span");
+        badge.className = "preset-card__badge";
+        badge.dataset.i18n = "settings.providerUi.tagNative";
+        badge.textContent = t(badge.dataset.i18n);
+        choice.append(badge);
+      }
       presetCards.appendChild(choice);
     });
   }
@@ -213,7 +220,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     apiKeyInput.value = (preferredApiKey === LOCAL_ENDPOINT_NO_AUTH || preferredApiKey === "********") ? "" : preferredApiKey ?? "";
     transportSelect.value = protocol;
     loadOllamaNativeDraft(custom === "local", protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.ollamaNative);
-    loadGoogleCacheDraft(protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.googleContextCaching);
+    loadGoogleCacheDraft(protocol, modelInput.value, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.googleContextCaching);
     loadAnthropicNativeDraft(chosen.providerName, protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.anthropicNative);
     applyCustomEndpointUI(chosen);
     const hasKey = Boolean(apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey);
@@ -300,7 +307,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
       else if (protocol === "openai" || protocol === "responses") baseUrlInput.value = chosen.baseUrl;
     }
     toggleAnthropicNativeDraft(chosen.providerName, protocol);
-    toggleGoogleCacheDraft(protocol);
+    toggleGoogleCacheDraft(protocol, modelInput.value);
     toggleOllamaNativeDraft(getCustomEndpointMode(chosen.providerName) === "local", protocol);
     syncFetchAvailability();
     syncLocalPresetSelection();
@@ -327,6 +334,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     baseUrlInput.value = preset.baseUrl;
     transportSelect.value = preset.transport;
     toggleOllamaNativeDraft(true, preset.transport);
+    toggleGoogleCacheDraft(preset.transport, modelInput.value);
     syncFetchAvailability();
     updateEndpointPreview();
     syncLocalPresetSelection();
@@ -339,7 +347,10 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
   });
   transportSelect.addEventListener("change", changeTransport);
   document.getElementById("google-cache-opt-in")?.addEventListener("change", updateProfileDraftState);
-  modelInput.addEventListener("input", () => { if (transportSelect.value === "google-genai") updateEndpointPreview(); });
+  modelInput.addEventListener("input", () => {
+    toggleGoogleCacheDraft(transportSelect.value, modelInput.value);
+    if (transportSelect.value === "google-genai") updateEndpointPreview();
+  });
 
 
   return { fillPresetOptions, findPreset, applyPreset, getCurrentModelValue, getApiKeyForRequest, validateActiveCustomEndpoint };

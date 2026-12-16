@@ -21,6 +21,30 @@
   --api-outline-hover: color-mix(in srgb, #b99a62 72%, var(--rb-border-strong));
 }
 
+/* The native checkbox is compact, not styled like a full-width text input. */
+#api-form .provider-checkline {
+  display: inline-flex; align-items: center; gap: 8px;
+  justify-self: start; width: fit-content; max-width: 100%;
+  color: var(--rb-text-default); cursor: pointer;
+}
+#api-form .provider-checkline > input[type="checkbox"] {
+  width: 16px; height: 16px; margin: 0; padding: 0; flex: none;
+  accent-color: rgb(var(--rb-accent-rgb));
+}
+#api-form .provider-checkline--credential:has(input:disabled) { display: none; }
+#api-form .provider-cache-option {
+  display: grid; gap: 4px; padding: 10px 12px;
+  border: 1px solid var(--rb-border-soft); border-radius: var(--api-inset-radius);
+}
+#api-form .provider-cache-option[hidden],
+#api-form #responses-native-compaction-field[hidden] { display: none; }
+#api-form .provider-cache-option .form-hint { margin: 0 0 0 24px; }
+#api-form .ff-select__badge {
+  flex: none; padding: 0 6px; margin-inline-start: 1px;
+  color: var(--rb-text-muted); font-size: var(--ff-fs-caption); line-height: 16px;
+  border: 1px solid var(--rb-border-soft); border-radius: 6px;
+}
+
 /* ── 列表区 ─────────────────────────────────────────────── */
 #api-form .provider-board {
   display: flex;

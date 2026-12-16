@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { googleGenAiBaseUrl, normalizeGoogleGenAiModel } from "../../../shared/api-endpoint";
+import { googleGenAiBaseUrl, normalizeGoogleGenAiModel, supportsGoogleExplicitContextCache } from "../../../shared/api-endpoint";
 import { hostAuthenticationHeaders } from "../../platform/security/mcp-auth-proxy";
 import { readStableSystemCacheProof, type StableSystemCacheProof } from "../prompt/prompt-layers";
 import type { ChatRequest, ChatVendorAdapter, VendorConfig } from "./types";
@@ -26,14 +26,11 @@ const creating = new Set<string>();
 
 const fingerprint = (value: string) => createHash("sha256").update(value).digest("hex");
 function identity(cfg: VendorConfig): string {
-  // Google currently exposes explicit cachedContents only for Gemini 2.5 and 3.
-  const model = normalizeGoogleGenAiModel(cfg.model);
-  const supportsExplicit = /^gemini-(?:2\.5|3(?:\.\d+)?)-[a-z0-9-]+$/i.test(model) &&
-    !/(?:image|tts|audio|embedding|native-audio|computer-use|live)/i.test(model);
-  if (!supportsExplicit || cfg.googleContextCaching !== true || !cfg.profileId || !cfg.apiKey?.trim()
+  if (!supportsGoogleExplicitContextCache(cfg.model) || cfg.googleContextCaching !== true || !cfg.profileId || !cfg.apiKey?.trim()
     || googleGenAiBaseUrl(cfg.baseUrl) !== "https://generativelanguage.googleapis.com/v1beta") {
     throw Error("GOOGLE_CACHE_PROFILE_UNAVAILABLE");
   }
+  const model = normalizeGoogleGenAiModel(cfg.model);
   // Secret-derived identity is process-local. Never put it on a request, DTO, or disk.
   return createHmac("sha256", salt)
     .update(JSON.stringify([cfg.profileId, cfg.provider, googleGenAiBaseUrl(cfg.baseUrl), model, cfg.apiKey.trim()]))

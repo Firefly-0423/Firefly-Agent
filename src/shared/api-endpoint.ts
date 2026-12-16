@@ -36,6 +36,14 @@ export function normalizeGoogleGenAiModel(model: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new Error("GOOGLE_GENAI_INVALID_MODEL");
   return name;
 }
+/** The native cache lane supports Gemini 2.5/3 generation models, not specialized variants or Gemini 4. */
+export function supportsGoogleExplicitContextCache(model: string | undefined): boolean {
+  if (typeof model !== "string") return false;
+  const name = model.trim().replace(/^models\//, "");
+  return /^gemini-(?:2\.5|3(?:\.\d+)?)-[a-z0-9-]+$/i.test(name) && name.length <= 128 &&
+    !/(?:image|tts|audio|embedding|computer-use|live)/i.test(name);
+}
+
 /** Developer API only: fixed official origin, explicit version, never allowed to carry credentials in the URL. */
 export function googleGenAiBaseUrl(baseUrl: string): string {
   const url = new URL(baseUrl);

@@ -781,7 +781,7 @@
                           autocomplete="off" placeholder="sk-..." type="password"
                           aria-describedby="api-key-hint"
                           data-i18n-placeholder="panel.api.field.apiKey.placeholder" />
-              <label><input id="api-key-clear" type="checkbox" disabled /><span data-i18n="settings.credentials.clear">清除已保存的凭证</span></label>
+              <label class="provider-checkline provider-checkline--credential"><input id="api-key-clear" type="checkbox" disabled /><span data-i18n="settings.credentials.clear">清除已保存的凭证</span></label>
               <span
                           id="api-key-hint" class="form-hint"><span
                             data-i18n="panel.api.field.apiKey.hint">填写对应平台创建的 API Key</span></span>
@@ -891,11 +891,6 @@
             <p class="field--full form-hint" data-i18n="settings.ollamaNative.enterModel">填写已安装的本地型号；保存档案后再测试连接</p>
             <p class="field--full form-hint" data-i18n="settings.ollamaNative.hint">留空沿用 Ollama 默认设置；驻留设为 0 表示请求结束后立即卸载。工具能力取决于模型；取消会结束本次请求，不代表模型卸载</p>
           </section>
-          <label id="google-cache-options" class="field field--full" hidden>
-            <span data-i18n="settings.api.googleCache.label">允许创建 Google 显式缓存</span>
-            <input id="google-cache-opt-in" type="checkbox" />
-            <span class="form-hint" data-i18n="settings.api.googleCache.hint">默认关闭，仅 Gemini 2.5 或 3 支持。仅缓存固定系统提示和工具定义，最长约 5 分钟，Google 可能收取创建和存储费用；不会缓存会话内容。</span>
-          </label>
           <details id="anthropic-native-options" class="provider-details provider-details--inline" hidden>
             <summary>Claude 原生缓存与上下文管理</summary>
             <div class="form-grid">
@@ -979,6 +974,14 @@
                             data-i18n="panel.api.field.model.contextWindowHint">按档案保存。云端留空默认 1M；本地留空时尝试探测实际容量。</span></span>
             </label>
 
+            <div id="google-cache-options" class="provider-cache-option field--full" hidden>
+              <label class="provider-checkline">
+                <input id="google-cache-opt-in" type="checkbox" aria-describedby="google-cache-hint" disabled />
+                <span data-i18n="settings.api.googleCache.label">允许 Gemini 显式缓存</span>
+              </label>
+              <p id="google-cache-hint" class="form-hint" data-i18n="settings.api.googleCache.hint">默认关闭。仅缓存固定系统提示和工具定义，约 5 分钟。Google 可能收取写入和存储费用，不缓存会话内容。</p>
+            </div>
+
             <label class="field field--full">
               <span data-i18n="settings.secondaryModels.summary">摘要模型</span>
               <select id="summary-profile-select" class="ff-input ff-input--lg"></select>
@@ -991,7 +994,7 @@
             </label>
 
             <label id="responses-native-compaction-field" class="field field--full" hidden>
-              <span><input id="responses-native-compaction" type="checkbox" />
+              <span class="provider-checkline"><input id="responses-native-compaction" type="checkbox" />
                 <span data-i18n="settings.responsesNativeCompaction.title">OpenAI 原生上下文压缩</span></span>
               <span class="form-hint" data-i18n="settings.responsesNativeCompaction.hint">关闭时保留原行为。开启后会向当前 OpenAI 档案发起独立压缩请求。</span>
             </label>

@@ -1,6 +1,6 @@
 {
-  "settings.api.googleCache.label": "Allow explicit Google caching",
-  "settings.api.googleCache.hint": "Off by default. Requires Gemini 2.5 or 3. Only static system instructions and tool definitions are cached for about 5 minutes. Google may charge for writes and storage. Conversation content is not cached.",
+  "settings.api.googleCache.label": "Allow explicit Gemini caching",
+  "settings.api.googleCache.hint": "Off by default. Only static instructions and tool definitions are cached for about 5 minutes. Google may charge for writes and storage. Chats are not cached.",
   "settings": {
     "credentials": {
       "channelRetry": "Retry",
@@ -202,6 +202,7 @@
       "group": "Specialist sub-agents"
     },
     "providerUi": {
+      "tagNative": "Native",
       "draftState": {
         "saved": "Saved profile",
         "dirty": "Unsaved changes",

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getAdapterForConfig } from "./index";
+import { supportsGoogleExplicitContextCache } from "../../../shared/api-endpoint";
 import { planGoogleCacheForRequest, planManagedGoogleCache, readManagedGoogleCache, sendManagedGoogleCache } from "./google-managed-cache";
 import { composePromptLayers, captureStableSystemCacheProof } from "../prompt/prompt-layers";
 import { dispatchPreparedModelCall, prepareModelCall } from "./prepared-model-call";
@@ -24,6 +25,21 @@ function resource(name = "cachedContents/fixture", model = "models/" + config.mo
   return Response.json({ name, model, expireTime: new Date(Date.now() + 300000).toISOString(), usageMetadata: { totalTokenCount: 100 } });
 }
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it("matches the shared capability and never plans a cache for unsupported model families", () => {
+  for (const model of ["models/gemini-2.5-flash", "gemini-3.1-pro-preview", "gemini-3-flash-preview"]) {
+    const cfg = { ...config, model };
+    expect(supportsGoogleExplicitContextCache(model)).toBe(true);
+    expect(planManagedGoogleCache(cfg, readWire(), stableProof)).toBeDefined();
+  }
+  for (const model of ["gemini-4-flash", "gemini-3-pro-image-preview", "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-flash-native-audio-preview", "gemini-3.1-flash-live-preview", "gemini-3.1-computer-use-preview",
+    "gemini-3.1-embedding", "gemini-2.0-flash", "gemini-3-flash/preview"]) {
+    expect(supportsGoogleExplicitContextCache(model)).toBe(false);
+    expect(() => planManagedGoogleCache({ ...config, model }, readWire(), stableProof)).toThrow("GOOGLE_CACHE_PROFILE_UNAVAILABLE");
+  }
+  expect(supportsGoogleExplicitContextCache(undefined)).toBe(false);
+});
 
 it("uses only an exact Main-approved cache and never caches content, secrets, or dynamic policy", async () => {
   const plan = planManagedGoogleCache(config, readWire(), stableProof);
