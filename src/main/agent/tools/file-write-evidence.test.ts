@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -6,6 +6,8 @@ import { createHash } from "crypto";
 import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execution-coordinator";
 import { beginWriteBatch } from "./file-write-evidence";
 import type { ToolContext } from "../../tooling/registry/tool-context";
+import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
+import * as protectedTargets from "./protected-file-targets";
 
 let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "write-evidence-")); });
@@ -16,6 +18,26 @@ function scope(agentId: string, toolCallId: string) {
 }
 
 describe("file write evidence", () => {
+  it("does not record an uncertain write when pre-mutation revalidation rejects the target", async () => {
+    const coordinator = getWorkspaceExecutionCoordinator(root), file = path.join(root, "normal.txt");
+    fs.writeFileSync(file, "unchanged");
+    try {
+      await coordinator.runLeaf(scope("a", "not-applied"), "exclusive", undefined, async (permit) => {
+        const batch = beginWriteBatch({ userQuery: "", execution: { coordinator, scope: scope("a", "not-applied"), permit } }, [file]);
+        const gate = vi.spyOn(protectedTargets, "assertUnprotectedFileTargets")
+          .mockImplementationOnce(() => {})
+          .mockImplementationOnce(() => { throw new ToolExecutionError("E_PROTECTED_TARGET", "fixture", "permission_denied", false, "not_applied", false); });
+        const mutate = vi.fn();
+        try {
+          await expect(batch.run([file], mutate)).rejects.toMatchObject({ code: "E_PROTECTED_TARGET", effectState: "not_applied" });
+          expect(mutate).not.toHaveBeenCalled();
+          expect(batch.finish()[0]).toMatchObject({ state: "not_applied", after: { sha256: sha("unchanged") } });
+          expect(coordinator.getWriteEvidence({ toolCallId: "not-applied" })[0].state).toBe("not_applied");
+        } finally { gate.mockRestore(); }
+      });
+    } finally { await coordinator.closeGroup("group"); }
+  });
+
   it("write_then_conflict_preserves_first_file", async () => {
     const coordinator = getWorkspaceExecutionCoordinator(root);
     const file = path.join(root, "a.txt");

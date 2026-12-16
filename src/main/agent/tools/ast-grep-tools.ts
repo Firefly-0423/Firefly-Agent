@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { parse, type Edit, type SgNode } from "@ast-grep/napi";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
+import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { ToolDiffLine, ToolFileChange } from "../../../shared/chat-types";
 import { finalizeFileChanges } from "../../tooling/registry/tool-evidence";
@@ -196,7 +197,14 @@ async function executeAstGrepReplace(args: Record<string, unknown>, ctx?: ToolCo
     try {
       await batch.run([absolute], () => fs.writeFileSync(absolute, content, "utf8"));
       completed.push(absolute.slice(root.length + 1).replaceAll("\\", "/"));
-    } catch (failure) { problems.push(`${absolute}: ${failure instanceof Error ? failure.message : String(failure)}`); }
+    } catch (failure) {
+      if (failure instanceof ToolExecutionError && failure.code === "E_PROTECTED_TARGET") {
+        if (completed.length === 0) throw failure;
+        problems.push("部分文件已更新；后续目标被文件保护规则拒绝，剩余文件未执行");
+        break;
+      }
+      problems.push(`${absolute}: ${failure instanceof Error ? failure.message : String(failure)}`);
+    }
   }
   writes.clear();
   logger.info(LogTag.BuiltinTools, `replace patternLen=${request.pattern.length} → 写入 ${completed.length} 个文件`);

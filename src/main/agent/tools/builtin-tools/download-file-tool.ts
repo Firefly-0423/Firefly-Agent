@@ -21,6 +21,7 @@ const CONTENT_TYPE_EXT: Record<string, string> = {
 };
 
 import { assertUnprotectedFileTargets, fileTarget } from "../protected-file-targets";
+import { ToolExecutionError } from "../../../tooling/registry/tool-execution-error";
 
 function hasDangerousChars(name: string): boolean { return /[<>:"|?*]/.test(name); }
 
@@ -129,6 +130,7 @@ async function executeDownloadFile(input: Record<string, unknown>, context?: Too
       return `[download_file] 已保存：${target}（${humanSize}）`;
     });
   } catch (failure) {
+    if (failure instanceof ToolExecutionError && failure.code === "E_PROTECTED_TARGET") throw failure;
     if ((failure as NodeJS.ErrnoException).code === "EEXIST") return "[错误] 目标文件已存在，请指定不同的 filename";
     const detail = failure instanceof Error ? failure.message : String(failure);
     return "[错误] 下载失败: " + detail;

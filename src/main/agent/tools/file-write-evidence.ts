@@ -88,12 +88,28 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
     if (execution?.permit) execution.coordinator.recordWriteEvidence(execution.permit, clone(item));
   };
   const start = (files: readonly string[]) => {
+    assertUnprotectedFileTargets(files);
     const targets = [...new Set(files.map((file) => path.resolve(file)))];
     for (const file of targets) {
       if (!resolved.includes(file)) throw new Error(`Mutation path was not included in validated write batch: ${file}`);
     }
     const selected = [...new Set(targets.map((file) => entries.get(file)).filter((item): item is TaskWriteEvidence => Boolean(item)))];
+    const beforeStart = selected.map(clone);
     for (const item of selected) { item.state = "unknown"; item.eventIds.push(randomUUID()); delete item.after; publish(item); }
+    try { assertUnprotectedFileTargets(files); }
+    catch (error) {
+      // A synchronous evidence subscriber may have changed the path. No mutation body
+      // started; preserve the previous evidence rather than manufacturing an uncertain write.
+      for (const [index, item] of selected.entries()) {
+        const previous = beforeStart[index];
+        item.state = previous.state;
+        if (previous.after) item.after = previous.after;
+        else delete item.after;
+        item.eventIds.push(randomUUID());
+        try { publish(item); } catch { /* Preserve the protection decision. */ }
+      }
+      throw error;
+    }
     return selected;
   };
   const settle = (selected: TaskWriteEvidence[], success: boolean, files: readonly string[]) => {
@@ -134,7 +150,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
     async run<T>(files: readonly string[], mutate: () => T | Promise<T>): Promise<T> {
       const selected = start(files);
       let value: T;
-      try { assertUnprotectedFileTargets(files); value = await mutate(); }
+      try { value = await mutate(); }
       catch (error) {
         // An evidence-store failure must not replace the original mutation error.
         try { settle(selected, false, files); } catch { /* Facts stay in the coordinator. */ }
@@ -147,7 +163,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
     runSync<T>(files: readonly string[], mutate: () => T): T {
       const selected = start(files);
       let value: T;
-      try { assertUnprotectedFileTargets(files); value = mutate(); }
+      try { value = mutate(); }
       catch (error) {
         try { settle(selected, false, files); } catch { /* Preserve the mutation error. */ }
         throw error;

@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatSession } from "../../../shared/chat-types";
 import { createGitService, MAX_UNTRACKED_LINE_STATS } from "./git-service";
+import { createCodeGitTools } from "../../agent/tools/git-tools";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -90,6 +91,24 @@ describe("committing selected files in a real repository", () => {
     return { ...context, ctx, service, git: (...args: string[]) => git(context.root, ...args) };
   }
   const lines = (output: string) => output.split(/\r?\n/).filter(Boolean).sort();
+
+  it("rejects a diff containing a protected file and still reads an explicitly scoped ordinary diff", async () => {
+    const repo = repositoryWithHistory();
+    try {
+      fs.writeFileSync(path.join(repo.root, ".env"), "SYNTHETIC_FIXTURE\n");
+      repo.git("add", ".env");
+      const diff = createCodeGitTools(repo.service).find(tool => tool.id === "git_diff")!;
+      const context = { mode: "code" as const, conversationId: repo.session.id, userQuery: "fixture", resolvedWorkspaceRoot: repo.root };
+      await expect(diff.execute({ staged: true }, context)).rejects.toMatchObject({ code: "E_PROTECTED_TARGET" });
+
+      fs.writeFileSync(path.join(repo.root, "edited.txt"), "ordinary update\n");
+      repo.git("add", "edited.txt");
+      const visible = JSON.parse(await diff.execute({ staged: true, paths: ["edited.txt"] }, context));
+      expect(visible.files).toEqual(["edited.txt"]);
+      expect(visible.patch).toContain("ordinary update");
+      expect(visible.patch).not.toContain("SYNTHETIC_FIXTURE");
+    } finally { await repo.service.dispose(); }
+  });
 
   it("commits only the chosen paths and leaves other staged work staged", async () => {
     const repo = repositoryWithHistory();

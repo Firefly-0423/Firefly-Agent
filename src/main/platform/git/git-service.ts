@@ -34,6 +34,8 @@ export type GitDiffQuery = {
   staged?: boolean;
   /** patch 文本的行数上限，超出会被截断 */
   maxPatchLines?: number;
+  /** Main-only preflight on the authoritative changed file names, not model input. */
+  assertReadPaths?: (paths: readonly string[]) => void;
 };
 
 export type GitDiffResult = {
@@ -113,10 +115,11 @@ export type TrustedGitContext = {
   workspaceRoot: string;
   sessionId: string;
   mode: "code";
+  assertToolFileTargets?: (paths: readonly string[]) => void;
 };
 
 export type GitService = {
-  getStatusForSession: (sessionId: string) => Promise<CodeGitStatus>;
+  getStatusForSession: (sessionId: string, allowFile?: (relativePath: string) => boolean) => Promise<CodeGitStatus>;
   onChanged: (listener: (payload: { sessionId: string }) => void) => () => void;
   watchSession: (sessionId: string) => Promise<void>;
   unwatchSession: (sessionId: string) => Promise<void>;
@@ -214,15 +217,16 @@ export function createGitService(deps: GitServiceDeps): GitService {
     return entry.read;
   }
 
-  async function computeStatus(gate: ReadyWorkspace): Promise<StatusBody> {
+  async function computeStatus(gate: ReadyWorkspace, allowFile?: (relativePath: string) => boolean): Promise<StatusBody> {
     const client = makeClient(gate);
     if (!(await client.isRepository())) {
       const { sessionId: _unused, ...body } = emptyCodeGitStatus("", "not_repository", "这个目录还不是 Git 仓库");
       return body;
     }
     const [snapshot, branches] = await Promise.all([client.getStatus(), client.getBranches()]);
-    const stats = await client.getLineStats(snapshot.files);
-    const files = snapshot.files.map((file) => toFileChange(file, stats.byPath[file.path]));
+    const visible = allowFile ? snapshot.files.filter(file => allowFile(file.path) && (!file.fromPath || allowFile(file.fromPath))) : snapshot.files;
+    const stats = await client.getLineStats(visible);
+    const files = visible.map((file) => toFileChange(file, stats.byPath[file.path]));
     const detached = snapshot.current === "HEAD";
     const { source, version } = gate.executable;
     return {
@@ -270,11 +274,22 @@ export function createGitService(deps: GitServiceDeps): GitService {
     try {
       const [snapshot, operation] = await Promise.all([client.getStatus(), client.getPendingOperation()]);
       if (operation) {
+        ctx.assertToolFileTargets?.(snapshot.files.flatMap(file => file.fromPath ? [file.path, file.fromPath] : [file.path]));
         // Git refuses a path-limited commit while a merge, cherry-pick or revert is open: that commit has to take every change.
         await assertCompletesOperation(operation, snapshot, paths, ctx.workspaceRoot);
         return await client.commitAll(message.trim());
       }
-      return await client.commit(message.trim(), await withRenameSources(snapshot, paths, ctx.workspaceRoot));
+      const chosen = await withRenameSources(snapshot, paths, ctx.workspaceRoot);
+      if (ctx.assertToolFileTargets) {
+        // Even literal Git pathspecs can select all descendants of a directory.
+        const normalized = chosen.map(file => path.resolve(ctx.workspaceRoot, file));
+        const actual = snapshot.files.filter(file => normalized.some(parent => {
+          const relative = path.relative(parent, path.resolve(ctx.workspaceRoot, file.path));
+          return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
+        })).flatMap(file => file.fromPath ? [file.path, file.fromPath] : [file.path]);
+        ctx.assertToolFileTargets([...chosen, ...actual]);
+      }
+      return await client.commit(message.trim(), chosen);
     } finally {
       // A failed commit may still have run hooks or left the index changed, so the panel reads the repository again either way.
       notify(ctx.sessionId);
@@ -320,6 +335,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
       if (paths.length === 0 || !paths.every(isRepoRelative)) {
         throw new Error("请提供要提交的仓库内文件路径");
       }
+      ctx.assertToolFileTargets?.(paths);
       const client = await clientFor(ctx);
       return exclusive(ctx.workspaceRoot, () => commitChosen(client, ctx, message, paths));
     },
@@ -357,7 +373,9 @@ export function createGitService(deps: GitServiceDeps): GitService {
       if (!Number.isInteger(maxPatchLines) || maxPatchLines < 1 || maxPatchLines > MAX_PATCH_LINES) {
         throw new Error(`maxPatchLines 必须是 1 到 ${MAX_PATCH_LINES} 的整数`);
       }
-      const query: GitDiffQuery = { maxPatchLines, paths, ref };
+      ctx.assertToolFileTargets?.(paths);
+      const query: GitDiffQuery = { maxPatchLines, paths, ref,
+        ...(ctx.assertToolFileTargets ? { assertReadPaths: ctx.assertToolFileTargets } : {}) };
       query.staged = options.staged ?? false;
       return client.getDiff(query);
     },
@@ -372,6 +390,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
       if (!Number.isInteger(maxCount) || maxCount < 1 || maxCount > 200) {
         throw new Error("maxCount 必须是 1 到 200 的整数");
       }
+      if (filePath) ctx.assertToolFileTargets?.([filePath]);
       return client.getLog({
         maxCount,
         ...(ref ? { ref } : {}),
@@ -379,11 +398,12 @@ export function createGitService(deps: GitServiceDeps): GitService {
       });
     },
 
-    async getStatusForSession(sessionId: string): Promise<CodeGitStatus> {
+    async getStatusForSession(sessionId, allowFile): Promise<CodeGitStatus> {
       try {
         const gate = await gateSession(sessionId);
         if (isStatusResult(gate)) return gate;
-        return { ...(await readStatus(gate)), sessionId };
+        // Model-specific selection must not share the UI's unfiltered status cache.
+        return { ...(await (allowFile ? computeStatus(gate, allowFile) : readStatus(gate))), sessionId };
       } catch (error) {
         return emptyCodeGitStatus(sessionId, "error", describeFailure(error));
       }
@@ -528,8 +548,19 @@ function createSimpleGitClient(input: { workspaceRoot: string; executable: Resol
       const base = options.ref ?? "HEAD";
       const staged = options.staged ?? false;
       const args = options.staged ? ["--cached"] : [];
+      if (options.assertReadPaths) args.push("--no-renames", "--no-ext-diff", "--no-textconv");
       args.push(await baselineFor(base));
-      if (options.paths?.length) args.push("--", ...options.paths.map(literalPathspec));
+      const scope = options.paths?.length ? ["--", ...options.paths.map(literalPathspec)] : [];
+      if (options.assertReadPaths) {
+        // NUL delimiting preserves exact paths. No rename collapsing: both the
+        // old and new paths are independently subject to the permission rule.
+        const changed = (await git.raw(["diff", "--name-only", "-z", ...args, ...scope])).split("\0").filter(Boolean);
+        options.assertReadPaths(changed);
+        if (changed.length === 0) return shapeDiff({
+          base, staged, summary: { files: [], insertions: 0, deletions: 0, changed: 0 }, patch: "", maxLines: options.maxPatchLines ?? 400,
+        });
+        args.push("--", ...changed.map(literalPathspec));
+      } else args.push(...scope);
 
       const [summary, patch] = await fetchDiffParts(git, args).catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
