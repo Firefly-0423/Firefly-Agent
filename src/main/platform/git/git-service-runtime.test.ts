@@ -92,6 +92,21 @@ describe("committing selected files in a real repository", () => {
   }
   const lines = (output: string) => output.split(/\r?\n/).filter(Boolean).sort();
 
+  it("preflights all long paths together and returns one ordered staged diff across batches", 20000, async () => {
+    const repo = repositoryWithHistory();
+    try {
+      const files = Array.from({ length: 300 }, (_, i) => `${String(i).padStart(3, "0")}-${"x".repeat(110)}.txt`);
+      for (const file of files) fs.writeFileSync(path.join(repo.root, file), "added\n");
+      repo.git("add", "--all");
+      const assertToolFileTargets = vi.fn();
+      const diff = await repo.service.diff({ ...repo.ctx, assertToolFileTargets }, { staged: true, maxPatchLines: 5000 });
+      expect(assertToolFileTargets.mock.calls).toEqual([[[]], [files]]);
+      expect(diff.files).toEqual(files);
+      expect(diff.insertions).toBe(files.length);
+      expect(diff.patch).toBe(repo.git("diff", "--cached", "--no-renames", "HEAD"));
+    } finally { await repo.service.dispose(); }
+  });
+
   it("rejects a diff containing a protected file and still reads an explicitly scoped ordinary diff", async () => {
     const repo = repositoryWithHistory();
     try {

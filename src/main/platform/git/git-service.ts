@@ -563,23 +563,30 @@ function createSimpleGitClient(input: { workspaceRoot: string; executable: Resol
       if (options.assertReadPaths) args.push("--no-renames", "--no-ext-diff", "--no-textconv");
       args.push(await baselineFor(base));
       const scope = options.paths?.length ? ["--", ...options.paths.map(literalPathspec)] : [];
+      let batches = [scope];
       if (options.assertReadPaths) {
         // NUL delimiting preserves exact paths. No rename collapsing: both the
         // old and new paths are independently subject to the permission rule.
         const changed = (await git.raw(["diff", "--name-only", "-z", ...args, ...scope])).split("\0").filter(Boolean);
         options.assertReadPaths(changed);
-        if (changed.length === 0) return shapeDiff({
-          base, staged, summary: { files: [], insertions: 0, deletions: 0, changed: 0 }, patch: "", maxLines: options.maxPatchLines ?? 400,
-        });
-        args.push("--", ...changed.map(literalPathspec));
-      } else args.push(...scope);
+        batches = chunkLiteralPathspecs(changed).map(chunk => ["--", ...chunk]);
+      }
 
-      const [summary, patch] = await fetchDiffParts(git, args).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        // A ref that does not exist is the caller's mistake, not an empty diff.
-        if (/unknown revision|bad revision|ambiguous argument/i.test(message)) throw new Error(`找不到 ref：${base}`, { cause: error });
-        throw error;
-      });
+      const summary: DiffResult = { files: [], insertions: 0, deletions: 0, changed: 0 };
+      let patch = "";
+      for (const batch of batches) {
+        const [part, text] = await fetchDiffParts(git, [...args, ...batch]).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          // A ref that does not exist is the caller's mistake, not an empty diff.
+          if (/unknown revision|bad revision|ambiguous argument/i.test(message)) throw new Error(`找不到 ref：${base}`, { cause: error });
+          throw error;
+        });
+        for (const file of part.files) summary.files.push(file);
+        summary.changed += part.changed;
+        summary.insertions += part.insertions;
+        summary.deletions += part.deletions;
+        patch += text;
+      }
       return shapeDiff({ base, staged, summary, patch, maxLines: options.maxPatchLines ?? 400 });
     },
 
