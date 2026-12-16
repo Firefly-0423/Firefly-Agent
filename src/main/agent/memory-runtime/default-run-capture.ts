@@ -81,7 +81,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
   let tail: Promise<void> = Promise.resolve();
   let runLifecycle: MainMemoryRunLifecycle | undefined;
   let summaryIds: string[] = [], summaryTurn: string | undefined;
-  let summaryProjection: { summaryId: string; messages: ChatMessage[] } | undefined;
+  let summaryProjection: { id: string; token: object; messages: ChatMessage[] } | undefined;
   const facades = new WeakMap<TranscriptSink, { lifecycle: MainMemoryRunLifecycle; sink: TranscriptSink }>();
   const check = (signal?: AbortSignal) => {
     if (signal?.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
@@ -221,26 +221,29 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         }
         const turn = canonicalJson([current.userTurnId, current.userRevision]);
         if (summaryTurn !== turn) {
+          summaryProjection = undefined;
           const historical = current.transcriptTokens.slice(0, -summary.protectedRecentTurns);
           if (historical.length) {
             try {
               const project = options.summary?.project;
               const receipt = await prepareRuntimeSummary(context, actorToken,
                 { sessionId: conversationId, transcriptTokens: historical, summaryIds, leaseMs: summary.leaseMs }, signal,
-                project && { run: project, authorize: actorAuthority.coordinate, assertCurrent: () => {
+                project && { ...project, authorize: actorAuthority.coordinate, assertCurrent: () => {
                   check(signal); current.assertCurrent(); runLifecycle?.assertCurrent();
                 } });
               check(signal); current.assertCurrent();
-              if (receipt.status === "committed" && receipt.summaryId) {
+              if (project) {
+                summaryProjection = receipt.status === "projected" ? receipt.modelProjection : undefined;
+                summaryIds = [];
+              } else if (receipt.status === "committed" && receipt.summaryId) {
                 summaryIds = [receipt.summaryId];
-                summaryProjection = receipt.modelProjection ? { summaryId: receipt.summaryId, messages: receipt.modelProjection } : undefined;
               }
             } catch (error) {
               // Existing policy may suppress an older summary input while canonical
               // assembly can still safely filter it. Only that stable availability code
               // makes this optional optimization skippable; all other failures propagate.
               if (!(error instanceof Error) || error.message !== "MEMORY_CONTEXT_SOURCE_UNAVAILABLE") throw error;
-              check(signal); current.assertCurrent(); summaryIds = [];
+              check(signal); current.assertCurrent(); summaryIds = []; summaryProjection = undefined;
             }
           }
           // No-benefit, unavailable, and empty historical sets count as an attempt for this user
@@ -251,7 +254,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
         ...(summary ? { summaryIds: summaryIds.slice() } : {}),
-        ...(summaryProjection && summaryIds.includes(summaryProjection.summaryId) ? { summaryProjection } : {}),
+        ...(summaryProjection ? { summaryProjection } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },
         ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}),
         ...(historyCoverage ? { historyCoverage } : {}) };

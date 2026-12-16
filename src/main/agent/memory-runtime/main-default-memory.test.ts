@@ -1786,7 +1786,7 @@ it.each(["chat", "work", "code"] as const)("dispatches bound summary through the
   f.settings.contextWindowTokens = 10000;
   f.settings.modelProfiles![0].contextWindowTokens = 10000;
   f.settings.modelProfiles![0].summarizerProfileId = "mini";
-  f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", apiKey: "summary-fixture" });
+  f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", apiKey: "summary-fixture", contextWindowTokens: 64_000 });
   await f.user("session-a", "EARLY_VISIBLE_TURN ".repeat(2000), "u-old");
   await f.user("session-a", "retain near turn", "u-near");
   await f.user("session-a", "current question", "u-current");
@@ -1818,6 +1818,103 @@ it.each(["chat", "work", "code"] as const)("dispatches bound summary through the
   } finally { await run.close(); admission.release(); }
 });
 
+it.each(["complete", "partial", "cancel", "changed"] as const)("processes a single long historical turn on the default owner atomically (%s)", async outcome => {
+  const f = await fixture("work");
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = f.settings.modelProfiles![0].contextWindowTokens = 18_000;
+  f.settings.modelProfiles![0].summarizerProfileId = "mini";
+  const mini = { ...f.settings.modelProfiles![0], id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", apiKey: "summary-fixture", contextWindowTokens: 4096 };
+  f.settings.modelProfiles!.push(mini);
+  const long = "START 🙂\n" + "long historical synthetic text ".repeat(2000) + "\nEND 漢字";
+  await f.user("session-a", long, "u-old");
+  await f.user("session-a", "current question, never part of summary", "u-current");
+  const history = await f.store.read("session-a");
+  const controller = new AbortController();
+  const fromHistory: string[] = [], egress: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    const hostname = new URL(request.url).hostname, body = await request.json();
+    egress.push(hostname);
+    if (hostname === "summary.invalid") {
+      expect(request.headers.get("authorization")).toBe("Bearer summary-fixture");
+      expect(request.redirect).toBe("error");
+      expect(body.tools).toBeUndefined();
+      const data = JSON.parse(body.messages.at(-1).content);
+      if (fromHistory.length) expect(data.priorSummary).toBe("CHECKPOINT " + fromHistory.length);
+      expect(data.history.every((item: {role: string}) => item.role === "user")).toBe(true);
+      fromHistory.push(...data.history.map((item: {text: string}) => item.text));
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(4096);
+      expect(JSON.stringify(body)).not.toContain("current question");
+      if (fromHistory.length === 2) {
+        if (outcome === "changed") mini.apiKey = "rotated-fixture";
+        if (outcome === "cancel") controller.abort();
+        if (outcome === "partial") return Response.json({ choices: [{ message: { content: "BROKEN_CHECKPOINT" }, finish_reason: "length" }] });
+      }
+      return Response.json({ choices: [{ message: { content: "CHECKPOINT " + fromHistory.length }, finish_reason: "stop" }] });
+    }
+    expect(fromHistory.join("")).toBe(long);
+    expect(JSON.stringify(body)).toContain("CHECKPOINT " + fromHistory.length);
+    expect(JSON.stringify(body)).toContain("current question");
+    expect(JSON.stringify(body)).not.toContain("long historical synthetic text");
+    return Response.json({ choices: [{ message: { content: "continued" }, finish_reason: "stop" }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "long-summary-" + outcome));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const result = run.call({ ...f.call(), adapter: getAdapterForConfig(config), config, signal: controller.signal });
+    if (outcome === "complete") {
+      await expect(result).resolves.toMatchObject({ text: "continued" });
+      expect(egress.length).toBeGreaterThan(3);
+      expect(egress.slice(0, -1).every(host => host === "summary.invalid")).toBe(true);
+      expect(egress.at(-1)).toBe("synthetic.invalid");
+    } else {
+      await expect(result).rejects.toThrow(outcome === "cancel" ? "MEMORY_CONTEXT_CANCELLED" : "MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+      expect(egress).toEqual(["summary.invalid", "summary.invalid"]);
+      expect(f.commands.filter(command => ["claim", "summaryCommit"].includes(command.kind))).toEqual([]);
+    }
+    expect(await f.store.read("session-a")).toEqual(history);
+    expect(JSON.stringify(f.commands)).not.toContain("CHECKPOINT");
+  } finally { await run.close(); admission.release(); }
+});
+
+it("rolls every authorized turn in a 128K desktop conversation and binds the audit to every covered transcript", async () => {
+  const f=await fixture("chat");
+  const { vendorConfigFromSettings }=await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens=f.settings.modelProfiles![0].contextWindowTokens=128_000;
+  f.settings.modelProfiles![0].summarizerProfileId="mini";
+  f.settings.modelProfiles!.push({...f.settings.modelProfiles![0],id:"mini",model:"mini",baseUrl:"https://summary.invalid/v1",apiKey:"fixture",contextWindowTokens:32_000});
+  const turns=Array.from({length:9},(_,i)=>"TURN_"+i+"\n"+"synthetic visible account of progress ".repeat(1500)+"\nEND_"+i);
+  for(const [i,value] of turns.entries()) await f.user("session-a",value,"u-"+i);
+  await f.user("session-a","current question","u-current");
+  const original=await f.store.read("session-a"), slices:string[]=[];
+  let requests=0;
+  f.respond(async request=>{
+    const body=await request!.json();
+    if(new URL(request!.url).hostname==="summary.invalid"){
+      requests++;
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(32_000);
+      const data=JSON.parse(body.messages.at(-1).content);
+      expect(JSON.stringify(data)).not.toContain("current question");
+      slices.push(...data.history.map((part:{text:string})=>part.text));
+      return Response.json({choices:[{message:{content:"COMBINED "+requests},finish_reason:"stop"}]});
+    }
+    expect(slices.join("")).toBe(turns.join(""));
+    expect(JSON.stringify(body)).toContain("COMBINED "+requests);
+    expect(JSON.stringify(body)).not.toContain("synthetic visible account of progress");
+    return Response.json({choices:[{message:{content:"continued"},finish_reason:"stop"}]});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!,run=await f.memory.openRun(f.input("session-a","128k-summary"));
+  try {
+    const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({...f.call(),adapter:getAdapterForConfig(config),config})).resolves.toMatchObject({text:"continued"});
+    expect(requests).toBeGreaterThan(2);
+    expect(f.commands.find(command=>command.kind==="snapshot")?.body.requiredTranscripts).toHaveLength(turns.length+1);
+    expect(JSON.stringify(f.commands)).not.toContain("COMBINED");
+    expect(await f.store.read("session-a")).toEqual(original);
+  } finally {await run.close();admission.release();}
+});
+
 it("denies a partial bound summary on the live desktop owner and preserves the original transcript", async () => {
   const f = await fixture("work");
   const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
@@ -1844,11 +1941,9 @@ it("denies a partial bound summary on the live desktop owner and preserves the o
 it("runs explicitly chosen Responses compact and then separately claims its opaque continuation on the normal desktop owner", async () => {
   const f = await fixture("code", { nativeProvider: "responses" });
   const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
-  f.settings.contextWindowTokens = 10000;
-  f.settings.modelProfiles![0].contextWindowTokens = 10000;
+  f.settings.contextWindowTokens = f.settings.modelProfiles![0].contextWindowTokens = 18_000;
   f.settings.modelProfiles![0].responsesNativeCompaction = true;
-  await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(2000), "u-old");
-  await f.user("session-a", "retain near turn", "u-near");
+  await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(3200) + "NATIVE_SINGLE_LONG_TAIL", "u-old");
   await f.user("session-a", "current question", "u-current");
   const history = await f.store.read("session-a");
   const order: string[] = [];
@@ -1859,6 +1954,8 @@ it("runs explicitly chosen Responses compact and then separately claims its opaq
     if (order.length === 1) {
       expect(order[0]).toBe("/v1/responses/compact");
       expect(JSON.stringify(body)).toContain("OLD_VISIBLE_DIALOG");
+      expect(JSON.stringify(body)).toContain("NATIVE_SINGLE_LONG_TAIL");
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(48_000);
       expect(JSON.stringify(body)).not.toContain("caller history is not authority");
       return Response.json({ output: [{ type: "compaction", encrypted_content: "OPAQUE_NATIVE_FIXTURE_ONLY" }] });
     }

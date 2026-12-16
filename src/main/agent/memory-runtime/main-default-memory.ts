@@ -57,12 +57,14 @@ import { parseHistoryTimeIntent } from "../../memory/core/history-time-intent";
 import { createProductionModelRegistry } from "./production-model-registry";
 import { createMainBatchIntake, type MainBatchLearningRoute } from "./main-batch-intake";
 import { createMainBatchRecovery, type BatchSimulationModel } from "./main-batch-recovery";
-import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
+import { createSecondaryModelTasks, MAX_BOUND_SUMMARY_REQUESTS } from "../../model/providers/secondary-model-tasks";
 import { getAdapterForConfig } from "../../model/providers";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { compactResponsesHistory } from "../../model/providers/responses-adapter";
 import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
 import type { RuntimeSummaryProjection } from "../../memory/context/runtime-summary";
+import { assertContextSecretFree } from "../../memory/core/source-secret-screen";
+import { estimateTokens } from "../loop/context-manager";
 import { openProductionMemoryBackend, type ProductionMemoryBackend } from "../../memory/context/production-memory-backend";
 
 const SCOPE = "desktop-local-profile-v1", ACTOR = "desktop-local-user-v1", PROVIDER = "desktop-chat-user-v1";
@@ -359,26 +361,30 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           if (run.identity.entry === "desktop" && profile && !duplicate) {
             if (profile.summarizerProfileId) {
               const tasks = createSecondaryModelTasks({ profileId: profile.id, summarizerProfileId: profile.summarizerProfileId }, options.settings);
-              project = async (history, signal, guard) => {
+              project = { maxRequests: MAX_BOUND_SUMMARY_REQUESTS, run: async (history, signal, guard) => {
                 assertProfile();
-                const summary = await tasks.summarize(history, signal, guard);
+                const summary = await tasks.summarizeBatch(history, signal, guard, assertContextSecretFree);
                 assertProfile();
                 // A model-produced summary is untrusted text, never a prompt/instruction or audit record.
                 const escaped = summary.replace(/[&<>]/g, symbol => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[symbol]!);
                 return [{ role: "assistant", content: `${EXTERNAL_DATA_UNTRUSTED_POLICY}\n<external-data kind="prior-model-summary">\n${escaped}\n</external-data>` }];
-              };
+              }};
             } else if (profile.responsesNativeCompaction === true) {
               const config = vendorConfigFromSettings(profile), adapter = getAdapterForConfig(config);
-              project = async (history, signal, guard) => {
+              project = { maxRequests: 1, run: async (history, signal, guard) => {
                 assertProfile();
-                const input = JSON.stringify(history);
-                if (input.length > 48_000) fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
                 const limit = AbortSignal.timeout(60_000);
                 const messages = await compactResponsesHistory(adapter, config, { model: config.model, messages: history },
-                  signal ? AbortSignal.any([signal, limit]) : limit, guard);
+                  signal ? AbortSignal.any([signal, limit]) : limit, guard, body => {
+                    // Unlike the text summarizer, standalone compact must accept and return the whole
+                    // native window unchanged. Admit its actual wire, never trim opaque returned items.
+                    const ceiling = Math.min(modelBudget.maxContextTokens ?? 0, 1_000_000);
+                    if (Buffer.byteLength(body) > 6 * 1024 * 1024 || estimateTokens(body) + 512 > ceiling)
+                      fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+                  });
                 assertProfile();
                 return messages;
-              };
+              }};
             }
           }
           try {

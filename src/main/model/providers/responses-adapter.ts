@@ -144,7 +144,8 @@ export function supportsNativeResponsesCompaction(adapter: ChatVendorAdapter, cf
     isNativeResponsesCompactionEndpoint(adapter.transport, cfg.baseUrl, cfg.model);
 }
 export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: VendorConfig, request: ChatRequest,
-  signal?: AbortSignal, guardSend?: (send: () => Promise<Response>, attempt: number) => Promise<Response>): Promise<ChatMessage[]> {
+  signal?: AbortSignal, guardSend?: (send: () => Promise<Response>, attempt: number) => Promise<Response>,
+  admit?: (body: string) => void): Promise<ChatMessage[]> {
   if (!supportsNativeResponsesCompaction(adapter, cfg) || request.model !== cfg.model)
     throw new Error("RESPONSES_COMPACTION_UNSUPPORTED");
   const endpoint = new URL(resolveApiEndpoint(cfg.baseUrl, "responses").url);
@@ -152,9 +153,10 @@ export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: V
   const { input, instructions } = toWireInput(request.messages, true, scopeFor(cfg));
   signal?.throwIfAborted();
   const url = endpoint.toString();
+  const body = JSON.stringify({ model: request.model, input, instructions });
+  admit?.(body);
   const outgoing: RequestInit = { method: "POST", redirect: "error", signal,
-    headers: { "Content-Type": "application/json", ...authHeaderFor(adapter.capability, cfg.apiKey, "responses") },
-    body: JSON.stringify({ model: request.model, input, instructions }) };
+    headers: { "Content-Type": "application/json", ...authHeaderFor(adapter.capability, cfg.apiKey, "responses") }, body };
   let sent = false;
   const send = () => {
     signal?.throwIfAborted();

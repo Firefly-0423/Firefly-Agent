@@ -49,6 +49,17 @@ it("does not transmit protected summary inputs when the authorized send guard re
   expect(guard).toHaveBeenCalledTimes(1);
   expect(network).not.toHaveBeenCalled();
 });
+it("rejects a batch above its request budget before any hosted send", async () => {
+  const snapshot=catalog(), network=vi.fn(), guard=vi.fn();
+  Object.assign(snapshot.modelProfiles[0],{contextWindowTokens:4096});
+  vi.stubGlobal("fetch",network);
+  const tasks=createSecondaryModelTasks(main,()=>snapshot);
+  await expect(tasks.summarizeBatch([{role:"user",content:"normal text ".repeat(44_000)}],undefined,guard,()=>{}))
+    .rejects.toThrow("SECONDARY_SUMMARY_UNAVAILABLE");
+  expect(guard).not.toHaveBeenCalled();
+  expect(network).not.toHaveBeenCalled();
+});
+
 it("does not retry after a temporary response on the bound target", async () => {
   const network = vi.fn(async () => Response.json({}, {status:503, headers: {"retry-after":"0"}}));
   vi.stubGlobal("fetch", network);

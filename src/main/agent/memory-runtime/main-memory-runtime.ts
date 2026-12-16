@@ -36,8 +36,8 @@ export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof create
   assertCurrent(): void;
   /** Main-owned coverage description, included in the same counted system frame. */
   contextNotice?: string;
-  /** Optional Main-only remote projection tied to the authorized local extractive summary. */
-  summaryProjection?: { summaryId: string; messages: ChatMessage[] };
+  /** Optional Main-only projection tied to the exact authorized historical transcript prefix. */
+  summaryProjection?: { id: string; token: object; messages: ChatMessage[] };
   historyCoverage?: import("../../../shared/context-usage").MemoryUseReceipt["historyCoverage"];
 };
 export interface MainMemoryRunLifecycle {
@@ -151,7 +151,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
       request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; trustedPromptContext: ChatMessage[]; contextNotice?: string;
-      summaryProjection?: MainMemoryCapturedContext["summaryProjection"];
+      summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
     let responsePreparation: typeof active;
@@ -183,14 +183,15 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const cached = frame.cache.get(cacheKey); if (cached) return cached.request;
       // A response commit can only reuse an already counted frame, never serialize a new one.
       if (!active) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+      const contextWithProjection = units.flatMap(unit => frame.summaryProjection?.id === unit.id
+        ? frame.summaryProjection.messages : contextMessages([unit]));
       const request: ChatRequest = sOnly
-        ? { model: config.model, stream: false, ...(frame.request.maxTokens === undefined ? {} : { maxTokens: frame.request.maxTokens }), messages: contextMessages(units) }
+        ? { model: config.model, stream: false, ...(frame.request.maxTokens === undefined ? {} : { maxTokens: frame.request.maxTokens }), messages: contextWithProjection }
         : { ...frame.request,
           ...(supplied.adapter.transport === "google-genai" && frame.request.maxTokens === undefined
             ? { maxTokens: budget.reservedOutputTokens } : {}),
           messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts),
-          ...units.flatMap(unit => frame.summaryProjection?.summaryId === unit.id
-            ? frame.summaryProjection.messages : contextMessages([unit])),
+          ...contextWithProjection,
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
       const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection });
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
@@ -304,7 +305,9 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           if (sources.contextNotice !== undefined && typeof sources.contextNotice !== "string") contextFail("MEMORY_CONTEXT_INPUT_INVALID");
           active.contextNotice = sources.contextNotice;
-          if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson(sources.summaryProjection, true));
+          if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson({
+            id: sources.summaryProjection.id, messages: sources.summaryProjection.messages,
+          }, true));
           const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
           validate(); active.validateCurrent = validate;
           // History capabilities are genuine Main objects, but their selected sessions still need this run's scope.
@@ -317,7 +320,9 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             }
           }
           const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, historyCoverage, ...evidence } = sources;
-          const assemble = () => context!.assemble(run.actorToken, { ...evidence, sessionId: run.identity.sessionId, signal: callSignal });
+          const assemble = () => context!.assemble(run.actorToken, { ...evidence,
+            ...(sources.summaryProjection ? { summaryProjectionToken: sources.summaryProjection.token } : {}),
+            sessionId: run.identity.sessionId, signal: callSignal });
           let snapshot = await assemble();
           if (stableCacheProof && !explicitGoogleCacheAttempted && snapshot.request.transport === "google-genai"
             && !snapshot.request.body.cachedContent && !active.summaryProjection && !active.desktop) {
