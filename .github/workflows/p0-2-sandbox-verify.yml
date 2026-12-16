@@ -1,0 +1,547 @@
+name: P0-2 Sandbox Verify (Temporary)
+
+on:
+  push:
+    branches: [ci/p0-2-srt-verify]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-srt-0-0-83:
+    runs-on: ubuntu-24.04
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install bubblewrap, socat, ripgrep, and apparmor-profiles
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap socat ripgrep apparmor-profiles
+      - name: Enable unprivileged user namespaces and inspect bwrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
+          bwrap --version
+          socat -V | head -n 2
+      - name: Set up Node.js 24 LTS
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install pnpm
+        run: npm install --global pnpm@12.10.1
+      - name: Install dependencies (frozen-lockfile) and assert SRT 0.0.83
+        run: |
+          pnpm install --frozen-lockfile
+          node -e "const v = require('./node_modules/@anthropic-ai/sandbox-runtime/package.json').version; console.log('SRT_VERSION=' + v); if (v !== '0.0.83') process.exit(1);"
+      - name: Build product
+        run: pnpm run build
+      - name: Run Linux product-layer run_shell acceptance tests
+        env:
+          FIREFLY_SRT_LINUX_ACCEPTANCE: "1"
+        run: node node_modules/vitest/vitest.mjs run src/main/agent/sandbox/sandbox-exec.test.ts src/main/agent/tools/builtin-tools/run-shell-srt-linux.acceptance.test.ts
+
+  windows-srt-0-0-83:
+    runs-on: windows-latest
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node.js 24 LTS
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install pnpm
+        run: npm install --global pnpm@12.10.1
+      - name: Install dependencies (frozen-lockfile) and assert SRT 0.0.83
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e "const v = require('./node_modules/@anthropic-ai/sandbox-runtime/package.json').version; console.log('SRT_VERSION=' + v); if (v !== '0.0.83') process.exit(1);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Provision Windows SRT 0.0.83 on ephemeral runner
+        shell: pwsh
+        run: |
+          $script = @'
+          const srt = await import("@anthropic-ai/sandbox-runtime");
+          const srtWin = srt.resolveSrtWin({ path: srt.VENDORED_SRT_WIN_EXE });
+          const installed = await srt.installWindowsSandboxAsync({ srtWin, skipProfileGrant: true, force: true });
+          console.log("SRT_INSTALL", JSON.stringify({ provisioned: installed.user.provisioned, credPresent: installed.user.credPresent, wfpState: installed.wfp.state }));
+          if (!installed.user.provisioned || !installed.user.credPresent) process.exit(1);
+          '@
+          node --input-type=module -e $script
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Mount real NTFS E:\ VHD and run 4 non-admin standard user E2E suites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # 1. Mount a real 256MB NTFS VHD as E:\ with default NTFS volume ACLs
+          $vhd = "C:\firefly-e.vhd"
+          if (Test-Path $vhd) { Remove-Item $vhd -Force }
+          $dp = @"
+          create vdisk file=$vhd maximum=256 type=expandable
+          select vdisk file=$vhd
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick label=FIREFLYE
+          assign letter=E
+          "@
+          $dpFile = Join-Path $env:RUNNER_TEMP "diskpart-e.txt"
+          [IO.File]::WriteAllText($dpFile, $dp)
+          diskpart /s $dpFile
+          if (-not (Test-Path "E:\")) { throw "Failed to mount E:\ NTFS VHD" }
+          New-Item -ItemType Directory -Path "E:\ci-logs" -Force | Out-Null
+          Write-Host "=== E:\ default NTFS ACL ==="
+          icacls "E:\"
+
+          # 2. Prepare LUA_TOKEN (non-admin Medium-IL) runner in the current session
+          $nodeExe = (Get-Command node.exe).Source
+          $nodeDir = Split-Path $nodeExe -Parent
+          icacls $env:GITHUB_WORKSPACE /grant "BUILTIN\Users:(OI)(CI)(RX)" | Out-Null
+          icacls $nodeDir /grant "BUILTIN\Users:(OI)(CI)(RX)" | Out-Null
+          icacls "E:\ci-logs" /grant "BUILTIN\Users:(OI)(CI)(M)" | Out-Null
+
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          using System.Security.Principal;
+          using System.Text;
+
+          public static class LuaRunner {
+              [StructLayout(LayoutKind.Sequential)]
+              struct SID_AND_ATTRIBUTES {
+                  public IntPtr Sid;
+                  public uint Attributes;
+              }
+
+              [StructLayout(LayoutKind.Sequential)]
+              struct TOKEN_MANDATORY_LABEL {
+                  public SID_AND_ATTRIBUTES Label;
+              }
+
+              [StructLayout(LayoutKind.Sequential)]
+              struct TOKEN_OWNER {
+                  public IntPtr Owner;
+              }
+
+              [StructLayout(LayoutKind.Sequential)]
+              struct TOKEN_DEFAULT_DACL {
+                  public IntPtr DefaultDacl;
+              }
+
+              [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+              struct STARTUPINFOW {
+                  public int cb;
+                  public string lpReserved;
+                  public string lpDesktop;
+                  public string lpTitle;
+                  public int dwX;
+                  public int dwY;
+                  public int dwXSize;
+                  public int dwYSize;
+                  public int dwXCountChars;
+                  public int dwYCountChars;
+                  public int dwFillAttribute;
+                  public int dwFlags;
+                  public short wShowWindow;
+                  public short cbReserved2;
+                  public IntPtr lpReserved2;
+                  public IntPtr hStdInput;
+                  public IntPtr hStdOutput;
+                  public IntPtr hStdError;
+              }
+
+              [StructLayout(LayoutKind.Sequential)]
+              struct PROCESS_INFORMATION {
+                  public IntPtr hProcess;
+                  public IntPtr hThread;
+                  public int dwProcessId;
+                  public int dwThreadId;
+              }
+
+              [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+              struct TRUSTEE_W {
+                  public IntPtr pMultipleTrustee;
+                  public int MultipleTrusteeOperation;
+                  public int TrusteeForm;
+                  public int TrusteeType;
+                  public IntPtr ptstrName;
+              }
+
+              [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+              struct EXPLICIT_ACCESS_W {
+                  public uint grfAccessPermissions;
+                  public int grfAccessMode;
+                  public uint grfInheritance;
+                  public TRUSTEE_W Trustee;
+              }
+
+              [DllImport("kernel32.dll")]
+              static extern IntPtr GetCurrentProcess();
+
+              [DllImport("kernel32.dll")]
+              static extern uint GetCurrentThreadId();
+
+              [DllImport("user32.dll", SetLastError = true)]
+              static extern IntPtr GetProcessWindowStation();
+
+              [DllImport("user32.dll", SetLastError = true)]
+              static extern IntPtr GetThreadDesktop(uint dwThreadId);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              static extern uint GetSecurityInfo(
+                  IntPtr handle,
+                  int ObjectType,
+                  uint SecurityInfo,
+                  IntPtr ppsidOwner,
+                  IntPtr ppsidGroup,
+                  out IntPtr ppDacl,
+                  IntPtr ppSacl,
+                  out IntPtr ppSecurityDescriptor);
+
+              [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+              static extern uint SetEntriesInAclW(
+                  uint cCountOfExplicitEntries,
+                  [In] EXPLICIT_ACCESS_W[] pListOfExplicitEntries,
+                  IntPtr OldAcl,
+                  out IntPtr NewAcl);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              static extern int GetLengthSid(IntPtr pSid);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              static extern uint SetSecurityInfo(
+                  IntPtr handle,
+                  int ObjectType,
+                  uint SecurityInfo,
+                  IntPtr psidOwner,
+                  IntPtr psidGroup,
+                  IntPtr pDacl,
+                  IntPtr pSacl);
+
+              [DllImport("kernel32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool CloseHandle(IntPtr hObject);
+
+              [DllImport("kernel32.dll", SetLastError = true)]
+              static extern IntPtr LocalFree(IntPtr hMem);
+
+              [DllImport("kernel32.dll", SetLastError = true)]
+              static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+              [DllImport("kernel32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool CreateRestrictedToken(
+                  IntPtr ExistingTokenHandle,
+                  uint Flags,
+                  uint DisableSidCount,
+                  IntPtr SidsToDisable,
+                  uint DeletePrivilegeCount,
+                  IntPtr PrivilegesToDelete,
+                  uint RestrictedSidCount,
+                  IntPtr SidsToRestrict,
+                  out IntPtr NewTokenHandle);
+
+              [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool ConvertStringSidToSidW(string StringSid, out IntPtr Sid);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool SetTokenInformation(
+                  IntPtr TokenHandle,
+                  int TokenInformationClass,
+                  ref TOKEN_MANDATORY_LABEL TokenInformation,
+                  int TokenInformationLength);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool SetTokenInformation(
+                  IntPtr TokenHandle,
+                  int TokenInformationClass,
+                  ref TOKEN_OWNER TokenInformation,
+                  int TokenInformationLength);
+
+              [DllImport("advapi32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool SetTokenInformation(
+                  IntPtr TokenHandle,
+                  int TokenInformationClass,
+                  ref TOKEN_DEFAULT_DACL TokenInformation,
+                  int TokenInformationLength);
+
+              [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool CreateProcessAsUserW(
+                  IntPtr hToken,
+                  string lpApplicationName,
+                  StringBuilder lpCommandLine,
+                  IntPtr lpProcessAttributes,
+                  IntPtr lpThreadAttributes,
+                  [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+                  uint dwCreationFlags,
+                  IntPtr lpEnvironment,
+                  string lpCurrentDirectory,
+                  ref STARTUPINFOW lpStartupInfo,
+                  out PROCESS_INFORMATION lpProcessInformation);
+
+              static void GrantWindowObjectAccess(IntPtr hObj, IntPtr pSid, uint accessMask) {
+                  IntPtr pOldDacl, pSD, pNewDacl;
+                  uint err = GetSecurityInfo(hObj, 7, 4, IntPtr.Zero, IntPtr.Zero, out pOldDacl, IntPtr.Zero, out pSD);
+                  if (err != 0) throw new Win32Exception((int)err, "GetSecurityInfo failed");
+                  try {
+                      var ea = new EXPLICIT_ACCESS_W {
+                          grfAccessPermissions = accessMask,
+                          grfAccessMode = 1,
+                          grfInheritance = 0,
+                          Trustee = new TRUSTEE_W { TrusteeForm = 0, TrusteeType = 1, ptstrName = pSid }
+                      };
+                      err = SetEntriesInAclW(1, new[] { ea }, pOldDacl, out pNewDacl);
+                      if (err != 0) throw new Win32Exception((int)err, "SetEntriesInAclW failed");
+                      try {
+                          err = SetSecurityInfo(hObj, 7, 4, IntPtr.Zero, IntPtr.Zero, pNewDacl, IntPtr.Zero);
+                          if (err != 0) throw new Win32Exception((int)err, "SetSecurityInfo failed");
+                      } finally {
+                          if (pNewDacl != IntPtr.Zero) LocalFree(pNewDacl);
+                      }
+                  } finally {
+                      if (pSD != IntPtr.Zero) LocalFree(pSD);
+                  }
+              }
+
+              static void GrantCurrentUserWinSta(IntPtr pUserSid) {
+                  GrantWindowObjectAccess(GetProcessWindowStation(), pUserSid, 0x000F037Fu);
+                  GrantWindowObjectAccess(GetThreadDesktop(GetCurrentThreadId()), pUserSid, 0x000F01FFu);
+              }
+
+              public static int Run(string commandLine, string workingDirectory) {
+                  var userSid = WindowsIdentity.GetCurrent().User;
+                  byte[] userSidBytes = new byte[userSid.BinaryLength];
+                  userSid.GetBinaryForm(userSidBytes, 0);
+                  IntPtr pUserSid = Marshal.AllocHGlobal(userSidBytes.Length);
+                  Marshal.Copy(userSidBytes, 0, pUserSid, userSidBytes.Length);
+
+                  IntPtr hToken = IntPtr.Zero;
+                  IntPtr hLuaToken = IntPtr.Zero;
+                  IntPtr pMediumSid = IntPtr.Zero;
+                  IntPtr pSystemSid = IntPtr.Zero;
+                  IntPtr pAdminsSid = IntPtr.Zero;
+                  IntPtr pDefaultDacl = IntPtr.Zero;
+                  PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
+                  try {
+                      GrantCurrentUserWinSta(pUserSid);
+                      if (!OpenProcessToken(GetCurrentProcess(), 0x02000000u, out hToken)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcessToken failed");
+                      }
+                      if (!CreateRestrictedToken(hToken, 0x4u, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out hLuaToken)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateRestrictedToken(LUA_TOKEN) failed");
+                      }
+                      var to = new TOKEN_OWNER { Owner = pUserSid };
+                      if (!SetTokenInformation(hLuaToken, 4, ref to, Marshal.SizeOf(typeof(TOKEN_OWNER)))) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "SetTokenInformation(TokenOwner) failed");
+                      }
+                      if (!ConvertStringSidToSidW("S-1-5-18", out pSystemSid)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertStringSidToSidW(SYSTEM) failed");
+                      }
+                      if (!ConvertStringSidToSidW("S-1-5-32-544", out pAdminsSid)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertStringSidToSidW(Admins) failed");
+                      }
+                      var daclEntries = new[] {
+                          new EXPLICIT_ACCESS_W {
+                              grfAccessPermissions = 0x10000000u,
+                              grfAccessMode = 1,
+                              grfInheritance = 0,
+                              Trustee = new TRUSTEE_W { TrusteeForm = 0, TrusteeType = 1, ptstrName = pUserSid }
+                          },
+                          new EXPLICIT_ACCESS_W {
+                              grfAccessPermissions = 0x10000000u,
+                              grfAccessMode = 1,
+                              grfInheritance = 0,
+                              Trustee = new TRUSTEE_W { TrusteeForm = 0, TrusteeType = 5, ptstrName = pSystemSid }
+                          },
+                          new EXPLICIT_ACCESS_W {
+                              grfAccessPermissions = 0x10000000u,
+                              grfAccessMode = 1,
+                              grfInheritance = 0,
+                              Trustee = new TRUSTEE_W { TrusteeForm = 0, TrusteeType = 2, ptstrName = pAdminsSid }
+                          }
+                      };
+                      uint aclErr = SetEntriesInAclW(3, daclEntries, IntPtr.Zero, out pDefaultDacl);
+                      if (aclErr != 0) {
+                          throw new Win32Exception((int)aclErr, "SetEntriesInAclW(TokenDefaultDacl) failed");
+                      }
+                      var tdd = new TOKEN_DEFAULT_DACL { DefaultDacl = pDefaultDacl };
+                      if (!SetTokenInformation(hLuaToken, 6, ref tdd, Marshal.SizeOf(typeof(TOKEN_DEFAULT_DACL)))) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "SetTokenInformation(TokenDefaultDacl) failed");
+                      }
+                      if (!ConvertStringSidToSidW("S-1-16-8192", out pMediumSid)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertStringSidToSidW(Medium) failed");
+                      }
+                      var tml = new TOKEN_MANDATORY_LABEL();
+                      tml.Label.Sid = pMediumSid;
+                      tml.Label.Attributes = 0x00000020u;
+                      int tmlSize = Marshal.SizeOf(typeof(TOKEN_MANDATORY_LABEL)) + GetLengthSid(pMediumSid);
+                      if (!SetTokenInformation(hLuaToken, 25, ref tml, tmlSize)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "SetTokenInformation(TokenIntegrityLevel) failed");
+                      }
+                      var si = new STARTUPINFOW();
+                      si.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
+                      var cmdBuf = new StringBuilder(commandLine);
+                      if (!CreateProcessAsUserW(
+                          hLuaToken,
+                          null,
+                          cmdBuf,
+                          IntPtr.Zero,
+                          IntPtr.Zero,
+                          false,
+                          0x08000000u,
+                          IntPtr.Zero,
+                          workingDirectory,
+                          ref si,
+                          out pi)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessAsUserW failed");
+                      }
+                      WaitForSingleObject(pi.hProcess, 0xFFFFFFFFu);
+                      uint exitCode;
+                      if (!GetExitCodeProcess(pi.hProcess, out exitCode)) {
+                          throw new Win32Exception(Marshal.GetLastWin32Error(), "GetExitCodeProcess failed");
+                      }
+                      return unchecked((int)exitCode);
+                  } finally {
+                      if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                      if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                      if (pDefaultDacl != IntPtr.Zero) LocalFree(pDefaultDacl);
+                      if (pAdminsSid != IntPtr.Zero) LocalFree(pAdminsSid);
+                      if (pSystemSid != IntPtr.Zero) LocalFree(pSystemSid);
+                      if (pMediumSid != IntPtr.Zero) LocalFree(pMediumSid);
+                      if (hLuaToken != IntPtr.Zero) CloseHandle(hLuaToken);
+                      if (hToken != IntPtr.Zero) CloseHandle(hToken);
+                      if (pUserSid != IntPtr.Zero) Marshal.FreeHGlobal(pUserSid);
+                  }
+              }
+          }
+          "@
+
+          $srtExe = Join-Path $env:GITHUB_WORKSPACE "node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win\x64\srt-win.exe"
+
+          function Invoke-AsStandardUser([string]$Name, [string[]]$Commands) {
+            $logFile = "E:\ci-logs\$Name.log"
+            $cmdFile = "E:\ci-logs\$Name.cmd"
+            if (Test-Path $logFile) { Remove-Item $logFile -Force }
+            $scriptLines = @("@echo off") + $Commands + @("exit /b %ERRORLEVEL%")
+            [IO.File]::WriteAllText($cmdFile, ($scriptLines -join "`r`n") + "`r`n")
+            Write-Host "=== [$Name] running as LUA_TOKEN Medium-IL ==="
+            $exitCode = [LuaRunner]::Run("cmd.exe /d /c `"`"$cmdFile`" > `"$logFile`" 2>&1`"", $env:GITHUB_WORKSPACE)
+            $exitHex = ("0x{0:X8}" -f $exitCode)
+            if (-not (Test-Path $logFile) -or (Get-Item $logFile).Length -eq 0) {
+              throw "[$Name] produced empty log file (exit=$exitCode / $exitHex)"
+            }
+            Get-Content $logFile -Raw | Write-Host
+            if ($exitCode -ne 0) {
+              throw "[$Name] failed with exit code $exitCode ($exitHex)"
+            }
+          }
+
+          # Step A: Identity & non-admin srt-win status confirmation
+          Invoke-AsStandardUser "stepA-identity" @(
+            "whoami /groups | findstr /I `"Medium Administrators Users`"",
+            "if errorlevel 1 exit /b 1",
+            "`"$srtExe`" status"
+          )
+
+          # Step B: Real initialize() failure auto-revocation (isolated process, zero mock)
+          Invoke-AsStandardUser "stepB-init-fail" @(
+            "set FIREFLY_SRT_STEP1_ACCEPTANCE=1",
+            "`"$nodeExe`" node_modules/vitest/vitest.mjs run src/main/agent/tools/builtin-tools/run-shell-srt-init-fail.acceptance.test.ts"
+          )
+
+          # Step C: Standard-user real C:\ & E:\ dual-drive isolation + process tree + auto-revocation
+          Invoke-AsStandardUser "stepC-dual-drive" @(
+            "set FIREFLY_SRT_STEP1_ACCEPTANCE=1",
+            "set FIREFLY_SRT_REQUIRE_STANDARD_USER=1",
+            "`"$nodeExe`" node_modules/vitest/vitest.mjs run src/main/agent/sandbox/sandbox-exec.test.ts src/main/agent/tools/builtin-tools/run-shell-srt.acceptance.test.ts"
+          )
+
+          # Step D: 500-iteration handle & process-tree soak as standard user
+          Invoke-AsStandardUser "stepD-soak-500" @(
+            "set FIREFLY_SRT_SOAK_ACCEPTANCE=1",
+            "`"$nodeExe`" node_modules/vitest/vitest.mjs run src/main/agent/tools/builtin-tools/run-shell-srt-soak.acceptance.test.ts"
+          )
+
+  windows-build-and-package-0-0-83:
+    runs-on: windows-latest
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node.js 24 LTS
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Verify Rust toolchain
+        run: cargo --version
+      - name: Install pnpm
+        run: npm install --global pnpm@12.10.1
+      - name: Install dependencies (frozen-lockfile) and assert SRT 0.0.83
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e "const v = require('./node_modules/@anthropic-ai/sandbox-runtime/package.json').version; console.log('SRT_VERSION=' + v); if (v !== '0.0.83') process.exit(1);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare and verify Electron
+        run: |
+          pnpm exec install-electron
+          pnpm exec electron --version
+      - name: Run typechecks, schema checks, and unit tests
+        shell: pwsh
+        run: |
+          pnpm run check:renderer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run check:plugin-schema
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/packaging/electron-builder-config.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node node_modules/vitest/vitest.mjs run src/main/agent/sandbox/sandbox-exec.test.ts src/main/agent/tools/builtin-tools/shell-job-manager.test.ts src/main/agent/tools/builtin-tools/run-shell-tool.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build NSIS installer
+        run: pnpm run package:win
+      - name: Verify installer artifacts
+        run: pnpm run verify:installer
+      - name: Verify unpacked srt-win.exe 0.0.83 in release/win-unpacked
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $srtUnpacked = "release\win-unpacked\resources\app.asar.unpacked\node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win\x64\srt-win.exe"
+          if (-not (Test-Path $srtUnpacked)) {
+            throw "Missing unpacked srt-win.exe at $srtUnpacked"
+          }
+          $size = (Get-Item $srtUnpacked).Length
+          if ($size -le 0) {
+            throw "Unpacked srt-win.exe is empty"
+          }
+          Write-Host "UNPACKED_SRT_WIN_SIZE=$size"
+          $statusJson = & $srtUnpacked status
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unpacked srt-win.exe status exited with $LASTEXITCODE"
+          }
+          $parsed = $statusJson | ConvertFrom-Json
+          $caps = @($parsed.user.capabilities)
+          Write-Host ("UNPACKED_SRT_WIN_CAPS=" + ($caps -join ","))
+          if ($caps -notcontains "read-deny-except") {
+            throw "Expected 0.0.83 capability 'read-deny-except' missing from unpacked srt-win.exe status"
+          }
+          $installer = Get-ChildItem "release\Firefly-Agent-Setup-*.exe" | Select-Object -First 1
+          if ($installer) {
+            Write-Host ("INSTALLER_FILE=" + $installer.Name + " SIZE=" + $installer.Length)
+          }
