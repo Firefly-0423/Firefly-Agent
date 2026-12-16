@@ -104,6 +104,7 @@ export const defaultPluginLoader: PluginLoader = {
 export interface AttachPluginRuntimeOptions {
   loader?: PluginLoader;
   fallbackMain?: string;
+  /** Process-owned preinstallation. Only a native runtime may release it before exit. */
   guardrail?: RuntimeGuardrailHandle;
 }
 
@@ -126,7 +127,8 @@ export function attachPluginRuntime(
   let stopController: AbortController | undefined;
   let plugin: RuntimePluginModule | undefined;
   let ctxRuntime: PluginContextRuntime | undefined;
-  let activeGuardrail: RuntimeGuardrailHandle | undefined;
+  let nativeMode: boolean | undefined;
+  let localGuardrail: RuntimeGuardrailHandle | undefined;
   let activated = false;
 
   const reset = () => {
@@ -134,8 +136,6 @@ export function attachPluginRuntime(
     ctxRuntime = undefined;
     plugin = undefined;
     stopController = undefined;
-    activeGuardrail?.dispose();
-    activeGuardrail = undefined;
     activated = false;
   };
 
@@ -174,12 +174,14 @@ export function attachPluginRuntime(
     const version = typeof params.version === "string" && params.version.length > 0 ? params.version : "0.0.0";
     const permissions = Array.isArray(params.permissions) ? params.permissions : [];
 
-    // Defense-in-depth guardrail: install runtime module interception for non-native plugins
-    // before loading the plugin module; if native === true, release any pre-installed guardrail.
-    if (isNative) {
-      options.guardrail?.dispose();
-    } else {
-      activeGuardrail = options.guardrail ?? installRuntimeGuardrail();
+    // Guardrails belong to the runtime, not an activation. A failed or stopped activation
+    // must never change the process-wide policy while this child is still alive.
+    if (nativeMode === undefined) {
+      if (isNative) options.guardrail?.dispose();
+      else if (!options.guardrail) localGuardrail = installRuntimeGuardrail();
+      nativeMode = isNative;
+    } else if (nativeMode !== isNative) {
+      throw new PluginError("ERR_INVALID_ARGUMENT", "Changing the plugin native mode requires a new runtime");
     }
 
     const controller = new AbortController();
@@ -236,6 +238,8 @@ export function attachPluginRuntime(
       stopController?.abort("disposed");
       reset();
       rpc.dispose();
+      localGuardrail?.dispose();
+      localGuardrail = undefined;
     },
   };
 }
