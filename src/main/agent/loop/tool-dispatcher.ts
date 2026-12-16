@@ -41,6 +41,7 @@ export function truncateOutput(output: string, config: TruncationConfig, _toolCa
 }
 export type ToolDispatchContext = {
   onExecutionStarted?: () => void;
+  allowPreToolUse?: () => boolean;
   delegationScope?: DelegationScope;
   allowedBuiltinToolIds?: ReadonlySet<string>;
   agentExecutor?: import("./types").AgentLoopInput["agentExecutor"];
@@ -60,6 +61,11 @@ export type ToolDispatchResult = ToolObservation & { rawResult?: ToolCallResult 
 function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
   return { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: "aborted_before_dispatch" };
 }
+function deniedByPreToolUse(call: ToolCall): ToolDispatchResult {
+  return { outcome: "not_executed", category: "permission_denied", tool: call.name,
+    message: "当前运行规则不允许使用该工具", retryDecision: "no_retry" };
+}
+
 function toolPolicyTarget(tool: ToolDefinition) {
   return { risk: tool.risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
 }
@@ -100,6 +106,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if (ctx.includeInteractiveTools === false && isInteractiveAgentLoopBuiltin(call.name)) return {
       outcome: "failure", category: "not_found", tool: call.name, message: "当前渠道不支持交互式工具",
     };
+    if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
     const owner = ctx.toolContext?.execution;
     const invoke = async (): Promise<ToolDispatchResult> => {
       if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
@@ -161,6 +168,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const beforeApproval = protectedTargetDenial();
   if (beforeApproval) return { outcome: "not_executed", tool: call.name, category: "permission_denied",
     message: beforeApproval.output, retryDecision: "no_retry", rawResult: beforeApproval };
+  if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
   let approvalRequired = false;
   if (ctx.checkPermission) {
     const level = getCurrentLevel();

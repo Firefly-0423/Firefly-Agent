@@ -27,6 +27,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   let deliveredInsertions = 0;
   const strict = Boolean(options.workspaceAutoPermit);
   const invocation: AgentLoopInput = {
+    lifecycleHooks: options.lifecycleHooks,
     systemPrompt: prefix,
     promptLayers: requestLayers,
     ...(!strict && options.collectTurnPluginContext ? { collectTurnPluginContext: options.collectTurnPluginContext } : {}),

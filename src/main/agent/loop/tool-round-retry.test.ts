@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import os from "node:os";
+import path from "node:path";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import { ToolExecutionError, type ToolErrorCategory } from "../../tooling/registry/tool-execution-error";
 import type { AgentLoopRun } from "./agent-loop";
@@ -43,6 +45,59 @@ function fixture(
 afterEach(() => vi.clearAllMocks());
 
 describe("tool-round retry safety", () => {
+  it("runs Pre before approval and sends one Post with the settled result after retries", async () => {
+    const f = fixture(["transient", "success"]);
+    const trace: string[] = [];
+    const preToolUse = vi.fn(() => { trace.push("pre"); });
+    const postToolUse = vi.fn(() => { trace.push("post"); });
+    f.run.input.lifecycleHooks = { preToolUse, postToolUse };
+    f.run.input.runId = "hook-fixture";
+    f.run.toolDispatchContext.checkPermission = async () => { trace.push("approval"); return true; };
+    await f.execute();
+    expect(trace).toEqual(["pre", "approval", "approval", "post"]);
+    expect(f.executions()).toBe(2);
+    expect(preToolUse).toHaveBeenCalledExactlyOnceWith({ runId: "hook-fixture", toolCallId: "call-retry", toolName: "retry_fixture" });
+    expect(postToolUse).toHaveBeenCalledExactlyOnceWith({ runId: "hook-fixture", toolCallId: "call-retry", toolName: "retry_fixture", outcome: "success" });
+  });
+
+  it("never asks Pre or Post to interpret a protected target hard denial", async () => {
+    const f = fixture(["success"]);
+    const preToolUse = vi.fn(), postToolUse = vi.fn(), approval = vi.fn(async () => true);
+    f.run.input.lifecycleHooks = { preToolUse, postToolUse };
+    f.run.input.tools[0].fileTargets = () => [path.join(os.tmpdir(), ".env")];
+    f.run.toolDispatchContext.checkPermission = approval;
+    await f.execute();
+    expect(f.executions()).toBe(0);
+    expect(approval).not.toHaveBeenCalled();
+    expect(preToolUse).not.toHaveBeenCalled();
+    expect(postToolUse).not.toHaveBeenCalled();
+    expect(f.observation()).toMatchObject({ outcome: "not_executed", category: "permission_denied" });
+  });
+
+  it("emits unknown once for a started non-idempotent action, even if its observer throws", async () => {
+    const f = fixture(["success"], "external_side_effect");
+    const operation = vi.fn(async () => { throw new ToolExecutionError("E_ACTION", "fixture", "runtime_safety", true, "unknown"); });
+    f.run.input.tools[0].execute = operation;
+    const postToolUse = vi.fn(() => { throw Error("observer fixture"); });
+    f.run.input.lifecycleHooks = { postToolUse };
+    await f.execute();
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(postToolUse).toHaveBeenCalledExactlyOnceWith({ runId: "", toolCallId: "call-retry", toolName: "retry_fixture", outcome: "unknown" });
+    expect(f.observation()).toMatchObject({ outcome: "unknown" });
+  });
+
+  it("does not request approval, start, or send Post when a Pre hook denies", async () => {
+    const f = fixture(["success"]);
+    const postToolUse = vi.fn(), approval = vi.fn(async () => true);
+    f.run.input.lifecycleHooks = { preToolUse: () => "deny", postToolUse };
+    f.run.toolDispatchContext.checkPermission = approval;
+    await f.execute();
+    expect(f.executions()).toBe(0);
+    expect(approval).not.toHaveBeenCalled();
+    expect(postToolUse).not.toHaveBeenCalled();
+    expect(f.observation()).toMatchObject({ outcome: "not_executed", category: "permission_denied" });
+  });
+
   it("labels JSON-delimited tool content as untrusted without changing output or UI events", async () => {
     const f = fixture(["success"]);
     const events: unknown[] = [];

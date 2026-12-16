@@ -106,6 +106,7 @@ export type RunAdjustmentPoll = {
 };
 export type AgentLoopToolSpec = ToolSpec & { harnessBuiltin?: boolean };
 export type AgentLoopInput = {
+  lifecycleHooks?: import("./lifecycle-hooks").RunLifecycleHooks;
   allowedBuiltinToolIds?: ReadonlySet<string>;
   agentDefinitions?: readonly { description: string; nickname: string; id: string }[];
   agentExecutor?: (request: import("./run-ports").AgentExecuteRequest, scope?: import("./run-ports").DelegationScope) => Promise<import("./run-ports").AgentExecuteResult>;

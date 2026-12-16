@@ -20,7 +20,8 @@ import { perf } from "../../base/logging/perf-trace";
 import { debugLog, flowLog } from "../../base/logging/agent-log";
 import { requestUserClarification } from "../../platform/interaction/user-choice";
 import type { ConversationMode } from "../../../shared/chat-types";
-import type { FireflyRunTerminalResult } from "../../../shared/run-terminal";
+import type { FireflyRunTerminalResult, FireflyTerminalStatus } from "../../../shared/run-terminal";
+import { emitStop, type RunLifecycleHooks } from "../loop/lifecycle-hooks";
 import { createLive2dWorkRunTracker } from "./live2d-work-signal";
 import { recordMessage, recordPluginCall } from "../../base/storage/token-usage-store";
 import { runWithUsageAttribution, usageFeatureForMode } from "../../base/storage/usage-attribution";
@@ -40,6 +41,8 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  /** Host-owned lifecycle callbacks; never read from UI, prompts or plugins. */
+  lifecycleHooks?: RunLifecycleHooks;
   /** Supplied by desktop only; never serialized as part of a tool request. */
   isDesktopApprovalCurrent?: (senderId?: number) => boolean;
   isDesktopControlCurrent?: (senderId?: number) => boolean;
@@ -195,6 +198,7 @@ export class FireflyAgent extends AbstractAgent {
         let owned: MainMemoryRun | undefined;
         let finishEvent: BaseEvent | undefined;
         let finishError: Error | undefined;
+        let stopStatus: FireflyTerminalStatus = "runtime_error";
         try {
           if (!current.memoryRun && current.openMemoryRun) {
             owned = await current.openMemoryRun({ ...current, signal: cancellation.signal });
@@ -239,6 +243,7 @@ export class FireflyAgent extends AbstractAgent {
             reply: completed.reply, toolResults: completed.toolResults, totalUsage: completed.totalUsage, soulPhaseReason: completed.completionReason,
             executionMode: mode, socialContext: options.socialContext, terminal: completed.terminal ?? terminalFromCompletionReason(completed.completionReason),
           };
+          stopStatus = this.lastResult.terminal?.status ?? "runtime_error";
           flowLog("── 本轮完成 ────────────────────────");
           if (unsubscribed) return;
           if (mode === "chat" && !toolChat && this.lastResult.terminal?.status === "success") {
@@ -254,8 +259,10 @@ export class FireflyAgent extends AbstractAgent {
           const diagnostic = classifyRunError(failure, firstAbort, run, conversation, phase, hasResults);
           console.error("[FireflyAgent]", `run 失败 [${diagnostic.source}]:`, diagnostic.diagnostics);
           if (diagnostic.source === "user_cancelled") {
+            stopStatus = "cancelled";
             try { await current.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: null }); }
             catch (closureFailure) {
+              stopStatus = "runtime_error";
               console.error("[FireflyAgent]", "transcript interruption closure failed:", closureFailure);
               finishEvent = { type: EventType.RUN_FINISHED, threadId: thread, runId: run,
                 result: { status: "runtime_error", reason: "transcript_interruption_closure_failed", externalEffectsMayContinue: true } };
@@ -264,6 +271,7 @@ export class FireflyAgent extends AbstractAgent {
             finishEvent = { type: EventType.RUN_FINISHED, threadId: thread, runId: run, result: { status: "cancelled", reason: "user_cancelled", externalEffectsMayContinue: true } };
             return;
           }
+          stopStatus = diagnostic.source === "call_timeout" || diagnostic.source === "run_timeout" ? "timeout" : "runtime_error";
           finishError = safeTerminalError(failure, diagnostic.userMessage);
         } finally {
           try { await owned?.close(); }
@@ -271,11 +279,13 @@ export class FireflyAgent extends AbstractAgent {
             const diagnostic = classifyRunError(closureFailure, undefined, run, conversation, "unknown", false);
             console.error("[FireflyAgent]", "memory run closure failed:", diagnostic.diagnostics);
             finishEvent = undefined;
+            stopStatus = "runtime_error";
             finishError = safeTerminalError(closureFailure, diagnostic.userMessage);
           }
           work.finish();
           settled = true;
           detach();
+          emitStop(current.lifecycleHooks, { runId: run, status: unsubscribed && cancellation.signal.aborted && !finishError ? "cancelled" : stopStatus });
           if (!unsubscribed) {
             if (finishError) observer.error(finishError);
             else { if (finishEvent) observer.next(finishEvent); observer.complete(); }
