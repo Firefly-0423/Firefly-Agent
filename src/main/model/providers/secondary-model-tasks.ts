@@ -1,10 +1,11 @@
 import { resolveSecondaryModel, type SecondaryModelRole } from "../config/secondary-model-routing";
 import { loadModelSettings, type ModelSettings } from "../config/model-settings";
 import { profileContextWindowTokens } from "../../../shared/context-window";
+import { resolveRunContextWindow } from "../config/ollama-show";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { getAdapterForConfig } from "./index";
 import { dispatchPreparedModelCall, prepareModelCall, type PreparedModelCallInput } from "./prepared-model-call";
-import type { ChatMessage, ChatResponse, Transport } from "./types";
+import type { ChatMessage, ChatResponse, Transport, VendorConfig } from "./types";
 
 type Bindings = Pick<ModelSettings, "summarizerProfileId" | "classifierProfileId" | "profileId">;
 type Catalog = () => Pick<ModelSettings, "modelProfiles"> & Partial<Pick<ModelSettings, "provider" | "baseUrl" | "contextWindowTokens">>;
@@ -62,6 +63,15 @@ function planHistoryParts(history: HistoryPart[], fits: (group: HistoryPart[], h
   return result;
 }
 
+const taskRequest = (config: VendorConfig, system: string, data: string, tokens: number) => ({ model: config.model,
+  messages: [{ role: "system" as const, content: system }, { role: "user" as const, content: data }], stream: false, maxTokens: tokens });
+function prepareTask(config: VendorConfig, system: string, data: string, tokens: number, nativeWindow?: number, assert?: () => void) {
+  const adapter = getAdapterForConfig(config);
+  return prepareModelCall(adapter, taskRequest(config, system, data, tokens), config, {
+    providerId: adapter.id, model: config.model, transport: adapter.transport, framingVersion: "secondary-task-v1",
+  }, { persistDiagnostics: false, validateCurrent: assert, ollamaContextTokens: nativeWindow });
+}
+
 /** A Main-only task port. Output is advisory, never a tool permit. */
 export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) {
   const selected = { summarizerProfileId: bindings.summarizerProfileId, classifierProfileId: bindings.classifierProfileId };
@@ -74,32 +84,43 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
     }
     return resolveSecondaryModel({ ...snapshot, ...selected }, role);
   };
+  const boundProfile = (role: SecondaryModelRole) => {
+    const snapshot = catalog();
+    const id = role === "summarizer" ? selected.summarizerProfileId : selected.classifierProfileId;
+    const profiles = snapshot.modelProfiles?.filter(item => item.id === id) ?? [];
+    if (profiles.length !== 1) throw new Error("SECONDARY_MODEL_BINDING_CHANGED");
+    const profile = profiles[0];
+    return { profile, window: profileContextWindowTokens(profile, snapshot) };
+  };
   async function request(role: SecondaryModelRole, system: string, data: string, tokens: number, signal?: AbortSignal, guardSend?: GuardSend,
-    admission?: { assert: () => void; wireLimit: number }) {
+    admission?: { assert: () => void; wireLimit: number; nativeWindow?: number }) {
     const failure = role === "summarizer" ? "SECONDARY_SUMMARY_UNAVAILABLE" : "SECONDARY_CLASSIFICATION_UNAVAILABLE";
     try {
       const config = resolve(role);
       if (!config || signal?.aborted) throw new Error(failure);
-      admission?.assert();
-      const adapter = getAdapterForConfig(config);
-      const prepared = prepareModelCall(adapter, { model: config.model, messages: [
-        { role: "system", content: system }, { role: "user", content: data },
-      ], stream: false, maxTokens: tokens }, config, {
-        providerId: adapter.id, model: config.model, transport: adapter.transport, framingVersion: "secondary-task-v1",
-      }, { persistDiagnostics: false, validateCurrent: () => {
-        if (JSON.stringify(config) !== JSON.stringify(resolve(role))) throw new Error(failure);
+      const native = config.explicitTransport === "ollama-native";
+      const bound = native ? boundProfile(role) : undefined;
+      const boundSnapshot = bound ? JSON.stringify(bound) : undefined;
+      const assert = () => {
+        signal?.throwIfAborted();
+        if (JSON.stringify(config) !== JSON.stringify(resolve(role)) ||
+          (boundSnapshot !== undefined && boundSnapshot !== JSON.stringify(boundProfile(role)))) throw new Error(failure);
         admission?.assert();
-      }});
-      if (admission && (prepared.request.maxOutputTokens !== tokens ||
-        Buffer.byteLength(prepared.serializedBody)>admission.wireLimit)) throw new Error(failure);
+      };
+      assert();
+      const nativeWindow = native ? admission?.nativeWindow ?? await resolveRunContextWindow(bound!.profile) : undefined;
+      assert();
+      const prepared = prepareTask(config, system, data, tokens, nativeWindow, assert);
+      const wireLimit = admission?.wireLimit ?? (nativeWindow === undefined ? undefined : nativeWindow - tokens - Math.max(128, Math.floor(nativeWindow / 20)));
+      if (wireLimit !== undefined && (prepared.request.maxOutputTokens !== tokens ||
+        Buffer.byteLength(prepared.serializedBody)>wireLimit)) throw new Error(failure);
       const response = await dispatchPreparedModelCall({
         prepared, config, timeoutMs: role === "classifier" ? 10_000 : 60_000, signal, allowRetries: false,
         ...(guardSend ? { guardSend: (send: () => Promise<Response>, attempt: number) =>
           attempt === 0 ? guardSend(send, attempt) : Promise.reject(new Error(failure)) } : {}),
       });
-      if (signal?.aborted || JSON.stringify(config) !== JSON.stringify(resolve(role))) throw new Error(failure);
-      admission?.assert();
-      if (!completedReply(adapter.transport, response) || response.refusal || response.toolCalls.length || !response.text.trim()) throw new Error(failure);
+      assert();
+      if (!completedReply(getAdapterForConfig(config).transport, response) || response.refusal || response.toolCalls.length || !response.text.trim()) throw new Error(failure);
       return response.text.trim();
     } catch {
       throw new Error(failure);
@@ -111,22 +132,23 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
       inspectCheckpoint: (text: string) => void): Promise<string> {
       const deadline=AbortSignal.timeout(180_000), lifetime=signal ? AbortSignal.any([signal,deadline]) : deadline;
       const snapshot=catalog();
-      const getBoundProfile=() => {
-        const live=catalog();
-        const profiles=live.modelProfiles?.filter(item=>item.id===selected.summarizerProfileId)??[];
-        if(profiles.length!==1)throw new Error(SUMMARY_BUDGET_ERROR);
-        return {profile:profiles[0],window:profileContextWindowTokens(profiles[0],live)};
-      };
+      const getBoundProfile = () => boundProfile("summarizer");
       const bound=getBoundProfile(),config=resolve("summarizer");
-      if (!config || !selected.summarizerProfileId || (!bound.window && isLocalModelEndpoint(config))) throw new Error(SUMMARY_BUDGET_ERROR);
-      // Unknown compatible models do not inherit an assumed giant window for one paid request.
-      const window=Math.min(bound.window ?? 8192,bound.profile.contextWindowTokens ?? 16_384,131_072);
+      if (!config || !selected.summarizerProfileId) throw new Error(SUMMARY_BUDGET_ERROR);
+      const native = config.explicitTransport === "ollama-native";
+      // Compatibility keeps its old budget. Native only accepts an explicit num_ctx
+      // or the matching loaded model's allocation, never a generic cap as proof.
+      if (!native && !bound.window && isLocalModelEndpoint(config)) throw new Error(SUMMARY_BUDGET_ERROR);
       const profileSnapshot=JSON.stringify([bound,config,snapshot.contextWindowTokens]);
       const assert=()=>{
         lifetime.throwIfAborted();
         if(JSON.stringify([getBoundProfile(),resolve("summarizer"),catalog().contextWindowTokens])!==profileSnapshot)
           throw new Error(SUMMARY_BUDGET_ERROR);
       };
+      assert();
+      const nativeWindow = native ? Math.min(131_072, await resolveRunContextWindow(bound.profile).catch(() => { throw new Error(SUMMARY_BUDGET_ERROR); })) : undefined;
+      assert();
+      const window = nativeWindow ?? Math.min(bound.window ?? 8192,bound.profile.contextWindowTokens ?? 16_384,131_072);
       const tokens=Math.min(1500, Math.floor(window / 8)), reserve=Math.max(128, Math.floor(window / 20));
       const wireLimit=window-tokens-reserve, checkpointBytes=Math.min(6000, Math.floor(window / 5));
       if (!Number.isSafeInteger(window) || tokens<64 || wireLimit<700) throw new Error(SUMMARY_BUDGET_ERROR);
@@ -135,11 +157,13 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
       if(!parts.length || parts.reduce((size,item)=>size+Buffer.byteLength(item.text),0)>6*1024*1024)
         throw new Error(SUMMARY_BUDGET_ERROR);
       let totalWireUpper=0;
-      const adapter=getAdapterForConfig(config), size=(group: HistoryPart[]) => Buffer.byteLength(adapter.buildRequest({
-        model:config.model,stream:false,maxTokens:tokens,messages:[
-          {role:"system",content:SUMMARY_BATCH_INSTRUCTION},{role:"user",content:batchData(group)},
-        ],
-      },config).body);
+      const adapter=getAdapterForConfig(config);
+      const size=(group: HistoryPart[], prior = "") => {
+        const data = batchData(group, prior);
+        return Buffer.byteLength(nativeWindow === undefined
+          ? adapter.buildRequest(taskRequest(config, SUMMARY_BATCH_INSTRUCTION, data, tokens), config).body
+          : prepareTask(config, SUMMARY_BATCH_INSTRUCTION, data, tokens, nativeWindow).serializedBody);
+      };
       assert();
       const chunks=planHistoryParts(parts,(group,hasPrior)=>size(group)+(hasPrior?checkpointBytes:0)<=wireLimit);
       for(const [index,group] of chunks.entries())totalWireUpper+=size(group)+(index?checkpointBytes:0);
@@ -149,14 +173,12 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
       for (const group of chunks) {
         assert();
         const data=batchData(group,prior);
-        const result=await request("summarizer",SUMMARY_BATCH_INSTRUCTION,data,tokens,lifetime,guardSend,{assert,wireLimit});
+        const result=await request("summarizer",SUMMARY_BATCH_INSTRUCTION,data,tokens,lifetime,guardSend,{assert,wireLimit,nativeWindow});
         inspectCheckpoint(result);
         // Two JSON layers (task data and wire message). Measure the actual extra serialized
         // bytes on the same adapter, rather than trusting a model's reported token usage.
         prior=result;
-        const nextSize=Buffer.byteLength(adapter.buildRequest({model:config.model,stream:false,maxTokens:tokens,messages:[
-          {role:"system",content:SUMMARY_BATCH_INSTRUCTION},{role:"user",content:batchData(group,prior)},
-        ]},config).body);
+        const nextSize=size(group,prior);
         if(nextSize-size(group)>checkpointBytes)throw new Error(SUMMARY_BUDGET_ERROR);
       }
       assert();

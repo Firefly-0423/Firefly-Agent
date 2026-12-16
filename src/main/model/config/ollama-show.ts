@@ -1,5 +1,5 @@
 import { getOllamaDirectDispatcher } from "../providers/ollama-native-guard";
-import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint, type ApiTransport, type OllamaNativeOptions } from "../../../shared/api-endpoint";
+import { normalizeOllamaNativeOptions, OLLAMA_NATIVE_MIN_CONTEXT, resolveOllamaNativeEndpoint, type ApiTransport, type OllamaNativeOptions } from "../../../shared/api-endpoint";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS } from "../../../shared/context-window";
 import { isLocalModelEndpoint, isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
 
@@ -10,6 +10,19 @@ export type RunContextCapacity = {
   tokens: number;
   source: "ollama-configured" | "ollama-running" | "legacy-policy";
 };
+
+// Issued and consumed only in Main. UI numbers, cloned values, and capacity for
+// another model cannot stand in for a successful local allocation probe.
+const nativeCapacities = new WeakMap<RunContextCapacity, string>();
+function nativeCapacityIdentity(model: OllamaProbeInput & { ollamaNative?: OllamaNativeOptions }): string {
+  return JSON.stringify([resolveOllamaNativeEndpoint(model.baseUrl).url, model.model, normalizeOllamaNativeOptions(model.ollamaNative)?.numCtx]);
+}
+export function readNativeOllamaCapacity(proof: RunContextCapacity | undefined,
+  model: OllamaProbeInput & { ollamaNative?: OllamaNativeOptions }): number | undefined {
+  if (!proof || model.explicitTransport !== "ollama-native") return undefined;
+  try { return nativeCapacities.get(proof) === nativeCapacityIdentity(model) ? proof.tokens : undefined; }
+  catch { return undefined; }
+}
 
 function parsePositiveContextSize(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
@@ -113,12 +126,16 @@ export async function probeOllamaContextWindow(
 export async function resolveRunContextCapacity(model: RunContextModel, probe = probeOllamaContextWindow): Promise<RunContextCapacity> {
   const configured = parsePositiveContextSize(model.contextWindowTokens);
   if (model.explicitTransport === "ollama-native") {
-    resolveOllamaNativeEndpoint(model.baseUrl);
+    const identity = nativeCapacityIdentity(model);
     const requested = normalizeOllamaNativeOptions(model.ollamaNative)?.numCtx;
     const available = requested ?? parsePositiveContextSize(await probe(model));
-    if (available === undefined) throw new Error("原生 Ollama 的运行上下文容量未知，请配置 num_ctx 或先加载该模型");
-    return { tokens: Math.min(available, configured ?? Infinity, MAX_CONTEXT_WINDOW_TOKENS),
-      source: requested !== undefined ? "ollama-configured" : "ollama-running" };
+    if (identity !== nativeCapacityIdentity(model)) throw new Error("OLLAMA_NATIVE_CAPACITY_PROFILE_CHANGED");
+    const effective = Math.min(available ?? 0, configured ?? Infinity, MAX_CONTEXT_WINDOW_TOKENS);
+    if (effective < OLLAMA_NATIVE_MIN_CONTEXT) throw new Error("原生 Ollama 的运行上下文容量未知或过小，请配置 num_ctx 或先加载该模型");
+    const capacity: RunContextCapacity = Object.freeze({ tokens: effective,
+      source: requested !== undefined ? "ollama-configured" : "ollama-running" });
+    nativeCapacities.set(capacity, identity);
+    return capacity;
   }
   if (!isLocalModelEndpoint(model)) return { tokens: model.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS, source: "legacy-policy" };
   const available = await probe(model);

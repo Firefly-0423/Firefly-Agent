@@ -1819,6 +1819,104 @@ it.each(["chat","work","code"] as const)("runs desktop %s on saved native Ollama
   }finally{await run.close();admission.release();}
 });
 
+it("pins the running native Ollama window to the exact counted main chat request", async () => {
+  const f = await fixture("chat", { nativeProvider: "ollama-native" });
+  const { resolveRunContextCapacity } = await import("../../model/config/ollama-show");
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const profile = f.settings.modelProfiles![0];
+  profile.ollamaNative = { keepAliveSeconds: 0 };
+  profile.contextWindowTokens = 32_768;
+  await f.user("session-a", "fixture question in the running local window");
+  const order: string[] = [], actualOptions: unknown[] = [];
+  f.respond(async req => {
+    const route = new URL(req!.url).pathname; order.push(route);
+    if (route === "/api/ps") return Response.json({models:[{name: profile.model, context_length: 4096}]});
+    if (route === "/api/show") return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":128_000}});
+    expect(route).toBe("/api/chat");
+    const wire = await req!.json();
+    actualOptions.push(wire.options);
+    expect(wire.keep_alive).toBe(0);
+    return Response.json({done:true,done_reason:"stop",message:{role:"assistant",content:"pinned reply"}});
+  });
+  const config = vendorConfigFromSettings(profile), input = f.input("session-a","native-auto-window");
+  input.settings.ollamaRunCapacity = await resolveRunContextCapacity(profile);
+  input.settings.contextWindowTokens = input.settings.ollamaRunCapacity.tokens;
+  expect(input.settings.contextWindowTokens).toBe(4096);
+  const admission=f.memory.authorizeRun(f.event,"session-a")!, run=await f.memory.openRun(input);
+  try {
+    await expect(run.call({...f.call(),adapter:getAdapterForConfig(config),config})).resolves.toMatchObject({text:"pinned reply"});
+    expect(order).toEqual(["/api/ps","/api/show","/api/chat"]);
+    expect(actualOptions).toEqual([{num_ctx:4096,num_predict:1024}]);
+    expect(f.commands.filter(command=>command.kind==="claim")).toHaveLength(1);
+    expect(profile.ollamaNative).toEqual({keepAliveSeconds:0});
+  } finally { await run.close();admission.release(); }
+});
+
+it.each(["native only", "generic above", "generic below", "running", "unknown", "too small", "changed during probe"] as const)("uses the bound native Ollama summary budget on the desktop owner (%s)", async scenario => {
+  const f=await fixture("work");
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens=f.settings.modelProfiles![0].contextWindowTokens=18_000;
+  f.settings.modelProfiles![0].summarizerProfileId="mini";
+  const expectedWindow=scenario==="generic below" ? 3072 : 4096;
+  const noDispatch=scenario==="unknown" || scenario==="too small" || scenario==="changed during probe";
+  const profile={...f.settings.modelProfiles![0],id:"mini",provider:getCustomEndpointProvider("local"),model:"native-summary-fixture",
+    baseUrl:"http://127.0.0.1:11434",apiKey:"",explicitTransport:"ollama-native" as const,summarizerProfileId:undefined,
+    contextWindowTokens:scenario==="generic above" || scenario==="unknown" || scenario==="running" || scenario==="changed during probe" ? 32_768 : scenario==="generic below" ? 3072 : undefined,
+    ollamaNative:{keepAliveSeconds:0,...(scenario==="running"||scenario==="unknown"||scenario==="changed during probe"?{}:{numCtx:scenario==="too small"?512:4096})}};
+  f.settings.modelProfiles!.push(profile);
+  const historyText = "Visible authorized summary fixture ".repeat(1700), received: string[] = [], order: string[] = [];
+  await f.user("session-a",historyText,"summary-old");
+  await f.user("session-a","fixture current text outside summary","summary-current");
+  const canonical=await f.store.read("session-a");
+  f.respond(async req=>{
+    const url = new URL(req!.url);
+    if(url.pathname==="/api/ps"){
+      order.push("probe");
+      expect(req!.method).toBe("GET");
+      if(scenario==="changed during probe") profile.contextWindowTokens = 2048;
+      return Response.json({models:scenario!=="unknown"?[{name:profile.model,context_length:4096}]:[{name:"some other model",context_length:65_536}]});
+    }
+    if(url.hostname==="127.0.0.1"){
+      const body=await req!.json();
+      if(url.pathname==="/api/show") {
+        order.push("metadata");
+        expect(body).toEqual({model:profile.model});
+        return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":128_000}});
+      }
+      order.push("summary");
+      expect(url.pathname).toBe("/api/chat");
+      expect(req!.headers.get("authorization")).toBeNull();
+      expect(body.options).toEqual({num_ctx:expectedWindow,num_predict:Math.floor(expectedWindow/8)});
+      expect(body.keep_alive).toBe(0);
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(expectedWindow);
+      expect(JSON.stringify(body)).not.toContain("current text outside summary");
+      const data=JSON.parse(body.messages.at(-1).content);
+      received.push(...data.history.map((item:{text:string})=>item.text));
+      return Response.json({done:true,done_reason:"stop",message:{role:"assistant",content:"Native checkpoint"}});
+    }
+    order.push("primary");
+    expect(JSON.stringify(await req!.json())).toContain("Native checkpoint");
+    return Response.json({choices:[{message:{content:"continued"},finish_reason:"stop"}]});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!, run=await f.memory.openRun(f.input("session-a","native-summary-"+scenario.replaceAll(" ","-")));
+  try {
+    const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const result=run.call({...f.call(),adapter:getAdapterForConfig(config),config});
+    if(noDispatch){
+      await expect(result).rejects.toThrow("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+      expect(order).toEqual(scenario==="too small" ? [] : ["probe"]);
+      expect(f.commands.filter(command=>["claim","summaryCommit"].includes(command.kind))).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({text:"continued"});
+      expect(received.join("")).toBe(historyText);
+      expect(order.filter(step=>step==="probe")).toHaveLength(scenario==="running" ? 1 : 0);
+      expect(order.filter(step=>step==="summary").length).toBeGreaterThan(1);
+      expect(order.at(-1)).toBe("primary");
+    }
+    expect(await f.store.read("session-a")).toEqual(canonical);
+  } finally { await run.close();admission.release(); }
+});
+
 it("continues a native Ollama Work tool round with the canonical tool name and returned bytes",async()=>{
   const f=await fixture("work",{nativeProvider:"ollama-native"});
   const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");

@@ -1,12 +1,13 @@
 import {getCustomEndpointMode,getCustomEndpointPresentation,isLocalModelEndpoint,isLoopbackBaseUrl} from "../../../shared/custom-endpoint-state";
 import { createHash, randomBytes } from "node:crypto";
 import type { ModelSettings } from "../../model/config/model-settings";
-import { resolveRunContextWindow } from "../../model/config/ollama-show";
+import { readNativeOllamaCapacity, resolveRunContextCapacity, type RunContextCapacity } from "../../model/config/ollama-show";
 import { getAdapterForConfig } from "../../model/providers";
 import { resolveTransport } from "../../model/providers/transport-detector";
 import type { VendorConfig } from "../../model/providers/types";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { DEFAULT_AGENT_LOOP_CONFIG } from "../loop/types";
+import { OLLAMA_NATIVE_MIN_CONTEXT } from "../../../shared/api-endpoint";
 import { autoCompactTriggerTokens, fitLocalContextReserves, MAX_CONTEXT_WINDOW_TOKENS, profileContextWindowTokens } from "../../../shared/context-window";
 import type { MainMemoryModelBinding } from "./main-memory-runtime";
 import { resolveMemoryCounter } from "./model-counting";
@@ -33,7 +34,7 @@ export function createProductionModelRegistry(options:Options) {
   return {config,window,revision:record.revision,fingerprint};
  }
  function profile(id:string) {const value=read(id);return value?Object.freeze({id,revision:value.revision}):null}
- function bind(id:string,localRunWindow?:number):MainMemoryModelBinding {
+ function bind(id:string,localRunWindow?:number,nativeCapacity?:RunContextCapacity):MainMemoryModelBinding {
   const value=read(id);if(!value)return denied();
   const config=Object.freeze(value.config),transport=resolveTransport(config);
   const nativeOllama = config.explicitTransport === "ollama-native";
@@ -41,12 +42,14 @@ export function createProductionModelRegistry(options:Options) {
   const local = nativeOllama || isLocalModelEndpoint(config);
   const positive = (units: number | undefined): units is number => units !== undefined && Number.isSafeInteger(units) && units > 0;
   const requested = nativeOllama ? config.ollamaNative?.numCtx : undefined;
-  const knownWindow = positive(localRunWindow) ? localRunWindow : positive(requested) ? requested : undefined;
-  if (nativeOllama && knownWindow === undefined) return denied();
+  const budgetHint = positive(localRunWindow) ? localRunWindow : undefined;
+  const trustworthy = nativeOllama ? (readNativeOllamaCapacity(nativeCapacity, config) ?? requested) : budgetHint;
+  if (nativeOllama && !positive(trustworthy)) return denied();
+  const knownWindow = positive(trustworthy) ? Math.min(trustworthy, budgetHint ?? Infinity) : undefined;
   const window = local && knownWindow !== undefined
     ? Math.min(value.window ?? Infinity, knownWindow, nativeOllama && positive(requested) ? requested : Infinity, nativeOllama ? MAX_CONTEXT_WINDOW_TOKENS : Infinity)
     : value.window;
-  if(window===undefined)return denied();
+  if(window===undefined || (nativeOllama && window < OLLAMA_NATIVE_MIN_CONTEXT))return denied();
   const output=options.reservedOutputTokens??DEFAULT_AGENT_LOOP_CONFIG.reservedOutputTokens;
   const margin=options.safetyMarginTokens??DEFAULT_AGENT_LOOP_CONFIG.safetyMarginTokens;
   const {reservedOutputTokens,safetyMarginTokens}=local&&transport!=="anthropic"&&Number.isSafeInteger(output)&&output>0&&Number.isSafeInteger(margin)&&margin>=0
@@ -69,8 +72,8 @@ export function createProductionModelRegistry(options:Options) {
   };
   assertExpected(value.revision);validateEndpoint?.(value.config.baseUrl);
   if(value.config.explicitTransport!=="ollama-native"&&!isLocalModelEndpoint(value.config))return bind(id);
-  const window=await resolveRunContextWindow({...value.config,contextWindowTokens:value.window});
-  const binding=bind(id,window);
+  const capacity=await resolveRunContextCapacity({...value.config,contextWindowTokens:value.window});
+  const binding=bind(id,capacity.tokens,capacity);
   if(binding.revision!==value.revision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
   return binding;
  }

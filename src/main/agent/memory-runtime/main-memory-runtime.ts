@@ -64,7 +64,7 @@ export interface MainMemoryRuntimeOptions {
   registry: ReturnType<typeof createMainSourceRegistry>;
   transport: ContextTransport;
   runAuthority: MemoryRunAuthority;
-  resolveModel(grant: MemoryRunGrant, localRunWindow?: number): MainMemoryModelBinding;
+  resolveModel(grant: MemoryRunGrant, localRunWindow?: number, ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity): MainMemoryModelBinding;
   createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext>; modelBudget: ContextBudget }): MainMemoryCapture;
   createTemporaryCapture?(input: { run: Readonly<MemoryRunContext> }): MainMemoryTemporaryCapture;
   clock?: () => number;
@@ -76,6 +76,7 @@ export interface MainMemoryRuntimeOptions {
 export interface MainMemoryRunOptions {
   /** Resolved by Main, never accepted from IPC/model calls. */
   localRunWindow?: number;
+  ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity;
   createModelExecutionObserver?: () => PreparedModelCallInput["onModelExecution"];
 }
 export interface MainMemoryRuntime {
@@ -140,7 +141,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const actor = options.actorAuthority.requireActor(run.actorToken);
     const key = canonicalJson({ scope: actor.scopeKey, actor: actor.actorKey, provider: actor.providerId, session: actor.sessionId, run: run.identity.runId });
     if (usedRuns.has(key)) contextFail("MEMORY_CONTEXT_RUN_REUSED");
-    try { supplied = options.resolveModel(grant, runOptions.localRunWindow); supplied.assertCurrent(); }
+    try { supplied = options.resolveModel(grant, runOptions.localRunWindow, runOptions.ollamaRunCapacity); supplied.assertCurrent(); }
     catch (error) { return safeFailure(error, "MEMORY_RUN_PROFILE_DENIED"); }
     if (supplied.profileId !== run.identity.modelProfileId || !Number.isSafeInteger(supplied.revision) || supplied.revision < 1) contextFail("MEMORY_RUN_PROFILE_DENIED");
     if (supplied.revision !== run.profileRevision) contextFail("MEMORY_RUN_PROFILE_CHANGED");
@@ -198,7 +199,8 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts),
           ...contextWithProjection,
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
-      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection });
+      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection,
+        ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
       frame.cache.set(cacheKey, call);
       if (!sOnly) frame.calls.set(requestDigest(call.request), call);

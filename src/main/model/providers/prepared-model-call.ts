@@ -58,6 +58,8 @@ export interface PreparedModelCallOptions {
   validateCurrent?: () => void;
   /** Trusted Main run policy; captured privately and never read from the dispatch DTO or prompt. */
   persistDiagnostics?: boolean;
+  /** Effective Main-approved native context for this exact run, not a profile edit. */
+  ollamaContextTokens?: number;
 }
 interface PrivateCall {
   adapter: ChatVendorAdapter;
@@ -214,10 +216,16 @@ export function prepareModelCall(
     validateCurrent: options.validateCurrent, persistDiagnostics: options.persistDiagnostics !== false, consumed: false,
   };
   let http: ReturnType<ChatVendorAdapter["buildRequest"]>;
+  const pinnedContext = options.ollamaContextTokens;
+  if (pinnedContext !== undefined && adapter.transport !== "ollama-native") return unsupported();
   if (adapter.transport === "ollama-native") {
     if (!(adapter instanceof OllamaNativeAdapter)) return unsupported();
     privateCall.buildNativeRequest = adapter.buildNativeRequest;
-    http = adapter.buildNativeRequest({ ...detached, stream: detached.stream !== false }, detachedConfig);
+    const wireConfig = pinnedContext === undefined ? detachedConfig : { ...detachedConfig,
+      ollamaNative: { ...detachedConfig.ollamaNative, numCtx: pinnedContext } };
+    if (pinnedContext !== undefined && detachedConfig.ollamaNative?.numCtx !== undefined
+      && pinnedContext > detachedConfig.ollamaNative.numCtx) return unsupported();
+    http = adapter.buildNativeRequest({ ...detached, stream: detached.stream !== false }, wireConfig);
   } else {
     http = detached.stream === false ? adapter.buildRequest(detached, detachedConfig)
       : adapter.buildStreamRequest({ ...detached, stream: true }, detachedConfig);
@@ -248,7 +256,8 @@ export function prepareModelCall(
     const options = wire.options;
     if (!options || typeof options !== "object" || Array.isArray(options)) return unsupported();
     const bound = options.num_predict;
-    if (!Number.isSafeInteger(bound) || (bound as number) < 1) unsupported();
+    if (!Number.isSafeInteger(bound) || (bound as number) < 1 || (pinnedContext !== undefined
+      && (options.num_ctx !== pinnedContext || (bound as number) >= pinnedContext))) unsupported();
     outputBounds.push(bound);
   }
   if (outputBounds.some(value => !Number.isSafeInteger(value) || (value as number) < 0)) unsupported();

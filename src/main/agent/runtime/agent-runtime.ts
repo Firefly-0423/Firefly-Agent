@@ -17,7 +17,7 @@ import type { UserProfile } from "../../base/storage/settings-store";
 import { resolveCaptionVisionConfig } from "../../model/vision/image-router";
 import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
 import { resolveModelSettingsProfile, getDefaultModelProfile } from "../../model/config/model-settings";
-import { resolveRunContextWindow } from "../../model/config/ollama-show";
+import { resolveRunContextCapacity } from "../../model/config/ollama-show";
 import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext } from "./environment";
@@ -323,13 +323,15 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
         strict ? "" : buildSkillCatalog(skills), await (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(task.prompt, history),
         pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
+      const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
           summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
           responsesNativeCompaction: configuration.responsesNativeCompaction,
           googleContextCaching: configuration.googleContextCaching, ollamaNative: configuration.ollamaNative, anthropicNative: configuration.anthropicNative, profileId: configuration.profileId,
-          explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: await resolveRunContextWindow(configuration) },
+          explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: capacity.tokens,
+          ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}) },
         messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0,
         ...(strict ? {} : { onToolFinished: toolFinished }),
       };

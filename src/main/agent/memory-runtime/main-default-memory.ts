@@ -334,7 +334,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         },
       });
       const runtime = createMainMemoryRuntime({ actorAuthority, registry, transport: backend.transport, runAuthority, clock,
-        resolveModel: (grant, localRunWindow) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow),
+        resolveModel: (grant, localRunWindow, ollamaRunCapacity) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow, ollamaRunCapacity),
         createTemporaryCapture: ({ run }) => {
           const id = run.identity.sessionId, state = temporaryRecords.get(id), target = captureTargets.get(run);
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
@@ -585,7 +585,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId!, modelProfileId: profileId, sessionMode: "temporary" },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens: [], signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens });
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens, ollamaRunCapacity: input.settings.ollamaRunCapacity });
       try { memoryRun.bindSink(input.transcriptSink!); } catch (error) { await memoryRun.close(); throw error; }
       liveRuns.set(memoryRun, { grant });
       return memoryRun;
@@ -629,7 +629,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens, signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens });
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens, ollamaRunCapacity: input.settings.ollamaRunCapacity });
       try {
         memoryRun.bindSink(input.transcriptSink);
         if (input.pollRunAdjustments) {
@@ -742,7 +742,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens: [], signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant, { localRunWindow: current.settings.contextWindowTokens }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant);
                 if (run) await run.close();
@@ -876,7 +876,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens, signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant, { createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant); if (run) await run.close();
                 captureTargets.delete(runContext); grantsByContext.delete(runContext); throw error;

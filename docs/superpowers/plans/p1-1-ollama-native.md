@@ -15,7 +15,7 @@
 
 1. `api-endpoint.ts`、模型配置/目录/设置 IPC、设置 Renderer：独立协议与选项；旧默认值保留。先覆盖固定端点/旧档原样/恶意参数零出站。
 2. `ollama-adapter.ts`、`sdk-stream/runtime.ts`、`prepared-model-call.ts`：冻结原生请求、终态完成前不交工具调度、复用取消和准备好的网络边界；合成 NDJSON 覆盖跨块、续轮、异常 EOF、错误及取消。
-3. `ollama-show.ts`、Main model registry/counter 与 Agent 入口：显式 `num_ctx` 或同模型实际加载 `/api/ps`；不把架构/默认值当分配，不默认 32768。输出上限按 `options.num_predict` 纳入，终态 token 取实际 `*_eval_count`。
+3. `ollama-show.ts`、Main model registry/counter 与 Agent 入口：显式 `num_ctx` 或同模型实际加载 `/api/ps`。前者是用户申请值，不是分配证明；后者由 Main 保留本轮来源，不接受裸通用窗口值作为来源。两者都把有效预算锁在同轮 `options.num_ctx`，且输出上限按 `options.num_predict` 纳入；不把架构/默认值当分配，不默认 32768。绑定原生摘要沿用同一规则并在发送前量取原生请求字节，冷模型容量未知、预算过小或绑定变化均拒绝且不改投。终态 token 取实际 `*_eval_count`。
 4. 三端类型、构建、分层/存储、协议回归和同提交 Windows Alpha。可用时只对已运行且明确获准测试的已加载模型发送一个合成请求；否则用独立回环替身证明界面链路，不拉、启动、下载模型。老的直接 fetch 辅助任务若不走 Main 准备边界，不会借该原生档案发送内容。
 
 回滚：回退本地追加提交即可恢复 217bac51；旧档案格式不变；若提前创建追加档案，先在 UI 改回 Chat Completions 再回退。

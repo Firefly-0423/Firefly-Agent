@@ -77,7 +77,7 @@ export function resolveMemoryCounter(config: VendorConfig, profileRevision: numb
           contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
         }
         const values = wire as { num_ctx?: unknown; num_predict?: unknown } | undefined;
-        const requested = saved.ollamaNative?.numCtx;
+        const requested = options.maxContextTokens ?? saved.ollamaNative?.numCtx;
         const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
         const limit = Math.min(options.reservedOutputTokens ?? Infinity, (options.maxContextTokens ?? requested ?? Infinity) - 1);
         if (values?.num_ctx !== requested || (options.reservedOutputTokens !== undefined || values?.num_predict !== undefined) &&
