@@ -87,7 +87,7 @@ export type GitClient = {
   getStatus: () => Promise<GitStatusSnapshot>;
   getBranches: () => Promise<string[]>;
   /** partial: some untracked files were past the counting budget, so the totals leave them out. */
-  getLineStats: (files: GitStatusFile[]) => Promise<LineCounts & { byPath: Record<string, LineCounts>; partial: boolean }>;
+  getLineStats: (files: GitStatusFile[], trackedPathsOnly?: boolean) => Promise<LineCounts & { byPath: Record<string, LineCounts>; partial: boolean }>;
   getDiff: (options: GitDiffQuery) => Promise<GitDiffResult>;
   getLog: (options: GitLogQuery) => Promise<GitLogEntry[]>;
   /** Commits exactly these paths as they are in the working tree; anything else already staged stays staged. */
@@ -225,7 +225,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
     }
     const [snapshot, branches] = await Promise.all([client.getStatus(), client.getBranches()]);
     const visible = allowFile ? snapshot.files.filter(file => allowFile(file.path) && (!file.fromPath || allowFile(file.fromPath))) : snapshot.files;
-    const stats = await client.getLineStats(visible);
+    const stats = allowFile ? await client.getLineStats(visible, true) : await client.getLineStats(visible);
     const files = visible.map((file) => toFileChange(file, stats.byPath[file.path]));
     const detached = snapshot.current === "HEAD";
     const { source, version } = gate.executable;
@@ -466,15 +466,27 @@ function createSimpleGitClient(input: { workspaceRoot: string; executable: Resol
       return listing.all;
     },
 
-    async getLineStats(files) {
+    async getLineStats(files, trackedPathsOnly = false) {
       // A failure here is a real failure (a damaged index, a lock, no permission); it is not reported as zero changed lines.
-      const tracked = await git.diffSummary([await baselineFor("HEAD")]);
-      let insertions = tracked.insertions;
-      let deletions = tracked.deletions;
+      const scoped = [...new Set(files.filter(file => !isUntrackedEntry(file))
+        .flatMap(file => file.fromPath ? [file.path, file.fromPath] : [file.path]))];
+      let insertions = 0, deletions = 0;
       const byPath: Record<string, LineCounts> = {};
-      for (const entry of tracked.files ?? []) {
-        if ("file" in entry && "insertions" in entry && "deletions" in entry) {
-          byPath[entry.file] = { insertions: entry.insertions, deletions: entry.deletions };
+      const recordTracked = (diff: DiffResult) => {
+        insertions += diff.insertions;
+        deletions += diff.deletions;
+        for (const entry of diff.files ?? []) {
+          if ("file" in entry && "insertions" in entry && "deletions" in entry) {
+            byPath[entry.file] = { insertions: entry.insertions, deletions: entry.deletions };
+          }
+        }
+      };
+      if (!trackedPathsOnly) recordTracked(await git.diffSummary([await baselineFor("HEAD")]));
+      else if (scoped.length) {
+        const baseline = await baselineFor("HEAD");
+        // Conservative argv chunks keep Windows status under the command-line limit.
+        for (const chunk of chunkLiteralPathspecs(scoped)) {
+          recordTracked(await git.diffSummary(["--no-renames", "--no-ext-diff", "--no-textconv", baseline, "--", ...chunk]));
         }
       }
 
@@ -743,6 +755,20 @@ function tallyKinds(files: CodeGitFileChange[]): Record<CodeGitChangeKind, numbe
  * A path the caller chose names one file. Without the literal magic Git would read `*`, `?`, `[` and a leading `:(...)` as patterns,
  * so a single chosen path could match and commit other files.
  */
+function chunkLiteralPathspecs(files: readonly string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [], cost = 0;
+  for (const file of files) {
+    const spec = literalPathspec(file);
+    const next = 2 * spec.length + 3; // includes quoting/escaping overhead
+    if (current.length && cost + next > 8_000) { chunks.push(current); current = []; cost = 0; }
+    current.push(spec);
+    cost += next;
+  }
+  if (current.length) chunks.push(current);
+  return chunks;
+}
+
 function literalPathspec(file: string): string {
   return `:(literal)${process.platform === "win32" ? file.replace(/\\/g, "/") : file}`;
 }

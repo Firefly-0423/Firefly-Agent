@@ -107,6 +107,11 @@ describe("committing selected files in a real repository", () => {
       expect(visible.files).toEqual(["edited.txt"]);
       expect(visible.patch).toContain("ordinary update");
       expect(visible.patch).not.toContain("SYNTHETIC_FIXTURE");
+
+      const statusTool = createCodeGitTools(repo.service).find(tool => tool.id === "git_status")!;
+      const status = JSON.parse(await statusTool.execute({}, context));
+      expect(status.files.map((file: { path: string }) => file.path)).toEqual(["edited.txt"]);
+      expect(status.lines).toEqual({ insertions: 1, deletions: 1 });
     } finally { await repo.service.dispose(); }
   });
 
