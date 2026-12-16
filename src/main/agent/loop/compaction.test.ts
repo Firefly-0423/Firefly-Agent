@@ -4,6 +4,19 @@ import type { ChatMessage } from "../../model/providers/types";
 import { buildCompactionCheckpoint, computeTokenBudget, compressForAgentLoop, findSafeCutPointForRetainedTokens, isCompactionCheckpointMessage, isToolPairSafeBoundary } from "./compaction";
 
 describe("Recoverable transcript compaction", () => {
+  it("counts retained Responses input and encrypted state before the next tool round", () => {
+    const items = [
+      { role: "user", content: [{ type: "input_text", text: "x".repeat(24_000) }] },
+      { type: "compaction", encrypted_content: "y".repeat(2_000) },
+    ];
+    const window: ChatMessage = { role: "assistant", content: "", rawAssistant: { kind: "responses-compaction-v1", items } };
+    const tool: ChatMessage = { role: "tool", content: "z".repeat(16_000) };
+    const budget = (...messages: ChatMessage[]) => computeTokenBudget("", [], messages, 10_000, 1_500, 0);
+    expect(budget(window).estimatedInput).toBeGreaterThanOrEqual(6_500);
+    expect(budget(window).needsCompaction).toBe(false);
+    expect(budget(window, tool).needsCompaction).toBe(true);
+  });
+
   it("uses the window threshold and caps it at the usable input budget", () => {
     const estimate = (tokens: number, window: number, output = 0, margin = 0) =>
       computeTokenBudget("", [], [{ role: "user", content: "z".repeat(tokens * 4) }], window, output, margin);

@@ -39,7 +39,15 @@ export function estimateMessageContentTokens(content: string | OpenAIContentBloc
 }
 
 export function estimateMessageTokens(messages: ChatMessage[]): number {
-  return messages.reduce((tokens, message) => tokens + estimateMessageContentTokens(message.content ?? "") + 4, 0);
+  return messages.reduce((tokens, message) => {
+    const raw = message.rawAssistant;
+    // Responses replays the entire native window in place of the empty assistant content.
+    if (message.role === "assistant" && raw && typeof raw === "object" &&
+        "kind" in raw && raw.kind === "responses-compaction-v1" && "items" in raw && Array.isArray(raw.items)) {
+      return tokens + estimateTokens(JSON.stringify(raw.items)) + 4;
+    }
+    return tokens + estimateMessageContentTokens(message.content ?? "") + 4;
+  }, 0);
 }
 
 function renderHistory(history: ChatMessage[]): string {
