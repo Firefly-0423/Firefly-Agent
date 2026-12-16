@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { FIREFLY_DATA_DIRECTORY } from "./data-directory";
+import { FIREFLY_DATA_DIRECTORY, usesV13DataDirectory } from "./data-directory";
 
 export type RuntimeProfileKind = "production" | "development" | "test" | "smoke";
 export interface RuntimeProfile {
@@ -16,6 +16,7 @@ export interface RuntimeProfileInput {
   argv: readonly string[];
   env: Readonly<Record<string, string | undefined>>;
   isPackaged: boolean;
+  applicationVersion?: string;
   productionAppData: string;
 }
 
@@ -52,6 +53,8 @@ export function resolveRuntimeProfile(input: RuntimeProfileInput): RuntimeProfil
   const kind = requestedKind ?? (input.isPackaged ? "production" : "development");
   if (!["production", "development", "test", "smoke"].includes(kind)) throw new Error("FIREFLY_RUNTIME_PROFILE_INVALID");
   if (kind === "production") {
+    // The provisional 1.3 bootstrap is not installed. Do not bind real Chromium or business stores.
+    if (usesV13DataDirectory(input.applicationVersion)) throw new Error("FIREFLY_MIGRATION_BOOTSTRAP_NOT_ENABLED");
     if (isolation !== undefined) throw new Error("FIREFLY_RUNTIME_PRODUCTION_ISOLATION_INVALID");
     const userData = path.join(input.productionAppData, FIREFLY_DATA_DIRECTORY);
     return Object.freeze({ kind, applicationName: "Firefly", appData: input.productionAppData, userData, sessionData: userData, logs: path.join(userData, "logs") });

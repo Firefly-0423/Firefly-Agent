@@ -7,6 +7,7 @@ export const runtimeProfile = resolveRuntimeProfile({
   argv: process.argv,
   env: process.env,
   isPackaged: app.isPackaged,
+  applicationVersion: app.isPackaged ? app.getVersion() : undefined,
   productionAppData: app.getPath("appData"),
 });
 applyElectronPaths(app, runtimeProfile);

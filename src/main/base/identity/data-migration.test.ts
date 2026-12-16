@@ -1,0 +1,230 @@
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { afterEach, describe, expect, it } from "vitest";
+import { migrateFireflyDataDirectory, type DataMigrationInput } from "./data-migration";
+import { copyMemoryKeyBytes } from "../../memory/core/key-provider";
+import { loadOrCreateMemoryKey } from "../../memory/core/protected-key";
+import { acquireMemoryOpenLease } from "../../memory/core/windows-open-lock";
+import { openMemoryRepository } from "../../memory/database/repository";
+
+const fixtureParent = process.env.FIREFLY_DATA_MIGRATION_TEST_ROOT || os.tmpdir();
+const roots: string[] = [];
+afterEach(() => {
+  const parent = fs.realpathSync.native(fixtureParent);
+  for (const target of roots.splice(0)) {
+    if (path.dirname(target) !== parent || !path.basename(target).startsWith("firefly-data-migration-")) throw Error("Unexpected temporary migration test directory");
+    if (fs.existsSync(target) && fs.realpathSync.native(target) === target) fs.rmSync(target, { force: true, recursive: true });
+  }
+});
+
+const mapPath = path.join("memory", "data", "stars.bin");
+const memoryMarker = Buffer.from("SYNTHETIC_MEMORY_CONSTELLATION\u0000z");
+function fixture(withLegacy = true) {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(fixtureParent), "firefly-data-migration-"));
+  roots.push(root);
+  const old = path.join(root, "Firefly-1.2.0"), target = path.join(root, "Firefly");
+  if (withLegacy) {
+    fs.mkdirSync(path.join(old, "memory", "data"), { recursive: true });
+    fs.mkdirSync(path.join(old, "empty-layout"));
+    fs.writeFileSync(path.join(old, "app-settings.json"), '{"launchAtLogin":false}');
+    fs.writeFileSync(path.join(old, "model-settings.json"), '{"schemaVersion":2,"modelProfiles":[]}');
+    fs.writeFileSync(path.join(old, mapPath), memoryMarker);
+  }
+  const localKey = randomBytes(32);
+  const protection = {
+    seal(key: Buffer) {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", localKey, iv);
+      const locked = Buffer.concat([cipher.update(key), cipher.final()]);
+      return Buffer.concat([iv, locked, cipher.getAuthTag()]);
+    },
+    unseal(wrapped: Buffer) {
+      const cipher = createDecipheriv("aes-256-gcm", localKey, wrapped.subarray(0, 12));
+      cipher.setAuthTag(wrapped.subarray(-16));
+      return Buffer.concat([cipher.update(wrapped.subarray(12, -16)), cipher.final()]);
+    },
+  };
+  const input: DataMigrationInput = {
+    appData: root, appVersion: "1.3.0", platform: process.platform, protection,
+    assertQuiescent: () => {},
+  };
+  return { root, old, target, input, protection };
+}
+
+describe("1.3 Firefly data-directory candidate", () => {
+  it("does not migrate or create any file for 1.2.x", async () => {
+    const f = fixture();
+    expect(await migrateFireflyDataDirectory({ ...f.input, appVersion: "1.2.9" })).toEqual({ status: "legacy-version" });
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.2.0"]);
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+  });
+  it("never reads or overwrites an existing unknown destination", async () => {
+    const f = fixture();
+    fs.mkdirSync(f.target);
+    fs.writeFileSync(path.join(f.target, "unrelated-user-file.txt"), "old profile");
+    await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
+    expect(fs.readdirSync(f.target)).toEqual(["unrelated-user-file.txt"]);
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+    expect(fs.readdirSync(f.root).sort()).toEqual(["Firefly", "Firefly-1.2.0"]);
+  });
+
+  it("stops on shape-correct metadata with no host-authenticated ownership proof", async () => {
+    const f = fixture();
+    fs.mkdirSync(f.target);
+    const metadata = path.join(f.target, "schema_version.json");
+    const existing = JSON.stringify({ application: "Firefly", schema_version: 1, source: null, backup: null });
+    fs.writeFileSync(metadata, existing);
+    await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
+    expect(fs.readFileSync(metadata, "utf8")).toBe(existing);
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+  });
+  it.runIf(process.platform === "win32")("does not recognize an existing target if its published backup changed", async () => {
+    const f = fixture();
+    const result = await migrateFireflyDataDirectory(f.input);
+    if (result.status !== "migrated") throw Error("Expected a successful migration");
+    const archive = fs.readFileSync(result.backup);
+    archive[archive.length - 1] ^= 1;
+    fs.writeFileSync(result.backup, archive);
+    await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
+    expect(fs.readFileSync(result.backup)).toEqual(archive);
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+  });
+  it.runIf(process.platform === "win32")("does not recognize an authentic receipt copied from a different profile slot", async () => {
+    const own = fixture(false), other = fixture(false);
+    if ((await migrateFireflyDataDirectory(own.input)).status !== "fresh") throw Error("Expected a fresh profile");
+    fs.mkdirSync(other.target);
+    fs.copyFileSync(path.join(own.target, "schema_version.json"), path.join(other.target, "schema_version.json"));
+    await expect(migrateFireflyDataDirectory({ ...other.input, protection: own.protection })).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
+    expect(fs.readdirSync(other.target)).toEqual(["schema_version.json"]);
+  });
+  it("leaves the old tree untouched if cold access cannot be proven", async () => {
+    const f = fixture();
+    await expect(migrateFireflyDataDirectory({
+      ...f.input, assertQuiescent: () => { throw Error("FIREFLY_MIGRATION_LEGACY_IN_USE"); },
+    })).rejects.toThrow("FIREFLY_MIGRATION_LEGACY_IN_USE");
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.2.0"]);
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+  });
+  it("does not release a new data directory when host encryption is unavailable", async () => {
+    const f = fixture();
+    await expect(migrateFireflyDataDirectory({
+      ...f.input, protection: { ...f.protection, seal: () => { throw Error("FIREFLY_MIGRATION_PROTECTION_UNAVAILABLE"); } },
+    })).rejects.toThrow("FIREFLY_MIGRATION_PROTECTION_UNAVAILABLE");
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.2.0"]);
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+  });
+  it("refuses a platform without a verified non-replacing atomic publication", async () => {
+    const f = fixture();
+    await expect(migrateFireflyDataDirectory({ ...f.input, platform: "linux" })).rejects.toThrow("FIREFLY_MIGRATION_PLATFORM_UNVERIFIED");
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.2.0"]);
+  });
+  it.runIf(process.platform === "win32")("publishes a verified cold backup before moving a byte-identical copy and is idempotent", async () => {
+    const f = fixture();
+    const result = await migrateFireflyDataDirectory(f.input);
+    expect(result.status).toBe("migrated");
+    if (result.status !== "migrated") throw Error("Expected a successful migration");
+    const archive = fs.readFileSync(result.backup);
+    expect(archive.subarray(0, 8).toString("ascii")).toBe("FFCB1\r\n\0");
+    expect(archive.includes(memoryMarker)).toBe(false);
+    expect(archive.includes(Buffer.from("app-settings.json"))).toBe(false);
+    const wrappedLength = archive.readUInt32BE(8);
+    const endOfHeader = 12 + wrappedLength + 12;
+    const archivedKey = f.protection.unseal(archive.subarray(12, 12 + wrappedLength));
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", archivedKey, archive.subarray(endOfHeader - 12, endOfHeader));
+      decipher.setAAD(archive.subarray(0, endOfHeader));
+      decipher.setAuthTag(archive.subarray(-16));
+      const reopened = Buffer.concat([decipher.update(archive.subarray(endOfHeader, -16)), decipher.final()]);
+      expect(reopened.includes(memoryMarker)).toBe(true);
+      expect(reopened.includes(Buffer.from("app-settings.json"))).toBe(true);
+    } finally { archivedKey.fill(0); }
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+    expect(fs.readFileSync(path.join(f.target, mapPath))).toEqual(memoryMarker);
+    expect(fs.statSync(path.join(f.target, "empty-layout")).isDirectory()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(f.target, "schema_version.json"), "utf8"))).toMatchObject({ schema_version: 1, source: "Firefly-1.2.0" });
+    expect(await migrateFireflyDataDirectory(f.input)).toEqual({ status: "current", target: f.target });
+    expect(fs.readdirSync(f.root).filter((name) => name.endsWith(".ffbackup"))).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === "win32")("reopens the migrated memory repository with the same protected key, auth file and known record", async () => {
+    const f = fixture();
+    const memoryRoots = (profile: string) => ({
+      dataRoot: path.join(profile, "memory", "data"),
+      indexRoot: path.join(profile, "memory", "index"),
+      tempRoot: path.join(profile, "memory", "temp"),
+    });
+    const old = memoryRoots(f.old);
+    const protection = {
+      protect: async (data: Uint8Array) => f.protection.seal(Buffer.from(data)),
+      unprotect: async (data: Uint8Array) => f.protection.unseal(Buffer.from(data)),
+    };
+    const payload = { title: "Synthetic memory star", text: "Only the expected fixture record may be returned" };
+    const original = await loadOrCreateMemoryKey({ roots: old, protection });
+    try {
+      const key = copyMemoryKeyBytes(original);
+      try {
+        const repository = openMemoryRepository({ databasePath: path.join(old.dataRoot, "memory.sqlite"), key });
+        try {
+          expect(repository.writeBatch({ commandId: "test-migrate-1", scopeKey: "profile", records: [
+            { table: "sources", id: "synthetic-star", revision: 1, payload },
+          ] })).toEqual({ inserted: 1 });
+        } finally { repository.close(); }
+      } finally { key.fill(0); }
+    } finally { await original.destroy(); }
+
+    const originalBytes = ["memory.sqlite", "memory.sqlite.auth", "memory-key.protected"]
+      .map((fileName) => [fileName, fs.readFileSync(path.join(old.dataRoot, fileName))] as const);
+    const cold = await acquireMemoryOpenLease(old.dataRoot, path.join(f.root, "synthetic-open-lease"));
+    try {
+      expect((await migrateFireflyDataDirectory({ ...f.input, assertQuiescent: () => cold.assertHeld() })).status).toBe("migrated");
+    } finally { await cold.release(); }
+
+    const migrated = memoryRoots(f.target);
+    for (const [fileName, content] of originalBytes) {
+      expect(fs.readFileSync(path.join(old.dataRoot, fileName))).toEqual(content);
+      expect(fs.readFileSync(path.join(migrated.dataRoot, fileName))).toEqual(content);
+    }
+    const restored = await loadOrCreateMemoryKey({
+      roots: migrated, protection: { ...protection, protect: async () => { throw Error("Must not replace the existing memory key"); } },
+    });
+    try {
+      const key = copyMemoryKeyBytes(restored);
+      try {
+        const repository = openMemoryRepository({ databasePath: path.join(migrated.dataRoot, "memory.sqlite"), key });
+        try {
+          expect(repository.readRows("sources", "profile")).toMatchObject([{ id: "synthetic-star", payload }]);
+        } finally { repository.close(); }
+      } finally { key.fill(0); }
+    } finally { await restored.destroy(); }
+  });
+
+  it.runIf(process.platform === "win32")("can initialize a fresh 1.3 target without fabricating a backup", async () => {
+    const f = fixture(false);
+    expect(await migrateFireflyDataDirectory(f.input)).toEqual({ status: "fresh", target: f.target });
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly"]);
+    expect(JSON.parse(fs.readFileSync(path.join(f.target, "schema_version.json"), "utf8"))).toMatchObject({ schema_version: 1, source: null });
+  });
+  it.runIf(process.platform === "win32")("preserves an otherwise unknown same-name directory created before publication", async () => {
+    const f = fixture();
+    let beforePublish = false;
+    await expect(migrateFireflyDataDirectory({
+      ...f.input, assertQuiescent: (stage) => {
+        if (stage !== "publish") return;
+        beforePublish = true;
+        fs.mkdirSync(f.target);
+      },
+    })).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
+    expect(beforePublish).toBe(true);
+    expect(fs.readdirSync(f.target)).toEqual([]);
+    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+  });
+  it.runIf(process.platform === "win32")("does not normalize an unowned old source into a new profile", async () => {
+    const f = fixture(false);
+    fs.mkdirSync(f.old);
+    fs.writeFileSync(path.join(f.old, "something-unknown.json"), "other application");
+    await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_SOURCE_UNKNOWN");
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.2.0"]);
+  });
+});
