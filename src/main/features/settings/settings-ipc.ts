@@ -18,6 +18,7 @@ import { switchEmbeddingModel } from "../../knowledge/rag";
 import { getLocalModelDownloadService } from "../../knowledge/rag/model-download-service";
 import type { LocalModelId } from "../../../shared/model-connection-types";
 import { getCustomEndpointMode, LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
+import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
 import { getCapabilityOrOpenAI } from "../../model/providers/capabilities";
 import { classifyWithBoundModel } from "../../model/providers/secondary-model-tasks";
 import { testVendorConnection } from "../../model/providers/test-connection";
@@ -428,7 +429,20 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     assertSettingsSender(event);
     if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
     const { classifierProbeProfileId: wanted, ...primary } = cfg;
-    const primaryTest = () => testModelConnection({ ...primary, ...modelRequestCredential(primary, getModelSettings) }, testVendorConnection);
+    const primaryTest = () => {
+      if (primary.explicitTransport === "ollama-native") {
+        // Native routing is an opt-in saved local profile, not an endpoint just pasted in a draft.
+        const matches=listSavedModelProfiles(getModelSettings()).filter(item=>item.id===primary.profileId);
+        const saved=matches.length===1 ? matches[0] : undefined;
+        if (!saved || saved.explicitTransport!=="ollama-native" || saved.provider!==primary.provider ||
+          saved.model!==primary.model || asText(primary.apiKey).trim() ||
+          resolveOllamaNativeEndpoint(saved.baseUrl).url!==resolveOllamaNativeEndpoint(primary.baseUrl).url ||
+          JSON.stringify(normalizeOllamaNativeOptions(saved.ollamaNative))!==JSON.stringify(normalizeOllamaNativeOptions(primary.ollamaNative)))
+          throw Error("OLLAMA_NATIVE_SAVE_REQUIRED");
+        return testModelConnection(saved,testVendorConnection);
+      }
+      return testModelConnection({ ...primary, ...modelRequestCredential(primary, getModelSettings) }, testVendorConnection);
+    };
     if (wanted === undefined) return primaryTest();
     const unavailable = "unavailable" as const;
     const bound = () => {
@@ -470,6 +484,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
       return { ok: false, error: "MISSING_BASE_URL" };
     }
     const transport = input.explicitTransport;
+    if (transport === "ollama-native") return {ok:false,error:"OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE"};
     const explicitTransport = transport === "openai" || transport === "anthropic" || transport === "responses" || transport === "google-genai" ? transport : undefined;
     return fetchVendorModels({
       provider: asText(input.provider),

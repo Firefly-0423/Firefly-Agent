@@ -185,10 +185,15 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       if (!active) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
       const contextWithProjection = units.flatMap(unit => frame.summaryProjection?.id === unit.id
         ? frame.summaryProjection.messages : contextMessages([unit]));
+      // The local wire's num_predict must carry the actual budget, including S-only counting
+      // and small allocations. The adapter's unbound fallback is not an admission limit.
+      const maxTokens = supplied.adapter.transport==="ollama-native"
+        ? Math.min(frame.request.maxTokens ?? budget.reservedOutputTokens,budget.reservedOutputTokens)
+        : frame.request.maxTokens;
       const request: ChatRequest = sOnly
-        ? { model: config.model, stream: false, ...(frame.request.maxTokens === undefined ? {} : { maxTokens: frame.request.maxTokens }), messages: contextWithProjection }
+        ? { model: config.model, stream: false, ...(maxTokens === undefined ? {} : { maxTokens }), messages: contextWithProjection }
         : { ...frame.request,
-          ...(supplied.adapter.transport === "google-genai" && frame.request.maxTokens === undefined
+          ...(maxTokens!==undefined ? { maxTokens } : supplied.adapter.transport === "google-genai"
             ? { maxTokens: budget.reservedOutputTokens } : {}),
           messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts),
           ...contextWithProjection,

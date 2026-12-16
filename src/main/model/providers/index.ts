@@ -2,6 +2,7 @@ import { OpenAICompatAdapter } from "./openai-adapter";
 import { AnthropicAdapter } from "./anthropic-adapter";
 import { ResponsesAdapter } from "./responses-adapter";
 import { GoogleGenAiAdapter } from "./google-genai-adapter";
+import { OllamaNativeAdapter } from "./ollama-adapter";
 import { getCapability, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES } from "./capabilities";
 import { resolveTransport } from "./transport-detector";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
@@ -31,6 +32,9 @@ export function getAdapterForConfig(cfg: VendorConfig): ChatVendorAdapter {
   switch (protocol) {
     case "anthropic": created = new AnthropicAdapter(rules.id, rules); break;
     case "google-genai": created = new GoogleGenAiAdapter(rules.id, rules); break;
+    case "ollama-native": created = new OllamaNativeAdapter(rules.id, {
+      ...rules, transport: protocol, cacheStrategy: "none", supportsTools: true, toolChoiceModes: ["omit"],
+    }); break;
     case "responses": created = new ResponsesAdapter(rules.id, rules); break;
     default: created = new OpenAICompatAdapter(rules.id, rules);
   }

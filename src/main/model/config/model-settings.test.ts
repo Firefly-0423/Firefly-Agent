@@ -84,6 +84,31 @@ describe("model settings normalization", () => {
 });
 
 describe("settings persistence and model profiles", () => {
+  it("saves native Ollama alongside an identical legacy endpoint and clears only the native options", () => {
+    const compat={ id:"retained-local", provider:"自定义端点（本地）", baseUrl:"http://127.0.0.1:11434", model:"local:latest", apiKey:"", explicitTransport:"openai" as const };
+    disk({schemaVersion:2, contextWindowVersion:2, modelProfiles:[compat], defaultModelProfileId:compat.id});
+    const native={...compat,id:"native-local",explicitTransport:"ollama-native" as const,ollamaNative:{numCtx:4096,keepAliveSeconds:0}};
+    expect(m.saveModelProfile(native).added).toBe(true);
+    expect(saved().modelProfiles?.map(({id,explicitTransport,ollamaNative})=>({id,explicitTransport,ollamaNative}))).toEqual([
+      {id:"retained-local",explicitTransport:"openai",ollamaNative:undefined},
+      {id:"native-local",explicitTransport:"ollama-native",ollamaNative:{numCtx:4096,keepAliveSeconds:0}},
+    ]);
+    expect(m.resolveModelSettingsProfile(m.loadModelSettings(),native.id).ollamaNative).toEqual(native.ollamaNative);
+    expect(m.setDefaultModelProfile(native.id).ollamaNative).toEqual(native.ollamaNative);
+    expect(m.saveModelProfile({...native,ollamaNative:{}}).settings.ollamaNative).toBeUndefined();
+    expect(saved().modelProfiles?.[0].explicitTransport).toBe("openai");
+  });
+  it.each([
+    [{baseUrl:"http://private.example.invalid:11434"}, "OLLAMA_NATIVE_INVALID_ENDPOINT"],
+    [{apiKey:"compatibility-key"}, "OLLAMA_NATIVE_REQUIRES_LOCAL_NO_AUTH"],
+    [{provider:"OpenRouter"}, "OLLAMA_NATIVE_REQUIRES_LOCAL_NO_AUTH"],
+    [{ollamaNative:{keepAliveSeconds:-1}}, "OLLAMA_NATIVE_INVALID_OPTIONS"],
+    [{ollamaNative:{numCtx:1_000_001}}, "OLLAMA_NATIVE_INVALID_OPTIONS"],
+  ])("rejects invalid native settings before writing (%j)", (patch,code) => {
+    expect(()=>m.saveModelProfile({provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434",model:"fixture",apiKey:"",
+      explicitTransport:"ollama-native",...patch})).toThrow(code as string);
+    expect(io.write).not.toHaveBeenCalled();
+  });
   it("loads missing settings once, uses cache, and does not write defaults", () => {
     const settings = m.loadModelSettings();
     expect(m.loadModelSettings()).toBe(settings);

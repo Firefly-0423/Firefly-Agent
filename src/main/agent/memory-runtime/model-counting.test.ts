@@ -96,3 +96,15 @@ it("counts Gemini native contents using the pinned request identity, not a ficti
   expect(short).toBeGreaterThan(4096);
   await expect(c.count({ ...image("a"), body: { ...image("a").body, model: "unbound" } })).rejects.toThrow("MEMORY_CONTEXT_COUNTER_MISMATCH");
 });
+it("counts native Ollama messages and options and refuses a detached output cap", async () => {
+  const c = counter({ ...openrouter, explicitTransport: "ollama-native" as VendorConfig["explicitTransport"],
+    baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b" }, 1, { maxContextTokens: 2048, reservedOutputTokens: 256 });
+  const body = { messages: [{ role: "user", content: "synthetic" }], options: { num_predict: 128 } };
+  expect(await c.count(frame(c, body))).toBeGreaterThan(0);
+  expect(await c.count(frame(c, { ...body, messages: [{ role: "user", content: "synthetic ".repeat(200) }] })))
+    .toBeGreaterThan(await c.count(frame(c, body)));
+  await expect(c.count(frame(c, { ...body, options: { num_predict: 257 } }))).rejects.toThrow("MEMORY_CONTEXT_COUNTER_MISMATCH");
+  await expect(c.count(frame(c, { ...body, options: { num_predict: -1 } }))).rejects.toThrow("MEMORY_CONTEXT_COUNTER_MISMATCH");
+  await expect(c.count(frame(c, { ...body, options: {} }))).rejects.toThrow("MEMORY_CONTEXT_COUNTER_MISMATCH");
+  await expect(c.count(frame(c, { ...body, options: { num_predict: 128, num_ctx: 4096 } }))).rejects.toThrow("MEMORY_CONTEXT_COUNTER_MISMATCH");
+});

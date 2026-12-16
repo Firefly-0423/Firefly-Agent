@@ -26,7 +26,7 @@ export interface VendorModel {
 
 export type FetchModelsResult =
   | { ok: true; models: VendorModel[] }
-  | { ok: false; error: "MISSING_BASE_URL" | "MISSING_API_KEY" | "NETWORK" | "TIMEOUT" | "BAD_RESPONSE" | `HTTP_${number}` };
+  | { ok: false; error: "MISSING_BASE_URL" | "MISSING_API_KEY" | "NETWORK" | "TIMEOUT" | "BAD_RESPONSE" | "OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE" | `HTTP_${number}` };
 
 const ANTHROPIC_VERSION = "2023-06-01";
 /** Anthropic 单页上限；只读第一页，不跟随 has_more。 */
@@ -38,6 +38,7 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 /** 各协议的"模型列表"地址：去掉用户可能填成完整调用地址的后缀，再补 /models。 */
 export function resolveModelsUrl(baseUrl: string, transport: ApiTransport): string {
   if (transport === "google-genai") return googleGenAiBaseUrl(baseUrl) + "/models";
+  if (transport === "ollama-native") throw new Error("OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE");
   const trimmed = baseUrl.trim().replace(/\/+$/, "").replace(/\/(chat\/completions|responses|messages)$/, "");
   if (transport === "anthropic") return `${trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`}/models?limit=${ANTHROPIC_PAGE_LIMIT}`;
   return `${trimmed}/models`;
@@ -172,6 +173,7 @@ export async function fetchVendorModels(
   input: FetchModelsInput,
   options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<FetchModelsResult> {
+  if (input.explicitTransport === "ollama-native") return {ok:false,error:"OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE"};
   const baseUrl = typeof input.baseUrl === "string" ? input.baseUrl.trim() : "";
   const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
   const customMode = getCustomEndpointMode(input.provider);

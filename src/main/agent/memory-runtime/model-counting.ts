@@ -14,8 +14,10 @@ interface Options {
   /** Only wired to a verified official Responses counter by trusted Main composition. */
   exactCount?: (request: Readonly<PreparedRequest>, options?: { signal?: AbortSignal }) => Promise<number>;
   validateCurrent?: () => void;
+  maxContextTokens?: number;
+  reservedOutputTokens?: number;
 }
-function estimateBody(body: PreparedRequest["body"]): number {
+function estimateBody(body: PreparedRequest["body"], nativeOllama: boolean): number {
   let images = 0;
   const visit = (value: JsonValue, kind: "body" | "message" | "content" | "ordinary" = "ordinary"): JsonValue => {
     if (Array.isArray(value)) return value.map(item => visit(item, kind));
@@ -29,6 +31,10 @@ function estimateBody(body: PreparedRequest["body"]): number {
         return { type: "estimated-image" };
       }
       return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+        if (nativeOllama && kind === "message" && key === "images" && Array.isArray(item) && item.every(image => typeof image === "string")) {
+          images += item.length;
+          return [key, item.map(() => "estimated-image")];
+        }
         const childKind = kind === "body" && (key === "messages" || key === "input" || key === "contents" || key === "systemInstruction") ? "message"
           : key === "parts" && kind === "message" ? "content"
           : key === "content" && (kind === "message" || kind === "content" && value.type === "tool_result") || kind === "message" && value.type === "function_call_output" && key === "output" ? "content" : "ordinary";
@@ -51,7 +57,8 @@ export function resolveMemoryCounter(config: VendorConfig, profileRevision: numb
   const exact = official && transport === "responses" && options.mode !== "estimate";
   if (exact && !options.exactCount) contextFail("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
   const providerId = requestProviderIdentity(saved.baseUrl);
-  const framingVersion = `${exact ? "firefly-prepared-exact-v1" : PRODUCTION_ESTIMATOR_VERSION}:${transport}:${profileRevision}:` + createHash("sha256").update(JSON.stringify({ baseUrl: saved.baseUrl, model: saved.model, transport, reasoning: saved.reasoning })).digest("hex").slice(0, 16);
+  const nativeOllama = transport === "ollama-native";
+  const framingVersion = `${exact ? "firefly-prepared-exact-v1" : PRODUCTION_ESTIMATOR_VERSION}:${transport}:${profileRevision}:` + createHash("sha256").update(JSON.stringify({ baseUrl: saved.baseUrl, model: saved.model, transport, reasoning: saved.reasoning, ...(nativeOllama ? { ollamaNative: saved.ollamaNative, maxContextTokens: options.maxContextTokens, reservedOutputTokens: options.reservedOutputTokens } : {}) })).digest("hex").slice(0, 16);
   const capability = Object.freeze({ providerId, model: saved.model, transport, framingVersion, mode: exact ? "exact" as const : "estimate" as const,
     inputTypes: Object.freeze(["text", "function-tools", "image"]) as unknown as string[] });
   return Object.freeze({ capability,
@@ -64,8 +71,20 @@ export function resolveMemoryCounter(config: VendorConfig, profileRevision: numb
       if (transport === "google-genai" ? (request.body.cachedContent === undefined) !== (request.cachedInputTokens === undefined) : request.cachedInputTokens !== undefined) {
         contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
       }
+      if (nativeOllama) {
+        const wire = request.body.options;
+        if (!Array.isArray(request.body.messages) || (wire !== undefined && (!wire || typeof wire !== "object" || Array.isArray(wire)))) {
+          contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
+        }
+        const values = wire as { num_ctx?: unknown; num_predict?: unknown } | undefined;
+        const requested = saved.ollamaNative?.numCtx;
+        const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+        const limit = Math.min(options.reservedOutputTokens ?? Infinity, (options.maxContextTokens ?? requested ?? Infinity) - 1);
+        if (values?.num_ctx !== requested || (options.reservedOutputTokens !== undefined || values?.num_predict !== undefined) &&
+          (!positive(values?.num_predict) || values.num_predict > limit)) contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
+      }
       let result: number;
-      try { result = exact ? await options.exactCount!(request, { signal }) : estimateBody(request.body) + (request.cachedInputTokens ?? 0); }
+      try { result = exact ? await options.exactCount!(request, { signal }) : estimateBody(request.body, nativeOllama) + (request.cachedInputTokens ?? 0); }
       catch { current(); return contextFail("MEMORY_CONTEXT_COUNT_FAILED"); }
       current();
       if (!Number.isSafeInteger(result) || result < 0) contextFail("MEMORY_CONTEXT_COUNT_FAILED");

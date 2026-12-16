@@ -1,4 +1,4 @@
-import {getCustomEndpointMode,getCustomEndpointPresentation,isLocalModelEndpoint} from "../../../shared/custom-endpoint-state";
+import {getCustomEndpointMode,getCustomEndpointPresentation,isLocalModelEndpoint,isLoopbackBaseUrl} from "../../../shared/custom-endpoint-state";
 import { createHash, randomBytes } from "node:crypto";
 import type { ModelSettings } from "../../model/config/model-settings";
 import { resolveRunContextWindow } from "../../model/config/ollama-show";
@@ -7,7 +7,7 @@ import { resolveTransport } from "../../model/providers/transport-detector";
 import type { VendorConfig } from "../../model/providers/types";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { DEFAULT_AGENT_LOOP_CONFIG } from "../loop/types";
-import { autoCompactTriggerTokens, fitLocalContextReserves, profileContextWindowTokens } from "../../../shared/context-window";
+import { autoCompactTriggerTokens, fitLocalContextReserves, MAX_CONTEXT_WINDOW_TOKENS, profileContextWindowTokens } from "../../../shared/context-window";
 import type { MainMemoryModelBinding } from "./main-memory-runtime";
 import { resolveMemoryCounter } from "./model-counting";
 interface Options {
@@ -36,9 +36,16 @@ export function createProductionModelRegistry(options:Options) {
  function bind(id:string,localRunWindow?:number):MainMemoryModelBinding {
   const value=read(id);if(!value)return denied();
   const config=Object.freeze(value.config),transport=resolveTransport(config);
-  const local=isLocalModelEndpoint(config);
-  const window=local&&localRunWindow!==undefined&&Number.isSafeInteger(localRunWindow)&&localRunWindow>0
-   ? Math.min(value.window??localRunWindow,localRunWindow):value.window;
+  const nativeOllama = config.explicitTransport === "ollama-native";
+  if (nativeOllama && !isLoopbackBaseUrl(config.baseUrl)) return denied();
+  const local = nativeOllama || isLocalModelEndpoint(config);
+  const positive = (units: number | undefined): units is number => units !== undefined && Number.isSafeInteger(units) && units > 0;
+  const requested = nativeOllama ? config.ollamaNative?.numCtx : undefined;
+  const knownWindow = positive(localRunWindow) ? localRunWindow : positive(requested) ? requested : undefined;
+  if (nativeOllama && knownWindow === undefined) return denied();
+  const window = local && knownWindow !== undefined
+    ? Math.min(value.window ?? Infinity, knownWindow, nativeOllama && positive(requested) ? requested : Infinity, nativeOllama ? MAX_CONTEXT_WINDOW_TOKENS : Infinity)
+    : value.window;
   if(window===undefined)return denied();
   const output=options.reservedOutputTokens??DEFAULT_AGENT_LOOP_CONFIG.reservedOutputTokens;
   const margin=options.safetyMarginTokens??DEFAULT_AGENT_LOOP_CONFIG.safetyMarginTokens;
@@ -51,7 +58,7 @@ export function createProductionModelRegistry(options:Options) {
   // No verified output-limit contract is inferred from a model name. Exact adapters
   // remain available separately; production defaults to honestly labeled estimates.
   return Object.freeze({profileId:id,revision:value.revision,config,adapter:getAdapterForConfig(config),budget,
-   counter:resolveMemoryCounter(config,value.revision,{mode:"estimate",validateCurrent:assertCurrent}),assertCurrent});
+   counter:resolveMemoryCounter(config,value.revision,{mode:"estimate",validateCurrent:assertCurrent,...(nativeOllama ? {maxContextTokens:window,reservedOutputTokens} : {})}),assertCurrent});
  }
  /** Background extraction has no authenticated chat run window. Resolve the Main-owned
   * profile afresh without persisting an allocation; refuse to use a probe across a profile change. */
@@ -61,7 +68,7 @@ export function createProductionModelRegistry(options:Options) {
    if(expectedRevision!==undefined&&revision!==expectedRevision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
   };
   assertExpected(value.revision);validateEndpoint?.(value.config.baseUrl);
-  if(!isLocalModelEndpoint(value.config))return bind(id);
+  if(value.config.explicitTransport!=="ollama-native"&&!isLocalModelEndpoint(value.config))return bind(id);
   const window=await resolveRunContextWindow({...value.config,contextWindowTokens:value.window});
   const binding=bind(id,window);
   if(binding.revision!==value.revision)throw Error("MEMORY_RUN_PROFILE_CHANGED");

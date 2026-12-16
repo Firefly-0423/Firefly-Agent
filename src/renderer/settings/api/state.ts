@@ -1,10 +1,11 @@
-import type { ApiTransport, AnthropicNativeOptions } from "../../../shared/api-endpoint";
+import type { ApiTransport, AnthropicNativeOptions, OllamaNativeOptions } from "../../../shared/api-endpoint";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../shared/reasoning";
 import type { InputModality, InputModalitySource } from "../../../shared/input-modalities";
 import type { CustomEndpointMode } from "../custom-endpoint-state";
 
 // 编辑器需要的档案字段。
 export interface SavedProfileLite {
+  ollamaNative?: OllamaNativeOptions;
   googleContextCaching?: boolean;
   responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;

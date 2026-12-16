@@ -6,6 +6,8 @@ const trimmed = (text: string): string => text.trim();
 
 /** 同一凭据指 密钥 / 模型名 / 接口地址 三者在去除首尾空白后完全一致。 */
 export function sameModelCredential(left: SavedModelProfile, right: SavedModelProfile): boolean {
+  if (left.explicitTransport !== right.explicitTransport &&
+    (left.explicitTransport==="ollama-native"||right.explicitTransport==="ollama-native")) return false;
   const pairs: Array<[string, string]> = [
     [left.apiKey, right.apiKey],
     [left.model, right.model],

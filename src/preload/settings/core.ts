@@ -76,6 +76,7 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
             explicitTransport?: WireTransport;
             reasoning?: ReasoningPreference;
             anthropicNative?: import("../../shared/api-endpoint").AnthropicNativeOptions;
+            ollamaNative?: import("../../shared/api-endpoint").OllamaNativeOptions;
         }) => {
             return ipcRenderer.invoke(IPC.SETTINGS_TEST_CONNECTION, settings);
         },

@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+export { getOllamaDirectDispatcher } from "../ollama-native-guard";
 import OpenAI from "openai";
 import { createThinkFilter } from "../../text/think-filter";
 import { AgentRuntimeError } from "../../errors/agent-runtime-error";
@@ -6,6 +7,8 @@ import { connectionLost } from "../connection-lost";
 import { causeCodes } from "../error-chain";
 import type { VendorConfig, ChatVendorAdapter, ChatResponse, ChatRequest } from "../types";
 import { GoogleStreamState } from "../google-genai-adapter";
+import { parseOllamaChatStream } from "../ollama-adapter";
+import { resolveOllamaNativeEndpoint } from "../../../../shared/api-endpoint";
 import { parseSseFrames } from "../sse-frames";
 import { FireflyStreamAccumulator } from "./accumulator";
 import { AnthropicEventNormalizer, reconcileAnthropicTerminal } from "./anthropic-normalizer";
@@ -123,7 +126,7 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
   const tags = createThinkFilter("leading-only");
   let trace: string | null = null;
   let endpoint = "";
-  let sensitiveNative = input.adapter.transport === "google-genai" || Boolean(input.config.anthropicNative);
+  let sensitiveNative = input.adapter.transport === "google-genai" || input.adapter.transport === "ollama-native" || Boolean(input.config.anthropicNative);
   const active = () => { if (cancellation.signal.aborted) throw abortReason(cancellation.signal); };
   const publish = (patch: UnifiedStreamDelta) => {
     active();
@@ -169,6 +172,36 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     sensitiveNative ||= containsOpaqueCompaction(payload.body);
     trace = dumpRequest({ transport: input.adapter.transport, endpoint: payload.endpoint, body: payload.body },
       input.persistDiagnostics !== false && !sensitiveNative);
+    if (input.adapter.transport === "ollama-native") {
+      if (!preparedFetch || payload.endpoint !== resolveOllamaNativeEndpoint(input.config.baseUrl).url) {
+        throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Ollama 本地请求地址不匹配");
+      }
+      const headers = new Headers(payload.headers);
+      for (const name of [...headers.keys()]) if (!["content-type", "accept"].includes(name)) headers.delete(name);
+      const response = await preparedFetch(payload.endpoint, {
+        method: "POST", body: JSON.stringify(payload.body), headers,
+        signal: cancellation.signal, redirect: "error", credentials: "omit",
+
+      });
+      if (!response.ok || !response.body || !/^application\/(?:x-)?ndjson(?:[;\s]|$)/i.test(response.headers.get("content-type") ?? "")) {
+        await response.body?.cancel();
+        throw Object.assign(new Error("Ollama 流式响应无效"), { status: response.status });
+      }
+      const result = await parseOllamaChatStream(response.body, cancellation.signal,
+        delta => dispatch({ type: "text_delta", delta }), delta => dispatch({ type: "reasoning_delta", delta }));
+      active();
+      flush();
+      // Only terminal, fully decoded calls may be emitted. Cancellation or
+      // truncated/malformed data before the terminal frame has no tool authority.
+      for (const [index, call] of result.toolCalls.entries()) {
+        dispatch({ type: "tool_call_start", index, id: call.id, nameDelta: call.name });
+        dispatch({ type: "tool_call_arguments_delta", index, id: call.id, delta: call.arguments });
+        dispatch({ type: "tool_call_end", index, id: call.id });
+      }
+      if (result.usage) dispatch({ type: "usage", inputTokens: result.usage.input, outputTokens: result.usage.output });
+      dispatch({ type: "finish", reason: result.finishReason });
+      return success("ollama-native", result);
+    }
     if (input.adapter.transport === "google-genai") {
       const response = await (preparedFetch ?? globalThis.fetch)(payload.endpoint, {
         method: "POST", body: JSON.stringify(payload.body), headers: payload.headers,

@@ -39,6 +39,7 @@ type ProfileDetails = {
 };
 
 type ModelProfileDraft = {
+  ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   googleContextCaching?: boolean;
   responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;
@@ -179,7 +180,7 @@ export type SettingsApi = {
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
   fetchModels?: (input: { profileId?: string; provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { profileId?: string; classifierProbeProfileId?: string; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference; anthropicNative?: AnthropicNativeOptions }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number; classifierProbe?: "passed" | "unavailable" }>;
+  testConnection?: (config: { profileId?: string; classifierProbeProfileId?: string; ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference; anthropicNative?: AnthropicNativeOptions }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number; classifierProbe?: "passed" | "unavailable" }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;

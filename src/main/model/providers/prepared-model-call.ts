@@ -1,5 +1,5 @@
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
-import { resolveGoogleGenAiEndpoint } from "../../../shared/api-endpoint";
+import { resolveGoogleGenAiEndpoint, resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
 import {requestProviderIdentity} from "./request-provider-identity";
 import { createHash } from "node:crypto";
 import { Agent, type Dispatcher } from "undici";
@@ -9,6 +9,8 @@ import { connectionLost } from "./connection-lost";
 import { copyResponseJson } from "./response-request-snapshot";
 import { getVendorRuntimeSettings } from "./runtime-settings";
 import { streamPreparedChatWithSdk, type SdkStreamRunInput } from "./sdk-stream/runtime";
+import { assertLocalOllamaModel, getOllamaDirectDispatcher } from "./ollama-native-guard";
+import { OllamaNativeAdapter } from "./ollama-adapter";
 import { readManagedGoogleCache } from "./google-managed-cache";
 import type { UnifiedStreamDelta } from "./sdk-stream/types";
 import type { ChatRequest, ChatResponse, ChatVendorAdapter, Transport, VendorConfig } from "./types";
@@ -68,6 +70,7 @@ interface PrivateCall {
   adapterFingerprint: string;
   buildRequest: ChatVendorAdapter["buildRequest"];
   buildStreamRequest: ChatVendorAdapter["buildStreamRequest"];
+  buildNativeRequest?: OllamaNativeAdapter["buildNativeRequest"];
   parseResponse: ChatVendorAdapter["parseResponse"];
   validateCurrent?: () => void;
   persistDiagnostics: boolean;
@@ -104,6 +107,7 @@ function check(call: PrivateCall, config: VendorConfig, signal?: AbortSignal): v
       || adapterFingerprint(call.adapter) !== call.adapterFingerprint
       || call.adapter.buildRequest !== call.buildRequest
       || call.adapter.buildStreamRequest !== call.buildStreamRequest
+      || (call.adapter instanceof OllamaNativeAdapter ? call.adapter.buildNativeRequest : undefined) !== call.buildNativeRequest
       || call.adapter.parseResponse !== call.parseResponse) changed();
   } catch { changed(); }
   if (signal?.aborted) throw cancelled(signal);
@@ -113,6 +117,24 @@ function check(call: PrivateCall, config: VendorConfig, signal?: AbortSignal): v
 function inputTypes(body: Record<string, unknown>, transport: Transport, cachedTools = false): string[] {
   const found = new Set<string>(["text"]);
   if (Array.isArray(body.tools) && body.tools.length) found.add("function-tools");
+  if (transport === "ollama-native") {
+    if (!Array.isArray(body.messages)) unsupported();
+    for (const message of body.messages as unknown[]) {
+      if (!message || typeof message !== "object" || Array.isArray(message)) unsupported();
+      const entry = message as Record<string, unknown>;
+      if (typeof entry.content !== "string" || !["system", "user", "assistant", "tool"].includes(String(entry.role))) unsupported();
+      if (entry.images !== undefined) {
+        if (!Array.isArray(entry.images) || entry.images.some(image => typeof image !== "string" || !image)) unsupported();
+        if ((entry.images as unknown[]).length) found.add("image");
+      }
+      if (entry.tool_calls !== undefined) {
+        if (!Array.isArray(entry.tool_calls)) unsupported();
+        if ((entry.tool_calls as unknown[]).length) found.add("function-tools");
+      }
+      if (entry.role === "tool") found.add("function-tools");
+    }
+    return ["text", "function-tools", "image"].filter(type => found.has(type));
+  }
   if (transport === "google-genai") {
     if (!Array.isArray(body.contents)) unsupported();
     if (cachedTools) found.add("function-tools");
@@ -191,9 +213,15 @@ export function prepareModelCall(
     buildRequest: adapter.buildRequest, buildStreamRequest: adapter.buildStreamRequest, parseResponse: adapter.parseResponse,
     validateCurrent: options.validateCurrent, persistDiagnostics: options.persistDiagnostics !== false, consumed: false,
   };
-  const http = detached.stream === false
-    ? adapter.buildRequest(detached, detachedConfig)
-    : adapter.buildStreamRequest({ ...detached, stream: true }, detachedConfig);
+  let http: ReturnType<ChatVendorAdapter["buildRequest"]>;
+  if (adapter.transport === "ollama-native") {
+    if (!(adapter instanceof OllamaNativeAdapter)) return unsupported();
+    privateCall.buildNativeRequest = adapter.buildNativeRequest;
+    http = adapter.buildNativeRequest({ ...detached, stream: detached.stream !== false }, detachedConfig);
+  } else {
+    http = detached.stream === false ? adapter.buildRequest(detached, detachedConfig)
+      : adapter.buildStreamRequest({ ...detached, stream: true }, detachedConfig);
+  }
   const endpoint = new URL(http.url);
   if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash) unsupported();
   const body: unknown = JSON.parse(http.body);
@@ -205,12 +233,23 @@ export function prepareModelCall(
     if (endpoint.href !== resolveGoogleGenAiEndpoint(detachedConfig.baseUrl, detached.model, detached.stream !== false).url
       || "model" in wire || "stream" in wire) unsupported();
   } else if (wire.model !== detached.model || wire.stream !== (detached.stream !== false)) unsupported();
+  if (adapter.transport === "ollama-native") {
+    if (endpoint.href !== resolveOllamaNativeEndpoint(detachedConfig.baseUrl).url) unsupported();
+    if (Object.keys(http.headers).some(name => !["content-type", "accept"].includes(name.toLowerCase()))) unsupported();
+  }
   if (JSON.stringify(wire) !== http.body) unsupported();
   const outputBounds = ["max_tokens", "max_output_tokens", "max_completion_tokens"]
     .flatMap(key => wire[key] === undefined ? [] : [wire[key]]);
   if (adapter.transport === "google-genai") {
     const googleBound = (wire.generationConfig as { maxOutputTokens?: JsonValue } | undefined)?.maxOutputTokens;
     if (googleBound !== undefined) outputBounds.push(googleBound);
+  }
+  if (adapter.transport === "ollama-native") {
+    const options = wire.options;
+    if (!options || typeof options !== "object" || Array.isArray(options)) return unsupported();
+    const bound = options.num_predict;
+    if (!Number.isSafeInteger(bound) || (bound as number) < 1) unsupported();
+    outputBounds.push(bound);
   }
   if (outputBounds.some(value => !Number.isSafeInteger(value) || (value as number) < 0)) unsupported();
   let cache: ReturnType<typeof readManagedGoogleCache>;
@@ -305,17 +344,29 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
   const guardedFetch: typeof fetch = async (source, init) => {
     try {
       // A redirect must not forward the prompt outside the authenticated endpoint.
-      const outgoing = new Request(source, { ...init, redirect: "error" });
+      const outgoing = new Request(source, { ...init, redirect: "error", ...(call.adapter.transport === "ollama-native" ? { credentials: "omit" } : {}) });
       // SDK defaults assume protocol-specific auth. The existing adapter owns the
       // actual endpoint auth policy (including x-api-key on OpenAI-compatible APIs).
       outgoing.headers.delete("authorization");
       outgoing.headers.delete("x-api-key");
       outgoing.headers.delete("x-goog-api-key");
+      if (call.adapter.transport === "ollama-native") {
+        // This driver is explicitly unauthenticated local egress. Do not carry
+        // unknown proxy or session headers, even when introduced by an SDK.
+        for (const name of [...outgoing.headers.keys()]) outgoing.headers.delete(name);
+      }
       for (const [name, value] of Object.entries(call.headers)) outgoing.headers.set(name, value);
       if (started || outgoing.method !== "POST" || outgoing.url !== input.prepared.endpoint
         || await outgoing.clone().text() !== input.prepared.serializedBody) changed();
       check(call, input.config, input.signal);
       if (outgoing.signal.aborted) throw cancelled(outgoing.signal);
+      if (call.adapter.transport === "ollama-native") {
+        // Model-name-only proof is not a chat send. Complete it before obtaining the
+        // fresh Main content claim so it cannot insert an await between claim and egress.
+        await assertLocalOllamaModel(call.config.baseUrl, call.config.model, outgoing.signal, delegate);
+        check(call, input.config, input.signal);
+        if (outgoing.signal.aborted) throw cancelled(outgoing.signal);
+      }
       const invoke=()=>{
         if(started)changed();
         check(call,input.config,input.signal);
@@ -336,7 +387,8 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
         const watched=new Request(request,{signal:AbortSignal.any([request.signal,watchdog.signal])});
         arm(limits.headersMs);
         let response:Response;
-        try{ response=await delegate(watched,{dispatcher:modelConnectionPool()} as unknown as RequestInit); }
+        try { response = await delegate(watched, { dispatcher: call.adapter.transport === "ollama-native"
+          ? getOllamaDirectDispatcher() : modelConnectionPool() } as unknown as RequestInit); }
         catch(error){ clearTimeout(timer); throw error; }
         idleExpired=false;
         if(!response.body){ clearTimeout(timer); return response; }
@@ -364,7 +416,8 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       // A model call has no side effect outside the provider, so a request whose connection dropped before
       // any response is sent again (twice at most); once a response has started it is never replayed.
       // Each retry passes the send gate again, so memory forgotten during the wait is never sent.
-      const spares=input.allowRetries === false ? [] : CONNECTION_RETRY_DELAYS_MS.map(()=>outgoing.clone());
+      const spares=input.allowRetries === false || call.adapter.transport === "ollama-native"
+        ? [] : CONNECTION_RETRY_DELAYS_MS.map(()=>outgoing.clone());
       const gate=(run:()=>Promise<Response>,attempt:number)=>input.guardSend?input.guardSend(run,attempt):run();
       for(let attempt=0;;attempt++){
         try{
@@ -441,7 +494,7 @@ async function nonStreaming(input: PreparedModelCallInput, call: PrivateCall, fe
     if (!response.ok) {
       // The established direct-image fallback recognizes specific provider replies privately.
       // Keep their diagnostic cause internal; do not expose novel native-provider errors.
-      const protectedPath = call.adapter.transport === "google-genai" || Boolean(call.config.anthropicNative);
+      const protectedPath = call.adapter.transport === "google-genai" || call.adapter.transport === "ollama-native" || Boolean(call.config.anthropicNative);
       const body = protectedPath ? "" : (await response.text()).slice(0, 200);
       if (protectedPath) await response.body?.cancel().catch(() => undefined);
       const cause = Object.assign(new Error(`HTTP ${response.status}${body ? ": " + body : ""}`), { status: response.status });

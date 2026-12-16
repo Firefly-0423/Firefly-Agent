@@ -862,6 +862,10 @@
                   <span class="preset-card__logo"><img alt="" draggable="false" height="24" src="../icons/providers/gemini.svg" width="24" /></span>
                   <span class="preset-card__name">Google GenAI</span>
                 </button>
+                <button class="preset-card" type="button" aria-pressed="false" data-value="ollama-native" hidden disabled>
+                  <span class="preset-card__logo" aria-hidden="true">O</span>
+                  <span class="preset-card__name" data-i18n="settings.ollamaNative.choice">Ollama 原生</span>
+                </button>
               </div>
               <span
                           id="transport-hint" class="form-hint"><span
@@ -875,6 +879,18 @@
             <div
                         id="provider-connection-more-fields" class="form-grid"></div>
           </details>
+          <section id="ollama-native-options" class="form-grid" hidden>
+            <label class="field">
+              <span data-i18n="settings.ollamaNative.context">Ollama 上下文（num_ctx）</span>
+              <input id="ollama-native-num-ctx" class="ff-input ff-input--lg" type="number" min="512" max="1000000" step="1" autocomplete="off" disabled />
+            </label>
+            <label class="field">
+              <span data-i18n="settings.ollamaNative.keepAlive">Ollama 驻留时间（秒）</span>
+              <input id="ollama-native-keep-alive" class="ff-input ff-input--lg" type="number" min="0" max="1800" step="1" autocomplete="off" disabled />
+            </label>
+            <p class="field--full form-hint" data-i18n="settings.ollamaNative.enterModel">填写已安装的本地型号；保存档案后再测试连接</p>
+            <p class="field--full form-hint" data-i18n="settings.ollamaNative.hint">留空沿用 Ollama 默认设置；驻留设为 0 表示请求结束后立即卸载。工具能力取决于模型；取消会结束本次请求，不代表模型卸载</p>
+          </section>
           <label id="google-cache-options" class="field field--full" hidden>
             <span data-i18n="settings.api.googleCache.label">允许创建 Google 显式缓存</span>
             <input id="google-cache-opt-in" type="checkbox" />

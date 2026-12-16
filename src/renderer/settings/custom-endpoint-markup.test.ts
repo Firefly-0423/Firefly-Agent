@@ -5,6 +5,7 @@ import { JSDOM } from "jsdom";
 import { afterEach, expect, test, vi } from "vitest";
 import { DEFAULT_TIMEOUT_SETTINGS } from "../../shared/timeout-types";
 import { SPECIALIST_AGENTS } from "../../shared/specialist-agents";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "./custom-endpoint-state";
 import type { SettingsApi } from "./shared/types";
 import { t } from "./i18n";
 import { MODEL_PRESETS } from "./api/presets";
@@ -46,7 +47,7 @@ test("field layout aligns differing hint heights at the top", () => {
 
 afterEach(() => { window.dispatchEvent(new Event("pagehide")); });
 const field = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-async function openSettings() {
+async function openSettings(native = false) {
   vi.resetModules();
   localStorage.clear();
   document.body.innerHTML = readAsset("index.html");
@@ -55,6 +56,10 @@ async function openSettings() {
     { id: "daily-profile", provider, displayName: "Daily", model: "daily-model", baseUrl: "https://daily.example/v1", apiKey: "daily-secret", explicitTransport: "openai" },
     { id: "backup-profile", provider, displayName: "Backup", model: "backup-model", baseUrl: "https://backup.example/v1", apiKey: "backup-secret", explicitTransport: "responses" },
   ];
+  if (native) Object.assign(catalog[0], {
+    provider: CUSTOM_ENDPOINT_PROVIDERS.local, explicitTransport: "ollama-native", baseUrl: "http://127.0.0.1:11434",
+    ollamaNative: { numCtx: 8192, keepAliveSeconds: 0 },
+  });
   const publicProfiles = () => catalog.map(profile => ({
     ...profile, apiKey: profile.apiKey ? "********" : "", hasApiKey: Boolean(profile.apiKey),
   }));
@@ -62,7 +67,9 @@ async function openSettings() {
     catalog = catalog.map(profile => profile.id === entry.id ? { ...entry, apiKey: entry.apiKey || profile.apiKey } : profile);
     return { profiles: publicProfiles(), added: false, defaultModelProfileId: "daily-profile" };
   });
+  const testConnection = vi.fn(async (_input: unknown) => ({ok:true, latency:1}));
   Object.assign(window, { settings: {
+    testConnection,
     getConfig: async () => ({ ...publicProfiles()[0], stickerEnabled: false }), getGeneral: async () => ({ language: "zh-CN" }),
     saveGeneral: async (patch: unknown) => patch, saveConfig: async (patch: unknown) => patch,
     listModelProfiles: async () => ({ profiles: publicProfiles(), defaultModelProfileId: "daily-profile" }), saveModelProfile: save,
@@ -76,7 +83,7 @@ async function openSettings() {
   await import("./settings");
   await vi.waitFor(() => expect(document.querySelectorAll(".provider-row")).toHaveLength(2));
   await vi.waitFor(() => expect(field("save-status").textContent).toBe("等待保存"));
-  return { save, profiles: () => catalog };
+  return { save, testConnection, profiles: () => catalog };
 }
 
 test("editing one of two same-provider profiles saves its catalog id and preserves the other profile", async () => {
@@ -134,6 +141,47 @@ test("local endpoint exposes one-click Ollama and LM Studio presets without chan
   expect(field<HTMLInputElement>("base-url").value).toBe("http://127.0.0.1:1234/v1");
   expect(document.querySelector('[data-local-preset="lmstudio"]')!.classList.contains("is-active")).toBe(true);
   expect(document.querySelector('[data-local-preset="ollama"]')!.classList.contains("is-active")).toBe(false);
+});
+
+test("Ollama remains compatible until native is explicitly selected locally", async () => {
+  await openSettings();
+  field("add-profile-btn").click();
+  document.querySelector<HTMLButtonElement>('[data-provider-tab="custom"]')!.click();
+  const native = document.querySelector<HTMLButtonElement>('[data-value="ollama-native"]')!;
+  expect(native.hidden).toBe(true);
+  document.querySelector<HTMLButtonElement>('[data-custom-endpoint-mode="local"]')!.click();
+  expect(native.hidden).toBe(false);
+  document.querySelector<HTMLButtonElement>('[data-local-preset="ollama"]')!.click();
+  expect(native.getAttribute("aria-pressed")).toBe("false");
+  expect(field<HTMLInputElement>("base-url").value).toBe("http://127.0.0.1:11434/v1");
+  native.click();
+  expect(native.getAttribute("aria-pressed")).toBe("true");
+  expect(field("ollama-native-options").hidden).toBe(false);
+  expect(field<HTMLButtonElement>("fetch-models-btn").disabled).toBe(true);
+  await vi.waitFor(() => expect(field<HTMLButtonElement>("test-connection-btn").disabled).toBe(true));
+  expect(field("endpoint-preview").textContent).toContain("/api/chat");
+});
+
+test("preserves saved native settings and clears controls only on an explicit save", async () => {
+  const { save, testConnection } = await openSettings(true);
+  document.querySelector<HTMLButtonElement>('[data-profile-id="daily-profile"] [data-profile-action="edit"]')!.click();
+  const context = field<HTMLInputElement>("ollama-native-num-ctx"), seconds = field<HTMLInputElement>("ollama-native-keep-alive");
+  expect(context.value).toBe("8192");
+  expect(seconds.value).toBe("0");
+  await vi.waitFor(() => expect(field<HTMLButtonElement>("test-connection-btn").disabled).toBe(false));
+  field<HTMLButtonElement>("test-connection-btn").click();
+  await vi.waitFor(() => expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({
+    explicitTransport:"ollama-native", ollamaNative:{numCtx:8192, keepAliveSeconds:0},
+  })));
+  await vi.waitFor(() => expect(field<HTMLButtonElement>("test-connection-btn").disabled).toBe(false));
+  context.value = "511";
+  field("api-form").dispatchEvent(new Event("submit", { bubbles:true, cancelable:true }));
+  await vi.waitFor(() => expect(field("save-status").classList.contains("is-error")).toBe(true));
+  expect(save).not.toHaveBeenCalled();
+  context.value = "";
+  seconds.value = "";
+  field("api-form").dispatchEvent(new Event("submit", { bubbles:true, cancelable:true }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ id:"daily-profile", explicitTransport:"ollama-native", ollamaNative:{} })));
 });
 
 // jsdom's own stylesheet hides [hidden] regardless of author rules, so a computed-style check cannot catch this;

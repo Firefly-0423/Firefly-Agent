@@ -254,6 +254,15 @@
       }
     },
     "responsesNativeCompaction": {"title":"OpenAI native context compaction","hint":"Off by default. When enabled, compaction uses a separate request to this OpenAI profile."},
+    "ollamaNative": {
+      "enterModel": "Enter the name of an installed local model, then save the profile before testing",
+      "choice": "Ollama native",
+      "context": "Ollama context (num_ctx)",
+      "keepAlive": "Ollama keep-alive (seconds)",
+      "hint": "Leave empty to use Ollama defaults. Set keep-alive to 0 to unload after the request. Tool support depends on the model. Cancelling the request does not unload the model.",
+      "invalidEndpoint": "Ollama native accepts only loopback endpoints at the server root or /api/chat",
+      "invalidOptions": "Enter an integer context size of 512–1000000 or leave it empty. Keep-alive must be 0–1800 integer seconds or empty"
+    },
     "secondaryModels": {
       "probeHint": "Test connection will also send one fixed sample to the saved classifier and may incur usage",
       "probePassed": "Classifier probe passed",

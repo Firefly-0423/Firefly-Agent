@@ -1,4 +1,33 @@
-export type ApiTransport = "openai" | "anthropic" | "responses" | "google-genai";
+export type ApiTransport = "openai" | "anthropic" | "responses" | "google-genai" | "ollama-native";
+export type OllamaNativeOptions = { numCtx?: number; keepAliveSeconds?: number };
+export const OLLAMA_NATIVE_MIN_CONTEXT = 512;
+export const OLLAMA_NATIVE_MAX_CONTEXT = 1_000_000;
+export const OLLAMA_NATIVE_MAX_KEEP_ALIVE_SECONDS = 1_800;
+
+export function normalizeOllamaNativeOptions(value: unknown): OllamaNativeOptions | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+    Object.keys(value).some(key => !["numCtx", "keepAliveSeconds"].includes(key))) throw new Error("OLLAMA_NATIVE_INVALID_OPTIONS");
+  const {numCtx, keepAliveSeconds} = value as OllamaNativeOptions;
+  const within = (n: number, min: number, max: number) => Number.isSafeInteger(n) && n >= min && n <= max;
+  if ((numCtx !== undefined && !within(numCtx, OLLAMA_NATIVE_MIN_CONTEXT, OLLAMA_NATIVE_MAX_CONTEXT)) ||
+    (keepAliveSeconds !== undefined && !within(keepAliveSeconds, 0, OLLAMA_NATIVE_MAX_KEEP_ALIVE_SECONDS))) throw new Error("OLLAMA_NATIVE_INVALID_OPTIONS");
+  return numCtx === undefined && keepAliveSeconds === undefined ? undefined :
+    {...(numCtx !== undefined ? {numCtx} : {}), ...(keepAliveSeconds !== undefined ? {keepAliveSeconds} : {})};
+}
+
+/** Only the explicit local model lane, never arbitrary model/tool/plugin/web egress.
+ * Pin localhost to a numeric loopback so the HTTP client need not trust local DNS. */
+export function resolveOllamaNativeEndpoint(baseUrl: string): ResolvedApiEndpoint {
+  let parsed: URL;
+  try { parsed = new URL(baseUrl.trim()); } catch { throw new Error("OLLAMA_NATIVE_INVALID_ENDPOINT"); }
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash ||
+    !["localhost","127.0.0.1","[::1]"].includes(parsed.hostname)) throw new Error("OLLAMA_NATIVE_INVALID_ENDPOINT");
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  if (pathname && pathname !== "/api/chat") throw new Error("OLLAMA_NATIVE_INVALID_ENDPOINT");
+  if (parsed.hostname === "localhost") parsed.hostname = "127.0.0.1";
+  return { url: parsed.origin + "/api/chat", appendedSuffix: pathname ? null : "/api/chat" };
+}
 export type AnthropicNativeOptions = { cacheSystemTtl?: "5m" | "1h"; contextEdit?: "clear_tool_uses" | "compact" };
 export const GOOGLE_GENAI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -26,14 +55,14 @@ export interface ResolvedApiEndpoint {
 }
 
 // 以该后缀结尾即视为完整地址
-const COMPLETE_TAIL: Record<Exclude<ApiTransport, "google-genai">, string> = {
+const COMPLETE_TAIL: Record<Exclude<ApiTransport, "google-genai" | "ollama-native">, string> = {
   anthropic: "/messages",
   responses: "/responses",
   openai: "/chat/completions",
 };
 
 // 未写全时需要补上的后缀
-const DEFAULT_TAIL: Record<Exclude<ApiTransport, "google-genai">, string> = {
+const DEFAULT_TAIL: Record<Exclude<ApiTransport, "google-genai" | "ollama-native">, string> = {
   anthropic: "/v1/messages",
   responses: "/responses",
   openai: "/chat/completions",
@@ -42,6 +71,7 @@ const DEFAULT_TAIL: Record<Exclude<ApiTransport, "google-genai">, string> = {
 /** 设置页与主进程共用：由 Base URL 算出真正发请求的地址。 */
 export function resolveApiEndpoint(baseUrl: string, transport: ApiTransport): ResolvedApiEndpoint {
   if (transport === "google-genai") return resolveGoogleGenAiEndpoint(baseUrl, "MODEL", true);
+  if (transport === "ollama-native") return resolveOllamaNativeEndpoint(baseUrl);
   const base = baseUrl.trim().replace(/\/+$/, "");
   if (base.endsWith(COMPLETE_TAIL[transport])) {
     return { url: base, appendedSuffix: null };

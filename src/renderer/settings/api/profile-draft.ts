@@ -1,5 +1,6 @@
 import type {} from "../../global";
 import { isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
+import { snapshotOllamaNativeDraft } from "./ollama-native-draft";
 import { readGoogleCacheDraft } from "./google-cache-draft";
 import { readAnthropicNativeDraft } from "./anthropic-native-draft";
 import { renderProviderRows } from "./provider-rows";
@@ -86,6 +87,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
       ...Object.values(readSecondaryProfileDraft()),
       readAnthropicNativeDraft() ?? null,
       readGoogleCacheDraft() ?? null,
+      snapshotOllamaNativeDraft() ?? null,
       readResponsesCompactionDraft() ?? null,
       readReasoningLevels() ?? null,
       inputModalities.declared() ?? null,

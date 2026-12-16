@@ -36,7 +36,7 @@ const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { nativeProvider?: "responses" | "google-genai"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
@@ -56,6 +56,8 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { nativ
   select();
   const config = options.nativeProvider === "responses" ? { provider: "ChatGPT（OpenAI）", model: "gpt-5.2", baseUrl: "https://api.openai.com/v1", apiKey: "synthetic-only", explicitTransport: "responses" as const }
     : options.nativeProvider === "google-genai" ? { provider: "Gemini（Google 原生）", model: "gemini-2.5-flash", baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "synthetic-only", explicitTransport: "google-genai" as const }
+    : options.nativeProvider === "ollama-native"
+    ? { provider: getCustomEndpointProvider("local"), model: "tiny-native-ollama", baseUrl: "http://127.0.0.1:11434", apiKey: "", explicitTransport: "ollama-native" as const, ollamaNative: {numCtx:4096,keepAliveSeconds:0} }
     : options.localAuto
     ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
     : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
@@ -1778,6 +1780,82 @@ it.each(["simulate","confirm","revoke","non-loopback",...(process.env.FIREFLY_VE
       expect(latest.facts).toHaveLength(1);
     }
   }
+});
+
+it.each(["chat","work","code"] as const)("runs desktop %s on saved native Ollama under actual bounded request",async mode=>{
+  const f=await fixture(mode,{nativeProvider:"ollama-native"});
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  await f.user("session-a","fixture native question");
+  const calls:string[]=[];
+  f.respond(async req=>{
+    const url=new URL(req!.url), wire=await req!.json();
+    calls.push(url.pathname);
+    expect(url.hostname).toBe("127.0.0.1");
+    expect(req!.redirect).toBe("error");
+    expect(req!.headers.has("authorization")).toBe(false);
+    if(url.pathname==="/api/show"){
+      expect(wire).toEqual({model:"tiny-native-ollama"});
+      return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":128_000}});
+    }
+    expect(wire.model).toBe("tiny-native-ollama");
+    expect(wire.options).toEqual({num_ctx:4096,num_predict:1024});
+    expect(wire.keep_alive).toBe(0);
+    expect(wire.messages.at(-1).content).toBe("fixture native question");
+    expect(JSON.stringify(wire)).not.toContain("caller history is not authority");
+    return new Response('{"done":false,"message":{"role":"assistant","content":"native-ok"}}\n{"done":true,"done_reason":"stop","prompt_eval_count":9,"eval_count":2}\n',
+      {headers:{"Content-Type":"application/x-ndjson"}});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!;
+  const input=f.input("session-a","native-ollama-"+mode),run=await f.memory.openRun(input);
+  const config=vendorConfigFromSettings(f.settings.modelProfiles![0]), chunks:string[]=[];
+  try{
+    const result=await run.call({...f.call(),adapter:getAdapterForConfig(config),config,
+      request:{model:config.model,stream:true,messages:[]},onDelta: delta=>{if(delta.type==="text_delta")chunks.push(delta.delta);}});
+    expect(result.text).toBe("native-ok");
+    expect(result.usage).toEqual({input:9,output:2});
+    expect(chunks.join("")).toBe("native-ok");
+    expect(calls).toEqual(["/api/show","/api/chat"]);
+    expect(f.commands.filter(command=>command.kind==="claim")).toHaveLength(1);
+  }finally{await run.close();admission.release();}
+});
+
+it("continues a native Ollama Work tool round with the canonical tool name and returned bytes",async()=>{
+  const f=await fixture("work",{nativeProvider:"ollama-native"});
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  await f.user("session-a","perform the safe fixture lookup");
+  const order:string[]=[];
+  f.respond(async req=>{
+    const url=new URL(req!.url),wire=await req!.json();
+    order.push(url.pathname);
+    if(url.pathname==="/api/show") return Response.json({capabilities:["completion","tools"],model_info:{"general.architecture":"fixture","fixture.context_length":4096}});
+    if(order.length===2) {
+      expect(wire.tools).toEqual([{type:"function",function:{name:"lookup",description:"Read fixture text",parameters:{type:"object"}}}]);
+      const frames=[{done:false,message:{role:"assistant",tool_calls:[{function:{index:0,name:"lookup",arguments:{a:"b"}}}]}},{done:true,done_reason:"stop"}];
+      return new Response(frames.map(item=>JSON.stringify(item)).join("\n")+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
+    }
+    expect(wire.messages.slice(-2)).toEqual([
+      {role:"assistant",content:"",tool_calls:[{type:"function",function:{index:0,name:"lookup",arguments:{a:"b"}}}]},
+      {role:"tool",content:"fixture result",tool_name:"lookup"},
+    ]);
+    return new Response('{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"used result"}}\n',
+      {headers:{"Content-Type":"application/x-ndjson"}});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!;
+  const input=f.input("session-a","ollama-tools"),run=await f.memory.openRun(input);
+  const sink=run.bindSink(input.transcriptSink!);
+  const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+  const next=()=>run.call({...f.call(),adapter:getAdapterForConfig(config),config,
+    request:{model:config.model,stream:true,messages:[],tools:[{name:"lookup",description:"Read fixture text",parameters:{type:"object"}}]}});
+  try{
+    const first=await next(), [tool]=first.toolCalls;
+    expect(first.finishReason).toBe("tool_calls");
+    expect(tool).toMatchObject({name:"lookup",arguments:'{"a":"b"}'});
+    const assistantEntryId=await sink.appendAssistant({roundId:"first",message:first.assistantMessage});
+    await sink.appendToolResult({assistantEntryId,roundId:"first",message:{role:"tool",name:"lookup",toolCallId:tool.id,content:"fixture result"},outcome:"success"});
+    await expect(next()).resolves.toMatchObject({text:"used result",toolCalls:[]});
+    expect(order).toEqual(["/api/show","/api/chat","/api/show","/api/chat"]);
+    expect(f.commands.filter(command=>command.kind==="claim")).toHaveLength(2);
+  }finally{await run.close();admission.release();}
 });
 
 it.each(["chat", "work", "code"] as const)("dispatches bound summary through the governed desktop %s path without changing canonical history", async mode => {

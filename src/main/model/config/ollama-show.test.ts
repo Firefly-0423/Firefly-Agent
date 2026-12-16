@@ -100,3 +100,30 @@ describe("local run budget", () => {
     await expect(resolveRunContextWindow({ ...model, contextWindowTokens: 65_536 }, unknown)).resolves.toBe(65_536);
   });
 });
+it("does not admit a cold native model from its generic cap or /api/show metadata", async () => {
+  const model = { provider: "Ollama", baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b", explicitTransport: "ollama-native" as const, contextWindowTokens: 32768 };
+  const fetchImpl = vi.fn(async (url: string, _init: RequestInit) => new Response(JSON.stringify(url.endsWith("/api/ps") ? { models: [] } : { parameters: "num_ctx 32768" })));
+  const probe = (input: Parameters<typeof probeOllamaContextWindow>[0]) => probeOllamaContextWindow(input, { fetchImpl: fetchImpl as unknown as typeof fetch });
+  await expect(resolveRunContextWindow(model, probe)).rejects.toThrow();
+  expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:11434/api/ps"]);
+});
+it("distinguishes explicitly requested context from live allocated context and clamps both", async () => {
+  const { resolveRunContextCapacity } = await import("./ollama-show");
+  const model = { provider: "Ollama", baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b", explicitTransport: "ollama-native" as const, contextWindowTokens: 4096 };
+  const probe = vi.fn(async () => 2048);
+  await expect(resolveRunContextCapacity({ ...model, ollamaNative: { numCtx: 8192 } }, probe)).resolves.toEqual({ tokens: 4096, source: "ollama-configured" });
+  expect(probe).not.toHaveBeenCalled();
+  await expect(resolveRunContextCapacity(model, probe)).resolves.toEqual({ tokens: 2048, source: "ollama-running" });
+});
+it("accepts only the selected native model's verifiable running context length", async () => {
+  const model = { provider: "Ollama", baseUrl: "http://localhost:11434", model: "qwen3:8b", explicitTransport: "ollama-native" as const };
+  const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ models: [
+    { name: "other-model", context_length: 32768 },
+    { name: "qwen3:8b", model_info: { context_length: 65536 }, context_length: 2048 },
+  ] })));
+  const { resolveRunContextCapacity } = await import("./ollama-show");
+  await expect(resolveRunContextCapacity(model, input => probeOllamaContextWindow(input, { fetchImpl: fetchImpl as unknown as typeof fetch })))
+    .resolves.toEqual({ tokens: 2048, source: "ollama-running" });
+  expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:11434/api/ps"]);
+  expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({ redirect: "error", credentials: "omit", dispatcher: expect.anything() });
+});

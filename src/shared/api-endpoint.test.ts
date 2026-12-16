@@ -16,6 +16,17 @@ describe("URLs used by model transports", () => {
     expect(resolveApiEndpoint(input, transport)).toStrictEqual({ url, appendedSuffix });
   });
 
+  it.each([
+    ["http://localhost:11434", "http://127.0.0.1:11434/api/chat", "/api/chat"],
+    ["https://[::1]:11434/api/chat/", "https://[::1]:11434/api/chat", null],
+  ])("pins expressly chosen Ollama %s to fixed numeric loopback", (base, url, appendedSuffix) => {
+    expect(resolveApiEndpoint(base, "ollama-native" as ApiTransport)).toStrictEqual({url, appendedSuffix});
+  });
+  it.each(["https://example.invalid", "http://192.168.0.7:11434", "http://127.0.0.1/v1", "http://127.0.0.1/api/chat?secret=x",
+    "http://test@localhost:11434", "http://127.0.0.1/api/admin", "file://localhost/api/chat", "http://localhost/api/chat#x"])(
+    "rejects undeclared or ambiguous native Ollama endpoint %s", base => {
+      expect(() => resolveApiEndpoint(base, "ollama-native" as ApiTransport)).toThrow("OLLAMA_NATIVE_INVALID_ENDPOINT");
+    });
   it("removes surrounding whitespace and all trailing separators", () => {
     expect(resolveApiEndpoint("  https://inference.invalid/v1///  ", "anthropic")).toStrictEqual({
       url: "https://inference.invalid/v1/messages", appendedSuffix: "/messages",

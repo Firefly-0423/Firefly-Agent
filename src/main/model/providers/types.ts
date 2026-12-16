@@ -1,4 +1,4 @@
-import type { ApiTransport, AnthropicNativeOptions } from "../../../shared/api-endpoint";
+import type { ApiTransport, AnthropicNativeOptions, OllamaNativeOptions } from "../../../shared/api-endpoint";
 import type { PromptLayerMetadata } from "../prompt/prompt-layers";
 import type { ReasoningPreference, ReasoningLevelsConfig } from "../../../shared/reasoning";
 
@@ -10,6 +10,7 @@ export type Transport = ApiTransport;
 export type { AnthropicNativeOptions } from "../../../shared/api-endpoint";
 
 export type VendorConfig = {
+  ollamaNative?: OllamaNativeOptions;
   googleContextCaching?: boolean;
   responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;

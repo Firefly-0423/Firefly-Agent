@@ -23,6 +23,7 @@ export type RunEvent = {
 };
 export type RunModelSettings = {
   googleContextCaching?: boolean;
+  ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   responsesNativeCompaction?: boolean;
   anthropicNative?: import("../../model/providers/types").AnthropicNativeOptions;
   profileId?: string;

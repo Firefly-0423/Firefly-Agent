@@ -995,6 +995,15 @@
       "appliedDraftHint": "已应用预设，填写 API Key 后保存档案"
     },
     "responsesNativeCompaction": {"title":"OpenAI 原生上下文压缩","hint":"默认关闭。开启后会向当前 OpenAI 档案发起独立压缩请求。"},
+    "ollamaNative": {
+      "enterModel": "填写已安装的本地型号；保存档案后再测试连接",
+      "choice": "Ollama 原生",
+      "context": "Ollama 上下文（num_ctx）",
+      "keepAlive": "Ollama 驻留时间（秒）",
+      "hint": "留空沿用 Ollama 默认设置。驻留设为 0 表示请求结束后立即卸载。工具能力取决于模型；取消会结束本次请求，不代表模型卸载",
+      "invalidEndpoint": "Ollama 原生仅支持本地回环地址，请使用服务根地址或 /api/chat",
+      "invalidOptions": "Ollama 上下文须为 512–1000000 的整数，驻留时间须为 0–1800 的整数秒"
+    },
     "secondaryModels": {
       "probeHint": "测试连接也会向已保存的分类模型发送一条固定测试文本，可能产生少量用量",
       "probePassed": "旁路分类试跑通过",

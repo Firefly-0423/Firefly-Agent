@@ -39,3 +39,4 @@
 - 分层设计：`docs/design/main-process-layering.md`
 - 施工计划与进度：`docs/superpowers/plans/main-process-layering.md` 及同名 `-progress.md`
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
+- P1-1 Ollama 可选本地原生协议：[施工计划](../../../docs/superpowers/plans/p1-1-ollama-native.md)。
