@@ -149,5 +149,18 @@
         "features"
       ]
     }
+  },
+  "sourcePolicy": {
+    "vault": "main/platform/security/host-credential-vault.ts",
+    "credentialDocuments": [
+      "host-credential-vault.json",
+      "weixin/credentials.json"
+    ],
+    "toolExecutor": "main/tooling/registry/tool-executor.ts",
+    "governedToolSymbol": "executeToolDefinition",
+    "toolDispatcher": "main/agent/loop/tool-dispatcher.ts",
+    "credentialVaultDocument": "host-credential-vault.json",
+    "toolDefinition": "main/tooling/registry/tool-registry.ts",
+    "syntheticToolFixture": "main/features/diagnostics/device-simulation/mcp-fixture.ts"
   }
 }
