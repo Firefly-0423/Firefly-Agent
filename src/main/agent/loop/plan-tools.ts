@@ -3,6 +3,7 @@ import * as path from "path";
 import type { AskClarificationCard } from "../../../shared/ask-clarification";
 import type { ToolSpec, ToolCall } from "../../model/providers/types";
 import type { ToolObservation, AgentLoopEvent } from "./types";
+import type { BeginBuiltinAction } from "./lifecycle-hooks";
 import { tryParseToolCallArgs } from "./types";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import { enterPlanDiscussing, getPlanPath, getPlanState, markPlanWritten } from "../tools/plan-mode";
@@ -34,9 +35,14 @@ async function ensureWorkspaceMetadataIgnored(workspaceRoot: string): Promise<vo
     await fs.promises.writeFile(filename, `${previous}${separator}\n# Firefly agent\n.firefly/\n`, "utf8");
   } catch { /* 忽略规则无法写入时仍允许保存计划。 */ }
 }
+
 export async function executeEnterPlanMode(call: ToolCall, ctx: ToolContext | undefined,
-  onEvent?: (event: AgentLoopEvent) => void): Promise<ToolObservation> {
+  onEvent?: (event: AgentLoopEvent) => void, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
   const conversation = conversationIdOf(ctx);
+  if (getPlanState(conversation) === "NORMAL") {
+    const blocked = beginAction?.();
+    if (blocked) return blocked;
+  }
   const entered = enterPlanDiscussing(conversation, ctx?.resolvedWorkspaceRoot);
   if (!entered.ok) return { outcome: "failure", category: "runtime_safety", tool: ENTER_PLAN_MODE_TOOL_ID, message: entered.reason ?? "当前状态不可进入计划模式" };
   onEvent?.({ type: "plan_mode_changed", state: "PLAN_DISCUSSING" });
@@ -44,13 +50,15 @@ export async function executeEnterPlanMode(call: ToolCall, ctx: ToolContext | un
     message: "已进入计划模式。后续只能读取信息、讨论方案，修改类工具已被禁用。请与用户讨论方案；讨论收敛后，将完整计划（目标、任务 checkbox 清单、风险）通过 write_plan 写入并提交审批。" };
 }
 export async function executeWritePlan(call: ToolCall, ctx: ToolContext | undefined,
-  onEvent?: (event: AgentLoopEvent) => void): Promise<ToolObservation> {
+  onEvent?: (event: AgentLoopEvent) => void, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
   const conversation = conversationIdOf(ctx);
   if (getPlanState(conversation) !== "PLAN_DISCUSSING") return { outcome: "failure", category: "runtime_safety", tool: WRITE_PLAN_TOOL_ID, message: "write_plan 仅在计划讨论状态可用" };
   const parsed = tryParseToolCallArgs(call);
   const markdown = typeof parsed?.content === "string" ? parsed.content.trim() : "";
   if (!markdown) return { outcome: "failure", category: "invalid_arguments", tool: WRITE_PLAN_TOOL_ID, message: "content 必须是非空的计划 Markdown" };
   const destination = getPlanPath(conversation);
+  const blocked = beginAction?.();
+  if (blocked) return blocked;
   try {
     await fs.promises.mkdir(path.dirname(destination), { recursive: true });
     if (destination.includes(".firefly") && ctx?.resolvedWorkspaceRoot) await ensureWorkspaceMetadataIgnored(ctx.resolvedWorkspaceRoot);

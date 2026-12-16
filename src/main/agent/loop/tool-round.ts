@@ -261,10 +261,16 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
     }
   };
   let finalOutcome: PostToolHookEvent["outcome"] | undefined;
-  let roundSettled = false;
+  let executionPending = false;
+  const observe = async () => {
+    executionPending = true;
+    const result = await invoke();
+    executionPending = false;
+    if (run.toolCallStartedAt.has(invocation.id)) finalOutcome = settledHookOutcome(result) ?? finalOutcome;
+    return result;
+  };
   try {
-    let observed = await invoke();
-    if (run.toolCallStartedAt.has(invocation.id)) finalOutcome = settledHookOutcome(observed);
+    let observed = await observe();
     let remainingLimit = Number.POSITIVE_INFINITY;
     for (let attempt = 0; !host.signal?.aborted && observed.outcome === "failure"; attempt++) {
       if (observed.retryDecision === "no_retry") break;
@@ -276,15 +282,12 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
       if (attempt >= remainingLimit) break;
       await sleepWithJitter(policy.backoffMs[attempt] ?? 1000, host.signal);
       if (host.signal?.aborted) break;
-      observed = await invoke();
-      if (run.toolCallStartedAt.has(invocation.id)) finalOutcome = settledHookOutcome(observed) ?? finalOutcome;
+      observed = await observe();
     }
-    const durable = await persistToolDispatchResult(invocation, limitWorkRead(run, invocation, observed, readBudget), run.toolDispatchContext);
-    roundSettled = true;
-    return durable;
+    return await persistToolDispatchResult(invocation, limitWorkRead(run, invocation, observed, readBudget), run.toolDispatchContext);
   } finally {
     if (run.toolCallStartedAt.has(invocation.id)) {
-      const outcome = roundSettled ? finalOutcome : "unknown";
+      const outcome = executionPending ? "unknown" : finalOutcome;
       if (outcome) emitPostToolUse(host.lifecycleHooks, { ...event, outcome });
     }
   }

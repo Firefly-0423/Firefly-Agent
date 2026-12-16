@@ -1,4 +1,5 @@
 import type { ToolSpec, ToolCall } from "../../model/providers/types";
+import type { BeginBuiltinAction } from "./lifecycle-hooks";
 import type { ToolObservation, TodoStatus, TodoItem, AgentLoopEvent, AgentState } from "./types";
 import { tryParseToolCallArgs, invalidToolCallArguments } from "./types";
 import { createAbortError, isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
@@ -89,7 +90,8 @@ function validateAndCorrectTodos(newItems: TodoItem[], oldItems: TodoItem[]): To
   }
   return { items: accepted, corrections };
 }
-export async function executeUpdateTodo(call: ToolCall, state: AgentState, onEvent?: (event: AgentLoopEvent) => void): Promise<ToolObservation> {
+export async function executeUpdateTodo(call: ToolCall, state: AgentState, onEvent?: (event: AgentLoopEvent) => void,
+  beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return invalidToolCallArguments(call);
   const supplied = (parsed.todos as unknown) ?? [];
@@ -100,6 +102,8 @@ export async function executeUpdateTodo(call: ToolCall, state: AgentState, onEve
       ...(entry.activeForm ? { activeForm: String(entry.activeForm) } : {}) };
   });
   const checked = validateAndCorrectTodos(converted, state.todoItems);
+  const blocked = beginAction?.();
+  if (blocked) return blocked;
   state.todoItems = checked.items;
   onEvent?.({ type: "todo_update", items: checked.items });
   const note = checked.corrections.length > 0 ? `\n\n⚠️ Runtime 修正了以下违规：\n${checked.corrections.map((line) => `- ${line}`).join("\n")}`
@@ -110,7 +114,7 @@ export async function executeUpdateTodo(call: ToolCall, state: AgentState, onEve
 }
 export async function executeDelegateAgent(call: ToolCall,
   executor: ((request: AgentExecuteRequest, scope?: DelegationScope) => Promise<AgentExecuteResult>) | undefined,
-  scope?: DelegationScope, onExecutionStarted?: () => void): Promise<ToolObservation> {
+  scope?: DelegationScope, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
   if (!executor) return { outcome: "failure", category: "runtime_safety", tool: DELEGATE_AGENT_TOOL_ID, message: "当前运行未配置持久 Agent 委托" };
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return { outcome: "failure", category: "invalid_arguments", tool: DELEGATE_AGENT_TOOL_ID, message: "delegate_agent 参数必须是对象" };
@@ -119,9 +123,10 @@ export async function executeDelegateAgent(call: ToolCall,
   if (!roleId || !instruction || Object.keys(parsed).some((name) => name !== "agent_id" && name !== "prompt")) return {
     outcome: "failure", category: "invalid_arguments", tool: DELEGATE_AGENT_TOOL_ID, message: "delegate_agent 仅接受非空 agent_id 与 prompt",
   };
+  const blocked = beginAction?.();
+  if (blocked) return blocked;
   let terminal: AgentExecuteResult;
   try {
-    onExecutionStarted?.();
     terminal = scope ? await executor({ agentId: roleId, prompt: instruction }, scope) : await executor({ agentId: roleId, prompt: instruction });
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
@@ -189,7 +194,7 @@ export function formatAskUserPreview(parsed: { questions?: AgentLoopAskQuestion[
   });
 }
 export async function executeAskUser(call: ToolCall, requestUserClarification: ((card: unknown) => Promise<unknown>) | undefined,
-  onEvent?: (event: AgentLoopEvent) => void): Promise<ToolObservation> {
+  onEvent?: (event: AgentLoopEvent) => void, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return invalidToolCallArguments(call);
   const validated = parseAskQuestions((parsed.questions as unknown) ?? []);
@@ -199,6 +204,8 @@ export async function executeAskUser(call: ToolCall, requestUserClarification: (
   const card = { mode: "semantic_clarification" as const, intro: "任务需要补全信息",
     questions: questions.map((entry) => ({ field: entry.id, question: entry.question, type: entry.type, options: entry.options,
       allowCustom: true, freeTextPlaceholder: entry.type === "text" ? "请输入回答" : "或填写其他回答" })), deferredFields: [] };
+  const blocked = beginAction?.();
+  if (blocked) return blocked;
   onEvent?.({ type: "ask_user", card });
   try {
     const answer = await requestUserClarification(card);
@@ -230,7 +237,8 @@ export async function executeAskUser(call: ToolCall, requestUserClarification: (
   }
 }
 export async function executeConfirmUncertainEffect(call: ToolCall, state: AgentState,
-  requestUserClarification: ((card: unknown) => Promise<unknown>) | undefined, signal?: AbortSignal): Promise<ToolObservation> {
+  requestUserClarification: ((card: unknown) => Promise<unknown>) | undefined, signal?: AbortSignal,
+  beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return invalidToolCallArguments(call);
   const id = String(parsed.effectId ?? "").trim();
@@ -241,6 +249,8 @@ export async function executeConfirmUncertainEffect(call: ToolCall, state: Agent
     questions: [{ field: "decision", question: "是否仍要允许下一次相同操作？", type: "single_select" as const,
       options: [{ value: "allow_repeat", label: "仍然允许一次" }, { value: "do_not_repeat", label: "不要重复执行" }],
       allowCustom: false, freeTextPlaceholder: "" }], deferredFields: [] };
+  const blocked = beginAction?.();
+  if (blocked) return blocked;
   try {
     const response = await raceWithSignal(requestUserClarification(card), signal) as { answers?: Array<{ field?: string; selectedValues?: string[] }> };
     if (signal?.aborted) throw createAbortError();

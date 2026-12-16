@@ -1,6 +1,7 @@
 import type { ToolSpec, ToolCall } from "../../../model/providers/types";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 import type { ToolObservation } from "../types";
+import type { BeginBuiltinAction } from "../lifecycle-hooks";
 import { tryParseToolCallArgs, invalidToolCallArguments } from "../types";
 import { ToolOutputCorruptError, ToolOutputInvalidInputError, toolOutputRecordId, toolOutputResultRef } from "./file-tool-output-store";
 import type { ToolOutputStore } from "./tool-output-store";
@@ -34,13 +35,18 @@ function resolveResultRef(args: Record<string, unknown>, toolContext: ToolContex
   return { value: toolOutputResultRef(toolOutputRecordId(toolContext.conversationId, toolContext.runId, callId)) };
 }
 export async function executeReadToolResult(call: ToolCall, store: ToolOutputStore | undefined,
-  toolContext: ToolContext | undefined): Promise<ToolObservation> {
+  toolContext: ToolContext | undefined, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
   if (!store) return runtimeSafety("工具结果存储未注入，当前运行无法读取完整结果");
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return invalidToolCallArguments(call);
   const reference = resolveResultRef(parsed, toolContext);
   if ("error" in reference) return reference.error;
   const needle = typeof parsed.query === "string" ? parsed.query : undefined;
+  const from = parsed.offset === undefined ? 0 : parsed.offset;
+  const count = parsed.length === undefined ? 4_096 : parsed.length;
+  if (needle === undefined && (typeof from !== "number" || typeof count !== "number")) return invalidArguments("offset 和 length 必须是数字");
+  const blocked = beginAction?.();
+  if (blocked) return blocked;
   try {
     if (needle !== undefined) {
       const matches = await store.find({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
@@ -50,8 +56,6 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
         message: matches.matches.length > 0 ? `在完整工具结果中找到 ${matches.matches.length} 处匹配` : "完整工具结果中没有匹配内容",
         output: JSON.stringify(matches) };
     }
-    const from = parsed.offset === undefined ? 0 : parsed.offset;
-    const count = parsed.length === undefined ? 4_096 : parsed.length;
     if (typeof from !== "number" || typeof count !== "number") return invalidArguments("offset 和 length 必须是数字");
     const page = await store.read({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
       resultRef: reference.value, offset: from, length: count });

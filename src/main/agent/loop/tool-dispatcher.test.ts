@@ -72,6 +72,18 @@ describe("Protected targets in dispatch", () => {
 });
 
 describe("Dispatch facts and model-visible output", () => {
+  it("runs the builtin Pre hook only after Ask validates its questions and before requesting input", async () => {
+    const ctx = setup();
+    const trace: string[] = [];
+    ctx.allowPreToolUse = vi.fn(() => { trace.push("pre"); return true; });
+    ctx.onExecutionStarted = () => { trace.push("started"); };
+    ctx.requestUserClarification = vi.fn(async () => { trace.push("ask"); return { answers: [] }; });
+    const ask = (args: object) => dispatchToolCall({ ...request("ask", args), name: "ask_user" }, ctx);
+    expect(await ask({ questions: [] })).toMatchObject({ category: "invalid_arguments" });
+    expect(trace).toEqual([]);
+    expect(await ask({ questions: [{ id: "day", question: "Which day?", type: "text" }] })).toMatchObject({ outcome: "success" });
+    expect(trace).toEqual(["pre", "started", "ask"]);
+  });
   it("requires explicit resolution before any desktop write on a new frame, but permits observation and finish", async () => {
     const execute = vi.fn(async () => "safe");
     const ctx = setup(execute, "external_side_effect");
@@ -109,7 +121,7 @@ describe("Dispatch facts and model-visible output", () => {
     const result = await dispatchToolCall({ id: "plan-attempt", name, arguments: "{}" },
       { ...setup(), toolContext: { mode: "chat", userQuery: "discuss", conversationId: "chat-only" }, onEvent });
     expect(result).toEqual({ outcome: "failure", category: "runtime_safety", tool: name, message: "Chat 模式不支持计划工具" });
-    expect(onEvent.mock.calls).toEqual([[{ type: "tool_start", toolCallId: "plan-attempt", toolName: name, args: {} }]]);
+    expect(onEvent).not.toHaveBeenCalled(); // A mode-denied request never starts a plan action.
   });
   it("prunes only above the inclusive 30000-code-point threshold, retaining both ends", () => {
     const full = "BEGIN_EVIDENCE\n" + "q".repeat(31000) + "\nEND_EVIDENCE";

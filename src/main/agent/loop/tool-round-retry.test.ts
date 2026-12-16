@@ -86,6 +86,30 @@ describe("tool-round retry safety", () => {
     expect(f.observation()).toMatchObject({ outcome: "unknown" });
   });
 
+  it("reports a known executed result even if the output store fails", async () => {
+    const f = fixture(["success"]);
+    f.run.toolDispatchContext.toolContext = { userQuery: "test", conversationId: "fixture-chat", runId: "fixture-run" };
+    f.run.toolDispatchContext.toolOutputStore = {
+      put: vi.fn(async () => { throw Error("fixture write failure"); }),
+      read: vi.fn(), find: vi.fn(), deleteConversation: vi.fn(),
+    };
+    const postToolUse = vi.fn();
+    f.run.input.lifecycleHooks = { postToolUse };
+    await expect(f.execute()).rejects.toThrow("fixture write failure");
+    expect(f.executions()).toBe(1);
+    expect(postToolUse).toHaveBeenCalledExactlyOnceWith({ runId: "", toolCallId: "call-retry", toolName: "retry_fixture", outcome: "success" });
+  });
+
+  it("does not let a rejecting asynchronous observer change the result", async () => {
+    const f = fixture(["success"]);
+    const postToolUse = vi.fn(async () => { throw Error("fixture async observer failure"); });
+    f.run.input.lifecycleHooks = { postToolUse };
+    await f.execute();
+    expect(f.executions()).toBe(1);
+    expect(f.observation()).toMatchObject({ outcome: "success" });
+    expect(postToolUse).toHaveBeenCalledTimes(1);
+  });
+
   it("does not request approval, start, or send Post when a Pre hook denies", async () => {
     const f = fixture(["success"]);
     const postToolUse = vi.fn(), approval = vi.fn(async () => true);
