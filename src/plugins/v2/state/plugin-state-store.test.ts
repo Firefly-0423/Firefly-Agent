@@ -6,6 +6,8 @@ import { AtomicJsonStore } from "../../../main/base/storage/atomic-json-store";
 import { createStorageContext } from "../../../main/base/storage/storage-context";
 import type { PluginManifestV1 } from "../../../shared/plugin-manifest";
 import {
+  computeApprovedStart,
+  computeToolsDigest,
   createPluginStateStore,
   DEFAULT_MODEL_RATE_LIMIT,
 } from "./plugin-state-store";
@@ -264,5 +266,48 @@ describe("PluginStateStore", () => {
     const legacyReloaded = createPluginStateStore({ stateFile });
     expect(legacyReloaded.getReadStatus()).toBe("ok");
     expect(legacyReloaded.get(manifest.id)?.installationId).toBeUndefined();
+  });
+
+  it("persists contentSha256, approvedStart, and reapprovalRequired, and supports requireReapproval", () => {
+    const root = createTempDir();
+    const stateFile = path.join(root, "plugin-state.json");
+    const store = createPluginStateStore({ stateFile });
+    const manifest = makeManifest({ native: false });
+    const sha1 = "a".repeat(64);
+    const approved = computeApprovedStart(manifest, sha1);
+
+    expect(approved.contentSha256).toBe(sha1);
+    expect(approved.native).toBe(false);
+    expect(approved.permissions).toEqual(["model.generate", "model.run", "sessions.read", "workspace.read"]);
+    expect(approved.toolsDigest).toBe(computeToolsDigest(manifest));
+
+    store.install({
+      manifest,
+      installDir: path.join(root, "plugins", manifest.id, "1.0.0"),
+      contentSha256: sha1,
+    });
+    const enabled = store.enable(manifest.id, { contentSha256: sha1, approvedStart: approved });
+    expect(enabled.contentSha256).toBe(sha1);
+    expect(enabled.approvedStart).toEqual(approved);
+    expect(enabled.reapprovalRequired).toBeUndefined();
+
+    const reloaded = createPluginStateStore({ stateFile });
+    expect(reloaded.get(manifest.id)?.approvedStart).toEqual(approved);
+
+    const rejected = reloaded.requireReapproval(manifest.id);
+    expect(rejected.enabled).toBe(false);
+    expect(rejected.approvedStart).toBeUndefined();
+    expect(rejected.reapprovalRequired).toBe(true);
+    expect(rejected.revision).toBeGreaterThan(enabled.revision);
+
+    // Invalid approvedStart on disk is rejected by schema validation.
+    const raw = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+      schemaVersion: 1;
+      plugins: Record<string, Record<string, unknown>>;
+    };
+    raw.plugins[manifest.id].approvedStart = { contentSha256: 123 };
+    fs.writeFileSync(stateFile, JSON.stringify(raw), "utf8");
+    const corrupted = createPluginStateStore({ stateFile });
+    expect(corrupted.getReadStatus()).toBe("corrupted");
   });
 });

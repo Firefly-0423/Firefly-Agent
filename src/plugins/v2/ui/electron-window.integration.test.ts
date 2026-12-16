@@ -22,6 +22,26 @@ function writePluginPackage(root: string, id: string, title: string): string {
   mkdirSync(uiDir, { recursive: true });
 
   writeFileSync(
+    join(pkgDir, "firefly.plugin.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      sdk: "^1.2.0",
+      id,
+      name: title,
+      version: "1.0.0",
+      main: "index.mjs",
+      permissions: ["ui.windows"],
+      tools: [
+        { name: "open_ui", title: "Open UI", risk: ["network"], modes: ["work"] },
+        { name: "post_ui", title: "Post UI", risk: ["network"], modes: ["work"] },
+        { name: "stats", title: "Stats", risk: ["network"], modes: ["work"] },
+      ],
+      ui: { windows: [{ id: "panel", entry: "ui/panel.html", title: `${title} Panel`, width: 420, height: 300 }] },
+    }),
+    "utf8",
+  );
+
+  writeFileSync(
     join(pkgDir, "index.mjs"),
     `const received = [];
 let openHandle = null;
@@ -195,6 +215,7 @@ app.whenReady().then(async () => {
     }, dir);
     await controller.enablePlugin(id, {
       grantedPermissions: ["ui.windows", "tool:open_ui", "tool:post_ui", "tool:stats"],
+      expectedSha256: (await controller.listPlugins()).find((p) => p.id === id)?.contentSha256,
     });
   };
 
@@ -338,6 +359,7 @@ app.whenReady().then(async () => {
     // 5. Re-enable Alpha, open window, and verify uninstall closes all windows too.
     await controller.enablePlugin("dev.firefly.alpha", {
       grantedPermissions: ["ui.windows", "tool:open_ui", "tool:post_ui", "tool:stats"],
+      expectedSha256: (await controller.listPlugins()).find((p) => p.id === "dev.firefly.alpha")?.contentSha256,
     });
     await openA.execute({ tag: "reopened" });
     assert.deepEqual(controller.listOpenWindows("dev.firefly.alpha"), ["panel"]);

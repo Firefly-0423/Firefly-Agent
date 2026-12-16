@@ -95,8 +95,10 @@ test.each([false, true])("distinguishes pending restart from failed activation; 
 });
 
 test("hides interface actions for headless plugins and opens enable trust confirmation before enabling", async () => {
+  const sha = "a".repeat(64);
   const api = service([installed({
     canOpen: false, configuredEnabled: false, enabled: false, status: "disabled", native: true,
+    contentSha256: sha,
     tools: [{ name: "scan", title: "Scan", risk: ["read"], modes: ["chat"] }],
     context: [{ id: "repo", title: "Repo Info", modes: ["chat"], sources: ["files"] }],
     channels: [{ id: "alerts", title: "Alerts" }],
@@ -120,7 +122,7 @@ test("hides interface actions for headless plugins and opens enable trust confir
   ]) expect(dialog.textContent).toContain(text);
   const confirmBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "信任并启用")!;
   await click(confirmBtn);
-  expect(api.setEnabled).toHaveBeenCalledExactlyOnceWith("archive-toolkit", true);
+  expect(api.setEnabled).toHaveBeenCalledExactlyOnceWith("archive-toolkit", true, sha);
   expect(api.list).toHaveBeenCalledTimes(2);
   expect(pluginToggleTarget(installed({ status: "failed" }))).toBe(true);
   expect(pluginToggleTarget(installed({ status: "disabled-fault" }))).toBe(true);
@@ -365,10 +367,10 @@ test.each([
   vi.mocked(api.marketInstall).mockResolvedValue({ ok: true, plugin: { id: "catalog-toolkit", name: "Catalog toolkit", version: "4.6.0" } });
   await mount(api); await nav(true); await click(actionButtons()[0]);
   const state = kind === "new" ? "首次安装后默认停用，请确认来源可信后再启用。"
-    : configured ? "当前插件配置为启用。将保留启用设置并尝试切换至新版本，失败时自动回滚。"
+    : configured ? "当前插件正在启用。若包内容、等级或权限发生变化，更新后将停用并需重新确认启用；仅完全同内容覆盖时保留启用。"
       : "当前插件配置为停用。将保留停用设置，需从已安装列表手动启用。";
-  const transition = kind === "market" ? "新版本包将安装并切换；若新版本启动失败将自动回滚到旧版本。"
-    : kind === "local" ? "新版本包将安装并切换；若新版本启动失败将自动回滚到当前版本。" : "";
+  const transition = kind === "market" ? "将安装新版本包；若包内容或权限发生变化，插件会先停用并需要重新确认后才能启用。"
+    : kind === "local" ? "将安装替换包；若包内容或权限发生变化，插件会先停用并需要重新确认后才能启用。" : "";
   expect(feedback.confirm).toHaveBeenCalledExactlyOnceWith({
     title: label, confirmText: label, cancelText: "取消", dangerous: true,
     message: [`确定${label} Catalog toolkit v4.6.0 吗？`, state, transition, "声明的能力：filesystem, network", warning].filter(Boolean).join("\n\n"),
@@ -383,7 +385,10 @@ test.each([
     expect(host.querySelector(".plugin-panel__notices")?.textContent).not.toContain("默认停用");
   } else {
     expect(message).toContain("首次安装后默认停用");
-    expect(host.querySelector(".plugin-panel__subtitle")?.textContent).toContain("首次安装后默认停用");
+    const subtitle = host.querySelector(".plugin-panel__subtitle")?.textContent ?? "";
+    expect(subtitle).toContain("首次安装后默认停用");
+    expect(subtitle).toContain("重新确认启用");
+    expect(subtitle).not.toContain("保留启停设置");
     expect(host.textContent).toContain("“Catalog toolkit”安装成功，默认停用中，可返回插件列表启用。");
   }
   expect(api.list).toHaveBeenCalledTimes(2);
@@ -695,4 +700,88 @@ test("displays localized permission labels in marketplace details and install co
   await click(actionButtons()[0]);
   expect(feedback.confirm).toHaveBeenCalledTimes(1);
   expect(feedback.confirm.mock.calls[0][0].message).toContain("声明的能力：桌面通知, 定时任务");
+});
+
+test("enable confirmation dialog shows digest prefix, native warning, permissions, re-approval notice, and passes expectedSha256", async () => {
+  const sha = "abcdef1234567890".repeat(4);
+  const entry = installed({
+    status: "disabled",
+    enabled: false,
+    native: true,
+    permissions: ["notifications", "workspace.read"],
+    contentSha256: sha,
+    reapprovalRequired: true,
+  });
+  const api = service([entry]);
+
+  await mount(api);
+  await click(actionButtons().find(b => b.textContent === "启用")!);
+
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("abcdef123456");
+  expect(dialog.textContent).toContain("原生模块");
+  expect(dialog.textContent).toContain("桌面通知");
+  expect(dialog.textContent).toContain("需要重新确认");
+
+  const confirmBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "信任并启用")!;
+  await click(confirmBtn);
+  expect(api.setEnabled).toHaveBeenCalledWith("archive-toolkit", true, sha);
+});
+
+test("blocks enabling when contentSha256 is missing and prompts refresh", async () => {
+  const entry = installed({
+    configuredEnabled: false,
+    enabled: false,
+    status: "disabled",
+  });
+  const api = service([entry]);
+
+  await mount(api);
+  await click(actionButtons().find(b => b.textContent === "启用")!);
+
+  const dialog = host.querySelector('[role="dialog"]')!;
+  const confirmBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "信任并启用")!;
+  await click(confirmBtn);
+
+  expect(api.setEnabled).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("插件内容摘要缺失，请刷新插件列表后重试");
+});
+
+test("market update requiring re-approval informs the user clearly", async () => {
+  const current = installed({ id: "catalog-toolkit", name: "Catalog toolkit", version: "1.0.0", origin: "market", configuredEnabled: true, enabled: true, status: "running" });
+  const api = service([current]);
+  vi.mocked(api.marketList).mockResolvedValue({
+    ok: true,
+    plugins: [catalog({ compatible: true, version: "2.0.0" })],
+  });
+  vi.mocked(api.marketInstall).mockResolvedValue({
+    ok: true,
+    installation: "committed",
+    activation: "reapproval-required",
+    plugin: { id: "catalog-toolkit", name: "Catalog toolkit", version: "2.0.0" },
+  });
+
+  await mount(api);
+  await nav(true);
+  await click(actionButtons()[0]);
+  expect(host.textContent).toContain("需要重新确认启用");
+});
+
+test("local import requiring re-approval surfaces notice", async () => {
+  const api = service([]);
+  vi.mocked(api.importZip).mockResolvedValue({
+    ok: true,
+    installation: "committed",
+    activation: "reapproval-required",
+    reapprovalRequired: true,
+    plugin: { id: "archive-toolkit", name: "Archive toolkit", version: "2.0.0" },
+  });
+
+  await mount(api);
+  const importBtn = buttons().find(b => b.textContent?.includes("导入插件") || b.textContent?.includes("导入 .ffplugin"))!;
+  await click(importBtn);
+  expect(feedback.notice).toHaveBeenCalledWith(expect.objectContaining({
+    tone: "info",
+    message: expect.stringContaining("重新确认启用"),
+  }));
 });

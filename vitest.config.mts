@@ -8,6 +8,7 @@ export default defineConfig({
     include: [
       "src/plugins/v2/**/*.test.ts",
       "src/main/**/*.test.ts",
+      "src/preload/**/*.test.ts",
       "src/renderer/**/*.test.ts",
       "src/shared/**/*.test.ts",
       "src/cli/**/*.test.ts",

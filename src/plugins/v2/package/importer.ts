@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { cp, lstat, mkdir, mkdtemp, readdir, realpath, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { within } from "../../../main/base/identity/runtime-profile";
@@ -10,6 +10,7 @@ import {
   type PluginManifestV1,
 } from "../../../shared/plugin-manifest";
 import { extractZip } from "../../../shared/zip-extraction";
+import { computePackageContentSha256 } from "./content-hash";
 import { inspectPackage } from "./inspect";
 
 export const PLUGIN_HOST_VERSION = "1.2.0";
@@ -218,12 +219,7 @@ async function copyValidatedFiles(
 
 /** Digest of the staged copy (what would be installed), so a confirmation binds to the exact bytes. */
 async function hashStagedPackage(stagingDir: string, files: readonly string[]): Promise<string> {
-  const hash = createHash("sha256");
-  for (const relative of [...files].sort()) {
-    const content = await readFile(path.join(stagingDir, ...relative.split("/")));
-    hash.update(`${relative}\u0000${createHash("sha256").update(content).digest("hex")};`);
-  }
-  return hash.digest("hex");
+  return computePackageContentSha256(stagingDir, files);
 }
 
 async function inspectSourceDir(

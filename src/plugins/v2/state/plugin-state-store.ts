@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { AtomicJsonStore } from "../../../main/base/storage/atomic-json-store";
 import { getStorageContext } from "../../../main/base/storage/storage-context";
@@ -26,6 +26,13 @@ const MANIFEST_PERMISSION_SET = new Set<string>(PLUGIN_PERMISSIONS);
 export type PluginOrigin = "local" | "market";
 export type PluginSourceKind = "curated-market" | "bundled" | "local-package" | "local-folder";
 
+export interface ApprovedStartSnapshot {
+  contentSha256: string;
+  native: boolean;
+  permissions: string[];
+  toolsDigest: string;
+}
+
 export interface StoredPluginState {
   version: string;
   main: string;
@@ -36,6 +43,9 @@ export interface StoredPluginState {
   revision: number;
   /** Unique per-install identity rotated on every install, overwrite, upgrade, and rollback; ignored by 1.2.0 validators. */
   installationId?: string;
+  contentSha256?: string;
+  approvedStart?: ApprovedStartSnapshot;
+  reapprovalRequired?: boolean;
   confirmations: Partial<Record<ConfirmationPermission, number>>;
   modelRateLimit: number;
   origin?: PluginOrigin;
@@ -59,9 +69,35 @@ export interface InstallPluginStateInput {
   installDir?: string;
   enabled?: boolean;
   grantedPermissions?: readonly string[];
+  contentSha256?: string;
+  approvedStart?: ApprovedStartSnapshot | null;
+  reapprovalRequired?: boolean;
   origin?: PluginOrigin;
   sourceKind?: PluginSourceKind;
   sourceId?: string;
+}
+
+export function computeToolsDigest(manifest: Pick<PluginManifestV1, "tools">): string {
+  const normalized = (manifest.tools ?? [])
+    .map((t) => ({
+      name: t.name,
+      modes: [...t.modes].sort(),
+      risk: [...t.risk].sort(),
+    }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+}
+
+export function computeApprovedStart(
+  manifest: PluginManifestV1,
+  contentSha256: string,
+): ApprovedStartSnapshot {
+  return {
+    contentSha256,
+    native: manifest.native === true,
+    permissions: [...(manifest.permissions ?? [])].sort(),
+    toolsDigest: computeToolsDigest(manifest),
+  };
 }
 
 export function toolGrantKey(toolName: string): string {
@@ -91,6 +127,15 @@ function isValidRevision(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
+function isValidApprovedStart(value: unknown): value is ApprovedStartSnapshot {
+  if (!isPlainRecord(value)) return false;
+  if (typeof value.contentSha256 !== "string" || value.contentSha256.trim().length === 0) return false;
+  if (typeof value.native !== "boolean") return false;
+  if (!Array.isArray(value.permissions) || value.permissions.some((item) => typeof item !== "string" || item.length === 0)) return false;
+  if (typeof value.toolsDigest !== "string" || value.toolsDigest.trim().length === 0) return false;
+  return true;
+}
+
 function isValidStoredPluginState(id: string, value: unknown): value is StoredPluginState {
   if (!isPlainRecord(value)) return false;
   if (typeof value.version !== "string" || value.version.trim().length === 0) return false;
@@ -102,6 +147,9 @@ function isValidStoredPluginState(id: string, value: unknown): value is StoredPl
   if (!Array.isArray(value.grantedPermissions) || value.grantedPermissions.some((item) => typeof item !== "string" || item.length === 0)) return false;
   if (!isValidRevision(value.revision)) return false;
   if (value.installationId !== undefined && (typeof value.installationId !== "string" || value.installationId.trim().length === 0)) return false;
+  if (value.contentSha256 !== undefined && (typeof value.contentSha256 !== "string" || value.contentSha256.trim().length === 0)) return false;
+  if (value.approvedStart !== undefined && !isValidApprovedStart(value.approvedStart)) return false;
+  if (value.reapprovalRequired !== undefined && typeof value.reapprovalRequired !== "boolean") return false;
   if (!isPlainRecord(value.confirmations)) return false;
   for (const [key, rev] of Object.entries(value.confirmations)) {
     if (!CONFIRMATION_PERMISSIONS.has(key) || !isValidRevision(rev)) return false;
@@ -297,6 +345,15 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
           : existing
             ? normalizeGrantedPermissions(manifest, existing.grantedPermissions)
             : (nextEnabled ? defaultGrantedPermissions(manifest) : []);
+        const nextContentSha256 = input.contentSha256 !== undefined
+          ? input.contentSha256
+          : (!upgraded ? existing?.contentSha256 : undefined);
+        const nextApprovedStart = input.approvedStart === null
+          ? undefined
+          : input.approvedStart !== undefined
+            ? structuredClone(input.approvedStart)
+            : (!upgraded && nextEnabled ? existing?.approvedStart : undefined);
+        const nextReapprovalRequired = input.reapprovalRequired === true;
         const next: StoredPluginState = {
           version: manifest.version,
           main: manifest.main,
@@ -310,6 +367,9 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
           grantedPermissions: granted,
           revision: nextRevision,
           installationId: randomUUID(),
+          ...(nextContentSha256 !== undefined ? { contentSha256: nextContentSha256 } : {}),
+          ...(nextApprovedStart !== undefined ? { approvedStart: structuredClone(nextApprovedStart) } : {}),
+          ...(nextReapprovalRequired ? { reapprovalRequired: true } : {}),
           confirmations: upgraded ? {} : structuredClone(existing?.confirmations ?? {}),
           modelRateLimit: existing?.modelRateLimit ?? DEFAULT_MODEL_RATE_LIMIT,
           ...(input.origin !== undefined
@@ -365,6 +425,9 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
           grantedPermissions,
           revision: nextRevision,
           installationId: randomUUID(),
+          ...(snapshot.contentSha256 !== undefined ? { contentSha256: snapshot.contentSha256 } : {}),
+          ...(snapshot.approvedStart !== undefined ? { approvedStart: structuredClone(snapshot.approvedStart) } : {}),
+          ...(snapshot.reapprovalRequired ? { reapprovalRequired: true } : {}),
           confirmations: restoredConfirmations,
           modelRateLimit: isValidRateLimit(snapshot.modelRateLimit)
             ? snapshot.modelRateLimit
@@ -377,7 +440,14 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
         return cloneState(restored);
       });
     },
-    enable(pluginId: string, opts?: { grantedPermissions?: readonly string[] }): StoredPluginState {
+    enable(
+      pluginId: string,
+      opts?: {
+        grantedPermissions?: readonly string[];
+        contentSha256?: string;
+        approvedStart?: ApprovedStartSnapshot;
+      },
+    ): StoredPluginState {
       return mutate(pluginId, (draft) => {
         const entry = requireEntry(draft, pluginId);
         let changedGrant = false;
@@ -390,6 +460,13 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
           changedGrant = defaults.length > 0;
           entry.grantedPermissions = defaults;
         }
+        if (opts?.contentSha256 !== undefined) {
+          entry.contentSha256 = opts.contentSha256;
+        }
+        if (opts?.approvedStart !== undefined) {
+          entry.approvedStart = structuredClone(opts.approvedStart);
+        }
+        delete entry.reapprovalRequired;
         entry.enabled = true;
         if (changedGrant) {
           entry.revision += 1;
@@ -404,6 +481,17 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
         entry.enabled = false;
         entry.revision += 1;
         entry.confirmations = {};
+        return cloneState(entry);
+      });
+    },
+    requireReapproval(pluginId: string): StoredPluginState {
+      return mutate(pluginId, (draft) => {
+        const entry = requireEntry(draft, pluginId);
+        entry.enabled = false;
+        entry.revision += 1;
+        entry.confirmations = {};
+        delete entry.approvedStart;
+        entry.reapprovalRequired = true;
         return cloneState(entry);
       });
     },

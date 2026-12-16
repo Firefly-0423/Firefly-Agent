@@ -52,11 +52,15 @@ export function createPluginsApi(ipcRenderer: PluginsIpcRenderer) {
             ipcRenderer.on(IPC.PLUGINS_V2_CONFIRM_SETTLED, forwardEvent);
             return () => ipcRenderer.removeListener(IPC.PLUGINS_V2_CONFIRM_SETTLED, forwardEvent);
         },
-        list: () => {
-            return ipcRenderer.invoke(IPC.PLUGINS_LIST);
+        list: (options?: { cached?: boolean }) => {
+            return options?.cached
+                ? ipcRenderer.invoke(IPC.PLUGINS_LIST, "cached")
+                : ipcRenderer.invoke(IPC.PLUGINS_LIST);
         },
-        setEnabled: (entityId: string, active: boolean) => {
-            return ipcRenderer.invoke(IPC.PLUGINS_SET_ENABLED, entityId, active);
+        setEnabled: (entityId: string, active: boolean, expectedSha256?: string) => {
+            return expectedSha256 === undefined
+                ? ipcRenderer.invoke(IPC.PLUGINS_SET_ENABLED, entityId, active)
+                : ipcRenderer.invoke(IPC.PLUGINS_SET_ENABLED, entityId, active, expectedSha256);
         },
         setPermission: (entityId: string, permission: string, granted: boolean) => {
             return ipcRenderer.invoke(IPC.PLUGINS_SET_PERMISSION, entityId, permission, granted);

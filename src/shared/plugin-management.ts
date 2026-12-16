@@ -29,6 +29,7 @@ export type PluginListEntry = {
     canOpen: boolean;
     channels?: PluginDeclaredChannel[];
     configuredEnabled: boolean;
+    contentSha256?: string;
     context?: PluginDeclaredContext[];
     defaultEnabled: boolean;
     description: string;
@@ -49,6 +50,7 @@ export type PluginListEntry = {
     path: string;
     pendingVersion?: string | null;
     permissions?: string[];
+    reapprovalRequired?: boolean;
     restartRequired?: boolean;
     revision?: number;
     sdk?: string;
@@ -126,7 +128,7 @@ export type MarketListResult = {
     sources?: MarketSourceStatus[];
 };
 export type MarketInstallResult = {
-    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back";
+    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back" | "reapproval-required";
     installation?: "committed";
     ok: true;
     overview?: PluginOverview;
@@ -136,7 +138,7 @@ export type MarketInstallResult = {
         version: string;
     };
 } | {
-    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back";
+    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back" | "reapproval-required";
     error: string;
     installation?: "committed" | "rejected";
     ok: false;
@@ -187,12 +189,13 @@ export interface PluginReplaceSummary {
   packageSha256: string;
 }
 export type PluginImportOutcome = {
-    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back";
+    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back" | "reapproval-required";
     canceled?: boolean;
     error?: string;
     installation?: "committed" | "rejected" | "needs-confirmation";
     /** Present with "needs-confirmation": pass it back to importZip / importFolder to confirm exactly this package. */
     confirmToken?: string;
+    reapprovalRequired?: boolean;
     replace?: PluginReplaceSummary;
     ok: boolean;
     overview?: PluginOverview;
@@ -220,7 +223,7 @@ export type PluginManagementApi = {
     }>;
     rescan(): Promise<PluginOverview>;
     resolveV2Confirm?(id: string, allowed: boolean): Promise<{ ok: boolean }>;
-    setEnabled(id: string, enabled: boolean): Promise<{
+    setEnabled(id: string, enabled: boolean, expectedSha256?: string): Promise<{
         error?: string;
         ok: boolean;
         overview?: PluginOverview;

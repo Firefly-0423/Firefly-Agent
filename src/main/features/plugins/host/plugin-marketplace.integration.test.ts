@@ -176,7 +176,7 @@ describe("real v2 marketplace / importer / lifecycle loop", () => {
       activation: "not-requested",
     });
 
-    expect(controller.listPlugins()[0]).toMatchObject({
+    expect((await controller.listPlugins())[0]).toMatchObject({
       id: "dev.firefly.text-stats",
       version: "2.0.0",
       origin: "market",
@@ -184,7 +184,9 @@ describe("real v2 marketplace / importer / lifecycle loop", () => {
       enabled: false,
     });
 
-    await controller.enablePlugin("dev.firefly.text-stats");
+    await controller.enablePlugin("dev.firefly.text-stats", {
+      expectedSha256: (await controller.listPlugins()).find((p) => p.id === "dev.firefly.text-stats")?.contentSha256,
+    });
     expect(controller.status("dev.firefly.text-stats")).toBe("enabled");
 
     const pluginDataDir = path.join(dataRoot, "plugin-data", "dev.firefly.text-stats");
@@ -197,11 +199,20 @@ describe("real v2 marketplace / importer / lifecycle loop", () => {
     expect(await marketV2.installFromMarket("dev.firefly.text-stats")).toMatchObject({
       ok: true,
       installation: "committed",
-      activation: "running",
+      activation: "reapproval-required",
       plugin: { version: "2.1.0" },
     });
 
-    expect(controller.listPlugins()[0]).toMatchObject({
+    expect((await controller.listPlugins())[0]).toMatchObject({
+      version: "2.1.0",
+      status: "disabled",
+      origin: "market",
+      reapprovalRequired: true,
+    });
+    await controller.enablePlugin("dev.firefly.text-stats", {
+      expectedSha256: (await controller.listPlugins()).find((p) => p.id === "dev.firefly.text-stats")?.contentSha256,
+    });
+    expect((await controller.listPlugins())[0]).toMatchObject({
       version: "2.1.0",
       status: "enabled",
       origin: "market",
@@ -211,7 +222,7 @@ describe("real v2 marketplace / importer / lifecycle loop", () => {
     expect(readFileSync(path.join(pluginDataDir, "keep.txt"), "utf8")).toBe("private preferences");
 
     await controller.uninstallPlugin("dev.firefly.text-stats", { deleteSecrets: false, deleteData: false });
-    expect(controller.listPlugins()).toEqual([]);
+    expect((await controller.listPlugins())).toEqual([]);
     expect(existsSync(path.join(dataRoot, "plugins", "dev.firefly.text-stats"))).toBe(false);
     expect(readFileSync(path.join(pluginDataDir, "keep.txt"), "utf8")).toBe("private preferences");
     expect(readdirSync(path.join(root, "cache"))).toEqual([]);
@@ -231,6 +242,6 @@ describe("real v2 marketplace / importer / lifecycle loop", () => {
       installation: "rejected",
       error: expect.stringContaining("身份不匹配"),
     });
-    expect(controller.listPlugins()[0].version).toBe("2.0.0");
+    expect((await controller.listPlugins())[0].version).toBe("2.0.0");
   });
 });

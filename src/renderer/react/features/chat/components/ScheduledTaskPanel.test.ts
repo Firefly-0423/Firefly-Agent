@@ -450,7 +450,10 @@ describe("ScheduledTaskPanel — review follow-ups", () => {
     installScheduler({ list: vi.fn(async () => ({ ok: true, value: [task] })) });
     let status = "disabled"; let changed: (() => void) | undefined;
     (window as unknown as Record<string, unknown>).plugins = {
-      list: vi.fn(async () => ({ plugins: [{ id: "demo.plugin", status }] })),
+      list: vi.fn(async (options: { cached?: boolean }) => {
+        expect(options).toEqual({ cached: true });
+        return { plugins: [{ id: "demo.plugin", status }] };
+      }),
       onChanged: vi.fn((callback: () => void) => { changed = callback; return () => { changed = undefined; }; }),
     };
     await renderPanel();

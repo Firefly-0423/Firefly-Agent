@@ -271,7 +271,11 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
           setInstalledFailure(t("pluginPanel.importFailed", { error: response.error ?? t("pluginPanel.unknownError") }));
         }
       } else if (response.ok) {
-        if (response.activation === "restart-required") feedback.notice({ tone: "info", message: t("pluginPanel.restartRequired") });
+        if (response.activation === "reapproval-required") {
+          feedback.notice({ tone: "info", message: t("pluginPanel.reapprovalRequiredImportNotice", { name: response.plugin?.name ?? "" }) });
+        } else if (response.activation === "restart-required") {
+          feedback.notice({ tone: "info", message: t("pluginPanel.restartRequired") });
+        }
       }
       if (response.overview) replaceInstalledCatalogue(normalizePluginOverview(response.overview));
       else if (response.ok) await reloadInstalled();
@@ -309,7 +313,8 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
       } else {
         if (isCurrent()) {
           const key = response.activation === "restart-required" ? "restartSuccess"
-            : !installed ? "installSuccess" : installed.configuredEnabled ? "replacementSuccessEnabled" : "replacementSuccessDisabled";
+            : response.activation === "reapproval-required" ? "reapprovalRequiredSuccess"
+              : !installed ? "installSuccess" : installed.configuredEnabled ? "replacementSuccessEnabled" : "replacementSuccessDisabled";
           setMarketMessage(t(`pluginPanel.market.${key}`, { action: label, name: response.plugin.name }));
         }
         if (alive.current) {
@@ -337,7 +342,13 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
   const executeSetEnabled = useCallback(async (plugin: PluginListEntry, target: boolean) => {
     if (!beginInstalled({ card: `${plugin.id}:toggle` })) return;
     try {
-      const response = await api!.setEnabled(plugin.id, target);
+      if (target && !plugin.contentSha256) {
+        setInstalledFailure("插件内容摘要缺失，请刷新插件列表后重试");
+        return;
+      }
+      const response = target
+        ? await api!.setEnabled(plugin.id, target, plugin.contentSha256)
+        : await api!.setEnabled(plugin.id, target);
       if (!response.ok) setInstalledFailure(t("pluginPanel.toggleFailed", { error: response.error ?? t("pluginPanel.unknownError") }));
       if (response.overview) replaceInstalledCatalogue(normalizePluginOverview(response.overview));
       else await reloadInstalled();
@@ -518,6 +529,7 @@ function InstalledCard({ plugin, state, t }: { plugin: PluginListEntry; state: C
       {plugin.error && <p title={plugin.error} className="plugin-card-ui__error">{plugin.error}</p>}
       {plugin.installedVersion && <p className="plugin-card-ui__meta">{t("pluginPanel.versions", { installed: plugin.installedVersion, active: plugin.activeVersion ?? "—", pending: plugin.pendingVersion ?? "—" })}</p>}
       <p title={plugin.sourceId} className="plugin-card-ui__meta">{t(`pluginPanel.sources.${plugin.source === "builtin" ? "builtin" : plugin.sourceKind ?? "legacy-unknown"}`)}</p>
+      {plugin.reapprovalRequired && <p role="status" className="plugin-card-ui__meta">{t("pluginPanel.reapprovalRequiredCard")}</p>}
       {plugin.restartRequired && <p role="status" className="plugin-card-ui__meta">{t(faulted ? "pluginPanel.restartAfterFailure" : "pluginPanel.restartRequired")}</p>}
     </CardMain>
     <div className="plugin-card-ui__actions">
@@ -598,7 +610,9 @@ function EnableConfirmDialog({ plugin, onConfirm, onCancel, t }: {
     <div className="plugin-panel__modal-backdrop">
       <div role="dialog" aria-modal="true" aria-label={t("pluginPanel.enableConfirm.title", { name: plugin.name, version: plugin.version })} className="plugin-panel__modal">
         <h3 className="plugin-panel__modal-title">{t("pluginPanel.enableConfirm.title", { name: plugin.name, version: plugin.version })}</h3>
+        {plugin.contentSha256 && <p className="plugin-panel__modal-meta">{t("pluginPanel.enableConfirm.digestPrefix", { digest: plugin.contentSha256.slice(0, 12) })}</p>}
         <p className="plugin-panel__modal-warning">{t("pluginPanel.enableConfirm.trustNotice")}</p>
+        {plugin.reapprovalRequired && <p className="plugin-panel__modal-warning is-high-risk">{t("pluginPanel.enableConfirm.reapprovalNotice")}</p>}
         {plugin.native && <p className="plugin-panel__modal-warning is-high-risk">{t("pluginPanel.enableConfirm.nativeWarning")}</p>}
         <div className="plugin-panel__modal-section">
           <h4 className="plugin-panel__modal-section-title">{t("pluginPanel.enableConfirm.tools")}</h4>

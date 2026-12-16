@@ -157,10 +157,12 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
     const manifest = makeManifest(pluginId, opts?.version ?? "1.0.0", opts?.extraPermissions ?? []);
     const installDir = path.join(harness.dataRoot, "plugins", pluginId, manifest.version);
     fs.mkdirSync(installDir, { recursive: true });
+    fs.writeFileSync(path.join(installDir, "firefly.plugin.json"), JSON.stringify(manifest), "utf8");
     fs.writeFileSync(path.join(installDir, "index.mjs"), "export default {};\n", "utf8");
     harness.controller.installPlugin(manifest, installDir);
     await harness.controller.enablePlugin(pluginId, {
       grantedPermissions: opts?.grantedPermissions ?? ["schedules", "secrets"],
+      expectedSha256: (await harness.controller.listPlugins()).find((p) => p.id === pluginId)?.contentSha256,
     });
 
     const client = harness.controller.scheduleService.forPlugin(pluginId, {
@@ -217,7 +219,10 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
         await harness.controller.disablePlugin(PLUGIN_A);
       },
       recover: async ({ harness }) => {
-        await harness.controller.enablePlugin(PLUGIN_A, { grantedPermissions: ["schedules", "secrets"] });
+        await harness.controller.enablePlugin(PLUGIN_A, {
+          grantedPermissions: ["schedules", "secrets"],
+          expectedSha256: (await harness.controller.listPlugins()).find((p) => p.id === PLUGIN_A)?.contentSha256,
+        });
       },
       expectRowPreservedInStore: true,
     },
@@ -231,7 +236,10 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
       recover: async ({ harness }) => {
         const manifest = makeManifest(PLUGIN_A, "1.0.0", ["notifications"]);
         harness.controller.installPlugin(manifest);
-        await harness.controller.enablePlugin(PLUGIN_A, { grantedPermissions: ["schedules", "secrets"] });
+        await harness.controller.enablePlugin(PLUGIN_A, {
+          grantedPermissions: ["schedules", "secrets"],
+          expectedSha256: (await harness.controller.listPlugins()).find((p) => p.id === PLUGIN_A)?.contentSha256,
+        });
       },
       expectRowPreservedInStore: true,
     },
@@ -282,7 +290,10 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
         harness.controller.stateStore.restoreSnapshot(v1Snapshot);
       },
       recover: async ({ harness }) => {
-        await harness.controller.enablePlugin(PLUGIN_A, { grantedPermissions: ["schedules", "secrets"] });
+        await harness.controller.enablePlugin(PLUGIN_A, {
+          grantedPermissions: ["schedules", "secrets"],
+          expectedSha256: (await harness.controller.listPlugins()).find((p) => p.id === PLUGIN_A)?.contentSha256,
+        });
       },
       expectRowPreservedInStore: true,
     },
@@ -440,7 +451,10 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
     });
 
     await harness.controller.disablePlugin(PLUGIN_A);
-    await harness.controller.enablePlugin(PLUGIN_A, { grantedPermissions: ["schedules", "secrets"] });
+    await harness.controller.enablePlugin(PLUGIN_A, {
+      grantedPermissions: ["schedules", "secrets"],
+      expectedSha256: (await harness.controller.listPlugins()).find((p) => p.id === PLUGIN_A)?.contentSha256,
+    });
     const afterReenable = harness.controller.stateStore.get(PLUGIN_A)!;
 
     await client.update(v2TaskId, { title: "Reconfirmed workspace task" });
@@ -607,7 +621,10 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
       expect(harness.schedulerStore.getWorkspaceAutoRows()[0].grant.state).toBe("active");
 
       // Re-enable plugin while writes are STILL failing -> admission MUST still refuse with zero model/tool calls.
-      await harness.controller.enablePlugin(PLUGIN_A, { grantedPermissions: ["schedules", "secrets"] });
+      await harness.controller.enablePlugin(PLUGIN_A, {
+      grantedPermissions: ["schedules", "secrets"],
+      expectedSha256: (await harness.controller.listPlugins()).find((p) => p.id === PLUGIN_A)?.contentSha256,
+    });
       const resWhileFailing = await harness.controller.scheduleService.runScheduledTask(
         row.task,
         new Date("2032-05-01T08:30:00.000Z"),
@@ -704,8 +721,15 @@ describe("workspace-auto grant fencing on plugin installation and permission cha
   it("keeps 1.2.0 production refusal closed for proposals requesting shell/fs-write/input-control", async () => {
     const harness = createHarness();
     const manifest = makeManifest(PLUGIN_A, "1.0.0");
-    harness.controller.installPlugin(manifest);
-    await harness.controller.enablePlugin(PLUGIN_A, { grantedPermissions: ["schedules", "secrets"] });
+    const installDir = path.join(harness.dataRoot, "plugins", PLUGIN_A, manifest.version);
+    fs.mkdirSync(installDir, { recursive: true });
+    fs.writeFileSync(path.join(installDir, "firefly.plugin.json"), JSON.stringify(manifest), "utf8");
+    fs.writeFileSync(path.join(installDir, "index.mjs"), "export default {};\n", "utf8");
+    harness.controller.installPlugin(manifest, installDir);
+    await harness.controller.enablePlugin(PLUGIN_A, {
+      grantedPermissions: ["schedules", "secrets"],
+      expectedSha256: (await harness.controller.listPlugins()).find((p) => p.id === PLUGIN_A)?.contentSha256,
+    });
     const client = harness.controller.scheduleService.forPlugin(PLUGIN_A, {
       hasPermission: () => harness.controller.stateStore.hasPermission(PLUGIN_A, "schedules"),
     });

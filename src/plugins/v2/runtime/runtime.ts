@@ -15,6 +15,7 @@ import {
   type PluginContextRuntime,
   type RuntimePluginContext,
 } from "./context";
+import { installRuntimeGuardrail, type RuntimeGuardrailHandle } from "./guardrail";
 
 export interface RuntimePluginModule {
   activate(ctx: RuntimePluginContext): void | Promise<void>;
@@ -103,6 +104,8 @@ export const defaultPluginLoader: PluginLoader = {
 export interface AttachPluginRuntimeOptions {
   loader?: PluginLoader;
   fallbackMain?: string;
+  /** Process-owned preinstallation. Only a native runtime may release it before exit. */
+  guardrail?: RuntimeGuardrailHandle;
 }
 
 export interface AttachedPluginRuntime {
@@ -124,6 +127,8 @@ export function attachPluginRuntime(
   let stopController: AbortController | undefined;
   let plugin: RuntimePluginModule | undefined;
   let ctxRuntime: PluginContextRuntime | undefined;
+  let nativeMode: boolean | undefined;
+  let localGuardrail: RuntimeGuardrailHandle | undefined;
   let activated = false;
 
   const reset = () => {
@@ -156,14 +161,28 @@ export function attachPluginRuntime(
     if (params.version !== undefined && typeof params.version !== "string") {
       throw new PluginError("ERR_INVALID_ARGUMENT", "activate version must be a string");
     }
+    if (params.native !== undefined && typeof params.native !== "boolean") {
+      throw new PluginError("ERR_INVALID_ARGUMENT", "activate native must be a boolean");
+    }
     if (
       params.permissions !== undefined
       && (!Array.isArray(params.permissions) || params.permissions.some((item) => typeof item !== "string"))
     ) {
       throw new PluginError("ERR_INVALID_ARGUMENT", "activate permissions must be an array of strings");
     }
+    const isNative = params.native === true;
     const version = typeof params.version === "string" && params.version.length > 0 ? params.version : "0.0.0";
     const permissions = Array.isArray(params.permissions) ? params.permissions : [];
+
+    // Guardrails belong to the runtime, not an activation. A failed or stopped activation
+    // must never change the process-wide policy while this child is still alive.
+    if (nativeMode === undefined) {
+      if (isNative) options.guardrail?.dispose();
+      else if (!options.guardrail) localGuardrail = installRuntimeGuardrail();
+      nativeMode = isNative;
+    } else if (nativeMode !== isNative) {
+      throw new PluginError("ERR_INVALID_ARGUMENT", "Changing the plugin native mode requires a new runtime");
+    }
 
     const controller = new AbortController();
     const proxyRuntime = createPluginContextProxy({
@@ -219,6 +238,8 @@ export function attachPluginRuntime(
       stopController?.abort("disposed");
       reset();
       rpc.dispose();
+      localGuardrail?.dispose();
+      localGuardrail = undefined;
     },
   };
 }

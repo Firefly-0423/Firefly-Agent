@@ -176,7 +176,9 @@ export type ManifestErrorCode =
   | "file_missing"
   | "main_extension"
   | "native_binary_undeclared"
-  | "symlink_not_allowed";
+  | "symlink_not_allowed"
+  | "guardrail_forbidden_import"
+  | "guardrail_forbidden_api";
 
 export interface ManifestError {
   code: ManifestErrorCode;

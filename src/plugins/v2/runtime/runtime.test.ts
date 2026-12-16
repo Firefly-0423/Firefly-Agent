@@ -72,6 +72,55 @@ afterEach(() => {
 });
 
 describe("plugin child-process runtime", () => {
+  it("keeps the process guardrail across a failed activation, reactivation and teardown", async () => {
+    const { hostTransport, pluginTransport } = createMemoryRpcPair();
+    const hostRpc = createRpcEndpoint(hostTransport);
+    const guardrail = { dispose: vi.fn() };
+    const activate = vi.fn().mockRejectedValueOnce(new Error("activation failed"));
+    const load = vi.fn(async () => ({ activate }));
+    const runtime = attachPluginRuntime(pluginTransport, { guardrail, loader: { load } });
+    const params = { id: "dev.firefly.guard", main: "/tmp/plugin.mjs", dataDir: "/tmp/d" };
+    try {
+      await expect(hostRpc.call(H.activate, params)).rejects.toThrow("activation failed");
+      expect(guardrail.dispose).not.toHaveBeenCalled();
+      await hostRpc.call(H.activate, { ...params, native: false });
+      await hostRpc.call(H.deactivate, "disabled");
+      expect(guardrail.dispose).not.toHaveBeenCalled();
+      await expect(hostRpc.call(H.activate, { ...params, native: true }))
+        .rejects.toMatchObject({ code: "ERR_INVALID_ARGUMENT" });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      runtime.dispose();
+      hostRpc.dispose();
+    }
+    expect(guardrail.dispose).not.toHaveBeenCalled();
+  });
+
+  it("releases the process guardrail once before native loading and pins the runtime mode", async () => {
+    const { hostTransport, pluginTransport } = createMemoryRpcPair();
+    const hostRpc = createRpcEndpoint(hostTransport);
+    const guardrail = { dispose: vi.fn() };
+    const load = vi.fn(async () => {
+      expect(guardrail.dispose).toHaveBeenCalledTimes(1);
+      return { activate() {} };
+    });
+    const runtime = attachPluginRuntime(pluginTransport, { guardrail, loader: { load } });
+    const params = { id: "dev.firefly.native", main: "/tmp/plugin.mjs", dataDir: "/tmp/d", native: true };
+    try {
+      await hostRpc.call(H.activate, params);
+      await hostRpc.call(H.deactivate, "disabled");
+      await hostRpc.call(H.activate, params);
+      await hostRpc.call(H.deactivate, "disabled");
+      await expect(hostRpc.call(H.activate, { ...params, native: false }))
+        .rejects.toMatchObject({ code: "ERR_INVALID_ARGUMENT" });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      runtime.dispose();
+      hostRpc.dispose();
+    }
+    expect(guardrail.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("runs full definePlugin + activate lifecycle over real createRpcEndpoint and proxies every ctx capability", async () => {
     const { hostTransport, pluginTransport } = createMemoryRpcPair();
     const hostRpc = createRpcEndpoint(hostTransport);

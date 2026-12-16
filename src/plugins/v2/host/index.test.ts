@@ -35,7 +35,7 @@ class Child extends EventEmitter {
     port.start();
   }
 }
-function setup(failChannel = false, forceKill = vi.fn(), configureRpc?: () => (() => void)) {
+function setup(failChannel = false, forceKill = vi.fn(), configureRpc?: () => (() => void), authorizeLaunch?: (id: string) => Promise<void>) {
   const children: Child[] = [];
   const options: any[] = [];
   let metrics: any[] = [];
@@ -64,7 +64,7 @@ function setup(failChannel = false, forceKill = vi.fn(), configureRpc?: () => ((
     getAppMetrics: () => metrics,
     environment: { SystemRoot: "C:\\Windows", SECRET: "secret", HTTP_PROXY: "proxy", FIREFLY_KEY: "key" },
     memoryPollMs: 100,
-    forceKill, configureRpc,
+    forceKill, configureRpc, authorizeLaunch,
   });
   return { manager, children, options, forceKill, setMetrics: (m: any[]) => { metrics = m; } };
 }
@@ -117,6 +117,31 @@ describe("plugin host", () => {
     expect(children[0].frames.filter(frame => frame.method === "channel.send")).toHaveLength(1);
     expect(manager.status("p")).toBe("disabled");
   });
+  it("stopping during launch authorization prevents a late fork", async () => {
+    let approve!: () => void;
+    const pending = new Promise<void>((resolve) => { approve = resolve; });
+    const { manager, children } = setup(false, vi.fn(), undefined, () => pending);
+    const starting = manager.start("p");
+    const stopped = manager.stop("p");
+    approve();
+    await stopped;
+    await expect(starting).rejects.toMatchObject({ code: "ERR_UNAVAILABLE" });
+    expect(children).toHaveLength(0);
+    expect(manager.status("p")).toBe("disabled");
+  });
+
+  it("does not fork on crash retry when launch approval fails", async () => {
+    vi.useFakeTimers();
+    const authorize = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("changed"));
+    const { manager, children } = setup(false, vi.fn(), undefined, authorize);
+    await manager.start("p");
+    children[0].emit("exit", 1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(authorize.mock.calls).toEqual([["p"], ["p"]]);
+    expect(children).toHaveLength(1);
+    expect(manager.status("p")).toBe("disabled-fault");
+  });
+
   it("disposes service registrations exactly once on stop and crash before restarting", async () => {
     vi.useFakeTimers();
     const cleanup = vi.fn(); const configure = vi.fn(() => cleanup);
@@ -423,5 +448,37 @@ describe("plugin host", () => {
       attachedRuntime?.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("forwards native: true in activate params when declared, and defaults to non-native otherwise", async () => {
+    const children: Child[] = [];
+    const manager = new PluginHostManager({
+      resolvePlugin: (id) => ({
+        entry: "/plugin/runtime-main.js",
+        main: "/plugin/dist/index.mjs",
+        version: "1.0.0",
+        permissions: [],
+        dataDir: "/data/plugin",
+        native: id === "dev.test.native",
+      }),
+      prepareDataDir: vi.fn(),
+      fork: () => {
+        const child = new Child();
+        children.push(child);
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      },
+      createChannel: () => {
+        const port1 = new Port(), port2 = new Port();
+        port1.peer = port2; port2.peer = port1;
+        return { port1, port2 };
+      },
+      getAppMetrics: () => [],
+    });
+
+    await manager.start("dev.test.native");
+    const nativeActivate = children[0].frames.find((f) => f.method === HOST_TO_PLUGIN_METHODS.activate);
+    expect(nativeActivate?.params).toMatchObject({ id: "dev.test.native", native: true });
+    await manager.stop("dev.test.native");
   });
 });

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { IPC } from "../../../../shared/ipc-channels";
 import { wrapPluginActivationError } from "../../../../shared/plugin-activation-error";
-import { registerPluginManagementIpc } from "./plugin-management-ipc";
+import { notifyPluginOverviewChanged, registerPluginManagementIpc } from "./plugin-management-ipc";
 import { PLUGIN_MANAGEMENT_FORBIDDEN } from "./plugin-management-ipc-guard";
 
 const state = vi.hoisted(() => ({ isDev: true }));
@@ -25,11 +25,28 @@ function eventFrom(host: WebContents): IpcMainInvokeEvent {
   } as unknown as IpcMainInvokeEvent;
 }
 
+describe("notifyPluginOverviewChanged", () => {
+  it("does not build an overview when there is no live receiving window", () => {
+    const closed = { ...fakeHost(), isDestroyed: () => true } as unknown as WebContents;
+    const listCachedPlugins = vi.fn(() => []);
+    const listPendingCleanups = vi.fn(() => []);
+    notifyPluginOverviewChanged({ listCachedPlugins, listPendingCleanups }, {
+      getManagementHost: () => null,
+      getPanelHost: () => closed,
+    });
+    expect(listCachedPlugins).not.toHaveBeenCalled();
+    expect(listPendingCleanups).not.toHaveBeenCalled();
+    expect(closed.send).not.toHaveBeenCalled();
+  });
+});
+
 describe("registerPluginManagementIpc", () => {
   let handlers: Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>;
   let chatHost: WebContents;
   let controller: {
+    listCachedPlugins: ReturnType<typeof vi.fn>;
     listPlugins: ReturnType<typeof vi.fn>;
+    refreshPluginSnapshot: ReturnType<typeof vi.fn>;
     enablePlugin: ReturnType<typeof vi.fn>;
     disablePlugin: ReturnType<typeof vi.fn>;
     grantPermission: ReturnType<typeof vi.fn>;
@@ -46,7 +63,9 @@ describe("registerPluginManagementIpc", () => {
     handlers = new Map();
     chatHost = fakeHost();
     controller = {
-      listPlugins: vi.fn(() => []),
+      listCachedPlugins: vi.fn(() => []),
+      listPlugins: vi.fn(async () => []),
+      refreshPluginSnapshot: vi.fn(async () => {}),
       enablePlugin: vi.fn(async () => ({} as never)),
       disablePlugin: vi.fn(async () => ({} as never)),
       grantPermission: vi.fn(() => ({} as never)),
@@ -87,7 +106,7 @@ describe("registerPluginManagementIpc", () => {
 
   it("returns the plugin's own message when enabling fails with an ordinary error", async () => {
     controller.enablePlugin.mockRejectedValueOnce(wrapPluginActivationError(new Error("activation fails on purpose")));
-    const result = await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true);
+    const result = await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true, "a".repeat(64));
     expect(result).toMatchObject({ ok: false, error: "插件自身报错：activation fails on purpose" });
   });
 
@@ -97,14 +116,14 @@ describe("registerPluginManagementIpc", () => {
     ["home-relative path", "cannot read ~\\Secret Dir\\token.json"],
   ])("does not leak path fragments from a failed enable (%s)", async (_name, message) => {
     controller.enablePlugin.mockRejectedValueOnce(wrapPluginActivationError(new Error(message)));
-    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true)) as { error: string };
+    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true, "a".repeat(64))) as { error: string };
     expect(result.error).toBe("插件自身报错：cannot read <路径>");
     expect(result.error).not.toMatch(/Jane|Doe|Secret|token|janedoe/);
   });
 
   it("does not echo a raw host error when enabling fails", async () => {
     controller.enablePlugin.mockRejectedValueOnce(new Error("ENOENT C:\\Users\\Jane Doe\\main.mjs"));
-    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true)) as { error: string };
+    const result = (await handlers.get(IPC.PLUGINS_SET_ENABLED)!(eventFrom(chatHost), "dev.firefly.a", true, "a".repeat(64))) as { error: string };
     expect(result.error).toBe("插件启动失败");
   });
 
@@ -186,6 +205,79 @@ describe("registerPluginManagementIpc", () => {
       const res = await handlers.get(IPC.PLUGINS_IMPORT_ZIP)!(trusted, first.confirmToken);
       expect(res).toMatchObject({ ok: false });
       expect(controller.importFromPath).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("P0-3C digest and re-approval IPC fields", () => {
+    it("passes expectedSha256 to controller.enablePlugin and rejects missing or malformed digest", async () => {
+      const trusted = eventFrom(chatHost);
+      const sha = "b".repeat(64);
+      await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", true, sha)).resolves.toMatchObject({ ok: true });
+      expect(controller.enablePlugin).toHaveBeenCalledWith("dev.test.p", { expectedSha256: sha });
+
+      for (const badSha of [undefined, "", "   ", "abc", "g".repeat(64), 123]) {
+        controller.enablePlugin.mockClear();
+        await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", true, badSha)).resolves.toMatchObject({
+          ok: false,
+          error: "启用插件必须提供有效的内容摘要，请刷新插件列表后重试",
+        });
+        expect(controller.enablePlugin).not.toHaveBeenCalled();
+      }
+
+      controller.disablePlugin.mockClear();
+      await expect(handlers.get(IPC.PLUGINS_SET_ENABLED)!(trusted, "dev.test.p", false)).resolves.toMatchObject({ ok: true });
+      expect(controller.disablePlugin).toHaveBeenCalledWith("dev.test.p");
+    });
+
+    it("publishes the refreshed display cache even if a cold notification reached the renderer first", async () => {
+      const hosts = { getManagementHost: () => chatHost, getPanelHost: () => chatHost };
+      const list = [
+
+        {
+          id: "dev.test.p",
+          name: "P",
+          version: "1.0.0",
+          sdk: "^1.2.0",
+          description: "",
+          author: "",
+          native: false,
+          manifest: { schemaVersion: 1, id: "dev.test.p", name: "P", version: "1.0.0", main: "index.mjs", permissions: [] },
+          enabled: false,
+          status: "disabled",
+          grantedPermissions: [],
+          revision: 2,
+          modelRateLimit: 10,
+          origin: "market",
+          sourceKind: "curated-market",
+          installDir: "C:\\plugins\\dev.test.p\\1.0.0",
+          contentSha256: "c".repeat(64),
+          reapprovalRequired: true,
+          hasSecrets: false,
+          hasDataDir: false,
+        },
+      ];
+      let finishRefresh!: () => void;
+      controller.listPlugins.mockImplementationOnce(() => new Promise((resolve) => {
+        finishRefresh = () => {
+          controller.listCachedPlugins.mockReturnValue(list);
+          resolve(list);
+        };
+      }));
+      const listing = handlers.get(IPC.PLUGINS_LIST)!(eventFrom(chatHost));
+      notifyPluginOverviewChanged(controller as never, hosts);
+      expect(controller.listPlugins).toHaveBeenCalledTimes(1);
+      const cached = await handlers.get(IPC.PLUGINS_LIST)!(eventFrom(chatHost), "cached");
+      expect(cached).toEqual({ plugins: [], issues: [] });
+      expect(controller.listPlugins).toHaveBeenCalledTimes(1);
+      expect(chatHost.send).toHaveBeenCalledExactlyOnceWith(IPC.PLUGINS_CHANGED, { plugins: [], issues: [] });
+      finishRefresh();
+      const res = await listing as { plugins: Array<Record<string, unknown>> };
+      expect(res.plugins[0]).toMatchObject({
+        contentSha256: "c".repeat(64),
+        reapprovalRequired: true,
+      });
+      expect(chatHost.send).toHaveBeenLastCalledWith(IPC.PLUGINS_CHANGED, res);
+      expect(controller.listPlugins).toHaveBeenCalledTimes(1);
     });
   });
 });

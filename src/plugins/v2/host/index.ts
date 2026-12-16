@@ -28,8 +28,11 @@ export interface PluginDefinition {
   permissions: readonly string[];
   dataDir: string;
   memoryLimitMb?: number;
+  /** Defaults to false: non-native plugins run with runtime module interception guardrails. */
+  native?: boolean;
 }
 export interface HostDependencies {
+  authorizeLaunch?(id: string): Promise<void>;
   resolvePlugin(id: string): PluginDefinition;
   fork(entry: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; serviceName: string; stdio: "ignore" }): HostChild;
   createChannel(): { port1: HostPort; port2: HostPort };
@@ -131,7 +134,11 @@ export class PluginHostManager {
     if (record.restartTimer) clearTimeout(record.restartTimer);
     record.restartTimer = undefined;
     const runtime = record.runtime;
-    if (!runtime) { this.setStatus(id, record, "disabled"); return Promise.resolve(); }
+    if (!runtime) {
+      this.setStatus(id, record, "disabled");
+      // Drain a pending authorization before a replacement can start.
+      return record.starting?.catch(() => {}) ?? Promise.resolve();
+    }
     this.setStatus(id, record, "stopping");
     runtime.rejectStartup(unavailable());
     if (runtime.startupTimer) clearTimeout(runtime.startupTimer);
@@ -190,6 +197,10 @@ export class PluginHostManager {
     let child: HostChild | undefined;
     let ports: { port1: HostPort; port2: HostPort } | undefined;
     try {
+      if (this.dependencies.authorizeLaunch) {
+        await this.dependencies.authorizeLaunch(id);
+        if (record.state !== "starting") throw unavailable();
+      }
       const definition = this.dependencies.resolvePlugin(id);
       const limit = definition.memoryLimitMb ?? 512;
       if (!Number.isFinite(limit) || limit <= 0) throw new PluginError("ERR_INVALID_ARGUMENT", "Invalid plugin memory limit");
@@ -224,6 +235,7 @@ export class PluginHostManager {
                 main: definition.main,
                 version: definition.version,
                 permissions: [...definition.permissions],
+                ...(definition.native === true ? { native: true } : {}),
               },
               { timeoutMs: Math.max(1, deadline - Date.now()) },
             ).then(() => resolveStartup(), rejectStartup);
@@ -310,6 +322,13 @@ export class PluginHostManager {
 /** Call in Electron's ready main process; kept lazy so unit tests need no Electron runtime.
  * https://www.electronjs.org/docs/latest/api/utility-process
  * https://www.electronjs.org/docs/latest/api/message-channel-main
+ *
+ * Note on Electron 43 `--permission`:
+ * Empirically verified on Electron 43.7.0 (Node v24.21.0) that `utilityProcess.fork` accepts
+ * `execArgv: ["--permission"]` without failing startup, but `process.permission` remains
+ * `undefined` and `fs.readFileSync` still succeeds. Therefore `--permission` is NOT enabled
+ * as a security boundary; non-native plugins rely on static + runtime guardrails as
+ * defense-in-depth only (NOT an OS security sandbox) until P0-2 OS sandbox verification.
  */
 export function createElectronPluginHost(dependencies: Omit<HostDependencies, "fork" | "createChannel" | "getAppMetrics">): PluginHostManager {
   const { utilityProcess, MessageChannelMain, app } = require("electron") as typeof import("electron");

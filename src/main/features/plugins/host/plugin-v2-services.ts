@@ -46,6 +46,7 @@ import {
   type StopReason,
 } from "../../../../plugins/v2/host";
 import { resolveManifestPath } from "../../../../plugins/v2/package/boundary";
+import { inspectAndHashPackage, type InspectAndHashResult } from "../../../../plugins/v2/package/content-hash";
 import { importPluginPackage, PLUGIN_HOST_VERSION, type ImporterFsOps } from "../../../../plugins/v2/package/importer";
 import {
   bindPluginScheduleRpc,
@@ -75,6 +76,10 @@ import {
   type PluginStateStore,
   type StoredPluginState,
 } from "../../../../plugins/v2/state";
+import {
+  computeApprovedStart,
+  computeToolsDigest,
+} from "../../../../plugins/v2/state/plugin-state-store";
 import {
   createPluginToolService,
   type PluginToolProgressEvent,
@@ -174,13 +179,15 @@ export type PluginV2ImportResult =
   | {
       ok: true;
       installation: "committed";
-      activation: "not-requested" | "running";
+      activation: "not-requested" | "running" | "reapproval-required";
+      reapprovalRequired?: boolean;
       plugin: { id: string; name: string; version: string };
     }
   | {
       ok: false;
       installation: "rejected";
       activation?: "rolled-back" | "failed";
+      reapprovalRequired?: boolean;
       error: string;
     }
   | {
@@ -216,6 +223,8 @@ export interface PluginV2Snapshot {
   sourceKind: PluginSourceKind;
   sourceId?: string;
   installDir: string;
+  contentSha256?: string;
+  reapprovalRequired?: boolean;
   hasSecrets: boolean;
   hasDataDir: boolean;
   error?: string;
@@ -291,6 +300,24 @@ export function mapPluginModelRunOutcome(status: string | undefined): "completed
   if (status === "success") return "completed";
   if (status === "cancelled") return "cancelled";
   return "failed";
+}
+
+function hasExpandedPermissions(current: PluginManifestV1, incoming: PluginManifestV1): boolean {
+  const prev = new Set(current.permissions ?? []);
+  return (incoming.permissions ?? []).some((perm) => !prev.has(perm));
+}
+
+function hasExpandedToolRisks(current: PluginManifestV1, incoming: PluginManifestV1): boolean {
+  const prevTools = new Map<string, Set<string>>();
+  for (const tool of current.tools ?? []) {
+    prevTools.set(tool.name, new Set(tool.risk));
+  }
+  for (const tool of incoming.tools ?? []) {
+    const prevRisk = prevTools.get(tool.name);
+    if (!prevRisk) return true;
+    if (tool.risk.some((risk) => !prevRisk.has(risk))) return true;
+  }
+  return false;
 }
 
 function summarizeReplacement(
@@ -1005,13 +1032,33 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       entry: runtimeEntry,
       main: mainPath,
       version: stored.version,
+      native: stored.manifest.native === true,
       permissions: [...stored.grantedPermissions],
       dataDir: path.join(deps.dataRoot, "plugin-data", id),
     };
   };
 
+  // Crash retries bypass the controller's startup and upgrade preflights.
+  async function authorizeLaunch(id: string): Promise<void> {
+    const stored = stateStore.get(id);
+    if (!stored?.enabled || stored.reapprovalRequired) {
+      throw new PluginError("ERR_UNAVAILABLE", "插件未启用或需要重新确认启用");
+    }
+    const check = await verifyApprovedStartOnDisk(stored);
+    if (stateStore.get(id)?.revision !== stored.revision) {
+      throw new PluginError("ERR_UNAVAILABLE", "校验期间插件状态已变化");
+    }
+    if (!check.ok) {
+      lastErrors.set(id, check.reason);
+      void fenceWorkspaceAutoRuns(id);
+      stateStore.requireReapproval(id);
+      throw new PluginError("ERR_INVALID_ARGUMENT", check.reason);
+    }
+  }
+
   const hostDeps: HostDependencies = {
     resolvePlugin: resolvePluginDefinition,
+    authorizeLaunch,
     fork: () => { throw new Error("Unused when createElectronPluginHost is used"); },
     createChannel: () => { throw new Error("Unused when createElectronPluginHost is used"); },
     getAppMetrics: () => [],
@@ -1022,6 +1069,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     ? deps.createHostManager(hostDeps)
     : createElectronPluginHost({
         resolvePlugin: resolvePluginDefinition,
+        authorizeLaunch,
         configureRpc,
       });
   hostManagerRef = hostManager;
@@ -1084,27 +1132,93 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     }
   };
 
+  // Display-only disk facts, never consulted by the authorization or launch paths.
+  const overviewDisk = new Map<string, {
+    installationId: string | undefined;
+    installDir: string;
+    registeredSha256: string | undefined;
+    verified?: { manifest: PluginManifestV1; contentSha256: string };
+    mismatchReason?: string;
+    hasSecrets: boolean;
+    hasDataDir: boolean;
+  }>();
+  const overviewRefreshes = new Map<string, Promise<void>>();
+  const overviewInstallDir = (stored: StoredPluginState): string =>
+    path.resolve(stored.installDir ?? path.join(pluginsRoot, stored.manifest.id, stored.version));
+
+  async function readOverviewVerification(installDir: string): Promise<InspectAndHashResult> {
+    try {
+      return await inspectAndHashPackage(installDir, { hostVersion });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { ok: false, errors: [{ code: "file_missing", path: "", message: `读取插件包失败: ${reason}` }] };
+    }
+  }
+
+  function refreshPluginSnapshot(id: string): Promise<void> {
+    const pending = overviewRefreshes.get(id);
+    if (pending) return pending;
+    // The same lock used for package swap/rollback/uninstall prevents scanning a half-swapped package.
+    const refresh = withPluginLock(id, async () => {
+      const stored = stateStore.get(id);
+      if (!stored) {
+        overviewDisk.delete(id);
+        return;
+      }
+      const installDir = overviewInstallDir(stored);
+      const exists = (filename: string) => fs.promises.access(filename).then(() => true, () => false);
+      const [verification, hasSecrets, hasDataDir] = await Promise.all([
+        readOverviewVerification(installDir),
+        Promise.resolve().then(() => exists(resolvePluginSecretsFile(id, deps.dataRoot))).catch(() => false),
+        exists(path.join(deps.dataRoot, "plugin-data", id)),
+      ]);
+      const current = stateStore.get(id);
+      if (!current || current.installationId !== stored.installationId || overviewInstallDir(current) !== installDir) return;
+      const match = verification.ok ? checkRegisteredPackageMatch(current, verification) : undefined;
+      const mismatchReason = !verification.ok
+        ? `插件包校验失败（${formatManifestErrors(verification.errors)}），请重新导入插件`
+        : match && !match.ok ? match.reason : undefined;
+      overviewDisk.set(id, {
+        installationId: current.installationId,
+        installDir,
+        registeredSha256: current.contentSha256,
+        ...(verification.ok && match?.ok ? { verified: {
+          manifest: verification.manifest,
+          contentSha256: verification.contentSha256,
+        } } : {}),
+        ...(mismatchReason ? { mismatchReason } : {}),
+        hasSecrets,
+        hasDataDir,
+      });
+    }).finally(() => { overviewRefreshes.delete(id); });
+    overviewRefreshes.set(id, refresh);
+    return refresh;
+  }
+
   const toSnapshot = (stored: StoredPluginState): PluginV2Snapshot => {
     const id = stored.manifest.id;
-    const installDir = path.resolve(stored.installDir ?? path.join(pluginsRoot, id, stored.version));
-    let hasSecrets = false;
-    try {
-      hasSecrets = fs.existsSync(resolvePluginSecretsFile(id, deps.dataRoot));
-    } catch {
-      hasSecrets = false;
-    }
-    const dataDir = path.join(deps.dataRoot, "plugin-data", id);
-    const hasDataDir = fs.existsSync(dataDir);
+    const installDir = overviewInstallDir(stored);
+    const candidate = overviewDisk.get(id);
+    const cached = candidate
+      && candidate.installationId === stored.installationId
+      && candidate.installDir === installDir
+      && candidate.registeredSha256 === stored.contentSha256
+      ? candidate
+      : undefined;
+    const activeManifest = cached?.verified?.manifest ?? stored.manifest;
+    const diskSha256 = cached?.verified?.contentSha256;
+    const mismatchReason = cached?.mismatchReason;
+    const effectiveError = lastErrors.get(id) ?? mismatchReason;
     return {
       id,
-      name: stored.manifest.name,
-      version: stored.version,
-      sdk: stored.manifest.sdk,
-      description: stored.manifest.description ?? "",
-      author: stored.manifest.author?.name ?? "",
-      ...(stored.manifest.license ? { license: stored.manifest.license } : {}),
-      native: stored.manifest.native === true,
-      manifest: structuredClone(stored.manifest),
+      name: activeManifest.name,
+      version: activeManifest.version,
+      sdk: activeManifest.sdk,
+      description: activeManifest.description ?? "",
+      author: activeManifest.author?.name ?? "",
+      ...(activeManifest.license ? { license: activeManifest.license } : {}),
+      native: activeManifest.native === true,
+      manifest: structuredClone(activeManifest),
       enabled: stored.enabled,
       status: resolveStatus(id),
       grantedPermissions: [...stored.grantedPermissions],
@@ -1114,9 +1228,11 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       sourceKind: stored.sourceKind ?? "local-package",
       ...(stored.sourceId ? { sourceId: stored.sourceId } : {}),
       installDir,
-      hasSecrets,
-      hasDataDir,
-      ...(lastErrors.get(id) ? { error: lastErrors.get(id) } : {}),
+      ...(diskSha256 ? { contentSha256: diskSha256 } : {}),
+      ...(stored.reapprovalRequired || Boolean(mismatchReason) ? { reapprovalRequired: true } : {}),
+      hasSecrets: cached?.hasSecrets ?? false,
+      hasDataDir: cached?.hasDataDir ?? false,
+      ...(effectiveError ? { error: effectiveError } : {}),
     };
   };
 
@@ -1188,13 +1304,148 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     }
   };
 
-  async function enablePluginUnlocked(id: string, opts?: { grantedPermissions?: readonly string[] }): Promise<StoredPluginState> {
+  const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+  const canonicalJson = (value: unknown): string => {
+    if (value === null || typeof value !== "object") {
+      return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+  };
+
+  const checkRegisteredPackageMatch = (
+    stored: StoredPluginState,
+    verified: { manifest: PluginManifestV1; contentSha256: string },
+  ): { ok: true } | { ok: false; reason: string } => {
+    const hasStoredDigest = typeof stored.contentSha256 === "string" && stored.contentSha256.trim().length > 0;
+    const digestMismatch = hasStoredDigest
+      && verified.contentSha256.toLowerCase() !== stored.contentSha256!.trim().toLowerCase();
+    const mismatch = verified.manifest.id !== stored.manifest.id
+      || verified.manifest.version !== stored.version
+      || verified.manifest.main !== stored.main
+      || (verified.manifest.native === true) !== (stored.manifest.native === true)
+      || digestMismatch
+      || canonicalJson(verified.manifest) !== canonicalJson(stored.manifest);
+    if (mismatch) {
+      return {
+        ok: false,
+        reason: "插件磁盘内容或清单与已登记记录不一致，可能已被修改，请重新导入后重新确认启用",
+      };
+    }
+    return { ok: true };
+  };
+
+  const verifyApprovedStartOnDisk = async (
+    entry: StoredPluginState,
+  ): Promise<{ ok: true; contentSha256: string } | { ok: false; reason: string }> => {
+    const approved = entry.approvedStart;
+    if (!approved) {
+      return { ok: false, reason: "插件缺少启动授权记录，已停用，请重新确认启用" };
+    }
+    const installDir = path.resolve(entry.installDir ?? path.join(pluginsRoot, entry.manifest.id, entry.version));
+    const verified = await inspectAndHashPackage(installDir, { hostVersion });
+    if (!verified.ok) {
+      return {
+        ok: false,
+        reason: `插件包校验失败（${formatManifestErrors(verified.errors)}），已停用，请重新确认启用`,
+      };
+    }
+    const registeredMatch = checkRegisteredPackageMatch(entry, verified);
+    if (!registeredMatch.ok) {
+      return registeredMatch;
+    }
+    const diskPermissions = [...(verified.manifest.permissions ?? [])].sort();
+    const approvedPermissions = [...approved.permissions].sort();
+    const mismatch = verified.manifest.id !== entry.manifest.id
+      || verified.contentSha256 !== approved.contentSha256
+      || (verified.manifest.native === true) !== approved.native
+      || JSON.stringify(diskPermissions) !== JSON.stringify(approvedPermissions)
+      || computeToolsDigest(verified.manifest) !== approved.toolsDigest;
+    if (mismatch) {
+      return {
+        ok: false,
+        reason: "插件磁盘内容或权限声明与已授权记录不一致，已停用，请重新确认启用",
+      };
+    }
+    return { ok: true, contentSha256: verified.contentSha256 };
+  };
+
+  async function enablePluginUnlocked(
+    id: string,
+    opts?: { grantedPermissions?: readonly string[]; expectedSha256?: string },
+  ): Promise<StoredPluginState> {
+    const existing = stateStore.get(id);
+    if (!existing) {
+      throw new PluginError("ERR_UNAVAILABLE", `Plugin "${id}" is not installed`);
+    }
     faultedIds.delete(id);
     lastErrors.delete(id);
+
+    const installDir = path.resolve(existing.installDir ?? path.join(pluginsRoot, id, existing.version));
+    const expectedSha256 = typeof opts?.expectedSha256 === "string"
+      ? opts.expectedSha256.trim().toLowerCase()
+      : "";
+    if (!SHA256_HEX_RE.test(expectedSha256)) {
+      const msg = "启用插件必须提供有效的内容摘要，请刷新插件列表后重试";
+      lastErrors.set(id, msg);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", msg);
+    }
+
+    const verified = await inspectAndHashPackage(installDir, { hostVersion });
+    if (!verified.ok) {
+      const msg = `插件包校验失败（${formatManifestErrors(verified.errors)}），拒绝启用`;
+      lastErrors.set(id, msg);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", msg);
+    }
+    const registeredMatch = checkRegisteredPackageMatch(existing, verified);
+    if (!registeredMatch.ok) {
+      await fenceWorkspaceAutoRuns(id);
+      try {
+        stateStore.requireReapproval(id);
+      } catch {
+        /* Best-effort persist disabled state when registered package check rejects. */
+      }
+      lastErrors.set(id, registeredMatch.reason);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", registeredMatch.reason);
+    }
+    if (expectedSha256 !== verified.contentSha256.toLowerCase()) {
+      const msg = "插件内容摘要与确认时不一致，可能已被修改，请刷新后重新确认启用";
+      lastErrors.set(id, msg);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", msg);
+    }
+
     if (opts?.grantedPermissions !== undefined) {
       await fenceWorkspaceAutoRuns(id);
     }
-    const updated = stateStore.enable(id, opts);
+    const approvedStart = computeApprovedStart(verified.manifest, verified.contentSha256);
+    const updated = stateStore.enable(id, {
+      ...(opts?.grantedPermissions !== undefined ? { grantedPermissions: opts.grantedPermissions } : {}),
+      contentSha256: verified.contentSha256,
+      approvedStart,
+    });
+    const preStart = await verifyApprovedStartOnDisk(updated);
+    if (!preStart.ok) {
+      await fenceWorkspaceAutoRuns(id);
+      try {
+        stateStore.requireReapproval(id);
+      } catch {
+        /* Best-effort persist disabled state when pre-start gate rejects. */
+      }
+      lastErrors.set(id, preStart.reason);
+      deps.onOverviewChanged?.();
+      throw new PluginError("ERR_INVALID_ARGUMENT", preStart.reason);
+    }
     startedPluginIds.add(id);
     try {
       await hostManager.start(id);
@@ -1243,6 +1494,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       }
       faultedIds.delete(id);
       stateStore.uninstall(id);
+      overviewDisk.delete(id);
       lastErrors.delete(id);
     }
 
@@ -1375,9 +1627,15 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       const result = await contextService.collectContext(input);
       return result.promptText;
     },
-    listPlugins(): PluginV2Snapshot[] {
+    async listPlugins(): Promise<PluginV2Snapshot[]> {
+      // Bound the number of package scans started by a single list/rescan.
+      for (const stored of stateStore.list()) await refreshPluginSnapshot(stored.manifest.id);
       return stateStore.list().map(toSnapshot);
     },
+    listCachedPlugins(): PluginV2Snapshot[] {
+      return stateStore.list().map(toSnapshot);
+    },
+    refreshPluginSnapshot,
     listPendingCleanups(): PendingPluginCleanup[] {
       return stateStore.listPendingCleanups();
     },
@@ -1475,6 +1733,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
               installDir,
               enabled: false,
               grantedPermissions: [],
+              contentSha256: imported.contentSha256,
               origin,
               sourceKind,
               ...(sourceId ? { sourceId } : {}),
@@ -1517,6 +1776,9 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
               manifest,
               installDir,
               enabled: false,
+              contentSha256: imported.contentSha256,
+              approvedStart: null,
+              ...(existing.approvedStart || existing.reapprovalRequired ? { reapprovalRequired: true } : {}),
               origin,
               sourceKind,
               ...(sourceId ? { sourceId } : {}),
@@ -1549,24 +1811,43 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
           };
         }
 
-        // Upgrade while active: fence grants -> stop old -> activate new -> on failure transactionally roll back files + state before restarting old.
+        const digestChanged = !existing.contentSha256
+          || existing.contentSha256 !== imported.contentSha256
+          || !existing.approvedStart
+          || existing.approvedStart.contentSha256 !== imported.contentSha256;
+        const nativeEscalated = existing.manifest.native !== true && manifest.native === true;
+        const permissionsExpanded = hasExpandedPermissions(existing.manifest, manifest);
+        const toolRisksExpanded = hasExpandedToolRisks(existing.manifest, manifest);
+        const requiresReapproval = digestChanged || nativeEscalated || permissionsExpanded || toolRisksExpanded;
+
+        // Both replacement modes must restore the running package if swap or persistence fails.
         suppressingFaultSync.add(manifest.id);
         try {
           await fenceWorkspaceAutoRuns(manifest.id);
           await stopPlugin(manifest.id, "upgrade");
           // Swap only after the old instance has stopped, so it never observes the new files.
           await imported.swap?.();
-          stateStore.install({
+          const installedState = stateStore.install({
             manifest,
             installDir,
-            enabled: true,
+            enabled: !requiresReapproval,
+            contentSha256: imported.contentSha256,
+            approvedStart: requiresReapproval ? null : existing.approvedStart,
+            ...(requiresReapproval ? { reapprovalRequired: true } : {}),
             origin,
             sourceKind,
             ...(sourceId ? { sourceId } : {}),
           });
-          startedPluginIds.add(manifest.id);
-          await hostManager.start(manifest.id);
+          if (!requiresReapproval) {
+            const preStart = await verifyApprovedStartOnDisk(installedState);
+            if (!preStart.ok) {
+              throw new PluginError("ERR_INVALID_ARGUMENT", preStart.reason);
+            }
+            startedPluginIds.add(manifest.id);
+            await hostManager.start(manifest.id);
+          }
         } catch (upgradeError) {
+          const failure = requiresReapproval ? "插件换包失败" : "新版本启动失败";
           const reason = describeActivationFailure(upgradeError);
           await stopPlugin(manifest.id, "upgrade").catch(() => {});
 
@@ -1603,7 +1884,29 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             && diskState.revision === restoredState.revision,
           );
 
-          if (!fileRollbackError && !stateRollbackError && filesVerified && stateVerified) {
+          if (!fileRollbackError && !stateRollbackError && filesVerified && stateVerified && restoredState) {
+            const preStart = await verifyApprovedStartOnDisk(restoredState);
+            if (!preStart.ok) {
+              await fenceWorkspaceAutoRuns(manifest.id);
+              try {
+                stateStore.requireReapproval(manifest.id);
+              } catch {
+                /* Best-effort persist disabled + reapprovalRequired when rollback verification fails. */
+              }
+              faultedIds.delete(manifest.id);
+              suppressingFaultSync.delete(manifest.id);
+              const message = `${failure}（${reason}），且旧版本启动前校验失败（${preStart.reason}）`;
+              lastErrors.set(manifest.id, message);
+              deps.onRunningStateChange?.(manifest.id, false);
+              deps.onOverviewChanged?.();
+              return {
+                ok: false,
+                installation: "rejected",
+                activation: "failed",
+                reapprovalRequired: true,
+                error: message,
+              };
+            }
             let restartError: string | undefined;
             try {
               startedPluginIds.add(manifest.id);
@@ -1614,7 +1917,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             if (!restartError) {
               faultedIds.delete(manifest.id);
               suppressingFaultSync.delete(manifest.id);
-              const message = `新版本启动失败，已回滚至 v${existing.version}：${reason}`;
+              const message = `${failure}，已回滚至 v${existing.version}：${reason}`;
               // The old version is running again: the error belongs to this action only (returned below), not to the card.
               lastErrors.delete(manifest.id);
               deps.onOverviewChanged?.();
@@ -1634,7 +1937,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             }
             faultedIds.add(manifest.id);
             suppressingFaultSync.delete(manifest.id);
-            const message = `新版本启动失败（${reason}），且旧版本恢复失败（${restartError}）`;
+            const message = `${failure}（${reason}），且旧版本恢复失败（${restartError}）`;
             lastErrors.set(manifest.id, message);
             deps.onRunningStateChange?.(manifest.id, false);
             deps.onOverviewChanged?.();
@@ -1659,7 +1962,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
             fileRollbackError ? `文件回滚失败（${fileRollbackError}）` : (!filesVerified ? "旧版本文件校验未通过" : ""),
             stateRollbackError ? `状态回滚失败（${stateRollbackError}）` : (!stateVerified ? "插件状态文件校验未通过" : ""),
           ].filter(Boolean).join("；");
-          const message = `新版本启动失败（${reason}），且回滚未完成（${rollbackProblems}），已停用（异常）`;
+          const message = `${failure}（${reason}），且回滚未完成（${rollbackProblems}），已停用（异常）`;
           lastErrors.set(manifest.id, message);
           deps.onRunningStateChange?.(manifest.id, false);
           deps.onOverviewChanged?.();
@@ -1673,7 +1976,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         faultedIds.delete(manifest.id);
         suppressingFaultSync.delete(manifest.id);
 
-        // The new instance is running on the swapped files; removing the backup is cleanup, so a failure must not report the upgrade as failed.
+        // Backup cleanup cannot undo a committed replacement.
         await imported.commit().catch((err: unknown) => {
           logger.warn(LogTag.Plugins, `Failed to remove the upgrade backup for ${manifest.id}`, err);
         });
@@ -1685,14 +1988,16 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
         return {
           ok: true,
           installation: "committed",
-          activation: "running",
+          ...(requiresReapproval
+            ? { activation: "reapproval-required" as const, reapprovalRequired: true as const }
+            : { activation: "running" as const }),
           plugin: { id: manifest.id, name: manifest.name, version: manifest.version },
         };
       } finally {
         releaseLock();
       }
     },
-    enablePlugin(id: string, opts?: { grantedPermissions?: readonly string[] }): Promise<StoredPluginState> {
+    enablePlugin(id: string, opts?: { grantedPermissions?: readonly string[]; expectedSha256?: string }): Promise<StoredPluginState> {
       return withPluginLock(id, () => enablePluginUnlocked(id, opts));
     },
     disablePlugin(id: string): Promise<StoredPluginState> {
@@ -1749,13 +2054,27 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       const enabled = stateStore.list().filter((entry) => entry.enabled);
       await Promise.allSettled(
         enabled.map(async (entry) => {
-          startedPluginIds.add(entry.manifest.id);
+          const id = entry.manifest.id;
+          const check = await verifyApprovedStartOnDisk(entry);
+          if (!check.ok) {
+            await fenceWorkspaceAutoRuns(id);
+            try {
+              stateStore.requireReapproval(id);
+            } catch {
+              /* Best-effort persist disabled state when startup gate rejects. */
+            }
+            lastErrors.set(id, check.reason);
+            logger.warn(LogTag.Plugins, `Refusing to start v2 plugin ${id}: ${check.reason}`);
+            deps.onOverviewChanged?.();
+            return;
+          }
+          startedPluginIds.add(id);
           try {
-            await hostManager.start(entry.manifest.id);
+            await hostManager.start(id);
           } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            lastErrors.set(entry.manifest.id, msg);
-            logger.warn(LogTag.Plugins, `Failed to start enabled v2 plugin ${entry.manifest.id}`, error);
+            lastErrors.set(id, msg);
+            logger.warn(LogTag.Plugins, `Failed to start enabled v2 plugin ${id}`, error);
           }
         }),
       );

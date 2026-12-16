@@ -242,7 +242,16 @@ export async function startPluginV2Bootstrap(deps: PluginV2BootstrapDeps): Promi
     // this file compiles to dist/main/main/app, so the app-owned offline catalog is two levels up.
     bundledDir: path.join(__dirname, "..", "..", "plugin-marketplace"),
     cacheDir: path.join(storage.dataRoot, "plugin-market-cache"),
-    installPackage: (packagePath, opts) => controller.importFromPath(packagePath, opts),
+    installPackage: async (packagePath, opts) => {
+      const result = await controller.importFromPath(packagePath, opts);
+      if (!result.ok && opts?.expectedIdentity) {
+        // The market UI only reloads the list after success. A failed swap can restore
+        // the old package under a new installation ID, retiring its display cache.
+        await controller.refreshPluginSnapshot(opts.expectedIdentity.id);
+        notifyPluginOverviewChanged(controller, hosts);
+      }
+      return result;
+    },
   });
   registerPluginMarketplaceIpc({
     ipc: deps.ipc,

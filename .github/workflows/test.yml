@@ -23,6 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Fetch v1.2.2 sources for the plugin marketplace compatibility test
+        run: git fetch --depth=1 --no-tags origin refs/tags/v1.2.2:refs/tags/v1.2.2
+
       - name: Set up Node.js 24 LTS
         uses: actions/setup-node@v7
         with:
