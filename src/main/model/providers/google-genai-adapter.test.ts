@@ -56,6 +56,23 @@ describe("Google GenAI protocol", () => {
     expect(JSON.stringify(other)).not.toContain("opaque-fixture");
   });
 
+  it("replays signed Gemini parts after request copying reorders nested argument keys", () => {
+    const adapter = getAdapterForConfig(config);
+    const part = { functionCall: { name: "weather", args: { z: { y: 1, b: 2 }, a: [1, 2] } }, thoughtSignature: "signed" };
+    const reply = adapter.parseResponse(frame([part], { finishReason: "STOP" }), config);
+    const call = reply.toolCalls[0];
+    const messages = adapter.appendToolResults([...request.messages, reply.assistantMessage], [{ toolCall: call, output: "ok" }]);
+    const next = prepareModelCall(adapter, { ...request, messages }, config, identity);
+    expect(JSON.parse(next.serializedBody).contents[1]).toEqual({ role: "model", parts: [part] });
+
+    for (const args of ['{"a":[2,1],"z":{"b":2,"y":1}}', '{"a":[1,2],"z":{"b":3,"y":1}}', '{']) {
+      const changed = messages.map(message => message.role === "assistant"
+        ? { ...message, toolCalls: [{ ...call, arguments: args }] } : message);
+      expect(() => prepareModelCall(adapter, { ...request, messages: changed }, config, identity))
+        .toThrow(expect.objectContaining({ code: "E_MODEL_REQUEST_FAILED" }));
+    }
+  });
+
   it("does not return executable tools or replay data after a late provider safety block", async () => {
     const adapter = getAdapterForConfig(config);
     vi.spyOn(globalThis, "fetch").mockResolvedValue(sse(

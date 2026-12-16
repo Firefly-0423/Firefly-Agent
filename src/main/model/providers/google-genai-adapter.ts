@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { resolveGoogleGenAiEndpoint } from "../../../shared/api-endpoint";
 import { authHeaderFor } from "./auth";
@@ -9,6 +10,15 @@ import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, HttpReq
 type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined;
+function matchesToolArguments(native: unknown, serialized: string): boolean {
+  try {
+    const args = record(JSON.parse(serialized));
+    return args !== undefined && isDeepStrictEqual(native ?? {}, args);
+  } catch {
+    return false;
+  }
+}
+
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const text = (value: unknown): string => typeof value === "string" ? value : "";
 const REPLAY_TYPE = "google_genai_part";
@@ -61,7 +71,7 @@ function messagesFor(messages: ChatMessage[], cfg: VendorConfig): { system: Reco
         if (calls.length !== (message.toolCalls?.length ?? 0)) throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Gemini 续轮工具记录不一致");
         for (const [index, call] of (message.toolCalls ?? []).entries()) {
           const native = calls[index];
-          if (native.name !== call.name || JSON.stringify(native.args ?? {}) !== call.arguments || (native.id && native.id !== call.id)) {
+          if (native.name !== call.name || !matchesToolArguments(native.args, call.arguments) || (native.id && native.id !== call.id)) {
             throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Gemini 续轮工具记录不一致");
           }
           outstanding.set(call.id, { name: call.name, ...(typeof native.id === "string" ? { nativeId: native.id } : {}) });
