@@ -139,7 +139,7 @@ export class GoogleStreamState {
     } : undefined;
     const common = { ...(this.usage ? { usage: this.usage } : {}), ...(safety ? { safety } : {}) };
     if (this.blocked) return { ...common, text: "", raw: { safety }, toolCalls: [],
-      refusal: this.blocked, finishReason: this.reason || this.blocked, assistantMessage: { role: "assistant", content: "" } };
+      refusal: this.blocked, finishReason: "content_filter", assistantMessage: { role: "assistant", content: "" } };
     if (!this.reason || this.reason === "FINISH_REASON_UNSPECIFIED") failure();
     const visible = this.parts.filter(part => part.thought !== true).map(part => text(part.text)).join("");
     const thought = this.parts.filter(part => part.thought === true).map(part => text(part.text)).join("");
@@ -157,7 +157,8 @@ export class GoogleStreamState {
       calls.push({ id, name, arguments: JSON.stringify(args) });
     }
     return { ...common, text: visible, thinking: thought || undefined, raw: { safety, finishReason: this.reason }, toolCalls: calls,
-      finishReason: this.reason, assistantMessage: { role: "assistant", content: visible,
+      finishReason: calls.length ? "tool_calls" : this.reason === "STOP" ? "stop" : this.reason === "MAX_TOKENS" ? "length" : "unknown",
+      assistantMessage: { role: "assistant", content: visible,
         ...(thought ? { thinking: thought } : {}), ...(calls.length ? { toolCalls: calls } : {}),
         ...(cfg && this.parts.length ? { rawAssistant: this.parts.map(part => ({ type: REPLAY_TYPE, owner: replayOwner(cfg), part })) } : {}) } };
   }

@@ -14,11 +14,11 @@ type Catalog = () => Pick<ModelSettings, "modelProfiles"> & Partial<Pick<ModelSe
 export type Classification = "review" | "routine" | "unavailable";
 
 function completedReply(transport: Transport, reply: ChatResponse): boolean {
-  const raw = reply.raw as { status?: unknown; done?: unknown; done_reason?: unknown; stop_reason?: unknown; choices?: Array<{finish_reason?: unknown}> } | null;
+  const raw = reply.raw as { status?: unknown; done?: unknown; done_reason?: unknown; stop_reason?: unknown; finishReason?: unknown; choices?: Array<{finish_reason?: unknown}> } | null;
   switch (transport) {
     case "responses": return raw?.status === "completed" && reply.finishReason === "stop";
     case "anthropic": return raw?.stop_reason === "end_turn" && reply.finishReason === "stop";
-    case "google-genai": return reply.finishReason === "STOP";
+    case "google-genai": return raw?.finishReason === "STOP" && reply.finishReason === "stop";
     case "ollama-native": return raw?.done === true && raw.done_reason === "stop" && reply.finishReason === "stop";
     case "openai": return raw?.choices?.[0]?.finish_reason === "stop" && reply.finishReason === "stop";
   }

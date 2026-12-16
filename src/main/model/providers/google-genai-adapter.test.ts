@@ -99,3 +99,7 @@ describe("Google GenAI protocol", () => {
     expect(() => adapter.buildStreamRequest({ ...request, model: bad.model }, bad)).toThrow();
   });
 });
+
+it.each([["STOP", "stop"], ["MAX_TOKENS", "length"], ["SAFETY", "content_filter"]])("normalizes Gemini %s", (finishReason, expected) => {
+  expect(getAdapterForConfig(config).parseResponse(frame([{ text: "answer" }], { finishReason })).finishReason).toBe(expected);
+});
