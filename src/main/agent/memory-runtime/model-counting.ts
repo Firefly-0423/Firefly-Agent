@@ -22,12 +22,15 @@ function estimateBody(body: PreparedRequest["body"]): number {
     if (value && typeof value === "object") {
       if (kind === "content" && ((value.type === "input_image" && typeof value.image_url === "string")
         || (value.type === "image_url" && value.image_url && typeof value.image_url === "object")
-        || (value.type === "image" && value.source && typeof value.source === "object"))) {
+        || (value.type === "image" && value.source && typeof value.source === "object")
+        || (value.inlineData && typeof value.inlineData === "object" && !Array.isArray(value.inlineData)
+          && typeof value.inlineData.data === "string" && typeof value.inlineData.mimeType === "string"))) {
         images++;
         return { type: "estimated-image" };
       }
       return Object.fromEntries(Object.entries(value).map(([key, item]) => {
-        const childKind = kind === "body" && (key === "messages" || key === "input") ? "message"
+        const childKind = kind === "body" && (key === "messages" || key === "input" || key === "contents" || key === "systemInstruction") ? "message"
+          : key === "parts" && kind === "message" ? "content"
           : key === "content" && (kind === "message" || kind === "content" && value.type === "tool_result") || kind === "message" && value.type === "function_call_output" && key === "output" ? "content" : "ordinary";
         return [key, visit(item, childKind)];
       }));
@@ -56,7 +59,7 @@ export function resolveMemoryCounter(config: VendorConfig, profileRevision: numb
       const current = () => { if (signal?.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); options.validateCurrent?.(); };
       current();
       const request = freezeRequest(input as PreparedRequest);
-      if (["providerId", "model", "transport", "framingVersion"].some(key => request[key as keyof PreparedRequest] !== capability[key as keyof typeof capability]) || request.body.model !== capability.model) contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
+      if (["providerId", "model", "transport", "framingVersion"].some(key => request[key as keyof PreparedRequest] !== capability[key as keyof typeof capability]) || (transport === "google-genai" ? "model" in request.body || !Array.isArray(request.body.contents) : request.body.model !== capability.model)) contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
       if (request.inputTypes.some(type => !capability.inputTypes.includes(type))) contextFail("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
       let result: number;
       try { result = exact ? await options.exactCount!(request, { signal }) : estimateBody(request.body); }

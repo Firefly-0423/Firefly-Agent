@@ -1,4 +1,5 @@
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
+import { resolveGoogleGenAiEndpoint } from "../../../shared/api-endpoint";
 import {requestProviderIdentity} from "./request-provider-identity";
 import { createHash } from "node:crypto";
 import { Agent, type Dispatcher } from "undici";
@@ -107,6 +108,24 @@ function check(call: PrivateCall, config: VendorConfig, signal?: AbortSignal): v
 function inputTypes(body: Record<string, unknown>, transport: Transport): string[] {
   const found = new Set<string>(["text"]);
   if (Array.isArray(body.tools) && body.tools.length) found.add("function-tools");
+  if (transport === "google-genai") {
+    // Cached prefix size and provenance aren't present in the counted request.
+    // The adapter supports it for explicit non-budgeted callers only.
+    if (body.cachedContent !== undefined || !Array.isArray(body.contents)) unsupported();
+    const inspectParts = (content: unknown): void => {
+      const parts = (content as { parts?: unknown } | null)?.parts;
+      if (!Array.isArray(parts)) return unsupported();
+      for (const part of parts) {
+        if (!part || typeof part !== "object" || Array.isArray(part)) unsupported();
+        if (part.inlineData) found.add("image");
+        else if (part.functionCall || part.functionResponse) found.add("function-tools");
+        else if (typeof part.text !== "string") unsupported();
+      }
+    };
+    if (body.systemInstruction) inspectParts(body.systemInstruction);
+    for (const content of body.contents as unknown[]) inspectParts(content);
+    return ["text", "function-tools", "image"].filter(type => found.has(type));
+  }
   const blocks = (value: unknown): void => {
     if (value === undefined || value === null || typeof value === "string") return;
     if (!Array.isArray(value)) unsupported();
@@ -116,6 +135,9 @@ function inputTypes(body: Record<string, unknown>, transport: Transport): string
       switch (block.type) {
         case "text": case "input_text": case "output_text": case "refusal":
         case "thinking": case "redacted_thinking": case "reasoning": case "reasoning_details": break;
+        case "compaction":
+          if (transport !== "anthropic" || (block.content !== null && typeof block.content !== "string")) unsupported();
+          break;
         case "image": case "image_url": case "input_image": found.add("image"); break;
         case "tool_use": found.add("function-tools"); break;
         case "tool_result": found.add("function-tools"); blocks(block.content); break;
@@ -130,6 +152,7 @@ function inputTypes(body: Record<string, unknown>, transport: Transport): string
       if (item.type === "function_call") found.add("function-tools");
       else if (item.type === "function_call_output") { found.add("function-tools"); blocks(item.output); }
       else if (item.type === "reasoning") continue;
+      else if (item.type === "compaction" && typeof item.encrypted_content === "string" && item.encrypted_content) continue;
       else if (item.type === "message" || item.type === undefined && typeof item.role === "string") blocks(item.content);
       else unsupported();
     }
@@ -174,10 +197,17 @@ export function prepareModelCall(
   // Snapshot validation must not reorder the actual serializer bytes.
   copy(body);
   const wire = body as Record<string, JsonValue>;
-  if (wire.model !== detached.model || wire.stream !== (detached.stream !== false)) unsupported();
+  if (adapter.transport === "google-genai") {
+    if (endpoint.href !== resolveGoogleGenAiEndpoint(detachedConfig.baseUrl, detached.model, detached.stream !== false).url
+      || "model" in wire || "stream" in wire) unsupported();
+  } else if (wire.model !== detached.model || wire.stream !== (detached.stream !== false)) unsupported();
   if (JSON.stringify(wire) !== http.body) unsupported();
   const outputBounds = ["max_tokens", "max_output_tokens", "max_completion_tokens"]
     .flatMap(key => wire[key] === undefined ? [] : [wire[key]]);
+  if (adapter.transport === "google-genai") {
+    const googleBound = (wire.generationConfig as { maxOutputTokens?: JsonValue } | undefined)?.maxOutputTokens;
+    if (googleBound !== undefined) outputBounds.push(googleBound);
+  }
   if (outputBounds.some(value => !Number.isSafeInteger(value) || (value as number) < 0)) unsupported();
   const prepared: PreparedModelCall = freeze({
     request: { ...detachedIdentity, body: wire, inputTypes: inputTypes(wire, adapter.transport),
@@ -264,6 +294,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       // actual endpoint auth policy (including x-api-key on OpenAI-compatible APIs).
       outgoing.headers.delete("authorization");
       outgoing.headers.delete("x-api-key");
+      outgoing.headers.delete("x-goog-api-key");
       for (const [name, value] of Object.entries(call.headers)) outgoing.headers.set(name, value);
       if (started || outgoing.method !== "POST" || outgoing.url !== input.prepared.endpoint
         || await outgoing.clone().text() !== input.prepared.serializedBody) changed();
@@ -348,10 +379,13 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
     }
   };
   try {
-    const response = input.prepared.request.body.stream === true
+    const streaming = call.adapter.transport === "google-genai"
+      ? new URL(input.prepared.endpoint).searchParams.get("alt") === "sse"
+      : input.prepared.request.body.stream === true;
+    const response = streaming
       ? await streamPreparedChatWithSdk({
         adapter: call.adapter, config: call.config, model: input.prepared.request.model,
-        prepared: { endpoint: input.prepared.endpoint, body: input.prepared.request.body },
+        prepared: { endpoint: input.prepared.endpoint, body: input.prepared.request.body, headers: call.headers },
         fetch: guardedFetch, timeoutMs: input.timeoutMs, signal: input.signal, onDelta: input.onDelta, onDiagnostic: input.onDiagnostic,
         persistDiagnostics: call.persistDiagnostics,
       })
@@ -386,16 +420,20 @@ async function nonStreaming(input: PreparedModelCallInput, call: PrivateCall, fe
   }, input.timeoutMs) : undefined;
   try {
     const response = await fetch(input.prepared.endpoint, {
-      method: "POST", headers: call.headers, body: input.prepared.serializedBody, signal: controller.signal,
+      method: "POST", headers: call.headers, body: input.prepared.serializedBody, signal: controller.signal, redirect: "error",
     });
     if (!response.ok) {
-      const body = await response.text();
-      const cause = Object.assign(new Error(`HTTP ${response.status}: ${body.slice(0, 200)}`), { status: response.status });
+      // The established direct-image fallback recognizes specific provider replies privately.
+      // Keep their diagnostic cause internal; do not expose novel native-provider errors.
+      const protectedPath = call.adapter.transport === "google-genai" || Boolean(call.config.anthropicNative);
+      const body = protectedPath ? "" : (await response.text()).slice(0, 200);
+      if (protectedPath) await response.body?.cancel().catch(() => undefined);
+      const cause = Object.assign(new Error(`HTTP ${response.status}${body ? ": " + body : ""}`), { status: response.status });
       throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", `模型请求失败：HTTP ${response.status}`, { cause });
     }
     const raw = await response.json();
     if (controller.signal.aborted) throw cancelled(controller.signal);
-    return call.parseResponse.call(call.adapter, raw);
+    return call.parseResponse.call(call.adapter, raw, call.config);
   } catch (error) {
     if (timedOut) throw new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", "模型响应超时，请稍后重试。", { cause: error });
     if (input.signal?.aborted) throw cancelled(input.signal);

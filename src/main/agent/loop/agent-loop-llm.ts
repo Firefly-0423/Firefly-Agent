@@ -2,6 +2,7 @@ import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
 import { getAdapterForConfig, streamChatWithSdk, resolveTransport } from "../../model/providers";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
 import type { VendorConfig, ToolSpec, ChatResponse, ChatRequest, ChatMessage } from "../../model/providers/types";
+import { hasResponsesCompaction } from "../../model/providers/responses-adapter";
 import type { AgentLoopConfig } from "./types";
 import type { MainMemoryRun } from "./run-ports";
 import { AGENT_COMPACTION_PROMPT } from "./compaction";
@@ -17,6 +18,8 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   onReasoningDelta?: (delta: string) => void, onTextDelta?: (delta: string) => void,
   memoryRun?: MainMemoryRun): Promise<ChatResponse> {
   const adapter = getAdapterForConfig(vendorConfig);
+  const hasNativeWindow = hasResponsesCompaction(messages);
+  if (hasNativeWindow && adapter.transport !== "responses") throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
   const composed = composePromptLayers(promptLayers, messages);
   const observation = liveDesktopObservation(composed.messages);
   const maximum = resolveRequestMaxTokens(vendorConfig);
@@ -39,7 +42,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   };
   try {
     const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : streamChatWithSdk;
-    return account(await dispatch({ ...(observation ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
+    return account(await dispatch({ ...(observation || hasNativeWindow ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
       onDelta: (patch) => {
         if (patch.type !== "usage" && (!("delta" in patch) || patch.delta.length > 0)) {
           streamed = true;
@@ -60,10 +63,12 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   if (memoryRun) return account(await memoryRun.call({ adapter, request: retry, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
   observation?.assertCurrent();
   const serialized = adapter.buildRequest(retry, vendorConfig);
-  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body,
+  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, redirect: "error",
     signal: config.modelRequestTimeoutMs > 0
       ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(config.modelRequestTimeoutMs)]) : signal });
-  if (response.ok) return account(adapter.parseResponse(await response.json()));
+  if (response.ok) return account(adapter.parseResponse(await response.json(), vendorConfig));
+  if (hasNativeWindow || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`模型请求失败：HTTP ${response.status}`);
+  if (hasNativeWindow) throw new Error("RESPONSES_COMPACTED_REQUEST_HTTP_" + response.status);
   const detail = await response.text().catch(() => "");
   console.error("[image-send] LLM 请求被拒:", `\n  model id: ${vendorConfig.model}`, `\n  baseUrl: ${serialized.url}`,
     `\n  error: HTTP ${response.status} ${detail.slice(0, 500) || "(无响应体)"}`);
@@ -79,18 +84,22 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
 export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt: string, history: ChatMessage[],
   tools: ToolSpec[], signal?: AbortSignal): Promise<string> {
   const adapter = getAdapterForConfig(vendorConfig);
+  const hasNativeWindow = hasResponsesCompaction(history);
+  if (hasNativeWindow && adapter.transport !== "responses") throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
   const request: ChatRequest = { model: vendorConfig.model,
     messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: AGENT_COMPACTION_PROMPT }],
     tools: normalizeToolSpecsForCache(tools), stream: false,
     ...(resolveRequestMaxTokens(vendorConfig) !== undefined ? { maxTokens: resolveRequestMaxTokens(vendorConfig) } : {}) };
   const serialized = adapter.buildRequest(request, vendorConfig);
-  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, signal });
+  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, signal, redirect: "error" });
   if (!response.ok) {
+    if (hasNativeWindow || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`摘要请求失败：HTTP ${response.status}`);
     const detail = await response.text().catch(() => "");
     console.error("[image-send] 摘要请求被拒:", `\n  model id: ${vendorConfig.model}`, `\n  baseUrl: ${serialized.url}`,
       `\n  error: HTTP ${response.status} ${detail.slice(0, 500) || "(无响应体)"}`);
     throw new Error(`摘要请求失败：HTTP ${response.status}`);
   }
-  const parsed = adapter.parseResponse(await response.json());
+  const parsed = adapter.parseResponse(await response.json(), vendorConfig);
+  if (parsed.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
   return parsed.text;
 }

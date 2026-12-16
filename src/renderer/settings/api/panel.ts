@@ -1,9 +1,10 @@
-import { initProfileDraftController } from "./profile-draft";
+import { initProfileDraftController, readSecondaryProfileDraft } from "./profile-draft";
 import { initFetchModelsController } from "./fetch-models-controller";
 import { initEndpointView } from "./endpoint-view";
 import type {} from "../../global";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { parseContextWindowTokens } from "../../../shared/context-window";
+import { readAnthropicNativeDraft } from "./anthropic-native-draft";
 import { type ApiTransport } from "../../../shared/api-endpoint";
 import { apiState, type SavedProfileLite } from "./state";
 import { bindReasoningLevels, readReasoningLevels, writeReasoningLevels } from "./reasoning-levels";
@@ -77,6 +78,7 @@ export function initApiPanel() {
       const response = await window.settings!.testConnection!({
         provider, baseUrl, model, apiKey, ...(profileId ? { profileId } : {}),
         explicitTransport: transportSelect.value as ProviderProfile["explicitTransport"],
+        anthropicNative: readAnthropicNativeDraft(),
         reasoning: apiState.editingReasoning,
       });
       if (!response.ok) {
@@ -137,6 +139,7 @@ export function initApiPanel() {
       const isEditing = Boolean(apiState.editingProfileId);
       const profile = {
         id: apiState.editingProfileId,
+        ...readSecondaryProfileDraft(),
         provider: apiState.activeProvider,
         displayName: displayNameInput.value.trim() || findPreset(apiState.activeProvider).shortName,
         baseUrl: baseUrlInput.value.trim(),
@@ -144,6 +147,7 @@ export function initApiPanel() {
         apiKey: apiKeyClearInput?.checked ? "" : getApiKeyForRequest(),
         ...(apiKeyClearInput?.checked ? { clearApiKey: true } : {}),
         explicitTransport: transportSelect.value as ApiTransport,
+        anthropicNative: readAnthropicNativeDraft(),
         reasoning: apiState.editingReasoning,
         // 没声明（自动）= undefined：保存时清掉旧声明，回到按型号名判断。
         reasoningLevels: readReasoningLevels(),

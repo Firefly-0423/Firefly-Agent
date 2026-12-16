@@ -35,7 +35,7 @@ describe("provider card display order", () => {
 
   it("lists vendors by first letter A to Z", () => {
     expect(visible(sortPresetsForDisplay(MODEL_PRESETS))).toEqual(
-      ["ChatGPT", "Claude", "DeepSeek", "Gemini", "GLM", "Kimi", "MiMo", "MiniMax", "OpenRouter", "Qwen"],
+      ["ChatGPT", "Claude", "DeepSeek", "Gemini", "Gemini · GenAI", "GLM", "Kimi", "MiMo", "MiniMax", "OpenRouter", "Qwen"],
     );
   });
 
@@ -66,6 +66,7 @@ describe("1.2.1 preset model order", () => {
       ["ChatGPT", ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-astra", "gpt-5.6", "gpt-5.6-terra", "gpt-5.6-luna"]],
       ["Claude", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-8", "claude-sonnet-4-6", "claude-fable-5"]],
       ["Gemini", ["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash"]],
+      ["Gemini · GenAI", []],
       ["MiMo", ["mimo-v2.5-pro"]], ["OpenRouter", []], ["自定义", []], ["本地模型", []],
     ]);
   });

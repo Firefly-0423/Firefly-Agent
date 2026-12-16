@@ -89,13 +89,17 @@ export type OnRunFinishedDeps = {
 };
 
 export type ModelSettingsLite = {
+  anthropicNative?: import("../../model/providers/types").AnthropicNativeOptions;
+  profileId?: string;
+  summarizerProfileId?: string;
+  classifierProfileId?: string;
   contextWindowTokens?: number;
   multimodal?: boolean;
   stickerSimilarityThreshold?: number;
   stickerEnabled?: boolean;
   reasoningLevels?: import("../../../shared/reasoning").ReasoningLevelsConfig;
   reasoning?: import("../../../shared/reasoning").ReasoningPreference;
-  explicitTransport?: "openai" | "anthropic" | "responses";
+  explicitTransport?: import("../../../shared/api-endpoint").ApiTransport;
   apiKey: string;
   model: string;
   baseUrl: string;
@@ -430,7 +434,9 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   return {
     options: {
       settings: { provider: model.provider, baseUrl: model.baseUrl, model: model.model, apiKey: model.apiKey, explicitTransport: model.explicitTransport,
-        reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, contextWindowTokens },
+        reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, contextWindowTokens,
+        anthropicNative: model.anthropicNative, profileId: model.profileId,
+        summarizerProfileId: model.summarizerProfileId, classifierProfileId: model.classifierProfileId },
       maxParallelToolCalls: typeof general.maxParallelToolCalls === "number" ? Math.max(1, Math.min(8, Math.trunc(general.maxParallelToolCalls))) : 4,
       ...(typeof general.maxToolRounds === "number" && general.maxToolRounds >= 0 ? { maxToolRounds: Math.trunc(general.maxToolRounds) } : {}),
       ...(typeof general.runTimeoutMinutes === "number" && general.runTimeoutMinutes >= 0 ? { runTimeoutMs: Math.trunc(general.runTimeoutMinutes) * 60_000 } : {}),

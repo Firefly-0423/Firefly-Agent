@@ -1,6 +1,6 @@
 // 从用户接入的厂商 API 拉取模型清单，供设置页的"模型名"联想使用。
 // 型号由厂商决定，不再只靠预设里写死的几个名字；拉不到时设置页仍回退到预设建议。
-import type { ApiTransport } from "../../../shared/api-endpoint";
+import { googleGenAiBaseUrl, normalizeGoogleGenAiModel, type ApiTransport } from "../../../shared/api-endpoint";
 import { getCustomEndpointMode, getCustomEndpointPresentation, isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
 import { authHeaderFor } from "../providers/auth";
 import { getCapabilityOrOpenAI } from "../providers/capabilities";
@@ -37,6 +37,7 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 /** 各协议的"模型列表"地址：去掉用户可能填成完整调用地址的后缀，再补 /models。 */
 export function resolveModelsUrl(baseUrl: string, transport: ApiTransport): string {
+  if (transport === "google-genai") return googleGenAiBaseUrl(baseUrl) + "/models";
   const trimmed = baseUrl.trim().replace(/\/+$/, "").replace(/\/(chat\/completions|responses|messages)$/, "");
   if (transport === "anthropic") return `${trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`}/models?limit=${ANTHROPIC_PAGE_LIMIT}`;
   return `${trimmed}/models`;
@@ -124,6 +125,24 @@ export function parseModelList(body: unknown): VendorModel[] {
   return models;
 }
 
+function parseGoogleGenAiModels(body: unknown): VendorModel[] {
+  const rows = asRecord(body)?.models;
+  if (!Array.isArray(rows)) return [];
+  const names = new Set<string>();
+  const output: VendorModel[] = [];
+  for (const row of rows.slice(0, MAX_MODELS)) {
+    const item = asRecord(row);
+    if (!item || !Array.isArray(item.supportedGenerationMethods) || !item.supportedGenerationMethods.includes("generateContent")) continue;
+    let id: string;
+    try { id = normalizeGoogleGenAiModel(textOf(item.name)); } catch { continue; }
+    if (names.has(id)) continue;
+    names.add(id);
+    const name = textOf(item.displayName);
+    output.push({ id, ...(name ? { name } : {}) });
+  }
+  return output;
+}
+
 /** 读回包，字节数以实际读到的为准（不信服务器声明的长度）；超限返回 undefined。 */
 async function readBoundedText(response: Response): Promise<string | undefined> {
   const declared = Number(response.headers.get("content-length") ?? Number.NaN);
@@ -164,7 +183,7 @@ export async function fetchVendorModels(
   const transport: ApiTransport = input.explicitTransport ?? capability.transport;
   const headers: Record<string, string> = {
     Accept: "application/json",
-    ...authHeaderFor(capability, apiKey, transport === "anthropic" ? "anthropic" : "openai"),
+    ...authHeaderFor(capability, apiKey, transport),
     ...(transport === "anthropic" ? { "anthropic-version": ANTHROPIC_VERSION } : {}),
   };
 
@@ -172,7 +191,7 @@ export async function fetchVendorModels(
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   try {
     const modelsUrl = resolveModelsUrl(baseUrl, transport);
-    let response = await (options.fetchImpl ?? fetch)(modelsUrl, { method: "GET", headers, signal: controller.signal });
+    let response = await (options.fetchImpl ?? fetch)(modelsUrl, { method: "GET", headers, signal: controller.signal, ...(transport === "google-genai" ? { redirect: "error" as const } : {}) });
     if (!response.ok && response.status === 404 && isLoopbackBaseUrl(baseUrl)) {
       const tagsUrl = `${new URL(baseUrl).origin}/api/tags`;
       if (modelsUrl !== tagsUrl) {
@@ -189,7 +208,7 @@ export async function fetchVendorModels(
       if ((error as { name?: string })?.name === "AbortError") throw error;
       return { ok: false, error: "BAD_RESPONSE" };
     }
-    const models = parseModelList(body);
+    const models = transport === "google-genai" ? parseGoogleGenAiModels(body) : parseModelList(body);
     if (models.length === 0) return { ok: false, error: "BAD_RESPONSE" };
     if (isLoopbackBaseUrl(baseUrl)) {
       const probeLimit = Math.min(models.length, 20);

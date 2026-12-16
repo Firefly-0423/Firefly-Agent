@@ -1,3 +1,4 @@
+import { GOOGLE_GENAI_DEFAULT_BASE } from "../../../shared/api-endpoint";
 import type { ModelPreset } from "../shared/types";
 import { CUSTOM_ENDPOINT_PROVIDERS } from "../custom-endpoint-state";
 
@@ -48,6 +49,8 @@ export const MODEL_PRESETS: ModelPreset[] = [
     ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-8", "claude-sonnet-4-6", "claude-fable-5"], "claude", "https://console.anthropic.com/"),
   vendor("Gemini（Google）", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/", "openai",
     ["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash"], "gemini", "https://aistudio.google.com/"),
+  vendor("Gemini（Google 原生）", "Gemini · GenAI", GOOGLE_GENAI_DEFAULT_BASE, "google-genai",
+    [], "gemini", "https://aistudio.google.com/"),
   vendor("MiMo（小米）", "MiMo", "https://api.xiaomimimo.com/v1", "openai",
     ["mimo-v2.5-pro"], "xiaomimimo", "https://mimo.mi.com/", { anthropicBaseUrl: "https://api.xiaomimimo.com/anthropic" }),
   vendor("OpenRouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai",

@@ -1,13 +1,18 @@
+import type { ApiTransport, AnthropicNativeOptions } from "../../../shared/api-endpoint";
 import type { PromptLayerMetadata } from "../prompt/prompt-layers";
 import type { ReasoningPreference, ReasoningLevelsConfig } from "../../../shared/reasoning";
 
 export type TestStrategy = "text+tool" | "text";
 export type CacheStrategy = "none" | "auto" | "cache_control" | "prompt_cache_key";
 export type ThinkingField = null | "reasoning_details" | "thinking" | "reasoning_content";
-export type AuthStyle = "x-api-key" | "bearer";
-export type Transport = "responses" | "anthropic" | "openai";
+export type AuthStyle = "x-api-key" | "bearer" | "x-goog-api-key";
+export type Transport = ApiTransport;
+export type { AnthropicNativeOptions } from "../../../shared/api-endpoint";
 
 export type VendorConfig = {
+  anthropicNative?: AnthropicNativeOptions;
+  /** Main-side ID only: binds opaque continuation data without including any credential. */
+  profileId?: string;
   reasoningLevels?: ReasoningLevelsConfig;
   reasoning?: ReasoningPreference;
   explicitTransport?: Transport;
@@ -45,6 +50,8 @@ export type StructuredOutputRequest =
   | { schema?: object; name?: string; mode: "json_object" }
   | { schema?: object; name?: string; sendJsonObjectHint: boolean; mode: "prompt_json" };
 export type ChatRequest = {
+  /** Existing Google cache resource; incompatible with per-request tools/system instructions. */
+  googleCachedContent?: string;
   promptLayers?: PromptLayerMetadata;
   extraBody?: Record<string, unknown>;
   maxTokens?: number;
@@ -70,6 +77,7 @@ export type StreamChunk = {
   deltaText?: string;
 };
 export type ChatResponse = {
+  safety?: { blockReason?: string; ratings: Array<{ category: string; probability?: string; blocked?: boolean }> };
   usage?: { cacheCreation?: number; cachedInput?: number; output: number; input: number };
   structuredValue?: unknown;
   raw: unknown;
@@ -108,7 +116,7 @@ export type ChatVendorAdapter = {
   buildStreamRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest;
   applyCacheHints?(req: ChatRequest, cfg: VendorConfig): ChatRequest;
   appendToolResults(messages: ChatMessage[], results: ToolExecutionResult[]): ChatMessage[];
-  parseResponse(raw: unknown): ChatResponse;
+  parseResponse(raw: unknown, cfg?: VendorConfig): ChatResponse;
   buildRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest;
   capability: ProviderCapability;
   readonly transport: Transport;

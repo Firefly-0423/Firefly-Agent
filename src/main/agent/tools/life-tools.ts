@@ -172,9 +172,9 @@ function registerExchangeRateTool(): void {
   }
 , execute: HANDLER_exchange_rate });
 }
-type TranslationSettings = { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: "openai" | "anthropic" | "responses" };
+type TranslationSettings = { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: import("../../../shared/api-endpoint").ApiTransport };
 let translationReader: (() => TranslationSettings | null) | null = null;
-export function setTranslateConfig(getter: () => { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: "openai" | "anthropic" | "responses" } | null): void {
+export function setTranslateConfig(getter: () => { provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: import("../../../shared/api-endpoint").ApiTransport } | null): void {
   translationReader = getter;
 }
 async function translateText(args: ToolArguments): Promise<string> {

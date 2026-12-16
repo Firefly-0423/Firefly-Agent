@@ -84,3 +84,15 @@ it("estimates images in Responses function outputs without counting their base64
 it("allows Main to explicitly choose labeled estimate mode for official endpoints without claiming exact limits",async()=>{
  const c=counter({...openrouter,baseUrl:"https://api.openai.com/v1"},1,{mode:"estimate"});expect(c.capability.mode).toBe("estimate");expect(c.capability.framingVersion).toContain("firefly-prepared-estimate-v1");expect(await c.count(frame(c))).toBeGreaterThan(0);
 });
+
+it("counts Gemini native contents using the pinned request identity, not a fictitious model body field", async () => {
+  const c = counter({ ...openrouter, provider: "Gemini（Google 原生）", model: "gemini-fixture",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta", explicitTransport: "google-genai" });
+  const image = (data: string) => ({ ...frame(c, {}, ["text", "image"]), body: {
+    contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data } }] }],
+  } });
+  const short = await c.count(image("a".repeat(10)));
+  expect(await c.count(image("a".repeat(10000)))).toBe(short);
+  expect(short).toBeGreaterThan(4096);
+  await expect(c.count({ ...image("a"), body: { ...image("a").body, model: "unbound" } })).rejects.toThrow("MEMORY_CONTEXT_COUNTER_MISMATCH");
+});

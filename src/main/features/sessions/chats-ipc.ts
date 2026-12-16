@@ -37,6 +37,8 @@ import { getStorageContext } from "../../base/storage/storage-context";
 import { getRunReviewTracker } from "../../agent/review/run-review-tracker";
 import { getAdapterForConfig } from "../../model/providers";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
+import { DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint } from "../../../shared/context-window";
+import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
 import { callSummarizeModel } from "../../agent/loop/context-manager";
 import { buildContextUsageSnapshot } from "../../agent/loop/context-usage";
 import type { LlmClient } from "../../agent/services/llm/llm-client";
@@ -155,25 +157,33 @@ async function compactSession(sessionId: string, memory: ChatsIpcOptions["memory
   try {
     const base = loadModelSettings();
     const settings = session.modelProfileId ? resolveModelSettingsProfile(base, session.modelProfileId) : base;
-    if (!settings.baseUrl) {
+    if (!settings.summarizerProfileId && !settings.baseUrl) {
       return { ok: false, error: "还没有填写 API URL，请先在设置里保存 API 配置。" };
     }
     const { provider, baseUrl, model, apiKey, explicitTransport, reasoning } = settings;
-    const adapter = getAdapterForConfig({
-      provider, baseUrl, model, apiKey,
-      ...(explicitTransport ? { explicitTransport } : {}),
-      ...(reasoning ? { reasoning } : {}),
-    });
 
     // 摘要失败直接返回错误，不落库也不动原消息，历史安全优先
-    const contextWindowTokens = await resolveRunContextWindow(settings);
-    const summary = await callSummarizeModel(history, adapter, { ...settings, contextWindowTokens });
+    const contextWindowTokens = settings.summarizerProfileId
+      ? settings.contextWindowTokens ?? defaultContextWindowTokensForEndpoint(settings) ?? DEFAULT_CONTEXT_WINDOW_TOKENS
+      : await resolveRunContextWindow(settings);
+    const summary = settings.summarizerProfileId
+      ? await createSecondaryModelTasks(settings, loadModelSettings).summarize(history)
+      : await callSummarizeModel(history, getAdapterForConfig({ provider, baseUrl, model, apiKey, explicitTransport, reasoning }),
+        { ...settings, contextWindowTokens });
+    if (settings.summarizerProfileId) {
+      const current = chatsStore.getSession(sessionId);
+      if (!current || current.modelProfileId !== session.modelProfileId
+        || JSON.stringify(current.messages) !== JSON.stringify(session.messages)) {
+        return { ok: false, error: "SECONDARY_SUMMARY_HISTORY_CHANGED" };
+      }
+    }
     const summaryMessage: ChatMessage = {
       id: `compact-${randomUUID().slice(0, 8)}`, role: "model",
       content: `[此前对话已压缩为记忆摘要]\n${summary}`, at: Date.now(),
     };
 
-    const untouched = session.messages.slice(0, session.messages.length - COMPACT_MODEL_WINDOW);
+    const oldMessageCount = session.messages.length - COMPACT_MODEL_WINDOW;
+    const untouched = session.messages.slice(0, settings.summarizerProfileId ? Math.max(0, oldMessageCount) : oldMessageCount);
     const nextMessages = [...untouched, summaryMessage, ...recent];
     if (!chatsStore.replaceMessages(sessionId, nextMessages)) return { ok: false, error: "会话不存在" };
 

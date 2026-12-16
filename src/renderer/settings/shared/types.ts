@@ -1,4 +1,4 @@
-import type { ApiTransport } from "../../../shared/api-endpoint";
+import type { ApiTransport, AnthropicNativeOptions } from "../../../shared/api-endpoint";
 import type { ChatAppearanceSettings } from "../../../shared/chat-appearance";
 import type { ExternalSkillsApi } from "../../../shared/external-skills";
 import type { InputModality, InputModalityResolution, InputModalitySource } from "../../../shared/input-modalities";
@@ -39,6 +39,8 @@ type ProfileDetails = {
 };
 
 type ModelProfileDraft = {
+  anthropicNative?: AnthropicNativeOptions;
+  summarizerProfileId?: string; classifierProfileId?: string;
   id?: string; provider: string; displayName?: string; baseUrl: string; model: string;
   apiKey: string; clearApiKey?: boolean; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;
   reasoningLevels?: ReasoningLevelsConfig; contextWindowTokens?: number;
@@ -175,7 +177,7 @@ export type SettingsApi = {
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
   fetchModels?: (input: { profileId?: string; provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { profileId?: string; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
+  testConnection?: (config: { profileId?: string; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference; anthropicNative?: AnthropicNativeOptions }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;

@@ -83,14 +83,19 @@ function validateMessagePayload(message:ContextMessage):void {
 }
 function validateRawToolCalls(message:ContextMessage):void {
  if(message.rawAssistant===undefined)return;
- const rawCalls=(message.rawAssistant as Array<Record<string,unknown>>).filter(item=>item.type==="tool_use"||item.type==="function_call"),calls=message.toolCalls??[];
+ const rawCalls=(message.rawAssistant as Array<Record<string,unknown>>).flatMap(item=>{
+  if(item.type==="tool_use"||item.type==="function_call")return [item];
+  if(item.type!=="google_genai_part"||!item.part||typeof item.part!=="object"||Array.isArray(item.part))return [];
+  const call=(item.part as Record<string,unknown>).functionCall;
+  return call&&typeof call==="object"&&!Array.isArray(call)?[{type:"google_genai_call",...(call as Record<string,unknown>)}]:[];
+ }),calls=message.toolCalls??[];
  if(rawCalls.length!==calls.length||message.toolCallIds!==undefined&&message.toolCallIds.length!==calls.length)contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
  for(let i=0;i<calls.length;i++){
-  const raw=rawCalls[i],call=calls[i],id=raw.type==="tool_use"?raw.id:raw.call_id;
+  const raw=rawCalls[i],call=calls[i],id=raw.type==="tool_use"?raw.id:raw.type==="google_genai_call"?raw.id??call.id:raw.call_id;
   if(id!==call.id||raw.name!==call.name)contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
   try{
-   if(raw.type==="tool_use"){
-    if(canonicalJson(raw.input)!==canonicalJson(JSON.parse(call.arguments)))contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
+   if(raw.type==="tool_use"||raw.type==="google_genai_call"){
+    if(canonicalJson(raw.type==="tool_use"?raw.input:raw.args??{})!==canonicalJson(JSON.parse(call.arguments)))contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
    }else if(raw.arguments!==call.arguments)contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
   }catch{contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID")}
  }

@@ -7,6 +7,7 @@ export function resolveTransport(cfg: {
   baseUrl: string;
 }): Transport {
   switch (cfg.explicitTransport) {
+    case "google-genai": return "google-genai";
     case "responses": return "responses";
     case "anthropic": return "anthropic";
     case "openai": return "openai";

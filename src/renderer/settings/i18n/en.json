@@ -251,6 +251,14 @@
         "sourceUnknown": "not recognized (set Image manually if it accepts images)"
       }
     },
+    "secondaryModels": {
+      "summary": "Summary model",
+      "classifier": "Advisory classifier",
+      "primary": "Unbound (use primary model)",
+      "none": "Unbound (no advisory classification)",
+      "unavailable": "Bound profile unavailable",
+      "hint": "A bound task only uses that profile; failures do not switch models"
+    },
     "profile": {
       "badge": {
         "default": "Default"

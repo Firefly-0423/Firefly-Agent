@@ -433,7 +433,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
       return { ok: false, error: "MISSING_BASE_URL" };
     }
     const transport = input.explicitTransport;
-    const explicitTransport = transport === "openai" || transport === "anthropic" || transport === "responses" ? transport : undefined;
+    const explicitTransport = transport === "openai" || transport === "anthropic" || transport === "responses" || transport === "google-genai" ? transport : undefined;
     return fetchVendorModels({
       provider: asText(input.provider),
       ...modelRequestCredential({ ...input, provider: asText(input.provider), baseUrl: asText(input.baseUrl), explicitTransport }, getModelSettings),

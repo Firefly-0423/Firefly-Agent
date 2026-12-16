@@ -4,13 +4,15 @@ import * as fs from "fs";
 import { fireflyEnvironment } from "../../../shared/firefly-environment";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
 
+import type { Transport } from "./types";
+
 const traceRoot = path.join(os.homedir(), ".firefly", "prompt-dumps");
 let flag: boolean | null = null;
 let serial = 0;
 export type DumpRequestMeta = {
   body: Record<string, unknown>;
   endpoint: string;
-  transport: "openai" | "anthropic" | "responses";
+  transport: Transport;
 };
 export type DumpResponseMeta = {
   error?: string;
@@ -20,7 +22,7 @@ export type DumpResponseMeta = {
   thinking?: string;
   text?: string;
   ok: boolean;
-  transport: "openai" | "anthropic" | "responses";
+  transport: Transport;
 };
 
 function tracing(): boolean {

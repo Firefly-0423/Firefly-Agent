@@ -5,6 +5,8 @@ import { AgentRuntimeError } from "../../errors/agent-runtime-error";
 import { connectionLost } from "../connection-lost";
 import { causeCodes } from "../error-chain";
 import type { VendorConfig, ChatVendorAdapter, ChatResponse, ChatRequest } from "../types";
+import { GoogleStreamState } from "../google-genai-adapter";
+import { parseSseFrames } from "../sse-frames";
 import { FireflyStreamAccumulator } from "./accumulator";
 import { AnthropicEventNormalizer, reconcileAnthropicTerminal } from "./anthropic-normalizer";
 import { dumpRequest, dumpResponse } from "../prompt-dump";
@@ -23,6 +25,7 @@ export type AnthropicStreamFactoryInput = {
   signal: AbortSignal;
   body: Record<string, unknown>;
   client: AnthropicClientConfig & { logLevel?: "off" };
+  beta?: string;
 };
 export type SdkStreamRuntimeDeps = {
   anthropic: (input: AnthropicStreamFactoryInput) => Promise<{ events: AsyncIterable<unknown>; finalMessage: () => Promise<unknown> }>;
@@ -41,7 +44,7 @@ export type SdkStreamRunInput = {
 };
 export type SdkPreparedStreamRunInput = Omit<SdkStreamRunInput, "request"> & {
   fetch: typeof fetch;
-  prepared: { endpoint: string; body: Record<string, unknown> };
+  prepared: { endpoint: string; body: Record<string, unknown>; headers?: Record<string, string> };
   model: string;
 };
 
@@ -56,21 +59,23 @@ const sdkFactories: SdkStreamRuntimeDeps = {
     const source = await api.responses.create({ ...body, stream: true } as never, { signal });
     return source as unknown as AsyncIterable<unknown>;
   },
-  anthropic: async ({ client, body, signal }) => {
+  anthropic: async ({ client, body, signal, beta }) => {
     const api = new Anthropic(client);
-    const source = api.messages.stream(body as never, { signal });
+    const source = beta
+      ? api.beta.messages.stream(body as never, { signal, headers: { "anthropic-beta": beta } })
+      : api.messages.stream(body as never, { signal });
     return { events: source as unknown as AsyncIterable<unknown>, finalMessage: () => source.finalMessage() };
   },
 };
 function serialize(adapter: ChatVendorAdapter, request: ChatRequest, config: VendorConfig): {
-  endpoint: string; body: Record<string, unknown>;
+  endpoint: string; body: Record<string, unknown>; headers: Record<string, string>;
 } {
   const outgoing = adapter.buildStreamRequest({ ...request, stream: true }, config);
   const decoded = JSON.parse(outgoing.body) as unknown;
   if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) {
     throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "模型请求体不是 JSON 对象");
   }
-  return { endpoint: outgoing.url, body: decoded as Record<string, unknown> };
+  return { endpoint: outgoing.url, body: decoded as Record<string, unknown>, headers: outgoing.headers };
 }
 function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted", "AbortError");
@@ -83,6 +88,11 @@ function describeModelError(error: unknown): string {
   if (metadata.code) attributes.push(`code=${String(metadata.code)}`);
   if (metadata.type) attributes.push(`type=${String(metadata.type)}`);
   return `${error.name}: ${error.message}${attributes.length > 0 ? ` (${attributes.join(", ")})` : ""}`;
+}
+function containsOpaqueCompaction(body: Record<string, unknown>): boolean {
+  const hasCompaction = (value: unknown): boolean => Array.isArray(value) &&
+    value.some(item => item && typeof item === "object" && (item.type === "compaction" || hasCompaction(item.content)));
+  return hasCompaction(body.input) || hasCompaction(body.messages);
 }
 function responsesTerminalResponse(event: unknown): Record<string, unknown> | undefined {
   if (typeof event !== "object" || event === null || Array.isArray(event)) return undefined;
@@ -98,7 +108,7 @@ export function streamPreparedChatWithSdk(input: SdkPreparedStreamRunInput, deps
   return runSdkStream(input, () => input.prepared, deps, input.fetch);
 }
 async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model: string },
-  prepare: () => { endpoint: string; body: Record<string, unknown> },
+  prepare: () => { endpoint: string; body: Record<string, unknown>; headers?: Record<string, string> },
   deps: SdkStreamRuntimeDeps, preparedFetch?: typeof fetch): Promise<ChatResponse> {
   const cancellation = new AbortController();
   let deadlineExpired = false;
@@ -113,6 +123,7 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
   const tags = createThinkFilter("leading-only");
   let trace: string | null = null;
   let endpoint = "";
+  let sensitiveNative = input.adapter.transport === "google-genai" || Boolean(input.config.anthropicNative);
   const active = () => { if (cancellation.signal.aborted) throw abortReason(cancellation.signal); };
   const publish = (patch: UnifiedStreamDelta) => {
     active();
@@ -146,7 +157,7 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     if (thought) publish({ type: "reasoning_delta", delta: thought });
     if (visible) publish({ type: "text_delta", delta: visible });
   };
-  const success = (protocol: "openai" | "responses" | "anthropic", response: ChatResponse): ChatResponse => {
+  const success = (protocol: ChatVendorAdapter["transport"], response: ChatResponse): ChatResponse => {
     dumpResponse(trace, { transport: protocol, ok: true, text: response.text, thinking: response.thinking,
       toolCalls: response.toolCalls, usage: response.usage, raw: response.raw });
     return response;
@@ -155,7 +166,39 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     if (cancellation.signal.aborted) throw abortReason(cancellation.signal);
     const payload = prepare();
     endpoint = payload.endpoint;
-    trace = dumpRequest({ transport: input.adapter.transport, endpoint: payload.endpoint, body: payload.body }, input.persistDiagnostics !== false);
+    sensitiveNative ||= containsOpaqueCompaction(payload.body);
+    trace = dumpRequest({ transport: input.adapter.transport, endpoint: payload.endpoint, body: payload.body },
+      input.persistDiagnostics !== false && !sensitiveNative);
+    if (input.adapter.transport === "google-genai") {
+      const response = await (preparedFetch ?? globalThis.fetch)(payload.endpoint, {
+        method: "POST", body: JSON.stringify(payload.body), headers: payload.headers,
+        signal: cancellation.signal, redirect: "error",
+      });
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+        await response.body?.cancel();
+        throw Object.assign(new Error("Gemini 流式响应无效"), { status: response.status });
+      }
+      const state = new GoogleStreamState();
+      for await (const frame of parseSseFrames(response.body)) {
+        active();
+        const delta = state.consume(JSON.parse(frame.data));
+        if (delta.thought) dispatch({ type: "reasoning_delta", delta: delta.thought });
+        if (delta.visible) dispatch({ type: "text_delta", delta: delta.visible });
+      }
+      active();
+      flush();
+      const result = state.finish(input.config);
+      if (result.refusal) dispatch({ type: "refusal", reason: result.refusal });
+      for (const [index, call] of result.toolCalls.entries()) {
+        dispatch({ type: "tool_call_start", index, id: call.id, nameDelta: call.name });
+        dispatch({ type: "tool_call_arguments_delta", index, id: call.id, delta: call.arguments });
+        dispatch({ type: "tool_call_end", index, id: call.id });
+      }
+      if (result.usage) dispatch({ type: "usage", inputTokens: result.usage.input, outputTokens: result.usage.output,
+        cachedInputTokens: result.usage.cachedInput });
+      dispatch({ type: "finish", reason: result.finishReason });
+      return success("google-genai", result);
+    }
     if (input.adapter.transport === "openai" || input.adapter.transport === "responses") {
       const isResponses = input.adapter.transport === "responses";
       const factory = isResponses ? deps.responses : deps.openAI;
@@ -183,11 +226,15 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
       } : response;
       return success("responses", replayable);
     }
-    const style = input.adapter.capability.anthropicAuthStyle ?? input.adapter.capability.authStyle;
+    const style = (input.adapter.capability.anthropicAuthStyle ?? input.adapter.capability.authStyle) === "bearer" ? "bearer" : "x-api-key";
+    const beta = payload.headers?.["anthropic-beta"];
+    if (beta && !beta.split(",").every(value => ["context-management-2025-06-27", "compact-2026-01-12", "extended-cache-ttl-2025-04-11"].includes(value.trim()))) {
+      throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "无法验证 Anthropic beta 请求配置");
+    }
     const options = deriveAnthropicClientConfig(payload.endpoint, input.config.apiKey, style, preparedFetch);
     const source = await deps.anthropic({
       client: { ...options, ...(preparedFetch ? { fetch: options.fetch ?? preparedFetch, logLevel: "off" as const } : {}) },
-      body: payload.body, signal: cancellation.signal,
+      body: payload.body, signal: cancellation.signal, ...(beta ? { beta } : {}),
     });
     const parser = new AnthropicEventNormalizer();
     try {
@@ -208,9 +255,9 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     const code = deadlineExpired ? "E_MODEL_REQUEST_TIMEOUT" : input.signal?.aborted ? "MEMORY_CONTEXT_CANCELLED"
       : cause instanceof ProviderProtocolError || cause instanceof AgentRuntimeError ? cause.code
       : connectionLost(cause) ? "E_MODEL_CONNECTION_LOST" : "E_MODEL_REQUEST_FAILED";
-    const description = preparedFetch ? code : describeModelError(cause);
+    const description = preparedFetch || sensitiveNative ? code : describeModelError(cause);
     // Only error names and codes along the cause chain (e.g. APIConnectionError <- TypeError <- ECONNRESET), never messages.
-    if (preparedFetch) console.error("[model-request] 流式请求失败:", code, causeCodes(cause));
+    if (preparedFetch || sensitiveNative) console.error("[model-request] 流式请求失败:", code, causeCodes(cause));
     else console.error("[image-send] 流式请求失败:", `\n  model id: ${input.model}`,
       `\n  baseUrl: ${endpoint || "请求未发出"}`, `\n  error: ${description}`);
     if (trace) dumpResponse(trace, { transport: input.adapter.transport, ok: false, raw: null, error: description });

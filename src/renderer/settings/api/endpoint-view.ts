@@ -1,9 +1,10 @@
 import { LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
 import type {} from "../../global";
 import { applyProviderEditorLayout } from "./provider-editor";
-import { resolveApiEndpoint, type ApiTransport } from "../../../shared/api-endpoint";
+import { resolveApiEndpoint, resolveGoogleGenAiEndpoint, googleGenAiBaseUrl, GOOGLE_GENAI_DEFAULT_BASE, type ApiTransport } from "../../../shared/api-endpoint";
 import { CUSTOM_ENDPOINT_PROVIDERS, getCustomEndpointMode, getCustomEndpointPresentation, validateCustomEndpointConfig } from "../custom-endpoint-state";
 import { apiState } from "./state";
+import { loadAnthropicNativeDraft, toggleAnthropicNativeDraft } from "./anthropic-native-draft";
 import { apiForm, presetCards, presetWebsiteLink, displayNameInput, baseUrlInput, baseUrlResetBtn, modelInput, contextWindowInput, apiKeyInput, apiKeyLabel, apiKeyHint, transportSelect, transportHint, endpointPreview, customEndpointControls, localLlmPresets, customEndpointOverrides, customEndpointSummary, workFlowAdaptBtn, apiNoteText } from "./dom";
 import { resetSuggestedContextWindow } from "./context-window-suggestion";
 import type { ModelPreset } from "../shared/types";
@@ -82,6 +83,9 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
 
   function validateActiveCustomEndpoint(): string | null {
     const kind = getCustomEndpointMode(apiState.activeProvider);
+    if (transportSelect.value === "google-genai") {
+      try { googleGenAiBaseUrl(baseUrlInput.value); } catch { return "Google GenAI 只接受官方 Developer API 地址"; }
+    }
     return kind ? validateCustomEndpointConfig(kind, {
       baseUrl: baseUrlInput.value,
       model: getCurrentModelValue(),
@@ -92,12 +96,20 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
   function updateEndpointPreview(): void {
     const protocol = transportSelect.value as ApiTransport;
     const address = baseUrlInput.value.trim();
-    const defaultSuffix = protocol === "anthropic" ? "/v1/messages" : protocol === "responses" ? "/responses" : "/chat/completions";
+    const defaultSuffix = protocol === "google-genai" ? "/v1beta/models/MODEL:streamGenerateContent?alt=sse" : protocol === "anthropic" ? "/v1/messages" : protocol === "responses" ? "/responses" : "/chat/completions";
     if (!address) {
       endpointPreview.textContent = t("settings.api.endpointPreview.default", { defaultSuffix });
       return;
     }
-    const resolved = resolveApiEndpoint(address, protocol);
+    let resolved;
+    try {
+      resolved = protocol === "google-genai"
+        ? resolveGoogleGenAiEndpoint(address, modelInput.value.trim() || "MODEL", true)
+        : resolveApiEndpoint(address, protocol);
+    } catch {
+      endpointPreview.textContent = "请使用 Google 官方 Developer API 地址和有效的模型名";
+      return;
+    }
     endpointPreview.textContent = resolved.appendedSuffix
       ? t("settings.api.endpointPreview.suffix", { appendedSuffix: resolved.appendedSuffix, url: resolved.url })
       : t("settings.api.endpointPreview.full", { url: resolved.url });
@@ -147,6 +159,8 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
   }
 
   function presetAddress(preset: ModelPreset, protocol: ApiTransport, address: string): string {
+    if (protocol === "google-genai" && (address === preset.baseUrl || address === "")) return GOOGLE_GENAI_DEFAULT_BASE;
+    if (preset.transport === "google-genai" && protocol === "openai" && address === GOOGLE_GENAI_DEFAULT_BASE) return GOOGLE_GENAI_DEFAULT_BASE + "/openai";
     if (!preset.anthropicBaseUrl) return address;
     if (protocol === "anthropic" && address === preset.baseUrl) return preset.anthropicBaseUrl;
     if ((protocol === "openai" || protocol === "responses") && address === preset.anthropicBaseUrl) return preset.baseUrl;
@@ -183,6 +197,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     // 无鉴权的本地标记不显示在输入框；切换档案必须清掉上一份密钥。
     apiKeyInput.value = (preferredApiKey === LOCAL_ENDPOINT_NO_AUTH || preferredApiKey === "********") ? "" : preferredApiKey ?? "";
     transportSelect.value = protocol;
+    loadAnthropicNativeDraft(chosen.providerName, protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.anthropicNative);
     applyCustomEndpointUI(chosen);
     const hasKey = Boolean(apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey);
     if (hasKey) apiKeyInput.placeholder = t("settings.credentials.configured");
@@ -247,7 +262,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
   baseUrlResetBtn.addEventListener("click", () => {
     const chosen = findPreset(apiState.activeProvider);
     if (!chosen) return;
-    baseUrlInput.value = transportSelect.value === "anthropic" && chosen.anthropicBaseUrl ? chosen.anthropicBaseUrl : chosen.baseUrl;
+    baseUrlInput.value = presetAddress(chosen, transportSelect.value as ApiTransport, chosen.baseUrl);
     updateEndpointPreview();
     setSaveStatus(t("settings.api.baseUrlResetOk"));
     updateProfileDraftState();
@@ -259,10 +274,13 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     const address = stripSlash(baseUrlInput.value.trim());
     const known = [chosen.baseUrl, chosen.anthropicBaseUrl].filter((url): url is string => Boolean(url)).map(stripSlash);
     const protocol = transportSelect.value;
-    if (known.includes(address)) {
-      if (protocol === "anthropic" && chosen.anthropicBaseUrl) baseUrlInput.value = chosen.anthropicBaseUrl;
+    if (known.includes(address) || address === GOOGLE_GENAI_DEFAULT_BASE || !address) {
+      if (protocol === "google-genai") baseUrlInput.value = GOOGLE_GENAI_DEFAULT_BASE;
+      else if (chosen.transport === "google-genai" && protocol === "openai") baseUrlInput.value = GOOGLE_GENAI_DEFAULT_BASE + "/openai";
+      else if (protocol === "anthropic" && chosen.anthropicBaseUrl) baseUrlInput.value = chosen.anthropicBaseUrl;
       else if (protocol === "openai" || protocol === "responses") baseUrlInput.value = chosen.baseUrl;
     }
+    toggleAnthropicNativeDraft(chosen.providerName, protocol);
     updateEndpointPreview();
     if (protocol === "anthropic" && !chosen.anthropicBaseUrl && chosen.transport !== "anthropic") {
       transportHint.textContent = t("settings.api.anthropicHintMissing");
@@ -295,6 +313,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     syncLocalPresetSelection();
   });
   transportSelect.addEventListener("change", changeTransport);
+  modelInput.addEventListener("input", () => { if (transportSelect.value === "google-genai") updateEndpointPreview(); });
 
 
   return { fillPresetOptions, findPreset, applyPreset, getCurrentModelValue, getApiKeyForRequest, validateActiveCustomEndpoint };

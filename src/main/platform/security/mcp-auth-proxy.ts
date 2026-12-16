@@ -1,9 +1,9 @@
 type HostFetch = typeof fetch;
 
 /** Kept in Main; callers supply only the credential of the already selected provider. */
-export function hostAuthenticationHeaders(style: "bearer" | "x-api-key", token: string): Record<string, string> {
+export function hostAuthenticationHeaders(style: "bearer" | "x-api-key" | "x-goog-api-key", token: string): Record<string, string> {
   if (!token) return {};
-  return style === "bearer" ? { Authorization: "Bearer " + token } : { "x-api-key": token };
+  return style === "bearer" ? { Authorization: "Bearer " + token } : { [style]: token };
 }
 
 /** Main-only fetch wrapper. Only approved HTTPS destinations can receive a credential. */

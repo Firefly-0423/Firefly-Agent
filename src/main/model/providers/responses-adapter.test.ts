@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { ResponsesAdapter, isOfficialOpenAIEndpoint, shouldIncludeEncryptedReasoning } from "./responses-adapter";
+import { describe, it, expect, vi } from "vitest";
+import { ResponsesAdapter, compactResponsesHistory, isOfficialOpenAIEndpoint, shouldIncludeEncryptedReasoning } from "./responses-adapter";
 import type { ChatMessage, ChatRequest, ProviderCapability, VendorConfig } from "./types";
 
 const provider: ProviderCapability = { id: "agenda-responses", displayName: "Agenda Responses", transport: "openai", baseUrl: "https://agenda.invalid/v1", authStyle: "bearer", defaultModel: "agenda-model", supportsTools: true, supportsThinking: false, thinkingField: null, cacheStrategy: "none", testStrategy: "text" };
@@ -117,5 +117,46 @@ describe("Responses parsing and output controls", () => {
       expect(body).not.toHaveProperty("thinking");
       if (mode !== "on") expect(body).not.toHaveProperty("reasoning");
     }
+  });
+});
+
+describe("native Responses caching and compaction", () => {
+  const native = { ...provider, id: "chatgpt", responsesEncryptedReasoning: true };
+  const cfg = { ...config, baseUrl: "https://api.openai.com/v1", model: "gpt-5.4" };
+  const adapter = new ResponsesAdapter(native.id, native);
+  const instructions: ChatMessage = { role: "system", content: "C:/example/private-prefix" };
+  const request: ChatRequest = { model: cfg.model, messages: [instructions, question] };
+
+  it("uses a stable opaque cache key across turns only on the native endpoint", () => {
+    const body = (req: ChatRequest, selected = cfg) => JSON.parse(adapter.buildRequest(req, selected).body);
+    const key = body(request).prompt_cache_key;
+    expect(key).toMatch(/^firefly-v1-[a-f0-9]{32}$/);
+    expect(body({...request, messages: [instructions, {role: "user", content: "different"}]}, {...cfg, apiKey: "rotated"}).prompt_cache_key).toBe(key);
+    expect(body(request, {...cfg, baseUrl: "https://compatible.invalid/v1"})).not.toHaveProperty("prompt_cache_key");
+    expect(body(request, {...cfg, baseUrl: "http://api.openai.com/v1"})).not.toHaveProperty("prompt_cache_key");
+  });
+
+  it("replays the complete returned window, including unknown retained objects", async () => {
+    const output = [{role: "user", content: [{type:"input_text", text: "retained"}]}, {type:"compaction", id:"cmp_1", encrypted_content:"opaque"}, {type:"reasoning", id:"rs_1", encrypted_content:"opaque-2", summary:[]}];
+    const mockFetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({output}));
+    try {
+      const window = await compactResponsesHistory(adapter, cfg, request);
+      expect(mockFetch).toHaveBeenCalledOnce();
+      expect(mockFetch.mock.calls[0]?.[0]?.toString()).toBe("https://api.openai.com/v1/responses/compact");
+      expect(mockFetch.mock.calls[0]?.[1]).toMatchObject({method:"POST", redirect:"error"});
+      expect(JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body))).toMatchObject({model: cfg.model, instructions: instructions.content});
+      expect(JSON.parse(adapter.buildRequest({...request, messages:[instructions, ...window, question]}, cfg).body).input).toEqual([...output, {role:"user",content:[{type:"input_text",text: question.content}]}]);
+      expect(() => adapter.buildRequest({...request, messages:window}, {...cfg, model:"gpt-5.3"})).toThrow("RESPONSES_COMPACTION_WINDOW_MISMATCH");
+    } finally { mockFetch.mockRestore(); }
+  });
+
+  it("rejects incomplete windows and HTTP failures without making another request", async () => {
+    const mockFetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({output: [{role:"user",content:"retained"}]}))
+      .mockResolvedValueOnce(new Response("secret vendor message", {status: 400}));
+    try {
+      await expect(compactResponsesHistory(adapter, cfg, request)).rejects.toThrow("RESPONSES_COMPACTION_INVALID_WINDOW");
+      await expect(compactResponsesHistory(adapter, cfg, request)).rejects.toThrow("RESPONSES_COMPACTION_HTTP_400");
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    } finally { mockFetch.mockRestore(); }
   });
 });

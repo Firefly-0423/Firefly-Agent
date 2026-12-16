@@ -157,6 +157,18 @@ describe("settings persistence and model profiles", () => {
     expect(second.settings.modelProfiles?.at(-1)?.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(second.settings.defaultModelProfileId).toBe("p1");
   });
+  it("persists role links per primary; older clients keep links and clear is explicit", () => {
+    m.saveModelProfile(profile);
+    m.saveModelProfile({ ...profile, id: "p2", model: "small" });
+    expect(m.saveModelProfile({ ...profile, summarizerProfileId: "p2", classifierProfileId: "p2" }).settings.modelProfiles?.[0])
+      .toMatchObject({ summarizerProfileId: "p2", classifierProfileId: "p2" });
+    expect(m.saveModelProfile({ ...profile, model: "renamed" }).settings.modelProfiles?.[0])
+      .toMatchObject({ summarizerProfileId: "p2", classifierProfileId: "p2" });
+    expect(() => m.saveModelProfile({ ...profile, summarizerProfileId: "missing" })).toThrow("INVALID_SECONDARY_MODEL_BINDING");
+    const cleared = m.saveModelProfile({ ...profile, summarizerProfileId: "" }).settings.modelProfiles?.[0];
+    expect(cleared?.summarizerProfileId).toBeUndefined();
+    expect(cleared?.classifierProfileId).toBe("p2");
+  });
   it("updates existing IDs and accepts a previously deleted ID as a new profile", () => {
     m.saveModelProfile(profile);
     const updated = m.saveModelProfile({ ...profile, model: "replacement" });

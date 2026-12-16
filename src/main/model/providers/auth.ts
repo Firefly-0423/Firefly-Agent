@@ -6,6 +6,7 @@ export function authHeaderFor(cap: ProviderCapability, apiKey: string,
   transport: Transport = cap.transport): Record<string, string> {
   const trimmed = typeof apiKey === "string" ? apiKey.trim() : "";
   if (!trimmed || trimmed === LOCAL_ENDPOINT_NO_AUTH) return {};
+  if (transport === "google-genai") return hostAuthenticationHeaders("x-goog-api-key", trimmed);
   let style = cap.authStyle;
   if (transport === "anthropic") style = cap.anthropicAuthStyle ?? cap.authStyle;
   if (style === "bearer" || style === "x-api-key") return hostAuthenticationHeaders(style, trimmed);

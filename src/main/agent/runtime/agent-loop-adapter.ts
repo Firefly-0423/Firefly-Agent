@@ -1,4 +1,6 @@
 import type { BaseEvent } from "@ag-ui/core";
+import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
+import { loadModelSettings } from "../../model/config/model-settings";
 import { runAgentLoop } from "../loop";
 import type { AgentLoopEvent, AgentLoopInput } from "../loop";
 import type { RunResult, FireflyRunOptions, RunModelSettings } from "./firefly-agent";
@@ -39,6 +41,9 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     tools: enabled,
     ...(options.allowedBuiltinToolIds ? { allowedBuiltinToolIds: options.allowedBuiltinToolIds } : {}),
     vendorConfig: vendor,
+    ...(options.settings.summarizerProfileId ? {
+      summarizeForProfile: createSecondaryModelTasks(options.settings, loadModelSettings).summarize,
+    } : {}),
     config: {
       ...(options.maxParallelToolCalls !== undefined ? { maxParallelToolCalls: options.maxParallelToolCalls } : {}),
       ...(options.maxToolRounds !== undefined ? { maxRounds: options.maxToolRounds } : {}),

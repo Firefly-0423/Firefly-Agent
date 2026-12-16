@@ -14,7 +14,7 @@ import type {
 } from "../../shared/tts-types";
 import type { UiFont } from "../../shared/ui-font";
 
-type WireTransport = "openai" | "anthropic" | "responses";
+type WireTransport = import("../../shared/api-endpoint").ApiTransport;
 
 /** window.settings 的配置、模型档案、模型列表、通用设置、超时、字体与桌宠方法。 */
 export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
@@ -74,6 +74,7 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
             apiKey: string;
             explicitTransport?: WireTransport;
             reasoning?: ReasoningPreference;
+            anthropicNative?: import("../../shared/api-endpoint").AnthropicNativeOptions;
         }) => {
             return ipcRenderer.invoke(IPC.SETTINGS_TEST_CONNECTION, settings);
         },

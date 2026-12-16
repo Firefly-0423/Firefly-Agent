@@ -103,6 +103,20 @@ it("loads an existing model and protocol for editing without showing new-provide
   expect(document.activeElement).toBe(element("api-key"));
 });
 
+it("uses separate credential-free summary and classifier profile choices", async () => {
+  const {apiState} = await import("./api/state");
+  apiState.profiles.push({ ...apiState.profiles[0], id: "small", displayName: "Small" });
+  document.querySelector<HTMLButtonElement>('[data-profile-action="edit"]')!.click();
+  const summary = element<HTMLSelectElement>("summary-profile-select");
+  const classifier = element<HTMLSelectElement>("classifier-profile-select");
+  expect(Array.from(summary.options).map(option => option.value)).toEqual(["", "small"]);
+  summary.value = "small";
+  classifier.value = "";
+  element<HTMLFormElement>("api-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledWith(expect.objectContaining({
+    id: "existing", summarizerProfileId: "small", classifierProfileId: "", apiKey: "",
+  })));
+});
 it("does not reset the current add draft when the already selected tab is clicked", () => {
   element<HTMLButtonElement>("add-profile-btn").click();
   element<HTMLInputElement>("api-key").value = "draft-key";

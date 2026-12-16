@@ -858,6 +858,10 @@
                               class="preset-card__name"
                               data-i18n="panel.api.field.transport.responses">Responses</span>
                 </button>
+                <button class="preset-card" type="button" aria-pressed="false" data-value="google-genai">
+                  <span class="preset-card__logo"><img alt="" draggable="false" height="24" src="../icons/providers/gemini.svg" width="24" /></span>
+                  <span class="preset-card__name">Google GenAI</span>
+                </button>
               </div>
               <span
                           id="transport-hint" class="form-hint"><span
@@ -871,9 +875,28 @@
             <div
                         id="provider-connection-more-fields" class="form-grid"></div>
           </details>
+          <details id="anthropic-native-options" class="provider-details provider-details--inline" hidden>
+            <summary>Claude 原生缓存与上下文管理</summary>
+            <div class="form-grid">
+              <label class="field">
+                <span>系统前缀缓存时长</span>
+                <select id="anthropic-cache-ttl" class="ff-input ff-input--lg">
+                  <option value="">默认（5 分钟）</option>
+                  <option value="1h">1 小时（首次写入按更长 TTL 计费）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>服务端上下文整理</span>
+                <select id="anthropic-context-edit" class="ff-input ff-input--lg">
+                  <option value="">关闭</option>
+                  <option value="clear_tool_uses">按需清理旧工具结果（Beta）</option>
+                  <option value="compact">阈值触发原生压缩（Beta，须模型支持）</option>
+                </select>
+              </label>
+            </div>
+          </details>
           </section>
 
-          
           <section
                     class="provider-section"
                     aria-labelledby="provider-section-model">
@@ -933,6 +956,16 @@
                           data-i18n-placeholder="panel.api.field.model.contextWindowPlaceholder" />
               <span class="form-hint"><span
                             data-i18n="panel.api.field.model.contextWindowHint">按档案保存。云端留空默认 1M；本地留空时尝试探测实际容量。</span></span>
+            </label>
+
+            <label class="field field--full">
+              <span data-i18n="settings.secondaryModels.summary">摘要模型</span>
+              <select id="summary-profile-select" class="ff-input ff-input--lg"></select>
+            </label>
+            <label class="field field--full">
+              <span data-i18n="settings.secondaryModels.classifier">旁路分类模型</span>
+              <select id="classifier-profile-select" class="ff-input ff-input--lg"></select>
+              <span class="form-hint" data-i18n="settings.secondaryModels.hint">绑定后仅使用指定档案，失败不会换用其他模型</span>
             </label>
 
             <div class="field field--full reasoning-levels-field">

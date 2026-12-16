@@ -53,6 +53,8 @@ function renderHistory(history: ChatMessage[]): string {
 }
 
 export interface CompressOptions {
+  summarize?: (earlier: ChatMessage[]) => Promise<string>;
+  compactNative?: (history: ChatMessage[]) => Promise<ChatMessage[]>;
   signal?: AbortSignal;
   onEvent?: (event: RunEvent) => void;
   mode?: string;
@@ -77,6 +79,11 @@ export async function compressConversation(options: CompressOptions): Promise<Ch
   const earlier = turns.slice(0, -retained);
   const tail = turns.slice(-retained);
   notify?.({ type: "compressing_context" });
+  if (options.compactNative) return [...systemMessages, ...await options.compactNative(turns)];
+  if (options.summarize) {
+    const digest = await options.summarize(earlier);
+    return [...systemMessages, { role: "assistant", content: "[早期对话摘要] " + digest }, ...tail];
+  }
   try {
     const digest = await callSummarizeModel(earlier, vendor, config, cancellation);
     const checkpoint: ChatMessage = { role: "assistant", content: `[此前对话已压缩为记忆摘要]\n${digest}` };
@@ -104,12 +111,13 @@ export async function callSummarizeModel(messages: ChatMessage[], adapter: ChatV
   const cancel = () => cancellation.abort();
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const reply = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal });
+    const reply = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
     if (!reply.ok) {
       const detail = await reply.text().catch(() => "");
       throw new Error(`压缩请求失败：HTTP ${reply.status}${detail ? ` - ${detail.slice(0, 200)}` : ""}`);
     }
-    const completion = adapter.parseResponse(await reply.json());
+    const completion = adapter.parseResponse(await reply.json(), vendor);
+    if (completion.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
     recordRequest(settings.model);
     if (completion.usage) {
       const usage = completion.usage;

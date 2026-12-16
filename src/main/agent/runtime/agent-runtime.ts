@@ -326,6 +326,8 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
+          summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
+          anthropicNative: configuration.anthropicNative, profileId: configuration.profileId,
           explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: await resolveRunContextWindow(configuration) },
         messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0,
         ...(strict ? {} : { onToolFinished: toolFinished }),

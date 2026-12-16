@@ -13,7 +13,7 @@ export type ImageSource = "attachment" | "tool" | "channel";
 export interface ImageRouteSettings {
   /** 主模型能否直发图片（由显式声明 / 内置目录判定）。非 true 一律视为不支持。 */
   multimodal?: boolean;
-  explicitTransport?: "openai" | "anthropic" | "responses";
+  explicitTransport?: import("../../../shared/api-endpoint").ApiTransport;
   baseUrl: string;
   apiKey: string;
   model: string;

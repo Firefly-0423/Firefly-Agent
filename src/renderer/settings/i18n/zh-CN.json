@@ -992,6 +992,14 @@
       "disabledSuffix": "（暂未适配）",
       "appliedDraftHint": "已应用预设，填写 API Key 后保存档案"
     },
+    "secondaryModels": {
+      "summary": "摘要模型",
+      "classifier": "旁路分类模型",
+      "primary": "不绑定（沿用主模型）",
+      "none": "不绑定（不进行旁路分类）",
+      "unavailable": "绑定档案不可用",
+      "hint": "绑定后仅使用指定档案，失败不会换用其他模型"
+    },
     "profile": {
       "savedUpdated": "档案已更新",
       "savedAdded": "已加入模型列表",

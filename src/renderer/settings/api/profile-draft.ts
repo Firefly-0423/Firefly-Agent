@@ -1,4 +1,5 @@
 import type {} from "../../global";
+import { readAnthropicNativeDraft } from "./anthropic-native-draft";
 import { renderProviderRows } from "./provider-rows";
 import { applyProviderEditorLayout, mountProfileEditor, placeSaveStatus, renderKeepingProfileEditor } from "./provider-editor";
 import { getCustomEndpointMode, getCustomEndpointProvider, type CustomEndpointMode } from "../custom-endpoint-state";
@@ -12,6 +13,35 @@ import { setSaveStatus } from "../shared/save-status";
 import { t } from "../i18n";
 import type { InputModalitiesPanel } from "./input-modalities";
 import type { initEndpointView } from "./endpoint-view";
+
+const secondaryFields = [
+  ["summarizerProfileId", "summary-profile-select", "settings.secondaryModels.primary"],
+  ["classifierProfileId", "classifier-profile-select", "settings.secondaryModels.none"],
+] as const;
+
+export function readSecondaryProfileDraft(): Partial<Pick<SavedProfileLite, "summarizerProfileId" | "classifierProfileId">> {
+  return Object.fromEntries(secondaryFields.flatMap(([field, id]) => {
+    const select = document.getElementById(id) as HTMLSelectElement | null;
+    return select ? [[field, select.value]] : [];
+  }));
+}
+
+function writeSecondaryProfileDraft(profile?: SavedProfileLite): void {
+  for (const [field, id, label] of secondaryFields) {
+    const select = document.getElementById(id) as HTMLSelectElement | null;
+    if (!select) continue;
+    select.replaceChildren(new Option(t(label), ""));
+    for (const candidate of apiState.profiles) {
+      if (candidate.id === profile?.id) continue;
+      select.add(new Option(candidate.displayName || candidate.model, candidate.id));
+    }
+    const wanted = profile?.[field];
+    if (wanted && !Array.from(select.options).some(option => option.value === wanted)) {
+      select.add(new Option(t("settings.secondaryModels.unavailable"), wanted));
+    }
+    select.value = wanted ?? "";
+  }
+}
 
 export function initProfileDraftController(deps: { inputModalities: InputModalitiesPanel; applyPreset: ReturnType<typeof initEndpointView>["applyPreset"] }) {
   const { inputModalities, applyPreset } = deps;
@@ -35,6 +65,8 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
       apiState.activeProvider, displayNameInput.value, baseUrlInput.value,
       modelInput.value, apiKeyInput.value, apiForm.querySelector<HTMLInputElement>("#api-key-clear")?.checked, transportSelect.value,
       contextWindowInput.value,
+      ...Object.values(readSecondaryProfileDraft()),
+      readAnthropicNativeDraft() ?? null,
       readReasoningLevels() ?? null,
       inputModalities.declared() ?? null,
     ]);
@@ -155,6 +187,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
     applyPreset(profile.provider, profile.model, "", profile.baseUrl, profile.displayName, profile.explicitTransport);
     // 档案级字段：未定义 = 老档案，留空按默认值
     contextWindowInput.value = profile.contextWindowTokens ? String(profile.contextWindowTokens) : "";
+    writeSecondaryProfileDraft(profile);
     writeReasoningLevels(profile.reasoningLevels);
     inputModalities.load(declarationOf(profile), modelInput.value.trim());
     applyEditingStateUI();
@@ -173,6 +206,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
     apiState.editingReasoning = undefined;
     applyPreset(providerName);
     contextWindowInput.value = "";
+    writeSecondaryProfileDraft();
     writeReasoningLevels(undefined);
     inputModalities.load(undefined, modelInput.value.trim());
     applyEditingStateUI();

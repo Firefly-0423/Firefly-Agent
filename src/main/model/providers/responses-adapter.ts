@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
   ProviderCapability, HttpRequest, ChatVendorAdapter, ChatResponse, ChatRequest, ChatMessage,
@@ -24,7 +25,11 @@ type WireResponse = {
   output?: OutputItem[];
 };
 export function isOfficialOpenAIEndpoint(baseUrl: string): boolean {
-  try { return new URL(baseUrl.trim()).hostname.toLowerCase() === "api.openai.com"; }
+  try {
+    const url = new URL(baseUrl.trim());
+    return url.origin === "https://api.openai.com" && !url.username && !url.password && !url.search && !url.hash &&
+      /^(?:\/|\/v1(?:\/responses)?\/?)?$/.test(url.pathname);
+  }
   catch { return false; }
 }
 export function shouldIncludeEncryptedReasoning(cfg: VendorConfig, cap: ProviderCapability): boolean {
@@ -79,7 +84,7 @@ function replayableOutputItems(message: ChatMessage, includeEncryptedReasoning: 
     return undefined;
   return replayable;
 }
-function toWireInput(messages: ChatMessage[], includeEncryptedReasoning: boolean): {
+function toWireInput(messages: ChatMessage[], includeEncryptedReasoning: boolean, scope: string): {
   instructions: string | undefined; input: Array<Record<string, unknown>>;
 } {
   const rules: string[] = [];
@@ -95,6 +100,13 @@ function toWireInput(messages: ChatMessage[], includeEncryptedReasoning: boolean
       case "user": items.push({ role: "user", content: toUserContentBlocks(message.content ?? "") }); break;
       case "tool": items.push({ type: "function_call_output", call_id: message.toolCallId, output: plain() }); break;
       default: {
+        const raw = message.rawAssistant;
+        if (record(raw) && raw.kind === "responses-compaction-v1") {
+          if (!includeEncryptedReasoning || raw.scope !== scope || !validCompactionItems(raw.items))
+            throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
+          items.push(...raw.items);
+          break;
+        }
         const replayable = replayableOutputItems(message, includeEncryptedReasoning);
         if (replayable) {
           items.push(...replayRawAssistant(replayable));
@@ -117,12 +129,51 @@ function wireUsageToUnified(counts: NonNullable<WireResponse["usage"]>): NonNull
   return { input: counts.input_tokens ?? 0, output: counts.output_tokens ?? 0,
     ...(typeof counts.input_tokens_details?.cached_tokens === "number" ? { cachedInput: counts.input_tokens_details.cached_tokens } : {}) };
 }
+
+type NativeCompactionWindow = { kind: "responses-compaction-v1"; scope: string; items: Record<string, unknown>[] };
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+export function hasResponsesCompaction(messages: ChatMessage[]): boolean {
+  return messages.some(({ rawAssistant }) => record(rawAssistant) && rawAssistant.kind === "responses-compaction-v1");
+}
+function validCompactionItems(items: unknown): items is NativeCompactionWindow["items"] {
+  return Array.isArray(items) && items.every((item) => record(item) &&
+    (typeof item.type === "string" || item.role === "user" || item.role === "assistant" || item.role === "developer" || item.role === "system") &&
+    (item.type !== "compaction" || (typeof item.encrypted_content === "string" && item.encrypted_content.length > 0))) &&
+    items.some((item) => item.type === "compaction");
+}
+function scopeFor(cfg: VendorConfig): string {
+  return createHash("sha256").update(JSON.stringify([cfg.provider, resolveApiEndpoint(cfg.baseUrl, "responses").url, cfg.model])).digest("hex");
+}
+export function supportsNativeResponsesCompaction(adapter: ChatVendorAdapter, cfg: VendorConfig): boolean {
+  return adapter.transport === "responses" && shouldIncludeEncryptedReasoning(cfg, adapter.capability) &&
+    /^gpt-[56](?:[.\-]|$)/i.test(cfg.model) && !/(?:audio|realtime|image|transcribe|tts)/i.test(cfg.model);
+}
+export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: VendorConfig, request: ChatRequest,
+  signal?: AbortSignal): Promise<ChatMessage[]> {
+  if (!supportsNativeResponsesCompaction(adapter, cfg) || request.model !== cfg.model)
+    throw new Error("RESPONSES_COMPACTION_UNSUPPORTED");
+  const endpoint = new URL(resolveApiEndpoint(cfg.baseUrl, "responses").url);
+  endpoint.pathname += "/compact";
+  const { input, instructions } = toWireInput(request.messages, true, scopeFor(cfg));
+  signal?.throwIfAborted();
+  const response = await fetch(endpoint, { method: "POST", redirect: "error", signal,
+    headers: { "Content-Type": "application/json", ...authHeaderFor(adapter.capability, cfg.apiKey, "responses") },
+    body: JSON.stringify({ model: request.model, input, instructions }) });
+  if (!response.ok) throw new Error("RESPONSES_COMPACTION_HTTP_" + response.status);
+  const decoded: unknown = await response.json().catch(() => undefined);
+  signal?.throwIfAborted();
+  if (!record(decoded) || !validCompactionItems(decoded.output)) throw new Error("RESPONSES_COMPACTION_INVALID_WINDOW");
+  const window: NativeCompactionWindow = { kind: "responses-compaction-v1", scope: scopeFor(cfg), items: decoded.output };
+  return [{ role: "assistant", content: "", rawAssistant: window }];
+}
+
 export class ResponsesAdapter implements ChatVendorAdapter {
   readonly transport = "responses" as const;
   constructor(public readonly id: string, public capability: ProviderCapability) {}
   buildRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest {
     const encrypted = shouldIncludeEncryptedReasoning(cfg, this.capability);
-    const converted = toWireInput(req.messages, encrypted);
+    const converted = toWireInput(req.messages, encrypted, scopeFor(cfg));
     const payload: Record<string, unknown> = { model: req.model, input: converted.input, store: false, stream: req.stream ?? false };
     if (converted.instructions !== undefined) payload.instructions = converted.instructions;
     if (req.temperature !== undefined) payload.temperature = req.temperature;
@@ -169,6 +220,10 @@ export class ResponsesAdapter implements ChatVendorAdapter {
     };
     else if (format?.mode === "json_object" || format?.mode === "prompt_json" && format.sendJsonObjectHint) payload.text = { format: { type: "json_object" } };
     if (req.extraBody && !rules.rejectsThinkingBudget) Object.assign(payload, req.extraBody);
+    if (encrypted && /^gpt-[456](?:[.\-]|$)/i.test(cfg.model)) {
+      const group = createHash("sha256").update(cfg.model).digest("hex").slice(0, 32);
+      payload.prompt_cache_key = "firefly-v1-" + group;
+    }
     return { url: resolveApiEndpoint(cfg.baseUrl, "responses").url, method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaderFor(this.capability, cfg.apiKey, "responses") }, body: JSON.stringify(payload) };
   }
