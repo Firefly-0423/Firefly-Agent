@@ -71,6 +71,7 @@ vi.mock("../../../base/storage/token-usage-store", () => ({
 }));
 
 import { computePackageContentSha256 } from "../../../../plugins/v2/package/content-hash";
+import * as packageInspector from "../../../../plugins/v2/package/content-hash";
 import { createPluginV2HostController, mapPluginModelRunOutcome } from "./plugin-v2-services";
 
 function createTestSettings(chatRequestTimeoutSec = 60): ModelSettings {
@@ -870,7 +871,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
 
       const c1 = fx.makeController();
       await c1.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await c1.enablePlugin(id, { expectedSha256: c1.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await c1.enablePlugin(id, { expectedSha256: (await c1.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       expect(fx.startSpy).toHaveBeenCalledTimes(1);
       c1.dispose();
 
@@ -908,7 +909,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       const c1 = fx.makeController();
       const imported = await c1.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
       expect(imported.ok).toBe(true);
-      await c1.enablePlugin(id, { expectedSha256: c1.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await c1.enablePlugin(id, { expectedSha256: (await c1.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       c1.dispose();
 
       // Tamper firefly.plugin.json on disk to escalate native + permissions + tool risk
@@ -942,7 +943,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
 
       const c1 = fx.makeController();
       await c1.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await c1.enablePlugin(id, { expectedSha256: c1.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await c1.enablePlugin(id, { expectedSha256: (await c1.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       c1.dispose();
 
       fx.startSpy.mockClear();
@@ -966,7 +967,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
 
       const controller = fx.makeController();
       await controller.importFromPath(srcDir);
-      const snap = controller.getPlugin(id)!;
+      const snap = (await controller.listPlugins()).find((plugin) => plugin.id === id)!;
       expect(snap.contentSha256).toMatch(/^[a-f0-9]{64}$/);
 
       await expect(controller.enablePlugin(id, { expectedSha256: "0".repeat(64) })).rejects.toThrow(/不一致/);
@@ -993,7 +994,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
 
       const controller = fx.makeController();
       await controller.importFromPath(v1Dir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await controller.enablePlugin(id, { expectedSha256: (await controller.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       fx.startSpy.mockClear();
 
       // Market update changing contentSha256
@@ -1009,7 +1010,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       expect(controller.stateStore.get(id)?.approvedStart).toBeUndefined();
 
       // Re-approve and enable v2, then local replacement escalating native: true
-      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await controller.enablePlugin(id, { expectedSha256: (await controller.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       fx.startSpy.mockClear();
       fx.stopSpy.mockClear();
 
@@ -1063,17 +1064,18 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       c1.stateStore.install({ manifest, installDir, enabled: false });
       expect(c1.stateStore.get(id)?.contentSha256).toBeUndefined();
 
-      const listed = c1.listPlugins().find((p) => p.id === id);
+      const listed = (await c1.listPlugins()).find((p) => p.id === id);
       expect(listed?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
 
-      // Corrupt disk package (remove main file) -> listPlugins omits digest and enablePlugin refuses
+      // A cached display digest cannot authorize a start; only a fresh disk check can.
       rmSync(join(installDir, "index.mjs"));
-      const corrupted = c1.listPlugins().find((p) => p.id === id);
-      expect(corrupted?.contentSha256).toBeUndefined();
+      expect(c1.listCachedPlugins().find((p) => p.id === id)?.contentSha256).toBe(listed!.contentSha256);
       await expect(c1.enablePlugin(id, { expectedSha256: listed!.contentSha256 })).rejects.toMatchObject({
         code: "ERR_INVALID_ARGUMENT",
       });
       expect(fx.startSpy).toHaveBeenCalledTimes(0);
+      const corrupted = (await c1.listPlugins()).find((p) => p.id === id);
+      expect(corrupted?.contentSha256).toBeUndefined();
       c1.dispose();
     } finally {
       fx.cleanup();
@@ -1088,7 +1090,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       const src = join(fx.dir, "src");
       writeTestPluginDir(src, { id });
       await controller.importFromPath(src);
-      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins()[0].contentSha256 });
+      await controller.enablePlugin(id, { expectedSha256: (await controller.listPlugins())[0].contentSha256 });
       await fx.authorizeLaunch(id);
       writeFileSync(join(fx.dir, "plugins", id, "1.0.0", "index.mjs"), "export default { changed: true };");
       await expect(fx.authorizeLaunch(id)).rejects.toMatchObject({ code: "ERR_INVALID_ARGUMENT" });
@@ -1123,7 +1125,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
         },
       });
       await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await controller.enablePlugin(id, { expectedSha256: (await controller.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       fx.startSpy.mockClear();
 
       writeFileSync(join(srcDir, "index.mjs"), "export default { v: 2 };");
@@ -1161,7 +1163,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
         },
       });
       await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await controller.enablePlugin(id, { expectedSha256: (await controller.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       fx.startSpy.mockClear();
 
       tamperNextSwap = true;
@@ -1207,7 +1209,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       });
 
       await controller.importFromPath(srcDir, { origin: "market", sourceKind: "curated-market", sourceId: "official" });
-      await controller.enablePlugin(id, { expectedSha256: controller.listPlugins().find((p) => p.id === id)?.contentSha256 });
+      await controller.enablePlugin(id, { expectedSha256: (await controller.listPlugins()).find((p) => p.id === id)?.contentSha256 });
       fx.startSpy.mockClear();
 
       // Case 1: Rollback disk tamper
@@ -1281,7 +1283,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       writeTestPluginDir(installDir, { id, native: true, permissions: ["notifications", "secrets"] });
       const tamperedSha = await computePackageContentSha256(installDir, ["firefly.plugin.json", "index.mjs"]);
 
-      const listed = controller.listPlugins().find((p) => p.id === id);
+      const listed = (await controller.listPlugins()).find((p) => p.id === id);
       expect(listed?.contentSha256).toBeUndefined();
       expect(listed?.reapprovalRequired).toBe(true);
       expect(listed?.error).toBeTruthy();
@@ -1311,7 +1313,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       writeFileSync(join(installDir, "index.mjs"), "export default { tampered: true };\n", "utf8");
       const tamperedSha = await computePackageContentSha256(installDir, ["firefly.plugin.json", "index.mjs"]);
 
-      const listed = controller.listPlugins().find((p) => p.id === id);
+      const listed = (await controller.listPlugins()).find((p) => p.id === id);
       expect(listed?.contentSha256).toBeUndefined();
       expect(listed?.error).toBeTruthy();
 
@@ -1342,7 +1344,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       controller.stateStore.install({ manifest: badManifest, installDir: badDir, enabled: false });
 
       // Matching legacy record: exposes disk contentSha256 and enables cleanly
-      const okListed = controller.listPlugins().find((p) => p.id === okId);
+      const okListed = (await controller.listPlugins()).find((p) => p.id === okId);
       expect(okListed?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
       const enabled = await controller.enablePlugin(okId, { expectedSha256: okListed!.contentSha256 });
       expect(enabled.enabled).toBe(true);
@@ -1354,7 +1356,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       fx.startSpy.mockClear();
       writeTestPluginDir(badDir, { id: badId, native: true, permissions: ["notifications", "secrets"] });
       const tamperedSha = await computePackageContentSha256(badDir, ["firefly.plugin.json", "index.mjs"]);
-      const badListed = controller.listPlugins().find((p) => p.id === badId);
+      const badListed = (await controller.listPlugins()).find((p) => p.id === badId);
       expect(badListed?.contentSha256).toBeUndefined();
 
       await expect(controller.enablePlugin(badId, { expectedSha256: tamperedSha })).rejects.toMatchObject({
@@ -1419,7 +1421,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       expect(sneakyImport.ok).toBe(true);
       writeFileSync(join(dir, "plugins", sneakyId, "1.0.0", "index.mjs"), 'import fs from "node:fs"; export default { fs };\n', "utf8");
       const sneakySha = await computePackageContentSha256(join(dir, "plugins", sneakyId, "1.0.0"), ["firefly.plugin.json", "index.mjs"]);
-      expect(controller.listPlugins().find((p) => p.id === sneakyId)?.contentSha256).toBeUndefined();
+      expect((await controller.listPlugins()).find((p) => p.id === sneakyId)?.contentSha256).toBeUndefined();
       await expect(controller.enablePlugin(sneakyId, { expectedSha256: sneakySha })).rejects.toMatchObject({
         code: "ERR_INVALID_ARGUMENT",
       });
@@ -1435,7 +1437,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       });
       const tier1Import = await controller.importFromPath(tier1Dir);
       expect(tier1Import.ok).toBe(true);
-      const tier1Sha = controller.listPlugins().find((p) => p.id === tier1Id)?.contentSha256;
+      const tier1Sha = (await controller.listPlugins()).find((p) => p.id === tier1Id)?.contentSha256;
       expect(tier1Sha).toMatch(/^[a-f0-9]{64}$/);
       const enabled = await controller.enablePlugin(tier1Id, { expectedSha256: tier1Sha });
       expect(enabled.enabled).toBe(true);
@@ -1447,6 +1449,54 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       controller.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("coalesces concurrent display refreshes and never backfills a replaced installation", async () => {
+    const fx = createGateFixture();
+    let resume = () => {};
+    const inspected = vi.spyOn(packageInspector, "inspectAndHashPackage");
+    try {
+      const id = "dev.test.overview";
+      const dir = join(fx.dir, "plugins", id, "1.0.0");
+      const manifest = writeTestPluginDir(dir, { id });
+      const originalInspection = await inspected(dir, { hostVersion: "1.2.0" });
+      expect(originalInspection.ok).toBe(true);
+      inspected.mockClear();
+
+      const controller = fx.makeController();
+      const first = controller.installPlugin(manifest, dir);
+      let started!: () => void;
+      const scanning = new Promise<void>((resolve) => { started = resolve; });
+      inspected.mockImplementationOnce(() => new Promise((resolve) => {
+        resume = () => resolve(originalInspection);
+        started();
+      }));
+
+      const listing = controller.listPlugins();
+      const concurrent = controller.listPlugins();
+      await scanning;
+      expect(controller.listCachedPlugins()[0]?.contentSha256).toBeUndefined();
+      expect(inspected).toHaveBeenCalledTimes(1);
+
+      // Even a same-package registration has a different installation identity.
+      const replacement = controller.installPlugin(manifest, dir);
+      expect(replacement.installationId).not.toBe(first.installationId);
+      resume();
+      for (const result of await Promise.all([listing, concurrent])) {
+        expect(result[0]?.contentSha256).toBeUndefined();
+      }
+      const [refreshed] = await controller.listPlugins();
+      expect(refreshed?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(controller.listCachedPlugins()[0]).toMatchObject({
+        contentSha256: refreshed!.contentSha256,
+        manifest: refreshed!.manifest,
+      });
+      expect(inspected).toHaveBeenCalledTimes(2);
+    } finally {
+      resume();
+      inspected.mockRestore();
+      fx.cleanup();
     }
   });
 
@@ -1467,7 +1517,7 @@ describe("plugin-v2-services P0-3C auth gate", () => {
       // Corrupt plugin B on disk (remove its entry file)
       rmSync(join(fx.dir, "plugins", badId, "1.0.0", "index.mjs"));
 
-      const list = controller.listPlugins();
+      const list = (await controller.listPlugins());
       expect(list).toHaveLength(2);
       const goodSnap = list.find((p) => p.id === goodId);
       const badSnap = list.find((p) => p.id === badId);

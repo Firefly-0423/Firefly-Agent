@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { IPC } from "../../../../shared/ipc-channels";
 import { wrapPluginActivationError } from "../../../../shared/plugin-activation-error";
-import { registerPluginManagementIpc } from "./plugin-management-ipc";
+import { notifyPluginOverviewChanged, registerPluginManagementIpc } from "./plugin-management-ipc";
 import { PLUGIN_MANAGEMENT_FORBIDDEN } from "./plugin-management-ipc-guard";
 
 const state = vi.hoisted(() => ({ isDev: true }));
@@ -25,11 +25,28 @@ function eventFrom(host: WebContents): IpcMainInvokeEvent {
   } as unknown as IpcMainInvokeEvent;
 }
 
+describe("notifyPluginOverviewChanged", () => {
+  it("does not build an overview when there is no live receiving window", () => {
+    const closed = { ...fakeHost(), isDestroyed: () => true } as unknown as WebContents;
+    const listCachedPlugins = vi.fn(() => []);
+    const listPendingCleanups = vi.fn(() => []);
+    notifyPluginOverviewChanged({ listCachedPlugins, listPendingCleanups }, {
+      getManagementHost: () => null,
+      getPanelHost: () => closed,
+    });
+    expect(listCachedPlugins).not.toHaveBeenCalled();
+    expect(listPendingCleanups).not.toHaveBeenCalled();
+    expect(closed.send).not.toHaveBeenCalled();
+  });
+});
+
 describe("registerPluginManagementIpc", () => {
   let handlers: Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>;
   let chatHost: WebContents;
   let controller: {
+    listCachedPlugins: ReturnType<typeof vi.fn>;
     listPlugins: ReturnType<typeof vi.fn>;
+    refreshPluginSnapshot: ReturnType<typeof vi.fn>;
     enablePlugin: ReturnType<typeof vi.fn>;
     disablePlugin: ReturnType<typeof vi.fn>;
     grantPermission: ReturnType<typeof vi.fn>;
@@ -46,7 +63,9 @@ describe("registerPluginManagementIpc", () => {
     handlers = new Map();
     chatHost = fakeHost();
     controller = {
-      listPlugins: vi.fn(() => []),
+      listCachedPlugins: vi.fn(() => []),
+      listPlugins: vi.fn(async () => []),
+      refreshPluginSnapshot: vi.fn(async () => {}),
       enablePlugin: vi.fn(async () => ({} as never)),
       disablePlugin: vi.fn(async () => ({} as never)),
       grantPermission: vi.fn(() => ({} as never)),
@@ -210,8 +229,10 @@ describe("registerPluginManagementIpc", () => {
       expect(controller.disablePlugin).toHaveBeenCalledWith("dev.test.p");
     });
 
-    it("exposes contentSha256 and reapprovalRequired on snapshotToListEntry", async () => {
-      controller.listPlugins.mockReturnValueOnce([
+    it("publishes the refreshed display cache even if a cold notification reached the renderer first", async () => {
+      const hosts = { getManagementHost: () => chatHost, getPanelHost: () => chatHost };
+      const list = [
+
         {
           id: "dev.test.p",
           name: "P",
@@ -234,12 +255,29 @@ describe("registerPluginManagementIpc", () => {
           hasSecrets: false,
           hasDataDir: false,
         },
-      ]);
-      const res = await handlers.get(IPC.PLUGINS_LIST)!(eventFrom(chatHost)) as { plugins: Array<Record<string, unknown>> };
+      ];
+      let finishRefresh!: () => void;
+      controller.listPlugins.mockImplementationOnce(() => new Promise((resolve) => {
+        finishRefresh = () => {
+          controller.listCachedPlugins.mockReturnValue(list);
+          resolve(list);
+        };
+      }));
+      const listing = handlers.get(IPC.PLUGINS_LIST)!(eventFrom(chatHost));
+      notifyPluginOverviewChanged(controller as never, hosts);
+      expect(controller.listPlugins).toHaveBeenCalledTimes(1);
+      const cached = await handlers.get(IPC.PLUGINS_LIST)!(eventFrom(chatHost), "cached");
+      expect(cached).toEqual({ plugins: [], issues: [] });
+      expect(controller.listPlugins).toHaveBeenCalledTimes(1);
+      expect(chatHost.send).toHaveBeenCalledExactlyOnceWith(IPC.PLUGINS_CHANGED, { plugins: [], issues: [] });
+      finishRefresh();
+      const res = await listing as { plugins: Array<Record<string, unknown>> };
       expect(res.plugins[0]).toMatchObject({
         contentSha256: "c".repeat(64),
         reapprovalRequired: true,
       });
+      expect(chatHost.send).toHaveBeenLastCalledWith(IPC.PLUGINS_CHANGED, res);
+      expect(controller.listPlugins).toHaveBeenCalledTimes(1);
     });
   });
 });

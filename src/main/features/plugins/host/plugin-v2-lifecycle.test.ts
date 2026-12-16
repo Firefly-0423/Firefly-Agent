@@ -32,12 +32,12 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function enableWithDigest(
+async function enableWithDigest(
   controller: PluginV2HostController,
   id: string,
   opts?: { grantedPermissions?: readonly string[] },
 ) {
-  const expectedSha256 = controller.listPlugins().find((p) => p.id === id)?.contentSha256;
+  const expectedSha256 = (await controller.listPlugins()).find((p) => p.id === id)?.contentSha256;
   return controller.enablePlugin(id, { ...opts, expectedSha256 });
 }
 

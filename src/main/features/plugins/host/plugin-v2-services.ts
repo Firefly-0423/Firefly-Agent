@@ -46,7 +46,7 @@ import {
   type StopReason,
 } from "../../../../plugins/v2/host";
 import { resolveManifestPath } from "../../../../plugins/v2/package/boundary";
-import { inspectAndHashPackage, inspectAndHashPackageSync } from "../../../../plugins/v2/package/content-hash";
+import { inspectAndHashPackage, type InspectAndHashResult } from "../../../../plugins/v2/package/content-hash";
 import { importPluginPackage, PLUGIN_HOST_VERSION, type ImporterFsOps } from "../../../../plugins/v2/package/importer";
 import {
   bindPluginScheduleRpc,
@@ -1132,35 +1132,82 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
     }
   };
 
-  const toSnapshot = (stored: StoredPluginState): PluginV2Snapshot => {
-    const id = stored.manifest.id;
-    const installDir = path.resolve(stored.installDir ?? path.join(pluginsRoot, id, stored.version));
-    let hasSecrets = false;
+  // Display-only disk facts, never consulted by the authorization or launch paths.
+  const overviewDisk = new Map<string, {
+    installationId: string | undefined;
+    installDir: string;
+    registeredSha256: string | undefined;
+    verified?: { manifest: PluginManifestV1; contentSha256: string };
+    mismatchReason?: string;
+    hasSecrets: boolean;
+    hasDataDir: boolean;
+  }>();
+  const overviewRefreshes = new Map<string, Promise<void>>();
+  const overviewInstallDir = (stored: StoredPluginState): string =>
+    path.resolve(stored.installDir ?? path.join(pluginsRoot, stored.manifest.id, stored.version));
+
+  async function readOverviewVerification(installDir: string): Promise<InspectAndHashResult> {
     try {
-      hasSecrets = fs.existsSync(resolvePluginSecretsFile(id, deps.dataRoot));
-    } catch {
-      hasSecrets = false;
-    }
-    const dataDir = path.join(deps.dataRoot, "plugin-data", id);
-    const hasDataDir = fs.existsSync(dataDir);
-    let diskVerified: ReturnType<typeof inspectAndHashPackageSync>;
-    try {
-      diskVerified = inspectAndHashPackageSync(installDir, { hostVersion });
+      return await inspectAndHashPackage(installDir, { hostVersion });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      diskVerified = {
-        ok: false,
-        errors: [{ code: "file_missing", path: "", message: `读取插件包失败: ${reason}` }],
-      };
+      return { ok: false, errors: [{ code: "file_missing", path: "", message: `读取插件包失败: ${reason}` }] };
     }
-    const match = diskVerified.ok ? checkRegisteredPackageMatch(stored, diskVerified) : undefined;
-    const activeManifest = diskVerified.ok && match?.ok ? diskVerified.manifest : stored.manifest;
-    const diskSha256 = diskVerified.ok && match?.ok ? diskVerified.contentSha256 : undefined;
-    const mismatchReason = !diskVerified.ok
-      ? `插件包校验失败（${formatManifestErrors(diskVerified.errors)}），请重新导入插件`
-      : match && !match.ok
-        ? match.reason
-        : undefined;
+  }
+
+  function refreshPluginSnapshot(id: string): Promise<void> {
+    const pending = overviewRefreshes.get(id);
+    if (pending) return pending;
+    // The same lock used for package swap/rollback/uninstall prevents scanning a half-swapped package.
+    const refresh = withPluginLock(id, async () => {
+      const stored = stateStore.get(id);
+      if (!stored) {
+        overviewDisk.delete(id);
+        return;
+      }
+      const installDir = overviewInstallDir(stored);
+      const exists = (filename: string) => fs.promises.access(filename).then(() => true, () => false);
+      const [verification, hasSecrets, hasDataDir] = await Promise.all([
+        readOverviewVerification(installDir),
+        Promise.resolve().then(() => exists(resolvePluginSecretsFile(id, deps.dataRoot))).catch(() => false),
+        exists(path.join(deps.dataRoot, "plugin-data", id)),
+      ]);
+      const current = stateStore.get(id);
+      if (!current || current.installationId !== stored.installationId || overviewInstallDir(current) !== installDir) return;
+      const match = verification.ok ? checkRegisteredPackageMatch(current, verification) : undefined;
+      const mismatchReason = !verification.ok
+        ? `插件包校验失败（${formatManifestErrors(verification.errors)}），请重新导入插件`
+        : match && !match.ok ? match.reason : undefined;
+      overviewDisk.set(id, {
+        installationId: current.installationId,
+        installDir,
+        registeredSha256: current.contentSha256,
+        ...(verification.ok && match?.ok ? { verified: {
+          manifest: verification.manifest,
+          contentSha256: verification.contentSha256,
+        } } : {}),
+        ...(mismatchReason ? { mismatchReason } : {}),
+        hasSecrets,
+        hasDataDir,
+      });
+    }).finally(() => { overviewRefreshes.delete(id); });
+    overviewRefreshes.set(id, refresh);
+    return refresh;
+  }
+
+  const toSnapshot = (stored: StoredPluginState): PluginV2Snapshot => {
+    const id = stored.manifest.id;
+    const installDir = overviewInstallDir(stored);
+    const candidate = overviewDisk.get(id);
+    const cached = candidate
+      && candidate.installationId === stored.installationId
+      && candidate.installDir === installDir
+      && candidate.registeredSha256 === stored.contentSha256
+      ? candidate
+      : undefined;
+    const activeManifest = cached?.verified?.manifest ?? stored.manifest;
+    const diskSha256 = cached?.verified?.contentSha256;
+    const mismatchReason = cached?.mismatchReason;
     const effectiveError = lastErrors.get(id) ?? mismatchReason;
     return {
       id,
@@ -1183,8 +1230,8 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       installDir,
       ...(diskSha256 ? { contentSha256: diskSha256 } : {}),
       ...(stored.reapprovalRequired || Boolean(mismatchReason) ? { reapprovalRequired: true } : {}),
-      hasSecrets,
-      hasDataDir,
+      hasSecrets: cached?.hasSecrets ?? false,
+      hasDataDir: cached?.hasDataDir ?? false,
       ...(effectiveError ? { error: effectiveError } : {}),
     };
   };
@@ -1447,6 +1494,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       }
       faultedIds.delete(id);
       stateStore.uninstall(id);
+      overviewDisk.delete(id);
       lastErrors.delete(id);
     }
 
@@ -1579,9 +1627,15 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
       const result = await contextService.collectContext(input);
       return result.promptText;
     },
-    listPlugins(): PluginV2Snapshot[] {
+    async listPlugins(): Promise<PluginV2Snapshot[]> {
+      // Bound the number of package scans started by a single list/rescan.
+      for (const stored of stateStore.list()) await refreshPluginSnapshot(stored.manifest.id);
       return stateStore.list().map(toSnapshot);
     },
+    listCachedPlugins(): PluginV2Snapshot[] {
+      return stateStore.list().map(toSnapshot);
+    },
+    refreshPluginSnapshot,
     listPendingCleanups(): PendingPluginCleanup[] {
       return stateStore.listPendingCleanups();
     },

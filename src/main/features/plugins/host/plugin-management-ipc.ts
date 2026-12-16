@@ -16,6 +16,8 @@ export interface PluginManagementIpcDeps {
   controller: Pick<
     PluginV2HostController,
     | "listPlugins"
+    | "listCachedPlugins"
+    | "refreshPluginSnapshot"
     | "enablePlugin"
     | "disablePlugin"
     | "grantPermission"
@@ -90,31 +92,32 @@ export function snapshotToListEntry(snap: PluginV2Snapshot): PluginListEntry {
   };
 }
 
-export function buildPluginOverview(
-  controller: Pick<PluginV2HostController, "listPlugins"> & Partial<Pick<PluginV2HostController, "listPendingCleanups">>,
-): PluginOverview {
+type PluginOverviewSource = Pick<PluginV2HostController, "listCachedPlugins">
+  & Partial<Pick<PluginV2HostController, "listPendingCleanups">>;
+
+export function buildPluginOverview(controller: PluginOverviewSource): PluginOverview {
   const pendingCleanups = controller.listPendingCleanups?.() ?? [];
   return {
-    plugins: controller.listPlugins().map(snapshotToListEntry),
+    plugins: controller.listCachedPlugins().map(snapshotToListEntry),
     issues: [],
     ...(pendingCleanups.length > 0 ? { pendingCleanups } : {}),
   };
 }
 
-export function notifyPluginOverviewChanged(
-  controller: Pick<PluginV2HostController, "listPlugins"> & Partial<Pick<PluginV2HostController, "listPendingCleanups">>,
-  hosts: PluginIpcHosts,
-): void {
+export function notifyPluginOverviewChanged(controller: PluginOverviewSource, hosts: PluginIpcHosts): PluginOverview | undefined {
+  const recipients = [...new Set([hosts.getManagementHost(), hosts.getPanelHost()])]
+    .filter((recipient) => recipient !== null)
+    .filter((recipient) => !recipient.isDestroyed());
+  if (recipients.length === 0) return;
   const overview = buildPluginOverview(controller);
-  for (const recipient of new Set([hosts.getManagementHost(), hosts.getPanelHost()])) {
-    if (recipient && !recipient.isDestroyed()) {
-      try {
-        recipient.send(IPC.PLUGINS_CHANGED, overview);
-      } catch {
-        /* Host window may have closed concurrently. */
-      }
+  for (const recipient of recipients) {
+    try {
+      recipient.send(IPC.PLUGINS_CHANGED, overview);
+    } catch {
+      /* Host window may have closed concurrently. */
     }
   }
+  return overview;
 }
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
@@ -122,9 +125,17 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 export function registerPluginManagementIpc(deps: PluginManagementIpcDeps): void {
   const { ipc, hosts, controller } = deps;
   const overview = () => buildPluginOverview(controller);
+  const refreshOverview = async (id?: string): Promise<PluginOverview> => {
+    if (id === undefined) await controller.listPlugins();
+    else await controller.refreshPluginSnapshot(id);
+    // A state broadcast can arrive before the renderer's pending list result. Publish the
+    // refreshed cache as well, without scheduling another scan from the notification path.
+    return notifyPluginOverviewChanged(controller, hosts) ?? overview();
+  };
 
-  ipc.handle(IPC.PLUGINS_LIST, guardPluginIpcHandler(IPC.PLUGINS_LIST, hosts, () => overview()));
-  ipc.handle(IPC.PLUGINS_RESCAN, guardPluginIpcHandler(IPC.PLUGINS_RESCAN, hosts, () => overview()));
+  ipc.handle(IPC.PLUGINS_LIST, guardPluginIpcHandler(IPC.PLUGINS_LIST, hosts, ([mode]) =>
+    mode === "cached" ? overview() : refreshOverview()));
+  ipc.handle(IPC.PLUGINS_RESCAN, guardPluginIpcHandler(IPC.PLUGINS_RESCAN, hosts, () => refreshOverview()));
 
   ipc.handle(
     IPC.PLUGINS_SET_ENABLED,
@@ -146,10 +157,10 @@ export function registerPluginManagementIpc(deps: PluginManagementIpcDeps): void
         } else {
           await controller.disablePlugin(id);
         }
-        return { ok: true, overview: overview() };
+        return { ok: true, overview: enabled ? await refreshOverview(id) : overview() };
       } catch (error) {
         // Enabling starts the plugin, so the error can carry its own text; show the same safe wording as the card.
-        return { ok: false, error: enabled ? describeActivationFailure(error) : errorMessage(error), overview: overview() };
+        return { ok: false, error: enabled ? describeActivationFailure(error) : errorMessage(error), overview: enabled ? await refreshOverview(id) : overview() };
       }
     }),
   );
@@ -212,7 +223,7 @@ export function registerPluginManagementIpc(deps: PluginManagementIpcDeps): void
       pendingReplacement = { token, sourcePath, sha256: result.replace.packageSha256 };
       return { ...result, confirmToken: token, overview: overview() };
     }
-    return { ...result, overview: overview() };
+    return { ...result, overview: result.ok ? await refreshOverview(result.plugin.id) : opts ? await refreshOverview() : overview() };
   };
 
   ipc.handle(

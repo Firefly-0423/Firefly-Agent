@@ -196,7 +196,7 @@ describe("marketplace version upgrade and rollback integration (v2)", () => {
     const v1Market = await f.onlineMarket("1.0.0");
     expect(await v1Market.installFromMarket(PLUGIN_ID)).toMatchObject({ ok: true });
     await f.controller.enablePlugin(PLUGIN_ID, {
-      expectedSha256: f.controller.listPlugins().find((p) => p.id === PLUGIN_ID)?.contentSha256,
+      expectedSha256: (await f.controller.listPlugins()).find((p) => p.id === PLUGIN_ID)?.contentSha256,
     });
     expect(f.controller.status(PLUGIN_ID)).toBe("enabled");
 
@@ -208,7 +208,7 @@ describe("marketplace version upgrade and rollback integration (v2)", () => {
     const upgrade = await v2Market.installFromMarket(PLUGIN_ID);
     // P0-3C hard gate: market update changing content must stop v1 and require explicit re-approval instead of auto-starting v2
     expect(upgrade).toMatchObject({ ok: true, installation: "committed", activation: "reapproval-required" });
-    expect(f.controller.listPlugins().find((p) => p.id === PLUGIN_ID)?.reapprovalRequired).toBe(true);
+    expect((await f.controller.listPlugins()).find((p) => p.id === PLUGIN_ID)?.reapprovalRequired).toBe(true);
     expect(f.controller.status(PLUGIN_ID)).toBe("disabled");
     expect(f.controller.stateStore.get(PLUGIN_ID)?.version).toBe("2.0.0");
     expect(f.controller.stateStore.get(PLUGIN_ID)?.enabled).toBe(false);
@@ -216,7 +216,7 @@ describe("marketplace version upgrade and rollback integration (v2)", () => {
     expect(readFileSync(path.join(dataDir, "keep.txt"), "utf8")).toBe("private");
 
     // Attempting explicit enable of failing v2.0.0 with its verified digest rejects and keeps it disabled
-    const v2Sha = f.controller.listPlugins().find((p) => p.id === PLUGIN_ID)?.contentSha256;
+    const v2Sha = (await f.controller.listPlugins()).find((p) => p.id === PLUGIN_ID)?.contentSha256;
     await expect(f.controller.enablePlugin(PLUGIN_ID, { expectedSha256: v2Sha })).rejects.toThrow();
     expect(f.controller.status(PLUGIN_ID)).toBe("disabled-fault");
     expect(f.controller.stateStore.get(PLUGIN_ID)?.enabled).toBe(false);

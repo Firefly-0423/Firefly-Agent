@@ -149,7 +149,7 @@ describe("plugin catalog builder output against the real marketplace service", (
     });
     expect(await market.listMarket()).toMatchObject({ ok: true, mode: "online", plugins: [{ id: selected.id, source: "remote" }] });
     expect(await market.installFromMarket(selected.id)).toMatchObject({ ok: true, installation: "committed", activation: "not-requested" });
-    expect(controller.listPlugins()).toMatchObject([{ id: selected.id, origin: "market", enabled: false, status: "disabled" }]);
+    expect((await controller.listPlugins())).toMatchObject([{ id: selected.id, origin: "market", enabled: false, status: "disabled" }]);
     expect(fetchImpl.mock.calls.map(([input]) => input)).toEqual([MARKET_REGISTRY_URLS[0], url]);
   });
 
@@ -173,7 +173,7 @@ describe("plugin catalog builder output against the real marketplace service", (
       installation: "committed",
       activation: "not-requested",
     });
-    expect(controller.listPlugins()).toMatchObject([{
+    expect((await controller.listPlugins())).toMatchObject([{
       id: "dev.firefly.json-tools",
       version: "1.0.1",
       origin: "market",
@@ -203,7 +203,7 @@ describe("plugin catalog builder output against the real marketplace service", (
     });
     expect(listed.plugins).toHaveLength(CATALOG_IDS.length);
     expect(await market.installFromMarket("dev.firefly.text-stats")).toMatchObject({ ok: true, installation: "committed" });
-    expect(controller.listPlugins().map((plugin) => plugin.id)).toEqual(["dev.firefly.text-stats"]);
+    expect((await controller.listPlugins()).map((plugin) => plugin.id)).toEqual(["dev.firefly.text-stats"]);
   });
 
   it("serves a public-mode build online: package URLs sit under the generated prefix and install after the SHA-256 check", async () => {
@@ -231,6 +231,6 @@ describe("plugin catalog builder output against the real marketplace service", (
     expect(listed).toMatchObject({ ok: true, mode: "online" });
     expect(listed.plugins).toHaveLength(CATALOG_IDS.length);
     expect(await market.installFromMarket("dev.firefly.text-trim")).toMatchObject({ ok: true, installation: "committed" });
-    expect(controller.listPlugins()).toMatchObject([{ id: "dev.firefly.text-trim", origin: "market", enabled: false }]);
+    expect((await controller.listPlugins())).toMatchObject([{ id: "dev.firefly.text-trim", origin: "market", enabled: false }]);
   });
 });

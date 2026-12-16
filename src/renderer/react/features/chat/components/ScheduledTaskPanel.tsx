@@ -32,7 +32,7 @@ type PluginListing = PluginEntryLike[] | { plugins?: PluginEntryLike[] };
 type ChatWindowWithScheduler = Window & {
   fireflyScheduler?: SchedulerApi;
   schedulerEvents?: { onEvent: (callback: (event: unknown) => void) => () => void };
-  plugins?: { list?: () => Promise<unknown>; onChanged?: (callback: (overview: unknown) => void) => () => void };
+  plugins?: { list?: (options?: { cached?: boolean }) => Promise<unknown>; onChanged?: (callback: (overview: unknown) => void) => () => void };
 };
 
 interface HistoryState {
@@ -49,7 +49,7 @@ async function readPluginRunning(): Promise<Record<string, boolean>> {
   const plugins = (window as ChatWindowWithScheduler).plugins;
   // 插件状态只影响"等待插件启用"提示与立即运行按钮；查询失败按未知处理，不阻塞任务列表
   const listed = plugins?.list
-    ? (await plugins.list().catch(() => undefined)) as PluginListing | undefined
+    ? (await plugins.list({ cached: true }).catch(() => undefined)) as PluginListing | undefined
     : undefined;
   const entries = Array.isArray(listed) ? listed : listed?.plugins ?? [];
   return Object.fromEntries(entries.map((plugin) => [plugin.id, plugin.status === "running"]));

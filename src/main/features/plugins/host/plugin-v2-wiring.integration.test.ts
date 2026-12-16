@@ -237,7 +237,7 @@ app.whenReady().then(async () => {
 
     await controller.enablePlugin(${JSON.stringify(pluginId)}, {
       grantedPermissions: ["tool:sync", "tool:read_sessions", "tool:borrow_model", "sessions.read", "model.generate"],
-      expectedSha256: controller.listPlugins().find((p) => p.id === ${JSON.stringify(pluginId)})?.contentSha256,
+      expectedSha256: (await controller.listPlugins()).find((p) => p.id === ${JSON.stringify(pluginId)})?.contentSha256,
     });
     assert.equal(controller.status(${JSON.stringify(pluginId)}), "enabled");
 
