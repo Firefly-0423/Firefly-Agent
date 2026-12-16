@@ -241,14 +241,17 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
   const host = run.input;
   const effect = resolveCallSideEffect(run, invocation);
   const event = hookEvent(run, invocation);
+  let attemptStarted = false;
   const context = { ...run.toolDispatchContext, delegationScope: execution.delegationScope,
     allowPreToolUse: preToolUseGate(host.lifecycleHooks, event),
     checkPermission: run.toolDispatchContext.checkPermission ? (toolId: string, args: Record<string, unknown>) => raceWithSignal(
       run.toolDispatchContext.checkPermission!(toolId, args, host.signal, { toolCallId: invocation.id }), host.signal) : undefined,
     onExecutionStarted: () => {
-      if (run.toolCallStartedAt.has(invocation.id)) return;
-      host.onToolLifecycle?.({ toolCallId: invocation.id, toolName: invocation.name, toolSideEffect: effect, status: "started" });
-      run.toolCallStartedAt.set(invocation.id, Date.now());
+      if (!run.toolCallStartedAt.has(invocation.id)) {
+        host.onToolLifecycle?.({ toolCallId: invocation.id, toolName: invocation.name, toolSideEffect: effect, status: "started" });
+        run.toolCallStartedAt.set(invocation.id, Date.now());
+      }
+      attemptStarted = true;
     },
   };
   const invoke = async (): Promise<ToolDispatchResult> => {
@@ -263,10 +266,11 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
   let finalOutcome: PostToolHookEvent["outcome"] | undefined;
   let executionPending = false;
   const observe = async () => {
+    attemptStarted = false;
     executionPending = true;
     const result = await invoke();
     executionPending = false;
-    if (run.toolCallStartedAt.has(invocation.id)) finalOutcome = settledHookOutcome(result) ?? finalOutcome;
+    if (attemptStarted) finalOutcome = settledHookOutcome(result) ?? finalOutcome;
     return result;
   };
   try {
@@ -287,7 +291,7 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
     return await persistToolDispatchResult(invocation, limitWorkRead(run, invocation, observed, readBudget), run.toolDispatchContext);
   } finally {
     if (run.toolCallStartedAt.has(invocation.id)) {
-      const outcome = executionPending ? "unknown" : finalOutcome;
+      const outcome = executionPending && attemptStarted ? "unknown" : finalOutcome;
       if (outcome) emitPostToolUse(host.lifecycleHooks, { ...event, outcome });
     }
   }

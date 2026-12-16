@@ -34,7 +34,12 @@ function observeUntilAbort<T>(source: Promise<T>, cancellation: AbortSignal): Pr
 
 export function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (signal) {
-    if (signal.aborted) return Promise.reject(createAbortError());
+    if (signal.aborted) {
+      // The caller has already created the source. An abort between two
+      // cancellation wrappers must not leave it without a rejection handler.
+      void promise.catch(() => {});
+      return Promise.reject(createAbortError());
+    }
     return observeUntilAbort(promise, signal);
   }
   return promise;

@@ -86,6 +86,20 @@ describe("tool-round retry safety", () => {
     expect(f.observation()).toMatchObject({ outcome: "unknown" });
   });
 
+  it("keeps the previous known failure if a second attempt is cancelled in approval", async () => {
+    const f = fixture(["transient", "success"]);
+    const ctrl = new AbortController(), postToolUse = vi.fn();
+    f.run.input.signal = ctrl.signal;
+    f.run.toolDispatchContext.toolContext = { userQuery: "retry approval", signal: ctrl.signal };
+    f.run.input.lifecycleHooks = { postToolUse };
+    f.run.toolDispatchContext.checkPermission = vi.fn()
+      .mockImplementationOnce(async () => true)
+      .mockImplementationOnce(async () => { ctrl.abort(); return false; });
+    await expect(f.execute()).resolves.toBe("cancelled");
+    expect(f.executions()).toBe(1);
+    expect(postToolUse).toHaveBeenCalledExactlyOnceWith({ runId: "", toolCallId: "call-retry", toolName: "retry_fixture", outcome: "failure" });
+  });
+
   it("reports a known executed result even if the output store fails", async () => {
     const f = fixture(["success"]);
     f.run.toolDispatchContext.toolContext = { userQuery: "test", conversationId: "fixture-chat", runId: "fixture-run" };
