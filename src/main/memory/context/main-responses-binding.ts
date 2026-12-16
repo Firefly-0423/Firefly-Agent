@@ -1,3 +1,4 @@
+import { responsesPromptCacheKey } from "../../model/providers/responses-adapter";
 import {OPENROUTER_BASE,OPENROUTER_MODEL,validateOpenRouterPreflight,accountOpenRouterResult,type OpenRouterExpense} from "./openrouter-bounded";
 import type OpenAI from "openai";
 import {copyResponseJson,copyMainResponsesRequest as snapshotResponsesRequest,type UndefinedOmission} from "../../model/providers/response-request-snapshot";
@@ -154,7 +155,8 @@ export function createMainResponsesBinding(options:BindingOptions){
   const wire=adapter.buildRequest(input,{...initial.config,apiKey:""});
   if(wire.url!==endpoint)unsupported();
   const body=JSON.parse(wire.body);
-  keys(body,["model","input","instructions","tools","tool_choice","reasoning","max_output_tokens","store","stream","include","temperature","top_p"]);
+  keys(body,["model","input","instructions","tools","tool_choice","reasoning","max_output_tokens","store","stream","include","temperature","top_p","prompt_cache_key"]);
+  if(body.prompt_cache_key!==undefined&&(bounded||body.prompt_cache_key!==responsesPromptCacheKey({...initial.config,apiKey:""},adapter.capability)))unsupported();
   if(body.model!==profile.model||body.max_output_tokens!==profile.budget.reservedOutputTokens||body.store!==false)unsupported();
   if(body.reasoning!==undefined){keys(body.reasoning,["effort"]);if(typeof body.reasoning.effort!=="string")unsupported()}
   if(body.include!==undefined&&canonicalJson(body.include)!=='["reasoning.encrypted_content"]')unsupported();

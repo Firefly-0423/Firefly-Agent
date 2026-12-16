@@ -5,6 +5,8 @@ import type { CustomEndpointMode } from "../custom-endpoint-state";
 
 // 编辑器需要的档案字段。
 export interface SavedProfileLite {
+  googleContextCaching?: boolean;
+  responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;
   summarizerProfileId?: string; classifierProfileId?: string;
   id: string; provider: string;

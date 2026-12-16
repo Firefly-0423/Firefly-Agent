@@ -6,7 +6,7 @@ import { canonicalJson } from "../../memory/core/repository-types";
 import { readHistoryEvidence } from "../../memory/history/main-history";
 import type { createMainSourceRegistry } from "../../memory/sources/source-registry";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
-import { readTrustedPromptContext } from "../../model/prompt/prompt-layers";
+import { captureStableSystemCacheProof, readStableSystemCacheProof, readTrustedPromptContext } from "../../model/prompt/prompt-layers";
 import { isExplicitStreamUnsupported } from "../../model/providers/stream-support";
 import type { TranscriptSink } from "../loop/transcript-sink";
 import { dispatchPreparedModelCall, prepareModelCall, type PreparedModelCall, type PreparedModelCallInput } from "../../model/providers/prepared-model-call";
@@ -16,7 +16,8 @@ import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, VendorC
 import { contextFail, type ContextBudget, type ContextFact, type ContextTransport, type ContextUnit, type PreparedRequest, type TokenCounter } from "../../model/context/context-contracts";
 import { createMainContext } from "../../memory/context/main-context";
 import type { MemoryRunAuthority, MemoryRunContext, MemoryRunGrant } from "../../memory/context/main-memory-contracts";
-import { maskContextSecrets } from "../../memory/core/source-secret-screen";
+import { assertContextSecretFree, maskContextSecrets } from "../../memory/core/source-secret-screen";
+import { planManagedGoogleCache, sendManagedGoogleCache } from "../../model/providers/google-managed-cache";
 import { requestDigest, selectBudget } from "../../memory/core/token-budget";
 import {factContextMessages as memoryMessages} from "../../memory/context/fact-context-messages";
 
@@ -35,6 +36,8 @@ export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof create
   assertCurrent(): void;
   /** Main-owned coverage description, included in the same counted system frame. */
   contextNotice?: string;
+  /** Optional Main-only remote projection tied to the authorized local extractive summary. */
+  summaryProjection?: { summaryId: string; messages: ChatMessage[] };
   historyCoverage?: import("../../../shared/context-usage").MemoryUseReceipt["historyCoverage"];
 };
 export interface MainMemoryRunLifecycle {
@@ -148,6 +151,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
       request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; trustedPromptContext: ChatMessage[]; contextNotice?: string;
+      summaryProjection?: MainMemoryCapturedContext["summaryProjection"];
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
     let responsePreparation: typeof active;
@@ -181,8 +185,14 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       if (!active) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
       const request: ChatRequest = sOnly
         ? { model: config.model, stream: false, ...(frame.request.maxTokens === undefined ? {} : { maxTokens: frame.request.maxTokens }), messages: contextMessages(units) }
-        : { ...frame.request, messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts), ...contextMessages(units), ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
-      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop });
+        : { ...frame.request,
+          ...(supplied.adapter.transport === "google-genai" && frame.request.maxTokens === undefined
+            ? { maxTokens: budget.reservedOutputTokens } : {}),
+          messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts),
+          ...units.flatMap(unit => frame.summaryProjection?.summaryId === unit.id
+            ? frame.summaryProjection.messages : contextMessages([unit])),
+          ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
+      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection });
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
       frame.cache.set(cacheKey, call);
       if (!sOnly) frame.calls.set(requestDigest(call.request), call);
@@ -209,14 +219,18 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     usedRuns.add(key);
 
     let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
+    let explicitGoogleCacheAttempted = false;
     function call(input: SdkStreamRunInput): Promise<ChatResponse> {
       let desktop: ReturnType<typeof liveDesktopObservation>;
+      let stableCacheProof: ReturnType<typeof captureStableSystemCacheProof>;
       let request: ChatRequest, trustedPromptContext: ChatMessage[], inputSignal: AbortSignal | undefined, timeoutMs: number;
       let onDelta: SdkStreamRunInput["onDelta"];
       let onDiagnostic: SdkStreamRunInput["onDiagnostic"];
       try {
         assertCurrent();
         trustedPromptContext = frozen(readTrustedPromptContext(input.request.messages));
+        if (run.identity.entry === "desktop" && !temporary && config.googleContextCaching === true)
+          stableCacheProof = captureStableSystemCacheProof(input.request);
         desktop = liveDesktopObservation(input.request.messages);
         if (desktop && (run.identity.entry !== "desktop" || desktop.runId !== run.identity.runId
           || desktop.sessionId !== run.identity.sessionId)) contextFail("MEMORY_CONTEXT_OBSERVATION_INVALID");
@@ -290,6 +304,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           if (sources.contextNotice !== undefined && typeof sources.contextNotice !== "string") contextFail("MEMORY_CONTEXT_INPUT_INVALID");
           active.contextNotice = sources.contextNotice;
+          if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson(sources.summaryProjection, true));
           const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
           validate(); active.validateCurrent = validate;
           // History capabilities are genuine Main objects, but their selected sessions still need this run's scope.
@@ -301,8 +316,48 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               authorizeRead(dependency); for (const target of dependency.partition.sessions) authorizeRead(target);
             }
           }
-          const { assertCurrent: _captureFence, contextNotice: _contextNotice, historyCoverage, ...evidence } = sources;
-          const snapshot = await context!.assemble(run.actorToken, { ...evidence, sessionId: run.identity.sessionId, signal: callSignal });
+          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, historyCoverage, ...evidence } = sources;
+          const assemble = () => context!.assemble(run.actorToken, { ...evidence, sessionId: run.identity.sessionId, signal: callSignal });
+          let snapshot = await assemble();
+          if (stableCacheProof && !explicitGoogleCacheAttempted && snapshot.request.transport === "google-genai"
+            && !snapshot.request.body.cachedContent && !active.summaryProjection && !active.desktop) {
+            const stableSystem = readStableSystemCacheProof(stableCacheProof);
+            if (stableSystem) {
+              const plan = (() => {
+                try {
+                  const plan = planManagedGoogleCache(config, snapshot.request.body, stableCacheProof!);
+                  assertContextSecretFree(JSON.parse(plan.body));
+                  return plan;
+                } catch { return undefined; }
+              })();
+              if (plan) {
+                explicitGoogleCacheAttempted = true;
+                let issued = false;
+                try {
+                  // Separate opt-in resource operation. No chat permit, user/history bytes, or
+                  // diagnostics are used by cache creation. The normal response still needs its
+                  // own measured, exact, validated claim below.
+                  await sendManagedGoogleCache(plan, config, async (intent, send) => {
+                    const claim = await options.actorAuthority.coordinate(() => {
+                      validate();
+                      if (issued || intent !== plan || intent.digest !== plan.digest || config.googleContextCaching !== true)
+                        contextFail("MEMORY_CONTEXT_CACHE_CREATE_DENIED");
+                      issued = true;
+                      return { result: send() };
+                    });
+                    return claim.result;
+                  }, callSignal);
+                } catch {
+                  validate();
+                  // Unsupported model or uncertain create response: no automatic repeat. The
+                  // original (uncached) prompt still holds every system/tool restriction.
+                }
+                validate();
+                active.cache.clear(); active.calls.clear();
+                snapshot = await assemble();
+              }
+            }
+          }
           if (!snapshot.selectedIds.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           const prepared = active.calls.get(snapshot.requestDigest); if (!prepared) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
           // Diagnostics are best effort and cannot widen or block the send.

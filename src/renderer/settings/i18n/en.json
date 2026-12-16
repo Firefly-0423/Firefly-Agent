@@ -1,4 +1,6 @@
 {
+  "settings.api.googleCache.label": "Allow explicit Google caching",
+  "settings.api.googleCache.hint": "Off by default. Requires Gemini 2.5 or 3. Only static system instructions and tool definitions are cached for about 5 minutes. Google may charge for writes and storage. Conversation content is not cached.",
   "settings": {
     "credentials": {
       "channelRetry": "Retry",
@@ -251,7 +253,11 @@
         "sourceUnknown": "not recognized (set Image manually if it accepts images)"
       }
     },
+    "responsesNativeCompaction": {"title":"OpenAI native context compaction","hint":"Off by default. When enabled, compaction uses a separate request to this OpenAI profile."},
     "secondaryModels": {
+      "probeHint": "Test connection will also send one fixed sample to the saved classifier and may incur usage",
+      "probePassed": "Classifier probe passed",
+      "probeUnavailable": "Classifier probe did not pass",
       "summary": "Summary model",
       "classifier": "Advisory classifier",
       "primary": "Unbound (use primary model)",

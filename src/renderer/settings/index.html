@@ -875,6 +875,11 @@
             <div
                         id="provider-connection-more-fields" class="form-grid"></div>
           </details>
+          <label id="google-cache-options" class="field field--full" hidden>
+            <span data-i18n="settings.api.googleCache.label">允许创建 Google 显式缓存</span>
+            <input id="google-cache-opt-in" type="checkbox" />
+            <span class="form-hint" data-i18n="settings.api.googleCache.hint">默认关闭，仅 Gemini 2.5 或 3 支持。仅缓存固定系统提示和工具定义，最长约 5 分钟，Google 可能收取创建和存储费用；不会缓存会话内容。</span>
+          </label>
           <details id="anthropic-native-options" class="provider-details provider-details--inline" hidden>
             <summary>Claude 原生缓存与上下文管理</summary>
             <div class="form-grid">
@@ -966,8 +971,14 @@
               <span data-i18n="settings.secondaryModels.classifier">旁路分类模型</span>
               <select id="classifier-profile-select" class="ff-input ff-input--lg"></select>
               <span class="form-hint" data-i18n="settings.secondaryModels.hint">绑定后仅使用指定档案，失败不会换用其他模型</span>
+              <span class="form-hint" id="classifier-connection-probe-hint" data-i18n="settings.secondaryModels.probeHint" hidden>测试连接也会向已保存的分类模型发送一条固定测试文本，可能产生少量用量</span>
             </label>
 
+            <label id="responses-native-compaction-field" class="field field--full" hidden>
+              <span><input id="responses-native-compaction" type="checkbox" />
+                <span data-i18n="settings.responsesNativeCompaction.title">OpenAI 原生上下文压缩</span></span>
+              <span class="form-hint" data-i18n="settings.responsesNativeCompaction.hint">关闭时保留原行为。开启后会向当前 OpenAI 档案发起独立压缩请求。</span>
+            </label>
             <div class="field field--full reasoning-levels-field">
               <label class="setting-row">
                 <div>

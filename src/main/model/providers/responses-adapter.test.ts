@@ -122,7 +122,7 @@ describe("Responses parsing and output controls", () => {
 
 describe("native Responses caching and compaction", () => {
   const native = { ...provider, id: "chatgpt", responsesEncryptedReasoning: true };
-  const cfg = { ...config, baseUrl: "https://api.openai.com/v1", model: "gpt-5.4" };
+  const cfg = { ...config, baseUrl: "https://api.openai.com/v1", responsesNativeCompaction: true, model: "gpt-5.4" };
   const adapter = new ResponsesAdapter(native.id, native);
   const instructions: ChatMessage = { role: "system", content: "C:/example/private-prefix" };
   const request: ChatRequest = { model: cfg.model, messages: [instructions, question] };
@@ -150,6 +150,20 @@ describe("native Responses caching and compaction", () => {
     } finally { mockFetch.mockRestore(); }
   });
 
+  it("requires opt-in, and a guarded compaction can send its pinned request only once", async () => {
+    const mockFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({output:[{type:"compaction", encrypted_content:"opaque"}]}));
+    try {
+      await expect(compactResponsesHistory(adapter, {...cfg, responsesNativeCompaction:undefined}, request)).rejects.toThrow("RESPONSES_COMPACTION_UNSUPPORTED");
+      expect(mockFetch).not.toHaveBeenCalled();
+      await expect(compactResponsesHistory(adapter, cfg, request, undefined, async (send, attempt) => {
+        expect(attempt).toBe(0);
+        expect(mockFetch).not.toHaveBeenCalled();
+        await send();
+        return send();
+      })).rejects.toThrow("RESPONSES_COMPACTION_ALREADY_SENT");
+      expect(mockFetch).toHaveBeenCalledOnce();
+    } finally { mockFetch.mockRestore(); }
+  });
   it("rejects incomplete windows and HTTP failures without making another request", async () => {
     const mockFetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({output: [{role:"user",content:"retained"}]}))
       .mockResolvedValueOnce(new Response("secret vendor message", {status: 400}));

@@ -68,6 +68,7 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         },
         testConnection: (settings: {
             profileId?: string;
+            classifierProbeProfileId?: string;
             provider: string;
             baseUrl: string;
             model: string;

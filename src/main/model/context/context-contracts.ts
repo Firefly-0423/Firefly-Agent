@@ -5,7 +5,7 @@ export interface FactSupportDependency {factId:string;revision:number;sourceRefs
 export type JsonValue=null|boolean|number|string|JsonValue[]|{[key:string]:JsonValue};
 export interface RequestIdentity {providerId:string;model:string;transport:string;framingVersion:string}
 /** Prepared provider input, without credentials/headers. Never a renderer DTO. */
-export interface PreparedRequest extends RequestIdentity {body:{[key:string]:JsonValue};inputTypes:string[];maxOutputTokens?:number}
+export interface PreparedRequest extends RequestIdentity {body:{[key:string]:JsonValue};inputTypes:string[];maxOutputTokens?:number;cachedInputTokens?:number}
 export interface TokenCounter {capability:RequestIdentity&{mode:"exact"|"estimate";inputTypes:string[]};count(request:Readonly<PreparedRequest>,options?:{signal?:AbortSignal}):Promise<number>}
 export interface ContextBudget {admissionMode?:"bounded";maxContextTokens:number;maxInputTokens?:number;reservedOutputTokens:number;safetyMarginTokens:number;maxSTokens:number;minRecentCompleteTurns:number}
 export interface ContextToolCall {id:string;name:string;arguments:string}

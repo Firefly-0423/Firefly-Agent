@@ -22,6 +22,40 @@ it("sends each bounded operation only to its binding, without tool authority", a
     { model:"guard", auth:"Bearer guard-synthetic", tools:undefined },
   ]);
 });
+it.each([
+  ["openai", { choices:[{message:{content:"partial"},finish_reason:"length"}] }],
+  ["anthropic", { content:[{type:"text",text:"partial"}],stop_reason:"max_tokens" }],
+  ["responses", { status:"incomplete", incomplete_details:{reason:"content_filter"}, output:[{type:"message",role:"assistant",content:[{type:"output_text",text:"partial"}]}] }],
+  ["google-genai", { candidates:[{content:{role:"model",parts:[{text:"partial"}]},finishReason:"MAX_TOKENS"}] }],
+] as const)("does not accept successful HTTP with incomplete %s summary", async (transport, reply) => {
+  const fixture = catalog();
+  const network = vi.fn(async () => Response.json(reply));
+  vi.stubGlobal("fetch", network);
+  const tasks = createSecondaryModelTasks(main, () => ({
+    modelProfiles: fixture.modelProfiles.map(profile => ({
+      ...profile, explicitTransport: transport,
+      ...(transport === "google-genai" ? {baseUrl:"https://generativelanguage.googleapis.com/v1beta"} : {}),
+    })),
+  }));
+  await expect(tasks.summarize([{role:"user", content:"fixture"}])).rejects.toThrow("SECONDARY_SUMMARY_UNAVAILABLE");
+  expect(network).toHaveBeenCalledTimes(1);
+});
+it("does not transmit protected summary inputs when the authorized send guard refuses", async () => {
+  const network = vi.fn();
+  vi.stubGlobal("fetch", network);
+  const guard = vi.fn(async () => { throw Error("grant revoked"); });
+  const tasks = createSecondaryModelTasks(main, catalog);
+  await expect(tasks.summarize([{role:"user", content:"fixture"}], undefined, guard)).rejects.toThrow("SECONDARY_SUMMARY_UNAVAILABLE");
+  expect(guard).toHaveBeenCalledTimes(1);
+  expect(network).not.toHaveBeenCalled();
+});
+it("does not retry after a temporary response on the bound target", async () => {
+  const network = vi.fn(async () => Response.json({}, {status:503, headers: {"retry-after":"0"}}));
+  vi.stubGlobal("fetch", network);
+  const tasks = createSecondaryModelTasks(main, catalog);
+  await expect(tasks.summarize([{role:"user", content:"fixture"}])).rejects.toThrow("SECONDARY_SUMMARY_UNAVAILABLE");
+  expect(network).toHaveBeenCalledTimes(1);
+});
 it("drops summaries from a profile changed while dispatch was in flight", async () => {
   const snapshot = catalog();
   const network = vi.fn(async () => {

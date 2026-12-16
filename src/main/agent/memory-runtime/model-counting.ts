@@ -61,8 +61,11 @@ export function resolveMemoryCounter(config: VendorConfig, profileRevision: numb
       const request = freezeRequest(input as PreparedRequest);
       if (["providerId", "model", "transport", "framingVersion"].some(key => request[key as keyof PreparedRequest] !== capability[key as keyof typeof capability]) || (transport === "google-genai" ? "model" in request.body || !Array.isArray(request.body.contents) : request.body.model !== capability.model)) contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
       if (request.inputTypes.some(type => !capability.inputTypes.includes(type))) contextFail("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
+      if (transport === "google-genai" ? (request.body.cachedContent === undefined) !== (request.cachedInputTokens === undefined) : request.cachedInputTokens !== undefined) {
+        contextFail("MEMORY_CONTEXT_COUNTER_MISMATCH");
+      }
       let result: number;
-      try { result = exact ? await options.exactCount!(request, { signal }) : estimateBody(request.body); }
+      try { result = exact ? await options.exactCount!(request, { signal }) : estimateBody(request.body) + (request.cachedInputTokens ?? 0); }
       catch { current(); return contextFail("MEMORY_CONTEXT_COUNT_FAILED"); }
       current();
       if (!Number.isSafeInteger(result) || result < 0) contextFail("MEMORY_CONTEXT_COUNT_FAILED");

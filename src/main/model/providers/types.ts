@@ -10,6 +10,8 @@ export type Transport = ApiTransport;
 export type { AnthropicNativeOptions } from "../../../shared/api-endpoint";
 
 export type VendorConfig = {
+  googleContextCaching?: boolean;
+  responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;
   /** Main-side ID only: binds opaque continuation data without including any credential. */
   profileId?: string;

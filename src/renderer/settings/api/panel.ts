@@ -1,9 +1,10 @@
-import { initProfileDraftController, readSecondaryProfileDraft } from "./profile-draft";
+import { initProfileDraftController, readResponsesCompactionDraft, readSecondaryProfileDraft } from "./profile-draft";
 import { initFetchModelsController } from "./fetch-models-controller";
 import { initEndpointView } from "./endpoint-view";
 import type {} from "../../global";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { parseContextWindowTokens } from "../../../shared/context-window";
+import { readGoogleCacheDraft } from "./google-cache-draft";
 import { readAnthropicNativeDraft } from "./anthropic-native-draft";
 import { type ApiTransport } from "../../../shared/api-endpoint";
 import { apiState, type SavedProfileLite } from "./state";
@@ -50,6 +51,22 @@ export function initApiPanel() {
   apiKeyClearInput?.addEventListener("change", syncCredentialChoice);
   apiKeyInput.addEventListener("input", syncCredentialChoice);
 
+  const classifierProbeTarget = () => {
+    const saved = apiState.profiles.find(profile => profile.id === apiState.editingProfileId);
+    return saved && saved.classifierProfileId && saved.provider === apiState.activeProvider
+      && saved.baseUrl === baseUrlInput.value && saved.model === getCurrentModelValue().trim()
+      && saved.explicitTransport === transportSelect.value && !apiKeyInput.value.trim()
+      && !apiKeyClearInput?.checked && readSecondaryProfileDraft().classifierProfileId === saved.classifierProfileId
+      ? saved.classifierProfileId : undefined;
+  };
+  const updateClassifierProbeHint = () => {
+    const hint = document.getElementById("classifier-connection-probe-hint");
+    if (hint) hint.hidden = !classifierProbeTarget();
+  };
+  apiForm.addEventListener("input", updateClassifierProbeHint);
+  apiForm.addEventListener("change", updateClassifierProbeHint);
+  apiForm.addEventListener("click", () => queueMicrotask(updateClassifierProbeHint));
+
   async function testActiveConnection(): Promise<void> {
     if (testing || apiKeyClearInput?.checked) return;
     const provider = apiState.activeProvider;
@@ -62,6 +79,7 @@ export function initApiPanel() {
     }
     const apiKey = getApiKeyForRequest();
     const profileId = apiState.editingProfileId;
+    const classifierProbeProfileId = classifierProbeTarget();
     // The form may move to another profile or model while the test runs; a suggestion only fits the one tested.
     const stillTesting = (): boolean => apiState.editingProfileId === profileId && apiState.activeProvider === provider
       && baseUrlInput.value === baseUrl && getCurrentModelValue().trim() === model;
@@ -77,6 +95,7 @@ export function initApiPanel() {
       setSaveStatus(t("settings.api.testing"));
       const response = await window.settings!.testConnection!({
         provider, baseUrl, model, apiKey, ...(profileId ? { profileId } : {}),
+        ...(classifierProbeProfileId && classifierProbeTarget() === classifierProbeProfileId ? { classifierProbeProfileId } : {}),
         explicitTransport: transportSelect.value as ProviderProfile["explicitTransport"],
         anthropicNative: readAnthropicNativeDraft(),
         reasoning: apiState.editingReasoning,
@@ -87,7 +106,11 @@ export function initApiPanel() {
         if (stillTesting() && applySuggestedContextWindow(contextWindowInput, response.suggestedContextWindowTokens)) {
           updateProfileDraftState();
         }
-        setSaveStatus(t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" }), "is-ok");
+        const primaryStatus = t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" });
+        const status = response.classifierProbe
+          ? primaryStatus + " " + t(response.classifierProbe === "passed" ? "settings.secondaryModels.probePassed" : "settings.secondaryModels.probeUnavailable")
+          : primaryStatus;
+        setSaveStatus(status, response.classifierProbe === "unavailable" ? "is-error" : "is-ok");
       }
     } catch (failure) {
       failed(failure instanceof Error ? failure.message : String(failure));
@@ -140,6 +163,7 @@ export function initApiPanel() {
       const profile = {
         id: apiState.editingProfileId,
         ...readSecondaryProfileDraft(),
+        responsesNativeCompaction: readResponsesCompactionDraft(),
         provider: apiState.activeProvider,
         displayName: displayNameInput.value.trim() || findPreset(apiState.activeProvider).shortName,
         baseUrl: baseUrlInput.value.trim(),
@@ -147,6 +171,7 @@ export function initApiPanel() {
         apiKey: apiKeyClearInput?.checked ? "" : getApiKeyForRequest(),
         ...(apiKeyClearInput?.checked ? { clearApiKey: true } : {}),
         explicitTransport: transportSelect.value as ApiTransport,
+        googleContextCaching: readGoogleCacheDraft(),
         anthropicNative: readAnthropicNativeDraft(),
         reasoning: apiState.editingReasoning,
         // 没声明（自动）= undefined：保存时清掉旧声明，回到按型号名判断。

@@ -89,6 +89,8 @@ export type OnRunFinishedDeps = {
 };
 
 export type ModelSettingsLite = {
+  googleContextCaching?: boolean;
+  responsesNativeCompaction?: boolean;
   anthropicNative?: import("../../model/providers/types").AnthropicNativeOptions;
   profileId?: string;
   summarizerProfileId?: string;
@@ -435,7 +437,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
     options: {
       settings: { provider: model.provider, baseUrl: model.baseUrl, model: model.model, apiKey: model.apiKey, explicitTransport: model.explicitTransport,
         reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, contextWindowTokens,
-        anthropicNative: model.anthropicNative, profileId: model.profileId,
+        responsesNativeCompaction: model.responsesNativeCompaction,
+        googleContextCaching: model.googleContextCaching, anthropicNative: model.anthropicNative, profileId: model.profileId,
         summarizerProfileId: model.summarizerProfileId, classifierProfileId: model.classifierProfileId },
       maxParallelToolCalls: typeof general.maxParallelToolCalls === "number" ? Math.max(1, Math.min(8, Math.trunc(general.maxParallelToolCalls))) : 4,
       ...(typeof general.maxToolRounds === "number" && general.maxToolRounds >= 0 ? { maxToolRounds: Math.trunc(general.maxToolRounds) } : {}),

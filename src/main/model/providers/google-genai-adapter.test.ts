@@ -59,7 +59,8 @@ describe("Google GenAI protocol", () => {
   it("does not return executable tools or replay data after a late provider safety block", async () => {
     const adapter = getAdapterForConfig(config);
     vi.spyOn(globalThis, "fetch").mockResolvedValue(sse(
-      frame([{ functionCall: { name: "weather", args: { city: "Paris" } } }]),
+      frame([{ text: "unconfirmed visible text" }, { thought: true, text: "unconfirmed thought" },
+        { functionCall: { name: "weather", args: { city: "Paris" } } }]),
       frame([], { finishReason: "SAFETY", safetyRatings: [{ category: "HARM_CATEGORY_HARASSMENT", blocked: true }] }),
     ));
     const deltas: string[] = [];
@@ -68,19 +69,14 @@ describe("Google GenAI protocol", () => {
     expect(response.refusal).toBe("SAFETY");
     expect(response.toolCalls).toEqual([]);
     expect(response.assistantMessage.rawAssistant).toBeUndefined();
-    expect(deltas.filter(type => type.startsWith("tool_call"))).toEqual([]);
+    expect(deltas.filter(type => type.startsWith("tool_call") || type === "text_delta" || type === "reasoning_delta")).toEqual([]);
     expect(response.safety?.ratings).toEqual([{ category: "HARM_CATEGORY_HARASSMENT", blocked: true }]);
   });
 
-  it("passes only safe cache references and refuses replacing current dynamic system instructions with an existing remote cache", () => {
+  it("rejects caller-supplied cache references even when no extra instructions or tools are present", () => {
     const adapter = getAdapterForConfig(config);
-    const cached = JSON.parse(adapter.buildRequest({
-      ...request, tools: undefined, googleCachedContent: "cachedContents/fixture-cache",
-    }, config).body);
-    expect(cached.cachedContent).toBe("cachedContents/fixture-cache");
-    expect(() => adapter.buildRequest({ ...request, googleCachedContent: "cachedContents/fixture-cache" }, config)).toThrow(/cache/i);
-    expect(() => adapter.buildRequest({
-      ...request, tools: undefined, googleCachedContent: "cachedContents/../private",
+    expect(() => adapter.buildRequest({ ...request, tools: undefined,
+      googleCachedContent: "cachedContents/fixture-cache",
     }, config)).toThrow(/cache/i);
   });
 

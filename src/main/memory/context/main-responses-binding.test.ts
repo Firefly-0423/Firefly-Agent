@@ -32,19 +32,19 @@ afterEach(()=>{
  }
 });
 function limits():ResponsesLimitsInput{return {model:"fixture-model",limitsSource:"fixture://explicit-limits",modelMaxOutputTokens:512,budget:{maxContextTokens:20000,reservedOutputTokens:128,safetyMarginTokens:16,maxSTokens:4000,minRecentCompleteTurns:1}}}
-function fixture(){
+function fixture(model="fixture-model"){
  setVendorRuntimeSettingsGetter(()=>({}));
  vi.stubGlobal("fetch",()=>{throw Error("NETWORK_FORBIDDEN")});
- let revision=1,config:Omit<VendorConfig,"apiKey">={provider:"ChatGPT（OpenAI）",baseUrl:"https://api.openai.com/v1",model:"fixture-model",explicitTransport:"responses"};
+ let revision=1,config:Omit<VendorConfig,"apiKey">={provider:"ChatGPT（OpenAI）",baseUrl:"https://api.openai.com/v1",model,explicitTransport:"responses"};
  const counted:Array<{body:any;options:any}>=[],sent:Array<{body:any;options:any}>=[];
  let countHook:undefined|(()=>Promise<void>),countValue=50,sendFailure=false;
  const client={baseURL:"https://api.openai.com/v1",maxRetries:0,responses:{inputTokens:{count:async(body:any,options:any)=>{counted.push({body,options});await countHook?.();return {object:"response.input_tokens",input_tokens:countValue}}},create:(body:any,options:any)=>{sent.push({body,options});return sendFailure?Promise.reject(Error("SYNTHETIC_SEND_FAILURE")):Promise.resolve("synthetic-sent")}}} as unknown as ResponsesSdkClient;
  Object.assign(client,{logLevel:"off",logger:{debug:vi.fn(),info:vi.fn(),warn:vi.fn(),error:vi.fn()},fetch:()=>{throw Error("NETWORK_FORBIDDEN")}});
  Object.assign(client.responses,{_client:client});Object.assign(client.responses.inputTokens,{_client:client});
- const profile=createMainResponsesLimits(limits());
+ const profile=createMainResponsesLimits({...limits(),model});
  const options={enabled:true,limits:profile,configuration:()=>({revision,config}),client};
  const binding=createMainResponsesBinding(options)!;
- const request:ChatRequest={model:"fixture-model",messages:[{role:"system",content:"fixed synthetic instructions"},{role:"user",content:"synthetic user"}],maxTokens:128,stream:true};
+ const request:ChatRequest={model,messages:[{role:"system",content:"fixed synthetic instructions"},{role:"user",content:"synthetic user"}],maxTokens:128,stream:true};
  return {binding,client,request,counted,sent,options,get config(){return config},setConfig:(value:typeof config)=>{config=value;revision++},bump:()=>{revision++},setCountHook:(hook:typeof countHook)=>{countHook=hook},setCount:(value:number)=>{countValue=value},failSend:()=>{sendFailure=true}};
 }
 async function contextFixture(f:ReturnType<typeof fixture>){
@@ -299,4 +299,12 @@ it.each(["request","message","tool","schema","array","mandatory","output"])("und
 it("an optional getter returning undefined is rejected without invoking it",()=>{
  const f=fixture();let touched=false;Object.defineProperty(f.request,"tools",{enumerable:true,get(){touched=true;return undefined}});
  expect(()=>f.binding.prepare(f.request)).toThrow(exactly("MEMORY_CONTEXT_COUNTER_UNSUPPORTED"));expect(touched).toBe(false);expect(f.counted).toHaveLength(0);
+});
+
+it("allows the deterministic native gpt-5.2 cache key without passing it to the counting API",async()=>{
+ const f=fixture("gpt-5.2");
+ const prepared=f.binding.prepare(f.request);
+ expect(prepared.body.prompt_cache_key).toMatch(/^firefly-v1-[a-f0-9]{32}$/);
+ expect(await f.binding.counter.count(prepared)).toBe(50);
+ expect(f.counted[0].body).not.toHaveProperty("prompt_cache_key");
 });

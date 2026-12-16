@@ -17,7 +17,13 @@ export function freezeRequest(value:PreparedRequest):PreparedRequest {
   const result=JSON.parse(json) as PreparedRequest;
   for(const key of identityKeys)if(typeof result[key]!=="string"||!result[key]||result[key].length>1024)contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   if(!result.body||typeof result.body!=="object"||Array.isArray(result.body)||!Array.isArray(result.inputTypes)||result.inputTypes.some(t=>typeof t!=="string"||!t))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
-  if(result.maxOutputTokens!==undefined)integer(result.maxOutputTokens);return freeze(result);
+  if(result.maxOutputTokens!==undefined)integer(result.maxOutputTokens);
+  if(result.cachedInputTokens!==undefined)integer(result.cachedInputTokens,1);
+  if(result.transport==="google-genai" ? (result.body.cachedContent===undefined)!==(result.cachedInputTokens===undefined) : result.cachedInputTokens!==undefined)
+   contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+  if(result.cachedInputTokens!==undefined&&(typeof result.body.cachedContent!=="string"||!/^cachedContents\/[A-Za-z0-9_-]{1,128}$/.test(result.body.cachedContent)))
+   contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+  return freeze(result);
  }catch(error){if(error instanceof ContextError)throw error;return contextFail("MEMORY_CONTEXT_INPUT_INVALID")}
 }
 export function requestDigest(request:PreparedRequest):string {return createHash("sha256").update(canonicalJson(request)).digest("hex")}
@@ -34,7 +40,7 @@ async function count(counter:TokenCounter,request:PreparedRequest,signal?:AbortS
  if(!counter?.capability||identityKeys.some(k=>counter.capability[k]!==request[k])||!Array.isArray(counter.capability.inputTypes)||request.inputTypes.some(t=>!counter.capability.inputTypes.includes(t)))contextFail("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
  if(counter.capability.mode!==mode)contextFail("MEMORY_CONTEXT_BUDGET_UNPROVEN");
  let result:number;try{result=await counter.count(request,...(signal?[{signal}]:[]))}catch{if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");contextFail("MEMORY_CONTEXT_COUNT_FAILED")}
- if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");if(!Number.isSafeInteger(result)||result<0)contextFail("MEMORY_CONTEXT_COUNT_FAILED");return result;
+ if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");if(!Number.isSafeInteger(result)||result<(request.cachedInputTokens??0))contextFail("MEMORY_CONTEXT_COUNT_FAILED");return result;
 }
 /** Exact whole-input measurement without selection or an assumed additive token model. */
 export function countPrepared(counter:TokenCounter,request:PreparedRequest):Promise<number>{return count(counter,freezeRequest(request))}

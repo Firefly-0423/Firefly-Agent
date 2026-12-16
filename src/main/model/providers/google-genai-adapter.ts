@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolveGoogleGenAiEndpoint } from "../../../shared/api-endpoint";
 import { authHeaderFor } from "./auth";
+import { applyManagedGoogleCache } from "./google-managed-cache";
 import { AgentRuntimeError } from "../errors/agent-runtime-error";
 import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, HttpRequest, ProviderCapability,
   StreamChunk, StreamEvent, TestConnectionResult, ToolCall, ToolExecutionResult, VendorConfig } from "./types";
@@ -11,7 +12,6 @@ const record = (value: unknown): RecordValue | undefined =>
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const text = (value: unknown): string => typeof value === "string" ? value : "";
 const REPLAY_TYPE = "google_genai_part";
-const CACHE_NAME = /^cachedContents\/[A-Za-z0-9_-]{1,128}$/;
 
 function replayOwner(cfg: VendorConfig): string {
   return createHash("sha256").update(JSON.stringify([
@@ -172,11 +172,7 @@ export class GoogleGenAiAdapter implements ChatVendorAdapter {
     if (req.model !== cfg.model) throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Gemini 请求模型与档案不符");
     const endpoint = resolveGoogleGenAiEndpoint(cfg.baseUrl, cfg.model, streaming);
     const { system, contents } = messagesFor(req.messages, cfg);
-    const cachedContent = req.googleCachedContent;
-    if (cachedContent !== undefined && (!CACHE_NAME.test(cachedContent) || system.length || req.tools?.length || req.toolChoiceIntent)) {
-      // API prohibits supplying these fields with an explicit cached prefix. Never silently drop policy/tools.
-      throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Gemini cache handle conflicts with the current system instructions or tools");
-    }
+    if (req.googleCachedContent !== undefined) throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Unmanaged Gemini cache handle is not allowed");
     const forcedTool = req.toolChoiceIntent?.toolName;
     const toolConfig = forcedTool && req.tools?.some(tool => tool.name === forcedTool)
       ? { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [forcedTool] } } : undefined;
@@ -191,10 +187,10 @@ export class GoogleGenAiAdapter implements ChatVendorAdapter {
     return {
       method: "POST", url: endpoint.url,
       headers: { "Content-Type": "application/json", ...authHeaderFor(this.capability, cfg.apiKey, this.transport) },
-      body: JSON.stringify({ ...(cachedContent ? { cachedContent } : {}), ...(system.length ? { systemInstruction: { parts: system } } : {}),
+      body: JSON.stringify(applyManagedGoogleCache({ ...(system.length ? { systemInstruction: { parts: system } } : {}),
         contents, ...(req.tools?.length ? { tools: [{ functionDeclarations: req.tools.map(tool =>
           ({ name: tool.name, description: tool.description, parametersJsonSchema: tool.parameters })) }] } : {}),
-        ...(toolConfig ? { toolConfig } : {}), ...(Object.keys(generationConfig).length ? { generationConfig } : {}) }),
+        ...(toolConfig ? { toolConfig } : {}), ...(Object.keys(generationConfig).length ? { generationConfig } : {}) }, cfg)),
     };
   }
   parseResponse(raw: unknown, cfg?: VendorConfig): ChatResponse {

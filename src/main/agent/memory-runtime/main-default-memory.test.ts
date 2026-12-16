@@ -36,7 +36,7 @@ const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { nativeProvider?: "responses" | "google-genai"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
@@ -54,7 +54,9 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { local
   const sessions = new Map<string, any>([["session-a", { id: "session-a", mode, messages: [], modelProfileId: "luna" }]]);
   const select = (id = "session-a") => targets.setActive({ sender: sender as any, sessionId: id, mode: sessions.get(id).mode, rendererTargetId: "renderer-" + id });
   select();
-  const config = options.localAuto
+  const config = options.nativeProvider === "responses" ? { provider: "ChatGPT（OpenAI）", model: "gpt-5.2", baseUrl: "https://api.openai.com/v1", apiKey: "synthetic-only", explicitTransport: "responses" as const }
+    : options.nativeProvider === "google-genai" ? { provider: "Gemini（Google 原生）", model: "gemini-2.5-flash", baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "synthetic-only", explicitTransport: "google-genai" as const }
+    : options.localAuto
     ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
     : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
@@ -1776,4 +1778,172 @@ it.each(["simulate","confirm","revoke","non-loopback",...(process.env.FIREFLY_VE
       expect(latest.facts).toHaveLength(1);
     }
   }
+});
+
+it.each(["chat", "work", "code"] as const)("dispatches bound summary through the governed desktop %s path without changing canonical history", async mode => {
+  const f = await fixture(mode);
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].summarizerProfileId = "mini";
+  f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", apiKey: "summary-fixture" });
+  await f.user("session-a", "EARLY_VISIBLE_TURN ".repeat(2000), "u-old");
+  await f.user("session-a", "retain near turn", "u-near");
+  await f.user("session-a", "current question", "u-current");
+  const earlier = await f.store.read("session-a");
+  const urls: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing fixture request");
+    urls.push(request.url);
+    if (request.url.includes("summary.invalid")) {
+      expect(request.redirect).toBe("error");
+      expect(request.headers.get("authorization")).toBe("Bearer summary-fixture");
+      const body = await request.json();
+      expect(JSON.stringify(body)).toContain("EARLY_VISIBLE_TURN");
+      expect(JSON.stringify(body)).not.toContain("caller history is not authority");
+      return Response.json({ choices: [{ message: { content: "BOUNDED_COMPRESSED_VISIBLE" }, finish_reason: "stop" }] });
+    }
+    expect(JSON.stringify(await request.json())).toContain("BOUNDED_COMPRESSED_VISIBLE");
+    return Response.json({ choices: [{ message: { content: "continuation" }, finish_reason: "stop" }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const input = f.input("session-a", "approved-summary"), run = await f.memory.openRun(input);
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config })).resolves.toMatchObject({ text: "continuation" });
+    expect(urls).toEqual(["https://summary.invalid/v1/chat/completions", "https://synthetic.invalid/v1/chat/completions"]);
+    expect(await f.store.read("session-a")).toEqual(earlier);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+    expect(JSON.stringify(f.commands)).not.toContain("BOUNDED_COMPRESSED_VISIBLE");
+  } finally { await run.close(); admission.release(); }
+});
+
+it("denies a partial bound summary on the live desktop owner and preserves the original transcript", async () => {
+  const f = await fixture("work");
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].summarizerProfileId = "mini";
+  f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini" });
+  await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(2000), "u-old");
+  await f.user("session-a", "retain near turn", "u-near");
+  await f.user("session-a", "current question", "u-current");
+  const history = await f.store.read("session-a");
+  f.respond(async () => Response.json({ choices: [{ message: { content: "truncate me" }, finish_reason: "length" }] }));
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const input = f.input("session-a", "summary-partial"), run = await f.memory.openRun(input);
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config })).rejects.toThrow("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+    expect(f.sent).toHaveLength(1);
+    expect(f.commands.filter(command => ["claim", "summaryCommit"].includes(command.kind))).toEqual([]);
+    expect(await f.store.read("session-a")).toEqual(history);
+  } finally { await run.close(); admission.release(); }
+});
+
+it("runs explicitly chosen Responses compact and then separately claims its opaque continuation on the normal desktop owner", async () => {
+  const f = await fixture("code", { nativeProvider: "responses" });
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].responsesNativeCompaction = true;
+  await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(2000), "u-old");
+  await f.user("session-a", "retain near turn", "u-near");
+  await f.user("session-a", "current question", "u-current");
+  const history = await f.store.read("session-a");
+  const order: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    order.push(new URL(request.url).pathname);
+    const body = await request.json();
+    if (order.length === 1) {
+      expect(order[0]).toBe("/v1/responses/compact");
+      expect(JSON.stringify(body)).toContain("OLD_VISIBLE_DIALOG");
+      expect(JSON.stringify(body)).not.toContain("caller history is not authority");
+      return Response.json({ output: [{ type: "compaction", encrypted_content: "OPAQUE_NATIVE_FIXTURE_ONLY" }] });
+    }
+    expect(body.input.some((item: { encrypted_content?: string }) => item.encrypted_content === "OPAQUE_NATIVE_FIXTURE_ONLY")).toBe(true);
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "success" }] }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "native-summary"));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config })).resolves.toMatchObject({ text: "success" });
+    expect(order).toEqual(["/v1/responses/compact", "/v1/responses"]);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+    expect(await f.store.read("session-a")).toEqual(history);
+    expect(JSON.stringify(f.commands)).not.toContain("OPAQUE_NATIVE_FIXTURE_ONLY");
+  } finally { await run.close(); admission.release(); }
+});
+
+it.each([false, true])("uses the normal authorized Google request path and preserves instructions (explicit cache enabled=%s)", async enabled => {
+  const f = await fixture("chat", { nativeProvider: "google-genai" });
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const { composePromptLayers } = await import("../../model/prompt/prompt-layers");
+  f.settings.modelProfiles![0].googleContextCaching = enabled;
+  await f.user("session-a", "current cache-fixture question");
+  const order: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    order.push(new URL(request.url).pathname);
+    expect(request.headers.get("x-goog-api-key")).toBe("synthetic-only");
+    expect(request.redirect).toBe("error");
+    const body = await request.json();
+    if (order.at(-1) === "/v1beta/cachedContents") {
+      expect(body.systemInstruction.parts[0].text).toBe("Stable owner instructions");
+      expect(body.contents).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain("cache-fixture question");
+      return Response.json({ name: "cachedContents/trusted-fixture", model: "models/gemini-2.5-flash",
+        expireTime: new Date(Date.now() + 240_000).toISOString(), usageMetadata: { totalTokenCount: 70 } });
+    }
+    if (enabled) {
+      expect(body.cachedContent).toBe("cachedContents/trusted-fixture");
+      expect(body.systemInstruction).toBeUndefined();
+    } else {
+      expect(body.cachedContent).toBeUndefined();
+      expect(body.systemInstruction.parts[0].text).toBe("Stable owner instructions");
+    }
+    expect(JSON.stringify(body.contents)).toContain("current cache-fixture question");
+    expect(body.generationConfig.maxOutputTokens).toBeGreaterThan(0);
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "success" }] } }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "cache-projection"));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const request = { model: config.model, stream: false, ...composePromptLayers({ stablePrefix: "Stable owner instructions" }, []) };
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config, request })).resolves.toMatchObject({ text: "success" });
+    expect(order).toEqual([...(enabled ? ["/v1beta/cachedContents"] : []), "/v1beta/models/gemini-2.5-flash:generateContent"]);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+  } finally { await run.close(); admission.release(); }
+});
+
+it("keeps dynamic system policy and tool declarations when a Google cache cannot be proven", async () => {
+  const f = await fixture("work", { nativeProvider: "google-genai" });
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const { composePromptLayers } = await import("../../model/prompt/prompt-layers");
+  f.settings.modelProfiles![0].googleContextCaching = true;
+  await f.user("session-a", "current guarded task");
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    expect(new URL(request.url).pathname).toBe("/v1beta/models/gemini-2.5-flash:generateContent");
+    const body = await request.json();
+    expect(body.cachedContent).toBeUndefined();
+    expect(body.systemInstruction.parts).toContainEqual({ text: "Dynamic additional security instructions" });
+    expect(body.tools[0].functionDeclarations[0].name).toBe("fixture_tool");
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "success" }] } }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "cache-dynamic-policy"));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const { messages } = composePromptLayers({ stablePrefix: "Stable owner instructions" },
+      [{ role: "system", content: "Dynamic additional security instructions" }]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config, request: {
+      model: config.model, stream: false, messages, tools: [{ name: "fixture_tool", description: "bounded fixture", parameters: { type: "object" } }],
+    } })).resolves.toMatchObject({ text: "success" });
+    expect(f.sent).toHaveLength(1);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+  } finally { await run.close(); admission.release(); }
 });

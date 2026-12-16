@@ -1,4 +1,6 @@
 {
+  "settings.api.googleCache.label": "允许创建 Google 显式缓存",
+  "settings.api.googleCache.hint": "默认关闭，仅 Gemini 2.5 或 3 支持。仅缓存固定系统提示和工具定义，最长约 5 分钟，Google 可能收取创建和存储费用；不会缓存会话内容。",
   "settings": {
     "credentials": {
       "channelRetry": "重试",
@@ -992,7 +994,11 @@
       "disabledSuffix": "（暂未适配）",
       "appliedDraftHint": "已应用预设，填写 API Key 后保存档案"
     },
+    "responsesNativeCompaction": {"title":"OpenAI 原生上下文压缩","hint":"默认关闭。开启后会向当前 OpenAI 档案发起独立压缩请求。"},
     "secondaryModels": {
+      "probeHint": "测试连接也会向已保存的分类模型发送一条固定测试文本，可能产生少量用量",
+      "probePassed": "旁路分类试跑通过",
+      "probeUnavailable": "旁路分类试跑未通过",
       "summary": "摘要模型",
       "classifier": "旁路分类模型",
       "primary": "不绑定（沿用主模型）",

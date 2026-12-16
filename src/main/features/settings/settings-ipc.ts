@@ -19,6 +19,7 @@ import { getLocalModelDownloadService } from "../../knowledge/rag/model-download
 import type { LocalModelId } from "../../../shared/model-connection-types";
 import { getCustomEndpointMode, LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
 import { getCapabilityOrOpenAI } from "../../model/providers/capabilities";
+import { classifyWithBoundModel } from "../../model/providers/secondary-model-tasks";
 import { testVendorConnection } from "../../model/providers/test-connection";
 import { fetchVendorModels, type FetchModelsInput } from "../../model/config/fetch-vendor-models";
 import type { VendorConfig } from "../../model/providers";
@@ -420,10 +421,46 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (observed !== expected) { throw new Error("MODEL_CONNECTION_FORBIDDEN"); }
   };
 
-  ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (event: IpcMainInvokeEvent, cfg: VendorConfig & { profileId?: string }) => {
+  const classifierProbes = new Set<string>();
+  ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (event: IpcMainInvokeEvent, cfg: VendorConfig & {
+    profileId?: string; classifierProbeProfileId?: string;
+  }) => {
     assertSettingsSender(event);
     if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
-    return testModelConnection({ ...cfg, ...modelRequestCredential(cfg, getModelSettings) }, testVendorConnection);
+    const { classifierProbeProfileId: wanted, ...primary } = cfg;
+    const primaryTest = () => testModelConnection({ ...primary, ...modelRequestCredential(primary, getModelSettings) }, testVendorConnection);
+    if (wanted === undefined) return primaryTest();
+    const unavailable = "unavailable" as const;
+    const bound = () => {
+      const matches = listSavedModelProfiles(getModelSettings()).filter(item => item.id === primary.profileId);
+      const saved = matches.length === 1 ? matches[0] : undefined;
+      if (!saved || !wanted || saved.classifierProfileId !== wanted || saved.id === wanted
+        || asText(primary.apiKey).trim() || saved.provider !== primary.provider || saved.model !== primary.model
+        || saved.baseUrl !== primary.baseUrl || saved.explicitTransport !== primary.explicitTransport) return undefined;
+      return saved;
+    };
+    const target = () => listSavedModelProfiles(getModelSettings()).filter(item => item.id === wanted);
+    const saved = bound();
+    const before = target();
+    const revision = before.length === 1 ? JSON.stringify(before[0]) : undefined;
+    const stillBound = () => {
+      const current = target();
+      return Boolean(bound() && revision && current.length === 1 && JSON.stringify(current[0]) === revision);
+    };
+    const result = await primaryTest();
+    if (!result.ok || !saved || !stillBound() || classifierProbes.has(saved.id)) {
+      return {...result, classifierProbe: unavailable};
+    }
+    classifierProbes.add(saved.id);
+    try {
+      const answer = await classifyWithBoundModel(saved.id, "Organize already-public book titles alphabetically.", undefined, () => {
+        assertSettingsSender(event);
+        assertModelSettingsReadable();
+        if (!stillBound()) throw new Error("CLASSIFIER_PROBE_BINDING_CHANGED");
+        return getModelSettings();
+      });
+      return {...result, classifierProbe: answer === "unavailable" ? unavailable : "passed" as const};
+    } finally { classifierProbes.delete(saved.id); }
   });
 
   // 设置页“获取模型列表”：只返回厂商给出的 id 与展示名，不回传任何密钥。

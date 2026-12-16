@@ -157,6 +157,16 @@ describe("settings persistence and model profiles", () => {
     expect(second.settings.modelProfiles?.at(-1)?.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(second.settings.defaultModelProfileId).toBe("p1");
   });
+  it("retains native Responses opt-in only for an eligible profile and allows disabling it", () => {
+    const eligible = { ...profile, provider: "ChatGPT（OpenAI）", baseUrl: "https://api.openai.com/v1", model: "gpt-5.2", explicitTransport: "responses" as const };
+    expect(m.saveModelProfile(eligible).settings.modelProfiles?.[0].responsesNativeCompaction).toBeUndefined();
+    disk(saved());
+    expect(m.saveModelProfile({...eligible, responsesNativeCompaction:true}).settings.modelProfiles?.[0].responsesNativeCompaction).toBe(true);
+    disk(saved());
+    expect(m.loadModelSettings().modelProfiles?.[0].responsesNativeCompaction).toBe(true);
+    expect(m.saveModelProfile({...eligible, responsesNativeCompaction:false}).settings.modelProfiles?.[0].responsesNativeCompaction).toBeUndefined();
+    expect(m.saveModelProfile({...eligible, baseUrl:"https://third-party.invalid/v1", responsesNativeCompaction:true}).settings.modelProfiles?.[0].responsesNativeCompaction).toBeUndefined();
+  });
   it("persists role links per primary; older clients keep links and clear is explicit", () => {
     m.saveModelProfile(profile);
     m.saveModelProfile({ ...profile, id: "p2", model: "small" });

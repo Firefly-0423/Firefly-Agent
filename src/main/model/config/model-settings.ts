@@ -1,3 +1,4 @@
+import { isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
 import fs from "node:fs";
 import { createModelConnectionState, normalizeConnectionConfig } from "./model-connection-state";
 import type { ModelConnectionSnapshot } from "../../../shared/model-connection-types";
@@ -29,6 +30,8 @@ import type { PublicModelConfig } from "../../../shared/model-connection-types";
 
 // 每个厂商各存一份配置：切走再切回来时，从这里把字段原样恢复。
 export type ProviderProfile = {
+  responsesNativeCompaction?: boolean;
+  googleContextCaching?: boolean;
   anthropicNative?: AnthropicNativeOptions;
   summarizerProfileId?: string;
   classifierProfileId?: string;
@@ -55,6 +58,8 @@ export type ProviderProfile = {
 };
 
 export type ModelSettings = {
+  responsesNativeCompaction?: boolean;
+  googleContextCaching?: boolean;
   anthropicNative?: AnthropicNativeOptions;
   profileId?: string;
   // 状态栏的展示名：用户自己起的昵称，留空时使用厂商的 shortName
@@ -185,6 +190,9 @@ function normalizeProviderProfile(input: Partial<ProviderProfile> | null | undef
     ...(trimmedText(input?.summarizerProfileId) ? { summarizerProfileId: trimmedText(input?.summarizerProfileId) } : {}),
     ...(trimmedText(input?.classifierProfileId) ? { classifierProfileId: trimmedText(input?.classifierProfileId) } : {}),
     explicitTransport,
+    ...(input?.responsesNativeCompaction === true && getCapabilityOrOpenAI(provider).responsesEncryptedReasoning === true &&
+      isNativeResponsesCompactionEndpoint(explicitTransport, trimmedText(input?.baseUrl), trimmedText(input?.model)) ? { responsesNativeCompaction: true } : {}),
+    ...(explicitTransport === "google-genai" && input?.googleContextCaching === true ? { googleContextCaching: true } : {}),
     ...(explicitTransport === "anthropic" && input?.anthropicNative ? normalizeAnthropicNative(input.anthropicNative) : {}),
     reasoning: normalizeReasoningPreference((input as { reasoning?: unknown })?.reasoning),
     reasoningLevels: normalizeReasoningLevels((input as { reasoningLevels?: unknown })?.reasoningLevels),
@@ -236,6 +244,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
       model: typeof input?.model === "string" ? input.model : provider === DEFAULT_MODEL_SETTINGS.provider ? DEFAULT_MODEL_SETTINGS.model : "",
       apiKey: typeof input?.apiKey === "string" ? input.apiKey : "",
       explicitTransport: input?.explicitTransport,
+      googleContextCaching: input?.googleContextCaching,
     }, provider, legacyContextWindow);
   }
 
@@ -261,6 +270,8 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
     mode, schemaVersion: MODEL_SETTINGS_SCHEMA_VERSION, provider, displayName: profile.displayName,
     baseUrl: profile.baseUrl, model: profile.model, apiKey: profile.apiKey, explicitTransport: profile.explicitTransport,
     reasoning: profile.reasoning, // 顶层镜像，与 explicitTransport 同源（perProvider[currentProvider].reasoning）
+    responsesNativeCompaction: profile.responsesNativeCompaction,
+    ...(profile.googleContextCaching === true ? { googleContextCaching: true } : {}),
     ...(profile.anthropicNative ? { anthropicNative: profile.anthropicNative } : {}),
     reasoningLevels: profile.reasoningLevels,
     inputModalities: profile.inputModalities, inputModalitiesSource: profile.inputModalitiesSource,
@@ -327,7 +338,8 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
     provider: profile.provider, displayName: profile.displayName, baseUrl: profile.baseUrl, model: profile.model,
     apiKey: profile.apiKey, explicitTransport: profile.explicitTransport, reasoning: profile.reasoning, reasoningLevels: profile.reasoningLevels,
     summarizerProfileId: profile.summarizerProfileId, classifierProfileId: profile.classifierProfileId,
-    anthropicNative: profile.anthropicNative, profileId: profile.id,
+    responsesNativeCompaction: profile.responsesNativeCompaction,
+    googleContextCaching: profile.googleContextCaching, anthropicNative: profile.anthropicNative, profileId: profile.id,
     // 档案级的上下文窗口覆盖顶层值；本地端点未设置时保持未知，云端档案沿用全局值（默认 1M）。
     contextWindowTokens: profileContextWindowTokens(profile, settings),
     inputModalities: profile.inputModalities,
@@ -348,8 +360,10 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
     }
   }
   const profile: SavedModelProfile = { ...normalizeProviderProfile({ ...input,
+    responsesNativeCompaction: input.responsesNativeCompaction ?? previousBinding?.responsesNativeCompaction,
     summarizerProfileId: input.summarizerProfileId ?? previousBinding?.summarizerProfileId,
     classifierProfileId: input.classifierProfileId ?? previousBinding?.classifierProfileId,
+    googleContextCaching: input.googleContextCaching ?? previousBinding?.googleContextCaching,
   }, input.provider), id: input.id ?? randomUUID(), provider: input.provider };
 
   // 带 id 且档案存在则更新。表单是整体提交的，所以字段直接全量覆盖，不做去重。
@@ -532,6 +546,8 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
     apiKey: typeof settings.apiKey === "string" ? settings.apiKey.trim() : incomingProfile.apiKey,
     displayName: nickname || incomingProfile.displayName,
     explicitTransport: incomingExplicitTransport,
+    responsesNativeCompaction: incomingProfile.responsesNativeCompaction,
+    ...(incomingExplicitTransport === "google-genai" && (settings.googleContextCaching ?? incomingProfile.googleContextCaching) === true ? { googleContextCaching: true } : {}),
     ...(incomingProfile.anthropicNative ? { anthropicNative: incomingProfile.anthropicNative } : {}),
     reasoning: foldedReasoning,
     reasoningLevels: incomingProfile.reasoningLevels,

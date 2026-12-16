@@ -179,16 +179,28 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
         throw Object.assign(new Error("Gemini 流式响应无效"), { status: response.status });
       }
       const state = new GoogleStreamState();
+      const unverified: Array<{ visible: string; thought: string }> = [];
+      let bufferedBytes = 0;
       for await (const frame of parseSseFrames(response.body)) {
         active();
+        bufferedBytes += Buffer.byteLength(frame.data, "utf8");
+        if (bufferedBytes > 8 * 1024 * 1024)
+          throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "Gemini 流式响应超出待校验上限");
         const delta = state.consume(JSON.parse(frame.data));
-        if (delta.thought) dispatch({ type: "reasoning_delta", delta: delta.thought });
-        if (delta.visible) dispatch({ type: "text_delta", delta: delta.visible });
+        if (delta.visible || delta.thought) unverified.push(delta);
       }
       active();
-      flush();
       const result = state.finish(input.config);
+      // Google may report SAFETY after sending earlier text, thoughts or calls.
+      // A blocked/error stream must not expose any speculative data to Renderer or tools.
       if (result.refusal) dispatch({ type: "refusal", reason: result.refusal });
+      else {
+        for (const delta of unverified) {
+          if (delta.thought) dispatch({ type: "reasoning_delta", delta: delta.thought });
+          if (delta.visible) dispatch({ type: "text_delta", delta: delta.visible });
+        }
+        flush();
+      }
       for (const [index, call] of result.toolCalls.entries()) {
         dispatch({ type: "tool_call_start", index, id: call.id, nameDelta: call.name });
         dispatch({ type: "tool_call_arguments_delta", index, id: call.id, delta: call.arguments });

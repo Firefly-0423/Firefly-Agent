@@ -9,6 +9,7 @@ import { connectionLost } from "./connection-lost";
 import { copyResponseJson } from "./response-request-snapshot";
 import { getVendorRuntimeSettings } from "./runtime-settings";
 import { streamPreparedChatWithSdk, type SdkStreamRunInput } from "./sdk-stream/runtime";
+import { readManagedGoogleCache } from "./google-managed-cache";
 import type { UnifiedStreamDelta } from "./sdk-stream/types";
 import type { ChatRequest, ChatResponse, ChatVendorAdapter, Transport, VendorConfig } from "./types";
 
@@ -28,6 +29,8 @@ export interface PreparedModelCallInput {
    * retry of a dropped connection (attempt > 0), so a retry is admitted under the same checks as the first send.
    */
   guardSend?: (send:()=>Promise<Response>, attempt:number)=>Promise<Response>;
+  /** Secondary leased operations issue at most one wire request. */
+  allowRetries?: boolean;
   onDelta?: (delta: UnifiedStreamDelta) => void;
   onDiagnostic?: SdkStreamRunInput["onDiagnostic"];
   onModelExecution?: (phase: "start" | "end", terminal?: "completed" | "failed" | "cancelled") => void;
@@ -59,6 +62,7 @@ interface PrivateCall {
   config: VendorConfig;
   sourceConfig: VendorConfig;
   headers: Record<string, string>;
+  validateCache?: () => void;
   fingerprint: string;
   runtimeFingerprint: string;
   adapterFingerprint: string;
@@ -92,6 +96,7 @@ function cancelled(signal: AbortSignal): Error {
 function check(call: PrivateCall, config: VendorConfig, signal?: AbortSignal): void {
   if (signal?.aborted) throw cancelled(signal);
   call.validateCurrent?.();
+  call.validateCache?.();
   try {
     if (fingerprint(call.sourceConfig) !== call.fingerprint
       || fingerprint(config) !== call.fingerprint
@@ -105,13 +110,12 @@ function check(call: PrivateCall, config: VendorConfig, signal?: AbortSignal): v
 }
 
 /** Inspect only protocol input positions: a schema property named `type` is not a content block. */
-function inputTypes(body: Record<string, unknown>, transport: Transport): string[] {
+function inputTypes(body: Record<string, unknown>, transport: Transport, cachedTools = false): string[] {
   const found = new Set<string>(["text"]);
   if (Array.isArray(body.tools) && body.tools.length) found.add("function-tools");
   if (transport === "google-genai") {
-    // Cached prefix size and provenance aren't present in the counted request.
-    // The adapter supports it for explicit non-budgeted callers only.
-    if (body.cachedContent !== undefined || !Array.isArray(body.contents)) unsupported();
+    if (!Array.isArray(body.contents)) unsupported();
+    if (cachedTools) found.add("function-tools");
     const inspectParts = (content: unknown): void => {
       const parts = (content as { parts?: unknown } | null)?.parts;
       if (!Array.isArray(parts)) return unsupported();
@@ -209,8 +213,20 @@ export function prepareModelCall(
     if (googleBound !== undefined) outputBounds.push(googleBound);
   }
   if (outputBounds.some(value => !Number.isSafeInteger(value) || (value as number) < 0)) unsupported();
+  let cache: ReturnType<typeof readManagedGoogleCache>;
+  if (adapter.transport === "google-genai" && wire.cachedContent !== undefined) {
+    try { cache = readManagedGoogleCache(wire, detachedConfig); } catch { unsupported(); }
+    if (!cache) unsupported();
+    privateCall.validateCache = () => {
+      try {
+        const live = readManagedGoogleCache(wire, detachedConfig);
+        if (!live || live.tokenCount !== cache?.tokenCount || live.hasTools !== cache?.hasTools) changed();
+      } catch { changed(); }
+    };
+  }
   const prepared: PreparedModelCall = freeze({
-    request: { ...detachedIdentity, body: wire, inputTypes: inputTypes(wire, adapter.transport),
+    request: { ...detachedIdentity, body: wire, inputTypes: inputTypes(wire, adapter.transport, cache?.hasTools),
+      ...(cache ? { cachedInputTokens: cache.tokenCount } : {}),
       ...(outputBounds.length ? { maxOutputTokens: Math.max(...outputBounds as number[]) } : {}) },
     endpoint: endpoint.href, serializedBody: http.body,
   });
@@ -348,7 +364,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       // A model call has no side effect outside the provider, so a request whose connection dropped before
       // any response is sent again (twice at most); once a response has started it is never replayed.
       // Each retry passes the send gate again, so memory forgotten during the wait is never sent.
-      const spares=CONNECTION_RETRY_DELAYS_MS.map(()=>outgoing.clone());
+      const spares=input.allowRetries === false ? [] : CONNECTION_RETRY_DELAYS_MS.map(()=>outgoing.clone());
       const gate=(run:()=>Promise<Response>,attempt:number)=>input.guardSend?input.guardSend(run,attempt):run();
       for(let attempt=0;;attempt++){
         try{

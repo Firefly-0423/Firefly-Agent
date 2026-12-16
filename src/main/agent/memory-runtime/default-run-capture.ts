@@ -15,7 +15,8 @@ import { copyResponseJson } from "../../model/providers/response-request-snapsho
 import { contextFail, type FactDependency } from "../../model/context/context-contracts";
 import { createConversationTranscriptAdapter } from "./conversation-transcript-adapter";
 import type { createMainContext } from "../../memory/context/main-context";
-import { prepareRuntimeSummary } from "../../memory/context/runtime-summary";
+import type { ChatMessage } from "../../model/providers/types";
+import { prepareRuntimeSummary, type RuntimeSummaryProjection } from "../../memory/context/runtime-summary";
 import type { MainMemoryCapture, MainMemoryRunLifecycle } from "./main-memory-runtime";
 
 export interface DefaultRunCaptureOptions {
@@ -43,7 +44,7 @@ export interface DefaultRunCaptureOptions {
   /** Called with the verified current user source of a persistent desktop run; carries no authority. */
   onUserSource?: (input: { sourceRef: BoundSourceRef; userTurnId: string; userRevision: number; userText: string }) => void;
   /** Main injects its bound budget's protected turn count. Threshold/counting stay inside context. */
-  summary?: { protectedRecentTurns: number; leaseMs?: number };
+  summary?: { protectedRecentTurns: number; leaseMs?: number; project?: RuntimeSummaryProjection };
   /** Main-owned query must return genuine evidence whose entire partition excludes this session. */
   history?: { query(capture: { userTurnId: string; userRevision: number; userText: string }, signal?: AbortSignal): Promise<object[] | { tokens: object[]; notice?: string; coverage?: "complete" | "partial" }> };
 }
@@ -80,6 +81,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
   let tail: Promise<void> = Promise.resolve();
   let runLifecycle: MainMemoryRunLifecycle | undefined;
   let summaryIds: string[] = [], summaryTurn: string | undefined;
+  let summaryProjection: { summaryId: string; messages: ChatMessage[] } | undefined;
   const facades = new WeakMap<TranscriptSink, { lifecycle: MainMemoryRunLifecycle; sink: TranscriptSink }>();
   const check = (signal?: AbortSignal) => {
     if (signal?.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
@@ -222,10 +224,17 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           const historical = current.transcriptTokens.slice(0, -summary.protectedRecentTurns);
           if (historical.length) {
             try {
+              const project = options.summary?.project;
               const receipt = await prepareRuntimeSummary(context, actorToken,
-                { sessionId: conversationId, transcriptTokens: historical, summaryIds, leaseMs: summary.leaseMs }, signal);
+                { sessionId: conversationId, transcriptTokens: historical, summaryIds, leaseMs: summary.leaseMs }, signal,
+                project && { run: project, authorize: actorAuthority.coordinate, assertCurrent: () => {
+                  check(signal); current.assertCurrent(); runLifecycle?.assertCurrent();
+                } });
               check(signal); current.assertCurrent();
-              if (receipt.status === "committed" && receipt.summaryId) summaryIds = [receipt.summaryId];
+              if (receipt.status === "committed" && receipt.summaryId) {
+                summaryIds = [receipt.summaryId];
+                summaryProjection = receipt.modelProjection ? { summaryId: receipt.summaryId, messages: receipt.modelProjection } : undefined;
+              }
             } catch (error) {
               // Existing policy may suppress an older summary input while canonical
               // assembly can still safely filter it. Only that stable availability code
@@ -242,6 +251,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
         ...(summary ? { summaryIds: summaryIds.slice() } : {}),
+        ...(summaryProjection && summaryIds.includes(summaryProjection.summaryId) ? { summaryProjection } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },
         ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}),
         ...(historyCoverage ? { historyCoverage } : {}) };

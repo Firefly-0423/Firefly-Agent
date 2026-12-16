@@ -1,3 +1,4 @@
+import { isOfficialOpenAIEndpoint, isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
 import { createHash } from "node:crypto";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
@@ -24,14 +25,7 @@ type WireResponse = {
   status?: string;
   output?: OutputItem[];
 };
-export function isOfficialOpenAIEndpoint(baseUrl: string): boolean {
-  try {
-    const url = new URL(baseUrl.trim());
-    return url.origin === "https://api.openai.com" && !url.username && !url.password && !url.search && !url.hash &&
-      /^(?:\/|\/v1(?:\/responses)?\/?)?$/.test(url.pathname);
-  }
-  catch { return false; }
-}
+export { isOfficialOpenAIEndpoint };
 export function shouldIncludeEncryptedReasoning(cfg: VendorConfig, cap: ProviderCapability): boolean {
   return cap.responsesEncryptedReasoning === true && isOfficialOpenAIEndpoint(cfg.baseUrl);
 }
@@ -143,23 +137,33 @@ function validCompactionItems(items: unknown): items is NativeCompactionWindow["
     items.some((item) => item.type === "compaction");
 }
 function scopeFor(cfg: VendorConfig): string {
-  return createHash("sha256").update(JSON.stringify([cfg.provider, resolveApiEndpoint(cfg.baseUrl, "responses").url, cfg.model])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([cfg.provider, cfg.profileId ?? null, resolveApiEndpoint(cfg.baseUrl, "responses").url, cfg.model])).digest("hex");
 }
 export function supportsNativeResponsesCompaction(adapter: ChatVendorAdapter, cfg: VendorConfig): boolean {
-  return adapter.transport === "responses" && shouldIncludeEncryptedReasoning(cfg, adapter.capability) &&
-    /^gpt-[56](?:[.\-]|$)/i.test(cfg.model) && !/(?:audio|realtime|image|transcribe|tts)/i.test(cfg.model);
+  return cfg.responsesNativeCompaction === true && adapter.capability.responsesEncryptedReasoning === true &&
+    isNativeResponsesCompactionEndpoint(adapter.transport, cfg.baseUrl, cfg.model);
 }
 export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: VendorConfig, request: ChatRequest,
-  signal?: AbortSignal): Promise<ChatMessage[]> {
+  signal?: AbortSignal, guardSend?: (send: () => Promise<Response>, attempt: number) => Promise<Response>): Promise<ChatMessage[]> {
   if (!supportsNativeResponsesCompaction(adapter, cfg) || request.model !== cfg.model)
     throw new Error("RESPONSES_COMPACTION_UNSUPPORTED");
   const endpoint = new URL(resolveApiEndpoint(cfg.baseUrl, "responses").url);
   endpoint.pathname += "/compact";
   const { input, instructions } = toWireInput(request.messages, true, scopeFor(cfg));
   signal?.throwIfAborted();
-  const response = await fetch(endpoint, { method: "POST", redirect: "error", signal,
+  const url = endpoint.toString();
+  const outgoing: RequestInit = { method: "POST", redirect: "error", signal,
     headers: { "Content-Type": "application/json", ...authHeaderFor(adapter.capability, cfg.apiKey, "responses") },
-    body: JSON.stringify({ model: request.model, input, instructions }) });
+    body: JSON.stringify({ model: request.model, input, instructions }) };
+  let sent = false;
+  const send = () => {
+    signal?.throwIfAborted();
+    if (sent) throw new Error("RESPONSES_COMPACTION_ALREADY_SENT");
+    sent = true;
+    return fetch(url, outgoing);
+  };
+  const response = await (guardSend ? guardSend(send, 0) : send());
+  if (!sent) throw new Error("RESPONSES_COMPACTION_NOT_SENT");
   if (!response.ok) throw new Error("RESPONSES_COMPACTION_HTTP_" + response.status);
   const decoded: unknown = await response.json().catch(() => undefined);
   signal?.throwIfAborted();
@@ -168,6 +172,10 @@ export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: V
   return [{ role: "assistant", content: "", rawAssistant: window }];
 }
 
+export function responsesPromptCacheKey(cfg: VendorConfig, cap: ProviderCapability): string | undefined {
+  if (!shouldIncludeEncryptedReasoning(cfg, cap) || !/^gpt-[456](?:[.\-]|$)/i.test(cfg.model)) return undefined;
+  return "firefly-v1-" + createHash("sha256").update(cfg.model).digest("hex").slice(0, 32);
+}
 export class ResponsesAdapter implements ChatVendorAdapter {
   readonly transport = "responses" as const;
   constructor(public readonly id: string, public capability: ProviderCapability) {}
@@ -220,10 +228,8 @@ export class ResponsesAdapter implements ChatVendorAdapter {
     };
     else if (format?.mode === "json_object" || format?.mode === "prompt_json" && format.sendJsonObjectHint) payload.text = { format: { type: "json_object" } };
     if (req.extraBody && !rules.rejectsThinkingBudget) Object.assign(payload, req.extraBody);
-    if (encrypted && /^gpt-[456](?:[.\-]|$)/i.test(cfg.model)) {
-      const group = createHash("sha256").update(cfg.model).digest("hex").slice(0, 32);
-      payload.prompt_cache_key = "firefly-v1-" + group;
-    }
+    const cacheKey = responsesPromptCacheKey(cfg, this.capability);
+    if (cacheKey !== undefined) payload.prompt_cache_key = cacheKey;
     return { url: resolveApiEndpoint(cfg.baseUrl, "responses").url, method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaderFor(this.capability, cfg.apiKey, "responses") }, body: JSON.stringify(payload) };
   }

@@ -16,9 +16,17 @@
 
 ## Tasks
 
-- [ ] Profile/host boundary: red tests for old transport dispatch and explicit Google with exact endpoint, native models listing, host-only header, and no credential redirect. Implement shared endpoint/transport metadata, selected settings, provider parsing, and prepared dispatch.
-- [ ] Anthropic: red tests for up to four cache points with longer TTL first, opt-in beta/compaction, opaque replay and legacy compatibility; wire beta into Main runtime.
-- [ ] Responses: red tests for deterministic cache key, actual compact endpoint, encrypted item preservation, provider-bound continuations and error retention. Wire optional native compaction into summary role.
-- [ ] Gemini: red protocol fixtures for native SSE, function calls and function results, exact opaque thought signature replay, cache handles and usage, safety refusal with no executable tools. Use the existing prepared request boundary and exact endpoint.
-- [ ] Independent profiles: red tests for selection/persistence, legacy unbound behavior, invalid/unavailable profile, abort, and no classified approval on failure. Add self-contained side classification request, not Auto Mode policy.
+- [x] Profile/host boundary: red tests for old transport dispatch and explicit Google with exact endpoint, native models listing, host-only header, and no credential redirect. Implement shared endpoint/transport metadata, selected settings, provider parsing, and prepared dispatch.
+- [x] Anthropic: red tests for up to four cache points with longer TTL first, opt-in beta/compaction, opaque replay and legacy compatibility; wire beta into Main runtime.
+- [x] Responses: red tests for deterministic cache key, actual compact endpoint, encrypted item preservation, provider-bound continuations and error retention. Wire optional native compaction into summary role.
+- [x] Gemini: red protocol fixtures for native SSE, function calls and function results, exact opaque thought signature replay, cache handles and usage, safety refusal with no executable tools. Use the existing prepared request boundary and exact endpoint.
+- [x] Independent profiles: red tests for selection/persistence, legacy unbound behavior, invalid/unavailable profile, abort, and no classified approval on failure. Add self-contained side classification request, not Auto Mode policy.
 - [ ] Run focused fixtures and legacy tests, then main/preload/renderer TSC, layering/storage, build and isolated Alpha only with a non-user profile. Record actual tests and separately track paid/live verification gates.
+
+## Default Main review follow-up
+
+- A bound summarizer takes priority over optional native compaction. The standard desktop context coordinator creates a separate single-send authorization before routing only visible, same-session historic text. It never exports canonical source/ledger evidence, tools, reasoning or attachment bytes. The result is projected only into the counted request and cannot become an audit summary. A partial, denied or failed provider result does not replace history.
+- Native Responses compaction is an opt-in official-profile feature. An unbound and non-opted-in profile continues the established local extractive behavior. Temporary, delegated and channel audit flows do not use these options.
+- Explicit Google caching is opt-in. The approved Main prompt owner proves an exact stable system prefix; a distinct cache operation stores only that prefix and the identical tool policy, then Main recounts cached tokens and claims the new immutable normal request. A dynamic or unverifiable system/tool policy is never removed. Cache creation is attempted at most once per run, includes no conversation history and uses a five-minute provider TTL.
+- Gemini consumes native SSE frames; terminal safety is checked before publishing content or tools. A late safety decision cannot leave earlier speculative text in UI.
+- The existing saved-profile connection test invokes the classifier only when its notice is accepted by proceeding with that test, using one fixed synthetic input. This is not a tool authorization mechanism or an automatic classifier run.

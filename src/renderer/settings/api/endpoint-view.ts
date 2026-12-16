@@ -4,6 +4,7 @@ import { applyProviderEditorLayout } from "./provider-editor";
 import { resolveApiEndpoint, resolveGoogleGenAiEndpoint, googleGenAiBaseUrl, GOOGLE_GENAI_DEFAULT_BASE, type ApiTransport } from "../../../shared/api-endpoint";
 import { CUSTOM_ENDPOINT_PROVIDERS, getCustomEndpointMode, getCustomEndpointPresentation, validateCustomEndpointConfig } from "../custom-endpoint-state";
 import { apiState } from "./state";
+import { loadGoogleCacheDraft, toggleGoogleCacheDraft } from "./google-cache-draft";
 import { loadAnthropicNativeDraft, toggleAnthropicNativeDraft } from "./anthropic-native-draft";
 import { apiForm, presetCards, presetWebsiteLink, displayNameInput, baseUrlInput, baseUrlResetBtn, modelInput, contextWindowInput, apiKeyInput, apiKeyLabel, apiKeyHint, transportSelect, transportHint, endpointPreview, customEndpointControls, localLlmPresets, customEndpointOverrides, customEndpointSummary, workFlowAdaptBtn, apiNoteText } from "./dom";
 import { resetSuggestedContextWindow } from "./context-window-suggestion";
@@ -197,6 +198,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     // 无鉴权的本地标记不显示在输入框；切换档案必须清掉上一份密钥。
     apiKeyInput.value = (preferredApiKey === LOCAL_ENDPOINT_NO_AUTH || preferredApiKey === "********") ? "" : preferredApiKey ?? "";
     transportSelect.value = protocol;
+    loadGoogleCacheDraft(protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.googleContextCaching);
     loadAnthropicNativeDraft(chosen.providerName, protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.anthropicNative);
     applyCustomEndpointUI(chosen);
     const hasKey = Boolean(apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey);
@@ -281,6 +283,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
       else if (protocol === "openai" || protocol === "responses") baseUrlInput.value = chosen.baseUrl;
     }
     toggleAnthropicNativeDraft(chosen.providerName, protocol);
+    toggleGoogleCacheDraft(protocol);
     updateEndpointPreview();
     if (protocol === "anthropic" && !chosen.anthropicBaseUrl && chosen.transport !== "anthropic") {
       transportHint.textContent = t("settings.api.anthropicHintMissing");
@@ -313,6 +316,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     syncLocalPresetSelection();
   });
   transportSelect.addEventListener("change", changeTransport);
+  document.getElementById("google-cache-opt-in")?.addEventListener("change", updateProfileDraftState);
   modelInput.addEventListener("input", () => { if (transportSelect.value === "google-genai") updateEndpointPreview(); });
 
 

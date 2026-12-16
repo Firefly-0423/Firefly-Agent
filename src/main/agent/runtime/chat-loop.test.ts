@@ -62,7 +62,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); roots.splice(0).f
 
 describe("Plain chat request and event contract", () => {
   it("compacts and sends the returned opaque window on an oversized plain Responses chat", async () => {
-    const settings = {provider:"ChatGPT(OpenAI)", baseUrl:"https://api.openai.com/v1", model:"gpt-5.4", apiKey:"synthetic-key", contextWindowTokens:250};
+    const settings = {provider:"ChatGPT(OpenAI)", baseUrl:"https://api.openai.com/v1", responsesNativeCompaction: true, model:"gpt-5.4", apiKey:"synthetic-key", contextWindowTokens:250};
     const base = gateway().adapter.capability;
     const adapter = new ResponsesAdapter("chatgpt", {...base, id:"chatgpt", transport:"responses", responsesEncryptedReasoning:true});
     const output = [{type:"compaction", id:"cmp_1", encrypted_content:"opaque"}];
@@ -76,7 +76,7 @@ describe("Plain chat request and event contract", () => {
     const options = scenario({adapter, settings, mode:"chat", streamChat,
       messages: Array.from({length:42},(_,index):ChatMessage=>({role:index%2===0?"user":"assistant",content:"Earlier history ".repeat(50)}))});
     expect((await options.run()).reply).toBe("Calendar ready");
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({pathname:"/v1/responses/compact"}), expect.any(Object));
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
   });
 
   it("attaches the Main receipt to the terminal event only", async () => {

@@ -31,7 +31,7 @@ const invoke = (channel: string, payload?: unknown, sender = event()): any => bo
 async function register(options: any = {}) { const { registerChatsIpc } = await import("./chats-ipc"); registerChatsIpc(undefined, options); return import("./chats-store"); }
 const pending = (id: string, rawContent = "Original queued instruction") => ({ id, rawContent, visibleContent: rawContent });
 describe("session IPC persistence", () => {
-    it.each([false, true])("routes a bound compaction once and preserves history on failure (%s)", async failed => {
+    it.each(["complete", "http-error", "truncated"])("routes a bound compaction once and preserves history on failure (%s)", async outcomeKind => {
         const models = await import("../../model/config/model-settings");
         const make = (id: string) => ({id, model: id, provider: "fixture", baseUrl: "https://" + id + ".invalid/v1", apiKey: id + "-synthetic"});
         vi.spyOn(models, "loadModelSettings").mockReturnValue(models.normalizeModelSettings({
@@ -47,14 +47,14 @@ describe("session IPC persistence", () => {
             const sent = new Request(input, init);
             expect(new URL(sent.url).hostname).toBe("small.invalid");
             expect(sent.headers.get("authorization")).toBe("Bearer small-synthetic");
-            return failed ? Response.json({error:"synthetic-private"}, {status:500})
-                : Response.json({choices:[{message:{content:"compact fixture"},finish_reason:"stop"}]});
+            return outcomeKind === "http-error" ? Response.json({error:"synthetic-private"}, {status:500})
+                : Response.json({choices:[{message:{content:"compact fixture"},finish_reason:outcomeKind === "truncated" ? "length" : "stop"}]});
         });
         vi.stubGlobal("fetch", fetchFixture);
         try {
             const outcome = await invoke(IPC.CHATS_COMPACT, {sessionId:session.id});
             expect(fetchFixture).toHaveBeenCalledTimes(1);
-            if (failed) {
+            if (outcomeKind !== "complete") {
                 expect(outcome).toEqual({ok:false,error:"SECONDARY_SUMMARY_UNAVAILABLE"});
                 expect(getSession(session.id)?.messages).toEqual(before);
             } else {

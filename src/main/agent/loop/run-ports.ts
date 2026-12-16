@@ -22,6 +22,8 @@ export type RunEvent = {
   type: string;
 };
 export type RunModelSettings = {
+  googleContextCaching?: boolean;
+  responsesNativeCompaction?: boolean;
   anthropicNative?: import("../../model/providers/types").AnthropicNativeOptions;
   profileId?: string;
   summarizerProfileId?: string;

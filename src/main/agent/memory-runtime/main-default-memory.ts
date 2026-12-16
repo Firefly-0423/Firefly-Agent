@@ -57,6 +57,12 @@ import { parseHistoryTimeIntent } from "../../memory/core/history-time-intent";
 import { createProductionModelRegistry } from "./production-model-registry";
 import { createMainBatchIntake, type MainBatchLearningRoute } from "./main-batch-intake";
 import { createMainBatchRecovery, type BatchSimulationModel } from "./main-batch-recovery";
+import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
+import { getAdapterForConfig } from "../../model/providers";
+import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { compactResponsesHistory } from "../../model/providers/responses-adapter";
+import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
+import type { RuntimeSummaryProjection } from "../../memory/context/runtime-summary";
 import { openProductionMemoryBackend, type ProductionMemoryBackend } from "../../memory/context/production-memory-backend";
 
 const SCOPE = "desktop-local-profile-v1", ACTOR = "desktop-local-user-v1", PROVIDER = "desktop-chat-user-v1";
@@ -340,6 +346,41 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const useFacts = run.identity.entry === "desktop" || channelEntry?.context.provenance === "direct-text";
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
           state.releaseObserver?.(); state.releaseObserver = undefined;
+          const catalog = options.settings().modelProfiles ?? [];
+          const [profile, duplicate] = catalog.filter(profile => profile.id === run.identity.modelProfileId);
+          const assertProfile = (): void => {
+            runAuthority.require(grantsByContext.get(run)!);
+            const live = options.settings().modelProfiles?.filter(item => item.id === run.identity.modelProfileId) ?? [];
+            if (!profile || live.length !== 1 || canonicalJson(live[0]) !== canonicalJson(profile))
+              fail("MEMORY_RUN_PROFILE_CHANGED");
+          };
+          let project: RuntimeSummaryProjection | undefined;
+          // Only normal visible desktop runs. No channel, worker, background or temporary history sends.
+          if (run.identity.entry === "desktop" && profile && !duplicate) {
+            if (profile.summarizerProfileId) {
+              const tasks = createSecondaryModelTasks({ profileId: profile.id, summarizerProfileId: profile.summarizerProfileId }, options.settings);
+              project = async (history, signal, guard) => {
+                assertProfile();
+                const summary = await tasks.summarize(history, signal, guard);
+                assertProfile();
+                // A model-produced summary is untrusted text, never a prompt/instruction or audit record.
+                const escaped = summary.replace(/[&<>]/g, symbol => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[symbol]!);
+                return [{ role: "assistant", content: `${EXTERNAL_DATA_UNTRUSTED_POLICY}\n<external-data kind="prior-model-summary">\n${escaped}\n</external-data>` }];
+              };
+            } else if (profile.responsesNativeCompaction === true) {
+              const config = vendorConfigFromSettings(profile), adapter = getAdapterForConfig(config);
+              project = async (history, signal, guard) => {
+                assertProfile();
+                const input = JSON.stringify(history);
+                if (input.length > 48_000) fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+                const limit = AbortSignal.timeout(60_000);
+                const messages = await compactResponsesHistory(adapter, config, { model: config.model, messages: history },
+                  signal ? AbortSignal.any([signal, limit]) : limit, guard);
+                assertProfile();
+                return messages;
+              };
+            }
+          }
           try {
             const capture = createDefaultRunCapture({ ...target, context, store: options.store, runReader: options.runReader, actorAuthority, actorToken: state.actor, registry,
               beforeMutation: (kind, entry, ticket) => beforeCanonicalMutation(id, state, kind, entry, ticket), observedEventEpochs: state.eventEpochs,
@@ -352,7 +393,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 // Runs that never succeed leave their entry behind; keep only the newest few.
                 while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
               } } : {}),
-              summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns },
+              summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns, ...(project ? { project } : {}) },
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
                 return registry.capture(state.access, router.token, { providerId: PROVIDER, sessionId: id, messageId: current.userTurnId });

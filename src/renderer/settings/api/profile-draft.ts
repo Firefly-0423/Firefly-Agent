@@ -1,4 +1,6 @@
 import type {} from "../../global";
+import { isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
+import { readGoogleCacheDraft } from "./google-cache-draft";
 import { readAnthropicNativeDraft } from "./anthropic-native-draft";
 import { renderProviderRows } from "./provider-rows";
 import { applyProviderEditorLayout, mountProfileEditor, placeSaveStatus, renderKeepingProfileEditor } from "./provider-editor";
@@ -19,6 +21,22 @@ const secondaryFields = [
   ["classifierProfileId", "classifier-profile-select", "settings.secondaryModels.none"],
 ] as const;
 
+function responsesCompactionInput(): HTMLInputElement | null {
+  return document.getElementById("responses-native-compaction") as HTMLInputElement | null;
+}
+export function readResponsesCompactionDraft(): boolean | undefined {
+  const input = responsesCompactionInput();
+  return input ? !input.disabled && input.checked : undefined;
+}
+function updateResponsesCompactionField(): void {
+  const input = responsesCompactionInput();
+  if (!input) return;
+  const enabled = apiState.activeProvider === "ChatGPT（OpenAI）" &&
+    isNativeResponsesCompactionEndpoint(transportSelect.value, baseUrlInput.value, modelInput.value);
+  input.disabled = !enabled;
+  const label = input.closest<HTMLElement>("label");
+  if (label) label.hidden = !enabled;
+}
 export function readSecondaryProfileDraft(): Partial<Pick<SavedProfileLite, "summarizerProfileId" | "classifierProfileId">> {
   return Object.fromEntries(secondaryFields.flatMap(([field, id]) => {
     const select = document.getElementById(id) as HTMLSelectElement | null;
@@ -67,6 +85,8 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
       contextWindowInput.value,
       ...Object.values(readSecondaryProfileDraft()),
       readAnthropicNativeDraft() ?? null,
+      readGoogleCacheDraft() ?? null,
+      readResponsesCompactionDraft() ?? null,
       readReasoningLevels() ?? null,
       inputModalities.declared() ?? null,
     ]);
@@ -78,6 +98,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
 
   /** Present the existing draft state without inferring connection health or saving anything. */
   function updateProfileDraftState(): void {
+    updateResponsesCompactionField();
     const state = document.getElementById("profile-draft-state");
     const editor = document.getElementById("profile-editor");
     editor?.setAttribute("aria-busy", String(profileSavePending));
@@ -188,6 +209,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
     // 档案级字段：未定义 = 老档案，留空按默认值
     contextWindowInput.value = profile.contextWindowTokens ? String(profile.contextWindowTokens) : "";
     writeSecondaryProfileDraft(profile);
+    const compact = responsesCompactionInput(); if (compact) compact.checked = profile.responsesNativeCompaction === true;
     writeReasoningLevels(profile.reasoningLevels);
     inputModalities.load(declarationOf(profile), modelInput.value.trim());
     applyEditingStateUI();
@@ -207,6 +229,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
     applyPreset(providerName);
     contextWindowInput.value = "";
     writeSecondaryProfileDraft();
+    const compact = responsesCompactionInput(); if (compact) compact.checked = false;
     writeReasoningLevels(undefined);
     inputModalities.load(undefined, modelInput.value.trim());
     applyEditingStateUI();
