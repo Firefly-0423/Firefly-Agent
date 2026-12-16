@@ -60,7 +60,7 @@ it.each(["read-only", "per-action"] as const)("locks %s to a trusted root and re
   expect(filesystem.denyRead).toEqual(expect.arrayContaining([sensitive, host.data]));
   expect(filesystem.denyWrite).toEqual(expect.arrayContaining([sensitive, host.data]));
   expect(filesystem.disabled).toBeUndefined();
-  expect(host.wrap.mock.calls[0][2]).toEqual({ filesystem: { denyRead: filesystem.denyRead, denyWrite: filesystem.denyWrite } });
+  expect(host.wrap.mock.calls[0][2]).toEqual({ filesystem: { allowWrite: filesystem.allowWrite, denyRead: filesystem.denyRead, denyWrite: filesystem.denyWrite } });
   expect(fs.existsSync(path.join(host.home, ".aws"))).toBe(false);
 });
 
@@ -97,7 +97,7 @@ describe("Windows sandbox session grants", () => {
       allowRead: [root], allowWrite: [], denyRead: [host.data], denyWrite: [host.data, root],
     });
     expect(host.wrap).toHaveBeenCalledWith("echo calendar", undefined,
-      { filesystem: { denyRead: [host.data], denyWrite: [host.data, root] } }, undefined, root, undefined);
+      { filesystem: { allowWrite: [], denyRead: [host.data], denyWrite: [host.data, root] } }, undefined, root, undefined);
   });
 
   it("never handles full access, and forwards the selected interpreter for restricted access", async () => {

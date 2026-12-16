@@ -240,9 +240,9 @@ export async function wrapWithSandbox(command: string, cwd?: string, binShell?: 
       failedSession = undefined;
       failures = 0;
       reason = "wrap_failed";
-      const { denyRead, denyWrite } = filesystem;
+      const { allowWrite, denyRead, denyWrite } = filesystem;
       const wrapped = await sdk.SandboxManager.wrapWithSandboxArgv(command, binShell,
-        { filesystem: { denyRead, denyWrite } }, undefined, directory, undefined);
+        { filesystem: { allowWrite, denyRead, denyWrite } }, undefined, directory, undefined);
       if (!Array.isArray(wrapped?.argv) || wrapped.argv.length !== 3 || wrapped.argv[1] !== "-c" ||
           typeof wrapped.argv[2] !== "string" || !wrapped.argv[2].includes("bwrap") ||
           !wrapped.argv.every(arg => typeof arg === "string" && !arg.includes("\0")) ||
@@ -278,9 +278,9 @@ export async function wrapWithSandbox(command: string, cwd?: string, binShell?: 
     failedSession = undefined;
     failures = 0;
     reason = "wrap_failed";
-    const { denyRead, denyWrite } = filesystem;
+    const { allowWrite, denyRead, denyWrite } = filesystem;
     const wrapped = await sdk.SandboxManager.wrapWithSandboxArgv(command, binShell,
-      { filesystem: { denyRead, denyWrite } }, undefined, directory, undefined);
+      { filesystem: { allowWrite, denyRead, denyWrite } }, undefined, directory, undefined);
     const prefix = [srtWin!.exe, ...srtWin!.prependArgs, "exec"];
     if (!Array.isArray(wrapped?.argv) || wrapped.argv.length <= prefix.length ||
         !prefix.every((arg, i) => wrapped.argv[i] === arg) ||
