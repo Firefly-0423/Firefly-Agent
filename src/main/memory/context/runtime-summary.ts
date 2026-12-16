@@ -2,7 +2,8 @@ import type {createMainContext} from "./main-context";
 import type { ChatMessage } from "../../model/providers/types";
 import type { PreparedModelCallInput } from "../../model/providers/prepared-model-call";
 import { assertContextSecretFree, maskContextSecrets } from "../core/source-secret-screen";
-import {contextFail,type SummaryReceipt} from "../../model/context/context-contracts";
+import {isOllamaContextLimitCode} from "../../../shared/run-failure";
+import {ContextError,contextFail,type SummaryReceipt} from "../../model/context/context-contracts";
 
 export interface RuntimeSummaryProjection {
   readonly maxRequests:number;
@@ -64,6 +65,7 @@ export async function prepareRuntimeSummary(
    }catch(error){
     if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
     if(error instanceof Error&&error.message==="MEMORY_CONTEXT_TRANSCRIPT_SECRET")throw error;
+    if(error instanceof ContextError&&isOllamaContextLimitCode(error.code))throw error;
     contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
    }
   }

@@ -1,6 +1,8 @@
 import { getAdapterForConfig } from "./index";
 import type { ChatVendorAdapter, TestConnectionResult, VendorConfig } from "./types";
 import { logger, LogTag } from "../../base/logging/logger";
+import { isOllamaContextLimitCode } from "../../../shared/run-failure";
+import { ContextError } from "../context/context-contracts";
 import { isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
 import { probeOllamaContextWindow } from "../config/ollama-show";
 import { dispatchPreparedModelCall, prepareModelCall } from "./prepared-model-call";
@@ -23,7 +25,7 @@ export async function testVendorConnection(
       },{persistDiagnostics:false});
       const reply=await dispatchPreparedModelCall({prepared,config,timeoutMs:resolveConnectionTestTimeoutMs(config),allowRetries:false});
       result={ok:reply.finishReason==="stop",latency:Date.now()-started};
-    }catch{result={ok:false,latency:Date.now()-started,error:"OLLAMA_CONNECTION_FAILED"};}
+    }catch(error){result={ok:false,latency:Date.now()-started,error: error instanceof ContextError && isOllamaContextLimitCode(error.code) ? error.code : "OLLAMA_CONNECTION_FAILED"};}
     // Deliberately do not load another model or turn a /api/show architecture number into a budget.
     return result;
   }

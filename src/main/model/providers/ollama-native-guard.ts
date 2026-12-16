@@ -1,6 +1,7 @@
 import { Agent } from "undici";
 import { resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
 import { AgentRuntimeError } from "../errors/agent-runtime-error";
+import { contextFail } from "../context/context-contracts";
 
 const META_TIMEOUT_MS = 2_500;
 const MAX_METADATA_BYTES = 1024 * 1024;
@@ -42,11 +43,13 @@ async function readMetadata(response: Response): Promise<unknown> {
 }
 
 /** The daemon may otherwise forward the entire prompt to Ollama Cloud, even on localhost. */
-export async function assertLocalOllamaModel(baseUrl: string, model: string, signal: AbortSignal, fetchImpl: typeof fetch = globalThis.fetch): Promise<void> {
+export async function assertLocalOllamaModel(baseUrl: string, model: string, signal: AbortSignal,
+  fetchImpl: typeof fetch = globalThis.fetch, requestedContext?: number): Promise<void> {
   if (!model || model.length > 256 || /:cloud$|-cloud(?:$|:)/i.test(model) || /[\u0000-\u0020\u007f]/.test(model)) return deny();
   const target = new URL(resolveOllamaNativeEndpoint(baseUrl).url);
   target.pathname = "/api/show";
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(META_TIMEOUT_MS)]);
+  let trainingLimit: unknown;
   try {
     deadline.throwIfAborted();
     const response = await fetchImpl(new Request(target, {
@@ -58,10 +61,21 @@ export async function assertLocalOllamaModel(baseUrl: string, model: string, sig
     const info = record(metadata?.model_info);
     if (!metadata || !info || !Array.isArray(metadata.capabilities) || !metadata.capabilities.includes("completion")
       || [metadata.remote_host, metadata.remote_model].some(value => value !== undefined && value !== null && value !== "")
-      || typeof info["general.architecture"] !== "string" || !(info["general.architecture"] as string).trim()
-      || !Object.entries(info).some(([name, value]) => name.endsWith(".context_length") && typeof value === "number" && Number.isSafeInteger(value) && value > 0)) deny();
+      || typeof info["general.architecture"] !== "string" || !(info["general.architecture"] as string).trim()) return deny();
+    // GGUF KV uses the architecture prefix. Other *.context_length fields
+    // (such as a text/vision submodel) cannot establish this runner's limit.
+    trainingLimit = info[`${info["general.architecture"]}.context_length`];
+    if (requestedContext === undefined && !Object.entries(info).some(([name, value]) => name.endsWith(".context_length")
+      && typeof value === "number" && Number.isSafeInteger(value) && value > 0)) return deny();
   } catch {
     signal.throwIfAborted();
-    deny();
+    return deny();
+  }
+  // Ollama can clamp these requests to its training length. Treat this as an
+  // upper bound check only, never as proof of what the daemon allocated.
+  if (requestedContext !== undefined) {
+    if (typeof trainingLimit !== "number" || !Number.isSafeInteger(trainingLimit) || trainingLimit < 1)
+      contextFail("MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED");
+    if (requestedContext > trainingLimit) contextFail("MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE");
   }
 }

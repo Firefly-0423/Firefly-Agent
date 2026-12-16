@@ -1000,7 +1000,9 @@
       "choice": "Ollama 原生",
       "context": "Ollama 上下文（num_ctx）",
       "keepAlive": "Ollama 驻留时间（秒）",
-      "hint": "留空沿用 Ollama 默认设置。驻留设为 0 表示请求结束后立即卸载。工具能力取决于模型；取消会结束本次请求，不代表模型卸载",
+      "hint": "上下文留空时只使用已加载模型报告的容量。驻留设为 0 表示请求结束后立即卸载。工具能力取决于模型；取消会结束本次请求，不代表模型卸载",
+      "windowTooLarge": "num_ctx 超过模型上限，请调低后保存重试",
+      "windowUnverified": "无法确认模型的上下文上限，请核对本地模型与 Ollama 服务",
       "invalidEndpoint": "Ollama 原生仅支持本地回环地址，请使用服务根地址或 /api/chat",
       "invalidOptions": "Ollama 上下文须为 512–1000000 的整数，驻留时间须为 0–1800 的整数秒"
     },

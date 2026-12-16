@@ -13,7 +13,8 @@ import { dispatchPreparedModelCall, prepareModelCall, type PreparedModelCall, ty
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
 import type { SdkStreamRunInput } from "../../model/providers/sdk-stream/runtime";
 import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, VendorConfig } from "../../model/providers/types";
-import { contextFail, type ContextBudget, type ContextFact, type ContextTransport, type ContextUnit, type PreparedRequest, type TokenCounter } from "../../model/context/context-contracts";
+import { isOllamaContextLimitCode } from "../../../shared/run-failure";
+import { ContextError, contextFail, type ContextBudget, type ContextFact, type ContextTransport, type ContextUnit, type PreparedRequest, type TokenCounter } from "../../model/context/context-contracts";
 import { createMainContext } from "../../memory/context/main-context";
 import type { MemoryRunAuthority, MemoryRunContext, MemoryRunGrant } from "../../memory/context/main-memory-contracts";
 import { assertContextSecretFree, maskContextSecrets } from "../../memory/core/source-secret-screen";
@@ -384,6 +385,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0));
           }, callSignal);
           if (sent.status !== "sent") {
+            if (providerFailure instanceof ContextError && isOllamaContextLimitCode(providerFailure.code)) throw providerFailure;
             if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(providerFailure.message)) contextFail(providerFailure.message);
             // Timeout identifies why the result is unknown; it never authorizes replay.
             if (providerFailure instanceof AgentRuntimeError && (providerFailure.code === "E_MODEL_REQUEST_TIMEOUT" || providerFailure.code === "E_MODEL_CONNECTION_LOST")) contextFail(providerFailure.code);

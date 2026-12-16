@@ -257,9 +257,11 @@
     "ollamaNative": {
       "enterModel": "Enter the name of an installed local model, then save the profile before testing",
       "choice": "Ollama native",
+      "windowTooLarge": "num_ctx exceeds the model’s limit. Lower it, save, and try again.",
+      "windowUnverified": "Could not verify the model’s context limit. Check the local model and Ollama service.",
       "context": "Ollama context (num_ctx)",
       "keepAlive": "Ollama keep-alive (seconds)",
-      "hint": "Leave empty to use Ollama defaults. Set keep-alive to 0 to unload after the request. Tool support depends on the model. Cancelling the request does not unload the model.",
+      "hint": "If you leave the context size empty, Firefly uses the capacity reported by the loaded model. Set keep-alive to 0 to unload after the request. Tool support depends on the model. Cancelling the request does not unload the model.",
       "invalidEndpoint": "Ollama native accepts only loopback endpoints at the server root or /api/chat",
       "invalidOptions": "Enter an integer context size of 512–1000000 or leave it empty. Keep-alive must be 0–1800 integer seconds or empty"
     },

@@ -117,7 +117,9 @@ export function initApiPanel() {
         reasoning: apiState.editingReasoning,
       });
       if (!response.ok) {
-        failed(response.error ?? t("settings.api.unknownError"));
+        const error = response.error === "MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE" ? t("settings.ollamaNative.windowTooLarge")
+          : response.error === "MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED" ? t("settings.ollamaNative.windowUnverified") : response.error;
+        failed(error ?? t("settings.api.unknownError"));
       } else {
         if (stillTesting() && applySuggestedContextWindow(contextWindowInput, response.suggestedContextWindowTokens)) {
           updateProfileDraftState();

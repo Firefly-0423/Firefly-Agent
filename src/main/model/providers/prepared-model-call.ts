@@ -372,7 +372,10 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       if (call.adapter.transport === "ollama-native") {
         // Model-name-only proof is not a chat send. Complete it before obtaining the
         // fresh Main content claim so it cannot insert an await between claim and egress.
-        await assertLocalOllamaModel(call.config.baseUrl, call.config.model, outgoing.signal, delegate);
+        const wireContext = (input.prepared.request.body.options as { num_ctx?: number }).num_ctx;
+        const savedContext = call.config.ollamaNative?.numCtx;
+        const requestedContext = wireContext === undefined || savedContext === undefined ? wireContext ?? savedContext : Math.max(wireContext, savedContext);
+        await assertLocalOllamaModel(call.config.baseUrl, call.config.model, outgoing.signal, delegate, requestedContext);
         check(call, input.config, input.signal);
         if (outgoing.signal.aborted) throw cancelled(outgoing.signal);
       }

@@ -1,6 +1,8 @@
 import { resolveSecondaryModel, type SecondaryModelRole } from "../config/secondary-model-routing";
 import { loadModelSettings, type ModelSettings } from "../config/model-settings";
 import { profileContextWindowTokens } from "../../../shared/context-window";
+import { isOllamaContextLimitCode } from "../../../shared/run-failure";
+import { ContextError } from "../context/context-contracts";
 import { resolveRunContextWindow } from "../config/ollama-show";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { getAdapterForConfig } from "./index";
@@ -122,7 +124,8 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
       assert();
       if (!completedReply(getAdapterForConfig(config).transport, response) || response.refusal || response.toolCalls.length || !response.text.trim()) throw new Error(failure);
       return response.text.trim();
-    } catch {
+    } catch (error) {
+      if (role === "summarizer" && error instanceof ContextError && isOllamaContextLimitCode(error.code)) throw error;
       throw new Error(failure);
     }
   }

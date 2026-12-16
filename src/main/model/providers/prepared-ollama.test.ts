@@ -125,6 +125,31 @@ it("rejects adapter drift to another port or auth header and pins non-streaming 
   expect((network.mock.calls[1][0] as Request).redirect).toBe("error");
 });
 
+it.each([
+  { name: "guaranteed training bound", info: { "general.architecture":"llama", "llama.context_length":2048, "another.context_length":65_536 },
+    error:"MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE" },
+  { name: "matching architecture bound is missing", info: { "general.architecture":"llama", "another.context_length":65_536 },
+    error:"MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED" },
+])("blocks prompt and claim before $name can cause a false budget", async ({ info, error }) => {
+  const config = { ...cfg, ollamaNative:{numCtx:4096} };
+  const prepared = envelope(config);
+  const network = fixtureFetch(() => ndjson(final), { capabilities:["completion"], model_info:info });
+  const claim = vi.fn((send: () => Promise<Response>) => send());
+  await expect(dispatchPreparedModelCall({ prepared, config, timeoutMs:2000, guardSend:claim })).rejects.toThrow(error);
+  expect(claim).not.toHaveBeenCalled();
+  expect(network).toHaveBeenCalledOnce();
+  expect(await (network.mock.calls[0][0] as Request).json()).toEqual({model:config.model});
+  expect(prepared.request.body.options).toMatchObject({num_ctx:4096});
+});
+
+it("rejects a saved explicit size over the training bound even when this run has a lower generic cap", async () => {
+  const config = { ...cfg, ollamaNative:{numCtx:8192} }, adapter=getAdapterForConfig(config);
+  const prepared = prepareModelCall(adapter,prompt,config,{providerId:adapter.id,model:config.model,transport:adapter.transport,framingVersion:"native-ollama-v1"},{ollamaContextTokens:2048});
+  const network = fixtureFetch(() => ndjson(final));
+  await expect(dispatchPreparedModelCall({ prepared, config, timeoutMs:2000 })).rejects.toThrow("MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE");
+  expect(network).toHaveBeenCalledOnce();
+});
+
 it.each([ { remote_model: "cloud:latest", remote_host: "https://ollama.com" }, { model_info: null }, { capabilities: ["embedding"] } ])
 ("protects chat content when /api/show cannot prove a local completion model (%j)", async forbidden => {
   const network = fixtureFetch(() => ndjson(final), { ...localMetadata, ...forbidden });

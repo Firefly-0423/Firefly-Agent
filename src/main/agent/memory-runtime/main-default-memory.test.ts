@@ -1852,13 +1852,32 @@ it("pins the running native Ollama window to the exact counted main chat request
   } finally { await run.close();admission.release(); }
 });
 
-it.each(["native only", "generic above", "generic below", "running", "unknown", "too small", "changed during probe"] as const)("uses the bound native Ollama summary budget on the desktop owner (%s)", async scenario => {
+it("reports a too-large native context for normal Chat before accessing the chat endpoint", async () => {
+  const f=await fixture("chat",{nativeProvider:"ollama-native"});
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  const order: string[] = [];
+  f.respond(async req => {
+    order.push(new URL(req!.url).pathname);
+    return Response.json({ capabilities:["completion"], model_info:{"general.architecture":"fixture","fixture.context_length":2048} });
+  });
+  await f.user("session-a","fixture content never sent");
+  const transcript=await f.store.read("session-a");
+  const admission=f.memory.authorizeRun(f.event,"session-a")!,run=await f.memory.openRun(f.input("session-a","native-architecture-refusal"));
+  try {
+    const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({...f.call(),adapter:getAdapterForConfig(config),config})).rejects.toThrow(exactly("MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE"));
+    expect(order).toEqual(["/api/show"]);
+    expect(await f.store.read("session-a")).toEqual(transcript);
+  } finally { await run.close(); admission.release(); }
+});
+
+it.each(["native only", "generic above", "generic below", "running", "unknown", "too small", "changed during probe", "over architecture limit"] as const)("uses the bound native Ollama summary budget on the desktop owner (%s)", async scenario => {
   const f=await fixture("work");
   const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
   f.settings.contextWindowTokens=f.settings.modelProfiles![0].contextWindowTokens=18_000;
   f.settings.modelProfiles![0].summarizerProfileId="mini";
   const expectedWindow=scenario==="generic below" ? 3072 : 4096;
-  const noDispatch=scenario==="unknown" || scenario==="too small" || scenario==="changed during probe";
+  const noDispatch=scenario==="unknown" || scenario==="too small" || scenario==="changed during probe" || scenario==="over architecture limit";
   const profile={...f.settings.modelProfiles![0],id:"mini",provider:getCustomEndpointProvider("local"),model:"native-summary-fixture",
     baseUrl:"http://127.0.0.1:11434",apiKey:"",explicitTransport:"ollama-native" as const,summarizerProfileId:undefined,
     contextWindowTokens:scenario==="generic above" || scenario==="unknown" || scenario==="running" || scenario==="changed during probe" ? 32_768 : scenario==="generic below" ? 3072 : undefined,
@@ -1881,7 +1900,7 @@ it.each(["native only", "generic above", "generic below", "running", "unknown", 
       if(url.pathname==="/api/show") {
         order.push("metadata");
         expect(body).toEqual({model:profile.model});
-        return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":128_000}});
+        return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":scenario==="over architecture limit"?2048:128_000}});
       }
       order.push("summary");
       expect(url.pathname).toBe("/api/chat");
@@ -1903,8 +1922,8 @@ it.each(["native only", "generic above", "generic below", "running", "unknown", 
     const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
     const result=run.call({...f.call(),adapter:getAdapterForConfig(config),config});
     if(noDispatch){
-      await expect(result).rejects.toThrow("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
-      expect(order).toEqual(scenario==="too small" ? [] : ["probe"]);
+      await expect(result).rejects.toThrow(scenario==="over architecture limit" ? "MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE" : "MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+      expect(order).toEqual(scenario==="too small" ? [] : scenario==="over architecture limit" ? ["metadata"] : ["probe"]);
       expect(f.commands.filter(command=>["claim","summaryCommit"].includes(command.kind))).toEqual([]);
     } else {
       await expect(result).resolves.toMatchObject({text:"continued"});
