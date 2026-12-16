@@ -278,9 +278,10 @@ export async function wrapWithSandbox(command: string, cwd?: string, binShell?: 
     failedSession = undefined;
     failures = 0;
     reason = "wrap_failed";
-    const { allowWrite, denyRead, denyWrite } = filesystem;
+    // Windows session-level write grants are already stamped at initialize(); per-exec allowWrite must stay empty.
+    const { denyRead, denyWrite } = filesystem;
     const wrapped = await sdk.SandboxManager.wrapWithSandboxArgv(command, binShell,
-      { filesystem: { allowWrite, denyRead, denyWrite } }, undefined, directory, undefined);
+      { filesystem: { allowWrite: [], denyRead, denyWrite } }, undefined, directory, undefined);
     const prefix = [srtWin!.exe, ...srtWin!.prependArgs, "exec"];
     if (!Array.isArray(wrapped?.argv) || wrapped.argv.length <= prefix.length ||
         !prefix.every((arg, i) => wrapped.argv[i] === arg) ||
