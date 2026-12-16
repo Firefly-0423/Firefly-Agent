@@ -293,6 +293,7 @@ function registerStrReplaceTool(): void {
   const HANDLER_str_replace = replaceFile;
   toolRegistry.register({
   "id": "str_replace",
+  fileTargets: args => args.file_path ? [String(args.file_path)] : [],
   "name": "精确替换",
   "description": "对单个文件应用精确的字符串替换（内容锚点，不依赖行号）。\n\n何时用：\n- 修改现有文件中的一处或多处特定片段（多处用 edits 一次调用完成）\n- 用户要「把 X 改成 Y」「把第 N 行的 A 替换成 B」\n- 修正当前工作区笔记 / 文档的局部内容\n- 填充空文件：文件存在但内容为空时，old_string 传空字符串，new_string 传完整内容，即可整体写入\n\n不要用于：\n- 多文件批量修改（用 apply_patch 补丁格式）\n- 整文件重写（用 write_file）\n- 新建文件（用 write_file）\n\n参数：file_path（文件路径），old_string（要替换的原文本，须精确匹配含缩进；文件为空时传空字符串做整体写入），new_string（替换后的文本）；同一文件多处修改可改用 edits 数组（每项含 old_string / new_string，按顺序应用，任一处失败则整体不生效）。\nold_string 必须在文件中唯一；匹配多处会报错，需要更长的上下文使其唯一。缩进/空白略有出入时会自动做归一化匹配，命中后按文件真实缩进写入。",
   "enabled": true,

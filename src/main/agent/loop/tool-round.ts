@@ -20,10 +20,17 @@ import { computeTokenBudget } from "./compaction";
 import { estimateMessageTokens, estimateTokens } from "./context-manager";
 import { toolOutputRecordId, toolOutputResultRef } from "./tool-output/file-tool-output-store";
 import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
+import { emitPostToolUse, preToolUseGate, type PostToolHookEvent, type ToolHookEvent } from "./lifecycle-hooks";
 import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
 
 export type ToolRoundOutcome = "cancelled" | "completed";
 type FileReadEvidence = { path: string; canonicalPath: string; sha256: string; startLine: number; endLine: number; totalLines: number };
+function hookEvent(run: AgentLoopRun, call: ToolCall): ToolHookEvent {
+  return { runId: run.input.runId ?? run.input.toolContext?.runId ?? "", toolCallId: call.id, toolName: call.name };
+}
+function settledHookOutcome(result: ToolDispatchResult): PostToolHookEvent["outcome"] | undefined {
+  return result.rawResult?.toolExecuted === false || result.outcome === "not_executed" ? undefined : result.outcome;
+}
 function toolRiskOf(run: AgentLoopRun, toolId: string): ToolRiskLevel {
   return run.input.tools.find((entry) => entry.id === toolId)?.risk ?? "safe";
 }
@@ -126,16 +133,26 @@ async function runAskUserRound(run: AgentLoopRun, askCalls: ToolCall[], otherCal
     notifyToolFinished(run, call, "not_executed");
   }
   const parsed = tryParseToolCallArgs(selected);
+  const event = hookEvent(run, selected);
   let began: number | undefined;
-  let observed: ToolDispatchResult;
-  if (parsed === undefined) observed = await dispatchToolCall(selected, run.askDispatchContext);
-  else {
-    host.onEvent?.({ type: "tool_start", toolCallId: selected.id, toolName: selected.name, args: parsed });
-    run.clock.startUserWait();
-    host.onToolLifecycle?.({ toolCallId: selected.id, toolName: selected.name, toolSideEffect: "read_only", status: "started" });
-    began = Date.now();
-    try { observed = await raceWithSignal(dispatchToolCall(selected, run.askDispatchContext), host.signal); }
-    finally { run.clock.stopUserWait(); }
+  let observed: ToolDispatchResult | undefined;
+  try {
+    observed = await raceWithSignal(dispatchToolCall(selected, { ...run.askDispatchContext,
+      allowPreToolUse: preToolUseGate(host.lifecycleHooks, event),
+      onExecutionStarted: () => {
+        if (!parsed) return;
+        host.onEvent?.({ type: "tool_start", toolCallId: selected.id, toolName: selected.name, args: parsed });
+        run.clock.startUserWait();
+        began = Date.now();
+        host.onToolLifecycle?.({ toolCallId: selected.id, toolName: selected.name, toolSideEffect: "read_only", status: "started" });
+      },
+    }), host.signal);
+  } finally {
+    if (began !== undefined) {
+      run.clock.stopUserWait();
+      const outcome = observed ? settledHookOutcome(observed) : "unknown";
+      if (outcome) emitPostToolUse(host.lifecycleHooks, { ...event, outcome });
+    }
   }
   host.onEvent?.({ type: "tool_end", toolCallId: selected.id, outcome: observed.outcome === "success" ? "success" : "failure", preview: observed.message.slice(0, 200) });
   const paired = toolResultMessage(selected, observed);
@@ -223,13 +240,18 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
   if (isToolBreakerTripped(failures)) return { outcome: "not_executed", category: "runtime_safety", tool: invocation.name, message: toolBreakerMessage(invocation.name, failures ?? 0) };
   const host = run.input;
   const effect = resolveCallSideEffect(run, invocation);
+  const event = hookEvent(run, invocation);
+  let attemptStarted = false;
   const context = { ...run.toolDispatchContext, delegationScope: execution.delegationScope,
+    allowPreToolUse: preToolUseGate(host.lifecycleHooks, event),
     checkPermission: run.toolDispatchContext.checkPermission ? (toolId: string, args: Record<string, unknown>) => raceWithSignal(
       run.toolDispatchContext.checkPermission!(toolId, args, host.signal, { toolCallId: invocation.id }), host.signal) : undefined,
     onExecutionStarted: () => {
-      if (run.toolCallStartedAt.has(invocation.id)) return;
-      host.onToolLifecycle?.({ toolCallId: invocation.id, toolName: invocation.name, toolSideEffect: effect, status: "started" });
-      run.toolCallStartedAt.set(invocation.id, Date.now());
+      if (!run.toolCallStartedAt.has(invocation.id)) {
+        host.onToolLifecycle?.({ toolCallId: invocation.id, toolName: invocation.name, toolSideEffect: effect, status: "started" });
+        run.toolCallStartedAt.set(invocation.id, Date.now());
+      }
+      attemptStarted = true;
     },
   };
   const invoke = async (): Promise<ToolDispatchResult> => {
@@ -241,21 +263,38 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
       throw cause;
     }
   };
-  let observed = await invoke();
-  let remainingLimit = Number.POSITIVE_INFINITY;
-  for (let attempt = 0; !host.signal?.aborted && observed.outcome === "failure"; attempt++) {
-    if (observed.retryDecision === "no_retry") break;
-    const category = observed.category ?? classifyToolResultError(observed.rawResult
-      ?? { toolId: invocation.name, args: {}, output: "", status: "failed" } as ToolCallResult);
-    if (decideRetry(category, effect) !== "retry") break;
-    const policy = getRetryParams(category);
-    remainingLimit = Math.min(remainingLimit, policy.maxRetries);
-    if (attempt >= remainingLimit) break;
-    await sleepWithJitter(policy.backoffMs[attempt] ?? 1000, host.signal);
-    if (host.signal?.aborted) break;
-    observed = await invoke();
+  let finalOutcome: PostToolHookEvent["outcome"] | undefined;
+  let executionPending = false;
+  const observe = async () => {
+    attemptStarted = false;
+    executionPending = true;
+    const result = await invoke();
+    executionPending = false;
+    if (attemptStarted) finalOutcome = settledHookOutcome(result) ?? finalOutcome;
+    return result;
+  };
+  try {
+    let observed = await observe();
+    let remainingLimit = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; !host.signal?.aborted && observed.outcome === "failure"; attempt++) {
+      if (observed.retryDecision === "no_retry") break;
+      const category = observed.category ?? classifyToolResultError(observed.rawResult
+        ?? { toolId: invocation.name, args: {}, output: "", status: "failed" } as ToolCallResult);
+      if (decideRetry(category, effect) !== "retry") break;
+      const policy = getRetryParams(category);
+      remainingLimit = Math.min(remainingLimit, policy.maxRetries);
+      if (attempt >= remainingLimit) break;
+      await sleepWithJitter(policy.backoffMs[attempt] ?? 1000, host.signal);
+      if (host.signal?.aborted) break;
+      observed = await observe();
+    }
+    return await persistToolDispatchResult(invocation, limitWorkRead(run, invocation, observed, readBudget), run.toolDispatchContext);
+  } finally {
+    if (run.toolCallStartedAt.has(invocation.id)) {
+      const outcome = executionPending && attemptStarted ? "unknown" : finalOutcome;
+      if (outcome) emitPostToolUse(host.lifecycleHooks, { ...event, outcome });
+    }
   }
-  return persistToolDispatchResult(invocation, limitWorkRead(run, invocation, observed, readBudget), run.toolDispatchContext);
 }
 function readFileEvidence(call: ToolCall, result: ToolDispatchResult): FileReadEvidence | undefined {
   if (call.name !== "read_file" || result.outcome !== "success" || typeof result.output !== "string") return undefined;

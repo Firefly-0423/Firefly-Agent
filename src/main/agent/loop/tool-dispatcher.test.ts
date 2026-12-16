@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import os from "node:os";
+import path from "node:path";
 import { ExecutionLedger } from "./execution-ledger";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
@@ -36,7 +38,52 @@ const scopeFor = (coordinator: RunExecutionCoordinator) => ({
   workspaceId: coordinator.workspaceId, parentRunId: "parent-pearl", groupId: "group-pearl", agentId: "main", childRunId: "parent-pearl", toolCallId: "old-pearl",
 });
 
+describe("Protected targets in dispatch", () => {
+  const target = path.join(os.tmpdir(), ".env");
+  const ordinary = path.join(os.tmpdir(), "firefly-synthetic-safe.txt");
+  it.each(["read-only", "per-action", "full"] as const)("denies protected arguments in %s even without approval", async fileAccessLevel => {
+    const execute = vi.fn(async () => "not permitted");
+    const ctx = setup(execute);
+    ctx.toolContext = { ...ctx.toolContext!, fileAccessLevel, permissionMode: "allow_all" };
+    ctx.tools[0].fileTargets = args => [String(args.path)];
+    ctx.checkPermission = vi.fn(async () => true);
+    ctx.onEvent = vi.fn();
+    const result = await dispatchToolCall(request("deny", { path: target }), ctx);
+    expect(result).toMatchObject({ outcome: "not_executed", category: "permission_denied", retryDecision: "no_retry",
+      rawResult: { toolExecuted: false, errorCode: "E_PROTECTED_TARGET" } });
+    expect(ctx.checkPermission).not.toHaveBeenCalled();
+    expect(ctx.onEvent).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+  it("rechecks the final target after approval", async () => {
+    const execute = vi.fn(async () => "not permitted");
+    const ctx = setup(execute);
+    let resolved = ordinary;
+    ctx.tools[0].fileTargets = () => [resolved];
+    ctx.checkPermission = vi.fn(async () => { resolved = target; return true; });
+    ctx.onExecutionStarted = vi.fn();
+    const result = await dispatchToolCall(request("changed", { path: ordinary }), ctx);
+    expect(ctx.checkPermission).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ outcome: "not_executed", category: "permission_denied",
+      rawResult: { effectState: "not_applied", errorCode: "E_PROTECTED_TARGET" } });
+    expect(ctx.onExecutionStarted).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
 describe("Dispatch facts and model-visible output", () => {
+  it("runs the builtin Pre hook only after Ask validates its questions and before requesting input", async () => {
+    const ctx = setup();
+    const trace: string[] = [];
+    ctx.allowPreToolUse = vi.fn(() => { trace.push("pre"); return true; });
+    ctx.onExecutionStarted = () => { trace.push("started"); };
+    ctx.requestUserClarification = vi.fn(async () => { trace.push("ask"); return { answers: [] }; });
+    const ask = (args: object) => dispatchToolCall({ ...request("ask", args), name: "ask_user" }, ctx);
+    expect(await ask({ questions: [] })).toMatchObject({ category: "invalid_arguments" });
+    expect(trace).toEqual([]);
+    expect(await ask({ questions: [{ id: "day", question: "Which day?", type: "text" }] })).toMatchObject({ outcome: "success" });
+    expect(trace).toEqual(["pre", "started", "ask"]);
+  });
   it("requires explicit resolution before any desktop write on a new frame, but permits observation and finish", async () => {
     const execute = vi.fn(async () => "safe");
     const ctx = setup(execute, "external_side_effect");
@@ -74,7 +121,7 @@ describe("Dispatch facts and model-visible output", () => {
     const result = await dispatchToolCall({ id: "plan-attempt", name, arguments: "{}" },
       { ...setup(), toolContext: { mode: "chat", userQuery: "discuss", conversationId: "chat-only" }, onEvent });
     expect(result).toEqual({ outcome: "failure", category: "runtime_safety", tool: name, message: "Chat 模式不支持计划工具" });
-    expect(onEvent.mock.calls).toEqual([[{ type: "tool_start", toolCallId: "plan-attempt", toolName: name, args: {} }]]);
+    expect(onEvent).not.toHaveBeenCalled(); // A mode-denied request never starts a plan action.
   });
   it("prunes only above the inclusive 30000-code-point threshold, retaining both ends", () => {
     const full = "BEGIN_EVIDENCE\n" + "q".repeat(31000) + "\nEND_EVIDENCE";

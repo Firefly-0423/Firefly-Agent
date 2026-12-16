@@ -43,6 +43,9 @@ Var FireflyWantsShortcut
 Var FireflyWantsAutostart
 Var FireflyAutostartJson
 
+; Only 1.2.x may hand off launch preferences through the legacy profile.
+!searchparse "${VERSION}" "" FIREFLY_INSTALL_MAJOR "." FIREFLY_INSTALL_MINOR "."
+
 !macro customPageAfterChangeDir
   Page custom FireflyOptionsShow FireflyOptionsRead
 !macroend
@@ -63,13 +66,17 @@ Function FireflyOptionsShow
   ${NSD_CreateLabel} 0 0 100% 24u "安装选项"
   Pop $0
   !insertmacro FireflyOptionBox 34u "创建桌面快捷方式" $FireflyShortcutBox Check
-  !insertmacro FireflyOptionBox 56u "开机时自动启动 Firefly" $FireflyAutostartBox Uncheck
+  !if "${FIREFLY_INSTALL_MAJOR}.${FIREFLY_INSTALL_MINOR}" == "1.2"
+    !insertmacro FireflyOptionBox 56u "开机时自动启动 Firefly" $FireflyAutostartBox Uncheck
+  !endif
   nsDialogs::Show
 FunctionEnd
 
 Function FireflyOptionsRead
   ${NSD_GetState} $FireflyShortcutBox $FireflyWantsShortcut
-  ${NSD_GetState} $FireflyAutostartBox $FireflyWantsAutostart
+  !if "${FIREFLY_INSTALL_MAJOR}.${FIREFLY_INSTALL_MINOR}" == "1.2"
+    ${NSD_GetState} $FireflyAutostartBox $FireflyWantsAutostart
+  !endif
 FunctionEnd
 
 ; .onInit 时 multiUser 已把 $INSTDIR 恢复成旧安装目录。只在静默安装（应用内更新、独立升级器）时暂存：
@@ -93,15 +100,17 @@ FunctionEnd
 
   CreateShortCut "$SMPROGRAMS\${MENU_FILENAME}\卸载 ${PRODUCT_FILENAME}.lnk" "$INSTDIR\${UNINSTALL_FILENAME}" "" "$INSTDIR\${UNINSTALL_FILENAME}" 0
 
-  ; 把“开机自启”的选择交给应用：首次启动时由设置读取 installer-options.json。
-  StrCpy $FireflyAutostartJson "false"
-  ${If} $FireflyWantsAutostart == ${BST_CHECKED}
-    StrCpy $FireflyAutostartJson "true"
-  ${EndIf}
-  CreateDirectory "$APPDATA\Firefly-1.2.0"
-  FileOpen $0 "$APPDATA\Firefly-1.2.0\installer-options.json" w
-  FileWrite $0 "{$\"launchAtLogin$\":$FireflyAutostartJson}"
-  FileClose $0
+  !if "${FIREFLY_INSTALL_MAJOR}.${FIREFLY_INSTALL_MINOR}" == "1.2"
+    ; 1.2 开机自启交给应用；1.3 不预写任何数据目录。
+    StrCpy $FireflyAutostartJson "false"
+    ${If} $FireflyWantsAutostart == ${BST_CHECKED}
+      StrCpy $FireflyAutostartJson "true"
+    ${EndIf}
+    CreateDirectory "$APPDATA\Firefly-1.2.0"
+    FileOpen $0 "$APPDATA\Firefly-1.2.0\installer-options.json" w
+    FileWrite $0 "{$\"launchAtLogin$\":$FireflyAutostartJson}"
+    FileClose $0
+  !endif
 !macroend
 !endif
 

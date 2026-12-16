@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
+import os from "node:os";
+import path from "node:path";
 import { createCodeGitTools, registerCodeGitTools } from "./git-tools";
 import type { GitService } from "../../platform/git/git-service";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 
-const trusted: ToolContext = { mode: "code", userQuery: "Record the reviewed changes", conversationId: "conversation-73", resolvedWorkspaceRoot: "E:\\reviewed-project" };
+const trusted: ToolContext = { mode: "code", userQuery: "Record the reviewed changes", conversationId: "conversation-73", resolvedWorkspaceRoot: path.join(os.tmpdir(), "reviewed-project") };
 const api = () => ({ initRepository: vi.fn(async () => "repository created"), commit: vi.fn(async () => "revision recorded") }) as unknown as GitService;
 const operations = ["git_status", "git_init", "git_commit", "git_switch_branch", "git_push", "git_revert", "git_diff", "git_log"];
 describe("Git tools as a trusted service adapter", () => {
@@ -25,6 +27,7 @@ describe("Git tools as a trusted service adapter", () => {
     const commit = createCodeGitTools(service).find(tool => tool.id === "git_commit")!;
     await commit.execute({ message: "Record reviewed document", paths: ["docs/review.md"], workspaceRoot: "E:\\unapproved-project" }, trusted);
     expect(service.commit).toHaveBeenCalledTimes(1);
-    expect(service.commit).toHaveBeenCalledWith({ sessionId: "conversation-73", mode: "code", workspaceRoot: "E:\\reviewed-project" }, "Record reviewed document", ["docs/review.md"]);
+    expect(service.commit).toHaveBeenCalledWith({ sessionId: "conversation-73", mode: "code", workspaceRoot: trusted.resolvedWorkspaceRoot,
+      assertToolFileTargets: expect.any(Function) }, "Record reviewed document", ["docs/review.md"]);
   });
 });

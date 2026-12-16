@@ -153,7 +153,10 @@ describe("runToolRound", () => {
 describe("interactive tool rounds", () => {
   it("executes only the first clarification and commits explicit reasons for the other calls", async () => {
     const f = fixture(); f.run.streamController.bufferProgressContent("discard me");
-    vi.mocked(dispatchToolCall).mockResolvedValueOnce({ outcome: "success", tool: "ask_user", message: "answer", output: "full answer" });
+    vi.mocked(dispatchToolCall).mockImplementationOnce(async (_call, context) => {
+      context.onExecutionStarted?.();
+      return { outcome: "success", tool: "ask_user", message: "answer", output: "full answer" };
+    });
     await runToolRound(f.run, [call("other"), call("ask1", "ask_user"), call("ask2", "confirm_uncertain_effect")]);
     expect(f.run.messages.map(m => m.toolCallId)).toEqual(["ask2", "other", "ask1"]);
     expect(f.observations()).toEqual([
@@ -172,12 +175,16 @@ describe("interactive tool rounds", () => {
   });
   it("stops user-wait timing on cancellation", async () => {
     const f = fixture(); const error = Object.assign(new Error("cancelled"), { name: "AbortError" });
-    vi.mocked(dispatchToolCall).mockRejectedValueOnce(error);
+    vi.mocked(dispatchToolCall).mockImplementationOnce(async (_call, context) => { context.onExecutionStarted?.(); throw error; });
     expect(await runToolRound(f.run, [call("a", "ask_user")])).toBe("cancelled");
     expect(f.run.clock.stopUserWait).toHaveBeenCalledTimes(1);
   });
   it("propagates non-cancellation interactive errors", async () => {
-    const f = fixture(); vi.mocked(dispatchToolCall).mockRejectedValueOnce(new Error("ask storage failed"));
+    const f = fixture();
+    vi.mocked(dispatchToolCall).mockImplementationOnce(async (_call, context) => {
+      context.onExecutionStarted?.();
+      throw new Error("ask storage failed");
+    });
     await expect(runToolRound(f.run, [call("a", "ask_user")])).rejects.toThrow(/^ask storage failed$/);
     expect(f.run.clock.stopUserWait).toHaveBeenCalledTimes(1);
   });

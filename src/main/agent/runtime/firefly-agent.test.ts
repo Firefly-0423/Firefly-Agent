@@ -106,6 +106,18 @@ describe("Registered tool result compatibility", () => {
 });
 
 describe("Loop routing, cancellation and transcript ordering", () => {
+  it("sends Stop once after owned cleanup and before the terminal event", async () => {
+    const actions: string[] = [];
+    const stop = vi.fn(() => { actions.push("stop"); });
+    const owned = ownedMemory(async () => { actions.push("closed"); });
+    const state = observe(options({ runId: "hook-run", lifecycleHooks: { stop },
+      openMemoryRun: async () => owned as unknown as Awaited<ReturnType<NonNullable<FireflyRunOptions["openMemoryRun"]>>> }),
+      event => { if (event.type === EventType.RUN_FINISHED) actions.push("terminal"); });
+    await vi.waitFor(() => expect(state.completed).toBe(true));
+    expect(actions).toEqual(["closed", "stop", "terminal"]);
+    expect(stop).toHaveBeenCalledExactlyOnceWith({ runId: "hook-run", status: "success" });
+  });
+
   it("routes tool-free chat to ChatLoop and enhanced chat to the harness", async () => {
     const plain = observe(options()); await vi.waitFor(() => expect(plain.completed).toEqual(true));
     expect(chat).toHaveBeenCalledOnce(); expect(harness).not.toHaveBeenCalled(); expect(terminals(plain)).toHaveLength(1);
@@ -119,7 +131,8 @@ describe("Loop routing, cancellation and transcript ordering", () => {
       if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
       return { ...success, reply: "", terminal: { status: "cancelled", reason: "user_cancelled", externalEffectsMayContinue: true } };
     });
-    const caller = new AbortController(), state = observe(options({ executionMode: "work", signal: caller.signal }));
+    const stop = vi.fn();
+    const caller = new AbortController(), state = observe(options({ runId: "cancel-hook-fixture", lifecycleHooks: { stop }, executionMode: "work", signal: caller.signal }));
     await vi.waitFor(() => expect(harness).toHaveBeenCalledOnce());
     const linked = harness.mock.calls[0][1]; expect(linked).toBeDefined(); expect(linked.aborted).toEqual(false);
     caller.abort(); expect(linked.aborted).toEqual(true);
@@ -129,6 +142,7 @@ describe("Loop routing, cancellation and transcript ordering", () => {
     expect(state.agent.lastResult?.reply).not.toContain("最终回复被取消");
     expect(state.agent.lastResult?.terminal).toMatchObject({ status: "cancelled", externalEffectsMayContinue: true });
     state.subscription.unsubscribe();
+    expect(stop).toHaveBeenCalledExactlyOnceWith({ runId: "cancel-hook-fixture", status: "cancelled" });
   });
   it("detaches the caller listener after a normal completion without aborting the harness signal", async () => {
     const caller = new AbortController(), add = vi.spyOn(caller.signal, "addEventListener"), remove = vi.spyOn(caller.signal, "removeEventListener");

@@ -49,6 +49,18 @@ afterEach(() => {
 });
 
 describe("observable filesystem read contracts", () => {
+  it("allows ordinary files but rejects or hides protected entries in actual structured tools", async () => {
+    const hidden = prepare("synthetic marker", ".env");
+    const publicFile = prepare("ordinary text");
+    await expect(read(hidden)).rejects.toMatchObject({ code: "E_PROTECTED_TARGET", category: "permission_denied" });
+    await expect(write(hidden, "new sample")).rejects.toMatchObject({ code: "E_PROTECTED_TARGET", effectState: "not_applied" });
+    await expect(read(publicFile)).resolves.toMatchObject({ content: expect.stringContaining("ordinary text") });
+    const listing = await tool("list_dir").execute({ path: fixture.root, showHidden: true });
+    expect(listing).toContain("observations.txt");
+    expect(listing).not.toContain(".env");
+    expect(fs.readFileSync(hidden, "utf8")).toBe("synthetic marker");
+  });
+
   it("advertises concurrent text and directory reads but does not classify vision reads as safe", () => {
     expect(tool("read_file").isConcurrencySafe?.({ path: "E:\\workspace\\observations.txt" })).toBe(true);
     expect(tool("list_dir").isConcurrencySafe?.({ path: "E:\\workspace" })).toBe(true);

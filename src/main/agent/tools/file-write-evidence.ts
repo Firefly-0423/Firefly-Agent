@@ -1,4 +1,5 @@
 import * as path from "path";
+import { assertUnprotectedFileTargets } from "./protected-file-targets";
 import { createHash, randomUUID } from "crypto";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { FileVersionEvidence, TaskWriteEvidence, TaskWriteState } from "../../../shared/agent-execution-evidence";
@@ -56,6 +57,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
   const execution = context?.execution;
   const entries = new Map<string, TaskWriteEvidence>();
   const resolved = [...new Set(paths.map((file) => path.resolve(file)))];
+  assertUnprotectedFileTargets(resolved);
   if (execution) {
     if (!execution.permit) throw new Error("File mutation requires an active leaf permit");
     const scope = execution.coordinator.assertPermit(execution.permit, "exclusive");
@@ -86,12 +88,28 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
     if (execution?.permit) execution.coordinator.recordWriteEvidence(execution.permit, clone(item));
   };
   const start = (files: readonly string[]) => {
+    assertUnprotectedFileTargets(files);
     const targets = [...new Set(files.map((file) => path.resolve(file)))];
     for (const file of targets) {
       if (!resolved.includes(file)) throw new Error(`Mutation path was not included in validated write batch: ${file}`);
     }
     const selected = [...new Set(targets.map((file) => entries.get(file)).filter((item): item is TaskWriteEvidence => Boolean(item)))];
+    const beforeStart = selected.map(clone);
     for (const item of selected) { item.state = "unknown"; item.eventIds.push(randomUUID()); delete item.after; publish(item); }
+    try { assertUnprotectedFileTargets(files); }
+    catch (error) {
+      // A synchronous evidence subscriber may have changed the path. No mutation body
+      // started; preserve the previous evidence rather than manufacturing an uncertain write.
+      for (const [index, item] of selected.entries()) {
+        const previous = beforeStart[index];
+        item.state = previous.state;
+        if (previous.after) item.after = previous.after;
+        else delete item.after;
+        item.eventIds.push(randomUUID());
+        try { publish(item); } catch { /* Preserve the protection decision. */ }
+      }
+      throw error;
+    }
     return selected;
   };
   const settle = (selected: TaskWriteEvidence[], success: boolean, files: readonly string[]) => {

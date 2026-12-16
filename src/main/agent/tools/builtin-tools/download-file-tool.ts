@@ -20,9 +20,12 @@ const CONTENT_TYPE_EXT: Record<string, string> = {
   "video/mp4": ".mp4", "video/webm": ".webm", "text/plain": ".txt", "application/json": ".json",
 };
 
+import { assertUnprotectedFileTargets, fileTarget } from "../protected-file-targets";
+import { ToolExecutionError } from "../../../tooling/registry/tool-execution-error";
+
 function hasDangerousChars(name: string): boolean { return /[<>:"|?*]/.test(name); }
 
-function resolveOutputPath(name: string, workspaceRoot?: string): string | null {
+function outputTarget(name: string, workspaceRoot?: string): { base: string; destination: string } | null {
   const relativeName = path.normalize(name).replace(/\\/g, "/");
   if (relativeName.includes("..") || path.isAbsolute(relativeName)) return null;
   let base: string;
@@ -34,6 +37,14 @@ function resolveOutputPath(name: string, workspaceRoot?: string): string | null 
   const destination = path.resolve(base, relativeName);
   const offset = path.relative(base, destination);
   if (offset === ".." || offset.startsWith(`..${path.sep}`) || path.isAbsolute(offset)) return null;
+  return { base, destination };
+}
+function resolveOutputPath(name: string, workspaceRoot?: string): string | null {
+  const candidate = outputTarget(name, workspaceRoot);
+  if (!candidate) return null;
+  const { base, destination } = candidate;
+  const offset = path.relative(base, destination);
+  assertUnprotectedFileTargets([destination]);
   // Check every existing ancestor so links above missing directories cannot escape.
   try {
     const canonicalBase = fs.realpathSync(base);
@@ -56,6 +67,9 @@ function resolveOutputPath(name: string, workspaceRoot?: string): string | null 
   } catch { return null; }
 }
 
+function downloadName(args: Record<string, unknown>): string {
+  return String(args.filename || "").trim() || filenameFromUrl(String(args.url || "").trim()) || "download";
+}
 function filenameFromUrl(address: string): string | null {
   try {
     const segments = new URL(address).pathname;
@@ -67,9 +81,7 @@ function filenameFromUrl(address: string): string | null {
 async function executeDownloadFile(input: Record<string, unknown>, context?: ToolContext): Promise<string> {
   const address = String(input.url || "").trim();
   if (!/^https?:\/\//i.test(address)) return "[错误] url 必须以 http:// 或 https:// 开头";
-  let name = String(input.filename || "").trim();
-  if (!name) name = filenameFromUrl(address) || "";
-  if (!name) name = "download";
+  const name = downloadName(input);
   if (hasDangerousChars(name)) return "[错误] filename 含非法字符（<>:\"|?*）";
   const destination = resolveOutputPath(name, context?.resolvedWorkspaceRoot);
   if (!destination) return "[错误] 路径不合法（禁止目录穿越或绝对路径）: " + name;
@@ -118,6 +130,7 @@ async function executeDownloadFile(input: Record<string, unknown>, context?: Too
       return `[download_file] 已保存：${target}（${humanSize}）`;
     });
   } catch (failure) {
+    if (failure instanceof ToolExecutionError && failure.code === "E_PROTECTED_TARGET") throw failure;
     if ((failure as NodeJS.ErrnoException).code === "EEXIST") return "[错误] 目标文件已存在，请指定不同的 filename";
     const detail = failure instanceof Error ? failure.message : String(failure);
     return "[错误] 下载失败: " + detail;
@@ -126,6 +139,7 @@ async function executeDownloadFile(input: Record<string, unknown>, context?: Too
 
 export const downloadFileTool: ToolDefinition = {
   "id": "download_file",
+  fileTargets: (args, ctx) => fileTarget(outputTarget(downloadName(args), ctx?.resolvedWorkspaceRoot)?.destination),
   "name": "下载文件",
   "description": "从 URL 下载文件（图片/压缩包/音频/PDF 等二进制）保存到本地磁盘，返回保存路径。下载的文件归用户使用，你只拿到路径。\n\n何时用：\n- 用户说'把这个图片存下来''下载这个链接的文件'\n- 对话或网页里出现图片 URL，用户想要本地副本\n- 需要获取文件本体（而不是读内容）时\n\n不要用于：\n- 想读网页/文档的文字内容 → 用 fetch_url（省 token）\n- 生成 Excel/Word/PDF/Markdown 文档 → 用 write_* 系列\n- 下载可执行文件（.exe/.bat 等，会被拒绝）\n\n参数：url (必填，完整 http(s) 地址)，filename (可选，保存的相对路径+文件名如 images/cat.png；缺省从 URL 推断，推断不出时按 Content-Type 补扩展名)。\n保存位置：绑定项目时存到项目目录，否则存到桌面。上限 64MiB。",
   "enabled": true,

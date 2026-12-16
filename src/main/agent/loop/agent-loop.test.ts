@@ -323,7 +323,10 @@ describe("Interactive tools and append-only runtime facts", () => {
 
   it("displaces other calls with Ask, discards candidate text and exposes completion timing only for the actual Ask", async () => {
     sequence(response("Before asking", [toolCall("ask-amber", "ask_user", { questions: [{ id: "delivery", question: "Delivery preference?", type: "text" }] }), toolCall("read-amber", "read_file", {})]), response("Following preferences"));
-    dispatch.mockResolvedValue({ outcome: "success", tool: "ask_user", message: "User answered" });
+    dispatch.mockImplementationOnce(async (_call, ctx) => {
+      ctx.onExecutionStarted?.();
+      return { outcome: "success", tool: "ask_user", message: "User answered" };
+    });
     const finished: AgentLoopToolFinishedEvent[] = [];
     const job = run({ runId: "interactive-amber", tools: [tool("read_file", "read")], onToolFinished: event => finished.push(event) });
     await job.result;

@@ -1,3 +1,5 @@
+import path from "node:path";
+import { assertUnprotectedFileTargets, protectedFilePolicy } from "./protected-file-targets";
 import type { GitDiffQuery, GitLogQuery, GitService, TrustedGitContext } from "../../platform/git/git-service";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
@@ -7,7 +9,10 @@ import { finalizeFileChanges, parseUnifiedPatch } from "../../tooling/registry/t
 function trustedRepository(context: ToolContext | undefined): TrustedGitContext {
   if (context?.mode !== "code") throw new Error("Git 工具只允许在 Code 模式使用");
   if (!context.conversationId || !context.resolvedWorkspaceRoot) throw new Error("当前 Code 对话尚未绑定工作目录");
-  return { sessionId: context.conversationId, mode: "code", workspaceRoot: context.resolvedWorkspaceRoot };
+  const workspaceRoot = context.resolvedWorkspaceRoot;
+  assertUnprotectedFileTargets([workspaceRoot]);
+  return { sessionId: context.conversationId, mode: "code", workspaceRoot,
+    assertToolFileTargets: paths => assertUnprotectedFileTargets(paths.map(file => path.resolve(workspaceRoot, file))) };
 }
 function requiredText(input: Record<string, unknown>, property: string): string {
   const supplied = input[property];
@@ -23,13 +28,24 @@ function pathList(input: Record<string, unknown>, property: string): string[] {
   return supplied.map(value => value.trim());
 }
 
+function gitFileTargets(args: Record<string, unknown>, context?: ToolContext): string[] {
+  const root = context?.resolvedWorkspaceRoot;
+  if (!root || context?.mode !== "code") return [];
+  const paths = Array.isArray(args.paths) ? args.paths.filter((value): value is string => typeof value === "string" && Boolean(value.trim())) : [];
+  if (typeof args.path === "string" && args.path.trim()) paths.push(args.path);
+  return [root, ...paths.map(file => path.resolve(root, file.trim()))];
+}
+
 async function readDiff(service: GitService, input: Record<string, unknown>, context?: ToolContext): Promise<string> {
   const query: GitDiffQuery = {};
   if (input.ref !== undefined) query.ref = requiredText(input, "ref");
   if (input.staged !== undefined) query.staged = input.staged === true || input.staged === "true";
   if (input.paths !== undefined) query.paths = pathList(input, "paths");
   if (input.maxPatchLines !== undefined) query.maxPatchLines = Number(input.maxPatchLines);
-  const response = await service.diff(trustedRepository(context), query);
+  const trusted = trustedRepository(context);
+  trusted.assertToolFileTargets?.(query.paths ?? []);
+  const response = await service.diff(trusted, query);
+  trusted.assertToolFileTargets?.(response.files);
   const sections = response.patch.split(/(?=^diff --git )/m).filter(section => section.startsWith("diff --git"));
   const byPath = new Map<string, string>();
   for (const section of sections) {
@@ -47,7 +63,9 @@ async function readHistory(service: GitService, input: Record<string, unknown>, 
   if (input.ref !== undefined) query.ref = requiredText(input, "ref");
   if (input.path !== undefined) query.path = requiredText(input, "path");
   if (input.maxCount !== undefined) query.maxCount = Number(input.maxCount);
-  return JSON.stringify(await service.log(trustedRepository(context), query));
+  const trusted = trustedRepository(context);
+  if (query.path) trusted.assertToolFileTargets?.([query.path]);
+  return JSON.stringify(await service.log(trusted, query));
 }
 
 export function createCodeGitTools(gitService: GitService): ToolDefinition[] {
@@ -58,7 +76,13 @@ export function createCodeGitTools(gitService: GitService): ToolDefinition[] {
       modes: ["code"],       risk: "fs-read",
       effectKind: "read",       verificationPolicy: "none",
       needsContext: true,       inputSchema: { type: "object", properties: {} },
-      execute: async (_args, ctx) => { const trusted = trustedRepository(ctx); return JSON.stringify(await gitService.getStatusForSession(trusted.sessionId)); },
+      fileTargets: gitFileTargets,
+      execute: async (_args, ctx) => {
+        const trusted = trustedRepository(ctx);
+        const blocked = protectedFilePolicy();
+        return JSON.stringify(await gitService.getStatusForSession(trusted.sessionId,
+          file => !blocked(path.resolve(trusted.workspaceRoot, file))));
+      },
     },
     {
       id: "git_init",       name: "初始化 Git 仓库",
@@ -74,7 +98,13 @@ export function createCodeGitTools(gitService: GitService): ToolDefinition[] {
       modes: ["code"],       risk: "fs-write",
       effectKind: "mutation",       verificationPolicy: "artifact",
       needsContext: true,       inputSchema: { type: "object", properties: { message: { type: "string", description: "提交信息" }, paths: { type: "array", description: "要提交的仓库内相对路径", items: { type: "string" } }, }, required: ["message", "paths"], },
-      execute: async (args, ctx) => gitService.commit(trustedRepository(ctx), requiredText(args, "message"), pathList(args, "paths")),
+      fileTargets: gitFileTargets,
+      execute: async (args, ctx) => {
+        const trusted = trustedRepository(ctx);
+        const files = pathList(args, "paths");
+        trusted.assertToolFileTargets?.(files);
+        return gitService.commit(trusted, requiredText(args, "message"), files);
+      },
     },
     {
       id: "git_switch_branch",       name: "切换 Git 分支",
@@ -106,6 +136,7 @@ export function createCodeGitTools(gitService: GitService): ToolDefinition[] {
       modes: ["code"],       risk: "fs-read",
       effectKind: "read",       verificationPolicy: "none",
       needsContext: true,       inputSchema: { type: "object", properties: { ref: { type: "string", description: "基准 ref（分支/tag/hash），默认 HEAD" }, staged: { type: "boolean", description: "true=已暂存的改动，false=工作区改动（默认）" }, paths: { type: "array", items: { type: "string" }, description: "限定仓库内相对路径" }, maxPatchLines: { type: "number", description: "patch 最多返回行数，默认 400，超出截断" }, }, },
+      fileTargets: gitFileTargets,
       execute: (args, ctx) => readDiff(gitService, args, ctx),
     },
     {
@@ -114,6 +145,7 @@ export function createCodeGitTools(gitService: GitService): ToolDefinition[] {
       modes: ["code"],       risk: "fs-read",
       effectKind: "read",       verificationPolicy: "none",
       needsContext: true,       inputSchema: { type: "object", properties: { ref: { type: "string", description: "分支/tag/hash；默认当前分支" }, path: { type: "string", description: "限定单个文件的仓库内相对路径" }, maxCount: { type: "number", description: "最多返回条数（1-200），默认 20" }, }, },
+      fileTargets: gitFileTargets,
       execute: (args, ctx) => readHistory(gitService, args, ctx),
     },
   ];

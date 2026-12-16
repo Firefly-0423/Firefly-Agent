@@ -3,7 +3,8 @@ import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
 import type { ToolCallResult, ToolExecutionOutcome } from "../../tooling/registry/tool-call-types";
 import type { ToolObservation, AgentLoopEvent, AgentState } from "./types";
-import { tryParseToolCallArgs, parseToolCallArgs, toolCallFingerprint, ToolCallArgumentsError, invalidToolCallArguments } from "./types";
+import type { BeginBuiltinAction } from "./lifecycle-hooks";
+import { parseToolCallArgs, toolCallFingerprint, ToolCallArgumentsError, invalidToolCallArguments } from "./types";
 import { isAgentLoopBuiltin, isInteractiveAgentLoopBuiltin, DELEGATE_AGENT_TOOL_ID,
   executeUpdateTodo, executeAskUser, executeDelegateAgent, executeConfirmUncertainEffect, CONFIRM_UNCERTAIN_EFFECT_TOOL_ID } from "./builtin-tools";
 import { ENTER_PLAN_MODE_TOOL_ID, WRITE_PLAN_TOOL_ID, executeEnterPlanMode, executeWritePlan } from "./plan-tools";
@@ -25,6 +26,8 @@ import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
 import { createToolInvocationContext } from "../../tooling/registry/tool-context";
+import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
+import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 
 export type TruncationConfig = { tailChars: number; headChars: number; thresholdChars: number };
 export const DEFAULT_TRUNCATION: TruncationConfig = { thresholdChars: 30_000, headChars: 12_000, tailChars: 8_000 };
@@ -39,6 +42,7 @@ export function truncateOutput(output: string, config: TruncationConfig, _toolCa
 }
 export type ToolDispatchContext = {
   onExecutionStarted?: () => void;
+  allowPreToolUse?: () => boolean;
   delegationScope?: DelegationScope;
   allowedBuiltinToolIds?: ReadonlySet<string>;
   agentExecutor?: import("./types").AgentLoopInput["agentExecutor"];
@@ -58,6 +62,11 @@ export type ToolDispatchResult = ToolObservation & { rawResult?: ToolCallResult 
 function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
   return { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: "aborted_before_dispatch" };
 }
+function deniedByPreToolUse(call: ToolCall): ToolDispatchResult {
+  return { outcome: "not_executed", category: "permission_denied", tool: call.name,
+    message: "当前运行规则不允许使用该工具", retryDecision: "no_retry" };
+}
+
 function toolPolicyTarget(tool: ToolDefinition) {
   return { risk: tool.risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
 }
@@ -101,11 +110,16 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     const owner = ctx.toolContext?.execution;
     const invoke = async (): Promise<ToolDispatchResult> => {
       if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
-      if (call.name !== DELEGATE_AGENT_TOOL_ID) ctx.onExecutionStarted?.();
-      // Interactive built-ins announce themselves in the tool round; the rest start here like registry tools,
-      // or the UI only learns of them from their result. The renderer names them in the user's language.
-      if (!isInteractiveAgentLoopBuiltin(call.name)) ctx.onEvent?.({ type: "tool_start", toolCallId: call.id, toolName: call.name, args: tryParseToolCallArgs(call) ?? {} });
-      return executeAgentLoopBuiltin(call, ctx);
+      return executeAgentLoopBuiltin(call, ctx, () => {
+        if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
+        if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
+        ctx.onExecutionStarted?.();
+        // Interactive built-ins use the tool round's user-wait clock and event.
+        if (!isInteractiveAgentLoopBuiltin(call.name)) {
+          ctx.onEvent?.({ type: "tool_start", toolCallId: call.id, toolName: call.name, args: parsed });
+        }
+        return undefined;
+      });
     };
     const observed = owner && call.name !== DELEGATE_AGENT_TOOL_ID && !isInteractiveAgentLoopBuiltin(call.name)
       ? await owner.coordinator.runLeaf({ ...owner.scope, toolCallId: call.id },
@@ -146,6 +160,20 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       };
     }
   }
+  const protectedTargetDenial = (): ToolCallResult | undefined => {
+    if (!definition.fileTargets) return undefined;
+    try {
+      assertUnprotectedFileTargets(definition.fileTargets(parsed, ctx.toolContext));
+    } catch (error) {
+      if (!(error instanceof ToolExecutionError) || error.code !== "E_PROTECTED_TARGET") throw error;
+      return { toolId: definition.id, args: parsed, status: "failed", output: error.message,
+        category: error.category, errorCode: error.code, effectState: "not_applied", toolExecuted: false };
+    }
+  };
+  const beforeApproval = protectedTargetDenial();
+  if (beforeApproval) return { outcome: "not_executed", tool: call.name, category: "permission_denied",
+    message: beforeApproval.output, retryDecision: "no_retry", rawResult: beforeApproval };
+  if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
   let approvalRequired = false;
   if (ctx.checkPermission) {
     const level = getCurrentLevel();
@@ -173,6 +201,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
   const invoke = async (permit?: LeafPermit): Promise<ToolExecutionOutcome> => {
     if (ctx.toolContext?.signal?.aborted) return { status: "failed", output: "aborted_before_dispatch", category: "runtime_safety", effectState: "not_applied" };
+    const beforeExecution = protectedTargetDenial();
+    if (beforeExecution) return beforeExecution;
     if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired)) return denied();
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
@@ -240,16 +270,16 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
     runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content, truncatedForModel: projected.truncated });
   return { ...result, preview: projected.preview, truncated: projected.truncated, fullOutputRef: saved.resultRef, toolOutputRef: saved };
 }
-async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext): Promise<ToolDispatchResult> {
-  if (call.name === "update_todo") return executeUpdateTodo(call, ctx.state, ctx.onEvent);
-  if (call.name === "ask_user") return executeAskUser(call, ctx.requestUserClarification, ctx.onEvent);
-  if (call.name === CONFIRM_UNCERTAIN_EFFECT_TOOL_ID) return executeConfirmUncertainEffect(call, ctx.state, ctx.requestUserClarification, ctx.toolContext?.signal);
+async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext, beginAction: BeginBuiltinAction): Promise<ToolDispatchResult> {
+  if (call.name === "update_todo") return executeUpdateTodo(call, ctx.state, ctx.onEvent, beginAction);
+  if (call.name === "ask_user") return executeAskUser(call, ctx.requestUserClarification, ctx.onEvent, beginAction);
+  if (call.name === CONFIRM_UNCERTAIN_EFFECT_TOOL_ID) return executeConfirmUncertainEffect(call, ctx.state, ctx.requestUserClarification, ctx.toolContext?.signal, beginAction);
   if (ctx.toolContext?.mode === "chat" && (call.name === ENTER_PLAN_MODE_TOOL_ID || call.name === WRITE_PLAN_TOOL_ID)) {
     return { outcome: "failure", category: "runtime_safety", tool: call.name, message: "Chat 模式不支持计划工具" };
   }
-  if (call.name === ENTER_PLAN_MODE_TOOL_ID) return executeEnterPlanMode(call, ctx.toolContext, ctx.onEvent);
-  if (call.name === WRITE_PLAN_TOOL_ID) return executeWritePlan(call, ctx.toolContext, ctx.onEvent);
-  if (call.name === DELEGATE_AGENT_TOOL_ID) return executeDelegateAgent(call, ctx.agentExecutor, ctx.delegationScope, ctx.onExecutionStarted);
-  if (call.name === READ_TOOL_RESULT_TOOL_ID) return executeReadToolResult(call, ctx.toolOutputStore, ctx.toolContext);
+  if (call.name === ENTER_PLAN_MODE_TOOL_ID) return executeEnterPlanMode(call, ctx.toolContext, ctx.onEvent, beginAction);
+  if (call.name === WRITE_PLAN_TOOL_ID) return executeWritePlan(call, ctx.toolContext, ctx.onEvent, beginAction);
+  if (call.name === DELEGATE_AGENT_TOOL_ID) return executeDelegateAgent(call, ctx.agentExecutor, ctx.delegationScope, beginAction);
+  if (call.name === READ_TOOL_RESULT_TOOL_ID) return executeReadToolResult(call, ctx.toolOutputStore, ctx.toolContext, beginAction);
   return { outcome: "failure", category: "not_found", tool: call.name, message: `未知的运行循环内置工具: ${call.name}` };
 }

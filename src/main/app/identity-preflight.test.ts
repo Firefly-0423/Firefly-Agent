@@ -3,9 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const fake = vi.hoisted(() => ({ paths: new Map<string, string>(), names: [] as string[] }));
+const fake = vi.hoisted(() => ({ paths: new Map<string, string>(), names: [] as string[], version: "1.2.2" }));
 vi.mock("electron", () => ({ app: {
   isPackaged: true,
+  getVersion: () => fake.version,
   getPath: (name: string) => fake.paths.get(name),
   setPath: (name: string, value: string) => fake.paths.set(name, value),
   setName: (name: string) => fake.names.push(name),
@@ -15,7 +16,7 @@ const roots: string[] = [];
 function temporary() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-preflight-test-")); roots.push(root); return root; }
 beforeEach(() => {
   vi.resetModules();
-  fake.paths.clear(); fake.names.length = 0;
+  fake.paths.clear(); fake.names.length = 0; fake.version = "1.2.2";
   const production = temporary();
   fake.paths.set("appData", production);
   fake.paths.set("userData", path.join(production, "Firefly"));
@@ -32,6 +33,26 @@ describe("earliest identity preflight", () => {
     const { getStorageContext } = await import("../base/storage/storage-context");
     expect(() => getStorageContext()).toThrow("FIREFLY_STORAGE_NOT_INITIALIZED");
   });
+  it("refuses packaged 1.3 before mutating Electron paths or initializing StorageContext", async () => {
+    const production = fake.paths.get("appData")!;
+    const historical = path.join(production, "Firefly");
+    fs.mkdirSync(historical);
+    const existing = path.join(historical, "historical-profile.json");
+    fs.writeFileSync(existing, '{"existing":true}');
+    fake.version = "1.3.0";
+    vi.stubEnv("FIREFLY_RUNTIME_PROFILE", "production");
+    vi.stubEnv("FIREFLY_ISOLATION_ROOT", undefined);
+    vi.stubEnv("FIREFLY_ISOLATED_SMOKE_APPDATA", undefined);
+
+    await expect(import("./identity-preflight")).rejects.toThrow("FIREFLY_MIGRATION_BOOTSTRAP_NOT_ENABLED");
+    expect(fake.names).toEqual([]);
+    expect([...fake.paths.keys()]).toEqual(["appData", "userData"]);
+    expect(fs.readdirSync(production)).toEqual(["Firefly"]);
+    expect(fs.readFileSync(existing, "utf8")).toBe('{"existing":true}');
+    const { getStorageContext } = await import("../base/storage/storage-context");
+    expect(() => getStorageContext()).toThrow("FIREFLY_STORAGE_NOT_INITIALIZED");
+  });
+
   it("installs storage only after all Electron roots have been applied", async () => {
     const isolation = temporary();
     vi.stubEnv("FIREFLY_ISOLATION_ROOT", isolation);

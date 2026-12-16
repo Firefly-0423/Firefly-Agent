@@ -5,6 +5,7 @@ import { app } from "electron";
 import type { StrictWorkspacePolicy, ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { assertWorkspaceBoundary, workspaceRestriction } from "./workspace-boundary";
+import { assertUnprotectedFileTargets } from "./protected-file-targets";
 
 const MAX_BYTES = 32 * 1024 * 1024;
 /** Largest file body one strict commit may carry; callers preflight against it. */
@@ -226,6 +227,7 @@ export function createWorkspaceHandleBridge(options: {
       if (!support.supported) throw boundary(false, "unsupported-platform");
       if (!root) throw boundary(false, "root-missing");
       const rootIdentity = validateStrictPolicy(strict);
+      assertUnprotectedFileTargets([file]);
       return { ...target(root, file), strict, rootIdentity };
     }
     if (!root || !support.supported) {
@@ -457,8 +459,10 @@ export function createWorkspaceHandleBridge(options: {
       });
     },
     async withPatchBatch<T>(items: readonly WorkspaceBatchItemSpec[], context: ToolContext | undefined, run: (lease: WorkspaceBatchLease | undefined) => Promise<T>): Promise<T> {
+      const targets = (item: WorkspaceBatchItemSpec) => item.op === "move" ? [item.path, item.destinationPath] : [item.path];
       const scopedRoot = scopeStrictRoot("write", context);
       if (!scopedRoot) return run(undefined);
+      assertUnprotectedFileTargets(items.flatMap(targets));
       if (!items.length) throw boundary(false, "invalid-path");
       const nativeItems = items.map(item => {
         const src = target(scopedRoot.root, item.path);
@@ -486,6 +490,7 @@ export function createWorkspaceHandleBridge(options: {
         });
         for (let index = 0; index < preparedItems.length; index++) {
           const item = preparedItems[index];
+          assertUnprotectedFileTargets(targets(items[index]));
           const frame = await s.request({ type: "read-batch-before", version: 2, index }, "batch-item-before");
           if (frame.index !== index || item.before.size > MAX_BYTES) throw boundary();
           const { bytes: _bytes, ...metadata } = item.before;
@@ -499,6 +504,7 @@ export function createWorkspaceHandleBridge(options: {
           async commitItem(index, bytes) {
             if (sealed || index !== nextIndex || index < 0 || index >= preparedItems.length) throw boundary();
             const expected = preparedItems[index];
+            assertUnprotectedFileTargets(targets(items[index]));
             if (expected.op === "delete") {
               if (bytes !== null) throw boundary();
             } else {

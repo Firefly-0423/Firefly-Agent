@@ -40,6 +40,8 @@
 
 ## 施工文件
 
+- P0-4A 保护目标与 Hooks：[规格](../../../docs/superpowers/specs/p0-4a-file-denials-and-hooks.md)、[施工计划](../../../docs/superpowers/plans/p0-4a-file-denials-and-hooks.md)、[进度](../../../docs/superpowers/plans/p0-4a-file-denials-and-hooks-progress.md)。
+
 - [桌面审批拒绝与摘要（#225）](../../../docs/superpowers/plans/desktop-approval-preview.md)
 
 - 分层设计：`docs/design/main-process-layering.md`

@@ -137,6 +137,18 @@ test("the assisted installer stores launch preferences under the 1.2.0 userData 
   assert.doesNotMatch(installerInclude, /\$APPDATA\\\$\{APP_PACKAGE_NAME\}\\installer-options\.json/);
 });
 
+
+test("installer only offers and writes 1.2 launch choices; 1.3 does not touch either data directory", () => {
+  const guard = /^!searchparse "\$\{VERSION\}" "" FIREFLY_INSTALL_MAJOR "\." FIREFLY_INSTALL_MINOR "\."$/m;
+  assert.match(installerInclude, guard);
+  const guarded = (source) => source.match(/!if "\$\{FIREFLY_INSTALL_MAJOR\}\.\$\{FIREFLY_INSTALL_MINOR\}" == "1\.2"\s*([\s\S]*?)!endif/g) ?? [];
+  assert.ok(guarded(installerInclude).some((body) => body.includes("FireflyAutostartBox")));
+  assert.ok(guarded(installerInclude).some((body) => body.includes("FireflyWantsAutostart")));
+  assert.ok(guarded(installerInclude).some((body) => body.includes('CreateDirectory "$APPDATA\\Firefly-1.2.0"') && body.includes("installer-options.json")));
+  const inactive = installerInclude.replace(/!if "\$\{FIREFLY_INSTALL_MAJOR\}\.\$\{FIREFLY_INSTALL_MINOR\}" == "1\.2"\s*([\s\S]*?)!endif/g, "");
+  assert.doesNotMatch(inactive, /\$APPDATA\\Firefly(?:[-\\"]|$)|installer-options\.json/);
+});
+
 test("upgrade staging is Firefly-owned rather than sharing Firefly paths", () => {
   assert.match(installerInclude, /\.Firefly\.content-preserve/);
   assert.match(installerInclude, /\.Firefly\.models-preserve/);

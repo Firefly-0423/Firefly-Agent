@@ -4,6 +4,7 @@ import type { AgentFileAccessLevel } from "../../platform/permission/permission-
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError, type ToolEffectState } from "../../tooling/registry/tool-execution-error";
 import { isPlanReadOnly } from "./plan-mode";
+import { assertUnprotectedFileTargets } from "./protected-file-targets";
 
 function normalizeRootForCompare(root: string): string {
   return path.win32.normalize(root.replace(/^\\\\\?\\/, "").replace(/\//g, "\\")).replace(/\\+$/, "").toLowerCase();
@@ -58,7 +59,8 @@ export function assertWorkspacePathFallback(file: string, access: "read" | "writ
   }
 }
 
-/** Checks read-only write denial for callers using the path fallback interface. */
-export function assertWorkspaceBoundary(_file: string, access: "read" | "write", context?: ToolContext): void {
+/** Shared operation-site guard for both path-based and strict handle-based I/O. */
+export function assertWorkspaceBoundary(file: string, access: "read" | "write", context?: ToolContext): void {
+  assertUnprotectedFileTargets([file]);
   workspaceRestriction(access, context);
 }
