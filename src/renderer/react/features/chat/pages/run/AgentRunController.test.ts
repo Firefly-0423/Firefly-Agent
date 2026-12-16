@@ -285,6 +285,17 @@ describe("Formal answer commitment and failure reporting", () => {
   });
 });
 
+test.each([
+  ["MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE", "调低对应模型档案的 num_ctx"],
+  ["MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED", "无法确认 Ollama 模型的上下文上限"],
+])("reports the actionable native Ollama failure %s without raw provider text", async (code, notice) => {
+  const s = runScenario(); await s.ready(); await s.fail("synthetic untrusted provider error", { code, errorSource: "context" });
+  const shown = JSON.stringify(s.disk.upsert.mock.calls.at(-1));
+  expect(shown).toContain(code);
+  expect(shown).toContain(notice);
+  expect(shown).not.toContain("synthetic untrusted provider error");
+});
+
 describe("Chat attachment that needs Work mode", () => {
   test("a run refused with MEMORY_ATTACHMENT_NEEDS_WORK_MODE tells the user to switch to Work instead of a generic failure", async () => {
     const s = runScenario({ acknowledge: async () => { throw new Error("MEMORY_ATTACHMENT_NEEDS_WORK_MODE"); } });

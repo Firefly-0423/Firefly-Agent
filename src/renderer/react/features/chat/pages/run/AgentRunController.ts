@@ -261,7 +261,9 @@ export class AgentRunController {
       const plainNotices = {
         E_MODEL_CONNECTION_LOST: "chatPage.errorNetworkInterrupted", E_MODEL_REQUEST_TIMEOUT: "chatPage.errorModelTimedOut",
         MEMORY_ATTACHMENT_NEEDS_WORK_MODE: "chatPage.errorAttachmentNeedsWorkMode",
-      } as Partial<Record<string, "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut" | "chatPage.errorAttachmentNeedsWorkMode">>;
+        MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE: "chatPage.errorOllamaWindowTooLarge",
+        MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED: "chatPage.errorOllamaWindowUnverified",
+      } as Partial<Record<string, "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut" | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified">>;
       const plain = plainNotices[publicFailure.code];
       const notice = plain ? t(plain, { code: publicFailure.code }) : t(labels[publicFailure.source], { message: publicFailure.code });
       this.moveCandidateToInterruptedProcess();

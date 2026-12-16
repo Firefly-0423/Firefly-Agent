@@ -1,7 +1,28 @@
+import { getOllamaDirectDispatcher } from "../providers/ollama-native-guard";
+import { normalizeOllamaNativeOptions, OLLAMA_NATIVE_MIN_CONTEXT, resolveOllamaNativeEndpoint, type ApiTransport, type OllamaNativeOptions } from "../../../shared/api-endpoint";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS } from "../../../shared/context-window";
 import { isLocalModelEndpoint, isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
 
 const PROBE_TIMEOUT_MS = 3_000;
+type OllamaProbeInput = { baseUrl: string; model: string; explicitTransport?: ApiTransport };
+type RunContextModel = OllamaProbeInput & { provider: string; contextWindowTokens?: number; ollamaNative?: OllamaNativeOptions };
+export type RunContextCapacity = {
+  tokens: number;
+  source: "ollama-configured" | "ollama-running" | "legacy-policy";
+};
+
+// Issued and consumed only in Main. UI numbers, cloned values, and capacity for
+// another model cannot stand in for a successful local allocation probe.
+const nativeCapacities = new WeakMap<RunContextCapacity, string>();
+function nativeCapacityIdentity(model: OllamaProbeInput & { ollamaNative?: OllamaNativeOptions }): string {
+  return JSON.stringify([resolveOllamaNativeEndpoint(model.baseUrl).url, model.model, normalizeOllamaNativeOptions(model.ollamaNative)?.numCtx]);
+}
+export function readNativeOllamaCapacity(proof: RunContextCapacity | undefined,
+  model: OllamaProbeInput & { ollamaNative?: OllamaNativeOptions }): number | undefined {
+  if (!proof || model.explicitTransport !== "ollama-native") return undefined;
+  try { return nativeCapacities.get(proof) === nativeCapacityIdentity(model) ? proof.tokens : undefined; }
+  catch { return undefined; }
+}
 
 function parsePositiveContextSize(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
@@ -65,11 +86,15 @@ async function fetchJson(url: string, init: RequestInit, fetchImpl: typeof fetch
  * use explicitly configured num_ctx, not the architecture limit. Unknown stays undefined.
  */
 export async function probeOllamaContextWindow(
-  input: { baseUrl: string; model: string },
+  input: OllamaProbeInput,
   options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<number | undefined> {
   const showUrl = resolveOllamaApiUrl(input.baseUrl, "show");
-  const psUrl = resolveOllamaApiUrl(input.baseUrl, "ps");
+  const native = input.explicitTransport === "ollama-native";
+  let psUrl: string | undefined;
+  try {
+    psUrl = native ? new URL("/api/ps", resolveOllamaNativeEndpoint(input.baseUrl).url).href : resolveOllamaApiUrl(input.baseUrl, "ps");
+  } catch { return undefined; }
   const model = typeof input.model === "string" ? input.model.trim() : "";
   if (!showUrl || !psUrl || !model) return undefined;
 
@@ -81,8 +106,9 @@ export async function probeOllamaContextWindow(
       method: "GET",
       headers: { Accept: "application/json" },
       signal: controller.signal,
+      ...(native ? { credentials: "omit", dispatcher: getOllamaDirectDispatcher() } as unknown as RequestInit : {}),
     }, fetchImpl).catch(() => undefined), model);
-    if (allocated !== undefined) return allocated;
+    if (allocated !== undefined || input.explicitTransport === "ollama-native") return allocated;
     return parseOllamaContextLength(await fetchJson(showUrl, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
@@ -97,15 +123,28 @@ export async function probeOllamaContextWindow(
 }
 
 /** Resolve the budget before a run, without persisting a transient Ollama allocation. */
-export async function resolveRunContextWindow(
-  model: { provider: string; baseUrl: string; model: string; contextWindowTokens?: number },
-  probe = probeOllamaContextWindow,
-): Promise<number> {
-  if (!isLocalModelEndpoint(model)) return model.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+export async function resolveRunContextCapacity(model: RunContextModel, probe = probeOllamaContextWindow): Promise<RunContextCapacity> {
   const configured = parsePositiveContextSize(model.contextWindowTokens);
+  if (model.explicitTransport === "ollama-native") {
+    const identity = nativeCapacityIdentity(model);
+    const requested = normalizeOllamaNativeOptions(model.ollamaNative)?.numCtx;
+    const available = requested ?? parsePositiveContextSize(await probe(model));
+    if (identity !== nativeCapacityIdentity(model)) throw new Error("OLLAMA_NATIVE_CAPACITY_PROFILE_CHANGED");
+    const effective = Math.min(available ?? 0, configured ?? Infinity, MAX_CONTEXT_WINDOW_TOKENS);
+    if (effective < OLLAMA_NATIVE_MIN_CONTEXT) throw new Error("原生 Ollama 的运行上下文容量未知或过小，请配置 num_ctx 或先加载该模型");
+    const capacity: RunContextCapacity = Object.freeze({ tokens: effective,
+      source: requested !== undefined ? "ollama-configured" : "ollama-running" });
+    nativeCapacities.set(capacity, identity);
+    return capacity;
+  }
+  if (!isLocalModelEndpoint(model)) return { tokens: model.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS, source: "legacy-policy" };
   const available = await probe(model);
   if (available === undefined && configured === undefined) {
     throw new Error("本地模型上下文容量未知。请先加载模型，或在模型设置里填写上下文上限。");
   }
-  return Math.min(available ?? Infinity, configured ?? Infinity, MAX_CONTEXT_WINDOW_TOKENS);
+  return { tokens: Math.min(available ?? Infinity, configured ?? Infinity, MAX_CONTEXT_WINDOW_TOKENS), source: "legacy-policy" };
+}
+
+export async function resolveRunContextWindow(model: RunContextModel, probe = probeOllamaContextWindow): Promise<number> {
+  return (await resolveRunContextCapacity(model, probe)).tokens;
 }

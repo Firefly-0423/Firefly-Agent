@@ -27,7 +27,7 @@ interface ContextOptions {
  /** Trusted Main provenance resolver, never a renderer supplied ancestry declaration. */
  resolveDerivedRefs?:(ref:BoundSourceRef)=>BoundSourceRef[]|null;
 }
-interface ContextInput {sessionId:string;sourceRefs:BoundSourceRef[];factRefs?:FactDependency[];currentUserSourceRef?:BoundSourceRef;transcriptTokens?:object[];currentTranscript?:{token:object;user?:{turnId:string;revision:number}};summaryIds?:string[];historyTokens?:object[];signal?:AbortSignal}
+interface ContextInput {sessionId:string;sourceRefs:BoundSourceRef[];factRefs?:FactDependency[];currentUserSourceRef?:BoundSourceRef;transcriptTokens?:object[];currentTranscript?:{token:object;user?:{turnId:string;revision:number}};summaryIds?:string[];summaryProjectionToken?:object;historyTokens?:object[];signal?:AbortSignal}
 type Snapshot=BudgetResult&{snapshotId:string;generation:number;excluded:{sourceId:string;reason:string}[]};
 interface ResponseProgress {operationId:string;expectedRefs:TranscriptDependency[];check:()=>void}
 interface SnapshotState {actorToken:object;actor:MainActorContext;units:ContextUnit[];facts:ContextFact[];snapshot:Snapshot;sourceRefs:BoundSourceRef[];transcripts:TranscriptState[];historyTokens:object[];configuration:string;responseProgress?:ResponseProgress;claimed?:boolean;historyResponse?:HistoryContinuation}
@@ -39,6 +39,7 @@ interface LeaseState {actorToken:object;id:string;summaryId:string;commandId:str
 export function createMainContext(options:ContextOptions){
  if(options.registry.coordinator!==options.actorAuthority.coordinate)contextFail("MEMORY_CONTEXT_COORDINATOR_REQUIRED");
  const bootId=randomUUID(),snapshots=new WeakMap<object,SnapshotState>(),permits=new WeakMap<object,PermitState>(),transcriptTokens=new WeakMap<object,TranscriptState>(),transcriptHeads=new Map<string,TranscriptState>(),leases=new WeakMap<object,LeaseState>();
+ const projectionLeases=new WeakMap<object,LeaseState>();
  const changeReceipts=new WeakMap<object,{actorToken:object;generation:number;operationId:string;refs:TranscriptDependency[]}>();
  const continuations=new WeakMap<object,HistoryContinuation>(),activeContinuations=new Map<object,HistoryContinuation>();
  const includeFactSupportMetadata=options.includeFactSupportMetadata===true;
@@ -120,15 +121,37 @@ export function createMainContext(options:ContextOptions){
   const id=randomUUID();await options.actorAuthority.coordinate(()=>{if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");return command(a,"summaryLease",{leaseId:id,generation:baseline.generation,sourceDeps:data.deps,inputRefs:[],transcriptRefs,inputTranscriptRefs:selectable.map(s=>s.ref),guardRefs,leaseMs:input.leaseMs,counterIdentity:options.counter.capability,...(options.budget.admissionMode==="bounded"?{admissionMode:"bounded"}:{})},randomUUID())});
   const cap=Object.freeze({});leases.set(cap,{actorToken:token,id,summaryId:randomUUID(),commandId:randomUUID(),inputRefs:[],signal,transcripts:all,inputTranscriptRefs:selectable.map(s=>s.ref),beforeUnits:[...prior.map(summary=>({id:summary.id,kind:"summary" as const,messages:summary.transcriptSegments!.flatMap(ref=>structuredClone(earlier.find(s=>canonicalJson(s.ref)===canonicalJson(ref))!.unit.messages))})),...recent.map(s=>structuredClone(s.unit))]});return cap;
  }
- async function readSummaryInput(token:object,value:object,signal?:AbortSignal):Promise<Array<{transcriptRef:TranscriptDependency;messages:ContextUnit["messages"]}>>{
+ async function validateSummaryLease(token:object,value:object,signal?:AbortSignal):Promise<LeaseState>{
   const a=actor(token),lease=leases.get(value);if(!lease||lease.actorToken!==token||!lease.transcripts)contextFail("MEMORY_CONTEXT_LEASE_DENIED");
   checkSummaryCancellation(lease,signal);await command(a,"summaryLeaseRead",{leaseId:lease.id});checkSummaryCancellation(lease,signal);
+  return lease;
+ }
+ async function assertSummaryLease(token:object,value:object,signal?:AbortSignal):Promise<void> {
+  await validateSummaryLease(token,value,signal);
+ }
+ async function readSummaryInput(token:object,value:object,signal?:AbortSignal):Promise<Array<{transcriptRef:TranscriptDependency;messages:ContextUnit["messages"]}>>{
+  const lease=await validateSummaryLease(token,value,signal);
   return lease.inputTranscriptRefs!.map(ref=>({transcriptRef:structuredClone(ref),messages:structuredClone(lease.transcripts!.find(s=>canonicalJson(s.ref)===canonicalJson(ref))!.unit.messages)}));
  }
  function checkSummaryCancellation(lease:LeaseState,signal?:AbortSignal):void {if(lease.signal?.aborted||signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED")}
  function summaryCounting(before:number,after:number):SummaryCounting {
   const framingVersion=options.counter.capability.framingVersion;
   return options.budget.admissionMode==="bounded"?{mode:"estimate",framingVersion,estimatedBeforeTokens:before,estimatedAfterTokens:after}:{mode:"exact",framingVersion,beforeTokens:before,afterTokens:after};
+ }
+ /** A transient projection can cover all leased historical turns, even one large turn.
+  * Its audit is the canonical dependency list of the actual measured request, not a stored generated summary. */
+ async function measureSummaryInput(token:object,value:object,signal?:AbortSignal):Promise<{required:boolean;counting:SummaryCounting}>{
+  const lease=await validateSummaryLease(token,value,signal),initial=configuration();
+  const before=await countPreparedForAdmission(options.counter,options.prepareS(structuredClone(lease.beforeUnits!)),options.budget,signal);
+  await validateSummaryLease(token,value,signal);
+  if(configuration()!==initial)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+  return {required:before>options.budget.maxSTokens,counting:summaryCounting(before,before)};
+ }
+ async function finishSummaryProjection(actorToken:object,value:object,signal?:AbortSignal):Promise<{id:string;token:object}>{
+  const lease=await validateSummaryLease(actorToken,value,signal);
+  const token=Object.freeze({});
+  projectionLeases.set(token,lease);
+  return {id:lease.summaryId,token};
  }
  async function selectSummaryInput(token:object,value:object,signal?:AbortSignal):Promise<{segments:Array<{transcriptRef:TranscriptDependency}>|null;counting:SummaryCounting}>{
   const input=await readSummaryInput(token,value,signal),lease=leases.get(value)!;
@@ -346,13 +369,34 @@ export function createMainContext(options:ContextOptions){
   const excluded=[...summaryExcluded,...inspected.sourceStates.filter(s=>s.reason!=="allowed")],allowed=units.filter(u=>!excluded.some(e=>e.sourceId===u.id)&&!(unitSources.get(u.id)??[]).some(id=>excluded.some(e=>e.sourceId===id))&&!summaries.some(s=>s.id===u.id&&s.sourceDeps.some(d=>excluded.some(e=>e.sourceId===d.sourceRef.sourceId))));
   if(current&&!allowed.some(u=>u.id===current.ref.headId))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
   if(allowed.some(u=>unitSources.has(u.id)&&u.messages[0].role==="assistant"))contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
-  const result=await selectBudget({counter:options.counter,budget:options.budget,units:allowed,prepare:u=>options.prepare(u,structuredClone(inspected.facts)),prepareS:options.prepareS,signal:input.signal});
+  let budgetUnits=allowed,projectionId:string|undefined,projectedRefs:TranscriptDependency[]=[];
+  if(input.summaryProjectionToken){
+   const lease=projectionLeases.get(input.summaryProjectionToken);
+   if(!lease||lease.actorToken!==token||!current||summaries.length)contextFail("MEMORY_CONTEXT_LEASE_DENIED");
+   projectedRefs=lease.inputTranscriptRefs!;
+   // Apply to the same currently authorized prefix only, never a protected or current turn.
+   if(!projectedRefs.length||projectedRefs.length>=toolStates.length||projectedRefs.some((ref,index)=>
+    canonicalJson(toolStates[index].ref)!==canonicalJson(ref)))contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+   const ids=new Set(projectedRefs.map(ref=>ref.headId)),start=allowed.findIndex(unit=>ids.has(unit.id));
+   if(start<0||projectedRefs.some((ref,index)=>allowed[start+index]?.id!==ref.headId))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+   projectionId=lease.summaryId;
+   const covered=allowed.slice(start,start+projectedRefs.length);
+   // Only the run's prepared-request frame can resolve this group into model-facing text.
+   // Keep original turn/tool pair ordering and all authorization dependencies separately.
+   const group:ContextUnit={id:projectionId,kind:"summary",messages:[{role:"assistant",text:""}]};
+   const original=await countPreparedForAdmission(options.counter,options.prepareS(covered),options.budget,input.signal);
+   const projected=await countPreparedForAdmission(options.counter,options.prepareS([group]),options.budget,input.signal);
+   if(projected>=original)contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+   budgetUnits=[...allowed.slice(0,start),group,...allowed.slice(start+projectedRefs.length)];
+  }
+  const result=await selectBudget({counter:options.counter,budget:options.budget,units:budgetUnits,prepare:u=>options.prepare(u,structuredClone(inspected.facts)),prepareS:options.prepareS,signal:input.signal});
+  if(projectionId&&!result.selectedIds.includes(projectionId))contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
   if(current&&!result.selectedIds.includes(current.ref.headId))contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
   for(const [index,h] of historical.entries())if(result.selectedIds.includes(h.unit.id))await validateHistoryEvidence(options.actorAuthority,token,input.historyTokens![index]);
   const snapshotId=randomUUID();
-  await options.actorAuthority.coordinate(()=>command(a,"snapshot",{snapshotId,generation:baseline.generation,sourceDeps:deps,factRefs:selectedFacts,...(factQuery?{factQuery}:{}),...(includeFactSupportMetadata?{factSupportRefs:supports}:{}),recallDeps:baseline.recallDeps,transcriptRefs:dependencyRefs,guardRefs,historyDeps:historical.filter(h=>result.selectedIds.includes(h.unit.id)).flatMap(h=>h.dependencies),requiredSummaries:result.selectedIds.filter(id=>summaries.some(s=>s.id===id)),requiredTranscripts:result.selectedIds.filter(id=>toolRefs.some(r=>r.headId===id)),requiredSources:[...result.selectedIds.flatMap(id=>unitSources.get(id)??[]),...(input.currentUserSourceRef?[input.currentUserSourceRef.sourceId]:[])],counterIdentity:{...result.counterIdentity,mode:options.counter.capability.mode,inputTypes:[...options.counter.capability.inputTypes]},requestDigest:result.requestDigest,...(result.admissionMode==="bounded"?{admissionMode:"bounded",estimates:result.estimates}:{promptTokens:result.promptTokens,inputLimit:result.inputLimit})},randomUUID()));
+  await options.actorAuthority.coordinate(()=>command(a,"snapshot",{snapshotId,generation:baseline.generation,sourceDeps:deps,factRefs:selectedFacts,...(factQuery?{factQuery}:{}),...(includeFactSupportMetadata?{factSupportRefs:supports}:{}),recallDeps:baseline.recallDeps,transcriptRefs:dependencyRefs,guardRefs,historyDeps:historical.filter(h=>result.selectedIds.includes(h.unit.id)).flatMap(h=>h.dependencies),requiredSummaries:result.selectedIds.filter(id=>summaries.some(s=>s.id===id)),requiredTranscripts:result.selectedIds.flatMap(id=>id===projectionId?projectedRefs.map(ref=>ref.headId):toolRefs.some(r=>r.headId===id)?[id]:[]),requiredSources:[...result.selectedIds.flatMap(id=>unitSources.get(id)??[]),...(input.currentUserSourceRef?[input.currentUserSourceRef.sourceId]:[])],counterIdentity:{...result.counterIdentity,mode:options.counter.capability.mode,inputTypes:[...options.counter.capability.inputTypes]},requestDigest:result.requestDigest,...(result.admissionMode==="bounded"?{admissionMode:"bounded",estimates:result.estimates}:{promptTokens:result.promptTokens,inputLimit:result.inputLimit})},randomUUID()));
   const snapshot=Object.freeze({...result,snapshotId,generation:baseline.generation,excluded:structuredClone(excluded)});
-  snapshots.set(snapshot,{actorToken:token,actor:a,units:allowed.filter(u=>result.selectedIds.includes(u.id)),facts:inspected.facts,snapshot,sourceRefs:deps.map(d=>d.sourceRef),transcripts:dependencyStates,historyTokens:(input.historyTokens??[]).filter((_cap,index)=>result.selectedIds.includes(historical[index].unit.id)),configuration:configuration()});return snapshot;
+  snapshots.set(snapshot,{actorToken:token,actor:a,units:budgetUnits.filter(u=>result.selectedIds.includes(u.id)),facts:inspected.facts,snapshot,sourceRefs:deps.map(d=>d.sourceRef),transcripts:dependencyStates,historyTokens:(input.historyTokens??[]).filter((_cap,index)=>result.selectedIds.includes(historical[index].unit.id)),configuration:configuration()});return snapshot;
  }
  async function validateForDispatch(token:object,value:object,signal?:AbortSignal):Promise<object>{
   const state=snapshotState(token,value),result=await recount(state,signal),id=randomUUID();
@@ -443,5 +487,5 @@ export function createMainContext(options:ContextOptions){
   }
   return {facts:state.facts.length,historyMatches,...(historyExcerpted?{historyExcerpted:true as const}:{})};
  }
- return {describeMemoryUse,recordHistoryUser,invokeClaimedRequest,beginHistoryResponse,prepareHistoryResponseStep,validateHistoryResponseStep,observeResponseMutation,endHistoryResponse,assemble,validateForDispatch,validateResponse,commitResponse,bindResponseProgress,dispatch,captureTranscript,prepareTranscriptChange,prepareTranscriptChanges,transcriptGeneration,deleteTranscript,prepareSummary,commitSummary,readSummaryInput,selectSummaryInput,validateSummaryIds};
+ return {describeMemoryUse,recordHistoryUser,invokeClaimedRequest,beginHistoryResponse,prepareHistoryResponseStep,validateHistoryResponseStep,observeResponseMutation,endHistoryResponse,assemble,validateForDispatch,validateResponse,commitResponse,bindResponseProgress,dispatch,captureTranscript,prepareTranscriptChange,prepareTranscriptChanges,transcriptGeneration,deleteTranscript,prepareSummary,commitSummary,readSummaryInput,selectSummaryInput,assertSummaryLease,measureSummaryInput,finishSummaryProjection,validateSummaryIds};
 }

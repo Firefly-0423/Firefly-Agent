@@ -1,3 +1,4 @@
+import { GOOGLE_GENAI_DEFAULT_BASE } from "../../../shared/api-endpoint";
 import { ProviderCapability } from "./types";
 
 export const PROVIDER_CAPABILITIES = [
@@ -51,7 +52,13 @@ export const PROVIDER_CAPABILITIES = [
     id: "gemini", displayName: "Gemini（Google）", transport: "openai",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", authStyle: "bearer", defaultModel: "gemini-4-neon",
     supportsTools: true, supportsThinking: true, thinkingField: "reasoning_content",
-    cacheStrategy: "auto", testStrategy: "text", supportedTransports: ["openai"],
+    cacheStrategy: "auto", testStrategy: "text", supportedTransports: ["openai", "google-genai"],
+  },
+  {
+    id: "gemini-native", displayName: "Gemini（Google 原生）", transport: "google-genai",
+    baseUrl: GOOGLE_GENAI_DEFAULT_BASE, authStyle: "x-goog-api-key", defaultModel: "",
+    supportsTools: true, supportsThinking: true, thinkingField: null,
+    cacheStrategy: "auto", testStrategy: "text", supportedTransports: ["google-genai"],
   },
   {
     id: "mimo", displayName: "MiMo（小米）", transport: "openai",

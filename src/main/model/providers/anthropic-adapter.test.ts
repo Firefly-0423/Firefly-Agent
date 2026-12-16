@@ -147,3 +147,75 @@ describe("Anthropic multimodal input conversion", () => {
     expect(content([image("data:image/webp;base64,V0VCUA=="), image("data:image/gif;base64,R0lG")]).map((block: { type: string }) => block.type)).toEqual(["image", "image"]);
   });
 });
+
+describe("native Claude context controls", () => {
+  const official = { ...selected, baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-6" };
+  const claude = create({ id: "claude" });
+  it("puts the long system cache before short message cache and leaves compatible proxies unchanged", () => {
+    const req: ChatRequest = { model: official.model, messages: [{ role: "system", content: "stable" }, ...request.messages] };
+    const config = { ...official, anthropicNative: { cacheSystemTtl: "1h" as const } };
+    const body = JSON.parse(claude.buildRequest(req, config).body);
+    expect(body.system[0].cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+    expect(body.messages[0].content[0].cache_control).toEqual({ type: "ephemeral" });
+    expect(JSON.parse(claude.buildRequest(req, { ...config, baseUrl: selected.baseUrl }).body).system[0].cache_control).toEqual({ type: "ephemeral" });
+  });
+  it.each([["compact", "compact_20260112", "compact-2026-01-12"],
+    ["clear_tool_uses", "clear_tool_uses_20250919", "context-management-2025-06-27"]] as const)(
+    "emits opt-in %s strategy and beta header only for native Claude", (contextEdit, strategy, beta) => {
+      const cfg = { ...official, anthropicNative: { contextEdit } };
+      const outgoing = claude.buildStreamRequest({ ...request, model: official.model }, cfg);
+      expect(JSON.parse(outgoing.body).context_management).toEqual({ edits: [{ type: strategy }] });
+      expect(outgoing.headers["anthropic-beta"]).toBe(beta);
+      expect(create({ id: "minimax" }).buildStreamRequest({ ...request, model: official.model }, official).headers["anthropic-beta"]).toBeUndefined();
+    });
+  it("round-trips opaque compaction without rendering it as response text or mutating history", () => {
+    const blocks = [{ type: "compaction", content: "internal summary", encrypted_content: "opaque" }, { type: "text", text: "visible" }];
+    const response = claude.parseResponse({ content: blocks, stop_reason: "end_turn" });
+    const messages = [{ role: "user" as const, content: "prior" }, copyResponseJson(response.assistantMessage) as typeof response.assistantMessage, { role: "user" as const, content: "next" }];
+    const cfg = { ...official, anthropicNative: { contextEdit: "compact" as const } };
+    const value = JSON.parse(claude.buildRequest({ model: official.model, messages }, cfg).body);
+    expect(response.text).toBe("visible");
+    expect(value.messages[1].content[0]).toEqual(blocks[0]);
+    expect(response.assistantMessage.rawAssistant).toEqual(blocks);
+    const continued = claude.buildRequest({ model: official.model, messages }, official);
+    expect(continued.headers["anthropic-beta"]).toBe("compact-2026-01-12");
+    expect(JSON.parse(continued.body).context_management).toBeUndefined();
+    const compatible = claude.buildRequest({ model: official.model, messages }, { ...official, baseUrl: selected.baseUrl });
+    expect(compatible.headers["anthropic-beta"]).toBeUndefined();
+    expect(JSON.parse(compatible.body).messages[1].content[0].type).toBe("text");
+  });
+});
+it("uses four official Claude breakpoints with stable long cache first and skips final thinking", () => {
+  const adapter = create({ id: "claude" });
+  const model = "claude-sonnet-4-6";
+  const cfg = { ...selected, baseUrl: "https://api.anthropic.com", model, anthropicNative: { cacheSystemTtl: "1h" as const } };
+  const messages: ChatRequest["messages"] = [
+    ...[1, 2, 3, 4, 5].map((n) => ({ role: "user" as const, content: String(n) })),
+    { role: "assistant", rawAssistant: [{ type: "thinking", thinking: "private", signature: "sig" }] },
+  ];
+  const without = JSON.parse(adapter.buildRequest({ model, messages }, cfg).body);
+  expect(without.messages.map((m: { content: Array<{ cache_control?: unknown }> }) => Boolean(m.content[0]?.cache_control))).toEqual([false, true, true, true, true, false]);
+  const withSystem = JSON.parse(adapter.buildRequest({ model, messages: [{ role: "system", content: "stable" }, ...messages] }, cfg).body);
+  expect(withSystem.system[0].cache_control.ttl).toBe("1h");
+  expect(withSystem.messages.map((m: { content: Array<{ cache_control?: unknown }> }) => Boolean(m.content[0]?.cache_control))).toEqual([false, false, true, true, true, false]);
+});
+it("rejects an explicitly selected context edit on a proxy or unsupported Claude model", () => {
+  const adapter = create({ id: "claude" });
+  const native = { contextEdit: "compact" as const };
+  expect(() => adapter.buildRequest(request, { ...selected, anthropicNative: native })).toThrow(expect.objectContaining({ code: "E_ANTHROPIC_CONTEXT_EDIT_UNSUPPORTED" }));
+  const model = "claude-haiku-4-5";
+  expect(() => adapter.buildRequest({ ...request, model }, { ...selected, model, baseUrl: "https://api.anthropic.com", anthropicNative: native })).toThrow(expect.objectContaining({ code: "E_ANTHROPIC_CONTEXT_EDIT_UNSUPPORTED" }));
+});
+it("replays a paused null compaction as a no-op without requesting another pause", () => {
+  const adapter = create({ id: "claude" });
+  const model = "claude-sonnet-4-6";
+  const content = [{ type: "compaction", content: null }];
+  const response = adapter.parseResponse({ stop_reason: "compaction", content });
+  expect(response.finishReason).toBe("compaction");
+  expect(response.text).toBe("");
+  const next = adapter.buildRequest({ model, messages: [...request.messages, response.assistantMessage] }, {
+    ...selected, model, baseUrl: "https://api.anthropic.com", anthropicNative: { contextEdit: "compact" },
+  });
+  expect(JSON.parse(next.body).messages[1].content).toEqual(content);
+  expect(JSON.parse(next.body).context_management.edits[0].pause_after_compaction).toBeUndefined();
+});

@@ -7,6 +7,7 @@ const harnessModel = vi.hoisted(() => vi.fn());
 vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordRequest: vi.fn() }));
 vi.mock("../../model/providers", async (original) => ({ ...await original<typeof import("../../model/providers")>(), streamChatWithSdk: harnessModel }));
 import { runChatLoop, type ChatLoopOptions } from "./chat-loop";
+import { ResponsesAdapter } from "../../model/providers/responses-adapter";
 import { createSseReader } from "../../model/providers";
 import type { ChatRequest, ChatMessage, ChatResponse, ChatVendorAdapter } from "../../model/providers/types";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -60,6 +61,24 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); roots.splice(0).forEach((root) => fs.rmSync(root, { force: true, recursive: true })); });
 
 describe("Plain chat request and event contract", () => {
+  it("compacts and sends the returned opaque window on an oversized plain Responses chat", async () => {
+    const settings = {provider:"ChatGPT(OpenAI)", baseUrl:"https://api.openai.com/v1", responsesNativeCompaction: true, model:"gpt-5.4", apiKey:"synthetic-key", contextWindowTokens:250};
+    const base = gateway().adapter.capability;
+    const adapter = new ResponsesAdapter("chatgpt", {...base, id:"chatgpt", transport:"responses", responsesEncryptedReasoning:true});
+    const output = [{type:"compaction", id:"cmp_1", encrypted_content:"opaque"}];
+    const fetch = vi.fn(async () => Response.json({output}));
+    vi.stubGlobal("fetch", fetch);
+    const streamChat: NonNullable<ChatLoopOptions["streamChat"]> = async (input) => {
+      expect(input.persistDiagnostics).toBe(false);
+      expect(JSON.parse(adapter.buildRequest(input.request,input.config).body).input).toEqual(output);
+      return completed();
+    };
+    const options = scenario({adapter, settings, mode:"chat", streamChat,
+      messages: Array.from({length:42},(_,index):ChatMessage=>({role:index%2===0?"user":"assistant",content:"Earlier history ".repeat(50)}))});
+    expect((await options.run()).reply).toBe("Calendar ready");
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
+  });
+
   it("attaches the Main receipt to the terminal event only", async () => {
     const receipt = { facts: 1, historyMatches: 2, historyCoverage: "partial" as const };
     const test = scenario({memoryRun:{call:async()=>completed(), bindSink:input=>input, close:async()=>{},getMemoryUse:()=>receipt}});

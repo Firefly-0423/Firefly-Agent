@@ -15,8 +15,15 @@ describe("Built-in provider SDK boundary contracts", () => {
     const body = JSON.parse(http.body);
     expect(resolveTransport(selected)).toEqual(provider.transport);
     expect(adapter.transport).toEqual(provider.transport);
-    expect(body).toMatchObject({ model: "calendar-configured-model", stream: true });
-    expect(http.url).toMatch(provider.transport === "anthropic" ? /\/v1\/messages$/ : provider.transport === "responses" ? /\/responses$/ : /\/chat\/completions$/);
+    if (provider.transport === "google-genai") {
+      expect(http.url).toMatch(/\/models\/calendar-configured-model:streamGenerateContent\?alt=sse$/);
+      expect(body).not.toHaveProperty("model");
+      expect(body).not.toHaveProperty("stream");
+      expect(body.contents).toEqual([{ role: "user", parts: [{ text: "Check my calendar" }] }]);
+    } else {
+      expect(body).toMatchObject({ model: "calendar-configured-model", stream: true });
+      expect(http.url).toMatch(provider.transport === "anthropic" ? /\/v1\/messages$/ : provider.transport === "responses" ? /\/responses$/ : /\/chat\/completions$/);
+    }
     expect(body.tools).toBeDefined();
   });
 

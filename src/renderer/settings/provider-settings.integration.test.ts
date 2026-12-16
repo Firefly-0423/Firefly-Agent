@@ -66,6 +66,54 @@ beforeEach(async () => {
   await vi.waitFor(() => expect(element("save-status").textContent).toBe("等待保存"));
 });
 
+it("leaves only the labeled native Gemini in the new-provider dropdown and preserves the old profile", async () => {
+  const { apiState } = await import("./api/state");
+  const previous = {...apiState.profiles[0],provider:"Gemini（Google）",model:"gemini-4-hydrogen",
+    baseUrl:"https://generativelanguage.googleapis.com/v1beta/openai/",explicitTransport:"openai" as const};
+  apiState.profiles[0]=previous;
+  element<HTMLButtonElement>("add-profile-btn").click();
+  const picker=element("preset-cards").previousElementSibling!;
+  const googleChoices=[...picker.querySelectorAll<HTMLElement>('[role="option"]')].filter(option=>option.textContent?.includes("Gemini"));
+  expect(googleChoices.map(option=>option.dataset.optionValue)).toEqual(["Gemini（Google 原生）"]);
+  expect(googleChoices[0].querySelector(".ff-select__text")?.textContent).toBe("Gemini");
+  expect(googleChoices[0].querySelector(".ff-select__badge")?.textContent).toBe("原生");
+  expect(deleteProfile).not.toHaveBeenCalled();
+  expect(saveProfile).not.toHaveBeenCalled();
+  document.querySelector<HTMLButtonElement>('[data-profile-action="edit"]')!.click();
+  expect(element<HTMLInputElement>("base-url").value).toBe(previous.baseUrl);
+  expect(document.querySelector('[data-value="openai"]')?.getAttribute("aria-pressed")).toBe("true");
+  expect(apiState.profiles[0]).toEqual(previous);
+});
+
+it("shows explicit cache only for supported native Gemini models and never silently opts in", async () => {
+  const { readGoogleCacheDraft } = await import("./api/google-cache-draft");
+  element<HTMLButtonElement>("add-profile-btn").click();
+  const group=element("google-cache-options"), check=element<HTMLInputElement>("google-cache-opt-in");
+  const model=element<HTMLInputElement>("model-input");
+  const changeModel=(id:string)=>{model.value=id;model.dispatchEvent(new Event("input",{bubbles:true}));};
+  expect(group.hidden).toBe(true);
+  expect(check.disabled).toBe(true);
+  expect(readGoogleCacheDraft()).toBeUndefined();
+  document.querySelector<HTMLButtonElement>('[data-provider="Gemini（Google 原生）"]')!.click();
+  changeModel("gemini-4-hydrogen");
+  expect(group.hidden).toBe(true);
+  expect(check.disabled).toBe(true);
+  changeModel("models/gemini-3.5-flash");
+  expect(group.hidden).toBe(false);
+  expect(check.disabled).toBe(false);
+  expect(readGoogleCacheDraft()).toBe(false);
+  check.checked=true;
+  expect(readGoogleCacheDraft()).toBe(true);
+  changeModel("gemini-3-pro-image-preview");
+  expect(group.hidden).toBe(true);
+  expect(check.disabled).toBe(true);
+  expect(readGoogleCacheDraft()).toBeUndefined();
+  changeModel("gemini-2.5-flash");
+  element("transport-select").querySelector<HTMLButtonElement>('[data-value="openai"]')!.click();
+  expect(group.hidden).toBe(true);
+  expect(readGoogleCacheDraft()).toBeUndefined();
+});
+
 it("adds through the existing save bridge and reports save rejection while retaining entered data", async () => {
   element<HTMLButtonElement>("add-profile-btn").click();
   expect(element("profile-editor").hidden).toBe(false);
@@ -103,6 +151,20 @@ it("loads an existing model and protocol for editing without showing new-provide
   expect(document.activeElement).toBe(element("api-key"));
 });
 
+it("uses separate credential-free summary and classifier profile choices", async () => {
+  const {apiState} = await import("./api/state");
+  apiState.profiles.push({ ...apiState.profiles[0], id: "small", displayName: "Small" });
+  document.querySelector<HTMLButtonElement>('[data-profile-action="edit"]')!.click();
+  const summary = element<HTMLSelectElement>("summary-profile-select");
+  const classifier = element<HTMLSelectElement>("classifier-profile-select");
+  expect(Array.from(summary.options).map(option => option.value)).toEqual(["", "small"]);
+  summary.value = "small";
+  classifier.value = "";
+  element<HTMLFormElement>("api-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledWith(expect.objectContaining({
+    id: "existing", summarizerProfileId: "small", classifierProfileId: "", apiKey: "",
+  })));
+});
 it("does not reset the current add draft when the already selected tab is clicked", () => {
   element<HTMLButtonElement>("add-profile-btn").click();
   element<HTMLInputElement>("api-key").value = "draft-key";

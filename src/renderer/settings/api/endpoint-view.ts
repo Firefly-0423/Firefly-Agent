@@ -1,9 +1,12 @@
 import { LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
 import type {} from "../../global";
 import { applyProviderEditorLayout } from "./provider-editor";
-import { resolveApiEndpoint, type ApiTransport } from "../../../shared/api-endpoint";
+import { resolveApiEndpoint, resolveGoogleGenAiEndpoint, googleGenAiBaseUrl, GOOGLE_GENAI_DEFAULT_BASE, type ApiTransport } from "../../../shared/api-endpoint";
 import { CUSTOM_ENDPOINT_PROVIDERS, getCustomEndpointMode, getCustomEndpointPresentation, validateCustomEndpointConfig } from "../custom-endpoint-state";
 import { apiState } from "./state";
+import { loadOllamaNativeDraft, OLLAMA_NATIVE_DEFAULT_BASE, toggleOllamaNativeDraft, validateOllamaNativeDraft } from "./ollama-native-draft";
+import { loadGoogleCacheDraft, toggleGoogleCacheDraft } from "./google-cache-draft";
+import { loadAnthropicNativeDraft, toggleAnthropicNativeDraft } from "./anthropic-native-draft";
 import { apiForm, presetCards, presetWebsiteLink, displayNameInput, baseUrlInput, baseUrlResetBtn, modelInput, contextWindowInput, apiKeyInput, apiKeyLabel, apiKeyHint, transportSelect, transportHint, endpointPreview, customEndpointControls, localLlmPresets, customEndpointOverrides, customEndpointSummary, workFlowAdaptBtn, apiNoteText } from "./dom";
 import { resetSuggestedContextWindow } from "./context-window-suggestion";
 import type { ModelPreset } from "../shared/types";
@@ -14,12 +17,12 @@ import { setSaveStatus } from "../shared/save-status";
 import { t } from "../i18n";
 
 const LOCAL_ENDPOINT_PRESETS: Record<string, { baseUrl: string; transport: ApiTransport }> = {
-  ollama: { baseUrl: "http://127.0.0.1:11434/v1", transport: "openai" },
+  ollama: { baseUrl: `${OLLAMA_NATIVE_DEFAULT_BASE}/v1`, transport: "openai" },
   lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", transport: "openai" },
 };
 
-export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset, preferredModel?: string) => void; updateProfileDraftState: () => void }) {
-  const { fillModelOptions, updateProfileDraftState } = hooks;
+export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset, preferredModel?: string) => void; updateProfileDraftState: () => void; syncFetchAvailability: () => void }) {
+  const { fillModelOptions, updateProfileDraftState, syncFetchAvailability } = hooks;
   function presetLogo(preset: ModelPreset): HTMLSpanElement {
     const logo = document.createElement("span");
     logo.className = "preset-card__logo";
@@ -51,7 +54,14 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
       name.className = "preset-card__name";
       name.textContent = preset.shortName;
       if (preset.disabled) name.textContent += t("settings.preset.disabledSuffix");
-      choice.appendChild(name);
+      choice.append(name);
+      if (preset.transport === "google-genai") {
+        const badge = document.createElement("span");
+        badge.className = "preset-card__badge";
+        badge.dataset.i18n = "settings.providerUi.tagNative";
+        badge.textContent = t(badge.dataset.i18n);
+        choice.append(badge);
+      }
       presetCards.appendChild(choice);
     });
   }
@@ -82,6 +92,15 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
 
   function validateActiveCustomEndpoint(): string | null {
     const kind = getCustomEndpointMode(apiState.activeProvider);
+    if (transportSelect.value === "ollama-native") {
+      if (kind !== "local") return t("settings.ollamaNative.invalidEndpoint");
+      try { resolveApiEndpoint(baseUrlInput.value, "ollama-native"); } catch { return t("settings.ollamaNative.invalidEndpoint"); }
+      const invalid = validateOllamaNativeDraft();
+      if (invalid) return invalid;
+    }
+    if (transportSelect.value === "google-genai") {
+      try { googleGenAiBaseUrl(baseUrlInput.value); } catch { return "Google GenAI 只接受官方 Developer API 地址"; }
+    }
     return kind ? validateCustomEndpointConfig(kind, {
       baseUrl: baseUrlInput.value,
       model: getCurrentModelValue(),
@@ -92,12 +111,24 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
   function updateEndpointPreview(): void {
     const protocol = transportSelect.value as ApiTransport;
     const address = baseUrlInput.value.trim();
-    const defaultSuffix = protocol === "anthropic" ? "/v1/messages" : protocol === "responses" ? "/responses" : "/chat/completions";
+    const defaultSuffix = protocol === "ollama-native" ? "/api/chat" : protocol === "google-genai" ? "/v1beta/models/MODEL:streamGenerateContent?alt=sse" : protocol === "anthropic" ? "/v1/messages" : protocol === "responses" ? "/responses" : "/chat/completions";
     if (!address) {
       endpointPreview.textContent = t("settings.api.endpointPreview.default", { defaultSuffix });
       return;
     }
-    const resolved = resolveApiEndpoint(address, protocol);
+    let resolved;
+    try {
+      resolved = protocol === "google-genai"
+        ? resolveGoogleGenAiEndpoint(address, modelInput.value.trim() || "MODEL", true)
+        : resolveApiEndpoint(address, protocol);
+    } catch {
+      if (protocol === "ollama-native") {
+        endpointPreview.textContent = t("settings.ollamaNative.invalidEndpoint");
+        return;
+      }
+      endpointPreview.textContent = "请使用 Google 官方 Developer API 地址和有效的模型名";
+      return;
+    }
     endpointPreview.textContent = resolved.appendedSuffix
       ? t("settings.api.endpointPreview.suffix", { appendedSuffix: resolved.appendedSuffix, url: resolved.url })
       : t("settings.api.endpointPreview.full", { url: resolved.url });
@@ -108,6 +139,8 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     customEndpointControls.hidden = mode === null || Boolean(apiState.editingProfileId);
     customEndpointOverrides.hidden = mode === null;
     transportSelect.disabled = false;
+    toggleOllamaNativeDraft(mode === "local", transportSelect.value);
+    syncFetchAvailability();
     if (mode) {
       apiState.customEndpointMode = mode;
       const view = getCustomEndpointPresentation(mode);
@@ -128,7 +161,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
         const currentUrl = baseUrlInput.value.trim().replace(/\/+$/, "");
         selectButtons(localLlmPresets, "[data-local-preset]", button => {
           const preset = LOCAL_ENDPOINT_PRESETS[button.dataset.localPreset ?? ""];
-          return Boolean(preset && preset.baseUrl === currentUrl);
+          return Boolean(preset && preset.baseUrl === currentUrl && preset.transport === transportSelect.value);
         });
       }
       return;
@@ -147,6 +180,9 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
   }
 
   function presetAddress(preset: ModelPreset, protocol: ApiTransport, address: string): string {
+    if (protocol === "ollama-native" && (!address || address === LOCAL_ENDPOINT_PRESETS.ollama.baseUrl)) return OLLAMA_NATIVE_DEFAULT_BASE;
+    if (protocol === "google-genai" && (address === preset.baseUrl || address === "")) return GOOGLE_GENAI_DEFAULT_BASE;
+    if (preset.transport === "google-genai" && protocol === "openai" && address === GOOGLE_GENAI_DEFAULT_BASE) return GOOGLE_GENAI_DEFAULT_BASE + "/openai";
     if (!preset.anthropicBaseUrl) return address;
     if (protocol === "anthropic" && address === preset.baseUrl) return preset.anthropicBaseUrl;
     if ((protocol === "openai" || protocol === "responses") && address === preset.anthropicBaseUrl) return preset.baseUrl;
@@ -183,6 +219,9 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     // 无鉴权的本地标记不显示在输入框；切换档案必须清掉上一份密钥。
     apiKeyInput.value = (preferredApiKey === LOCAL_ENDPOINT_NO_AUTH || preferredApiKey === "********") ? "" : preferredApiKey ?? "";
     transportSelect.value = protocol;
+    loadOllamaNativeDraft(custom === "local", protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.ollamaNative);
+    loadGoogleCacheDraft(protocol, modelInput.value, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.googleContextCaching);
+    loadAnthropicNativeDraft(chosen.providerName, protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.anthropicNative);
     applyCustomEndpointUI(chosen);
     const hasKey = Boolean(apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey);
     if (hasKey) apiKeyInput.placeholder = t("settings.credentials.configured");
@@ -247,7 +286,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
   baseUrlResetBtn.addEventListener("click", () => {
     const chosen = findPreset(apiState.activeProvider);
     if (!chosen) return;
-    baseUrlInput.value = transportSelect.value === "anthropic" && chosen.anthropicBaseUrl ? chosen.anthropicBaseUrl : chosen.baseUrl;
+    baseUrlInput.value = presetAddress(chosen, transportSelect.value as ApiTransport, chosen.baseUrl);
     updateEndpointPreview();
     setSaveStatus(t("settings.api.baseUrlResetOk"));
     updateProfileDraftState();
@@ -259,10 +298,19 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     const address = stripSlash(baseUrlInput.value.trim());
     const known = [chosen.baseUrl, chosen.anthropicBaseUrl].filter((url): url is string => Boolean(url)).map(stripSlash);
     const protocol = transportSelect.value;
-    if (known.includes(address)) {
-      if (protocol === "anthropic" && chosen.anthropicBaseUrl) baseUrlInput.value = chosen.anthropicBaseUrl;
+    if (protocol === "ollama-native" && (!address || address === LOCAL_ENDPOINT_PRESETS.ollama.baseUrl)) {
+      baseUrlInput.value = OLLAMA_NATIVE_DEFAULT_BASE;
+    } else if (known.includes(address) || address === GOOGLE_GENAI_DEFAULT_BASE || !address) {
+      if (protocol === "google-genai") baseUrlInput.value = GOOGLE_GENAI_DEFAULT_BASE;
+      else if (chosen.transport === "google-genai" && protocol === "openai") baseUrlInput.value = GOOGLE_GENAI_DEFAULT_BASE + "/openai";
+      else if (protocol === "anthropic" && chosen.anthropicBaseUrl) baseUrlInput.value = chosen.anthropicBaseUrl;
       else if (protocol === "openai" || protocol === "responses") baseUrlInput.value = chosen.baseUrl;
     }
+    toggleAnthropicNativeDraft(chosen.providerName, protocol);
+    toggleGoogleCacheDraft(protocol, modelInput.value);
+    toggleOllamaNativeDraft(getCustomEndpointMode(chosen.providerName) === "local", protocol);
+    syncFetchAvailability();
+    syncLocalPresetSelection();
     updateEndpointPreview();
     if (protocol === "anthropic" && !chosen.anthropicBaseUrl && chosen.transport !== "anthropic") {
       transportHint.textContent = t("settings.api.anthropicHintMissing");
@@ -275,7 +323,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     const currentUrl = baseUrlInput.value.trim().replace(/\/+$/, "");
     selectButtons(localLlmPresets, "[data-local-preset]", button => {
       const preset = LOCAL_ENDPOINT_PRESETS[button.dataset.localPreset ?? ""];
-      return Boolean(preset && preset.baseUrl === currentUrl);
+      return Boolean(preset && preset.baseUrl === currentUrl && preset.transport === transportSelect.value);
     });
   }
 
@@ -285,6 +333,9 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     if (!preset) return;
     baseUrlInput.value = preset.baseUrl;
     transportSelect.value = preset.transport;
+    toggleOllamaNativeDraft(true, preset.transport);
+    toggleGoogleCacheDraft(preset.transport, modelInput.value);
+    syncFetchAvailability();
     updateEndpointPreview();
     syncLocalPresetSelection();
     updateProfileDraftState();
@@ -295,6 +346,11 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     syncLocalPresetSelection();
   });
   transportSelect.addEventListener("change", changeTransport);
+  document.getElementById("google-cache-opt-in")?.addEventListener("change", updateProfileDraftState);
+  modelInput.addEventListener("input", () => {
+    toggleGoogleCacheDraft(transportSelect.value, modelInput.value);
+    if (transportSelect.value === "google-genai") updateEndpointPreview();
+  });
 
 
   return { fillPresetOptions, findPreset, applyPreset, getCurrentModelValue, getApiKeyForRequest, validateActiveCustomEndpoint };

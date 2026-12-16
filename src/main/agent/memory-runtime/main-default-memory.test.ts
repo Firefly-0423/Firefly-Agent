@@ -36,7 +36,7 @@ const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
@@ -54,7 +54,11 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { local
   const sessions = new Map<string, any>([["session-a", { id: "session-a", mode, messages: [], modelProfileId: "luna" }]]);
   const select = (id = "session-a") => targets.setActive({ sender: sender as any, sessionId: id, mode: sessions.get(id).mode, rendererTargetId: "renderer-" + id });
   select();
-  const config = options.localAuto
+  const config = options.nativeProvider === "responses" ? { provider: "ChatGPT（OpenAI）", model: "gpt-5.2", baseUrl: "https://api.openai.com/v1", apiKey: "synthetic-only", explicitTransport: "responses" as const }
+    : options.nativeProvider === "google-genai" ? { provider: "Gemini（Google 原生）", model: "gemini-2.5-flash", baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "synthetic-only", explicitTransport: "google-genai" as const }
+    : options.nativeProvider === "ollama-native"
+    ? { provider: getCustomEndpointProvider("local"), model: "tiny-native-ollama", baseUrl: "http://127.0.0.1:11434", apiKey: "", explicitTransport: "ollama-native" as const, ollamaNative: {numCtx:4096,keepAliveSeconds:0} }
+    : options.localAuto
     ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
     : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
@@ -1776,4 +1780,462 @@ it.each(["simulate","confirm","revoke","non-loopback",...(process.env.FIREFLY_VE
       expect(latest.facts).toHaveLength(1);
     }
   }
+});
+
+it.each(["chat","work","code"] as const)("runs desktop %s on saved native Ollama under actual bounded request",async mode=>{
+  const f=await fixture(mode,{nativeProvider:"ollama-native"});
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  await f.user("session-a","fixture native question");
+  const calls:string[]=[];
+  f.respond(async req=>{
+    const url=new URL(req!.url), wire=await req!.json();
+    calls.push(url.pathname);
+    expect(url.hostname).toBe("127.0.0.1");
+    expect(req!.redirect).toBe("error");
+    expect(req!.headers.has("authorization")).toBe(false);
+    if(url.pathname==="/api/show"){
+      expect(wire).toEqual({model:"tiny-native-ollama"});
+      return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":128_000}});
+    }
+    expect(wire.model).toBe("tiny-native-ollama");
+    expect(wire.options).toEqual({num_ctx:4096,num_predict:1024});
+    expect(wire.keep_alive).toBe(0);
+    expect(wire.messages.at(-1).content).toBe("fixture native question");
+    expect(JSON.stringify(wire)).not.toContain("caller history is not authority");
+    return new Response('{"done":false,"message":{"role":"assistant","content":"native-ok"}}\n{"done":true,"done_reason":"stop","prompt_eval_count":9,"eval_count":2}\n',
+      {headers:{"Content-Type":"application/x-ndjson"}});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!;
+  const input=f.input("session-a","native-ollama-"+mode),run=await f.memory.openRun(input);
+  const config=vendorConfigFromSettings(f.settings.modelProfiles![0]), chunks:string[]=[];
+  try{
+    const result=await run.call({...f.call(),adapter:getAdapterForConfig(config),config,
+      request:{model:config.model,stream:true,messages:[]},onDelta: delta=>{if(delta.type==="text_delta")chunks.push(delta.delta);}});
+    expect(result.text).toBe("native-ok");
+    expect(result.usage).toEqual({input:9,output:2});
+    expect(chunks.join("")).toBe("native-ok");
+    expect(calls).toEqual(["/api/show","/api/chat"]);
+    expect(f.commands.filter(command=>command.kind==="claim")).toHaveLength(1);
+  }finally{await run.close();admission.release();}
+});
+
+it("pins the running native Ollama window to the exact counted main chat request", async () => {
+  const f = await fixture("chat", { nativeProvider: "ollama-native" });
+  const { resolveRunContextCapacity } = await import("../../model/config/ollama-show");
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const profile = f.settings.modelProfiles![0];
+  profile.ollamaNative = { keepAliveSeconds: 0 };
+  profile.contextWindowTokens = 32_768;
+  await f.user("session-a", "fixture question in the running local window");
+  const order: string[] = [], actualOptions: unknown[] = [];
+  f.respond(async req => {
+    const route = new URL(req!.url).pathname; order.push(route);
+    if (route === "/api/ps") return Response.json({models:[{name: profile.model, context_length: 4096}]});
+    if (route === "/api/show") return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":128_000}});
+    expect(route).toBe("/api/chat");
+    const wire = await req!.json();
+    actualOptions.push(wire.options);
+    expect(wire.keep_alive).toBe(0);
+    return Response.json({done:true,done_reason:"stop",message:{role:"assistant",content:"pinned reply"}});
+  });
+  const config = vendorConfigFromSettings(profile), input = f.input("session-a","native-auto-window");
+  input.settings.ollamaRunCapacity = await resolveRunContextCapacity(profile);
+  input.settings.contextWindowTokens = input.settings.ollamaRunCapacity.tokens;
+  expect(input.settings.contextWindowTokens).toBe(4096);
+  const admission=f.memory.authorizeRun(f.event,"session-a")!, run=await f.memory.openRun(input);
+  try {
+    await expect(run.call({...f.call(),adapter:getAdapterForConfig(config),config})).resolves.toMatchObject({text:"pinned reply"});
+    expect(order).toEqual(["/api/ps","/api/show","/api/chat"]);
+    expect(actualOptions).toEqual([{num_ctx:4096,num_predict:1024}]);
+    expect(f.commands.filter(command=>command.kind==="claim")).toHaveLength(1);
+    expect(profile.ollamaNative).toEqual({keepAliveSeconds:0});
+  } finally { await run.close();admission.release(); }
+});
+
+it("reports a too-large native context for normal Chat before accessing the chat endpoint", async () => {
+  const f=await fixture("chat",{nativeProvider:"ollama-native"});
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  const order: string[] = [];
+  f.respond(async req => {
+    order.push(new URL(req!.url).pathname);
+    return Response.json({ capabilities:["completion"], model_info:{"general.architecture":"fixture","fixture.context_length":2048} });
+  });
+  await f.user("session-a","fixture content never sent");
+  const transcript=await f.store.read("session-a");
+  const admission=f.memory.authorizeRun(f.event,"session-a")!,run=await f.memory.openRun(f.input("session-a","native-architecture-refusal"));
+  try {
+    const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({...f.call(),adapter:getAdapterForConfig(config),config})).rejects.toThrow(exactly("MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE"));
+    expect(order).toEqual(["/api/show"]);
+    expect(await f.store.read("session-a")).toEqual(transcript);
+  } finally { await run.close(); admission.release(); }
+});
+
+it.each(["native only", "generic above", "generic below", "running", "unknown", "too small", "changed during probe", "over architecture limit"] as const)("uses the bound native Ollama summary budget on the desktop owner (%s)", async scenario => {
+  const f=await fixture("work");
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens=f.settings.modelProfiles![0].contextWindowTokens=18_000;
+  f.settings.modelProfiles![0].summarizerProfileId="mini";
+  const expectedWindow=scenario==="generic below" ? 3072 : 4096;
+  const noDispatch=scenario==="unknown" || scenario==="too small" || scenario==="changed during probe" || scenario==="over architecture limit";
+  const profile={...f.settings.modelProfiles![0],id:"mini",provider:getCustomEndpointProvider("local"),model:"native-summary-fixture",
+    baseUrl:"http://127.0.0.1:11434",apiKey:"",explicitTransport:"ollama-native" as const,summarizerProfileId:undefined,
+    contextWindowTokens:scenario==="generic above" || scenario==="unknown" || scenario==="running" || scenario==="changed during probe" ? 32_768 : scenario==="generic below" ? 3072 : undefined,
+    ollamaNative:{keepAliveSeconds:0,...(scenario==="running"||scenario==="unknown"||scenario==="changed during probe"?{}:{numCtx:scenario==="too small"?512:4096})}};
+  f.settings.modelProfiles!.push(profile);
+  const historyText = "Visible authorized summary fixture ".repeat(1700), received: string[] = [], order: string[] = [];
+  await f.user("session-a",historyText,"summary-old");
+  await f.user("session-a","fixture current text outside summary","summary-current");
+  const canonical=await f.store.read("session-a");
+  f.respond(async req=>{
+    const url = new URL(req!.url);
+    if(url.pathname==="/api/ps"){
+      order.push("probe");
+      expect(req!.method).toBe("GET");
+      if(scenario==="changed during probe") profile.contextWindowTokens = 2048;
+      return Response.json({models:scenario!=="unknown"?[{name:profile.model,context_length:4096}]:[{name:"some other model",context_length:65_536}]});
+    }
+    if(url.hostname==="127.0.0.1"){
+      const body=await req!.json();
+      if(url.pathname==="/api/show") {
+        order.push("metadata");
+        expect(body).toEqual({model:profile.model});
+        return Response.json({capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":scenario==="over architecture limit"?2048:128_000}});
+      }
+      order.push("summary");
+      expect(url.pathname).toBe("/api/chat");
+      expect(req!.headers.get("authorization")).toBeNull();
+      expect(body.options).toEqual({num_ctx:expectedWindow,num_predict:Math.floor(expectedWindow/8)});
+      expect(body.keep_alive).toBe(0);
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(expectedWindow);
+      expect(JSON.stringify(body)).not.toContain("current text outside summary");
+      const data=JSON.parse(body.messages.at(-1).content);
+      received.push(...data.history.map((item:{text:string})=>item.text));
+      return Response.json({done:true,done_reason:"stop",message:{role:"assistant",content:"Native checkpoint"}});
+    }
+    order.push("primary");
+    expect(JSON.stringify(await req!.json())).toContain("Native checkpoint");
+    return Response.json({choices:[{message:{content:"continued"},finish_reason:"stop"}]});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!, run=await f.memory.openRun(f.input("session-a","native-summary-"+scenario.replaceAll(" ","-")));
+  try {
+    const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const result=run.call({...f.call(),adapter:getAdapterForConfig(config),config});
+    if(noDispatch){
+      await expect(result).rejects.toThrow(scenario==="over architecture limit" ? "MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE" : "MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+      expect(order).toEqual(scenario==="too small" ? [] : scenario==="over architecture limit" ? ["metadata"] : ["probe"]);
+      expect(f.commands.filter(command=>["claim","summaryCommit"].includes(command.kind))).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({text:"continued"});
+      expect(received.join("")).toBe(historyText);
+      expect(order.filter(step=>step==="probe")).toHaveLength(scenario==="running" ? 1 : 0);
+      expect(order.filter(step=>step==="summary").length).toBeGreaterThan(1);
+      expect(order.at(-1)).toBe("primary");
+    }
+    expect(await f.store.read("session-a")).toEqual(canonical);
+  } finally { await run.close();admission.release(); }
+});
+
+it("continues a native Ollama Work tool round with the canonical tool name and returned bytes",async()=>{
+  const f=await fixture("work",{nativeProvider:"ollama-native"});
+  const {vendorConfigFromSettings}=await import("../../model/providers/vendor-config");
+  await f.user("session-a","perform the safe fixture lookup");
+  const order:string[]=[];
+  f.respond(async req=>{
+    const url=new URL(req!.url),wire=await req!.json();
+    order.push(url.pathname);
+    if(url.pathname==="/api/show") return Response.json({capabilities:["completion","tools"],model_info:{"general.architecture":"fixture","fixture.context_length":4096}});
+    if(order.length===2) {
+      expect(wire.tools).toEqual([{type:"function",function:{name:"lookup",description:"Read fixture text",parameters:{type:"object"}}}]);
+      const frames=[{done:false,message:{role:"assistant",tool_calls:[{function:{index:0,name:"lookup",arguments:{a:"b"}}}]}},{done:true,done_reason:"stop"}];
+      return new Response(frames.map(item=>JSON.stringify(item)).join("\n")+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
+    }
+    expect(wire.messages.slice(-2)).toEqual([
+      {role:"assistant",content:"",tool_calls:[{type:"function",function:{index:0,name:"lookup",arguments:{a:"b"}}}]},
+      {role:"tool",content:"fixture result",tool_name:"lookup"},
+    ]);
+    return new Response('{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"used result"}}\n',
+      {headers:{"Content-Type":"application/x-ndjson"}});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!;
+  const input=f.input("session-a","ollama-tools"),run=await f.memory.openRun(input);
+  const sink=run.bindSink(input.transcriptSink!);
+  const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+  const next=()=>run.call({...f.call(),adapter:getAdapterForConfig(config),config,
+    request:{model:config.model,stream:true,messages:[],tools:[{name:"lookup",description:"Read fixture text",parameters:{type:"object"}}]}});
+  try{
+    const first=await next(), [tool]=first.toolCalls;
+    expect(first.finishReason).toBe("tool_calls");
+    expect(tool).toMatchObject({name:"lookup",arguments:'{"a":"b"}'});
+    const assistantEntryId=await sink.appendAssistant({roundId:"first",message:first.assistantMessage});
+    await sink.appendToolResult({assistantEntryId,roundId:"first",message:{role:"tool",name:"lookup",toolCallId:tool.id,content:"fixture result"},outcome:"success"});
+    await expect(next()).resolves.toMatchObject({text:"used result",toolCalls:[]});
+    expect(order).toEqual(["/api/show","/api/chat","/api/show","/api/chat"]);
+    expect(f.commands.filter(command=>command.kind==="claim")).toHaveLength(2);
+  }finally{await run.close();admission.release();}
+});
+
+it.each(["chat", "work", "code"] as const)("dispatches bound summary through the governed desktop %s path without changing canonical history", async mode => {
+  const f = await fixture(mode);
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].summarizerProfileId = "mini";
+  f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", apiKey: "summary-fixture", contextWindowTokens: 64_000 });
+  await f.user("session-a", "EARLY_VISIBLE_TURN ".repeat(2000), "u-old");
+  await f.user("session-a", "retain near turn", "u-near");
+  await f.user("session-a", "current question", "u-current");
+  const earlier = await f.store.read("session-a");
+  const urls: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing fixture request");
+    urls.push(request.url);
+    if (request.url.includes("summary.invalid")) {
+      expect(request.redirect).toBe("error");
+      expect(request.headers.get("authorization")).toBe("Bearer summary-fixture");
+      const body = await request.json();
+      expect(JSON.stringify(body)).toContain("EARLY_VISIBLE_TURN");
+      expect(JSON.stringify(body)).not.toContain("caller history is not authority");
+      return Response.json({ choices: [{ message: { content: "BOUNDED_COMPRESSED_VISIBLE" }, finish_reason: "stop" }] });
+    }
+    expect(JSON.stringify(await request.json())).toContain("BOUNDED_COMPRESSED_VISIBLE");
+    return Response.json({ choices: [{ message: { content: "continuation" }, finish_reason: "stop" }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const input = f.input("session-a", "approved-summary"), run = await f.memory.openRun(input);
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config })).resolves.toMatchObject({ text: "continuation" });
+    expect(urls).toEqual(["https://summary.invalid/v1/chat/completions", "https://synthetic.invalid/v1/chat/completions"]);
+    expect(await f.store.read("session-a")).toEqual(earlier);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+    expect(JSON.stringify(f.commands)).not.toContain("BOUNDED_COMPRESSED_VISIBLE");
+  } finally { await run.close(); admission.release(); }
+});
+
+it.each(["complete", "partial", "cancel", "changed"] as const)("processes a single long historical turn on the default owner atomically (%s)", async outcome => {
+  const f = await fixture("work");
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = f.settings.modelProfiles![0].contextWindowTokens = 18_000;
+  f.settings.modelProfiles![0].summarizerProfileId = "mini";
+  const mini = { ...f.settings.modelProfiles![0], id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", apiKey: "summary-fixture", contextWindowTokens: 4096 };
+  f.settings.modelProfiles!.push(mini);
+  const long = "START 🙂\n" + "long historical synthetic text ".repeat(2000) + "\nEND 漢字";
+  await f.user("session-a", long, "u-old");
+  await f.user("session-a", "current question, never part of summary", "u-current");
+  const history = await f.store.read("session-a");
+  const controller = new AbortController();
+  const fromHistory: string[] = [], egress: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    const hostname = new URL(request.url).hostname, body = await request.json();
+    egress.push(hostname);
+    if (hostname === "summary.invalid") {
+      expect(request.headers.get("authorization")).toBe("Bearer summary-fixture");
+      expect(request.redirect).toBe("error");
+      expect(body.tools).toBeUndefined();
+      const data = JSON.parse(body.messages.at(-1).content);
+      if (fromHistory.length) expect(data.priorSummary).toBe("CHECKPOINT " + fromHistory.length);
+      expect(data.history.every((item: {role: string}) => item.role === "user")).toBe(true);
+      fromHistory.push(...data.history.map((item: {text: string}) => item.text));
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(4096);
+      expect(JSON.stringify(body)).not.toContain("current question");
+      if (fromHistory.length === 2) {
+        if (outcome === "changed") mini.apiKey = "rotated-fixture";
+        if (outcome === "cancel") controller.abort();
+        if (outcome === "partial") return Response.json({ choices: [{ message: { content: "BROKEN_CHECKPOINT" }, finish_reason: "length" }] });
+      }
+      return Response.json({ choices: [{ message: { content: "CHECKPOINT " + fromHistory.length }, finish_reason: "stop" }] });
+    }
+    expect(fromHistory.join("")).toBe(long);
+    expect(JSON.stringify(body)).toContain("CHECKPOINT " + fromHistory.length);
+    expect(JSON.stringify(body)).toContain("current question");
+    expect(JSON.stringify(body)).not.toContain("long historical synthetic text");
+    return Response.json({ choices: [{ message: { content: "continued" }, finish_reason: "stop" }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "long-summary-" + outcome));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const result = run.call({ ...f.call(), adapter: getAdapterForConfig(config), config, signal: controller.signal });
+    if (outcome === "complete") {
+      await expect(result).resolves.toMatchObject({ text: "continued" });
+      expect(egress.length).toBeGreaterThan(3);
+      expect(egress.slice(0, -1).every(host => host === "summary.invalid")).toBe(true);
+      expect(egress.at(-1)).toBe("synthetic.invalid");
+    } else {
+      await expect(result).rejects.toThrow(outcome === "cancel" ? "MEMORY_CONTEXT_CANCELLED" : "MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+      expect(egress).toEqual(["summary.invalid", "summary.invalid"]);
+      expect(f.commands.filter(command => ["claim", "summaryCommit"].includes(command.kind))).toEqual([]);
+    }
+    expect(await f.store.read("session-a")).toEqual(history);
+    expect(JSON.stringify(f.commands)).not.toContain("CHECKPOINT");
+  } finally { await run.close(); admission.release(); }
+});
+
+it("rolls every authorized turn in a 128K desktop conversation and binds the audit to every covered transcript", async () => {
+  const f=await fixture("chat");
+  const { vendorConfigFromSettings }=await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens=f.settings.modelProfiles![0].contextWindowTokens=128_000;
+  f.settings.modelProfiles![0].summarizerProfileId="mini";
+  f.settings.modelProfiles!.push({...f.settings.modelProfiles![0],id:"mini",model:"mini",baseUrl:"https://summary.invalid/v1",apiKey:"fixture",contextWindowTokens:32_000});
+  const turns=Array.from({length:9},(_,i)=>"TURN_"+i+"\n"+"synthetic visible account of progress ".repeat(1500)+"\nEND_"+i);
+  for(const [i,value] of turns.entries()) await f.user("session-a",value,"u-"+i);
+  await f.user("session-a","current question","u-current");
+  const original=await f.store.read("session-a"), slices:string[]=[];
+  let requests=0;
+  f.respond(async request=>{
+    const body=await request!.json();
+    if(new URL(request!.url).hostname==="summary.invalid"){
+      requests++;
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(32_000);
+      const data=JSON.parse(body.messages.at(-1).content);
+      expect(JSON.stringify(data)).not.toContain("current question");
+      slices.push(...data.history.map((part:{text:string})=>part.text));
+      return Response.json({choices:[{message:{content:"COMBINED "+requests},finish_reason:"stop"}]});
+    }
+    expect(slices.join("")).toBe(turns.join(""));
+    expect(JSON.stringify(body)).toContain("COMBINED "+requests);
+    expect(JSON.stringify(body)).not.toContain("synthetic visible account of progress");
+    return Response.json({choices:[{message:{content:"continued"},finish_reason:"stop"}]});
+  });
+  const admission=f.memory.authorizeRun(f.event,"session-a")!,run=await f.memory.openRun(f.input("session-a","128k-summary"));
+  try {
+    const config=vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({...f.call(),adapter:getAdapterForConfig(config),config})).resolves.toMatchObject({text:"continued"});
+    expect(requests).toBeGreaterThan(2);
+    expect(f.commands.find(command=>command.kind==="snapshot")?.body.requiredTranscripts).toHaveLength(turns.length+1);
+    expect(JSON.stringify(f.commands)).not.toContain("COMBINED");
+    expect(await f.store.read("session-a")).toEqual(original);
+  } finally {await run.close();admission.release();}
+});
+
+it("denies a partial bound summary on the live desktop owner and preserves the original transcript", async () => {
+  const f = await fixture("work");
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].contextWindowTokens = 10000;
+  f.settings.modelProfiles![0].summarizerProfileId = "mini";
+  f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini" });
+  await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(2000), "u-old");
+  await f.user("session-a", "retain near turn", "u-near");
+  await f.user("session-a", "current question", "u-current");
+  const history = await f.store.read("session-a");
+  f.respond(async () => Response.json({ choices: [{ message: { content: "truncate me" }, finish_reason: "length" }] }));
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const input = f.input("session-a", "summary-partial"), run = await f.memory.openRun(input);
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config })).rejects.toThrow("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+    expect(f.sent).toHaveLength(1);
+    expect(f.commands.filter(command => ["claim", "summaryCommit"].includes(command.kind))).toEqual([]);
+    expect(await f.store.read("session-a")).toEqual(history);
+  } finally { await run.close(); admission.release(); }
+});
+
+it("runs explicitly chosen Responses compact and then separately claims its opaque continuation on the normal desktop owner", async () => {
+  const f = await fixture("code", { nativeProvider: "responses" });
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  f.settings.contextWindowTokens = f.settings.modelProfiles![0].contextWindowTokens = 18_000;
+  f.settings.modelProfiles![0].responsesNativeCompaction = true;
+  await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(3200) + "NATIVE_SINGLE_LONG_TAIL", "u-old");
+  await f.user("session-a", "current question", "u-current");
+  const history = await f.store.read("session-a");
+  const order: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    order.push(new URL(request.url).pathname);
+    const body = await request.json();
+    if (order.length === 1) {
+      expect(order[0]).toBe("/v1/responses/compact");
+      expect(JSON.stringify(body)).toContain("OLD_VISIBLE_DIALOG");
+      expect(JSON.stringify(body)).toContain("NATIVE_SINGLE_LONG_TAIL");
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(48_000);
+      expect(JSON.stringify(body)).not.toContain("caller history is not authority");
+      return Response.json({ output: [{ type: "compaction", encrypted_content: "OPAQUE_NATIVE_FIXTURE_ONLY" }] });
+    }
+    expect(body.input.some((item: { encrypted_content?: string }) => item.encrypted_content === "OPAQUE_NATIVE_FIXTURE_ONLY")).toBe(true);
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "success" }] }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "native-summary"));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config })).resolves.toMatchObject({ text: "success" });
+    expect(order).toEqual(["/v1/responses/compact", "/v1/responses"]);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+    expect(await f.store.read("session-a")).toEqual(history);
+    expect(JSON.stringify(f.commands)).not.toContain("OPAQUE_NATIVE_FIXTURE_ONLY");
+  } finally { await run.close(); admission.release(); }
+});
+
+it.each([false, true])("uses the normal authorized Google request path and preserves instructions (explicit cache enabled=%s)", async enabled => {
+  const f = await fixture("chat", { nativeProvider: "google-genai" });
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const { composePromptLayers } = await import("../../model/prompt/prompt-layers");
+  f.settings.modelProfiles![0].googleContextCaching = enabled;
+  await f.user("session-a", "current cache-fixture question");
+  const order: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    order.push(new URL(request.url).pathname);
+    expect(request.headers.get("x-goog-api-key")).toBe("synthetic-only");
+    expect(request.redirect).toBe("error");
+    const body = await request.json();
+    if (order.at(-1) === "/v1beta/cachedContents") {
+      expect(body.systemInstruction.parts[0].text).toBe("Stable owner instructions");
+      expect(body.contents).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain("cache-fixture question");
+      return Response.json({ name: "cachedContents/trusted-fixture", model: "models/gemini-2.5-flash",
+        expireTime: new Date(Date.now() + 240_000).toISOString(), usageMetadata: { totalTokenCount: 70 } });
+    }
+    if (enabled) {
+      expect(body.cachedContent).toBe("cachedContents/trusted-fixture");
+      expect(body.systemInstruction).toBeUndefined();
+    } else {
+      expect(body.cachedContent).toBeUndefined();
+      expect(body.systemInstruction.parts[0].text).toBe("Stable owner instructions");
+    }
+    expect(JSON.stringify(body.contents)).toContain("current cache-fixture question");
+    expect(body.generationConfig.maxOutputTokens).toBeGreaterThan(0);
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "success" }] } }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "cache-projection"));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const request = { model: config.model, stream: false, ...composePromptLayers({ stablePrefix: "Stable owner instructions" }, []) };
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config, request })).resolves.toMatchObject({ text: "success" });
+    expect(order).toEqual([...(enabled ? ["/v1beta/cachedContents"] : []), "/v1beta/models/gemini-2.5-flash:generateContent"]);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+  } finally { await run.close(); admission.release(); }
+});
+
+it("keeps dynamic system policy and tool declarations when a Google cache cannot be proven", async () => {
+  const f = await fixture("work", { nativeProvider: "google-genai" });
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const { composePromptLayers } = await import("../../model/prompt/prompt-layers");
+  f.settings.modelProfiles![0].googleContextCaching = true;
+  await f.user("session-a", "current guarded task");
+  f.respond(async request => {
+    if (!request) throw Error("missing request");
+    expect(new URL(request.url).pathname).toBe("/v1beta/models/gemini-2.5-flash:generateContent");
+    const body = await request.json();
+    expect(body.cachedContent).toBeUndefined();
+    expect(body.systemInstruction.parts).toContainEqual({ text: "Dynamic additional security instructions" });
+    expect(body.tools[0].functionDeclarations[0].name).toBe("fixture_tool");
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "success" }] } }] });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "cache-dynamic-policy"));
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const { messages } = composePromptLayers({ stablePrefix: "Stable owner instructions" },
+      [{ role: "system", content: "Dynamic additional security instructions" }]);
+    await expect(run.call({ ...f.call(), adapter: getAdapterForConfig(config), config, request: {
+      model: config.model, stream: false, messages, tools: [{ name: "fixture_tool", description: "bounded fixture", parameters: { type: "object" } }],
+    } })).resolves.toMatchObject({ text: "success" });
+    expect(f.sent).toHaveLength(1);
+    expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
+  } finally { await run.close(); admission.release(); }
 });

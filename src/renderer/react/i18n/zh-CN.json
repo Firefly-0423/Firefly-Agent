@@ -220,6 +220,8 @@
     "errorChatStoreUnavailable": "聊天会话服务尚未就绪",
     "errorClaimMessageMissing": "待发队列异常：认领的消息记录不存在，该会话的队列已暂停",
     "errorContextFailedWith": "上下文处理失败：{{message}}",
+    "errorOllamaWindowTooLarge": "本轮 Ollama 的 num_ctx 超过模型上限，未发送内容。请调低对应模型档案的 num_ctx 后重试（{{code}}）",
+    "errorOllamaWindowUnverified": "无法确认 Ollama 模型的上下文上限，未发送内容。请核对本地模型与 Ollama 服务（{{code}}）",
     "errorEnqueueFailed": "消息暂存失败：{{error}}（草稿已保留，可重试）",
     "errorModelRequestFailed": "模型请求失败",
     "errorModelRequestFailedWith": "模型请求失败：{{message}}",

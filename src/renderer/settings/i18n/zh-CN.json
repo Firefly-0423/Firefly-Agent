@@ -1,4 +1,6 @@
 {
+  "settings.api.googleCache.label": "允许 Gemini 显式缓存",
+  "settings.api.googleCache.hint": "默认关闭。仅缓存固定系统提示和工具定义，约 5 分钟。Google 可能收取写入和存储费用，不缓存会话内容。",
   "settings": {
     "credentials": {
       "channelRetry": "重试",
@@ -860,6 +862,7 @@
       }
     },
     "providerUi": {
+      "tagNative": "原生",
       "tagCustom": "自定义",
       "sectionModel": "模型",
       "sectionModelDesc": "选择模型名称、上下文窗口与思考强度。",
@@ -991,6 +994,29 @@
       "websiteTitle": "前往 {{shortName}} 官网",
       "disabledSuffix": "（暂未适配）",
       "appliedDraftHint": "已应用预设，填写 API Key 后保存档案"
+    },
+    "responsesNativeCompaction": {"title":"OpenAI 原生上下文压缩","hint":"默认关闭。开启后会向当前 OpenAI 档案发起独立压缩请求。"},
+    "ollamaNative": {
+      "enterModel": "填写已安装的本地型号；保存档案后再测试连接",
+      "choice": "Ollama 原生",
+      "context": "Ollama 上下文（num_ctx）",
+      "keepAlive": "Ollama 驻留时间（秒）",
+      "hint": "上下文留空时只使用已加载模型报告的容量。驻留设为 0 表示请求结束后立即卸载。工具能力取决于模型；取消会结束本次请求，不代表模型卸载",
+      "windowTooLarge": "num_ctx 超过模型上限，请调低后保存重试",
+      "windowUnverified": "无法确认模型的上下文上限，请核对本地模型与 Ollama 服务",
+      "invalidEndpoint": "Ollama 原生仅支持本地回环地址，请使用服务根地址或 /api/chat",
+      "invalidOptions": "Ollama 上下文须为 512–1000000 的整数，驻留时间须为 0–1800 的整数秒"
+    },
+    "secondaryModels": {
+      "probeHint": "测试连接也会向已保存的分类模型发送一条固定测试文本，可能产生少量用量",
+      "probePassed": "旁路分类试跑通过",
+      "probeUnavailable": "旁路分类试跑未通过",
+      "summary": "摘要模型",
+      "classifier": "旁路分类模型",
+      "primary": "不绑定（沿用主模型）",
+      "none": "不绑定（不进行旁路分类）",
+      "unavailable": "绑定档案不可用",
+      "hint": "绑定后仅使用指定档案，失败不会换用其他模型"
     },
     "profile": {
       "savedUpdated": "档案已更新",

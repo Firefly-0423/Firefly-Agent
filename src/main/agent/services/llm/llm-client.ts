@@ -1,5 +1,6 @@
 import type { ModelSettings } from "../../../model/config/model-settings";
-import { getAdapterForConfig, createSseReader } from "../../../model/providers";
+import { vendorConfigFromSettings } from "../../../model/providers/vendor-config";
+import { getAdapterForConfig, createSseReader, streamChatWithSdk } from "../../../model/providers";
 import type { StructuredOutputRequest, VendorConfig } from "../../../model/providers";
 import { createVisibleStreamFilter, stripThinkBlocks } from "../../../model/text/chat-stream-utils";
 import { recordUsage, recordRequest } from "../../../base/storage/token-usage-store";
@@ -46,8 +47,7 @@ export interface LlmClient {
     ]): Promise<NonStreamResult>;
 }
 function connectionSettings(profile: ModelSettings, thinkingPreference?: ModelSettings["reasoning"]): VendorConfig {
-    const { provider, baseUrl, model, apiKey, explicitTransport } = profile;
-    return { provider, baseUrl, model, apiKey, explicitTransport, reasoning: thinkingPreference ?? profile.reasoning };
+    return vendorConfigFromSettings({ ...profile, reasoning: thinkingPreference ?? profile.reasoning });
 }
 function httpFailure(problem: { error?: { message?: string } }, response: Response): Error {
     return new Error(problem.error?.message || `模型请求失败：HTTP ${response.status}`);
@@ -70,6 +70,17 @@ export function createLlmClient(): LlmClient {
         const vendor = connectionSettings(profile);
         try {
             const protocol = getAdapterForConfig(vendor);
+            if (protocol.transport === "google-genai") {
+                const decoded = await streamChatWithSdk({ adapter: protocol, config: vendor, signal: cancellation.signal,
+                    timeoutMs: deadlineMs, persistDiagnostics: false,
+                    request: { model: vendor.model, messages: transcript, temperature: samplingTemperature, stream: true },
+                    onDelta: delta => { if (delta.type === "text_delta") consumeText(delta.delta); },
+                });
+                if (decoded.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
+                recordRequest(profile.model);
+                if (decoded.usage) recordUsage(decoded.usage.input, decoded.usage.output, 1, decoded.usage.cachedInput, profile.model);
+                return decoded.text;
+            }
             const request = protocol.buildStreamRequest({
                 model: vendor.model,
                 messages: transcript,
@@ -81,6 +92,7 @@ export function createLlmClient(): LlmClient {
                 signal: cancellation.signal,
                 headers: request.headers,
                 body: request.body,
+                redirect: "error",
             });
             if (!reply.ok) {
                 const problem = await reply.json().catch(() => ({}));
@@ -182,13 +194,14 @@ export function createLlmClient(): LlmClient {
                 method: "POST",
                 headers: request.headers,
                 body: request.body,
+                redirect: "error",
                 signal: cancellation.signal,
             });
             if (!reply.ok) {
                 const problem = await reply.json().catch(() => ({}));
                 throw httpFailure(problem as { error?: { message?: string } }, reply);
             }
-            const decoded = protocol.parseResponse(await reply.json());
+            const decoded = protocol.parseResponse(await reply.json(), vendor);
             recordRequest(profile.model);
             if (decoded.usage) {
                 recordUsage(decoded.usage.input, decoded.usage.output, 1, decoded.usage.cachedInput, profile.model, decoded.usage.cacheCreation);

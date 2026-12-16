@@ -4,6 +4,8 @@ import { normalizeReasoningPreference } from "../../../shared/reasoning";
 import type { ModelConnectionSnapshot, ModelProfileConnection } from "../../../shared/model-connection-types";
 import { getCapabilityOrOpenAI } from "../providers/capabilities";
 import type { TestConnectionResult, VendorConfig } from "../providers/types";
+import { assertLocalOllamaProfile, normalizeAnthropicNative } from "./model-settings";
+import { normalizeOllamaNativeOptions } from "../../../shared/api-endpoint";
 import type { SavedModelProfile } from "./model-catalog";
 
 /** Clone the exact request dimensions; the same snapshot is matched and sent. */
@@ -15,7 +17,7 @@ export function normalizeConnectionConfig(input: unknown): VendorConfig {
     || typeof raw.apiKey !== "string" || (!raw.apiKey.trim() && getCustomEndpointMode((raw.provider as string).trim()) !== "local")) {
     throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
   }
-  if (raw.explicitTransport !== undefined && !["openai", "anthropic", "responses"].includes(raw.explicitTransport as string)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
+  if (raw.explicitTransport !== undefined && !["openai", "anthropic", "responses", "google-genai", "ollama-native"].includes(raw.explicitTransport as string)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
   const reasoning = normalizeReasoningPreference(raw.reasoning);
   if (raw.reasoning !== undefined) {
     const value = raw.reasoning as Record<string, unknown> | null;
@@ -24,9 +26,14 @@ export function normalizeConnectionConfig(input: unknown): VendorConfig {
       || (value.effort !== undefined && value.effort !== reasoning.effort)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
   }
   const provider = (raw.provider as string).trim();
-  return { provider, baseUrl: (raw.baseUrl as string).trim(), model: (raw.model as string).trim(), apiKey: (raw.apiKey as string).trim(),
+  const baseUrl = (raw.baseUrl as string).trim(), apiKey = (raw.apiKey as string).trim();
+  const ollamaNative = raw.explicitTransport === "ollama-native" ? normalizeOllamaNativeOptions(raw.ollamaNative) : undefined;
+  if (raw.explicitTransport === "ollama-native") assertLocalOllamaProfile({explicitTransport:raw.explicitTransport,provider,baseUrl,apiKey,ollamaNative});
+  return { provider, baseUrl, model: (raw.model as string).trim(), apiKey,
+    ...(ollamaNative ? {ollamaNative} : {}),
     explicitTransport: raw.explicitTransport as VendorConfig["explicitTransport"] ?? getCapabilityOrOpenAI(provider).transport,
     ...(reasoning ? { reasoning } : {}),
+    ...(raw.anthropicNative && raw.explicitTransport === "anthropic" ? normalizeAnthropicNative(raw.anthropicNative) : {}),
   };
 }
 function fingerprint(config: VendorConfig): string {

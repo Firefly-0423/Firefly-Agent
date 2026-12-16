@@ -305,6 +305,31 @@ describe("settings api testActiveConnection integration (T4)", () => {
   });
 });
 
+it("discloses and explicitly requests the saved classifier test, but not for an edited model draft", async () => {
+  const primary = {id:"primary", provider:CUSTOM_ENDPOINT_PROVIDERS.cloud, model:"primary-model", baseUrl:"https://primary.invalid/v1",
+    apiKey:"********", hasApiKey:true, explicitTransport:"openai", classifierProfileId:"small"};
+  const small = {...primary, id:"small", model:"small-model", classifierProfileId:undefined};
+  const testConnection = vi.fn(async (_request: unknown) => ({ok:true, latency:1, classifierProbe:"passed"}));
+  await mountSettingsPage({settings:{testConnection, listModelProfiles: vi.fn(async () => ({
+    profiles:[primary,small], defaultModelProfileId:"primary",
+  }))}});
+  try {
+    document.querySelector<HTMLButtonElement>('[data-profile-id="primary"] [data-profile-action="edit"]')!.click();
+    await flushMicrotasks();
+    expect(byId("classifier-connection-probe-hint").hidden).toBe(false);
+    byId<HTMLButtonElement>("test-connection-btn").click();
+    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({profileId:"primary",classifierProbeProfileId:"small",apiKey:""})));
+    await flushMicrotasks();
+    const model = byId<HTMLInputElement>("model-input");
+    model.value = "unsaved";
+    model.dispatchEvent(new Event("input", {bubbles:true}));
+    expect(byId("classifier-connection-probe-hint").hidden).toBe(true);
+    byId<HTMLButtonElement>("test-connection-btn").click();
+    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledTimes(2));
+    expect(testConnection.mock.calls[1]?.[0]).not.toHaveProperty("classifierProbeProfileId");
+  } finally { cleanupSettingsPage(); }
+});
+
 it("clear and replacement are mutually exclusive and pending clear never tests a stored credential", async () => {
   const testConnection = vi.fn(), fetchModels = vi.fn();
   await mountSettingsPage({settings:{testConnection, fetchModels, listModelProfiles: vi.fn(async () => ({

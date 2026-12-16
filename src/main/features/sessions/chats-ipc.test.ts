@@ -31,6 +31,38 @@ const invoke = (channel: string, payload?: unknown, sender = event()): any => bo
 async function register(options: any = {}) { const { registerChatsIpc } = await import("./chats-ipc"); registerChatsIpc(undefined, options); return import("./chats-store"); }
 const pending = (id: string, rawContent = "Original queued instruction") => ({ id, rawContent, visibleContent: rawContent });
 describe("session IPC persistence", () => {
+    it.each(["complete", "http-error", "truncated"])("routes a bound compaction once and preserves history on failure (%s)", async outcomeKind => {
+        const models = await import("../../model/config/model-settings");
+        const make = (id: string) => ({id, model: id, provider: "fixture", baseUrl: "https://" + id + ".invalid/v1", apiKey: id + "-synthetic"});
+        vi.spyOn(models, "loadModelSettings").mockReturnValue(models.normalizeModelSettings({
+            modelProfiles: [{...make("primary"), summarizerProfileId: "small"}, make("small")], defaultModelProfileId: "primary",
+        }));
+        const {getSession} = await register();
+        const session = invoke(IPC.CHATS_CREATE, {mode: "chat"});
+        for (let i = 0; i < 10; i++) await invoke(IPC.CHATS_UPSERT, {
+            id: session.id, message: {id:"fixture-" + i, role:i%2===0?"user":"model", content:"turn "+i, at:i+1},
+        });
+        const before = getSession(session.id)!.messages;
+        const fetchFixture = vi.fn(async (input: string | Request, init?: RequestInit) => {
+            const sent = new Request(input, init);
+            expect(new URL(sent.url).hostname).toBe("small.invalid");
+            expect(sent.headers.get("authorization")).toBe("Bearer small-synthetic");
+            return outcomeKind === "http-error" ? Response.json({error:"synthetic-private"}, {status:500})
+                : Response.json({choices:[{message:{content:"compact fixture"},finish_reason:outcomeKind === "truncated" ? "length" : "stop"}]});
+        });
+        vi.stubGlobal("fetch", fetchFixture);
+        try {
+            const outcome = await invoke(IPC.CHATS_COMPACT, {sessionId:session.id});
+            expect(fetchFixture).toHaveBeenCalledTimes(1);
+            if (outcomeKind !== "complete") {
+                expect(outcome).toEqual({ok:false,error:"SECONDARY_SUMMARY_UNAVAILABLE"});
+                expect(getSession(session.id)?.messages).toEqual(before);
+            } else {
+                expect(outcome).toMatchObject({ok:true,before:10,after:7});
+                expect(getSession(session.id)?.messages.slice(1)).toEqual(before.slice(-6));
+            }
+        } finally { vi.unstubAllGlobals(); vi.restoreAllMocks(); }
+    });
     it("filters modes and omits retired code-mode IPC", async () => {
         await register();
         invoke(IPC.CHATS_CREATE, { mode: "chat" });

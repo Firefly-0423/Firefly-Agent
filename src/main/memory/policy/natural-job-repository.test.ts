@@ -230,3 +230,15 @@ it('restores a saved temporal result using its original source calendar and neve
  const pending=reopened.repo.readRows('candidates','scope-a')[0].payload as any;
  expect(pending.fact.time).toEqual({validFrom:Date.parse('2023-11-13T05:00:00Z'),validTo:Date.parse('2023-11-14T05:00:00Z'),referenceTime:1700000000000});
 });
+
+it("revises the natural profile when native options change", () => {
+  const f = fixture();
+  const definition = { provider: "synthetic", baseUrl: "https://synthetic.invalid", model: "fake", apiKey: "test", window: 128000, profileId: "native" };
+  const register = (options: object) => f.op("profile", { profileId: "native", definition: { ...definition, ...options } });
+  expect(register({})).toEqual({ id: "native", revision: 1 });
+  expect(register({ googleContextCaching: true })).toEqual({ id: "native", revision: 2 });
+  expect(register({ anthropicNative: { cacheSystemTtl: "5m" } })).toEqual({ id: "native", revision: 3 });
+  expect(register({ responsesNativeCompaction: true })).toEqual({ id: "native", revision: 4 });
+  expect(register({ ollamaNative: { numCtx: 8192 } })).toEqual({ id: "native", revision: 5 });
+  expect(() => register({ anthropicNative: { extra: true } })).toThrow(exactly("MEMORY_INPUT_INVALID"));
+});

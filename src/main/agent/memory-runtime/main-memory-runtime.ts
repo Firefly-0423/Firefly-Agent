@@ -6,17 +6,19 @@ import { canonicalJson } from "../../memory/core/repository-types";
 import { readHistoryEvidence } from "../../memory/history/main-history";
 import type { createMainSourceRegistry } from "../../memory/sources/source-registry";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
-import { readTrustedPromptContext } from "../../model/prompt/prompt-layers";
+import { captureStableSystemCacheProof, readStableSystemCacheProof, readTrustedPromptContext } from "../../model/prompt/prompt-layers";
 import { isExplicitStreamUnsupported } from "../../model/providers/stream-support";
 import type { TranscriptSink } from "../loop/transcript-sink";
 import { dispatchPreparedModelCall, prepareModelCall, type PreparedModelCall, type PreparedModelCallInput } from "../../model/providers/prepared-model-call";
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
 import type { SdkStreamRunInput } from "../../model/providers/sdk-stream/runtime";
 import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, VendorConfig } from "../../model/providers/types";
-import { contextFail, type ContextBudget, type ContextFact, type ContextTransport, type ContextUnit, type PreparedRequest, type TokenCounter } from "../../model/context/context-contracts";
+import { isOllamaContextLimitCode } from "../../../shared/run-failure";
+import { ContextError, contextFail, type ContextBudget, type ContextFact, type ContextTransport, type ContextUnit, type PreparedRequest, type TokenCounter } from "../../model/context/context-contracts";
 import { createMainContext } from "../../memory/context/main-context";
 import type { MemoryRunAuthority, MemoryRunContext, MemoryRunGrant } from "../../memory/context/main-memory-contracts";
-import { maskContextSecrets } from "../../memory/core/source-secret-screen";
+import { assertContextSecretFree, maskContextSecrets } from "../../memory/core/source-secret-screen";
+import { planManagedGoogleCache, sendManagedGoogleCache } from "../../model/providers/google-managed-cache";
 import { requestDigest, selectBudget } from "../../memory/core/token-budget";
 import {factContextMessages as memoryMessages} from "../../memory/context/fact-context-messages";
 
@@ -35,6 +37,8 @@ export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof create
   assertCurrent(): void;
   /** Main-owned coverage description, included in the same counted system frame. */
   contextNotice?: string;
+  /** Optional Main-only projection tied to the exact authorized historical transcript prefix. */
+  summaryProjection?: { id: string; token: object; messages: ChatMessage[] };
   historyCoverage?: import("../../../shared/context-usage").MemoryUseReceipt["historyCoverage"];
 };
 export interface MainMemoryRunLifecycle {
@@ -61,7 +65,7 @@ export interface MainMemoryRuntimeOptions {
   registry: ReturnType<typeof createMainSourceRegistry>;
   transport: ContextTransport;
   runAuthority: MemoryRunAuthority;
-  resolveModel(grant: MemoryRunGrant, localRunWindow?: number): MainMemoryModelBinding;
+  resolveModel(grant: MemoryRunGrant, localRunWindow?: number, ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity): MainMemoryModelBinding;
   createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext>; modelBudget: ContextBudget }): MainMemoryCapture;
   createTemporaryCapture?(input: { run: Readonly<MemoryRunContext> }): MainMemoryTemporaryCapture;
   clock?: () => number;
@@ -73,6 +77,7 @@ export interface MainMemoryRuntimeOptions {
 export interface MainMemoryRunOptions {
   /** Resolved by Main, never accepted from IPC/model calls. */
   localRunWindow?: number;
+  ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity;
   createModelExecutionObserver?: () => PreparedModelCallInput["onModelExecution"];
 }
 export interface MainMemoryRuntime {
@@ -137,7 +142,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const actor = options.actorAuthority.requireActor(run.actorToken);
     const key = canonicalJson({ scope: actor.scopeKey, actor: actor.actorKey, provider: actor.providerId, session: actor.sessionId, run: run.identity.runId });
     if (usedRuns.has(key)) contextFail("MEMORY_CONTEXT_RUN_REUSED");
-    try { supplied = options.resolveModel(grant, runOptions.localRunWindow); supplied.assertCurrent(); }
+    try { supplied = options.resolveModel(grant, runOptions.localRunWindow, runOptions.ollamaRunCapacity); supplied.assertCurrent(); }
     catch (error) { return safeFailure(error, "MEMORY_RUN_PROFILE_DENIED"); }
     if (supplied.profileId !== run.identity.modelProfileId || !Number.isSafeInteger(supplied.revision) || supplied.revision < 1) contextFail("MEMORY_RUN_PROFILE_DENIED");
     if (supplied.revision !== run.profileRevision) contextFail("MEMORY_RUN_PROFILE_CHANGED");
@@ -148,6 +153,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
       request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; trustedPromptContext: ChatMessage[]; contextNotice?: string;
+      summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
     let responsePreparation: typeof active;
@@ -179,10 +185,23 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const cached = frame.cache.get(cacheKey); if (cached) return cached.request;
       // A response commit can only reuse an already counted frame, never serialize a new one.
       if (!active) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+      const contextWithProjection = units.flatMap(unit => frame.summaryProjection?.id === unit.id
+        ? frame.summaryProjection.messages : contextMessages([unit]));
+      // The local wire's num_predict must carry the actual budget, including S-only counting
+      // and small allocations. The adapter's unbound fallback is not an admission limit.
+      const maxTokens = supplied.adapter.transport==="ollama-native"
+        ? Math.min(frame.request.maxTokens ?? budget.reservedOutputTokens,budget.reservedOutputTokens)
+        : frame.request.maxTokens;
       const request: ChatRequest = sOnly
-        ? { model: config.model, stream: false, ...(frame.request.maxTokens === undefined ? {} : { maxTokens: frame.request.maxTokens }), messages: contextMessages(units) }
-        : { ...frame.request, messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts), ...contextMessages(units), ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
-      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop });
+        ? { model: config.model, stream: false, ...(maxTokens === undefined ? {} : { maxTokens }), messages: contextWithProjection }
+        : { ...frame.request,
+          ...(maxTokens!==undefined ? { maxTokens } : supplied.adapter.transport === "google-genai"
+            ? { maxTokens: budget.reservedOutputTokens } : {}),
+          messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts),
+          ...contextWithProjection,
+          ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
+      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection,
+        ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
       frame.cache.set(cacheKey, call);
       if (!sOnly) frame.calls.set(requestDigest(call.request), call);
@@ -209,14 +228,18 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     usedRuns.add(key);
 
     let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
+    let explicitGoogleCacheAttempted = false;
     function call(input: SdkStreamRunInput): Promise<ChatResponse> {
       let desktop: ReturnType<typeof liveDesktopObservation>;
+      let stableCacheProof: ReturnType<typeof captureStableSystemCacheProof>;
       let request: ChatRequest, trustedPromptContext: ChatMessage[], inputSignal: AbortSignal | undefined, timeoutMs: number;
       let onDelta: SdkStreamRunInput["onDelta"];
       let onDiagnostic: SdkStreamRunInput["onDiagnostic"];
       try {
         assertCurrent();
         trustedPromptContext = frozen(readTrustedPromptContext(input.request.messages));
+        if (run.identity.entry === "desktop" && !temporary && config.googleContextCaching === true)
+          stableCacheProof = captureStableSystemCacheProof(input.request);
         desktop = liveDesktopObservation(input.request.messages);
         if (desktop && (run.identity.entry !== "desktop" || desktop.runId !== run.identity.runId
           || desktop.sessionId !== run.identity.sessionId)) contextFail("MEMORY_CONTEXT_OBSERVATION_INVALID");
@@ -290,6 +313,9 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           if (sources.contextNotice !== undefined && typeof sources.contextNotice !== "string") contextFail("MEMORY_CONTEXT_INPUT_INVALID");
           active.contextNotice = sources.contextNotice;
+          if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson({
+            id: sources.summaryProjection.id, messages: sources.summaryProjection.messages,
+          }, true));
           const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
           validate(); active.validateCurrent = validate;
           // History capabilities are genuine Main objects, but their selected sessions still need this run's scope.
@@ -301,8 +327,50 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               authorizeRead(dependency); for (const target of dependency.partition.sessions) authorizeRead(target);
             }
           }
-          const { assertCurrent: _captureFence, contextNotice: _contextNotice, historyCoverage, ...evidence } = sources;
-          const snapshot = await context!.assemble(run.actorToken, { ...evidence, sessionId: run.identity.sessionId, signal: callSignal });
+          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, historyCoverage, ...evidence } = sources;
+          const assemble = () => context!.assemble(run.actorToken, { ...evidence,
+            ...(sources.summaryProjection ? { summaryProjectionToken: sources.summaryProjection.token } : {}),
+            sessionId: run.identity.sessionId, signal: callSignal });
+          let snapshot = await assemble();
+          if (stableCacheProof && !explicitGoogleCacheAttempted && snapshot.request.transport === "google-genai"
+            && !snapshot.request.body.cachedContent && !active.summaryProjection && !active.desktop) {
+            const stableSystem = readStableSystemCacheProof(stableCacheProof);
+            if (stableSystem) {
+              const plan = (() => {
+                try {
+                  const plan = planManagedGoogleCache(config, snapshot.request.body, stableCacheProof!);
+                  assertContextSecretFree(JSON.parse(plan.body));
+                  return plan;
+                } catch { return undefined; }
+              })();
+              if (plan) {
+                explicitGoogleCacheAttempted = true;
+                let issued = false;
+                try {
+                  // Separate opt-in resource operation. No chat permit, user/history bytes, or
+                  // diagnostics are used by cache creation. The normal response still needs its
+                  // own measured, exact, validated claim below.
+                  await sendManagedGoogleCache(plan, config, async (intent, send) => {
+                    const claim = await options.actorAuthority.coordinate(() => {
+                      validate();
+                      if (issued || intent !== plan || intent.digest !== plan.digest || config.googleContextCaching !== true)
+                        contextFail("MEMORY_CONTEXT_CACHE_CREATE_DENIED");
+                      issued = true;
+                      return { result: send() };
+                    });
+                    return claim.result;
+                  }, callSignal);
+                } catch {
+                  validate();
+                  // Unsupported model or uncertain create response: no automatic repeat. The
+                  // original (uncached) prompt still holds every system/tool restriction.
+                }
+                validate();
+                active.cache.clear(); active.calls.clear();
+                snapshot = await assemble();
+              }
+            }
+          }
           if (!snapshot.selectedIds.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           const prepared = active.calls.get(snapshot.requestDigest); if (!prepared) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
           // Diagnostics are best effort and cannot widen or block the send.
@@ -317,6 +385,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0));
           }, callSignal);
           if (sent.status !== "sent") {
+            if (providerFailure instanceof ContextError && isOllamaContextLimitCode(providerFailure.code)) throw providerFailure;
             if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(providerFailure.message)) contextFail(providerFailure.message);
             // Timeout identifies why the result is unknown; it never authorizes replay.
             if (providerFailure instanceof AgentRuntimeError && (providerFailure.code === "E_MODEL_REQUEST_TIMEOUT" || providerFailure.code === "E_MODEL_CONNECTION_LOST")) contextFail(providerFailure.code);

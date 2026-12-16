@@ -13,7 +13,7 @@ import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { AgentLoopConfig, AgentLoopResult } from "../loop/types";
 import type { ChatMessage } from "../../model/providers/types";
-import { resolveRunContextWindow } from "../../model/config/ollama-show";
+import { resolveRunContextCapacity } from "../../model/config/ollama-show";
 import { runAgentLoop } from "../loop/agent-loop";
 import { projectTaskTraceEvent } from "./task-events";
 import { createTaskTraceBuffer } from "./task-trace-buffer";
@@ -121,9 +121,10 @@ async function runChildSessionInner(input: {
     signal.throwIfAborted();
     // Persistent partners may use a different model than their parent. Resolve
     // this child's actual budget once, before opening memory or entering its loop.
-    const contextWindowTokens = await resolveRunContextWindow({
+    const capacity = await resolveRunContextCapacity({
       ...parent.vendorConfig, contextWindowTokens: input.config.contextWindowTokens,
     });
+    const contextWindowTokens = capacity.tokens;
     signal.throwIfAborted();
     if (input.recoverRunId && !parent.backgroundMemory) store.checkpoint(session.id, { recoveryRunId: null });
     if (parent.backgroundMemory) {
@@ -137,7 +138,8 @@ async function runChildSessionInner(input: {
       });
       // A resolved Main host preparation has durably closed this exact prior run.
       if (input.recoverRunId) store.checkpoint(session.id, { recoveryRunId: null });
-      memoryRun = await prepared.openMemoryRun({ settings: { ...parent.vendorConfig, contextWindowTokens },
+      memoryRun = await prepared.openMemoryRun({ settings: { ...parent.vendorConfig, contextWindowTokens,
+        ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}) },
         messages: [{ role: "user", content: input.prompt }], runId: session.childRunId, conversationId: session.id,
         signal: prepared.signal, transcriptSink: prepared.transcriptSink, toolSystemContent: "", soulSystemBaseContent: input.systemPrompt,
         timeoutMs: input.config.modelRequestTimeoutMs ?? DEFAULT_AGENT_LOOP_CONFIG.modelRequestTimeoutMs });

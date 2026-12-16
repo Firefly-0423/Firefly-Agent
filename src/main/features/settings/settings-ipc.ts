@@ -18,7 +18,9 @@ import { switchEmbeddingModel } from "../../knowledge/rag";
 import { getLocalModelDownloadService } from "../../knowledge/rag/model-download-service";
 import type { LocalModelId } from "../../../shared/model-connection-types";
 import { getCustomEndpointMode, LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
+import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
 import { getCapabilityOrOpenAI } from "../../model/providers/capabilities";
+import { classifyWithBoundModel } from "../../model/providers/secondary-model-tasks";
 import { testVendorConnection } from "../../model/providers/test-connection";
 import { fetchVendorModels, type FetchModelsInput } from "../../model/config/fetch-vendor-models";
 import type { VendorConfig } from "../../model/providers";
@@ -420,10 +422,59 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (observed !== expected) { throw new Error("MODEL_CONNECTION_FORBIDDEN"); }
   };
 
-  ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (event: IpcMainInvokeEvent, cfg: VendorConfig & { profileId?: string }) => {
+  const classifierProbes = new Set<string>();
+  ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (event: IpcMainInvokeEvent, cfg: VendorConfig & {
+    profileId?: string; classifierProbeProfileId?: string;
+  }) => {
     assertSettingsSender(event);
     if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) throw new Error("MODEL_CONNECTION_INVALID_CONFIG");
-    return testModelConnection({ ...cfg, ...modelRequestCredential(cfg, getModelSettings) }, testVendorConnection);
+    const { classifierProbeProfileId: wanted, ...primary } = cfg;
+    const primaryTest = () => {
+      if (primary.explicitTransport === "ollama-native") {
+        // Native routing is an opt-in saved local profile, not an endpoint just pasted in a draft.
+        const matches=listSavedModelProfiles(getModelSettings()).filter(item=>item.id===primary.profileId);
+        const saved=matches.length===1 ? matches[0] : undefined;
+        if (!saved || saved.explicitTransport!=="ollama-native" || saved.provider!==primary.provider ||
+          saved.model!==primary.model || asText(primary.apiKey).trim() ||
+          resolveOllamaNativeEndpoint(saved.baseUrl).url!==resolveOllamaNativeEndpoint(primary.baseUrl).url ||
+          JSON.stringify(normalizeOllamaNativeOptions(saved.ollamaNative))!==JSON.stringify(normalizeOllamaNativeOptions(primary.ollamaNative)))
+          throw Error("OLLAMA_NATIVE_SAVE_REQUIRED");
+        return testModelConnection(saved,testVendorConnection);
+      }
+      return testModelConnection({ ...primary, ...modelRequestCredential(primary, getModelSettings) }, testVendorConnection);
+    };
+    if (wanted === undefined) return primaryTest();
+    const unavailable = "unavailable" as const;
+    const bound = () => {
+      const matches = listSavedModelProfiles(getModelSettings()).filter(item => item.id === primary.profileId);
+      const saved = matches.length === 1 ? matches[0] : undefined;
+      if (!saved || !wanted || saved.classifierProfileId !== wanted || saved.id === wanted
+        || asText(primary.apiKey).trim() || saved.provider !== primary.provider || saved.model !== primary.model
+        || saved.baseUrl !== primary.baseUrl || saved.explicitTransport !== primary.explicitTransport) return undefined;
+      return saved;
+    };
+    const target = () => listSavedModelProfiles(getModelSettings()).filter(item => item.id === wanted);
+    const saved = bound();
+    const before = target();
+    const revision = before.length === 1 ? JSON.stringify(before[0]) : undefined;
+    const stillBound = () => {
+      const current = target();
+      return Boolean(bound() && revision && current.length === 1 && JSON.stringify(current[0]) === revision);
+    };
+    const result = await primaryTest();
+    if (!result.ok || !saved || !stillBound() || classifierProbes.has(saved.id)) {
+      return {...result, classifierProbe: unavailable};
+    }
+    classifierProbes.add(saved.id);
+    try {
+      const answer = await classifyWithBoundModel(saved.id, "Organize already-public book titles alphabetically.", undefined, () => {
+        assertSettingsSender(event);
+        assertModelSettingsReadable();
+        if (!stillBound()) throw new Error("CLASSIFIER_PROBE_BINDING_CHANGED");
+        return getModelSettings();
+      });
+      return {...result, classifierProbe: answer === "unavailable" ? unavailable : "passed" as const};
+    } finally { classifierProbes.delete(saved.id); }
   });
 
   // 设置页“获取模型列表”：只返回厂商给出的 id 与展示名，不回传任何密钥。
@@ -433,7 +484,8 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
       return { ok: false, error: "MISSING_BASE_URL" };
     }
     const transport = input.explicitTransport;
-    const explicitTransport = transport === "openai" || transport === "anthropic" || transport === "responses" ? transport : undefined;
+    if (transport === "ollama-native") return {ok:false,error:"OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE"};
+    const explicitTransport = transport === "openai" || transport === "anthropic" || transport === "responses" || transport === "google-genai" ? transport : undefined;
     return fetchVendorModels({
       provider: asText(input.provider),
       ...modelRequestCredential({ ...input, provider: asText(input.provider), baseUrl: asText(input.baseUrl), explicitTransport }, getModelSettings),

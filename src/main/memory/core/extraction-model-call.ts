@@ -36,12 +36,8 @@ export function classifyExtractionHttpFailure(status:number,bodyText:string):'qu
 }
 
 /** 最终请求体里必须带着正的、不过大的输出上限，且不是流式请求。 */
-export function hasOutputLimit(body:string):boolean {
- try{
-  const parsed=JSON.parse(body) as Record<string,unknown>;
-  if(!parsed||typeof parsed!=='object'||parsed.stream===true)return false;
-  return LIMIT_KEYS.some(key=>{const v=parsed[key];return typeof v==='number'&&Number.isFinite(v)&&v>0&&v<=MAX_ACCEPTED_LIMIT});
- }catch{return false}
+export function hasOutputLimit(body:string,transport?:ChatVendorAdapter['transport']):boolean {
+ return actualOutputLimit(body,transport)!==null;
 }
 
 export interface ExtractionModelOptions {
@@ -59,11 +55,12 @@ export interface ExtractionModelOptions {
  onUsage?(model:string,usage:NonNullable<Extract<ExtractionSendResult,{ok:true}>['usage']>):void;
 }
 
-function actualOutputLimit(body:string):number|null {
+function actualOutputLimit(body:string,transport?:ChatVendorAdapter['transport']):number|null {
  try {
   const parsed=JSON.parse(body);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||(parsed.stream!==undefined&&parsed.stream!==false))return null;
-  const values=LIMIT_KEYS.filter(key=>Object.hasOwn(parsed,key)).map(key=>parsed[key]);
-  if(!values.length||values.some(value=>!Number.isSafeInteger(value)||value<=0))return null;
+  const values=transport==='google-genai' ? [parsed.generationConfig?.maxOutputTokens] :
+    LIMIT_KEYS.filter(key=>Object.hasOwn(parsed,key)).map(key=>parsed[key]);
+  if(!values.length||values.some(value=>!Number.isSafeInteger(value)||value<=0||value>MAX_ACCEPTED_LIMIT))return null;
   return Math.max(...values);
  }catch{return null}
 }
@@ -94,11 +91,12 @@ export function createExtractionModel(options:ExtractionModelOptions):Extraction
    // 不传 extraBody、不传 temperature：不同型号对取值有各自的限制。
    const request:ChatRequest={model:config.model,stream:false,maxTokens:EXTRACTION_MAX_OUTPUT_TOKENS,messages:[{role:'system',content:system},{role:'user',content:user}]} as ChatRequest;
    const http=adapter.buildRequest(request,config);
-   if(!hasOutputLimit(http.body))return {ok:false,reason:'no-output-limit'};
-   const {url,body}=http,headers={...http.headers},requestBytes=Buffer.byteLength(body),outputTokens=actualOutputLimit(body);
-   if(verified&&(outputTokens===null||outputTokens>verified.outputTokens||requestBytes>verified.requestBytes))return {ok:false,reason:'request-limits'};
-   const limits=outputTokens===null?undefined:Object.freeze({requestBytes,outputTokens});
-   return {ok:true,...(limits?{limits}:{}),async send(signal){
+   const outputTokens=actualOutputLimit(http.body,adapter.transport);
+   if(outputTokens===null)return {ok:false,reason:'no-output-limit'};
+   const {url,body}=http,headers={...http.headers},requestBytes=Buffer.byteLength(body);
+   if(verified&&(outputTokens>verified.outputTokens||requestBytes>verified.requestBytes))return {ok:false,reason:'request-limits'};
+   const limits=Object.freeze({requestBytes,outputTokens});
+   return {ok:true,limits,async send(signal){
     if(signal.aborted)return {ok:false,kind:'cancelled'};
     const timeout=AbortSignal.timeout(timeoutMs);
     try{

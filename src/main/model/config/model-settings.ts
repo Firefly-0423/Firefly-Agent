@@ -1,3 +1,4 @@
+import { isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
 import fs from "node:fs";
 import { createModelConnectionState, normalizeConnectionConfig } from "./model-connection-state";
 import type { ModelConnectionSnapshot } from "../../../shared/model-connection-types";
@@ -8,7 +9,8 @@ import type { RuntimeProfile } from "../../base/identity/runtime-profile";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "./";
 import { profileContextWindowTokens, LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint, parseContextWindowTokens } from "../../../shared/context-window";
 import { foldReasoning, normalizeReasoningLevels, normalizeReasoningPreference, type ReasoningLevelsConfig, type ReasoningPreference } from "../../../shared/reasoning";
-import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
+import { getCustomEndpointMode, isLocalModelEndpoint, LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
+import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint, supportsGoogleExplicitContextCache, type OllamaNativeOptions } from "../../../shared/api-endpoint";
 import type { StickerSize } from "../../../shared/sticker-types";
 import { getSettingsPath } from "../../base/storage/settings-store";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -24,10 +26,17 @@ import { decodeCredentials, migrateCredentials, writeCredentials, MODEL_CREDENTI
  * 禁止在 Code 模块本地复制读取 JSON 逻辑。
  */
 export type { PublicModelConfig } from "../../../shared/model-connection-types";
+import type { AnthropicNativeOptions } from "../providers/types";
 import type { PublicModelConfig } from "../../../shared/model-connection-types";
 
 // 每个厂商各存一份配置：切走再切回来时，从这里把字段原样恢复。
 export type ProviderProfile = {
+  responsesNativeCompaction?: boolean;
+  googleContextCaching?: boolean;
+  ollamaNative?: OllamaNativeOptions;
+  anthropicNative?: AnthropicNativeOptions;
+  summarizerProfileId?: string;
+  classifierProfileId?: string;
   inputModalitiesSource?: InputModalitySource; // inputModalities 的来源，仅用于界面说明：厂商接口记录或用户手动覆盖
   /** 显式声明的输入模态（图片 / 仅文本）。未声明时按内置目录，再回落到仅文本（见 resolveInputModalities）。只存一份，用户覆盖会替换厂商接口的记录。 */
   inputModalities?: InputModality[];
@@ -43,7 +52,7 @@ export type ProviderProfile = {
    * 即便当前模型不支持某个 effort，偏好也保留着，真正发请求时由 resolveEffectiveReasoning 算出实际生效的配置。
    */
   reasoning?: ReasoningPreference;
-  explicitTransport?: "openai" | "anthropic" | "responses";
+  explicitTransport?: import("../../../shared/api-endpoint").ApiTransport;
   displayName?: string;
   apiKey: string;
   model: string;
@@ -51,6 +60,11 @@ export type ProviderProfile = {
 };
 
 export type ModelSettings = {
+  responsesNativeCompaction?: boolean;
+  googleContextCaching?: boolean;
+  ollamaNative?: OllamaNativeOptions;
+  anthropicNative?: AnthropicNativeOptions;
+  profileId?: string;
   // 状态栏的展示名：用户自己起的昵称，留空时使用厂商的 shortName
   displayName?: string;
   // 图片能力相关：inputModalities 的镜像，真值同样在 perProvider[provider] 里
@@ -85,6 +99,8 @@ export type ModelSettings = {
   specialistModelProfiles?: Record<string, string>;
   agentModelProfiles?: Record<string, string>;
   defaultModelProfileId?: string;
+  summarizerProfileId?: string;
+  classifierProfileId?: string;
   /** 用户保存的可选模型；默认项决定新对话与非对话任务使用哪个模型。 */
   modelProfiles?: SavedModelProfile[];
   // 按厂商缓存：不是当前厂商的配置也留在这里，切回时从这里恢复。
@@ -102,7 +118,7 @@ export type ModelSettings = {
    * 当前厂商 explicitTransport 的镜像（顶层字段是 perProvider[currentProvider] 的视图），
    * 详见 ProviderProfile.explicitTransport。
    */
-  explicitTransport?: "openai" | "anthropic" | "responses";
+  explicitTransport?: import("../../../shared/api-endpoint").ApiTransport;
   apiKey: string;
   model: string;
   baseUrl: string;
@@ -162,7 +178,7 @@ function resolveProfileTransport(
   provider: string,
 ): ProviderProfile["explicitTransport"] {
   const declared = input?.explicitTransport;
-  if (declared === "openai" || declared === "anthropic" || declared === "responses") return declared;
+  if (declared === "openai" || declared === "anthropic" || declared === "responses" || declared === "google-genai" || declared === "ollama-native") return declared;
   return getCapabilityOrOpenAI(provider).transport;
 }
 
@@ -174,7 +190,14 @@ function normalizeProviderProfile(input: Partial<ProviderProfile> | null | undef
     model: trimmedText(input?.model),
     apiKey: trimmedText(input?.apiKey),
     displayName: trimmedText(input?.displayName) || undefined,
+    ...(trimmedText(input?.summarizerProfileId) ? { summarizerProfileId: trimmedText(input?.summarizerProfileId) } : {}),
+    ...(trimmedText(input?.classifierProfileId) ? { classifierProfileId: trimmedText(input?.classifierProfileId) } : {}),
     explicitTransport,
+    ...(input?.responsesNativeCompaction === true && getCapabilityOrOpenAI(provider).responsesEncryptedReasoning === true &&
+      isNativeResponsesCompactionEndpoint(explicitTransport, trimmedText(input?.baseUrl), trimmedText(input?.model)) ? { responsesNativeCompaction: true } : {}),
+    ...(explicitTransport === "google-genai" && input?.googleContextCaching === true ? { googleContextCaching: true } : {}),
+    ...(explicitTransport === "ollama-native" && input?.ollamaNative ? { ollamaNative: normalizeOllamaNativeOptions(input.ollamaNative) } : {}),
+    ...(explicitTransport === "anthropic" && input?.anthropicNative ? normalizeAnthropicNative(input.anthropicNative) : {}),
     reasoning: normalizeReasoningPreference((input as { reasoning?: unknown })?.reasoning),
     reasoningLevels: normalizeReasoningLevels((input as { reasoningLevels?: unknown })?.reasoningLevels),
     // 本地模型可以显式声明小于 4K 的窗口；云端保留现有限制。
@@ -185,6 +208,19 @@ function normalizeProviderProfile(input: Partial<ProviderProfile> | null | undef
     // 输入模态声明：非法时不写入（回退到内置目录），规则见 normalizeDeclaredInputModalities
     ...normalizeDeclaredInputModalities(input?.inputModalities, input?.inputModalitiesSource),
   };
+}
+
+export function normalizeAnthropicNative(value: AnthropicNativeOptions): Pick<ProviderProfile, "anthropicNative"> {
+  const cache = value.cacheSystemTtl, context = value.contextEdit;
+  const cacheSystemTtl = cache === "5m" || cache === "1h" ? cache : undefined;
+  const contextEdit = context === "clear_tool_uses" || context === "compact" ? context : undefined;
+  return cacheSystemTtl || contextEdit ? { anthropicNative: {
+    ...(cacheSystemTtl ? { cacheSystemTtl } : {}), ...(contextEdit ? { contextEdit } : {}),
+  } } : {};
+}
+
+function secondaryBindings(profile?: ProviderProfile): Pick<ModelSettings, "summarizerProfileId" | "classifierProfileId"> {
+  return { summarizerProfileId: profile?.summarizerProfileId, classifierProfileId: profile?.classifierProfileId };
 }
 
 export function normalizeModelSettings(input: Partial<ModelSettings> | null | undefined): ModelSettings {
@@ -212,6 +248,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
       model: typeof input?.model === "string" ? input.model : provider === DEFAULT_MODEL_SETTINGS.provider ? DEFAULT_MODEL_SETTINGS.model : "",
       apiKey: typeof input?.apiKey === "string" ? input.apiKey : "",
       explicitTransport: input?.explicitTransport,
+      googleContextCaching: input?.googleContextCaching, ollamaNative: input?.ollamaNative,
     }, provider, legacyContextWindow);
   }
 
@@ -237,9 +274,14 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
     mode, schemaVersion: MODEL_SETTINGS_SCHEMA_VERSION, provider, displayName: profile.displayName,
     baseUrl: profile.baseUrl, model: profile.model, apiKey: profile.apiKey, explicitTransport: profile.explicitTransport,
     reasoning: profile.reasoning, // 顶层镜像，与 explicitTransport 同源（perProvider[currentProvider].reasoning）
+    responsesNativeCompaction: profile.responsesNativeCompaction,
+    ...(profile.googleContextCaching === true ? { googleContextCaching: true } : {}),
+    ...(profile.explicitTransport === "ollama-native" && profile.ollamaNative ? { ollamaNative: profile.ollamaNative } : {}),
+    ...(profile.anthropicNative ? { anthropicNative: profile.anthropicNative } : {}),
     reasoningLevels: profile.reasoningLevels,
     inputModalities: profile.inputModalities, inputModalitiesSource: profile.inputModalitiesSource,
     perProvider, modelProfiles,
+    ...secondaryBindings(resolveDefaultModelProfile(modelProfiles, input?.defaultModelProfileId)),
     defaultModelProfileId: typeof input?.defaultModelProfileId === "string" ? input.defaultModelProfileId : modelProfiles[0]?.id,
     agentModelProfiles: normalizeAgentModelProfiles(input?.agentModelProfiles),
     specialistModelProfiles: normalizeAgentModelProfiles(input?.specialistModelProfiles),
@@ -300,6 +342,9 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
     ...settings,
     provider: profile.provider, displayName: profile.displayName, baseUrl: profile.baseUrl, model: profile.model,
     apiKey: profile.apiKey, explicitTransport: profile.explicitTransport, reasoning: profile.reasoning, reasoningLevels: profile.reasoningLevels,
+    summarizerProfileId: profile.summarizerProfileId, classifierProfileId: profile.classifierProfileId,
+    responsesNativeCompaction: profile.responsesNativeCompaction,
+    googleContextCaching: profile.googleContextCaching, ollamaNative: profile.ollamaNative, anthropicNative: profile.anthropicNative, profileId: profile.id,
     // 档案级的上下文窗口覆盖顶层值；本地端点未设置时保持未知，云端档案沿用全局值（默认 1M）。
     contextWindowTokens: profileContextWindowTokens(profile, settings),
     inputModalities: profile.inputModalities,
@@ -308,10 +353,35 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
   };
 }
 
+export function assertLocalOllamaProfile(input: Pick<SavedModelProfile, "explicitTransport"|"ollamaNative"|"apiKey"|"baseUrl"|"provider">): void {
+  if (input.explicitTransport !== "ollama-native") return;
+  if (getCustomEndpointMode(input.provider)!=="local" || input.apiKey.trim() && input.apiKey.trim()!==LOCAL_ENDPOINT_NO_AUTH)
+    throw new Error("OLLAMA_NATIVE_REQUIRES_LOCAL_NO_AUTH");
+  resolveOllamaNativeEndpoint(input.baseUrl);
+  normalizeOllamaNativeOptions(input.ollamaNative);
+}
+
 export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: string }): { settings: ModelSettings; added: boolean } {
+  assertLocalOllamaProfile(input);
   assertModelSettingsReadable();
   const existing = loadModelSettings();
-  const profile: SavedModelProfile = { ...normalizeProviderProfile(input, input.provider), id: input.id ?? randomUUID(), provider: input.provider };
+  const previousBinding = listSavedModelProfiles(existing).find(item => item.id === input.id);
+  for (const field of ["summarizerProfileId", "classifierProfileId"] as const) {
+    const id = input[field];
+    if (id !== undefined && (typeof id !== "string" || (id !== "" && id !== previousBinding?.[field] &&
+      (id === input.id || listSavedModelProfiles(existing).filter(item => item.id === id).length !== 1)))) {
+      throw new Error("INVALID_SECONDARY_MODEL_BINDING");
+    }
+  }
+  const profile: SavedModelProfile = { ...normalizeProviderProfile({ ...input,
+    responsesNativeCompaction: input.responsesNativeCompaction ?? previousBinding?.responsesNativeCompaction,
+    summarizerProfileId: input.summarizerProfileId ?? previousBinding?.summarizerProfileId,
+    classifierProfileId: input.classifierProfileId ?? previousBinding?.classifierProfileId,
+    googleContextCaching: supportsGoogleExplicitContextCache(input.model)
+      ? input.googleContextCaching ?? previousBinding?.googleContextCaching
+      : undefined,
+    ollamaNative: input.ollamaNative ?? previousBinding?.ollamaNative,
+  }, input.provider), id: input.id ?? randomUUID(), provider: input.provider };
 
   // 带 id 且档案存在则更新。表单是整体提交的，所以字段直接全量覆盖，不做去重。
   if (input.id) {
@@ -472,7 +542,7 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
   // 协议只接受用户明确选中的 OpenAI / Anthropic / Responses，其它情况沿用原有值
   const requestedTransport = settings.explicitTransport;
   const incomingExplicitTransport: ProviderProfile["explicitTransport"] =
-    requestedTransport === "openai" || requestedTransport === "anthropic" || requestedTransport === "responses"
+    requestedTransport === "openai" || requestedTransport === "anthropic" || requestedTransport === "responses" || requestedTransport === "google-genai" || requestedTransport === "ollama-native"
       ? requestedTransport
       : incomingProfile.explicitTransport;
   // reasoning 的取舍优先级：perProvider 里的 > 顶层的 > 已有的（由 foldReasoning 决定）
@@ -487,12 +557,22 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
   );
 
   const nickname = trimmedText(settings.displayName);
+  const incomingModel = typeof settings.model === "string" ? settings.model.trim() : incomingProfile.model;
+  const savesActiveModel = settings.model !== undefined || settings.provider !== undefined ||
+    settings.explicitTransport !== undefined || settings.googleContextCaching !== undefined || profileInput !== undefined;
   perProvider[currentProvider] = {
     baseUrl: typeof settings.baseUrl === "string" ? settings.baseUrl.trim() : incomingProfile.baseUrl,
-    model: typeof settings.model === "string" ? settings.model.trim() : incomingProfile.model,
+    model: incomingModel,
     apiKey: typeof settings.apiKey === "string" ? settings.apiKey.trim() : incomingProfile.apiKey,
     displayName: nickname || incomingProfile.displayName,
     explicitTransport: incomingExplicitTransport,
+    responsesNativeCompaction: incomingProfile.responsesNativeCompaction,
+    ...(incomingExplicitTransport === "google-genai" &&
+      (!savesActiveModel || supportsGoogleExplicitContextCache(incomingModel)) &&
+      (settings.googleContextCaching ?? incomingProfile.googleContextCaching) === true ? { googleContextCaching: true } : {}),
+    ...(incomingExplicitTransport === "ollama-native" && (settings.ollamaNative ?? incomingProfile.ollamaNative) ?
+      { ollamaNative: settings.ollamaNative ?? incomingProfile.ollamaNative } : {}),
+    ...(incomingProfile.anthropicNative ? { anthropicNative: incomingProfile.anthropicNative } : {}),
     reasoning: foldedReasoning,
     reasoningLevels: incomingProfile.reasoningLevels,
     ...foldInputModalities(settings, incomingProfile),
@@ -505,6 +585,7 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
   const target = getSettingsPath();
   writeCredentials(target, next, MODEL_CREDENTIAL_FIELDS, { requireEncryption: true });
   Object.assign(existing, next);
+  if (next.googleContextCaching === undefined) delete existing.googleContextCaching;
   refreshModelConnections(next);
   return next;
 }

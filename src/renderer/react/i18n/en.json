@@ -220,6 +220,8 @@
     "errorChatStoreUnavailable": "The chat session service isn't ready yet",
     "errorClaimMessageMissing": "Pending queue error: the claimed message record is missing; this session's queue is paused",
     "errorContextFailedWith": "Context processing failed: {{message}}",
+    "errorOllamaWindowTooLarge": "Nothing was sent. This run’s Ollama num_ctx exceeds the model’s limit. Lower num_ctx on the relevant model profile and try again. ({{code}})",
+    "errorOllamaWindowUnverified": "Nothing was sent. Firefly could not verify the Ollama model’s context limit. Check the local model and Ollama service. ({{code}})",
     "errorEnqueueFailed": "Failed to queue message: {{error}} (draft kept, you can retry)",
     "errorModelRequestFailed": "Model request failed",
     "errorModelRequestFailedWith": "Model request failed: {{message}}",

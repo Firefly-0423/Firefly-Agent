@@ -1,9 +1,12 @@
-import { initProfileDraftController } from "./profile-draft";
+import { initProfileDraftController, readResponsesCompactionDraft, readSecondaryProfileDraft } from "./profile-draft";
 import { initFetchModelsController } from "./fetch-models-controller";
 import { initEndpointView } from "./endpoint-view";
 import type {} from "../../global";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { parseContextWindowTokens } from "../../../shared/context-window";
+import { readOllamaNativeDraft } from "./ollama-native-draft";
+import { readGoogleCacheDraft } from "./google-cache-draft";
+import { readAnthropicNativeDraft } from "./anthropic-native-draft";
 import { type ApiTransport } from "../../../shared/api-endpoint";
 import { apiState, type SavedProfileLite } from "./state";
 import { bindReasoningLevels, readReasoningLevels, writeReasoningLevels } from "./reasoning-levels";
@@ -19,7 +22,7 @@ import { t, subscribeLocaleChanged } from "../i18n";
 export function initApiPanel() {
   const fetchModels = initFetchModelsController({ updateProfileDraftState: () => profiles.updateProfileDraftState(), getApiKeyForRequest: () => getApiKeyForRequest() });
   const { inputModalities, fillModelOptions } = fetchModels;
-  const { fillPresetOptions, findPreset, applyPreset, getCurrentModelValue, getApiKeyForRequest, validateActiveCustomEndpoint } = initEndpointView({ fillModelOptions, updateProfileDraftState: () => profiles.updateProfileDraftState() });
+  const { fillPresetOptions, findPreset, applyPreset, getCurrentModelValue, getApiKeyForRequest, validateActiveCustomEndpoint } = initEndpointView({ fillModelOptions, syncFetchAvailability: fetchModels.syncFetchAvailability, updateProfileDraftState: () => profiles.updateProfileDraftState() });
 
   const profiles = initProfileDraftController({ inputModalities, applyPreset });
   const { isCurrentProfilePanel, updateProfileDraftState, profileDraftSnapshot, hasUnsavedProfileDraft, renderProfileList, reloadProfiles, applyEditingStateUI } = profiles;
@@ -40,18 +43,46 @@ export function initApiPanel() {
   bindExclusiveToggle(toggleDisableThinking, toggleEnableThinking);
 
   let testing = false;
+  const canTestOllamaNative = (): boolean => {
+    if (transportSelect.value !== "ollama-native") return true;
+    const saved = apiState.profiles.find(profile => profile.id === apiState.editingProfileId);
+    const options = readOllamaNativeDraft();
+    return Boolean(saved?.explicitTransport === "ollama-native" && saved.baseUrl === baseUrlInput.value.trim()
+      && saved.model === getCurrentModelValue().trim() && !apiKeyInput.value.trim()
+      && saved.ollamaNative?.numCtx === options?.numCtx && saved.ollamaNative?.keepAliveSeconds === options?.keepAliveSeconds);
+  };
   const syncCredentialChoice = (): void => {
     const clearing = Boolean(apiKeyClearInput?.checked);
     apiKeyInput.disabled = clearing;
     if (apiKeyClearInput) apiKeyClearInput.disabled = !apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.hasApiKey || (!clearing && Boolean(apiKeyInput.value.trim()));
-    if (testConnectionBtn) testConnectionBtn.disabled = testing || clearing;
+    if (testConnectionBtn) testConnectionBtn.disabled = testing || clearing || !canTestOllamaNative();
   };
   apiKeyClearInput?.addEventListener("change", syncCredentialChoice);
   apiKeyInput.addEventListener("input", syncCredentialChoice);
+  apiForm.addEventListener("input", syncCredentialChoice);
+  apiForm.addEventListener("change", syncCredentialChoice);
+  apiForm.addEventListener("click", () => queueMicrotask(syncCredentialChoice));
+
+  const classifierProbeTarget = () => {
+    const saved = apiState.profiles.find(profile => profile.id === apiState.editingProfileId);
+    return saved && saved.classifierProfileId && saved.provider === apiState.activeProvider
+      && saved.baseUrl === baseUrlInput.value && saved.model === getCurrentModelValue().trim()
+      && saved.explicitTransport === transportSelect.value && !apiKeyInput.value.trim()
+      && !apiKeyClearInput?.checked && readSecondaryProfileDraft().classifierProfileId === saved.classifierProfileId
+      ? saved.classifierProfileId : undefined;
+  };
+  const updateClassifierProbeHint = () => {
+    const hint = document.getElementById("classifier-connection-probe-hint");
+    if (hint) hint.hidden = !classifierProbeTarget();
+  };
+  apiForm.addEventListener("input", updateClassifierProbeHint);
+  apiForm.addEventListener("change", updateClassifierProbeHint);
+  apiForm.addEventListener("click", () => queueMicrotask(updateClassifierProbeHint));
 
   async function testActiveConnection(): Promise<void> {
-    if (testing || apiKeyClearInput?.checked) return;
+    if (testing || apiKeyClearInput?.checked || !canTestOllamaNative()) return;
     const provider = apiState.activeProvider;
+    const protocol = transportSelect.value;
     const baseUrl = baseUrlInput.value;
     const model = getCurrentModelValue().trim();
     const invalid = validateActiveCustomEndpoint();
@@ -61,6 +92,7 @@ export function initApiPanel() {
     }
     const apiKey = getApiKeyForRequest();
     const profileId = apiState.editingProfileId;
+    const classifierProbeProfileId = classifierProbeTarget();
     // The form may move to another profile or model while the test runs; a suggestion only fits the one tested.
     const stillTesting = (): boolean => apiState.editingProfileId === profileId && apiState.activeProvider === provider
       && baseUrlInput.value === baseUrl && getCurrentModelValue().trim() === model;
@@ -72,20 +104,31 @@ export function initApiPanel() {
     syncCredentialChoice();
     const failed = (error: string): void => setSaveStatus(t("settings.api.testFailed", { error }), "is-error");
     try {
-      if (!await saveTimeoutSettings(true) || apiKeyClearInput?.checked) return;
+      if (!await saveTimeoutSettings(true) || apiKeyClearInput?.checked || !canTestOllamaNative()
+        || ((protocol === "ollama-native" || transportSelect.value === "ollama-native")
+          && (!stillTesting() || protocol !== transportSelect.value))) return;
       setSaveStatus(t("settings.api.testing"));
       const response = await window.settings!.testConnection!({
         provider, baseUrl, model, apiKey, ...(profileId ? { profileId } : {}),
+        ...(classifierProbeProfileId && classifierProbeTarget() === classifierProbeProfileId ? { classifierProbeProfileId } : {}),
         explicitTransport: transportSelect.value as ProviderProfile["explicitTransport"],
+        anthropicNative: readAnthropicNativeDraft(),
+        ...(transportSelect.value === "ollama-native" ? { ollamaNative: readOllamaNativeDraft() } : {}),
         reasoning: apiState.editingReasoning,
       });
       if (!response.ok) {
-        failed(response.error ?? t("settings.api.unknownError"));
+        const error = response.error === "MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE" ? t("settings.ollamaNative.windowTooLarge")
+          : response.error === "MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED" ? t("settings.ollamaNative.windowUnverified") : response.error;
+        failed(error ?? t("settings.api.unknownError"));
       } else {
         if (stillTesting() && applySuggestedContextWindow(contextWindowInput, response.suggestedContextWindowTokens)) {
           updateProfileDraftState();
         }
-        setSaveStatus(t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" }), "is-ok");
+        const primaryStatus = t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" });
+        const status = response.classifierProbe
+          ? primaryStatus + " " + t(response.classifierProbe === "passed" ? "settings.secondaryModels.probePassed" : "settings.secondaryModels.probeUnavailable")
+          : primaryStatus;
+        setSaveStatus(status, response.classifierProbe === "unavailable" ? "is-error" : "is-ok");
       }
     } catch (failure) {
       failed(failure instanceof Error ? failure.message : String(failure));
@@ -137,6 +180,8 @@ export function initApiPanel() {
       const isEditing = Boolean(apiState.editingProfileId);
       const profile = {
         id: apiState.editingProfileId,
+        ...readSecondaryProfileDraft(),
+        responsesNativeCompaction: readResponsesCompactionDraft(),
         provider: apiState.activeProvider,
         displayName: displayNameInput.value.trim() || findPreset(apiState.activeProvider).shortName,
         baseUrl: baseUrlInput.value.trim(),
@@ -144,6 +189,9 @@ export function initApiPanel() {
         apiKey: apiKeyClearInput?.checked ? "" : getApiKeyForRequest(),
         ...(apiKeyClearInput?.checked ? { clearApiKey: true } : {}),
         explicitTransport: transportSelect.value as ApiTransport,
+        googleContextCaching: readGoogleCacheDraft(),
+        anthropicNative: readAnthropicNativeDraft(),
+        ...(transportSelect.value === "ollama-native" ? { ollamaNative: readOllamaNativeDraft() } : {}),
         reasoning: apiState.editingReasoning,
         // 没声明（自动）= undefined：保存时清掉旧声明，回到按型号名判断。
         reasoningLevels: readReasoningLevels(),
@@ -205,7 +253,10 @@ export function initApiPanel() {
       if (isCurrentProfilePanel()) setSaveStatus(t("settings.status.saveFailed"), "is-error");
     } finally {
       profiles.setSavePending(false);
-      if (isCurrentProfilePanel()) updateProfileDraftState();
+      if (isCurrentProfilePanel()) {
+        updateProfileDraftState();
+        syncCredentialChoice();
+      }
     }
   });
 
@@ -216,10 +267,11 @@ export function initApiPanel() {
     valueOf: card => card.dataset.provider,
     textOf: card => card.querySelector(".preset-card__name")?.textContent ?? card.dataset.provider ?? "",
     isSelected: card => card.classList.contains("is-active"),
+    badgeOf: card => card.querySelector(".preset-card__badge"),
     iconOf: card => card.querySelector(".preset-card__logo")?.firstElementChild ?? card.querySelector(".preset-card__logo"),
   });
   const transportCards = document.getElementById("transport-select");
-  if (transportCards) attachCardSelect(transportCards, ".preset-card", {
+  if (transportCards) attachCardSelect(transportCards, ".preset-card:not([hidden])", {
     label: t("panel.api.field.transport.groupLabel"),
     valueOf: card => card.dataset.value,
     textOf: card => card.querySelector(".preset-card__name")?.textContent ?? card.dataset.value ?? "",

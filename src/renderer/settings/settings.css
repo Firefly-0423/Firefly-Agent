@@ -1490,6 +1490,8 @@ body {
 
 /* display: inline-flex above would otherwise win over the hidden attribute (the local presets row in cloud mode). */
 .custom-endpoint-mode[hidden] { display: none; }
+#transport-select [data-value="ollama-native"][hidden],
+#ollama-native-options[hidden] { display: none; }
 
 .custom-endpoint-mode__btn,
 .custom-endpoint-guide-btn {

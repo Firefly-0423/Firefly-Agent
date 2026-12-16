@@ -22,14 +22,19 @@ const imageFormats = new Set(["image/png", "image/jpeg", "image/webp", "image/gi
 function supportsMessageCacheBreakpoint(adapterId: string, model: string): boolean {
   return adapterId === "claude" || adapterId === "minimax" && /^minimax-m2(?:$|[.-])/i.test(model.trim());
 }
-function markMessageCacheBreakpoint(message: Record<string, unknown>): boolean {
+function markMessageCacheBreakpoint(message: Record<string, unknown>, safeNative = false): boolean {
   if (typeof message.content === "string" && message.content.length > 0) {
     message.content = [{ type: "text", text: message.content, cache_control: { type: "ephemeral" } }];
     return true;
   }
   if (!Array.isArray(message.content) || message.content.length === 0) return false;
   const cloned = (message.content as ContentBlock[]).map((entry) => ({ ...entry }));
-  cloned[cloned.length - 1].cache_control = { type: "ephemeral" };
+  let index = cloned.length - 1;
+  if (safeNative) {
+    while (index >= 0 && !["text", "image", "document", "tool_use", "tool_result"].includes(cloned[index].type)) index--;
+  }
+  if (index < 0) return false;
+  cloned[index].cache_control = { type: "ephemeral" };
   message.content = cloned;
   return true;
 }
@@ -75,20 +80,21 @@ function assistantBlocks(message: ChatMessage): ContentBlock[] {
 }
 const anthropicAssistantBlockTypes = new Set(["text", "thinking", "redacted_thinking", "tool_use", "document"]);
 /** 原文回放只对 Anthropic 自己的块成立，且必须覆盖声明里的文本与工具调用；否则交给 content/toolCalls 重建。 */
-function isReplayableAssistantContent(message: ChatMessage): boolean {
+function isReplayableAssistantContent(message: ChatMessage, allowCompaction = false): boolean {
   const raw = message.rawAssistant;
   if (!Array.isArray(raw) || raw.length === 0) return false;
   if (!raw.every((entry) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
     const block = entry as ContentBlock;
-    return typeof block.type === "string" && anthropicAssistantBlockTypes.has(block.type);
+    return typeof block.type === "string" && (anthropicAssistantBlockTypes.has(block.type)
+      || allowCompaction && block.type === "compaction" && (typeof block.content === "string" || block.content === null));
   })) return false;
   const blocks = raw as ContentBlock[];
   const declared = new Set(blocks.filter((block) => block.type === "tool_use").map((block) => String(block.id ?? "")));
   if ((message.toolCalls ?? []).some((call) => !declared.has(call.id))) return false;
   return typeof message.content !== "string" || message.content.length === 0 || blocks.some((block) => block.type === "text");
 }
-function toWireMessages(messages: ChatMessage[], options?: { cacheBreakpoints?: boolean }): {
+function toWireMessages(messages: ChatMessage[], options?: { cacheBreakpoints?: boolean; allowCompaction?: boolean; nativeCache?: boolean }): {
   system: string | undefined; messages: Array<Record<string, unknown>>;
 } {
   const combined = messages.filter((entry) => entry.role === "system").map((entry) => entry.content ?? "").join("\n\n").trim();
@@ -97,7 +103,7 @@ function toWireMessages(messages: ChatMessage[], options?: { cacheBreakpoints?: 
   for (const message of messages.filter((entry) => entry.role !== "system")) {
     if (message.role === "user") serialized.push({ role: "user", content: toAnthropicContent(message.content ?? "") });
     else if (message.role === "assistant") {
-      if (isReplayableAssistantContent(message)) serialized.push({ role: "assistant", content: message.rawAssistant });
+      if (isReplayableAssistantContent(message, options?.allowCompaction)) serialized.push({ role: "assistant", content: message.rawAssistant });
       else {
         const blocks = assistantBlocks(message);
         serialized.push({ role: "assistant", content: blocks.length > 0 ? blocks : "" });
@@ -111,8 +117,9 @@ function toWireMessages(messages: ChatMessage[], options?: { cacheBreakpoints?: 
   }
   if (options?.cacheBreakpoints) {
     let marked = 0;
-    for (let cursor = serialized.length - 1; cursor >= 0 && marked < 2; cursor--) {
-      if (markMessageCacheBreakpoint(serialized[cursor])) marked++;
+    const limit = options.nativeCache ? 4 - Number(Boolean(system)) : 2;
+    for (let cursor = serialized.length - 1; cursor >= 0 && marked < limit; cursor--) {
+      if (markMessageCacheBreakpoint(serialized[cursor], options.nativeCache)) marked++;
     }
   }
   return { system, messages: serialized };
@@ -128,7 +135,20 @@ export class AnthropicAdapter implements ChatVendorAdapter {
 
   buildRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest {
     const cacheMessages = this.capability.cacheStrategy === "cache_control" && supportsMessageCacheBreakpoint(this.id, req.model);
-    const converted = toWireMessages(req.messages, { cacheBreakpoints: cacheMessages });
+    const endpoint = resolveApiEndpoint(cfg.baseUrl, this.transport).url;
+    const url = new URL(endpoint);
+    const isNativeClaude = this.id === "claude" && url.origin === "https://api.anthropic.com"
+      && url.pathname === "/v1/messages" && !url.search && !url.hash && !url.username && !url.password;
+    const native = isNativeClaude ? cfg.anthropicNative : undefined;
+    // Threshold compaction is not supported on every Claude model.
+    const allowCompaction = isNativeClaude && /^claude-(?:(?:opus|sonnet)-(?:4-[6-9]|[5-9](?:-\d+)?)|(?:fable|mythos)-(?:preview|[5-9](?:-\d+)?))(?:-\d{8}|-latest)?$/.test(req.model);
+    if (cfg.anthropicNative?.contextEdit && (!isNativeClaude || cfg.anthropicNative.contextEdit === "compact" && !allowCompaction)) {
+      throw Object.assign(new Error("当前 Claude 端点或模型不支持所选的上下文编辑功能"), { code: "E_ANTHROPIC_CONTEXT_EDIT_UNSUPPORTED" as const });
+    }
+    const converted = toWireMessages(req.messages, { cacheBreakpoints: cacheMessages, allowCompaction, nativeCache: isNativeClaude });
+    const betas = new Set<string>();
+    if (allowCompaction && converted.messages.some((message) => Array.isArray(message.content)
+      && message.content.some((block: ContentBlock) => block.type === "compaction"))) betas.add("compact-2026-01-12");
     const payload: Record<string, unknown> = {
       model: req.model, max_tokens: getVendorRuntimeSettings().disableMaxToken ? undefined : req.maxTokens ?? 4096,
       messages: converted.messages, stream: req.stream ?? false,
@@ -136,7 +156,7 @@ export class AnthropicAdapter implements ChatVendorAdapter {
     if (req.temperature !== undefined) payload.temperature = req.temperature;
     if (req.topP !== undefined) payload.top_p = req.topP;
     if (converted.system) payload.system = this.capability.cacheStrategy === "cache_control"
-      ? [{ type: "text", text: converted.system, cache_control: { type: "ephemeral" } }] : converted.system;
+      ? [{ type: "text", text: converted.system, cache_control: { type: "ephemeral", ...(native?.cacheSystemTtl === "1h" ? { ttl: "1h" } : {}) } }] : converted.system;
     if (req.tools && req.tools.length > 0) {
       payload.tools = req.tools.map((spec) => ({ name: spec.name, description: spec.description, input_schema: spec.parameters }));
       if (req.toolChoiceIntent) {
@@ -156,6 +176,13 @@ export class AnthropicAdapter implements ChatVendorAdapter {
       }) === "auto") payload.tool_choice = { type: "auto" };
     }
     if (req.extraBody) Object.assign(payload, req.extraBody);
+    if (native?.contextEdit === "compact" && allowCompaction) {
+      betas.add("compact-2026-01-12");
+      payload.context_management = { edits: [{ type: "compact_20260112" }] };
+    } else if (native?.contextEdit === "clear_tool_uses") {
+      betas.add("context-management-2025-06-27");
+      payload.context_management = { edits: [{ type: "clear_tool_uses_20250919" }] };
+    }
     if (req.structuredOutput?.mode === "json_schema") {
       const previous = payload.output_config && typeof payload.output_config === "object" && !Array.isArray(payload.output_config)
         ? payload.output_config as Record<string, unknown> : {};
@@ -164,8 +191,9 @@ export class AnthropicAdapter implements ChatVendorAdapter {
     const rules = resolveReasoningCapability(this.capability.id, cfg.model, cfg.reasoningLevels, "anthropic-adaptive");
     const serialized = applyReasoningPreference(payload, cfg.reasoning ?? { mode: "auto" }, rules,
       { hasTools: Boolean(req.tools?.length), providerId: this.capability.id, model: cfg.model });
-    return { url: resolveApiEndpoint(cfg.baseUrl, "anthropic").url, method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaderFor(this.capability, cfg.apiKey, "anthropic"), "anthropic-version": "2023-06-01" },
+    return { url: betas.size > 0 ? endpoint + "?beta=true" : endpoint, method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaderFor(this.capability, cfg.apiKey, "anthropic"), "anthropic-version": "2023-06-01",
+        ...(betas.size > 0 ? { "anthropic-beta": [...betas].join(",") } : {}) },
       body: JSON.stringify(serialized) };
   }
   parseResponse(raw: unknown): ChatResponse {

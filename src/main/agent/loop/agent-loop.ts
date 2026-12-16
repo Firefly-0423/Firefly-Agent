@@ -2,6 +2,8 @@ import { fitLocalContextReserves } from "../../../shared/context-window";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { promptTokensOf } from "./context-usage";
 import type { ToolSpec, ChatResponse, ChatMessage } from "../../model/providers/types";
+import { getAdapterForConfig } from "../../model/providers";
+import { compactResponsesHistory, hasResponsesCompaction, isOfficialOpenAIEndpoint, supportsNativeResponsesCompaction } from "../../model/providers/responses-adapter";
 import { causeCodes } from "../../model/providers/error-chain";
 import type { RunAdjustmentMessage, RunAdjustmentPoll, RunInsertionReceipt, AgentLoopResult, AgentLoopInput, AgentLoopConfig, AgentLoopCacheState, AgentState } from "./types";
 import type { ToolOutputRef } from "./tool-output/tool-output-store";
@@ -20,6 +22,7 @@ import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-fi
 import { runToolRound, type ToolRoundOutcome } from "./tool-round";
 import { TranscriptWriteError } from "./transcript-sink";
 import { publicRunFailure, type RunFailure, type RunFailureSource } from "../../../shared/run-failure";
+import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { ContextError } from "../../model/context/context-contracts";
 import { buildStableSystemPrefix, type PromptLayers } from "../../model/prompt/prompt-layers";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -157,7 +160,11 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
     // 无需压缩时同步穿过这里，首次模型调用不增加等待点。
     const pendingCompaction = compactIfNeeded(run, layers);
     if (pendingCompaction) {
-      await pendingCompaction;
+      try { await pendingCompaction; }
+      catch (cause) {
+        if (host.signal?.aborted) return abortedResult(run);
+        return failedStage(run, cause, "context");
+      }
       if (run.checkpointFailure) return checkpointFailed(run);
     }
     emitContextUsage(run, "preRequest");
@@ -169,6 +176,8 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       if (host.signal?.aborted) return abortedResult(run);
       return failedStage(run, cause, cause instanceof ContextError ? "context" : "model");
     }
+    if (generated.safety?.blockReason) return failedStage(run,
+      new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求，未执行工具"), "model");
     // A round without usage must not keep the previous round's count as the baseline: the card falls back to the estimate.
     run.measuredUsage = generated.usage ? { inputTokens: promptTokensOf(generated.usage), outputTokens: generated.usage.output, messageCount: requested } : undefined;
     const declaration = toAssistantMessage(generated);
@@ -302,12 +311,33 @@ ${runtime}` : system, run.allToolSpecs, run.messages, limits.contextWindowTokens
 async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budget: TokenBudget): Promise<void> {
   const host = run.input;
   const limits = run.config;
+  const officialAdapter = !host.summarizeForProfile && isOfficialOpenAIEndpoint(host.vendorConfig.baseUrl)
+    ? getAdapterForConfig(host.vendorConfig) : undefined;
+  const native = officialAdapter && supportsNativeResponsesCompaction(officialAdapter, host.vendorConfig);
+  // Only native compact can replace an opaque Responses window without splitting it.
+  if (!native && hasResponsesCompaction(run.messages)) return;
   logger.info(LogTag.Runtime, `mid-loop compaction triggered (estimated=${budget.estimatedInput} budget=${budget.usableInputBudget})`);
   const before = run.messages.length;
   host.onCompactionLifecycle?.({ status: "started", messageCountBefore: before });
-  const replacement = await compressForAgentLoop({ messages: run.messages,
+  const signal = limits.modelRequestTimeoutMs > 0
+    ? AbortSignal.any([...(host.signal ? [host.signal] : []), AbortSignal.timeout(limits.modelRequestTimeoutMs)])
+    : host.signal;
+  let explicitFailure: { cause: unknown } | undefined;
+  const replacement = native ? await compactResponsesHistory(officialAdapter, host.vendorConfig, {
+    model: host.vendorConfig.model, messages: [{ role: "system", content: roundSystemPrompt }, ...run.messages],
+  }, signal) : await compressForAgentLoop({ messages: run.messages,
     retainTokens: Math.floor(limits.contextWindowTokens * limits.compactionRetainRatio),
-    summarize: (history) => summarizeHistory(host.vendorConfig, roundSystemPrompt, history, run.allToolSpecs, host.signal) });
+    summarize: async (history) => {
+      if (!host.summarizeForProfile) return summarizeHistory(host.vendorConfig, roundSystemPrompt, history, run.allToolSpecs, host.signal);
+      try {
+        if (hasResponsesCompaction(history)) throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
+        return await host.summarizeForProfile(history, signal);
+      } catch (cause) {
+        explicitFailure = { cause };
+        throw cause;
+      }
+    } });
+  if (explicitFailure) throw explicitFailure.cause;
   if (replacement === run.messages) { run.messages = replacement; return; }
   run.cache = { cacheEpoch: run.cache.cacheEpoch + 1, epochReason: "compaction" };
   run.messages = replacement; run.measuredUsage = undefined;

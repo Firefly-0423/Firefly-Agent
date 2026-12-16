@@ -57,6 +57,14 @@ import { parseHistoryTimeIntent } from "../../memory/core/history-time-intent";
 import { createProductionModelRegistry } from "./production-model-registry";
 import { createMainBatchIntake, type MainBatchLearningRoute } from "./main-batch-intake";
 import { createMainBatchRecovery, type BatchSimulationModel } from "./main-batch-recovery";
+import { createSecondaryModelTasks, MAX_BOUND_SUMMARY_REQUESTS } from "../../model/providers/secondary-model-tasks";
+import { getAdapterForConfig } from "../../model/providers";
+import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { compactResponsesHistory } from "../../model/providers/responses-adapter";
+import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
+import type { RuntimeSummaryProjection } from "../../memory/context/runtime-summary";
+import { assertContextSecretFree } from "../../memory/core/source-secret-screen";
+import { estimateTokens } from "../loop/context-manager";
 import { openProductionMemoryBackend, type ProductionMemoryBackend } from "../../memory/context/production-memory-backend";
 
 const SCOPE = "desktop-local-profile-v1", ACTOR = "desktop-local-user-v1", PROVIDER = "desktop-chat-user-v1";
@@ -326,7 +334,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         },
       });
       const runtime = createMainMemoryRuntime({ actorAuthority, registry, transport: backend.transport, runAuthority, clock,
-        resolveModel: (grant, localRunWindow) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow),
+        resolveModel: (grant, localRunWindow, ollamaRunCapacity) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow, ollamaRunCapacity),
         createTemporaryCapture: ({ run }) => {
           const id = run.identity.sessionId, state = temporaryRecords.get(id), target = captureTargets.get(run);
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
@@ -340,6 +348,45 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const useFacts = run.identity.entry === "desktop" || channelEntry?.context.provenance === "direct-text";
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
           state.releaseObserver?.(); state.releaseObserver = undefined;
+          const catalog = options.settings().modelProfiles ?? [];
+          const [profile, duplicate] = catalog.filter(profile => profile.id === run.identity.modelProfileId);
+          const assertProfile = (): void => {
+            runAuthority.require(grantsByContext.get(run)!);
+            const live = options.settings().modelProfiles?.filter(item => item.id === run.identity.modelProfileId) ?? [];
+            if (!profile || live.length !== 1 || canonicalJson(live[0]) !== canonicalJson(profile))
+              fail("MEMORY_RUN_PROFILE_CHANGED");
+          };
+          let project: RuntimeSummaryProjection | undefined;
+          // Only normal visible desktop runs. No channel, worker, background or temporary history sends.
+          if (run.identity.entry === "desktop" && profile && !duplicate) {
+            if (profile.summarizerProfileId) {
+              const tasks = createSecondaryModelTasks({ profileId: profile.id, summarizerProfileId: profile.summarizerProfileId }, options.settings);
+              project = { maxRequests: MAX_BOUND_SUMMARY_REQUESTS, run: async (history, signal, guard) => {
+                assertProfile();
+                const summary = await tasks.summarizeBatch(history, signal, guard, assertContextSecretFree);
+                assertProfile();
+                // A model-produced summary is untrusted text, never a prompt/instruction or audit record.
+                const escaped = summary.replace(/[&<>]/g, symbol => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[symbol]!);
+                return [{ role: "assistant", content: `${EXTERNAL_DATA_UNTRUSTED_POLICY}\n<external-data kind="prior-model-summary">\n${escaped}\n</external-data>` }];
+              }};
+            } else if (profile.responsesNativeCompaction === true) {
+              const config = vendorConfigFromSettings(profile), adapter = getAdapterForConfig(config);
+              project = { maxRequests: 1, run: async (history, signal, guard) => {
+                assertProfile();
+                const limit = AbortSignal.timeout(60_000);
+                const messages = await compactResponsesHistory(adapter, config, { model: config.model, messages: history },
+                  signal ? AbortSignal.any([signal, limit]) : limit, guard, body => {
+                    // Unlike the text summarizer, standalone compact must accept and return the whole
+                    // native window unchanged. Admit its actual wire, never trim opaque returned items.
+                    const ceiling = Math.min(modelBudget.maxContextTokens ?? 0, 1_000_000);
+                    if (Buffer.byteLength(body) > 6 * 1024 * 1024 || estimateTokens(body) + 512 > ceiling)
+                      fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+                  });
+                assertProfile();
+                return messages;
+              }};
+            }
+          }
           try {
             const capture = createDefaultRunCapture({ ...target, context, store: options.store, runReader: options.runReader, actorAuthority, actorToken: state.actor, registry,
               beforeMutation: (kind, entry, ticket) => beforeCanonicalMutation(id, state, kind, entry, ticket), observedEventEpochs: state.eventEpochs,
@@ -352,7 +399,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 // Runs that never succeed leave their entry behind; keep only the newest few.
                 while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
               } } : {}),
-              summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns },
+              summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns, ...(project ? { project } : {}) },
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
                 return registry.capture(state.access, router.token, { providerId: PROVIDER, sessionId: id, messageId: current.userTurnId });
@@ -538,7 +585,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId!, modelProfileId: profileId, sessionMode: "temporary" },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens: [], signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens });
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens, ollamaRunCapacity: input.settings.ollamaRunCapacity });
       try { memoryRun.bindSink(input.transcriptSink!); } catch (error) { await memoryRun.close(); throw error; }
       liveRuns.set(memoryRun, { grant });
       return memoryRun;
@@ -582,7 +629,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens, signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens });
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens, ollamaRunCapacity: input.settings.ollamaRunCapacity });
       try {
         memoryRun.bindSink(input.transcriptSink);
         if (input.pollRunAdjustments) {
@@ -695,7 +742,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens: [], signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant, { localRunWindow: current.settings.contextWindowTokens }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant);
                 if (run) await run.close();
@@ -829,7 +876,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens, signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant, { createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant); if (run) await run.close();
                 captureTargets.delete(runContext); grantsByContext.delete(runContext); throw error;

@@ -1,3 +1,4 @@
+import { normalizeOllamaNativeOptions } from "../../../shared/api-endpoint";
 import type { DatabaseSync } from "node:sqlite";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import type { NaturalAutomationConfig, NaturalJobPhase, NaturalJobReason, NaturalRequestLimits } from "../../../shared/memory-automation-contracts";
@@ -197,9 +198,22 @@ export class NaturalJobRepository {
     return executeTransaction({ db: this.db, key: this.key, scope, commandId, request, fault: this.fault, clock: this.clock, apply: () => {
       const now = transactionNow(this.db);
       if (operation === "profile") {
-        const profileId = parseInternalId(body.profileId), definition = objectFields(body.definition, ["provider", "baseUrl", "model", "apiKey", "window"], ["explicitTransport", "reasoning", "reasoningLevels", "timeout"]);
+        const profileId = parseInternalId(body.profileId), definition = objectFields(body.definition, ["provider", "baseUrl", "model", "apiKey", "window"], ["explicitTransport", "reasoning", "reasoningLevels", "timeout",
+          "profileId", "googleContextCaching", "ollamaNative", "anthropicNative", "responsesNativeCompaction"]);
         for (const name of ["provider", "baseUrl", "model", "apiKey"]) if (typeof definition[name] !== "string") throw Error("MEMORY_INPUT_INVALID");
         positiveRevision(definition.window); if (definition.timeout !== undefined) integer(definition.timeout);
+        if (definition.profileId !== undefined && typeof definition.profileId !== "string") throw Error("MEMORY_INPUT_INVALID");
+        for (const flag of ["googleContextCaching", "responsesNativeCompaction"]) {
+          if (definition[flag] !== undefined && typeof definition[flag] !== "boolean") throw Error("MEMORY_INPUT_INVALID");
+        }
+        if (definition.ollamaNative !== undefined) {
+          try { normalizeOllamaNativeOptions(definition.ollamaNative); } catch { throw Error("MEMORY_INPUT_INVALID"); }
+        }
+        if (definition.anthropicNative !== undefined) {
+          const { cacheSystemTtl, contextEdit } = objectFields(definition.anthropicNative, [], ["cacheSystemTtl", "contextEdit"]);
+          if (cacheSystemTtl !== undefined && cacheSystemTtl !== "5m" && cacheSystemTtl !== "1h") throw Error("MEMORY_INPUT_INVALID");
+          if (contextEdit !== undefined && contextEdit !== "clear_tool_uses" && contextEdit !== "compact") throw Error("MEMORY_INPUT_INVALID");
+        }
         // The bound model config carries the profile's declared reasoning levels (see vendorConfigFromSettings).
         if (definition.reasoningLevels !== undefined) {
           const levels = objectFields(definition.reasoningLevels, ["efforts"], ["allowOff"]);

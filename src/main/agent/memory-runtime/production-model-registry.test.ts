@@ -87,3 +87,19 @@ it("never uses a pending local capacity probe for a replaced profile", async () 
   expect(()=>registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
  } finally {vi.unstubAllGlobals()}
 });
+it("requires native Ollama allocation or explicit numCtx rather than a generic context window", async () => {
+  const value = settings();
+  const profile = value.modelProfiles![0];
+  Object.assign(profile, { provider: getCustomEndpointProvider("local"), baseUrl: "http://127.0.0.1:11434", explicitTransport: "ollama-native", contextWindowTokens: 8192 });
+  const registry = createProductionModelRegistry({ settings: () => value });
+  expect(() => registry.bind("luna")).toThrow("MEMORY_RUN_PROFILE_DENIED");
+  expect(() => registry.bind("luna", 2048)).toThrow("MEMORY_RUN_PROFILE_DENIED");
+  const { resolveRunContextCapacity } = await import("../../model/config/ollama-show");
+  const proof = await resolveRunContextCapacity(profile, async () => 2048);
+  expect(() => registry.bind("luna", 2048, { ...proof })).toThrow("MEMORY_RUN_PROFILE_DENIED");
+  expect(registry.bind("luna", 4096, proof).budget.maxContextTokens).toBe(2048);
+  profile.model = "other-synthetic-model";
+  expect(() => registry.bind("luna", 2048, proof)).toThrow("MEMORY_RUN_PROFILE_DENIED");
+  Object.assign(profile, { ollamaNative: { numCtx: 16384 } });
+  expect(registry.bind("luna").budget.maxContextTokens).toBe(8192);
+});

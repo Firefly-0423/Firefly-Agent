@@ -4,6 +4,24 @@ import type { ChatMessage, ChatRequest, ToolSpec } from "../providers/types";
 import { toModelVisibleMessage, isTrustedInternalTranscriptMessage } from "./internal-transcript";
 
 const issuedContexts = new WeakMap<object, string>();
+const issuedCacheableSystems = new WeakMap<object, string>();
+const issuedCacheProofs = new WeakMap<object, string>();
+export type StableSystemCacheProof = Readonly<{ purpose: "explicit-provider-cache" }>;
+
+/** Capture the exact original Main-composed stable system, before cloning or adding memory sources. */
+export function captureStableSystemCacheProof(request: ChatRequest): StableSystemCacheProof | undefined {
+  const systems = request.messages.filter(message => message.role === "system");
+  if (systems.length !== 1 || !systems[0]) return undefined;
+  const system = systems[0];
+  const text = issuedCacheableSystems.get(system);
+  if (!text || system.content !== text || system.visibility !== undefined || system.internal !== undefined) return undefined;
+  const proof = Object.freeze({ purpose: "explicit-provider-cache" as const });
+  issuedCacheProofs.set(proof, text);
+  return proof;
+}
+export function readStableSystemCacheProof(proof: StableSystemCacheProof): string | undefined {
+  return issuedCacheProofs.get(proof);
+}
 function trustPromptContext(message: ChatMessage): ChatMessage {
   issuedContexts.set(message, JSON.stringify(message));
   return message;
@@ -55,6 +73,7 @@ export function buildStableSystemPrefix(layers: Pick<PromptLayers, "stablePrefix
 export function composePromptLayers(layers: PromptLayers, persistedMessages: readonly ChatMessage[]): { messages: ChatMessage[]; metadata: PromptLayerMetadata } {
   const prefix = buildStableSystemPrefix(layers);
   const prefixMessages: ChatMessage[] = prefix ? [{ role: "system", content: prefix }] : [];
+  if (prefixMessages[0] && !layers.sessionPrefix?.trim()) issuedCacheableSystems.set(prefixMessages[0], prefix);
   const messages: ChatMessage[] = [...prefixMessages, ...persistedMessages.map((persisted) => {
     const observation = projectDesktopObservation(persisted);
     if (observation) return observation;

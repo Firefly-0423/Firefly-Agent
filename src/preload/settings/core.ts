@@ -14,7 +14,7 @@ import type {
 } from "../../shared/tts-types";
 import type { UiFont } from "../../shared/ui-font";
 
-type WireTransport = "openai" | "anthropic" | "responses";
+type WireTransport = import("../../shared/api-endpoint").ApiTransport;
 
 /** window.settings 的配置、模型档案、模型列表、通用设置、超时、字体与桌宠方法。 */
 export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
@@ -68,12 +68,15 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         },
         testConnection: (settings: {
             profileId?: string;
+            classifierProbeProfileId?: string;
             provider: string;
             baseUrl: string;
             model: string;
             apiKey: string;
             explicitTransport?: WireTransport;
             reasoning?: ReasoningPreference;
+            anthropicNative?: import("../../shared/api-endpoint").AnthropicNativeOptions;
+            ollamaNative?: import("../../shared/api-endpoint").OllamaNativeOptions;
         }) => {
             return ipcRenderer.invoke(IPC.SETTINGS_TEST_CONNECTION, settings);
         },

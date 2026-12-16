@@ -106,6 +106,7 @@ export type RunAdjustmentPoll = {
 };
 export type AgentLoopToolSpec = ToolSpec & { harnessBuiltin?: boolean };
 export type AgentLoopInput = {
+  summarizeForProfile?: (history: ChatMessage[], signal?: AbortSignal) => Promise<string>;
   lifecycleHooks?: import("./lifecycle-hooks").RunLifecycleHooks;
   allowedBuiltinToolIds?: ReadonlySet<string>;
   agentDefinitions?: readonly { description: string; nickname: string; id: string }[];

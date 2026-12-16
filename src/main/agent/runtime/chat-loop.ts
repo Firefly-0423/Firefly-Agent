@@ -5,6 +5,9 @@ import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import type { RunModelSettings, RunEvent, RunResult } from "./firefly-agent";
 import type { ChatMessage, ChatRequest, ChatVendorAdapter, ChatResponse, VendorConfig } from "../../model/providers/types";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { compactResponsesHistory, hasResponsesCompaction, supportsNativeResponsesCompaction } from "../../model/providers/responses-adapter";
+import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
+import { loadModelSettings } from "../../model/config/model-settings";
 import { streamChatWithSdk } from "../../model/providers/sdk-stream/runtime";
 import type { UnifiedStreamDelta } from "../../model/providers/sdk-stream/types";
 import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
@@ -65,7 +68,21 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   const began = Date.now();
   const account = options.recordUsage ?? ((input, output, calls, cachedInput, cacheCreation) => recordUsage(input, output, calls, cachedInput, options.settings.model, cacheCreation));
   let captionAttempted = false;
-  const measuredMessages = options.memoryRun ? options.messages : await compressConversation({
+  const vendor: VendorConfig = vendorConfigFromSettings(options.settings);
+  if (hasResponsesCompaction(options.messages) && options.adapter.transport !== "responses")
+    throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
+  const explicitSummary = options.settings.summarizerProfileId
+    ? createSecondaryModelTasks(options.settings, loadModelSettings).summarize : undefined;
+  const native = !options.memoryRun && !explicitSummary &&
+    supportsNativeResponsesCompaction(options.adapter, vendor);
+  const perRequest = getTimeoutSettings().chatRequestTimeout;
+  const timeout = [options.timeoutMs, perRequest].filter(ms => ms > 0);
+  const budget = timeout.length > 0 ? AbortSignal.timeout(Math.min(...timeout)) : undefined;
+  const compactSignal = options.signal && budget ? AbortSignal.any([options.signal, budget]) : options.signal ?? budget;
+  const measuredMessages = options.memoryRun || hasResponsesCompaction(options.messages) ? options.messages : await compressConversation({
+    ...(explicitSummary ? { summarize: (history: ChatMessage[]) => explicitSummary(history, compactSignal) } : {}),
+    ...(native ? { compactNative: (history: ChatMessage[]) => compactResponsesHistory(options.adapter, vendor,
+      { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal) } : {}),
     messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: options.soulSystemBaseContent,
     mode: options.mode, onEvent: options.onEvent, signal: options.signal,
   });
@@ -81,7 +98,6 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     options.onEvent?.({ type: "context_usage", contextUsage: { ...snapshot, ...(memoryUse ? { memoryUse } : {}) } });
   };
   publishUsage("preRequest");
-  const perRequest = getTimeoutSettings().chatRequestTimeout;
   const remainingBudget = (): number => {
     if (options.signal?.aborted) throw new Error(options.memoryRun ? "MEMORY_CONTEXT_CANCELLED" : "E_SOUL_ONLY_CANCELLED");
     if (options.timeoutMs <= 0 || !Number.isFinite(options.timeoutMs)) return perRequest;
@@ -89,7 +105,6 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     if (left <= 0) throw new Error("E_SOUL_ONLY_TIMEOUT");
     return Math.max(1, Math.min(perRequest, left));
   };
-  const vendor: VendorConfig = vendorConfigFromSettings(options.settings);
   const makeRequest = (history: ChatMessage[], stream: boolean): ChatRequest => {
     const hasExternalData = Boolean(options.runtimeContext?.includes("<external-data"));
     const stablePrefix = hasExternalData && !options.soulSystemBaseContent.includes("<external-data")
@@ -105,19 +120,21 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     const request: ChatRequest = { ...makeRequest(history, false) };
     const hinted = options.adapter.applyCacheHints?.(request, vendor) ?? request;
     if (options.memoryRun) return options.memoryRun.call({ adapter: options.adapter, request: hinted, config: vendor, timeoutMs: remainingBudget(), signal: options.signal });
-    const transport = options.adapter.buildRequest(hinted, options.settings);
+    const transport = options.adapter.buildRequest(hinted, vendor);
     const cancellation = new AbortController();
     const cancel = () => cancellation.abort();
     options.signal?.addEventListener("abort", cancel, { once: true });
     const deadline = setTimeout(cancel, remainingBudget());
     try {
-      const response = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal });
+      const response = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
       if (!response.ok) {
+        if (hasResponsesCompaction(hinted.messages) || options.adapter.transport === "google-genai" || vendor.anthropicNative)
+          throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "HTTP " + response.status);
         const detail = await response.text().catch(() => "");
         console.error(`[image-send] ChatLoop 请求被拒 HTTP ${response.status}:`, detail.slice(0, 500) || "(无响应体)");
         throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", `模型请求失败：HTTP ${response.status}${detail ? ` - ${detail.slice(0, 200)}` : ""}`);
       }
-      return options.adapter.parseResponse(await response.json());
+      return options.adapter.parseResponse(await response.json(), vendor);
     } finally { clearTimeout(deadline); options.signal?.removeEventListener("abort", cancel); }
   };
   const textId = `msg-${Date.now()}`;
@@ -170,7 +187,9 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         ? (input: Parameters<MainMemoryRun["call"]>[0]) => options.memoryRun!.call(input)
         : options.streamChat ?? streamChatWithSdk)({
         adapter: options.adapter, request: hinted, config: vendor, timeoutMs: remainingBudget(), signal: options.signal, onDelta: handleDelta,
+        ...(hasResponsesCompaction(hinted.messages) ? { persistDiagnostics: false } : {}),
       });
+      if (response.safety?.blockReason) throw new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求");
       publishText(timeFilter.finish());
       if (!visible.trim()) {
         if (response.text.trim()) return { response, needsReveal: true };
@@ -196,14 +215,15 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   options.onEvent?.({ type: "step_started", stepName: "chat" });
   try {
     let completed;
-    try { completed = await requestWithFallback(options.messages); }
+    try { completed = await requestWithFallback(native || explicitSummary ? measuredMessages : options.messages); }
     catch (failure) {
       const memoryRefusal = options.memoryRun && !(failure instanceof Error && failure.message === "MEMORY_CONTEXT_IMAGE_UNSUPPORTED");
-      if (memoryRefusal || partial || options.signal?.aborted || !options.imageCaptionFallback || captionAttempted) throw failure;
+      if (hasResponsesCompaction(measuredMessages) || memoryRefusal || partial || options.signal?.aborted || !options.imageCaptionFallback || captionAttempted) throw failure;
       captionAttempted = true;
       completed = await requestWithFallback(await options.imageCaptionFallback());
     }
     const response = completed.response;
+    if (response.safety?.blockReason) throw new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求");
     if (completed.needsReveal && response.thinking) {
       beginThought();
       options.onEvent?.({ type: "reasoning_message_content", messageId: thoughtId, delta: response.thinking });

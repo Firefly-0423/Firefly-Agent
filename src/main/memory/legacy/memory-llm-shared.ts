@@ -3,7 +3,7 @@ import { assertModelSettingsReadable, loadModelSettings, resolveModelSettingsPro
 export type MemoryModelConfigSource = "inherited-main";
 
 export type MemoryModelConfig = {
-  explicitTransport?: "openai" | "anthropic" | "responses";
+  explicitTransport?: import("../../../shared/api-endpoint").ApiTransport;
   apiKey: string;
   model: string;
   baseUrl: string;

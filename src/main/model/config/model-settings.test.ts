@@ -84,6 +84,55 @@ describe("model settings normalization", () => {
 });
 
 describe("settings persistence and model profiles", () => {
+  it("clears explicit Google caching on the saved unsupported model, not on other legacy profiles", () => {
+    const gemini = { ...profile, baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      explicitTransport: "google-genai" as const, model: "models/gemini-2.5-flash", googleContextCaching: true };
+    const legacy = { ...gemini, id: "legacy", model: "gemini-4-flash" };
+    disk({ ...gemini, schemaVersion: 2, modelProfiles: [gemini, legacy], defaultModelProfileId: gemini.id });
+    expect(m.loadModelSettings().modelProfiles?.[1].googleContextCaching).toBe(true);
+    expect(m.saveModelSettings({ stickerEnabled: true }).modelProfiles?.[1].googleContextCaching).toBe(true);
+    expect(m.saveModelProfile(gemini).settings.modelProfiles?.[0].googleContextCaching).toBe(true);
+    const changed = m.saveModelProfile({ ...gemini, model: "gemini-4-flash-preview" }).settings;
+    expect(changed.modelProfiles?.[0].googleContextCaching).toBeUndefined();
+    expect(changed.perProvider[gemini.provider].googleContextCaching).toBeUndefined();
+    expect(m.loadModelSettings().googleContextCaching).toBeUndefined();
+    expect(saved().modelProfiles?.[1].googleContextCaching).toBe(true);
+  });
+
+  it("disables explicit cache on a directly saved unsupported active model", () => {
+    const ready = { ...profile, baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      explicitTransport: "google-genai" as const, model: "gemini-3.1-pro-preview", googleContextCaching: true };
+    expect(m.saveModelSettings(ready).googleContextCaching).toBe(true);
+    expect(m.saveModelSettings({ model: "gemini-3.1-flash-image-preview" }).googleContextCaching).toBeUndefined();
+    expect(m.loadModelSettings().googleContextCaching).toBeUndefined();
+    expect(saved().perProvider[ready.provider].googleContextCaching).toBeUndefined();
+  });
+
+  it("saves native Ollama alongside an identical legacy endpoint and clears only the native options", () => {
+    const compat={ id:"retained-local", provider:"自定义端点（本地）", baseUrl:"http://127.0.0.1:11434", model:"local:latest", apiKey:"", explicitTransport:"openai" as const };
+    disk({schemaVersion:2, contextWindowVersion:2, modelProfiles:[compat], defaultModelProfileId:compat.id});
+    const native={...compat,id:"native-local",explicitTransport:"ollama-native" as const,ollamaNative:{numCtx:4096,keepAliveSeconds:0}};
+    expect(m.saveModelProfile(native).added).toBe(true);
+    expect(saved().modelProfiles?.map(({id,explicitTransport,ollamaNative})=>({id,explicitTransport,ollamaNative}))).toEqual([
+      {id:"retained-local",explicitTransport:"openai",ollamaNative:undefined},
+      {id:"native-local",explicitTransport:"ollama-native",ollamaNative:{numCtx:4096,keepAliveSeconds:0}},
+    ]);
+    expect(m.resolveModelSettingsProfile(m.loadModelSettings(),native.id).ollamaNative).toEqual(native.ollamaNative);
+    expect(m.setDefaultModelProfile(native.id).ollamaNative).toEqual(native.ollamaNative);
+    expect(m.saveModelProfile({...native,ollamaNative:{}}).settings.ollamaNative).toBeUndefined();
+    expect(saved().modelProfiles?.[0].explicitTransport).toBe("openai");
+  });
+  it.each([
+    [{baseUrl:"http://private.example.invalid:11434"}, "OLLAMA_NATIVE_INVALID_ENDPOINT"],
+    [{apiKey:"compatibility-key"}, "OLLAMA_NATIVE_REQUIRES_LOCAL_NO_AUTH"],
+    [{provider:"OpenRouter"}, "OLLAMA_NATIVE_REQUIRES_LOCAL_NO_AUTH"],
+    [{ollamaNative:{keepAliveSeconds:-1}}, "OLLAMA_NATIVE_INVALID_OPTIONS"],
+    [{ollamaNative:{numCtx:1_000_001}}, "OLLAMA_NATIVE_INVALID_OPTIONS"],
+  ])("rejects invalid native settings before writing (%j)", (patch,code) => {
+    expect(()=>m.saveModelProfile({provider:"自定义端点（本地）",baseUrl:"http://127.0.0.1:11434",model:"fixture",apiKey:"",
+      explicitTransport:"ollama-native",...patch})).toThrow(code as string);
+    expect(io.write).not.toHaveBeenCalled();
+  });
   it("loads missing settings once, uses cache, and does not write defaults", () => {
     const settings = m.loadModelSettings();
     expect(m.loadModelSettings()).toBe(settings);
@@ -156,6 +205,28 @@ describe("settings persistence and model profiles", () => {
     const second = m.saveModelProfile({ ...withoutId, model: "second" });
     expect(second.settings.modelProfiles?.at(-1)?.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(second.settings.defaultModelProfileId).toBe("p1");
+  });
+  it("retains native Responses opt-in only for an eligible profile and allows disabling it", () => {
+    const eligible = { ...profile, provider: "ChatGPT（OpenAI）", baseUrl: "https://api.openai.com/v1", model: "gpt-5.2", explicitTransport: "responses" as const };
+    expect(m.saveModelProfile(eligible).settings.modelProfiles?.[0].responsesNativeCompaction).toBeUndefined();
+    disk(saved());
+    expect(m.saveModelProfile({...eligible, responsesNativeCompaction:true}).settings.modelProfiles?.[0].responsesNativeCompaction).toBe(true);
+    disk(saved());
+    expect(m.loadModelSettings().modelProfiles?.[0].responsesNativeCompaction).toBe(true);
+    expect(m.saveModelProfile({...eligible, responsesNativeCompaction:false}).settings.modelProfiles?.[0].responsesNativeCompaction).toBeUndefined();
+    expect(m.saveModelProfile({...eligible, baseUrl:"https://third-party.invalid/v1", responsesNativeCompaction:true}).settings.modelProfiles?.[0].responsesNativeCompaction).toBeUndefined();
+  });
+  it("persists role links per primary; older clients keep links and clear is explicit", () => {
+    m.saveModelProfile(profile);
+    m.saveModelProfile({ ...profile, id: "p2", model: "small" });
+    expect(m.saveModelProfile({ ...profile, summarizerProfileId: "p2", classifierProfileId: "p2" }).settings.modelProfiles?.[0])
+      .toMatchObject({ summarizerProfileId: "p2", classifierProfileId: "p2" });
+    expect(m.saveModelProfile({ ...profile, model: "renamed" }).settings.modelProfiles?.[0])
+      .toMatchObject({ summarizerProfileId: "p2", classifierProfileId: "p2" });
+    expect(() => m.saveModelProfile({ ...profile, summarizerProfileId: "missing" })).toThrow("INVALID_SECONDARY_MODEL_BINDING");
+    const cleared = m.saveModelProfile({ ...profile, summarizerProfileId: "" }).settings.modelProfiles?.[0];
+    expect(cleared?.summarizerProfileId).toBeUndefined();
+    expect(cleared?.classifierProfileId).toBe("p2");
   });
   it("updates existing IDs and accepts a previously deleted ID as a new profile", () => {
     m.saveModelProfile(profile);

@@ -15,6 +15,7 @@ vi.mock("../../model/providers", () => ({ getAdapterForConfig: provider.select, 
 vi.mock("./tool-dispatcher", () => ({ dispatchToolCall: vi.fn(), persistToolDispatchResult: async (_call: unknown, result: unknown) => result }));
 vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: vi.fn(), recordToolCall: vi.fn(), recordUsage: provider.usage, recordRequest: provider.requests }));
 import { ADJUSTMENT_RETRY_DELAYS_MS, runAgentLoop } from "./agent-loop";
+import { ResponsesAdapter } from "../../model/providers/responses-adapter";
 import { dispatchToolCall } from "./tool-dispatcher";
 import { DEFAULT_AGENT_LOOP_CONFIG } from "./types";
 import { frameRunInsertion, RUN_INSERTION_FRAME_HEAD } from "./run-insertion-framing";
@@ -383,6 +384,42 @@ describe("Compaction and request diagnostics", () => {
     { role: "user", content: "继续审查".repeat(40) },
   ];
   const smallWindow = { contextWindowTokens: 200, reservedOutputTokens: 20, safetyMarginTokens: 0, compactionThreshold: 0.3, compactionRetainRatio: 0.16 };
+  it("sends the exact Responses compacted window into the next model round", async () => {
+    const vendorConfig = { provider: "ChatGPT(OpenAI)", responsesNativeCompaction: true, model: "gpt-5.4", baseUrl: "https://api.openai.com/v1", apiKey: "not-a-real-key" };
+    const adapter = new ResponsesAdapter("chatgpt", { id: "chatgpt", displayName: vendorConfig.provider, transport: "responses",
+      authStyle: "bearer", baseUrl: vendorConfig.baseUrl, defaultModel: vendorConfig.model, supportsTools: true,
+      supportsThinking: true, thinkingField: null, cacheStrategy: "auto", testStrategy: "text", responsesEncryptedReasoning: true });
+    provider.select.mockReturnValue(adapter as unknown as typeof provider.adapter);
+    const output = [{ type: "compaction", id: "cmp_1", encrypted_content: "opaque" }];
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({output}));
+    vi.stubGlobal("fetch", fetch);
+    sequence(response("Compacted"));
+    const result = await run({ vendorConfig, messages: history(), config: smallWindow }).result;
+    expect(result.finalAnswer).toBe("Compacted");
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
+    expect(JSON.parse(adapter.buildRequest(sentRequest(0), vendorConfig).body).input).toEqual(output);
+    expect(provider.stream.mock.calls[0][0]).toMatchObject({persistDiagnostics:false});
+    const checkpoints: AgentLoopCheckpoint[] = [];
+    fetch.mockResolvedValueOnce(new Response("private vendor details", { status: 503 }));
+    const failed = await run({ vendorConfig, messages: history(), config: smallWindow,
+      onCheckpoint: snapshot => checkpoints.push(snapshot) }).result;
+    expect(failed.terminateReason).toBe("error");
+    expect(provider.stream).toHaveBeenCalledTimes(1);
+    expect(checkpoints.at(-1)?.messages).toEqual(history());
+
+    const window = sentRequest(0).messages.filter(message => message.role === "assistant");
+    const next = [{ type: "compaction", id: "cmp_2", encrypted_content: "updated" }];
+    fetch.mockResolvedValueOnce(Response.json({ output: next }));
+    sequence(response("Recompacted"));
+    const grown = await run({ vendorConfig, messages: [...window, ...history()], config: smallWindow }).result;
+    expect(grown.finalAnswer).toBe("Recompacted");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const input = JSON.parse(String(fetch.mock.calls[2][1].body)).input;
+    expect(input[0]).toEqual(output[0]);
+    expect(input).toHaveLength(history().length + 1);
+    expect(JSON.parse(adapter.buildRequest(sentRequest(1), vendorConfig).body).input).toEqual(next);
+  });
+
   it("persists a structured checkpoint and incremented cache epoch before asking the model again", async () => {
     const fetch = vi.fn(async () => ({ ok: true, json: async () => response("## 原始任务与意图\n- 核对契约\n\n## 下一步\n- 继续") }));
     vi.stubGlobal("fetch", fetch); sequence(response("Compacted audit complete"));

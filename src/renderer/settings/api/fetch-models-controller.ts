@@ -26,7 +26,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
   const fetchedContextWindows = new Map<string, number | undefined>();
   /** The endpoint the fetched context windows came from: a window only fits models served there. */
   let fetchedEndpoint = "";
-  const currentEndpoint = (): string => `${apiState.activeProvider} ${baseUrlInput.value.trim()}`;
+  const currentEndpoint = (): string => JSON.stringify([apiState.activeProvider, baseUrlInput.value.trim(), transportSelect.value]);
   const fetchedContextWindow = (id: string): number | undefined =>
     currentEndpoint() === fetchedEndpoint ? fetchedContextWindows.get(id) : undefined;
   let fetchModelsGeneration = 0;
@@ -55,6 +55,13 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
     inputModalities.modelChanged();
   }
 
+  let fetching = false;
+  const clearCredential = document.querySelector<HTMLInputElement>("#api-key-clear");
+  function syncFetchAvailability(): void {
+    const native = transportSelect.value === "ollama-native";
+    if (fetchModelsBtn) fetchModelsBtn.disabled = fetching || Boolean(clearCredential?.checked) || native;
+    if (native) closeFetchedModelPicker();
+  }
   function bind(): void {
     // ── 从厂商获取模型列表：型号由接入的厂商决定，预设只是拉不到时的兜底建议 ──
     const modelPicker = fetchModelsPicker && fetchModelsSearch && fetchModelsList && fetchModelsEmpty
@@ -87,14 +94,9 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       if (error === "BAD_RESPONSE") return t("settings.panel.api.field.model.fetch.empty");
       return t("settings.panel.api.field.model.fetch.network");
     }
-    let fetching = false;
-    const clearCredential = document.querySelector<HTMLInputElement>("#api-key-clear");
-    const updateFetchDisabled = () => {
-      if (fetchModelsBtn) fetchModelsBtn.disabled = fetching || Boolean(clearCredential?.checked);
-    };
-    clearCredential?.addEventListener("change", updateFetchDisabled);
+    clearCredential?.addEventListener("change", syncFetchAvailability);
     fetchModelsBtn?.addEventListener("click", async () => {
-      if (!fetchModelsBtn || !fetchModelsStatus || fetching || clearCredential?.checked) return;
+      if (!fetchModelsBtn || !fetchModelsStatus || fetching || clearCredential?.checked || transportSelect.value === "ollama-native") return;
       const show = (text: string, tone: "" | "is-error" | "is-ok" = "") => {
         fetchModelsStatus.textContent = text;
         fetchModelsStatus.classList.remove("is-error", "is-ok");
@@ -103,7 +105,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       show(t("settings.panel.api.field.model.fetch.loading"));
       modelPicker?.close();
       fetching = true;
-      updateFetchDisabled();
+      syncFetchAvailability();
       const generation = fetchModelsGeneration;
       const requestedEndpoint = currentEndpoint();
       try {
@@ -140,10 +142,10 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
         if (generation === fetchModelsGeneration) show(fetchModelsErrorText("NETWORK"), "is-error");
       } finally {
         fetching = false;
-        updateFetchDisabled();
+        syncFetchAvailability();
       }
     });
 
   }
-  return { inputModalities, fillModelOptions, bind };
+  return { inputModalities, fillModelOptions, syncFetchAvailability, bind };
 }

@@ -1,4 +1,6 @@
 {
+  "settings.api.googleCache.label": "Allow explicit Gemini caching",
+  "settings.api.googleCache.hint": "Off by default. Only static instructions and tool definitions are cached for about 5 minutes. Google may charge for writes and storage. Chats are not cached.",
   "settings": {
     "credentials": {
       "channelRetry": "Retry",
@@ -200,6 +202,7 @@
       "group": "Specialist sub-agents"
     },
     "providerUi": {
+      "tagNative": "Native",
       "draftState": {
         "saved": "Saved profile",
         "dirty": "Unsaved changes",
@@ -250,6 +253,29 @@
         "sourceUser": "set manually",
         "sourceUnknown": "not recognized (set Image manually if it accepts images)"
       }
+    },
+    "responsesNativeCompaction": {"title":"OpenAI native context compaction","hint":"Off by default. When enabled, compaction uses a separate request to this OpenAI profile."},
+    "ollamaNative": {
+      "enterModel": "Enter the name of an installed local model, then save the profile before testing",
+      "choice": "Ollama native",
+      "windowTooLarge": "num_ctx exceeds the model’s limit. Lower it, save, and try again.",
+      "windowUnverified": "Could not verify the model’s context limit. Check the local model and Ollama service.",
+      "context": "Ollama context (num_ctx)",
+      "keepAlive": "Ollama keep-alive (seconds)",
+      "hint": "If you leave the context size empty, Firefly uses the capacity reported by the loaded model. Set keep-alive to 0 to unload after the request. Tool support depends on the model. Cancelling the request does not unload the model.",
+      "invalidEndpoint": "Ollama native accepts only loopback endpoints at the server root or /api/chat",
+      "invalidOptions": "Enter an integer context size of 512–1000000 or leave it empty. Keep-alive must be 0–1800 integer seconds or empty"
+    },
+    "secondaryModels": {
+      "probeHint": "Test connection will also send one fixed sample to the saved classifier and may incur usage",
+      "probePassed": "Classifier probe passed",
+      "probeUnavailable": "Classifier probe did not pass",
+      "summary": "Summary model",
+      "classifier": "Advisory classifier",
+      "primary": "Unbound (use primary model)",
+      "none": "Unbound (no advisory classification)",
+      "unavailable": "Bound profile unavailable",
+      "hint": "A bound task only uses that profile; failures do not switch models"
     },
     "profile": {
       "badge": {

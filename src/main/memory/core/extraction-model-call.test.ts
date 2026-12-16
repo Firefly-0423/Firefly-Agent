@@ -127,3 +127,12 @@ describe('request accounting and redirects',()=>{
 describe('classifyExtractionHttpFailure',()=>{
  it('does not treat an ordinary 400 as quota',()=>expect(classifyExtractionHttpFailure(400,'invalid request')).toBe('http'));
 });
+
+it('accounts for the native Gemini output limit',()=>{
+ const call=make({...openai,explicitTransport:'google-genai',model:'gemini-test',baseUrl:'https://generativelanguage.googleapis.com/v1beta'}).prepare('s','u');
+ expect(call).toMatchObject({ok:true,limits:{outputTokens:800}});
+});
+
+it.each([0,1.5,4097,'800',null])('rejects invalid Gemini limit %j despite a top-level limit',maxOutputTokens=>{
+ expect(hasOutputLimit(JSON.stringify({max_tokens:800,generationConfig:{maxOutputTokens}}),'google-genai')).toBe(false);
+});
