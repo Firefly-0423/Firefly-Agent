@@ -125,6 +125,7 @@ function snapshotJob(record: ShellJob): ShellJobSnapshot {
 export function startShellJob(opts: {
   spec: ShellSpawnSpec; command: string; shell: string; totalMs?: number; logDir?: string;
   logMaxBytes?: number; executionScope?: Readonly<ExecutionScope>; signal?: AbortSignal;
+  onBeforeSettle?: () => Promise<void> | void;
 }): { jobId: string; logFile: string; completion: Promise<void>; rejected?: true } {
   const directory = opts.logDir ?? defaultJobsDir();
   fs.mkdirSync(directory, { recursive: true });
@@ -137,9 +138,22 @@ export function startShellJob(opts: {
   output.on("error", failure => logger.warn(LogTag.BuiltinTools, `[shell_job] 日志写入失败 ${id}: ${failure.message}`));
   let release!: () => void;
   const completed = new Promise<void>(resolve => { release = resolve; });
-  let closedProcess = false, closedLog = false;
+  let closedProcess = false, closedLog = false, settling = false;
   const checkCompletion = () => {
-    if (closedProcess && closedLog) { record.processSettled = true; release(); }
+    if (!closedProcess || !closedLog || settling) return;
+    settling = true;
+    if (!opts.onBeforeSettle) {
+      record.processSettled = true;
+      release();
+      return;
+    }
+    void Promise.resolve()
+      .then(() => opts.onBeforeSettle!())
+      .catch(() => undefined)
+      .finally(() => {
+        record.processSettled = true;
+        release();
+      });
   };
   output.once("close", () => { closedLog = true; checkCompletion(); });
   const created = Date.now();

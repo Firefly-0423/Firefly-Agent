@@ -280,6 +280,31 @@ describe("Windows shell-job handoff", () => {
     const env = Buffer.from(fields[4], "base64").toString("utf16le");
     expect(env.split("\0").filter(Boolean).sort()).toEqual(["JAVA_HOME=C:\\fixture\\jdk", "PATH=C:\\fixture\\bin", "SystemRoot=C:\\Windows"].sort());
   });
+  it("waits for asynchronous onBeforeSettle before marking processSettled and resolving completion", async () => {
+    let settledHook = false;
+    const gate = Promise.withResolvers<void>();
+    try {
+      const job = start({
+        onBeforeSettle: async () => {
+          await gate.promise;
+          settledHook = true;
+        },
+      });
+      job.child.emit("close", 0);
+      await vi.waitFor(async () => {
+        expect((await manager.waitForShellJob(job.jobId, 0)).status).toBe("exited");
+      });
+      expect(settledHook).toBe(false);
+      expect(await manager.waitForShellJob(job.jobId, 0)).toMatchObject({ processSettled: false });
+
+      gate.resolve();
+      await job.completion;
+      expect(settledHook).toBe(true);
+      expect(await manager.waitForShellJob(job.jobId, 0)).toMatchObject({ processSettled: true });
+    } finally {
+      gate.resolve();
+    }
+  });
 });
 
 describe("killTree", () => {

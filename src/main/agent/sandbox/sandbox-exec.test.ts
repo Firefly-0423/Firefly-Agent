@@ -7,6 +7,7 @@ import type { AgentFileAccessLevel } from "../../platform/permission/permission-
 const host = vi.hoisted(() => ({
   home: "", data: "", level: "read-only" as AgentFileAccessLevel, executable: "",
   locate: vi.fn(), status: vi.fn(), install: vi.fn(), initialize: vi.fn(), reset: vi.fn(), wrap: vi.fn(),
+  deps: vi.fn(), depsAsync: vi.fn(),
 }));
 vi.mock("node:os", async original => ({ ...await original<typeof import("node:os")>(), homedir: () => host.home }));
 vi.mock("../../base/storage/storage-context", () => ({ getStorageContext: () => ({ dataRoot: host.data, configRoot: host.data, sessionRoot: host.data }) }));
@@ -15,7 +16,10 @@ vi.mock("../../platform/permission/permission", () => ({ getCurrentLevel: () => 
 vi.mock("@anthropic-ai/sandbox-runtime", () => ({
   get VENDORED_SRT_WIN_EXE() { return host.executable; },
   resolveSrtWin: host.locate, checkWindowsSandboxStatusAsync: host.status, installWindowsSandboxAsync: host.install,
-  SandboxManager: { initialize: host.initialize, reset: host.reset, wrapWithSandboxArgv: host.wrap },
+  SandboxManager: {
+    initialize: host.initialize, reset: host.reset, wrapWithSandboxArgv: host.wrap,
+    checkDependencies: host.deps, checkDependenciesAsync: host.depsAsync,
+  },
 }));
 
 let sandbox: typeof import("./sandbox-exec");
@@ -35,9 +39,11 @@ beforeEach(async () => {
   host.locate.mockImplementation(({ path: executable }: { path: string }) => ({ exe: executable, prependArgs: ["--srt-win"] }));
   host.status.mockResolvedValue(healthy); host.install.mockResolvedValue(healthy);
   host.initialize.mockResolvedValue(undefined); host.reset.mockResolvedValue(undefined); host.wrap.mockResolvedValue(wrapped);
+  host.deps.mockReturnValue({ errors: [], warnings: [] }); host.depsAsync.mockResolvedValue({ errors: [], warnings: [] });
   sandbox = await import("./sandbox-exec");
 });
 afterEach(() => {
+  sandbox.__setPersistentGrantOpsForTest(undefined);
   if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
   if (savedSetting === undefined) delete process.env.FIREFLY_SRT; else process.env.FIREFLY_SRT = savedSetting;
   roots.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
@@ -201,8 +207,8 @@ describe("Process-wide SRT ownership", () => {
 });
 
 describe("Sandbox startup and explicit disable", () => {
-  it.each(["linux", "0", "false"])("skips sandbox loading for disabled setting or platform %s", async (setting) => {
-    if (setting === "linux") Object.defineProperty(process, "platform", { configurable: true, value: "linux" }); else process.env.FIREFLY_SRT = setting;
+  it.each(["darwin", "0", "false"])("skips sandbox loading for disabled setting or platform %s", async (setting) => {
+    if (setting === "darwin") Object.defineProperty(process, "platform", { configurable: true, value: "darwin" }); else process.env.FIREFLY_SRT = setting;
     await sandbox.initSandbox();
     expect(sandbox.isSandboxReady()).toEqual(false); expect(host.locate).not.toHaveBeenCalled();
     await expect(sandbox.wrapWithSandbox("echo calendar", workspace())).resolves.toMatchObject({ ok: false, reason: "disabled" });
@@ -221,5 +227,158 @@ describe("Sandbox startup and explicit disable", () => {
     expect(host.install).not.toHaveBeenCalled(); expect(sandbox.isSandboxReady()).toEqual(true);
     expect(host.status).toHaveBeenCalledTimes(1);
     expect(host.locate).toHaveBeenCalledWith({ path: ["D:", "calendar-app", "app.asar.unpacked", "vendor", "srt-win.exe"].join(path.sep) });
+  });
+});
+
+describe("Persistent write grant auto-revocation (0.0.83)", () => {
+  it("normalizes Windows extended paths and forwards/backslashes", () => {
+    expect(sandbox.normalizeWinGrantPath("\\\\?\\D:\\Work\\Project\\")).toBe("d:\\work\\project");
+    expect(sandbox.normalizeWinGrantPath("d:/work/project")).toBe("d:\\work\\project");
+    expect(sandbox.normalizeWinGrantPath("\\\\?\\UNC\\server\\share\\dir\\")).toBe("\\\\server\\share\\dir");
+  });
+
+  it("forgets only newly added write roots on normal exit and leaves existing roots untouched", async () => {
+    const existing = workspace();
+    const target = workspace();
+    const activeRoots = new Set([existing]);
+    const forget = vi.fn(async (_srtWin, root: string) => {
+      activeRoots.delete(root);
+      return { ok: true, status: "removed" };
+    });
+    const query = vi.fn(async () => ({
+      supported: true as const,
+      state: activeRoots.size > 0 ? ("present" as const) : ("none" as const),
+      roots: [...activeRoots],
+      pending: [],
+    }));
+    sandbox.__setPersistentGrantOpsForTest({ query, forget });
+    host.initialize.mockImplementationOnce(async (cfg: { filesystem: { allowWrite: string[] } }) => {
+      cfg.filesystem.allowWrite.forEach((r) => activeRoots.add(r));
+    });
+
+    await sandbox.initSandbox();
+    const outcome = await sandbox.wrapWithSandbox("echo ok", target, undefined, "per-action", target);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw Error("expected ok");
+    expect(activeRoots.has(target)).toBe(true);
+    await outcome.release();
+
+    expect(forget).toHaveBeenCalledTimes(1);
+    expect(forget).toHaveBeenCalledWith(expect.anything(), target);
+    expect(activeRoots.has(target)).toBe(false);
+    expect(activeRoots.has(existing)).toBe(true);
+    expect(sandbox.isSandboxReady()).toBe(true);
+  });
+
+  it("automatically forgets newly granted root when initialize fails mid-flight (e.g. wfp_verify_unparseable)", async () => {
+    const existing = workspace();
+    const target = workspace();
+    const activeRoots = new Set([existing]);
+    const forget = vi.fn(async (_srtWin, root: string) => {
+      activeRoots.delete(root);
+      return { ok: true, status: "removed" };
+    });
+    const query = vi.fn(async () => ({
+      supported: true as const,
+      state: "present" as const,
+      roots: [...activeRoots],
+      pending: [],
+    }));
+    sandbox.__setPersistentGrantOpsForTest({ query, forget });
+    host.initialize.mockImplementationOnce(async (cfg: { filesystem: { allowWrite: string[] } }) => {
+      cfg.filesystem.allowWrite.forEach((r) => activeRoots.add(r));
+      throw Object.assign(new Error("WFP verify exited 1"), { code: "wfp_verify_unparseable" });
+    });
+
+    await sandbox.initSandbox();
+    const outcome = await sandbox.wrapWithSandbox("echo fail", target, undefined, "per-action", target);
+    expect(outcome).toEqual({ ok: false, reason: "not_ready", detail: "wfp_verify_unparseable" });
+    expect(forget).toHaveBeenCalledTimes(1);
+    expect(forget).toHaveBeenCalledWith(expect.anything(), target);
+    expect(activeRoots.has(target)).toBe(false);
+    expect(activeRoots.has(existing)).toBe(true);
+    expect(sandbox.isSandboxReady()).toBe(true);
+  });
+
+  it("does not forget pre-existing write roots", async () => {
+    const target = workspace();
+    const forget = vi.fn(async () => ({ ok: true, status: "removed" }));
+    const query = vi.fn(async () => ({
+      supported: true as const,
+      state: "present" as const,
+      roots: [/^[A-Za-z]:/.test(target) ? `\\\\?\\${target}` : target],
+      pending: [],
+    }));
+    sandbox.__setPersistentGrantOpsForTest({ query, forget });
+
+    await sandbox.initSandbox();
+    const outcome = await sandbox.wrapWithSandbox("echo ok", target, undefined, "per-action", target);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw Error("expected ok");
+    await outcome.release();
+
+    expect(forget).not.toHaveBeenCalled();
+    expect(sandbox.isSandboxReady()).toBe(true);
+  });
+
+  it("quarantines sandbox when forget fails or root remains in pending/roots", async () => {
+    const target = workspace();
+    const forget = vi.fn(async () => ({ ok: true, status: "removed" }));
+    let calls = 0;
+    const query = vi.fn(async () => {
+      calls++;
+      return calls === 1
+        ? { supported: true as const, state: "none" as const, roots: [], pending: [] }
+        : { supported: true as const, state: "present" as const, roots: [], pending: [target] };
+    });
+    sandbox.__setPersistentGrantOpsForTest({ query, forget });
+
+    await sandbox.initSandbox();
+    const outcome = await sandbox.wrapWithSandbox("echo leak", target, undefined, "per-action", target);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw Error("expected ok");
+    await outcome.release();
+
+    expect(sandbox.isSandboxReady()).toBe(false);
+    expect(await sandbox.wrapWithSandbox("echo blocked", target, undefined, "per-action", target)).toEqual({
+      ok: false,
+      reason: "not_ready",
+    });
+  });
+});
+
+describe("Linux bwrap sandbox support", () => {
+  it("wraps commands via bwrap on linux and releases cleanly", async () => {
+    Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+    const root = workspace();
+    host.wrap.mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "bwrap --ro-bind / / echo ok"], env: { PATH: "/usr/bin" } });
+
+    await sandbox.initSandbox();
+    expect(sandbox.isSandboxReady()).toBe(true);
+    const out = await sandbox.wrapWithSandbox("echo ok", root, "/bin/bash", "per-action", root);
+    expect(out.ok).toBe(true);
+    if (!out.ok) throw Error("expected linux wrap ok");
+    expect(out.argv[2]).toContain("bwrap");
+    await out.release();
+    expect(host.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed on linux when dependencies are missing or wrapped argv lacks bwrap", async () => {
+    Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+    const root = workspace();
+    await sandbox.initSandbox();
+
+    host.depsAsync.mockResolvedValueOnce({ errors: ["ripgrep (rg) not found"], warnings: [] });
+    expect(await sandbox.wrapWithSandbox("echo ok", root, "/bin/bash", "per-action", root)).toEqual({
+      ok: false,
+      reason: "not_ready",
+      detail: "linux_deps_unavailable",
+    });
+
+    host.wrap.mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "echo unisolated"], env: { PATH: "/usr/bin" } });
+    expect(await sandbox.wrapWithSandbox("echo ok", root, "/bin/bash", "per-action", root)).toEqual({
+      ok: false,
+      reason: "wrap_failed",
+    });
   });
 });

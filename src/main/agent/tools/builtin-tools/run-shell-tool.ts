@@ -118,6 +118,7 @@ function executePlan(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutabl
       const startupError = sandboxed && process.platform === "win32" ? join(tmpdir(), "firefly-srt-" + randomUUID() + ".error") : undefined;
       const processHandle = startupError ? spawnWindowsShellJob(launch, startupError) : spawn(launch.command, launch.args, {
         cwd: launch.cwd || undefined, shell: false, windowsHide: true, env: launch.env,
+        ...(process.platform !== "win32" ? { detached: true } : {}),
         ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -277,10 +278,14 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
     throw new ToolExecutionError("E_WORKSPACE_TOOL_NOT_ALLOWED", "严格工作区授权不包含 Shell 命令。", "permission_denied", false, "not_applied", false);
   }
   if (deadline.explicitDeadline) logger.info(LogTag.BuiltinTools, `[run_shell] explicit deadline: raw=${String(args.timeout_ms)} → total=${deadline.totalMs}ms, idle detection disabled`);
-  const shell = args.shell === undefined || args.shell === "cmd" ? "cmd" : args.shell === "bash" ? "bash" : null;
+  const shell = args.shell === undefined ? (process.platform === "win32" ? "cmd" : "bash")
+    : args.shell === "cmd" ? "cmd" : args.shell === "bash" ? "bash" : null;
   if (!command) return "[错误] command 不能为空";
-  if (!shell) return JSON.stringify({ ...shellFailure("SHELL_UNSUPPORTED", "invalid_arguments"), command, cwd, shell: String(args.shell),
-    exitCode: -1, timedOut: false, captureTruncated: false, effect: "unknown", sandboxed: false, stderr: "[SHELL_UNSUPPORTED] shell 仅支持 cmd 或 bash", stdout: "" });
+  if (!shell || (shell === "cmd" && process.platform !== "win32")) {
+    return JSON.stringify({ ...shellFailure("SHELL_UNSUPPORTED", "invalid_arguments"), command, cwd,
+      shell: String(args.shell ?? (shell ?? "")), exitCode: -1, timedOut: false, captureTruncated: false, effect: "unknown", sandboxed: false,
+      stderr: process.platform !== "win32" ? "[SHELL_UNSUPPORTED] 非 Windows 平台仅支持 bash" : "[SHELL_UNSUPPORTED] shell 仅支持 cmd 或 bash", stdout: "" });
+  }
   if (context?.signal?.aborted) return JSON.stringify({ ...shellFailure("E_ABORTED", "runtime_safety"), command, cwd, shell,
     exitCode: null, timedOut: true, captureTruncated: false, effect: "unknown", sandboxed: false, stderr: "所在任务已被用户取消", stdout: "" });
   if (isCatastrophicCommand(command)) {
@@ -352,7 +357,8 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
       const spec = buildSpawnSpec(plan, resolvedShell, assertAllowed);
       assertAllowed();
       const started = startShellJob({ spec, command, shell, totalMs: deadline.totalMs,
-        executionScope: context?.execution?.scope, signal: context?.execution || spec.ranViaSandbox ? context?.signal : undefined });
+        executionScope: context?.execution?.scope, signal: context?.execution || spec.ranViaSandbox ? context?.signal : undefined,
+        onBeforeSettle: release });
       retain(started.completion);
       if (started.rejected) {
         await retained;

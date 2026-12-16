@@ -20,19 +20,24 @@ export function buildDirectShellInvocation(
 
 function collectBashCandidates(): string[] {
   const locations: string[] = [];
+  const exeName = process.platform === "win32" ? "bash.exe" : "bash";
   for (const segment of (process.env.PATH ?? "").split(path.delimiter)) {
     const folder = segment.trim().replace(/^"|"$/g, "");
-    if (folder) locations.push(path.join(folder, "bash.exe"));
+    if (folder) locations.push(path.join(folder, exeName));
   }
-  const systemInstall = process.env.ProgramFiles;
-  const legacyInstall = process.env["ProgramFiles(x86)"];
-  const userInstall = process.env.LOCALAPPDATA;
-  if (systemInstall) locations.push(path.join(systemInstall, "Git", "bin", "bash.exe"));
-  if (legacyInstall) locations.push(path.join(legacyInstall, "Git", "bin", "bash.exe"));
-  if (userInstall) locations.push(path.join(userInstall, "Programs", "Git", "bin", "bash.exe"));
+  if (process.platform === "win32") {
+    const systemInstall = process.env.ProgramFiles;
+    const legacyInstall = process.env["ProgramFiles(x86)"];
+    const userInstall = process.env.LOCALAPPDATA;
+    if (systemInstall) locations.push(path.join(systemInstall, "Git", "bin", "bash.exe"));
+    if (legacyInstall) locations.push(path.join(legacyInstall, "Git", "bin", "bash.exe"));
+    if (userInstall) locations.push(path.join(userInstall, "Programs", "Git", "bin", "bash.exe"));
+  } else {
+    locations.push("/bin/bash", "/usr/bin/bash");
+  }
   const unique = new Set<string>();
   return locations.filter((location) => {
-    const identity = path.normalize(location).toLowerCase();
+    const identity = process.platform === "win32" ? path.normalize(location).toLowerCase() : path.normalize(location);
     if (unique.has(identity)) return false;
     unique.add(identity);
     return true;
@@ -63,7 +68,10 @@ function probeBash(executable: string): Promise<boolean> {
 }
 
 export async function resolveShellExecutable(kind: ShellKind): Promise<ResolvedShellExecutable | null> {
-  if (kind === "cmd") return { kind, executable: process.env.ComSpec || "cmd.exe" };
+  if (kind === "cmd") {
+    if (process.platform !== "win32") return null;
+    return { kind, executable: process.env.ComSpec || "cmd.exe" };
+  }
   for (const location of collectBashCandidates()) {
     if (!fs.existsSync(location)) continue;
     const usable = await probeBash(location);
