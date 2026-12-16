@@ -6,6 +6,7 @@ import type { ToolContext } from "../../tooling/registry/tool-context";
 import { createAbortError } from "../../base/utils/abort-utils";
 import { requestUserChoice, type ChoiceOption } from "../../platform/interaction/user-choice";
 import { assertWorkspacePathFallback } from "./workspace-boundary";
+import { assertUnprotectedFileTargets } from "./protected-file-targets";
 import { readWorkspaceFile } from "./workspace-handle";
 import { logger, LogTag } from "../../base/logging/logger";
 
@@ -43,6 +44,7 @@ type LoadedAttachment = { location: string; filename: string; content: Buffer };
  * 返回错误文本或读好的附件。
  */
 async function loadAttachments(files: string[], ctx?: ToolContext): Promise<string | LoadedAttachment[]> {
+  assertUnprotectedFileTargets(files.filter(file => path.isAbsolute(file)));
   const loaded: LoadedAttachment[] = [];
   let total = 0;
   for (const supplied of files) {
@@ -134,6 +136,7 @@ export function registerEmailTools(): void {
   const HANDLER_send_email = executeSendEmail;
   toolRegistry.register({
   "id": "send_email",
+  fileTargets: args => Array.isArray(args.attachments) ? addressList(args.attachments).filter(file => path.isAbsolute(file)) : [],
   "name": "发送邮件",
   "description": "通过 SMTP 发送邮件给指定收件人，支持附件、抄送。\n\n何时用：\n- 用户要求发邮件给某人（如「把这份报告发给 xxx@xxx.com」）\n- 配合 write_word/excel/pdf 工具，把生成的文件作为附件发送\n- 发送正式邮件、周报、通知等\n\n不要用于：\n- 群发营销邮件（每次只能发少量收件人）\n- 不带任何正文内容的空邮件\n- 未在设置里配置 SMTP 的情况（会返回配置缺失错误提示）\n\n参数：to（收件人数组）、subject（主题）、body（纯文本正文）、html（可选 HTML 正文，提供则覆盖 body）、cc（可选抄送）、attachments（可选附件绝对路径数组）。",
   "enabled": true,

@@ -54,6 +54,16 @@ afterEach(() => {
 });
 
 describe("patch filesystem containment and move collisions", () => {
+  it("checks a protected move destination before applying any hunk", () => {
+    fs.writeFileSync(join(root, "source.txt"), "sample\n");
+    const patch = "*** Begin Patch\n*** Add File: safe.txt\n+safe\n*** Update File: source.txt\n*** Move to: .env\n@@\n-sample\n+same\n*** End Patch";
+    const parsed = parsePatch(patch);
+    expect(parsed.errors).toEqual([]);
+    expect(() => applyPatchHunks(parsed.hunks, root)).toThrowError(expect.objectContaining({ code: "E_PROTECTED_TARGET" }));
+    expect(fs.existsSync(join(root, "safe.txt"))).toBe(false);
+    expect(fs.existsSync(join(root, "source.txt"))).toBe(true);
+    expect(fs.existsSync(join(root, ".env"))).toBe(false);
+  });
   it.each([
     "*** Add File: exports/nested/new.txt\n+new",
     "*** Delete File: exports/old.txt",

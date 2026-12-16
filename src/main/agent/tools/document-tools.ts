@@ -1,3 +1,4 @@
+import { assertUnprotectedFileTargets, fileTarget } from "./protected-file-targets";
 import { beginWriteBatch } from "./file-write-evidence";
 import * as fs from "fs";
 import * as path from "path";
@@ -47,7 +48,7 @@ function captureBaseline(context: ToolContext | undefined, outputPath: string): 
     review.captureBefore(context.runId, outputPath, undefined, undefined, context);
   }
 }
-function resolveOutputPath(filename: string, workspaceRoot?: string): string | null {
+function outputTarget(filename: string, workspaceRoot?: string): string | null {
   const cleaned = path.normalize(filename).replace(/\\/g, "/");
   if (cleaned.includes("..")) return null;
   // 绝对路径只在有工作区时接受，并且必须落在工作区内；没有工作区时仍只写桌面下的相对路径。
@@ -56,7 +57,16 @@ function resolveOutputPath(filename: string, workspaceRoot?: string): string | n
   const destination = path.resolve(root, cleaned);
   const remainder = path.relative(root, destination);
   if (remainder === ".." || remainder.startsWith(`..${path.sep}`) || path.isAbsolute(remainder)) return null;
-  return resolveContainedPath(root, destination);
+  return destination;
+}
+function resolveOutputPath(filename: string, workspaceRoot?: string): string | null {
+  const candidate = outputTarget(filename, workspaceRoot);
+  if (!candidate) return null;
+  assertUnprotectedFileTargets([candidate]);
+  return resolveContainedPath(path.resolve(workspaceRoot || app.getPath("desktop")), candidate);
+}
+function documentTargets(args: Arguments, ctx?: ToolContext): readonly string[] {
+  return args.filename ? fileTarget(outputTarget(String(args.filename), ctx?.resolvedWorkspaceRoot)) : [];
 }
 function loadStylesDir(skillId: string): StyleCacheEntry {
   if (loadedStyles.has(skillId)) return styleCatalogs.get(skillId) ?? {};
@@ -251,6 +261,7 @@ async function pdfDocument(args: Arguments, context?: ToolContext): Promise<stri
   if (!destination) return "[错误] 路径不合法（禁止目录穿越或绝对路径）: " + name;
   const PDFKit = await import("pdfkit");
   const parent = path.dirname(destination);
+  assertUnprotectedFileTargets([destination]);
   captureBaseline(context, destination);
   const document = new PDFKit.default();
   let output: fs.WriteStream | undefined;
@@ -329,6 +340,7 @@ export function registerDocumentTools(): void {
   const HANDLER_write_pdf = pdfDocument;
   toolRegistry.register({
   "id": "write_excel",
+  fileTargets: documentTargets,
   "name": "写 Excel",
   "description": "生成一个美观的 Excel 文件（.xlsx）。支持多种预设风格 + 自定义颜色。已内置：表头加粗+背景、全表细边框、隔行斑马纹、列宽自适应、数字右对齐+千位分隔、冻结首行、自动筛选。\n【优先使用】简单表格生成、数据整理、换算结果导出等场景应直接用此工具，不要走 invoke_skill(xlsx)。\n\n何时用：\n- 用户要把数据整理成表格\n- 用户要「做一张表」「导出 Excel」「整理成 Excel」\n- 用户明确选择了风格 → 用对应 style 参数直接生成；尚未明确时先向用户确认\n- 用户给了自定义颜色要求 → 用 colors 参数传 ARGB hex 值\n\n不要用于：\n- 需要 Excel 公式、编辑已有 xlsx → 才考虑 invoke_skill(xlsx)\n\nstyle：预设风格名（见 skills/xlsx/styles/catalog.md）。可选值含 default / dark / colorful / simple-business / financial。\ncolors（可选）：自定义颜色覆盖，每个是 ARGB hex 如 'FFF8BBD0'（粉色）。\n参数：filename（.xlsx 结尾，可含子目录），sheets（工作表数组），style（可选），colors（可选）。",
   "enabled": true,
@@ -412,6 +424,7 @@ export function registerDocumentTools(): void {
 , execute: HANDLER_write_excel });
   toolRegistry.register({
   "id": "write_word",
+  fileTargets: documentTargets,
   "name": "写 Word",
   "description": "生成一个美观的 Word 文档（.docx）。支持多种预设风格主题。\n已内置：标题样式（颜色/字号/字体）、正文行距/字体/颜色、段落间距。\n\n何时用：\n- 用户要写报告/总结/方案/请假条\n- 需要「导出成 Word」「做成 docx」\n- 用户明确选择了风格 → 用对应 style 参数直接生成；尚未明确时先向用户确认\n\n不要用于：\n- 表格数据（用 write_excel）\n- 轻量笔记（用 write_file）\n- 需要复杂排版（页眉页脚/目录/图片/表格）→ 才考虑 invoke_skill(docx)\n\nstyle 可选值（见 skills/docx/styles/catalog.md）：default(商务) / academic(学术) / clean(极简) / elegant(优雅) / formal(公文)。\n参数：filename（可传文件名或工作区内的相对/绝对路径，如 AI新闻汇总.docx 或 reports/周报.docx；有工作区时默认写入工作区，路径必须在工作区内，没有工作区时才写入桌面），title（标题），paragraphs（段落数组），style（可选预设风格）。",
   "enabled": true,
@@ -454,6 +467,7 @@ export function registerDocumentTools(): void {
 , execute: HANDLER_write_word });
   toolRegistry.register({
   "id": "write_pdf",
+  fileTargets: documentTargets,
   "name": "写 PDF",
   "description": "生成一个 PDF 文件保存到桌面。\n\n何时用：\n- 用户要写正式文档（合同/简历/申请书）\n- 需要「导出成 PDF」\n\n不要用于：\n- 可编辑文档（用 write_word）\n- 表格数据（用 write_excel）\n\n参数：filename（.pdf 结尾），title（标题），paragraphs（段落数组）。",
   "enabled": true,

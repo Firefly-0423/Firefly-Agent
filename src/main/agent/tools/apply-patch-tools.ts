@@ -1,3 +1,4 @@
+import { assertUnprotectedFileTargets } from "./protected-file-targets";
 import { beginWriteBatch } from "./file-write-evidence";
 import * as fs from "fs";
 import * as path from "path";
@@ -142,13 +143,18 @@ function validateOperation(operation: PatchHunk, root: string, problems: string[
   }
 }
 
+function patchTargets(hunks: PatchHunk[], root: string): string[] {
+  return hunks.flatMap(operation => [path.resolve(root, operation.path),
+    ...(operation.type === "update" && operation.movePath ? [path.resolve(root, operation.movePath)] : [])]);
+}
+
 export function applyPatchHunks(hunks: PatchHunk[], workspaceRoot: string, ctx?: ToolContext): ApplyResult {
   const completed: string[] = [], problems: string[] = [];
   const evidence: ToolFileChange[] = [];
+  const targets = patchTargets(hunks, workspaceRoot);
+  assertUnprotectedFileTargets(targets);
   for (const operation of hunks) validateOperation(operation, workspaceRoot, problems);
   if (problems.length) return { success: false, applied: [], errors: problems };
-  const targets = hunks.flatMap(operation => [path.resolve(workspaceRoot, operation.path),
-    ...(operation.type === "update" && operation.movePath ? [path.resolve(workspaceRoot, operation.movePath)] : [])]);
   const batch = beginWriteBatch(ctx, targets);
   if (ctx?.runId) {
     const review = reviewTrackerFor();
@@ -162,6 +168,7 @@ export function applyPatchHunks(hunks: PatchHunk[], workspaceRoot: string, ctx?:
     const absolute = path.resolve(workspaceRoot, operation.path);
     try {
       // Earlier hunks may have changed a source or destination since prevalidation.
+      assertUnprotectedFileTargets(patchTargets([operation], workspaceRoot));
       if (!withinRoot(absolute, workspaceRoot)) throw new Error(`路径逃逸: ${operation.path}`);
       if (operation.type === "update" && operation.movePath) {
         const destination = path.resolve(workspaceRoot, operation.movePath);
@@ -623,6 +630,12 @@ export function registerApplyPatchTool(): void {
     risk: "fs-write",     modes: ["code", "work"],
     effectKind: "mutation" as const,     verificationPolicy: "code" as const,
     inputSchema: { type: "object", properties: { patch: { type: "string", description: "完整的补丁文本，以 *** Begin Patch 开头，*** End Patch 结尾", }, }, required: ["patch"], },
+    fileTargets: (args, ctx) => {
+      const root = ctx?.strictWorkspacePolicy?.rootPath ?? ctx?.resolvedWorkspaceRoot;
+      if (!root || typeof args.patch !== "string") return [];
+      const parsed = parsePatch(args.patch.trim());
+      return parsed.errors.length === 0 ? patchTargets(parsed.hunks, root) : [];
+    },
     execute: executeApplyPatch,
   });
   logger.info(LogTag.BuiltinTools, "已注册：apply_patch");

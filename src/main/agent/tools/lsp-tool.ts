@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { assertUnprotectedFileTargets, protectedFilePolicy } from "./protected-file-targets";
 import { LspManager, type LspExecutionContext } from "../../platform/lsp/manager";
 import { LSP_OPERATIONS, type LspOperation, type LspQuery } from "../../platform/lsp/types";
 import type { ToolContext } from "../../tooling/registry/tool-context";
@@ -38,6 +41,34 @@ function queryFrom(input: Record<string, unknown>): LspQuery {
     query: textOption(input, "query"), item: opaqueItem(input.item) };
 }
 
+function lspTargets(args: Record<string, unknown>, ctx?: ToolContext): string[] {
+  const root = ctx?.resolvedWorkspaceRoot;
+  if (!root) return [];
+  const item = args.item;
+  const uri = item && typeof item === "object" ? Reflect.get(item, "uri") : undefined;
+  const file = typeof args.filePath === "string" ? args.filePath.trim() : "";
+  const targets = file ? [root, path.resolve(root, file)] : [root];
+  if (typeof uri === "string" && uri.toLowerCase().startsWith("file:")) {
+    try { targets.push(fileURLToPath(uri)); } catch { /* Malformed URIs are rejected by the language server. */ }
+  }
+  return targets;
+}
+
+function returnedProtectedLocation(item: unknown, blocked: (file: string) => boolean): boolean {
+  if (!item || typeof item !== "object") return false;
+  const record = item as Record<string, unknown>;
+  for (const key of ["uri", "targetUri"] as const) {
+    const uri = record[key];
+    if (typeof uri === "string" && uri.toLowerCase().startsWith("file:")) {
+      try { if (blocked(fileURLToPath(uri))) return true; } catch { return true; }
+    }
+  }
+  return ["location", "from", "to", "relatedInformation"].some(key => {
+    const nested = record[key];
+    return Array.isArray(nested) ? nested.some(entry => returnedProtectedLocation(entry, blocked)) : returnedProtectedLocation(nested, blocked);
+  });
+}
+
 export function createLspTool(manager: LspManagerPort): ToolDefinition {
   return {
     id: "lsp",     name: "代码语义查询",
@@ -45,11 +76,16 @@ export function createLspTool(manager: LspManagerPort): ToolDefinition {
     modes: ["code"],     risk: "fs-read",
     effectKind: "read",     verificationPolicy: "none",
     needsContext: true,     inputSchema: { type: "object", properties: { operation: { type: "string", enum: [...LSP_OPERATIONS], description: "语义查询类型" }, filePath: { type: "string", description: "绑定工作目录内的相对文件路径；workspaceSymbol 不需要。" }, line: { type: "number", description: "从 1 开始的行号；位置类操作需要。" }, character: { type: "number", description: "从 1 开始的字符号；位置类操作需要。" }, query: { type: "string", description: "workspaceSymbol 的搜索词。" }, item: { type: "object", description: "仅 incomingCalls/outgoingCalls 使用：prepareCallHierarchy 返回的条目。" }, }, required: ["operation"], },
+    fileTargets: lspTargets,
     execute: async (args, ctx) => {
       const request = queryFrom(args);
       const workspace = trustedWorkspace(ctx);
+      assertUnprotectedFileTargets(lspTargets(args, ctx));
       const response = await manager.execute(request, workspace);
-      return JSON.stringify(response);
+      const blocked = protectedFilePolicy();
+      const items = response.items.filter(item => !returnedProtectedLocation(item, blocked));
+      return JSON.stringify(items.length === response.items.length ? response
+        : { ...response, items, message: items.length ? response.message : "语言服务未返回可展示结果。" });
     },
   };
 }

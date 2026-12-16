@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import os from "node:os";
+import path from "node:path";
 import { ExecutionLedger } from "./execution-ledger";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
@@ -34,6 +36,39 @@ function latch<T>() {
 }
 const scopeFor = (coordinator: RunExecutionCoordinator) => ({
   workspaceId: coordinator.workspaceId, parentRunId: "parent-pearl", groupId: "group-pearl", agentId: "main", childRunId: "parent-pearl", toolCallId: "old-pearl",
+});
+
+describe("Protected targets in dispatch", () => {
+  const target = path.join(os.tmpdir(), ".env");
+  const ordinary = path.join(os.tmpdir(), "firefly-synthetic-safe.txt");
+  it.each(["read-only", "per-action", "full"] as const)("denies protected arguments in %s even without approval", async fileAccessLevel => {
+    const execute = vi.fn(async () => "not permitted");
+    const ctx = setup(execute);
+    ctx.toolContext = { ...ctx.toolContext!, fileAccessLevel, permissionMode: "allow_all" };
+    ctx.tools[0].fileTargets = args => [String(args.path)];
+    ctx.checkPermission = vi.fn(async () => true);
+    ctx.onEvent = vi.fn();
+    const result = await dispatchToolCall(request("deny", { path: target }), ctx);
+    expect(result).toMatchObject({ outcome: "not_executed", category: "permission_denied", retryDecision: "no_retry",
+      rawResult: { toolExecuted: false, errorCode: "E_PROTECTED_TARGET" } });
+    expect(ctx.checkPermission).not.toHaveBeenCalled();
+    expect(ctx.onEvent).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+  it("rechecks the final target after approval", async () => {
+    const execute = vi.fn(async () => "not permitted");
+    const ctx = setup(execute);
+    let resolved = ordinary;
+    ctx.tools[0].fileTargets = () => [resolved];
+    ctx.checkPermission = vi.fn(async () => { resolved = target; return true; });
+    ctx.onExecutionStarted = vi.fn();
+    const result = await dispatchToolCall(request("changed", { path: ordinary }), ctx);
+    expect(ctx.checkPermission).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ outcome: "not_executed", category: "permission_denied",
+      rawResult: { effectState: "not_applied", errorCode: "E_PROTECTED_TARGET" } });
+    expect(ctx.onExecutionStarted).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
 });
 
 describe("Dispatch facts and model-visible output", () => {

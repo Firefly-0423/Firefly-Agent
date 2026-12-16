@@ -1,3 +1,4 @@
+import { assertUnprotectedFileTargets, protectedFilePolicy, searchFileTargets } from "./protected-file-targets";
 import { beginWriteBatch } from "./file-write-evidence";
 import * as fs from "fs";
 import * as path from "path";
@@ -35,6 +36,8 @@ function displayName(value: string): string {
   return slashes.startsWith("./") ? slashes.slice(2) : slashes;
 }
 function collectFiles(root: string, requested: string[], language?: string): { files: CollectedFile[]; skipped: string[] } {
+  assertUnprotectedFileTargets(requested.map(location => path.resolve(root, location)));
+  const blocked = protectedFilePolicy();
   const extensions = language ? LANG_TO_EXTENSIONS[language] : undefined;
   const collected: CollectedFile[] = [], omitted: string[] = [];
   const descend = (absolute: string, relative: string): void => {
@@ -47,10 +50,10 @@ function collectFiles(root: string, requested: string[], language?: string): { f
       if (child.name.startsWith(".") || SKIP_DIRS.has(child.name)) continue;
       const name = relative ? `${relative}/${child.name}` : child.name;
       const location = path.join(absolute, child.name);
-      if (child.isDirectory()) { descend(location, name); continue; }
+      if (child.isDirectory()) { if (!blocked(location)) descend(location, name); continue; }
       if (!child.isFile()) continue;
       const extension = path.extname(child.name).toLowerCase(), parser = EXTENSION_TO_LANG[extension];
-      if (parser && (!extensions || extensions.has(extension))) collected.push({ relPath: name, absPath: location, lang: parser });
+      if (parser && (!extensions || extensions.has(extension)) && !blocked(location)) collected.push({ relPath: name, absPath: location, lang: parser });
     }
   };
   for (const requestedPath of requested) {
@@ -182,6 +185,7 @@ async function executeAstGrepReplace(args: Record<string, unknown>, ctx?: ToolCo
       ...(skipped.length > 0 ? { skipped: skipped.slice(0, 20) } : {}),
       ...(problems.length > 0 ? { parseErrors: problems.slice(0, 10) } : {}), note: "这是预览。确认无误后用 dryRun: false 重新调用以实际写入。" });
   }
+  assertUnprotectedFileTargets([...writes.keys()]);
   const batch = beginWriteBatch(ctx, [...writes.keys()]);
   if (ctx?.runId) {
     const review = reviewTrackerFor();
@@ -210,6 +214,7 @@ export function registerAstGrepTools(): void {
     risk: "fs-read",     modes: ["code", "work"],
     effectKind: "read" as const,     verificationPolicy: "none" as const,
     needsContext: true,     inputSchema: { type: "object", properties: { pattern: { type: "string", description: "AST 模式（一段普通代码作模板，$$$/$$/$VAR 为通配符）" }, paths: { type: "array", items: { type: "string" }, description: "相对工作区的文件或目录列表，默认 [\".\"]" }, language: { type: "string", enum: SUPPORTED_LANGUAGES, description: "限定语言；不传则按扩展名自动识别" }, maxMatches: { type: "number", description: "最多返回匹配数，默认 50" }, }, required: ["pattern"], },
+    fileTargets: (args, ctx) => ctx?.resolvedWorkspaceRoot ? searchFileTargets(args, ctx.resolvedWorkspaceRoot) : [],
     execute: executeAstGrepSearch,
   });
   toolRegistry.register({
@@ -218,6 +223,7 @@ export function registerAstGrepTools(): void {
     risk: "fs-write",     modes: ["code", "work"],
     effectKind: "mutation" as const,     verificationPolicy: "code" as const,
     needsContext: true,     inputSchema: { type: "object", properties: { pattern: { type: "string", description: "AST 模式（一段普通代码作模板）" }, rewrite: { type: "string", description: "替换模板，可引用 pattern 中捕获的 $VAR" }, paths: { type: "array", items: { type: "string" }, description: "相对工作区的文件或目录列表，默认 [\".\"]" }, language: { type: "string", enum: SUPPORTED_LANGUAGES, description: "限定语言" }, dryRun: { type: "boolean", description: "true=只预览不写文件（默认），false=实际写入" }, }, required: ["pattern", "rewrite"], },
+    fileTargets: (args, ctx) => ctx?.resolvedWorkspaceRoot ? searchFileTargets(args, ctx.resolvedWorkspaceRoot) : [],
     execute: executeAstGrepReplace,
   });
   logger.info(LogTag.BuiltinTools, "已注册：ast_grep_search / ast_grep_replace");

@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { assertUnprotectedFileTargets, protectedFilePolicy, searchFileTargets } from "./protected-file-targets";
 import * as path from "path";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../tooling/registry/tool-context";
@@ -57,7 +58,7 @@ function searchFile(absolute: string, relative: string, needle: string, mode: "l
   return found;
 }
 function searchTree(directory: string, root: string, needle: string, mode: "literal" | "regex", sensitive: boolean,
-  context: number, maximum: number, globs: string[] | undefined, signal?: AbortSignal, omitted?: Set<string>): SearchMatch[] {
+  context: number, maximum: number, globs: string[] | undefined, signal: AbortSignal | undefined, omitted: Set<string>, blocked: (file: string) => boolean): SearchMatch[] {
   const found: SearchMatch[] = [];
   const visit = (current: string): void => {
     if (signal?.aborted || found.length >= maximum) return;
@@ -67,10 +68,10 @@ function searchTree(directory: string, root: string, needle: string, mode: "lite
       if (signal?.aborted || found.length >= maximum) return;
       const absolute = path.join(current, child.name), relative = path.relative(root, absolute);
       if (child.isDirectory()) {
-        if (IGNORED_DIRS.has(child.name)) omitted?.add(child.name);
-        else visit(absolute);
+        if (IGNORED_DIRS.has(child.name)) omitted.add(child.name);
+        else if (!blocked(absolute)) visit(absolute);
       } else if (child.isFile()) {
-        if (excluded(child.name)) continue;
+        if (excluded(child.name) || blocked(absolute)) continue;
         if (globs && globs.length > 0 && !globs.some(pattern => matchesGlob(relative, pattern))) continue;
         found.push(...searchFile(absolute, relative, needle, mode, sensitive, context, maximum, maximum - found.length, signal));
       }
@@ -90,6 +91,8 @@ async function executeSearchCode(args: Record<string, unknown>, ctx?: ToolContex
   const locations = Array.isArray(args.paths) ? args.paths.map(String) : ["."];
   const globs = Array.isArray(args.fileGlobs) ? args.fileGlobs.map(String) : undefined;
   const root = ctx?.resolvedWorkspaceRoot ?? path.resolve(process.cwd()), signal = ctx?.signal;
+  assertUnprotectedFileTargets(searchFileTargets(args, root));
+  const blocked = protectedFilePolicy();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("搜索超时")), SEARCH_TIMEOUT_MS); });
   try {
@@ -103,7 +106,7 @@ async function executeSearchCode(args: Record<string, unknown>, ctx?: ToolContex
         const entry = safeStat(absolute);
         if (!entry) continue;
         if (entry.isDirectory()) {
-          found.push(...searchTree(absolute, root, needle, mode, sensitive, context, maximum - found.length, globs, signal, omitted));
+          found.push(...searchTree(absolute, root, needle, mode, sensitive, context, maximum - found.length, globs, signal, omitted, blocked));
         } else if (entry.isFile()) {
           const relative = path.relative(root, absolute);
           if (excluded(path.basename(absolute))) continue;
@@ -143,6 +146,7 @@ export function registerSearchCodeTool(): void {
     modes: ["code", "work"],     effectKind: "read" as const,
     isConcurrencySafe: () => true,     verificationPolicy: "none" as const,
     needsContext: true,     inputSchema: { type: "object", properties: { query: { type: "string", description: "搜索文本" }, paths: { type: "array", description: "搜索路径（相对于工作区根目录，默认 '.'）", items: { type: "string" } }, fileGlobs: { type: "array", description: "文件过滤 glob（如 '*.ts', 'src/**/*.js'）", items: { type: "string" } }, mode: { type: "string", enum: ["literal", "regex"], description: "搜索模式：literal（默认）或 regex" }, maxMatches: { type: "number", description: "最多返回匹配数（默认 20，上限 100）" }, contextLines: { type: "number", description: "上下文行数（默认 2，上限 5）" }, caseSensitive: { type: "boolean", description: "是否区分大小写（默认 false）" }, }, required: ["query"], },
+    fileTargets: (args, ctx) => searchFileTargets(args, ctx?.resolvedWorkspaceRoot ?? process.cwd()),
     execute: executeSearchCode,
   });
   logger.info(LogTag.BuiltinTools, "已注册：search_code (deprecated)");
@@ -155,6 +159,7 @@ export function registerSearchTextTool(): void {
     modes: ["code", "work"],     effectKind: "read" as const,
     isConcurrencySafe: () => true,     verificationPolicy: "none" as const,
     needsContext: true,     inputSchema: { type: "object", properties: { query: { type: "string", description: "要搜索的文本" }, mode: { type: "string", enum: ["literal", "regex"], description: "搜索模式：literal（默认，字面匹配）或 regex（正则表达式）" }, paths: { type: "array", description: "搜索路径（相对于工作区根目录，默认 '.'）", items: { type: "string" } }, fileGlobs: { type: "array", description: "文件过滤 glob（如 '*.ts' 会自动扩展为 '**/*.ts' 覆盖子目录）", items: { type: "string" } }, maxMatches: { type: "number", description: "最多返回匹配数（默认 20，上限 100）" }, contextLines: { type: "number", description: "上下文行数（默认 2，上限 5）" }, caseSensitive: { type: "boolean", description: "是否区分大小写（默认 false）" }, }, required: ["query"], },
+    fileTargets: (args, ctx) => searchFileTargets(args, ctx?.resolvedWorkspaceRoot ?? process.cwd()),
     execute: executeSearchCode,
   });
   logger.info(LogTag.BuiltinTools, "已注册：search_text");

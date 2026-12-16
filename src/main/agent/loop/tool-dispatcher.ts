@@ -25,6 +25,8 @@ import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
 import { createToolInvocationContext } from "../../tooling/registry/tool-context";
+import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
+import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 
 export type TruncationConfig = { tailChars: number; headChars: number; thresholdChars: number };
 export const DEFAULT_TRUNCATION: TruncationConfig = { thresholdChars: 30_000, headChars: 12_000, tailChars: 8_000 };
@@ -146,6 +148,19 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       };
     }
   }
+  const protectedTargetDenial = (): ToolCallResult | undefined => {
+    if (!definition.fileTargets) return undefined;
+    try {
+      assertUnprotectedFileTargets(definition.fileTargets(parsed, ctx.toolContext));
+    } catch (error) {
+      if (!(error instanceof ToolExecutionError) || error.code !== "E_PROTECTED_TARGET") throw error;
+      return { toolId: definition.id, args: parsed, status: "failed", output: error.message,
+        category: error.category, errorCode: error.code, effectState: "not_applied", toolExecuted: false };
+    }
+  };
+  const beforeApproval = protectedTargetDenial();
+  if (beforeApproval) return { outcome: "not_executed", tool: call.name, category: "permission_denied",
+    message: beforeApproval.output, retryDecision: "no_retry", rawResult: beforeApproval };
   let approvalRequired = false;
   if (ctx.checkPermission) {
     const level = getCurrentLevel();
@@ -173,6 +188,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
   const invoke = async (permit?: LeafPermit): Promise<ToolExecutionOutcome> => {
     if (ctx.toolContext?.signal?.aborted) return { status: "failed", output: "aborted_before_dispatch", category: "runtime_safety", effectState: "not_applied" };
+    const beforeExecution = protectedTargetDenial();
+    if (beforeExecution) return beforeExecution;
     if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired)) return denied();
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),

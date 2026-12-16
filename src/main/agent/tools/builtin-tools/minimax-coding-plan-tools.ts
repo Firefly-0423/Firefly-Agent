@@ -7,6 +7,7 @@ import { requestUserChoice } from "../../../platform/interaction/user-choice";
 import { validateSearchApiKey } from "../../../platform/settings/search-backend-filter";
 import { readResponseBytes, withPublicResponse } from "../network-guard";
 import { resolveContainedPath } from "../path-containment";
+import { assertUnprotectedFileTargets } from "../protected-file-targets";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const NETWORK_TIMEOUT_MS = 20_000;
@@ -32,7 +33,9 @@ function imageMime(bytes: Buffer): string {
 async function readApprovedLocalImage(source: string, context: ToolContext | undefined): Promise<Buffer> {
   const root = context?.resolvedWorkspaceRoot;
   if (!root || context?.strictWorkspacePolicy || !context?.runId) throw Error("MINIMAX_IMAGE_WORKSPACE_REQUIRED");
-  const selected = resolveContainedPath(root, path.resolve(root, source.replace(/^@/, "")));
+  const location = path.resolve(root, source.replace(/^@/, ""));
+  assertUnprotectedFileTargets([location]);
+  const selected = resolveContainedPath(root, location);
   if (!selected) throw Error("MINIMAX_IMAGE_WORKSPACE_REQUIRED");
   const stamp = await fs.stat(selected);
   if (!stamp.isFile() || !stamp.size || stamp.size > MAX_IMAGE_BYTES) throw Error("MINIMAX_IMAGE_SIZE_INVALID");
@@ -43,6 +46,7 @@ async function readApprovedLocalImage(source: string, context: ToolContext | und
   if (answer !== "allow") throw Error("MINIMAX_IMAGE_UPLOAD_NOT_APPROVED");
   context.signal?.throwIfAborted();
   if (resolveContainedPath(root, selected) !== selected) throw Error("MINIMAX_IMAGE_WORKSPACE_REQUIRED");
+  assertUnprotectedFileTargets([selected]);
   const file = await fs.open(selected, "r");
   try {
     const stat = await file.stat();
@@ -106,6 +110,11 @@ export function createMiniMaxCodingPlanTools(deps: MiniMaxDeps): readonly [ToolD
     { id:"minimax-web-search-understand_image", name:"MiniMax 图片理解",
       description:"用已配置的 MiniMax Coding Plan 分析公网图片或用户批准的工作区 JPEG/PNG/WebP 图片（最多 5 MB）。",
       enabled:true, risk:"input-control", effectKind:"unknown", verificationPolicy:"none", needsContext:true,
+      fileTargets: (args, ctx) => {
+        const source = typeof args.image_source === "string" ? args.image_source.trim() : "";
+        return !source || /^(?:https?:\/\/|data:)/i.test(source) || !ctx?.resolvedWorkspaceRoot ? []
+          : [path.resolve(ctx.resolvedWorkspaceRoot, source.replace(/^@/, ""))];
+      },
       inputSchema:{type:"object",properties:{prompt:{type:"string",description:"希望分析的问题"},image_source:{type:"string",description:"公开图片 URL 或工作区图片路径"}},required:["prompt","image_source"]},
       execute:async (args,context) => {
         const prompt=typeof args.prompt === "string"?args.prompt.trim():"", source=typeof args.image_source === "string"?args.image_source.trim():"";

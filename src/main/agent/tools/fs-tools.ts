@@ -13,6 +13,7 @@ import { ToolExecutionError } from "../../tooling/registry/tool-execution-error"
 import { app } from "electron";
 import { reviewTrackerFor } from "../review/review-tracker-access";
 import { assertWorkspacePathFallback } from "./workspace-boundary";
+import { fileTarget, protectedFilePolicy } from "./protected-file-targets";
 import { DocumentTextError, extractDocumentText, isExtractedDocumentExt, legacyDocumentReason } from "../../knowledge/rag/document-text";
 import { readWorkspaceFile, listWorkspaceDirectory, withWorkspaceWrite, type WorkspaceSnapshot, type WorkspaceWriteLease } from "./workspace-handle";
 
@@ -23,6 +24,7 @@ const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico"]);
 const errorText = (failure: unknown): string => failure instanceof Error ? failure.message : String(failure);
 function absolutePath(value: string): string | null { return value && path.isAbsolute(value) ? path.normalize(value) : null; }
+const absoluteFileTargets = (args: Record<string, unknown>) => fileTarget(absolutePath(String(args.path || "").trim()));
 function statOrNull(location: string): fs.Stats | null { try { return fs.statSync(location); } catch { return null; } }
 function observedStat(snapshot: WorkspaceSnapshot | undefined, location: string) {
   if (!snapshot) return statOrNull(location);
@@ -112,6 +114,7 @@ toolRegistry.register({
   risk: "fs-read",   modes: ["code", "work"],
   effectKind: "read" as const,   isConcurrencySafe: () => true,
   verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { path: { type: "string", description: "要读的文件绝对路径，例如 'C:\\\\Users\\\\me\\\\notes.txt'" }, startLine: { type: "number", description: "起始行号，默认 1" }, maxLines: { type: "number", description: "最多读多少行，默认 500，最大 2000" }, }, required: ["path"], },
+  fileTargets: absoluteFileTargets,
   execute: executeReadFile,
 });
 
@@ -129,6 +132,8 @@ async function executeListDir(args: Record<string, unknown>, context?: ToolConte
   try { children = observed ? observed.map(child => ({ name: child.name, isDirectory: () => child.kind === "directory", isFile: () => child.kind === "file", isSymbolicLink: () => false }))
     : fs.readdirSync(directory, { withFileTypes: true }); }
   catch (failure) { return "[错误] 读取目录失败: " + errorText(failure); }
+  const blocked = protectedFilePolicy();
+  children = children.filter(child => !blocked(path.join(directory, child.name)));
   if (!hidden) children = children.filter(child => !child.name.startsWith("."));
   children.sort((left, right) => {
     const a = left.isDirectory() ? 0 : 1, b = right.isDirectory() ? 0 : 1;
@@ -157,6 +162,7 @@ toolRegistry.register({
   risk: "fs-read",   modes: ["code", "work"],
   effectKind: "read" as const,   isConcurrencySafe: () => true,
   verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { path: { type: "string", description: "要列举的目录绝对路径" }, showHidden: { type: "boolean", description: "是否包含隐藏项（以 . 开头），默认 false" }, }, required: ["path"], },
+  fileTargets: absoluteFileTargets,
   execute: executeListDir,
 });
 
@@ -279,6 +285,8 @@ toolRegistry.register({
   risk: "fs-write",   modes: ["code", "work"],
   effectKind: "mutation" as const,   verificationPolicyResolver: resolveWriteFilePolicy,
   inputSchema: { type: "object", properties: { path: { type: "string", description: "目标文件绝对路径，或相对文件名（可含子目录，如 '笔记.md'；绑定项目时落到项目根目录，未绑定时落到桌面）" }, content: { type: "string", description: "要写入的文本内容（UTF-8）" }, append: { type: "boolean", description: "true=追加，false=覆盖（默认）" }, createDirs: { type: "boolean", description: "是否自动创建父目录，默认 true" }, }, required: ["path", "content"], },
+  fileTargets: (args, ctx) => fileTarget(resolveWritePath(String(args.path || "").trim(),
+    ctx?.strictWorkspacePolicy?.rootPath ?? ctx?.resolvedWorkspaceRoot, Boolean(ctx?.strictWorkspacePolicy))),
   execute: executeWriteFile,
 });
 
@@ -316,6 +324,7 @@ toolRegistry.register({
   description: "读取本地图片文件，交给视觉模型分析后返回文字描述。支持 png/jpg/jpeg/gif/webp/bmp/svg，最大 5MB。\n\n" + "何时用：\n" + "- 用户提到截图、图片，想知道内容\n" + "- 用户说'看看这张图''图片里是什么'\n" + "- 环境信息里说'当前模型支持查看图片'时\n\n" + "不要用于：\n" + "- 环境信息说'不支持查看图片'时（直接告诉用户看不了，不要调）\n" + "- 读文本文件 → read_file\n" + "- 批量读图（逐张调用，不要一次性塞多张）\n\n" + "若未配置视觉模型会返回错误，届时如实告诉用户看不了。" + "参数：path (必填，绝对路径)。",   enabled: true,
   risk: "fs-read",   modes: ["code", "work"],
   effectKind: "read" as const,   verificationPolicy: "none" as const,   needsContext: true,   inputSchema: { type: "object", properties: { path: { type: "string", description: "图片文件绝对路径" }, }, required: ["path"], },
+  fileTargets: absoluteFileTargets,
   execute: executeReadImage,
 });
 logger.info(LogTag.FsTools, "registered: read_file / list_dir / write_file / read_image");

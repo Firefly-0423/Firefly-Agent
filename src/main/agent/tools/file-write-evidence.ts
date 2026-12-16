@@ -1,4 +1,5 @@
 import * as path from "path";
+import { assertUnprotectedFileTargets } from "./protected-file-targets";
 import { createHash, randomUUID } from "crypto";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { FileVersionEvidence, TaskWriteEvidence, TaskWriteState } from "../../../shared/agent-execution-evidence";
@@ -56,6 +57,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
   const execution = context?.execution;
   const entries = new Map<string, TaskWriteEvidence>();
   const resolved = [...new Set(paths.map((file) => path.resolve(file)))];
+  assertUnprotectedFileTargets(resolved);
   if (execution) {
     if (!execution.permit) throw new Error("File mutation requires an active leaf permit");
     const scope = execution.coordinator.assertPermit(execution.permit, "exclusive");
@@ -132,7 +134,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
     async run<T>(files: readonly string[], mutate: () => T | Promise<T>): Promise<T> {
       const selected = start(files);
       let value: T;
-      try { value = await mutate(); }
+      try { assertUnprotectedFileTargets(files); value = await mutate(); }
       catch (error) {
         // An evidence-store failure must not replace the original mutation error.
         try { settle(selected, false, files); } catch { /* Facts stay in the coordinator. */ }
@@ -145,7 +147,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
     runSync<T>(files: readonly string[], mutate: () => T): T {
       const selected = start(files);
       let value: T;
-      try { value = mutate(); }
+      try { assertUnprotectedFileTargets(files); value = mutate(); }
       catch (error) {
         try { settle(selected, false, files); } catch { /* Preserve the mutation error. */ }
         throw error;
