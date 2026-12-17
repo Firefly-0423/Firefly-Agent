@@ -52,19 +52,19 @@ async function crashAfterPointer(mode){
 try{
  await crashAfterPointer("crash-import");
  const initial=openSqliteTranscriptFixture(new DatabaseSync(database));
- assert.equal(initial.readActive("demo"),null);assert.deepEqual(initial.audit("demo"),[]);
+ assert.equal(initial.readActiveReducerInput("demo"),null);assert.deepEqual(initial.readPhysicalAudit("demo"),[]);
  assert.equal(initial.importLegacy("demo",fs.readFileSync(legacy)).status,"imported");
  initial.close();
  await crashAfterPointer("crash-rewind");
  const restarted=openSqliteTranscriptFixture(new DatabaseSync(database));
- assert.equal(restarted.readActive("demo")?.head,3);
- assert.deepEqual(restarted.audit("demo").map(row=>row.seq),[1,2,3]);
+ assert.equal(restarted.readActiveReducerInput("demo")?.head,3);
+ assert.deepEqual(restarted.readPhysicalAudit("demo").map(row=>row.seq),[1,2,3]);
  assert.equal(restarted.rewind("demo",request),5);
  assert.equal(restarted.rewind("demo",request),5);
  restarted.close();
  const terminal=openSqliteTranscriptFixture(new DatabaseSync(database));
- assert.deepEqual(terminal.readActive("demo")?.entries.map(row=>row.seq),[1,5]);
- assert.deepEqual(terminal.audit("demo").map(row=>row.seq),[1,2,3,4,5]);
+ assert.deepEqual(terminal.readActiveReducerInput("demo")?.entries.map(row=>row.seq),[1,5]);
+ assert.deepEqual(terminal.readPhysicalAudit("demo").map(row=>row.seq),[1,2,3,4,5]);
  terminal.close();
  assert.deepEqual(fs.readFileSync(legacy),original);
  console.log(JSON.stringify({status:"pass",electron:process.versions.electron,node:process.versions.node,

@@ -1,9 +1,17 @@
 import {createHash} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
 import type {DatabaseSync} from "node:sqlite";
 import {projectTranscriptRewindAnchor} from "./conversation-transcript-settlement";
-import {assertValidTranscriptDraft,type TranscriptEntry} from "./conversation-transcript-types";
+import {assertValidTranscriptDraft,userRevisionKey,type TranscriptEntry} from "./conversation-transcript-types";
 
-type TailDiagnostic={code:"SQLITE_TRANSCRIPT_TORN_TAIL";line:number};
+/** Inputs to a later projection, not UI messages or legacy physical evidence. */
+export type SqliteActiveReducerInput={head:number|null;entries:TranscriptEntry[]};
+/** Physical ledger entries are not legacy Native-H evidence frames. */
+export type SqlitePhysicalAuditRow=
+  | {type:"entry";seq:number;entry:TranscriptEntry}
+  | {type:"rewind";seq:number;previous:number|null;anchor:number|null};
+type TailDiagnostic={code:"SQLITE_TRANSCRIPT_TORN_TAIL"|"SQLITE_TRANSCRIPT_UNCOMMITTED_TAIL";line:number};
+type LegacyPair={jsonl:Uint8Array;snapshot:Uint8Array};
 type UserEntry=Extract<TranscriptEntry,{kind:"user"}>;
 type Fault=(phase:"before-pointer"|"after-pointer")=>void;
 type Rewind={operation:string;expectedHead:number;anchor:number;replacement?:UserEntry};
@@ -25,12 +33,89 @@ function checkedEntry(value:unknown,expectedSeq:number):TranscriptEntry {
      !kindNames.has(entry.kind) || !entry.payload || typeof entry.payload!=="object" || Array.isArray(entry.payload))
     fail(INVALID);
   try {assertValidTranscriptDraft(entry)} catch {fail(INVALID)}
+  validatePayload(entry);
   return entry;
 }
 
+function record(value:unknown):value is Record<string,unknown>{
+  return !!value && typeof value==="object" && !Array.isArray(value);
+}
+function chatPayload(payload:unknown, role:"assistant"|"tool"):boolean {
+  if(!record(payload)||payload.role!==role)return false;
+  if(payload.content!==undefined && typeof payload.content!=="string" &&
+    (!Array.isArray(payload.content)||!payload.content.every(block=>record(block)&&
+      (block.type==="text"&&typeof block.text==="string"||
+       block.type==="image_url"&&record(block.image_url)&&typeof block.image_url.url==="string"))))return false;
+  if(payload.toolCalls!==undefined){
+    if(role!=="assistant"||!Array.isArray(payload.toolCalls))return false;
+    const calls=new Set<string>();
+    for(const call of payload.toolCalls){
+      if(!record(call)||!id(call.id)||!id(call.name)||typeof call.arguments!=="string"||calls.has(call.id))return false;
+      calls.add(call.id);
+    }
+  }
+  return true;
+}
+function validatePayload(entry:TranscriptEntry) {
+  switch(entry.kind){
+    case "assistant":
+      if(!chatPayload(entry.payload,"assistant"))fail(INVALID);
+      break;
+    case "tool_result": {
+      const p=entry.payload;
+      if(!id(p.toolCallId)||!id(p.assistantEntryId)||
+        !["success","failure","unknown","not_executed"].includes(p.outcome)||
+        !chatPayload(p.message,"tool")||
+        (p.message.toolCallId!==undefined&&p.message.toolCallId!==p.toolCallId))fail(INVALID);
+      break;
+    }
+    case "turn_rewind": {
+      const p=entry.payload;
+      if(!id(p.anchorUserTurnId)||(entry.turnId!==undefined&&entry.turnId!==p.anchorUserTurnId))fail(INVALID);
+      if(p.disposition==="replace_user"){
+        if(p.reason!=="edit"||entry.turnId!==p.anchorUserTurnId||!integer(entry.revision)||
+          !record(p.replacementUser)||typeof p.replacementUser.text!=="string")fail(INVALID);
+      } else if(p.disposition!=="keep_user"||p.reason!=="regenerate"||p.replacementUser!==undefined)fail(INVALID);
+      break;
+    }
+    case "user":
+      if(!id(entry.turnId)||!integer(entry.revision)||typeof entry.payload.text!=="string")fail(INVALID);
+      break;
+    case "interruption":
+      if(entry.payload.reason!=="user_cancel")fail(INVALID);
+      break;
+    case "backfill_boundary":
+      if(typeof entry.payload.note!=="string")fail(INVALID);
+      break;
+    case "compaction_checkpoint":
+      if(!id(entry.payload.ref))fail(INVALID);
+      break;
+  }
+}
+function validateHistory(entries:readonly TranscriptEntry[]) {
+  const ids=new Map<string,TranscriptEntry>(),revisions=new Set<string>();
+  for(const entry of entries){
+    if(ids.has(entry.id))fail(INVALID);
+    if(entry.kind==="user"){
+      const key=userRevisionKey(entry.turnId!,entry.revision!);
+      if(revisions.has(key))fail(INVALID);
+      revisions.add(key);
+    }
+    if(entry.kind==="tool_result"){
+      const owner=ids.get(entry.payload.assistantEntryId);
+      if(owner?.kind!=="assistant"||
+        (owner.runId!==undefined&&entry.runId!==undefined&&owner.runId!==entry.runId)||
+        (owner.payload.toolCalls!==undefined&&!owner.payload.toolCalls.some(call=>call.id===entry.payload.toolCallId)))fail(INVALID);
+    }
+    ids.set(entry.id,entry);
+  }
+  try {projectTranscriptRewindAnchor(entries)} catch {fail(INVALID)}
+}
+
+
 // Decide only whether invalid input is a *valid JSON object prefix* cut off at
 // EOF. An invalid token is never a torn tail, even when no final LF exists.
-// Complete JSON (also without LF) is independently validated as an event.
+// Even complete JSON is not committed until its LF delimiter.
 function incompleteObjectPrefix(text:string):boolean {
   let i=0;
   const bad=Symbol("invalid"),eof=Symbol("incomplete");
@@ -80,9 +165,9 @@ function incompleteObjectPrefix(text:string):boolean {
   try {value(0);return false} catch (error){return error===eof}
 }
 
-function legacy(bytes:Uint8Array){
-  const entries:TranscriptEntry[]=[];let diagnostic:TailDiagnostic|null=null;
-  const ids=new Set<string>(),revisions=new Set<string>();
+function legacy(bytes:Uint8Array,snapshot?:Uint8Array){
+  const entries=legacyCheckpoint(snapshot),through=entries.length;
+  let diagnostic:TailDiagnostic|null=null,previous:number|undefined;
   let start=0,line=1;
   for(let end=0;end<=bytes.length;end++){
     const unterminated=end===bytes.length;
@@ -104,17 +189,40 @@ function legacy(bytes:Uint8Array){
       diagnostic={code:"SQLITE_TRANSCRIPT_TORN_TAIL",line};
       break;
     }
-    const entry=checkedEntry(parsed,entries.length+1);
-    if(ids.has(entry.id))fail(INVALID);ids.add(entry.id);
-    if(entry.kind==="user"){
-      if(!id(entry.turnId)||!integer(entry.revision)||typeof entry.payload.text!=="string")fail(INVALID);
-      const key=JSON.stringify([entry.turnId,entry.revision]);
-      if(revisions.has(key))fail(INVALID);revisions.add(key);
+    if(!record(parsed)||!integer(parsed.seq))fail(INVALID);
+    const seq=parsed.seq,entry=checkedEntry(parsed,seq);
+    if(unterminated){diagnostic={code:"SQLITE_TRANSCRIPT_UNCOMMITTED_TAIL",line};break}
+    if(previous!==undefined&&seq!==previous+1)fail(INVALID);
+    previous=seq;
+    if(seq<=through){
+      if(!isDeepStrictEqual(entry,entries[seq-1]))fail(INVALID);
+    }else{
+      if(seq!==entries.length+1)fail(INVALID);
+      entries.push(entry);
     }
-    entries.push(entry);line++;
+    line++;
   }
+  validateHistory(entries);
   return {entries,diagnostic};
 }
+
+function legacyCheckpoint(bytes?:Uint8Array):TranscriptEntry[]{
+  if(bytes===undefined)return [];
+  let parsed:unknown;
+  try {parsed=JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes))} catch {fail(INVALID)}
+  if(!record(parsed)||parsed.schemaVersion!==1||!Array.isArray(parsed.entries)||
+    parsed.throughSeq!==parsed.entries.length)fail(INVALID);
+  const entries=Array.from(parsed.entries,(entry,i)=>checkedEntry(entry,i+1));
+  const exactSet=(value:unknown,expected:readonly string[])=>{
+    if(!Array.isArray(value)||value.length!==expected.length||new Set(value).size!==value.length)fail(INVALID);
+    const actual=new Set(value);
+    if(!expected.every(item=>actual.has(item)))fail(INVALID);
+  };
+  exactSet(parsed.seenEntryIds,entries.map(entry=>entry.id));
+  exactSet(parsed.seenUserRevisions,entries.flatMap(entry=>entry.kind==="user"?[userRevisionKey(entry.turnId!,entry.revision!)]:[]));
+  return entries;
+}
+
 
 /**
  * Dormant P1-2 fixture. No production imports, path owner, writes to legacy,
@@ -128,6 +236,7 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
     CREATE TABLE IF NOT EXISTS p12_sessions (
       session TEXT PRIMARY KEY, imported TEXT NOT NULL,
       imported_rows INTEGER NOT NULL, diagnostic_line INTEGER,
+      diagnostic_code TEXT CHECK(diagnostic_code IN ('SQLITE_TRANSCRIPT_TORN_TAIL','SQLITE_TRANSCRIPT_UNCOMMITTED_TAIL')),
       head INTEGER, last_seq INTEGER NOT NULL CHECK(last_seq>=0),
       FOREIGN KEY(session,head) REFERENCES p12_events(session,seq)
     ) STRICT;
@@ -167,19 +276,20 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
     try{const result=run(); db.exec("COMMIT"); return result}
     catch(error){if(db.isTransaction)db.exec("ROLLBACK");throw error}
   }
-  function importLegacy(session:string,input:Uint8Array,fault?:Fault) {
+  function importSources(session:string,input:Uint8Array,checkpoint?:Uint8Array,fault?:Fault) {
     if(!id(session))fail(INVALID);
-    const bytes=Buffer.from(input),digest=sha(bytes);
+    const bytes=Buffer.from(input),snapshot=checkpoint===undefined?undefined:Buffer.from(checkpoint);
+    const digest=snapshot===undefined?sha(bytes):sha("p12 legacy pair v1:"+sha(snapshot)+":"+sha(bytes));
     return transaction(()=>{
       const old=state.get(session);
       if(old){
         if(old.imported!==digest)fail("SQLITE_TRANSCRIPT_IMPORT_CHANGED");
         return {status:"already-imported" as const,rows:Number(old.imported_rows),
-          diagnostic:old.diagnostic_line===null?null:{code:"SQLITE_TRANSCRIPT_TORN_TAIL" as const,line:Number(old.diagnostic_line)}};
+          diagnostic:old.diagnostic_line===null?null:{code:old.diagnostic_code as TailDiagnostic["code"],line:Number(old.diagnostic_line)}};
       }
-      const {entries,diagnostic}=legacy(bytes);
-      db.prepare("INSERT INTO p12_sessions(session,imported,imported_rows,diagnostic_line,last_seq) VALUES(?,?,?,?,0)")
-        .run(session,digest,entries.length,diagnostic?.line??null);
+      const {entries,diagnostic}=legacy(bytes,snapshot);
+      db.prepare("INSERT INTO p12_sessions(session,imported,imported_rows,diagnostic_line,diagnostic_code,last_seq) VALUES(?,?,?,?,?,0)")
+        .run(session,digest,entries.length,diagnostic?.line??null,diagnostic?.code??null);
       let parent:number|null=null;
       for(const entry of entries){add.run(session,entry.seq,parent,JSON.stringify(entry),entry.id);parent=entry.seq;}
       fault?.("before-pointer");
@@ -227,7 +337,8 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
       return result;
     });
   }
-  function readActive(session:string){
+  // Reducer input, not a rendered UI message list or a contiguous Native-H physical witness.
+  function readActiveReducerInput(session:string):SqliteActiveReducerInput|null {
     return transaction(()=>{
       const row=state.get(session);
       if(!row)return null;
@@ -235,11 +346,16 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
       return {head:row.head as number|null,entries};
     },false);
   }
-  function audit(session:string){
+  // Physical ledger rows include rewind control records; not a UI projection.
+  function readPhysicalAudit(session:string):SqlitePhysicalAuditRow[] {
     return (db.prepare("SELECT * FROM p12_events WHERE session=? ORDER BY seq").all(session) as unknown as IndexRow[])
       .map(row=>row.entry===null
        ?{type:"rewind" as const,seq:row.seq,previous:row.previous,anchor:row.anchor}
        :{type:"entry" as const,seq:row.seq,entry:JSON.parse(row.entry) as TranscriptEntry});
   }
-  return {importLegacy,rewind,readActive,audit,close:()=>db.close()};
+  return {
+    importLegacy:(session:string,bytes:Uint8Array,fault?:Fault)=>importSources(session,bytes,undefined,fault),
+    importLegacyPair:(session:string,pair:LegacyPair,fault?:Fault)=>importSources(session,pair.jsonl,pair.snapshot,fault),
+    rewind,readActiveReducerInput,readPhysicalAudit,close:()=>db.close(),
+  };
 }
