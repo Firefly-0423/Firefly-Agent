@@ -18,10 +18,13 @@ import {createMainAttachmentProjectionAuthority,prepareMainAttachmentProjection}
 import { bindRunAdjustmentPoller, createRunAdjustmentPoller } from "../runtime/pending-adjustment";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 
-async function fixture(options: { attachmentBody?: string; facts?: boolean; userText?: string; historyTexts?: string[]; maxSTokens?: number; summary?: { protectedRecentTurns: number; leaseMs?: number }; beforeMutation?: NonNullable<Parameters<typeof import("./default-run-capture").createDefaultRunCapture>[0]>["beforeMutation"] } = {}) {
+async function fixture(options: { sqlite?: boolean; attachmentBody?: string; facts?: boolean; userText?: string; historyTexts?: string[]; maxSTokens?: number; summary?: { protectedRecentTurns: number; leaseMs?: number }; beforeMutation?: NonNullable<Parameters<typeof import("./default-run-capture").createDefaultRunCapture>[0]>["beforeMutation"] } = {}) {
   const { createDefaultRunCapture } = await import("./default-run-capture");
   const f = await contextFixture();
-  const store = new ConversationTranscriptStore(path.join(f.root, "conversation"));
+  const dataRoot = path.join(f.root, "conversation");
+  const store = new ConversationTranscriptStore(dataRoot);
+  if (options.sqlite) fs.mkdirSync(dataRoot);
+  const owner = options.sqlite ? store.startSqliteOwner({legacyDataRoot:dataRoot,assertPrimary:()=>true}) : undefined;
   const userText = options.userText ?? "synthetic question";
   if(options.maxSTokens!==undefined)f.options.budget.maxSTokens=options.maxSTokens;
   for(const [index,text] of (options.historyTexts??[]).entries())await store.append("session-a",{id:`history-${index}`,kind:"user",turnId:`history-${index}`,revision:1,at:500+index,payload:{text}});
@@ -58,11 +61,12 @@ async function fixture(options: { attachmentBody?: string; facts?: boolean; user
     await capture.onResponse!({ snapshot, signal: controller.signal });
     return { sources, snapshot };
   }
-  return { ...f, store, capture, captureOptions, original, sink, target, request, response, controller, lifecycle, get tracked() { return tracked; }, get settled() { return settled; } };
+  return { ...f, owner, store, capture, captureOptions, original, sink, target, request, response, controller, lifecycle, get tracked() { return tracked; }, get settled() { return settled; } };
 }
 
-it("captures canonical S, commits both tool results, and refreshes the next response snapshot", async () => {
-  const f = await fixture();
+it.each(["jsonl", "sqlite"])("captures canonical S, commits both tool results, and refreshes the next response snapshot (%s)", async backend => {
+  const f = await fixture({sqlite:backend === "sqlite"});
+  try {
   requireTranscriptSinkBinding(f.sink, f.target, f.store);
   const first = await f.response();
   const message: ChatMessage = { role: "assistant", content: "checking", toolCalls: [{ id: "t1", name: "lookup", arguments: "{}" }, { id: "t2", name: "lookup", arguments: "{}" }] };
@@ -78,6 +82,8 @@ it("captures canonical S, commits both tool results, and refreshes the next resp
   expect(JSON.stringify(snapshots)).not.toContain("forged request history");
   expect(await f.policy.recall(f.actor)).toEqual([]);
   expect(f.tracked).toBe(4); expect(f.settled).toBe(4);
+  if (f.owner) expect(fs.existsSync(path.join(f.root, "conversation", "transcripts"))).toBe(false);
+  } finally { f.owner?.close(); }
 });
 it('persists the actual current user and guarded response origins for native history',async()=>{
  const f=await fixture({facts:true});await f.response();await f.sink.appendAssistant({message:{role:'assistant',content:'safe response'},roundId:'r1'});

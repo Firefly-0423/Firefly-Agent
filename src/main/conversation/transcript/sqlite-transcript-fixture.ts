@@ -20,13 +20,16 @@ const kindNames = new Set(["user","assistant","assistant_settlement","tool_resul
 const INVALID="SQLITE_TRANSCRIPT_IMPORT_INVALID";
 function fail(code:string):never{throw new Error(code)}
 function sha(bytes:Uint8Array|string){return createHash("sha256").update(bytes).digest("hex")}
+export function legacySourceDigest(bytes:Uint8Array, snapshot?:Uint8Array) {
+  return snapshot===undefined?sha(bytes):sha("p12 legacy pair v1:"+sha(snapshot)+":"+sha(bytes));
+}
 function id(value:unknown):value is string {
   return typeof value==="string" && value.length>0 && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 function integer(value:unknown):value is number {
   return typeof value==="number" && Number.isSafeInteger(value) && value>=1;
 }
-function checkedEntry(value:unknown,expectedSeq:number):TranscriptEntry {
+export function checkedEntry(value:unknown,expectedSeq:number):TranscriptEntry {
   const entry=value as TranscriptEntry;
   if(!entry || typeof entry!=="object" || Array.isArray(entry) || !id(entry.id) ||
      !integer(entry.seq) || entry.seq!==expectedSeq || !Number.isFinite(entry.at) ||
@@ -92,7 +95,7 @@ function validatePayload(entry:TranscriptEntry) {
       break;
   }
 }
-function validateHistory(entries:readonly TranscriptEntry[]) {
+export function validateHistory(entries:readonly TranscriptEntry[]) {
   const ids=new Map<string,TranscriptEntry>(),revisions=new Set<string>();
   for(const entry of entries){
     if(ids.has(entry.id))fail(INVALID);
@@ -224,13 +227,7 @@ function legacyCheckpoint(bytes?:Uint8Array):TranscriptEntry[]{
 }
 
 
-/**
- * Dormant P1-2 fixture. No production imports, path owner, writes to legacy,
- * tool dispatcher, UI rewind bridge, native leases or migration switch.
- * Callers of a future adapter must obtain a stable authorized source first.
- */
-export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"temporary"="persistent") {
-  if(mode!=="persistent")fail("SQLITE_TRANSCRIPT_TEMPORARY_DENIED");
+export function createTranscriptLedgerTables(db:DatabaseSync) {
   db.exec(`
     PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS p12_sessions (
@@ -254,6 +251,16 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
       FOREIGN KEY(session,anchor) REFERENCES p12_events(session,seq),
       FOREIGN KEY(session,result) REFERENCES p12_events(session,seq) DEFERRABLE INITIALLY DEFERRED
     ) STRICT;`);
+}
+
+/**
+ * Shared 1A import transaction. No path owner, writes to legacy,
+ * tool dispatcher, UI rewind bridge, native leases or migration switch.
+ * The Main owner supplies verified sources; synthetic rewind() remains for 1A tests only.
+ */
+export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"temporary"="persistent") {
+  if(mode!=="persistent")fail("SQLITE_TRANSCRIPT_TEMPORARY_DENIED");
+  createTranscriptLedgerTables(db);
   const state=db.prepare("SELECT * FROM p12_sessions WHERE session=?");
   const add=db.prepare("INSERT INTO p12_events(session,seq,parent,entry,entry_id) VALUES(?,?,?,?,?)");
   const appendRewind=db.prepare("INSERT INTO p12_events(session,seq,parent,operation,plan,previous,anchor,result) VALUES(?,?,?,?,?,?,?,?)");
@@ -279,7 +286,7 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
   function importSources(session:string,input:Uint8Array,checkpoint?:Uint8Array,fault?:Fault) {
     if(!id(session))fail(INVALID);
     const bytes=Buffer.from(input),snapshot=checkpoint===undefined?undefined:Buffer.from(checkpoint);
-    const digest=snapshot===undefined?sha(bytes):sha("p12 legacy pair v1:"+sha(snapshot)+":"+sha(bytes));
+    const digest=legacySourceDigest(bytes,snapshot);
     return transaction(()=>{
       const old=state.get(session);
       if(old){

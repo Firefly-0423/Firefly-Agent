@@ -134,11 +134,12 @@ function freezeSinkData<T>(value: T): T {
 }
 function snapshotGuard(source?: TranscriptAppendGuard): TranscriptAppendGuard | undefined {
   if (!source) return undefined;
-  const { throughSeq, validate, commit } = source;
+  const { throughSeq, validate, commit, checkCurrent } = source;
   if (!Number.isSafeInteger(throughSeq) || throughSeq < 0 || typeof validate !== "function" || typeof commit !== "function")
     throw Error("MEMORY_CONTEXT_STREAM_SINK_OPERATION_DENIED");
   return Object.freeze({
     throughSeq,
+    ...(checkCurrent ? { checkCurrent: () => checkCurrent.call(source) } : {}),
     validate: (ticket: object) => validate.call(source, ticket),
     commit: (write, ticket) => runSinkOperation(write, operation => commit.call(source, operation, ticket)),
   } satisfies TranscriptAppendGuard);
@@ -166,6 +167,10 @@ function combinedGuard(first?: TranscriptAppendGuard, second?: TranscriptAppendG
   return {
     throughSeq: first.throughSeq,
     validate: async ticket => { await first.validate(ticket); await second.validate(ticket); },
+    checkCurrent: () => {
+      if (first.checkCurrent?.() !== undefined || second.checkCurrent?.() !== undefined)
+        throw Error("TRANSCRIPT_WRITE_TICKET_DENIED");
+    },
     commit: (write, ticket) => runSinkOperation(
       () => runSinkOperation(write, operation => second.commit(operation, ticket)),
       operation => first.commit(operation, ticket),

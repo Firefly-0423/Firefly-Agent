@@ -105,6 +105,7 @@ export function createChannelSourceProvider(options: Options) {
         try {
           await options.store.append(context.sessionId, { id: `channel-user:v1:${messageId}:r1`, kind: "user", turnId: messageId, revision: 1, at: occurredAt, payload: { text, ...(attachments.length ? { attachments } : {}) } }, {
             throughSeq: snapshot.throughSeq,
+            checkCurrent: assertCurrent,
             validate: async () => { assertCurrent(); },
             commit: write => { assertCurrent(); return write(); },
           });

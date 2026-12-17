@@ -283,3 +283,25 @@ it('keeps unrelated proven native history available following correction',async(
  expect(await f.native.capture()).toMatchObject({status:'captured',coverage:'complete'});
  expect(f.reads).toBeGreaterThan(reads);expect(f.commands.filter(c=>c.kind==='put').length).toBeGreaterThan(puts);
 });
+
+it('uses the live SQLite ledger under the same Main barrier, never the archived JSONL pair',async()=>{
+ const f=await fixture();await f.native.close();
+ const store=new ConversationTranscriptStore(storage.dataRoot);
+ const owner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:storage.dataRoot});
+ const history=createMainHistory({actorAuthority:f.authority,registry:f.registry,
+   transport:{...f.transport,historyCommand:async c=>f.repo.historyCommand(c)}});
+ const native=createNativeHistoryProvider({actorAuthority:f.authority,actorToken:f.actor,store,history,endpointFactory:f.endpointFactory,deadlineMs:3000});
+ try {
+   expect(await native.capture()).toMatchObject({status:'captured',captured:1,coverage:'complete'});
+   expect(f.reads).toBe(0);
+   const q=await native.query({query:'harbor'});if(q.status!=='queried')throw Error('expected queried');
+   expect(q.result.hits.flatMap(hit=>hit.document.messages).map(m=>m.text)).toEqual(['harbor coffee']);
+   await store.append('session-a',{id:'u2',kind:'turn_rewind',turnId:'turn',revision:2,
+     payload:{anchorUserTurnId:'turn',disposition:'replace_user',reason:'edit',replacementUser:{text:'changed'}}});
+   await expect(native.query({query:'harbor'})).rejects.toThrow(exactly("MEMORY_HISTORY_STALE"));
+   expect(f.reads).toBe(0);
+ }finally{
+   await native.close();owner.close();
+   fs.rmSync(path.join(storage.dataRoot,'session-events'),{recursive:true,force:true});
+ }
+});

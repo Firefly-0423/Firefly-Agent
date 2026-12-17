@@ -173,6 +173,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
   try{
    await options.store.append(actor.sessionId,attempt.input,{
     throughSeq:attempt.throughSeq,
+    checkCurrent:()=>{if(!check().committed)return stale()},
     validate:async ticket=>{
      check();
      await options.store.withReadLease(actor.sessionId,async read=>{

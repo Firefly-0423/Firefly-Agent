@@ -114,13 +114,13 @@ export function createMainSRuntimePort(options:PortOptions):MainSRuntimePort|nul
      try{
       historyResponse=context.beginHistoryResponse(options.actorToken,snapshot,{...owned,assistantEntryId,throughSeq:capture!.throughSeq,text});
       if(historyResponse)await context.prepareHistoryResponseStep(options.actorToken,historyResponse,signal);
-      await target.sink.appendSAssistant({message:{role:"assistant",content:text},binding:owned,guard:{throughSeq:capture!.throughSeq,validate,commit:write=>{
+      await target.sink.appendSAssistant({message:{role:"assistant",content:text},binding:owned,guard:{throughSeq:capture!.throughSeq,validate,checkCurrent:check,commit:write=>{
        bindProgress(capture!.throughSeq+1,capture!.mutationRevision+1,"assistant",text);
        committedAssistant=prove(capture!.throughSeq+1,capture!.mutationRevision+1,"assistant",text).entry;
        return context.commitResponse(options.actorToken,snapshot,()=>{dispatched=true;return write()},signal,check);
       }}});
       if(historyResponse)await context.prepareHistoryResponseStep(options.actorToken,historyResponse,signal);
-      await target.sink.settleSAssistant({binding:settlementBinding,result:"success",safeReason:"completed",guard:{throughSeq:capture!.throughSeq+1,validate,commit:write=>{
+      await target.sink.settleSAssistant({binding:settlementBinding,result:"success",safeReason:"completed",guard:{throughSeq:capture!.throughSeq+1,validate,checkCurrent:check,commit:write=>{
        bindProgress(capture!.throughSeq+2,capture!.mutationRevision+2,"assistant_settlement",text);
        return context.commitResponse(options.actorToken,snapshot,()=>{if(!gate!.reserve("success"))contextFail("MEMORY_CONTEXT_CANCELLED");return write()},signal,check,committedAssistant);
       }}});
@@ -134,7 +134,7 @@ export function createMainSRuntimePort(options:PortOptions):MainSRuntimePort|nul
       if(matches.length===1){
        const entry=matches[0];if(entry.kind!=="assistant"||entry.runId!==owned.runId||entry.turnId!==owned.assistantTurnId||entry.sSettlement?.userTurnId!==owned.userTurnId||entry.sSettlement?.userRevision!==owned.userRevision||entry.payload.content!==text||classifySAssistantSettlement(raw.entries,assistantEntryId)!=="pending")contextFail("MEMORY_CONTEXT_SETTLEMENT_UNKNOWN");
        try{
-        await target.sink.settleSAssistant({binding:settlementBinding,result:"interrupted",safeReason:signal?.aborted?"cancelled":"response_invalidated",guard:{throughSeq:raw.throughSeq,validate:async()=>{},commit:write=>{if(!gate!.reserve("interrupted"))contextFail("MEMORY_CONTEXT_SETTLEMENT_UNKNOWN");return write()}}});
+        await target.sink.settleSAssistant({binding:settlementBinding,result:"interrupted",safeReason:signal?.aborted?"cancelled":"response_invalidated",guard:{throughSeq:raw.throughSeq,validate:async()=>{},checkCurrent:()=>{if(gate!.get()!=="interrupted_reserved")contextFail("MEMORY_CONTEXT_SETTLEMENT_UNKNOWN")},commit:write=>{if(!gate!.reserve("interrupted"))contextFail("MEMORY_CONTEXT_SETTLEMENT_UNKNOWN");return write()}}});
         if(!gate!.confirm("interrupted"))contextFail("MEMORY_CONTEXT_SETTLEMENT_UNKNOWN");
        }catch{gate!.markUnknown();contextFail("MEMORY_CONTEXT_SETTLEMENT_UNKNOWN")}
       }else if(dispatched)contextFail("MEMORY_CONTEXT_SETTLEMENT_UNKNOWN");

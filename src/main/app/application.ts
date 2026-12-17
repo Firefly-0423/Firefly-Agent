@@ -20,6 +20,7 @@ export interface ApplicationDependencies {
   logFatal(error: unknown): void;
   startBackground(core: CoreResult): BackgroundHandle;
   startCore(shell: ShellResult): Promise<CoreResult>;
+  startPersistence?(): void;
   startShell(): Promise<ShellResult>;
   prepare(): PreReadyResult;
   shutdown: ShutdownCoordinator;
@@ -64,6 +65,8 @@ export function createApplication(deps: ApplicationDependencies): Application {
     },
 
     async start() {
+      if (!held.pre?.isPrimaryProcess) throw Error("PRIMARY_PROCESS_REQUIRED");
+      deps.startPersistence?.();
       const shell = await deps.startShell();
       held.shell = shell;
       const core = await deps.startCore(shell);
