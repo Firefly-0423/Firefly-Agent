@@ -204,3 +204,36 @@ it("keeps an owned job's missing status unknown, preserves read-only polling, an
   expect(saved).toMatchObject({ recoveryReason: "unconfirmed_effect", state: { pendingShellJobIds: ["job-test"],
     uncertainEffects: [expect.objectContaining({ backgroundJobId: "job-test" })] } });
 });
+
+it("rechecks the live Main workspace immediately before consuming the Code checkpoint", async () => {
+  writePlanInReview();
+  expect(approvePlan("fixture-task")).toBe(true);
+  const journal = getAgentRunStore(fixture.root);
+  const originalWorkspace = path.join(fixture.root, "original");
+  const otherWorkspace = path.join(fixture.root, "other");
+  fs.mkdirSync(originalWorkspace);
+  fs.mkdirSync(otherWorkspace);
+  journal.create({ conversationId: "fixture-task", runId: "to-continue", messages: [],
+    request: { mode: "code", provider: "custom", model: "fixture", contextWindowTokens: 96000,
+      promptFingerprint: "", toolSchemaFingerprint: "", workspaceRoot: originalWorkspace } });
+  journal.markTerminal("to-continue", "interrupted", "timeout");
+  let binding = { root: originalWorkspace, boundAt: 1 };
+  const capture = binding;
+  const isResumeWorkspaceCurrent = vi.fn(() => binding.root === capture.root && binding.boundAt === capture.boundAt);
+  const claimResumeWorkspace = vi.fn();
+  fixture.stream.mockResolvedValue(format());
+  const attempted = runAgentLoopWithAdapter({ ...options("code", "moving-window", "to-continue"),
+    resolvedWorkspaceRoot: originalWorkspace, isResumeWorkspaceCurrent, claimResumeWorkspace }, new AbortController().signal, vi.fn());
+  // Initial validation reads the original scope. Reading the approved plan awaits disk.
+  const firstCheckCount = isResumeWorkspaceCurrent.mock.calls.length;
+  binding = { root: otherWorkspace, boundAt: 2 };
+  await expect(attempted).rejects.toThrow("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
+  expect(firstCheckCount).toBe(1);
+  expect(isResumeWorkspaceCurrent).toHaveBeenCalledTimes(2);
+  expect(claimResumeWorkspace).not.toHaveBeenCalled();
+  expect(fixture.stream).not.toHaveBeenCalled();
+  expect(fixture.execute).not.toHaveBeenCalled();
+  expect(journal.get("moving-window")).toBeNull();
+  expect(journal.getLatestInterrupted("fixture-task")?.runId).toBe("to-continue");
+  expect(getPlanState("fixture-task")).toBe("EXECUTING");
+});

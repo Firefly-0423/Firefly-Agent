@@ -1028,8 +1028,6 @@ export function ChatPage() {
   async function applyWorkspace(targetMode: ConversationMode, workspace: { path: string; displayName: string }) {
     const store = chatStore();
     if (!store) return;
-    setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
-
     const activeId = activeSessionIdsRef.current[targetMode];
     if (activeId) {
       const result = await store.setWorkspace(activeId, workspace.path);
@@ -1038,13 +1036,16 @@ export function ChatPage() {
         await feedback.alert({
           tone: "error",
           title: t("chatPage.setWorkspaceFailedTitle"),
-          message: t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
+          message: result.error === "CHATS_WORKSPACE_RECOVERY_ACTIVE" ? t("chatPage.workspaceRecoveryInProgress")
+            : t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
         });
         return;
       }
+      setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
       await refreshSessions(targetMode, false);
     } else {
       // 还没有发送第一条消息、未创建 session，先暂存工作区，发消息时一起绑定。
+      setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
       setPendingWorkspaceByMode((current) => ({ ...current, [targetMode]: workspace }));
     }
   }

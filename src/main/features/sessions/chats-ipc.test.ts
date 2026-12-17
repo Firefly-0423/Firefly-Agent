@@ -336,3 +336,25 @@ it("tells the page which turns Main still runs or settles, and stops once the ru
     expect(store.commitRunTerminal(identity, final)).toBe(true);
     expect(await invoke(IPC.CHATS_GET, session.id)).not.toHaveProperty("activeRunTurnIds");
 });
+
+it("refuses a second window's ordinary workspace picker write while a recovery owns the first window's scope", async () => {
+    const store = await register();
+    const firstWindow = { sender: { id: 7 } }, secondWindow = { sender: { id: 8 } };
+    const work = invoke(IPC.CHATS_CREATE, { mode: "work" }, firstWindow);
+    const original = join(boundary.base, "original"), alternative = join(boundary.base, "alternative");
+    fs.mkdirSync(original);
+    fs.mkdirSync(alternative);
+    const initial = await invoke(IPC.CHATS_SET_WORKSPACE, { sessionId: work.id, workspaceRoot: original }, firstWindow);
+    expect(initial).toMatchObject({ ok: true });
+    const release = store.claimRecoveryWorkspace(work.id, initial.binding);
+    expect(release).toBeTypeOf("function");
+    const rebind = { sessionId: work.id, workspaceRoot: alternative };
+    try {
+        expect(await invoke(IPC.CHATS_SET_WORKSPACE, rebind, secondWindow))
+            .toEqual({ ok: false, error: "CHATS_WORKSPACE_RECOVERY_ACTIVE" });
+        expect(store.getWorkspaceBinding(work.id)).toEqual(initial.binding);
+    } finally { release?.(); }
+    const updated = await invoke(IPC.CHATS_SET_WORKSPACE, rebind, secondWindow);
+    expect(updated).toMatchObject({ ok: true, binding: { workspaceRoot: fs.realpathSync(alternative) } });
+    expect(store.claimRecoveryWorkspace(work.id, initial.binding)).toBeUndefined();
+});

@@ -88,6 +88,7 @@ export async function prepareAgentLoopRun(
   let foregroundDesktopRecovery = false;
   let foregroundDesktopGoal: string | undefined;
   if (config.resumeFromRunId) {
+    if (config.isResumeWorkspaceCurrent?.() === false) throw new Error("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
     const stored = store.get(config.resumeFromRunId);
     if (!stored || stored.conversationId !== conversationId) throw new Error("AGENT_RUN_RECOVERY_NOT_FOUND");
     const desktopRecovery = stored.foregroundDesktopObserved === true || typeof stored.foregroundDesktopGoal === "string";
@@ -141,6 +142,11 @@ export async function prepareAgentLoopRun(
   if (config.resumeFromRunId && (store.getLatestInterrupted(conversationId, config.conversationMode)?.runId !== config.resumeFromRunId
     || (foregroundDesktopRecovery && !config.isDesktopControlCurrent?.()))) {
     throw new Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+  }
+  if (config.resumeFromRunId) {
+    if (config.isResumeWorkspaceCurrent?.() === false) throw new Error("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
+    // Keep the binding claim and journal write in the same synchronous Main turn.
+    config.claimResumeWorkspace?.();
   }
   store.create({
     conversationId, runId: executionId, messages: transcript,

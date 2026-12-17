@@ -261,6 +261,7 @@
     "screenshotHelperNotReady": "The screenshot tool isn't ready yet — please try again in a moment.",
     "scrollToBottom": "Scroll to bottom",
     "sessionRunActiveNotice": "A task is already running in this session (possibly from before a refresh), so this turn wasn't executed.",
+    "workspaceRecoveryInProgress": "This task is resuming in its original workspace. Wait for it to stop or finish before switching workspaces.",
     "setWorkspaceFailed": "Failed to set workspace: {{error}}",
     "setWorkspaceFailedTitle": "Failed to set workspace",
     "temporaryBanner": "Temporary chat: not saved, nothing is written to memory, gone when the app closes",

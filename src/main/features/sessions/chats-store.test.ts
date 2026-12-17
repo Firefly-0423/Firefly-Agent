@@ -338,3 +338,23 @@ describe("registered run identities", () => {
         expect(store.getSession(session.id)?.messages).toEqual([]);
     });
 });
+
+it("guards only the resumed task's persisted workspace until its own lease is released", async () => {
+    const store = await ready();
+    const resumed = store.createSession({ mode: "code" }), other = store.createSession({ mode: "work" });
+    const original = { workspaceRoot: join(profile.root, "original"), boundAt: 1, displayName: "Original" };
+    const replacement = { workspaceRoot: join(profile.root, "next"), boundAt: 2, displayName: "Next" };
+    fs.mkdirSync(original.workspaceRoot);
+    fs.mkdirSync(replacement.workspaceRoot);
+    store.setWorkspaceBinding(resumed.id, original);
+    expect(store.claimRecoveryWorkspace(resumed.id, replacement)).toBeUndefined();
+    const release = store.claimRecoveryWorkspace(resumed.id, original);
+    expect(release).toBeTypeOf("function");
+    expect(store.claimRecoveryWorkspace(resumed.id, original)).toBeUndefined();
+    expect(() => store.setWorkspaceBinding(resumed.id, replacement)).toThrow("CHATS_WORKSPACE_RECOVERY_ACTIVE");
+    expect(() => store.clearWorkspaceBinding(resumed.id)).toThrow("CHATS_WORKSPACE_RECOVERY_ACTIVE");
+    expect(store.getWorkspaceBinding(resumed.id)).toEqual(original);
+    expect(store.setWorkspaceBinding(other.id, replacement)?.workspaceBinding).toEqual(replacement);
+    release!();
+    expect(store.setWorkspaceBinding(resumed.id, replacement)?.workspaceBinding).toEqual(replacement);
+});

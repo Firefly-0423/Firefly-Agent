@@ -136,3 +136,12 @@ test.each(["edit", "regenerate"] as const)("%s dispatches the original user id a
   expect(surface.runs).toHaveLength(1);
   expect(surface.runs[0]).toMatchObject({ targetMode: "chat", sessionId: "revision-session", userMessageId: "original-question", transcriptRewind: { anchorUserTurnId: "original-question", disposition: action === "edit" ? "replace_user" : "keep_user" } });
 });
+
+test("does not show the rejected new workspace as active during a resumed task", async () => {
+  const view = await page("code");
+  const previous = surface.composer!.workspaceName;
+  view.store.setWorkspace.mockResolvedValueOnce({ ok: false, error: "CHATS_WORKSPACE_RECOVERY_ACTIVE" });
+  await act(async () => surface.composer!.onChooseWorkspace?.());
+  expect(surface.composer!.workspaceName).toBe(previous);
+  expect(surface.alert).toHaveBeenCalledWith(expect.objectContaining({ message: t("chatPage.workspaceRecoveryInProgress") }));
+});

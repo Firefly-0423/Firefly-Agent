@@ -261,6 +261,7 @@
     "screenshotHelperNotReady": "截图组件未就绪，请稍后重试。",
     "scrollToBottom": "滚动到底部",
     "sessionRunActiveNotice": "当前会话已有正在运行的任务（可能来自刷新前的旧运行），本轮未执行。",
+    "workspaceRecoveryInProgress": "任务正在原工作区续接，请等它结束或停止后再切换工作区。",
     "setWorkspaceFailed": "设置工作区失败：{{error}}",
     "setWorkspaceFailedTitle": "设置工作区失败",
     "temporaryBanner": "临时聊天：不保存对话、不写入记忆，关闭应用后消失",

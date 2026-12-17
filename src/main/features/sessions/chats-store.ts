@@ -401,6 +401,25 @@ export async function openStorageFolder(): Promise<void> {
   await shell.openPath(directory);
 }
 const workspaceBindingListeners = new Set<(sessionId: string) => void>();
+const recoveryWorkspaceLeases = new Map<string, symbol>();
+
+/** Prevent a second window from changing a restored run's authority until it settles. */
+export function claimRecoveryWorkspace(
+  sessionId: string, expected: Pick<ConversationWorkspaceBinding, "workspaceRoot" | "boundAt">,
+): (() => void) | undefined {
+  const current = getWorkspaceBinding(sessionId);
+  if (!current || current.workspaceRoot !== expected.workspaceRoot || current.boundAt !== expected.boundAt
+    || recoveryWorkspaceLeases.has(sessionId)) return;
+  const lease = Symbol();
+  recoveryWorkspaceLeases.set(sessionId, lease);
+  return () => {
+    if (recoveryWorkspaceLeases.get(sessionId) === lease) recoveryWorkspaceLeases.delete(sessionId);
+  };
+}
+
+function assertWorkspaceChangeAllowed(sessionId: string): void {
+  if (recoveryWorkspaceLeases.has(sessionId)) throw new Error("CHATS_WORKSPACE_RECOVERY_ACTIVE");
+}
 
 export function onWorkspaceBindingChanged(listener: (sessionId: string) => void): () => void {
   workspaceBindingListeners.add(listener);
@@ -414,6 +433,7 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
 }
 
 export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding): ChatSession | null {
+  assertWorkspaceChangeAllowed(sessionId);
   const updated = change(sessionId, (conversation) => {
     conversation.workspaceBinding = binding;
     conversation.updatedAt = Date.now();
@@ -425,6 +445,7 @@ export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBin
   return read(sessionId)?.workspaceBinding;
 }
 export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
+  assertWorkspaceChangeAllowed(sessionId);
   const updated = change(sessionId, (conversation) => {
     conversation.workspaceBinding = undefined;
     conversation.updatedAt = Date.now();

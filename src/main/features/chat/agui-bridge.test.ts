@@ -9,7 +9,7 @@ import { Observable } from "rxjs";
 import { IPC } from "../../../shared/ipc-channels";
 const wire = vi.hoisted(() => ({
     root: "", handlers: new Map<string, any>(), notifications: new Map<string, any>(), sessions: new Map<string, any>(),
-    run: vi.fn(), ask: vi.fn(), pending: vi.fn(), mark: vi.fn(), reset: vi.fn(), reads: [] as unknown[], events: [] as any[],
+    claimRecoveryWorkspace: vi.fn(), run: vi.fn(), ask: vi.fn(), pending: vi.fn(), mark: vi.fn(), reset: vi.fn(), reads: [] as unknown[], events: [] as any[],
     terminal: undefined as any, duplicate: false, failure: null as Error | null, lateFailure: false, omitTerminal: false, keepOpen: false, finishOnAbort: false, subscriptions: [] as any[],
     commitInsertion: vi.fn(), writeCheckpoint: vi.fn(), terminalWrites: vi.fn(), holdTerminal:false, savedCallback:undefined as any, beginSettlement: vi.fn(), registerRun: vi.fn(), getRunStatus: vi.fn(),
 }));
@@ -18,7 +18,7 @@ vi.mock("fs", async () => {
     return { ...actual, readFileSync: (...args: any[]) => { wire.reads.push(args[0]); return (actual.readFileSync as any)(...args); } };
 });
 vi.mock("electron", () => ({ app: { getPath: () => wire.root }, BrowserWindow: { getAllWindows: () => [] }, ipcMain: { handle: (channel: string, callback: any) => wire.handlers.set(channel, callback), on: (channel: string, callback: any) => wire.notifications.set(channel, callback), removeListener: vi.fn() } }));
-vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, getSession: (id: string) => wire.sessions.get(id) ?? null, getPendingMessages: wire.pending,
+vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, getSession: (id: string) => wire.sessions.get(id) ?? null, getWorkspaceBinding: (id: string) => wire.sessions.get(id)?.workspaceBinding, claimRecoveryWorkspace: wire.claimRecoveryWorkspace, getPendingMessages: wire.pending,
     listRunInsertions: () => [], commitPendingAdjust: wire.commitInsertion, markPendingAdjust: wire.mark, resetPendingAdjustByRun: wire.reset }));
 vi.mock("../../platform/interaction/user-choice", () => ({ requestUserClarification: wire.ask, cancelPendingChoicesForRun: vi.fn() }));
 vi.mock("../../platform/permission/permission", () => ({ cancelPendingApprovalsForRun: vi.fn(), checkPermission: vi.fn(), getCurrentLevel: () => "read-only" }));
@@ -71,6 +71,8 @@ beforeEach(() => {
     wire.keepOpen = false;
     wire.finishOnAbort = false;
     wire.registerRun.mockReturnValue(true);
+    wire.claimRecoveryWorkspace.mockReset();
+    wire.run.mockReset();
     wire.pending.mockReturnValue([]);
     wire.reset.mockReturnValue({ ok: true, reset: 0 });
 });
@@ -452,6 +454,8 @@ describe("live pending adjustments", () => {
         expect(await f.adjust({ sessionId: "project", messageId: "pending" })).toEqual({ ok: false, error: "no-active-run", queue: [expect.objectContaining({ id: "pending" })] });
         session();
         wire.registerRun.mockReturnValue(true);
+    wire.claimRecoveryWorkspace.mockReset();
+    wire.run.mockReset();
     wire.pending.mockReturnValue([]);
         running();
         await f.run();
@@ -1070,7 +1074,7 @@ it("forwards only public answer deltas to ttsAutoRead and excludes thinking, too
 it("two windows cannot both resume a task or take over the accepted resume", async () => {
     session("conversation", "code");
     running(true);
-    const f = await bridge();
+    const f = await bridge({ build: vi.fn(async () => built({ resolvedWorkspaceRoot: wire.root })) });
     const second = Object.assign(new EventEmitter(), { id: 8, mainFrame: {}, isDestroyed: () => false, send: vi.fn() });
     const first = await f.run("conversation", { resumeFromRunId: "saved-checkpoint" });
     const rejected = await wire.handlers.get(IPC.AGUI_RUN)({ sender: second, senderFrame: second.mainFrame }, {
@@ -1084,4 +1088,60 @@ it("two windows cannot both resume a task or take over the accepted resume", asy
     expect(second.send).not.toHaveBeenCalled();
     await f.cancel(first.runId);
     await f.idle();
+});
+
+it.each(["work", "code"] as const)("uses the Main binding for a %s resume and refuses a legitimate workspace change while preparing", async mode => {
+    const current = session("conversation", mode);
+    const selected = session("other-work", mode);
+    selected.workspaceBinding = { workspaceRoot: join(wire.root, "other-work"), displayName: "Other work", boundAt: 24 };
+    fs.mkdirSync(selected.workspaceBinding.workspaceRoot);
+    const entered = deferred(), finishPreparation = deferred();
+    const build = vi.fn(async (input) => {
+        entered.resolve();
+        await finishPreparation.promise;
+        return built({ resolvedWorkspaceRoot: wire.root });
+    });
+    const f = await bridge({ build });
+    const pending = f.run("conversation", { resumeFromRunId: "interrupted", workspaceBindingSessionId: "other-work" });
+    await entered.promise;
+    // The other window legitimately selects a new folder while this one is preparing.
+    current.workspaceBinding = { ...selected.workspaceBinding, boundAt: 25 };
+    finishPreparation.resolve();
+    await expect(pending).resolves.toMatchObject({ success: false, error: "AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH" });
+    expect(build).toHaveBeenCalledWith(expect.objectContaining({ workspaceBindingSessionId: "conversation" }));
+    expect(wire.run).not.toHaveBeenCalled();
+    expect(wire.registerRun).not.toHaveBeenCalled();
+    await f.idle();
+});
+
+it("leaves a normal fresh run's existing workspace selection route unchanged", async () => {
+    session("conversation", "work");
+    session("other-work", "work");
+    const f = await bridge();
+    await f.run("conversation", { workspaceBindingSessionId: "other-work" });
+    expect(f.build).toHaveBeenCalledWith(expect.objectContaining({ workspaceBindingSessionId: "other-work" }));
+    await f.idle();
+});
+
+it("uses the host's canonical workspace and releases the recovery lease only when this run settles", async () => {
+    const current = session("conversation", "code");
+    running(true);
+    const unlock = vi.fn();
+    wire.claimRecoveryWorkspace.mockReturnValue(unlock);
+    wire.run.mockImplementationOnce(options => {
+        expect(options.isResumeWorkspaceCurrent()).toBe(true);
+        options.claimResumeWorkspace();
+    });
+    const build = vi.fn(async () => built({ resolvedWorkspaceRoot: wire.root }));
+    const f = await bridge({ build });
+    const ack = await f.run("conversation", { resumeFromRunId: "interrupted" });
+    expect(ack.success).toBe(true);
+    expect(build).toHaveBeenCalledWith(expect.objectContaining({ workspaceBindingSessionId: "conversation" }));
+    expect(wire.claimRecoveryWorkspace).toHaveBeenCalledExactlyOnceWith("conversation", {
+        workspaceRoot: current.workspaceBinding.workspaceRoot, boundAt: current.workspaceBinding.boundAt,
+    });
+    expect(unlock).not.toHaveBeenCalled();
+    await f.cancel(ack.runId);
+    await f.idle();
+    expect(unlock).toHaveBeenCalledOnce();
 });
