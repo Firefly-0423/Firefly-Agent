@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectBatchTurnSnapshot } from "./conversation-transcript-settlement";
+import { projectBatchTurnSnapshot, projectTranscriptRewindAnchor } from "./conversation-transcript-settlement";
 import { userRevisionKey, type TranscriptEntry, type TranscriptSnapshot } from "./conversation-transcript-types";
 
 type Row<K extends TranscriptEntry["kind"]> = Extract<TranscriptEntry, {kind: K}>;
@@ -48,6 +48,7 @@ describe("projectBatchTurnSnapshot", () => {
       payload: {reason, anchorUserTurnId: "one", disposition: reason === "edit" ? "replace_user" : "keep_user", ...(reason === "edit" && {replacementUser: {text: "private edit"}})}};
     const before = [a.user, a.assistant, a.marker, b.user, b.assistant, b.marker, rewind];
     expect(projectBatchTurnSnapshot(snapshot(before), incarnation)).toEqual({incarnation, throughSeq: 7, turns: []});
+    expect(projectTranscriptRewindAnchor(before)).toEqual({seq: reason === "edit" ? 7 : 1, originSeq: 1, turnId: "one", revision: rev});
     const c = turn("replacement", 7, "one", rev);
     expect(projectBatchTurnSnapshot(snapshot([...before, c.assistant, c.marker]), incarnation)).toEqual({incarnation, throughSeq: 9,
       turns: [{userTurnId: "one", userRevision: rev, assistantEntryId: "run-replacement:assistant:s-response", settlementSeq: 9}]});

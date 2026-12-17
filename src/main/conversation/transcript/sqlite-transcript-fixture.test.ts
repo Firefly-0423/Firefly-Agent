@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {openSqliteTranscriptFixture} from "./sqlite-transcript-fixture";
+import {projectTranscriptRewindAnchor} from "./conversation-transcript-settlement";
 import type {TranscriptEntry} from "./conversation-transcript-types";
 
 const pathList:string[]=[];
@@ -111,14 +112,27 @@ it("uses an exclusive transactional head across connections and rejects replay o
   }finally{first.close();second.close()}
 });
 
-it("imports old rewind envelopes losslessly, never silently rolls back to the pre-edit user",()=>{
+
+it("keeps the user selected by the existing turn_rewind projection and replaces it with the next revision",()=>{
   const db=openSqliteTranscriptFixture(new DatabaseSync(":memory:"));
   const previous:TranscriptEntry={kind:"turn_rewind",seq:3,id:"old-rewind",at:3,turnId:"turn1",revision:2,
    payload:{anchorUserTurnId:"turn1",disposition:"replace_user",reason:"edit",replacementUser:{text:"legacy edit"}}};
+  const redo:TranscriptEntry={kind:"turn_rewind",seq:5,id:"old-redo",at:5,turnId:"turn1",
+   payload:{anchorUserTurnId:"turn1",disposition:"keep_user",reason:"regenerate"}};
+  const original=[user(1),assistant(2),previous,assistant(4),redo];
   try{
-    db.importLegacy("s1",raw(user(1),assistant(2),previous));
-    expect(db.readActive("s1")?.entries).toEqual([user(1),assistant(2),previous]);
-    expect(()=>db.rewind("s1",{operation:"r1",expectedHead:3,anchor:1})).toThrow("SQLITE_TRANSCRIPT_LEGACY_REWIND_UNPROJECTED");
-    expect(db.readActive("s1")?.head).toBe(3);
+    db.importLegacy("s1",raw(...original));
+    expect(db.readActive("s1")?.entries).toEqual(original);
+    expect(projectTranscriptRewindAnchor(original)).toEqual({seq:3,originSeq:1,turnId:"turn1",revision:2});
+    expect(()=>db.rewind("s1",{operation:"stale-anchor",expectedHead:5,anchor:1})).toThrow("SQLITE_TRANSCRIPT_BAD_REWIND");
+    expect(db.rewind("s1",{operation:"r1",expectedHead:5,anchor:3})).toBe(6);
+    expect(projectTranscriptRewindAnchor(db.readActive("s1")!.entries)).toMatchObject({seq:3,revision:2});
+    expect(()=>db.rewind("s1",{operation:"stale-revision",expectedHead:6,anchor:3,
+      replacement:{...user(8) as Extract<TranscriptEntry,{kind:"user"}>,turnId:"turn1",revision:2}})).toThrow("SQLITE_TRANSCRIPT_BAD_REWIND");
+    const replacement={...user(8) as Extract<TranscriptEntry,{kind:"user"}>,turnId:"turn1",revision:3};
+    expect(db.rewind("s1",{operation:"r2",expectedHead:6,anchor:3,replacement})).toBe(8);
+    expect(db.readActive("s1")?.entries).toEqual([replacement]);
+    expect(db.audit("s1").map(item=>item.seq)).toEqual([1,2,3,4,5,6,7,8]);
+    expect(db.audit("s1").slice(0,5).map(item=>item.type==="entry"?item.entry:null)).toEqual(original);
   }finally{db.close()}
 });

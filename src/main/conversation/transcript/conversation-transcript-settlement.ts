@@ -9,6 +9,8 @@ type ActiveNode = {
   kind: "user";
   turnId: string;
   revision: number;
+  seq: number;
+  originSeq: number;
 } | {
   kind: "assistant";
   id: string;
@@ -30,7 +32,7 @@ function activeNodes(entries: readonly TranscriptEntry[]): ActiveNode[] {
     if (entry.kind === "user") {
       if (!entry.turnId || !Number.isSafeInteger(entry.revision) || entry.revision! < 1)
         invalid();
-      nodes.push({ kind: "user", turnId: entry.turnId, revision: entry.revision! });
+      nodes.push({ kind: "user", turnId: entry.turnId, revision: entry.revision!, seq: entry.seq, originSeq: entry.seq });
     }
     else if (entry.kind === "assistant")
       nodes.push({ kind: "assistant", id: entry.id });
@@ -49,14 +51,29 @@ function activeNodes(entries: readonly TranscriptEntry[]): ActiveNode[] {
       else if (entry.payload.disposition === "replace_user") {
         if (!entry.turnId || entry.turnId !== entry.payload.anchorUserTurnId || !Number.isSafeInteger(entry.revision) || entry.revision! < 1 || !entry.payload.replacementUser)
           invalid();
+        const source = nodes[index];
+        if (source.kind !== "user") invalid();
         nodes.length = index;
-        nodes.push({ kind: "user", turnId: entry.turnId, revision: entry.revision! });
+        nodes.push({ kind: "user", turnId: entry.turnId, revision: entry.revision!, seq: entry.seq, originSeq: source.originSeq });
       }
       else
         invalid();
     }
   }
   return nodes;
+}
+/** The active, last user selected by the existing readonly transcript topology.
+ * An old replacement marker retains its ancestor so a new branch can discard
+ * the full superseded turn without deleting any physical event. */
+export function projectTranscriptRewindAnchor(entries: readonly TranscriptEntry[]) {
+  assertOrderedEntries(entries);
+  const nodes = activeNodes(entries);
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i];
+    if (node.kind === "user")
+      return {seq:node.seq,originSeq:node.originSeq,turnId:node.turnId,revision:node.revision};
+  }
+  return null;
 }
 function sameBinding(a: SAssistantSettlementBinding, b: SAssistantSettlementBinding): boolean {
   return a.assistantEntryId === b.assistantEntryId && a.runId === b.runId && a.assistantTurnId === b.assistantTurnId

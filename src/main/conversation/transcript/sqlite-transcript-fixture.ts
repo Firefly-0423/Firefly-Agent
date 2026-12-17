@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
+import {projectTranscriptRewindAnchor} from "./conversation-transcript-settlement";
 import {assertValidTranscriptDraft,type TranscriptEntry} from "./conversation-transcript-types";
 
 type TailDiagnostic={code:"SQLITE_TRANSCRIPT_TORN_TAIL";line:number};
@@ -149,6 +150,12 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
   const appendRewind=db.prepare("INSERT INTO p12_events(session,seq,parent,operation,plan,previous,anchor,result) VALUES(?,?,?,?,?,?,?,?)");
   const op=db.prepare("SELECT plan,result FROM p12_events WHERE session=? AND operation=?");
   const update=db.prepare("UPDATE p12_sessions SET head=?,last_seq=? WHERE session=? AND last_seq=?");
+  // Same max historical revision rule as the existing transcript coordinator;
+  // never recycle a revision merely because its branch is now inactive.
+  const latestRevision=db.prepare(`SELECT max(json_extract(entry,'$.revision')) AS revision FROM p12_events
+    WHERE session=? AND json_extract(entry,'$.turnId')=?
+    AND (json_extract(entry,'$.kind')='user' OR (json_extract(entry,'$.kind')='turn_rewind'
+      AND json_extract(entry,'$.payload.disposition')='replace_user'))`);
   const lineage=db.prepare(`WITH RECURSIVE active(seq,parent,entry) AS (
      SELECT e.seq,e.parent,e.entry FROM p12_events e JOIN p12_sessions s ON s.session=e.session AND s.head=e.seq WHERE e.session=?
      UNION ALL
@@ -197,24 +204,21 @@ export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"
       }
       if(row.head!==input.expectedHead)fail("SQLITE_TRANSCRIPT_STALE_HEAD");
       const entries=lineage.all(session,session);
-      const reversed=entries.reverse();
-      const recentUser=reversed.findIndex(item=>(JSON.parse(String(item.entry)) as TranscriptEntry).kind==="user");
-      const last=reversed[recentUser];
+      const last=projectTranscriptRewindAnchor(entries.map(item=>JSON.parse(String(item.entry)) as TranscriptEntry));
       if(!last||last.seq!==input.anchor)fail("SQLITE_TRANSCRIPT_BAD_REWIND");
-      // Legacy rewinds are imported losslessly for the existing transcript
-      // projector, not silently interpreted as fresh SQLite branch pointers.
-      if(reversed.slice(0,recentUser).some(item=>(JSON.parse(String(item.entry)) as TranscriptEntry).kind==="turn_rewind"))
-        fail("SQLITE_TRANSCRIPT_LEGACY_REWIND_UNPROJECTED");
+      const origin=entries.find(item=>item.seq===last.originSeq);
+      if(!origin)fail("SQLITE_TRANSCRIPT_BAD_REWIND");
       const next=Number(row.last_seq)+1,result=next+(replacement?1:0);
       if(!integer(result))fail("SQLITE_TRANSCRIPT_SEQUENCE_EXHAUSTED");
       if(replacement){
         checkedEntry(replacement,result);
-        const old=JSON.parse(String(last.entry)) as UserEntry;
-        if(replacement.kind!=="user"||replacement.turnId!==old.turnId||replacement.revision!==Number(old.revision)+1
+        const throughRevision=latestRevision.get(session,last.turnId)?.revision;
+        if(!integer(throughRevision)||throughRevision<last.revision||
+          replacement.kind!=="user"||replacement.turnId!==last.turnId||replacement.revision!==throughRevision+1
           ||typeof replacement.payload.text!=="string")
           fail("SQLITE_TRANSCRIPT_BAD_REWIND");
       }
-      const parent=replacement?(last.parent as number|null):input.anchor;
+      const parent=replacement?(origin.parent as number|null):input.anchor;
       appendRewind.run(session,next,parent,input.operation,plan,input.expectedHead,input.anchor,result);
       if(replacement)add.run(session,result,next,JSON.stringify(replacement),replacement.id);
       fault?.("before-pointer");
