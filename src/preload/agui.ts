@@ -1,3 +1,4 @@
+import type { InterruptedRunSummary } from "../shared/run-recovery";
 import type { RunStatusItem, RunStatusRequest } from "../shared/run-status";
 import type {} from "electron";
 import type { ConversationMode } from "../shared/chat-types";
@@ -67,14 +68,8 @@ export function createAguiApi(ipcRenderer: AguiIpcRenderer) {
             ipcRenderer.send(IPC.AGUI_RUN_PERSISTED, message);
         },
         getRunStatus: (request: RunStatusRequest): Promise<RunStatusItem[]> => ipcRenderer.invoke(IPC.AGUI_RUN_STATUS, request),
-        getInterruptedRun: (conversationKey: string) => {
-            return ipcRenderer.invoke(IPC.AGENT_RUN_GET_INTERRUPTED, conversationKey) as Promise<{
-                runId: string;
-                rounds: number;
-                todoCount: number;
-                updatedAt: number;
-            } | null>;
-        },
+        getInterruptedRun: (conversationKey: string): Promise<InterruptedRunSummary | null> =>
+            ipcRenderer.invoke(IPC.AGENT_RUN_GET_INTERRUPTED, conversationKey),
     };
 }
 

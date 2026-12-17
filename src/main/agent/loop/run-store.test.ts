@@ -369,3 +369,17 @@ it("keeps a resumed desktop goal through a second interruption before the first 
   expect(restored?.foregroundDesktopGoal).toBe("do A, then B");
   expect(restored?.foregroundDesktopObserved).toBeUndefined();
 });
+
+it.each(["work", "code"])("offers only the latest ordinary interrupted %s run, never an older task after Stop", mode => {
+  const f = storage();
+  const original = f.store.get("audit-bronze")!;
+  f.store.markTerminal(original.runId, "completed");
+  f.store.create({ ...original, runId: "interrupted", request: { ...original.request, mode } });
+  f.store.markTerminal("interrupted", "interrupted", "model_interrupted");
+  const reopened = new AgentRunStore(f.root, { now: f.tick });
+  expect(reopened.getLatestInterrupted(original.conversationId, mode)).toMatchObject({ runId: "interrupted", recoveryReason: "model_interrupted" });
+  expect(reopened.getLatestInterrupted(original.conversationId, mode === "work" ? "code" : "work")).toBeNull();
+  reopened.create({ ...original, runId: "stopped", request: { ...original.request, mode } });
+  reopened.markTerminal("stopped", "cancelled");
+  expect(reopened.getLatestInterrupted(original.conversationId)).toBeNull();
+});

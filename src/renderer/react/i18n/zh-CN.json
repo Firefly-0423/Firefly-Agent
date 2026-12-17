@@ -1622,6 +1622,11 @@
   "workspaceNotices": {
     "compressingContext": "流萤正在压缩上下文…",
     "fileDropHint": "松开即可添加到当前对话",
+    "timedOutRun": "上一轮达到任务时间上限，可从已保存的进度继续。",
+    "cappedRun": "上一轮达到工具轮次上限，可从已保存的进度继续。",
+    "modelInterruptedRun": "模型连接中断或响应超时，可从已保存的进度继续。",
+    "unconfirmedRun": "有步骤的结果尚未确认。继续前会先核查，不会直接重跑。",
+    "unfinishedRun": "任务上轮已停在有待办未完成的地方，可从保存的进度继续。",
     "interruptedRun": "流萤上次任务意外中断（已进行 {{rounds}} 轮）。",
     "resumeTask": "继续任务",
     "sessionTakeover": "当前会话有正在运行的任务（可能来自刷新前），本轮消息尚未执行。",

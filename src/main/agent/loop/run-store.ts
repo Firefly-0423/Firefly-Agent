@@ -4,6 +4,7 @@ import path from "node:path";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
 import type { ChatMessage } from "../../model/providers/types";
 import { INITIAL_AGENT_LOOP_CACHE_STATE, type SideEffectKind, type AgentLoopCacheState, type AgentState, type RunInsertionReceipt } from "./types";
+import type { RunRecoveryReason } from "../../../shared/run-recovery";
 import type { ToolOutputRef } from "./tool-output/tool-output-store";
 import { logger, LogTag } from "../../base/logging/logger";
 
@@ -25,6 +26,7 @@ export type AgentRunSession = {
   foregroundDesktopObserved?: true;
   /** Original bounded text, retained through a restart before the next fresh screenshot. */
   foregroundDesktopGoal?: string;
+  recoveryReason?: RunRecoveryReason;
   resumedFromRunId?: string; completedAt?: number; updatedAt: number; createdAt: number;
   request: AgentRunRequestSnapshot; cache: AgentLoopCacheState; rounds: number; toolCalls: PersistedToolCall[];
   toolOutputs: ToolOutputRef[]; state: AgentState; messages: ChatMessage[]; status: AgentRunStatus;
@@ -143,15 +145,13 @@ export class AgentRunStore {
       toolCalls: copy(session.toolCalls), insertions: copy(session.insertions ?? []),
     });
   }
-  getLatestInterrupted(conversationId: string, desktopMode?: string): AgentRunSession | null {
-    const rows = Array.from(this.rows.values()).filter(row => row.conversationId === conversationId)
-      .reverse().sort((a, b) => b.updatedAt - a.updatedAt);
-    const candidate = rows.find(row => row.status === "interrupted");
-    const run = candidate ? this.get(candidate.runId) : null;
-    if (run?.foregroundDesktopObserved === true || typeof run?.foregroundDesktopGoal === "string") {
-      if (candidate !== rows[0] || (desktopMode && run.request.mode !== desktopMode)) return null;
-    } else if (desktopMode) return null;
-    return run;
+  getLatestInterrupted(conversationId: string, mode?: string): AgentRunSession | null {
+    // Map insertion order is run creation order, untouched by checkpoints or startup recovery.
+    // Never offer a stale interrupted ancestor after a newer task completed or was stopped.
+    const latest = Array.from(this.rows.values()).reverse().find(row => row.conversationId === conversationId);
+    if (latest?.status !== "interrupted") return null;
+    const run = this.get(latest.runId);
+    return run?.status === "interrupted" && (mode === undefined || run.request.mode === mode) ? run : null;
   }
   checkpoint(runId: string, patch: AgentRunCheckpoint): AgentRunSession {
     const current = this.mustLoad(runId);
@@ -194,9 +194,11 @@ export class AgentRunStore {
     this.journal(current, `compaction_${input.status}`, { messageCountBefore: input.messageCountBefore,
       ...(input.messageCountAfter !== undefined ? { messageCountAfter: input.messageCountAfter } : {}) });
   }
-  markTerminal(runId: string, status: Exclude<AgentRunStatus, "running">): AgentRunSession {
+  markTerminal(runId: string, status: Exclude<AgentRunStatus, "running">, recoveryReason?: RunRecoveryReason): AgentRunSession {
     const current = this.mustLoad(runId);
     current.status = status;
+    if (status === "interrupted" && recoveryReason) current.recoveryReason = recoveryReason;
+    else delete current.recoveryReason;
     current.completedAt = this.clock();
     current.updatedAt = current.completedAt;
     this.persist(current, "now");

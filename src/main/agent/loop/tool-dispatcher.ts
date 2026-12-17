@@ -12,6 +12,7 @@ import { executeReadToolResult, READ_TOOL_RESULT_TOOL_ID } from "./tool-output/r
 import { resolveSideEffect } from "./side-effect-resolver";
 import { extractFileChangesFromOutput } from "../../tooling/registry/tool-evidence";
 import { findBlockingUncertainEffect, isNonWritingDesktopCall } from "./uncertain-effect-guard";
+import { taskEffectKey } from "./task-effect-key";
 import { ExecutionLedger } from "./execution-ledger";
 import { executeToolDefinition } from "../../tooling/registry/tool-executor";
 import type { ToolOutputStore } from "./tool-output/tool-output-store";
@@ -129,6 +130,17 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   }
   const definition = ctx.tools.find((entry) => entry.id === call.name);
   const identity = toolCallFingerprint(call.name, parsed);
+  const prior = ctx.state.priorCompletedEffectKeys;
+  if (prior?.includes(taskEffectKey(call.name, parsed, ctx.toolContext?.resolvedWorkspaceRoot))) {
+    return { outcome: "not_executed", category: "runtime_safety", tool: call.name, retryDecision: "no_retry",
+      message: "这项操作已在同一任务的前次执行中完成；请从尚未完成的步骤继续，不要重复执行。" };
+  }
+  // A stranded Shell may have changed anything in its permitted workspace. Keep later Shell
+  // commands on hold until the user resolves the uncertainty; structured reads and job status remain available.
+  const strandedShell = prior !== undefined && call.name === "run_shell"
+    ? ctx.state.uncertainEffects.find(entry => entry.toolName === "run_shell") : undefined;
+  if (strandedShell) return { outcome: "not_executed", category: "runtime_safety", tool: call.name, retryDecision: "no_retry",
+    message: `上一条 Shell 的结果不明（${strandedShell.id}）。先用只读的文件检查或后台任务状态查证；如需继续执行命令，先请用户确认，且不能沿用旧审批。` };
   // snapshotId changes even for an otherwise identical physical write.
   const uncertain = call.name === "computer_use_desktop"
     ? !isNonWritingDesktopCall(call.name, parsed) && ctx.state.uncertainEffects.find(entry => entry.toolName === call.name)

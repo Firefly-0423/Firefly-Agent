@@ -1,12 +1,21 @@
 import React from "react";
 import { useTranslation } from "../../../i18n";
+import type { RunRecoveryReason } from "../../../../../shared/run-recovery";
 import type { PluginV2BorrowingEntry } from "../../../../../shared/plugin-management";
 
 export interface InterruptedRunNotice {
+  reason?: RunRecoveryReason;
   todoCount: number;
   runId: string;
   rounds: number;
 }
+const recoveryNotice: Record<RunRecoveryReason, string> = {
+  unfinished: "workspaceNotices.unfinishedRun",
+  timeout: "workspaceNotices.timedOutRun",
+  max_rounds: "workspaceNotices.cappedRun",
+  model_interrupted: "workspaceNotices.modelInterruptedRun",
+  unconfirmed_effect: "workspaceNotices.unconfirmedRun",
+};
 export interface SessionTakeoverNotice { phase: "offered" | "waiting" | "stuck" }
 
 export function FileDropOverlay({ visible: shown }: { visible: boolean }) {
@@ -28,7 +37,7 @@ export function RunRecoveryNotices({ interruptedRun: stopped, sessionTakeover: t
   const { t: translate } = useTranslation();
   return <>
     {!running && !takeover && stopped && <div className="ff-harness-recovery">
-      <span>{translate("workspaceNotices.interruptedRun", { rounds: stopped.rounds })}</span>
+      <span>{translate((stopped.reason && recoveryNotice[stopped.reason]) ?? "workspaceNotices.interruptedRun", { rounds: stopped.rounds })}</span>
       <button type="button" onClick={() => resume(stopped.runId)}>{translate("workspaceNotices.resumeTask")}</button>
     </div>}
     {!running && takeover?.phase === "offered" && <div className="ff-harness-recovery">

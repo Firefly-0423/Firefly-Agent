@@ -15,7 +15,7 @@ function missingJob(action: string, identity: string): string {
   logger.warn(LogTag.BuiltinTools, `[shell_job] ${action} unknown job: ${identity}`);
   return JSON.stringify({
     action, jobId: identity, errorCode: "JOB_NOT_FOUND",
-    error: `未找到任务 ${identity}。任务可能来自其他应用会话（后台任务注册表不跨重启存活），请用 run_shell 重新启动命令。`,
+    error: `未找到任务 ${identity}。任务可能来自其他应用会话（后台任务注册表不跨重启存活），找不到任务不代表它未执行；先查证实际结果，不要自动重启。`,
     exitCode: -1, stdout: "", stderr: `[JOB_NOT_FOUND] 未找到任务 ${identity}`,
   });
 }

@@ -1,3 +1,4 @@
+import type { InterruptedRunSummary } from "../../../../../shared/run-recovery";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { MessageSquareDashed } from "lucide-react";
@@ -248,7 +249,7 @@ export function ChatPage() {
   // 计划模式（Plan Mode 二期）：会话级计划面板内容与阶段（review → executing → completed）。
   const [planReviewBySession, setPlanReviewBySession] = useState<PlanReviewBySession>({});
   const [planDrawerOpen, setPlanDrawerOpen] = useState(false);
-  const [interruptedRun, setInterruptedRun] = useState<{ runId: string; rounds: number; todoCount: number; desktopMode?: string; sessionId: string } | null>(null);
+  const [interruptedRun, setInterruptedRun] = useState<(InterruptedRunSummary & { sessionId: string }) | null>(null);
   // 会话守卫冲突（SESSION_RUN_ACTIVE）：主进程拒绝了并发 run，
   // 等用户决定是否终止旧 run 并接管重开本轮。仅 UX 层；正确性由主进程守卫保证。
   type Takeover = {
@@ -585,8 +586,9 @@ export function ChatPage() {
     }
     let active = true;
     void api.getInterruptedRun(sessionId).then((run) => {
-      const eligible = run && (run.desktopMode ? run.desktopMode === mode : mode !== "chat");
-      if (active) setInterruptedRun(eligible ? { runId: run.runId, rounds: run.rounds, todoCount: run.todoCount, desktopMode: run.desktopMode, sessionId } : null);
+      const origin = run?.desktopMode ?? run?.mode;
+      const eligible = run && (run.desktopMode ? origin === mode : mode !== "chat" && (origin === undefined || origin === mode));
+      if (active) setInterruptedRun(eligible ? { ...run, sessionId } : null);
     }).catch(() => { if (active) setInterruptedRun(null); });
     return () => { active = false; };
   }, [activeSessionId, mode, runRegistryVersion]);
@@ -1133,11 +1135,13 @@ export function ChatPage() {
     sharedChatTtsController.stop();
 
     const targetMode = mode;
-    const desktopContinuation = interruptedRun && interruptedRun.sessionId === activeSessionId && interruptedRun.desktopMode === targetMode
+    const resumeMode = interruptedRun?.desktopMode ?? interruptedRun?.mode;
+    const taskContinuation = !isCurrentScopeRunning && interruptedRun && interruptedRun.sessionId === activeSessionId
+      && (resumeMode === targetMode || (resumeMode === undefined && targetMode !== "chat"))
       && attachments.length === 0 && /^(继续|继续上次任务|continue|resume last task)$/i.test(content.trim())
       ? interruptedRun.runId : undefined;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
-      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? desktopContinuation);
+      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? taskContinuation);
     const sessionId = await ensureSession(targetMode);
 
     // 如果新建任务时已选好工作区但尚未创建 session，在这里一并绑定。

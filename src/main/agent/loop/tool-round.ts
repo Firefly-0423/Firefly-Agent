@@ -19,6 +19,7 @@ import { buildStableSystemPrefix } from "../../model/prompt/prompt-layers";
 import { computeTokenBudget } from "./compaction";
 import { estimateMessageTokens, estimateTokens } from "./context-manager";
 import { toolOutputRecordId, toolOutputResultRef } from "./tool-output/file-tool-output-store";
+import { taskEffectKey } from "./task-effect-key";
 import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { emitPostToolUse, preToolUseGate, type PostToolHookEvent, type ToolHookEvent } from "./lifecycle-hooks";
 import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
@@ -321,6 +322,16 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
     changes: extractFileChangesFromOutput(result.output), taskResult: extractTaskResult(call.name, result.output, host.toolContext?.execution?.scope.parentRunId ?? host.runId) });
   const paired = workReadResultMessage(call, result, readBudget);
   const fileRead = readFileEvidence(call, result);
+  // Commit replay evidence with the paired result so compaction cannot remove it.
+  if (host.trackTaskContinuation && result.outcome === "success" && effect !== "read_only" && call.name !== "computer_use_desktop"
+    && result.rawResult?.toolExecuted !== false) {
+    const parsed = tryParseToolCallArgs(call);
+    if (parsed) {
+      const key = taskEffectKey(call.name, parsed, host.toolContext?.resolvedWorkspaceRoot);
+      const completed = run.state.completedEffectKeys ??= [];
+      if (!completed.includes(key)) completed.push(key);
+    }
+  }
   await commitToolResultMessage(run, { call, message: paired, outcome: result.outcome,
     ...(result.fullOutputRef ? { fullRef: result.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
   host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect,

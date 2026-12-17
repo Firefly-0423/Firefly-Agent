@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { prepareAgentRunRecovery } from "./run-recovery";
+import { dispatchToolCall } from "./tool-dispatcher";
+import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import { materializeTranscript } from "./conversation-transcript-context";
 import type { AgentRunSession, PersistedToolCall } from "./run-store";
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
@@ -91,4 +93,40 @@ describe("Explicit recovery of an interrupted run", () => {
       expect(new Map(outcomes).get(result.toolCallId)).toContain(JSON.parse(result.content as string).outcome);
     }
   });
+});
+
+it("blocks a completed step even with a new call id and different timeout, while remaining steps use live approvals", async () => {
+  const original = interrupted([{ toolCallId: "compile", toolName: "run_shell", sideEffect: "non_idempotent_side_effect", status: "committed" }]);
+  original.messages[0].toolCalls![0].arguments = JSON.stringify({ command: "pnpm run build" });
+  original.messages.push({ role: "tool", toolCallId: "compile", content: '{"outcome":"success"}' });
+  const recovered = prepareAgentRunRecovery(original, { workspaceRoot: workspace, enforceWorkspaceMatch: true });
+  const allowed = vi.fn(async () => false);
+  const execute = vi.fn(async () => "must not execute");
+  const tool = { id: "run_shell", name: "Shell", description: "test", enabled: true, risk: "shell",
+    inputSchema: { type: "object", properties: { command: { type: "string" } } }, execute } satisfies ToolDefinition;
+  const ctx = { state: recovered.state, tools: [tool], toolContext: { userQuery: "continue", resolvedWorkspaceRoot: workspace }, checkPermission: allowed };
+  const repeat = { id: "compile-again", name: "run_shell", arguments: JSON.stringify({ command: "pnpm run build", timeout_ms: 61000, shell: "cmd" }) };
+  const blocked = await dispatchToolCall(repeat, ctx);
+  expect(blocked).toMatchObject({ outcome: "not_executed", category: "runtime_safety", tool: "run_shell" });
+  expect(allowed).not.toHaveBeenCalled();
+  const novel = { id: "verify-next", name: "run_shell", arguments: JSON.stringify({ command: "pnpm test" }) };
+  expect(await dispatchToolCall(novel, ctx)).toMatchObject({ outcome: "failure", category: "permission_denied" });
+  expect(allowed).toHaveBeenCalledTimes(1);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("does not infer an unpaired committed Shell from missing output, nor replay it by changing execution knobs", async () => {
+  const original = interrupted([{ toolCallId: "launch", toolName: "run_shell", sideEffect: "non_idempotent_side_effect", status: "committed" }]);
+  original.messages[0].toolCalls![0].arguments = JSON.stringify({ command: "pnpm run build", run_in_background: true });
+  const recovered = prepareAgentRunRecovery(original, { workspaceRoot: workspace, enforceWorkspaceMatch: true });
+  expect(recovered.state.uncertainEffects).toEqual([expect.objectContaining({ toolCallId: "launch" })]);
+  expect(recovered.messages.at(-1)?.content).toContain("unknown_after_interruption");
+  expect(await dispatchToolCall({ id: "launch-again", name: "run_shell", arguments: JSON.stringify({ command: "pnpm run build" }) },
+    { state: recovered.state, tools: [] })).toMatchObject({ outcome: "not_executed", category: "runtime_safety" });
+});
+
+it("does not carry a shell task into a workspace newly bound after the interruption", () => {
+  const prior = interrupted();
+  delete prior.request.workspaceRoot;
+  expect(() => prepareAgentRunRecovery(prior, { workspaceRoot: workspace, enforceWorkspaceMatch: true })).toThrow("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
 });

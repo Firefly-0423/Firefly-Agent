@@ -1,3 +1,4 @@
+import type { InterruptedRunSummary } from "../../../../../shared/run-recovery";
 import type { SidebarLayoutApi } from "../../../../../shared/sidebar-layout";
 import type { ChatMessage, ChatSession, ChatSessionMeta, ConversationMode, PendingChatMessage, RunInsertionChanged } from "../../../../../shared/chat-types";
 import type { PopQuizCard, PopQuizResolveResponse, PopQuizSettledPayload, PopQuizSubmission } from "../../../../../shared/pop-quiz";
@@ -57,7 +58,7 @@ export type CandidateTextEventValue =
 
 export type AguiApi = {
   getRunStatus?: (request: import("../../../../../shared/run-status").RunStatusRequest) => Promise<import("../../../../../shared/run-status").RunStatusItem[]>;
-  getInterruptedRun?: (sessionId: string) => Promise<{ runId: string; rounds: number; todoCount: number; updatedAt: number; desktopMode?: string } | null>;
+  getInterruptedRun?: (sessionId: string) => Promise<InterruptedRunSummary | null>;
   reportRunPersisted?: (payload: { runId: string; finalMessageId?: string }) => void;
   cancel: (runId?: string) => Promise<unknown>;
   onEvent: (callback: (event: AguiEvent) => void) => () => void;

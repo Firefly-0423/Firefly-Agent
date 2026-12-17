@@ -73,7 +73,7 @@ let dispatching: Record<string, string | undefined>;
 let runCalls: Array<Parameters<AguiApi["run"]>[0]>;
 let acks: Array<Ack | Promise<Ack> | Error>;
 let enqueueReplies: Array<"ok" | "error" | Error | Promise<void>>;
-let interrupted: Record<string, { runId: string; rounds: number; todoCount: number; desktopMode?: string } | null>;
+let interrupted: Record<string, { runId: string; rounds: number; todoCount: number; desktopMode?: string; mode?: ConversationMode; reason?: "unfinished" } | null>;
 let uuid: number;
 let approvalListeners: Set<(request: PermissionApprovalRequest) => void>;
 /** window.settings is the full settings bridge; ChatPage only reads its approval half, installed in installBridges. */
@@ -733,4 +733,27 @@ test("an explicit continue message reopens the interrupted desktop task in its o
   await flush();
   expect(runCalls).toHaveLength(1);
   expect(runCalls[0]).toMatchObject({ sessionId: "session-a", resumeFromRunId: "desktop-old" });
+});
+
+test.each(["work", "code"] as const)("an explicit continue in %s resumes the current ordinary task without a new-session run", async mode => {
+  sessions = { "session-a": session("session-a", mode), "session-b": session("session-b", mode) };
+  interrupted["session-a"] = { runId: "ordinary-old", rounds: 2, todoCount: 1, mode, reason: "unfinished" };
+  await mount(mode);
+  expect(host.textContent).toContain(t("workspaceNotices.unfinishedRun", { rounds: 2 }));
+  await type("continue");
+  await click("#send"); await flush();
+  expect(runCalls).toHaveLength(1);
+  expect(runCalls[0]).toMatchObject({ sessionId: "session-a", resumeFromRunId: "ordinary-old" });
+  expect(sessions["session-b"].messages).toEqual([]);
+});
+
+test("a continue candidate from another product mode cannot be submitted from the current box", async () => {
+  sessions = { "session-a": session("session-a", "work"), "session-b": session("session-b", "work") };
+  interrupted["session-a"] = { runId: "code-old", rounds: 2, todoCount: 1, mode: "code" };
+  await mount("work");
+  expect(buttonByText(t("workspaceNotices.resumeTask"))).toBeUndefined();
+  await type("continue");
+  await click("#send"); await flush();
+  expect(runCalls).toHaveLength(1);
+  expect(runCalls[0].resumeFromRunId).toBeUndefined();
 });

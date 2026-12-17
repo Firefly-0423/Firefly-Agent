@@ -1,0 +1,20 @@
+import type { FireflyRunTerminalResult } from "../../../shared/run-terminal";
+import type { RunRecoveryReason } from "../../../shared/run-recovery";
+import type { TodoItem } from "./types";
+
+export function isWorkCodeMode(mode: string | undefined): mode is "work" | "code" {
+  return mode === "work" || mode === "code";
+}
+
+export function workCodeRecoveryReason(
+  mode: string | undefined,
+  terminal: FireflyRunTerminalResult,
+  todos: TodoItem[],
+): RunRecoveryReason | undefined {
+  if (!isWorkCodeMode(mode)) return;
+  if (terminal.status === "timeout") return terminal.reason === "max_rounds" ? "max_rounds" : "timeout";
+  if (terminal.status === "runtime_error" && terminal.errorSource === "model"
+    && (terminal.reason === "E_MODEL_CONNECTION_LOST" || terminal.reason === "E_MODEL_REQUEST_TIMEOUT")) return "model_interrupted";
+  if (terminal.status === "success" && terminal.externalEffectsMayContinue) return "unconfirmed_effect";
+  if (terminal.status === "success" && todos.some(todo => todo.status === "pending" || todo.status === "in_progress")) return "unfinished";
+}

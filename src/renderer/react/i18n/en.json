@@ -1622,6 +1622,11 @@
   "workspaceNotices": {
     "compressingContext": "Compressing context…",
     "fileDropHint": "Drop to add to the current chat",
+    "timedOutRun": "The previous run hit its time limit. You can resume from saved progress.",
+    "cappedRun": "The previous run hit its tool round limit. You can resume from saved progress.",
+    "modelInterruptedRun": "The model connection dropped or timed out. You can resume from saved progress.",
+    "unconfirmedRun": "Some results are still unconfirmed. Resume to check what happened without rerunning those steps.",
+    "unfinishedRun": "This task still has outstanding steps. You can pick up where it left off.",
     "interruptedRun": "The last task was interrupted after {{rounds}} rounds.",
     "resumeTask": "Resume task",
     "sessionTakeover": "A task is already running in this session (possibly from before a refresh), so this message hasn't been acted on yet.",

@@ -89,9 +89,15 @@ export async function prepareAgentLoopRun(
   let foregroundDesktopRecovery = false;
   let foregroundDesktopGoal: string | undefined;
   if (config.resumeFromRunId) {
-    const stored = store.get(config.resumeFromRunId!);
+    const stored = store.get(config.resumeFromRunId);
     if (!stored || stored.conversationId !== conversationId) throw new Error("AGENT_RUN_RECOVERY_NOT_FOUND");
-    if (stored.foregroundDesktopObserved === true || typeof stored.foregroundDesktopGoal === "string") {
+    const desktopRecovery = stored.foregroundDesktopObserved === true || typeof stored.foregroundDesktopGoal === "string";
+    if (!desktopRecovery && (config.workspaceAutoPermit || config.channelToolsOnly || config.controlledResponses
+      || (config.conversationMode !== "work" && config.conversationMode !== "code")
+      || store.getLatestInterrupted(conversationId, config.conversationMode)?.runId !== stored.runId)) {
+      throw new Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    }
+    if (desktopRecovery) {
       const desktop = available.find(t => t.id === desktopToolId && !t.pluginMeta);
       if (!desktop || desktop !== toolRegistry.getById(desktopToolId) || !desktop.isAvailable?.()
         || registeredDesktopControl(desktop)?.owner.selectedMode() !== "foreground")
@@ -106,6 +112,7 @@ export async function prepareAgentLoopRun(
       workspaceRoot: config.resolvedWorkspaceRoot,
       provider: config.settings.provider,
       model: config.settings.model,
+      ...(desktopRecovery ? {} : { enforceWorkspaceMatch: true }),
       enabledToolIds: available.map(definition => definition.id),
     });
   }

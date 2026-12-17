@@ -1,4 +1,5 @@
 import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
+import type { InterruptedRunSummary } from "../../../shared/run-recovery";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import { queryRunStatus } from "./run-status-query";
@@ -301,10 +302,13 @@ export function registerAgUiIpc(
     });
   }
 
-  routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (_notice, id: unknown) => {
+  routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (_notice, id: unknown): InterruptedRunSummary | null => {
     if (typeof id !== "string" || !id) return null;
     const checkpoint = getAgentRunStore(app.getPath("userData")).getLatestInterrupted(id);
+    const mode = checkpoint?.request.mode;
     return checkpoint ? {
+      ...(mode === "chat" || mode === "work" || mode === "code" ? { mode } : {}),
+      ...(checkpoint.recoveryReason ? { reason: checkpoint.recoveryReason } : {}),
       runId: checkpoint.runId,
       rounds: checkpoint.rounds,
       todoCount: checkpoint.state.todoItems.length,
