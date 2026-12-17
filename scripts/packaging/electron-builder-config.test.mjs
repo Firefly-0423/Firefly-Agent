@@ -361,3 +361,18 @@ test("the product resources exclude both classes of retired skill presets and th
   assert.ok(config.files.includes("!dist/main/plugin-marketplace/**/*"));
   assert.doesNotMatch(String(packageJson.scripts["build:main"]), /plugin-marketplace/);
 });
+
+test("checked preservation runs before either upgrader can remove old files", () => {
+  const guardedRename = installerInclude.match(/!macro FireflyVerifiedRename SOURCE TARGET[\s\S]*?!macroend/)?.[0] ?? "";
+  assert.match(guardedRename, /Rename "\$\{SOURCE\}" "\$\{TARGET\}"/);
+  assert.match(guardedRename, /\$\{Errors\}/);
+  assert.match(guardedRename, /!insertmacro FireflyStopPreservation/);
+  const stop = installerInclude.match(/!macro FireflyStopPreservation REASON[\s\S]*?!macroend/)?.[0] ?? "";
+  assert.match(stop, /SetErrorLevel [1-9][0-9]*\s+Quit/);
+  const interactive = installerInclude.match(/Function FireflyBeforeInstallFiles[\s\S]*?FunctionEnd/)?.[0] ?? "";
+  const silent = installerInclude.match(/!macro customInit[\s\S]*?!macroend/)?.[0] ?? "";
+  const remove = installerInclude.match(/!macro customRemoveFiles[\s\S]*?!macroend/)?.[0] ?? "";
+  assert.match(interactive, /!insertmacro FireflyPrepareUpgrade/);
+  assert.match(silent, /!insertmacro FireflyPrepareUpgrade/);
+  assert.match(remove, /!insertmacro FireflyStashUserContent\s+RMDir \/r "\$INSTDIR"/);
+});

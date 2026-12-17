@@ -119,6 +119,7 @@
     "verify:cua-supervisor": "node scripts/verify/cua-supervisor.mjs",
     "build:history-helpers": "node scripts/build/history-helpers.mjs",
     "build:main": "node -e \"require('fs').rmSync('dist/main',{recursive:true,force:true})\" && tsc -p tsconfig.main.json",
+    "build:plugin-marketplace": "node scripts/plugin-marketplace/build.mjs",
     "build:plugin-sdk": "node scripts/plugin-sdk/build-sdk.mjs",
     "build:preload": "tsc -p tsconfig.preload.json && node scripts/build/plugin-window-preload.mjs",
     "build:renderer": "vite build",

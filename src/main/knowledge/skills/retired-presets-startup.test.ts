@@ -3,8 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createStorageContext, type StorageContext } from "../../base/storage/storage-context";
-import { buildSkillCatalog, initSkills, listSkillsForUi, rescanSkills, shippedSkillIds, skillRegistry } from "./index";
+import { buildSkillCatalog, initSkills, listSkillsForUi, readExplicitlyEnabledSkills, rescanSkills, shippedSkillIds, skillRegistry } from "./index";
 import { synchronizeManagedSkillDirectories } from "./testing/legacy-preset-sync.test-support";
+import { migrateStagedExternalContent } from "../../base/storage/external-content-migration";
+import { importPluginPackage } from "../../../plugins/v2/package/importer";
+import { packPackage } from "../../../plugins/v2/package/pack";
+import { createPluginStateStore } from "../../../plugins/v2/state/plugin-state-store";
 
 const ports = vi.hoisted(() => ({ builtin: "", packaged: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => "", isPackaged: true } }));
@@ -91,4 +95,78 @@ it("does not take ownership or hide content if legacy provenance cannot be read"
   expect(catalogIds()).toEqual(["pdf"]);
   expect(shippedSkillIds().has("pdf")).toBe(false);
   expect(fs.readFileSync(path.join(userSkills, ".firefly-managed-skills.json"), "utf8")).toBe("malformed");
+});
+
+it("keeps the imported package and the real Work/Code skill request clean across two synthetic upgrades", async () => {
+  const installRoot = path.dirname(ports.builtin);
+  const staging = path.join(root, ".Firefly.content-preserve");
+  const installedSkill = path.join(userSkills, "diagram", "SKILL.md");
+  const current = "---\nname: diagram\ndescription: My edited local diagram instructions\n---\nMY_DIAGRAM_RULE\n";
+  fs.mkdirSync(path.dirname(installedSkill), { recursive: true });
+  fs.writeFileSync(installedSkill, current);
+  fs.writeFileSync(path.join(storage.configRoot, "skills-enabled.json"), JSON.stringify({ diagram: true }));
+  const userOptions = () => ({});
+  const migrate = () => migrateStagedExternalContent({
+    isPackaged: true, manifestFile: storage.files.contentManifest, installRoot,
+    promptDirectories: [path.join(storage.dataRoot, "prompts")], userSkillDirectories: [userSkills],
+    explicitlyEnabledSkills: readExplicitlyEnabledSkills(storage, userOptions),
+  });
+
+  const packagePath = path.join(root, "separate-text-stats.ffplugin");
+  expect(await packPackage(path.join(fixturesRoot, "examples", "text-stats"), packagePath, { hostVersion: "1.2.2" })).toMatchObject({ ok: true });
+  const imported = await importPluginPackage(packagePath, { pluginsRoot: path.join(storage.dataRoot, "plugins"), hostVersion: "1.2.2" });
+  if (!imported.ok) throw new Error(JSON.stringify(imported.errors));
+  const { manifest: pluginManifest, installDir, contentSha256, sourceKind } = imported;
+  await imported.commit();
+  createPluginStateStore({ stateFile: storage.files.pluginState }).install({
+    manifest: pluginManifest, installDir, contentSha256, sourceKind, origin: "local", enabled: false,
+  });
+  const pluginState = fs.readFileSync(storage.files.pluginState);
+  const pluginCode = fs.readFileSync(path.join(installDir, pluginManifest.main));
+
+  const guard = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network request in extension-upgrade fixture"));
+  try {
+    const { buildAgentRunOptions } = await import("../../agent/runtime/build-options");
+    const { resolveRunCapabilities } = await import("../../agent/runtime/run-capabilities");
+    const toolRegistry = { getEnabled: () => [], getEnabledToolsForMode: () => [] };
+    for (const revision of ["one", "two"]) {
+      stockBuiltin("plugin-development"); // byte-exact discontinued preset
+      stockBuiltin("diagram");              // same ID as the separately edited profile Skill
+      fs.writeFileSync(path.join(ports.builtin, "diagram", revision + ".md"), "installation-only " + revision);
+      migrate();                            // old installed trees recorded into a startup snapshot
+      fs.mkdirSync(staging);
+      fs.renameSync(ports.builtin, path.join(staging, "skills"));
+      migrate();
+      await initSkills(storage);
+      expect(catalogIds()).toEqual(["diagram"]);
+      expect(fs.readFileSync(installedSkill, "utf8")).toBe(current);
+      expect(fs.existsSync(path.join(path.dirname(installedSkill), revision + ".md"))).toBe(false);
+      expect(fs.existsSync(staging)).toBe(false);
+      expect(fs.readdirSync(root).filter(name => name.startsWith(".Firefly.content-recovery-"))).toHaveLength(revision === "one" ? 1 : 2);
+      expect(fs.readFileSync(storage.files.pluginState)).toEqual(pluginState);
+      expect(fs.readFileSync(path.join(installDir, pluginManifest.main))).toEqual(pluginCode);
+      expect(createPluginStateStore({ stateFile: storage.files.pluginState }).get(pluginManifest.id))
+        .toMatchObject({ sourceKind: "local-package", enabled: false, contentSha256 });
+
+      for (const mode of ["work", "code"] as const) {
+        const { options } = await buildAgentRunOptions({
+          sessionId: "extension-upgrade-" + mode + "-" + revision, mode, executionMode: mode,
+          messages: [{ role: "user", content: "Inspect my local extension inventory." }],
+        }, {
+          loadModelSettings: () => ({ provider: "Local fixture", baseUrl: "https://private-fixture.invalid/v1", model: "fixture", apiKey: "fixture", contextWindowTokens: 4096 }),
+          loadGeneralSettings: userOptions, loadUserProfile: () => ({}), toolRegistry, skillRegistry,
+          resolveRunCapabilities: input => resolveRunCapabilities({ ...input, toolRegistry, skillRegistry }),
+          buildSkillCatalog: entries => buildSkillCatalog(entries as ReturnType<typeof skillRegistry.getEnabled>),
+          buildAutoInjectedSkillContext: () => "", buildEnvironmentContext: () => "", resolveSlashActivation: () => "",
+          buildToneInjection: () => "", buildAlwaysOnContext: async () => "", buildRelationshipContext: async () => "",
+          buildToolSystemPrompt: () => "", buildSoulSystemBasePrompt: () => "",
+          normalizeChatMessages: messages => messages as never, chatRequestTimeoutMs: 1000,
+        });
+        expect(options.availableSkills?.map(skill => skill.id)).toEqual(["diagram"]);
+        expect(options.toolSystemContent).toContain("- diagram: My edited local diagram instructions");
+        expect(options.toolSystemContent).not.toContain("plugin-development");
+      }
+    }
+    expect(guard).not.toHaveBeenCalled();
+  } finally { guard.mockRestore(); }
 });

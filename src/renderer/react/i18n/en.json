@@ -812,7 +812,7 @@
     "reapprovalRequiredImportNotice": "\"{{name}}\" was updated and the previous instance was stopped. Because its contents or permissions changed, it is now disabled—re-approve and enable it from the list.",
     "refresh": "Refresh plugins",
     "refreshFailed": "Refresh failed: {{error}}",
-    "registryLink": "Get compatible plugins from Firefly-0423/firefly-plugins or another trusted source, then import a local file or folder. Firefly does not download plugins.",
+    "registryLink": "Get compatible plugins from Firefly-0423/firefly-plugins or another trusted source, then import a local .ffplugin, .zip, or folder. Firefly does not download plugins.",
     "replaceConfirm": {
       "confirm": "Replace",
       "currentLine": "Installed: {{name}} {{version}} (source: {{origin}}, {{state}}).",
