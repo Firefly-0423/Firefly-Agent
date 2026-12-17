@@ -1,0 +1,241 @@
+import {createHash} from "node:crypto";
+import type {DatabaseSync} from "node:sqlite";
+import {assertValidTranscriptDraft,type TranscriptEntry} from "./conversation-transcript-types";
+
+type TailDiagnostic={code:"SQLITE_TRANSCRIPT_TORN_TAIL";line:number};
+type UserEntry=Extract<TranscriptEntry,{kind:"user"}>;
+type Fault=(phase:"before-pointer"|"after-pointer")=>void;
+type Rewind={operation:string;expectedHead:number;anchor:number;replacement?:UserEntry};
+type IndexRow={seq:number;parent:number|null;entry:string|null;operation:string|null;plan:string|null;previous:number|null;anchor:number|null;result:number|null};
+const kindNames = new Set(["user","assistant","assistant_settlement","tool_result","interruption","turn_rewind","backfill_boundary","compaction_checkpoint"]);
+const INVALID="SQLITE_TRANSCRIPT_IMPORT_INVALID";
+function fail(code:string):never{throw new Error(code)}
+function sha(bytes:Uint8Array|string){return createHash("sha256").update(bytes).digest("hex")}
+function id(value:unknown):value is string {
+  return typeof value==="string" && value.length>0 && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+function integer(value:unknown):value is number {
+  return typeof value==="number" && Number.isSafeInteger(value) && value>=1;
+}
+function checkedEntry(value:unknown,expectedSeq:number):TranscriptEntry {
+  const entry=value as TranscriptEntry;
+  if(!entry || typeof entry!=="object" || Array.isArray(entry) || !id(entry.id) ||
+     !integer(entry.seq) || entry.seq!==expectedSeq || !Number.isFinite(entry.at) ||
+     !kindNames.has(entry.kind) || !entry.payload || typeof entry.payload!=="object" || Array.isArray(entry.payload))
+    fail(INVALID);
+  try {assertValidTranscriptDraft(entry)} catch {fail(INVALID)}
+  return entry;
+}
+
+// Decide only whether invalid input is a *valid JSON object prefix* cut off at
+// EOF. An invalid token is never a torn tail, even when no final LF exists.
+// Complete JSON (also without LF) is independently validated as an event.
+function incompleteObjectPrefix(text:string):boolean {
+  let i=0;
+  const bad=Symbol("invalid"),eof=Symbol("incomplete");
+  const ws=()=>{while(i<text.length&&/[\t\r\n ]/.test(text[i])) i++};
+  const peek=()=>{if(i===text.length)throw eof;return text[i]};
+  const accept=(ch:string)=>{if(peek()!==ch)throw bad;i++};
+  function string(){
+    accept('"');
+    for(;;){
+      const ch=peek();i++;
+      if(ch==='"')return;
+      if(ch.charCodeAt(0)<32)throw bad;
+      if(ch==="\\"){
+        const escape=peek();i++;
+        if(escape==="u"){for(let n=0;n<4;n++){if(!/[0-9a-f]/i.test(peek()))throw bad;i++}}
+        else if(!'"\\/bfnrt'.includes(escape))throw bad;
+      }
+    }
+  }
+  const digits=()=>{if(!/[0-9]/.test(peek()))throw bad;while(i<text.length&&/[0-9]/.test(text[i]))i++};
+  function number(){
+    if(peek()==="-")i++;
+    if(peek()==="0")i++;else digits();
+    if(text[i]==="."){i++;digits()}
+    if(/[eE]/.test(text[i]??"")){i++;if(/[+\-]/.test(text[i]??""))i++;digits()}
+  }
+  function value(depth:number){
+    if(depth>256)throw bad;
+    ws();const ch=peek();
+    if(ch==="{"||ch==="["){
+      const obj=ch==="{",end=obj?"}":"]";i++;ws();
+      if(peek()===end){i++;return}
+      for(;;){
+        if(obj){string();ws();accept(":")}
+        value(depth+1);ws();
+        if(peek()===end){i++;return}
+        accept(",");ws();
+      }
+    }
+    if(ch==='"'){string();return}
+    if(ch==="-"||/[0-9]/.test(ch)){number();return}
+    const literal=ch==="t"?"true":ch==="f"?"false":ch==="n"?"null":null;
+    if(!literal)throw bad;
+    for(const token of literal)accept(token);
+  }
+  ws();if(text[i]!=="{")return false;
+  try {value(0);return false} catch (error){return error===eof}
+}
+
+function legacy(bytes:Uint8Array){
+  const entries:TranscriptEntry[]=[];let diagnostic:TailDiagnostic|null=null;
+  const ids=new Set<string>(),revisions=new Set<string>();
+  let start=0,line=1;
+  for(let end=0;end<=bytes.length;end++){
+    const unterminated=end===bytes.length;
+    if(!unterminated&&bytes[end]!==10)continue;
+    if(end===start){start=end+1;line++;continue}
+    let text:string;
+    const finalDecoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+    try{text=finalDecoder.decode(bytes.subarray(start,end),{stream:unterminated})}catch{fail(INVALID)}
+    let partialUtf8=false;
+    if(unterminated){try{text+=finalDecoder.decode()}catch{partialUtf8=true}}
+    start=end+1;
+    if(!text.trim()&&!partialUtf8){line++;continue}
+    let parsed:unknown;
+    try{
+      if(partialUtf8)throw Error();
+      parsed=JSON.parse(text);
+    }catch{
+      if(!unterminated||!incompleteObjectPrefix(partialUtf8?text+"\u0100":text))fail(INVALID);
+      diagnostic={code:"SQLITE_TRANSCRIPT_TORN_TAIL",line};
+      break;
+    }
+    const entry=checkedEntry(parsed,entries.length+1);
+    if(ids.has(entry.id))fail(INVALID);ids.add(entry.id);
+    if(entry.kind==="user"){
+      if(!id(entry.turnId)||!integer(entry.revision)||typeof entry.payload.text!=="string")fail(INVALID);
+      const key=JSON.stringify([entry.turnId,entry.revision]);
+      if(revisions.has(key))fail(INVALID);revisions.add(key);
+    }
+    entries.push(entry);line++;
+  }
+  return {entries,diagnostic};
+}
+
+/**
+ * Dormant P1-2 fixture. No production imports, path owner, writes to legacy,
+ * tool dispatcher, UI rewind bridge, native leases or migration switch.
+ * Callers of a future adapter must obtain a stable authorized source first.
+ */
+export function openSqliteTranscriptFixture(db:DatabaseSync, mode:"persistent"|"temporary"="persistent") {
+  if(mode!=="persistent")fail("SQLITE_TRANSCRIPT_TEMPORARY_DENIED");
+  db.exec(`
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS p12_sessions (
+      session TEXT PRIMARY KEY, imported TEXT NOT NULL,
+      imported_rows INTEGER NOT NULL, diagnostic_line INTEGER,
+      head INTEGER, last_seq INTEGER NOT NULL CHECK(last_seq>=0),
+      FOREIGN KEY(session,head) REFERENCES p12_events(session,seq)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS p12_events (
+      session TEXT NOT NULL REFERENCES p12_sessions(session), seq INTEGER NOT NULL,
+      parent INTEGER, entry TEXT, entry_id TEXT, operation TEXT, plan TEXT,
+      previous INTEGER, anchor INTEGER, result INTEGER,
+      PRIMARY KEY(session,seq), UNIQUE(session,entry_id), UNIQUE(session,operation),
+      CHECK(parent IS NULL OR parent<seq),
+      CHECK((entry IS NOT NULL AND entry_id IS NOT NULL AND operation IS NULL)
+         OR (entry IS NULL AND entry_id IS NULL AND operation IS NOT NULL AND plan IS NOT NULL
+             AND previous IS NOT NULL AND anchor IS NOT NULL AND result IS NOT NULL)),
+      FOREIGN KEY(session,parent) REFERENCES p12_events(session,seq),
+      FOREIGN KEY(session,previous) REFERENCES p12_events(session,seq),
+      FOREIGN KEY(session,anchor) REFERENCES p12_events(session,seq),
+      FOREIGN KEY(session,result) REFERENCES p12_events(session,seq) DEFERRABLE INITIALLY DEFERRED
+    ) STRICT;`);
+  const state=db.prepare("SELECT * FROM p12_sessions WHERE session=?");
+  const add=db.prepare("INSERT INTO p12_events(session,seq,parent,entry,entry_id) VALUES(?,?,?,?,?)");
+  const appendRewind=db.prepare("INSERT INTO p12_events(session,seq,parent,operation,plan,previous,anchor,result) VALUES(?,?,?,?,?,?,?,?)");
+  const op=db.prepare("SELECT plan,result FROM p12_events WHERE session=? AND operation=?");
+  const update=db.prepare("UPDATE p12_sessions SET head=?,last_seq=? WHERE session=? AND last_seq=?");
+  const lineage=db.prepare(`WITH RECURSIVE active(seq,parent,entry) AS (
+     SELECT e.seq,e.parent,e.entry FROM p12_events e JOIN p12_sessions s ON s.session=e.session AND s.head=e.seq WHERE e.session=?
+     UNION ALL
+     SELECT p.seq,p.parent,p.entry FROM p12_events p JOIN active a ON a.parent=p.seq WHERE p.session=?
+   ) SELECT seq,parent,entry FROM active WHERE entry IS NOT NULL ORDER BY seq`);
+
+  function transaction<T>(run:()=>T,write=true):T {
+    db.exec(write?"BEGIN IMMEDIATE":"BEGIN");
+    try{const result=run(); db.exec("COMMIT"); return result}
+    catch(error){if(db.isTransaction)db.exec("ROLLBACK");throw error}
+  }
+  function importLegacy(session:string,input:Uint8Array,fault?:Fault) {
+    if(!id(session))fail(INVALID);
+    const bytes=Buffer.from(input),digest=sha(bytes);
+    return transaction(()=>{
+      const old=state.get(session);
+      if(old){
+        if(old.imported!==digest)fail("SQLITE_TRANSCRIPT_IMPORT_CHANGED");
+        return {status:"already-imported" as const,rows:Number(old.imported_rows),
+          diagnostic:old.diagnostic_line===null?null:{code:"SQLITE_TRANSCRIPT_TORN_TAIL" as const,line:Number(old.diagnostic_line)}};
+      }
+      const {entries,diagnostic}=legacy(bytes);
+      db.prepare("INSERT INTO p12_sessions(session,imported,imported_rows,diagnostic_line,last_seq) VALUES(?,?,?,?,0)")
+        .run(session,digest,entries.length,diagnostic?.line??null);
+      let parent:number|null=null;
+      for(const entry of entries){add.run(session,entry.seq,parent,JSON.stringify(entry),entry.id);parent=entry.seq;}
+      fault?.("before-pointer");
+      update.run(parent,entries.length,session,0);
+      fault?.("after-pointer");
+      return {status:"imported" as const,rows:entries.length,diagnostic};
+    });
+  }
+  function rewind(session:string,input:Rewind,fault?:Fault):number {
+    if(!id(session)||!id(input.operation)||!integer(input.expectedHead)||!integer(input.anchor))
+      fail("SQLITE_TRANSCRIPT_BAD_REWIND");
+    return transaction(()=>{
+      const row=state.get(session);
+      if(!row)fail("SQLITE_TRANSCRIPT_STALE_HEAD");
+      const replacement=input.replacement;
+      const plan=sha(JSON.stringify([input.expectedHead,input.anchor,replacement??null]));
+      const existing=op.get(session,input.operation);
+      if(existing){
+        if(existing.plan!==plan)fail("SQLITE_TRANSCRIPT_OPERATION_CONFLICT");
+        if(existing.result!==row.head)fail("SQLITE_TRANSCRIPT_OPERATION_STALE");
+        return Number(existing.result);
+      }
+      if(row.head!==input.expectedHead)fail("SQLITE_TRANSCRIPT_STALE_HEAD");
+      const entries=lineage.all(session,session);
+      const reversed=entries.reverse();
+      const recentUser=reversed.findIndex(item=>(JSON.parse(String(item.entry)) as TranscriptEntry).kind==="user");
+      const last=reversed[recentUser];
+      if(!last||last.seq!==input.anchor)fail("SQLITE_TRANSCRIPT_BAD_REWIND");
+      // Legacy rewinds are imported losslessly for the existing transcript
+      // projector, not silently interpreted as fresh SQLite branch pointers.
+      if(reversed.slice(0,recentUser).some(item=>(JSON.parse(String(item.entry)) as TranscriptEntry).kind==="turn_rewind"))
+        fail("SQLITE_TRANSCRIPT_LEGACY_REWIND_UNPROJECTED");
+      const next=Number(row.last_seq)+1,result=next+(replacement?1:0);
+      if(!integer(result))fail("SQLITE_TRANSCRIPT_SEQUENCE_EXHAUSTED");
+      if(replacement){
+        checkedEntry(replacement,result);
+        const old=JSON.parse(String(last.entry)) as UserEntry;
+        if(replacement.kind!=="user"||replacement.turnId!==old.turnId||replacement.revision!==Number(old.revision)+1
+          ||typeof replacement.payload.text!=="string")
+          fail("SQLITE_TRANSCRIPT_BAD_REWIND");
+      }
+      const parent=replacement?(last.parent as number|null):input.anchor;
+      appendRewind.run(session,next,parent,input.operation,plan,input.expectedHead,input.anchor,result);
+      if(replacement)add.run(session,result,next,JSON.stringify(replacement),replacement.id);
+      fault?.("before-pointer");
+      update.run(result,result,session,Number(row.last_seq));
+      fault?.("after-pointer");
+      return result;
+    });
+  }
+  function readActive(session:string){
+    return transaction(()=>{
+      const row=state.get(session);
+      if(!row)return null;
+      const entries=lineage.all(session,session).map(row=>JSON.parse(String(row.entry)) as TranscriptEntry);
+      return {head:row.head as number|null,entries};
+    },false);
+  }
+  function audit(session:string){
+    return (db.prepare("SELECT * FROM p12_events WHERE session=? ORDER BY seq").all(session) as unknown as IndexRow[])
+      .map(row=>row.entry===null
+       ?{type:"rewind" as const,seq:row.seq,previous:row.previous,anchor:row.anchor}
+       :{type:"entry" as const,seq:row.seq,entry:JSON.parse(row.entry) as TranscriptEntry});
+  }
+  return {importLegacy,rewind,readActive,audit,close:()=>db.close()};
+}
