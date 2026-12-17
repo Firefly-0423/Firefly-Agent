@@ -213,6 +213,7 @@ export type PendingChatMessage = {
 export type PendingDispatchState = {
     claimedAt: number;
     messageId: string;
+    resumeFromRunId?: string;
 };
 export type ChatSession = {
     runPresentations?: Record<string, import("./run-status").RunPresentationRecord>;

@@ -44,15 +44,22 @@ export function prepareAgentRunRecovery(session: AgentRunSession, environment: A
     if (result) {
       const outcome = toolResultOutcome(result);
       if (workCode && lifecycle?.sideEffect !== "read_only" && !nonWritingDesktop) {
-        if (lifecycle?.status === "committed" && call.name !== "computer_use_desktop" && parsed && outcome === "success") {
-          completed.add(taskEffectKey(call.name, parsed, session.request.workspaceRoot));
+        // A paired success may reach disk before the separate "committed" event. Do not
+        // treat that window as unexecuted, even if the materialized tool call was old.
+        const observedSuccess = outcome === "success" && (lifecycle?.status === "started" || lifecycle?.status === "committed");
+        const oldShell = call.name === "run_shell" && restored.completedEffectKeys === undefined;
+        if (observedSuccess && parsed && call.name !== "run_shell" && call.name !== "computer_use_desktop") {
+          completed.add(taskEffectKey(call.name, parsed));
         }
-        // Old checkpoints may carry the observed result without the pending-effect state.
-        if (!pending && outcome === "unknown") restored.uncertainEffects.push({
-          id: `${session.runId}:${call.id}`, toolCallId: call.id, fingerprint: toolCallFingerprint(call.name, parsed ?? {}),
-          ...(parsed === undefined ? { argumentsUnavailable: true as const } : {}),
-          toolName: call.name, message: "上次工具结果未确认，续接前必须查证",
-        });
+        if (!pending && (outcome === "unknown" || (outcome === "success" && (oldShell || !observedSuccess))
+          || (lifecycle?.status === "started" && !observedSuccess && outcome !== "not_executed" && outcome !== "failure"))) {
+          restored.uncertainEffects.push({
+            id: `${session.runId}:${call.id}`, toolCallId: call.id, fingerprint: toolCallFingerprint(call.name, parsed ?? {}),
+            ...(parsed === undefined ? { argumentsUnavailable: true as const } : {}),
+            toolName: call.name, message: oldShell && observedSuccess
+              ? "旧记录缺少可靠的实际 Shell 工作目录，请核查后再执行命令" : "上次工具结果未确认，续接前必须查证",
+          });
+        }
       }
       continue;
     }

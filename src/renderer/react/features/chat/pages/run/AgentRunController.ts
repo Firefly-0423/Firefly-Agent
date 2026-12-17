@@ -251,6 +251,13 @@ export class AgentRunController {
         return;
       }
       const publicFailure = publicRunFailure(failure);
+      const staleResume = this.request.resumeFromRunId && (
+        publicFailure.code === "AGENT_RUN_RESUME_BUSY" || publicFailure.code === "AGENT_RUN_RECOVERY_NOT_CURRENT"
+        || publicFailure.code === "AGENT_RUN_RECOVERY_NOT_FOUND" || publicFailure.code === "AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH"
+      );
+      if (staleResume && this.request.claimedPendingMessageId) {
+        await storage.pendingCompleteDispatch(this.request.sessionId, this.request.claimedPendingMessageId).catch(() => null);
+      }
       const labels = {
         context: "chatPage.errorContextFailedWith", model: "chatPage.errorModelRequestFailedWith",
         tool: "chatPage.errorToolFailedWith", runtime: "chatPage.errorRuntimeFailedWith",
@@ -263,7 +270,12 @@ export class AgentRunController {
         MEMORY_ATTACHMENT_NEEDS_WORK_MODE: "chatPage.errorAttachmentNeedsWorkMode",
         MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE: "chatPage.errorOllamaWindowTooLarge",
         MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED: "chatPage.errorOllamaWindowUnverified",
-      } as Partial<Record<string, "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut" | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified">>;
+        AGENT_RUN_RESUME_BUSY: "chatPage.taskAlreadyRunning",
+        AGENT_RUN_RECOVERY_NOT_CURRENT: "chatPage.resumeNeedsConfirmation",
+        AGENT_RUN_RECOVERY_NOT_FOUND: "chatPage.resumeNeedsConfirmation",
+        AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH: "chatPage.resumeWorkspaceChanged",
+        E_BACKGROUND_JOB_UNCONFIRMED: "workspaceNotices.unconfirmedRun",
+      } as Partial<Record<string, string>>;
       const plain = plainNotices[publicFailure.code];
       const notice = plain ? t(plain, { code: publicFailure.code }) : t(labels[publicFailure.source], { message: publicFailure.code });
       this.moveCandidateToInterruptedProcess();

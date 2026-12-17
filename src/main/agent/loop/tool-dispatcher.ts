@@ -49,6 +49,7 @@ export type ToolDispatchContext = {
   agentExecutor?: import("./types").AgentLoopInput["agentExecutor"];
   executionLedger?: ExecutionLedger;
   deferOutputPersistence?: boolean;
+  trackTaskContinuation?: boolean;
   toolOutputStore?: ToolOutputStore;
   truncation?: TruncationConfig;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
@@ -59,7 +60,7 @@ export type ToolDispatchContext = {
   tools: ToolDefinition[];
   state: AgentState;
 };
-export type ToolDispatchResult = ToolObservation & { rawResult?: ToolCallResult };
+export type ToolDispatchResult = ToolObservation & { rawResult?: ToolCallResult; shellEffectKey?: string };
 function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
   return { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: "aborted_before_dispatch" };
 }
@@ -131,7 +132,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const definition = ctx.tools.find((entry) => entry.id === call.name);
   const identity = toolCallFingerprint(call.name, parsed);
   const prior = ctx.state.priorCompletedEffectKeys;
-  if (prior?.includes(taskEffectKey(call.name, parsed, ctx.toolContext?.resolvedWorkspaceRoot))) {
+  if (call.name !== "run_shell" && prior?.includes(taskEffectKey(call.name, parsed))) {
     return { outcome: "not_executed", category: "runtime_safety", tool: call.name, retryDecision: "no_retry",
       message: "这项操作已在同一任务的前次执行中完成；请从尚未完成的步骤继续，不要重复执行。" };
   }
@@ -150,6 +151,11 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       ? `桌面操作结果未确认（${uncertain.id}），可先 observe 核对；继续写入前必须通过 confirm_uncertain_effect 获得明确同意。`
       : `该副作用已有一次未确认结果（${uncertain?.id ?? "unknown"}），在 reconcile 或 ask 用户前不能重复执行` };
   if (!definition) return { outcome: "failure", category: "not_found", tool: call.name, message: `工具 "${call.name}" 未注册` };
+  const unknownJob = ctx.trackTaskContinuation && ctx.state.uncertainEffects.find(entry => entry.backgroundJobId !== undefined);
+  if (unknownJob && resolveSideEffect(definition, parsed) !== "read_only") {
+    return { outcome: "not_executed", category: "runtime_safety", tool: call.name, retryDecision: "no_retry",
+      message: `原后台任务的状态待确认（${unknownJob.id}）。先查询相关结果或询问用户，不要开始后续写入。` };
+  }
   if (definition.validateArgs) {
     const checked = definition.validateArgs(parsed);
     if (!checked.valid) {
@@ -205,6 +211,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   }
   if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
   let executed: ToolCallResult;
+  let shellEffectKey: string | undefined;
   const targets = parsed.path !== undefined ? [String(parsed.path)] : parsed.file !== undefined ? [String(parsed.file)]
     : parsed.url !== undefined ? [String(parsed.url)] : [];
   const owner = ctx.toolContext?.execution;
@@ -219,6 +226,13 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
+      ...(definition.id === "run_shell" && !definition.pluginMeta && (ctx.trackTaskContinuation || prior !== undefined)
+        ? { guardShellTaskEffect: effect => {
+          const key = taskEffectKey("run_shell", effect);
+          if (prior?.includes(key)) throw new ToolExecutionError("E_TASK_EFFECT_ALREADY_COMPLETED",
+            "此命令在同一任务中已执行或已发起，不能自动重跑；后台命令请先查询原 jobId。", "runtime_safety", false, "not_applied", false);
+          shellEffectKey = key;
+        } } : {}),
       authorizedToolCall: ctx.checkPermission ? { toolId: definition.id, args: parsed, approvalRequired } : undefined,
     }) : undefined;
     ctx.onExecutionStarted?.();
@@ -257,6 +271,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     outcome, category: executed.category, toolSideEffect: effect, retryDecision: strictNoReplay ? "no_retry" : (executed.retryable ? "retry" : "no_retry"), tool: call.name,
     target: (parsed.path as string | undefined) ?? (parsed.command as string | undefined) ?? (parsed.query as string | undefined),
     message: projected.preview, output: executed.output, truncated: projected.truncated, preview: projected.preview, rawResult: executed,
+    ...(shellEffectKey ? { shellEffectKey } : {}),
   };
   const durable = ctx.deferOutputPersistence ? observed : await persistToolDispatchResult(call, observed, ctx);
   if (!ctx.deferOutputPersistence) ctx.onEvent?.({ type: "tool_end", toolCallId: call.id,

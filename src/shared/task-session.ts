@@ -29,6 +29,7 @@ export type TaskTraceRecord = {
 };
 
 export type TaskUncertainEffect = {
+  backgroundJobId?: string;
   repeatAuthorization?: { source: "user"; grantedAt: number };
   message: string;
   toolName: string;

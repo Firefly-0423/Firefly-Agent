@@ -29,6 +29,8 @@ export type AgentState = {
   completedEffectKeys?: string[];
   /** Exact completed effects inherited from earlier attempts of this task. */
   priorCompletedEffectKeys?: string[];
+  /** IDs of our own background launches whose terminal status has not been observed. */
+  pendingShellJobIds?: string[];
   uncertainEffects: UncertainEffect[];
   todoItems: TodoItem[];
 };

@@ -604,7 +604,8 @@ export function claimPendingMessage(sessionId: string): ClaimPendingResult {
   const rest = pending.slice(1);
   conversation.messages = [...conversation.messages, promoted];
   conversation.pendingMessages = rest;
-  conversation.pendingDispatch = { messageId: first.id, claimedAt: timestamp };
+  conversation.pendingDispatch = { messageId: first.id, claimedAt: timestamp,
+    ...(first.resumeFromRunId ? { resumeFromRunId: first.resumeFromRunId } : {}) };
   conversation.updatedAt = timestamp;
   retitle(conversation);
   if (!persistPending(conversation, "[chats-store] 待发消息认领落盘失败:", sessionId)) return { ok: false, error: "write-failed" };

@@ -92,6 +92,9 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const completionReason = mapTerminateReason(completed.terminateReason);
   const unresolved = completed.finalState.uncertainEffects.length > 0;
   let terminal = completed.terminal ?? mapTerminateReasonToTerminal(completed.terminateReason, unresolved, completed.failure);
+  if (taskContinuation && terminal.status === "success" && completed.finalState.uncertainEffects.some(effect => effect.backgroundJobId !== undefined)) {
+    terminal = { status: "runtime_error", reason: "E_BACKGROUND_JOB_UNCONFIRMED", errorSource: "tool", externalEffectsMayContinue: true };
+  }
   let status: "completed" | "cancelled" | "failed" = terminal.status === "success" ? "completed" : terminal.status === "cancelled" ? "cancelled" : "failed";
   if (terminal.status === "cancelled" || completed.terminateReason === "cancelled") {
     try { await options.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: journal.get(run) }); }
@@ -113,7 +116,8 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     const reviewStatus: ReviewRunStatus = status;
     review.finalizeReview(run, session.createdAt, reviewStatus);
   } catch (failure) { console.error("[AgentLoopAdapter] finalizeReview failed:", failure); }
-  completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: plan, signal, send: sendBaseEvent });
+  completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status,
+    canResume: session.status === "interrupted", planState: plan, signal, send: sendBaseEvent });
   const toolResults: ToolCallResult[] = [];
   logger.info(LogTag.Runtime, `harness run complete, rounds=${completed.rounds} terminated=${completed.terminated} terminal=${terminal.status}`);
   try { await options.transcriptSink?.checkpoint(); }

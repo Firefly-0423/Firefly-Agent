@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), wrap: vi.fn(), level: vi.fn(), readOnly: vi.fn(), resolve: vi.fn(), direct: vi.fn(), kill: vi.fn(), background: vi.fn() }));
@@ -262,5 +265,40 @@ describe("child process environment", () => {
     const { env } = mocks.background.mock.calls[0][0].spec;
     expect(env.PNPM_HOME).toBe("/fixture/pnpm");
     expect(Object.hasOwn(env, "FIREFLY_TEST_CREDENTIAL")).toBe(false);
+  });
+});
+
+describe("Shell guard uses the same canonical directory as execution", () => {
+  it("under full trust uses the actual process cwd, not the task's workspace", async () => {
+    const observe = vi.fn();
+    const { pending } = await launch({}, ctx({ resolvedWorkspaceRoot: tmpdir(), guardShellTaskEffect: observe }));
+    const target = realpathSync.native(process.cwd());
+    expect(observe).toHaveBeenCalledExactlyOnceWith({ command: "echo fixture", cwd: target, shell: "cmd" });
+    expect(mocks.spawn.mock.calls[0][2].cwd).toBe(target);
+    child.emit("close", 0);
+    await expect(pending).resolves.toMatchObject({ cwd: target, success: true });
+  });
+
+  it("uses identical keys for ordinary aliases of one directory and distinct keys for different targets", async () => {
+    const root = mkdtempSync(join(tmpdir(), "shell-task-identity-"));
+    try {
+      const first = join(root, "WorkOne"), second = join(root, "WorkTwo");
+      mkdirSync(join(first, "nested"), { recursive: true }); mkdirSync(second);
+      const observe = vi.fn();
+      const caseAlias = join(root, "wORKoNE");
+      const paths = [first, `${first}${sep}nested${sep}..`, ...(process.platform === "win32" && existsSync(caseAlias) ? [caseAlias] : []), second];
+      const targets: string[] = [];
+      for (const cwd of paths) {
+        mocks.spawn.mockClear();
+        child = new Child(); mocks.spawn.mockReturnValue(child);
+        const { pending } = await launch({ cwd }, ctx({ guardShellTaskEffect: observe }));
+        targets.push(mocks.spawn.mock.calls[0][2].cwd);
+        child.emit("close", 0);
+        await pending;
+      }
+      const expected = [ ...paths.slice(0, -1).map(() => realpathSync.native(first)), realpathSync.native(second) ];
+      expect(targets).toEqual(expected);
+      expect(observe.mock.calls.map(([effect]) => effect.cwd)).toEqual(expected);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

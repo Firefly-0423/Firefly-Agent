@@ -1128,7 +1128,18 @@ export function ChatPage() {
   const handleDeleteSession = (id: string) => sessionMutations.remove(mode, id);
   const handleTogglePinSession = (id: string, pinned: boolean) => sessionMutations.pin(mode, id, pinned);
 
+  function isContinueRequest(value: string): boolean {
+    return /^(继续|继续上次任务|continue|resume last task)$/i.test(value.trim());
+  }
+
+  function warnIfContinuingBusyTask(value: string, explicitResume = false): boolean {
+    if (!isCurrentScopeRunning || (!explicitResume && ((mode !== "work" && mode !== "code") || !isContinueRequest(value)))) return false;
+    feedback.notice({ tone: "info", message: t("chatPage.taskAlreadyRunning") });
+    return true;
+  }
+
   async function sendMessage(content: string, resumeFromRunId?: string, onEnqueueFailed?: () => void) {
+    if (warnIfContinuingBusyTask(content, resumeFromRunId !== undefined)) return;
     const parsedMessage = parseComposerMessage(mode, content);
     const message = parsedMessage.rawContent;
     if (!message) return;
@@ -1138,7 +1149,7 @@ export function ChatPage() {
     const resumeMode = interruptedRun?.desktopMode ?? interruptedRun?.mode;
     const taskContinuation = !isCurrentScopeRunning && interruptedRun && interruptedRun.sessionId === activeSessionId
       && (resumeMode === targetMode || (resumeMode === undefined && targetMode !== "chat"))
-      && attachments.length === 0 && /^(继续|继续上次任务|continue|resume last task)$/i.test(content.trim())
+      && attachments.length === 0 && isContinueRequest(content)
       ? interruptedRun.runId : undefined;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
       (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? taskContinuation);
@@ -1196,7 +1207,7 @@ export function ChatPage() {
 
   /** 运行中把当前草稿排进持久队列（composer 加号按钮）：入队成功才清草稿与附件。 */
   async function queueCurrentDraft(value: string) {
-    if (!activeSessionId || !value.trim()) return;
+    if (!activeSessionId || !value.trim() || warnIfContinuingBusyTask(value)) return;
     const sessionId = activeSessionId;
     const parsedMessage = parseComposerMessage(mode, value);
     if (!parsedMessage.rawContent) return;

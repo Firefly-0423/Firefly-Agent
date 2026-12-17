@@ -19,13 +19,17 @@ vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: vi.fn(
 vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: () => "Local fixture. Follow the selected task." }));
 import { runAgentLoopWithAdapter } from "./agent-loop-adapter";
 import { getAgentRunStore } from "../loop/run-store";
+import { getPlanState, getPlanPath, enterPlanDiscussing, markPlanWritten, moveToReview, approvePlan, initPlanPaths, resetPlanSessionsForTest } from "../tools/plan-mode";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 
 const shell: ToolDefinition = {
   id: "run_shell", name: "Fixture Shell", description: "Memory-only fake tool; never starts a process",
   enabled: true, risk: "shell", effectKind: "unknown",
   inputSchema: { type: "object", properties: { command: { type: "string" }, timeout_ms: { type: "number" } }, required: ["command"] },
-  execute: fixture.execute,
+  execute: (args, context) => {
+    context?.guardShellTaskEffect?.({ command: String(args.command).trim(), cwd: fs.realpathSync(process.cwd()), shell: "cmd" });
+    return fixture.execute(args, context);
+  },
 };
 function format(command?: string, id = "", timeout_ms?: number): ChatResponse {
   const text = command ? "" : "All steps finished";
@@ -45,6 +49,8 @@ function options(mode: "work" | "code", runId: string, resumeFromRunId?: string)
 beforeEach(() => {
   vi.resetAllMocks();
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-work-code-continuity-"));
+  resetPlanSessionsForTest();
+  initPlanPaths(fixture.root);
   fixture.approve.mockResolvedValue({ allowed: true });
   fixture.execute.mockResolvedValue('{"success":true,"exitCode":0}');
 });
@@ -66,7 +72,7 @@ describe("Work/Code Main adapter continuation", () => {
     expect(resumed.terminal).toMatchObject({ status: "success" });
     expect(fixture.execute.mock.calls.map(([args]) => args.command)).toEqual(["step-A", "step-B"]);
     expect(fixture.approve.mock.calls.map(([request]) => [request.runId, request.args.command])).toEqual([
-      ["before-break", "step-A"], ["after-break", "step-B"],
+      ["before-break", "step-A"], ["after-break", "step-A"], ["after-break", "step-B"],
     ]);
     expect(journal.get("after-break")).toMatchObject({ status: "completed", resumedFromRunId: "before-break" });
     expect(journal.getLatestInterrupted("fixture-task", mode)).toBeNull();
@@ -113,4 +119,88 @@ describe("Work/Code Main adapter continuation", () => {
       new AbortController().signal, vi.fn())).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
     expect(fixture.execute).not.toHaveBeenCalled();
   });
+});
+
+function updateTodo(status: "pending" | "completed", id: string): ChatResponse {
+  const toolCalls = [{ id, name: "update_todo", arguments: JSON.stringify({ todos: [{ id: "verify-item", content: "Run verification", status }] }) }];
+  return { text: "", toolCalls, finishReason: "tool_calls", raw: {}, assistantMessage: { role: "assistant", content: "", toolCalls } };
+}
+function writePlanInReview() {
+  expect(enterPlanDiscussing("fixture-task").ok).toBe(true);
+  const plan = getPlanPath("fixture-task");
+  fs.mkdirSync(path.dirname(plan), { recursive: true });
+  fs.writeFileSync(plan, "# Approved fixture\n- Run verification");
+  markPlanWritten("fixture-task");
+  expect(moveToReview("fixture-task")).toBe(true);
+}
+it("keeps an approved Code plan executing across unfinished work, then archives its true completion", async () => {
+  writePlanInReview();
+  expect(approvePlan("fixture-task")).toBe(true);
+  fixture.stream.mockResolvedValueOnce(updateTodo("pending", "notebook-pending")).mockResolvedValueOnce(format());
+  const send = vi.fn();
+  await runAgentLoopWithAdapter(options("code", "plan-unfinished"), new AbortController().signal, send);
+  expect(getPlanState("fixture-task")).toBe("EXECUTING");
+  expect(send.mock.calls.flat().some(event => event.name === "firefly.plan.completed")).toBe(false);
+  fixture.stream.mockResolvedValueOnce(format("verify", "verify-step"))
+    .mockResolvedValueOnce(updateTodo("completed", "notebook-complete")).mockResolvedValueOnce(format());
+  await runAgentLoopWithAdapter(options("code", "plan-complete", "plan-unfinished"), new AbortController().signal, send);
+  expect(getPlanState("fixture-task")).toBe("NORMAL");
+  expect(send.mock.calls.flat().filter(event => event.name === "firefly.plan.completed")).toHaveLength(1);
+  expect(fixture.approve.mock.calls.map(([request]) => [request.runId, request.args.command])).toEqual([["plan-complete", "verify"]]);
+});
+
+it("rejects an incompatible resume before touching an existing plan in review", async () => {
+  writePlanInReview();
+  const journal = getAgentRunStore(fixture.root);
+  journal.create({ conversationId: "fixture-task", runId: "taken", messages: [],
+    request: { mode: "code", provider: "custom", model: "fixture", contextWindowTokens: 96000, promptFingerprint: "", toolSchemaFingerprint: "", workspaceRoot: fixture.root } });
+  journal.markTerminal("taken", "interrupted", "timeout");
+  await expect(runAgentLoopWithAdapter(options("code", "wrong-binding", "taken"), new AbortController().signal, vi.fn())).rejects.toThrow("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
+  expect(getPlanState("fixture-task")).toBe("PLAN_REVIEW");
+  expect(journal.get("wrong-binding")).toBeNull();
+  expect(journal.getLatestInterrupted("fixture-task")?.runId).toBe("taken");
+});
+
+it("admits only one of two attempts to continue the same latest task", async () => {
+  fixture.stream.mockRejectedValueOnce(new AgentRuntimeError("E_MODEL_CONNECTION_LOST", "fixture connection closed"));
+  await runAgentLoopWithAdapter(options("code", "latest"), new AbortController().signal, vi.fn());
+  fixture.stream.mockResolvedValue(format());
+  const results = await Promise.allSettled(["window-one", "window-two"].map(runId =>
+    runAgentLoopWithAdapter(options("code", runId, "latest"), new AbortController().signal, vi.fn())));
+  expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(results.filter(result => result.status === "rejected")).toEqual([expect.objectContaining({
+    reason: expect.objectContaining({ message: "AGENT_RUN_RECOVERY_NOT_CURRENT" }),
+  })]);
+  expect(fixture.stream).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an owned job's missing status unknown, preserves read-only polling, and never restarts it", async () => {
+  const query = vi.fn().mockResolvedValueOnce('{"jobId":"job-test","status":"running","processSettled":false}')
+    .mockResolvedValueOnce('{"success":false,"errorCode":"JOB_NOT_FOUND","category":"not_found","effectState":"unknown","retryable":false}');
+  const write = vi.fn(async () => "unexpected");
+  const job = { ...shell, id: "shell_job", name: "Background fixture", risk: "safe", effectResolver: () => "read", execute: query } satisfies ToolDefinition;
+  const writeFile = { ...shell, id: "write_file", name: "File fixture", risk: "fs-write", effectKind: "mutation", execute: write } satisfies ToolDefinition;
+  const reply = (name: string, id: string, args: Record<string, unknown>): ChatResponse => {
+    const toolCalls = [{ id, name, arguments: JSON.stringify(args) }];
+    return { text: "", toolCalls, finishReason: "tool_calls", raw: {}, assistantMessage: { role: "assistant", content: "", toolCalls } };
+  };
+  fixture.execute.mockResolvedValueOnce('{"success":true,"jobId":"job-test","ranInBackground":true,"status":"running"}');
+  fixture.stream.mockResolvedValueOnce(reply("run_shell", "launch", { command: "start-example", run_in_background: true }))
+    .mockResolvedValueOnce(reply("shell_job", "initial-status", { job_id: "job-test", action: "status" }))
+    .mockRejectedValueOnce(new AgentRuntimeError("E_MODEL_CONNECTION_LOST", "fixture connection closed"));
+  const begin = options("work", "background-before");
+  await runAgentLoopWithAdapter({ ...begin, tools: [shell, job, writeFile] }, new AbortController().signal, vi.fn());
+  fixture.stream.mockResolvedValueOnce(reply("shell_job", "next-status", { job_id: "job-test", action: "status" }))
+    .mockResolvedValueOnce(reply("run_shell", "would-relaunch", { command: "start-example", run_in_background: true }))
+    .mockResolvedValueOnce(reply("write_file", "unsafe-next", { path: "depends-on-job.txt" }))
+    .mockResolvedValueOnce(format());
+  const result = await runAgentLoopWithAdapter({ ...options("work", "background-resumed", "background-before"), tools: [shell, job, writeFile] },
+    new AbortController().signal, vi.fn());
+  expect(query).toHaveBeenCalledTimes(2);
+  expect(fixture.execute).toHaveBeenCalledTimes(1);
+  expect(write).not.toHaveBeenCalled();
+  expect(result.terminal).toMatchObject({ status: "runtime_error", reason: "E_BACKGROUND_JOB_UNCONFIRMED" });
+  const saved = getAgentRunStore(fixture.root).getLatestInterrupted("fixture-task");
+  expect(saved).toMatchObject({ recoveryReason: "unconfirmed_effect", state: { pendingShellJobIds: ["job-test"],
+    uncertainEffects: [expect.objectContaining({ backgroundJobId: "job-test" })] } });
 });

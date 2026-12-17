@@ -78,8 +78,7 @@ export async function prepareAgentLoopRun(
     "[AgentLoopAdapter] options.runId is required. FireflyAgent.runWithEvents must populate it before invoking the adapter.",
   );
   const conversationId = config.conversationId ?? "default";
-  const { planState: plannedState, planContextBlock: approvedContext } = await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId });
-  logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
+
   const vendor: VendorConfig = vendorConfigFromSettings(config.settings);
   const available = config.workspaceAutoPermit
     ? [...config.workspaceAutoPermit.tools]
@@ -112,10 +111,14 @@ export async function prepareAgentLoopRun(
       workspaceRoot: config.resolvedWorkspaceRoot,
       provider: config.settings.provider,
       model: config.settings.model,
-      ...(desktopRecovery ? {} : { enforceWorkspaceMatch: true }),
+      ...(config.conversationMode === "work" || config.conversationMode === "code" ? { enforceWorkspaceMatch: true } : {}),
       enabledToolIds: available.map(definition => definition.id),
     });
   }
+  const { planState: plannedState, planContextBlock: approvedContext } = await preparePlanRunContext({
+    mode: config.conversationMode, threadId: conversationId, preserveReview: Boolean(config.resumeFromRunId),
+  });
+  logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
   const incoming = config.messages.at(-1);
   const history = restoration
     ? [...restoration.messages, ...(incoming?.role === "user" ? [{ ...incoming }] : [])]
@@ -133,6 +136,12 @@ export async function prepareAgentLoopRun(
     ...(assembled.mode ? { mode: assembled.mode } : {}),
   };
   const system = stable.stablePrefix;
+  // Preparing a plan may await disk I/O. Re-check immediately before the synchronous
+  // store write, so two windows cannot both consume the same interrupted attempt.
+  if (config.resumeFromRunId && (store.getLatestInterrupted(conversationId, config.conversationMode)?.runId !== config.resumeFromRunId
+    || (foregroundDesktopRecovery && !config.isDesktopControlCurrent?.()))) {
+    throw new Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+  }
   store.create({
     conversationId, runId: executionId, messages: transcript,
     request: snapshotAgentLoopRequest(config, stable, available),

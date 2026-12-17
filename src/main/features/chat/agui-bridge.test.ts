@@ -1067,3 +1067,21 @@ it("forwards only public answer deltas to ttsAutoRead and excludes thinking, too
   expect(ttsAutoRead.finishAutoReadRun).toHaveBeenCalledWith(ack.runId);
   expect(ttsAutoRead.abortAutoReadRun).not.toHaveBeenCalled();
 });
+it("two windows cannot both resume a task or take over the accepted resume", async () => {
+    session("conversation", "code");
+    running(true);
+    const f = await bridge();
+    const second = Object.assign(new EventEmitter(), { id: 8, mainFrame: {}, isDestroyed: () => false, send: vi.fn() });
+    const first = await f.run("conversation", { resumeFromRunId: "saved-checkpoint" });
+    const rejected = await wire.handlers.get(IPC.AGUI_RUN)({ sender: second, senderFrame: second.mainFrame }, {
+        messages: [{ role: "user", content: "continue" }], sessionId: "conversation",
+        resumeFromRunId: "saved-checkpoint", takeoverFromRunId: first.runId,
+    });
+    expect(first.success).toBe(true);
+    expect(rejected).toMatchObject({ success: false, error: "AGENT_RUN_RESUME_BUSY" });
+    expect(wire.run).toHaveBeenCalledTimes(1);
+    expect(agentOptions().signal.aborted).toBe(false);
+    expect(second.send).not.toHaveBeenCalled();
+    await f.cancel(first.runId);
+    await f.idle();
+});

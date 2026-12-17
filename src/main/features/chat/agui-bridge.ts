@@ -413,6 +413,10 @@ export function registerAgUiIpc(
         relinquish = () => releaseSessionGuardEntry(conversationId, executionId, notifySettled);
         break;
       }
+      if (request.resumeFromRunId) {
+        lifecycle?.onConversationEnded();
+        return { success: false, runId: executionId, error: "AGENT_RUN_RESUME_BUSY" } satisfies AguiRunAck;
+      }
       if (request.takeoverFromRunId !== incumbent.runId) {
         lifecycle?.onConversationEnded();
         throw new Error(`SESSION_RUN_ACTIVE:${incumbent.runId}`);

@@ -15,6 +15,7 @@ export function workCodeRecoveryReason(
   if (terminal.status === "timeout") return terminal.reason === "max_rounds" ? "max_rounds" : "timeout";
   if (terminal.status === "runtime_error" && terminal.errorSource === "model"
     && (terminal.reason === "E_MODEL_CONNECTION_LOST" || terminal.reason === "E_MODEL_REQUEST_TIMEOUT")) return "model_interrupted";
-  if (terminal.status === "success" && terminal.externalEffectsMayContinue) return "unconfirmed_effect";
+  if ((terminal.status === "success" && terminal.externalEffectsMayContinue)
+    || (terminal.status === "runtime_error" && terminal.reason === "E_BACKGROUND_JOB_UNCONFIRMED")) return "unconfirmed_effect";
   if (terminal.status === "success" && todos.some(todo => todo.status === "pending" || todo.status === "in_progress")) return "unfinished";
 }

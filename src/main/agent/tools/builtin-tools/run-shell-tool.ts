@@ -1,4 +1,6 @@
 import { spawn } from "child_process";
+import { realpathSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { buildToolExecutionEnv } from "../../../base/security/child-process-env";
 import { resolveContainedPath } from "../path-containment";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
@@ -292,13 +294,34 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
     }
     cwd = containedCwd;
   }
+  const verifiedCwd = (candidate = cwd ?? process.cwd()): string => {
+    try {
+      const target = realpathSync.native(resolve(candidate));
+      if (!statSync(target).isDirectory()) throw new Error("not-directory");
+      return target;
+    } catch {
+      throw new ToolExecutionError("E_SHELL_CWD_UNAVAILABLE", "命令的工作目录不存在或不可用。", "invalid_arguments", false, "not_applied", false);
+    }
+  };
+  const guard = context?.guardShellTaskEffect;
+  const executionCwd = guard ? verifiedCwd() : undefined;
+  if (executionCwd !== undefined) {
+    guard!({ command, cwd: executionCwd, shell });
+    // Use the exact directory whose identity was checked, including process.cwd() for
+    // full when no explicit cwd was provided. Do not substitute the task's workspace.
+    cwd = executionCwd;
+  }
   const assertAllowed = (): void => {
     if (context?.execution) {
       if (!context.execution.permit) throw new Error("Shell process requires an active leaf permit");
       context.execution.coordinator.assertPermit(context.execution.permit, "exclusive");
     }
     if (resolveShellAccess(context, args) !== level) throw new ToolExecutionError("E_PERMISSION_CHANGED", "命令准备期间权限已变化，请重新授权此次调用。", "permission_denied");
-    if (trustedRoot && (resolveContainedPath(trustedRoot, requestedCwd as string) !== cwd
+    if (executionCwd !== undefined && verifiedCwd() !== executionCwd) {
+      throw new ToolExecutionError("E_SHELL_CWD_CHANGED", "命令准备期间工作目录已变化。", "permission_denied", false, "not_applied", false);
+    }
+    const currentContained = trustedRoot ? resolveContainedPath(trustedRoot, requestedCwd as string) : null;
+    if (trustedRoot && (!currentContained || (guard ? verifiedCwd(currentContained) : currentContained) !== cwd
       || resolveContainedPath(trustedRoot, trustedRoot) !== sandboxWorkspaceRoot)) {
       throw new ToolExecutionError("E_SHELL_CWD_OUTSIDE_WORKSPACE", "命令准备期间工作目录的真实路径已变化。", "permission_denied");
     }
