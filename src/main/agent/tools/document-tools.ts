@@ -7,6 +7,7 @@ import { app } from "electron";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import { findSkillPath } from "../../base/storage/external-content-paths";
+import documentThemes from "./document-themes.json";
 import { reviewTrackerFor } from "../review/review-tracker-access";
 import { randomUUID } from "node:crypto";
 import { finished, pipeline } from "node:stream/promises";
@@ -17,7 +18,6 @@ type Theme = { name: string; headerFill: string; headerFont: string; headerBorde
 type ThemeColors = { headerFill?: string; headerFont?: string; headerBorder?: string; zebraFill?: string; borderColor?: string };
 type SheetInput = { name: string; headers: string[]; rows: unknown[][] };
 interface StyleCacheEntry { [styleId: string]: Record<string, unknown> }
-const loadedStyles = new Set<string>();
 const styleCatalogs = new Map<string, StyleCacheEntry>();
 const docLog = "[DocTools]";
 
@@ -68,21 +68,22 @@ function resolveOutputPath(filename: string, workspaceRoot?: string): string | n
 function documentTargets(args: Arguments, ctx?: ToolContext): readonly string[] {
   return args.filename ? fileTarget(outputTarget(String(args.filename), ctx?.resolvedWorkspaceRoot)) : [];
 }
-function loadStylesDir(skillId: string): StyleCacheEntry {
-  if (loadedStyles.has(skillId)) return styleCatalogs.get(skillId) ?? {};
-  loadedStyles.add(skillId);
-  const collected: StyleCacheEntry = {};
+function loadStylesDir(skillId: keyof typeof documentThemes): StyleCacheEntry {
+  const prior = styleCatalogs.get(skillId);
+  if (prior) return prior;
+  const collected: StyleCacheEntry = { ...documentThemes[skillId] };
   try {
     const directory = findSkillPath(skillId, "styles");
-    if (!directory) return {};
-    for (const filename of fs.readdirSync(directory)) {
+    if (directory) for (const filename of fs.readdirSync(directory)) {
       if (!filename.endsWith(".json")) continue;
-      const identifier = filename.replace(/\.json$/, "");
-      try { collected[identifier] = JSON.parse(fs.readFileSync(path.join(directory, filename), "utf8")); }
-      catch { /* 单个样式失败不影响其他文件。 */ }
+      const identifier = filename.slice(0, -5);
+      try {
+        const value: unknown = JSON.parse(fs.readFileSync(path.join(directory, filename), "utf8"));
+        if (value && typeof value === "object" && !Array.isArray(value) && identifier !== "__proto__")
+          collected[identifier] = value as Record<string, unknown>;
+      } catch { /* 单个样式失败不影响其他文件。 */ }
     }
-    logger.info(LogTag.BuiltinTools, `已加载 ${skillId} 样式:`, Object.keys(collected).join(", ") || "(无)");
-  } catch { /* 目录读取失败时保留已收集的样式。 */ }
+  } catch { /* 用户样式不可读时仍可使用内置主题。 */ }
   styleCatalogs.set(skillId, collected);
   return collected;
 }
@@ -110,21 +111,11 @@ function themeReader(): (style?: string) => Theme {
   function loadThemes(): void {
     if (initialized) return;
     initialized = true;
-    try {
-      const directory = findSkillPath("xlsx", "styles");
-      if (!directory) return;
-      for (const filename of fs.readdirSync(directory)) {
-        if (!filename.endsWith(".json")) continue;
-        const identifier = filename.replace(/\.json$/, "");
-        try {
-          const source = JSON.parse(fs.readFileSync(path.join(directory, filename), "utf8"));
-          catalog.set(identifier, { name: String(source.name || identifier), headerFill: String(source.headerFill || fallback.headerFill),
-            headerFont: String(source.headerFont || fallback.headerFont), headerBorder: String(source.headerBorder || fallback.headerBorder),
-            zebraFill: String(source.zebraFill || fallback.zebraFill), borderColor: String(source.borderColor || fallback.borderColor) });
-        } catch { /* 读取下一份样式。 */ }
-      }
-      logger.info(LogTag.BuiltinTools, "已加载样式:", Array.from(catalog.keys()).join(", ") || "(无)");
-    } catch { /* 使用默认主题。 */ }
+    for (const [identifier, source] of Object.entries(loadStylesDir("xlsx"))) {
+      catalog.set(identifier, { name: String(source.name || identifier), headerFill: String(source.headerFill || fallback.headerFill),
+        headerFont: String(source.headerFont || fallback.headerFont), headerBorder: String(source.headerBorder || fallback.headerBorder),
+        zebraFill: String(source.zebraFill || fallback.zebraFill), borderColor: String(source.borderColor || fallback.borderColor) });
+    }
   }
   return function getTheme(style?: string): Theme {
     loadThemes();
@@ -342,7 +333,7 @@ export function registerDocumentTools(): void {
   "id": "write_excel",
   fileTargets: documentTargets,
   "name": "写 Excel",
-  "description": "生成一个美观的 Excel 文件（.xlsx）。支持多种预设风格 + 自定义颜色。已内置：表头加粗+背景、全表细边框、隔行斑马纹、列宽自适应、数字右对齐+千位分隔、冻结首行、自动筛选。\n【优先使用】简单表格生成、数据整理、换算结果导出等场景应直接用此工具，不要走 invoke_skill(xlsx)。\n\n何时用：\n- 用户要把数据整理成表格\n- 用户要「做一张表」「导出 Excel」「整理成 Excel」\n- 用户明确选择了风格 → 用对应 style 参数直接生成；尚未明确时先向用户确认\n- 用户给了自定义颜色要求 → 用 colors 参数传 ARGB hex 值\n\n不要用于：\n- 需要 Excel 公式、编辑已有 xlsx → 才考虑 invoke_skill(xlsx)\n\nstyle：预设风格名（见 skills/xlsx/styles/catalog.md）。可选值含 default / dark / colorful / simple-business / financial。\ncolors（可选）：自定义颜色覆盖，每个是 ARGB hex 如 'FFF8BBD0'（粉色）。\n参数：filename（.xlsx 结尾，可含子目录），sheets（工作表数组），style（可选），colors（可选）。",
+  "description": "生成一个美观的 Excel 文件（.xlsx）。支持多种预设风格 + 自定义颜色。已内置：表头加粗+背景、全表细边框、隔行斑马纹、列宽自适应、数字右对齐+千位分隔、冻结首行、自动筛选。\n【优先使用】简单表格生成、数据整理、换算结果导出等场景应直接用此工具，无需额外的技能。\n\n何时用：\n- 用户要把数据整理成表格\n- 用户要「做一张表」「导出 Excel」「整理成 Excel」\n- 用户明确选择了风格 → 用对应 style 参数直接生成；尚未明确时先向用户确认\n- 用户给了自定义颜色要求 → 用 colors 参数传 ARGB hex 值\n\n不要用于：\n- 需要 Excel 公式、编辑已有 xlsx → 此工具不支持\n\nstyle：预设风格名。可选值含 default / dark / colorful / simple-business / financial。\ncolors（可选）：自定义颜色覆盖，每个是 ARGB hex 如 'FFF8BBD0'（粉色）。\n参数：filename（.xlsx 结尾，可含子目录），sheets（工作表数组），style（可选），colors（可选）。",
   "enabled": true,
   "risk": "fs-write",
   "modes": [
@@ -426,7 +417,7 @@ export function registerDocumentTools(): void {
   "id": "write_word",
   fileTargets: documentTargets,
   "name": "写 Word",
-  "description": "生成一个美观的 Word 文档（.docx）。支持多种预设风格主题。\n已内置：标题样式（颜色/字号/字体）、正文行距/字体/颜色、段落间距。\n\n何时用：\n- 用户要写报告/总结/方案/请假条\n- 需要「导出成 Word」「做成 docx」\n- 用户明确选择了风格 → 用对应 style 参数直接生成；尚未明确时先向用户确认\n\n不要用于：\n- 表格数据（用 write_excel）\n- 轻量笔记（用 write_file）\n- 需要复杂排版（页眉页脚/目录/图片/表格）→ 才考虑 invoke_skill(docx)\n\nstyle 可选值（见 skills/docx/styles/catalog.md）：default(商务) / academic(学术) / clean(极简) / elegant(优雅) / formal(公文)。\n参数：filename（可传文件名或工作区内的相对/绝对路径，如 AI新闻汇总.docx 或 reports/周报.docx；有工作区时默认写入工作区，路径必须在工作区内，没有工作区时才写入桌面），title（标题），paragraphs（段落数组），style（可选预设风格）。",
+  "description": "生成一个美观的 Word 文档（.docx）。支持多种预设风格主题。\n已内置：标题样式（颜色/字号/字体）、正文行距/字体/颜色、段落间距。\n\n何时用：\n- 用户要写报告/总结/方案/请假条\n- 需要「导出成 Word」「做成 docx」\n- 用户明确选择了风格 → 用对应 style 参数直接生成；尚未明确时先向用户确认\n\n不要用于：\n- 表格数据（用 write_excel）\n- 轻量笔记（用 write_file）\n- 需要复杂排版（页眉页脚/目录/图片/表格）→ 此工具不支持\n\nstyle 可选值：default(商务) / academic(学术) / clean(极简) / elegant(优雅) / formal(公文)。\n参数：filename（可传文件名或工作区内的相对/绝对路径，如 AI新闻汇总.docx 或 reports/周报.docx；有工作区时默认写入工作区，路径必须在工作区内，没有工作区时才写入桌面），title（标题），paragraphs（段落数组），style（可选预设风格）。",
   "enabled": true,
   "risk": "fs-write",
   "modes": [

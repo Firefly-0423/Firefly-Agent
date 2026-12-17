@@ -38,6 +38,7 @@ import { renderBanner } from "../../shared/banner";
 import { IPC } from "../../shared/ipc-channels";
 import { isDev } from "../base/identity/env";
 import {
+  assertGeneralSettingsReadable,
   loadGeneralSettings,
   saveGeneralSettings,
   onGeneralSettingsChanged,
@@ -110,7 +111,7 @@ import { loadUserProfile } from "../base/storage/settings-store";
 import { getAppIconPath } from "../platform/windows/app-icon";
 import { findActiveConversationForRun, hasActiveConversationRun, isActiveConversationRun, registerAgUiIpc, type AguiTtsAutoReadHook } from "../features/chat/agui-bridge";
 import { updateLocaleContext } from "../base/identity/locale-context";
-import { initSkills, rescanSkills, shippedSkillIds, skillRegistry } from "../knowledge/skills";
+import { initSkills, readExplicitlyEnabledSkills, rescanSkills, shippedSkillIds, skillRegistry } from "../knowledge/skills";
 import { createExternalSkillService } from "../knowledge/skills/external-service";
 import { registerExternalSkillsIpc } from "../knowledge/skills/external-ipc";
 import { recoverExternalSkills } from "../knowledge/skills/external-install";
@@ -422,6 +423,11 @@ function withOwnerLifecycle(
     finishAutoReadRun: (runId) => hook.finishAutoReadRun(runId),
     abortAutoReadRun: (runId) => hook.abortAutoReadRun(runId),
   };
+}
+
+function readSkillModeOverrides() {
+  assertGeneralSettingsReadable();
+  return loadGeneralSettings().skillModeOverrides;
 }
 
 export function createDefaultApplicationDependencies(): ApplicationDependencies {
@@ -1160,19 +1166,23 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
         // NSIS 暂存的安装目录用户内容要合并进 userData，
         // 必须早于任何 prompts/skills 读取（initSkills、prompt 加载）
-        migrateStagedExternalContent: () =>
+        migrateStagedExternalContent: () => {
+          const storage = getStorageContext();
+          const production = storage.profile.kind === "production";
           migrateStagedExternalContent({
-            manifestFile: getStorageContext().files.contentManifest,
-            allowStagedMigration: getStorageContext().profile.kind === "production",
+            manifestFile: storage.files.contentManifest,
+            allowStagedMigration: production,
             isPackaged: app.isPackaged,
+            explicitlyEnabledSkills: production && app.isPackaged ? readExplicitlyEnabledSkills(storage, readSkillModeOverrides) : undefined,
             ...getExternalContentPaths(),
-          }),
-        // 技能系统：扫描双源 skills 并注册 meta-tool
+          });
+        },
+        // 技能系统：扫描现有 skills 并注册 meta-tool，不再安装预设
         initSkills: async () => {
           if (!externalHost.isPrimaryProcess()) throw new Error("STATE_INVALID");
           const storage = getStorageContext();
           recoverExternalSkills(storage, new ExternalSkillStateStore(storage, externalHost));
-          await initSkills(storage, externalHost);
+          await initSkills(storage, externalHost, readSkillModeOverrides);
         },
 
         createLowCostServices: () => buildLowCostServices(shell, defaultMemory),

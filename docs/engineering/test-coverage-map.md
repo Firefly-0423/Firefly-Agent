@@ -39,7 +39,8 @@ Node 24 官方测试运行器文档提供带引号的 glob 示例，本次命令
 | `scripts/packaging/validate-skills.test.mjs` | Node 内置测试运行器 |
 | `scripts/packaging/xlsx-workspace.test.mjs` | Node 内置测试运行器 |
 | `scripts/perf/chat-renderer-recording.test.mjs` | Node 内置测试运行器 |
-| `scripts/plugin-marketplace/build.test.mjs` | Node 内置测试运行器 |
+| `scripts/plugin-marketplace/build.test.mjs` | Node 内置测试运行器，历史插件包构建夹具 |
+| `scripts/verify/installer-artifacts.test.mjs` | Node 内置测试运行器，验证历史预设未进入应用产物 |
 | `scripts/plugin-marketplace/catalog-plugins.test.mjs` | Node 内置测试运行器 |
 | `scripts/plugin-marketplace/code-language.test.mjs` | Node 内置测试运行器 |
 | `scripts/plugin-marketplace/json-tools.test.mjs` | Node 内置测试运行器 |

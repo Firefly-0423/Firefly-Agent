@@ -87,11 +87,5 @@ export function createPluginsApi(ipcRenderer: PluginsIpcRenderer) {
         uninstall: (entityId: string, options?: UninstallPluginOptions) => {
             return ipcRenderer.invoke(IPC.PLUGINS_UNINSTALL, entityId, options);
         },
-        marketList: (preferred?: string) => {
-            return ipcRenderer.invoke(IPC.PLUGINS_MARKET_LIST, preferred);
-        },
-        marketInstall: (entityId: string) => {
-            return ipcRenderer.invoke(IPC.PLUGINS_MARKET_INSTALL, entityId);
-        },
     };
 }

@@ -1,10 +1,7 @@
-import { AppstoreOutlined, LoadingOutlined } from "@ant-design/icons";
-import { FolderPlus, PackagePlus, Plus, Puzzle, RefreshCw, SlidersHorizontal, Store } from "lucide-react";
+import { AppstoreOutlined } from "@ant-design/icons";
+import { FolderPlus, PackagePlus, Plus, Puzzle, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
-  MarketListResult,
-  MarketPluginEntry,
-  MarketSourceStatus,
   PendingPluginCleanup,
   PluginListEntry,
   PluginManagementApi,
@@ -14,27 +11,14 @@ import type {
   UninstallCleanupResult,
   UninstallPluginOptions,
 } from "../../../../../shared/plugin-management";
-import { isNewerVersion } from "../../../../../shared/version";
 import { useFeedback } from "../../../components/feedback/FeedbackProvider";
 import { useTranslation } from "../../../i18n";
-import { PanelEmpty, PanelIconButton, PanelPage, PanelPrimaryButton, PanelSidebar, PanelSidebarItem, PanelSidebarSection } from "./PanelShell";
+import { PanelEmpty, PanelIconButton, PanelPage, PanelPrimaryButton, PanelSidebar, PanelSidebarSection } from "./PanelShell";
 import "./PluginModePanel.css";
 
 interface PluginModePanelProps { api?: PluginManagementApi }
 type Translate = ReturnType<typeof useTranslation>["t"];
 type HeaderAction = "refresh" | "import" | "importFolder" | null;
-type PanelView = "installed" | "market";
-interface MarketState {
-  plugins: MarketPluginEntry[];
-  phase: "idle" | "loading" | "ready" | "error";
-  readAt?: string;
-  sources?: MarketSourceStatus[];
-  error?: string;
-  mode?: MarketListResult["mode"];
-}
-type MarketCardAction = { kind: "install" } | { kind: "update" } | { kind: "replace" }
-  | { kind: "installed"; version: string } | { kind: "installedLocalNewer"; version: string };
-
 const STATUS_ORDER: Record<PluginRuntimeStatus, number> = {
   running: 0,
   enabled: 1,
@@ -113,16 +97,6 @@ export function permissionLabel(permission: string, t: Translate): string {
   return permission;
 }
 
-function marketSourceLabel(url: string, t: (key: string) => string): string {
-  if (url === "bundled:registry") { return t("pluginPanel.market.sourceBundled"); }
-  try {
-    const parsed = new URL(url);
-    const hostname = parsed.hostname;
-    if (hostname === "gitee.com" || hostname.endsWith(".gitee.com")) { return t("pluginPanel.market.sourceGitee"); }
-    if (hostname === "github.com" || hostname.endsWith(".github.com") || hostname === "raw.githubusercontent.com") { return t("pluginPanel.market.sourceGithub"); }
-    return parsed.host;
-  } catch { return url; }
-}
 export function normalizePluginOverview(value: PluginOverview | PluginListEntry[]): PluginOverview {
   if (Array.isArray(value)) return { plugins: value, issues: [] };
   return value;
@@ -130,33 +104,6 @@ export function normalizePluginOverview(value: PluginOverview | PluginListEntry[
 export function pluginToggleTarget(plugin: PluginListEntry): boolean {
   return !isActiveStatus(plugin.status);
 }
-export function resolveMarketAction(entry: MarketPluginEntry, installed: PluginListEntry | undefined): MarketCardAction {
-  if (!installed) { return { kind: "install" }; }
-  if (installed.pendingVersion) { return { kind: "installed", version: installed.installedVersion ?? installed.pendingVersion }; }
-  if (installed.origin !== "market") { return { kind: "replace" }; }
-  if (isNewerVersion(entry.version, installed.version)) { return { kind: "update" }; }
-  return isNewerVersion(installed.version, entry.version)
-    ? { kind: "installedLocalNewer", version: installed.version }
-    : { kind: "installed", version: installed.version };
-}
-
-function marketConfirmation(candidate: MarketPluginEntry, local: PluginListEntry | undefined, kind: "install" | "replace" | "update", label: string, t: Translate) {
-  const declaredCaps = [
-    ...(candidate.capabilities ?? []).map(cap => permissionLabel(cap, t)),
-    ...(candidate.permissions ?? []).map(perm => permissionLabel(perm, t)),
-  ];
-  const lines = [
-    t("pluginPanel.market.installConfirm", { action: label, name: candidate.name, version: candidate.version }),
-    t(`pluginPanel.market.${!local ? "freshInstallState" : local.configuredEnabled ? "preserveEnabledState" : "preserveDisabledState"}`),
-    kind === "replace" ? t("pluginPanel.market.replaceWarning") : "",
-    kind === "update" ? t("pluginPanel.market.updateWarning") : "",
-    candidate.native ? t("pluginPanel.enableConfirm.nativeWarning") : "",
-    t("pluginPanel.market.capabilities", { capabilities: declaredCaps.join(", ") || t("pluginPanel.market.capabilitiesUnknown") }),
-    t("pluginPanel.market.executionWarning"),
-  ];
-  return { title: label, message: lines.filter(Boolean).join("\n\n"), confirmText: label, cancelText: t("common.cancel"), dangerous: true };
-}
-
 function usePluginController(api: PluginManagementApi | undefined, t: Translate, feedback: ReturnType<typeof useFeedback>) {
   const [installedCatalogue, replaceInstalledCatalogue] = useState<PluginOverview>({ plugins: [], issues: [] });
   const [initialLoadPending, setInitialLoadPending] = useState(true);
@@ -164,26 +111,17 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
   const [installedFailure, setInstalledFailure] = useState<string | null>(null);
   const [headerOperation, setHeaderOperation] = useState<HeaderAction>(null);
   const [cardOperation, setCardOperation] = useState<string | null>(null);
-  const [selectedView, selectView] = useState<PanelView>("installed");
-  const [marketQuery, changeMarketQuery] = useState("");
-  const [marketCatalogue, replaceMarketCatalogue] = useState<MarketState>({ phase: "idle", plugins: [] });
-  const [marketFailure, setMarketFailure] = useState<string | null>(null);
-  const [marketMessage, setMarketMessage] = useState<string | null>(null);
-  const [installCandidateId, setInstallCandidateId] = useState<string | null>(null);
-  const [awaitingConsent, setAwaitingConsent] = useState(false);
   const [pendingEnablePlugin, setPendingEnablePlugin] = useState<PluginListEntry | null>(null);
   const [pendingUninstallPlugin, setPendingUninstallPlugin] = useState<PluginListEntry | null>(null);
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
-  const alive = useRef(true), marketGeneration = useRef(0), overviewGeneration = useRef(0);
+  const alive = useRef(true), overviewGeneration = useRef(0);
   const operationFence = useRef(false);
-  const hasOperation = headerOperation !== null || cardOperation !== null || installCandidateId !== null;
-  const clearMarketFeedback = () => { setMarketFailure(null); setMarketMessage(null); };
+  const hasOperation = headerOperation !== null || cardOperation !== null;
 
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
-      marketGeneration.current += 1;
       overviewGeneration.current += 1;
     };
   }, [api]);
@@ -205,30 +143,6 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
     overviewGeneration.current++;
     replaceInstalledCatalogue(next);
   }), [api]);
-
-  const reloadMarket = useCallback(async (preferred?: string) => {
-    const generation = ++marketGeneration.current;
-    if (!api) {
-      replaceMarketCatalogue({ phase: "error", plugins: [], error: t("pluginPanel.apiUnavailable") });
-      return;
-    }
-    replaceMarketCatalogue({ phase: "loading", plugins: [] });
-    clearMarketFeedback();
-    try {
-      const response = await api.marketList(preferred);
-      if (!alive.current || generation !== marketGeneration.current) return;
-      replaceMarketCatalogue(response.ok
-        ? { phase: "ready", plugins: response.plugins, sources: response.sources, mode: response.mode, readAt: new Date().toLocaleString() }
-        : { phase: "error", plugins: [], error: response.error ?? t("pluginPanel.unknownError"), sources: response.sources, mode: response.mode });
-    } catch (cause) {
-      if (!alive.current || generation !== marketGeneration.current) return;
-      replaceMarketCatalogue({ phase: "error", plugins: [], error: causeText(cause) });
-    }
-  }, [api, t]);
-  useEffect(() => {
-    if (selectedView === "market") { void reloadMarket(); }
-    return () => { marketGeneration.current += 1; };
-  }, [selectedView, reloadMarket]);
 
   const matchingInstalled = useMemo(() => {
     const keyword = installedQuery.trim().toLowerCase();
@@ -284,51 +198,6 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
   }, [api, feedback, reloadInstalled, t]);
   const importArchive = useCallback(() => handleImportOutcome("import"), [handleImportOutcome]);
   const importFolder = useCallback(() => handleImportOutcome("importFolder"), [handleImportOutcome]);
-
-  const installCandidate = useCallback(async (entry: MarketPluginEntry) => {
-    if (!api || entry.compatible === false || operationFence.current) return;
-    const installed = installedCatalogue.plugins.find(item => item.id === entry.id);
-    const action = resolveMarketAction(entry, installed);
-    if (action.kind === "installed" || action.kind === "installedLocalNewer") return;
-    operationFence.current = true;
-    const generation = marketGeneration.current;
-    const isCurrent = () => alive.current && generation === marketGeneration.current;
-    setInstallCandidateId(entry.id);
-    setAwaitingConsent(true);
-    clearMarketFeedback();
-    try {
-      const label = t(`pluginPanel.market.${action.kind === "replace" ? "replaceInstall" : action.kind}`);
-      const confirmed = await feedback.confirm(marketConfirmation(entry, installed, action.kind, label, t));
-      if (!confirmed || !isCurrent()) return;
-      setAwaitingConsent(false);
-      const response = await api.marketInstall(entry.id);
-      if (!response.ok) {
-        if (isCurrent()) {
-          if (response.activation === "rolled-back") {
-            setMarketFailure(t("pluginPanel.market.rolledBack", { name: entry.name, error: response.error ?? t("pluginPanel.unknownError") }));
-          } else {
-            setMarketFailure(t("pluginPanel.market.installFailed", { error: response.error ?? t("pluginPanel.unknownError") }));
-          }
-        }
-      } else {
-        if (isCurrent()) {
-          const key = response.activation === "restart-required" ? "restartSuccess"
-            : response.activation === "reapproval-required" ? "reapprovalRequiredSuccess"
-              : !installed ? "installSuccess" : installed.configuredEnabled ? "replacementSuccessEnabled" : "replacementSuccessDisabled";
-          setMarketMessage(t(`pluginPanel.market.${key}`, { action: label, name: response.plugin.name }));
-        }
-        if (alive.current) {
-          if (response.overview) replaceInstalledCatalogue(normalizePluginOverview(response.overview));
-          else await reloadInstalled();
-        }
-      }
-    } catch (cause) {
-      if (isCurrent()) setMarketFailure(t("pluginPanel.market.installFailed", { error: causeText(cause) }));
-    } finally {
-      operationFence.current = false;
-      if (alive.current) { setInstallCandidateId(null); setAwaitingConsent(false); }
-    }
-  }, [api, feedback, installedCatalogue.plugins, reloadInstalled, t]);
 
   const openInstalled = useCallback(async (plugin: PluginListEntry) => {
     if (!beginInstalled({ card: `${plugin.id}:open` })) return;
@@ -434,26 +303,6 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
     }
   }, [api, reloadInstalled, t]);
 
-  const matchingMarket = marketCatalogue.plugins.filter(entry => {
-    const keyword = marketQuery.trim().toLowerCase();
-    return [
-      entry.id,
-      entry.name,
-      entry.description,
-      entry.author,
-      ...(entry.capabilities ?? []),
-      ...(entry.permissions ?? []),
-      ...(entry.permissions ?? []).map(perm => permissionLabel(perm, t)),
-    ]
-      .some(value => value.toLowerCase().includes(keyword));
-  });
-  const changeView = (next: PanelView) => {
-    if (next === selectedView) return;
-    marketGeneration.current += 1;
-    replaceMarketCatalogue({ phase: "idle", plugins: [] });
-    clearMarketFeedback();
-    selectView(next);
-  };
   const settingsPlugin = useMemo(
     () => (settingsPluginId ? installedCatalogue.plugins.find(p => p.id === settingsPluginId) ?? null : null),
     [installedCatalogue.plugins, settingsPluginId],
@@ -462,20 +311,11 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
     overview: installedCatalogue,
     filter: installedQuery,
     setFilter: changeInstalledQuery,
-    marketFilter: marketQuery,
-    setMarketFilter: changeMarketQuery,
     loading: initialLoadPending,
     headerAction: headerOperation,
     error: installedFailure,
-    view: selectedView,
-    market: marketCatalogue,
-    installingId: installCandidateId,
-    marketError: marketFailure,
-    marketNotice: marketMessage,
-    confirmingInstall: awaitingConsent,
     anyBusy: hasOperation,
     visiblePlugins: matchingInstalled,
-    visibleMarket: matchingMarket,
     pendingEnablePlugin,
     cancelEnable: () => setPendingEnablePlugin(null),
     confirmEnable,
@@ -487,22 +327,19 @@ function usePluginController(api: PluginManagementApi | undefined, t: Translate,
     closeSettings: () => setSettingsPluginId(null),
     setPermission,
     setModelRateLimit,
-    loadMarket: reloadMarket,
     refreshPlugins: rescanInstalled,
     importPlugin: importArchive,
     importFolderPlugin: importFolder,
-    installFromMarket: installCandidate,
     openPlugin: openInstalled,
     togglePlugin: changeEnabled,
     deletePlugin: removeInstalled,
     retryCleanup,
-    switchView: changeView,
   };
 }
 type Controller = ReturnType<typeof usePluginController>;
 
 function CardMain({ entry, icon, status, developer, children }: {
-  entry: Pick<MarketPluginEntry, "name" | "version" | "description">; icon: ReactNode; status?: ReactNode; developer: ReactNode; children?: ReactNode;
+  entry: Pick<PluginListEntry, "name" | "version" | "description">; icon: ReactNode; status?: ReactNode; developer: ReactNode; children?: ReactNode;
 }) {
   return <div className="plugin-card-ui__main">
     <span aria-hidden="true" className="plugin-card-ui__icon">{icon}</span>
@@ -540,62 +377,6 @@ function InstalledCard({ plugin, state, t }: { plugin: PluginListEntry; state: C
     </div>
   </article>;
 }
-function marketButton(action: MarketCardAction, t: Translate) {
-  switch (action.kind) {
-    case "install": return { label: t("pluginPanel.market.install"), primary: true, disabled: false, hint: undefined };
-    case "update": return { label: t("pluginPanel.market.update"), primary: true, disabled: false, hint: undefined };
-    case "replace": return { label: t("pluginPanel.market.replaceInstall"), primary: false, disabled: false, hint: t("pluginPanel.market.replaceHint") };
-    case "installed": return { label: t("pluginPanel.market.installed", { version: action.version }), primary: false, disabled: true, hint: undefined };
-    case "installedLocalNewer": return { label: t("pluginPanel.market.installedLocalNewer", { version: action.version }), primary: false, disabled: true, hint: undefined };
-  }
-}
-function MarketCard({ entry, state, t }: { entry: MarketPluginEntry; state: Controller; t: Translate }) {
-  const installed = state.overview.plugins.find(plugin => plugin.id === entry.id);
-  const action = resolveMarketAction(entry, installed);
-  const installing = state.installingId === entry.id;
-  const blocked = state.anyBusy || entry.compatible === false;
-  const bundled = entry.source === "bundled" || state.market.mode === "bundled" || (state.market.mode === "offline-fallback" && entry.source !== "remote");
-  const compatibility = t(`pluginPanel.market.${entry.compatible === false ? "incompatible" : entry.compatible === true ? "compatible" : "compatibilityUnknown"}`);
-  const button = marketButton(action, t);
-  const details = [
-    entry.description,
-    t("pluginPanel.market.pluginId", { id: entry.id }),
-    entry.sdk
-      ? t("pluginPanel.market.sdkVersion", { sdk: entry.sdk })
-      : t("pluginPanel.market.apiVersion", { version: entry.pluginApiVersion ?? t("pluginPanel.market.notDeclared") }),
-    entry.permissions?.length
-      ? t("pluginPanel.market.permissions", { permissions: entry.permissions.map(perm => permissionLabel(perm, t)).join(", ") })
-      : "",
-    entry.tools?.length
-      ? t("pluginPanel.market.tools", { tools: entry.tools.map(tool => `${tool.title} (${tool.name})`).join(", ") })
-      : "",
-    entry.license ? t("pluginPanel.market.license", { license: entry.license }) : "",
-    t("pluginPanel.market.capabilities", {
-      capabilities: entry.capabilities?.map(cap => permissionLabel(cap, t)).join(", ")
-        || entry.permissions?.map(perm => permissionLabel(perm, t)).join(", ")
-        || t("pluginPanel.market.capabilitiesUnknown"),
-    }),
-    t("pluginPanel.market.executionWarning"),
-  ].filter(Boolean);
-  return <article className="plugin-card-ui">
-    <CardMain entry={entry} icon={<AppstoreOutlined />} developer={<>
-      {t("pluginPanel.developer", { author: entry.author.trim() || t("pluginPanel.unknownDeveloper") })}
-      <span className="plugin-card-ui__meta-sep"> · </span>
-      <span className="plugin-card-ui__downloads">{bundled ? t("pluginPanel.market.sourceBundled") : t("pluginPanel.market.downloads", { downloads: entry.downloads ?? 0 })}</span>
-    </>} />
-    <p className={`plugin-card-ui__compatibility${entry.compatible === false ? " is-incompatible" : ""}`}>{compatibility}</p>
-    <details className="plugin-card-ui__details">
-      <summary>{t("pluginPanel.market.details")}</summary>
-      {details.map((value, index) => <p key={index}>{value}</p>)}
-    </details>
-    <div className="plugin-card-ui__actions"><button type="button" onClick={() => void state.installFromMarket(entry)}
-      className={`plugin-card-ui__button ff-btn ff-btn--sm${button.primary ? " ff-btn--primary is-enabled" : ""}`} disabled={button.disabled || blocked} title={entry.compatible === false ? compatibility : button.hint}>
-      {installing && <LoadingOutlined spin />}
-      {installing ? ` ${t(state.confirmingInstall ? "pluginPanel.market.confirming" : "pluginPanel.market.installing")}` : button.label}
-    </button></div>
-  </article>;
-}
-
 function EnableConfirmDialog({ plugin, onConfirm, onCancel, t }: {
   plugin: PluginListEntry;
   onConfirm: () => void;
@@ -779,36 +560,6 @@ function PluginSettingsDialog({ plugin, state, onClose, t }: {
   );
 }
 
-function renderMarketView({ state, api, t }: { state: Controller; api: PluginManagementApi | undefined; t: Translate }) {
-  const { market, marketError, marketNotice, anyBusy } = state;
-  const notice = market.mode === "bundled" ? t("pluginPanel.market.bundledNotice") : market.mode === "offline-fallback" ? t("pluginPanel.market.fallbackNotice") : null;
-  let content;
-  if (market.phase === "loading") content = <div className="plugin-panel__loading">{t("common.loading")}</div>;
-  else if (market.phase === "error") content = <div className="plugin-panel__empty">
-    <p>{t("pluginPanel.market.loadFailed", { error: market.error ?? t("pluginPanel.unknownError") })}</p>
-    <button className="plugin-card-ui__button ff-btn ff-btn--sm" type="button" disabled={!api} onClick={() => void state.loadMarket()}>{t("common.retry")}</button>
-  </div>;
-  else if (state.visibleMarket.length === 0) content = <div className="plugin-panel__empty">{t(market.plugins.length ? "pluginPanel.noMatch" : "pluginPanel.market.emptyHint")}</div>;
-  else content = <div className="plugin-panel__grid">{state.visibleMarket.map(entry => <MarketCard key={entry.id} entry={entry} state={state} t={t} />)}</div>;
-  return <>
-    {market.readAt && <p className="plugin-panel__notice">{t("pluginPanel.catalogReadAt", { time: market.readAt })}</p>}
-    {market.sources && market.sources.length > 0 && <div role="group" aria-label={t("pluginPanel.market.sourceSection")} className="plugin-panel__source-switch">
-      <span className="plugin-panel__source-switch-label">{t("pluginPanel.market.sourceSection")}</span>
-      {market.sources.map(source => {
-        const status = source.used ? t("pluginPanel.market.sourceUsed") : source.ok ? t("pluginPanel.market.sourceStandby") : t("pluginPanel.market.sourceDead");
-        return <button key={source.url} type="button" onClick={() => void state.loadMarket(source.url)}
-          className={`plugin-panel__source-chip${source.used ? " is-used" : source.ok ? " is-standby" : " is-dead"}`}
-          disabled={!api || anyBusy || market.phase === "loading" || source.url === "bundled:registry"} title={`${marketSourceLabel(source.url, t)} · ${status}`}>{marketSourceLabel(source.url, t)}</button>;
-      })}
-    </div>}
-    {(notice || marketError || marketNotice) && <div role="status" className="plugin-panel__notices">
-      {notice && <div className="plugin-panel__notice">{notice}</div>}
-      {marketError && <div className="plugin-panel__notice is-error">{marketError}</div>}
-      {marketNotice && <div className="plugin-panel__notice">{marketNotice}</div>}
-    </div>}
-    {content}
-  </>;
-}
 function renderInstalledView({ state, api, t }: { state: Controller; api: PluginManagementApi | undefined; t: Translate }) {
   const { error, overview, loading } = state;
   const pendingCleanups = overview.pendingCleanups ?? [];
@@ -834,7 +585,6 @@ function renderInstalledView({ state, api, t }: { state: Controller; api: Plugin
     </div>}
     {loading ? <div className="plugin-panel__loading">{t("common.loading")}</div> : <div className="plugin-panel__grid">
       {overview.plugins.length === 0 ? <PanelEmpty icon={<Puzzle size={24} strokeWidth={1.5} />} title={t("pluginPanel.emptyTitle")} hint={t("pluginPanel.emptyHint")} suggestions={[
-        { icon: <Store size={16} strokeWidth={1.6} />, title: t("pluginPanel.suggestMarket"), description: t("pluginPanel.suggestMarketDesc"), onClick: () => state.switchView("market"), disabled: !api },
         { icon: <PackagePlus size={16} strokeWidth={1.6} />, title: t("pluginPanel.suggestImport"), description: t("pluginPanel.suggestImportDesc"), onClick: () => void state.importPlugin(), disabled: !api || state.anyBusy },
         ...(api?.importFolder ? [{ icon: <FolderPlus size={16} strokeWidth={1.6} />, title: t("pluginPanel.suggestImportFolder"), description: t("pluginPanel.suggestImportFolderDesc"), onClick: () => void state.importFolderPlugin(), disabled: !api || state.anyBusy }] : []),
       ]} /> : state.visiblePlugins.map(plugin => <InstalledCard key={plugin.id} plugin={plugin} state={state} t={t} />)}
@@ -847,25 +597,24 @@ export function PluginModePanel({ api: providedApi }: PluginModePanelProps) {
   const feedback = useFeedback();
   const api = providedApi ?? window.plugins;
   const state = usePluginController(api, t, feedback);
-  const inMarket = state.view === "market";
   return <div className="plugin-panel">
     <PanelSidebar title={t("pluginPanel.title")}
-      actions={<PanelIconButton label={t("pluginPanel.refresh")} disabled={!api || state.anyBusy} onClick={() => void (inMarket ? state.loadMarket() : state.refreshPlugins())}>
-        <RefreshCw aria-hidden="true" size={15} strokeWidth={1.7} className={state.headerAction === "refresh" || (inMarket && state.market.phase === "loading") ? "ff-spin" : undefined} />
+      actions={<PanelIconButton label={t("pluginPanel.refresh")} disabled={!api || state.anyBusy} onClick={() => void state.refreshPlugins()}>
+        <RefreshCw aria-hidden="true" size={15} strokeWidth={1.7} className={state.headerAction === "refresh" ? "ff-spin" : undefined} />
       </PanelIconButton>}
-      search={{ value: inMarket ? state.marketFilter : state.filter, onChange: inMarket ? state.setMarketFilter : state.setFilter, placeholder: t("pluginPanel.searchPlaceholder"), className: "plugin-panel__search" }}
+      search={{ value: state.filter, onChange: state.setFilter, placeholder: t("pluginPanel.searchPlaceholder"), className: "plugin-panel__search" }}
       primary={<PanelPrimaryButton label={t("pluginPanel.add")} icon={<Plus size={15} strokeWidth={1.8} />} disabled={!api || state.anyBusy} onClick={() => void state.importPlugin()} />}>
-      <PanelSidebarSection>
-        <PanelSidebarItem label={t("pluginPanel.navInstalled")} icon={<Puzzle size={15} strokeWidth={1.6} />} count={state.overview.plugins.length} active={!inMarket} disabled={!api} onClick={() => state.switchView("installed")} />
-        <PanelSidebarItem label={t("pluginPanel.market.toggle")} icon={<Store size={15} strokeWidth={1.6} />} active={inMarket} disabled={!api} onClick={() => state.switchView("market")} />
+
+      <PanelSidebarSection title={t("pluginPanel.navInstalled")}>
+        <p className="plugin-panel__hint">{t("pluginPanel.installedCount", { count: state.overview.plugins.length })}</p>
       </PanelSidebarSection>
     </PanelSidebar>
-    <PanelPage title={inMarket ? t("pluginPanel.market.title") : t("pluginPanel.title")} className="plugin-panel__page"
-      actions={!inMarket && api?.importFolder ? <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" disabled={!api || state.anyBusy} onClick={() => void state.importFolderPlugin()}>{t("pluginPanel.importFolder")}</button> : undefined}
-      subtitle={inMarket ? t("pluginPanel.market.subtitle") : t("pluginPanel.subtitle")}
+    <PanelPage title={t("pluginPanel.title")} className="plugin-panel__page"
+      actions={api?.importFolder ? <button type="button" className="plugin-card-ui__button ff-btn ff-btn--sm" disabled={!api || state.anyBusy} onClick={() => void state.importFolderPlugin()}>{t("pluginPanel.importFolder")}</button> : undefined}
+      subtitle={t("pluginPanel.subtitle")}
       subtitleClassName="plugin-panel__subtitle">
-      <p className="plugin-panel__hint">{inMarket ? t("pluginPanel.market.catalogHint") : t("pluginPanel.registryLink")}</p>
-      {inMarket ? renderMarketView({ state, api, t }) : renderInstalledView({ state, api, t })}
+      <p className="plugin-panel__hint">{t("pluginPanel.registryLink")}</p>
+      {renderInstalledView({ state, api, t })}
     </PanelPage>
     {state.pendingEnablePlugin && (
       <EnableConfirmDialog plugin={state.pendingEnablePlugin} onCancel={state.cancelEnable} onConfirm={() => void state.confirmEnable()} t={t} />

@@ -17,7 +17,6 @@ import { createExternalSkillService } from "./external-service";
 import { isolatedStorageContext } from "./testing/external-fixtures.test-support";
 import { EXTERNAL_LIMITS, EXTERNAL_SOURCES } from "./external-policy";
 import { EXTERNAL_SKILL_REVIEWS } from "./external-reviews";
-import { MARKET_REGISTRY_URLS, MARKET_V2_REPOSITORY_ROOT, MARKET_ZIP_URL_PREFIXES } from "../../features/plugins/host/plugin-marketplace";
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const run of cleanup.splice(0).reverse()) await run(); vi.restoreAllMocks(); });
 const sourceRoot = path.resolve(import.meta.dirname, "../../../..");
@@ -29,10 +28,6 @@ const hash = (file: string) => createHash("sha256").update(fs.readFileSync(path.
 // Layer regroup (2026-11-12): these files moved under src/main/<layer>/ and only their relative import paths changed;
 // each diff against the previous preimage was checked to contain import lines only before the hashes were refreshed.
 const unchangedBoundaries = {
-  // #147 binds the official v2 catalog to exact, non-redirecting repository package paths.
-  // P0-3A (2026-12-15): switched MARKET_V2_REPOSITORY_ROOT from marketplace-v2/marketplace/ to main/marketplace/;
-  // all package binding, redirect refusal, SHA-256 verification and size/timeout limits remain unchanged.
-  "src/main/features/plugins/host/plugin-marketplace.ts": "1d17b8fa2b8716b7e55a118db9e7f033b5fffac2d66bc32af61729b12ab93752",
   "src/main/platform/browser/browser-request-policy.ts": "9ce32fdba4722e49b7c96d27ad7a2058fae3d62a4186d44aac98e49d7e62bdf1",
   // Reviewed window-browser tools change: browser-startup-config only forwards the optional acceptDownload callback, and
   // electron-browser-guest only attaches the per-page tools object. No navigation, network or sandbox setting changed here;
@@ -63,10 +58,7 @@ const unchangedBoundaries = {
   "src/main/platform/permission/bootstrap.ts": "765b21f85aa5f048ebed87c0fb0cf53c7fa3059f34dc3451521d4a58fc523ce1",
 } as const;
 it.each(Object.entries(unchangedBoundaries))("no_execution_or_permission_expansion: %s exactly matches approved boundary preimage", (file, expected) => { expect(hash(file)).toBe(expected); });
-it("no_execution_or_permission_expansion native executable marketplace uses exactly the approved catalog and repository rename release prefixes, and fixed source data does not broaden it", () => {
-  expect(MARKET_V2_REPOSITORY_ROOT).toBe("https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/");
-  expect(MARKET_REGISTRY_URLS).toEqual(["https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/registry.json"]);
-  expect(MARKET_ZIP_URL_PREFIXES).toEqual(["https://github.com/Firefly-0423/firefly-plugins/releases/download/"]);
+it("no_execution_or_permission_expansion external Skill source data remains pinned", () => {
   // Reviewed source change (2026-10-29, docs/superpowers/specs/firefly-skills-market-source.md): Firefly's own
   // Skill repository joins as a Claude-catalog source under the Firefly-native policy. Its Firefly metadata (modes,
   // effectKind, tools) is visibility and labelling only; every install still needs an exact per-commit static review and

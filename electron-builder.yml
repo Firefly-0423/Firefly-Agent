@@ -20,6 +20,7 @@ electronLanguages:
 files:
   - dist/**/*
   - "!dist/components/**/*"
+  - "!dist/main/plugin-marketplace/**/*"
   - "!dist/main/main/features/diagnostics/sim/**/*"
   - "!dist/sim/**/*"
   - package.json
@@ -37,7 +38,7 @@ files:
   # onnxruntime-node 只用 win32/x64；其他平台与 arm64 的原生库不进安装包
   - "!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**/*"
   - "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**/*"
-  # prompts / skills 作为安装目录根下的独立文件夹，方便用户修改
+  # prompts 仍可按安装目录修改；应用不再附带技能预设。
 extraFiles:
   - from: LICENSE
     to: LICENSE
@@ -58,8 +59,8 @@ extraFiles:
     to: licenses/JetBrainsMono-OFL.txt
   - from: prompts
     to: prompts
-  - from: skills
-    to: skills
+  - from: legal/MiniMax-document-themes-LICENSE.txt
+    to: legal/MiniMax-document-themes-LICENSE.txt
 extraResources:
   - from: native/target/release/firefly-history-read.exe
     to: bin/firefly-history-read.exe
@@ -102,17 +103,6 @@ extraResources:
     to: music/qqmusic_gsmtc.ps1
   - from: resources/mingit
     to: mingit
-  # 仅分发 canonical Skills、ID manifest 与必要来源/许可材料。
-  - from: vendor/firefly-skills/skills
-    to: firefly-skills/skills
-  - from: vendor/firefly-skills/skills-manifest.json
-    to: firefly-skills/skills-manifest.json
-  - from: vendor/firefly-skills/LICENSE-NOTICES.md
-    to: firefly-skills/LICENSE-NOTICES.md
-  - from: vendor/firefly-skills/license-provenance.json
-    to: firefly-skills/license-provenance.json
-  - from: vendor/firefly-skills/licenses
-    to: firefly-skills/licenses
 win:
   icon: assets/firefly.png
   target:

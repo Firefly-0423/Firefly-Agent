@@ -222,8 +222,6 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "plugins.importZip", op: "invoke", channel: IPC.PLUGINS_IMPORT_ZIP, callArgs: [], expectedArgs: [] },
   { path: "plugins.importFolder", op: "invoke", channel: IPC.PLUGINS_IMPORT_FOLDER, callArgs: [], expectedArgs: [] },
   { path: "plugins.uninstall", op: "invoke", channel: IPC.PLUGINS_UNINSTALL, callArgs: ["plug-1", { deleteSecrets: false, deleteData: true }], expectedArgs: ["plug-1", { deleteSecrets: false, deleteData: true }] },
-  { path: "plugins.marketList", op: "invoke", channel: IPC.PLUGINS_MARKET_LIST, callArgs: ["zh-CN"], expectedArgs: ["zh-CN"] },
-  { path: "plugins.marketInstall", op: "invoke", channel: IPC.PLUGINS_MARKET_INSTALL, callArgs: ["plug-1"], expectedArgs: ["plug-1"] },
   { path: "plugins.getV2Borrowing", op: "invoke", channel: IPC.PLUGINS_V2_BORROWING_GET, callArgs: [], expectedArgs: [] },
   { path: "plugins.stopV2Borrowing", op: "invoke", channel: IPC.PLUGINS_V2_BORROWING_STOP, callArgs: [{ id: "b-1" }], expectedArgs: [{ id: "b-1" }] },
   { path: "plugins.getV2Confirms", op: "invoke", channel: IPC.PLUGINS_V2_CONFIRM_GET, callArgs: [], expectedArgs: [] },
@@ -382,10 +380,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(241);
+    expect(mapped).toHaveLength(239); // Retired the two executable marketplace methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(285);
+    expect(allExposedFunctions).toHaveLength(283);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

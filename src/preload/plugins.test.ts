@@ -29,3 +29,10 @@ describe("createPluginsApi", () => {
     expect(invoke).toHaveBeenCalledWith(IPC.PLUGINS_SET_ENABLED, "dev.test.plugin", false);
   });
 });
+
+it("only provides local package intake at the executable plugin boundary", () => {
+  const bridge = createPluginsApi({ invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn() });
+  expect(Object.keys(bridge).filter(name => name.toLowerCase().includes("market"))).toEqual([]);
+  expect(typeof bridge.importZip).toBe("function");
+  expect(typeof bridge.importFolder).toBe("function");
+});

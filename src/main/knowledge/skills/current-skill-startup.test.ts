@@ -7,7 +7,6 @@ const ports = vi.hoisted(() => ({ root: "", builtin: "", user: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => ports.root } }));
 vi.mock("../../base/storage/external-content-paths", () => ({
   getExternalContentPaths: () => ({ builtinSkillDirectory: ports.builtin, userSkillDirectories: [ports.user] }),
-  resolvePackagedSkillDirectory: () => null,
   resolveSkillScanSources: () => [{ directory: ports.builtin, source: "builtin" }, { directory: ports.user, source: "user" }],
 }));
 import { createStorageContext } from "../../base/storage/storage-context";

@@ -820,6 +820,33 @@ describe("plugin-v2-services P0-3C auth gate", () => {
     };
   }
 
+  it.each([
+    [".ffplugin", "local-package"], [".zip", "local-package"], ["folder", "local-folder"],
+  ] as const)("imports a real local %s package, then starts only after trusted enablement", async (format, sourceKind) => {
+    const fx = createGateFixture();
+    const controller = fx.makeController();
+    try {
+      const id = "dev.test.local-only";
+      const source = join(fx.dir, "my-own-plugin");
+      writeTestPluginDir(source, { id });
+      const input = format === "folder" ? source : join(fx.dir, "my-own-plugin" + format);
+      if (format !== "folder") {
+        const { packPackage } = await import("../../../../plugins/v2/package/pack");
+        expect(await packPackage(source, input, { hostVersion: "1.2.2" })).toMatchObject({ ok: true });
+      }
+
+      expect(await controller.listPlugins()).toEqual([]);
+      expect(await controller.importFromPath(input)).toMatchObject({ ok: true, installation: "committed" });
+      const [snapshot] = await controller.listPlugins();
+      expect(snapshot).toMatchObject({ id, origin: "local", sourceKind, enabled: false });
+      expect(fx.startSpy).not.toHaveBeenCalled();
+      expect(controller.stateStore.get(id)?.enabled).toBe(false);
+      expect(snapshot.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+      await controller.enablePlugin(id, { expectedSha256: snapshot.contentSha256 });
+      expect(fx.startSpy).toHaveBeenCalledExactlyOnceWith(id);
+    } finally { controller.dispose(); fx.cleanup(); }
+  });
+
   it("startEnabled refuses legacy enabled plugin missing approvedStart with hostManager.start === 0", async () => {
     const fx = createGateFixture();
     try {

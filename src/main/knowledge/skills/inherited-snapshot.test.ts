@@ -6,7 +6,7 @@ import { copyVendorSkills, vendorSkillSource } from "../../../test-utils/vendor-
 import { scanSkills } from "./skill-scanner";
 import { SkillRegistry, skillRegistry } from "./skill-registry";
 import { execFileSync } from "node:child_process";
-import { synchronizeManagedSkillDirectories } from "./directory-install";
+import { synchronizeManagedSkillDirectories } from "./testing/legacy-preset-sync.test-support";
 import { registerSkillTools, resetReadRefs } from "./skill-tools";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 

@@ -101,8 +101,11 @@ describe("PanelHeader", () => {
       expect(subtitle?.children.length, panel.name).toBe(0);
       expect(subtitle?.getAttribute("title"), panel.name).toBe(subtitle?.textContent);
       if (panel.name === "PluginModePanel") {
-        // The import-format note moved out of the header but stays on the page.
-        expect(container.querySelector(".plugin-panel__hint")?.textContent).toContain(".ffplugin");
+        // The supported local formats and offline expectation remain in the page body.
+        const note = container.querySelector(".plugin-panel__page .plugin-panel__hint")?.textContent;
+        expect(note).toContain(".ffplugin");
+        expect(note).toContain(".zip");
+        expect(note).toContain("流萤不会自动下载");
       }
       if (panel.expectActions) {
         expect(actions, panel.name).not.toBeNull();

@@ -158,8 +158,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "importFolder",
     "importZip",
     "list",
-    "marketInstall",
-    "marketList",
     "onChanged",
     "onV2BorrowingChanged",
     "onV2ConfirmRequest",

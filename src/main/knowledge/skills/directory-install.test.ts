@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { synchronizeManagedSkillDirectories } from "./directory-install";
+import { synchronizeManagedSkillDirectories } from "./testing/legacy-preset-sync.test-support";
 
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })));
@@ -146,7 +146,7 @@ it("rejects linked installed destinations without writing through them", () => {
 
 it("exposes an exclusive tree copy that cannot replace an existing destination", async () => {
   const options = fixture();
-  const module = await import("./directory-install");
+  const module = await import("./testing/legacy-preset-sync.test-support");
   const copy = (module as Record<string, unknown>).copyManagedSkillTreeExclusive;
   expect(copy, "external install must reuse the exclusive managed tree copy").toBeTypeOf("function");
   const destination = path.join(options.root, "exclusive-copy");

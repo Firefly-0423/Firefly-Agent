@@ -221,3 +221,17 @@ describe("write_word output location", () => {
     expect(existsSync(absolute)).toBe(false);
   });
 });
+
+it("exports the documented Word and Excel themes even with no skill files installed", async () => {
+  const context = { resolvedWorkspaceRoot: fixture.root };
+  const { default: JSZip } = await import("jszip");
+  const { default: ExcelJS } = await import("exceljs");
+  await invoke("write_word", { filename: "academic.docx", title: "Theme check", paragraphs: ["Sample"], style: "academic" }, context);
+  const word = await JSZip.loadAsync(readFileSync(join(fixture.root, "academic.docx")));
+  const styleXml = await word.file("word/document.xml")!.async("text");
+  expect(styleXml).toContain("Times New Roman");
+  await invoke("write_excel", { filename: "dark.xlsx", sheets: [{ name: "Data", headers: ["Value"], rows: [[47]] }], style: "dark" }, context);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(join(fixture.root, "dark.xlsx"));
+  expect(workbook.getWorksheet("Data")!.getCell("A1").fill).toMatchObject({ fgColor: { argb: "FF2D2D2D" } });
+});

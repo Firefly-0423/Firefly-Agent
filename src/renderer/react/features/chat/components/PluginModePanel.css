@@ -1,11 +1,3 @@
-.plugin-panel__registry-link, .plugin-card-ui__downloads, .plugin-card-ui__details summary {
-  color: var(--ff-accent);
-}
-
-.plugin-panel__source-switch-label, .plugin-card-ui__meta-sep {
-  color: var(--ff-text-muted);
-}
-
 .plugin-panel, .plugin-panel__grid, .plugin-card-ui {
   box-sizing: border-box;
   min-width: 0;
@@ -177,56 +169,6 @@
   background: var(--ff-bg-page);
 }
 
-.plugin-panel__source-switch {
-  align-items: center;
-  display: flex;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 12px 0 0;
-}
-
-.plugin-panel__source-switch-label {
-  font-size: var(--ff-fs-caption);
-  margin-right: 2px;
-}
-
-.plugin-panel__source-chip {
-  align-items: center;
-  background: transparent;
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
-  color: var(--ff-text-muted);
-  cursor: pointer;
-  display: inline-flex;
-  font-size: var(--ff-fs-caption);
-  line-height: 18px;
-  padding: 0 8px;
-  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-}
-
-.plugin-panel__source-chip:hover:not(:disabled) {
-  color: var(--ff-accent);
-  border-color: var(--ff-pill-border, var(--ff-success));
-}
-
-.plugin-panel__source-chip:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.plugin-panel__source-chip.is-used {
-  font-weight: 600;
-  border-color: var(--ff-accent);
-  color: var(--ff-accent);
-}
-
-.plugin-panel__source-chip.is-dead {
-  text-decoration: line-through;
-  border-color: var(--ff-danger);
-  color: var(--ff-danger);
-}
-
 .plugin-panel__notices {
   gap: 6px;
   display: grid;
@@ -248,34 +190,6 @@
 
 .plugin-card-ui__button {
   min-width: 52px;
-}
-
-.plugin-card-ui__compatibility {
-  color: var(--ff-text-muted);
-  font-size: var(--ff-fs-caption);
-  margin: 0;
-  padding-left: 54px;
-}
-
-.plugin-card-ui__compatibility.is-incompatible {
-  color: var(--ff-danger);
-}
-
-.plugin-card-ui__details {
-  color: var(--ff-text-muted);
-  font-size: var(--ff-fs-caption);
-  line-height: 1.5;
-  margin-left: 54px;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.plugin-card-ui__details summary {
-  cursor: pointer;
-}
-
-.plugin-card-ui__details p {
-  margin: 6px 0 0;
 }
 
 .plugin-panel__modal-backdrop {
