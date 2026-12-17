@@ -18,7 +18,7 @@
 - [x] B2 主进程与票据。新增 `app/transcript-startup.ts`，修改 `app/{application,default-dependencies}.ts` 和 application 测试；修改 `agent/loop/transcript-sink.ts`、`agent/memory-runtime/` 的 run capture、来源、调整与结算入口、`memory/sources/settings-user-source-provider.ts` 和 `memory/history/native-history-provider.ts` 及关联测试。验证锁前拒绝、恢复冻结、授权变更、写票据重放、工具对和历史读取的一致性。
 - [x] B3 崩溃回归。新增 `scripts/verify/session-events/sqlite-owner-crash.mjs`；用编译后的 Main 和 Electron 子进程验证替换各阶段中断后可回到旧库。复现命令与文件边界见验证记录。
 - [x] B4 索引与静态核对。同步文档索引和五层施工链接；记录默认插件、业务子进程和只读历史 helper 的边界。
-- [ ] B5 安装版门禁：同目录分别先开旧版、先开候选，后启动者不得写；异目录旧实例占用时不迁移。必须在隔离环境按两种真实安装入口实测，记录产品版本、包摘要、启动顺序、用户目录关系、第二进程结果及两侧数据变化。
+- [ ] B5 安装版门禁：同一个有效的测试 `userData`、相同 exe 文件名，分别独立保留旧版、候选二进制。先开旧后开新、先开新后开旧各测一轮：第一实例可继续写，第二实例未触发会话或迁移写；异目录旧实例占用时另测迁移拒绝。以 [Electron second-instance 说明](https://www.electronjs.org/docs/latest/api/app#event-second-instance)为依据。记录两个安装 exe 的路径和文件名、产品版本或哈希、有效测试用户目录、启动顺序、第二进程结果和两侧数据变化。不得以两个指向升级后同一程序的快捷方式、改名 exe 或命令行假进程替代。
 - [ ] B6 复审与放行：满足全部门禁后才改默认来源；正式版通过 Chat / Work / Code 实跑新增、工具回传、回退和重启；单一路径可见完整历史且没有旧日志新增或工具重放。
 
 ## 回退

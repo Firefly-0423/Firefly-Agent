@@ -213,3 +213,144 @@ it("invalidates a queued operation before its commit after an accepted cold rest
   f.owner.close();
   expect(await ids(f.start().store)).toEqual(["original"]);
 });
+
+async function archivedPair() {
+  const f=fixture(), legacy=new ConversationTranscriptStore(f.root);
+  await legacy.append("s",user("archived"));
+  await legacy.checkpoint("s");
+  await legacy.append("other",user("unrelated"));
+  const snapshot=path.join(path.dirname(f.source),"snapshot.json");
+  return {...f,snapshot,saved:fs.readFileSync(f.source),...f.start()};
+}
+
+it("completes an interrupted archive delete after a locked leaf without bricking other sessions",async()=>{
+  const f=await archivedPair(), unlink=fs.unlinkSync;
+  const busy=vi.spyOn(fs,"unlinkSync").mockImplementation(file=>{
+    if(file===f.source)throw Object.assign(Error("fixture locked"),{code:"EBUSY"});
+    unlink(file);
+  });
+  const warnings=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try {
+    await expect(f.store.deleteConversation("s")).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_PENDING"));
+    expect(await ids(f.store)).toEqual([]);
+    expect(fs.readFileSync(f.source)).toEqual(f.saved);
+    f.owner.close();
+    const held=f.start();
+    expect(await ids(held.store)).toEqual([]);
+    await expect(held.store.append("s",user("not-yet"))).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_PENDING"));
+    await held.store.append("other",user("still-writable"));
+    expect((await held.store.read("other")).entries.map(e=>e.id)).toEqual(["unrelated","still-writable"]);
+    expect(fs.readFileSync(f.source)).toEqual(f.saved);
+    expect(warnings).toHaveBeenCalledWith("[TranscriptOwner] TRANSCRIPT_LEGACY_CLEANUP_PENDING");
+    held.owner.close();
+  } finally { busy.mockRestore(); warnings.mockRestore(); }
+  const reopened=f.start();
+  expect(await ids(reopened.store)).toEqual([]);
+  expect(fs.existsSync(path.dirname(f.source))).toBe(false);
+  expect((await reopened.store.read("other")).entries.map(e=>e.id)).toEqual(["unrelated","still-writable"]);
+  await reopened.store.append("s",user("new-incarnation"));
+  expect(fs.existsSync(f.source)).toBe(false);
+  reopened.owner.close();
+  expect(await ids(f.start().store)).toEqual(["new-incarnation"]);
+});
+
+it("retries an interrupted cleanup after a verified leaf is already absent",async()=>{
+  const f=await archivedPair(), unlink=fs.unlinkSync;
+  const interrupt=vi.spyOn(fs,"unlinkSync").mockImplementation(file=>{
+    if(file===f.snapshot)throw Object.assign(Error("fixture interrupted"),{code:"EIO"});
+    unlink(file);
+  });
+  try {
+    await expect(f.store.deleteConversation("s")).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_PENDING"));
+    expect(fs.existsSync(f.source)).toBe(false);
+    expect(fs.existsSync(f.snapshot)).toBe(true);
+    f.owner.close();
+  } finally { interrupt.mockRestore(); }
+  expect(await ids(f.start().store)).toEqual([]);
+  expect(fs.existsSync(f.snapshot)).toBe(false);
+});
+
+it.each(["edited","reappeared","identity-replaced"] as const)("preserves %s archived data and never resurrects or overwrites it",async mode=>{
+  const f=await archivedPair(), unlink=fs.unlinkSync;
+  const busy=vi.spyOn(fs,"unlinkSync").mockImplementation(file=>{
+    if(file===f.source)throw Object.assign(Error("fixture locked"),{code:"EBUSY"});
+    unlink(file);
+  });
+  try {
+    if(mode==="reappeared")busy.mockRestore();
+    if(mode==="reappeared")await f.store.deleteConversation("s");
+    else await expect(f.store.deleteConversation("s")).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_PENDING"));
+  } finally { busy.mockRestore(); }
+  f.owner.close();
+  if(mode==="reappeared")fs.mkdirSync(path.dirname(f.source));
+  if(mode==="identity-replaced")fs.renameSync(f.source,path.join(f.root,"original-archive"));
+  fs.writeFileSync(f.source,mode==="edited"?Buffer.concat([f.saved,Buffer.from("edited\n")]):f.saved);
+  const changed=fs.readFileSync(f.source), warning=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try {
+    const reopened=f.start();
+    expect(await ids(reopened.store)).toEqual([]);
+    expect((await reopened.store.read("other")).entries.map(e=>e.id)).toEqual(["unrelated"]);
+    await expect(reopened.store.append("s",user("must-not-write"))).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_CONFLICT"));
+    await expect(reopened.store.deleteConversation("s")).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_CONFLICT"));
+    expect(fs.readFileSync(f.source)).toEqual(changed);
+  } finally { warning.mockRestore(); }
+});
+
+it.each(["directory","leaf"] as const)("refuses missing %s after a candidate shuts down and an older client changes the archive",async mode=>{
+  const f=await archivedPair();f.owner.close();
+  if(mode==="directory")fs.renameSync(path.dirname(f.source),path.join(f.root,"offline-deletion"));
+  else fs.unlinkSync(f.source);
+  expect(()=>f.start()).toThrow(exactly("TRANSCRIPT_LEGACY_CHANGED"));
+  expect(fs.existsSync(f.source)).toBe(false);
+});
+
+it("will not restore a backup that predates an explicit deletion",async()=>{
+  const f=await backupPair();
+  await f.store.deleteConversation("s");
+  expect(()=>f.store.stageSqliteRestore(f.saved)).toThrow(exactly("TRANSCRIPT_RESTORE_INVALID"));
+  expect(await ids(f.store)).toEqual([]);
+  f.owner.close();
+  expect(await ids(f.start().store)).toEqual([]);
+});
+
+it("preserves an unrecognized file in the archive directory without deleting the recognized ones",async()=>{
+  const f=await archivedPair(), unrelated=path.join(path.dirname(f.source),"unrecognized");
+  fs.writeFileSync(unrelated,"extra synthetic data");
+  await expect(f.store.deleteConversation("s")).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_CONFLICT"));
+  expect(await ids(f.store)).toEqual([]);
+  expect(fs.readFileSync(f.source)).toEqual(f.saved);
+  expect(fs.readFileSync(unrelated,"utf8")).toBe("extra synthetic data");
+  f.owner.close();
+  const warns=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try {
+    const next=f.start();
+    expect(await ids(next.store)).toEqual([]);
+    expect((await next.store.read("other")).entries.map(e=>e.id)).toEqual(["unrelated"]);
+    expect(warns).toHaveBeenCalledWith("[TranscriptOwner] TRANSCRIPT_LEGACY_CLEANUP_CONFLICT");
+  } finally { warns.mockRestore(); }
+});
+
+it("does not clean archives before a pending cold restore commits",async()=>{
+  const f=await archivedPair(), unlink=fs.unlinkSync;
+  const busy=vi.spyOn(fs,"unlinkSync").mockImplementation(file=>{
+    if(file===f.source)throw Object.assign(Error("fixture locked"),{code:"EBUSY"});
+    unlink(file);
+  });
+  const warnings=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try {
+    await expect(f.store.deleteConversation("s")).rejects.toThrow(exactly("TRANSCRIPT_LEGACY_CLEANUP_PENDING"));
+    f.owner.close();
+    const backup=fs.readFileSync(f.live), reopened=f.start();
+    await reopened.store.append("other",user("latest"));
+    reopened.owner.stageRestore(backup);
+    reopened.owner.close();
+  } finally { busy.mockRestore(); warnings.mockRestore(); }
+  expect(()=>f.start({onRestoreStep:step=>{
+    if (step==="after-open") throw Error("INTERRUPTED");
+  }})).toThrow(exactly("INTERRUPTED"));
+  expect(fs.readFileSync(f.source)).toEqual(f.saved);
+  const resumed=f.start();
+  expect(await ids(resumed.store)).toEqual([]);
+  expect((await resumed.store.read("other")).entries.map(e=>e.id)).toEqual(["unrelated","latest"]);
+  expect(fs.existsSync(f.source)).toBe(false);
+});

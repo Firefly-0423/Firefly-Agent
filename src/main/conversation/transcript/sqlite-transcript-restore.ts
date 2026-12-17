@@ -12,7 +12,7 @@ export interface ColdTranscriptOptions {
   /** Test-only interruption seam. Production does not supply one. */
   onRestoreStep?: (step: RestoreStep) => void;
 }
-export type Generation = {lineage: string; epoch: string};
+export type Generation = {lineage: string; epoch: string; deletionFence: string};
 type Intent = Generation & {id: string; digest: string; backup?: string};
 export const dbLeaf = "events.sqlite";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -20,7 +20,7 @@ const digest = /^[0-9a-f]{64}$/;
 
 function validIntent(value: unknown): value is Intent {
   const item = value as Intent;
-  return !!item && typeof item === "object" && [item.lineage,item.epoch,item.id].every(id => typeof id === "string" && uuid.test(id))
+  return !!item && typeof item === "object" && [item.lineage,item.epoch,item.deletionFence,item.id].every(id => typeof id === "string" && uuid.test(id))
     && typeof item.digest === "string" && digest.test(item.digest)
     && (item.backup === undefined || typeof item.backup === "string" && digest.test(item.backup));
 }
@@ -63,9 +63,11 @@ export function coldTranscriptRestore(
         || fileSha256(file) !== hash) throw invalid();
     return validateClosed(file);
   }
+  const sameHistory = (left: Generation, right: Generation) =>
+    left.lineage === right.lineage && left.deletionFence === right.deletionFence;
   function verifyOld(dir: string, item: Intent) {
     const old = inspect(dir,item.backup!);
-    if (old.lineage !== item.lineage || old.epoch !== item.epoch) throw invalid();
+    if (!sameHistory(old,item) || old.epoch !== item.epoch) throw invalid();
   }
   function discard(dir: string) {
     if (!plain(dir,true)) return;
@@ -77,11 +79,11 @@ export function coldTranscriptRestore(
     assertPrimary();
     if (plain(pending,false)) throw Error("TRANSCRIPT_RESTORE_PENDING");
     const id = randomUUID(), dir = stage(id);
-    const item = {...from,id,digest:createHash("sha256").update(bytes).digest("hex")};
+    const item = {lineage:from.lineage,epoch:from.epoch,deletionFence:from.deletionFence,id,digest:createHash("sha256").update(bytes).digest("hex")};
     fs.mkdirSync(dir,{mode:0o700});
     try {
       fs.writeFileSync(path.join(dir,dbLeaf),bytes,{flag:"wx",mode:0o600,flush:true});
-      if (inspect(dir,item.digest).lineage !== from.lineage) throw invalid();
+      if (!sameHistory(inspect(dir,item.digest),from)) throw invalid();
       assertPrimary();
       manifest.write(item);
     } catch (error) {
@@ -122,7 +124,7 @@ export function coldTranscriptRestore(
     }
     let armed: Intent | undefined, candidate: T | undefined;
     try {
-      if (inspect(stage(intent.id),intent.digest).lineage !== intent.lineage) throw invalid();
+      if (!sameHistory(inspect(stage(intent.id),intent.digest),intent)) throw invalid();
       if (!plain(active,true) || !plain(live,false)) throw invalid();
       const item = {...intent,backup:fileSha256(live)};
       verifyOld(active,item);
@@ -137,7 +139,7 @@ export function coldTranscriptRestore(
       assertPrimary();
       publishColdDirectory(stage(item.id),active);
       onStep?.("after-publish");
-      if (inspect(active,item.digest).lineage !== item.lineage) throw invalid();
+      if (!sameHistory(inspect(active,item.digest),item)) throw invalid();
       candidate = open(true);
       onStep?.("after-open");
       disarm();

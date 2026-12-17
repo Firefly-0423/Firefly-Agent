@@ -317,8 +317,8 @@ export class ConversationTranscriptStore {
       await this.beforeMutation(conversationId, "delete");
       if (this.memoryOf(conversationId)) { this.ephemeralState.delete(conversationId); return; }
       const dir = this.conversationDir(conversationId);
-      this.sqlite?.remove(conversationId);
-      await fs.promises.rm(dir, { recursive: true, force: true });
+      if (this.sqlite) this.sqlite.remove(conversationId);
+      else await fs.promises.rm(dir, { recursive: true, force: true });
     });
   }
 
