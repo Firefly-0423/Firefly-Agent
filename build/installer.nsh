@@ -226,11 +226,28 @@ Function FireflyOptionsRead
   !endif
 FunctionEnd
 
-; .onInit 时 multiUser 已把 $INSTDIR 恢复成旧安装目录。只在静默安装（应用内更新、独立升级器）时暂存：
-; 向导安装有人在场，中途取消不应留下被挪走的目录。
+; Assisted installer 26.15.3 requests UAC in its install section, after this hook.
+; The unelevated outer process must not stage either root. Its elevated restart calls
+; .onInit again; make the same per-machine selection as that section before moving data.
 !macro customInit
   ${If} ${Silent}
-    !insertmacro FireflyPrepareUpgrade
+    !ifdef INSTALL_MODE_PER_ALL_USERS
+      ; The installer manifest requires administrator privileges before .onInit.
+      !insertmacro FireflyPrepareUpgrade
+    !else
+      !ifdef ONE_CLICK
+        !insertmacro FireflyPrepareUpgrade
+      !else
+        ${If} $hasPerMachineInstallation == "1"
+          ${If} ${UAC_IsAdmin}
+            !insertmacro setInstallModePerAllUsers
+            !insertmacro FireflyPrepareUpgrade
+          ${EndIf}
+        ${Else}
+          !insertmacro FireflyPrepareUpgrade
+        ${EndIf}
+      !endif
+    !endif
   ${EndIf}
 !macroend
 

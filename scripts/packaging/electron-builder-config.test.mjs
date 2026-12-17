@@ -376,3 +376,19 @@ test("checked preservation runs before either upgrader can remove old files", ()
   assert.match(silent, /!insertmacro FireflyPrepareUpgrade/);
   assert.match(remove, /!insertmacro FireflyStashUserContent\s+RMDir \/r "\$INSTDIR"/);
 });
+
+test("silent preservation follows the pinned electron-builder mode switch without replacing signing or UAC", async () => {
+  const nsis = YAML.parse(source).nsis;
+  assert.equal(nsis.oneClick, false);
+  assert.equal(nsis.script, undefined); // A custom script bypasses the builder-generated signed uninstaller.
+  const builder = require("app-builder-lib/package.json");
+  assert.equal(builder.version, "26.15.3", "Re-check this ordering when changing the packaging toolchain");
+  const templates = path.join(path.dirname(require.resolve("app-builder-lib/package.json")), "templates", "nsis");
+  const script = await readFile(path.join(templates, "installer.nsi"), "utf8");
+  const section = await readFile(path.join(templates, "installSection.nsh"), "utf8");
+  assert.match(script, /!insertmacro initMultiUser\s+!ifmacrodef customInit\s+!insertmacro customInit/);
+  assert.match(script, /\$hasPerMachineInstallation == "1"[^\r\n]*\s+\$\{andIf\} \$\{Silent\}[\s\S]*?\$\{UAC_IsAdmin\}[\s\S]*?!insertmacro UAC_RunElevated[\s\S]*?Quit\s+\$\{else\}\s+!insertmacro setInstallModePerAllUsers[\s\S]*?!include "installSection.nsh"/);
+  assert.match(section, /!insertmacro uninstallOldVersion SHELL_CONTEXT[\s\S]*?!insertmacro installApplicationFiles/);
+  const init = installerInclude.match(/!macro customInit[\s\S]*?!macroend/)?.[0] ?? "";
+  assert.match(init, /\$hasPerMachineInstallation == "1"\s+\$\{If\} \$\{UAC_IsAdmin\}\s+!insertmacro setInstallModePerAllUsers\s+!insertmacro FireflyPrepareUpgrade\s+\$\{EndIf\}\s+\$\{Else\}\s+!insertmacro FireflyPrepareUpgrade/);
+});
