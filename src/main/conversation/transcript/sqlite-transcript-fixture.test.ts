@@ -1,3 +1,6 @@
+import type { ChatSession } from "../../../shared/chat-types";
+import { ConversationTranscriptStore } from "./conversation-transcript-store";
+import { prepareTranscriptDispatch } from "./conversation-transcript-coordinator";
 import {afterEach,expect,it} from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -208,4 +211,44 @@ it("rejects malformed assistant, tool and rewind records before a marker can be 
     db.importLegacy("quarantined-effect",raw(user(1),expectsCall,result));
     expect(db.readActiveReducerInput("quarantined-effect")?.entries.at(-1)).toEqual(result);
   }finally{db.close()}
+});
+
+it("imports real legacy coordinator backfill, edit and regenerate without emitting runtime work", async () => {
+  const fixturePaths = fixture();
+  const root = path.dirname(fixturePaths.legacy);
+  const store = new ConversationTranscriptStore(root, { now: () => 123 });
+  const session: ChatSession = {
+    id: "offline-session", title: "Transcript fixture", mode: "chat", identityId: null,
+    createdAt: 1, updatedAt: 2, schemaVersion: 1,
+    messages: [
+      { id: "user-1", role: "user", content: "synthetic draft", at: 1 },
+      { id: "model-1", role: "model", content: "", at: 2, answersUserMessageId: "user-1" },
+    ],
+  };
+  const dispatch = (runId: string, disposition?: "replace_user" | "keep_user") => prepareTranscriptDispatch({
+    store, session, userTurnId: "user-1", assistantTurnId: "model-1", runId,
+    ...(disposition ? { rewind: { disposition, anchorUserTurnId: "user-1" } } : {}),
+  });
+  await dispatch("creation");
+  session.messages[0].content = "synthetic revision";
+  await dispatch("edited", "replace_user");
+  await dispatch("regenerated", "keep_user");
+  const legacy = (await store.read(session.id)).entries;
+  expect(legacy.map(row => row.kind)).toEqual(["backfill_boundary", "user", "turn_rewind", "turn_rewind"]);
+  const sourceFiles = fs.readdirSync(root, { recursive: true, encoding: "utf8" }).filter(name => path.basename(name) === "transcript.jsonl");
+  expect(sourceFiles).toHaveLength(1);
+  const source = path.join(root, sourceFiles[0]);
+  const bytes = fs.readFileSync(source);
+  const db = openSqliteTranscriptFixture(new DatabaseSync(fixturePaths.db));
+  try {
+    expect(db.importLegacy(session.id, bytes).status).toBe("imported");
+    expect(db.importLegacy(session.id, bytes).status).toBe("already-imported");
+    const active = db.readActiveReducerInput(session.id);
+    expect(active?.entries).toEqual(legacy);
+    expect(projectTranscriptRewindAnchor(active!.entries)).toEqual({seq: 3, originSeq: 2, turnId: "user-1", revision: 2});
+    expect(db.readPhysicalAudit(session.id).map(row => row.type === "entry" ? row.entry : null)).toEqual(legacy);
+    expect(fs.readFileSync(source)).toEqual(bytes);
+  } finally {
+    db.close();
+  }
 });
