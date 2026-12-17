@@ -1,4 +1,3 @@
-import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC } from "../../shared/ipc-channels";
 import type { IpcScope } from "../base/ipc/ipc-scope";
@@ -76,18 +75,6 @@ vi.mock("../platform/interaction/active-chat-target", () => ({
 vi.mock("../tooling/registry/tool-registry", () => ({ toolRegistry: {} }));
 vi.mock("../features/sessions/chats-store", () => ({ listSessions: vi.fn(), getSession: vi.fn() }));
 
-const marketplaceMock = vi.hoisted(() => ({ deps: undefined as undefined | { bundledDir?: string; registryUrls: readonly string[] } }));
-vi.mock("../features/plugins/host/plugin-marketplace", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../features/plugins/host/plugin-marketplace")>();
-  return {
-    ...actual,
-    createPluginMarketplaceService: vi.fn((deps: Parameters<typeof actual.createPluginMarketplaceService>[0]) => {
-      marketplaceMock.deps = deps;
-      return actual.createPluginMarketplaceService(deps);
-    }),
-  };
-});
-
 const notificationsMock = vi.hoisted(() => ({
   createNotifications: undefined as undefined | ((access: unknown) => unknown),
   electronDeps: undefined as undefined | Record<string, unknown>,
@@ -146,23 +133,6 @@ function createFakeChatWebContents() {
     },
   };
 }
-
-describe("startPluginV2Bootstrap marketplace catalog", () => {
-  it("hands the marketplace the app-owned offline catalog directory next to the compiled main bundle", async () => {
-    const { ipc } = createMockIpc();
-    const { startPluginV2Bootstrap } = await import("./plugin-v2-bootstrap");
-    await startPluginV2Bootstrap({
-      ipc,
-      llmClient: { chatNonStream: vi.fn() },
-      buildRunOptions: vi.fn() as never,
-      schedulerStore: {} as never,
-      getChatWebContents: () => null as never,
-    });
-    // Source and compiled files sit at the same depth (src/main/app, dist/main/main/app): two levels up is the catalog root.
-    expect(marketplaceMock.deps?.bundledDir).toBe(path.join(__dirname, "..", "..", "plugin-marketplace"));
-    expect(marketplaceMock.deps?.registryUrls.length).toBeGreaterThan(0);
-  });
-});
 
 describe("startPluginV2Bootstrap desktop notifications", () => {
   it("gives the controller an Electron notification factory fed by installed access and the chat window focus callback", async () => {
@@ -461,4 +431,16 @@ describe("startPluginV2Bootstrap plugin schedule proposals", () => {
     expect(() => mocks.capturedDeps!.onScheduleStateChanged!()).not.toThrow();
     expect(chatWebContents.send).toHaveBeenCalledTimes(1);
   });
+});
+
+it("exposes local archive and folder import but no executable plugin market channels", async () => {
+  const { ipc } = createMockIpc();
+  const { startPluginV2Bootstrap } = await import("./plugin-v2-bootstrap");
+  await startPluginV2Bootstrap({
+    ipc, llmClient: { chatNonStream: vi.fn() }, buildRunOptions: vi.fn() as never,
+    schedulerStore: {} as never, getChatWebContents: () => null, focusMainWindow: vi.fn(),
+  });
+  const channels = vi.mocked(ipc.handle).mock.calls.map(([channel]) => channel);
+  expect(channels.filter(channel => channel.startsWith("plugins:market:"))).toEqual([]);
+  expect(channels).toEqual(expect.arrayContaining([IPC.PLUGINS_IMPORT_ZIP, IPC.PLUGINS_IMPORT_FOLDER, IPC.PLUGINS_LIST, IPC.PLUGINS_SET_ENABLED]));
 });

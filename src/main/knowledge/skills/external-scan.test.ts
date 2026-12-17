@@ -16,8 +16,7 @@ import { registerSkillTools } from "./skill-tools";
 
 const ports = vi.hoisted(() => ({ root: "" }));
 vi.mock("electron", () => ({ app: { isPackaged: false, getAppPath: () => "/unused", getPath: () => ports.root } }));
-vi.mock("../../base/storage/external-content-paths", () => ({ getExternalContentPaths: () => ({ installRoot: "/unused", builtinSkillDirectory: "/unused", userSkillDirectories: [path.join(ports.root, "skills")] }), resolvePackagedSkillDirectory: () => null,
-  resolveSkillScanSources: (paths: { userSkillDirectories: string[] }) => paths.userSkillDirectories.map(directory => ({ directory, source: "user" })) }));
+vi.mock("../../base/storage/external-content-paths", () => ({ getExternalContentPaths: () => ({ installRoot: "/unused", builtinSkillDirectory: "/unused", userSkillDirectories: [path.join(ports.root, "skills")] }), resolveSkillScanSources: (paths: { userSkillDirectories: string[] }) => paths.userSkillDirectories.map(directory => ({ directory, source: "user" })) }));
 import { initSkills, rescanSkills, setSkillEnabled, skillRegistry, listSkillsForUi, buildSkillCatalog, buildAutoInjectedSkillContext, buildAutoInjectedSoulContext } from "./index";
 import { resolveSlashActivation } from "./slash-activation";
 const roots: string[] = [];

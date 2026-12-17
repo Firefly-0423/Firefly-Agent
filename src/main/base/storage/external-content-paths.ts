@@ -49,18 +49,6 @@ function confinedRelative(value: string): string | null {
   return relative === ".." || relative.startsWith(`..${path.sep}`) ? null : relative;
 }
 
-export function resolvePackagedSkillDirectory(
-  paths: Pick<ExternalContentPaths, "installRoot"> = getExternalContentPaths(),
-  options: { isPackaged?: boolean; resourcesPath?: string; existsSync?: (p: string) => boolean } = {},
-): string | null {
-  const packaged = options.isPackaged ?? app.isPackaged;
-  const probe = options.existsSync ?? ((location: string) => fs.existsSync(location));
-  const location = packaged
-    ? path.join(options.resourcesPath ?? process.resourcesPath, "firefly-skills", "skills")
-    : path.join(paths.installRoot, "vendor", "firefly-skills", "skills");
-  return probe(location) ? location : null;
-}
-
 function firstExisting(roots: string[], suffix: string[]): string | null {
   for (const root of roots) {
     const location = path.join(root, ...suffix);

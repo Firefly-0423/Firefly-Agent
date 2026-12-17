@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { migrateStagedExternalContent, type StagedContentMigrationInput } from "./external-content-migration";
@@ -11,7 +11,7 @@ const digest = (text: string) => createHash("sha1").update(text).digest("hex");
 const write = (file: string, text: string) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
 const read = (file: string) => readFileSync(file, "utf8");
 beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "upgrade-content-"));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "upgrade-content-")));
     const installRoot = join(root, "installation");
     staging = join(root, ".Firefly.content-preserve");
     input = { isPackaged: true, installRoot, manifestFile: join(root, "profile", "content-manifest.json"), promptDirectories: [join(root, "profile", "prompts"), join(installRoot, "prompts")], userSkillDirectories: [join(root, "profile", "skills")] };
@@ -79,4 +79,48 @@ describe("installer content recovery", () => {
         migrateStagedExternalContent(input);
         expect(JSON.parse(read(input.manifestFile + ".bak"))).toEqual(previous);
     });
+});
+
+describe("retired installation presets during handoff", () => {
+    const previousRelease = join(import.meta.dirname, "../../../../skills");
+    const stock = (id: string) => cpSync(join(previousRelease, id), join(staging, "skills", id), { recursive: true });
+
+    it("does not restore proven stock defaults even when the install snapshot is absent", () => {
+        stock("diagram");
+        migrateStagedExternalContent({ ...input, explicitlyEnabledSkills: new Set() });
+        expect(existsSync(join(input.userSkillDirectories[0], "diagram"))).toBe(false);
+    });
+
+    it("restores whole edited or explicitly enabled directories, not just files missing from the old snapshot", () => {
+        stock("diagram");
+        stock("plugin-development");
+        const expected = read(join(staging, "skills", "plugin-development", "references", "api-spec.md"));
+        const originalDiagram = read(join(staging, "skills", "diagram", "SKILL.md"));
+        const originalPlugin = read(join(staging, "skills", "plugin-development", "SKILL.md"));
+        write(join(staging, "skills", "diagram", "SKILL.md"), originalDiagram + "\nCustom rule");
+        write(input.manifestFile, JSON.stringify({ prompts: {}, skills: {
+            "diagram/SKILL.md": digest(originalDiagram),
+            "diagram/LICENSE": digest(read(join(staging, "skills", "diagram", "LICENSE"))),
+            "plugin-development/SKILL.md": digest(originalPlugin),
+            "plugin-development/references/api-spec.md": digest(expected),
+        } }));
+        migrateStagedExternalContent({ ...input, explicitlyEnabledSkills: new Set(["plugin-development"]) });
+        expect(read(join(input.userSkillDirectories[0], "diagram", "SKILL.md"))).toContain("Custom rule");
+        expect(existsSync(join(input.userSkillDirectories[0], "diagram", "LICENSE"))).toBe(true);
+        expect(read(join(input.userSkillDirectories[0], "plugin-development", "SKILL.md"))).toEqual(originalPlugin);
+        expect(read(join(input.userSkillDirectories[0], "plugin-development", "references", "api-spec.md"))).toEqual(expected);
+    });
+});
+
+it("leaves both conflicting user versions intact and keeps the prior recovery manifest for retry", () => {
+    const staged = join(staging, "skills", "diagram", "SKILL.md");
+    const installed = join(input.userSkillDirectories[0], "diagram", "SKILL.md");
+    const previous = JSON.stringify({ prompts: {}, skills: { "diagram/SKILL.md": digest("shipped") } });
+    write(input.manifestFile, previous);
+    write(staged, "Edit in the old installation");
+    write(installed, "Different edit in my profile");
+    migrateStagedExternalContent({ ...input, explicitlyEnabledSkills: new Set(["diagram"]) });
+    expect(read(installed)).toBe("Different edit in my profile");
+    expect(read(staged)).toBe("Edit in the old installation");
+    expect(read(input.manifestFile)).toBe(previous);
 });

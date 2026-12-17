@@ -21,43 +21,18 @@ const packageJson = JSON.parse(await readFile(new URL("../../package.json", impo
 const projectLock = readProjectLock(fileURLToPath(new URL("../../pnpm-lock.yaml", import.meta.url)));
 const packageWorkflow = YAML.parse(await readFile(new URL("../../.github/workflows/package-windows.yml", import.meta.url), "utf8"));
 
-test("vendor resources ship canonical directories and legal notices without a ZIP", async context => {
-  const config = YAML.parse(source);
-  const entries = config.extraResources.filter(entry => entry.from.startsWith("vendor/firefly-skills/"));
-  assert.deepEqual(entries.map(entry => entry.from).sort(), [
-    "vendor/firefly-skills/LICENSE-NOTICES.md",
-    "vendor/firefly-skills/license-provenance.json",
-    "vendor/firefly-skills/licenses",
-    "vendor/firefly-skills/skills",
-    "vendor/firefly-skills/skills-manifest.json",
-  ].sort());
-  const root = fileURLToPath(new URL("../../", import.meta.url));
-  const destination = await mkdtemp(path.join(os.tmpdir(), "firefly-resources-test-"));
-  context.after(() => rm(destination, { recursive: true, force: true }));
-  for (const entry of entries) {
-    const matcher = new FileMatcher(path.join(root, entry.from), path.join(destination, path.relative("firefly-skills", entry.to)), value => value, entry.filter);
-    await copyFiles([matcher], undefined, false);
-  }
-  for (const name of ["skills-manifest.json", "LICENSE-NOTICES.md", "license-provenance.json", "skills/xlsx/SKILL.md"])
-    await access(path.join(destination, name));
-  await assert.rejects(access(path.join(destination, "skills-snapshot.zip")), { code: "ENOENT" });
-  for (const key of ["build", "dev", "start", "package:win:dir"])
-    assert.ok(!packageJson.scripts[key].includes("prepare:skills"), key);
-});
-
-test("extra files deliver four capabilities and nested support content without retired factories", async context => {
+test("extra files still deliver nested prompt support without bundled skills", async context => {
   const config = YAML.parse(source);
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const destination = await mkdtemp(path.join(os.tmpdir(), "firefly-support-test-"));
   context.after(() => rm(destination, { recursive: true, force: true }));
-  for (const name of ["skills", "prompts"]) {
+  for (const name of ["prompts"]) {
     const entry = config.extraFiles.find(entry => entry.from === name);
     assert.equal(entry.to, name);
     const matcher = new FileMatcher(path.join(root, entry.from), path.join(destination, entry.to), value => value, entry.filter);
     await copyFiles([matcher], undefined, false);
   }
-  assert.deepEqual((await readdir(path.join(destination, "skills"))).sort(),
-    ["diagram", "document-reader-validation", "knowledge-workspace", "plugin-development"]);
+  await assert.rejects(access(path.join(destination, "skills")), { code: "ENOENT" });
   for (const name of [
     "persona-support/original-voice.md", "persona-support/references/boundary.md", "persona-support/LICENSE",
     "workflow-support/plan-mode.md", "workflow-support/work-hygiene.md", "workflow-support/LICENSE",
@@ -345,6 +320,7 @@ test("disclaimers copy as two offline resources without other documentation", as
     { from: "legal/THIRD_PARTY_NOTICES.md", to: "legal/THIRD_PARTY_NOTICES.md" },
     { from: "legal/disclaimer.zh-CN.md", to: "legal/disclaimer.zh-CN.md" },
     { from: "legal/disclaimer.en.md", to: "legal/disclaimer.en.md" },
+    { from: "legal/MiniMax-document-themes-LICENSE.txt", to: "legal/MiniMax-document-themes-LICENSE.txt" },
   ]);
   const destination = await mkdtemp(path.join(os.tmpdir(), "firefly-disclaimers-"));
   context.after(() => rm(destination, { recursive: true, force: true }));
@@ -353,7 +329,7 @@ test("disclaimers copy as two offline resources without other documentation", as
     await copyFiles([new FileMatcher(path.join(root, entry.from), path.join(destination, entry.to), value => value)], undefined, false);
     assert.deepEqual(await readFile(path.join(destination, entry.to)), await readFile(path.join(root, entry.from)));
   }
-  assert.deepEqual((await readdir(path.join(destination, "legal"))).sort(), ["MODEL_LICENSE.md", "THIRD_PARTY_NOTICES.md", "disclaimer.en.md", "disclaimer.zh-CN.md"]);
+  assert.deepEqual((await readdir(path.join(destination, "legal"))).sort(), ["MODEL_LICENSE.md", "MiniMax-document-themes-LICENSE.txt", "THIRD_PARTY_NOTICES.md", "disclaimer.en.md", "disclaimer.zh-CN.md"]);
   // Every relative link in a shipped notice must resolve inside the staged install; repository-only targets use absolute GitHub URLs.
   for (const file of await readdir(path.join(destination, "legal"))) {
     const text = await readFile(path.join(destination, "legal", file), "utf8");
@@ -373,4 +349,15 @@ test("disclaimers copy as two offline resources without other documentation", as
   const application = path.join(destination, "application");
   await copyFiles([new FileMatcher(input, application, value => value, config.files)], undefined, false);
   await assert.rejects(access(path.join(application, "docs/user-guide/index.md")), { code: "ENOENT" });
+});
+
+test("the product resources exclude both classes of retired skill presets and the offline plugin catalog", () => {
+  const config = YAML.parse(source);
+  const extras = [...config.extraFiles, ...config.extraResources];
+  const retired = filepath => ["skills", "vendor/firefly-skills", "firefly-skills", "plugin-marketplace"]
+    .some(prefix => filepath === prefix || filepath.startsWith(prefix + "/"));
+  assert.deepEqual(extras.filter(({ from, to }) => retired(from) || retired(to)), []);
+  assert.ok(config.files.includes("!vendor/firefly-skills/**/*"));
+  assert.ok(config.files.includes("!dist/main/plugin-marketplace/**/*"));
+  assert.doesNotMatch(String(packageJson.scripts["build:main"]), /plugin-marketplace/);
 });

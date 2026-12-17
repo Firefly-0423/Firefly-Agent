@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 // Real SQLite / filesystem integration cases: the 5 s default is too tight on CI runners, so this file allows 30 s. Other files keep the default.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 import { resolveSkillScanSources } from "../../base/storage/external-content-paths";
-import { synchronizeManagedSkillDirectories } from "./directory-install";
+import { synchronizeManagedSkillDirectories } from "./testing/legacy-preset-sync.test-support";
 import { scanSkills } from "./skill-scanner";
 
 vi.mock("electron", () => ({ app: {} }));

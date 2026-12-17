@@ -91,59 +91,6 @@ export type PluginOverview = {
     pendingCleanups?: PendingPluginCleanup[];
     plugins: PluginListEntry[];
 };
-export type MarketToolSummary = {
-    modes: string[];
-    name: string;
-    risk: string[];
-    title: string;
-};
-export type MarketPluginEntry = {
-    author: string;
-    capabilities?: string[];
-    compatible?: boolean;
-    description: string;
-    downloads?: number;
-    homepage?: string;
-    id: string;
-    license?: string;
-    name: string;
-    native?: boolean;
-    permissions?: string[];
-    pluginApiVersion?: number;
-    sdk?: string;
-    source?: "bundled" | "remote";
-    tools?: MarketToolSummary[];
-    version: string;
-};
-export type MarketSourceStatus = {
-    ok: boolean;
-    url: string;
-    used: boolean;
-};
-export type MarketListResult = {
-    error?: string;
-    mode?: "bundled" | "online" | "offline-fallback";
-    ok: boolean;
-    plugins: MarketPluginEntry[];
-    sources?: MarketSourceStatus[];
-};
-export type MarketInstallResult = {
-    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back" | "reapproval-required";
-    installation?: "committed";
-    ok: true;
-    overview?: PluginOverview;
-    plugin: {
-        id: string;
-        name: string;
-        version: string;
-    };
-} | {
-    activation?: "not-requested" | "restart-required" | "running" | "failed" | "rolled-back" | "reapproval-required";
-    error: string;
-    installation?: "committed" | "rejected";
-    ok: false;
-    overview?: PluginOverview;
-};
 export type PluginV2ConfirmPermission = "sessions.read" | "workspace.read" | "model.run";
 export type PluginV2ConfirmRequest = {
     id: string;
@@ -211,8 +158,6 @@ export type PluginManagementApi = {
     importFolder?(confirmToken?: string): Promise<PluginImportOutcome>;
     importZip(confirmToken?: string): Promise<PluginImportOutcome>;
     list(): Promise<PluginOverview | PluginListEntry[]>;
-    marketInstall(id: string): Promise<MarketInstallResult>;
-    marketList(preferred?: string): Promise<MarketListResult>;
     onChanged?(callback: (overview: PluginOverview) => void): () => void;
     onV2BorrowingChanged?(callback: (payload: { entries: PluginV2BorrowingEntry[] }) => void): () => void;
     onV2ConfirmRequest?(callback: (request: PluginV2ConfirmRequest) => void): () => void;

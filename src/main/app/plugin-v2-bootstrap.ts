@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import { app, dialog, type WebContents } from "electron";
 import { hostCredentialProtection as safeStorage } from "../platform/security/host-credential-vault";
 import type { IpcScope } from "../base/ipc/ipc-scope";
@@ -20,12 +19,6 @@ import {
   registerPluginManagementIpc,
 } from "../features/plugins/host/plugin-management-ipc";
 import type { PluginIpcHosts } from "../features/plugins/host/plugin-management-ipc-guard";
-import {
-  createPluginMarketplaceService,
-  MARKET_REGISTRY_URLS,
-  MARKET_ZIP_URL_PREFIXES,
-} from "../features/plugins/host/plugin-marketplace";
-import { registerPluginMarketplaceIpc } from "../features/plugins/host/plugin-marketplace-ipc";
 import {
   createPluginV2HostController,
   type PluginV2BorrowingEntry,
@@ -235,29 +228,6 @@ export async function startPluginV2Bootstrap(deps: PluginV2BootstrapDeps): Promi
     },
   });
 
-  const marketplace = createPluginMarketplaceService({
-    registryUrls: MARKET_REGISTRY_URLS,
-    zipUrlPrefixes: MARKET_ZIP_URL_PREFIXES,
-    // build:main copies the generated v2 catalog (resources/plugin-marketplace) to dist/main/plugin-marketplace;
-    // this file compiles to dist/main/main/app, so the app-owned offline catalog is two levels up.
-    bundledDir: path.join(__dirname, "..", "..", "plugin-marketplace"),
-    cacheDir: path.join(storage.dataRoot, "plugin-market-cache"),
-    installPackage: async (packagePath, opts) => {
-      const result = await controller.importFromPath(packagePath, opts);
-      if (!result.ok && opts?.expectedIdentity) {
-        // The market UI only reloads the list after success. A failed swap can restore
-        // the old package under a new installation ID, retiring its display cache.
-        await controller.refreshPluginSnapshot(opts.expectedIdentity.id);
-        notifyPluginOverviewChanged(controller, hosts);
-      }
-      return result;
-    },
-  });
-  registerPluginMarketplaceIpc({
-    ipc: deps.ipc,
-    market: marketplace,
-    getHostWebContents: () => deps.getChatWebContents(),
-  });
   registerPluginProposalIpc(
     deps.ipc,
     controller.scheduleService,

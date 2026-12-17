@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, it, expect } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveExternalContentPaths, resolvePackagedSkillDirectory, findPromptPath, findSkillPath, resolveSkillScanSources } from "./external-content-paths";
+import { resolveExternalContentPaths, findPromptPath, findSkillPath, resolveSkillScanSources } from "./external-content-paths";
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "content-location-")); });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -16,8 +16,6 @@ describe("content locations", () => {
             installRoot: install, promptDirectories: isPackaged ? [join(user, "prompts"), join(install, "prompts")] : [join(install, "prompts")],
             builtinSkillDirectory: join(install, "skills"), userSkillDirectories: [join(user, "skills")],
         });
-        const canonical = isPackaged ? join(install, "resources", "firefly-skills", "skills") : join(install, "vendor", "firefly-skills", "skills");
-        expect(resolvePackagedSkillDirectory({ installRoot: install }, { isPackaged, resourcesPath: join(install, "resources"), existsSync: candidate => candidate === canonical })).toEqual(canonical);
     });
     it("chooses current user prompts over bundled prompts without substituting skill identities", () => {
         const user = join(root, "overrides");

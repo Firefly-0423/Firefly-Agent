@@ -2,11 +2,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AtomicJsonStore } from "./atomic-json-store";
+import { hasRetiredProjectPreset, matchesRetiredPreset } from "./retired-skill-presets";
 
 interface ContentManifest { prompts: Record<string, string>; skills: Record<string, string> }
 export interface StagedContentMigrationInput {
   isPackaged: boolean; manifestFile: string; allowStagedMigration?: boolean;
   installRoot: string; promptDirectories: string[]; userSkillDirectories: string[];
+  /** null means the old choices could not be read; preserve instead of assuming defaults. */
+  explicitlyEnabledSkills?: ReadonlySet<string> | null;
 }
 
 // Startup can retry an interrupted installer handoff. Never stop startup for this cache.
@@ -14,7 +17,7 @@ export function migrateStagedExternalContent(input: StagedContentMigrationInput)
   if (input.isPackaged) {
     try {
       const handoff = path.join(input.installRoot, "..", ".Firefly.content-preserve");
-      if (input.allowStagedMigration !== false && fs.existsSync(handoff)) recoverHandoff(handoff, input);
+      if (input.allowStagedMigration !== false && fs.existsSync(handoff) && !recoverHandoff(handoff, input)) return;
       const snapshot: ContentManifest = {
         prompts: collectHashes(promptRoot(input)),
         skills: collectHashes(path.join(input.installRoot, "skills")),
@@ -39,31 +42,70 @@ function previousSnapshot(input: StagedContentMigrationInput): ContentManifest |
     };
   } catch { return null; }
 }
-function recoverHandoff(handoff: string, input: StagedContentMigrationInput): void {
+function recoverHandoff(handoff: string, input: StagedContentMigrationInput): boolean {
   const recorded = previousSnapshot(input);
   const installedPrompts = promptRoot(input);
   const installedSkills = path.join(input.installRoot, "skills");
   recoverTree(path.join(handoff, "prompts"), input.promptDirectories[0], recorded?.prompts, installedPrompts);
-  recoverTree(path.join(handoff, "skills"), input.userSkillDirectories[0], recorded?.skills, installedSkills);
-  fs.rmSync(handoff, { recursive: true, force: true });
+  const complete = recoverTree(path.join(handoff, "skills"), input.userSkillDirectories[0], recorded?.skills, installedSkills, input.explicitlyEnabledSkills);
+  if (complete) fs.rmSync(handoff, { recursive: true, force: true });
+  return complete;
 }
 function isPristine(relative: string, hash: string, recorded: Record<string, string> | undefined, installed: string): boolean {
   if (recorded) return recorded[relative] === hash;
   const current = path.join(installed, relative);
   return fs.existsSync(current) && digestFile(current) === hash;
 }
-function recoverTree(sourceRoot: string, destinationRoot: string, recorded: Record<string, string> | undefined, installedRoot: string): void {
-  if (!destinationRoot || !fs.existsSync(sourceRoot)) return;
-  const relatives = enumerateFiles(sourceRoot);
-  for (const relative of relatives) {
+function recoverTree(
+  sourceRoot: string, destinationRoot: string, recorded: Record<string, string> | undefined, installedRoot: string,
+  explicitlyEnabledSkills?: ReadonlySet<string> | null,
+): boolean {
+  if (!destinationRoot || !fs.existsSync(sourceRoot)) return true;
+  if (explicitlyEnabledSkills !== undefined && (!isLinkFree(sourceRoot) || !isLinkFree(destinationRoot))) return false;
+  const retiredActions = new Map<string, "drop-stock" | "preserve">();
+  let complete = true;
+  if (explicitlyEnabledSkills !== undefined) {
+    for (const entry of fs.readdirSync(sourceRoot, { withFileTypes: true })) {
+      if (!hasRetiredProjectPreset(entry.name)) continue;
+      if (!entry.isDirectory()) { complete = false; continue; }
+      const stock = explicitlyEnabledSkills && !explicitlyEnabledSkills.has(entry.name)
+        && matchesRetiredPreset(path.join(sourceRoot, entry.name), entry.name, "project");
+      retiredActions.set(entry.name, stock ? "drop-stock" : "preserve");
+      // If copying would miss a non-regular entry, leave the handoff for recovery rather than removing it.
+      if (!stock && !onlyRegularContent(path.join(sourceRoot, entry.name))) complete = false;
+    }
+  }
+  for (const relative of enumerateFiles(sourceRoot)) {
     const source = path.join(sourceRoot, relative);
     const destination = path.join(destinationRoot, relative);
-    if (fs.existsSync(destination)) continue;
-    const hash = digestFile(source);
-    if (isPristine(relative, hash, recorded, installedRoot)) continue;
+    const action = retiredActions.get(relative.split("/")[0]);
+    if (action === "drop-stock") continue;
+    if (action === "preserve" && (!isLinkFree(source) || !isLinkFree(destination))) { complete = false; continue; }
+    if (fs.existsSync(destination)) {
+      if (action === "preserve" && digestFile(destination) !== digestFile(source)) complete = false;
+      continue; // Never overwrite the user's existing version.
+    }
+    if (action !== "preserve" && isPristine(relative, digestFile(source), recorded, installedRoot)) continue;
     fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.copyFileSync(source, destination);
+    fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
   }
+  return complete;
+}
+
+function isLinkFree(location: string): boolean {
+  const absolute = path.resolve(location);
+  let current = path.parse(absolute).root;
+  for (const part of path.relative(current, absolute).split(path.sep)) {
+    current = path.join(current, part);
+    try { if (fs.lstatSync(current).isSymbolicLink()) return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+  }
+  return true;
+}
+
+function onlyRegularContent(root: string): boolean {
+  return fs.readdirSync(root, { withFileTypes: true }).every(entry =>
+    entry.isFile() || (entry.isDirectory() && onlyRegularContent(path.join(root, entry.name))));
 }
 // A breadth-first walk preserves both hash insertion order and the original copy order.
 function enumerateFiles(root: string): string[] {

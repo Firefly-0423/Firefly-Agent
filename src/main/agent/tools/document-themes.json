@@ -1,0 +1,101 @@
+{
+  "docx": {
+    "academic": {
+      "name": "学术论文",
+      "titleColor": "FF000000",
+      "titleSize": 28,
+      "titleFont": "Times New Roman",
+      "bodyFont": "宋体",
+      "bodySize": 21,
+      "bodyColor": "FF000000",
+      "lineSpacing": 300,
+      "headingColor": "FF333333"
+    },
+    "clean": {
+      "name": "极简留白",
+      "titleColor": "FF333333",
+      "titleSize": 32,
+      "titleFont": "微软雅黑",
+      "bodyFont": "微软雅黑",
+      "bodySize": 24,
+      "bodyColor": "FF555555",
+      "lineSpacing": 420,
+      "headingColor": "FF666666"
+    },
+    "default": {
+      "name": "默认商务",
+      "titleColor": "FF1F4E79",
+      "titleSize": 28,
+      "titleFont": "微软雅黑",
+      "bodyFont": "微软雅黑",
+      "bodySize": 24,
+      "bodyColor": "FF333333",
+      "lineSpacing": 360,
+      "headingColor": "FF1F4E79"
+    },
+    "elegant": {
+      "name": "优雅阅读",
+      "titleColor": "FF455A64",
+      "titleSize": 28,
+      "titleFont": "微软雅黑",
+      "bodyFont": "楷体",
+      "bodySize": 24,
+      "bodyColor": "FF37474F",
+      "lineSpacing": 380,
+      "headingColor": "FF455A64"
+    },
+    "formal": {
+      "name": "正式公文",
+      "titleColor": "FF000000",
+      "titleSize": 32,
+      "titleFont": "黑体",
+      "bodyFont": "仿宋",
+      "bodySize": 28,
+      "bodyColor": "FF000000",
+      "lineSpacing": 360,
+      "headingColor": "FF000000"
+    }
+  },
+  "xlsx": {
+    "colorful": {
+      "name": "彩色清晰",
+      "headerFill": "FF2E7D32",
+      "headerFont": "FFFFFFFF",
+      "headerBorder": "FF2E7D32",
+      "zebraFill": "FFE8F5E9",
+      "borderColor": "FFC8E6C9"
+    },
+    "dark": {
+      "name": "深色护眼",
+      "headerFill": "FF2D2D2D",
+      "headerFont": "FFE0E0E0",
+      "headerBorder": "FF555555",
+      "zebraFill": "FF333333",
+      "borderColor": "FF555555"
+    },
+    "default": {
+      "name": "默认深蓝",
+      "headerFill": "FF1F4E79",
+      "headerFont": "FFFFFFFF",
+      "headerBorder": "FF1F4E79",
+      "zebraFill": "FFF2F2F2",
+      "borderColor": "FFBFBFBF"
+    },
+    "financial": {
+      "name": "财务报表",
+      "headerFill": "FF1A1A1A",
+      "headerFont": "FFFFFFFF",
+      "headerBorder": "FF1A1A1A",
+      "zebraFill": "FFF5F5F5",
+      "borderColor": "FFBFBFBF"
+    },
+    "simple-business": {
+      "name": "简洁商务",
+      "headerFill": "FFE0E0E0",
+      "headerFont": "FF333333",
+      "headerBorder": "FF999999",
+      "zebraFill": "FFF9F9F9",
+      "borderColor": "FFCCCCCC"
+    }
+  }
+}

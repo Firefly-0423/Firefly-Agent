@@ -15,8 +15,7 @@ import type { EmbeddingIndexService } from "../../agent/services/embedding/embed
 import { IPC } from "../../../shared/ipc-channels";
 const ports = vi.hoisted(() => ({ root: "", chat: null as null | { isDestroyed: () => boolean; webContents: { isDestroyed: () => boolean; mainFrame: { processId: number; routingId: number; detached: boolean } } } }));
 vi.mock("electron", () => ({ dialog: {}, app: { isPackaged: false, getAppPath: () => "/unused", getPath: () => ports.root } }));
-vi.mock("../../base/storage/external-content-paths", () => ({ getExternalContentPaths: () => ({ installRoot: "/unused", builtinSkillDirectory: "/unused", userSkillDirectories: [path.join(ports.root, "skills")] }), resolvePackagedSkillDirectory: () => null,
-  resolveSkillScanSources: (paths: { userSkillDirectories: string[] }) => paths.userSkillDirectories.map(directory => ({ directory, source: "user" })) }));
+vi.mock("../../base/storage/external-content-paths", () => ({ getExternalContentPaths: () => ({ installRoot: "/unused", builtinSkillDirectory: "/unused", userSkillDirectories: [path.join(ports.root, "skills")] }), resolveSkillScanSources: (paths: { userSkillDirectories: string[] }) => paths.userSkillDirectories.map(directory => ({ directory, source: "user" })) }));
 vi.mock("../../memory/legacy/memory-store", () => ({ memoryStore: {} }));
 vi.mock("../../memory/legacy/panel", () => ({ loadImportedDocumentPanelData: vi.fn(), loadMemoryPanelData: vi.fn() }));
 vi.mock("../../base/storage/settings-store", () => ({ loadUserProfile: vi.fn(), saveUserProfile: vi.fn(), getAvatarPath: vi.fn() }));

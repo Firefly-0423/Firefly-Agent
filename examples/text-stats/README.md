@@ -25,4 +25,4 @@ Firefly 1.2.0 插件包（`.ffplugin`，id `dev.firefly.text-stats`），版本 
 
 插件按 MIT 许可证提供，见随包的 LICENSE。Firefly 插件在主进程运行并拥有宿主权限；本插件的离线实现不代表宿主提供权限沙箱。
 
-构建：运行本仓库的 `pnpm run build:plugin-marketplace`，输出 `.ffplugin` 包和 v2 `registry.json`；生成的包也可以在 Firefly 的插件页手动导入。
+构建：运行本仓库的 `node scripts/plugin-marketplace/build.mjs --out-dir output/example-plugin-packages`，输出 `.ffplugin` 包和 v2 `registry.json`；生成的包也可以在 Firefly 的插件页手动导入。

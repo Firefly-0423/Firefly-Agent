@@ -172,8 +172,6 @@ export const IPC = {
   PLUGINS_IMPORT_FOLDER: "plugins:import-folder",
   PLUGINS_IMPORT_ZIP: "plugins:import-zip",
   PLUGINS_LIST: "plugins:list",
-  PLUGINS_MARKET_INSTALL: "plugins:market:install",
-  PLUGINS_MARKET_LIST: "plugins:market:list",
   PLUGINS_OPEN: "plugins:open",
   PLUGINS_RESCAN: "plugins:rescan",
   PLUGINS_SET_ENABLED: "plugins:set-enabled",

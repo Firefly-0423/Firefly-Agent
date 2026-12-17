@@ -2,13 +2,13 @@
 import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { MarketInstallResult, MarketListResult, MarketPluginEntry, PluginListEntry, PluginManagementApi } from "../../../../../shared/plugin-management";
+import type { PluginListEntry, PluginManagementApi } from "../../../../../shared/plugin-management";
 import { PLUGIN_PERMISSIONS } from "../../../../../shared/plugin-manifest/types";
 import { setUiLocale, t } from "../../../i18n";
 
 const feedback = vi.hoisted(() => ({ confirm: vi.fn(), notice: vi.fn(), alert: vi.fn() }));
 vi.mock("../../../components/feedback/FeedbackProvider", () => ({ useFeedback: () => feedback }));
-import { PluginModePanel, permissionLabel, pluginToggleTarget, resolveMarketAction } from "./PluginModePanel";
+import { PluginModePanel, permissionLabel, pluginToggleTarget } from "./PluginModePanel";
 
 const installed = (patch: Partial<PluginListEntry> = {}): PluginListEntry => ({
   id: "archive-toolkit", name: "Archive toolkit", description: "Browse local archives", author: "Desk Tools",
@@ -17,15 +17,6 @@ const installed = (patch: Partial<PluginListEntry> = {}): PluginListEntry => ({
   canOpen: true, icon: "data:image/png;base64,AQID", revision: 1, modelRateLimit: 10,
   permissions: ["workspace.read", "model.run"], grantedPermissions: ["workspace.read"], ...patch,
 });
-const catalog = (patch: Partial<MarketPluginEntry> = {}): MarketPluginEntry => ({
-  id: "catalog-toolkit", name: "Catalog toolkit", description: "Organize local documents", author: "Catalog Team",
-  version: "4.6.0", sdk: ">=1.2.0 <2.0.0", pluginApiVersion: 2, downloads: 31, ...patch,
-});
-function latch<T>() {
-  let resolve!: (value: T) => void, reject!: (error: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 function service(plugins: PluginListEntry[] = []): PluginManagementApi {
   return {
     list: vi.fn().mockResolvedValue({ plugins, issues: [] }),
@@ -37,8 +28,6 @@ function service(plugins: PluginListEntry[] = []): PluginManagementApi {
     uninstall: vi.fn().mockResolvedValue({ ok: true, overview: { plugins: [], issues: [] } }),
     importZip: vi.fn().mockResolvedValue({ ok: false, canceled: true }),
     importFolder: vi.fn().mockResolvedValue({ ok: false, canceled: true }),
-    marketList: vi.fn().mockResolvedValue({ ok: true, plugins: [catalog()] }),
-    marketInstall: vi.fn().mockResolvedValue({ ok: false, error: "Package rejected" }),
   };
 }
 let root: Root, host: HTMLElement;
@@ -56,12 +45,6 @@ const mount = async (api: PluginManagementApi) => React.act(async () => root.ren
 const click = async (button: HTMLButtonElement) => React.act(async () => button.click());
 const buttons = (selector = "button") => Array.from(host.querySelectorAll<HTMLButtonElement>(selector));
 const actionButtons = () => buttons(".plugin-card-ui__actions button");
-const nav = async (market: boolean) => {
-  const target = buttons(".ff-panel-sidebar__item").find(node => node.textContent?.includes(market ? "插件市场" : "已安装"));
-  expect(target).toBeDefined();
-  await click(target!);
-};
-const refresh = () => host.querySelector<HTMLButtonElement>('[aria-label="刷新插件"]')!;
 const names = () => Array.from(host.querySelectorAll(".plugin-card-ui__name"), node => node.textContent);
 async function search(query: string) {
   const field = host.querySelector<HTMLInputElement>(".plugin-panel__search")!;
@@ -72,7 +55,6 @@ async function search(query: string) {
   });
   return names();
 }
-const warning = "插件启用后会以应用权限执行 Node.js 代码。能力声明只描述预期行为，不代表沙箱隔离或安全保证。请仅安装并启用你信任的插件。";
 
 test("renders installed plugin identity, metadata and ordered action buttons", async () => {
   await mount(service([installed()]));
@@ -300,244 +282,6 @@ test.each(["importFolder", "importZip"] as const)("%s re-calls with the confirma
   expect(names()).toEqual(["Archive toolkit dev"]);
 });
 
-test("loads the market on entry and restores installed management on return", async () => {
-  const api = service();
-  await mount(api);
-  expect(api.marketList).not.toHaveBeenCalled();
-  await nav(true);
-  expect(api.marketList).toHaveBeenCalledExactlyOnceWith(undefined);
-  for (const text of ["插件市场", "Catalog toolkit", "31 次下载"]) expect(host.textContent).toContain(text);
-  expect(host.querySelector(".plugin-panel__search")).not.toBeNull();
-  expect(actionButtons()[0].textContent).toBe("安装");
-  expect(actionButtons()[0].className).toContain("is-enabled");
-  await nav(false);
-  expect(host.querySelector(".plugin-panel__search")).not.toBeNull();
-  expect(host.textContent).toContain("管理已安装的功能插件");
-});
-
-test("derives ordered catalog actions from local provenance and versions", async () => {
-  const api = service([
-    installed({ id: "upgrade", origin: "market" }),
-    installed({ id: "equal", version: "4.6.0", origin: "market" }),
-    installed({ id: "ahead", version: "5.1.0", origin: "market" }),
-    installed({ id: "local-copy" }), installed({ id: "bundled-copy", source: "builtin" }),
-  ]);
-  vi.mocked(api.marketList).mockResolvedValue({ ok: true, plugins: ["new", "upgrade", "equal", "ahead", "local-copy", "bundled-copy"].map(id => catalog({ id })) });
-  await mount(api);
-  await nav(true);
-  expect(host.querySelectorAll(".plugin-card-ui")).toHaveLength(6);
-  expect(actionButtons().map(node => node.textContent)).toStrictEqual(["安装", "更新", "已安装 v4.6.0",
-    "已安装 v5.1.0（本地版本更高）", "替换安装", "替换安装"]);
-  expect(actionButtons().map(node => node.disabled)).toStrictEqual([false, false, true, true, false, false]);
-  expect(actionButtons()[4].title).toBe("已存在同 ID 的本地插件，点击后将弹出替换确认");
-  expect(resolveMarketAction(catalog({ version: "invalid" }), installed({ origin: "market", version: "4.6.0" })))
-    .toStrictEqual({ kind: "installed", version: "4.6.0" });
-});
-
-test("filters author and capability declarations locally without additional catalog requests", async () => {
-  const api = service();
-  vi.mocked(api.marketList).mockResolvedValue({ ok: true, plugins: [
-    catalog({ id: "archive", name: "Archive scanner", author: "Casey", capabilities: ["离线归档", "校验压缩包"] }),
-    catalog({ id: "clock", name: "Clock helper", author: "Morgan", capabilities: ["离线时钟", "时区转换"] }),
-    catalog({ id: "network", name: "Remote reader", author: "Quinn", capabilities: ["访问远端"] }),
-    catalog({ id: "unspecified", name: "Other utility", author: "Riley" }),
-  ] });
-  await mount(api);
-  await nav(true);
-  expect(host.querySelectorAll(".plugin-card-ui")).toHaveLength(4);
-  expect(await search("CASEY")).toStrictEqual(["Archive scanner"]);
-  expect(await search("离线")).toStrictEqual(["Archive scanner", "Clock helper"]);
-  expect(await search("时区")).toStrictEqual(["Clock helper"]);
-  expect(await search("压缩包")).toStrictEqual(["Archive scanner"]);
-  expect(await search("unmatched phrase")).toStrictEqual([]);
-  expect(host.textContent).toContain("无匹配插件");
-  expect(await search("")).toHaveLength(4);
-  expect(api.marketList).toHaveBeenCalledTimes(1);
-});
-
-test.each([
-  { kind: "new", label: "安装", configured: undefined },
-  { kind: "market", label: "更新", configured: true },
-  { kind: "local", label: "替换安装", configured: false },
-])("requires explicit $label with exact version, state, declarations and execution warning", async ({ kind, label, configured }) => {
-  const api = service(kind === "new" ? [] : [installed({ id: "catalog-toolkit",
-    origin: kind === "market" ? "market" : "local", configuredEnabled: configured!, enabled: configured!,
-    status: configured ? "running" : "disabled" })]);
-  vi.mocked(api.marketList).mockResolvedValue({ ok: true, plugins: [catalog({ compatible: true, capabilities: ["filesystem", "network"] })] });
-  vi.mocked(api.marketInstall).mockResolvedValue({ ok: true, plugin: { id: "catalog-toolkit", name: "Catalog toolkit", version: "4.6.0" } });
-  await mount(api); await nav(true); await click(actionButtons()[0]);
-  const state = kind === "new" ? "首次安装后默认停用，请确认来源可信后再启用。"
-    : configured ? "当前插件正在启用。若包内容、等级或权限发生变化，更新后将停用并需重新确认启用；仅完全同内容覆盖时保留启用。"
-      : "当前插件配置为停用。将保留停用设置，需从已安装列表手动启用。";
-  const transition = kind === "market" ? "将安装新版本包；若包内容或权限发生变化，插件会先停用并需要重新确认后才能启用。"
-    : kind === "local" ? "将安装替换包；若包内容或权限发生变化，插件会先停用并需要重新确认后才能启用。" : "";
-  expect(feedback.confirm).toHaveBeenCalledExactlyOnceWith({
-    title: label, confirmText: label, cancelText: "取消", dangerous: true,
-    message: [`确定${label} Catalog toolkit v4.6.0 吗？`, state, transition, "声明的能力：filesystem, network", warning].filter(Boolean).join("\n\n"),
-  });
-  expect(api.marketInstall).toHaveBeenCalledExactlyOnceWith("catalog-toolkit");
-  const message = feedback.confirm.mock.calls[0][0].message;
-  if (kind === "local") expect(message).not.toContain("当前版本会停止运行");
-  if (kind !== "new") {
-    expect(message).not.toContain("安装完成后插件处于停用状态");
-    expect(host.querySelector(".plugin-panel__notices")?.textContent).toContain(configured ? "已尝试启用新版本" : "保留停用设置");
-    expect(host.querySelector(".plugin-panel__notices")?.textContent).toContain("Catalog toolkit");
-    expect(host.querySelector(".plugin-panel__notices")?.textContent).not.toContain("默认停用");
-  } else {
-    expect(message).toContain("首次安装后默认停用");
-    const subtitle = host.querySelector(".plugin-panel__subtitle")?.textContent ?? "";
-    expect(subtitle).toContain("首次安装后默认停用");
-    expect(subtitle).toContain("重新确认启用");
-    expect(subtitle).not.toContain("保留启停设置");
-    expect(host.textContent).toContain("“Catalog toolkit”安装成功，默认停用中，可返回插件列表启用。");
-  }
-  expect(api.list).toHaveBeenCalledTimes(2);
-});
-
-test("cancelled install confirmation restores controls without installing", async () => {
-  feedback.confirm.mockResolvedValue(false);
-  const api = service(); await mount(api); await nav(true); await click(actionButtons()[0]);
-  expect(feedback.confirm).toHaveBeenCalledTimes(1);
-  expect(api.marketInstall).not.toHaveBeenCalled();
-  expect(actionButtons()[0].disabled).toBe(false);
-});
-
-test("locks same-tick installs, ZIP imports and refresh during confirmation", async () => {
-  const decision = latch<boolean>(); feedback.confirm.mockReturnValue(decision.promise);
-  const api = service(); await mount(api); await nav(true);
-  const install = actionButtons()[0];
-  await React.act(async () => { install.click(); install.click(); });
-  expect(feedback.confirm).toHaveBeenCalledTimes(1);
-  expect(api.marketInstall).not.toHaveBeenCalled();
-  const importZip = host.querySelector<HTMLButtonElement>(".ff-panel-sidebar__new")!;
-  expect(importZip.disabled).toBe(true);
-  expect(refresh().disabled).toBe(true);
-  await React.act(async () => { importZip.click(); refresh().click(); });
-  expect(api.importZip).not.toHaveBeenCalled();
-  expect(api.marketList).toHaveBeenCalledTimes(1);
-  await React.act(async () => decision.resolve(true));
-  expect(api.marketInstall).toHaveBeenCalledTimes(1);
-});
-
-test.each(["revisit", "unmount"] as const)("invalidates confirmation on %s", async (leave) => {
-  const decision = latch<boolean>(); feedback.confirm.mockReturnValue(decision.promise);
-  const api = service(); await mount(api); await nav(true); await click(actionButtons()[0]);
-  if (leave === "revisit") { await nav(false); await nav(true); }
-  else await React.act(async () => root.render(null));
-  await React.act(async () => decision.resolve(true));
-  expect(api.marketInstall).not.toHaveBeenCalled();
-  if (leave === "revisit") expect(actionButtons()[0].disabled).toBe(false);
-});
-
-test("disables incompatible packages and shows inspectable v2 details", async () => {
-  const api = service();
-  vi.mocked(api.marketList).mockResolvedValue({ ok: true, plugins: [catalog({ compatible: false, sdk: "^99.0.0", pluginApiVersion: 2 })] });
-  await mount(api); await nav(true);
-  expect(host.textContent).toContain("不兼容");
-  expect(host.textContent).toContain("目标 SDK：^99.0.0");
-  expect(actionButtons()[0].disabled).toBe(true);
-  await click(actionButtons()[0]);
-  expect(feedback.confirm).not.toHaveBeenCalled();
-  expect(api.marketInstall).not.toHaveBeenCalled();
-  vi.mocked(api.marketList).mockResolvedValue({ ok: true, plugins: [catalog({ compatible: true, sdk: ">=1.2.0 <2.0.0", permissions: ["workspace.read"], license: "MIT", capabilities: ["network"], source: "remote" })] });
-  await click(refresh());
-  const details = host.querySelector("details")!;
-  expect(details).not.toBeNull();
-  expect(details.querySelector("summary")?.textContent).toBe("插件详情");
-  for (const text of ["catalog-toolkit", "目标 SDK：>=1.2.0 <2.0.0", "声明的权限：读取工作区文件", "许可证：MIT", "声明的能力：network", "不代表沙箱隔离"]) expect(details.textContent).toContain(text);
-  expect(host.textContent).toContain("兼容当前应用");
-});
-
-test.each(["bundled", "offline-fallback"] as const)("presents an honest %s catalog without fictitious downloads", async (mode) => {
-  const api = service();
-  vi.mocked(api.marketList).mockResolvedValue({ ok: true, mode, plugins: [catalog({ source: "bundled", downloads: 0 })],
-    sources: [...(mode === "offline-fallback" ? [{ url: "https://unavailable.invalid/index.json", ok: false, used: false }] : []),
-      { url: "bundled:registry", ok: true, used: true }] });
-  await mount(api); await nav(true);
-  expect(host.textContent).not.toContain("0 次下载");
-  if (mode === "bundled") {
-    expect(host.textContent).toContain("随应用提供的离线目录");
-    expect(host.textContent).toContain("尚未发布在线市场");
-  } else {
-    expect(host.textContent).toContain("在线目录不可用，正在显示随附离线目录");
-    expect(host.querySelector<HTMLButtonElement>(".plugin-panel__source-chip.is-dead")?.title).toContain("不可用");
-  }
-  const offline = buttons(".plugin-panel__source-chip").find(node => node.textContent === "随附离线目录");
-  expect(offline).toBeDefined(); expect(offline!.disabled).toBe(true);
-});
-
-test("uses actual hostnames for sources and passes the selected URL to the catalog service", async () => {
-  const api = service();
-  const urls = ["https://catalog.invalid/github/registry.json", "https://gitee.com.catalog.invalid/registry.json"];
-  vi.mocked(api.marketList).mockResolvedValue({ ok: true, plugins: [], sources: urls.map((url, index) => ({ url, ok: true, used: index === 0 })) });
-  await mount(api); await nav(true);
-  expect(api.marketList).toHaveBeenCalledWith(undefined);
-  const sources = buttons(".plugin-panel__source-chip");
-  expect(sources).toHaveLength(2);
-  expect(sources.map(node => node.textContent)).toStrictEqual(["catalog.invalid", "gitee.com.catalog.invalid"]);
-  await click(sources[1]);
-  expect(api.marketList).toHaveBeenLastCalledWith(urls[1]);
-  expect(api.marketList).toHaveBeenCalledTimes(2);
-});
-
-test("refreshes market content without rescanning installed packages", async () => {
-  const api = service();
-  vi.mocked(api.marketList).mockResolvedValueOnce({ ok: true, plugins: [catalog({ name: "Initial catalog" })] })
-    .mockResolvedValueOnce({ ok: true, plugins: [catalog({ name: "Refreshed catalog" })] });
-  await mount(api); await nav(true); await click(refresh());
-  expect(host.textContent).toContain("Refreshed catalog");
-  expect(host.textContent).not.toContain("Initial catalog");
-  expect(api.rescan).not.toHaveBeenCalled();
-});
-
-test.each([false, true])("shows catalog failure and permits retry; rejected=%s", async (rejected) => {
-  const api = service();
-  if (rejected) vi.mocked(api.marketList).mockRejectedValueOnce(new Error("Catalog offline"));
-  else vi.mocked(api.marketList).mockResolvedValueOnce({ ok: false, error: "Catalog offline", plugins: [] });
-  vi.mocked(api.marketList).mockResolvedValueOnce({ ok: true, plugins: [catalog()] });
-  await mount(api); await nav(true);
-  expect(host.textContent).toContain("获取插件列表失败：Catalog offline");
-  const retry = buttons().find(node => node.textContent === "重试");
-  expect(retry).toBeDefined(); await click(retry!);
-  expect(host.textContent).toContain("Catalog toolkit");
-  expect(host.textContent).not.toContain("获取插件列表失败");
-});
-
-test.each(["success", "error", "revisit"] as const)("ignores obsolete catalog completion after %s", async (outcome) => {
-  const earlier = latch<MarketListResult>(), api = service();
-  vi.mocked(api.marketList).mockReturnValueOnce(earlier.promise).mockResolvedValueOnce({ ok: true, plugins: [catalog({ name: "Current catalog" })] });
-  await mount(api); await nav(true);
-  if (outcome === "revisit") { await nav(false); await nav(true); } else await click(refresh());
-  expect(host.textContent).toContain("Current catalog");
-  await React.act(async () => {
-    if (outcome === "error") earlier.reject(new Error("Obsolete failure"));
-    else earlier.resolve({ ok: true, plugins: [catalog({ name: "Obsolete catalog" })] });
-  });
-  expect(host.textContent).toContain("Current catalog");
-  expect(host.textContent).not.toContain("Obsolete catalog");
-  expect(host.textContent).not.toContain("Obsolete failure");
-});
-
-test.each([false, true])("suppresses feedback from an install completed on a previous market visit; success=%s", async (success) => {
-  const completion = latch<MarketInstallResult>(), api = service();
-  vi.mocked(api.marketInstall).mockReturnValue(completion.promise);
-  await mount(api); await nav(true); await click(actionButtons()[0]);
-  expect(api.marketInstall).toHaveBeenCalledTimes(1);
-  await nav(false); await nav(true);
-  await React.act(async () => completion.resolve(success
-    ? { ok: true, plugin: { id: "catalog-toolkit", name: "Previous installation", version: "4.6.0" } }
-    : { ok: false, error: "Previous installation failed" }));
-  expect(host.textContent).not.toContain("Previous installation");
-  expect(actionButtons()[0].disabled).toBe(false);
-  if (success) expect(api.list).toHaveBeenCalledTimes(2);
-});
-
-test("reports an installation rejection with the service error intact", async () => {
-  const api = service();
-  await mount(api); await nav(true); await click(actionButtons()[0]);
-  expect(host.textContent).toContain("安装失败：Package rejected");
-});
-
 test("displays partial uninstall cleanup failures truthfully and supports retrying failed cleanup (D4)", async () => {
   const pending = {
     id: "archive-toolkit",
@@ -680,28 +424,6 @@ test("settings modal lists a checkbox for every declared tool, checked only when
   expect(api.setPermission).toHaveBeenCalledExactlyOnceWith("archive-toolkit", "tool:fetch", true);
 });
 
-test("displays localized permission labels in marketplace details and install confirmation", async () => {
-  const api = service();
-  vi.mocked(api.marketList).mockResolvedValue({
-    ok: true,
-    plugins: [catalog({ compatible: true, permissions: ["notifications", "schedules"] })],
-  });
-  vi.mocked(api.marketInstall).mockResolvedValue({
-    ok: true,
-    plugin: { id: "catalog-toolkit", name: "Catalog toolkit", version: "4.6.0" },
-  });
-
-  await mount(api);
-  await nav(true);
-  const details = host.querySelector("details")!;
-  expect(details.textContent).toContain("声明的权限：桌面通知, 定时任务");
-  expect(details.textContent).toContain("声明的能力：桌面通知, 定时任务");
-
-  await click(actionButtons()[0]);
-  expect(feedback.confirm).toHaveBeenCalledTimes(1);
-  expect(feedback.confirm.mock.calls[0][0].message).toContain("声明的能力：桌面通知, 定时任务");
-});
-
 test("enable confirmation dialog shows digest prefix, native warning, permissions, re-approval notice, and passes expectedSha256", async () => {
   const sha = "abcdef1234567890".repeat(4);
   const entry = installed({
@@ -747,26 +469,6 @@ test("blocks enabling when contentSha256 is missing and prompts refresh", async 
   expect(host.textContent).toContain("插件内容摘要缺失，请刷新插件列表后重试");
 });
 
-test("market update requiring re-approval informs the user clearly", async () => {
-  const current = installed({ id: "catalog-toolkit", name: "Catalog toolkit", version: "1.0.0", origin: "market", configuredEnabled: true, enabled: true, status: "running" });
-  const api = service([current]);
-  vi.mocked(api.marketList).mockResolvedValue({
-    ok: true,
-    plugins: [catalog({ compatible: true, version: "2.0.0" })],
-  });
-  vi.mocked(api.marketInstall).mockResolvedValue({
-    ok: true,
-    installation: "committed",
-    activation: "reapproval-required",
-    plugin: { id: "catalog-toolkit", name: "Catalog toolkit", version: "2.0.0" },
-  });
-
-  await mount(api);
-  await nav(true);
-  await click(actionButtons()[0]);
-  expect(host.textContent).toContain("需要重新确认启用");
-});
-
 test("local import requiring re-approval surfaces notice", async () => {
   const api = service([]);
   vi.mocked(api.importZip).mockResolvedValue({
@@ -784,4 +486,29 @@ test("local import requiring re-approval surfaces notice", async () => {
     tone: "info",
     message: expect.stringContaining("重新确认启用"),
   }));
+});
+
+test("the plugin page keeps local import and previously installed plugins but no executable marketplace", async () => {
+  const api = service([installed({ sourceKind: "curated-market", origin: "market" })]);
+  await mount(api);
+  expect(names()).toEqual(["Archive toolkit"]);
+  expect(buttons().some(button => button.textContent?.trim() === "插件市场")).toBe(false);
+  const importZip = host.querySelector<HTMLButtonElement>('[aria-label="导入插件包"]') ??
+    buttons().find(item => item.textContent?.trim() === "导入插件包");
+  const importFolder = buttons().find(item => item.textContent?.trim() === "导入文件夹");
+  expect(importZip).toBeDefined();
+  expect(importFolder).toBeDefined();
+  await click(importZip!);
+  await click(importFolder!);
+  expect(api.importZip).toHaveBeenCalledOnce();
+  expect(api.importFolder).toHaveBeenCalledOnce();
+});
+
+test("searches installed local or legacy-market plugins without changing their source", async () => {
+  const api = service([installed({ author: "Casey", sourceKind: "curated-market" }),
+    installed({ id: "local-clock", name: "Local clock", author: "Pat", sourceKind: "local-folder" })]);
+  await mount(api);
+  expect(await search("CASEY")).toEqual(["Archive toolkit"]);
+  expect(await search("local-clock")).toEqual(["Local clock"]);
+  expect(api.list).toHaveBeenCalledOnce();
 });

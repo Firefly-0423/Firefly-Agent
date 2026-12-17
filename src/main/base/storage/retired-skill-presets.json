@@ -1,0 +1,185 @@
+{
+  "source": "Firefly-Agent stable releases v1.1.0–v1.2.2. Vendor inventories: bundled manifest. Project: released trees in both Git checkout line-ending formats. No skill content.",
+  "vendor": {
+    "ac-documentation-writer": [
+      "7bad847599fab3e6b6e4c298c9c0c3a13c603ebbb3c9563f9a2026d30cee679b"
+    ],
+    "ac-prd": [
+      "bfbdb4c602210de4a6347f1d81ec49af91924a28e1be1db3ee49edd3eceeb6ab"
+    ],
+    "as-api-and-interface-design": [
+      "4a79b5cd9a2e16123f3b5b701a226c92c55ff4eae3bfa1f3e4013a79f877d569"
+    ],
+    "as-code-review-and-quality": [
+      "d96e4afaa2f0904a9f148a319631aa29950ae306a413930910cc7178aa50f9b1"
+    ],
+    "as-code-simplification": [
+      "2951bdc52b1196097c25614d877d42c6389e04827a896ba746c25ae29f545bbf"
+    ],
+    "as-context-engineering": [
+      "c1436fd13070b571eceb629c1ab0e1ce38031d5a72581c65ad6a6afffe363cc8"
+    ],
+    "as-debugging-and-error-recovery": [
+      "5acd016cf4b49df10a1d97c13c04e3336504a962602b84b9f63528ec3fe71f46"
+    ],
+    "as-deprecation-and-migration": [
+      "6d77c360826f1444b4a757442ca733798f82130f58643ca42a9382a0d934e406"
+    ],
+    "as-doubt-driven-development": [
+      "4698ea977cf7fe1b6350f26e576922e05f1c542c27aa50ebf0a61e2474867559"
+    ],
+    "as-frontend-ui-engineering": [
+      "c3a50132f6d76a67aebcde84f23b36adf5ba193868863769b11d13c7f332f70d"
+    ],
+    "as-git-workflow-and-versioning": [
+      "33af1a0bd23ab359037aa91e79406d062f9e9dd32193838b3eb7a36f0a532813"
+    ],
+    "as-incremental-implementation": [
+      "59be61f53ec751ce34ead6d6edc9c6b69bdde069b67974fa0d6836be4ae628a2"
+    ],
+    "as-planning-and-task-breakdown": [
+      "972c216609bec8b2e72f48f5be3d0cb751cd7c37e819676c29c3568a88716e69"
+    ],
+    "as-security-and-hardening": [
+      "a895269f46572549ba8b723985a60b5a1646344baf786292ed9a7aa0e2fc719d"
+    ],
+    "as-source-driven-development": [
+      "95ada406c8def9dfe3688f14cecf5cd6f644959a141c5d2317a75960b51a8cce"
+    ],
+    "as-spec-driven-development": [
+      "6b9149afebbda431321e9f97dd2b725b85897840a1ec56ef5cd7f1d37e7f11d5"
+    ],
+    "as-using-agent-skills": [
+      "0d4671b843825b60a060def7a3b965e4820d547a29c8f96c9ae135e966ac6f1a"
+    ],
+    "docx": [
+      "05d8ccb733bed4cca514dca9c17ef3aec5be8fad73ee283828dc8d968ef7b902"
+    ],
+    "ecc-agent-introspection-debugging": [
+      "d70153c8ecae486516b1f67ba625ab5129d4c970701565362107688ef4e215b7"
+    ],
+    "ecc-agent-security-hardening": [
+      "a858d65606da61bd6646890fb760dd484dc7846fa0e1f20902f1f01c7d4bd705"
+    ],
+    "ecc-ai-regression-testing": [
+      "d151f690f8f6f93467dae6a68ab057c22038703bda559a35a3e71f3551c1fe43"
+    ],
+    "ecc-code-tour": [
+      "f594b552773c5e4892865162a6c33743f2cc28bd0f7b4572ddb48e8d6029383e"
+    ],
+    "ecc-codebase-onboarding": [
+      "f9663ced66e6e9c4151d3eb16bf981e0eef7dac4eb57e7ac68851f688eee3daf"
+    ],
+    "ecc-coding-standards": [
+      "f47b8eb167f0523aa3ef4302123fce90aacc682108ac46219e0df51b397c1695"
+    ],
+    "ecc-plan-canvas": [
+      "4de56a40dd8ddd0def177c112abf7414f847ad776a3a310e3fbd6963b203ba78"
+    ],
+    "ecc-production-audit": [
+      "b5c627e701e7b359a378917fdb40837aff15ddaf3c069be4190bbaa21ff2a069"
+    ],
+    "ecc-security-review": [
+      "455d7edd1978dda1d027c5de786e3017dd2f772d1ebf040a8d0f5ccf703bd0cc"
+    ],
+    "ecc-tdd-workflow": [
+      "1471e1bc5aa6638b2d699f49c42d962fc28c52a7c13e6d3c7b407ec028fcf4d7"
+    ],
+    "frontend-design": [
+      "163bcc17fa86025ff487e4a1090f182f87967e906892d7aea5b976794948136c"
+    ],
+    "pdf": [
+      "1bc3b8fdb194f475c7c53a17a5dc38db8d23aa87a7954a7039a10cbf79a98080"
+    ],
+    "pptx-generator": [
+      "868ac3efadfb9f34ce3223cec021e848a39d3e1e03645977f971149c76efedd5"
+    ],
+    "self-improving-agent": [
+      "a851d4f673a25e9654c365ec9fa6f5d5d52e717fd48a84f1ed4b5b5baae92d4a"
+    ],
+    "skill-creator": [
+      "f8902f410947fe117f44d55e88e9d70647991e7dd295b04665c8f4e3b979a096"
+    ],
+    "sp-brainstorming": [
+      "d6ac8d8d25fc444db495a24aa1c8b9a67b1e76da8db07f944955688e5e59a8bc"
+    ],
+    "sp-dispatching-parallel-agents": [
+      "751cc4c1f461258a89aacd7bf0650b4c61edda9cc91df910114c1dc7f86df606"
+    ],
+    "sp-receiving-code-review": [
+      "719f7f947055b89e8d5ff80d3203d0b7f32d0f7a1b57699aeabca07c083dcb6a"
+    ],
+    "sp-requesting-code-review": [
+      "b778d156c79b35219b0309efdca24dfa85df9c4010ea655fac2845c395d525ad"
+    ],
+    "sp-subagent-driven-development": [
+      "8ef4e09b82ad764439921118e3cd599ae1a1d74f4e25d7486813b9510c4d5a42"
+    ],
+    "sp-systematic-debugging": [
+      "b472611ff5d76a3dd3f3ffdf09895e61bd46bb55c35bc80042367aa3886afcd8"
+    ],
+    "sp-using-git-worktrees": [
+      "6c3b150b783aa0ecc6375fe2fb78c75d6329b254f3fc07bc85551e4f17e52001"
+    ],
+    "sp-using-superpowers": [
+      "d3f4cbab511498340186d4e456e6d256d907e351cea136d905cbb3f15d580ff5"
+    ],
+    "sp-verification-before-completion": [
+      "7abc6ccb5e759d56864faa3dc95be7e186864f6532d842116a1afe86c09a8c71"
+    ],
+    "sp-writing-plans": [
+      "4384acfbec5fb2a6fab4a178a9c1e98f24b6058e5ae2ddfd528d159e896fbb11"
+    ],
+    "tob-property-based-testing": [
+      "d11dc352fe2f8440862c6b314ca2b62c86df6f0ad622f3981a78c4ba7e01a940"
+    ],
+    "ws-accessibility-compliance": [
+      "786d70cecc2c6185ca8b6a289715e5394523558fe8d98c23608f17121d7e742e"
+    ],
+    "ws-architecture-decision-records": [
+      "8f4afb763f656927f9808142f66c107a787b0154dd8237234f77c4dbe0f64eca"
+    ],
+    "ws-data-storytelling": [
+      "4bd786becf3f3167ea7c1c9cfca22b45fdeae8e9b059938a41e91e8c32ec07cd"
+    ],
+    "ws-error-handling-patterns": [
+      "92ef464aa5011fcb1c14e6d1418f429038cdbe8d1c9d537c62ee6858e625f54f"
+    ],
+    "ws-stride-analysis-patterns": [
+      "916f3ce6297619c2b0ff299a93d809dd2efa17e8549af83d4d5d5bc6cc436981"
+    ],
+    "xlsx": [
+      "59647812b35f9dcf8daf793f897bb04b850c550a6b2c1d58a5cdcce2a5473ee3"
+    ]
+  },
+  "project": {
+    "diagram": [
+      "b8fc83a679f8b917b78d4ff9a5fab5f86feeac6ab30a82d88c79d45ef41cd10d",
+      "eec15cb9caf02ae7b429a0a1b30f4389d424a234d8aca91be64f931600e4d3de",
+      "3a2747e1c24fc2a9a0eee09adfe4e7bbef08c3e06cb2f44d010423c22923a306",
+      "99a16db3ed9bf2ebfb09f94a22b8683c31efffacaa4685f7359f31176ea57686"
+    ],
+    "document-reader-validation": [
+      "42c8eab575cc42b98a237a377cadfba33e3b5bad0061b0ee7bbca444f7285fb4",
+      "fa6386ad97161e56834ebdf4ee3fcf88158ef0b5e391ed763a60d9f096b1a040",
+      "a461a1686771038ba0f14b271f148107ea114035d158f9aef668e99357d555c7",
+      "f018cb8baffc8000dc25499fc8f68c88eb5b3b4523d04578a06c0f72275d3df2"
+    ],
+    "knowledge-workspace": [
+      "8ca852b357f3461a4192c6d87b2fa697e7cf1bb7269fa5b994e6ce1c5539f04b",
+      "be03580b0c55dc5fabb7fe649bd03fe290d3a3389484f5da10f145fa9d1b1b25",
+      "3161e1588ab325a38650a02eb9682b6cde315b412909e856ee992321a58738a9",
+      "53b435a5306b3a43121551e69e311a657f572629125fa26f6914e35d89f8f902"
+    ],
+    "plugin-development": [
+      "6867bf45e65f27e7e7c1c16d2c2208d1a4fc73838a3f05318ced87268c32b1e5",
+      "d1451bc565641d84ea21af43ba1976cbbad68f25c952cabdd81f6621be37a1d3",
+      "e6b3c9460051fee71f9d1a17bb4c7c8690e4e3d7e1315e8aacbbd59c558af9fc",
+      "bb9bc71e58bc3055166b7219a7c1d0a28befff5e03c4391f9e61c4676d65c4a2",
+      "d7845206a42015bc02bc86737b28133a090a546615cc4cc7cf03cff9ff0ae51d",
+      "357575556a64f0618864786506f73adbbe923db80a566d9deea99789decd2538",
+      "c0867793cbc68d559a4a19b45e2aafdb65d220feb4e1a261e8af31c0ae015f2e",
+      "485fd461fccf6b2e9c51533724d6cade73009c2df2749d388333ce687c311812"
+    ]
+  }
+}

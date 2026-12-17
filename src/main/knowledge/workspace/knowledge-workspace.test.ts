@@ -30,9 +30,11 @@ it("reads user-provided templates through the real bound Obsidian tool", async (
   }
 });
 
-it("references the current diagram capability in the teaching workflow", () => {
+it("can describe the diagram in the teaching workflow without a preinstalled skill", () => {
   const prompt = fs.readFileSync(path.resolve(__dirname, "../../../../prompts/knowledge_workflow.md"), "utf8");
-  expect(prompt).toContain("按 diagram 技能的契约");
+  expect(prompt).toContain("SVG 学习卡片");
+  expect(prompt).toContain("720");
+  expect(prompt).not.toContain("diagram 技能");
   expect(prompt).not.toContain("firefly-diagram");
   expect(prompt).toContain("仅有 `.obsidian` 不代表用户启用了学习进度");
 });
