@@ -62,6 +62,8 @@ export const shellJobTool: ToolDefinition = {
     "code",
     "work"
   ],
+  // Keep the public mixed-effect contract; Main classifies each concrete action below.
+  "effectKind": "unknown",
   "effectResolver": input => input.action === "stop" ? "external_side_effect" : "read",
   "ledgerPolicy": "bypass",
   "needsContext": true,
