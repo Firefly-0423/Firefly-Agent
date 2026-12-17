@@ -48,7 +48,7 @@ describe("application composition", () => {
         expect(second.deps.startPersistence).not.toHaveBeenCalled();
         expect(second.deps.startShell).not.toHaveBeenCalled();
     });
-    it("starts the candidate on the shared Main store and closes it during real shutdown", async () => {
+    it("starts SQLite on the shared Main store and closes it during real shutdown", async () => {
         const dataRoot = mkdtempSync(join(tmpdir(), "ff-application-owner-"));
         const { app, deps } = setup();
         const store = getConversationTranscriptStore(dataRoot);
@@ -57,9 +57,8 @@ describe("application composition", () => {
             shutdown: deps.shutdown, onWillQuit: (callback: () => void) => { close = callback; } };
         try {
             app.prepareBeforeReady();
-            startTranscriptPersistence("legacy", options);
             expect(existsSync(join(dataRoot, "session-events"))).toBe(false);
-            deps.startPersistence = () => { startTranscriptPersistence("candidate", options); };
+            deps.startPersistence = () => { startTranscriptPersistence(options); };
             await app.start();
             await store.append("session", {kind:"user", id:"one", turnId:"t1", revision:1, payload:{text:"test"}});
             expect(existsSync(join(dataRoot, "session-events", "active", "events.sqlite"))).toBe(true);

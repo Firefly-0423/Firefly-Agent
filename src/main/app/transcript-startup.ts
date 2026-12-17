@@ -10,9 +10,7 @@ interface MainStartup {
 }
 
 /** Called before shell/IPC registration. No runtime flags, alternate paths or Renderer control. */
-export function startTranscriptPersistence(mode: "legacy" | "candidate", options: MainStartup): void {
-  if (mode === "legacy") return;
-  const { dataRoot, legacyDataRoot, assertPrimary, shutdown, onWillQuit } = options;
+export function startTranscriptPersistence({ dataRoot, legacyDataRoot, assertPrimary, shutdown, onWillQuit }: MainStartup): void {
   const owner = getConversationTranscriptStore(dataRoot).startSqliteOwner({ legacyDataRoot, assertPrimary });
   try {
     shutdown.register({ id: "transcript-owner", phase: "flushPersistence", dispose: owner.close });

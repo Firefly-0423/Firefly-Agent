@@ -2,11 +2,11 @@
 
 日期：2026-12-17
 
-状态：施工中（1B 候选待复审、正式安装版双开未验）。基线 `e2c0425d` (#240)，本地分支 `feat/p12-1b-cold-owner`，见[规格](../specs/p1-2-cold-owner.md)和[施工计划](p1-2-cold-owner.md)。
+状态：施工中（1.2.x 同根正式切换待独立审查与最终产物验证）。基线 `c9da1b61` (#241)；初始基线 `e2c0425d` (#240) 的已审 `d94edaf0` 补丁（复基后 `bc91552d`），切换分支 `feat/p12-1b-sqlite-cutover`，见[规格](../specs/p1-2-cold-owner.md)和[施工计划](p1-2-cold-owner.md)。
 
 ## 已接通与边界
 
-- 真实应用启动顺序是 `normal-main → prepareBeforeReady → requestSingleInstanceLock → whenReady → application.start → startPersistence → startShell`。后启动者不进持久化钩子。默认组合根传 `legacy`，候选只在受控测试中选择，不能由环境变量、命令行、Renderer 或插件切换。
+- 真实应用启动顺序是 `normal-main → prepareBeforeReady → requestSingleInstanceLock → whenReady → application.start → startPersistence → startShell`。后启动者不进持久化钩子。已审候选原本默认保留 JSONL；同根切换分支让正式组合根直接启用 SQLite，并移除存储后端选择器。不能由环境变量、命令行、Renderer 或插件选回旧轨；同一启动入口也用于原有隔离档位，隔离档位仍使用自己的测试数据根。
 - 首次迁移在私有暂存目录复用 1A 合并快照与增量、隔离残尾；导入失败不发布。重启对照旧源摘要，发现旧版后来新增或改写旧日志就停止，不合并岔路。UI 编辑/重新生成走原 `turn_rewind` 完整事件，物理审计序号连续，不执行旧工具。临时会话仍只在内存。
 - 活动库使用 `session-events/active/events.sqlite`。第二条连接在第一次业务写前即被拒，关库后可取得写锁。短事务只同步执行：同连接重新读取前序编号和记录 ID，复核主进程及授权，消费当前写入票据，同步提交事件和头指针；不等待审批或模型。业务历史检索按原预算在租约内读同一库，不能把旧文件身份当作本轮证据。
 - 现有正式产品无运行中恢复入口。Main 的 `stageSqliteRestore` 只接受同一谱系的离线会话库字节，校验并持久化意图后冻结新写入，不热替换。下次冷启动先校验，再把旧库连目录改名备份、发布副本、重开校验并取得写锁，最后删除意图。意图尚在时重启优先校验、恢复旧库，证据不足停止。保留旧代及异常候选以便排障。不是 P0-4 整个用户目录的恢复程序，不把合成备份工具接到用户数据。
@@ -15,7 +15,7 @@
 
 ## 默认插件 / 子进程只读核对
 
-- `scripts/plugin-marketplace/build.mjs` 声明五个当前打包目录，不是旧市场全量清单。插件宿主 `plugin-v2-services.ts` 将数据根加入保护范围，剥离 `openMemoryRun`、`controlledResponses`，给插件的是 `plugin-data/<id>`；`src/plugins/v2/host/index.ts` 以插件自己的工作目录和清理后的环境启动。没有把会话库连接或写票据交给插件。
+- 初审时 `scripts/plugin-marketplace/build.mjs` 声明五个打包目录。随后合入的 #241 移除正式构建中的离线目录，仅保留外部插件的本地导入；1B 没恢复这些打包入口。插件宿主 `plugin-v2-services.ts` 将数据根加入保护范围，剥离 `openMemoryRun`、`controlledResponses`，给插件的是 `plugin-data/<id>`；`src/plugins/v2/host/index.ts` 以插件自己的工作目录和清理后的环境启动。没有把会话库连接或写票据交给插件。
 - `memory/core/worker-client.ts` 给记忆 Worker 的是另一个 `memory/data/memory.sqlite`。旧轨的历史检索 helper（`desktop-memory-backend.ts`、`production-memory-backend.ts`）和可选历史存在性诊断（`native-history-presence-process.ts`）确实能收到旧历史根作为只读输入，不等于获得新库写权。SQLite 检索测试断言旧 helper 读取次数为零。旧插件全量盘点单独进行，不作为本包门槛。
 
 ## 验证（Windows，临时合成数据）
@@ -40,10 +40,17 @@ foreach ($pair in @(@('owner','conversation-transcript-store'),@('transcript','s
 }
 ```
 
+## 安装版同根双开与正式启动切换
+
+- 2026-12-17，隔离 Windows VM 标准账号，官方 1.2.2 与 `0e111763` 各自安装，运行原名 `Firefly_Agent.exe`；两套已安装 EXE 和 ASAR 的 SHA-256 与验收清单分别吻合。每组两个版本共享同一个有效的隔离测试 `userData`。
+- A（旧先新后）：候选唤回第一实例，旧版 PID 8108 不变，候选退出 0；未建 SQLite，旧版后续消息正常落盘。
+- B（新先旧后）：候选 PID 3644 不变，旧版退出 0；退出后查到 SQLite 共 5 条，其中 3 条导入，双开后新增标记 1 条。旧 JSONL 和快照文件集合及 SHA-256 不变，重开新版可读两轮会话。INFO 就绪行被安装版默认 WARN 阈值过滤；实际库与进程结果证明接管，不为这行补跑。
+- 异根 C 组未运行、对本包不适用。旧版与 1.2.x 新版有效正式 `userData` / `dataRoot` 仍是同一 `%APPDATA%\Firefly-1.2.0`；测试包改用独立槽，不能证明另根被占用时拒迁。1.3 真迁根保留其独立实装验收，不纳入本包。
+- 正式组合根回归使用真实临时数据库、真实旧源字节和可控的 Electron 锁替身。切换前两项按预期失败（未建库、不报告损坏），切换后与应用启动/退出套件一起 34/34。冷恢复、票据和锁竞争自动化与上面的 VM 证据分开，VM 未做恢复命令或断电测试。
+
+- 在 #241 基线重跑：Main / Preload / Renderer typecheck、构建、存储边界与差异检查通过；正式组合根、1B owner、外部扩展接线和分层等共 39 文件，713/713 通过（分层 10/10）。前序 e2c0425d 基线上的扩展定向回归为 93 文件，1,620 通过、1 条 Windows 文件符号链接权限跳过，不和复基后的结果相加。
+- 复基后用同一构建的 Electron 43.7.0 / Node 24.21.0 / SQLite 3.53.4 再验：4 个冷恢复终止点、3 个删除中断点、Windows 文件共享锁及 2 个导入/回退终止点均通过；冷备恢复脚本合成测试 9/9。两者都不是正式安装 UI 验收。
+
 ## 未验与放行条件
 
-没有在日用机安装、卸载或替换用户程序，也没有访问真实资料。编译的 Main + Electron Node 子进程并不是正式安装版。需在可回滚的独立 Windows 环境中验证：
-
-1. 使用两个原始安装 exe（相同文件名，单独保留两个版本；不能把两个快捷方式指向升级后同一 exe，也不能改名），共同使用同一个有效的隔离测试 `userData`。先开旧后开新，再先开新后开旧。记录两个 exe 路径/文件名、版本或哈希、实际 profile 根、第一实例可继续写、第二实例未触发会话或迁移写；分别检查现役库、旧日志、待恢复意图和第二进程退出结果。
-2. 如果数据目录不同，保持旧目录被占用，新版不得迁移；当前候选连旧版空闲时也不允许跨目录导入。
-3. 按产品入口确认冷恢复中断回退、旧票据不可重放、事件库与 JSONL 零双写，然后再决定是否放行默认切换。1B 未过这道门，不按正式切库验收完成计。
+没有在日用机安装、卸载或替换用户程序，也没有访问真实资料。尚需独立审查和 CI，并以含正式入口的最终候选包跑 Chat / Work / Code 新增、工具返回、回退、重启读回和零双写。上述 VM 证据针对已审的同根候选和原版互斥，编译的 Main 与 Electron Node 子进程也不是最终安装包。验收前不应发布，不应启动 1C。

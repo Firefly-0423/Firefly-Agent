@@ -1112,11 +1112,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         activation,
       }),
 
-    // Build-time hold: never activate by env, renderer flag or launch argument.
-    // Remove the hold only after both installed-version launch orders pass.
+    // SQLite is the only writer after the primary lock; do not fall back to the import source.
     startPersistence: () => {
       const { dataRoot, profile } = getStorageContext();
-      startTranscriptPersistence("legacy", {
+      startTranscriptPersistence({
         dataRoot, shutdown,
         assertPrimary: () => primaryProcess && app.hasSingleInstanceLock(),
         legacyDataRoot: profile.kind === "production" ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
