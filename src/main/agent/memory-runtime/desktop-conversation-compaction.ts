@@ -17,7 +17,7 @@ import { prepareModelCall } from "../../model/providers/prepared-model-call";
 import type { ChatMessage } from "../../model/providers/types";
 import { materializeTranscript, type TranscriptRunReader } from "../loop/conversation-transcript-context";
 import { estimateMessageTokens, estimateTokens } from "../loop/context-manager";
-import { emitPreCompact, emitPostCompact, type PreCompactHookEvent, type PostCompactHookEvent, type RunLifecycleHooks } from "../loop/lifecycle-hooks";
+import { emitPreCompact, emitPostCompact, type PreCompactEvent, type PostCompactEvent, type RunLifecycleHooks } from "../loop/lifecycle-hooks";
 import { canCompactIdle } from "./conversation-compaction";
 import { checkpointTurnProof, createConversationTranscriptAdapter } from "./conversation-transcript-adapter";
 import type { MainMemoryModelBinding } from "./main-memory-runtime";
@@ -150,7 +150,7 @@ export function createDesktopConversationCompaction(options: Options) {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, options.lifetime, page()]);
     const promise = track(Promise.resolve().then(async () => {
-      let event: PreCompactHookEvent | undefined, outcome: PostCompactHookEvent["outcome"] = "failed", afterTokens = 0;
+      let event: PreCompactEvent | undefined, outcome: PostCompactEvent["outcome"] = "failed", afterTokens = 0;
       let adapter: NonNullable<ReturnType<typeof createConversationTranscriptAdapter>> | undefined;
       try {
         const assertIdle = () => {

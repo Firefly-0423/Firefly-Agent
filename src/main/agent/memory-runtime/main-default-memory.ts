@@ -1067,7 +1067,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     modelFor: id => {
       const session = options.getSession(id);
       return models.bind(selectedProfile(id), undefined, undefined,
-        { mode: session?.mode, targetCompactWindowTokens: session?.targetCompactWindowTokens });
+        { mode: session?.mode, sessionTargetCompactTokens: session?.targetCompactWindowTokens });
     },
     async open(id) {
       const core = await resources(false), state = recordOwned(core, id);
