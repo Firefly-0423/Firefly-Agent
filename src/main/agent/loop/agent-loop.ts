@@ -172,7 +172,7 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       return failedStage(run, cause, "context");
     }
     if (run.checkpointFailure) return checkpointFailed(run);
-    emitContextUsage(run, "preRequest", view);
+    emitContextUsage(run, "preRequest", view, layers.runtimeContext);
     emitCacheDiagnostic(run, layers, view);
     let generated: ChatResponse;
     const requested = run.messages.length;
@@ -265,7 +265,7 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
 }
 function materializeInitialContext(run: AgentLoopRun): void {
   const host = run.input;
-  const facts = [host.initialInternalContext?.content, host.promptLayers?.runtimeContext,
+  const facts = [host.initialInternalContext?.content,
     run.state.todoItems.length > 0 ? buildCurrentTodoNotebookContext(run.state.todoItems) : undefined]
     .filter((text): text is string => Boolean(text?.trim()));
   if (facts.length === 0) return;
@@ -275,11 +275,14 @@ function materializeInitialContext(run: AgentLoopRun): void {
   }));
 }
 function buildRoundPromptLayers(input: AgentLoopInput, turnPluginContext?: string): PromptLayers {
+  // Child workspace/mode and plugin context are current observations, not durable user messages.
+  const runtimeContext = [input.promptLayers?.runtimeContext?.trim(), turnPluginContext?.trim()]
+    .filter(Boolean).join("\n\n---\n\n");
   return {
     stablePrefix: input.promptLayers?.stablePrefix ?? input.systemPrompt,
     ...(input.promptLayers?.sessionPrefix ? { sessionPrefix: input.promptLayers.sessionPrefix } : {}),
     ...(input.promptLayers?.mode ? { mode: input.promptLayers.mode } : {}),
-    ...(turnPluginContext?.trim() ? { runtimeContext: turnPluginContext.trim() } : {}),
+    ...(runtimeContext ? { runtimeContext } : {}),
   };
 }
 const PLUGIN_CONTEXT_WINDOW_SHARE = 0.25;
@@ -417,7 +420,7 @@ function drainRunExecution(run: AgentLoopRun): Promise<void> {
 async function settleRun(run: AgentLoopRun): Promise<void> {
   await drainRunExecution(run);
   run.clock.stopActive();
-  emitContextUsage(run, "terminal");
+  emitContextUsage(run, "terminal", run.messages, buildRoundPromptLayers(run.input, run.pluginContext?.value).runtimeContext);
   checkpoint(run);
 }
 function abortedResult(run: AgentLoopRun): Promise<AgentLoopResult> {

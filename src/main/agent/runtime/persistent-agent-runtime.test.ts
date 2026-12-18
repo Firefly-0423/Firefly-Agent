@@ -74,6 +74,8 @@ describe("persistent specialist runtime", () => {
     expect(contexts[1].ownerSessionId).toBe(second.sessionId);
     expect(contexts[2].ownerSessionId).toBe(first.sessionId);
     expect(contexts[2].runId).not.toBe(contexts[0].runId);
+    expect(refs[0]).toMatch(/^tool-result:\/\/v1\//u);
+    expect(JSON.stringify(first)).not.toContain(refs[0]);
     const fetch = (context: NonNullable<AgentLoopInput["toolContext"]>, resultRef: string, query?: string) =>
       dispatchToolCall({ id: "fetch", name: "read_tool_result", arguments: JSON.stringify({
         result_ref: resultRef, query, ownerSessionId: first.sessionId,
@@ -82,8 +84,10 @@ describe("persistent specialist runtime", () => {
       expect(await fetch(contexts[2], refs[0], query)).toMatchObject({ outcome: "success" });
       expect(await fetch(contexts[1], refs[0], query)).toMatchObject({ outcome: "failure", category: "not_found" });
       expect(await fetch(contexts[0], refs[1], query)).toMatchObject({ outcome: "failure", category: "not_found" });
+      // The reference above was captured inside the child run; the parent-facing
+      // terminal result does not publish the child's private tool receipts.
       expect(await fetch({ userQuery: "", conversationId: parent.parentConversationId }, refs[0], query))
-        .toMatchObject({ outcome: "success" });
+        .toMatchObject({ outcome: "failure", category: "not_found" });
     }
     await outputs.deleteConversation(parent.parentConversationId);
     for (const ref of refs) expect(await fetch(contexts[2], ref)).toMatchObject({ outcome: "failure", category: "not_found" });

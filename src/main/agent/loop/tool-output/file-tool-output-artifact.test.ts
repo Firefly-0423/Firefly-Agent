@@ -45,6 +45,34 @@ it("rejects other sessions, parents or sibling owners and detects corruption in 
   await expect(store.readArtifact({ ...page, conversationId: "one", ownerSessionId: "child" })).rejects.toThrow("ARTIFACT_BLOCK_MISMATCH");
 });
 
+it("keeps legacy model reads owner-scoped, including strict and temporary routes", async () => {
+  const store = new FileToolOutputStore(root);
+  const temporary = "private-legacy-owner";
+  ephemeralConversations.mark(temporary);
+  try {
+    for (const conversationId of ["one", temporary]) {
+      const options = { ...input, conversationId, artifactPaging: false };
+      const child = await store.put({ ...options, ownerSessionId: "child" });
+      const parent = await store.put({ ...options, toolCallId: "parent" });
+      for (const own of [{ resultRef: child.resultRef, ownerSessionId: "child" }, { resultRef: parent.resultRef }]) {
+        expect(await store.read({ ...own, conversationId, offset: 4094, length: 2, forModel: true }))
+          .toMatchObject({ content: "你😀" });
+        expect((await store.find({ ...own, conversationId, query: "你", forModel: true }))?.matches)
+          .toMatchObject([{ offset: 4094 }]);
+      }
+      for (const scope of [{ conversationId }, { conversationId, ownerSessionId: "sibling" },
+        { conversationId: "another", ownerSessionId: "child" }]) {
+        const request = { ...scope, resultRef: child.resultRef, forModel: true };
+        expect(await store.read({ ...request, offset: 4094, length: 2 })).toBeNull();
+        expect(await store.find({ ...request, query: "你" })).toBeNull();
+      }
+    }
+  } finally {
+    await store.deleteConversation(temporary);
+    ephemeralConversations.release(temporary);
+  }
+});
+
 it("never writes transient conversations and releases their snapshots on delete", async () => {
   const store = new FileToolOutputStore(root);
   ephemeralConversations.mark("private");
