@@ -68,11 +68,12 @@ test("edits the original user content and hides stale or streaming edit controls
   expect(action("edit")).toBeNull();
 });
 
-test.each(["work", "code"] as const)("opens the real last-turn editor, and a rejected %s attempt retains the text", async (mode) => {
+test.each(["chat", "work", "code"] as const)("renders only editing controls in the real %s message editor and retains a rejected edit", async (mode) => {
   const onEdit = vi.fn(async () => false);
+  const regenerate = vi.fn(async () => true);
   const now = 111;
-  await act(async () => root.render(createElement(ChatMessageList, { mode, preferredAddress: "Tester",
-    onEditLastUserMessage: onEdit,
+  await act(async () => root.render(createElement(ChatMessageList, { mode, conversationId: "editor-contract", preferredAddress: "Tester",
+    onEditLastUserMessage: onEdit, onRegenerateLastResponse: mode === "chat" ? regenerate : undefined,
     messages: [
       { id: "earlier", role: "user", content: "Older request" },
       { id: "q", role: "user", content: "Read the fixture" },
@@ -81,7 +82,7 @@ test.each(["work", "code"] as const)("opens the real last-turn editor, and a rej
     ],
   })));
   expect(container.querySelectorAll(".ff-last-turn-action--edit")).toHaveLength(1);
-  expect(action("regenerate")).toBeNull();
+  expect(Boolean(action("regenerate"))).toBe(mode === "chat");
   await act(async () => action("edit")!.click());
   const editor = () => container.querySelector<HTMLElement>(".ff-last-message-editor")!;
   expect(Array.from(editor().children, child => child.tagName)).toEqual(["TEXTAREA", "DIV"]);
@@ -97,7 +98,8 @@ test.each(["work", "code"] as const)("opens the real last-turn editor, and a rej
   expect(onEdit).not.toHaveBeenCalled();
   await act(async () => action("edit")!.click());
   await act(async () => editor().querySelector<HTMLButtonElement>("button.is-primary")!.click());
-  expect(onEdit.mock.calls).toStrictEqual([["q", "Read the fixture", "a"]]);
+  expect(onEdit.mock.calls).toStrictEqual(mode === "chat" ? [["q", "Read the fixture"]] : [["q", "Read the fixture", "a"]]);
+  expect(regenerate).not.toHaveBeenCalled();
   expect(container.querySelector("textarea")?.value).toBe("Read the fixture");
 });
 
