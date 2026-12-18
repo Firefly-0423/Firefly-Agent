@@ -1,5 +1,6 @@
 import { estimateMessageTokens, estimateTokens } from "./context-manager";
 import { autoCompactTriggerTokens, AUTO_COMPACT_THRESHOLD } from "../../../shared/context-window";
+import { earliestProtectedToolIndex } from "../../model/context/working-context";
 import type { ChatMessage } from "../../model/providers/types";
 
 export interface TokenBudget {
@@ -95,12 +96,17 @@ export function buildCompactionCheckpoint(abstract: string): ChatMessage {
 export interface CompactionOptions {
   summarize: (history: ChatMessage[]) => Promise<string>;
   retainTokens: number;
+  protectToolHistory?: boolean;
   messages: ChatMessage[];
 }
 
 export async function compressForAgentLoop(request: CompactionOptions): Promise<ChatMessage[]> {
   const { messages: history, retainTokens: retainedBudget, summarize: makeSummary } = request;
-  const boundary = findSafeCutPointForRetainedTokens(history, retainedBudget);
+  let boundary = findSafeCutPointForRetainedTokens(history, retainedBudget);
+  if (request.protectToolHistory) {
+    boundary = Math.min(boundary,earliestProtectedToolIndex(history));
+    while (boundary > 0 && !isToolPairSafeBoundary(history,boundary)) boundary -= 1;
+  }
   if (boundary === 0) return history;
   const earlier = history.slice(0, boundary);
   const recent = history.slice(boundary);

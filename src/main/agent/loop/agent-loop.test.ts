@@ -485,6 +485,17 @@ describe("Compaction and request diagnostics", () => {
     expect(checkpoints.at(-1)!.cache).toEqual({ cacheEpoch: 1, epochReason: "run_start" });
   });
 
+  it("stops repeating an ineffective auto-compaction while ordinary tool rounds continue inside the window", async () => {
+    const fetch = vi.fn(async () => new Response("synthetic unavailable", {status:503}));
+    vi.stubGlobal("fetch",fetch);
+    const calls = Array.from({length:5},(_,i)=>response("",[{...toolCall(),id:`tool-fuse-${i}`}]));
+    sequence(...calls,response("continued without repeated compaction"));
+    const result = await run({ messages:history(),config:{...smallWindow,contextWindowTokens:32_000,compactionThreshold:0.15} }).result;
+    expect(result.finalAnswer).toBe("continued without repeated compaction");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(provider.stream).toHaveBeenCalledTimes(6);
+  });
+
   it("emits hash-only per-request diagnostics and increasing context snapshots through final settlement", async () => {
     sequence(response("", [toolCall()]), response("Final audit evidence ".repeat(12)));
     const diagnostics: AgentLoopCacheDiagnostic[] = [];

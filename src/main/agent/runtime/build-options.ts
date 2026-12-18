@@ -370,9 +370,9 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const skillLayer = [catalog, injectedSkills].filter((section): section is string => Boolean(section)).join("\n\n---\n\n");
   const toolSystem = toolBase
     + (timed.timeContext.includes("## Internal Context Policy") ? "\n\n" + timed.timeContext.split("\n\n[对话时间信息]")[0] : "")
-    + (catalog ? "\n\n---\n\n" + catalog : "") + (injectedSkills ? "\n\n---\n\n" + injectedSkills : "")
-    + (workspace ? `\n\n[当前项目工作区]\n可信根目录：${workspace}` + (metadata?.projectName ? `\n项目名称：${metadata.projectName}` : "")
-      + `\ngit 仓库：${metadata?.isGitRepo ? "是" : "否"}` + "\n所有本地文件的读取、创建与生成都必须以此目录为根；不得写入桌面、下载目录或其他目录。" : "");
+    + (catalog ? "\n\n---\n\n" + catalog : "") + (injectedSkills ? "\n\n---\n\n" + injectedSkills : "");
+  const workspaceContext = workspace ? `[当前项目工作区]\n可信根目录：${workspace}` + (metadata?.projectName ? `\n项目名称：${metadata.projectName}` : "")
+    + `\ngit 仓库：${metadata?.isGitRepo ? "是" : "否"}` + "\n所有本地文件的读取、创建与生成都必须以此目录为根；不得写入桌面、下载目录或其他目录。" : "";
   const soulSystem = (channel ? channel + "\n\n" : "") + soulBase;
   // One collection path per run: a Chat run without tools uses the plain chat loop, so plugin context is
   // folded into the runtime context here; any run that enters the agent loop collects it there instead,
@@ -384,7 +384,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       if (v2Context.trim()) pluginContext = [pluginContext, v2Context].filter(Boolean).join("\n\n");
     } catch (failure) { logger.warn(LogTag.Plugins, "per-turn plugin context collection failed, skipped:", failure); }
   }
-  const runtimeContext = [environment, timed.timeContext, social, injectedSoul, slash, tone, background, relationship, attachments, grant ? "" : workDocuments, pluginContext]
+  const runtimeContext = [workspaceContext, environment, timed.timeContext, social, injectedSoul, slash, tone, background, relationship, attachments, grant ? "" : workDocuments, pluginContext]
     .filter((section): section is string => Boolean(section?.trim())).join("\n\n---\n\n");
   const route = resolveImageRoute("attachment", model);
   const direct = route.mode === "direct";

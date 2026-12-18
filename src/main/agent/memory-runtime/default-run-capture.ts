@@ -1,3 +1,4 @@
+import { AutoCompactionFuse } from "../../model/context/working-context";
 import type { TranscriptRunReader } from "../loop/conversation-transcript-context";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import type { RunAdjustmentPermit } from "../runtime/pending-adjustment";
@@ -80,6 +81,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
   let captured = false, closed = false, interrupted = false, round: Round | undefined;
   let tail: Promise<void> = Promise.resolve();
   let runLifecycle: MainMemoryRunLifecycle | undefined;
+  const summaryFuse = new AutoCompactionFuse();
   let summaryIds: string[] = [], summaryTurn: string | undefined;
   let summaryProjection: { id: string; token: object; messages: ChatMessage[] } | undefined;
   const facades = new WeakMap<TranscriptSink, { lifecycle: MainMemoryRunLifecycle; sink: TranscriptSink }>();
@@ -223,8 +225,8 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         const turn = canonicalJson([current.userTurnId, current.userRevision]);
         if (summaryTurn !== turn) {
           summaryProjection = undefined;
-          const historical = current.transcriptTokens.slice(0, -summary.protectedRecentTurns);
-          if (historical.length) {
+          const historical = current.transcriptTokens.slice(0, current.summaryTurnCount(summary.protectedRecentTurns));
+          if (summaryFuse.shouldTry(historical.length > 0)) {
             try {
               const project = options.summary?.project;
               const receipt = await prepareRuntimeSummary(context, actorToken,
@@ -233,6 +235,10 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
                   check(signal); current.assertCurrent(); runLifecycle?.assertCurrent();
                 } });
               check(signal); current.assertCurrent();
+              const counting = "counting" in receipt ? receipt.counting : undefined;
+              const beforeTokens = !counting ? 1 : counting.mode === "exact" ? counting.beforeTokens : counting.estimatedBeforeTokens;
+              const afterTokens = !counting ? 1 : counting.mode === "exact" ? counting.afterTokens : counting.estimatedAfterTokens;
+              summaryFuse.record(beforeTokens,afterTokens,receipt.status === "no-benefit");
               if (project) {
                 summaryProjection = receipt.status === "projected" ? receipt.modelProjection : undefined;
                 summaryIds = [];
@@ -244,7 +250,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
               // assembly can still safely filter it. Only that stable availability code
               // makes this optional optimization skippable; all other failures propagate.
               if (!(error instanceof Error) || error.message !== "MEMORY_CONTEXT_SOURCE_UNAVAILABLE") throw error;
-              check(signal); current.assertCurrent(); summaryIds = []; summaryProjection = undefined;
+              check(signal); current.assertCurrent(); summaryFuse.record(1,1,true); summaryIds = []; summaryProjection = undefined;
             }
           }
           // No-benefit, unavailable, and empty historical sets count as an attempt for this user

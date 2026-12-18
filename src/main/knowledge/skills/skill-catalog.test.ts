@@ -41,9 +41,9 @@ describe("Model-facing skill selection text", () => {
       "如果一个或多个 Skill 适用，必须先调用 invoke_skill(skill_id) 加载对应完整规则，再继续任务。",
       "不要仅因为你自己已经知道如何完成任务，就跳过适用的 Skill。", "如果没有任何 Skill 适用，则正常使用基础工具或直接回复。",
     ].map((instruction, index) => `${index + 1}. ${instruction}`).join("\n");
-    const rows = ["- summarize-notes: Summarize a notebook [tools: notes_read, notes_outline]",
-      "- conversation-tone: 保持简洁 [tools: tone_lookup] [自动注入：无需再次调用 invoke_skill]",
-      "- plain-policy: Use clear language"].join("\n");
+    const rows = ["- conversation-tone: 保持简洁 [tools: tone_lookup] [自动注入：无需再次调用 invoke_skill]",
+      "- plain-policy: Use clear language",
+      "- summarize-notes: Summarize a notebook [tools: notes_outline, notes_read]"].join("\n");
     expect(catalog(entries)).toBe(`${introduction}\n\n${procedure}\n\nSkill 清单：\n${rows}`);
     expect(catalog(entries)).not.toContain("- archived:");
     expect(catalog([capability("one"), capability("two")])).toMatch(/- one:[\s\S]*- two:/);
@@ -66,13 +66,13 @@ describe("Automatic instruction assembly", () => {
       automatic("voice-policy"), capability("manual-workflow"),
       automatic("inactive-policy", { enabled: false }), automatic("privacy-policy"),
     ], read);
-    expect(read.mock.calls).toEqual([["voice-policy"], ["privacy-policy"]]);
+    expect(read.mock.calls).toEqual([["privacy-policy"], ["voice-policy"]]);
     expect(output).toBe([
       "## 自动激活 Skill 指令",
       "以下 Skill 已通过能力门控，当前对话必须直接遵循其完整规则，无需再次调用 invoke_skill。",
       "",
-      "### voice-policy\n# Voice\nRespect the user's language.",
       "### privacy-policy\nNever repeat a secret.",
+      "### voice-policy\n# Voice\nRespect the user's language.",
     ].join("\n"));
     expect(output).not.toContain("This entry must remain unrequested");
   });
@@ -83,7 +83,7 @@ describe("Automatic instruction assembly", () => {
       automatic("inactive", { enabled: false }), capability("manual"),
       automatic("missing-body"), automatic("blank-body"),
     ], read)).toBe("");
-    expect(read.mock.calls).toEqual([["missing-body"], ["blank-body"]]);
+    expect(read.mock.calls).toEqual([["blank-body"], ["missing-body"]]);
   });
 });
 
@@ -109,6 +109,6 @@ describe("Reply-only policy extraction", () => {
       capability("manual"), automatic("off", { enabled: false }),
       automatic("unreadable"), automatic("no-section"),
     ], read)).toBe("");
-    expect(read.mock.calls).toEqual([["unreadable"], ["no-section"]]);
+    expect(read.mock.calls).toEqual([["no-section"], ["unreadable"]]);
   });
 });

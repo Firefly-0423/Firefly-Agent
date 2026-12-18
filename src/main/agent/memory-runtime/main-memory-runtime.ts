@@ -1,3 +1,5 @@
+import { clearOldToolPayloads, STORED_FACT_POLICY } from "../../model/context/working-context";
+import { estimateTokens } from "../loop/context-manager";
 import { artifactObservationsForRun, replayArtifactPagesOnReceipts } from "../../model/prompt/artifact-observation";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
 import type { MainMemoryRun } from "../loop/run-ports";
@@ -188,18 +190,22 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       if (!active) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
       const contextWithProjection = units.flatMap(unit => frame.summaryProjection?.id === unit.id
         ? frame.summaryProjection.messages : contextMessages([unit]));
+      const compiled = clearOldToolPayloads(contextWithProjection, estimateTokens);
+      const systems = frame.request.messages.filter(message => message.role === "system");
+      const includesFactPolicy = systems.some(message => typeof message.content === "string" && message.content.includes(STORED_FACT_POLICY));
       // The local wire's num_predict must carry the actual budget, including S-only counting
       // and small allocations. The adapter's unbound fallback is not an admission limit.
       const maxTokens = supplied.adapter.transport==="ollama-native"
         ? Math.min(frame.request.maxTokens ?? budget.reservedOutputTokens,budget.reservedOutputTokens)
         : frame.request.maxTokens;
       const request: ChatRequest = sOnly
-        ? { model: config.model, stream: false, ...(maxTokens === undefined ? {} : { maxTokens }), messages: contextWithProjection }
+        ? { model: config.model, stream: false, ...(maxTokens === undefined ? {} : { maxTokens }), messages: compiled }
         : { ...frame.request,
           ...(maxTokens!==undefined ? { maxTokens } : supplied.adapter.transport === "google-genai"
             ? { maxTokens: budget.reservedOutputTokens } : {}),
-          messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts),
-          ...replayArtifactPagesOnReceipts(contextWithProjection, frame.artifacts ?? []),
+          messages: [...systems, ...memoryMessages(facts,!includesFactPolicy),
+          ...replayArtifactPagesOnReceipts(compiled, frame.artifacts ?? []),
+          ...(frame.contextNotice ? [{ role: "user" as const, content: `<runtime_context>\n${frame.contextNotice}\n</runtime_context>` }] : []),
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
       const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length,
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });

@@ -1,3 +1,4 @@
+import { STORED_FACT_POLICY } from "../../model/context/working-context";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
@@ -106,10 +107,10 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     return Math.max(1, Math.min(perRequest, left));
   };
   const makeRequest = (history: ChatMessage[], stream: boolean): ChatRequest => {
-    const hasExternalData = Boolean(options.runtimeContext?.includes("<external-data"));
-    const stablePrefix = hasExternalData && !options.soulSystemBaseContent.includes("<external-data")
-      ? [options.soulSystemBaseContent, `[EXTERNAL_CONTENT_POLICY]\n${EXTERNAL_DATA_UNTRUSTED_POLICY}`].filter(Boolean).join("\n\n---\n\n")
-      : options.soulSystemBaseContent;
+    const stablePrefix = [options.soulSystemBaseContent,
+      options.soulSystemBaseContent.includes("[EXTERNAL_CONTENT_POLICY]") ? "" : `[EXTERNAL_CONTENT_POLICY]\n${EXTERNAL_DATA_UNTRUSTED_POLICY}`,
+      options.soulSystemBaseContent.includes(STORED_FACT_POLICY) ? "" : STORED_FACT_POLICY,
+    ].filter(Boolean).join("\n\n---\n\n");
     return {
       model: options.settings.model,
       ...composePromptLayers({ stablePrefix, runtimeContext: options.runtimeContext, mode: options.mode }, history),

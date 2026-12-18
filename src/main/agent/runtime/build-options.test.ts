@@ -182,10 +182,10 @@ describe("Capabilities, planning and workspace boundaries", () => {
   it("uses only the Main-bound workspace and honors disabled inheritance", async () => {
     const deps = dependencies(); deps.getWorkspaceBinding = vi.fn(() => ({ workspaceRoot: "E:\\calendar-workspace", displayName: "Calendar", boundAt: 84 }));
     const bound = await build({ executionMode: "work" }, deps);
-    expect(bound.options.resolvedWorkspaceRoot).toEqual("E:\\calendar-workspace"); expect(bound.options.toolSystemContent).toContain("可信根目录：E:\\calendar-workspace"); expect(bound.options.toolSystemContent).toContain("不得写入桌面");
+    expect(bound.options.resolvedWorkspaceRoot).toEqual("E:\\calendar-workspace"); expect(bound.options.toolSystemContent).not.toContain("E:\\calendar-workspace"); expect(bound.options.soulRuntimeContext).toContain("可信根目录：E:\\calendar-workspace"); expect(bound.options.soulRuntimeContext).toContain("不得写入桌面");
     vi.mocked(deps.getWorkspaceBinding).mockClear();
     const isolated = await build({ executionMode: "work", workspaceBindingSessionId: null }, deps);
-    expect(deps.getWorkspaceBinding).not.toHaveBeenCalled(); expect(isolated.options.resolvedWorkspaceRoot).toBeUndefined(); expect(isolated.options.toolSystemContent).not.toContain("可信根目录");
+    expect(deps.getWorkspaceBinding).not.toHaveBeenCalled(); expect(isolated.options.resolvedWorkspaceRoot).toBeUndefined(); expect(isolated.options.soulRuntimeContext).not.toContain("[当前项目工作区]");
   });
   it.each([false, true])("injects teaching only when a Vault has opted in with progress=%s", async (enabled) => {
     const root = temporary(), deps = dependencies(), loader = vi.spyOn(promptLoader, "loadPromptFile").mockReturnValue("CALENDAR_TEACHING_PROTOCOL");

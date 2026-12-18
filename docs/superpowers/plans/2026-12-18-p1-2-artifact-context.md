@@ -11,3 +11,12 @@
 已授权、原本会持久化的工具结果统一按字节阈值处理（包括输出中的网页 DOM 与图像编码）。Main 的全屏桌面观察不是普通工具结果：它的存活证明要求只用于当前屏幕和运行，原代码明确禁入会话、摘要及诊断。该特殊观察保持内存态和原有授权，不作为可跨轮读取的磁盘工件。
 
 新读取在实际模型请求中只展开一次，留在历史中的只是回执与句柄；内存记忆组装路径只允许给已授权的同运行、同会话、同调用、同范围回执附加它。旧码点工具保留，新的工件优先用字节读取；不绕过工具禁用或撤权。
+
+
+## Implementation boundaries and evidence
+
+- Work, Code and Chat share the Main workspace/session/admission boundary. The compiler projects already authorized canonical units and does not edit their source, replay old tools/permissions, or touch SQLite schema.
+- An artifact larger than 4 KiB gets one conversation-and-owner-bound file and an opaque persisted receipt. A live run can request at most 4 KiB per range and 16 KiB total. Text is read at a file offset, checked per touched integrity block and aligned on UTF-8 character boundaries. Read expansion is passed only to the next provider invocation and is never copied to the transcript, recovery checkpoint or request diagnostics. Temporary chat remains memory-only and authorized session deletion owns cleanup.
+- CacheAwareClear rewrites only old successful paired results, in one request projection when reclaimable estimate reaches 30K. Recent four invocation groups, in-flight/unknown jobs, unpaired results, user replies, private tool pages and opaque provider windows stay intact. The three-attempt no-benefit fuse is per live run, not a long-lived cache setting. Existing hard-limit/admission paths remain authoritative; the ordinary legacy runner will not keep sending above its estimate after exhausting the fuse. Context budgeting may still decline a request that cannot fit; the compiler never silently authorizes a tool or invents results.
+- The Main-authored stable prefix holds static persona, fixed safety instructions, the enabled catalog and normalized tool definitions. Workspace, clock, recent failures, coverage, restored summary and current task are request data, not stable prefix. Genuine changes to profile, permissions, enabled skills or tools remain immediately effective and may legitimately change the cache namespace. In-flight model calls do not change their registry snapshot.
+- Wire checks take the exact outgoing UTF-8 bytes from synthetic egress for OpenRouter/OpenAI-compatible, OpenAI Responses, Anthropic, Gemini native, and Ollama native, streaming and non-streaming. Identical system/tool prefix with workspace and dynamic suffix changed is not a provider-side cache hit-rate measurement; an authorized live sample is still required for the 85% target. No provider account, credentials, or VM is used here.

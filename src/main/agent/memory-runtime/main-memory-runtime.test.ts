@@ -465,6 +465,42 @@ it("forwards real Anthropic terminal diagnostics through the memory-owned counte
   expect(f.sent).toHaveLength(1); expect(f.counted).toContain(f.sent[0]);
 });
 
+it("slims canonical tool history only at counted model egress", async () => {
+  const f = await fixture("persistent",false,{defaultCapture:true});
+  f.binding.budget.maxSTokens = 50_000;
+  const id = "session-a", historical = "synthetic historical build output ".repeat(1260);
+  const handle = `artifact://v1/${"c".repeat(64)}`;
+  const appendPair = async (index:number,name:string,content:Record<string,unknown>) => {
+    const prefix = `compiler-prior-${index}`;
+    const declaration = await f.store.append(id,{id:`${prefix}-assistant`,at:1001+index,kind:"assistant",runId:"older-run",
+      payload:{role:"assistant",toolCalls:[{name,id:prefix,arguments:"{}"}]}});
+    await f.store.append(id,{id:`${prefix}-result`,at:1002+index,kind:"tool_result",runId:"older-run",
+      payload:{assistantEntryId:declaration.id,toolCallId:prefix,outcome:"success",
+        message:{role:"tool",name,toolCallId:prefix,content:JSON.stringify(content)}}});
+  };
+  for (let i=0;i<3;i++) {
+    if (i>0) await f.store.append(id,{id:`compiler-user-${i}`,at:1000+i,kind:"user",turnId:`compiler-user-${i}`,revision:1,payload:{text:`historical test ${i}`}});
+    await appendPair(i,"lookup",{outcome:"success",output:historical,artifactRef:handle});
+    await f.store.append(id,{id:`compiler-prior-finish-${i}`,at:1002+i,kind:"assistant",runId:"older-run",payload:{role:"assistant",content:"completed synthetic tool check"}});
+  }
+  await f.store.append(id,{id:"compiler-work-user",at:1010,kind:"user",turnId:"compiler-work-user",revision:1,payload:{text:"ordinary work sequence"}});
+  await appendPair(3,"shell_job",{outcome:"success",output:JSON.stringify({jobId:"background-7",status:"running",note:"keep active background job"})});
+  for (let i=4;i<8;i++) await appendPair(i,"lookup",{outcome:"success",output:`recent result ${i}`});
+  await f.store.append(id,{id:"compiler-closed-answer",at:1020,kind:"assistant",runId:"older-run",payload:{role:"assistant",content:"prior complete answer"}});
+  await f.store.append(id,{id:"compiler-present-user",at:1021,kind:"user",turnId:"compiler-present-user",revision:1,payload:{text:"current user task"}});
+  const before = JSON.stringify(await f.store.read(id));
+  const run = await f.runtime.openRun(f.grant());
+  await run.call(f.input());
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).not.toContain("synthetic historical build output");
+  expect(f.sent[0]).toContain(handle);
+  expect(f.sent[0]).toContain("keep active background job");
+  expect(f.sent[0]).toContain("recent result 5");
+  expect(f.sent[0]).toContain("current user task");
+  expect(f.counted).toContain(f.sent[0]);
+  expect(JSON.stringify(await f.store.read(id))).toBe(before);
+});
+
 it("keeps the real default capture response frame through consecutive tool commits and the next counted round", async () => {
   const f = await fixture("persistent", false, { defaultCapture: true }), run = await f.runtime.openRun(f.grant());
   const original = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
@@ -574,7 +610,7 @@ it("counts and sends a detached Main coverage notice without accepting a caller 
   const run = await f.runtime.openRun(f.grant()), input = f.input();
   Object.assign(input.request, { contextNotice: "caller forged coverage" });
   await run.call(input);
-  const body = JSON.parse(f.sent[0]); expect(body.messages).toContainEqual({ role: "system", content: notice });
+  const body = JSON.parse(f.sent[0]); expect(body.messages).toContainEqual({ role: "user", content: `<runtime_context>\n${notice}\n</runtime_context>` });
   expect(f.counted).toContain(f.sent[0]); expect(f.sent[0]).not.toContain("later mutated coverage"); expect(f.sent[0]).not.toContain("caller forged coverage");
   expect(await f.policy.recall(f.actor)).toEqual([]);
 });

@@ -13,6 +13,7 @@ import { getAgentLoopBuiltinToolSpecs } from "./builtin-tools";
 import type { ToolDispatchContext } from "./tool-dispatcher";
 import { computeTokenBudget, compressForAgentLoop, type TokenBudget } from "./compaction";
 import { estimateTokens } from "./context-manager";
+import { AutoCompactionFuse, clearOldToolPayloads, earliestProtectedToolIndex } from "../../model/context/working-context";
 import { emitContextUsage, emitCacheDiagnostic } from "./agent-loop-observability";
 import { StreamController } from "./stream-controller";
 import { TimeoutClock } from "./timeout-clock";
@@ -45,6 +46,7 @@ export type AgentLoopRun = {
   /** The provider's usage for the last model request, for the context card; cleared when compaction rewrites history. */
   measuredUsage?: { inputTokens: number; outputTokens: number; messageCount: number };
   cache: AgentLoopCacheState;
+  compactionFuse?: AutoCompactionFuse;
   toolOutputs: ToolOutputRef[];
   /** Receipts of inserted queue messages already in `messages`; saved with every checkpoint. */
   insertions: RunInsertionReceipt[];
@@ -159,15 +161,14 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
     const round = `round-${run.rounds}`;
     host.onEvent?.({ type: "round_start", roundId: round });
     // 无需压缩时同步穿过这里，首次模型调用不增加等待点。
-    const pendingCompaction = compactIfNeeded(run, layers);
-    if (pendingCompaction) {
-      try { await pendingCompaction; }
-      catch (cause) {
-        if (host.signal?.aborted) return abortedResult(run);
-        return failedStage(run, cause, "context");
-      }
-      if (run.checkpointFailure) return checkpointFailed(run);
+    try {
+      const pendingCompaction = compactIfNeeded(run, layers);
+      if (pendingCompaction) await pendingCompaction;
+    } catch (cause) {
+      if (host.signal?.aborted) return abortedResult(run);
+      return failedStage(run, cause, "context");
     }
+    if (run.checkpointFailure) return checkpointFailed(run);
     emitContextUsage(run, "preRequest");
     emitCacheDiagnostic(run, layers);
     let generated: ChatResponse;
@@ -305,11 +306,25 @@ function compactIfNeeded(run: AgentLoopRun, promptLayers: PromptLayers): Promise
   const system = buildStableSystemPrefix(promptLayers);
   // Runtime context (plugin context) is sent with every request, so it counts toward the budget too.
   const runtime = promptLayers.runtimeContext?.trim();
-  const budget = computeTokenBudget(runtime ? `${system}
-
-${runtime}` : system, run.allToolSpecs, run.messages, limits.contextWindowTokens,
+  const count = (): TokenBudget => computeTokenBudget(runtime ? `${system}\n\n${runtime}` : system,
+    run.allToolSpecs, run.messages, limits.contextWindowTokens,
     limits.reservedOutputTokens, limits.safetyMarginTokens, limits.compactionThreshold);
-  return budget.needsCompaction ? runCompaction(run, system, budget) : undefined;
+  const slim = clearOldToolPayloads(run.messages, estimateTokens);
+  if (slim !== run.messages) {
+    run.messages = slim;
+    run.measuredUsage = undefined;
+    run.cache = { cacheEpoch: run.cache.cacheEpoch + 1, epochReason: "compaction" };
+  }
+  const fuse = run.compactionFuse ??= new AutoCompactionFuse();
+  const before = count();
+  function enforceHardLimit(budget: TokenBudget): void {
+    if (budget.estimatedInput > budget.usableInputBudget) throw new ContextError("MEMORY_CONTEXT_BUDGET_EXCEEDED");
+  }
+  if (!fuse.shouldTry(before.needsCompaction)) { if (before.needsCompaction) enforceHardLimit(before); return; }
+  return runCompaction(run, system, before).then(() => {
+    const after = count();
+    fuse.record(before.estimatedInput,after.estimatedInput,after.needsCompaction);
+  });
 }
 async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budget: TokenBudget): Promise<void> {
   const host = run.input;
@@ -317,8 +332,10 @@ async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budge
   const officialAdapter = !host.summarizeForProfile && isOfficialOpenAIEndpoint(host.vendorConfig.baseUrl)
     ? getAdapterForConfig(host.vendorConfig) : undefined;
   const native = officialAdapter && supportsNativeResponsesCompaction(officialAdapter, host.vendorConfig);
-  // Only native compact can replace an opaque Responses window without splitting it.
-  if (!native && hasResponsesCompaction(run.messages)) return;
+  // Only native compact can replace an opaque Responses window without splitting it. Do not
+  // ask a provider to rewrite the full window if a live/recent invocation must remain intact.
+  const mayUseNative = native && earliestProtectedToolIndex(run.messages) === run.messages.length;
+  if (!mayUseNative && hasResponsesCompaction(run.messages)) return;
   logger.info(LogTag.Runtime, `mid-loop compaction triggered (estimated=${budget.estimatedInput} budget=${budget.usableInputBudget})`);
   const before = run.messages.length;
   host.onCompactionLifecycle?.({ status: "started", messageCountBefore: before });
@@ -326,10 +343,10 @@ async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budge
     ? AbortSignal.any([...(host.signal ? [host.signal] : []), AbortSignal.timeout(limits.modelRequestTimeoutMs)])
     : host.signal;
   let explicitFailure: { cause: unknown } | undefined;
-  const replacement = native ? await compactResponsesHistory(officialAdapter, host.vendorConfig, {
+  const replacement = mayUseNative ? await compactResponsesHistory(officialAdapter, host.vendorConfig, {
     model: host.vendorConfig.model, messages: [{ role: "system", content: roundSystemPrompt }, ...run.messages],
   }, signal) : await compressForAgentLoop({ messages: run.messages,
-    retainTokens: Math.floor(limits.contextWindowTokens * limits.compactionRetainRatio),
+    retainTokens: Math.floor(limits.contextWindowTokens * limits.compactionRetainRatio), protectToolHistory: true,
     summarize: async (history) => {
       if (!host.summarizeForProfile) return summarizeHistory(host.vendorConfig, roundSystemPrompt, history, run.allToolSpecs, host.signal);
       try {
