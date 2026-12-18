@@ -616,6 +616,9 @@
   },
   "lastTurn": {
     "editMessage": "编辑最后一条消息",
+    "taskEditNotStarted": "重发没有确认启动，改稿仍可取回。如果旧轮缺工作区记录，或会话换过工作区，请先在当前目录完成一轮。",
+    "taskDraftStale": "会话已有更新，不能再编辑原轮。改稿已保留，可复制到新消息。",
+    "taskDraftLabel": "保留的改稿",
     "regenerateReply": "重新生成最后一条回复"
   },
   "messageList": {

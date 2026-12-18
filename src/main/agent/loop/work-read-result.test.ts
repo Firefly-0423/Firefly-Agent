@@ -138,7 +138,9 @@ it.each([
     const context = { conversationId: "synthetic", runId: "work", mode: "work" as const, userQuery: goal };
     const raw = ("流萤" + '🪁𠮷"\n'.repeat(120)).repeat(20);
     const ref = await store.put({ conversationId: context.conversationId, runId: context.runId, toolCallId: "source",
-      toolName: "read_file", output: raw, outcome: "success", truncatedForModel: true });
+      // This suite exercises the pre-artifact / non-pageable legacy code-point path.
+      toolName: "read_file", output: raw, outcome: "success", truncatedForModel: true, artifactPaging: false });
+    expect(ref.artifactRef).toBeUndefined();
     const offset = 17;
     const call = { id: "reread", name: "read_tool_result", arguments: JSON.stringify({ tool_call_id: "source", offset, length, query }) };
     const original = await executeReadToolResult(call, store, context);

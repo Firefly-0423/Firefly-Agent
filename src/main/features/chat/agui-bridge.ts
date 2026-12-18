@@ -48,13 +48,15 @@ import {
 } from "../../platform/interaction/user-choice";
 import { cancelPendingApprovalsForRun, getCurrentLevel } from "../../platform/permission/permission";
 import { cancelPendingQuizzesForRun, takeQuizEvidenceForRun } from "../../agent/runtime/pop-quiz";
-import { approvePlan, getPlanPath, moveToReview, supplementPlan } from "../../agent/tools/plan-mode";
+import { approvePlan, getPlanPath, getPlanState, moveToReview, supplementPlan } from "../../agent/tools/plan-mode";
 import { buildPlanReviewCard, buildPlanSupplementCard } from "../../agent/loop/plan-tools";
 import type { AskUserAnswer } from "../../../shared/ask-clarification";
 import type { PluginPromptMode, PluginTurnCompletedEvent } from "../../../shared/plugin-host-events";
 import { runWithUsageAttribution } from "../../base/storage/usage-attribution";
 // 桌面运行的输入、归属与结算都在 Main 内维护。
 import type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext } from "../../agent/runtime/run-input-types";
+import { matchesEditWorkspace, prepareTaskTurnEdit, recoverTaskTurnEditBeforeRun, WORK_CODE_TURN_EDIT_DENIED } from "./work-code-turn-edit";
+import { sessionRunOwners as runsByConversation } from "./session-run-owners";
 export type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext };
 
 export interface RunFinishedEffects {
@@ -83,18 +85,12 @@ export interface AguiConversationLifecycle {
   onConversationRunEnded?(conversationId: string, runId: string): void;
 }
 
-interface SessionActiveRun {
-  runId: string;
-  abort: () => void;
-  settled: Promise<void>;
-}
 const runsById = new Map<string, {
   subscription: Subscription;
   endLifecycle: () => void;
   abortController: AbortController;
   cancel: () => void;
 }>();
-const runsByConversation = new Map<string, SessionActiveRun>();
 let takeoverWaitMs = 5_000;
 let optionBuilder: BuildOptionsFn | null = null;
 let resolveChatWindow: GetChatWindowFn = () => null;
@@ -372,12 +368,39 @@ export function registerAgUiIpc(
       lifecycle?.onConversationEnded();
       throw new Error("AGUI_RUN 缺少 sessionId");
     }
-    const storedSession = chatsStore.getSession(conversationId);
+    let storedSession = chatsStore.getSession(conversationId);
     if (!storedSession) {
       lifecycle?.onConversationEnded();
       throw new Error(`AGUI_RUN 会话不存在: ${conversationId}`);
     }
+    const transcriptStore = getConversationTranscriptStore(app.getPath("userData"));
+    let mustUseTranscript = false;
     const conversationMode = storedSession.mode ?? (storedSession.purpose === "proactive-chat" ? "chat" : "work");
+    const taskEdit = request.workCodeTurnEdit;
+    const selectedTarget = taskEdit ? activeChatTargetRegistry.getActive() : null;
+    let editProjection: ReturnType<typeof prepareTaskTurnEdit> | undefined;
+    let editProjected = false;
+    const assertEditTarget = () => {
+      const target = activeChatTargetRegistry.getActive();
+      const window = resolveChatWindow();
+      const latest = chatsStore.getSession(conversationId);
+      if (!taskEdit || !latest || !selectedTarget || !target || !window || window.isDestroyed() || origin.isDestroyed()
+          || window.webContents !== origin || !invocation.senderFrame || invocation.senderFrame !== origin.mainFrame
+          || selectedTarget.sessionId !== conversationId || target.sessionId !== conversationId
+          || selectedTarget.rendererTargetId !== target.rendererTargetId || target.webContentsId !== origin.id
+          || target.mode !== conversationMode || latest.mode !== conversationMode
+          || !matchesEditWorkspace(latest, taskEdit) || getPlanState(conversationId) !== "NORMAL") {
+        throw Error(WORK_CODE_TURN_EDIT_DENIED);
+      }
+      return latest;
+    };
+    try {
+      if (taskEdit) editProjection = prepareTaskTurnEdit(assertEditTarget(), request, beganAt);
+      else if (conversationMode !== "chat" && request.transcriptRewind) throw Error(WORK_CODE_TURN_EDIT_DENIED);
+    } catch (failure) {
+      lifecycle?.onConversationEnded();
+      throw failure;
+    }
     const userRecord = request.userTurnId
       ? storedSession.messages.find((entry) => entry.id === request.userTurnId && entry.role === "user")
       : undefined;
@@ -409,7 +432,7 @@ export function registerAgUiIpc(
         relinquish = () => releaseSessionGuardEntry(conversationId, executionId, notifySettled);
         break;
       }
-      if (request.takeoverFromRunId !== incumbent.runId) {
+      if (taskEdit || request.takeoverFromRunId !== incumbent.runId) {
         lifecycle?.onConversationEnded();
         throw new Error(`SESSION_RUN_ACTIVE:${incumbent.runId}`);
       }
@@ -427,6 +450,14 @@ export function registerAgUiIpc(
     }
 
     try {
+      if (conversationMode !== "chat") {
+        const recovered = await recoverTaskTurnEditBeforeRun(transcriptStore, storedSession, executionId);
+        if (!recovered.session) throw Error(WORK_CODE_TURN_EDIT_DENIED);
+        storedSession = recovered.session;
+        mustUseTranscript = recovered.recoveredAnchor !== undefined;
+        if (mustUseTranscript && (!request.userTurnId || request.userTurnId === recovered.recoveredAnchor))
+          throw Error(WORK_CODE_TURN_EDIT_DENIED); // A committed but unstarted edit is not an instruction to replay it.
+      }
       const authorization = memoryAuthorization = memory?.authorizeRun(invocation, conversationId);
       if (authorization) {
         if (!request.userTurnId || !request.assistantTurnId) {
@@ -458,12 +489,27 @@ export function registerAgUiIpc(
     }
 
     const abandonPreparedRun = (): void => {
+      if (editProjected && editProjection) {
+        // The edited text is already durable; fail this new run without retrying anything.
+        try {
+          chatsStore.upsertMessage(conversationId, { ...editProjection.answer, content: "编辑后的任务未启动，未重试。",
+            runSnapshot: { runId: executionId, status: "terminal", terminalStatus: "runtime_error", updatedAt: Date.now() } });
+        } catch { /* Keep the durable edit and the original audit branch. */ }
+      }
       telemetry.dump();
       try { chatsStore.resetPendingAdjustByRun(conversationId, executionId); } catch { /* 保留原失败原因 */ }
       relinquish?.();
       relinquish = null;
       lifecycle?.onConversationRunEnded?.(conversationId, executionId);
       lifecycle?.onConversationEnded();
+    };
+    const assertCurrentEdit = () => {
+      if (abortSource.signal.aborted || runsByConversation.get(conversationId)?.runId !== executionId)
+        throw Error(WORK_CODE_TURN_EDIT_DENIED);
+      const current = prepareTaskTurnEdit(assertEditTarget(), request, beganAt);
+      if (!editProjection || current.previousRunId !== editProjection.previousRunId || current.index !== editProjection.index
+          || current.oldText !== editProjection.oldText || current.oldModelText !== editProjection.oldModelText || current.oldAt !== editProjection.oldAt)
+        throw Error(WORK_CODE_TURN_EDIT_DENIED);
     };
     const contextSource = resolveTranscriptContextSource();
     if (request.userTurnId) {
@@ -472,21 +518,34 @@ export function registerAgUiIpc(
           ...request, mode: conversationMode, executionMode: conversationMode, modelProfileId: storedSession.modelProfileId,
         });
         await prepareTranscriptDispatch({
-          store: getConversationTranscriptStore(app.getPath("userData")),
-          session: storedSession,
+          store: transcriptStore,
+          session: editProjection?.session ?? storedSession,
           userTurnId: request.userTurnId,
           assistantTurnId: request.assistantTurnId,
           runId: executionId,
           rewind: request.transcriptRewind,
+          ...(editProjection && taskEdit ? { taskEdit: {
+            previousRunId: editProjection.previousRunId, previousAssistantTurnId: taskEdit.previousAssistantTurnId,
+            oldText: editProjection.oldText, oldModelText: editProjection.oldModelText, assertCurrent: assertCurrentEdit,
+          } } : {}),
           ...(memory?.usesCanonicalUserContent === true ? { forceUserContent: true } : {}),
         });
+        if (editProjection) {
+          assertCurrentEdit();
+          const saved = chatsStore.replaceMessagesTail(conversationId, editProjection.index, [editProjection.user, editProjection.answer]);
+          if (!saved || saved.messages.at(-1)?.id !== editProjection.answer.id) throw Error("WORK_CODE_TURN_EDIT_PROJECTION_FAILED");
+          storedSession = saved;
+          editProjected = true;
+          request.messages = saved.messages.slice(0, -1).map(({ role, content, at, modelContext }) => ({ role, content: modelContext?.trim() || content, at }));
+          broadcastChatsChanged(origin);
+        }
         await memory?.afterTranscript(conversationId, request);
       } catch (failure) {
         abandonPreparedRun();
         throw failure;
       }
     }
-    request.useTranscriptContext = Boolean(request.userTurnId) && contextSource === "transcript";
+    request.useTranscriptContext = Boolean(request.userTurnId) && (Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
     const executionMode: AgentExecutionMode = conversationMode === "chat" ? "chat" : "work";
     let preparation;
     try {
@@ -524,6 +583,12 @@ export function registerAgUiIpc(
         modelProfileId: storedSession.modelProfileId,
         executionMode,
       }));
+      if (taskEdit) {
+        assertEditTarget();
+        if (!preparation.boundRunWorkspace || preparation.boundRunWorkspace.workspaceRoot !== taskEdit.workspaceRoot
+            || preparation.boundRunWorkspace.boundAt !== taskEdit.boundAt
+            || preparation.options.resolvedWorkspaceRoot !== taskEdit.workspaceRoot) throw Error(WORK_CODE_TURN_EDIT_DENIED);
+      }
     } catch (failure) {
       abandonPreparedRun();
       throw failure;
@@ -544,7 +609,7 @@ export function registerAgUiIpc(
     runOptions.workReadScopes = readScopes;
     const writesTranscript = Boolean(request.userTurnId);
     runOptions.transcriptSink = writesTranscript ? createTranscriptSink({
-      store: getConversationTranscriptStore(app.getPath("userData")),
+      store: transcriptStore,
       conversationId,
       runId: executionId,
       ...(request.assistantTurnId ? { assistantTurnId: request.assistantTurnId } : {}),
@@ -586,8 +651,7 @@ export function registerAgUiIpc(
         },
         writesTranscript ? {
           appendUser: async ({ turnId, runId: insertedInto, text: content, attachments: files }) => {
-            const journal = getConversationTranscriptStore(app.getPath("userData"));
-            const stored = await journal.append(conversationId, {
+            const stored = await transcriptStore.append(conversationId, {
               id: `user:v1:${turnId}:r1`,
               at: Date.now(),
               kind: "user",
@@ -610,8 +674,13 @@ export function registerAgUiIpc(
       { runId: executionId, revision: 1 },
     );
     if (request.assistantTurnId) {
+      const builtWorkspace = preparation.boundRunWorkspace;
+      const workspaceProof = request.workspaceBindingSessionId === undefined && conversationMode !== "chat"
+        && builtWorkspace && builtWorkspace.workspaceRoot === runOptions.resolvedWorkspaceRoot
+        && matchesEditWorkspace(storedSession, builtWorkspace)
+        && matchesEditWorkspace(chatsStore.getSession(conversationId), builtWorkspace) ? builtWorkspace : undefined;
       try {
-        if (!chatsStore.registerRun({ profileId: chatsStore.RUN_PRESENTATION_PROFILE_ID, sessionId: conversationId, assistantTurnId: request.assistantTurnId, runId: executionId }, request.userTurnId)) {
+        if (!chatsStore.registerRun({ profileId: chatsStore.RUN_PRESENTATION_PROFILE_ID, sessionId: conversationId, assistantTurnId: request.assistantTurnId, runId: executionId }, request.userTurnId, workspaceProof)) {
           throw new Error("AGUI_RUN_IDENTITY_DENIED");
         }
       } catch (failure) { abandonPreparedRun(); throw failure; }

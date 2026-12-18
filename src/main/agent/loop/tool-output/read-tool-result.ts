@@ -35,7 +35,7 @@ function resolveResultRef(args: Record<string, unknown>, toolContext: ToolContex
   return { value: toolOutputResultRef(toolOutputRecordId(toolContext.conversationId, toolContext.runId, callId)) };
 }
 export async function executeReadToolResult(call: ToolCall, store: ToolOutputStore | undefined,
-  toolContext: ToolContext | undefined, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
+  toolContext: ToolContext | undefined, beginAction?: BeginBuiltinAction, redirectArtifact = false): Promise<ToolObservation> {
   if (!store) return runtimeSafety("工具结果存储未注入，当前运行无法读取完整结果");
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return invalidToolCallArguments(call);
@@ -48,9 +48,14 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
   const blocked = beginAction?.();
   if (blocked) return blocked;
   try {
+    const ref = await store.findArtifactRef?.({ conversationId: toolContext!.conversationId!,
+      ownerSessionId: toolContext?.ownerSessionId, resultRef: reference.value });
+    if (ref) return redirectArtifact ? { ...invalidArguments("这个结果是工件，请使用 load_artifact 的字节坐标，不要沿用旧码点偏移。"),
+      retryDecision: "no_retry", output: JSON.stringify({ artifactRef: ref }) }
+      : runtimeSafety("当前权限没有工件读取入口；旧结果读取不能绕过工件权限。");
     if (needle !== undefined) {
       const matches = await store.find({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
-        resultRef: reference.value, query: needle });
+        resultRef: reference.value, query: needle, forModel:true });
       if (!matches) return notFound();
       return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,
         message: matches.matches.length > 0 ? `在完整工具结果中找到 ${matches.matches.length} 处匹配` : "完整工具结果中没有匹配内容",
@@ -58,7 +63,7 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
     }
     if (typeof from !== "number" || typeof count !== "number") return invalidArguments("offset 和 length 必须是数字");
     const page = await store.read({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
-      resultRef: reference.value, offset: from, length: count });
+      resultRef: reference.value, offset: from, length: count, forModel:true });
     if (!page) return notFound();
     return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,
       message: `已读取完整工具结果的第 ${page.offset} 个码点起内容`, output: JSON.stringify(page) };

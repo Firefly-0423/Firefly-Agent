@@ -13,7 +13,7 @@ import {
 import type { ToolDefinition, ToolModeOverrides } from "../../tooling/registry/tool-registry";
 import type { SkillModeOverrides } from "../../knowledge/skills/types";
 import type { ChatMessage, OpenAIContentBlock } from "../../model/providers/types";
-import type { AguiRunInput } from "./run-input-types";
+import type { AguiRunInput, BuildOptionsFn } from "./run-input-types";
 import type { RelationshipChannel, RelationshipTurnInput } from "../../knowledge/relationship/relationship-log";
 import type { ChannelId } from "../../conversation/channels/channel-types";
 import { validateCaptionImagePath } from "./image-caption";
@@ -201,9 +201,9 @@ async function withCaptionedImageAttachments(messages: ChatMessage[], input: Agu
   updated[position] = { ...message, content: text ? `${text}\n\n${observation}` : observation };
   return updated;
 }
-function buildImageCaptionFallbackMessages(systemContent: string, messages: ChatMessage[], input: AguiRunInput, deps: BuildOptionsDeps): (() => Promise<ChatMessage[]>) | undefined {
+function buildImageCaptionFallbackMessages(messages: ChatMessage[], input: AguiRunInput, deps: BuildOptionsDeps): (() => Promise<ChatMessage[]>) | undefined {
   if (!input.imageAttachments?.length || !deps.captionImageForFallback) return undefined;
-  return async () => [{ role: "system", content: systemContent }, ...await withCaptionedImageAttachments(messages, input, deps)];
+  return () => withCaptionedImageAttachments(messages, input, deps);
 }
 function withImageRejectNotice(messages: ChatMessage[], input: AguiRunInput, reason: string): ChatMessage[] {
   const images = imageList(input);
@@ -239,7 +239,7 @@ function skillRoutes(entries: ReadonlyArray<unknown>): SkillRouteInfo[] {
   })).filter((entry) => entry.id);
 }
 
-export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptionsDeps): Promise<{ options: FireflyRunOptions; latestUserText: string }> {
+export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptionsDeps): Promise<Awaited<ReturnType<BuildOptionsFn>>> {
   const grant = deps.attachmentGrant;
   const source = grant ? readMainAttachmentGrant(grant) : undefined;
   if (deps.requireAttachmentGrant && !grant && (input.attachments?.length || input.imageAttachments?.length || input.workDocuments?.length)) throw Error("MEMORY_ATTACHMENT_DENIED");
@@ -370,9 +370,9 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const skillLayer = [catalog, injectedSkills].filter((section): section is string => Boolean(section)).join("\n\n---\n\n");
   const toolSystem = toolBase
     + (timed.timeContext.includes("## Internal Context Policy") ? "\n\n" + timed.timeContext.split("\n\n[对话时间信息]")[0] : "")
-    + (catalog ? "\n\n---\n\n" + catalog : "") + (injectedSkills ? "\n\n---\n\n" + injectedSkills : "")
-    + (workspace ? `\n\n[当前项目工作区]\n可信根目录：${workspace}` + (metadata?.projectName ? `\n项目名称：${metadata.projectName}` : "")
-      + `\ngit 仓库：${metadata?.isGitRepo ? "是" : "否"}` + "\n所有本地文件的读取、创建与生成都必须以此目录为根；不得写入桌面、下载目录或其他目录。" : "");
+    + (catalog ? "\n\n---\n\n" + catalog : "") + (injectedSkills ? "\n\n---\n\n" + injectedSkills : "");
+  const workspaceContext = workspace ? `[当前项目工作区]\n可信根目录：${workspace}` + (metadata?.projectName ? `\n项目名称：${metadata.projectName}` : "")
+    + `\ngit 仓库：${metadata?.isGitRepo ? "是" : "否"}` + "\n所有本地文件的读取、创建与生成都必须以此目录为根；不得写入桌面、下载目录或其他目录。" : "";
   const soulSystem = (channel ? channel + "\n\n" : "") + soulBase;
   // One collection path per run: a Chat run without tools uses the plain chat loop, so plugin context is
   // folded into the runtime context here; any run that enters the agent loop collects it there instead,
@@ -384,7 +384,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       if (v2Context.trim()) pluginContext = [pluginContext, v2Context].filter(Boolean).join("\n\n");
     } catch (failure) { logger.warn(LogTag.Plugins, "per-turn plugin context collection failed, skipped:", failure); }
   }
-  const runtimeContext = [environment, timed.timeContext, social, injectedSoul, slash, tone, background, relationship, attachments, grant ? "" : workDocuments, pluginContext]
+  const runtimeContext = [workspaceContext, environment, timed.timeContext, social, injectedSoul, slash, tone, background, relationship, attachments, grant ? "" : workDocuments, pluginContext]
     .filter((section): section is string => Boolean(section?.trim())).join("\n\n---\n\n");
   const route = resolveImageRoute("attachment", model);
   const direct = route.mode === "direct";
@@ -428,12 +428,11 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
     ? withDirectImageAttachments(timed.timestampedMessages as unknown as ChatMessage[], input) : withImageRejectNotice(timed.timestampedMessages as unknown as ChatMessage[], input, route.reason);
   const cleanMessages: ChatMessage[] = projection ? withProjection(timed.cleanMessages as unknown as ChatMessage[]) : direct
     ? withDirectImageAttachments(timed.cleanMessages as unknown as ChatMessage[], input) : withImageRejectNotice(timed.cleanMessages as unknown as ChatMessage[], input, route.reason);
-  const fallbackPrefix = chatting ? [soulSystem, runtimeContext].filter(Boolean).join("\n\n---\n\n") : [toolSystem, soulSystem, runtimeContext].filter(Boolean).join("\n\n---\n\n");
   const captionFallback = direct && input.imageAttachments?.length && deps.captionImageForFallback
     ? grant ? async (): Promise<ChatMessage[]> => {
       const caption = await reprepareMainAttachmentProjection(grant, (authorized) => materialize(authorized, true));
-      return [{ role: "system", content: fallbackPrefix }, ...withProjection(timed.timestampedMessages as unknown as ChatMessage[], caption)];
-    } : buildImageCaptionFallbackMessages(fallbackPrefix, timed.timestampedMessages as unknown as ChatMessage[], input, deps) : undefined;
+      return withProjection(timed.timestampedMessages as unknown as ChatMessage[], caption);
+    } : buildImageCaptionFallbackMessages(timed.timestampedMessages as unknown as ChatMessage[], input, deps) : undefined;
   const recovery = canonical?.uncertainEffects.length ? formatTranscriptUncertainEffects(canonical.uncertainEffects) : undefined;
   return {
     options: {
@@ -459,6 +458,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       ...(routes.length > 0 ? { availableSkills: routes } : {}), resolvedWorkspaceRoot: workspace,
     },
     latestUserText: query,
+    ...(binding ? { boundRunWorkspace: { workspaceRoot: binding.workspaceRoot, boundAt: binding.boundAt } } : {}),
   };
 }
 

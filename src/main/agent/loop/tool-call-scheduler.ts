@@ -5,6 +5,7 @@ import { resolveEffectKind, type ToolDefinition } from "../../tooling/registry/t
 import { parseToolCallArgs } from "./types";
 import { resolveSideEffect } from "./side-effect-resolver";
 import { DELEGATE_AGENT_TOOL_ID, isAgentLoopBuiltin } from "./builtin-tools";
+import { LOAD_ARTIFACT_TOOL_ID } from "./tool-output/load-artifact";
 import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 
 export type ToolExecutionMode = "parallel" | "exclusive" | "delegation";
@@ -32,11 +33,11 @@ export type ToolCallSchedulerOptions<T> = {
 
 export type ToolCallScheduleResult = { halted: boolean; cancelled: boolean };
 
-/** 默认拒绝并发：工具必须自报参数安全，且本身是只读的；内置工具里只有 read_tool_result 不改动父状态，可以并发。 */
+/** 默认拒绝并发：工具必须自报参数安全，且本身是只读的；只读内置工具可以并发。 */
 export function classifyToolExecutionMode(call: ToolCall, tools: ToolDefinition[]): ToolExecutionMode {
   if (isAgentLoopBuiltin(call.name)) {
     if (call.name === DELEGATE_AGENT_TOOL_ID) return "delegation";
-    return call.name === READ_TOOL_RESULT_TOOL_ID ? "parallel" : "exclusive";
+    return call.name === READ_TOOL_RESULT_TOOL_ID || call.name === LOAD_ARTIFACT_TOOL_ID ? "parallel" : "exclusive";
   }
 
   const tool = tools.find((candidate) => candidate.id === call.name);

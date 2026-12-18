@@ -286,7 +286,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         }
       };
     }
-    return { options: next, latestUserText: built.latestUserText };
+    return { ...built, options: next };
   }, { prepareTranscript });
 
   return {

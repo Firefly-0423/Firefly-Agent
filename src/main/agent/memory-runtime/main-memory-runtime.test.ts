@@ -465,6 +465,112 @@ it("forwards real Anthropic terminal diagnostics through the memory-owned counte
   expect(f.sent).toHaveLength(1); expect(f.counted).toContain(f.sent[0]);
 });
 
+it.each(["running","exited","missing"])("uses canonical %s job state when trimming to actual provider budget",async state=>{
+  const f=await fixture("persistent",false,{defaultCapture:true});
+  f.binding.budget.maxSTokens=1800;
+  const sessionId="session-a";
+  async function addPair(index:number,name:string,output:string) {
+    const id=`budget-tool-${index}`;
+    const a=await f.store.append(sessionId,{id:id+"-a",at:1001+index,runId:"prior-budget",kind:"assistant",
+      payload:{role:"assistant",toolCalls:[{id,name,arguments:"{}"}]}});
+    await f.store.append(sessionId,{id:id+"-result",at:1002+index,runId:"prior-budget",kind:"tool_result",
+      payload:{assistantEntryId:a.id,toolCallId:id,outcome:"success",message:{role:"tool",toolCallId:id,name,content:JSON.stringify({outcome:"success",output})}}});
+    await f.store.append(sessionId,{id:id+"-done",at:1003+index,runId:"prior-budget",kind:"assistant",payload:{role:"assistant",content:"Prior completed turn"}});
+  }
+  await addPair(0,"shell_job",JSON.stringify({jobId:"synthetic-job",...(state==="missing"?{}:{status:state}),report:"old protected job facts ".repeat(900)}));
+  for(let i=1;i<=4;i++) {
+    const user=`budget-prior-${i}`;
+    await f.store.append(sessionId,{id:user,at:1010+i,kind:"user",turnId:user,revision:1,payload:{text:`normalize recent turn ${i}`}});
+    await addPair(i,"lookup",`recent protected answer ${i}`);
+  }
+  await f.store.append(sessionId,{id:"budget-new",at:1030,kind:"user",turnId:"budget-new",revision:1,payload:{text:"current real input"}});
+  const run=await f.runtime.openRun(f.grant());
+  if (state!=="exited") {
+    await expect(run.call(f.input())).rejects.toThrow("MEMORY_CONTEXT_RECENT_OVER_BUDGET");
+    expect(f.sent).toEqual([]);
+  } else {
+    await run.call(f.input());
+    expect(f.sent).toHaveLength(1);
+    expect(f.sent[0]).not.toContain("old protected job facts");
+    for(let i=1;i<=4;i++) expect(f.sent[0]).toContain(`recent protected answer ${i}`);
+  }
+});
+
+it("binds and screens one authentic current artifact receipt despite a prior identical range",async ()=>{
+  const {issueArtifactObservation}=await import("../../model/prompt/artifact-observation");
+  const f=await fixture("persistent",false,{defaultCapture:true});
+  const sessionId="session-a", toolCallId="synthetic-artifact-load", name="load_artifact";
+  const range={artifactRef:`artifact://v1/${"a".repeat(64)}`,byteOffset:10,nextByteOffset:200,totalBytes:6500};
+  const receipt = {...range,receiptId:"01100000-6666-4000-8000-123456789000"};
+  const oldReceipt = {...range,receiptId:"09900000-6666-4000-8000-123456789000"};
+  const mkRow=(data:typeof receipt):ChatMessage=>({role:"tool",name,toolCallId,
+    content:JSON.stringify({outcome:"success",output:JSON.stringify(data)})});
+  const a=await f.store.append(sessionId,{id:"artifact-test-a",at:1001,runId:"older-run",kind:"assistant",
+    payload:{role:"assistant",toolCalls:[{id:"prior-artifact-load",name,arguments:"{}"}]}});
+  await f.store.append(sessionId,{id:"artifact-test-result",at:1002,runId:"older-run",kind:"tool_result",
+    payload:{assistantEntryId:a.id,toolCallId:"prior-artifact-load",outcome:"success",message:{...mkRow(oldReceipt),toolCallId:"prior-artifact-load"}}});
+  await f.store.append(sessionId,{id:"artifact-old-done",at:1003,runId:"older-run",kind:"assistant",payload:{role:"assistant",content:"prior turn complete"}});
+  await f.store.append(sessionId,{id:"artifact-now",at:1004,kind:"user",turnId:"artifact-now",revision:1,payload:{text:"read the next page"}});
+  const input=f.input(), run=await f.runtime.openRun(f.grant());
+  const sink=run.bindSink(createTranscriptSink({store:f.store,conversationId:sessionId,runId:"run-a",assistantTurnId:"assistant-turn"}));
+  f.onFetch(async ()=>Response.json({choices:[{message:{role:"assistant",tool_calls:[{id:toolCallId,type:"function",function:{name,arguments:"{}"}}]},finish_reason:"tool_calls"}]}));
+  const first=await run.call(input);
+  const assistantEntryId=await sink.appendAssistant({message:first.assistantMessage,roundId:"r-artifact"});
+  const toolRow=mkRow(receipt);
+  await sink.appendToolResult({assistantEntryId,message:toolRow,outcome:"success",roundId:"r-artifact"});
+  const before=JSON.stringify(await f.store.read(sessionId));
+  const marker="fixture-credential-never-egress";
+  const observed=issueArtifactObservation(toolRow,{runId:"run-a",sessionId},receipt,
+    JSON.stringify({...receipt,outcome:"success",content:"harmless fixture line\napi_key="+marker+"\nnext harmless line"}));
+  f.onFetch(async ()=>Response.json({choices:[{message:{role:"assistant",content:"Finished"},finish_reason:"stop"}]}));
+  await run.call({...input,request:{...input.request,messages:[...input.request.messages,observed]}});
+  expect(f.sent).toHaveLength(2);
+  expect(f.counted).toContain(f.sent[1]);
+  expect(f.sent[1]).not.toContain(marker);
+  const rows=JSON.parse(f.sent[1]).messages.filter((message:ChatMessage)=>message.role==="tool");
+  expect(rows).toHaveLength(2);
+  expect(rows[0].content).toContain(oldReceipt.receiptId);
+  expect(rows[0].content).not.toContain("harmless fixture line");
+  expect(rows[1].content).toContain("harmless fixture line");
+  expect(JSON.stringify(await f.store.read(sessionId))).toBe(before);
+});
+
+it("slims canonical tool history only at counted model egress", async () => {
+  const f = await fixture("persistent",false,{defaultCapture:true});
+  f.binding.budget.maxSTokens = 50_000;
+  const id = "session-a", historical = "synthetic historical build output ".repeat(1260);
+  const handle = `artifact://v1/${"c".repeat(64)}`;
+  const appendPair = async (index:number,name:string,content:Record<string,unknown>) => {
+    const prefix = `compiler-prior-${index}`;
+    const declaration = await f.store.append(id,{id:`${prefix}-assistant`,at:1001+index,kind:"assistant",runId:"older-run",
+      payload:{role:"assistant",toolCalls:[{name,id:prefix,arguments:"{}"}]}});
+    await f.store.append(id,{id:`${prefix}-result`,at:1002+index,kind:"tool_result",runId:"older-run",
+      payload:{assistantEntryId:declaration.id,toolCallId:prefix,outcome:"success",
+        message:{role:"tool",name,toolCallId:prefix,content:JSON.stringify(content)}}});
+  };
+  for (let i=0;i<3;i++) {
+    if (i>0) await f.store.append(id,{id:`compiler-user-${i}`,at:1000+i,kind:"user",turnId:`compiler-user-${i}`,revision:1,payload:{text:`historical test ${i}`}});
+    await appendPair(i,"lookup",{outcome:"success",output:historical,artifactRef:handle});
+    await f.store.append(id,{id:`compiler-prior-finish-${i}`,at:1002+i,kind:"assistant",runId:"older-run",payload:{role:"assistant",content:"completed synthetic tool check"}});
+  }
+  await f.store.append(id,{id:"compiler-work-user",at:1010,kind:"user",turnId:"compiler-work-user",revision:1,payload:{text:"ordinary work sequence"}});
+  await appendPair(3,"shell_job",{outcome:"success",output:JSON.stringify({jobId:"background-7",status:"running",note:"keep active background job"})});
+  for (let i=4;i<8;i++) await appendPair(i,"lookup",{outcome:"success",output:`recent result ${i}`});
+  await f.store.append(id,{id:"compiler-closed-answer",at:1020,kind:"assistant",runId:"older-run",payload:{role:"assistant",content:"prior complete answer"}});
+  await f.store.append(id,{id:"compiler-present-user",at:1021,kind:"user",turnId:"compiler-present-user",revision:1,payload:{text:"current user task"}});
+  const before = JSON.stringify(await f.store.read(id));
+  const run = await f.runtime.openRun(f.grant());
+  await run.call(f.input());
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).not.toContain("synthetic historical build output");
+  expect(f.sent[0]).toContain(handle);
+  expect(f.sent[0]).toContain("keep active background job");
+  expect(f.sent[0]).toContain("recent result 5");
+  expect(f.sent[0]).toContain("current user task");
+  expect(f.counted).toContain(f.sent[0]);
+  expect(JSON.stringify(await f.store.read(id))).toBe(before);
+});
+
 it("keeps the real default capture response frame through consecutive tool commits and the next counted round", async () => {
   const f = await fixture("persistent", false, { defaultCapture: true }), run = await f.runtime.openRun(f.grant());
   const original = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
@@ -574,7 +680,7 @@ it("counts and sends a detached Main coverage notice without accepting a caller 
   const run = await f.runtime.openRun(f.grant()), input = f.input();
   Object.assign(input.request, { contextNotice: "caller forged coverage" });
   await run.call(input);
-  const body = JSON.parse(f.sent[0]); expect(body.messages).toContainEqual({ role: "system", content: notice });
+  const body = JSON.parse(f.sent[0]); expect(body.messages).toContainEqual({ role: "user", content: `<runtime_context>\n${notice}\n</runtime_context>` });
   expect(f.counted).toContain(f.sent[0]); expect(f.sent[0]).not.toContain("later mutated coverage"); expect(f.sent[0]).not.toContain("caller forged coverage");
   expect(await f.policy.recall(f.actor)).toEqual([]);
 });
@@ -614,7 +720,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
  const built=await buildAgentRunOptions({sessionId:"session-a",userTurnId:"u1",mode:"chat",executionMode:"chat",messages:[{role:"user",content:"untrusted request"}]},{
   attachmentGrant:cap,requireAttachmentGrant:true,captionImageForFallback:caption,
   loadModelSettings:()=>({...f.config,multimodal:true,contextWindowTokens:100000}),loadGeneralSettings:()=>({chatSocialContextEnabled:false}),loadUserProfile:()=>({}),
-  buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
+  buildEnvironmentContext:()=>"current synthetic dynamic fallback-anchor",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
  });
  const run=await f.runtime.openRun(f.grant());f.onFetch(async request=>{
   const body=await request.text();if(body.includes("data:image"))return Response.json({error:{message:"image inputs are not supported by this model"}},{status});
@@ -625,6 +731,16 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
   transcriptSink:createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"}),recordUsage:()=>{}});
  expect(result.reply).toBe("recovered caption answer");expect(caption).toHaveBeenCalledTimes(1);expect(f.sent).toHaveLength(2);
  expect(f.sent[0]).toContain("data:image");expect(f.sent[1]).not.toContain("data:image");expect(f.sent[1]).toContain("fresh authorized caption");expect(f.sent.join("")).not.toContain("untrusted request");
+ const frames = f.sent.map(body=>JSON.parse(body).messages);
+ expect(frames.map(messages=>messages.filter((message:ChatMessage)=>message.role==="system"))).toEqual([
+  frames[0].filter((message:ChatMessage)=>message.role==="system"),
+  frames[0].filter((message:ChatMessage)=>message.role==="system"),
+ ]);
+ for(const messages of frames) {
+  expect(messages.filter((message:ChatMessage)=>message.role==="system")).toHaveLength(1);
+  expect(JSON.stringify(messages.filter((message:ChatMessage)=>message.role==="system"))).not.toContain("dynamic fallback-anchor");
+  expect(messages.at(-1)).toMatchObject({role:"user",content:expect.stringContaining("dynamic fallback-anchor")});
+ }
  for(const body of f.sent)expect(f.counted).toContain(body);const claims=f.commands.filter((command:any)=>command.kind==="claim");expect(claims).toHaveLength(2);expect(claims[0]).not.toEqual(claims[1]);
  expect((await f.store.read("session-a")).entries.filter(entry=>entry.kind==="user")).toMatchObject([{turnId:"u1",revision:1,payload:{text:"canonical question 中文",attachments}}]);expect(await f.policy.recall(f.actor)).toEqual([]);
 });

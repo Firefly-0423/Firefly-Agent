@@ -16,7 +16,7 @@ function resolveRequestMaxTokens(vendorConfig: VendorConfig): number | undefined
 export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLayers,
   messages: ChatMessage[], tools: ToolSpec[], config: AgentLoopConfig, signal?: AbortSignal,
   onReasoningDelta?: (delta: string) => void, onTextDelta?: (delta: string) => void,
-  memoryRun?: MainMemoryRun): Promise<ChatResponse> {
+  memoryRun?: MainMemoryRun, transientArtifact = false): Promise<ChatResponse> {
   const adapter = getAdapterForConfig(vendorConfig);
   const hasNativeWindow = hasResponsesCompaction(messages);
   if (hasNativeWindow && adapter.transport !== "responses") throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
@@ -42,7 +42,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   };
   try {
     const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : streamChatWithSdk;
-    return account(await dispatch({ ...(observation || hasNativeWindow ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
+    return account(await dispatch({ ...(observation || hasNativeWindow || transientArtifact ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
       onDelta: (patch) => {
         if (patch.type !== "usage" && (!("delta" in patch) || patch.delta.length > 0)) {
           streamed = true;
@@ -67,7 +67,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
     signal: config.modelRequestTimeoutMs > 0
       ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(config.modelRequestTimeoutMs)]) : signal });
   if (response.ok) return account(adapter.parseResponse(await response.json(), vendorConfig));
-  if (hasNativeWindow || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`模型请求失败：HTTP ${response.status}`);
+  if (hasNativeWindow || transientArtifact || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`模型请求失败：HTTP ${response.status}`);
   if (hasNativeWindow) throw new Error("RESPONSES_COMPACTED_REQUEST_HTTP_" + response.status);
   const detail = await response.text().catch(() => "");
   console.error("[image-send] LLM 请求被拒:", `\n  model id: ${vendorConfig.model}`, `\n  baseUrl: ${serialized.url}`,

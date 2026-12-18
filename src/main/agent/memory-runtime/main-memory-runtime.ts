@@ -1,3 +1,6 @@
+import { clearOldToolPayloads, protectedToolUnitIds, STORED_FACT_POLICY } from "../../model/context/working-context";
+import { estimateTokens } from "../loop/context-manager";
+import { artifactObservationsForRun, replayArtifactPagesOnReceipts } from "../../model/prompt/artifact-observation";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
 import type { MainMemoryRun } from "../loop/run-ports";
 export type { MainMemoryRun };
@@ -152,7 +155,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const capability = frozen(copyResponseJson(supplied.counter.capability, true));
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
-      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; trustedPromptContext: ChatMessage[]; contextNotice?: string;
+      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string;
       summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
@@ -187,20 +190,24 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       if (!active) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
       const contextWithProjection = units.flatMap(unit => frame.summaryProjection?.id === unit.id
         ? frame.summaryProjection.messages : contextMessages([unit]));
+      const compiled = clearOldToolPayloads(contextWithProjection, estimateTokens);
+      const systems = frame.request.messages.filter(message => message.role === "system");
+      const includesFactPolicy = systems.some(message => typeof message.content === "string" && message.content.includes(STORED_FACT_POLICY));
       // The local wire's num_predict must carry the actual budget, including S-only counting
       // and small allocations. The adapter's unbound fallback is not an admission limit.
       const maxTokens = supplied.adapter.transport==="ollama-native"
         ? Math.min(frame.request.maxTokens ?? budget.reservedOutputTokens,budget.reservedOutputTokens)
         : frame.request.maxTokens;
       const request: ChatRequest = sOnly
-        ? { model: config.model, stream: false, ...(maxTokens === undefined ? {} : { maxTokens }), messages: contextWithProjection }
+        ? { model: config.model, stream: false, ...(maxTokens === undefined ? {} : { maxTokens }), messages: compiled }
         : { ...frame.request,
           ...(maxTokens!==undefined ? { maxTokens } : supplied.adapter.transport === "google-genai"
             ? { maxTokens: budget.reservedOutputTokens } : {}),
-          messages: [...frame.request.messages.filter(message => message.role === "system"), ...(frame.contextNotice ? [{ role: "system" as const, content: frame.contextNotice }] : []), ...memoryMessages(facts),
-          ...contextWithProjection,
+          messages: [...systems, ...memoryMessages(facts,!includesFactPolicy),
+          ...replayArtifactPagesOnReceipts(compiled, frame.artifacts ?? [], maskContextSecrets),
+          ...(frame.contextNotice ? [{ role: "user" as const, content: `<runtime_context>\n${frame.contextNotice}\n</runtime_context>` }] : []),
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
-      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection,
+      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length,
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
       frame.cache.set(cacheKey, call);
@@ -217,7 +224,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       if (!allowed) contextFail("MEMORY_RUN_READ_DENIED");
     }
     const contextOptions = { actorAuthority: options.actorAuthority, registry: options.registry, transport: options.transport,
-      clock: options.clock, includeFactSupportMetadata: true, counter, budget,
+      clock: options.clock, includeFactSupportMetadata: true, protectWorkingToolHistory:true, counter, budget,
       authorizeSourceRead: (_actor: unknown, ref: import("../../../shared/memory-contracts").BoundSourceRef) => authorizeRead(ref.binding),
       prepare: (units: ContextUnit[], facts: ContextFact[]) => prepare(units, facts), prepareS: (units: ContextUnit[]) => prepare(units, [], true) };
     const context = temporary ? undefined : createMainContext(contextOptions);
@@ -231,6 +238,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     let explicitGoogleCacheAttempted = false;
     function call(input: SdkStreamRunInput): Promise<ChatResponse> {
       let desktop: ReturnType<typeof liveDesktopObservation>;
+      let artifacts: ReturnType<typeof artifactObservationsForRun>;
       let stableCacheProof: ReturnType<typeof captureStableSystemCacheProof>;
       let request: ChatRequest, trustedPromptContext: ChatMessage[], inputSignal: AbortSignal | undefined, timeoutMs: number;
       let onDelta: SdkStreamRunInput["onDelta"];
@@ -241,11 +249,17 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         if (run.identity.entry === "desktop" && !temporary && config.googleContextCaching === true)
           stableCacheProof = captureStableSystemCacheProof(input.request);
         desktop = liveDesktopObservation(input.request.messages);
+        artifacts = artifactObservationsForRun(input.request.messages, { runId: run.identity.runId, sessionId: run.identity.sessionId });
+        // Artifact pages are applied only to their matching authorized receipt after canonical capture.
+        // Never clone their bodies into the capture's untrusted request input.
         if (desktop && (run.identity.entry !== "desktop" || desktop.runId !== run.identity.runId
           || desktop.sessionId !== run.identity.sessionId)) contextFail("MEMORY_CONTEXT_OBSERVATION_INVALID");
         // Keep pixels out of capture, canonical S, transcript, summaries and diagnostics.
         // Only the final non-S frame carries them into the normal counter and egress gate.
-        const source = desktop ? { ...input.request, messages: input.request.messages.filter(m => m !== desktop!.message) } : input.request;
+        const source = desktop || artifacts.length ? { ...input.request,
+          messages: input.request.messages.filter(message => message !== desktop?.message &&
+            !artifactObservationsForRun([message], { runId: run.identity.runId, sessionId: run.identity.sessionId }).length),
+        } : input.request;
         request = frozen(copyResponseJson(source, true));
         if (input.adapter !== supplied.adapter || canonicalJson(copyResponseJson(input.config, true)) !== configJson || request.model !== config.model) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
         timeoutMs = input.timeoutMs; if (!Number.isFinite(timeoutMs) || timeoutMs < 0) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
@@ -257,7 +271,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const result = tail.then(async () => {
         assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
         responsePreparation = undefined; memoryUse = undefined;
-        active = { request, signal: callSignal, desktop, trustedPromptContext, cache: new Map(), calls: new Map() };
+        active = { request, signal: callSignal, desktop, artifacts, trustedPromptContext, cache: new Map(), calls: new Map() };
         let providerFailure: unknown, boundaryFailure: unknown, receivedDelta = false;
         const sendPrepared = (prepared: PreparedModelCall, guardSend?: PreparedModelCallInput["guardSend"]) => {
           const validate = active!.validateCurrent ?? assertCurrent;
@@ -296,7 +310,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
             validate(); active.validateCurrent = validate;
             const units = maskContextSecrets(copyResponseJson(captured.units, true));
-            const selected = await selectBudget({ counter, budget, units, prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
+            const selected = await selectBudget({ counter, budget, units, requiredUnitIds: protectedToolUnitIds(units), prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
             const prepared = active.calls.get(selected.requestDigest); if (!prepared || !selected.selectedIds.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
             // Private preparation handle is the one-use permit for an entirely ephemeral run.
             // Return a wrapper so the shared queue does not await the model operation.

@@ -11,14 +11,14 @@ const wire = vi.hoisted(() => ({
     root: "", handlers: new Map<string, any>(), notifications: new Map<string, any>(), sessions: new Map<string, any>(),
     run: vi.fn(), ask: vi.fn(), pending: vi.fn(), mark: vi.fn(), reset: vi.fn(), reads: [] as unknown[], events: [] as any[],
     terminal: undefined as any, duplicate: false, failure: null as Error | null, lateFailure: false, omitTerminal: false, keepOpen: false, finishOnAbort: false, subscriptions: [] as any[],
-    commitInsertion: vi.fn(), writeCheckpoint: vi.fn(), terminalWrites: vi.fn(), holdTerminal:false, savedCallback:undefined as any, beginSettlement: vi.fn(), registerRun: vi.fn(), getRunStatus: vi.fn(),
+    commitInsertion: vi.fn(), writeCheckpoint: vi.fn(), terminalWrites: vi.fn(), holdTerminal:false, savedCallback:undefined as any, beginSettlement: vi.fn(), registerRun: vi.fn(), getRunStatus: vi.fn(), replaceTail: vi.fn(),
 }));
 vi.mock("fs", async () => {
     const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
     return { ...actual, readFileSync: (...args: any[]) => { wire.reads.push(args[0]); return (actual.readFileSync as any)(...args); } };
 });
 vi.mock("electron", () => ({ app: { getPath: () => wire.root }, BrowserWindow: { getAllWindows: () => [] }, ipcMain: { handle: (channel: string, callback: any) => wire.handlers.set(channel, callback), on: (channel: string, callback: any) => wire.notifications.set(channel, callback), removeListener: vi.fn() } }));
-vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, getSession: (id: string) => wire.sessions.get(id) ?? null, getPendingMessages: wire.pending,
+vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, protectedRunTurnIds: () => [], replaceMessagesTail: wire.replaceTail, getSession: (id: string) => wire.sessions.get(id) ?? null, getPendingMessages: wire.pending,
     listRunInsertions: () => [], commitPendingAdjust: wire.commitInsertion, markPendingAdjust: wire.mark, resetPendingAdjustByRun: wire.reset }));
 vi.mock("../../platform/interaction/user-choice", () => ({ requestUserClarification: wire.ask, cancelPendingChoicesForRun: vi.fn() }));
 vi.mock("../../platform/permission/permission", () => ({ cancelPendingApprovalsForRun: vi.fn(), checkPermission: vi.fn(), getCurrentLevel: () => "read-only" }));
@@ -71,6 +71,13 @@ beforeEach(() => {
     wire.keepOpen = false;
     wire.finishOnAbort = false;
     wire.registerRun.mockReturnValue(true);
+    wire.getRunStatus.mockReset();
+    wire.replaceTail.mockImplementation((id, start, tail) => {
+        const old = wire.sessions.get(id);
+        const next = { ...old, messages: [...old.messages.slice(0, start), ...tail] };
+        wire.sessions.set(id, next);
+        return next;
+    });
     wire.pending.mockReturnValue([]);
     wire.reset.mockReturnValue({ ok: true, reset: 0 });
 });
@@ -83,10 +90,10 @@ afterEach(async () => {
     fs.rmSync(wire.root, { recursive: true, force: true });
 });
 const question = "Plan a coastal trip";
-function session(id = "conversation", mode = "chat", messages: any[] = []) { const value = { id, mode, messages, ...(mode === "chat" ? {} : { workspaceBinding: { workspaceRoot: wire.root, displayName: "fixture-project", boundAt: 23 } }) }; wire.sessions.set(id, value); return value; }
+function session(id = "conversation", mode = "chat", messages: any[] = []) { const value: any = { id, mode, messages, ...(mode === "chat" ? {} : { workspaceBinding: { workspaceRoot: wire.root, displayName: "fixture-project", boundAt: 23 } }) }; wire.sessions.set(id, value); return value; }
 const user = (id: string, content = question, at = 1) => ({ id, role: "user", content, at });
 const answer = (id: string, content: string, at = 2) => ({ id, role: "model", content, at });
-const built = (patch: any = {}, text = question) => ({ options: { settings: { provider: "fixture-vendor", baseUrl: "", model: "", apiKey: "", contextWindowTokens: 256000 }, messages: [], timeoutMs: 2000, toolSystemContent: "Fixture tools", soulSystemBaseContent: "Fixture persona", ...patch }, latestUserText: text });
+const built = (patch: any = {}, text = question) => ({ boundRunWorkspace: { workspaceRoot: wire.root, boundAt: 23 }, options: { resolvedWorkspaceRoot: wire.root, settings: { provider: "fixture-vendor", baseUrl: "", model: "", apiKey: "", contextWindowTokens: 256000 }, messages: [], timeoutMs: 2000, toolSystemContent: "Fixture tools", soulSystemBaseContent: "Fixture persona", ...patch }, latestUserText: text });
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; }
 async function bridge(options: {
     build?: any;
@@ -94,11 +101,20 @@ async function bridge(options: {
     pendingTurns?: any;
     memory?: any;
     ttsAutoRead?: any;
+    taskRevisionMode?: "work" | "code";
 } = {}) {
     const module = await import("./agui-bridge");
     const build = options.build ?? vi.fn(async () => built()), effects = options.effects ?? vi.fn(async () => ({})), sent: any[] = [];
     const sender = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false, send: vi.fn((_channel: string, event: any) => { sent.push(event); }) });
-    module.registerAgUiIpc(build, effects, () => null, undefined, undefined, options.pendingTurns, options.memory, options.ttsAutoRead);
+    const { activeChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+    if (options.taskRevisionMode) {
+        activeChatTargetRegistry.setActive({ sender: sender as never, sessionId: "conversation", mode: options.taskRevisionMode, rendererTargetId: "desktop-frame" });
+        wire.getRunStatus.mockImplementation((_sessionId, assistantId, snapshot) => {
+            const message = snapshot?.messages.find((row: any) => row.id === assistantId);
+            return message?.runSnapshot?.status === "terminal" ? { phase: "finished", runId: message.runSnapshot.runId, message } : undefined;
+        });
+    }
+    module.registerAgUiIpc(build, effects, () => options.taskRevisionMode ? { webContents: sender as never, isDestroyed: () => false } : null, undefined, undefined, options.pendingTurns, options.memory, options.ttsAutoRead);
     const run = (id = "conversation", patch: any = {}) => wire.handlers.get(IPC.AGUI_RUN)({ sender, senderFrame: sender.mainFrame }, { messages: [{ role: "user", content: question }], sessionId: id, ...patch });
     return { module, build, effects, sent, sender, run, cancel: (id?: string) => wire.handlers.get(IPC.AGUI_CANCEL)({}, id), adjust: (payload: any) => wire.handlers.get(IPC.CHATS_PENDING_ADJUST)({ sender }, payload), idle: async () => vi.waitFor(() => expect(module.hasActiveConversationRun()).toEqual(false)) };
 }
@@ -452,6 +468,13 @@ describe("live pending adjustments", () => {
         expect(await f.adjust({ sessionId: "project", messageId: "pending" })).toEqual({ ok: false, error: "no-active-run", queue: [expect.objectContaining({ id: "pending" })] });
         session();
         wire.registerRun.mockReturnValue(true);
+    wire.getRunStatus.mockReset();
+    wire.replaceTail.mockImplementation((id, start, tail) => {
+        const old = wire.sessions.get(id);
+        const next = { ...old, messages: [...old.messages.slice(0, start), ...tail] };
+        wire.sessions.set(id, next);
+        return next;
+    });
     wire.pending.mockReturnValue([]);
         running();
         await f.run();
@@ -948,10 +971,10 @@ describe("run identity admission", () => {
         session(); running();
         const f = await bridge();
         wire.run.mockImplementationOnce(options => {
-            expect(wire.registerRun).toHaveBeenCalledExactlyOnceWith({ profileId: "desktop-local-profile-v1", sessionId: "conversation", assistantTurnId: "assistant", runId: options.runId }, undefined);
+            expect(wire.registerRun).toHaveBeenCalledExactlyOnceWith({ profileId: "desktop-local-profile-v1", sessionId: "conversation", assistantTurnId: "assistant", runId: options.runId }, undefined, undefined);
         });
         const ack = await f.run("conversation", { assistantTurnId: "assistant" });
-        expect(wire.registerRun).toHaveBeenCalledExactlyOnceWith({ profileId: "desktop-local-profile-v1", sessionId: "conversation", assistantTurnId: "assistant", runId: ack.runId }, undefined);
+        expect(wire.registerRun).toHaveBeenCalledExactlyOnceWith({ profileId: "desktop-local-profile-v1", sessionId: "conversation", assistantTurnId: "assistant", runId: ack.runId }, undefined, undefined);
     });
     it("rejects a failed identity write without model execution or a retained session guard", async () => {
         session();
@@ -1066,4 +1089,193 @@ it("forwards only public answer deltas to ttsAutoRead and excludes thinking, too
   expect(spoken).not.toContain("hidden reasoning");
   expect(ttsAutoRead.finishAutoReadRun).toHaveBeenCalledWith(ack.runId);
   expect(ttsAutoRead.abortAutoReadRun).not.toHaveBeenCalled();
+});
+describe("desktop Work / Code last-turn editing", () => {
+    const completed = () => ({ ...answer("old-answer", "original answer"), answersUserMessageId: "old-user",
+        runSnapshot: { runId: "old-run", status: "terminal", terminalStatus: "success", updatedAt: 2 } });
+    function completedSession(mode: "work" | "code") {
+        const value = session("conversation", mode, [user("old-user", "original question"), completed()]);
+        value.runPresentations = { "old-answer": { runId: "old-run", workspaceScope: { workspaceRoot: wire.root, boundAt: 23 } } };
+        return value;
+    }
+    function editInput(extra = {}) {
+        return { userTurnId: "old-user", assistantTurnId: "new-answer",
+            transcriptRewind: { disposition: "replace_user", anchorUserTurnId: "old-user" },
+            workCodeTurnEdit: { previousAssistantTurnId: "old-answer", workspaceRoot: wire.root, boundAt: 23, text: "Revised request", ...extra } };
+    }
+    it.each(["work", "code"] as const)("admits a fresh %s run and never feeds the old tool result into it", async (mode) => {
+        const previous = completedSession(mode);
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const { buildModelContext, resolveTranscriptRetainTokens } = await import("../../agent/loop/conversation-transcript-context");
+        const store = getConversationTranscriptStore(wire.root);
+        const owner = store.startSqliteOwner({ legacyDataRoot: wire.root, assertPrimary: () => true });
+        try {
+            const established = [
+                await store.append(previous.id, { kind: "backfill_boundary", id: "backfill:v1:conversation", at: 0, payload: { note: "fixture" } }),
+                await store.append(previous.id, { kind: "user", id: "original-user", turnId: "old-user", revision: 1, at: 1, payload: { text: "original question" } }),
+                await store.append(previous.id, { kind: "assistant", id: "original-answer", at: 2, runId: "old-run", turnId: "old-answer",
+                    payload: { role: "assistant", content: "original answer", toolCalls: [{ id: "old-read", name: "read_file", arguments: "{}" }] } }),
+                await store.append(previous.id, { kind: "tool_result", id: "original-tool", at: 3, runId: "old-run",
+                    payload: { assistantEntryId: "original-answer", toolCallId: "old-read", outcome: "success",
+                        message: { role: "tool", toolCallId: "old-read", name: "read_file", content: "Original isolated tool evidence" } } }),
+            ];
+            const build = vi.fn(async () => built({ messages: (await buildModelContext({
+                store, conversationId: previous.id, retainTokens: resolveTranscriptRetainTokens(256000), runReader: { get: () => null },
+            })).messages }));
+            const f = await bridge({ taskRevisionMode: mode, build });
+            const ack = await f.run(previous.id, editInput());
+            await f.idle();
+            expect(ack.success).toBe(true);
+            expect(ack.runId).not.toBe("old-run");
+            const entries = (await store.read(previous.id)).entries;
+            expect(entries.slice(0,4)).toStrictEqual(established);
+            expect(entries.slice(4)).toEqual([expect.objectContaining({ kind: "turn_rewind", runId: ack.runId, revision: 2,
+                payload: { anchorUserTurnId: "old-user", disposition: "replace_user", reason: "edit", replacementUser: { text: "Revised request" } } })]);
+            expect(agentOptions().messages).toEqual([expect.objectContaining({ role: "user", content: "Revised request" })]);
+            expect(agentOptions()).toMatchObject({ conversationMode: mode, executionMode: "work" });
+            expect(agentOptions().resumeFromRunId).toBeUndefined();
+            expect(wire.replaceTail).toHaveBeenCalledOnce();
+            expect(wire.sessions.get(previous.id).workspaceBinding).toStrictEqual(previous.workspaceBinding);
+        } finally { owner.close(); }
+    });
+
+    it("keeps the current owner and the original task unchanged when an edit races an active run", async () => {
+        const before = completedSession("code");
+        const f = await bridge({ taskRevisionMode: "code" });
+        running(true);
+        const active = await f.run(before.id);
+        try {
+            await expect(f.run(before.id, editInput())).rejects.toThrow("SESSION_RUN_ACTIVE:" + active.runId);
+            expect(wire.run).toHaveBeenCalledOnce();
+            expect(wire.replaceTail).not.toHaveBeenCalled();
+            expect(wire.sessions.get(before.id)).toBe(before);
+        } finally { await f.cancel(active.runId); await f.idle(); }
+    });
+    it("refuses a workspace change during admission without modifying the original ledger", async () => {
+        const before = completedSession("work");
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const store = getConversationTranscriptStore(wire.root);
+        const owner = store.startSqliteOwner({ legacyDataRoot: wire.root, assertPrimary: () => true });
+        try {
+            await store.append(before.id, { kind: "user", id: "original-user", turnId: "old-user", revision: 1, at: 1, payload: { text: "original question" } });
+            await store.append(before.id, { kind: "assistant", id: "original-answer", at: 2, runId: "old-run", turnId: "old-answer",
+                payload: { role: "assistant", content: "original answer" } });
+            const events = (await store.read(before.id)).entries;
+            const build = Object.assign(async () => built(), { prepareTranscript: async () => {
+                before.workspaceBinding!.boundAt = 99;
+            } });
+            const f = await bridge({ taskRevisionMode: "work", build });
+            await expect(f.run(before.id, editInput())).rejects.toThrow("WORK_CODE_TURN_EDIT_DENIED");
+            expect((await store.read(before.id)).entries).toStrictEqual(events);
+            expect(wire.replaceTail).not.toHaveBeenCalled();
+            expect(wire.run).not.toHaveBeenCalled();
+        } finally { owner.close(); }
+    });
+    it("retains both versions and never dispatches or replays an edit after its SQLite write but failed display write", async () => {
+        const before = completedSession("code");
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const store = getConversationTranscriptStore(wire.root);
+        const owner = store.startSqliteOwner({ legacyDataRoot: wire.root, assertPrimary: () => true });
+        try {
+            await store.append(before.id, { kind: "user", id: "original-user", turnId: "old-user", revision: 1, at: 1, payload: { text: "original question" } });
+            await store.append(before.id, { kind: "assistant", id: "original-answer", at: 2, runId: "old-run", turnId: "old-answer",
+                payload: { role: "assistant", content: "original answer" } });
+            const original = (await store.read(before.id)).entries;
+            const f = await bridge({ taskRevisionMode: "code" });
+            wire.replaceTail.mockReturnValueOnce(null);
+            await expect(f.run(before.id, editInput())).rejects.toThrow("WORK_CODE_TURN_EDIT_PROJECTION_FAILED");
+            await expect(f.run(before.id, editInput())).rejects.toThrow("WORK_CODE_TURN_EDIT_DENIED");
+            const entries = (await store.read(before.id)).entries;
+            expect(entries.slice(0, 2)).toStrictEqual(original);
+            expect(entries.slice(2)).toEqual([expect.objectContaining({ kind: "turn_rewind", revision: 2,
+                payload: { anchorUserTurnId: "old-user", disposition: "replace_user", reason: "edit", replacementUser: { text: "Revised request" } } })]);
+            expect(wire.sessions.get(before.id).messages).toEqual([
+                expect.objectContaining({ id: "old-user", content: "Revised request" }),
+                expect.objectContaining({ id: "new-answer", runSnapshot: { runId: entries.at(-1)!.runId, status: "terminal", terminalStatus: "runtime_error", updatedAt: entries.at(-1)!.at } }),
+            ]);
+            expect(wire.replaceTail).toHaveBeenCalledTimes(2);
+            expect(wire.run).not.toHaveBeenCalled();
+        } finally { owner.close(); }
+    });
+    it.each(["hidden-attachment", "stale-text"] as const)("fails closed if Main display loses canonical anchor evidence: %s", async (scenario) => {
+        const before = completedSession("work");
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const store = getConversationTranscriptStore(wire.root);
+        await store.append(before.id, { kind: "user", id: "original-user", turnId: "old-user", revision: 1, at: 1,
+            payload: scenario === "hidden-attachment" ? { text: "original question",
+                attachments: [{ kind: "document", filePath: "/fixture/doc", name: "doc" }] } : { text: "authoritative question" } });
+        await store.append(before.id, { kind: "assistant", id: "original-answer", at: 2, runId: "old-run", turnId: "old-answer",
+            payload: { role: "assistant", content: "original answer" } });
+        const original = (await store.read(before.id)).entries;
+        const f = await bridge({ taskRevisionMode: "work" });
+        await expect(f.run(before.id, editInput())).rejects.toThrow("WORK_CODE_TURN_EDIT_DENIED");
+        expect((await store.read(before.id)).entries).toStrictEqual(original);
+        expect(wire.replaceTail).not.toHaveBeenCalled();
+        expect(wire.run).not.toHaveBeenCalled();
+    });
+    it("recovers before the next fresh request even when renderer-context override is set; never replays the committed edit", async () => {
+        vi.stubEnv("FIREFLY_TRANSCRIPT_CONTEXT_SOURCE", "renderer");
+        const before = completedSession("code");
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const { buildModelContext, resolveTranscriptRetainTokens } = await import("../../agent/loop/conversation-transcript-context");
+        const store = getConversationTranscriptStore(wire.root);
+        await store.append(before.id, { kind: "backfill_boundary", id: "backfill:v1:" + before.id, at: 0, payload: { note: "fixture" } });
+        await store.append(before.id, { kind: "user", id: "original-user", turnId: "old-user", revision: 1, at: 1, payload: { text: "original question" } });
+        await store.append(before.id, { kind: "assistant", id: "original-answer", at: 2, runId: "old-run", turnId: "old-answer",
+            payload: { role: "assistant", content: "original answer" } });
+        const build = vi.fn(async (input) => built({ messages: input.useTranscriptContext
+            ? (await buildModelContext({ store, conversationId: before.id, retainTokens: resolveTranscriptRetainTokens(256000), runReader: { get: () => null } })).messages
+            : input.messages }));
+        const f = await bridge({ taskRevisionMode: "code", build });
+        wire.replaceTail.mockReturnValueOnce(null);
+        await expect(f.run(before.id, editInput())).rejects.toThrow("WORK_CODE_TURN_EDIT_PROJECTION_FAILED");
+        await expect(f.run(before.id, { userTurnId: "old-user", assistantTurnId: "wrong-replay" })).rejects.toThrow("WORK_CODE_TURN_EDIT_DENIED");
+        expect(wire.run).not.toHaveBeenCalled();
+        wire.sessions.get(before.id).messages.push(user("fresh-user", "Separate requested task"), {
+            ...answer("fresh-answer", ""), answersUserMessageId: "fresh-user",
+        });
+        await f.run(before.id, { userTurnId: "fresh-user", assistantTurnId: "fresh-answer",
+            messages: [{ role: "user", content: "original question" }, { role: "assistant", content: "original answer" }] });
+        await f.idle();
+        expect(agentOptions().messages).toEqual([
+            expect.objectContaining({ role: "user", content: "Revised request" }),
+            expect.objectContaining({ role: "user", content: "Separate requested task" }),
+        ]);
+        expect(wire.registerRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ assistantTurnId: "fresh-answer" }), "fresh-user",
+            { workspaceRoot: wire.root, boundAt: 23 });
+    });
+    it.each([["work", "rebound"], ["code", "legacy-unverified"]] as const)("rejects %s editing when the completed turn's workspace provenance is %s", async (mode, scenario) => {
+        const before = completedSession(mode);
+        before.runPresentations = { "old-answer": { runId: "old-run", ...(scenario === "rebound" ? {
+            workspaceScope: { workspaceRoot: wire.root, boundAt: 8 },
+        } : {}) } };
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const store = getConversationTranscriptStore(wire.root);
+        await store.append(before.id, { kind: "user", id: "original-user", turnId: "old-user", revision: 1, at: 1, payload: { text: "original question" } });
+        await store.append(before.id, { kind: "assistant", id: "original-answer", at: 2, runId: "old-run", turnId: "old-answer",
+            payload: { role: "assistant", content: "original answer" } });
+        const original = (await store.read(before.id)).entries;
+        const f = await bridge({ taskRevisionMode: mode });
+        await expect(f.run(before.id, editInput())).rejects.toThrow("WORK_CODE_TURN_EDIT_DENIED");
+        expect((await store.read(before.id)).entries).toStrictEqual(original);
+        expect(wire.replaceTail).not.toHaveBeenCalled();
+        expect(wire.run).not.toHaveBeenCalled();
+    });
+    it.each(["wrong-workspace", "wrong-tail", "queued", "attachment", "external", "external-channel-hint", "invalid-assistant-id"] as const)("denies %s before saving, writing events or invoking a model", async (scenario) => {
+        const before = completedSession("work");
+        if (scenario === "queued") Object.assign(before, { pendingMessages: [{ id: "queued-message" }] });
+        if (scenario === "attachment") before.messages[0].attachments = [{ kind: "document", filePath: "/fixture/plain", name: "plain" }];
+        if (scenario === "external") before.messages[0].channelSource = { channel: "wechat" };
+        const f = await bridge({ taskRevisionMode: "work" });
+        const requested = editInput(scenario === "wrong-workspace" ? { boundAt: 25 } : scenario === "wrong-tail"
+            ? { previousAssistantTurnId: "an-earlier-answer" } : {});
+        const malformed = scenario === "external-channel-hint" ? { promptChannel: "external" }
+            : scenario === "invalid-assistant-id" ? { assistantTurnId: ["not-a-string"] } : {};
+        await expect(f.run(before.id, { ...requested, ...malformed })).rejects.toThrow("WORK_CODE_TURN_EDIT_DENIED");
+        expect(wire.replaceTail).not.toHaveBeenCalled();
+        expect(wire.run).not.toHaveBeenCalled();
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        expect((await getConversationTranscriptStore(wire.root).read(before.id)).entries).toStrictEqual([]);
+        expect(wire.sessions.get(before.id).messages).toStrictEqual(before.messages);
+    });
 });

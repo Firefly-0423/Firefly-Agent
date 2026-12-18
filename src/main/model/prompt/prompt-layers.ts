@@ -1,3 +1,4 @@
+import { projectArtifactObservation } from "./artifact-observation";
 import { projectDesktopObservation } from "./desktop-observation";
 import { createHash } from "crypto";
 import type { ChatMessage, ChatRequest, ToolSpec } from "../providers/types";
@@ -49,11 +50,13 @@ export interface PromptLayerMetadata {
   stablePrefix: string;
 }
 
+const compareCodeUnits = (a: string,b: string): number => a < b ? -1 : a > b ? 1 : 0;
+
 function orderedSchema(schema: unknown): unknown {
   if (Array.isArray(schema)) return schema.map(orderedSchema);
   if (!schema || typeof schema !== "object") return schema;
   const fields = Object.entries(schema as Record<string, unknown>);
-  fields.sort((a, b) => a[0].localeCompare(b[0]));
+  fields.sort((a, b) => compareCodeUnits(a[0], b[0]));
   return Object.fromEntries(fields.map(([name, child]) => [name, orderedSchema(child)]));
 }
 
@@ -61,7 +64,7 @@ export function normalizeToolSpecsForCache(tools: readonly ToolSpec[]): ToolSpec
   const normalized = tools.map((definition) => ({
     name: definition.name, description: definition.description, parameters: orderedSchema(definition.parameters) as object,
   }));
-  normalized.sort((a, b) => a.name.localeCompare(b.name));
+  normalized.sort((a, b) => compareCodeUnits(a.name, b.name));
   return normalized;
 }
 
@@ -75,9 +78,17 @@ export function composePromptLayers(layers: PromptLayers, persistedMessages: rea
   const prefixMessages: ChatMessage[] = prefix ? [{ role: "system", content: prefix }] : [];
   if (prefixMessages[0] && !layers.sessionPrefix?.trim()) issuedCacheableSystems.set(prefixMessages[0], prefix);
   const messages: ChatMessage[] = [...prefixMessages, ...persistedMessages.map((persisted) => {
-    const observation = projectDesktopObservation(persisted);
+    const observation = projectDesktopObservation(persisted) ?? projectArtifactObservation(persisted);
     if (observation) return observation;
     const projected = toModelVisibleMessage(persisted);
+    // Portable summaries are prior model output, not new system instructions. Providers
+    // that hoist all system messages must not absorb a newly generated summary in the prefix.
+    if (projected.role === "system" && typeof projected.content === "string"
+      && projected.content.startsWith("<firefly_compaction_checkpoint>\n")
+      && projected.content.endsWith("\n</firefly_compaction_checkpoint>")) {
+      const summary = projected.content.replace(/[&<>]/g, value => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;" })[value]!);
+      return {role:"assistant" as const,content:`<external-data kind="prior-model-summary">\n${summary}\n</external-data>`};
+    }
     return isTrustedInternalTranscriptMessage(persisted) ? trustPromptContext(projected) : projected;
   })];
   if (layers.runtimeContext?.trim()) messages.push(trustPromptContext({

@@ -274,6 +274,33 @@ describe("Tool rounds, completion and output projection", () => {
     expect(checkpoints.at(-1)!.messages).toBe(checkpoints.at(-2)!.messages);
   });
 
+  it("exposes an artifact handle, expands a requested page only for the next model call and never persists it", async () => {
+    const artifactRef = "artifact://v1/" + "c".repeat(64);
+    const source = "ORIGINAL_SOURCE_NOT_INLINE".repeat(400), content = "VISIBLE_ONE_REQUEST_你";
+    const artifactPage = { receiptId:"99200000-6666-4000-8000-123456789000", artifactRef, byteOffset: 0, nextByteOffset: 26, totalBytes: 5000, content };
+    const store = { readArtifact: vi.fn(), deleteConversation: vi.fn(), find: vi.fn(), read: vi.fn(), put: vi.fn() };
+    sequence(response("", [toolCall("source", "read_fixture", {})]),
+      response("", [toolCall("artifact", "load_artifact", { artifact_ref: artifactRef })]),
+      response("", [toolCall("check", "read_fixture", {})]), response("Complete"));
+    dispatch.mockResolvedValueOnce({ ...success("read_fixture"), output: source, preview: source, artifactRef })
+      .mockResolvedValueOnce({ ...success("load_artifact"), output: JSON.stringify({ artifactRef, nextByteOffset: 26 }), artifactPage })
+      .mockResolvedValueOnce(success("read_fixture"));
+    const transcriptSink = sink();
+    const checkpoints: string[] = [];
+    const job = run({ tools: [tool("read_fixture", "read")], toolOutputStore: store,
+      transcriptSink, onCheckpoint: c => checkpoints.push(JSON.stringify(c.messages)) });
+    expect((await job.result).finalAnswer).toBe("Complete");
+    expect(sentRequest(0).tools?.map(spec => spec.name)).toContain("load_artifact");
+    expect(JSON.stringify(sentRequest(1))).toContain(artifactRef);
+    expect(JSON.stringify(sentRequest(1))).not.toContain("ORIGINAL_SOURCE_NOT_INLINE");
+    expect(JSON.stringify(sentRequest(2))).toContain(content);
+    expect(provider.stream.mock.calls[2][0].persistDiagnostics).toBe(false);
+    expect(JSON.stringify(sentRequest(3))).not.toContain(content);
+    expect(checkpoints.join("\n")).not.toContain(content);
+    expect(JSON.stringify(vi.mocked(transcriptSink.appendToolResult).mock.calls)).not.toContain(content);
+    expect(JSON.stringify(vi.mocked(transcriptSink.appendToolResult).mock.calls)).not.toContain("ORIGINAL_SOURCE_NOT_INLINE");
+  });
+
   it("passes the same live checkpoint references while their observed transcript lengths grow", async () => {
     sequence(response("", [toolCall()]), response("Checkpointed"));
     const snapshots: AgentLoopCheckpoint[] = [], lengths: number[] = [];
@@ -456,6 +483,35 @@ describe("Compaction and request diagnostics", () => {
     expect(result.finalAnswer).toBe("Continuing without compaction");
     expect(checkpoints.at(-1)!.messages.some(m => m.content === "首个历史请求".repeat(100))).toBe(true);
     expect(checkpoints.at(-1)!.cache).toEqual({ cacheEpoch: 1, epochReason: "run_start" });
+  });
+
+  it("slims the legacy model wire without replacing original tool rows in recovery checkpoints", async () => {
+    const raw = "prior synthetic tool bytes ".repeat(5000);
+    const history: ChatMessage[] = [{role:"user",content:"look up information"}];
+    for (let i=0;i<5;i++) {
+      const call = toolCall(`legacy-projection-${i}`,"read_file",{});
+      history.push({role:"assistant",toolCalls:[call]}, {role:"tool",toolCallId:call.id,name:call.name,
+        content:JSON.stringify({outcome:"success",output:i===0?raw:`recent-${i}`})});
+    }
+    history.push({role:"user",content:"finish the current task"});
+    const checkpoints: AgentLoopCheckpoint[] = [];
+    sequence(response("finished with original history intact"));
+    const result = await run({messages:history,onCheckpoint:value=>checkpoints.push(value)}).result;
+    expect(result.finalAnswer).toBe("finished with original history intact");
+    expect(JSON.stringify(sentRequest(0))).toContain("contextCleared");
+    expect(JSON.stringify(sentRequest(0))).not.toContain("prior synthetic tool bytes");
+    expect(checkpoints.at(-1)?.messages[2]).toEqual(history[2]);
+  });
+
+  it("stops repeating an ineffective auto-compaction while ordinary tool rounds continue inside the window", async () => {
+    const fetch = vi.fn(async () => new Response("synthetic unavailable", {status:503}));
+    vi.stubGlobal("fetch",fetch);
+    const calls = Array.from({length:5},(_,i)=>response("",[{...toolCall(),id:`tool-fuse-${i}`}]));
+    sequence(...calls,response("continued without repeated compaction"));
+    const result = await run({ messages:history(),config:{...smallWindow,contextWindowTokens:32_000,compactionThreshold:0.15} }).result;
+    expect(result.finalAnswer).toBe("continued without repeated compaction");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(provider.stream).toHaveBeenCalledTimes(6);
   });
 
   it("emits hash-only per-request diagnostics and increasing context snapshots through final settlement", async () => {

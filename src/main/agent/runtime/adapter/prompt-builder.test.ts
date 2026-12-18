@@ -1,3 +1,4 @@
+import { STORED_FACT_POLICY } from "../../../model/context/working-context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TODO_WORKING_NOTEBOOK_POLICY } from "../../loop/todo-working-notebook";
 import { loadPromptFile } from "../../../base/prompts/prompt-loader";
@@ -18,7 +19,7 @@ describe("Stable and per-run prompt contracts", () => {
   });
   it("places recovery facts exclusively in the dynamic tail with the exact recovery marker", () => {
     const layers = buildAgentLoopPromptLayers({ soulSystemBaseContent: "Project identity", toolSystemContent: "Available actions", recoveryContext: "恢复后的任务证据" } as never);
-    expect(layers.stablePrefix.split("\n\n---\n\n")).toEqual(["Project identity", "Agent persona policy", TODO_WORKING_NOTEBOOK_POLICY, expect.stringContaining("[EXTERNAL_CONTENT_POLICY]"), "Available actions", "Tool invocation policy"]);
+    expect(layers.stablePrefix.split("\n\n---\n\n")).toEqual(["Project identity", "Agent persona policy", TODO_WORKING_NOTEBOOK_POLICY, STORED_FACT_POLICY, expect.stringContaining("可信工作区"), expect.stringContaining("[EXTERNAL_CONTENT_POLICY]"), "Available actions", "Tool invocation policy"]);
     expect(layers.stablePrefix).not.toContain("RECOVERY_CONTEXT");
     expect(layers.runtimeContext).toEqual("[RECOVERY_CONTEXT]\n恢复后的任务证据");
   });
@@ -26,7 +27,7 @@ describe("Stable and per-run prompt contracts", () => {
   it("omits both file policies from chat prompts and leaves the notebook policy available", () => {
     const prompt = buildAgentLoopSystemPrompt({ conversationMode: "chat", soulSystemBaseContent: "Chat identity", toolSystemContent: "Chat actions" } as never);
     expect(loadPromptFile).not.toHaveBeenCalled();
-    expect(prompt.split("\n\n---\n\n")).toEqual(["Chat identity", TODO_WORKING_NOTEBOOK_POLICY, expect.stringContaining("[EXTERNAL_CONTENT_POLICY]"), "Chat actions"]);
+    expect(prompt.split("\n\n---\n\n")).toEqual(["Chat identity", TODO_WORKING_NOTEBOOK_POLICY, STORED_FACT_POLICY, expect.stringContaining("[EXTERNAL_CONTENT_POLICY]"), "Chat actions"]);
     expect(prompt).not.toContain("Tool invocation policy");
     expect(prompt).not.toContain("工具使用");
   });

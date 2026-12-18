@@ -8,6 +8,7 @@ import { parseToolCallArgs, toolCallFingerprint, ToolCallArgumentsError, invalid
 import { isAgentLoopBuiltin, isInteractiveAgentLoopBuiltin, DELEGATE_AGENT_TOOL_ID,
   executeUpdateTodo, executeAskUser, executeDelegateAgent, executeConfirmUncertainEffect, CONFIRM_UNCERTAIN_EFFECT_TOOL_ID } from "./builtin-tools";
 import { ENTER_PLAN_MODE_TOOL_ID, WRITE_PLAN_TOOL_ID, executeEnterPlanMode, executeWritePlan } from "./plan-tools";
+import { canReadArtifacts, executeLoadArtifact, LOAD_ARTIFACT_TOOL_ID, type ArtifactTurnWindow, type ArtifactToolObservation } from "./tool-output/load-artifact";
 import { executeReadToolResult, READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { resolveSideEffect } from "./side-effect-resolver";
 import { extractFileChangesFromOutput } from "../../tooling/registry/tool-evidence";
@@ -49,6 +50,7 @@ export type ToolDispatchContext = {
   executionLedger?: ExecutionLedger;
   deferOutputPersistence?: boolean;
   toolOutputStore?: ToolOutputStore;
+  artifactWindow?: ArtifactTurnWindow;
   truncation?: TruncationConfig;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
   checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<boolean>;
@@ -58,7 +60,7 @@ export type ToolDispatchContext = {
   tools: ToolDefinition[];
   state: AgentState;
 };
-export type ToolDispatchResult = ToolObservation & { rawResult?: ToolCallResult };
+export type ToolDispatchResult = ArtifactToolObservation & { rawResult?: ToolCallResult; artifactRef?: string };
 function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
   return { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: "aborted_before_dispatch" };
 }
@@ -266,9 +268,16 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
   if (content === undefined) return result;
   const projected = result.preview !== undefined && result.truncated !== undefined
     ? { preview: result.preview, truncated: result.truncated } : truncateOutput(content, ctx.truncation ?? DEFAULT_TRUNCATION, call.id);
+  // Child/strict scopes without the explicit load permission retain their original legacy store
+  // behavior and do not create new paged artifacts they cannot read.
+  const artifactPaging = Boolean(ctx.artifactWindow && canReadArtifacts(ctx.toolContext)
+    && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)));
   const saved = await ctx.toolOutputStore.put({ conversationId: conversation, ownerSessionId: ctx.toolContext?.ownerSessionId,
-    runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content, truncatedForModel: projected.truncated });
-  return { ...result, preview: projected.preview, truncated: projected.truncated, fullOutputRef: saved.resultRef, toolOutputRef: saved };
+    runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
+    truncatedForModel: projected.truncated, ...(artifactPaging ? {} : { artifactPaging:false }) });
+  const ref = artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
+  return { ...result, preview: projected.preview, truncated: projected.truncated, fullOutputRef: saved.resultRef,
+    toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };
 }
 async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext, beginAction: BeginBuiltinAction): Promise<ToolDispatchResult> {
   if (call.name === "update_todo") return executeUpdateTodo(call, ctx.state, ctx.onEvent, beginAction);
@@ -280,6 +289,8 @@ async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext,
   if (call.name === ENTER_PLAN_MODE_TOOL_ID) return executeEnterPlanMode(call, ctx.toolContext, ctx.onEvent, beginAction);
   if (call.name === WRITE_PLAN_TOOL_ID) return executeWritePlan(call, ctx.toolContext, ctx.onEvent, beginAction);
   if (call.name === DELEGATE_AGENT_TOOL_ID) return executeDelegateAgent(call, ctx.agentExecutor, ctx.delegationScope, beginAction);
-  if (call.name === READ_TOOL_RESULT_TOOL_ID) return executeReadToolResult(call, ctx.toolOutputStore, ctx.toolContext, beginAction);
+  if (call.name === LOAD_ARTIFACT_TOOL_ID) return executeLoadArtifact(call, ctx.toolOutputStore, ctx.toolContext, ctx.artifactWindow, beginAction);
+  if (call.name === READ_TOOL_RESULT_TOOL_ID) return executeReadToolResult(call, ctx.toolOutputStore, ctx.toolContext, beginAction, Boolean(ctx.artifactWindow)
+    && canReadArtifacts(ctx.toolContext) && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)));
   return { outcome: "failure", category: "not_found", tool: call.name, message: `未知的运行循环内置工具: ${call.name}` };
 }

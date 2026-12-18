@@ -19,6 +19,7 @@ import { buildStableSystemPrefix } from "../../model/prompt/prompt-layers";
 import { computeTokenBudget } from "./compaction";
 import { estimateMessageTokens, estimateTokens } from "./context-manager";
 import { toolOutputRecordId, toolOutputResultRef } from "./tool-output/file-tool-output-store";
+import { LOAD_ARTIFACT_TOOL_ID } from "./tool-output/load-artifact";
 import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { emitPostToolUse, preToolUseGate, type PostToolHookEvent, type ToolHookEvent } from "./lifecycle-hooks";
 import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
@@ -321,6 +322,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
     changes: extractFileChangesFromOutput(result.output), taskResult: extractTaskResult(call.name, result.output, host.toolContext?.execution?.scope.parentRunId ?? host.runId) });
   const paired = workReadResultMessage(call, result, readBudget);
   const fileRead = readFileEvidence(call, result);
+  if (result.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, result.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: result.outcome,
     ...(result.fullOutputRef ? { fullRef: result.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
   host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect,
@@ -359,6 +361,14 @@ function toolResultMessage(call: ToolCall, observation: ToolObservation | { outc
   }
   delete visible.rawResult;
   delete visible.toolOutputRef;
+  delete visible.artifactPage;
+  if (typeof visible.artifactRef === "string") {
+    delete visible.output;
+    delete visible.preview;
+    delete visible.fullOutputRef;
+    visible.message = "大工件已保存；仅在需要时用 load_artifact 读取片段。";
+    visible.truncated = true;
+  }
   // Set the host-owned label after copying so external content cannot forge it.
   visible.contentTrust = contentTrustFor(call.name, visible.outcome);
   return { role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(visible) };

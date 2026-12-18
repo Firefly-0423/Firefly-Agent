@@ -1,3 +1,4 @@
+import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
 import type {MainActorAuthority} from "../../memory/core/main-actor-authority";
 import {materializeTranscript,type TranscriptRunReader} from "../loop/conversation-transcript-context";
@@ -129,7 +130,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
      if(continuation&&(user.turnId!==previous!.userTurnId||user.revision!==previous!.userRevision))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
      for(const snapshot of snapshots)caps.push(await options.context.captureTranscript(options.actorToken,provider,snapshot.unit.id));
      if(runId&&!continuation)runs.set(runId,{incarnation,userTurnId:user.turnId!,userRevision:user.revision!,throughSeq:raw.throughSeq});
-     return {store:options.store,transcriptTokens:caps,throughSeq:raw.throughSeq,userTurnId:user.turnId!,userRevision:user.revision!,userText:canonicalUserText(raw.entries.find(entry=>entry.id===user.entryId)!),mutationRevision:revision,assertCurrent:(()=>{const epoch=mutationEpoch;return ()=>{assertOpen();if(mutationEpoch!==epoch)contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");for(const check of attachmentChecks)check()}})()};
+     return {store:options.store,transcriptTokens:caps,summaryTurnCount:(minRecent:number)=>historicalSummaryTurnCount(snapshots.map(snapshot=>snapshot.unit.messages),minRecent),throughSeq:raw.throughSeq,userTurnId:user.turnId!,userRevision:user.revision!,userText:canonicalUserText(raw.entries.find(entry=>entry.id===user.entryId)!),mutationRevision:revision,assertCurrent:(()=>{const epoch=mutationEpoch;return ()=>{assertOpen();if(mutationEpoch!==epoch)contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");for(const check of attachmentChecks)check()}})()};
     }finally{leased=null}
    });
   }

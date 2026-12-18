@@ -12,6 +12,8 @@ export interface RunPresentationIdentity {
 }
 export interface RunPresentationRecord extends RunPresentationIdentity {
   version: 1;
+  /** Actual Main-resolved Work/Code binding at dispatch time. Old rows may have no proof. */
+  workspaceScope?: Pick<import("./chat-types").ConversationWorkspaceBinding, "workspaceRoot" | "boundAt">;
   /** Frozen visible message, saved before the final history write; never sent over IPC. */
   pendingMessage?: ChatMessage;
   seq: number;

@@ -12,7 +12,7 @@ export interface ContextToolCall {id:string;name:string;arguments:string}
 /** Canonical vendor message plus a text-only projection for source/suppression bookkeeping. */
 export interface ContextMessage extends ChatMessage {text:string;toolCallIds?:string[]}
 export interface ContextUnit {id:string;kind:"recent"|"summary";messages:ContextMessage[]}
-export interface BudgetInput {counter:TokenCounter;budget:ContextBudget;units:ContextUnit[];prepare:(units:ContextUnit[])=>PreparedRequest;prepareS:(units:ContextUnit[])=>PreparedRequest;signal?:AbortSignal}
+export interface BudgetInput {counter:TokenCounter;budget:ContextBudget;units:ContextUnit[];requiredUnitIds?:readonly string[];prepare:(units:ContextUnit[])=>PreparedRequest;prepareS:(units:ContextUnit[])=>PreparedRequest;signal?:AbortSignal}
 export interface BoundedEstimates {estimatedPromptTokens:number;estimatedSTokens:number;selectionInputLimit:number}
 interface BudgetBase {request:PreparedRequest;requestDigest:string;selectedIds:string[];counterIdentity:RequestIdentity}
 export type BudgetResult=BudgetBase&({admissionMode?:"exact";promptTokens:number;sTokens:number;inputLimit:number;estimates?:never}|{admissionMode:"bounded";estimates:BoundedEstimates;promptTokens?:never;sTokens?:never;inputLimit?:never});

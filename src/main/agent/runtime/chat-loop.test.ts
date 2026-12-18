@@ -90,13 +90,13 @@ describe("Plain chat request and event contract", () => {
   it("keeps persona stable and appends runtime context only to the outgoing request", async () => {
     const test = scenario({ runtimeContext: "Calendar timezone: UTC", timeoutMs: 0 });
     await test.run();
-    expect(test.requests[0].messages[0]).toEqual({ role: "system", content: "CALENDAR_PERSONA" });
+    expect(test.requests[0].messages[0]).toEqual({ role: "system", content: expect.stringMatching(/^CALENDAR_PERSONA[\s\S]*EXTERNAL_CONTENT_POLICY/) });
     expect(test.requests[0].messages.at(-1)).toEqual({ role: "user", content: "<runtime_context>\nCalendar timezone: UTC\n</runtime_context>" });
   });
   it("makes one unstructured tool-free request and reports usage and text lifecycle events", async () => {
     const test = scenario(), result = await test.run();
     expect(test.requests).toHaveLength(1);
-    expect(test.requests[0]).toMatchObject({ stream: true, messages: [{ role: "system", content: "CALENDAR_PERSONA" }, { role: "user", content: "Read Tuesday" }] });
+    expect(test.requests[0]).toMatchObject({ stream: true, messages: [{ role: "system", content: expect.stringMatching(/^CALENDAR_PERSONA[\s\S]*EXTERNAL_CONTENT_POLICY/) }, { role: "user", content: "Read Tuesday" }] });
     expect(test.requests[0].tools).toBeUndefined(); expect(test.requests[0].structuredOutput).toBeUndefined();
     expect(result.toolResults).toEqual([]); expect(result.reply).toEqual("Calendar ready"); expect(result.totalUsage).toEqual({ input: 28, output: 9 });
     expect(test.record).toHaveBeenCalledWith(28, 9, 1, undefined, undefined);

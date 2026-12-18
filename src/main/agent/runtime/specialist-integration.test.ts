@@ -47,7 +47,12 @@ it("uses Main's real factory, shared store and child Harness for all twelve iden
   const again = await runtime.agentExecutor!({ agentId: "review", prompt: "Public follow-up" });
   expect(again.sessionId).toBe(sessions.get("review"));
   const store = getTaskSessionStore(fixture.root);
-  expect(store.get(again.sessionId)?.messages.filter(message => message.role === "user")).toHaveLength(2);
+  expect(store.get(again.sessionId)?.messages.filter(message => message.role === "user").map(message => message.content))
+    .toEqual(["Public review fixture", "Public follow-up"]);
+  expect(fixture.requests.at(-1)?.request.messages[0]?.content).not.toContain(fixture.root);
+  expect(fixture.requests.at(-1)?.request.messages.at(-1)).toMatchObject({
+    role: "user", content: expect.stringMatching(/<runtime_context>[\s\S]*会话模式：work[\s\S]*<\/runtime_context>/u),
+  });
   const restored = new TaskSessionStore(fixture.root);
   expect(restored.get(again.sessionId)?.agent?.savedModelProfileId).toBe("fixture-saved");
   expect(restored.get(again.sessionId)?.agent?.id).toBe("review");

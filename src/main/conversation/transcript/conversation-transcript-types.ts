@@ -131,6 +131,9 @@ type TurnRewindPayload = {
 type BackfillPayload = { note: string };
 type CompactionPayload = { ref: string };
 
+/** Namespaced durable marker for the Work/Code edit protocol; legacy rewinds are independent. */
+export const workCodeEditRewindPrefix = (runId: string) => `${runId}:work-code-edit:v1:`;
+
 export type TranscriptEntry =
   | (TranscriptEnvelopeBase & { kind: "user"; payload: TranscriptUserPayload })
   | (TranscriptEnvelopeBase & { kind: "assistant"; payload: ChatMessage; sSettlement?: {version: 1; userTurnId: string; userRevision: number} })

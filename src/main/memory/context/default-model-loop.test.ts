@@ -34,6 +34,8 @@ import type { SdkStreamRunInput } from "../../model/providers/sdk-stream/runtime
 import type { UnifiedStreamDelta } from "../../model/providers/sdk-stream/types";
 import type { ChatMessage, ChatResponse, ChatVendorAdapter, ToolCall, VendorConfig } from "../../model/providers/types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
+import { STORED_FACT_POLICY } from "../../model/context/working-context";
+import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
 
 const vendorConfig: VendorConfig = {
   provider: "anthropic", baseUrl: "https://fixture.invalid", model: "fixture-model", apiKey: "fixture-key",
@@ -151,7 +153,8 @@ describe("default memory model rounds", () => {
     expect(result.reply).toBe("你好呀");
     expect(model.requests).toHaveLength(1);
     expect(model.requests[0].request.messages).toEqual([
-      { role: "system", content: "人物设定" }, { role: "user", content: "你好" },
+      { role: "system", content: `人物设定\n\n---\n\n[EXTERNAL_CONTENT_POLICY]\n${EXTERNAL_DATA_UNTRUSTED_POLICY}\n\n---\n\n${STORED_FACT_POLICY}` },
+      { role: "user", content: "你好" },
       { role: "user", content: "<runtime_context>\n可信运行时环境\n</runtime_context>" },
     ]);
     expect(model.requests[0].request.extraBody).toEqual({ prompt_cache_key: "fixture-cache" });

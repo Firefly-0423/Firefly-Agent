@@ -8,8 +8,8 @@ import { reviseLastTurn } from "./last-turn-revision";
 
 type Host = {
   mode(): ConversationMode;
-  busy(): boolean;
-  sessionId(): string | undefined;
+  busy(mode: ConversationMode, sessionId: string): boolean;
+  sessionId(mode: ConversationMode): string | undefined;
   messages(sessionId: string): ChatMessageItem[];
   store(): ChatStoreApi | undefined;
   publish(sessionId: string, messages: ChatMessageItem[]): void;
@@ -24,15 +24,20 @@ export function useLastTurnActions(host: Host) {
   const [revisionBusy, setRevisionBusy] = useState(false);
   const restart = useCallback(async (userId: string, assistantId: string, disposition: "replace_user" | "keep_user", content?: string) => {
     const h = current.current;
-    if (h.mode() !== "chat" || h.busy() || starting.current) return false;
+    const mode = h.mode();
+    if (starting.current || mode !== "chat" && disposition !== "replace_user") return false;
     const store = h.store();
-    const sessionId = h.sessionId();
-    if (!store || !sessionId) return false;
+    const sessionId = h.sessionId(mode);
+    if (!store || !sessionId || h.busy(mode, sessionId)) return false;
     starting.current = true;
     setRevisionBusy(true);
     try {
-      return await reviseLastTurn({ sessionId, userId, assistantId, disposition, content }, {
+      return await reviseLastTurn({ sessionId, userId, assistantId, disposition, content, mode }, {
         store, publish: h.publish, start: h.start,
+        isCurrent: () => {
+          const now = current.current;
+          return now.mode() === mode && now.sessionId(mode) === sessionId && !now.busy(mode, sessionId);
+        },
         newId: () => crypto.randomUUID(), now: () => Date.now(),
       });
     } catch (error) {
@@ -43,11 +48,12 @@ export function useLastTurnActions(host: Host) {
       setRevisionBusy(false);
     }
   }, []);
-  const edit = useCallback(async (messageId: string, content: string) => {
+  const edit = useCallback(async (messageId: string, content: string, expectedAssistantId?: string) => {
     const h = current.current;
-    const sessionId = h.sessionId();
-    const last = resolveRevisableLastTurn(sessionId ? h.messages(sessionId) : [], "chat");
-    if (!last || last.userMessageId !== messageId) return false;
+    const mode = h.mode();
+    const sessionId = h.sessionId(mode);
+    const last = resolveRevisableLastTurn(sessionId ? h.messages(sessionId) : [], mode);
+    if (!last || last.userMessageId !== messageId || mode !== "chat" && expectedAssistantId !== last.assistantMessageId) return false;
     return restart(last.userMessageId, last.assistantMessageId, "replace_user", content);
   }, [restart]);
   const regenerate = useCallback(async (userId: string, assistantId: string) =>

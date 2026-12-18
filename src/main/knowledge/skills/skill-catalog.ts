@@ -31,14 +31,16 @@ const SOUL_REPLY_PREAMBLE = [
 
 const SOUL_SECTION_PATTERN = /^## Soul 回复策略\s*\r?\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m;
 
+const compareCodeUnits = (a: string,b: string): number => a < b ? -1 : a > b ? 1 : 0;
+const bySkillId = (a: SkillEntry,b: SkillEntry): number => compareCodeUnits(a.id,b.id);
 const isAutoInjected = (skill: SkillEntry): boolean => skill.enabled && skill.manifest?.autoInject === true;
 
 /** 生成 system prompt 中的 Skill 清单段；没有启用项时返回空串。 */
 export function buildSkillCatalog(skills: SkillEntry[]): string {
-  const active = skills.filter((skill) => skill.enabled);
+  const active = skills.filter((skill) => skill.enabled).sort(bySkillId);
   if (!active.length) return "";
   const rows = active.map((skill) => {
-    const toolTag = skill.tools?.length ? ` [tools: ${skill.tools.join(", ")}]` : "";
+    const toolTag = skill.tools?.length ? ` [tools: ${[...skill.tools].sort(compareCodeUnits).join(", ")}]` : "";
     const autoTag = skill.manifest?.autoInject === true ? " [自动注入：无需再次调用 invoke_skill]" : "";
     return `- ${skill.id}: ${skill.description}${toolTag}${autoTag}`;
   });
@@ -54,7 +56,7 @@ function assembleInjected(
   pick: (skill: SkillEntry) => string | undefined,
 ): string {
   const parts: string[] = [];
-  for (const skill of skills) {
+  for (const skill of [...skills].sort(bySkillId)) {
     if (!isAutoInjected(skill)) continue;
     const piece = pick(skill);
     if (piece) parts.push(`### ${skill.id}\n${piece}`);

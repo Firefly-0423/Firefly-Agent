@@ -1,4 +1,5 @@
-import type { ConversationMode } from "../../../shared/chat-types";
+import type { ConversationMode, ConversationWorkspaceBinding } from "../../../shared/chat-types";
+import type { WorkCodeTurnEdit } from "../../../shared/work-code-turn-edit";
 import type { RelationshipChannel } from "../../knowledge/relationship/relationship-log";
 import type { TranscriptRewindRequest } from "../../conversation/transcript/conversation-transcript-coordinator";
 import type { MainAttachmentGrant } from "../../memory/context/main-attachment-projection";
@@ -27,6 +28,7 @@ export interface AguiRunInput {
   takeoverFromRunId?: string;
   modelProfileId?: string;
   transcriptRewind?: TranscriptRewindRequest;
+  workCodeTurnEdit?: WorkCodeTurnEdit;
   useTranscriptContext?: boolean;
 }
 
@@ -36,6 +38,7 @@ export interface MainBuildOptionsContext {
 export type BuildOptionsFn = ((input: AguiRunInput, mainContext?: MainBuildOptionsContext) => Promise<{
   options: FireflyRunOptions;
   latestUserText: string;
+  boundRunWorkspace?: Pick<ConversationWorkspaceBinding, "workspaceRoot" | "boundAt">;
 }>) & {
   prepareTranscript?: (input: AguiRunInput) => Promise<void>;
 };

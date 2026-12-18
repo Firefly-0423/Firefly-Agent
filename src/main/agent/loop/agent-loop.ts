@@ -6,12 +6,14 @@ import { getAdapterForConfig } from "../../model/providers";
 import { compactResponsesHistory, hasResponsesCompaction, isOfficialOpenAIEndpoint, supportsNativeResponsesCompaction } from "../../model/providers/responses-adapter";
 import { causeCodes } from "../../model/providers/error-chain";
 import type { RunAdjustmentMessage, RunAdjustmentPoll, RunInsertionReceipt, AgentLoopResult, AgentLoopInput, AgentLoopConfig, AgentLoopCacheState, AgentState } from "./types";
+import { ArtifactTurnWindow, canReadArtifacts, LOAD_ARTIFACT_TOOL_ID } from "./tool-output/load-artifact";
 import type { ToolOutputRef } from "./tool-output/tool-output-store";
 import { INITIAL_AGENT_LOOP_CACHE_STATE, DEFAULT_AGENT_LOOP_CONFIG } from "./types";
 import { getAgentLoopBuiltinToolSpecs } from "./builtin-tools";
 import type { ToolDispatchContext } from "./tool-dispatcher";
 import { computeTokenBudget, compressForAgentLoop, type TokenBudget } from "./compaction";
 import { estimateTokens } from "./context-manager";
+import { AutoCompactionFuse, clearOldToolPayloads, earliestProtectedToolIndex } from "../../model/context/working-context";
 import { emitContextUsage, emitCacheDiagnostic } from "./agent-loop-observability";
 import { StreamController } from "./stream-controller";
 import { TimeoutClock } from "./timeout-clock";
@@ -44,6 +46,7 @@ export type AgentLoopRun = {
   /** The provider's usage for the last model request, for the context card; cleared when compaction rewrites history. */
   measuredUsage?: { inputTokens: number; outputTokens: number; messageCount: number };
   cache: AgentLoopCacheState;
+  compactionFuse?: AutoCompactionFuse;
   toolOutputs: ToolOutputRef[];
   /** Receipts of inserted queue messages already in `messages`; saved with every checkpoint. */
   insertions: RunInsertionReceipt[];
@@ -158,20 +161,22 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
     const round = `round-${run.rounds}`;
     host.onEvent?.({ type: "round_start", roundId: round });
     // 无需压缩时同步穿过这里，首次模型调用不增加等待点。
-    const pendingCompaction = compactIfNeeded(run, layers);
-    if (pendingCompaction) {
-      try { await pendingCompaction; }
-      catch (cause) {
-        if (host.signal?.aborted) return abortedResult(run);
-        return failedStage(run, cause, "context");
-      }
-      if (run.checkpointFailure) return checkpointFailed(run);
+    let view = workingView(run);
+    try {
+      const beforeCompaction = run.messages;
+      const pendingCompaction = compactIfNeeded(run, layers, view);
+      if (pendingCompaction) await pendingCompaction;
+      if (beforeCompaction !== run.messages) view = workingView(run);
+    } catch (cause) {
+      if (host.signal?.aborted) return abortedResult(run);
+      return failedStage(run, cause, "context");
     }
-    emitContextUsage(run, "preRequest");
-    emitCacheDiagnostic(run, layers);
+    if (run.checkpointFailure) return checkpointFailed(run);
+    emitContextUsage(run, "preRequest", view, layers.runtimeContext);
+    emitCacheDiagnostic(run, layers, view);
     let generated: ChatResponse;
     const requested = run.messages.length;
-    try { generated = await callRoundLLM(run, layers, round); }
+    try { generated = await callRoundLLM(run, layers, round, view); }
     catch (cause) {
       if (host.signal?.aborted) return abortedResult(run);
       return failedStage(run, cause, cause instanceof ContextError ? "context" : "model");
@@ -238,14 +243,16 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     Object.assign(limits, fitLocalContextReserves(limits.contextWindowTokens, limits.reservedOutputTokens, limits.safetyMarginTokens));
   }
   const restored: AgentState = input.initialState ? deepClone(input.initialState) : { todoItems: [], uncertainEffects: [] };
-  const registered: ToolSpec[] = input.tools.map((definition) => ({ name: definition.id, description: definition.description,
+  const registered: ToolSpec[] = input.tools.filter(definition => definition.id !== LOAD_ARTIFACT_TOOL_ID).map((definition) => ({ name: definition.id, description: definition.description,
     parameters: { type: "object" as const, properties: definition.inputSchema.properties, required: definition.inputSchema.required } }));
+  const artifactWindow = input.toolOutputStore?.readArtifact && canReadArtifacts(input.toolContext) ? new ArtifactTurnWindow() : undefined;
   const advertised: ToolSpec[] = [...registered, ...getAgentLoopBuiltinToolSpecs({
+    includeArtifacts: Boolean(artifactWindow),
     includeInteractive: input.includeInteractiveTools, includeAgent: Boolean(input.agentExecutor), agentDefinitions: input.agentDefinitions, planState: input.planState,
   }).filter((spec) => !input.allowedBuiltinToolIds || input.allowedBuiltinToolIds.has(spec.name))];
   const interactive: ToolDispatchContext = { state: restored, tools: input.tools, onEvent: input.onEvent,
     requestUserClarification: input.requestUserClarification, includeInteractiveTools: input.includeInteractiveTools,
-    allowedBuiltinToolIds: input.allowedBuiltinToolIds, toolOutputStore: input.toolOutputStore,
+    allowedBuiltinToolIds: input.allowedBuiltinToolIds, toolOutputStore: input.toolOutputStore, artifactWindow,
     toolContext: { userQuery: input.toolContext?.userQuery ?? "", ...input.toolContext, signal: input.signal } };
   return {
     input, config: limits, state: restored, clock: new TimeoutClock(limits.totalTimeoutMs, limits.userWaitTimeoutMs),
@@ -258,7 +265,7 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
 }
 function materializeInitialContext(run: AgentLoopRun): void {
   const host = run.input;
-  const facts = [host.initialInternalContext?.content, host.promptLayers?.runtimeContext,
+  const facts = [host.initialInternalContext?.content,
     run.state.todoItems.length > 0 ? buildCurrentTodoNotebookContext(run.state.todoItems) : undefined]
     .filter((text): text is string => Boolean(text?.trim()));
   if (facts.length === 0) return;
@@ -268,11 +275,14 @@ function materializeInitialContext(run: AgentLoopRun): void {
   }));
 }
 function buildRoundPromptLayers(input: AgentLoopInput, turnPluginContext?: string): PromptLayers {
+  // Child workspace/mode and plugin context are current observations, not durable user messages.
+  const runtimeContext = [input.promptLayers?.runtimeContext?.trim(), turnPluginContext?.trim()]
+    .filter(Boolean).join("\n\n---\n\n");
   return {
     stablePrefix: input.promptLayers?.stablePrefix ?? input.systemPrompt,
     ...(input.promptLayers?.sessionPrefix ? { sessionPrefix: input.promptLayers.sessionPrefix } : {}),
     ...(input.promptLayers?.mode ? { mode: input.promptLayers.mode } : {}),
-    ...(turnPluginContext?.trim() ? { runtimeContext: turnPluginContext.trim() } : {}),
+    ...(runtimeContext ? { runtimeContext } : {}),
   };
 }
 const PLUGIN_CONTEXT_WINDOW_SHARE = 0.25;
@@ -296,26 +306,41 @@ async function buildRoundPromptLayersWithPluginContext(run: AgentLoopRun): Promi
   }
   return buildRoundPromptLayers(host, run.pluginContext.value);
 }
-function compactIfNeeded(run: AgentLoopRun, promptLayers: PromptLayers): Promise<void> | undefined {
+function workingView(run: AgentLoopRun): ChatMessage[] {
+  // The memory owner rebuilds and projects the authorized canonical history itself.
+  return run.input.memoryRun ? run.messages : clearOldToolPayloads(run.messages, estimateTokens);
+}
+function compactIfNeeded(run: AgentLoopRun, promptLayers: PromptLayers, view: ChatMessage[]): Promise<void> | undefined {
   if (run.input.memoryRun) return undefined;
   const limits = run.config;
   const system = buildStableSystemPrefix(promptLayers);
   // Runtime context (plugin context) is sent with every request, so it counts toward the budget too.
   const runtime = promptLayers.runtimeContext?.trim();
-  const budget = computeTokenBudget(runtime ? `${system}
-
-${runtime}` : system, run.allToolSpecs, run.messages, limits.contextWindowTokens,
+  const count = (messages: ChatMessage[]): TokenBudget => computeTokenBudget(runtime ? `${system}\n\n${runtime}` : system,
+    run.allToolSpecs, messages, limits.contextWindowTokens,
     limits.reservedOutputTokens, limits.safetyMarginTokens, limits.compactionThreshold);
-  return budget.needsCompaction ? runCompaction(run, system, budget) : undefined;
+  const fuse = run.compactionFuse ??= new AutoCompactionFuse();
+  const before = count(view);
+  function enforceHardLimit(budget: TokenBudget): void {
+    if (budget.estimatedInput > budget.usableInputBudget) throw new ContextError("MEMORY_CONTEXT_BUDGET_EXCEEDED");
+  }
+  if (!fuse.shouldTry(before.needsCompaction)) { if (before.needsCompaction) enforceHardLimit(before); return; }
+  const source = run.messages;
+  return runCompaction(run, system, before, view).then(() => {
+    const after = count(source === run.messages ? view : workingView(run));
+    fuse.record(before.estimatedInput,after.estimatedInput,after.needsCompaction);
+  });
 }
-async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budget: TokenBudget): Promise<void> {
+async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budget: TokenBudget, view: ChatMessage[]): Promise<void> {
   const host = run.input;
   const limits = run.config;
   const officialAdapter = !host.summarizeForProfile && isOfficialOpenAIEndpoint(host.vendorConfig.baseUrl)
     ? getAdapterForConfig(host.vendorConfig) : undefined;
   const native = officialAdapter && supportsNativeResponsesCompaction(officialAdapter, host.vendorConfig);
-  // Only native compact can replace an opaque Responses window without splitting it.
-  if (!native && hasResponsesCompaction(run.messages)) return;
+  // Only native compact can replace an opaque Responses window without splitting it. Do not
+  // ask a provider to rewrite the full window if a live/recent invocation must remain intact.
+  const mayUseNative = native && earliestProtectedToolIndex(run.messages) === run.messages.length;
+  if (!mayUseNative && hasResponsesCompaction(run.messages)) return;
   logger.info(LogTag.Runtime, `mid-loop compaction triggered (estimated=${budget.estimatedInput} budget=${budget.usableInputBudget})`);
   const before = run.messages.length;
   host.onCompactionLifecycle?.({ status: "started", messageCountBefore: before });
@@ -323,10 +348,10 @@ async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budge
     ? AbortSignal.any([...(host.signal ? [host.signal] : []), AbortSignal.timeout(limits.modelRequestTimeoutMs)])
     : host.signal;
   let explicitFailure: { cause: unknown } | undefined;
-  const replacement = native ? await compactResponsesHistory(officialAdapter, host.vendorConfig, {
-    model: host.vendorConfig.model, messages: [{ role: "system", content: roundSystemPrompt }, ...run.messages],
-  }, signal) : await compressForAgentLoop({ messages: run.messages,
-    retainTokens: Math.floor(limits.contextWindowTokens * limits.compactionRetainRatio),
+  const replacement = mayUseNative ? await compactResponsesHistory(officialAdapter, host.vendorConfig, {
+    model: host.vendorConfig.model, messages: [{ role: "system", content: roundSystemPrompt }, ...view],
+  }, signal) : await compressForAgentLoop({ messages: view,
+    retainTokens: Math.floor(limits.contextWindowTokens * limits.compactionRetainRatio), protectToolHistory: true,
     summarize: async (history) => {
       if (!host.summarizeForProfile) return summarizeHistory(host.vendorConfig, roundSystemPrompt, history, run.allToolSpecs, host.signal);
       try {
@@ -338,19 +363,27 @@ async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budge
       }
     } });
   if (explicitFailure) throw explicitFailure.cause;
-  if (replacement === run.messages) { run.messages = replacement; return; }
+  if (replacement === view) return;
+  // Actual compaction still writes a recovery checkpoint. Any retained tail must
+  // come from original rows, never from the temporary CacheAwareClear view.
+  const originals = view !== run.messages ? new Map(view.map((message,index)=>[message,run.messages[index]!])) : undefined;
   run.cache = { cacheEpoch: run.cache.cacheEpoch + 1, epochReason: "compaction" };
-  run.messages = replacement; run.measuredUsage = undefined;
+  run.messages = originals ? replacement.map(message=>originals.get(message) ?? message) : replacement; run.measuredUsage = undefined;
   host.onCompactionLifecycle?.({ status: "committed", messageCountBefore: before, messageCountAfter: replacement.length, cache: { ...run.cache } });
   checkpoint(run);
 }
-async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, roundId: string): Promise<ChatResponse> {
+async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, roundId: string, view: ChatMessage[]): Promise<ChatResponse> {
   const reasoningId = `reasoning-${run.rounds}`;
   let thinking = false;
   const prefix = new ChatTimeStreamPrefixFilter();
   try {
     const observation = run.input.takeDesktopImage?.();
-    const modelMessages = observation ? [...run.messages, observation] : run.messages;
+    const window = run.toolDispatchContext.artifactWindow;
+    const ephemeral = Boolean(window?.hasPending);
+    const { runId, toolContext } = run.input;
+    const scope = runId && toolContext?.conversationId ? { runId, sessionId: toolContext.conversationId } : undefined;
+    const expanded = window?.take(view, scope) ?? view;
+    const modelMessages = observation ? [...expanded, observation] : expanded;
     return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
       (delta) => {
         if (!thinking) { thinking = true; run.input.onEvent?.({ type: "reasoning_start", messageId: reasoningId }); }
@@ -359,7 +392,7 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
       (delta) => {
         const shown = prefix.push(delta);
         if (shown) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: shown });
-      }, run.input.memoryRun);
+      }, run.input.memoryRun, ephemeral);
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });
@@ -387,7 +420,7 @@ function drainRunExecution(run: AgentLoopRun): Promise<void> {
 async function settleRun(run: AgentLoopRun): Promise<void> {
   await drainRunExecution(run);
   run.clock.stopActive();
-  emitContextUsage(run, "terminal");
+  emitContextUsage(run, "terminal", run.messages, buildRoundPromptLayers(run.input, run.pluginContext?.value).runtimeContext);
   checkpoint(run);
 }
 function abortedResult(run: AgentLoopRun): Promise<AgentLoopResult> {

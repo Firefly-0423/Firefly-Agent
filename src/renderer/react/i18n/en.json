@@ -616,6 +616,9 @@
   },
   "lastTurn": {
     "editMessage": "Edit last message",
+    "taskEditNotStarted": "The resend did not confirm that it started. Your draft is still available. If that turn has no workspace record or the workspace was changed, finish a new turn in the current workspace first.",
+    "taskDraftStale": "This conversation changed, so the original turn can no longer be edited. You can copy your draft into a new message.",
+    "taskDraftLabel": "Saved draft",
     "regenerateReply": "Regenerate last reply"
   },
   "messageList": {

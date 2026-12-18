@@ -28,7 +28,7 @@ export function buildChildPromptLayers(parent: ChildSessionParent, profilePrompt
     : "当前没有绑定工作目录。";
   return {
     stablePrefix: profilePrompt,
-    sessionPrefix: `${workspace}\n会话模式：${parent.mode}`,
+    runtimeContext: `${workspace}\n会话模式：${parent.mode}`,
     mode: parent.mode,
   };
 }
