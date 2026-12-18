@@ -363,10 +363,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           state.releaseObserver?.(); state.releaseObserver = undefined;
           const catalog = options.settings().modelProfiles ?? [];
           const [profile, duplicate] = catalog.filter(profile => profile.id === run.identity.modelProfileId);
+          const profileShape = ({ apiKey: _credential, ...data }: NonNullable<ModelSettings["modelProfiles"]>[number]): string =>
+            canonicalJson(copyResponseJson(data, true));
           const assertProfile = (): void => {
             runAuthority.require(grantsByContext.get(run)!);
             const live = options.settings().modelProfiles?.filter(item => item.id === run.identity.modelProfileId) ?? [];
-            if (!profile || live.length !== 1 || canonicalJson(live[0]) !== canonicalJson(profile))
+            // The settings normalizer keeps absent optional properties as undefined; disk JSON omits them.
+            // Keep the credential comparison separate from the strictly JSON profile shape.
+            if (!profile || live.length !== 1 || live[0].apiKey !== profile.apiKey || profileShape(live[0]) !== profileShape(profile))
               fail("MEMORY_RUN_PROFILE_CHANGED");
           };
           let project: RuntimeSummaryProjection | undefined;

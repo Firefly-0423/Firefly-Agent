@@ -2254,13 +2254,21 @@ it("keeps dynamic system policy and tool declarations when a Google cache cannot
   } finally { await run.close(); admission.release(); }
 });
 
-it("stops after three completed low-benefit summaries on the actual Main owner, retaining old bytes in SQLite and model input", async () => {
+it.each([false, true])("stops after three completed low-benefit summaries on the actual Main owner (persisted settings: %s), retaining old bytes in SQLite and model input", async persisted => {
   const f = await fixture("work");
   const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
   const primary=f.settings.modelProfiles![0], id="session-a";
   f.settings.contextWindowTokens=primary.contextWindowTokens=1_000_000;
   primary.summarizerProfileId="mini";
   f.settings.modelProfiles!.push({ ...primary,id:"mini",model:"mini",baseUrl:"https://summary.invalid/v1",contextWindowTokens:32_000 });
+  if (persisted) {
+    const { normalizeModelSettings } = await import("../../model/config/model-settings");
+    const settingsFile = path.join(f.root, "model-settings.json");
+    fs.writeFileSync(settingsFile, JSON.stringify({ ...f.settings, schemaVersion: 2, contextWindowVersion: 2 }), "utf8");
+    Object.assign(f.settings, normalizeModelSettings(JSON.parse(fs.readFileSync(settingsFile, "utf8"))));
+    expect(Object.hasOwn(f.settings.modelProfiles![0], "targetCompactWindowTokens")).toBe(true);
+    expect(f.settings.modelProfiles![0].targetCompactWindowTokens).toBeUndefined();
+  }
   const seed="old canonical notes ".repeat(500);
   await f.user(id,seed,"historical");
   for(let n=0;n<4;n++)await f.user(id,"protected detail "+n,"near-"+n);
@@ -2272,6 +2280,7 @@ it("stops after three completed low-benefit summaries on the actual Main owner, 
   const route:string[]=[];
   f.respond(async request=>{
     const body=await request!.json();
+    expect(JSON.stringify(body)).not.toContain("synthetic-only");
     if(new URL(request!.url).hostname==="summary.invalid"){
       route.push("secondary");
       expect(JSON.parse(body.messages.at(-1).content).history[0]).toEqual({role:"user",text:seed});
