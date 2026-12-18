@@ -1,3 +1,4 @@
+import type { CompactionDiagnostics } from "../../../shared/context-policy";
 import type { ContextUnit } from "./context-contracts";
 import type { ChatMessage } from "../providers/types";
 
@@ -134,14 +135,21 @@ export function clearOldToolPayloads(history: ChatMessage[], count: (text: strin
 
 /** A burst that cannot materially shrink stops repeated automatic summarizer calls. */
 export class AutoCompactionFuse {
-  private misses = 0;
+  private attempts: Array<CompactionDiagnostics["attempts"][number]> = [];
   shouldTry(aboveTrigger: boolean): boolean {
-    if (!aboveTrigger) this.misses = 0;
-    return aboveTrigger && this.misses < 3;
+    if (!aboveTrigger) this.attempts = [];
+    return aboveTrigger && this.attempts.length < 3;
   }
-  record(before: number, after: number, stillAboveTrigger: boolean): void {
-    if (!stillAboveTrigger || before - after >= 1024) this.misses = 0;
-    else this.misses += 1;
+  record(before: number, after: number, stillAboveTrigger: boolean, reason: "failed"|"no-benefit" = "no-benefit"): void {
+    if (!stillAboveTrigger || (reason !== "failed" && before - after >= Math.max(1024, Math.floor(before * 0.05)))) {
+      this.attempts = [];
+    } else if (this.attempts.length < 3) {
+      this.attempts.push(Object.freeze({ beforeTokens: before, afterTokens: after, reason }));
+    }
+  }
+  diagnostics(): CompactionDiagnostics {
+    return Object.freeze({ tripped: this.attempts.length === 3, misses: this.attempts.length,
+      attempts: Object.freeze(this.attempts.slice()) });
   }
 }
 
