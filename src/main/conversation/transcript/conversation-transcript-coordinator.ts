@@ -1,6 +1,6 @@
 import type { ChatMessage as UiChatMessage, ChatSession, PendingChatAttachment } from "../../../shared/chat-types";
 import type { ConversationTranscriptStore } from "./conversation-transcript-store";
-import type { TranscriptAppendInput, TranscriptEntry } from "./conversation-transcript-types";
+import { workCodeEditRewindPrefix, type TranscriptAppendInput, type TranscriptEntry } from "./conversation-transcript-types";
 
 export interface TranscriptRewindRequest { disposition: "keep_user" | "replace_user"; anchorUserTurnId: string }
 function modelText(message: UiChatMessage, forceUserContent = false): string {
@@ -20,6 +20,7 @@ function stableAttachments(message: UiChatMessage): PendingChatAttachment[] | un
 export async function prepareTranscriptDispatch(input: {
   store: ConversationTranscriptStore; session: ChatSession; userTurnId: string; assistantTurnId?: string; runId: string;
   rewind?: TranscriptRewindRequest; forceUserContent?: boolean;
+  taskEdit?: { previousRunId: string; previousAssistantTurnId: string; oldText: string; oldModelText?: string; assertCurrent: () => void };
 }): Promise<void> {
   const { store: transcript, session: conversation, userTurnId: userId, runId: run, rewind: revisionRequest } = input;
   const user = conversation.messages.find((entry) => entry.id === userId && entry.role === "user");
@@ -36,6 +37,26 @@ export async function prepareTranscriptDispatch(input: {
     }
   }
   const persisted = await transcript.read(conversation.id);
+  if (input.taskEdit) {
+    const { previousRunId, previousAssistantTurnId, oldText, oldModelText, assertCurrent } = input.taskEdit;
+    const previous = [...persisted.entries].reverse().find(entry => entry.kind === "user" || entry.kind === "turn_rewind");
+    const priorUser = previous?.kind === "user" ? previous.payload : previous?.payload.replacementUser;
+    if (!input.assistantTurnId || revisionRequest?.disposition !== "replace_user" || !previous || previous.turnId !== userId || !previous.revision
+        || !priorUser || priorUser.attachments?.length || priorUser.text !== oldText && priorUser.text !== oldModelText
+        || !persisted.entries.some(entry => entry.kind === "assistant" && entry.seq > previous.seq
+          && entry.turnId === previousAssistantTurnId && entry.runId === previousRunId)) throw Error("WORK_CODE_TURN_EDIT_DENIED");
+    await transcript.append(conversation.id, {
+      id: `${workCodeEditRewindPrefix(run)}${input.assistantTurnId}`, at: user.at, kind: "turn_rewind", runId: run, turnId: userId,
+      revision: previous.revision + 1,
+      payload: { anchorUserTurnId: userId, disposition: "replace_user", reason: "edit", replacementUser: { text: user.content } },
+    }, {
+      throughSeq: persisted.throughSeq,
+      validate: async () => { assertCurrent(); },
+      commit: async write => { assertCurrent(); return await write(); },
+      checkCurrent: assertCurrent,
+    });
+    return;
+  }
   const known: TranscriptEntry[] = [...persisted.entries];
   const identities = new Set(persisted.entries.map((entry) => entry.id));
   const marker = `backfill:v1:${conversation.id}`;

@@ -32,6 +32,8 @@ import { FileToolOutputStore } from "../../agent/loop/tool-output/file-tool-outp
 import { getAgentRunStore } from "../../agent/loop/run-store";
 import { projectRunInsertions } from "./run-insertion-projection";
 import { getConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
+import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
+import { reconcileTaskTurnEditDisplay } from "../chat/work-code-turn-edit";
 import { projectSSettlementMessages } from "../../agent/loop/conversation-transcript-context";
 import { getStorageContext } from "../../base/storage/storage-context";
 import { getRunReviewTracker } from "../../agent/review/run-review-tracker";
@@ -229,8 +231,10 @@ function publicSession<T extends object>(value: T | null): T | null {
   if (!value) return value;
   const result = { ...value } as T & { runPresentations?: ChatSession["runPresentations"]; activeRunTurnIds?: string[] };
   // A reply whose text is already projected as terminal can still be settling in Main; the page must keep asking.
-  const active = Object.values(result.runPresentations ?? {})
-    .filter(record => record.phase === "running" || record.phase === "settling").map(record => record.assistantTurnId);
+  const mode = (value as Partial<ChatSession>).mode;
+  const active = mode === "work" || mode === "code" ? chatsStore.protectedRunTurnIds(result)
+    : Object.values(result.runPresentations ?? {})
+      .filter(record => record.phase === "running" || record.phase === "settling").map(record => record.assistantTurnId);
   delete result.runPresentations;
   delete result.activeRunTurnIds;
   if (active.length) result.activeRunTurnIds = active;
@@ -273,16 +277,24 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
 
   ipc.handle(IPC.CHATS_LIST, (_event, opts?: { mode?: ConversationMode }) => chatsStore.listSessions(opts));
 
-  const project = async <T extends { messages: ChatMessage[]; mode?: ConversationMode }>(id: string, value: T | null): Promise<T | null> => {
+  const project = async <T extends { messages: ChatMessage[]; mode?: ConversationMode }>(id: string, value: T | null, entries?: TranscriptEntry[]): Promise<T | null> => {
     if (!value) return value;
     value = publicSession(value)!;
     const { dataRoot } = getStorageContext();
-    const messages = await projectSettledMessages(id, value.messages);
+    const messages = entries ? projectSSettlementMessages(value.messages, entries) : await projectSettledMessages(id, value.messages);
     if (value.mode !== "work" && value.mode !== "code") return { ...value, messages };
     return { ...value, messages: projectRunInsertions(id, messages,
       runId => getAgentRunStore(dataRoot).insertionEvidence(runId)) };
   };
-  ipc.handle(IPC.CHATS_GET, (_event, id: string) => project(id, chatsStore.getSession(id)));
+  ipc.handle(IPC.CHATS_GET, async (_event, id: string) => {
+    const session = chatsStore.getSession(id);
+    if (session?.mode !== "work" && session?.mode !== "code") return project(id, session);
+    const transcript = getConversationTranscriptStore(getStorageContext().dataRoot);
+    return transcript.withReadLease(id, async read => {
+      const { entries } = await read();
+      return project(id, reconcileTaskTurnEditDisplay(id, entries), entries);
+    });
+  });
 
   ipc.handle(IPC.CHATS_EXPORT_WORK_MARKDOWN, async (event, id: unknown) => {
     if (typeof id !== "string" || !id) return { ok: false, error: "invalid-session" };

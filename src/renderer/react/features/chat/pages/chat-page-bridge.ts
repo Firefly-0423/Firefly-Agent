@@ -1,3 +1,4 @@
+import type { WorkCodeTurnEdit } from "../../../../../shared/work-code-turn-edit";
 import type { SidebarLayoutApi } from "../../../../../shared/sidebar-layout";
 import type { ChatMessage, ChatSession, ChatSessionMeta, ConversationMode, PendingChatMessage, RunInsertionChanged } from "../../../../../shared/chat-types";
 import type { PopQuizCard, PopQuizResolveResponse, PopQuizSettledPayload, PopQuizSubmission } from "../../../../../shared/pop-quiz";
@@ -63,6 +64,7 @@ export type AguiApi = {
   onEvent: (callback: (event: AguiEvent) => void) => () => void;
   run: (input: {
     transcriptRewind?: { disposition: "keep_user" | "replace_user"; anchorUserTurnId: string };
+    workCodeTurnEdit?: WorkCodeTurnEdit;
     takeoverFromRunId?: string;
     resumeFromRunId?: string;
     recoveryContext?: string;

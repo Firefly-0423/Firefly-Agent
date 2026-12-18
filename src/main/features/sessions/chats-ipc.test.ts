@@ -336,3 +336,86 @@ it("tells the page which turns Main still runs or settles, and stops once the ru
     expect(store.commitRunTerminal(identity, final)).toBe(true);
     expect(await invoke(IPC.CHATS_GET, session.id)).not.toHaveProperty("activeRunTurnIds");
 });
+
+async function restartTaskEditFixture() {
+    vi.resetModules();
+    const { resolveRuntimeProfile } = await import("../../base/identity/runtime-profile");
+    const { initializeStorageContext } = await import("../../base/storage/storage-context");
+    const profile = resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + join(boundary.base, "isolated")],
+        env: {}, isPackaged: false, productionAppData: join(boundary.base, "production-fixture") });
+    boundary.root = initializeStorageContext(profile).dataRoot;
+    return register();
+}
+
+describe("Work / Code editing from the durable transcript", () => {
+    it("does not repair or reject legacy generic rewinds when opening Work history", async () => {
+        const cache = await register();
+        const session = cache.createSession({ mode: "work", initialMessages: [
+            { id: "original", role: "user", content: "original text", at: 1 },
+        ] });
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const transcript = getConversationTranscriptStore(boundary.root);
+        await transcript.append(session.id, { id: "old-run:rewind:original", kind: "turn_rewind", at: 5, runId: "old-run", revision: 2,
+            turnId: "original", payload: { anchorUserTurnId: "original", disposition: "replace_user", reason: "edit", replacementUser: { text: "legacy replacement" } } });
+        expect((await invoke(IPC.CHATS_GET, session.id)).messages).toEqual(session.messages);
+        expect(cache.getSession(session.id)?.messages).toEqual(session.messages);
+    });
+    it.each([["work", false], ["code", true]] as const)("reopens %s on the saved edit after a process exit, projected=%s", async (mode, projected) => {
+        const store = await register();
+        const start = { id: "original", role: "user" as const, content: "original text", at: 1 };
+        const oldReply = { id: "old", role: "model" as const, content: "original reply", at: 2, answersUserMessageId: start.id,
+            runSnapshot: { runId: "old-run", status: "terminal" as const, terminalStatus: "success" as const, updatedAt: 3 } };
+        const nextUser = { id: "later", role: "user" as const, content: "queued text never discard", at: 8 };
+        const placeholder = { ...oldReply, id: "new-model", runSnapshot: undefined, content: "", at: 5 };
+        const session = store.createSession({ mode, initialMessages: [
+            ...(projected ? [{ ...start, content: "new edit", at: 5 }, placeholder] : [start, oldReply]), nextUser,
+        ] });
+        const taskEdit = { id: "new-run:work-code-edit:v1:new-model", kind: "turn_rewind" as const, at: 5, runId: "new-run",
+            revision: 2, turnId: start.id, payload: { anchorUserTurnId: start.id, disposition: "replace_user" as const,
+            reason: "edit" as const, replacementUser: { text: "new edit" } } };
+        const initial = [
+            { id: "original-entry", kind: "user" as const, at: 1, turnId: start.id, revision: 1, payload: { text: start.content } },
+            { id: "old-entry", kind: "assistant" as const, at: 2, turnId: oldReply.id, runId: "old-run", payload: { role: "assistant" as const, content: oldReply.content } },
+            taskEdit,
+        ];
+        const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+        const transcript = getConversationTranscriptStore(boundary.root);
+        const owner = transcript.startSqliteOwner({ legacyDataRoot: boundary.root, assertPrimary: () => true });
+        for (const row of initial) await transcript.append(session.id, row);
+        const events = (await transcript.read(session.id)).entries;
+        owner.close();
+        const reopened = await restartTaskEditFixture();
+        const lib = await import("../../conversation/transcript/conversation-transcript-store");
+        const ledger = lib.getConversationTranscriptStore(boundary.root);
+        const reopenedOwner = ledger.startSqliteOwner({ legacyDataRoot: boundary.root, assertPrimary: () => true });
+        try {
+            const read = await invoke(IPC.CHATS_GET, session.id);
+            expect(read.messages).toEqual([
+                { ...start, content: "new edit", at: 5 },
+                expect.objectContaining({ id: placeholder.id, answersUserMessageId: start.id,
+                    runSnapshot: { runId: "new-run", status: "terminal", terminalStatus: "runtime_error", updatedAt: 5 } }),
+                nextUser,
+            ]);
+            expect((await invoke(IPC.CHATS_GET, session.id)).messages).toStrictEqual(read.messages);
+            expect(reopened.getSession(session.id)?.messages).toStrictEqual(read.messages);
+            expect((await ledger.read(session.id)).entries).toStrictEqual(events);
+        } finally { reopenedOwner.close(); }
+    });
+
+    it.each(["running", "settling"] as const)("does not report an old %s presentation as live after restart when a new Work task finished", async (phase) => {
+        const store = await register();
+        const session = store.createSession({ mode: "work", initialMessages: [{ id: "prior", role: "model", content: "", at: 1 }] });
+        const prior = { profileId: store.RUN_PRESENTATION_PROFILE_ID, sessionId: session.id, assistantTurnId: "prior", runId: "prior-run" };
+        expect(store.registerRun(prior)).toBe(true);
+        if (phase === "settling") expect(store.beginRunSettlement(prior)).toBe(true);
+        store.appendMessage(session.id, { id: "fresh-user", role: "user", content: "complete this", at: 2 });
+        const fresh = { ...prior, assistantTurnId: "fresh-answer", runId: "fresh-run" };
+        expect(store.registerRun(fresh)).toBe(true);
+        expect(store.commitRunTerminal(fresh, { id: "fresh-answer", role: "model", content: "done", at: 3, answersUserMessageId: "fresh-user",
+            runSnapshot: { status: "terminal", terminalStatus: "success", updatedAt: 4, runId: fresh.runId } })).toBe(true);
+        const reopened = await restartTaskEditFixture();
+        expect(reopened.getRunStatus(session.id, "prior")?.phase).toBe("interrupted");
+        expect(await invoke(IPC.CHATS_GET, session.id)).not.toHaveProperty("activeRunTurnIds");
+        expect(reopened.getRunStatus(session.id, "fresh-answer")?.phase).toBe("finished");
+    });
+});

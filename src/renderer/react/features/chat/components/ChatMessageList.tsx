@@ -56,6 +56,7 @@ export interface ChatMessageItem {
   weather?: WeatherData; contextUsage?: ContextUsageSnapshot; workReadReport?: WorkReadReport;
   modelContext?: string; channelSource?: ChatMessageChannelSource;
   runInsertion?: RunInsertion; insertionBubbles?: RunInsertionBubble[];
+  answersUserMessageId?: string; runSnapshot?: import("../../../../../shared/chat-types").ChatMessage["runSnapshot"];
 }
 
 export interface ChatMessageAttachment {
@@ -67,7 +68,7 @@ export interface ChatMessageAttachment {
 interface ChatMessageListProps {
   messages: ChatMessageItem[]; conversationId?: string; mode: ConversationMode;
   preferredAddress: string; stickerSize?: "small" | "standard" | "large"; revisionBusy?: boolean;
-  onEditLastUserMessage?: (messageId: string, content: string) => Promise<boolean>; onRegenerateLastResponse?: (userMessageId: string, assistantMessageId: string) => Promise<boolean>; onScrollToBottomVisibilityChange?: (visible: boolean) => void;
+  onEditLastUserMessage?: (messageId: string, content: string, expectedAssistantId?: string) => Promise<boolean>; onRegenerateLastResponse?: (userMessageId: string, assistantMessageId: string) => Promise<boolean>; onScrollToBottomVisibilityChange?: (visible: boolean) => void;
   onRegisterScrollToBottom?: (scroll: () => void) => void; onOpenReviewInspector?: (runId: string, fileIndex: number, filePath: string) => void; workspaceRoot?: string;
   onOpenFileLink?: (relPath: string, line?: number) => void;
 }
@@ -209,7 +210,7 @@ export function AssistantMessageFooter(props: {
 }) {
   const ids = useContext(LastTurnIdsContext);
   const text = props.content.trim();
-  const regenerate = Boolean(props.messageId && props.messageId === ids.assistantMessageId);
+  const regenerate = Boolean(props.onRegenerateLastResponse && props.messageId && props.messageId === ids.assistantMessageId);
   const latestAnswer = Boolean(props.messageId && props.messageId === ids.latestAnswerId);
   if (props.streaming) {
     if (!latestAnswer) return null;
@@ -653,7 +654,7 @@ function UserContent({ content, stickerUrl, stickerUnavailable, attachments = []
   </div>;
 }
 function LastUserMessageEditor(props: {
-  value: string; busy: boolean; onChange: (value: string) => void; onCancel: () => void; onSubmit: () => void;
+  value: string; busy: boolean; workCode?: boolean; onChange: (value: string) => void; onCancel: () => void; onSubmit: () => void;
 }) {
   const { t } = useTranslation();
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -663,6 +664,7 @@ function LastUserMessageEditor(props: {
   return <div className="ff-last-message-editor">
     <textarea autoFocus value={props.value} disabled={props.busy} aria-label={t("messageList.editLastMessageAria")}
       onChange={(event) => props.onChange(event.target.value)} onKeyDown={keyDown} />
+    {props.workCode && <p>{t("lastTurn.taskEditKeepsEffects")}</p>}
     <div className="ff-last-message-editor__actions">
       <button type="button" disabled={props.busy} onClick={props.onCancel}>{t("common.cancel")}</button>
       <button type="button" className="is-primary" disabled={props.busy || !props.value.trim()} onClick={props.onSubmit}>
@@ -709,7 +711,7 @@ function createRoles(
     avatar: <UserMessageAvatar src={userAvatarUrl} />,
     contentRender: (content: string, info: RoleInfo) => {
       if (info.extraInfo?.messageId === editingMessageId) {
-        return <LastUserMessageEditor value={editDraft} busy={revisionBusy} onChange={onEditDraftChange}
+        return <LastUserMessageEditor value={editDraft} busy={revisionBusy} workCode={mode !== "chat"} onChange={onEditDraftChange}
           onCancel={onCancelEdit} onSubmit={onSubmitEdit} />;
       }
       return <UserContent content={content} stickerUrl={info.extraInfo?.stickerUrl} stickerUnavailable={info.extraInfo?.stickerUnavailable}
@@ -911,7 +913,18 @@ export function ChatMessageList({
   const [expanded, changeExpanded] = useState<Record<string, boolean>>({});
   const [editingId, changeEditingId] = useState<string | null>(null);
   const [draft, changeDraft] = useState("");
-  const revisable = useMemo(() => resolveRevisableLastTurn(messages, mode), [messages, mode]);
+  const origin = useRef<{ conversationId?: string; mode: ConversationMode; assistantId?: string } | null>(null);
+  const [detachedDrafts, changeDetachedDrafts] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const detachedDraft = mode !== "chat" && conversationId ? detachedDrafts.get(conversationId) : undefined;
+  const dismissDetached = useCallback((id: string, submitted?: string) => {
+    changeDetachedDrafts(previous => {
+      if (!previous.has(id) || submitted !== undefined && previous.get(id) !== submitted) return previous;
+      const next = new Map(previous);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+  const revisable = useMemo(() => mode !== "chat" && !onEditLastUserMessage ? null : resolveRevisableLastTurn(messages, mode), [messages, mode, onEditLastUserMessage]);
   const latestAnswerId = messages.findLast(message => message.role === "assistant")?.id;
   const turnIds = useMemo<LastTurnIds>(() => ({
     userMessageId: revisable?.userMessageId ?? null, assistantMessageId: revisable?.assistantMessageId ?? null,
@@ -920,17 +933,31 @@ export function ChatMessageList({
   const expandReasoning = useCallback((id: string, open: boolean) => {
     changeExpanded((previous) => updateReasoningExpanded(previous, id, open));
   }, []);
-  const beginEdit = useCallback((id: string, text: string) => { changeEditingId(id); changeDraft(text); }, []);
+  const beginEdit = useCallback((id: string, text: string) => {
+    origin.current = { conversationId, mode, assistantId: revisable?.assistantMessageId };
+    changeEditingId(id); changeDraft(text);
+  }, [conversationId, mode, revisable?.assistantMessageId]);
   const cancelEdit = useCallback(() => {
     if (revisionBusy) { return; }
+    origin.current = null;
     changeEditingId(null); changeDraft("");
   }, [revisionBusy]);
   const submitEdit = useCallback(() => {
-    if (!editingId || !draft.trim() || !onEditLastUserMessage || revisionBusy) { return; }
-    void onEditLastUserMessage(editingId, draft.trim()).then((accepted) => {
-      if (accepted) { changeEditingId(null); changeDraft(""); }
+    const selected = origin.current;
+    if (!editingId || editingId !== revisable?.userMessageId || !selected || selected.conversationId !== conversationId
+        || selected.mode !== mode || mode !== "chat" && selected.assistantId !== revisable?.assistantMessageId
+        || !draft.trim() || !onEditLastUserMessage || revisionBusy) return;
+    const submitted = mode === "chat" ? onEditLastUserMessage(editingId, draft.trim())
+      : onEditLastUserMessage(editingId, draft.trim(), selected.assistantId);
+    void submitted.then((accepted) => {
+      if (!accepted) return;
+      if (selected.mode !== "chat" && selected.conversationId) dismissDetached(selected.conversationId, draft);
+      if (origin.current === selected) {
+        origin.current = null;
+        changeEditingId(null); changeDraft("");
+      }
     });
-  }, [draft, editingId, onEditLastUserMessage, revisionBusy]);
+  }, [conversationId, dismissDetached, draft, editingId, mode, onEditLastUserMessage, revisable?.assistantMessageId, revisable?.userMessageId, revisionBusy]);
   const { containerRef, onScroll, scrollToBottom, markUserScroll } = useScrollPinning(onScrollToBottomVisibilityChange);
   useEffect(() => { onRegisterScrollToBottom?.(scrollToBottom); }, [onRegisterScrollToBottom, scrollToBottom]);
   useLayoutEffect(() => {
@@ -943,8 +970,16 @@ export function ChatMessageList({
     [beginEdit, cancelEdit, conversationId, draft, editingId, mode, onOpenReviewInspector, expandReasoning,
       onRegenerateLastResponse, preferredAddress, expanded, revisionBusy, submitEdit, avatar, segmented]);
   useEffect(() => {
-    if (editingId && editingId !== revisable?.userMessageId) { changeEditingId(null); changeDraft(""); }
-  }, [editingId, revisable?.userMessageId]);
+    const selected = origin.current;
+    if (!editingId || editingId === revisable?.userMessageId && selected?.conversationId === conversationId && selected?.mode === mode
+        && (mode === "chat" || selected.assistantId === revisable?.assistantMessageId)) return;
+    if (selected?.mode !== "chat" && selected?.conversationId && draft.trim()) {
+      const sessionId = selected.conversationId;
+      changeDetachedDrafts(previous => new Map(previous).set(sessionId, draft));
+    }
+    origin.current = null;
+    changeEditingId(null); changeDraft("");
+  }, [conversationId, draft, editingId, mode, revisable?.assistantMessageId, revisable?.userMessageId]);
   useEffect(() => {
     let mounted = true;
     void (window.stickerManager?.getConfig?.() ?? window.chat?.getEnabledStickers?.())?.then((next) => {
@@ -971,6 +1006,14 @@ export function ChatMessageList({
             <span className="ff-message-list__channel-dot" aria-hidden="true" /><span>{channelLabel}</span>
           </div>}
           <Bubble.List items={items} role={roles} autoScroll={false} />
+          {detachedDraft && conversationId && <section className="ff-last-message-editor" role="note">
+            <p>{t("lastTurn.taskDraftStale")}</p>
+            <textarea readOnly value={detachedDraft} aria-label={t("lastTurn.taskDraftLabel")} />
+            <div className="ff-last-message-editor__actions">
+              <CopyButton text={detachedDraft} />
+              <button type="button" onClick={() => dismissDetached(conversationId)}>{t("common.close")}</button>
+            </div>
+          </section>}
         </div>
         <ScrollPill target={containerRef} panel=".ff-workspace-body" onUserScroll={markUserScroll} />
       </div>

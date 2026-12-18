@@ -13,7 +13,7 @@ import {
 import type { ToolDefinition, ToolModeOverrides } from "../../tooling/registry/tool-registry";
 import type { SkillModeOverrides } from "../../knowledge/skills/types";
 import type { ChatMessage, OpenAIContentBlock } from "../../model/providers/types";
-import type { AguiRunInput } from "./run-input-types";
+import type { AguiRunInput, BuildOptionsFn } from "./run-input-types";
 import type { RelationshipChannel, RelationshipTurnInput } from "../../knowledge/relationship/relationship-log";
 import type { ChannelId } from "../../conversation/channels/channel-types";
 import { validateCaptionImagePath } from "./image-caption";
@@ -239,7 +239,7 @@ function skillRoutes(entries: ReadonlyArray<unknown>): SkillRouteInfo[] {
   })).filter((entry) => entry.id);
 }
 
-export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptionsDeps): Promise<{ options: FireflyRunOptions; latestUserText: string }> {
+export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptionsDeps): Promise<Awaited<ReturnType<BuildOptionsFn>>> {
   const grant = deps.attachmentGrant;
   const source = grant ? readMainAttachmentGrant(grant) : undefined;
   if (deps.requireAttachmentGrant && !grant && (input.attachments?.length || input.imageAttachments?.length || input.workDocuments?.length)) throw Error("MEMORY_ATTACHMENT_DENIED");
@@ -459,6 +459,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       ...(routes.length > 0 ? { availableSkills: routes } : {}), resolvedWorkspaceRoot: workspace,
     },
     latestUserText: query,
+    ...(binding ? { boundRunWorkspace: { workspaceRoot: binding.workspaceRoot, boundAt: binding.boundAt } } : {}),
   };
 }
 

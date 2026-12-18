@@ -296,3 +296,12 @@ describe("Ordinary Main memory and attachment authority", () => {
     } finally { await authority.close(); }
   });
 });
+
+it("carries the exact Main-resolved workspace scope through the real AGUI options wrapper", async () => {
+  const deps = dependencies();
+  const result = await createAgentRuntime(deps).buildOptions({ sessionId: "calendar-session", mode: "work", executionMode: "work",
+    messages: [{ role: "user", content: "Check calendar in its workspace" }] });
+  expect(deps.chatsStore.getWorkspaceBinding).toHaveBeenCalledWith("calendar-session");
+  expect(result.options.resolvedWorkspaceRoot).toBe("E:/calendar-workspace");
+  expect(result.boundRunWorkspace).toEqual({ workspaceRoot: "E:/calendar-workspace", boundAt: 84 });
+});
