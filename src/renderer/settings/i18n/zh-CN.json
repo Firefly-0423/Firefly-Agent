@@ -1127,6 +1127,14 @@
       "byFeature": "按功能"
     },
     "mcpUi": {
+      "authorize": "OAuth 授权",
+      "authorizeNamed": "为 {{name}} 进行 OAuth 授权",
+      "reauthorize": "重新授权",
+      "reauthorizeNamed": "重新授权 {{name}}",
+      "oauthSuccessNotice": "“{{name}}”已授权并连接，共 {{count}} 个工具",
+      "oauthFailed": "授权失败",
+      "oauthFailedMessage": "未能完成 OAuth 授权或连接，请刷新状态后重试。",
+      "oauthFailedWhy": "授权失败：{{reason}}。",
       "credentialQuarantined": "旧地址不符合当前要求。请使用受支持的地址重新添加。",
       "addWithCredential": "添加需凭证的服务",
       "credentialTitle": "MCP 凭证",

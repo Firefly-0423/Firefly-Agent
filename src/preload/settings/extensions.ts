@@ -85,6 +85,9 @@ export function createSettingsExtensionMethods(ipcRenderer: Electron.IpcRenderer
         addMcpServer: (settings: unknown) => {
             return ipcRenderer.invoke(IPC.MCP_ADD_SERVER, settings);
         },
+        authorizeMcpServer: (serverId: string) => {
+            return ipcRenderer.invoke(IPC.MCP_AUTHORIZE_SERVER, serverId);
+        },
         removeMcpServer: (serverId: string) => {
             return ipcRenderer.invoke(IPC.MCP_REMOVE_SERVER, serverId);
         },

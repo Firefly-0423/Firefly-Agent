@@ -249,6 +249,7 @@ export async function mountSettingsPage(options: MountSettingsOptions = {}): Pro
     getSkillModeOverrides: vi.fn(async () => ({})),
     setSkillModeOverride: vi.fn(async () => ({ ok: true })),
     addMcpServer: vi.fn(async () => ({ ok: false })),
+    authorizeMcpServer: vi.fn(async () => ({ ok: false })),
     removeMcpServer: vi.fn(async () => ({ ok: true })),
     setMcpServerEnabled: vi.fn(async () => ({ ok: true })),
     listMcpServers: vi.fn(async () => []),

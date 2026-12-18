@@ -7,7 +7,7 @@ import { isDev } from "../../base/identity/env";
 import type { McpServerConfig } from "./mcp-adapter";
 import type { McpFailureReason } from "./mcp-failure";
 import { hasMcpCredentialArgument, mcpStdioNeedsGrant } from "./mcp-credentials";
-import { addMcpServer, listMcpServerConfigs, listMcpServers, removeMcpServer, setMcpServerEnabled } from "./mcp-manager";
+import { addMcpServer, authorizeMcpServerOAuth, listMcpServerConfigs, listMcpServers, removeMcpServer, setMcpServerEnabled } from "./mcp-manager";
 
 const keys = new Set(["id", "name", "transport", "command", "args", "env", "cwd", "url", "token"]);
 const failure = (code: string, reason?: McpFailureReason) => ({ ok: false as const, code, error: code, ...(reason ? { reason } : {}) });
@@ -143,6 +143,23 @@ export function registerMcpManagementIpc(deps: {
     return mutate(event, `${enabled ? "启用并连接" : "停用"} MCP：${JSON.stringify(stored.name)}`,
       describeConfig(stored) + (needsStdio ? "\n\n" + stdioWarning : ""),
       () => enabled ? setMcpServerEnabled(id, true, needsStdio, approvedSnapshot) : setMcpServerEnabled(id, false), { confirm: enabled });
+  });
+  deps.ipc.handle(IPC.MCP_AUTHORIZE_SERVER, (event: IpcMainInvokeEvent, input: unknown) => {
+    if (!safeOwner(event)) return failure("MCP_FORBIDDEN");
+    if (!text(input, 128)) return failure("MCP_INVALID_REQUEST");
+    const id = input;
+    if (id === "playwright-mcp") return failure("MCP_BUILTIN_MANAGED");
+    let stored: McpServerConfig | undefined;
+    try { stored = listMcpServerConfigs().find(config => config.id === id); } catch { return failure("MCP_OPERATION_FAILED"); }
+    if (!stored) return failure("MCP_NOT_FOUND");
+    if (stored.quarantined) return failure("MCP_ENDPOINT_RECONFIGURE_REQUIRED");
+    if (stored.transport === "stdio" || stored.vaultRef) return failure("MCP_OAUTH_UNSUPPORTED", "permission-denied");
+    return mutate(
+      event,
+      `为 MCP 进行 OAuth 授权：${JSON.stringify(stored.name)}`,
+      `${describeConfig(stored)}\n\n将使用系统浏览器打开授权页面，授权凭据将保存在本机系统保险库中。`,
+      () => authorizeMcpServerOAuth(id),
+    );
   });
   deps.ipc.handle(IPC.MCP_LIST_SERVERS, (event: IpcMainInvokeEvent) => {
     if (!safeOwner(event)) throw new Error("MCP_FORBIDDEN");

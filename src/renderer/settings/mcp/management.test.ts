@@ -5,7 +5,7 @@ import type { SettingsApi } from "../shared/types";
 const modal = vi.hoisted(() => ({ showNotice: vi.fn(), showAlert: vi.fn(), showConfirm: vi.fn(), showInputModal: vi.fn(), showHtmlModal: vi.fn() }));
 vi.mock("../shared/modal", () => modal);
 const row = (id = "weather", name = "Weather", connected = true) => ({ id, name, connected, toolCount: connected ? 2 : 0, toolIds: connected ? ["one", "two"] : [] });
-const api = { addMcpServer: vi.fn(), removeMcpServer: vi.fn(), listMcpServers: vi.fn(), setMcpServerEnabled: vi.fn() };
+const api = { addMcpServer: vi.fn(), authorizeMcpServer: vi.fn(), removeMcpServer: vi.fn(), listMcpServers: vi.fn(), setMcpServerEnabled: vi.fn() };
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (reason: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 async function flush() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 const click = (selector: string) => { const button = document.querySelector<HTMLButtonElement>(selector); expect(button, selector).not.toBeNull(); button!.click(); };
@@ -21,6 +21,7 @@ beforeEach(() => {
   window.settings = api as unknown as SettingsApi;
   api.listMcpServers.mockResolvedValue([row()]);
   api.addMcpServer.mockResolvedValue({ ok: true, toolIds: ["tool"] });
+  api.authorizeMcpServer.mockResolvedValue({ ok: true, toolIds: ["tool"] });
   api.removeMcpServer.mockResolvedValue({ ok: true });
   api.setMcpServerEnabled.mockResolvedValue({ ok: true, toolIds: ["tool"] });
   modal.showConfirm.mockResolvedValue(true);
@@ -232,5 +233,52 @@ describe("MCP enable, disable and failure reasons", () => {
   it("gives the built-in server no enable or disable action", async () => {
     api.listMcpServers.mockResolvedValue([row("playwright-mcp", "Playwright", true)]); await mount();
     expect(document.querySelector('[data-mcp-action]')).toBeNull();
+  });
+});
+
+describe("MCP OAuth authorization button", () => {
+  const oauthBtn = (id = "remote") => document.querySelector<HTMLButtonElement>(`[data-mcp-action="oauth:${id}"]`);
+
+  it("renders Authorize for unauthenticated remote servers and Reauthorize when hasOAuth is true", async () => {
+    api.listMcpServers.mockResolvedValue([
+      { ...row("remote", "Remote", false), canAuthorizeOAuth: true, hasOAuth: false },
+      { ...row("authed", "Authed", true), canAuthorizeOAuth: true, hasOAuth: true },
+      { ...row("local", "Local", true) },
+    ]);
+    await mount();
+    expect(oauthBtn("remote")?.classList.contains("btn-secondary")).toBe(true);
+    expect(oauthBtn("remote")?.textContent).toBe("OAuth 授权");
+    expect(oauthBtn("authed")?.textContent).toBe("重新授权");
+    expect(oauthBtn("local")).toBeNull();
+  });
+
+  it("authorizes, refreshes, and shows success notice on click", async () => {
+    api.listMcpServers.mockResolvedValue([{ ...row("remote", "Remote", false), canAuthorizeOAuth: true, hasOAuth: false }]);
+    await mount();
+    api.listMcpServers.mockResolvedValue([{ ...row("remote", "Remote", true), canAuthorizeOAuth: true, hasOAuth: true }]);
+    api.authorizeMcpServer.mockResolvedValue({ ok: true, toolIds: ["t1", "t2"] });
+    oauthBtn("remote")!.click();
+    await flush();
+    expect(api.authorizeMcpServer).toHaveBeenCalledWith("remote");
+    expect(modal.showNotice).toHaveBeenCalledWith(expect.objectContaining({ tone: "success", message: expect.stringContaining("已授权并连接") }));
+    expect(oauthBtn("remote")?.textContent).toBe("重新授权");
+  });
+
+  it("stays quiet on MCP_CANCELLED and shows fixed reason alert on failure", async () => {
+    api.listMcpServers.mockResolvedValue([{ ...row("remote", "Remote", false), canAuthorizeOAuth: true }]);
+    await mount();
+    api.authorizeMcpServer.mockResolvedValueOnce({ ok: false, code: "MCP_CANCELLED" });
+    oauthBtn("remote")!.click();
+    await flush();
+    expect(modal.showAlert).not.toHaveBeenCalled();
+    expect(modal.showNotice).not.toHaveBeenCalled();
+
+    api.authorizeMcpServer.mockResolvedValueOnce({ ok: false, code: "MCP_OPERATION_FAILED", error: "TOKEN=synthetic-secret", reason: "timeout" });
+    oauthBtn("remote")!.click();
+    await flush();
+    expect(modal.showAlert).toHaveBeenCalledTimes(1);
+    const alert = modal.showAlert.mock.calls[0][0];
+    expect(alert.message).toContain("连接超时");
+    expect(JSON.stringify(alert)).not.toContain("synthetic-secret");
   });
 });

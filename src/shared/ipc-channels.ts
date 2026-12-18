@@ -129,6 +129,7 @@ export const IPC = {
   LIVE2D_WORKING_CHANGED: "live2d:working-changed",
   // ---- MCP ----
   MCP_ADD_SERVER: "mcp:add-server",
+  MCP_AUTHORIZE_SERVER: "mcp:authorize-server",
   MCP_LIST_SERVERS: "mcp:list-servers",
   MCP_REMOVE_SERVER: "mcp:remove-server",
   MCP_SET_ENABLED: "mcp:set-enabled",

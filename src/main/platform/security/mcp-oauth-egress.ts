@@ -1,4 +1,10 @@
-import { isExplicitLoopbackHost, normalizeHost } from "./public-egress-policy";
+import { isIP } from "node:net";
+import {
+  isBlockedPublicHostname,
+  isExplicitLoopbackHost,
+  isPublicNetworkAddress,
+  normalizeHost,
+} from "./public-egress-policy";
 import {
   createPinnedNoRedirectFetch,
   type HostFetch,
@@ -44,6 +50,22 @@ function parseUrlSafe(raw: string | undefined): URL | undefined {
   } catch {
     return undefined;
   }
+}
+
+function parseAllowedUrl(raw: string | undefined, allowExplicitLoopback: boolean): URL | undefined {
+  const parsed = parseUrlSafe(raw);
+  if (!parsed) return undefined;
+  const host = normalizeHost(parsed.hostname);
+  if (allowExplicitLoopback && isExplicitLoopbackHost(host)) {
+    return parsed;
+  }
+  if (isBlockedPublicHostname(host)) {
+    return undefined;
+  }
+  if (isIP(host) !== 0 && !isPublicNetworkAddress(host)) {
+    return undefined;
+  }
+  return parsed;
 }
 
 function sameOriginAndPath(a: URL, b: URL): boolean {
@@ -139,17 +161,17 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
   };
 
   const classifyTarget = (target: URL, bindings: McpOAuthEndpointBindings): McpOAuthRequestRole => {
-    const boundToken = parseUrlSafe(bindings.tokenEndpoint);
+    const boundToken = parseAllowedUrl(bindings.tokenEndpoint, allowExplicitLoopback);
     if (boundToken && sameOriginAndPath(target, boundToken)) {
       return "token";
     }
 
-    const boundRegistration = parseUrlSafe(bindings.registrationEndpoint);
+    const boundRegistration = parseAllowedUrl(bindings.registrationEndpoint, allowExplicitLoopback);
     if (boundRegistration && sameOriginAndPath(target, boundRegistration)) {
       return "registration";
     }
 
-    const boundResourceMeta = parseUrlSafe(bindings.resourceMetadataUrl);
+    const boundResourceMeta = parseAllowedUrl(bindings.resourceMetadataUrl, allowExplicitLoopback);
     if (boundResourceMeta && sameOriginAndPath(target, boundResourceMeta)) {
       return "discovery";
     }
@@ -163,9 +185,9 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
         resourceEndpoint.origin,
         ...discoveredAsOrigins,
       ]);
-      const boundAs = parseUrlSafe(bindings.authorizationServerUrl);
+      const boundAs = parseAllowedUrl(bindings.authorizationServerUrl, allowExplicitLoopback);
       if (boundAs) allowedAsOrigins.add(boundAs.origin);
-      const boundIssuer = parseUrlSafe(bindings.issuer);
+      const boundIssuer = parseAllowedUrl(bindings.issuer, allowExplicitLoopback);
       if (boundIssuer) allowedAsOrigins.add(boundIssuer.origin);
       if (allowedAsOrigins.has(target.origin)) {
         return "discovery";
@@ -250,6 +272,12 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
     }
 
     const response = await pinnedFetch(input, { ...init, redirect: "error" });
+    if (response.status >= 300 && response.status < 400) {
+      if (response.body && !response.body.locked) {
+        await response.body.cancel().catch(() => {});
+      }
+      throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+    }
 
     // Record discovered AS origins and endpoints from successful discovery responses
     // when not already locked by caller bindings.
@@ -261,13 +289,13 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
           if (Array.isArray(data.authorization_servers)) {
             for (const entry of data.authorization_servers) {
               if (typeof entry === "string") {
-                const asUrl = parseUrlSafe(entry);
+                const asUrl = parseAllowedUrl(entry, allowExplicitLoopback);
                 if (asUrl) discoveredAsOrigins.add(asUrl.origin);
               }
             }
           }
           if (typeof data.token_endpoint === "string" && !bindings.tokenEndpoint) {
-            const tokenUrl = parseUrlSafe(data.token_endpoint);
+            const tokenUrl = parseAllowedUrl(data.token_endpoint, allowExplicitLoopback);
             if (tokenUrl) {
               discoveredBindings = {
                 ...discoveredBindings,
@@ -276,7 +304,7 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
             }
           }
           if (typeof data.registration_endpoint === "string" && !bindings.registrationEndpoint) {
-            const regUrl = parseUrlSafe(data.registration_endpoint);
+            const regUrl = parseAllowedUrl(data.registration_endpoint, allowExplicitLoopback);
             if (regUrl) {
               discoveredBindings = {
                 ...discoveredBindings,
@@ -285,7 +313,7 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
             }
           }
           if (typeof data.authorization_endpoint === "string" && !bindings.authorizationEndpoint) {
-            const authUrl = parseUrlSafe(data.authorization_endpoint);
+            const authUrl = parseAllowedUrl(data.authorization_endpoint, allowExplicitLoopback);
             if (authUrl) {
               discoveredBindings = {
                 ...discoveredBindings,
@@ -294,10 +322,13 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
             }
           }
           if (typeof data.issuer === "string" && !bindings.issuer) {
-            discoveredBindings = {
-              ...discoveredBindings,
-              issuer: data.issuer,
-            };
+            const issuerUrl = parseAllowedUrl(data.issuer, allowExplicitLoopback);
+            if (issuerUrl) {
+              discoveredBindings = {
+                ...discoveredBindings,
+                issuer: issuerUrl.href,
+              };
+            }
           }
         }
       } catch {

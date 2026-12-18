@@ -32,6 +32,14 @@
       "placeholder": "Pick a date"
     },
     "mcpUi": {
+      "authorize": "Authorize",
+      "authorizeNamed": "Authorize {{name}}",
+      "reauthorize": "Reauthorize",
+      "reauthorizeNamed": "Reauthorize {{name}}",
+      "oauthSuccessNotice": "“{{name}}” authorized and connected with {{count}} tools",
+      "oauthFailed": "Authorization failed",
+      "oauthFailedMessage": "OAuth authorization or connection did not finish. Refresh the status and retry.",
+      "oauthFailedWhy": "Authorization failed: {{reason}}.",
       "credentialQuarantined": "This old endpoint is no longer accepted. Add it again with a supported address.",
       "addWithCredential": "Add with credentials",
       "credentialTitle": "MCP credentials",

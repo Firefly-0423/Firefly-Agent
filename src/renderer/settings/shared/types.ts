@@ -65,6 +65,7 @@ type SkillCatalogEntry = {
 type McpServerEntry = {
   id: string; name: string; connected: boolean; toolCount: number;
   toolIds: string[]; enabled?: boolean; failure?: string; needsStdioCredentialApproval?: boolean; quarantined?: boolean;
+  canAuthorizeOAuth?: boolean; hasOAuth?: boolean;
 };
 type ContextBindingCatalog = {
   externalChats: Array<{
@@ -210,6 +211,7 @@ export type SettingsApi = {
   getSkillModeOverrides?: () => Promise<Record<string, Partial<Record<TaskMode, boolean>>>>;
   setSkillModeOverride?: (skillId: string, mode: TaskMode, enabled: boolean) => Promise<Acknowledgement>;
   addMcpServer?: (config: unknown) => Promise<McpChangeResult>;
+  authorizeMcpServer?: (serverId: string) => Promise<McpChangeResult>;
   removeMcpServer?: (serverId: string) => Promise<Acknowledgement>;
   setMcpServerEnabled?: (serverId: string, enabled: boolean) => Promise<McpChangeResult>;
   listMcpServers?: () => Promise<McpServerEntry[]>;

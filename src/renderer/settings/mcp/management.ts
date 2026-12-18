@@ -102,6 +102,17 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
           return button;
         };
         if (!server.quarantined) {
+          if (server.canAuthorizeOAuth) {
+            const oauthButton = document.createElement("button");
+            oauthButton.type = "button";
+            oauthButton.className = "btn-secondary";
+            oauthButton.textContent = label(server.hasOAuth ? "reauthorize" : "authorize");
+            oauthButton.setAttribute("aria-label", label(server.hasOAuth ? "reauthorizeNamed" : "authorizeNamed", { name: server.name }));
+            oauthButton.dataset.mcpAction = `oauth:${server.id}`;
+            oauthButton.disabled = pending || !window.settings?.authorizeMcpServer;
+            oauthButton.addEventListener("click", () => { void authorize(server); });
+            actions.append(oauthButton);
+          }
           if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
           else {
             if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
@@ -141,7 +152,9 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       if (!Array.isArray(result)) throw new Error("MCP_LIST_INVALID");
       // Explicit projection: commands, env and arbitrary extra fields never enter UI state.
       servers = result.map(server => ({ id: server.id, name: server.name, connected: server.connected, toolCount: server.toolCount, toolIds: [],
-        enabled: server.enabled !== false, needsStdioCredentialApproval: server.needsStdioCredentialApproval === true, quarantined: server.quarantined === true, ...(knownReason(server.failure) ? { failure: knownReason(server.failure) } : {}) }));
+        enabled: server.enabled !== false, needsStdioCredentialApproval: server.needsStdioCredentialApproval === true, quarantined: server.quarantined === true,
+        canAuthorizeOAuth: server.canAuthorizeOAuth === true, hasOAuth: server.hasOAuth === true,
+        ...(knownReason(server.failure) ? { failure: knownReason(server.failure) } : {}) }));
       loaded = true;
       readError = false;
     } catch {
@@ -170,13 +183,14 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
     pending = false;
     render();
   }
-  async function failure(action: "add" | "remove" | "enable" | "disable", rawReason?: unknown): Promise<void> {
+  async function failure(action: "add" | "remove" | "enable" | "disable" | "oauth", rawReason?: unknown): Promise<void> {
     if (!alive()) return;
     // MCP transport errors may echo process arguments, URLs or credentials.
     // Do not log or show arbitrary error objects in this renderer; only the fixed reason from Main is shown.
     const reason = knownReason(rawReason);
     const message = reason && action === "add" ? label("addFailedWhy", { reason: label(`failure.${reason}`) })
       : reason && action === "enable" ? label("enableFailedWhy", { reason: label(`failure.${reason}`) })
+      : reason && action === "oauth" ? label("oauthFailedWhy", { reason: label(`failure.${reason}`) })
       : label(`${action}FailedMessage`);
     await showAlert({ tone: "error", title: label(`${action}Failed`), message });
   }
@@ -251,6 +265,31 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       if (alive()) {
         // Rendering replaces the buttons: put focus back on this server's action, or on Refresh if it is gone.
         const target = [...list.querySelectorAll<HTMLButtonElement>("[data-mcp-action]")].find(button => button.dataset.mcpAction?.endsWith(`:${server.id}`));
+        (target ?? refreshButton).focus();
+      }
+    }
+  }
+
+  async function authorize(server: McpServer): Promise<void> {
+    if (server.id === "playwright-mcp" || !server.canAuthorizeOAuth || !begin()) return;
+    try {
+      if (!window.settings?.authorizeMcpServer) { await failure("oauth"); return; }
+      invalidateRead();
+      const result = await window.settings.authorizeMcpServer(server.id);
+      if (!alive()) return;
+      await refresh();
+      if (!alive()) return;
+      if (result?.ok) showNotice({ tone: "success", message: label("oauthSuccessNotice", { name: server.name, count: result.toolIds?.length ?? server.toolCount }) });
+      else if ((result as { code?: string } | undefined)?.code !== "MCP_CANCELLED") await failure("oauth", result?.reason);
+    } catch {
+      if (!alive()) return;
+      await refresh();
+      await failure("oauth");
+    } finally {
+      finish();
+      if (alive()) {
+        const target = [...list.querySelectorAll<HTMLButtonElement>("[data-mcp-action]")].find(button => button.dataset.mcpAction === `oauth:${server.id}`)
+          ?? [...list.querySelectorAll<HTMLButtonElement>("[data-mcp-action]")].find(button => button.dataset.mcpAction?.endsWith(`:${server.id}`));
         (target ?? refreshButton).focus();
       }
     }

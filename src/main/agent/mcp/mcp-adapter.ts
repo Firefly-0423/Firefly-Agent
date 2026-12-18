@@ -46,6 +46,7 @@ export type McpServerConfig = {
   cwd?: string;
   env?: Record<string, string>;
   vaultRef?: string;
+  oauthVaultRef?: string;
   quarantined?: true;
   args?: string[]; // 启动参数，仅 stdio
   command?: string; // 仅 stdio
@@ -103,7 +104,7 @@ function sameConnectionConfig(a: McpServerConfig, b: McpServerConfig): boolean {
   const comparable = (config: McpServerConfig) => ({
     id: config.id, name: config.name, transport: config.transport,
     command: config.command, args: config.args ?? [], env: config.env ?? {},
-    cwd: config.cwd, url: config.url, vaultRef: config.vaultRef, effectKindOverrides: config.effectKindOverrides ?? {},
+    cwd: config.cwd, url: config.url, vaultRef: config.vaultRef, oauthVaultRef: config.oauthVaultRef, effectKindOverrides: config.effectKindOverrides ?? {},
   });
   return isDeepStrictEqual(comparable(a), comparable(b));
 }

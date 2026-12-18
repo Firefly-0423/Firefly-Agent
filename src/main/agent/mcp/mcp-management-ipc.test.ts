@@ -13,6 +13,7 @@ const m = vi.hoisted(() => {
     dialogCalls: [] as unknown[][],
     window: null as any,
     add: vi.fn(),
+    authorizeOAuth: vi.fn(),
     remove: vi.fn(),
     setEnabled: vi.fn(),
     listConfigs: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock("../../base/identity/env", () => ({
 }));
 vi.mock("./mcp-manager", () => ({
   addMcpServer: (...args: unknown[]) => m.add(...args),
+  authorizeMcpServerOAuth: (...args: unknown[]) => m.authorizeOAuth(...args),
   removeMcpServer: (...args: unknown[]) => m.remove(...args),
   setMcpServerEnabled: (...args: unknown[]) => m.setEnabled(...args),
   listMcpServerConfigs: () => m.listConfigs(),
@@ -116,6 +118,7 @@ beforeEach(() => {
   m.dialogCalls = [];
   m.window = makeWindow();
   m.add.mockResolvedValue({ ok: true, toolIds: ["tool-a"] });
+  m.authorizeOAuth.mockResolvedValue({ ok: true, toolIds: ["tool-oauth"] });
   m.remove.mockResolvedValue({ ok: true });
   m.setEnabled.mockResolvedValue({ ok: true, toolIds: ["tool-b"] });
   m.listConfigs.mockReturnValue([{ id: "saved", name: "Saved", transport: "stdio", command: "node" }]);
@@ -126,6 +129,7 @@ beforeEach(() => {
 const add = (input: unknown, event = eventFor(m.window)) => handlers.get(IPC.MCP_ADD_SERVER)!(event, input);
 const remove = (input: unknown, event = eventFor(m.window)) => handlers.get(IPC.MCP_REMOVE_SERVER)!(event, input);
 const setEnabled = (input: unknown, event = eventFor(m.window)) => handlers.get(IPC.MCP_SET_ENABLED)!(event, input);
+const authorizeOAuth = (input: unknown, event = eventFor(m.window)) => handlers.get(IPC.MCP_AUTHORIZE_SERVER)!(event, input);
 const list = (event = eventFor(m.window)) => handlers.get(IPC.MCP_LIST_SERVERS)!(event);
 
 describe("owner verification", () => {
@@ -500,5 +504,46 @@ describe("MCP_LIST_SERVERS", () => {
     const event = eventFor(m.window);
     m.window = null;
     expect(() => list(event)).toThrow("MCP_FORBIDDEN");
+  });
+});
+
+describe("MCP_AUTHORIZE_SERVER", () => {
+  it("denies invalid owner, invalid input, and built-in playwright-mcp", () => {
+    const event = eventFor(m.window);
+    m.window = null;
+    expect(authorizeOAuth("remote", event)).toEqual({ ok: false, code: "MCP_FORBIDDEN", error: "MCP_FORBIDDEN" });
+
+    m.window = makeWindow();
+    expect(authorizeOAuth("", eventFor(m.window))).toEqual({ ok: false, code: "MCP_INVALID_REQUEST", error: "MCP_INVALID_REQUEST" });
+    expect(authorizeOAuth("playwright-mcp", eventFor(m.window))).toEqual({ ok: false, code: "MCP_BUILTIN_MANAGED", error: "MCP_BUILTIN_MANAGED" });
+  });
+
+  it("denies missing, quarantined, stdio, and static-vaultRef servers", () => {
+    m.listConfigs.mockReturnValue([
+      { id: "stdio-srv", name: "Stdio", transport: "stdio", command: "node" },
+      { id: "quar-srv", name: "Quar", transport: "http", quarantined: true },
+      { id: "static-srv", name: "Static", transport: "http", url: "https://example.com/mcp", vaultRef: "11111111-2222-4333-8444-555555555555" },
+    ]);
+    expect(authorizeOAuth("missing")).toMatchObject({ ok: false, code: "MCP_NOT_FOUND" });
+    expect(authorizeOAuth("quar-srv")).toMatchObject({ ok: false, code: "MCP_ENDPOINT_RECONFIGURE_REQUIRED" });
+    expect(authorizeOAuth("stdio-srv")).toMatchObject({ ok: false, code: "MCP_OAUTH_UNSUPPORTED", reason: "permission-denied" });
+    expect(authorizeOAuth("static-srv")).toMatchObject({ ok: false, code: "MCP_OAUTH_UNSUPPORTED", reason: "permission-denied" });
+    expect(m.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  it("requires native confirmation mentioning system browser and vault before authorizing", async () => {
+    m.listConfigs.mockReturnValue([
+      { id: "remote", name: "Remote", transport: "http", url: "https://example.com/mcp" },
+    ]);
+    m.dialogResponse = 0;
+    await expect(authorizeOAuth("remote")).resolves.toMatchObject({ ok: false, code: "MCP_CANCELLED" });
+    expect(m.authorizeOAuth).not.toHaveBeenCalled();
+
+    m.dialogResponse = 1;
+    await expect(authorizeOAuth("remote")).resolves.toEqual({ ok: true, toolIds: ["tool-oauth"] });
+    const dialogOptions = m.showMessageBox.mock.calls[0]![1] as { message: string; detail: string };
+    expect(dialogOptions.detail).toContain("系统浏览器");
+    expect(dialogOptions.detail).toContain("系统保险库");
+    expect(m.authorizeOAuth).toHaveBeenCalledWith("remote");
   });
 });

@@ -120,6 +120,7 @@ export function installPreviewBridge(): void {
       getSkillModeOverrides: emptyObject,
       setSkillModeOverride: unavailableSettings,
       addMcpServer: unavailableSettings,
+      authorizeMcpServer: unavailableSettings,
       removeMcpServer: unavailableSettings,
       setMcpServerEnabled: unavailableSettings,
       listMcpServers: emptyList,

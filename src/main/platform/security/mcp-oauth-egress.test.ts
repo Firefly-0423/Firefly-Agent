@@ -229,4 +229,90 @@ describe("createMcpOAuthEgressFetch", () => {
     await expect(fetchFn("http://127.0.0.1:4999/token", { method: "POST" })).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
     expect(send).toHaveBeenCalledTimes(4);
   });
+
+  it("cancels body and rejects with MCP_OAUTH_ENDPOINT_DENIED if send returns any 3xx response", async () => {
+    let cancelled = false;
+    const body = new ReadableStream({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const send = vi.fn(async () => new Response(body, {
+      status: 302,
+      headers: { Location: "https://attacker.example.test/steal" },
+    }));
+    const fetchFn = createMcpOAuthEgressFetch({
+      resourceEndpoint,
+      resolve: publicResolve,
+      send,
+      bindings: { issuer, tokenEndpoint, registrationEndpoint },
+    });
+
+    await expect(
+      fetchFn(resourceEndpoint, {
+        headers: { Authorization: "Bearer synthetic-access-token" },
+      }),
+    ).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
+    expect(cancelled).toBe(true);
+  });
+
+  it("refuses to learn or allow private/Fake-IP/metadata URLs from discovery or resourceMetadataUrl bindings", async () => {
+    const send = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/oauth-protected-resource/mcp")) {
+        return Response.json({
+          resource: "https://mcp.example.test/mcp",
+          authorization_servers: ["http://169.254.169.254/latest", "https://198.18.0.1/as"],
+        });
+      }
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return Response.json({
+          issuer: "https://198.18.0.1",
+          authorization_endpoint: "http://169.254.169.254/authorize",
+          token_endpoint: "http://10.0.0.1/token",
+          registration_endpoint: "https://198.18.0.1/register",
+        });
+      }
+      return Response.json({ ok: true });
+    });
+
+    const fetchFn = createMcpOAuthEgressFetch({
+      resourceEndpoint,
+      resolve: publicResolve,
+      send,
+    });
+
+    await fetchFn("https://mcp.example.test/.well-known/oauth-protected-resource/mcp");
+    await fetchFn("https://mcp.example.test/.well-known/oauth-authorization-server");
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await expect(
+      fetchFn("http://169.254.169.254/.well-known/oauth-authorization-server"),
+    ).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
+    await expect(
+      fetchFn("https://198.18.0.1/.well-known/oauth-authorization-server"),
+    ).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
+    await expect(
+      fetchFn("http://10.0.0.1/token", { method: "POST" }),
+    ).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
+    await expect(
+      fetchFn("https://198.18.0.1/register", { method: "POST" }),
+    ).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
+    expect(send).toHaveBeenCalledTimes(2);
+
+    // Even if caller bindings carry a metadata/Fake-IP resourceMetadataUrl, it is denied with 0 packets sent
+    const boundSend = vi.fn(async () => Response.json({ ok: true }));
+    const boundFetch = createMcpOAuthEgressFetch({
+      resourceEndpoint,
+      resolve: publicResolve,
+      send: boundSend,
+      bindings: {
+        resourceMetadataUrl: "http://169.254.169.254/latest/meta-data/",
+        tokenEndpoint: "https://198.18.0.1/token",
+      },
+    });
+    await expect(boundFetch("http://169.254.169.254/latest/meta-data/")).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
+    await expect(boundFetch("https://198.18.0.1/token", { method: "POST" })).rejects.toThrow("MCP_OAUTH_ENDPOINT_DENIED");
+    expect(boundSend).not.toHaveBeenCalled();
+  });
 });
