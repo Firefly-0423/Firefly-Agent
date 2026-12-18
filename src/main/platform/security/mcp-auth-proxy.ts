@@ -1,3 +1,4 @@
+import { EgressPolicyDeniedError } from "./egress-policy-denied-error";
 import { isExplicitLoopbackHost, type AddressResolver } from "./public-egress-policy";
 import { createPinnedNoRedirectFetch, type HostFetch } from "./public-egress-fetch";
 
@@ -38,10 +39,10 @@ export class McpAuthProxy {
       if (!["http:", "https:"].includes(target.protocol) || target.origin !== approved.origin
         || (!options.sameOriginForSse && target.pathname !== approved.pathname)
         || target.username || target.password || target.hash) {
-        throw Error("MCP_AUTH_DESTINATION_DENIED");
+        throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
       }
       if (readToken && target.protocol !== "https:") {
-        throw Error("MCP_AUTH_REQUIRES_HTTPS");
+        throw new EgressPolicyDeniedError("MCP_AUTH_REQUIRES_HTTPS");
       }
       return pinnedFetch(input, init);
     };

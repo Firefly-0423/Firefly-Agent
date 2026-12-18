@@ -103,6 +103,10 @@
       "failure": {
         "command-not-found": "The start command was not found. Make sure the program is installed and on PATH",
         "permission-denied": "No permission to start the program",
+        "remote-egress-denied": "Firefly’s network safety policy blocked the connection",
+        "remote-network-permission-denied": "The operating system denied the network connection",
+        "remote-forbidden": "The remote MCP server denied access (HTTP 403)",
+        "remote-failed": "Could not connect to the remote MCP server",
         "timeout": "The connection timed out",
         "exited": "The program exited right after starting",
         "unreachable": "Could not reach the service address",

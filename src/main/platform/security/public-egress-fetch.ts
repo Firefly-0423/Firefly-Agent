@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { Agent } from "undici";
+import { EgressPolicyDeniedError } from "./egress-policy-denied-error";
 import {
   assertLoopbackAddress,
   assertPublicAddress,
@@ -153,11 +154,11 @@ export function createPinnedNoRedirectFetch(
         url = input instanceof URL ? input : new URL(input);
       }
     } catch {
-      throw new Error(deniedErrorCode);
+      throw new EgressPolicyDeniedError(deniedErrorCode);
     }
 
     if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hash) {
-      throw new Error(deniedErrorCode);
+      throw new EgressPolicyDeniedError(deniedErrorCode);
     }
 
     const hostname = normalizeHost(url.hostname);
@@ -167,7 +168,7 @@ export function createPinnedNoRedirectFetch(
         assertPublicHostname(hostname);
       }
     } catch {
-      throw new Error(deniedErrorCode);
+      throw new EgressPolicyDeniedError(deniedErrorCode);
     }
 
     const addresses = await resolveWithAbort(hostname, resolve, signal);
@@ -175,7 +176,7 @@ export function createPinnedNoRedirectFetch(
 
     try {
       if (!addresses.length) {
-        throw new Error(deniedErrorCode);
+        throw new EgressPolicyDeniedError(deniedErrorCode);
       }
       if (useLoopback) {
         for (const { address } of addresses) {
@@ -187,7 +188,7 @@ export function createPinnedNoRedirectFetch(
         }
       }
     } catch {
-      throw new Error(deniedErrorCode);
+      throw new EgressPolicyDeniedError(deniedErrorCode);
     }
 
     // Keep-alive timeouts avoid cutting off SSE streams prematurely while releasing idle sockets naturally.

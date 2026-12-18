@@ -1,7 +1,9 @@
-// A connection failure is shown to the user only as one of these fixed reasons.
-// The error text itself can echo the command line, URLs or credentials and never leaves Main.
-export const MCP_FAILURE_REASONS = ["command-not-found", "permission-denied", "timeout", "exited", "unreachable", "failed"] as const;
-export type McpFailureReason = typeof MCP_FAILURE_REASONS[number];
+import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { McpFailureReason } from "../../../shared/mcp-failure-reasons";
+import { EgressPolicyDeniedError } from "../../platform/security/egress-policy-denied-error";
+
+export { MCP_FAILURE_REASONS, type McpFailureReason } from "../../../shared/mcp-failure-reasons";
 
 function field(error: unknown, key: string): unknown {
   return error && typeof error === "object" ? (error as Record<string, unknown>)[key] : undefined;
@@ -19,8 +21,31 @@ export function isMcpAuthFailure(error: unknown): boolean {
     .some(value => value === 403 || value === "403");
 }
 
-/** Map a connection error to a content-free reason. Unknown shapes become "failed". */
-export function classifyMcpFailure(error: unknown): McpFailureReason {
+function isNetworkPermissionFailure(error: unknown): boolean {
+  const code = field(error, "code");
+  const syscall = field(error, "syscall");
+  // A vault or configuration file can also return EACCES/EPERM; a file error is not a network diagnosis.
+  return (code === "EACCES" || code === "EPERM") && (syscall === "connect" || syscall === "getaddrinfo" || syscall === "getnameinfo");
+}
+
+function classifyRemoteFailure(error: unknown, transport: "http" | "sse"): McpFailureReason {
+  if (error instanceof EgressPolicyDeniedError) return "remote-egress-denied";
+  const cause = field(error, "cause");
+  if ([error, cause].some(isNetworkPermissionFailure)) return "remote-network-permission-denied";
+  // Trust the SDK's HTTP-specific error, not an arbitrary JSON-RPC code or response text.
+  if (field(error, "code") === 403 && (transport === "http" ? error instanceof StreamableHTTPError : error instanceof SseError)) {
+    return "remote-forbidden";
+  }
+  const code = field(error, "code") ?? field(cause, "code");
+  if (code === "ETIMEDOUT" || code === -32001 || code === "-32001"
+    || (error instanceof Error && error.message === "MCP_OAUTH_CALLBACK_TIMEOUT")) return "timeout";
+  if (typeof code === "string" && /^(ECONNREFUSED|ENOTFOUND|ECONNRESET|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/.test(code)) return "unreachable";
+  return "remote-failed";
+}
+
+/** Map errors to fixed reasons; raw commands, addresses and response text stay in Main. */
+export function classifyMcpFailure(error: unknown, transport?: "stdio" | "http" | "sse"): McpFailureReason {
+  if (transport === "http" || transport === "sse") return classifyRemoteFailure(error, transport);
   if (isMcpAuthFailure(error)) return "permission-denied";
   if (error instanceof Error && /^MCP_(?:STDIO_CREDENTIAL_GRANT_REQUIRED|CREDENTIAL_MIGRATION_REQUIRED|AUTH_REQUIRES_HTTPS|AUTH_DESTINATION_DENIED|EGRESS_DENIED|OAUTH_STATE_MISMATCH|OAUTH_ISSUER_MISMATCH|OAUTH_ENDPOINT_DENIED|OAUTH_INTERACTIVE_REQUIRED)$/.test(error.message)) return "permission-denied";
   if (error instanceof Error && error.message === "MCP_OAUTH_CALLBACK_TIMEOUT") return "timeout";

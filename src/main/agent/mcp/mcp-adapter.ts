@@ -261,7 +261,9 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
     logger.info(LogTag.MCP, "已连接到", config.name);
   } catch (err) {
     connectionRedaction?.close();
-    console.error(LOG_PREFIX, `连接失败 [${config.name}]:`, classifyMcpFailure(err));
+    const reason = classifyMcpFailure(err, config.transport);
+    if (config.transport === "stdio") console.error(LOG_PREFIX, `连接失败 [${config.name}]:`, reason);
+    else logger.warn(LogTag.MCP, "远程 MCP 握手失败:", reason);
     // 连接失败时清理 transport
     try {
       await transport.close();

@@ -219,8 +219,9 @@ async function initMcpManagerNow(signal?: AbortSignal): Promise<void> {
       }
     } catch (err) {
       failed++;
-      lastFailures.set(config.id, classifyMcpFailure(err));
-      console.error(LOG_PREFIX, "自动连接失败 [" + config.name + "]:", classifyMcpFailure(err));
+      const reason = classifyMcpFailure(err, config.transport);
+      lastFailures.set(config.id, reason);
+      console.error(LOG_PREFIX, "自动连接失败 [" + config.name + "]:", reason);
     }
   }
 
@@ -274,7 +275,7 @@ async function addMcpServerNow(config: McpServerConfig, approval: McpSettingsApp
     }
     if (accepted?.created) releaseCredential(accepted.config);
     const error = connected ? "ATOMIC_JSON_WRITE_FAILED" : "MCP_CONNECTION_FAILED";
-    return { ok: false, error, reason: classifyMcpFailure(err) };
+    return { ok: false, error, reason: classifyMcpFailure(err, connected ? undefined : config.transport) };
   }
 }
 
@@ -335,8 +336,9 @@ async function setMcpServerEnabledNow(serverId: string, enabled: boolean, allowS
     try {
       toolIds = await connectStoredMcp(config, allowStdioOnce);
     } catch (err) {
-      lastFailures.set(serverId, classifyMcpFailure(err));
-      return { ok: false, error: "MCP_CONNECTION_FAILED", reason: classifyMcpFailure(err) };
+      const reason = classifyMcpFailure(err, config.transport);
+      lastFailures.set(serverId, reason);
+      return { ok: false, error: "MCP_CONNECTION_FAILED", reason };
     }
   }
   lastFailures.delete(serverId);
@@ -406,7 +408,7 @@ async function authorizeMcpServerOAuthNow(
     });
     authorized = true;
   } catch (err) {
-    const reason = classifyMcpFailure(err);
+    const reason = classifyMcpFailure(err, config.transport);
     lastFailures.set(serverId, reason);
     return { ok: false, error: "MCP_OAUTH_FAILED", reason };
   }
@@ -435,7 +437,7 @@ async function authorizeMcpServerOAuthNow(
       try { await disconnectMcpServer(serverId); }
       catch { logger.warn(LogTag.MCP, "failed to disconnect after OAuth activation save failed", { serverId }); }
     }
-    const reason = classifyMcpFailure(err);
+    const reason = classifyMcpFailure(err, config.transport);
     lastFailures.set(serverId, reason);
     return { ok: false, error: connected ? "ATOMIC_JSON_WRITE_FAILED" : "MCP_CONNECTION_FAILED", reason };
   }

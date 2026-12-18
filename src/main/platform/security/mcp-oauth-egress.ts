@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { EgressPolicyDeniedError } from "./egress-policy-denied-error";
 import {
   isBlockedPublicHostname,
   isExplicitLoopbackHost,
@@ -201,7 +202,7 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
       return "resource";
     }
 
-    throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+    throw new EgressPolicyDeniedError("MCP_OAUTH_ENDPOINT_DENIED");
   };
 
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -209,11 +210,11 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
     try {
       target = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     } catch {
-      throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+      throw new EgressPolicyDeniedError("MCP_OAUTH_ENDPOINT_DENIED");
     }
 
     if (!["http:", "https:"].includes(target.protocol) || target.username || target.password || target.hash) {
-      throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+      throw new EgressPolicyDeniedError("MCP_OAUTH_ENDPOINT_DENIED");
     }
 
     const bindings = resolveEffectiveBindings();
@@ -227,45 +228,45 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
     const hasForbiddenTokenParams = [...FORBIDDEN_TOKEN_PARAMS].some((key) => paramKeys.has(key));
 
     if (role !== "token" && hasTokenOnlyParams) {
-      throw new Error("MCP_AUTH_DESTINATION_DENIED");
+      throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
     }
 
     switch (role) {
       case "resource": {
         if (authHeader !== null) {
           if (!/^Bearer\s+\S+$/i.test(authHeader.trim())) {
-            throw new Error("MCP_AUTH_DESTINATION_DENIED");
+            throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
           }
           if (requiresHttps(target, allowExplicitLoopback)) {
-            throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+            throw new EgressPolicyDeniedError("MCP_OAUTH_ENDPOINT_DENIED");
           }
         }
         break;
       }
       case "discovery": {
         if (authHeader !== null || hasForbiddenTokenParams) {
-          throw new Error("MCP_AUTH_DESTINATION_DENIED");
+          throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
         }
         break;
       }
       case "registration": {
         if (authHeader !== null || hasForbiddenTokenParams) {
-          throw new Error("MCP_AUTH_DESTINATION_DENIED");
+          throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
         }
         if (requiresHttps(target, allowExplicitLoopback)) {
-          throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+          throw new EgressPolicyDeniedError("MCP_OAUTH_ENDPOINT_DENIED");
         }
         break;
       }
       case "token": {
         if (requiresHttps(target, allowExplicitLoopback)) {
-          throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+          throw new EgressPolicyDeniedError("MCP_OAUTH_ENDPOINT_DENIED");
         }
         if (hasForbiddenTokenParams) {
-          throw new Error("MCP_AUTH_DESTINATION_DENIED");
+          throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
         }
         if (authHeader !== null && !/^Basic\s+\S+$/i.test(authHeader.trim())) {
-          throw new Error("MCP_AUTH_DESTINATION_DENIED");
+          throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
         }
         break;
       }
@@ -276,7 +277,7 @@ export function createMcpOAuthEgressFetch(options: McpOAuthEgressOptions): HostF
       if (response.body && !response.body.locked) {
         await response.body.cancel().catch(() => {});
       }
-      throw new Error("MCP_OAUTH_ENDPOINT_DENIED");
+      throw new EgressPolicyDeniedError("MCP_OAUTH_ENDPOINT_DENIED");
     }
 
     // Record discovered AS origins and endpoints from successful discovery responses

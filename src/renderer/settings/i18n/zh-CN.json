@@ -1175,6 +1175,10 @@
         "unreachable": "无法连接到服务地址",
         "timeout": "连接超时",
         "permission-denied": "没有权限启动该程序",
+        "remote-egress-denied": "流萤的出网安全规则拒绝了这次连接",
+        "remote-network-permission-denied": "系统拒绝了网络连接",
+        "remote-forbidden": "远程 MCP 服务拒绝访问（HTTP 403）",
+        "remote-failed": "未能连接远程 MCP 服务",
         "failed": "连接失败，原因未知",
         "exited": "程序启动后立即退出",
         "command-not-found": "找不到启动命令，请确认程序已安装且在 PATH 中"

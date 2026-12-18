@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpServerConfig } from "./mcp-adapter";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const adapter = vi.hoisted(() => ({ connect: vi.fn(), disconnect: vi.fn(), states: vi.fn() }));
 const oauth = vi.hoisted(() => ({
@@ -113,8 +114,10 @@ describe("MCP Manager OAuth lifecycle", () => {
 
   it("does not save a forbidden remote connection as a pending authorization", async () => {
     const f = await fixture();
-    adapter.connect.mockRejectedValueOnce(Object.assign(new Error("Permission denied"), { code: 403 }));
-    await expect(f.manager.addMcpServer(remoteServer("forbidden"))).resolves.toMatchObject({ ok: false, reason: "permission-denied" });
+    adapter.connect.mockRejectedValueOnce(new StreamableHTTPError(403, "synthetic-private-response"));
+    const result = await f.manager.addMcpServer(remoteServer("forbidden"));
+    expect(result).toMatchObject({ ok: false, reason: "remote-forbidden" });
+    expect(JSON.stringify(result)).not.toContain("synthetic-private-response");
     expect(f.saved()).toEqual([]);
   });
 
