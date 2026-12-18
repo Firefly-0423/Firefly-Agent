@@ -1,7 +1,11 @@
 import type { ChatVendorAdapter, ChatMessage, ChatRequest, OpenAIContentBlock } from "../../model/providers/types";
 import type { RunModelSettings, RunEvent } from "./run-ports";
 import { recordRequest, recordUsage } from "../../base/storage/token-usage-store";
-import { DEFAULT_CONTEXT_WINDOW_TOKENS, autoCompactTriggerTokens } from "../../../shared/context-window";
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "../../../shared/context-window";
+import { resolveContextPolicy } from "../../../shared/context-policy";
+import { retentionBoundary } from "../../model/context/compaction-strategy";
+import { ContextError } from "../../model/context/context-contracts";
+import { emitPreCompact, emitPostCompact, type RunLifecycleHooks } from "./lifecycle-hooks";
 
 const summaryInstruction = [
   "你正在帮\"流萤\"整理对话记忆。请把下面这段较早的对话历史总结成一段简洁的摘要，供后续回复参考。",
@@ -46,7 +50,7 @@ export function estimateMessageTokens(messages: ChatMessage[]): number {
         "kind" in raw && raw.kind === "responses-compaction-v1" && "items" in raw && Array.isArray(raw.items)) {
       return tokens + estimateTokens(JSON.stringify(raw.items)) + 4;
     }
-    return tokens + estimateMessageContentTokens(message.content ?? "") + 4;
+    return tokens + estimateMessageContentTokens(message.content ?? "") + (message.toolCalls?.length ? estimateTokens(JSON.stringify(message.toolCalls)) : 0) + 4;
   }, 0);
 }
 
@@ -61,8 +65,11 @@ function renderHistory(history: ChatMessage[]): string {
 }
 
 export interface CompressOptions {
-  summarize?: (earlier: ChatMessage[]) => Promise<string>;
-  compactNative?: (history: ChatMessage[]) => Promise<ChatMessage[]>;
+  summarize?: (earlier: ChatMessage[], onSend: () => void) => Promise<string>;
+  compactNative?: (history: ChatMessage[], onSend: () => void) => Promise<ChatMessage[]>;
+  targetCompactWindowTokens?: number;
+  lifecycleHooks?: RunLifecycleHooks;
+  runId?: string;
   signal?: AbortSignal;
   onEvent?: (event: RunEvent) => void;
   mode?: string;
@@ -74,35 +81,50 @@ export interface CompressOptions {
 
 export async function compressConversation(options: CompressOptions): Promise<ChatMessage[]> {
   const { messages: history, adapter: vendor, settings: config, systemContent: prefix, mode = "work", onEvent: notify, signal: cancellation } = options;
-  const windowSize = config.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
-  const trigger = autoCompactTriggerTokens(windowSize);
-  const systemMessages: ChatMessage[] = [];
-  const turns: ChatMessage[] = [];
-  for (const message of history) (message.role === "system" ? systemMessages : turns).push(message);
-  const retained = (mode === "chat" ? 20 : 6) * 2;
-  if (turns.length <= retained) return history;
-  const prefixCost = estimateTokens(prefix) + estimateMessageTokens(systemMessages);
-  const historyCost = estimateMessageTokens(turns);
-  if (prefixCost + historyCost < trigger) return history;
-  const earlier = turns.slice(0, -retained);
-  const tail = turns.slice(-retained);
-  notify?.({ type: "compressing_context" });
-  if (options.compactNative) return [...systemMessages, ...await options.compactNative(turns)];
-  if (options.summarize) {
-    const digest = await options.summarize(earlier);
-    return [...systemMessages, { role: "assistant", content: "[早期对话摘要] " + digest }, ...tail];
+  const policy=resolveContextPolicy({modelPhysicalWindow:config.contextWindowTokens??DEFAULT_CONTEXT_WINDOW_TOKENS,
+    reservedOutputTokens:config.explicitTransport==="anthropic"?32768:8192,runOverrideTokens:options.targetCompactWindowTokens,
+    profileTargetCompactTokens:config.profileTargetCompactTokens,globalTargetCompactTokens:config.globalTargetCompactTokens});
+  const count = (messages: ChatMessage[]) => estimateTokens(prefix) + estimateMessageTokens(messages);
+  const requireFits=(messages:ChatMessage[])=>{
+    if(count(messages)>policy.hardUsableInputTokens)throw new ContextError("MEMORY_CONTEXT_BUDGET_EXCEEDED");
+    return messages;
+  };
+  const before=count(history);
+  if(before<policy.softCompactTriggerTokens)return requireFits(history);
+  const systemMessages=history.filter(message=>message.role==="system");
+  const turns=history.filter(message=>message.role!=="system");
+  const boundary=retentionBoundary(turns,mode);
+  if(boundary===0)return requireFits(history);
+  const earlier=turns.slice(0,boundary),tail=turns.slice(boundary);
+  const event={runId:options.runId??"chat",reason:"auto" as const,beforeTokens:before,
+    softCompactTriggerTokens:policy.softCompactTriggerTokens,hardUsableInputTokens:policy.hardUsableInputTokens};
+  let started=false;
+  const onSend=()=>{if(!started){started=true;emitPreCompact(options.lifecycleHooks,event);notify?.({type:"compressing_context"});}};
+  let candidate=history,outcome:"success"|"no-benefit"|"failed"|"cancelled"="no-benefit",after=before;
+  try{
+    cancellation?.throwIfAborted();
+    if(options.compactNative){
+      candidate=[...systemMessages,...await options.compactNative(turns,onSend)];
+    }else{
+      const digest=await (options.summarize?options.summarize(earlier,onSend):callSummarizeModel(earlier,vendor,config,cancellation,onSend));
+      if(digest.trim())candidate=[...systemMessages,{role:"assistant",content:"[earlier dialogue summary] "+digest},...tail];
+    }
+    cancellation?.throwIfAborted();
+    after=count(candidate);
+    if(after<before&&(after<policy.softCompactTriggerTokens||before-after>=Math.max(1024,Math.floor(before*.05))))outcome="success";
+    else candidate=history;
+  }catch(error){
+    outcome=cancellation?.aborted?"cancelled":"failed";
+    if(cancellation?.aborted)throw error;
+    candidate=history;
+  }finally{
+    if(started)emitPostCompact(options.lifecycleHooks,{...event,afterTokens:after,outcome,
+      misses:outcome==="failed"||outcome==="no-benefit"?1:0,tripped:false});
   }
-  try {
-    const digest = await callSummarizeModel(earlier, vendor, config, cancellation);
-    const checkpoint: ChatMessage = { role: "assistant", content: `[此前对话已压缩为记忆摘要]\n${digest}` };
-    return [...systemMessages, checkpoint, ...tail];
-  } catch (failure) {
-    console.warn("[ContextManager] 模型压缩失败，回退到截断:", failure);
-    return [...systemMessages, ...tail];
-  }
+  return requireFits(candidate);
 }
 
-export async function callSummarizeModel(messages: ChatMessage[], adapter: ChatVendorAdapter, settings: RunModelSettings, signal?: AbortSignal): Promise<string> {
+export async function callSummarizeModel(messages: ChatMessage[], adapter: ChatVendorAdapter, settings: RunModelSettings, signal?: AbortSignal, onSend?: () => void): Promise<string> {
   const instruction = summaryInstruction.replace("{history}", renderHistory(messages));
   const envelope: ChatRequest = {
     model: settings.model,
@@ -119,6 +141,8 @@ export async function callSummarizeModel(messages: ChatMessage[], adapter: ChatV
   const cancel = () => cancellation.abort();
   signal?.addEventListener("abort", cancel, { once: true });
   try {
+    signal?.throwIfAborted();
+    onSend?.();
     const reply = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
     if (!reply.ok) {
       const detail = await reply.text().catch(() => "");
@@ -131,6 +155,6 @@ export async function callSummarizeModel(messages: ChatMessage[], adapter: ChatV
       const usage = completion.usage;
       recordUsage(usage.input, usage.output, 1, usage.cachedInput, settings.model, usage.cacheCreation);
     }
-    return completion.text.trim() || "[压缩结果为空]";
+    return completion.text.trim();
   } finally { signal?.removeEventListener("abort", cancel); }
 }

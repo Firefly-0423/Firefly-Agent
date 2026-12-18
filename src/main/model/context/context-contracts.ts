@@ -7,7 +7,7 @@ export interface RequestIdentity {providerId:string;model:string;transport:strin
 /** Prepared provider input, without credentials/headers. Never a renderer DTO. */
 export interface PreparedRequest extends RequestIdentity {body:{[key:string]:JsonValue};inputTypes:string[];maxOutputTokens?:number;cachedInputTokens?:number}
 export interface TokenCounter {capability:RequestIdentity&{mode:"exact"|"estimate";inputTypes:string[]};count(request:Readonly<PreparedRequest>,options?:{signal?:AbortSignal}):Promise<number>}
-export interface ContextBudget {admissionMode?:"bounded";maxContextTokens:number;maxInputTokens?:number;reservedOutputTokens:number;safetyMarginTokens:number;maxSTokens:number;minRecentCompleteTurns:number}
+export interface ContextBudget {admissionMode?:"bounded";maxContextTokens:number;maxInputTokens?:number;reservedOutputTokens:number;safetyMarginTokens:number;maxSTokens:number;softCompactTriggerTokens?:number;minRecentCompleteTurns:number}
 export interface ContextToolCall {id:string;name:string;arguments:string}
 /** Canonical vendor message plus a text-only projection for source/suppression bookkeeping. */
 export interface ContextMessage extends ChatMessage {text:string;toolCallIds?:string[]}

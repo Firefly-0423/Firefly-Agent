@@ -25,6 +25,8 @@ interface ContextOptions {
  includeFactSupportMetadata?:boolean;
  /** New working compiler keeps authorized recent/pending tool turns through budget admission. */
  protectWorkingToolHistory?:boolean;
+ /** Keep the authorized conversation intact; other context units remain optional. */
+ preserveAuthorizedTurns?:boolean;
  registry:ReturnType<typeof createMainSourceRegistry>;transport:ContextTransport;actorAuthority:MainActorAuthority;counter:TokenCounter;budget:ContextBudget;
  prepare:(units:ContextUnit[],facts:ContextFact[])=>PreparedRequest;prepareS:(units:ContextUnit[])=>PreparedRequest;
  /** Trusted Main provenance resolver, never a renderer supplied ancestry declaration. */
@@ -148,7 +150,35 @@ export function createMainContext(options:ContextOptions){
   const before=await countPreparedForAdmission(options.counter,options.prepareS(structuredClone(lease.beforeUnits!)),options.budget,signal);
   await validateSummaryLease(token,value,signal);
   if(configuration()!==initial)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-  return {required:before>options.budget.maxSTokens,counting:summaryCounting(before,before)};
+  const trigger=options.budget.softCompactTriggerTokens;
+  if(trigger!==undefined&&(!Number.isSafeInteger(trigger)||trigger<1||trigger>options.budget.maxSTokens))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+  return {required:trigger===undefined?before>options.budget.maxSTokens:before>=trigger,counting:summaryCounting(before,before)};
+ }
+ /** Count the complete authorized view, including fixed and protected input. */
+ async function measureCompactionDemand(token:object,turns:readonly object[],signal?:AbortSignal):Promise<number>{
+  actor(token);
+  const states=turns.map(cap=>transcriptState(token,cap));ordered(states);
+  const initial=configuration();
+  const measured=await countPreparedForAdmission(options.counter,options.prepare(maskContextSecrets(states.map(state=>structuredClone(state.unit))),[]),options.budget,signal);
+  if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
+  for(const cap of turns)transcriptState(token,cap);
+  if(configuration()!==initial)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+  return measured;
+ }
+ async function measureSummaryProjection(token:object,leaseHandle:object,turns:readonly object[],messages:import("../../model/providers/types").ChatMessage[],signal?:AbortSignal):Promise<number>{
+  const lease=await validateSummaryLease(token,leaseHandle,signal);
+  const states=turns.map(cap=>transcriptState(token,cap));ordered(states);
+  const covered=new Set(lease.inputTranscriptRefs!.map(ref=>ref.headId));
+  if(covered.size!==lease.inputTranscriptRefs!.length||
+    lease.inputTranscriptRefs!.some((ref,index)=>canonicalJson(ref)!==canonicalJson(states[index]?.ref??null)))contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+  const units:ContextUnit[]=[{id:lease.summaryId,kind:"summary",messages:messages.map(message=>({...message,text:typeof message.content==="string"?message.content:""}))},
+    ...states.filter(state=>!covered.has(state.ref.headId)).map(state=>structuredClone(state.unit))];
+  const initial=configuration();
+  const measured=await countPreparedForAdmission(options.counter,options.prepare(maskContextSecrets(units),[]),options.budget,signal);
+  await validateSummaryLease(token,leaseHandle,signal);
+  for(const cap of turns)transcriptState(token,cap);
+  if(configuration()!==initial)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+  return measured;
  }
  async function finishSummaryProjection(actorToken:object,value:object,signal?:AbortSignal):Promise<{id:string;token:object}>{
   const lease=await validateSummaryLease(actorToken,value,signal);
@@ -398,7 +428,9 @@ export function createMainContext(options:ContextOptions){
    budgetUnits=[...allowed.slice(0,start),group,...allowed.slice(start+projectedRefs.length)];
   }
   // Protection can prevent eviction, but can never resurrect a scope-filtered unit.
-  const requiredUnitIds=budgetUnits.filter(unit=>protectedCanonicalIds.has(unit.id)).map(unit=>unit.id);
+  const authorizedTurnIds=options.preserveAuthorizedTurns ? new Set(toolRefs.map(ref=>ref.headId)) : undefined;
+  const requiredUnitIds=budgetUnits.filter(unit=>protectedCanonicalIds.has(unit.id)
+   || authorizedTurnIds?.has(unit.id) || (options.preserveAuthorizedTurns && unit.id===projectionId)).map(unit=>unit.id);
   const result=await selectBudget({counter:options.counter,budget:options.budget,units:budgetUnits,requiredUnitIds,prepare:u=>options.prepare(u,structuredClone(inspected.facts)),prepareS:options.prepareS,signal:input.signal});
   if(projectionId&&!result.selectedIds.includes(projectionId))contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
   if(current&&!result.selectedIds.includes(current.ref.headId))contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
@@ -497,5 +529,5 @@ export function createMainContext(options:ContextOptions){
   }
   return {facts:state.facts.length,historyMatches,...(historyExcerpted?{historyExcerpted:true as const}:{})};
  }
- return {describeMemoryUse,recordHistoryUser,invokeClaimedRequest,beginHistoryResponse,prepareHistoryResponseStep,validateHistoryResponseStep,observeResponseMutation,endHistoryResponse,assemble,validateForDispatch,validateResponse,commitResponse,bindResponseProgress,dispatch,captureTranscript,prepareTranscriptChange,prepareTranscriptChanges,transcriptGeneration,deleteTranscript,prepareSummary,commitSummary,readSummaryInput,selectSummaryInput,assertSummaryLease,measureSummaryInput,finishSummaryProjection,validateSummaryIds};
+ return {describeMemoryUse,recordHistoryUser,invokeClaimedRequest,beginHistoryResponse,prepareHistoryResponseStep,validateHistoryResponseStep,observeResponseMutation,endHistoryResponse,assemble,validateForDispatch,validateResponse,commitResponse,bindResponseProgress,dispatch,captureTranscript,prepareTranscriptChange,prepareTranscriptChanges,transcriptGeneration,deleteTranscript,prepareSummary,commitSummary,readSummaryInput,selectSummaryInput,assertSummaryLease,measureSummaryInput,finishSummaryProjection,validateSummaryIds,measureCompactionDemand,measureSummaryProjection};
 }

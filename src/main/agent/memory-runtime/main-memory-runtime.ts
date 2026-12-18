@@ -26,6 +26,7 @@ import { requestDigest, selectBudget } from "../../memory/core/token-budget";
 import {factContextMessages as memoryMessages} from "../../memory/context/fact-context-messages";
 
 export interface MainMemoryModelBinding {
+  readonly policy?: import("../../../shared/context-policy").ContextPolicy;
   readonly profileId: string;
   readonly revision: number;
   readonly config: VendorConfig;
@@ -52,6 +53,7 @@ export interface MainMemoryRunLifecycle {
 }
 /** Supplied only by trusted Main composition; strings from the request confer no source authority. */
 export interface MainMemoryCapture {
+  getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics;
   capture(request: Readonly<ChatRequest>, signal: AbortSignal): Promise<MainMemoryCapturedContext>;
   /** Receives the opaque successful snapshot only inside trusted Main composition. */
   onResponse?(response: { snapshot: object; signal: AbortSignal }): void | Promise<void>;
@@ -68,8 +70,8 @@ export interface MainMemoryRuntimeOptions {
   registry: ReturnType<typeof createMainSourceRegistry>;
   transport: ContextTransport;
   runAuthority: MemoryRunAuthority;
-  resolveModel(grant: MemoryRunGrant, localRunWindow?: number, ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity): MainMemoryModelBinding;
-  createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext>; modelBudget: ContextBudget }): MainMemoryCapture;
+  resolveModel(grant: MemoryRunGrant, localRunWindow?: number, ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity, target?: import("./production-model-registry").RunCompactTarget): MainMemoryModelBinding;
+  createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext>; modelBudget: ContextBudget; policy?: import("../../../shared/context-policy").ContextPolicy; runOptions: MainMemoryRunOptions }): MainMemoryCapture;
   createTemporaryCapture?(input: { run: Readonly<MemoryRunContext> }): MainMemoryTemporaryCapture;
   clock?: () => number;
   onModelExecution?: PreparedModelCallInput["onModelExecution"];
@@ -80,6 +82,8 @@ export interface MainMemoryRuntimeOptions {
 export interface MainMemoryRunOptions {
   /** Resolved by Main, never accepted from IPC/model calls. */
   localRunWindow?: number;
+  compactTarget?: import("./production-model-registry").RunCompactTarget;
+  lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks;
   ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity;
   createModelExecutionObserver?: () => PreparedModelCallInput["onModelExecution"];
 }
@@ -145,7 +149,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const actor = options.actorAuthority.requireActor(run.actorToken);
     const key = canonicalJson({ scope: actor.scopeKey, actor: actor.actorKey, provider: actor.providerId, session: actor.sessionId, run: run.identity.runId });
     if (usedRuns.has(key)) contextFail("MEMORY_CONTEXT_RUN_REUSED");
-    try { supplied = options.resolveModel(grant, runOptions.localRunWindow, runOptions.ollamaRunCapacity); supplied.assertCurrent(); }
+    try { supplied = options.resolveModel(grant, runOptions.localRunWindow, runOptions.ollamaRunCapacity, runOptions.compactTarget); supplied.assertCurrent(); }
     catch (error) { return safeFailure(error, "MEMORY_RUN_PROFILE_DENIED"); }
     if (supplied.profileId !== run.identity.modelProfileId || !Number.isSafeInteger(supplied.revision) || supplied.revision < 1) contextFail("MEMORY_RUN_PROFILE_DENIED");
     if (supplied.revision !== run.profileRevision) contextFail("MEMORY_RUN_PROFILE_CHANGED");
@@ -224,12 +228,12 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       if (!allowed) contextFail("MEMORY_RUN_READ_DENIED");
     }
     const contextOptions = { actorAuthority: options.actorAuthority, registry: options.registry, transport: options.transport,
-      clock: options.clock, includeFactSupportMetadata: true, protectWorkingToolHistory:true, counter, budget,
+      clock: options.clock, includeFactSupportMetadata: true, protectWorkingToolHistory:true, preserveAuthorizedTurns:!!supplied.policy && run.identity.entry === "desktop", counter, budget,
       authorizeSourceRead: (_actor: unknown, ref: import("../../../shared/memory-contracts").BoundSourceRef) => authorizeRead(ref.binding),
       prepare: (units: ContextUnit[], facts: ContextFact[]) => prepare(units, facts), prepareS: (units: ContextUnit[]) => prepare(units, [], true) };
     const context = temporary ? undefined : createMainContext(contextOptions);
     let capture: MainMemoryCapture | MainMemoryTemporaryCapture;
-    try { capture = temporary ? options.createTemporaryCapture!({ run }) : options.createCapture({ context: context!, run, modelBudget: budget });
+    try { capture = temporary ? options.createTemporaryCapture!({ run }) : options.createCapture({ context: context!, run, modelBudget: budget, policy: supplied.policy, runOptions });
       if (!capture || (temporary ? typeof (capture as MainMemoryTemporaryCapture).captureTemporary : typeof (capture as MainMemoryCapture).capture) !== "function") contextFail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED"); assertCurrent(); }
     catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_UNSUPPORTED", signal); }
     usedRuns.add(key);
@@ -310,7 +314,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
             validate(); active.validateCurrent = validate;
             const units = maskContextSecrets(copyResponseJson(captured.units, true));
-            const selected = await selectBudget({ counter, budget, units, requiredUnitIds: protectedToolUnitIds(units), prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
+            const selected = await selectBudget({ counter, budget, units, requiredUnitIds: supplied.policy ? units.map(unit=>unit.id) : protectedToolUnitIds(units), prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
             const prepared = active.calls.get(selected.requestDigest); if (!prepared || !selected.selectedIds.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
             // Private preparation handle is the one-use permit for an entirely ephemeral run.
             // Return a wrapper so the shared queue does not await the model operation.
@@ -429,7 +433,9 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     runs.add(owner);
     const boundSinks = new WeakMap<TranscriptSink, TranscriptSink>();
     const ownFacades = new WeakSet<TranscriptSink>();
-    return Object.freeze({ call, getMemoryUse: () => stopped ? undefined : memoryUse, bindSink(sink: TranscriptSink) {
+    return Object.freeze({ call, getContextPolicy: () => stopped ? undefined : supplied.policy,
+      getCompactionDiagnostics: () => stopped ? undefined : ("getCompactionDiagnostics" in capture ? capture.getCompactionDiagnostics?.() : undefined),
+      getMemoryUse: () => stopped ? undefined : memoryUse, bindSink(sink: TranscriptSink) {
       assertCurrent();
       if (!sink || typeof sink !== "object") contextFail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
       if (ownFacades.has(sink)) return sink;

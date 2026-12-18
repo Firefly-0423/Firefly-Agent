@@ -41,6 +41,8 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  /** Host-only soft compaction override, never a physical provider cap. */
+  targetCompactWindowTokens?: number;
   /** Host-owned lifecycle callbacks; never read from UI, prompts or plugins. */
   lifecycleHooks?: RunLifecycleHooks;
   /** Supplied by desktop only; never serialized as part of a tool request. */
@@ -231,6 +233,7 @@ export class FireflyAgent extends AbstractAgent {
             completed = await perf.track("chat_loop", () => runChatLoop({
               settings: options.settings, adapter: vendor, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
               runtimeContext: options.soulRuntimeContext ?? "", timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
+              runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
               onEvent: notify, signal: cancellation.signal, mode: options.conversationMode, transcriptSink: current.transcriptSink, memoryRun: current.memoryRun,
             }));
           } else {

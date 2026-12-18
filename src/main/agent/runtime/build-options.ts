@@ -1,4 +1,3 @@
-import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import {prepareMainAttachmentProjection,reprepareMainAttachmentProjection,readMainAttachmentGrant,type MainAttachmentGrant,type MainAttachmentSource} from "../../memory/context/main-attachment-projection";
 import type {PendingChatAttachment} from "../../../shared/chat-types";
 import { existsSync } from "fs";
@@ -37,7 +36,7 @@ import { stickerMoodGuard } from "../../knowledge/stickers/sticker-mood";
 import type { StickerEmbeddingEntry } from "../../knowledge/stickers/sticker-embedder";
 import { isPlanReadOnly, getPlanState } from "../tools/plan-mode";
 import { policyForTool } from "../../platform/permission/permission-policy";
-import { resolveTranscriptRetainTokens, type MaterializedTranscript } from "../loop/conversation-transcript-context";
+import type { MaterializedTranscript } from "../loop/conversation-transcript-context";
 import { resolveRunContextCapacity } from "../../model/config/ollama-show";
 import type { UncertainEffect } from "../loop/types";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -89,6 +88,8 @@ export type OnRunFinishedDeps = {
 };
 
 export type ModelSettingsLite = {
+  targetCompactWindowTokens?: number;
+  profileTargetCompactTokens?: number;
   googleContextCaching?: boolean;
   ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   responsesNativeCompaction?: boolean;
@@ -256,8 +257,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   if (!model.baseUrl) throw new Error("还没有填写 API URL，请先在设置里保存 API 配置。");
   const capacity = await resolveRunContextCapacity(model);
   const contextWindowTokens = capacity.tokens;
-  const retain = resolveTranscriptRetainTokens(contextWindowTokens, isLocalModelEndpoint(model) && model.explicitTransport !== "anthropic");
-  const canonical = input.useTranscriptContext && input.sessionId ? await requireBuildModelContext(deps)(input.sessionId, retain) : undefined;
+  // Compaction and hard admission use the complete authorized history, not a pre-cut soft budget.
+  const canonical = input.useTranscriptContext && input.sessionId ? await requireBuildModelContext(deps)(input.sessionId, Infinity) : undefined;
   let history = canonical?.messages ?? deps.normalizeChatMessages(input.messages);
   if (source) {
     const position = history.map((entry) => entry.role).lastIndexOf("user");
@@ -438,6 +439,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
     options: {
       settings: { provider: model.provider, baseUrl: model.baseUrl, model: model.model, apiKey: model.apiKey, explicitTransport: model.explicitTransport,
         reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, contextWindowTokens,
+        profileTargetCompactTokens: model.profileTargetCompactTokens,
+        globalTargetCompactTokens: model.targetCompactWindowTokens,
         ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
         responsesNativeCompaction: model.responsesNativeCompaction,
         googleContextCaching: model.googleContextCaching, ollamaNative: model.ollamaNative, anthropicNative: model.anthropicNative, profileId: model.profileId,

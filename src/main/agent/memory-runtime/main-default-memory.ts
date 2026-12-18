@@ -1,3 +1,4 @@
+import { AutoCompactionFuse } from "../../model/context/working-context";
 import { HISTORY_PARTITION_SIZE, TITLE_CANDIDATE_LIMIT } from "../../memory/context/history-session-selection";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { createHash, randomUUID } from "node:crypto";
@@ -196,7 +197,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   const admissions = new Map<string, { grant: object; users: number; revision: number; controller: AbortController; signal: AbortSignal }>();
   const runHandles = new WeakMap<object, NonNullable<ReturnType<typeof admissions.get>>>();
   let revision = 0, closing = false, closePromise: Promise<void> | undefined;
-  type SessionRecord = { actor: object; access: object; entry: "desktop" | "channel" | "scheduler" | "proactive" | "child"; native: ReturnType<typeof createNativeHistoryProvider>; eventEpochs: Map<string, number>; releaseObserver?: () => void; active: boolean };
+  type SessionRecord = { actor: object; access: object; entry: "desktop" | "channel" | "scheduler" | "proactive" | "child"; native: ReturnType<typeof createNativeHistoryProvider>; eventEpochs: Map<string, number>; compaction?: { key: string; fuse: AutoCompactionFuse }; releaseObserver?: () => void; active: boolean };
   const records = new Map<string, SessionRecord>();
   /** Temporary sessions hold only an in-memory actor: no native history provider, no stored state. */
   const temporaryRecords = new Map<string, { actor: object; active: boolean }>();
@@ -334,14 +335,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         },
       });
       const runtime = createMainMemoryRuntime({ actorAuthority, registry, transport: backend.transport, runAuthority, clock,
-        resolveModel: (grant, localRunWindow, ollamaRunCapacity) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow, ollamaRunCapacity),
+        resolveModel: (grant, localRunWindow, ollamaRunCapacity, target) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow, ollamaRunCapacity, target),
         createTemporaryCapture: ({ run }) => {
           const id = run.identity.sessionId, state = temporaryRecords.get(id), target = captureTargets.get(run);
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
           return createTemporaryRunCapture({ ...target, store: options.store, runReader: options.runReader,
             onClose: () => { state.active = false; captureTargets.delete(run); grantsByContext.delete(run); } });
         },
-        createCapture: ({ context, run, modelBudget }) => {
+        createCapture: ({ context, run, modelBudget, policy, runOptions }) => {
           const id = run.identity.sessionId, state = records.get(id), target = captureTargets.get(run);
           const channelEntry = run.identity.entry === "channel" ? channelRunEntries.get(channelKey(id, run.identity.runId)) : undefined;
           const backgroundEntry = backgroundRunEntries.get(channelKey(id, run.identity.runId));
@@ -387,6 +388,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               }};
             }
           }
+          const fuseKey=canonicalJson([run.identity.modelProfileId,run.profileRevision,policy?.softCompactTriggerTokens??null]);
+          if(state.compaction?.key!==fuseKey)state.compaction={key:fuseKey,fuse:new AutoCompactionFuse()};
           try {
             const capture = createDefaultRunCapture({ ...target, context, store: options.store, runReader: options.runReader, actorAuthority, actorToken: state.actor, registry,
               beforeMutation: (kind, entry, ticket) => beforeCanonicalMutation(id, state, kind, entry, ticket), observedEventEpochs: state.eventEpochs,
@@ -399,7 +402,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 // Runs that never succeed leave their entry behind; keep only the newest few.
                 while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
               } } : {}),
-              summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns, ...(project ? { project } : {}) },
+              summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns, policy, fuse: state.compaction.fuse, hooks: runOptions.lifecycleHooks, ...(project ? { project } : {}) },
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
                 return registry.capture(state.access, router.token, { providerId: PROVIDER, sessionId: id, messageId: current.userTurnId });
@@ -585,7 +588,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId!, modelProfileId: profileId, sessionMode: "temporary" },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens: [], signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens, ollamaRunCapacity: input.settings.ollamaRunCapacity });
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens,
+        ollamaRunCapacity: input.settings.ollamaRunCapacity, lifecycleHooks: input.lifecycleHooks, compactTarget: {
+          mode: options.getSession(id)?.mode, runOverrideTokens: input.targetCompactWindowTokens,
+          sessionTargetCompactTokens: options.getSession(id)?.targetCompactWindowTokens,
+        } });
       try { memoryRun.bindSink(input.transcriptSink!); } catch (error) { await memoryRun.close(); throw error; }
       liveRuns.set(memoryRun, { grant });
       return memoryRun;
@@ -629,7 +636,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens, signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens, ollamaRunCapacity: input.settings.ollamaRunCapacity });
+      const memoryRun = await core.runtime.openRun(grant, { localRunWindow: input.settings.contextWindowTokens,
+        ollamaRunCapacity: input.settings.ollamaRunCapacity, lifecycleHooks: input.lifecycleHooks, compactTarget: {
+          mode: options.getSession(id)?.mode, runOverrideTokens: input.targetCompactWindowTokens,
+          sessionTargetCompactTokens: options.getSession(id)?.targetCompactWindowTokens,
+        } });
       try {
         memoryRun.bindSink(input.transcriptSink);
         if (input.pollRunAdjustments) {

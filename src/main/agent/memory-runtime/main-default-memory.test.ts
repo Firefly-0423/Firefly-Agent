@@ -691,16 +691,20 @@ it.each(['MEMORY_ACTOR_DENIED','MEMORY_HISTORY_STALE','synthetic private native 
  const run=await f.memory.openRun(f.input('session-b','run-b'));
  await expect(run.call(f.call())).rejects.toThrow(/MEMORY_/);expect(f.sent).toHaveLength(0);
 });
-it('injects the actual saved model budget into the production summary path',async()=>{
+it('rejects above the actual saved hard budget instead of discarding conversation history without a bound summary',async()=>{
  const f=await fixture();f.settings.contextWindowTokens=16000;
  await f.user('session-a','older statement '.repeat(5000),'old-user');
  await f.store.append('session-a',{id:'old-assistant',kind:'assistant',turnId:'old-assistant',runId:'old-run',payload:{role:'assistant',content:'older response '.repeat(5000)}});
  await f.user('session-a','retained historical question','middle-user');
  await f.store.append('session-a',{id:'middle-assistant',kind:'assistant',turnId:'middle-assistant',runId:'middle-run',payload:{role:'assistant',content:'retained historical answer'}});
  await f.user('session-a','current canonical question','new-user');f.memory.authorizeRun(f.event,'session-a');
- const run=await f.memory.openRun(f.input());await run.call(f.call());
- expect(f.commands.some(command=>command.kind==='summaryCommit')).toBe(true);
- expect(f.sent[0]).toContain('current canonical question');expect(f.sent[0].length).toBeLessThan(50000);
+ const before=await f.store.read('session-a'),run=await f.memory.openRun(f.input());
+ try{
+  await expect(run.call(f.call())).rejects.toThrow("MEMORY_CONTEXT_RECENT_OVER_BUDGET");
+  expect(f.commands.some(command=>command.kind==='summaryCommit')).toBe(false);
+  expect(f.sent).toHaveLength(0);
+  expect(await f.store.read('session-a')).toEqual(before);
+ }finally{await run.close();}
 });
 
 it('model settings refresh revokes a changed in-flight grant immediately and waits for real provider settlement',async()=>{
@@ -1885,6 +1889,7 @@ it.each(["native only", "generic above", "generic below", "running", "unknown", 
   f.settings.modelProfiles!.push(profile);
   const historyText = "Visible authorized summary fixture ".repeat(1700), received: string[] = [], order: string[] = [];
   await f.user("session-a",historyText,"summary-old");
+  for(let i=0;i<4;i++)await f.user("session-a","protected detail "+i,"native-retained-"+i);
   await f.user("session-a","fixture current text outside summary","summary-current");
   const canonical=await f.store.read("session-a");
   f.respond(async req=>{
@@ -1984,6 +1989,7 @@ it.each(["chat", "work", "code"] as const)("dispatches bound summary through the
   f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", apiKey: "summary-fixture", contextWindowTokens: 64_000 });
   await f.user("session-a", "EARLY_VISIBLE_TURN ".repeat(2000), "u-old");
   await f.user("session-a", "retain near turn", "u-near");
+  if(mode!=="chat") for(let i=0;i<3;i++)await f.user("session-a","protected detail "+i,"governed-retained-"+i);
   await f.user("session-a", "current question", "u-current");
   const earlier = await f.store.read("session-a");
   const urls: string[] = [];
@@ -2022,6 +2028,7 @@ it.each(["complete", "partial", "cancel", "changed"] as const)("processes a sing
   f.settings.modelProfiles!.push(mini);
   const long = "START 🙂\n" + "long historical synthetic text ".repeat(2000) + "\nEND 漢字";
   await f.user("session-a", long, "u-old");
+  for(let i=0;i<4;i++)await f.user("session-a","protected detail "+i,"long-retained-"+i);
   await f.user("session-a", "current question, never part of summary", "u-current");
   const history = await f.store.read("session-a");
   const controller = new AbortController();
@@ -2094,9 +2101,10 @@ it("rolls every authorized turn in a 128K desktop conversation and binds the aud
       slices.push(...data.history.map((part:{text:string})=>part.text));
       return Response.json({choices:[{message:{content:"COMBINED "+requests},finish_reason:"stop"}]});
     }
-    expect(slices.join("")).toBe(turns.join(""));
+    expect(slices.join("")).toBe(turns.slice(0,-1).join(""));
     expect(JSON.stringify(body)).toContain("COMBINED "+requests);
-    expect(JSON.stringify(body)).not.toContain("synthetic visible account of progress");
+    expect(JSON.stringify(body)).toContain("TURN_8");
+    expect(JSON.stringify(body)).not.toContain("TURN_7");
     return Response.json({choices:[{message:{content:"continued"},finish_reason:"stop"}]});
   });
   const admission=f.memory.authorizeRun(f.event,"session-a")!,run=await f.memory.openRun(f.input("session-a","128k-summary"));
@@ -2119,6 +2127,7 @@ it("denies a partial bound summary on the live desktop owner and preserves the o
   f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "mini", model: "mini" });
   await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(2000), "u-old");
   await f.user("session-a", "retain near turn", "u-near");
+  for(let i=0;i<3;i++)await f.user("session-a","protected detail "+i,"partial-retained-"+i);
   await f.user("session-a", "current question", "u-current");
   const history = await f.store.read("session-a");
   f.respond(async () => Response.json({ choices: [{ message: { content: "truncate me" }, finish_reason: "length" }] }));
@@ -2139,6 +2148,7 @@ it("runs explicitly chosen Responses compact and then separately claims its opaq
   f.settings.contextWindowTokens = f.settings.modelProfiles![0].contextWindowTokens = 18_000;
   f.settings.modelProfiles![0].responsesNativeCompaction = true;
   await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(3200) + "NATIVE_SINGLE_LONG_TAIL", "u-old");
+  for(let i=0;i<4;i++)await f.user("session-a","protected detail "+i,"responses-retained-"+i);
   await f.user("session-a", "current question", "u-current");
   const history = await f.store.read("session-a");
   const order: string[] = [];
@@ -2238,4 +2248,55 @@ it("keeps dynamic system policy and tool declarations when a Google cache cannot
     expect(f.sent).toHaveLength(1);
     expect(f.commands.filter(command => command.kind === "claim")).toHaveLength(1);
   } finally { await run.close(); admission.release(); }
+});
+
+it("stops after three completed low-benefit summaries on the actual Main owner, retaining old bytes in SQLite and model input", async () => {
+  const f = await fixture("work");
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const primary=f.settings.modelProfiles![0], id="session-a";
+  f.settings.contextWindowTokens=primary.contextWindowTokens=1_000_000;
+  primary.summarizerProfileId="mini";
+  f.settings.modelProfiles!.push({ ...primary,id:"mini",model:"mini",baseUrl:"https://summary.invalid/v1",contextWindowTokens:32_000 });
+  const seed="old canonical notes ".repeat(500);
+  await f.user(id,seed,"historical");
+  for(let n=0;n<4;n++)await f.user(id,"protected detail "+n,"near-"+n);
+  const old=await f.store.read(id), config=vendorConfigFromSettings(primary);
+  const fixed=String.fromCharCode(0x56FA,0x5B9A,0x6307,0x4EE4).repeat(145_000);
+  const call={...f.call(),config,adapter:getAdapterForConfig(config),request:{model:config.model,stream:false,
+    messages:[{role:"system" as const,content:fixed}]}};
+  const hooks={preCompact:vi.fn(),postCompact:vi.fn()};
+  const route:string[]=[];
+  f.respond(async request=>{
+    const body=await request!.json();
+    if(new URL(request!.url).hostname==="summary.invalid"){
+      route.push("secondary");
+      expect(JSON.parse(body.messages.at(-1).content).history[0]).toEqual({role:"user",text:seed});
+      return Response.json({choices:[{message:{content:"valid brief summary"},finish_reason:"stop"}]});
+    }
+    route.push("primary");
+    expect(body.messages).toContainEqual({role:"user",content:seed});
+    expect(JSON.stringify(body)).not.toContain("valid brief summary");
+    return Response.json({choices:[{message:{content:"normal continuation"},finish_reason:"stop"}]});
+  });
+  for(let n=1;n<=4;n++){
+    await f.user(id,"current task "+n,"current-"+n,1000+n);
+    const input={...f.input(id,"under-five-"+n),lifecycleHooks:hooks};
+    const grant=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(input);
+    try{
+      const result=await run.call(call);
+      expect(result.text).toBe("normal continuation");
+      await run.bindSink(input.transcriptSink!).appendAssistant({message:result.assistantMessage});
+      expect(run.getCompactionDiagnostics?.()).toMatchObject({misses:Math.min(3,n),tripped:n>=3});
+    }finally{await run.close();grant.release();}
+  }
+  expect(route).toEqual(["secondary","primary","secondary","primary","secondary","primary","primary"]);
+  expect(hooks.preCompact).toHaveBeenCalledTimes(3);
+  expect(hooks.postCompact).toHaveBeenCalledTimes(3);
+  for(const [i,[event]] of hooks.postCompact.mock.calls.entries()){
+    expect(event).toMatchObject({runId:"under-five-"+(i+1),outcome:"no-benefit",softCompactTriggerTokens:367_000,misses:i+1,tripped:i===2});
+    expect(event.afterTokens).toBeGreaterThan(367_000);
+    expect(event.beforeTokens-event.afterTokens).toBeGreaterThan(0);
+    expect(event.beforeTokens-event.afterTokens).toBeLessThan(event.beforeTokens*0.05);
+  }
+  expect((await f.store.read(id)).entries.slice(0,old.entries.length)).toEqual(old.entries);
 });

@@ -1,3 +1,4 @@
+import { validContextTokenTarget } from "../../../shared/context-policy";
 import { isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
 import fs from "node:fs";
 import { createModelConnectionState, normalizeConnectionConfig } from "./model-connection-state";
@@ -31,6 +32,7 @@ import type { PublicModelConfig } from "../../../shared/model-connection-types";
 
 // 每个厂商各存一份配置：切走再切回来时，从这里把字段原样恢复。
 export type ProviderProfile = {
+  targetCompactWindowTokens?: number;
   responsesNativeCompaction?: boolean;
   googleContextCaching?: boolean;
   ollamaNative?: OllamaNativeOptions;
@@ -60,6 +62,10 @@ export type ProviderProfile = {
 };
 
 export type ModelSettings = {
+  /** Resolved profile projection, not a separate global override. */
+  profileTargetCompactTokens?: number;
+  /** Default soft compaction target, independent of the active profile's value. */
+  targetCompactWindowTokens?: number;
   responsesNativeCompaction?: boolean;
   googleContextCaching?: boolean;
   ollamaNative?: OllamaNativeOptions;
@@ -202,6 +208,7 @@ function normalizeProviderProfile(input: Partial<ProviderProfile> | null | undef
     reasoningLevels: normalizeReasoningLevels((input as { reasoningLevels?: unknown })?.reasoningLevels),
     // 本地模型可以显式声明小于 4K 的窗口；云端保留现有限制。
     // 旧存档里恰好是 256000 的值，是旧版固化下来的默认，按未设置处理。
+    targetCompactWindowTokens: validContextTokenTarget(input?.targetCompactWindowTokens),
     contextWindowTokens: legacyContextWindow && rawContextWindow === LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS
       ? undefined
       : parseContextWindowTokens(rawContextWindow, { local: isLocalModelEndpoint({ provider, baseUrl: input?.baseUrl }) }),
@@ -299,6 +306,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
     multimodal,
     thinkingOverride: input?.thinkingOverride,
     disableMaxToken: input?.disableMaxToken,
+    targetCompactWindowTokens: validContextTokenTarget(input?.targetCompactWindowTokens),
     contextWindowTokens: legacyContextWindow && input?.contextWindowTokens === LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS
       ? defaultWindow
       : (parseContextWindowTokens(input?.contextWindowTokens, { local: isLocalModelEndpoint(endpoint) }) ?? defaultWindow),
@@ -346,6 +354,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
     responsesNativeCompaction: profile.responsesNativeCompaction,
     googleContextCaching: profile.googleContextCaching, ollamaNative: profile.ollamaNative, anthropicNative: profile.anthropicNative, profileId: profile.id,
     // 档案级的上下文窗口覆盖顶层值；本地端点未设置时保持未知，云端档案沿用全局值（默认 1M）。
+    profileTargetCompactTokens: profile.targetCompactWindowTokens,
     contextWindowTokens: profileContextWindowTokens(profile, settings),
     inputModalities: profile.inputModalities,
     inputModalitiesSource: profile.inputModalitiesSource,
@@ -377,6 +386,7 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
     responsesNativeCompaction: input.responsesNativeCompaction ?? previousBinding?.responsesNativeCompaction,
     summarizerProfileId: input.summarizerProfileId ?? previousBinding?.summarizerProfileId,
     classifierProfileId: input.classifierProfileId ?? previousBinding?.classifierProfileId,
+    targetCompactWindowTokens: input.targetCompactWindowTokens ?? previousBinding?.targetCompactWindowTokens,
     googleContextCaching: supportsGoogleExplicitContextCache(input.model)
       ? input.googleContextCaching ?? previousBinding?.googleContextCaching
       : undefined,
@@ -397,7 +407,7 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
         }
       }
       // Update the default profile and all live request views in the same atomic write.
-      return { settings: saveModelSettings({ ...profile, modelProfiles: updated, perProvider }), added: true };
+      return { settings: saveModelSettings({ ...profile, targetCompactWindowTokens: existing.targetCompactWindowTokens, modelProfiles: updated, perProvider }), added: true };
     }
     // id 已经不存在（档案被删了等情况），就走新增路径，保留这个 id
   }
@@ -416,6 +426,7 @@ export function setDefaultModelProfile(id: string): ModelSettings {
   // 即使没有声明也显式传入输入模态字段（值为 undefined），让顶层镜像跟随默认档案一起更新，不会残留上一个档案的声明
   return saveModelSettings({
     ...profile,
+    targetCompactWindowTokens: existing.targetCompactWindowTokens,
     inputModalities: profile.inputModalities,
     inputModalitiesSource: profile.inputModalitiesSource,
     defaultModelProfileId: id,

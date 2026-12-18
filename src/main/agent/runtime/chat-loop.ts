@@ -21,6 +21,9 @@ import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
 import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
 
 export interface ChatLoopOptions {
+  runId?: string;
+  targetCompactWindowTokens?: number;
+  lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks;
   transcriptSink?: TranscriptSink;
   mode?: string;
   streamChat?: typeof streamChatWithSdk;
@@ -81,10 +84,11 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   const budget = timeout.length > 0 ? AbortSignal.timeout(Math.min(...timeout)) : undefined;
   const compactSignal = options.signal && budget ? AbortSignal.any([options.signal, budget]) : options.signal ?? budget;
   const measuredMessages = options.memoryRun || hasResponsesCompaction(options.messages) ? options.messages : await compressConversation({
-    ...(explicitSummary ? { summarize: (history: ChatMessage[]) => explicitSummary(history, compactSignal) } : {}),
-    ...(native ? { compactNative: (history: ChatMessage[]) => compactResponsesHistory(options.adapter, vendor,
-      { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal) } : {}),
-    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: options.soulSystemBaseContent,
+    ...(explicitSummary ? { summarize: (history: ChatMessage[], onSend: () => void) => explicitSummary(history, compactSignal, async send => { compactSignal?.throwIfAborted(); onSend(); return send(); }) } : {}),
+    ...(native ? { compactNative: (history: ChatMessage[],onSend: () => void) => compactResponsesHistory(options.adapter, vendor,
+      { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal, async send => { compactSignal?.throwIfAborted(); onSend(); return send(); }) } : {}),
+    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: [options.soulSystemBaseContent,options.runtimeContext].filter(Boolean).join("\n\n"),
+    runId: options.runId, lifecycleHooks: options.lifecycleHooks, targetCompactWindowTokens: options.targetCompactWindowTokens,
     mode: options.mode, onEvent: options.onEvent, signal: options.signal,
   });
   const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number }): void => {

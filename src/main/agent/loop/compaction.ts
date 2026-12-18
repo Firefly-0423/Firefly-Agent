@@ -1,5 +1,7 @@
 import { estimateMessageTokens, estimateTokens } from "./context-manager";
-import { autoCompactTriggerTokens, AUTO_COMPACT_THRESHOLD } from "../../../shared/context-window";
+import { AUTO_COMPACT_THRESHOLD } from "../../../shared/context-window";
+import { resolveContextPolicy, type ContextPolicyInput } from "../../../shared/context-policy";
+import { retentionBoundary } from "../../model/context/compaction-strategy";
 import { earliestProtectedToolIndex } from "../../model/context/working-context";
 import type { ChatMessage } from "../../model/providers/types";
 
@@ -7,6 +9,7 @@ export interface TokenBudget {
   needsCompaction: boolean;
   estimatedInput: number;
   usableInputBudget: number;
+  policy: ReturnType<typeof resolveContextPolicy>;
 }
 
 export function computeTokenBudget(
@@ -17,23 +20,18 @@ export function computeTokenBudget(
   outputReserve: number,
   margin: number,
   threshold = AUTO_COMPACT_THRESHOLD,
+  targets?: Pick<ContextPolicyInput,"runOverrideTokens"|"profileTargetCompactTokens"|"globalTargetCompactTokens">,
 ): TokenBudget {
   const prefixCost = estimateTokens(system);
   const definitionsCost = schemas.reduce((total, definition) => {
     return total + estimateTokens(definition.name + definition.description + JSON.stringify(definition.parameters));
   }, 0);
   const historyCost = estimateMessageTokens(transcript);
-  const capacity = windowSize - outputReserve - margin;
+  const policy=resolveContextPolicy({modelPhysicalWindow:windowSize,reservedOutputTokens:outputReserve,
+    safetyMarginTokens:margin,compactionThreshold:threshold,...targets});
   const consumed = prefixCost + definitionsCost + historyCost;
-  return {
-    usableInputBudget: capacity,
-    estimatedInput: consumed,
-    needsCompaction: consumed >= autoCompactTriggerTokens(windowSize, {
-      reservedOutputTokens: outputReserve,
-      safetyMarginTokens: margin,
-      threshold,
-    }),
-  };
+  return { usableInputBudget: policy.hardUsableInputTokens, estimatedInput: consumed,
+    needsCompaction: consumed >= policy.softCompactTriggerTokens, policy };
 }
 
 export function findSafeCutPoint(history: ChatMessage[], recentCount: number): number {
@@ -96,6 +94,7 @@ export function buildCompactionCheckpoint(abstract: string): ChatMessage {
 export interface CompactionOptions {
   summarize: (history: ChatMessage[]) => Promise<string>;
   retainTokens: number;
+  mode?: string;
   protectToolHistory?: boolean;
   messages: ChatMessage[];
 }
@@ -104,7 +103,7 @@ export async function compressForAgentLoop(request: CompactionOptions): Promise<
   const { messages: history, retainTokens: retainedBudget, summarize: makeSummary } = request;
   let boundary = findSafeCutPointForRetainedTokens(history, retainedBudget);
   if (request.protectToolHistory) {
-    boundary = Math.min(boundary,earliestProtectedToolIndex(history));
+    boundary = Math.min(boundary,retentionBoundary(history,request.mode ?? "work"),earliestProtectedToolIndex(history));
     while (boundary > 0 && !isToolPairSafeBoundary(history,boundary)) boundary -= 1;
   }
   if (boundary === 0) return history;

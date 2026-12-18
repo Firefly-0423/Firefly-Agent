@@ -7,11 +7,21 @@ export type ToolHookEvent = Readonly<{ runId: string; toolCallId: string; toolNa
 export type PostToolHookEvent = ToolHookEvent & Readonly<{ outcome: "success" | "failure" | "unknown" }>;
 export type StopHookEvent = Readonly<{ runId: string; status: FireflyTerminalStatus }>;
 
+export type PreCompactEvent = Readonly<{
+  runId: string; reason: "auto" | "idle" | "manual"; beforeTokens: number;
+  softCompactTriggerTokens: number; hardUsableInputTokens: number;
+}>;
+export type PostCompactEvent = PreCompactEvent & Readonly<{
+  afterTokens: number; outcome: "success" | "no-benefit" | "failed" | "cancelled"; misses: number; tripped: boolean;
+}>;
+
 /** Main-only, synchronous observer ports. No model arguments, file contents or tool output. */
 export interface RunLifecycleHooks {
   preToolUse?(event: ToolHookEvent): void | "deny";
   postToolUse?(event: PostToolHookEvent): void;
   stop?(event: StopHookEvent): void;
+  preCompact?(event: PreCompactEvent): void;
+  postCompact?(event: PostCompactEvent): void;
 }
 
 /** One decision for the logical invocation. Retries still recheck permission and protected targets. */
@@ -44,4 +54,14 @@ export function emitPostToolUse(hooks: RunLifecycleHooks | undefined, event: Pos
 export function emitStop(hooks: RunLifecycleHooks | undefined, event: StopHookEvent): void {
   try { consumeUnexpectedPromise(hooks?.stop?.(Object.freeze(event))); }
   catch { /* Cleanup and the terminal event still complete. */ }
+}
+
+export function emitPreCompact(hooks: RunLifecycleHooks | undefined, event: PreCompactEvent): void {
+  try { consumeUnexpectedPromise(hooks?.preCompact?.(Object.freeze(event))); }
+  catch { /* An observer cannot authorize or interrupt compaction. */ }
+}
+
+export function emitPostCompact(hooks: RunLifecycleHooks | undefined, event: PostCompactEvent): void {
+  try { consumeUnexpectedPromise(hooks?.postCompact?.(Object.freeze(event))); }
+  catch { /* An observer cannot change the result or cause replay. */ }
 }
