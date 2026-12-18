@@ -654,7 +654,7 @@ function UserContent({ content, stickerUrl, stickerUnavailable, attachments = []
   </div>;
 }
 function LastUserMessageEditor(props: {
-  value: string; busy: boolean; workCode?: boolean; onChange: (value: string) => void; onCancel: () => void; onSubmit: () => void;
+  value: string; busy: boolean; onChange: (value: string) => void; onCancel: () => void; onSubmit: () => void;
 }) {
   const { t } = useTranslation();
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -664,7 +664,6 @@ function LastUserMessageEditor(props: {
   return <div className="ff-last-message-editor">
     <textarea autoFocus value={props.value} disabled={props.busy} aria-label={t("messageList.editLastMessageAria")}
       onChange={(event) => props.onChange(event.target.value)} onKeyDown={keyDown} />
-    {props.workCode && <p>{t("lastTurn.taskEditKeepsEffects")}</p>}
     <div className="ff-last-message-editor__actions">
       <button type="button" disabled={props.busy} onClick={props.onCancel}>{t("common.cancel")}</button>
       <button type="button" className="is-primary" disabled={props.busy || !props.value.trim()} onClick={props.onSubmit}>
@@ -711,7 +710,7 @@ function createRoles(
     avatar: <UserMessageAvatar src={userAvatarUrl} />,
     contentRender: (content: string, info: RoleInfo) => {
       if (info.extraInfo?.messageId === editingMessageId) {
-        return <LastUserMessageEditor value={editDraft} busy={revisionBusy} workCode={mode !== "chat"} onChange={onEditDraftChange}
+        return <LastUserMessageEditor value={editDraft} busy={revisionBusy} onChange={onEditDraftChange}
           onCancel={onCancelEdit} onSubmit={onSubmitEdit} />;
       }
       return <UserContent content={content} stickerUrl={info.extraInfo?.stickerUrl} stickerUnavailable={info.extraInfo?.stickerUnavailable}
