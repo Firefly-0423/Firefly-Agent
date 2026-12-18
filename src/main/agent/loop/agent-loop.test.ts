@@ -274,6 +274,33 @@ describe("Tool rounds, completion and output projection", () => {
     expect(checkpoints.at(-1)!.messages).toBe(checkpoints.at(-2)!.messages);
   });
 
+  it("exposes an artifact handle, expands a requested page only for the next model call and never persists it", async () => {
+    const artifactRef = "artifact://v1/" + "c".repeat(64);
+    const source = "ORIGINAL_SOURCE_NOT_INLINE".repeat(400), content = "VISIBLE_ONE_REQUEST_你";
+    const artifactPage = { artifactRef, byteOffset: 0, nextByteOffset: 26, totalBytes: 5000, content };
+    const store = { readArtifact: vi.fn(), deleteConversation: vi.fn(), find: vi.fn(), read: vi.fn(), put: vi.fn() };
+    sequence(response("", [toolCall("source", "read_fixture", {})]),
+      response("", [toolCall("artifact", "load_artifact", { artifact_ref: artifactRef })]),
+      response("", [toolCall("check", "read_fixture", {})]), response("Complete"));
+    dispatch.mockResolvedValueOnce({ ...success("read_fixture"), output: source, preview: source, artifactRef })
+      .mockResolvedValueOnce({ ...success("load_artifact"), output: JSON.stringify({ artifactRef, nextByteOffset: 26 }), artifactPage })
+      .mockResolvedValueOnce(success("read_fixture"));
+    const transcriptSink = sink();
+    const checkpoints: string[] = [];
+    const job = run({ tools: [tool("read_fixture", "read")], toolOutputStore: store,
+      transcriptSink, onCheckpoint: c => checkpoints.push(JSON.stringify(c.messages)) });
+    expect((await job.result).finalAnswer).toBe("Complete");
+    expect(sentRequest(0).tools?.map(spec => spec.name)).toContain("load_artifact");
+    expect(JSON.stringify(sentRequest(1))).toContain(artifactRef);
+    expect(JSON.stringify(sentRequest(1))).not.toContain("ORIGINAL_SOURCE_NOT_INLINE");
+    expect(JSON.stringify(sentRequest(2))).toContain(content);
+    expect(provider.stream.mock.calls[2][0].persistDiagnostics).toBe(false);
+    expect(JSON.stringify(sentRequest(3))).not.toContain(content);
+    expect(checkpoints.join("\n")).not.toContain(content);
+    expect(JSON.stringify(vi.mocked(transcriptSink.appendToolResult).mock.calls)).not.toContain(content);
+    expect(JSON.stringify(vi.mocked(transcriptSink.appendToolResult).mock.calls)).not.toContain("ORIGINAL_SOURCE_NOT_INLINE");
+  });
+
   it("passes the same live checkpoint references while their observed transcript lengths grow", async () => {
     sequence(response("", [toolCall()]), response("Checkpointed"));
     const snapshots: AgentLoopCheckpoint[] = [], lengths: number[] = [];

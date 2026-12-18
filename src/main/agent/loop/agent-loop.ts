@@ -6,6 +6,7 @@ import { getAdapterForConfig } from "../../model/providers";
 import { compactResponsesHistory, hasResponsesCompaction, isOfficialOpenAIEndpoint, supportsNativeResponsesCompaction } from "../../model/providers/responses-adapter";
 import { causeCodes } from "../../model/providers/error-chain";
 import type { RunAdjustmentMessage, RunAdjustmentPoll, RunInsertionReceipt, AgentLoopResult, AgentLoopInput, AgentLoopConfig, AgentLoopCacheState, AgentState } from "./types";
+import { ArtifactTurnWindow, canReadArtifacts, LOAD_ARTIFACT_TOOL_ID } from "./tool-output/load-artifact";
 import type { ToolOutputRef } from "./tool-output/tool-output-store";
 import { INITIAL_AGENT_LOOP_CACHE_STATE, DEFAULT_AGENT_LOOP_CONFIG } from "./types";
 import { getAgentLoopBuiltinToolSpecs } from "./builtin-tools";
@@ -238,14 +239,16 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     Object.assign(limits, fitLocalContextReserves(limits.contextWindowTokens, limits.reservedOutputTokens, limits.safetyMarginTokens));
   }
   const restored: AgentState = input.initialState ? deepClone(input.initialState) : { todoItems: [], uncertainEffects: [] };
-  const registered: ToolSpec[] = input.tools.map((definition) => ({ name: definition.id, description: definition.description,
+  const registered: ToolSpec[] = input.tools.filter(definition => definition.id !== LOAD_ARTIFACT_TOOL_ID).map((definition) => ({ name: definition.id, description: definition.description,
     parameters: { type: "object" as const, properties: definition.inputSchema.properties, required: definition.inputSchema.required } }));
+  const artifactWindow = input.toolOutputStore?.readArtifact && canReadArtifacts(input.toolContext) ? new ArtifactTurnWindow() : undefined;
   const advertised: ToolSpec[] = [...registered, ...getAgentLoopBuiltinToolSpecs({
+    includeArtifacts: Boolean(artifactWindow),
     includeInteractive: input.includeInteractiveTools, includeAgent: Boolean(input.agentExecutor), agentDefinitions: input.agentDefinitions, planState: input.planState,
   }).filter((spec) => !input.allowedBuiltinToolIds || input.allowedBuiltinToolIds.has(spec.name))];
   const interactive: ToolDispatchContext = { state: restored, tools: input.tools, onEvent: input.onEvent,
     requestUserClarification: input.requestUserClarification, includeInteractiveTools: input.includeInteractiveTools,
-    allowedBuiltinToolIds: input.allowedBuiltinToolIds, toolOutputStore: input.toolOutputStore,
+    allowedBuiltinToolIds: input.allowedBuiltinToolIds, toolOutputStore: input.toolOutputStore, artifactWindow,
     toolContext: { userQuery: input.toolContext?.userQuery ?? "", ...input.toolContext, signal: input.signal } };
   return {
     input, config: limits, state: restored, clock: new TimeoutClock(limits.totalTimeoutMs, limits.userWaitTimeoutMs),
@@ -350,7 +353,12 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
   const prefix = new ChatTimeStreamPrefixFilter();
   try {
     const observation = run.input.takeDesktopImage?.();
-    const modelMessages = observation ? [...run.messages, observation] : run.messages;
+    const window = run.toolDispatchContext.artifactWindow;
+    const ephemeral = Boolean(window?.hasPending);
+    const { runId, toolContext } = run.input;
+    const scope = runId && toolContext?.conversationId ? { runId, sessionId: toolContext.conversationId } : undefined;
+    const expanded = window?.take(run.messages, scope) ?? run.messages;
+    const modelMessages = observation ? [...expanded, observation] : expanded;
     return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
       (delta) => {
         if (!thinking) { thinking = true; run.input.onEvent?.({ type: "reasoning_start", messageId: reasoningId }); }
@@ -359,7 +367,7 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
       (delta) => {
         const shown = prefix.push(delta);
         if (shown) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: shown });
-      }, run.input.memoryRun);
+      }, run.input.memoryRun, ephemeral);
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });

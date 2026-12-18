@@ -1,6 +1,9 @@
+import type { ArtifactTextPage } from "./artifact-range";
+
 export type ToolOutputOutcome = "unknown" | "failure" | "success";
 export type ToolOutputRef = {
   createdAt: number; truncatedForModel: boolean; codePoints: number; bytes: number;
+  artifactRef?: string;
   toolName: string; toolCallId: string; runId: string; resultRef: string; recordId: string;
 };
 export type PutToolOutputInput = {
@@ -12,7 +15,11 @@ export type ReadToolOutputResult = { resultRef: string; totalCodePoints: number;
 export type FindToolOutputInput = { query: string; resultRef: string; ownerSessionId?: string; conversationId: string };
 export type FindToolOutputMatch = { preview: string; offset: number };
 export type FindToolOutputResult = { matches: FindToolOutputMatch[]; totalCodePoints: number; resultRef: string };
+export type ReadArtifactInput = { artifactRef: string; byteOffset: number; length: number; ownerSessionId?: string; conversationId: string };
+export type ReadArtifactResult = ArtifactTextPage & { artifactRef: string };
 export type ToolOutputStore = {
+  readArtifact?(input: ReadArtifactInput): Promise<ReadArtifactResult | null>;
+  findArtifactRef?(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId">): Promise<string | null>;
   deleteConversation(conversationId: string): Promise<void>;
   find(input: FindToolOutputInput): Promise<FindToolOutputResult | null>;
   read(input: ReadToolOutputInput): Promise<ReadToolOutputResult | null>;

@@ -6,6 +6,7 @@ import { createAbortError, isAbortError, raceWithSignal } from "../../base/utils
 import { resolveUncertainEffect } from "./uncertain-effect-guard";
 import type { DelegationScope } from "./run-ports";
 import type { AgentExecuteResult, AgentExecuteRequest } from "./run-ports";
+import { LOAD_ARTIFACT_TOOL_ID, loadArtifactToolSpec } from "./tool-output/load-artifact";
 import { READ_TOOL_RESULT_TOOL_ID, readToolResultToolSpec } from "./tool-output/read-tool-result";
 import { ENTER_PLAN_MODE_TOOL_ID, WRITE_PLAN_TOOL_ID, enterPlanModeToolSpec, writePlanToolSpec } from "./plan-tools";
 
@@ -267,7 +268,7 @@ export async function executeConfirmUncertainEffect(call: ToolCall, state: Agent
   }
 }
 export const AGENT_LOOP_BUILTIN_TOOL_IDS = new Set([DELEGATE_AGENT_TOOL_ID, UPDATE_TODO_TOOL_ID, ASK_USER_TOOL_ID,
-  CONFIRM_UNCERTAIN_EFFECT_TOOL_ID, READ_TOOL_RESULT_TOOL_ID, ENTER_PLAN_MODE_TOOL_ID, WRITE_PLAN_TOOL_ID]);
+  CONFIRM_UNCERTAIN_EFFECT_TOOL_ID, READ_TOOL_RESULT_TOOL_ID, LOAD_ARTIFACT_TOOL_ID, ENTER_PLAN_MODE_TOOL_ID, WRITE_PLAN_TOOL_ID]);
 export function isAgentLoopBuiltin(toolName: string): boolean { return AGENT_LOOP_BUILTIN_TOOL_IDS.has(toolName); }
 export function isInteractiveAgentLoopBuiltin(toolName: string): boolean {
   return toolName === ASK_USER_TOOL_ID || toolName === CONFIRM_UNCERTAIN_EFFECT_TOOL_ID;
@@ -277,7 +278,7 @@ function planToolSpecsFor(planState: import("../tools/plan-mode").PlanStateName 
   return planState === "PLAN_DISCUSSING" ? [writePlanToolSpec] : [];
 }
 export function getAgentLoopBuiltinToolSpecs(options?: {
-  includeInteractive?: boolean; includeAgent?: boolean;
+  includeInteractive?: boolean; includeAgent?: boolean; includeArtifacts?: boolean;
   agentDefinitions?: readonly { id: string; nickname: string; description: string }[];
   planState?: import("../tools/plan-mode").PlanStateName;
 }): ToolSpec[] {
@@ -289,5 +290,5 @@ export function getAgentLoopBuiltinToolSpecs(options?: {
       agent_id: { type: "string", enum: roles.map((entry) => entry.id) } } } : delegateAgentToolSpec.parameters,
   }] : [];
   const planning = planToolSpecsFor(options?.planState);
-  return [updateTodoToolSpec, ...interactive, ...delegation, readToolResultToolSpec, ...planning];
+  return [updateTodoToolSpec, ...interactive, ...delegation, readToolResultToolSpec, ...(options?.includeArtifacts ? [loadArtifactToolSpec] : []), ...planning];
 }

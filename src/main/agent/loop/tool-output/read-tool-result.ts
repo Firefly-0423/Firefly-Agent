@@ -35,7 +35,7 @@ function resolveResultRef(args: Record<string, unknown>, toolContext: ToolContex
   return { value: toolOutputResultRef(toolOutputRecordId(toolContext.conversationId, toolContext.runId, callId)) };
 }
 export async function executeReadToolResult(call: ToolCall, store: ToolOutputStore | undefined,
-  toolContext: ToolContext | undefined, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
+  toolContext: ToolContext | undefined, beginAction?: BeginBuiltinAction, redirectArtifact = false): Promise<ToolObservation> {
   if (!store) return runtimeSafety("工具结果存储未注入，当前运行无法读取完整结果");
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return invalidToolCallArguments(call);
@@ -48,6 +48,10 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
   const blocked = beginAction?.();
   if (blocked) return blocked;
   try {
+    const ref = redirectArtifact ? await store.findArtifactRef?.({ conversationId: toolContext!.conversationId!,
+      ownerSessionId: toolContext?.ownerSessionId, resultRef: reference.value }) : undefined;
+    if (ref) return { ...invalidArguments("这个结果是工件，请使用 load_artifact 的字节坐标，不要沿用旧码点偏移。"),
+      retryDecision: "no_retry", output: JSON.stringify({ artifactRef: ref }) };
     if (needle !== undefined) {
       const matches = await store.find({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
         resultRef: reference.value, query: needle });
