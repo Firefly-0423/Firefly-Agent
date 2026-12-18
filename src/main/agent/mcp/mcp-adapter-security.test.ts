@@ -9,6 +9,7 @@ vi.mock("@modelcontextprotocol/sdk/client/sse.js", () => ({ SSEClientTransport: 
 vi.mock("../../knowledge/rag/index", () => ({ searchMemory: vi.fn() }));
 
 import { connectMcpServer, disconnectMcpServer, getMcpServerStates } from "./mcp-adapter";
+import { classifyMcpFailure } from "./mcp-failure";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { logger } from "../../base/logging/logger";
 
@@ -89,6 +90,23 @@ describe("MCP diagnostic boundaries", () => {
     const failure = await (await tool()).execute({}).catch(error => error);
     expect(failure.message).toContain("reconnect");
     expect(failure.message).not.toContain(secret);
+  });
+
+  it("classifies MCP_EGRESS_DENIED as permission-denied and keeps logs and registry clean", async () => {
+    sdk.connect.mockRejectedValue(new Error("MCP_EGRESS_DENIED"));
+    await expect(
+      connectMcpServer(
+        { id: "egress-blocked", name: "Egress Blocked", transport: "sse", url: "https://10.0.0.1/events" },
+        undefined,
+        { getToken: () => secret },
+      ),
+    ).rejects.toThrow("MCP_EGRESS_DENIED");
+    expect(classifyMcpFailure(new Error("MCP_EGRESS_DENIED"))).toBe("permission-denied");
+    expect(logs()).toContain("permission-denied");
+    expect(logs()).not.toContain(secret);
+    expect(logs()).not.toContain("10.0.0.1");
+    expect(toolRegistry.getById("egress-blocked-check")).toBeUndefined();
+    expect(getMcpServerStates()).toEqual([]);
   });
 });
 

@@ -19,6 +19,8 @@ describe("MCP connection failure reasons", () => {
     ["HTTP forbidden", Object.assign(new Error("private diagnostic"), { statusCode: 403 }), "permission-denied"],
     ["SSE unauthorized", Object.assign(new Error("private diagnostic"), { code: 401 }), "permission-denied"],
     ["SDK unauthorized", Object.assign(new Error("private diagnostic"), { name: "UnauthorizedError" }), "permission-denied"],
+    ["MCP egress denied", new Error("MCP_EGRESS_DENIED"), "permission-denied"],
+    ["MCP auth destination denied", new Error("MCP_AUTH_DESTINATION_DENIED"), "permission-denied"],
     ["null", null, "failed"],
   ] as const)("%s", (_label, error, expected) => expect(classifyMcpFailure(error)).toBe(expected));
 

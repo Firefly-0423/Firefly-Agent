@@ -19,13 +19,18 @@ beforeEach(() => {
   toolRegistry.getAllTools().forEach(({ id }) => toolRegistry.unregister(id));
 });
 afterEach(async () => {
-  for (const id of ["agenda-stdio", "agenda-sse", "agenda-http", "agenda-error"]) await disconnectMcpServer(id);
+  for (const id of ["agenda-stdio", "agenda-sse", "agenda-http", "agenda-error", "agenda-cred-http", "agenda-cred-sse", "agenda-private-http", "agenda-fakeip-sse"]) {
+    await disconnectMcpServer(id);
+  }
 });
 
 describe("MCP transport configuration and remote failures", () => {
-  it("constructs only the SSE transport for a URL-based connection", async () => {
+  it("constructs only the SSE transport with egress-guarded fetch for an uncredentialed URL-based connection", async () => {
     await connectMcpServer({ id: "agenda-sse", name: "Calendar events", transport: "sse", url: "https://calendar.invalid/events" });
-    expect(SSEClientTransport).toHaveBeenCalledWith(new URL("https://calendar.invalid/events"));
+    expect(SSEClientTransport).toHaveBeenCalledWith(
+      new URL("https://calendar.invalid/events"),
+      { fetch: expect.any(Function), eventSourceInit: { fetch: expect.any(Function) } },
+    );
     expect(StdioClientTransport).not.toHaveBeenCalled();
   });
 
@@ -35,11 +40,47 @@ describe("MCP transport configuration and remote failures", () => {
     expect(SSEClientTransport).not.toHaveBeenCalled();
   });
 
-  it("constructs only the Streamable HTTP transport for an http connection", async () => {
+  it("constructs only the Streamable HTTP transport with egress-guarded fetch for an uncredentialed http connection", async () => {
     await connectMcpServer({ id: "agenda-http", name: "Calendar over HTTP", transport: "http", url: "https://calendar.invalid/mcp" });
-    expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(new URL("https://calendar.invalid/mcp"));
+    expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
+      new URL("https://calendar.invalid/mcp"),
+      { fetch: expect.any(Function) },
+    );
     expect(SSEClientTransport).not.toHaveBeenCalled();
     expect(StdioClientTransport).not.toHaveBeenCalled();
+  });
+
+  it("passes egress-guarded fetch for both credentialed HTTP and credentialed SSE connections", async () => {
+    await connectMcpServer(
+      { id: "agenda-cred-http", name: "Credentialed HTTP", transport: "http", url: "https://calendar.invalid/mcp" },
+      undefined,
+      { getToken: () => "synthetic-token" },
+    );
+    expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
+      new URL("https://calendar.invalid/mcp"),
+      { fetch: expect.any(Function) },
+    );
+
+    await connectMcpServer(
+      { id: "agenda-cred-sse", name: "Credentialed SSE", transport: "sse", url: "https://calendar.invalid/events" },
+      undefined,
+      { getToken: () => "synthetic-token" },
+    );
+    expect(SSEClientTransport).toHaveBeenCalledWith(
+      new URL("https://calendar.invalid/events"),
+      { fetch: expect.any(Function), eventSourceInit: { fetch: expect.any(Function) } },
+    );
+  });
+
+  it("enforces egress policy on uncredentialed HTTP and SSE transport fetch wrappers", async () => {
+    await connectMcpServer({ id: "agenda-private-http", name: "Private HTTP", transport: "http", url: "http://10.0.0.1/mcp" });
+    const httpOpts = vi.mocked(StreamableHTTPClientTransport).mock.calls.at(-1)?.[1] as { fetch: typeof fetch };
+    await expect(httpOpts.fetch("http://10.0.0.1/mcp")).rejects.toThrow("MCP_EGRESS_DENIED");
+
+    await connectMcpServer({ id: "agenda-fakeip-sse", name: "Fake-IP SSE", transport: "sse", url: "http://198.18.0.1/events" });
+    const sseOpts = vi.mocked(SSEClientTransport).mock.calls.at(-1)?.[1] as { fetch: typeof fetch; eventSourceInit: { fetch: typeof fetch } };
+    await expect(sseOpts.fetch("http://198.18.0.1/messages")).rejects.toThrow("MCP_EGRESS_DENIED");
+    await expect(sseOpts.eventSourceInit.fetch("http://198.18.0.1/events")).rejects.toThrow("MCP_EGRESS_DENIED");
   });
 
   it("rejects http configuration without a URL", async () => {

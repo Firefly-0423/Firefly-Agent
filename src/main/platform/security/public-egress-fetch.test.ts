@@ -1,0 +1,205 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinnedNoRedirectFetch, withPublicGetResponse } from "./public-egress-fetch";
+
+const transport = vi.hoisted(() => ({
+  options: [] as Array<{
+    keepAliveTimeout?: number;
+    keepAliveMaxTimeout?: number;
+    connect: { lookup: Function };
+  }>,
+  close: vi.fn().mockResolvedValue(undefined),
+  destroy: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("undici", () => ({
+  Agent: class {
+    constructor(options: (typeof transport.options)[number]) {
+      transport.options.push(options);
+    }
+    close() {
+      return transport.close();
+    }
+    destroy() {
+      return transport.destroy();
+    }
+  },
+}));
+
+const publicAnswer = [{ address: "93.184.216.34", family: 4 }];
+
+beforeEach(() => {
+  transport.options.length = 0;
+  transport.close.mockClear();
+  transport.destroy.mockClear();
+});
+
+describe("withPublicGetResponse", () => {
+  it("blocks local/localhost hostnames and non-public IPs with zero send calls", async () => {
+    const resolve = vi.fn().mockResolvedValue(publicAnswer);
+    const send = vi.fn();
+
+    for (const url of [
+      "http://localhost/secret",
+      "http://sub.localhost/secret",
+      "http://printer.local/secret",
+      "http://168.63.129.16/metadata",
+      "http://198.18.0.1/fakeip",
+      "http://192.88.99.1/",
+      "https://[2620:4f:8000::1]/",
+      "ftp://example.com/file",
+      "https://user:pass@example.com/",
+    ]) {
+      await expect(
+        withPublicGetResponse(url, { signal: new AbortController().signal }, (r) => r.text(), { resolve, send }),
+      ).rejects.toThrow();
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("rejects mixed public and private DNS answers before dialing", async () => {
+    const resolve = vi.fn().mockResolvedValue([...publicAnswer, { address: "10.0.0.1", family: 4 }]);
+    const send = vi.fn();
+    await expect(
+      withPublicGetResponse("https://docs.example/page", {}, (r) => r.text(), { resolve, send }),
+    ).rejects.toThrow("non-public");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("pins DNS snapshot and follows redirects up to maxRedirects while revalidating", async () => {
+    const resolve = vi
+      .fn()
+      .mockResolvedValueOnce(publicAnswer)
+      .mockResolvedValueOnce([{ address: "192.168.1.1", family: 4 }]);
+    const cancel = vi.fn();
+    const send = vi.fn().mockResolvedValueOnce(
+      new Response(new ReadableStream({ cancel }), {
+        status: 302,
+        headers: { location: "/internal" },
+      }),
+    );
+
+    await expect(
+      withPublicGetResponse("https://docs.example/start", {}, (r) => r.text(), { resolve, send }),
+    ).rejects.toThrow("non-public");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(transport.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("respects custom maxRedirects", async () => {
+    const resolve = vi.fn().mockResolvedValue(publicAnswer);
+    const send = vi.fn().mockImplementation(async () => new Response(null, { status: 307, headers: { location: "/next" } }));
+
+    await expect(
+      withPublicGetResponse("https://docs.example/start", { maxRedirects: 2 }, (r) => r.text(), { resolve, send }),
+    ).rejects.toThrow("Too many redirects (maximum 2)");
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(transport.destroy).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancels pending DNS resolution on AbortSignal", async () => {
+    const resolve = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const send = vi.fn();
+    const controller = new AbortController();
+    const promise = withPublicGetResponse(
+      "https://docs.example/page",
+      { signal: controller.signal },
+      (r) => r.text(),
+      { resolve, send },
+    );
+    controller.abort(new Error("aborted"));
+    await expect(promise).rejects.toThrow("aborted");
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("createPinnedNoRedirectFetch", () => {
+  it("rejects non-public destinations with deniedErrorCode and never leaks IP, hostname, or credentials", async () => {
+    const resolve = vi.fn().mockResolvedValue([{ address: "168.63.129.16", family: 4 }]);
+    const send = vi.fn();
+    const pinnedFetch = createPinnedNoRedirectFetch({ resolve, send });
+
+    for (const badUrl of [
+      "https://secret-internal.corp/mcp",
+      "https://user:supersecret@docs.example/mcp",
+      "https://docs.example/mcp#fragment",
+      "ftp://docs.example/mcp",
+      "http://localhost/mcp",
+      "http://printer.local/mcp",
+      "not a url",
+    ]) {
+      let caught: Error | undefined;
+      try {
+        await pinnedFetch(badUrl);
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught?.message).toBe("EGRESS_DESTINATION_DENIED");
+      expect(caught?.message).not.toContain("168.63.129.16");
+      expect(caught?.message).not.toContain("secret-internal");
+      expect(caught?.message).not.toContain("supersecret");
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("supports custom deniedErrorCode and rejects mixed public+private DNS", async () => {
+    const resolve = vi.fn().mockResolvedValue([...publicAnswer, { address: "198.18.0.5", family: 4 }]);
+    const send = vi.fn();
+    const pinnedFetch = createPinnedNoRedirectFetch({ deniedErrorCode: "CUSTOM_DENIED", resolve, send });
+
+    await expect(pinnedFetch("https://docs.example/mcp")).rejects.toThrow("CUSTOM_DENIED");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("allows explicit loopback only when allowExplicitLoopback is true and DNS resolves strictly to loopback", async () => {
+    const resolve = vi.fn().mockResolvedValue([{ address: "::1", family: 6 }]);
+    const send = vi.fn().mockResolvedValue(new Response("ok"));
+    const pinnedFetch = createPinnedNoRedirectFetch({ allowExplicitLoopback: true, resolve, send });
+
+    const res = await pinnedFetch("http://localhost:3000/mcp");
+    expect(await res.text()).toBe("ok");
+    expect(send).toHaveBeenCalledWith(
+      "http://localhost:3000/mcp",
+      expect.objectContaining({ redirect: "error", dispatcher: expect.anything() }),
+    );
+    expect(transport.options[0].keepAliveTimeout).toBe(1000);
+    expect(transport.options[0].keepAliveMaxTimeout).toBe(1000);
+    // Must not destroy dispatcher on success (SSE stream stays alive).
+    expect(transport.destroy).not.toHaveBeenCalled();
+  });
+
+  it("rejects ::ffff:127.0.0.1 and foo.localhost even when allowExplicitLoopback is true", async () => {
+    const resolve = vi.fn().mockResolvedValue([{ address: "::ffff:127.0.0.1", family: 6 }]);
+    const send = vi.fn();
+    const pinnedFetch = createPinnedNoRedirectFetch({ allowExplicitLoopback: true, resolve, send });
+
+    await expect(pinnedFetch("http://localhost:3000/mcp")).rejects.toThrow("EGRESS_DESTINATION_DENIED");
+    await expect(pinnedFetch("http://foo.localhost:3000/mcp")).rejects.toThrow("EGRESS_DESTINATION_DENIED");
+    await expect(pinnedFetch("http://127.0.0.2:3000/mcp")).rejects.toThrow("EGRESS_DESTINATION_DENIED");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("forces redirect: error and destroys dispatcher if send throws (e.g. on 302)", async () => {
+    const resolve = vi.fn().mockResolvedValue(publicAnswer);
+    const send = vi.fn().mockRejectedValue(new TypeError("unexpected redirect"));
+    const pinnedFetch = createPinnedNoRedirectFetch({ resolve, send });
+
+    await expect(pinnedFetch("https://docs.example/mcp")).rejects.toThrow("unexpected redirect");
+    expect(send).toHaveBeenCalledWith(
+      "https://docs.example/mcp",
+      expect.objectContaining({ redirect: "error" }),
+    );
+    expect(transport.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("closes dispatcher when signal aborts", async () => {
+    const resolve = vi.fn().mockResolvedValue(publicAnswer);
+    const send = vi.fn().mockResolvedValue(new Response("stream"));
+    const pinnedFetch = createPinnedNoRedirectFetch({ resolve, send });
+    const controller = new AbortController();
+
+    await pinnedFetch("https://docs.example/mcp", { signal: controller.signal });
+    controller.abort();
+    expect(transport.close).toHaveBeenCalledOnce();
+  });
+});
