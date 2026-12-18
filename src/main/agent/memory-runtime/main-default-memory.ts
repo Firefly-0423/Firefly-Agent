@@ -788,6 +788,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const sink = createTranscriptSink({ store: options.store, conversationId: context.sessionId, runId: previousRunId, assistantTurnId: `${previousRunId}-assistant` });
     await sink.closeInterruption({ reason: "user_cancel", runSession: previous, assertCurrent: () => { assertRecoveryCurrent(); requirePrevious(); }, createGuard: throughSeq => ({
       throughSeq,
+      checkCurrent: () => { assertRecoveryCurrent(); requirePrevious(); },
       validate: async () => { assertRecoveryCurrent(); requirePrevious(); },
       commit: async write => { assertRecoveryCurrent(); requirePrevious(); return write(); },
     }) });

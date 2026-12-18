@@ -1,3 +1,5 @@
+import { openSqliteTranscriptOwner, type TranscriptOwner } from "./sqlite-transcript-owner";
+import type { ColdTranscriptOptions } from "./sqlite-transcript-restore";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 /**
@@ -34,7 +36,7 @@ const SCHEMA_VERSION = 1; // 快照的 schema 版本
 export type TranscriptMutation = "append" | "delete" | "repair";
 
 /** Optional trusted Main append gate; no IPC/caller JSON callbacks. */
-export interface TranscriptAppendGuard {throughSeq:number;validate:(ticket:object)=>Promise<void>;commit:(write:()=>Promise<TranscriptEntry>,ticket:object)=>Promise<TranscriptEntry>}
+export interface TranscriptAppendGuard {throughSeq:number;checkCurrent?:()=>void;validate:(ticket:object)=>Promise<void>;commit:(write:()=>Promise<TranscriptEntry>,ticket:object)=>Promise<TranscriptEntry>}
 
 export type ConversationTranscriptStoreOptions = { now?: () => number };
 
@@ -80,6 +82,10 @@ function sameSemanticContent(input: TranscriptAppendInput, existing: TranscriptE
   return deepEqual(draftBody, storedBody);
 }
 
+const rootKey = (dir: string) => process.platform === "win32" ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+const activeOwners = new Set<string>();
+const legacyOperations = new Map<string, number>();
+
 export class ConversationTranscriptStore {
   private readonly now: () => number;
   private readonly root: string;
@@ -94,11 +100,49 @@ export class ConversationTranscriptStore {
     this.now = options?.now ?? (() => Date.now());
   }
 
+  private sqlite?: TranscriptOwner;
+  private ownerFailed = false;
+  private readonly evidenceScope = new AsyncLocalStorage<{session: string; live: boolean}>();
+  private started = false;
+
+  /** Cold boot only, before any queue/read/write. Deliberately not exposed by IPC. */
+  startSqliteOwner(options: ColdTranscriptOptions) {
+    if (this.started) throw Error("TRANSCRIPT_OWNER_ALREADY_STARTED");
+    this.started = true;
+    this.ownerFailed = true;
+    const key = rootKey(this.root);
+    if (activeOwners.has(key) || legacyOperations.has(key)) throw Error("TRANSCRIPT_OWNER_ALREADY_STARTED");
+    activeOwners.add(key);
+    try {
+      const owner = this.sqlite = openSqliteTranscriptOwner(path.dirname(this.root), options);
+      this.ownerFailed = false;
+      let closed = false;
+      return Object.freeze({
+        stageRestore: owner.stageRestore,
+        close: () => {
+          if (closed) return;
+          owner.close();
+          closed = true;
+          activeOwners.delete(key);
+        },
+      });
+    } catch (error) {
+      activeOwners.delete(key);
+      throw error;
+    }
+  }
+
+  /** Main only: validated bytes of a closed transcript backup, never a renderer-supplied path. */
+  stageSqliteRestore(bytes: Uint8Array) {
+    if (!this.sqlite) throw Error("TRANSCRIPT_OWNER_UNAVAILABLE");
+    this.sqlite.stageRestore(bytes);
+  }
+
   append(conversationId: string, input: TranscriptAppendInput, guard?: TranscriptAppendGuard): Promise<TranscriptEntry> {
     // 入队前先做协议校验，非法草稿快速失败且不占队列
     assertValidTranscriptDraft(input);
     const sWrite = input.kind === "assistant_settlement" || input.kind === "assistant" && Object.hasOwn(input, "sSettlement");
-    if (sWrite)
+    if (sWrite || this.sqlite)
       input = structuredClone(input);
     return this.enqueue(conversationId, async () => {
       const ticket=Object.freeze({}),held={sessionId:conversationId,phase:"other" as "validate"|"other",readActive:false,snapshot:undefined as TranscriptSnapshot|undefined,busy:false,pending:new Set<Promise<unknown>>(),failed:false,failure:undefined as unknown};
@@ -154,13 +198,26 @@ export class ConversationTranscriptStore {
       await this.beforeMutation(conversationId, "append", structuredClone(entry),guard?ticket:undefined);
       const dir = this.conversationDir(conversationId);
       const memory = this.memoryOf(conversationId);
-      if (!memory) await fs.promises.mkdir(dir, { recursive: true });
+      if (!memory && !this.sqlite) await fs.promises.mkdir(dir, { recursive: true });
       // The final Main gate calls this write directly while holding its coordinator.
-      let dispatched = false;
+      let dispatched = false, attempted = false;
       const write = async () => {
+        const consume = () => {
+          if (dispatched || guard && (this.heldTickets.get(ticket) !== held || !held.readActive
+              || this.guardReadScope.getStore() !== ticket)) throw Error("TRANSCRIPT_WRITE_TICKET_DENIED");
+          if (this.sqlite && guard?.checkCurrent && guard.checkCurrent() !== undefined)
+            throw Error("TRANSCRIPT_WRITE_TICKET_DENIED");
+          dispatched = true;
+        };
+        if (attempted || guard && this.heldTickets.get(ticket) !== held) throw Error("TRANSCRIPT_WRITE_TICKET_DENIED");
+        attempted = true;
         if(guard&&held.failed)throw held.failure;
         if(guard&&held.pending.size)throw Error("TRANSCRIPT_HELD_READ_PENDING");
-        dispatched = true;
+        if (this.sqlite && !memory) {
+          this.sqlite.append(conversationId, entry, state.entries, consume);
+          return entry;
+        }
+        consume();
         if (memory) memory.log += `${JSON.stringify(entry)}\n`;
         else await fs.promises.appendFile(path.join(dir, JSONL_FILE_NAME), `${JSON.stringify(entry)}\n`, "utf8");
         if (sWrite)
@@ -212,7 +269,7 @@ export class ConversationTranscriptStore {
   }
 
   private async syncJsonl(conversationId: string): Promise<void> {
-    if (this.memoryOf(conversationId)) return;
+    if (this.sqlite || this.memoryOf(conversationId)) return;
     const handle = await fs.promises.open(path.join(this.conversationDir(conversationId), JSONL_FILE_NAME), "r+");
     try {
       await handle.sync();
@@ -235,6 +292,7 @@ export class ConversationTranscriptStore {
         memory.snapshot = JSON.stringify(snapshot);
         return snapshot;
       }
+      if (this.sqlite) return snapshot; // ledger + head were already committed together
       await fs.promises.mkdir(dir, { recursive: true });
       // 先写到临时文件，再 rename 覆盖正式快照，JSONL 本身不改动
       const scratch = path.join(dir, `${SNAPSHOT_FILE_NAME}.${process.pid}.tmp`);
@@ -258,7 +316,9 @@ export class ConversationTranscriptStore {
     return this.enqueue(conversationId, async () => {
       await this.beforeMutation(conversationId, "delete");
       if (this.memoryOf(conversationId)) { this.ephemeralState.delete(conversationId); return; }
-      await fs.promises.rm(this.conversationDir(conversationId), { recursive: true, force: true });
+      const dir = this.conversationDir(conversationId);
+      if (this.sqlite) this.sqlite.remove(conversationId);
+      else await fs.promises.rm(dir, { recursive: true, force: true });
     });
   }
 
@@ -273,10 +333,32 @@ export class ConversationTranscriptStore {
     };
   }
 
+  /** Materialize bounded parser input only under this store's Main-owned barrier. */
+  readOwnedSqliteHistory(session: string, root: string, byteLimit: number) {
+    if (!this.sqlite) return undefined;
+    const scope = this.evidenceScope.getStore();
+    if (!scope?.live || scope.session !== session || path.relative(this.root,root) !== ""
+        || ephemeralConversations.has(session) || !Number.isSafeInteger(byteLimit) || byteLimit < 1 || byteLimit > 4*1024*1024)
+      throw Error("TRANSCRIPT_HELD_TICKET_DENIED");
+    const view = this.sqlite.evidence(session, byteLimit);
+    if (view.status !== "read") return view;
+    return {...view, check: () => {
+      if (!scope.live || this.evidenceScope.getStore() !== scope) throw Error("TRANSCRIPT_LEASE_EXPIRED");
+      view.check();
+    }};
+  }
+
+  private async evidenceLease<T>(session: string, operation: () => Promise<T>): Promise<T> {
+    if (!this.sqlite) return operation();
+    const scope = {session, live:true};
+    try { return await this.evidenceScope.run(scope, operation); }
+    finally { scope.live = false; }
+  }
+
   /** Serialize a trusted readonly acquisition without loading or repairing source state. */
   withReadonlyBarrier<T>(conversationId: string, operation: () => Promise<T>): Promise<T> {
     this.conversationDir(conversationId);
-    return this.enqueue(conversationId, operation);
+    return this.enqueue(conversationId, () => this.evidenceLease(conversationId, operation));
   }
 
   /** Exact opaque queue ownership, usable only by the current guarded validation callback. */
@@ -284,7 +366,7 @@ export class ConversationTranscriptStore {
     const held=this.heldTickets.get(ticket);
     if(!held||held.phase!=="validate"||held.busy||held.sessionId!==conversationId||path.resolve(root)!==path.resolve(this.root))throw Error("TRANSCRIPT_HELD_TICKET_DENIED");
     held.busy=true;
-    const pending=Promise.resolve().then(operation);held.pending.add(pending);
+    const pending=Promise.resolve().then(()=>this.evidenceLease(conversationId,operation));held.pending.add(pending);
     try{return await pending}catch(error){if(!held.failed){held.failed=true;held.failure=error}throw error}finally{held.pending.delete(pending);held.busy=false}
   }
 
@@ -347,6 +429,7 @@ export class ConversationTranscriptStore {
       if (this.memoryOf(conversationId)) throw Error("TRANSCRIPT_BATCH_DURABLE_REQUIRED");
       const snapshot = await read(), first = snapshot.seenEntryIds[0];
       if (!first) throw Error("TRANSCRIPT_BATCH_INCARNATION_UNAVAILABLE");
+      if (this.sqlite) return operation(snapshot, this.sqlite.incarnation(conversationId));
       // The directory stays put while the transcript is checkpointed. A deleted/recreated
       // transcript must get a new identity even if an importer reuses the same entry IDs.
       const identity = await fs.promises.lstat(this.conversationDir(conversationId), { bigint: true });
@@ -372,11 +455,25 @@ export class ConversationTranscriptStore {
 
   /** 串行执行：同一会话的操作按入队顺序一个个来，前一个失败不会卡住后面的。 */
   private enqueue<T>(conversationId: string, operation: () => Promise<T>): Promise<T> {
+    this.started = true;
+    if (this.ownerFailed) return Promise.reject(Error("TRANSCRIPT_OWNER_UNAVAILABLE"));
+    const key = rootKey(this.root);
+    if (!this.sqlite) {
+      // A stale instance must never write an archived JSONL alongside the owner.
+      if (activeOwners.has(key) || fs.existsSync(path.join(path.dirname(this.root), "session-events")))
+        return Promise.reject(Error("TRANSCRIPT_SQLITE_REQUIRED"));
+      legacyOperations.set(key, (legacyOperations.get(key) ?? 0) + 1);
+    }
     const prior = this.queues.get(conversationId) ?? Promise.resolve();
     const run = prior.then(operation, operation);
     const tail = run.then(() => undefined, () => undefined);
     this.queues.set(conversationId, tail);
     return run.finally(() => {
+      if (!this.sqlite) {
+        const left = legacyOperations.get(key)! - 1;
+        if (left) legacyOperations.set(key, left);
+        else legacyOperations.delete(key);
+      }
       if (this.queues.get(conversationId) === tail) this.queues.delete(conversationId);
     });
   }
@@ -387,6 +484,15 @@ export class ConversationTranscriptStore {
     const jsonlFile = path.join(dir, JSONL_FILE_NAME); // 日志路径，仅在磁盘模式下用到
 
     const memory = this.memoryOf(conversationId);
+    if (this.sqlite && !memory) {
+      const entries = this.sqlite.read(conversationId);
+      return {
+        entries, maxSeq: entries.length, throughSeq: entries.length,
+        seenEntryIds: new Set(entries.map(entry => entry.id)),
+        seenUserRevisions: new Set(entries.flatMap(entry => entry.kind === "user"
+          ? [userRevisionKey(entry.turnId!, entry.revision!)] : [])),
+      };
+    }
     let text = memory ? memory.log : "";
     if (!memory) {
       // 新会话还没有日志文件，按空日志处理；其他错误照常上抛
@@ -483,7 +589,7 @@ const storeCache = new Map<string, ConversationTranscriptStore>();
 
 /** 同一个根目录只创建一份 store，从而共享同一套会话写队列。 */
 export function getConversationTranscriptStore(userDataRoot: string): ConversationTranscriptStore {
-  const cacheKey = path.resolve(userDataRoot);
+  const cacheKey = rootKey(userDataRoot);
   const cached = storeCache.get(cacheKey);
   if (cached) return cached;
   const created = new ConversationTranscriptStore(userDataRoot);

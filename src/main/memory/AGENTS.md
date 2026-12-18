@@ -47,3 +47,4 @@
 - 授权生命周期修复：[施工计划](../../../docs/superpowers/plans/run-lifecycle-fix.md)、[验证报告](../../../docs/superpowers/plans/run-lifecycle-fix-progress.md)。
 - 运行中插入的提交与恢复（#96，来源凭据只读核对）：[施工计划](../../../docs/superpowers/plans/queue-insert-commit.md)、[验证报告](../../../docs/superpowers/plans/queue-insert-commit-progress.md)。
 - F1 启动恢复（仅隔离验收）：[施工计划](../../../docs/superpowers/plans/2026-12-10-firefly-memory-f1-recovery.md)。
+- P1-2 PR 1B：[单写入者与冷恢复](../../../docs/superpowers/plans/p1-2-cold-owner.md)、[进度](../../../docs/superpowers/plans/p1-2-cold-owner-progress.md)。

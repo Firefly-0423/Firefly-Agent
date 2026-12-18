@@ -86,6 +86,7 @@ export function createSettingsUserSourceProvider(options: Options) {
         try {
           await options.store.append(sessionId, { id: `settings-user:v1:${messageId}:r1`, kind: "user", turnId: messageId, revision: 1, at, payload: { text } }, {
             throughSeq: snapshot.throughSeq,
+            checkCurrent: () => { requireGrant(grant); if (!admissions.has(ticket)) return denied(); },
             validate: async () => { requireGrant(grant); if (!admissions.has(ticket)) return denied(); },
             commit: write => { requireGrant(grant); if (!admissions.has(ticket)) return denied(); return write(); },
           });

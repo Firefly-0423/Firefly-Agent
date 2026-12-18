@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+import { exactly } from "../../shared/testing/error-code.test-support";
 import { createApplication, type ApplicationDependencies } from "./application";
 import { createStartupReadiness } from "../base/lifecycle/readiness";
 import { createShutdownCoordinator } from "../base/lifecycle/shutdown";
 import { createWindowActivationBroker } from "../platform/windows/window-activation";
+import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startTranscriptPersistence } from "./transcript-startup";
+import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 function setup() {
     const readiness = createStartupReadiness();
     const steps: string[] = [];
@@ -26,6 +32,43 @@ describe("application composition", () => {
         expect(app.isPrimaryProcess()).toEqual(true);
         await app.start();
         expect(steps).toEqual(["prepare", "shell", "core", "background"]);
+    });
+    it("opens persistence only after the primary lock, before shell registration", async () => {
+        const { app, deps, steps } = setup();
+        deps.startPersistence = () => { steps.push("owner"); };
+        await expect(app.start()).rejects.toThrow(exactly("PRIMARY_PROCESS_REQUIRED"));
+        app.prepareBeforeReady();
+        await app.start();
+        expect(steps).toEqual(["prepare", "owner", "shell", "core", "background"]);
+        const second = setup();
+        second.deps.prepare = () => ({ isPrimaryProcess: false });
+        second.deps.startPersistence = vi.fn();
+        second.app.prepareBeforeReady();
+        await expect(second.app.start()).rejects.toThrow(exactly("PRIMARY_PROCESS_REQUIRED"));
+        expect(second.deps.startPersistence).not.toHaveBeenCalled();
+        expect(second.deps.startShell).not.toHaveBeenCalled();
+    });
+    it("starts SQLite on the shared Main store and closes it during real shutdown", async () => {
+        const dataRoot = mkdtempSync(join(tmpdir(), "ff-application-owner-"));
+        const { app, deps } = setup();
+        const store = getConversationTranscriptStore(dataRoot);
+        let close: (() => void) | undefined;
+        const options = { dataRoot, legacyDataRoot: dataRoot, assertPrimary: () => app.isPrimaryProcess(),
+            shutdown: deps.shutdown, onWillQuit: (callback: () => void) => { close = callback; } };
+        try {
+            app.prepareBeforeReady();
+            expect(existsSync(join(dataRoot, "session-events"))).toBe(false);
+            deps.startPersistence = () => { startTranscriptPersistence(options); };
+            await app.start();
+            await store.append("session", {kind:"user", id:"one", turnId:"t1", revision:1, payload:{text:"test"}});
+            expect(existsSync(join(dataRoot, "session-events", "active", "events.sqlite"))).toBe(true);
+            expect(existsSync(join(dataRoot, "transcripts"))).toBe(false);
+            await deps.shutdown.requestControlledShutdown({reason: "test", finalAction: () => {}});
+            await expect(store.read("session")).rejects.toThrow(exactly("TRANSCRIPT_OWNER_CLOSED"));
+        } finally {
+            close?.();
+            rmSync(dataRoot, { recursive: true, force: true });
+        }
     });
     it("closes the loading window and reports a fatal startup error only once", async () => {
         const { deps, app, splash } = setup();

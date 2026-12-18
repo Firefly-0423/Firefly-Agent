@@ -128,6 +128,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
     };
     return {
       throughSeq,
+      checkCurrent: () => { prove(); },
       validate: async () => {
         lifecycle.assertCurrent(); check(current.signal);
         if (round !== current) contextFail("MEMORY_CONTEXT_RESPONSE_PROGRESS_STALE");

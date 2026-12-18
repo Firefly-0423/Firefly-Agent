@@ -24,6 +24,8 @@ import { createMainDesktopMemory } from "../agent/memory-runtime/main-desktop-me
 import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/memory-runtime/desktop-memory-backend";
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { getAgentRunStore } from "../agent/loop/run-store";
+import { startTranscriptPersistence } from "./transcript-startup";
+import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, Menu, powerMonitor, screen, shell } from "electron";
 import * as path from "path";
@@ -1110,6 +1112,16 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         activation,
       }),
 
+    // SQLite is the only writer after the primary lock; do not fall back to the import source.
+    startPersistence: () => {
+      const { dataRoot, profile } = getStorageContext();
+      startTranscriptPersistence({
+        dataRoot, shutdown,
+        assertPrimary: () => primaryProcess && app.hasSingleInstanceLock(),
+        legacyDataRoot: profile.kind === "production" ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
+        onWillQuit: close => { app.once("will-quit", close); },
+      });
+    },
     startShell: () =>
       startShell({
         readiness,

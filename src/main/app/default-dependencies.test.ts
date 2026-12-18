@@ -1,4 +1,8 @@
 import path from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { exactly } from "../../shared/testing/error-code.test-support";
+import { resolveRuntimeProfile } from "../base/identity/runtime-profile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => {
@@ -37,6 +41,7 @@ const m = vi.hoisted(() => {
     quit: vi.fn(),
     getPath: vi.fn((name: string) => `C:/app/${name}`),
     getAppPath: vi.fn(() => "C:/app"),
+    hasSingleInstanceLock: vi.fn(() => state.lockResult),
     getVersion: vi.fn(() => "1.2.3"),
     commandLine: { hasSwitch: vi.fn(() => false) },
   };
@@ -384,6 +389,7 @@ vi.mock("../features/chat/agui-bridge", () => ({
 }));
 
 import { createDefaultApplicationDependencies } from "./default-dependencies";
+import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { createMainProbeEntry } from "../features/diagnostics/memory-online-once/main-entry";
 
 function createDeps() {
@@ -444,6 +450,68 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+async function preparedTranscriptStartup() {
+  const root = mkdtempSync(path.join(tmpdir(), "ff-installed-transcript-"));
+  const originalStorage = m.storage;
+  const realStore = await vi.importActual<typeof import("../conversation/transcript/conversation-transcript-store")>(
+    "../conversation/transcript/conversation-transcript-store",
+  );
+  const profile = resolveRuntimeProfile({ argv: [], env: {}, isPackaged: true, applicationVersion: "1.2.2", productionAppData: root });
+  m.storage = { ...originalStorage, profile, dataRoot: profile.userData };
+  vi.mocked(getConversationTranscriptStore).mockImplementation(realStore.getConversationTranscriptStore);
+  m.app.isPackaged = true;
+  const deps = createDeps();
+  await deps.prepare();
+  m.prepareDeps.installSingleInstance(vi.fn());
+  const dataRoot = path.join(root, "Firefly-1.2.0");
+  return {
+    deps, dataRoot,
+    legacy: new realStore.ConversationTranscriptStore(dataRoot),
+    active: realStore.getConversationTranscriptStore(dataRoot),
+    close() {
+      m.resources.get("transcript-owner")?.dispose();
+      m.app.isPackaged = false;
+      m.storage = originalStorage;
+      vi.mocked(getConversationTranscriptStore).mockImplementation(() => m.transcriptStore);
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("default installed transcript startup", () => {
+  it("uses SQLite for new events in the same 1.2.x root without rewriting imported files", async () => {
+    const f = await preparedTranscriptStartup();
+    const transcriptRoot = path.join(f.dataRoot, "transcripts", "session");
+    const archivedFiles = ["transcript.jsonl", "snapshot.json"].map((name) => path.join(transcriptRoot, name));
+    const eventsDb = path.join(f.dataRoot, "session-events", "active", "events.sqlite");
+    try {
+      await f.legacy.append("session", { id: "legacy", kind: "user", turnId: "t1", revision: 1, payload: { text: "legacy text" } });
+      await f.legacy.checkpoint("session");
+      const baseline = archivedFiles.map((file) => readFileSync(file));
+
+      f.deps.startPersistence?.();
+      expect(existsSync(eventsDb)).toBe(true);
+      await f.active.append("session", { id: "sqlite", kind: "user", turnId: "t2", revision: 1, payload: { text: "sqlite text" } });
+      expect((await f.active.read("session")).entries.map(({ id }) => id)).toEqual(["legacy", "sqlite"]);
+      expect(archivedFiles.map((file) => readFileSync(file))).toEqual(baseline);
+      expect(m.resources.get("transcript-owner")).toMatchObject({ phase: "flushPersistence" });
+    } finally { f.close(); }
+  });
+
+  it("stops rather than opening a legacy writer when the installed primary cannot import history", async () => {
+    const f = await preparedTranscriptStartup();
+    try {
+      const archive = path.join(f.dataRoot, "transcripts", "session", "transcript.jsonl");
+      mkdirSync(path.dirname(archive), { recursive: true });
+      writeFileSync(archive, "not-json\n");
+      expect(() => f.deps.startPersistence?.()).toThrow(exactly("SQLITE_TRANSCRIPT_IMPORT_INVALID"));
+      expect(existsSync(path.join(f.dataRoot, "session-events", "active", "events.sqlite"))).toBe(false);
+      expect(readFileSync(archive, "utf8")).toBe("not-json\n");
+      expect(m.resources.has("transcript-owner")).toBe(false);
+    } finally { f.close(); }
+  });
 });
 
 describe("composition root", () => {

@@ -65,7 +65,7 @@ export function createTaskSourceProvider(options: Options) {
         const occurredAt = clock(); if (!Number.isSafeInteger(occurredAt) || occurredAt < 0) return denied();
         used.add(ingress);
         await options.store.append(context.sessionId, { id: `task-instruction:v1:${messageId}:r1`, kind: "user", turnId: messageId, revision: 1, at: occurredAt, payload: { text } }, {
-          throughSeq: snapshot.throughSeq, validate: async () => { assertCurrent(); }, commit: write => { assertCurrent(); return write(); },
+          throughSeq: snapshot.throughSeq, checkCurrent: assertCurrent, validate: async () => { assertCurrent(); }, commit: write => { assertCurrent(); return write(); },
         });
         assertCurrent();
         receipts.set(key(identity), Object.freeze({ ...identity, text, role: context.entry === "child" ? "assistant" : "system",

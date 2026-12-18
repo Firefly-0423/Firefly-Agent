@@ -1,3 +1,4 @@
+import { fileSha256, publishColdDirectory } from "../storage/cold-files";
 import fs, { type Stats } from "node:fs";
 import path from "node:path";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -46,14 +47,6 @@ function checkPlain(file: string, stats: Stats): void {
 function receiptPayload(target: string, schema: Schema): Buffer {
   const slot = process.platform === "win32" ? target.toLowerCase() : target;
   return Buffer.from(JSON.stringify(["Firefly-1.3-migration", slot, schema.application, schema.schema_version, schema.source, schema.backup, schema.backupSha256]));
-}
-function fileSha256(file: string): string {
-  const descriptor = fs.openSync(file, "r");
-  try {
-    const digest = createHash("sha256"), buffer = Buffer.allocUnsafe(256 * 1024);
-    for (let count; (count = fs.readSync(descriptor, buffer)) > 0;) digest.update(buffer.subarray(0, count));
-    return digest.digest("hex");
-  } finally { fs.closeSync(descriptor); }
 }
 function destinationSchema(target: string, appData: string, protection: DataMigrationInput["protection"]): Schema | undefined {
   const stats = present(target);
@@ -286,7 +279,7 @@ export async function migrateFireflyDataDirectory(input: DataMigrationInput): Pr
       backup: backup ? path.basename(backup) : null, backupSha256 }, input.protection);
     if (present(target)) fail("DESTINATION_CONFLICT");
     // Win32 rename cannot replace an existing directory; target and stage are on the same volume.
-    fs.renameSync(staged, target);
+    publishColdDirectory(staged, target);
     return backup ? { status: "migrated", target, backup } : { status: "fresh", target };
   } finally {
     try { if (work !== undefined) removeOwnedStage(appData, work); }
