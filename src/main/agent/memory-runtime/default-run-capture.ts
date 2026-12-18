@@ -46,6 +46,8 @@ export interface DefaultRunCaptureOptions {
   };
   /** Called with the verified current user source of a persistent desktop run; carries no authority. */
   onUserSource?: (input: { sourceRef: BoundSourceRef; userTurnId: string; userRevision: number; userText: string }) => void;
+  /** A derived desktop checkpoint still needs a fresh canonical lease in this run. */
+  checkpointProjection?: (proofs: readonly string[], eligiblePrefix: number) => { prefix: number; message: import("../../model/providers/types").ChatMessage } | undefined;
   /** Main injects its bound budget's protected turn count. Threshold/counting stay inside context. */
   summary?: { protectedRecentTurns: number; leaseMs?: number; project?: RuntimeSummaryProjection; policy?: ContextPolicy; fuse?: AutoCompactionFuse; hooks?: RunLifecycleHooks };
   /** Main-owned query must return genuine evidence whose entire partition excludes this session. */
@@ -216,7 +218,22 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           if ([dependency, ...dependency.partition.sessions].some(session => session.providerId === actor.providerId && session.sessionId === actor.sessionId)) contextFail("MEMORY_CONTEXT_HISTORY_CURRENT_SESSION_DENIED");
         }
       }
-      if (summary) {
+      const checkpoint = summary && options.checkpointProjection?.(current.checkpointProofs, current.summaryTurnCount(summary.protectedRecentTurns));
+      let liveCheckpoint: typeof summaryProjection;
+      if (checkpoint) {
+        try {
+          const lease = await context.prepareSummary(actorToken, {
+            sessionId: conversationId, transcriptTokens: current.transcriptTokens.slice(0, checkpoint.prefix), leaseMs: 60_000,
+          }, signal);
+          const projection = await context.finishSummaryProjection(actorToken, lease, signal);
+          check(signal); current.assertCurrent();
+          liveCheckpoint = { ...projection, messages: [checkpoint.message] };
+        } catch {
+          check(signal); current.assertCurrent();
+          // If the optional projection fails authorization, keep canonical history.
+        }
+      }
+      if (summary && !liveCheckpoint) {
         // captureRun has just rematerialized every canonical turn. A summary depends on
         // its historical turns, while the changing conversation-view guard protects this
         // request. Ordinary tool appends must not retire unchanged historical summaries.
@@ -298,10 +315,11 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           if(!policy||!project||summaryFuse.diagnostics().tripped)summaryTurn=turn;
         }
       }
+      const projection = liveCheckpoint ?? summaryProjection;
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
-        ...(summary ? { summaryIds: summaryIds.slice() } : {}),
-        ...(summaryProjection ? { summaryProjection } : {}),
+        ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
+        ...(projection ? { summaryProjection: projection } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },
         ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}),
         ...(historyCoverage ? { historyCoverage } : {}) };

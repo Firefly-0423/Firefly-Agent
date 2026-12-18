@@ -16,6 +16,8 @@ import type {RunAdjustmentMessage} from "../loop/types";
 
 interface AdapterOptions {
  enabled?:boolean;
+ /** Detached summary proofs never reserve a running adapter's transcript or view heads. */
+ checkpointCapture?:boolean;
  /** Opaque Main attachment provider; caller messages never establish authority. */
  attachmentProjection?:object;
  store:ConversationTranscriptStore;
@@ -50,7 +52,8 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
  let mutation:{revision:number;kind:string;entry?:TranscriptEntry;receipt?:object}={revision,kind:"initial"};
  let receipt:object|undefined;
  const hash=(value:unknown)=>createHash("sha256").update(canonicalJson(value)).digest("hex");
- const locator=(turnId:string)=>"turn-"+hash(turnId);
+ const namespace=options.checkpointCapture?"checkpoint-":"";
+ const locator=(turnId:string)=>namespace+"turn-"+hash(turnId);
  const assertOpen=()=>{if(closed)contextFail("MEMORY_CONTEXT_TRANSCRIPT_ADAPTER_CLOSED")};
  const invalidate=async()=>{
   if(published.size){receipt=await options.context.prepareTranscriptChanges(options.actorToken,[...published.values()]);published.clear()}
@@ -64,7 +67,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
    mutation={revision,kind:"attachment-projection"};await invalidate();
   });
  }):undefined;
- const releaseObserver=options.store.observeMutations(actor.sessionId,async(kind,entry,ticket)=>{
+ const releaseObserver=options.checkpointCapture?undefined:options.store.observeMutations(actor.sessionId,async(kind,entry,ticket)=>{
   if(mutationEpoch===Number.MAX_SAFE_INTEGER)contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   mutationEpoch++; // Invalidate send proofs before the observer first yields.
   const epoch=entry?await options.context.transcriptGeneration(options.actorToken):0;
@@ -82,7 +85,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
  });
  let leased:CanonicalTranscript[]|null=null;
  const turns=(snapshot:TranscriptSnapshot,attachmentChecks?:Set<()=>void>)=>{
-  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader),result:CanonicalTranscript[]=[];
+  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture),result:CanonicalTranscript[]=[];
   for(let i=0;i<whole.unit.messages.length;i++){
    const message=whole.unit.messages[i],source=whole.provenance![i];
    if(message.role==="user"){
@@ -101,7 +104,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
    turn.revision=changed?Math.max(turn.throughSeq,previous.version+1):previous?.version??turn.throughSeq;
    if(!Number.isSafeInteger(turn.revision))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
    turnVersions.set(turnId,{physicalThroughSeq:turn.throughSeq,userRevision,projectionEpoch,version:turn.revision});
-   validateUnit(turn.unit);turn.view={id:"conversation-view",incarnation,revision,throughSeq:snapshot.throughSeq,digest:hash({incarnation,revision,throughSeq:snapshot.throughSeq})}}
+   validateUnit(turn.unit);turn.view={id:namespace+"conversation-view",incarnation,revision,throughSeq:snapshot.throughSeq,digest:hash({incarnation,revision,throughSeq:snapshot.throughSeq})}}
   return result;
  };
  const select=(id:string,snapshots:CanonicalTranscript[])=>{const found=snapshots.find(s=>s.unit.id===id);if(!found)contextFail("MEMORY_CONTEXT_TRANSCRIPT_CHANGED");return found};
@@ -109,7 +112,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
   scopeKey:actor.scopeKey,providerId:actor.providerId,sessionId:actor.sessionId,
   onCaptured:(cap,id)=>{published.set(id,cap)},
   withLease:async(id,run)=>{
-   assertOpen();if(id!==LOCATOR&&!/^turn-[a-f0-9]{64}$/.test(id))contextFail("MEMORY_CONTEXT_TRANSCRIPT_DENIED");
+   assertOpen();if(id!==LOCATOR&&!/^(?:checkpoint-)?turn-[a-f0-9]{64}$/.test(id))contextFail("MEMORY_CONTEXT_TRANSCRIPT_DENIED");
    if(leased)return run(async()=>{assertOpen();return structuredClone(select(id,leased!))});
    return options.store.withReadLease(actor.sessionId,async read=>{
     assertOpen();
@@ -130,7 +133,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
      if(continuation&&(user.turnId!==previous!.userTurnId||user.revision!==previous!.userRevision))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
      for(const snapshot of snapshots)caps.push(await options.context.captureTranscript(options.actorToken,provider,snapshot.unit.id));
      if(runId&&!continuation)runs.set(runId,{incarnation,userTurnId:user.turnId!,userRevision:user.revision!,throughSeq:raw.throughSeq});
-     return {store:options.store,transcriptTokens:caps,summaryTurnCount:(minRecent:number)=>historicalSummaryTurnCount(snapshots.map(snapshot=>snapshot.unit.messages),minRecent),throughSeq:raw.throughSeq,userTurnId:user.turnId!,userRevision:user.revision!,userText:canonicalUserText(raw.entries.find(entry=>entry.id===user.entryId)!),mutationRevision:revision,assertCurrent:(()=>{const epoch=mutationEpoch;return ()=>{assertOpen();if(mutationEpoch!==epoch)contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");for(const check of attachmentChecks)check()}})()};
+     return {store:options.store,transcriptTokens:caps,checkpointProofs:snapshots.map(snapshot=>checkpointTurnProof(snapshot.provenance!)),summaryTurnCount:(minRecent:number)=>historicalSummaryTurnCount(snapshots.map(snapshot=>snapshot.unit.messages),minRecent),throughSeq:raw.throughSeq,userTurnId:user.turnId!,userRevision:user.revision!,userText:canonicalUserText(raw.entries.find(entry=>entry.id===user.entryId)!),mutationRevision:revision,assertCurrent:(()=>{const epoch=mutationEpoch;return ()=>{assertOpen();if(mutationEpoch!==epoch)contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");for(const check of attachmentChecks)check()}})()};
     }finally{leased=null}
    });
   }
@@ -238,10 +241,16 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
    if(closed)return;
    await options.store.withReadLease(actor.sessionId,async()=>{
     if(closed)return;
-    await invalidate();closed=true;runs.clear();adjustments.clear();releaseObserver();releaseAttachmentObserver?.();
+    await invalidate();closed=true;runs.clear();adjustments.clear();releaseObserver?.();releaseAttachmentObserver?.();
    });
   }
  };
+}
+
+/** Compare immutable event identities, rather than boot-local adapter publications. */
+export function checkpointTurnProof(sources: readonly { entryDigest?: string }[]): string {
+ if(sources.some(source=>!source.entryDigest))contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+ return createHash("sha256").update(canonicalJson(sources.map(source=>source.entryDigest))).digest("hex");
 }
 
 /**
@@ -266,7 +275,7 @@ function canonicalUserText(entry:TranscriptEntry):string {
  const payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
  if(!payload||typeof payload.text!=="string")contextFail("MEMORY_CONTEXT_TRANSCRIPT_FORMAT_UNSUPPORTED");return payload.text;
 }
-function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader):CanonicalTranscript {
+function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false):CanonicalTranscript {
  let sequence=0;
  const persistedTools=new Set<object>();
  for(const entry of snapshot.entries){
@@ -290,7 +299,7 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
     if(index===latestUser||!(error instanceof Error)||!["MEMORY_ATTACHMENT_DENIED","MEMORY_CONTEXT_CANCELLED"].includes(error.message))throw error;
    }
    if(projection){attachmentChecks?.add(projection.assertCurrent);return projection.message}
-   if(index===latestUser)contextFail("MEMORY_ATTACHMENT_DENIED");
+   if(index===latestUser&&!checkpointCapture)contextFail("MEMORY_ATTACHMENT_DENIED");
    return {role:"user",text:payload.text+"\n[MEMORY_ATTACHMENT_HISTORY_UNAVAILABLE: historical attachment content is unavailable and has not been read.]"};
   }
   // A tool message is either a persisted result or materialize's unknown/not-executed placeholder for its own assistant's call.

@@ -25,6 +25,7 @@
 - 涉及落盘路径时：`pnpm run check:storage-boundary`
 
 ## 施工文件
+- P1-3B [闲置会话整理](../../../docs/superpowers/plans/p1-3b-idle-compaction.md) · [施工进度](../../../docs/superpowers/plans/p1-3b-idle-compaction-progress.md)
 
 - 分层设计：`docs/design/main-process-layering.md`
 - 施工计划与进度：`docs/superpowers/plans/main-process-layering.md` 及同名 `-progress.md`

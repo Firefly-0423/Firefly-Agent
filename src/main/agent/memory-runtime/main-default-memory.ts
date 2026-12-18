@@ -47,6 +47,9 @@ import type { TranscriptEntry } from "../../conversation/transcript/conversation
 import { createMainMemoryRuntime, type MainMemoryRun } from "./main-memory-runtime";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import { createDefaultRunCapture } from "./default-run-capture";
+import { createDesktopConversationCompaction } from "./desktop-conversation-compaction";
+import type { RunLifecycleHooks } from "../loop/lifecycle-hooks";
+import type { ConversationCompactionAction, ConversationCompactionResult } from "../../../shared/conversation-compaction";
 import { createTemporaryRunCapture } from "./temporary-run-capture";
 import { createExtractionModel, type ExtractionModel } from "../../memory/core/extraction-model-call";
 import {createNaturalExtractionRunner} from "../../memory/policy/natural-extraction-runner";
@@ -109,6 +112,8 @@ export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getCha
   timeZone?: string;
   /** Pure status projection for the host UI. It cannot confer run/read authority. */
   onHistoryCoverage?(sessionId: string, coverage: DefaultMemoryHistoryCoverage): void;
+  lifecycleHooks?: RunLifecycleHooks;
+  onCheckpointChanged?(sessionId: string): void;
 }
 /** Future trusted channel/task adapters must reuse these resources, never open another Worker. */
 export interface DefaultMemorySharedResources {
@@ -246,7 +251,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if (admission) authority.releaseRun(admission.grant);
     admission?.controller.abort(Error("MEMORY_RUN_REVOKED"));
   }
-  const releaseDeleted = options.targets.onSessionDeleted(id => { deletedSessions.add(id); revokeAdmission(id); attachments.revokeSession(id); forgetAttachmentProofs(id); sessionModes.remove(id); temporaryRecords.delete(id); });
+  const releaseDeleted = options.targets.onSessionDeleted(id => { compaction.forget(id); deletedSessions.add(id); revokeAdmission(id); attachments.revokeSession(id); forgetAttachmentProofs(id); sessionModes.remove(id); temporaryRecords.delete(id); });
   function bind(event: Event, id: string) {
     if (closing || !owned(id)) return fail();
     const grant = authority.bind(event, id); source.attachSession(grant, id); return grant;
@@ -402,6 +407,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 // Runs that never succeed leave their entry behind; keep only the newest few.
                 while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
               } } : {}),
+              ...(run.identity.entry === "desktop" ? { checkpointProjection: (proofs: readonly string[], eligible: number) =>
+                compaction.projection(id, run.identity.modelProfileId, proofs, eligible) } : {}),
               summary: { protectedRecentTurns: modelBudget.minRecentCompleteTurns, policy, fuse: state.compaction.fuse, hooks: runOptions.lifecycleHooks, ...(project ? { project } : {}) },
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
@@ -1052,7 +1059,38 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       }); } finally { settingsSource.release(grant); }
     },
   });
+  const compaction = createDesktopConversationCompaction({
+    store: options.store, runReader: options.runReader, clock, lifetime: ownerLifetime.signal,
+    settings: options.settings, getSession: options.getSession,
+    lifecycleHooks: options.lifecycleHooks, onChanged: options.onCheckpointChanged,
+    isRunning: id => pendingUserWrites.has(id) || admissions.has(id) || records.get(id)?.active === true,
+    modelFor: id => {
+      const session = options.getSession(id);
+      return models.bind(selectedProfile(id), undefined, undefined,
+        { mode: session?.mode, targetCompactWindowTokens: session?.targetCompactWindowTokens });
+    },
+    async open(id) {
+      const core = await resources(false), state = recordOwned(core, id);
+      return { actorAuthority: core.actorAuthority, registry: core.registry, transport: core.backend.transport,
+        actorToken: state.actor, eventEpochs: state.eventEpochs };
+    },
+  });
+  const pendingUserWrites = new Map<string, number>();
+  function compactionPage(event: Event, id: string) {
+    if (closing || !owned(id) || isTemporary(id)) return fail();
+    const grant = authority.bind(event, id);
+    return () => authority.require(grant, id).signal;
+  }
   const owner = {
+    async checkIdleConversation(event: Event, id: string): Promise<void> {
+      try { await compaction.checkIdle(id, compactionPage(event, id)); }
+      catch { /* Optional idle work never prevents navigation or reveals provider errors. */ }
+    },
+    async compactConversation(event: Event, id: string, action?: ConversationCompactionAction): Promise<ConversationCompactionResult> {
+      try { return await compaction.respond(id, action, compactionPage(event, id)); }
+      catch { return { ok: false, error: "当前会话不可整理" }; }
+    },
+    cancelInactiveCompaction() { compaction.cancelAll(); },
     /** Explicit startup entry for the isolated host without opening any chat or running the live model. */
     async recoverBatchSimulation() {
       if ((options.batchSimulationModel||options.batchPreviewUseModel) && !closing) await runBatchSimulation(await resources(false));
@@ -1114,7 +1152,9 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     /** Revalidate saved profile revisions synchronously after a real settings change.
      * require() revokes only drifted grants; unchanged/unrelated profiles stay live. */
     refreshModels(): void {
-      if (!liveRunAuthority || closing) return;
+      if (closing) return;
+      compaction.cancelAll();
+      if (!liveRunAuthority) return;
       for (const grant of grantsByContext.values()) {
         try { liveRunAuthority.require(grant); }
         catch { /* The genuine run authority aborts invalid grants before throwing. */ }
@@ -1123,6 +1163,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     getHistoryCoverage(id: string): DefaultMemoryHistoryCoverage { return coverage.get(id) ?? Object.freeze({ status: "not-checked", selected: 0, covered: 0, diagnostics: Object.freeze([]) }); },
     authorizeRun(event: Event, id: string) {
       const page = bind(event, id);
+      compaction.cancel(id);
       let admission = admissions.get(id);
       if (admission?.signal.aborted) { revokeAdmission(id); admission = undefined; }
       if (!admission) {
@@ -1163,6 +1204,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
     },
     appendUser<T>(event: Event, id: string, message: ChatMessage, commit: () => T): Promise<T> {
+      // Prove the sender before cancelling. Input takes precedence before any queued work.
+      try { authority.bind(event, id); } catch (error) { return Promise.reject(error); }
+      compaction.cancel(id);
+      pendingUserWrites.set(id, (pendingUserWrites.get(id) ?? 0) + 1);
       return serialized(async () => {
         const grant = bind(event, id);
         if (isTemporary(id)) {
@@ -1199,6 +1244,9 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         });
         if (result !== false) await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });
         return result;
+      }).finally(() => {
+        const remaining = (pendingUserWrites.get(id) ?? 1) - 1;
+        if (remaining) pendingUserWrites.set(id, remaining); else pendingUserWrites.delete(id);
       });
     },
     mutate<T>(event: Event, id: string, changedUsers: string[], commit: () => T): Promise<T> {
@@ -1206,6 +1254,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         if (!owned(id) && !knownSessions.has(id)) return fail();
         const active = options.targets.getActive(); if (!active) return fail();
         const grant = bind(event, active.sessionId);
+        compaction.cancel(id);
         if (isTemporary(id)) {
           // Nothing of a temporary conversation is in the source ledger, so there is nothing to retire there.
           if (changedUsers.length) revokeAdmission(id);
@@ -1264,7 +1313,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();
@@ -1274,7 +1323,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       if (closePromise) return closePromise;
       // Publish before aborting: a synchronous abort listener may reenter close().
       closePromise = Promise.resolve().then(async () => {
-        await Promise.allSettled([mutations, ...opening, ...naturalTasks, ...(naturalRecovery?[naturalRecovery]:[])]);
+        await Promise.allSettled([mutations, compaction.drain(), ...opening, ...naturalTasks, ...(naturalRecovery?[naturalRecovery]:[])]);
         const core = await boot?.catch(() => undefined);
         if (!core) { await attachments.close(); await settingsSource.close(); await channelSource.close(); await taskSource.close(); models.close(); return; }
         const failures: unknown[] = [];

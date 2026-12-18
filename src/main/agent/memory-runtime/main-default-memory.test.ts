@@ -36,7 +36,7 @@ const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
@@ -74,7 +74,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { nativ
     }
     sentSignals.push(request.signal); sent.push(await request.clone().text()); return respond(request); });
   const historyCommands: any[] = [];
-  const makeMemory = () => createMainDefaultMemory({ getChatWindow: () => ({ webContents: sender, isDestroyed: () => false }) as any,
+  const makeMemory = () => createMainDefaultMemory({ lifecycleHooks: options.lifecycleHooks, getChatWindow: () => ({ webContents: sender, isDestroyed: () => false }) as any,
     getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), lookupSessionTitles: ids => new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand: async (command: unknown) => f.repo.recallCommand(command), historyCommand: async (command: unknown) => { historyCommands.push(command); return f.repo.historyCommand(command); } },
@@ -2299,4 +2299,160 @@ it("stops after three completed low-benefit summaries on the actual Main owner, 
     expect(event.beforeTokens-event.afterTokens).toBeLessThan(event.beforeTokens*0.05);
   }
   expect((await f.store.read(id)).entries.slice(0,old.entries.length)).toEqual(old.entries);
+});
+
+describe("desktop idle checkpoints", () => {
+  const id = "session-a";
+  const reply = (text: string) => Response.json({ choices: [{ message: { content: text }, finish_reason: "stop" }] });
+  type Fix = Awaited<ReturnType<typeof fixture>>;
+  const read = (f: Fix) => f.memory.compactConversation(f.event, id, { type: "read" });
+  async function longHistory(f: Fix, marker: string) {
+    for (let i = 0; i < 15; i++) await f.user(id, marker + " " + "progress ".repeat(6000), marker + i);
+  }
+  async function setup(mode: "chat" | "work" | "code" = "chat", single = false) {
+    const hooks = { preCompact: vi.fn(), postCompact: vi.fn() };
+    const f = await fixture(mode, { lifecycleHooks: hooks });
+    const primary = f.settings.modelProfiles![0];
+    primary.contextWindowTokens = f.settings.contextWindowTokens = 1_000_000;
+    primary.summarizerProfileId = "mini";
+    f.settings.modelProfiles!.push({ ...primary, id: "mini", model: "mini", baseUrl: "https://summary.invalid/v1", contextWindowTokens: 128_000 });
+    if (single) await f.user(id, "LEGACY_LONG " + "progress ".repeat(90_000), "legacy-large");
+    else await longHistory(f, "EARLY_TEXT");
+    for (let i = 0; i < 5; i++) await f.user(id, "RECENT_" + i, "recent-" + i);
+    f.sessions.get(id).updatedAt = Date.now() - 3_600_000;
+    f.respond(async () => reply("saved <checkpoint>"));
+    return { f, hooks, primary };
+  }
+  async function next(f: Fix, primary: NonNullable<Fix["settings"]["modelProfiles"]>[number]) {
+    const grant = f.memory.authorizeRun(f.event, id);
+    const run = await f.memory.openRun(f.input());
+    try {
+      const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+      const config = vendorConfigFromSettings(primary);
+      return await run.call({ ...f.call(), adapter: getAdapterForConfig(config), config });
+    } finally { await run.close(); grant.release(); }
+  }
+
+  it.each(["chat","work","code"] as const)("reopens %s once and reauthorizes the edited checkpoint on the genuine next memoryRun", async mode => {
+    const { f, hooks, primary } = await setup(mode);
+    const raw = await f.store.read(id);
+    await Promise.all([f.memory.checkIdleConversation(f.event,id),f.memory.checkIdleConversation(f.event,id)]);
+    const first = await read(f);
+    if (!first.ok || !first.checkpoint) throw Error("missing checkpoint");
+    expect(first.checkpoint).toMatchObject({ version: 1, reason: "idle", text: "saved <checkpoint>" });
+    expect(first.checkpoint.beforeTokens).toBeGreaterThan(200_000);
+    expect(first.checkpoint.afterTokens).toBeLessThan(200_000);
+    const n = f.sent.length;
+    expect(n).toBeGreaterThan(0);
+    expect(f.sent.every(body=>JSON.parse(body).model==="mini")).toBe(true);
+    expect(f.sent.join("")).toContain("EARLY_TEXT");
+    expect(f.sent.join("")).not.toContain("RECENT_4");
+    if (mode!=="chat") expect(f.sent.join("")).not.toContain("RECENT_1");
+    expect(hooks.preCompact).toHaveBeenCalledExactlyOnceWith({runId:expect.any(String),reason:"idle",beforeTokens:first.checkpoint.beforeTokens,softCompactTriggerTokens:367_000,hardUsableInputTokens:expect.any(Number)});
+    expect(hooks.postCompact).toHaveBeenCalledExactlyOnceWith({...hooks.preCompact.mock.calls[0][0],afterTokens:first.checkpoint.afterTokens,outcome:"success",misses:0,tripped:false});
+    await f.memory.checkIdleConversation(f.event,id);
+    expect(f.sent).toHaveLength(n);
+    const edited=await f.memory.compactConversation(f.event,id,{type:"edit",checkpointId:first.checkpoint.id,text:"edited <checkpoint>"});
+    expect(edited).toMatchObject({ok:true,checkpoint:{version:2,reason:"edit",text:"edited <checkpoint>"}});
+    expect(await f.memory.compactConversation(f.event,id,{type:"edit",checkpointId:first.checkpoint.id,text:"stale"})).toMatchObject({ok:false});
+    expect(await read(f)).toEqual(edited);
+    expect(await f.store.read(id)).toEqual(raw);
+    await f.user(id,"FRESH QUESTION","fresh");
+    await next(f,primary);
+    expect(f.sent).toHaveLength(n+1);
+    expect(f.sent.at(-1)).toContain("edited &lt;checkpoint&gt;");
+    expect(f.sent.at(-1)).toContain("RECENT_4");
+    expect(f.sent.at(-1)).toContain("FRESH QUESTION");
+    expect(f.sent.at(-1)).not.toContain("EARLY_TEXT");
+    expect(JSON.stringify(f.commands)).not.toMatch(/edited (?:&lt;|<)checkpoint|saved <checkpoint/);
+  });
+
+  it("does not start an idle summary when sending directly from the same inactive page",async()=>{
+    const {f,hooks,primary}=await setup();
+    await f.user(id,"send without navigating","same-page");
+    expect((await next(f,primary)).text).toBe("saved <checkpoint>");
+    expect(f.sent.map(body=>JSON.parse(body).model)).toEqual([primary.model]);
+    expect(f.sent[0]).toContain("send without navigating");
+    expect(hooks.preCompact).not.toHaveBeenCalled();
+    expect(await read(f)).toEqual({ok:true,checkpoint:null});
+  });
+
+  it("skips busy, recent, temporary, forged and absent or dangling explicit bindings", async()=>{
+    const { f, hooks, primary }=await setup();
+    const raw=await f.store.read(id);
+    const grant=f.memory.authorizeRun(f.event,id);
+    await f.memory.checkIdleConversation(f.event,id);
+    grant.release();
+    await f.memory.checkIdleConversation({...f.event,senderFrame:{}},id);
+    f.sessions.get(id).updatedAt=Date.now();
+    await f.memory.checkIdleConversation(f.event,id);
+    f.sessions.get(id).updatedAt-=3_600_000;
+    for (const bound of [undefined,"missing"]) {
+      primary.summarizerProfileId=bound;
+      await f.memory.checkIdleConversation(f.event,id);
+    }
+    expect(await read(f)).toEqual({ok:true,checkpoint:null});
+    const temporary="temp-only";
+    f.sessions.set(temporary,{id:temporary,mode:"chat",temporary:true,modelProfileId:"luna",updatedAt:Date.now()-3_600_000,messages:[]});
+    f.select(temporary);
+    await f.memory.checkIdleConversation(f.event,temporary);
+    expect(f.sent).toEqual([]);
+    expect(hooks.preCompact).not.toHaveBeenCalled();
+    expect(await f.store.read(id)).toEqual(raw);
+  });
+
+  it("fails closed without provider access when one event exceeds the existing parsing limit", async()=>{
+    const {f,hooks}=await setup("chat",true);
+    const raw=await f.store.read(id);
+    await f.memory.checkIdleConversation(f.event,id);
+    expect(f.sent).toEqual([]);
+    expect(hooks.preCompact).not.toHaveBeenCalled();
+    expect(await read(f)).toEqual({ok:true,checkpoint:null});
+    expect(await f.store.read(id)).toEqual(raw);
+  });
+
+  it.each(["input", "cancel", "append", "edit", "binding", "failure"] as const)("does not publish a late checkpoint after %s",async cause=>{
+    const {f,primary,hooks}=await setup();
+    const first=await f.memory.compactConversation(f.event,id);
+    if(!first.ok||!first.checkpoint) throw Error("missing manual checkpoint");
+    await longHistory(f,"NEW_TURNS");
+    await f.user(id,"keep","tail");
+    f.sessions.get(id).updatedAt=Date.now()-3_600_000;
+    const raw=await f.store.read(id);
+    if(cause==="failure"){
+      f.respond(async()=>{throw Error("PRIVATE_PROVIDER_FAILURE")});
+      await f.memory.checkIdleConversation(f.event,id);
+      expect(hooks.postCompact.mock.calls.at(-1)?.[0].outcome).toBe("failed");
+      expect(JSON.stringify(hooks.postCompact.mock.calls)).not.toContain("PRIVATE_PROVIDER_FAILURE");
+      expect(await read(f)).toEqual(first);
+      expect(await f.store.read(id)).toEqual(raw);
+      return;
+    }
+    let unblock!:()=>void, dispatched!:()=>void;
+    const deferred=new Promise<void>(resolve=>unblock=resolve), started=new Promise<void>(resolve=>dispatched=resolve);
+    f.respond(async()=>{dispatched();await deferred;return reply("LATE CHECKPOINT")});
+    const pending=f.memory.checkIdleConversation(f.event,id);
+    let expected=first as Awaited<ReturnType<typeof read>>;
+    try{
+      expect(await Promise.race([started.then(()=>true),pending.then(()=>false)])).toBe(true);
+      if(cause==="input"){
+        const message={id:"u-new",role:"user" as const,content:"continue"};
+        await f.memory.appendUser(f.event,id,message,()=>{f.sessions.get(id).messages.push(message)});
+      }else if(cause==="cancel"){
+        await f.memory.compactConversation(f.event,id,{type:"cancel"});
+      }else if(cause==="append"){
+        await f.store.append(id,{id:"direct",kind:"user",turnId:"direct",revision:1,at:Date.now(),payload:{text:"canonical mutation outside IPC"}});
+      }else if(cause==="edit"){
+        expected=await f.memory.compactConversation(f.event,id,{type:"edit",checkpointId:first.checkpoint.id,text:"chosen revision"});
+        expect(expected).toMatchObject({ok:true,checkpoint:{version:2,text:"chosen revision"}});
+      }else{
+        delete primary.summarizerProfileId;
+        f.memory.refreshModels();
+        expected={ok:true,checkpoint:null};
+      }
+      if(cause!=="append")expect(f.sentSignals.at(-1)?.aborted).toBe(true);
+    }finally{unblock();await pending;}
+    expect(await read(f)).toEqual(expected);
+    if(cause!=="append")expect(await f.store.read(id)).toEqual(raw);
+  });
 });

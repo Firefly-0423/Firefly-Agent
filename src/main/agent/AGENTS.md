@@ -39,6 +39,7 @@
 - 涉及落盘路径时：`pnpm run check:storage-boundary`
 
 ## 施工文件
+- P1-3B [闲置会话整理](../../../docs/superpowers/plans/p1-3b-idle-compaction.md) · [施工进度](../../../docs/superpowers/plans/p1-3b-idle-compaction-progress.md)
 
 - P0-4A 保护目标与 Hooks：[规格](../../../docs/superpowers/specs/p0-4a-file-denials-and-hooks.md)、[施工计划](../../../docs/superpowers/plans/p0-4a-file-denials-and-hooks.md)、[进度](../../../docs/superpowers/plans/p0-4a-file-denials-and-hooks-progress.md)。
 
