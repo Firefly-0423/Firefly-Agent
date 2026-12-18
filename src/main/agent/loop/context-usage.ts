@@ -3,6 +3,23 @@ import { estimateTokens, estimateMessageContentTokens } from "./context-manager"
 import { isCompactionCheckpointMessage } from "./compaction";
 import type { ContextUsageCategory, ContextUsageCategoryKey, ContextUsagePhase, ContextUsageSnapshot } from "../../../shared/context-usage";
 
+export function contextUsageSignals(run?: Pick<import("./run-ports").MainMemoryRun,"getTurnMeter"> & {
+  getContextPolicy?(): import("../../../shared/context-usage").ContextPolicyUsage | undefined;
+  getCompactionDiagnostics?(): import("../../../shared/context-usage").ContextCompactionDiagnostics | undefined;
+}): Pick<ContextUsageSnapshot,"meter" | "policy" | "diagnostics"> {
+  const policy = run?.getContextPolicy?.(), meter = run?.getTurnMeter?.(), diagnostics = run?.getCompactionDiagnostics?.();
+  return {
+    ...(meter ? {meter} : {}),
+    ...(policy ? {policy:{
+      hardWindowTokens:policy.hardWindowTokens, hardUsableInputTokens:policy.hardUsableInputTokens,
+      effectiveSoftWindow:policy.effectiveSoftWindow, softCompactTriggerTokens:policy.softCompactTriggerTokens,
+    }} : {}),
+    ...(diagnostics ? {diagnostics:{tripped:diagnostics.tripped,misses:diagnostics.misses,
+      attempts:diagnostics.attempts.slice(-3).map(({beforeTokens,afterTokens,reason}) => ({beforeTokens,afterTokens,reason})),
+    }} : {}),
+  };
+}
+
 export interface ContextUsageSnapshotInput {
   messages: ChatMessage[];
   runtimeContext?: string;

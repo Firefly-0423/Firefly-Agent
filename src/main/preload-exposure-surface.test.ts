@@ -92,6 +92,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "rename",
     "replaceTail",
     "setActiveSession",
+    "setHarnessTier",
     "setModelProfile",
     "setPinned",
     "setWorkspace",

@@ -113,3 +113,19 @@ it("allows only terminal, count-only memory receipts", () => {
   expect(isContextUsageSnapshot({ ...snapshot({ phase: "terminal" }), memoryUse: { ...memoryUse, factText: "private" } })).toBe(false);
   expect(isContextUsageSnapshot({ ...snapshot({ phase: "terminal" }), memoryUse: { ...memoryUse, facts: -1 } })).toBe(false);
 });
+
+it("accepts only bounded numeric budget, meter and true-failure diagnostics", () => {
+  const attempt = {beforeTokens:410000,afterTokens:400000,reason:"no-benefit"};
+  const valid = {...snapshot({contextWindowTokens:1000000}),
+    policy:{hardWindowTokens:1000000,hardUsableInputTokens:990000,effectiveSoftWindow:400000,softCompactTriggerTokens:367000},
+    meter:{tier:"frontier",round:1,cacheHitRate:0.25,elapsedMs:20,sessionTokens:400000},
+    diagnostics:{tripped:true,misses:3,attempts:[attempt,attempt,attempt]}};
+  expect(isContextUsageSnapshot(valid)).toBe(true);
+  for (const patch of [
+    {policy:{...valid.policy,softCompactTriggerTokens:400001}},
+    {meter:{...valid.meter,cacheHitRate:1.01}},
+    {meter:{...valid.meter,tier:"forged"}},
+    {diagnostics:{...valid.diagnostics,attempts:[attempt,attempt]}},
+    {diagnostics:{...valid.diagnostics,attempts:[attempt,attempt,{...attempt,raw:"hidden"}]}},
+  ]) expect(isContextUsageSnapshot({...valid,...patch})).toBe(false);
+});

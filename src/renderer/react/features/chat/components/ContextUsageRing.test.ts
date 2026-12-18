@@ -132,3 +132,48 @@ test("keeps the compression label horizontal with its hint on the next grid row"
   expect(getComputedStyle(button.parentElement!).display).toBe("grid");
   expect(getComputedStyle(button.parentElement!).display).not.toBe("flex");
 });
+
+test("420k remains 42% of 1M while real soft and hard limits and fuse are distinct", () => {
+  const attempt = {beforeTokens:420000,afterTokens:419000,reason:"no-benefit" as const};
+  document.body.innerHTML = show({...usage({conversation:420000},1000000),
+    policy:{hardWindowTokens:1000000,hardUsableInputTokens:990000,effectiveSoftWindow:400000,softCompactTriggerTokens:367000},
+    meter:{tier:"frontier",round:3,cacheHitRate:0.875,elapsedMs:4000,sessionTokens:987000},
+    diagnostics:{tripped:true,misses:3,attempts:[attempt,attempt,attempt]},
+  },{sessionId:"session"});
+  for (const text of ["42%","367k","400k","990k","Frontier","87.5%","自动整理已暂停"]) expect(document.body.textContent).toContain(text);
+  expect(document.querySelectorAll(".ff-context-usage-menu__limit")).toHaveLength(2);
+  expect(document.querySelectorAll('[role="alert"] li')).toHaveLength(3);
+  expect(document.querySelector(".ff-context-usage-menu__mood-figure")?.hasAttribute("disabled")).toBe(false);
+});
+
+test("edits use the displayed checkpoint ID, preserve a rejected draft and do not replace messages",async () => {
+  const {createRoot} = await import("react-dom/client");
+  vi.stubGlobal("React",React); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const checkpoint = {id:"v1",version:1,text:"Original",createdAt:1,reason:"manual",beforeTokens:50000,afterTokens:2000};
+  const replaceMessages = vi.fn();
+  const compactConversation = vi.fn().mockResolvedValueOnce({ok:true,checkpoint})
+    .mockResolvedValueOnce({ok:false,error:"stale"})
+    .mockResolvedValueOnce({ok:true,checkpoint:{...checkpoint,id:"v2",version:2,text:"Edited",reason:"edit"}});
+  vi.stubGlobal("chatStore",{compactConversation,replaceMessages});
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const click = async (selector:string) => React.act(async () => document.querySelector<HTMLElement>(selector)!.click());
+  try {
+    await React.act(async () => root.render(React.createElement(ContextUsageRing,{usage:usage({conversation:2000}),sessionId:"s"})));
+    await click(".ff-context-usage-ring");
+    expect(document.querySelector("details summary")?.textContent).toContain("v1");
+    await click("details summary"); await click("details button");
+    const input = document.querySelector("details textarea")!;
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(input,"Edited");
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    await click('details button[type="submit"]');
+    expect(document.querySelector("details textarea")).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("Edited");
+    await click('details button[type="submit"]');
+    expect(document.querySelector("details summary")?.textContent).toContain("v2");
+    expect(document.querySelector("details pre")?.textContent).toBe("Edited");
+    expect(compactConversation.mock.calls).toEqual([["s",{type:"read"}],...Array(2).fill(["s",{type:"edit",checkpointId:"v1",text:"Edited"}])]);
+    expect(replaceMessages).not.toHaveBeenCalled();
+  } finally { await React.act(async () => root.unmount()); }
+});

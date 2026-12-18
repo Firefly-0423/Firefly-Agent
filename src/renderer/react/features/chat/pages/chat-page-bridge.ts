@@ -25,6 +25,7 @@ export type ChatStoreApi = {
   openWorkspace: (workspaceRoot: string) => Promise<{ ok: boolean; error?: string }>;
   setWorkspace: (sessionId: string, workspaceRoot: string) => Promise<{ ok: boolean; error?: string }>;
   pickWorkspaceFolder: () => Promise<{ ok: boolean; path?: string; displayName?: string; error?: string }>;
+  setHarnessTier?: (id:string,tier:import("../../../../../shared/harness-tier").HarnessTier | "auto") => Promise<boolean>;
   setModelProfile: (id: string, modelProfileId?: string) => Promise<ChatSession | null>;
   setPinned: (id: string, pinned: boolean) => Promise<ChatSession | null>;
   pendingUnmark: (id: string, messageId: string) => Promise<PendingMutationResult>;

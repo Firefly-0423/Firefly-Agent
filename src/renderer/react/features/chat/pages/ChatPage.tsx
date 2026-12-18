@@ -1760,6 +1760,12 @@ export function ChatPage() {
             }}
             activeModelProfileId={selectedModelProfileId}
             contextUsage={latestContextUsage}
+            harnessTier={activeSession?.id === activeSessionId ? activeSession?.harnessTier : undefined}
+            onTierChange={activeSessionId ? async tier => {
+              if (!await chatStore()?.setHarnessTier?.(activeSessionId,tier ?? "auto")) return false;
+              setActiveSession(current => current?.id === activeSessionId ? {...current,harnessTier:tier ?? undefined} : current);
+              return true;
+            } : undefined}
             stepProgress={stepProgress}
             onSelectModelProfile={(modelProfileId) => {
               // 欢迎页（无会话）：暂存选择，ensureSession 建会话后落地；不再静默丢弃。

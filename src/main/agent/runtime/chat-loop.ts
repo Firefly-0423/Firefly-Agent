@@ -13,7 +13,7 @@ import { streamChatWithSdk } from "../../model/providers/sdk-stream/runtime";
 import type { UnifiedStreamDelta } from "../../model/providers/sdk-stream/types";
 import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
 import { compressConversation } from "../loop/context-manager";
-import { buildContextUsageSnapshot, promptTokensOf } from "../loop/context-usage";
+import { buildContextUsageSnapshot, contextUsageSignals, promptTokensOf } from "../loop/context-usage";
 import { isExplicitStreamUnsupported } from "../../model/providers/stream-support";
 import { composePromptLayers } from "../../model/prompt/prompt-layers";
 import type { TranscriptSink } from "../loop/transcript-sink";
@@ -93,14 +93,15 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   });
   const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number }): void => {
     const memoryUse = phase === "terminal" ? options.memoryRun?.getMemoryUse?.() : undefined;
+    const signals = contextUsageSignals(options.memoryRun);
     const snapshot = buildContextUsageSnapshot({
-      phase, contextWindowTokens: options.settings.contextWindowTokens, personaContent: options.soulSystemBaseContent,
+      phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: options.soulSystemBaseContent,
       // The request also carried what the memory run added (facts, retrieved history): only the provider's count sees it.
       ...(usage ? { measured: { inputTokens: promptTokensOf(usage), outputTokens: usage.output, messageCount: measuredMessages.length } } : {}),
       ...(options.runtimeContext ? { runtimeContext: options.runtimeContext } : {}),
       ...(reply !== undefined ? { messages: [...measuredMessages, { role: "assistant" as const, content: reply }] } : { messages: measuredMessages }),
     });
-    options.onEvent?.({ type: "context_usage", contextUsage: { ...snapshot, ...(memoryUse ? { memoryUse } : {}) } });
+    options.onEvent?.({ type: "context_usage", contextUsage: { ...snapshot, ...signals, ...(memoryUse ? { memoryUse } : {}) } });
   };
   publishUsage("preRequest");
   const remainingBudget = (): number => {

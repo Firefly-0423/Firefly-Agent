@@ -94,6 +94,7 @@ export const IPC = {
   COMPUTER_USE_BANNER_STOP: "computer-use-banner:stop",
   CHATS_REPLACE_TAIL: "chats:replace-tail",
   CHATS_SET_ACTIVE_SESSION: "chats:set-active-session",
+  CHATS_SET_HARNESS_TIER: "chats:set-harness-tier",
   CHATS_SET_MODEL_PROFILE: "chats:set-model-profile",
   CHATS_SET_PINNED: "chats:set-pinned",
   CHATS_SET_WORKSPACE: "chats:set-workspace",

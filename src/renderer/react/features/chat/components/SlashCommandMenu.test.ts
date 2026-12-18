@@ -68,7 +68,7 @@ describe("slash menu", () => {
     expect(key("Enter")).toBe(true);
     expect(onChange).toHaveBeenCalledWith("");
     await act(async () => { await Promise.resolve(); });
-    expect(compactConversation).toHaveBeenCalledWith("s1");
+    expect(compactConversation).toHaveBeenCalledWith("s1",{type:"compact"});
     expect(onNotice).toHaveBeenCalledWith("slash.compactDone", "success");
   });
 

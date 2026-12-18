@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../../model/providers/types";
 import { createHash } from "node:crypto";
-import { buildContextUsageSnapshot } from "./context-usage";
+import { buildContextUsageSnapshot, contextUsageSignals } from "./context-usage";
 import { buildStableSystemPrefix, projectCacheRelevantRequest, type PromptLayers } from "../../model/prompt/prompt-layers";
 import type { AgentLoopRun } from "./agent-loop";
 
@@ -8,12 +8,13 @@ export function emitContextUsage(run: AgentLoopRun, phase: "preRequest" | "termi
   const request = run.input;
   const persona = request.promptLayers?.stablePrefix ?? request.systemPrompt;
   const layers = request.usageParts ?? { personaContent: persona, toolLayerContent: "" };
-  request.onEvent?.({ type: "context_usage", snapshot: buildContextUsageSnapshot({
+  const signals = contextUsageSignals(request.memoryRun);
+  request.onEvent?.({ type: "context_usage", snapshot: { ...buildContextUsageSnapshot({
     phase, ...(request.runId ? { runId: request.runId } : {}), round: run.rounds,
-    contextWindowTokens: run.config.contextWindowTokens, personaContent: layers.personaContent,
+    contextWindowTokens: signals.policy?.hardWindowTokens ?? run.config.contextWindowTokens, personaContent: layers.personaContent,
     toolLayerContent: layers.toolLayerContent, ...(layers.skillLayerContent ? { skillLayerContent: layers.skillLayerContent } : {}),
     toolSpecs: run.allToolSpecs, messages: view, runtimeContext, ...(run.measuredUsage ? { measured: run.measuredUsage } : {}),
-  }) });
+  }), ...signals } });
 }
 function fingerprintCacheDiagnostic(value: unknown): string {
   const digest = createHash("sha256");

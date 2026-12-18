@@ -207,3 +207,20 @@ test.each(["work", "code", "chat"] as const)("shows document requirement in %s m
     expect(change).toHaveBeenCalledWith(true);
   }
 });
+
+test("shows the measured capacity in the real Sender suffix", async () => {
+  await update({conversationId:"s",contextUsage:{totalTokens:1000,contextWindowTokens:10000,phase:"terminal",categories:[],messageCount:1,updatedAt:1}});
+  expect(host.querySelector(".ff-composer__suffix .ff-context-usage-ring")?.getAttribute("aria-label")).toContain("10%");
+});
+
+test("the first input cancels pending compaction once without sending the draft",async () => {
+  const compactConversation = vi.fn(async () => ({ok:true,checkpoint:null}));
+  vi.stubGlobal("chatStore",{compactConversation});
+  await update({conversationId:"a"});
+  await type(editor(),"private first draft");
+  await type(editor(),"private changed draft");
+  expect(compactConversation.mock.calls).toEqual([["a",{type:"cancel"}]]);
+  await update({conversationId:"b"});
+  await type(editor(),"other private draft");
+  expect(compactConversation.mock.calls).toEqual([["a",{type:"cancel"}],["b",{type:"cancel"}]]);
+});
