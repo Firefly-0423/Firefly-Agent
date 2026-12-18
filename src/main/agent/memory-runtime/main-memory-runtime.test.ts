@@ -48,7 +48,7 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { await Promise.all(diagnosticIO.pending.splice(0)); for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setVendorRuntimeSettingsGetter(() => ({})); });
 const deferred = <T = void>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 
-async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { defaultCapture?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
+async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-runtime-"));
   const f = createSmhFixture(root); cleanup.push(() => { f.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const store = new ConversationTranscriptStore(path.join(root, "conversation"));
@@ -81,6 +81,7 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
     return Response.json({ choices: [{ message: { role: "assistant", content: "synthetic reply" }, finish_reason: "stop" }], usage: { prompt_tokens: 9, completion_tokens: 2 } }); });
   const runtime = createMainMemoryRuntime({ actorAuthority: f.actorAuthority, registry: f.registry, transport: f.transport, runAuthority,
     clock: () => 1700000000000, resolveModel: () => binding,
+    ...(options.meter ? { desktopMeterOptions: () => ({}) } : {}),
     ...(temporaryCaptureSupported ? { createTemporaryCapture: () => ({ captureTemporary: async () => {
       const revision = temporaryRevision; return { units: [{ id: "ephemeral-turn", kind: "recent" as const, messages: [{ role: "user" as const, text: temporaryText }] }],
         assertCurrent: () => { if (revision !== temporaryRevision) throw Error("MEMORY_CONTEXT_TRANSCRIPT_STALE"); } };
@@ -104,6 +105,49 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
     onCount: (hook?: typeof countHook) => { countHook = hook; }, onCapture: (hook?: typeof captureHook) => { captureHook = hook; },
     overrideCapture: (hook: NonNullable<typeof captureOverride>) => { captureOverride = hook; }, onFetch: (hook: NonNullable<typeof fetchHook>) => { fetchHook = hook; } };
 }
+
+it("counts a trusted meter at the wire tail and keeps both raw debug dumps absent even when enabled", async () => {
+  const root = path.join(diagnosticIO.home, ".firefly", "prompt-dumps");
+  const list = () => fs.existsSync(root) ? fs.readdirSync(root, {recursive:true}).map(String).filter(file => file.endsWith(".json")) : [];
+  async function runFixture(meter: boolean) {
+    const f = await fixture("persistent", false, { meter });
+    const before = await f.store.read("session-a");
+    f.onFetch(async req => {
+      const wire = await req.json();
+      const text = meter ? wire.messages.at(-1).content : "ordinary synthetic response";
+      return new Response([
+        {choices:[{delta:{content:text},finish_reason:null}]},
+        {choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:9,completion_tokens:2}},
+      ].map(event => "data: " + JSON.stringify(event) + "\n\n").join(""), {headers:{"content-type":"text/event-stream"}});
+    });
+    const run = await f.runtime.openRun(f.grant());
+    const input = f.input(); input.request.stream = true;
+    for (let i=0; i<(meter ? 2 : 1); i++) {
+      await expect(run.call(input)).resolves.toMatchObject({text:meter
+        ? expect.stringContaining("[Per-Turn Meter]")
+        : "ordinary synthetic response"});
+    }
+    await Promise.all(diagnosticIO.pending);
+    expect(await f.store.read("session-a")).toEqual(before);
+    for (const wire of f.sent) expect(f.counted).toContain(wire);
+    return f.sent.map(body => JSON.parse(body));
+  }
+  const initial = new Set(list());
+  const [control] = await runFixture(false);
+  const enabledDumps = list().filter(file => !initial.has(file));
+  expect(enabledDumps.map(file => JSON.parse(fs.readFileSync(path.join(root,file),"utf8")).phase).sort()).toEqual(["request","response"]);
+  const saved = [...list()].sort();
+  const actual = await runFixture(true);
+  expect(actual).toHaveLength(2);
+  for (const [i, body] of actual.entries()) {
+    expect(body.messages.slice(0,-1)).toEqual(control.messages);
+    expect(body.tools).toEqual(control.tools);
+    expect(body.messages.at(-1).content).toContain("[Per-Turn Meter] Standard · #" + (i + 1));
+    expect(body.messages.at(-1).content).toContain("tokens=" + (i * 11));
+    expect(JSON.stringify(body).match(/Per-Turn Meter/g)).toHaveLength(1);
+  }
+  expect([...list()].sort()).toEqual(saved);
+});
 
 it("uses genuine grants and canonical S with the unchanged saved non-default model", async () => {
   const f = await fixture(), before = JSON.stringify(f.config), run = await f.runtime.openRun(f.grant());

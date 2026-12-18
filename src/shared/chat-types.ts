@@ -217,6 +217,7 @@ export type PendingDispatchState = {
 export type ChatSession = {
     /** Optional soft target, never a provider limit. */
     targetCompactWindowTokens?: number;
+    harnessTier?: import("./harness-tier").HarnessTier;
     runPresentations?: Record<string, import("./run-status").RunPresentationRecord>;
     /** Read-only projection for the page: assistant turns Main still records as running or settling. Never persisted. */
     activeRunTurnIds?: string[];

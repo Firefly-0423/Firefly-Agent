@@ -341,6 +341,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
       const runtime = createMainMemoryRuntime({ actorAuthority, registry, transport: backend.transport, runAuthority, clock,
         resolveModel: (grant, localRunWindow, ollamaRunCapacity, target) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow, ollamaRunCapacity, target),
+        desktopMeterOptions: identity => {
+          const profile = options.settings().modelProfiles?.find(item => item.id === identity.modelProfileId);
+          return {
+            tier: options.getSession(identity.sessionId)?.harnessTier ?? profile?.harnessTier,
+            rates: profile?.meterRates,
+          };
+        },
         createTemporaryCapture: ({ run }) => {
           const id = run.identity.sessionId, state = temporaryRecords.get(id), target = captureTargets.get(run);
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");

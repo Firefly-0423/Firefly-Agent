@@ -30,9 +30,13 @@ export type { PublicModelConfig } from "../../../shared/model-connection-types";
 import type { AnthropicNativeOptions } from "../providers/types";
 import type { PublicModelConfig } from "../../../shared/model-connection-types";
 
+import { isHarnessTier, normalizeTurnMeterRates } from "../../../shared/harness-tier";
+
 // 每个厂商各存一份配置：切走再切回来时，从这里把字段原样恢复。
 export type ProviderProfile = {
   targetCompactWindowTokens?: number;
+  harnessTier?: import("../../../shared/harness-tier").HarnessTier;
+  meterRates?: import("../../../shared/harness-tier").TurnMeterRates;
   responsesNativeCompaction?: boolean;
   googleContextCaching?: boolean;
   ollamaNative?: OllamaNativeOptions;
@@ -190,8 +194,11 @@ function resolveProfileTransport(
 
 function normalizeProviderProfile(input: Partial<ProviderProfile> | null | undefined, provider = DEFAULT_MODEL_SETTINGS.provider, legacyContextWindow = false): ProviderProfile {
   const explicitTransport: ProviderProfile["explicitTransport"] = resolveProfileTransport(input, provider);
+  const meterRates = normalizeTurnMeterRates(input?.meterRates);
   const rawContextWindow = (input as { contextWindowTokens?: unknown })?.contextWindowTokens;
   return {
+    ...(isHarnessTier(input?.harnessTier) ? { harnessTier: input.harnessTier } : {}),
+    ...(meterRates ? { meterRates } : {}),
     baseUrl: trimmedText(input?.baseUrl),
     model: trimmedText(input?.model),
     apiKey: trimmedText(input?.apiKey),
@@ -383,6 +390,9 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
     }
   }
   const profile: SavedModelProfile = { ...normalizeProviderProfile({ ...input,
+    harnessTier: input.harnessTier ?? previousBinding?.harnessTier,
+    meterRates: input.meterRates ?? (previousBinding?.model === input.model && previousBinding.baseUrl === input.baseUrl
+      && previousBinding.provider === input.provider ? previousBinding.meterRates : undefined),
     responsesNativeCompaction: input.responsesNativeCompaction ?? previousBinding?.responsesNativeCompaction,
     summarizerProfileId: input.summarizerProfileId ?? previousBinding?.summarizerProfileId,
     classifierProfileId: input.classifierProfileId ?? previousBinding?.classifierProfileId,

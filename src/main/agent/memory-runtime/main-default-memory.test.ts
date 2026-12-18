@@ -1804,7 +1804,9 @@ it.each(["chat","work","code"] as const)("runs desktop %s on saved native Ollama
     expect(wire.model).toBe("tiny-native-ollama");
     expect(wire.options).toEqual({num_ctx:4096,num_predict:1024});
     expect(wire.keep_alive).toBe(0);
-    expect(wire.messages.at(-1).content).toBe("fixture native question");
+    expect(wire.messages.at(-2)).toEqual({role:"user",content:"fixture native question"});
+    expect(wire.messages.at(-1)).toEqual({role:"user",content:expect.stringMatching(/^\[Per-Turn Meter\] Standard · #1/)});
+    expect(JSON.stringify(wire).match(/Per-Turn Meter/g)).toHaveLength(1);
     expect(JSON.stringify(wire)).not.toContain("caller history is not authority");
     return new Response('{"done":false,"message":{"role":"assistant","content":"native-ok"}}\n{"done":true,"done_reason":"stop","prompt_eval_count":9,"eval_count":2}\n',
       {headers:{"Content-Type":"application/x-ndjson"}});
@@ -1955,10 +1957,12 @@ it("continues a native Ollama Work tool round with the canonical tool name and r
       const frames=[{done:false,message:{role:"assistant",tool_calls:[{function:{index:0,name:"lookup",arguments:{a:"b"}}}]}},{done:true,done_reason:"stop"}];
       return new Response(frames.map(item=>JSON.stringify(item)).join("\n")+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
     }
-    expect(wire.messages.slice(-2)).toEqual([
+    expect(wire.messages.slice(-3,-1)).toEqual([
       {role:"assistant",content:"",tool_calls:[{type:"function",function:{index:0,name:"lookup",arguments:{a:"b"}}}]},
       {role:"tool",content:"fixture result",tool_name:"lookup"},
     ]);
+    expect(wire.messages.at(-1)).toEqual({role:"user",content:expect.stringMatching(/^\[Per-Turn Meter\] Standard · #2/)});
+    expect(JSON.stringify(wire).match(/Per-Turn Meter/g)).toHaveLength(1);
     return new Response('{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"used result"}}\n',
       {headers:{"Content-Type":"application/x-ndjson"}});
   });

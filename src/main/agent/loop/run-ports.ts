@@ -46,6 +46,7 @@ export interface MainMemoryRun {
   bindSink(sink: TranscriptSink): TranscriptSink;
   getContextPolicy?(): import("../../../shared/context-policy").ContextPolicy | undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics | undefined;
+  getTurnMeter?(): import("../../../shared/harness-tier").TurnMeterSnapshot | undefined;
   getMemoryUse?(): import("../../../shared/context-usage").MemoryUseReceipt | undefined;
   close(): Promise<void>;
 }

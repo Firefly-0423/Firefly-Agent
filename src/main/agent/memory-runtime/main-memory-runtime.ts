@@ -1,5 +1,7 @@
 import { clearOldToolPayloads, protectedToolUnitIds, STORED_FACT_POLICY } from "../../model/context/working-context";
-import { estimateTokens } from "../loop/context-manager";
+import { estimateMessageTokens, estimateTokens } from "../loop/context-manager";
+import { createTurnMeter, createTurnMeterState, resolveHarnessTier, type TurnMeterState } from "../loop/turn-meter";
+import type { HarnessTier, TurnMeterRates } from "../../../shared/harness-tier";
 import { artifactObservationsForRun, replayArtifactPagesOnReceipts } from "../../model/prompt/artifact-observation";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
 import type { MainMemoryRun } from "../loop/run-ports";
@@ -75,6 +77,7 @@ export interface MainMemoryRuntimeOptions {
   createTemporaryCapture?(input: { run: Readonly<MemoryRunContext> }): MainMemoryTemporaryCapture;
   clock?: () => number;
   onModelExecution?: PreparedModelCallInput["onModelExecution"];
+  desktopMeterOptions?(identity: Readonly<MemoryRunContext>["identity"]): { tier?: HarnessTier; rates?: TurnMeterRates };
   /** Owner closes its one shared backend after every real operation has settled. */
   close?(): Promise<void>;
 }
@@ -136,6 +139,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
   let closing = false, closePromise: Promise<void> | undefined;
   const runs = new Set<{ quiesce(): void; close(): Promise<void> }>();
   const usedRuns = new Set<string>();
+  const sessionMeters = new WeakMap<object, TurnMeterState>();
   const assertOpen = () => { if (closing) contextFail("MEMORY_CONTEXT_RUNTIME_CLOSED"); };
 
   async function openRun(grant: MemoryRunGrant, runOptions: MainMemoryRunOptions = {}): Promise<MainMemoryRun> {
@@ -157,10 +161,19 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const config = frozen(copyResponseJson(supplied.config, true)), configJson = canonicalJson(config);
     const budget = frozen(copyResponseJson(supplied.budget, true));
     const capability = frozen(copyResponseJson(supplied.counter.capability, true));
+    const desktopMeter = run.identity.entry === "desktop" ? options.desktopMeterOptions?.(run.identity) : undefined;
+    let meter: ReturnType<typeof createTurnMeter> | undefined;
+    if (desktopMeter) {
+      const state = sessionMeters.get(run.actorToken) ?? createTurnMeterState();
+      sessionMeters.set(run.actorToken, state);
+      meter = createTurnMeter(resolveHarnessTier(config, desktopMeter.tier), desktopMeter.rates, state,
+        supplied.adapter.transport === "anthropic" ? "separate" : "included");
+    }
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
       request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string;
       summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
+      meterToolTokens?: number;
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
     let responsePreparation: typeof active;
@@ -211,7 +224,13 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           ...replayArtifactPagesOnReceipts(compiled, frame.artifacts ?? [], maskContextSecrets),
           ...(frame.contextNotice ? [{ role: "user" as const, content: `<runtime_context>\n${frame.contextNotice}\n</runtime_context>` }] : []),
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
+      const dynamicTail = !sOnly && meter ? meter.line(
+        estimateMessageTokens(request.messages) + (frame.meterToolTokens ??=
+          request.tools?.length ? estimateTokens(JSON.stringify(request.tools)) : 0),
+        budget.maxContextTokens,
+      ) : undefined;
       const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length,
+        ...(dynamicTail ? { dynamicTail } : {}),
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
       frame.cache.set(cacheKey, call);
@@ -276,6 +295,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
         responsePreparation = undefined; memoryUse = undefined;
         active = { request, signal: callSignal, desktop, artifacts, trustedPromptContext, cache: new Map(), calls: new Map() };
+        const meterStarted = meter ? performance.now() : 0;
         let providerFailure: unknown, boundaryFailure: unknown, receivedDelta = false;
         const sendPrepared = (prepared: PreparedModelCall, guardSend?: PreparedModelCallInput["guardSend"]) => {
           const validate = active!.validateCurrent ?? assertCurrent;
@@ -322,7 +342,9 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               validate(); active!.calls.delete(selected.requestDigest);
               return { result: sendPrepared(prepared) };
             });
-            const response = await sent.result; validate(); return response;
+            const response = await sent.result; validate();
+            meter?.record(response.usage, performance.now() - meterStarted);
+            return response;
           }
           let sources: MainMemoryCapturedContext;
           try { sources = await (capture as MainMemoryCapture).capture(request, callSignal); }
@@ -419,6 +441,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             if (described.facts || described.historyMatches || coverage === "partial")
               memoryUse = Object.freeze({ ...described, ...(coverage ? { historyCoverage: coverage } : {}) });
           }
+          meter?.record(sent.result.usage, performance.now() - meterStarted);
           return sent.result;
         } catch (error) { return safeFailure(error, "MEMORY_CONTEXT_RUN_FAILED", callSignal); }
         finally { active = undefined; }
@@ -435,6 +458,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const ownFacades = new WeakSet<TranscriptSink>();
     return Object.freeze({ call, getContextPolicy: () => stopped ? undefined : supplied.policy,
       getCompactionDiagnostics: () => stopped ? undefined : ("getCompactionDiagnostics" in capture ? capture.getCompactionDiagnostics?.() : undefined),
+      getTurnMeter: () => stopped ? undefined : meter?.snapshot(),
       getMemoryUse: () => stopped ? undefined : memoryUse, bindSink(sink: TranscriptSink) {
       assertCurrent();
       if (!sink || typeof sink !== "object") contextFail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
