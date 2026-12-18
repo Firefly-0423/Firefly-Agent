@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 vi.mock("./ModelEffortControl", () => ({ ModelEffortControl: () => null }));
 vi.mock("./DesktopAsrButton", () => ({ DesktopAsrButton: () => null }));
 vi.mock("./PermissionControl", () => ({ PermissionControl: () => null }));
-vi.mock("./ContextUsageRing", () => ({ ContextUsageRing: () => null }));
 vi.mock("../../../../../shared/renderer-base", () => ({ resolveAsset: (asset: string) => asset }));
 import { ChatComposer } from "./ChatComposer";
 import { t } from "../../../i18n";
