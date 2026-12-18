@@ -5,6 +5,11 @@ import { EgressPolicyDeniedError } from "../../platform/security/egress-policy-d
 
 export { MCP_FAILURE_REASONS, type McpFailureReason } from "../../../shared/mcp-failure-reasons";
 
+/** Constructed only after the SSE transport observes an actual HTTP 403 response to its own POST. */
+export class ConfirmedMcpSseForbiddenError extends Error {
+  constructor() { super("MCP_SSE_HTTP_FORBIDDEN"); }
+}
+
 function field(error: unknown, key: string): unknown {
   return error && typeof error === "object" ? (error as Record<string, unknown>)[key] : undefined;
 }
@@ -30,6 +35,7 @@ function isNetworkPermissionFailure(error: unknown): boolean {
 
 function classifyRemoteFailure(error: unknown, transport: "http" | "sse"): McpFailureReason {
   if (error instanceof EgressPolicyDeniedError) return "remote-egress-denied";
+  if (transport === "sse" && error instanceof ConfirmedMcpSseForbiddenError) return "remote-forbidden";
   const cause = field(error, "cause");
   if ([error, cause].some(isNetworkPermissionFailure)) return "remote-network-permission-denied";
   // Trust the SDK's HTTP-specific error, not an arbitrary JSON-RPC code or response text.

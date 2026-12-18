@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { McpSseClientTransport } from "./mcp-sse-client-transport";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolDefinition, toolRegistry, type ToolEffectKind } from "../../tooling/registry/tool-registry";
@@ -205,11 +205,11 @@ function createTransport(config: McpServerConfig, credentials?: McpCredentialAcc
       const { provider, fetch } = credentials.oauth;
       return config.transport === "http"
         ? new StreamableHTTPClientTransport(endpoint, { authProvider: provider, fetch, redirectPolicy: "follow" })
-        : new SSEClientTransport(endpoint, { authProvider: provider, fetch, redirectPolicy: "follow" });
+        : new McpSseClientTransport(endpoint, { authProvider: provider, fetch, redirectPolicy: "follow" });
     }
     const fetch = new McpAuthProxy().forEndpoint(endpoint, credentials?.getToken, { sameOriginForSse: config.transport === "sse" });
     return config.transport === "http" ? new StreamableHTTPClientTransport(endpoint, { fetch })
-      : new SSEClientTransport(endpoint, { fetch, eventSourceInit: { fetch } });
+      : new McpSseClientTransport(endpoint, { fetch });
   }
   if (!config.command) throw new Error("MCP_COMMAND_REQUIRED");
   if (!credentials?.prepareStdio) return new StdioClientTransport({ command: config.command, args: config.args, env: config.env, cwd: config.cwd });
