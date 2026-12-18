@@ -1,3 +1,5 @@
+import { AutoCompactionFuse } from "../../model/context/working-context";
+import { resolveContextPolicy } from "../../../shared/context-policy";
 import path from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
@@ -193,3 +195,73 @@ it("production runtime default capture keeps one estimated summary across two co
   }finally{db.close()}
  }finally{await runtime.close()}
 });
+
+it("retains Main SQLite history through 100 tool rounds at 420K and 600K and makes only three failed summary attempts",async()=>{
+ const f=await contextFixture(),store=new ConversationTranscriptStore(path.join(f.root,"p13-rebuild-soak"));
+ const id="session-a",marker="ORIGINAL_AT_420K";
+ const add=(turnId:string,text:string,at:number)=>store.append(id,{id:turnId,kind:"user",turnId,revision:1,at,payload:{text}});
+ await add("first",marker,10);
+ for(let i=0;i<7;i++)await add("seed-"+i,"prior task "+i,11+i);
+ const original=(await store.read(id)).entries;
+ const modes=createMemorySessionModes();modes.bind(id,"persistent");
+ const authority=createMemoryRunAuthority({actors:f.actorAuthority,sessionModes:modes,
+   resolveProfile:()=>({id:"saved-profile",revision:1}),resolveEntry:()=>({revision:1}),canRead:()=>true});
+ const config:VendorConfig={provider:"OpenRouter",baseUrl:"https://synthetic.invalid/v1",model:"synthetic-fixture",apiKey:"synthetic-only",explicitTransport:"openai"};
+ const capability:ProviderCapability={id:"openrouter",displayName:"Synthetic",baseUrl:config.baseUrl,transport:"openai",authStyle:"bearer",
+   defaultModel:config.model,supportsTools:true,supportsThinking:false,thinkingField:null,cacheStrategy:"none",testStrategy:"text+tool"};
+ const adapter=new OpenAICompatAdapter("openrouter",capability),base=resolveMemoryCounter(config,1),policy=resolveContextPolicy({modelPhysicalWindow:1_000_000});
+ const fuse=new AutoCompactionFuse(),events:string[]=[],posts:Array<[string,number,boolean]>=[],sent:Array<{old:boolean;pairs:number}>=[];
+ let runIndex=0,position=0,summaryCalls=0;
+ vi.stubGlobal("fetch",async(source:RequestInfo|URL,init?:RequestInit)=>{
+   const body=await new Request(source,init).json() as {messages:Array<{role:string;content?:string;tool_call_id?:string;tool_calls?:Array<{id:string}>}>};
+   const ids=new Set(body.messages.flatMap(message=>message.tool_calls?.map(call=>call.id)??[]));
+   const observed=body.messages.filter(message=>message.role==="tool");
+   expect(observed.every(message=>message.tool_call_id&&ids.has(message.tool_call_id))).toBe(true);
+   sent.push({old:body.messages.some(message=>message.content===marker),pairs:observed.length});
+   const tools=position++<25?[{id:"tool-"+runIndex+"-"+position,type:"function",function:{name:"lookup",arguments:"{}"}}]:[];
+   return Response.json({choices:[{message:{role:"assistant",content:tools.length?"working":"completed",...(tools.length?{tool_calls:tools}:{})},
+     finish_reason:tools.length?"tool_calls":"stop"}]});
+ });
+ const runtime=createMainMemoryRuntime({actorAuthority:f.actorAuthority,registry:f.registry,transport:f.transport,runAuthority:authority,clock:f.options.clock,
+  resolveModel:()=>({profileId:"saved-profile",revision:1,config,adapter,policy,
+   counter:{capability:base.capability,count:async request=>JSON.stringify(request.body).includes(marker)?(runIndex===3?600_000:420_000):2000},
+   budget:{admissionMode:"bounded",maxContextTokens:policy.hardWindowTokens,reservedOutputTokens:policy.reservedOutputTokens,
+     safetyMarginTokens:policy.safetyMarginTokens,maxSTokens:policy.hardUsableInputTokens,softCompactTriggerTokens:policy.softCompactTriggerTokens,minRecentCompleteTurns:5},
+   assertCurrent:()=>{}}),
+  createCapture:({context,run})=>createDefaultRunCapture({context,store,actorAuthority:f.actorAuthority,actorToken:run.actorToken,registry:f.registry,
+   conversationId:id,runId:run.identity.runId,assistantTurnId:"answer-"+run.identity.runId,summary:{protectedRecentTurns:5,policy,fuse,
+    hooks:{preCompact:e=>{events.push(e.runId);},postCompact:e=>{posts.push([e.outcome,e.misses,e.tripped]);}},
+    project:{maxRequests:2,run:async(_messages,_signal,guard)=>{
+      for(let chunk=0;chunk<2;chunk++)await guard(async()=>{summaryCalls++;return undefined;},0);
+      throw Error("synthetic summary unavailable");
+    }},
+   }})});
+ try{
+  for(runIndex=0;runIndex<4;runIndex++){
+   position=0;
+   const runId="soak-"+runIndex;
+   await add("user-"+runId,"check current task "+runIndex,200+runIndex);
+   const grant=authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:"saved-profile",sessionMode:"persistent"},
+      actorToken:f.actor,sourceProvider:f.provider.adapter,readActorTokens:[],signal:new AbortController().signal});
+   const run=await runtime.openRun(grant),sink=run.bindSink(createTranscriptSink({store,conversationId:id,runId,assistantTurnId:"answer-"+runId}));
+   try{
+    for(let n=0;n<=25;n++){
+     const result=await run.call({adapter,config,timeoutMs:4000,request:{model:config.model,stream:false,
+       messages:[{role:"system",content:"fixed synthetic instructions"}],tools:[{name:"lookup",description:"synthetic",parameters:{type:"object"}}]}});
+     const roundId="round-"+n,assistantEntryId=await sink.appendAssistant({message:result.assistantMessage,roundId});
+     for(const call of result.toolCalls)await sink.appendToolResult({assistantEntryId,roundId,outcome:"success",
+       message:{role:"tool",toolCallId:call.id,name:call.name,content:JSON.stringify({outcome:"success",preview:"synthetic result ".repeat(190)})}});
+    }
+   }finally{await run.close();}
+  }
+  expect(sent).toHaveLength(104);
+  expect(sent.every(item=>item.old)).toBe(true);
+  expect(sent.at(-1)?.pairs).toBe(100);
+  expect(events).toEqual(["soak-0","soak-1","soak-2"]);
+  expect(posts).toEqual([["failed",1,false],["failed",2,false],["failed",3,true]]);
+  expect(summaryCalls).toBe(6);
+  const saves=(await store.read(id)).entries;
+  expect(saves.slice(0,original.length)).toEqual(original);
+  expect(saves.filter(entry=>entry.kind==="tool_result")).toHaveLength(100);
+ }finally{await runtime.close();}
+},120_000);

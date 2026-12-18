@@ -25,3 +25,5 @@
 - [MAINTAINERS.md](MAINTAINERS.md)、[CONTRIBUTORS.md](CONTRIBUTORS.md)：维护者与贡献者；
 - 免责声明：[中文](../legal/disclaimer.zh-CN.md)、[English](../legal/disclaimer.en.md)；
 - 浏览器、插件发布与校验、外部技能兼容等专题说明（`browser-tools.md`、`plugin-*.md`、`external-skills-compatibility.md` 等），之后归入上面的分类。
+
+- [P1-3A 上下文预算与整理](superpowers/plans/p1-3a-context-policy-progress.md)

@@ -958,3 +958,26 @@ it("does not spend a model round if the current unsummarizable turn exceeds the 
   expect(fetch).not.toHaveBeenCalled();
   expect(checkpoints.at(-1)!.messages).toEqual([{role:"user",content:text}]);
 });
+
+it("completes 100 fallback Work tool rounds with no fourth failed summary and no soft-limit truncation",async()=>{
+  const text=String.fromCharCode(0x53F2).repeat(90_000),old="ORIGINAL_FALLBACK_420K";
+  const history:ChatMessage[]=[{role:"user",content:old},...Array.from({length:7},()=>[
+    {role:"user" as const,content:text},{role:"assistant" as const,content:"historical response"},
+  ]).flat(),{role:"user",content:"current Work task"}];
+  const fetch=vi.fn(async()=>new Response("synthetic summary unavailable",{status:503}));
+  vi.stubGlobal("fetch",fetch);
+  const pre=vi.fn(),post=vi.fn();
+  const rounds=Array.from({length:100},(_,i)=>response("",[toolCall("synthetic-read-"+i,"read_file",{})]));
+  sequence(...rounds,response("100 rounds finished"));
+  const result=await run({runId:"fallback-soak",conversationMode:"work",messages:history,
+    config:{contextWindowTokens:1_000_000},lifecycleHooks:{preCompact:pre,postCompact:post}}).result;
+  expect(result.finalAnswer).toBe("100 rounds finished");
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(provider.stream).toHaveBeenCalledTimes(101);
+  expect(provider.stream.mock.calls.every((_,i)=>sentRequest(i).messages.some(m=>m.content===old))).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(100);
+  expect(pre).toHaveBeenCalledTimes(3);
+  expect(post.mock.calls.map(([event])=>[event.outcome,event.misses,event.tripped])).toEqual([
+    ["failed",1,false],["failed",2,false],["failed",3,true],
+  ]);
+},60_000);

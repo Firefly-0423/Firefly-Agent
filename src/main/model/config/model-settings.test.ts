@@ -306,3 +306,19 @@ describe("public config and connection facade", () => {
     expect(driver).not.toHaveBeenCalled();
   });
 });
+
+it("preserves a saved profile soft target when an older settings form omits the field",()=>{
+ const original={...profile,targetCompactWindowTokens:320_000};
+ disk({...profile,schemaVersion:2,modelProfiles:[original], defaultModelProfileId:profile.id,targetCompactWindowTokens:480_000});
+ expect(m.saveModelProfile({...profile,model:"renamed"}).settings.modelProfiles?.[0].targetCompactWindowTokens).toBe(320_000);
+ expect(saved().targetCompactWindowTokens).toBe(480_000);
+});
+
+it("switches the default profile without replacing the independent global soft target",()=>{
+ const a={...profile,targetCompactWindowTokens:320_000},b={...profile,id:"p2",model:"other",targetCompactWindowTokens:300_000};
+ disk({...profile,schemaVersion:2,modelProfiles:[a,b],defaultModelProfileId:"p1",targetCompactWindowTokens:480_000});
+ const switched=m.setDefaultModelProfile("p2");
+ expect(switched.targetCompactWindowTokens).toBe(480_000);
+ expect(m.resolveModelSettingsProfile(switched)).toMatchObject({profileTargetCompactTokens:300_000,targetCompactWindowTokens:480_000});
+ expect(saved().targetCompactWindowTokens).toBe(480_000);
+});
