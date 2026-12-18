@@ -17,7 +17,8 @@ export function isMcpAuthFailure(error: unknown): boolean {
 /** Map a connection error to a content-free reason. Unknown shapes become "failed". */
 export function classifyMcpFailure(error: unknown): McpFailureReason {
   if (isMcpAuthFailure(error)) return "permission-denied";
-  if (error instanceof Error && /^MCP_(?:STDIO_CREDENTIAL_GRANT_REQUIRED|CREDENTIAL_MIGRATION_REQUIRED|AUTH_REQUIRES_HTTPS|AUTH_DESTINATION_DENIED|EGRESS_DENIED)$/.test(error.message)) return "permission-denied";
+  if (error instanceof Error && /^MCP_(?:STDIO_CREDENTIAL_GRANT_REQUIRED|CREDENTIAL_MIGRATION_REQUIRED|AUTH_REQUIRES_HTTPS|AUTH_DESTINATION_DENIED|EGRESS_DENIED|OAUTH_STATE_MISMATCH|OAUTH_ISSUER_MISMATCH|OAUTH_ENDPOINT_DENIED)$/.test(error.message)) return "permission-denied";
+  if (error instanceof Error && error.message === "MCP_OAUTH_CALLBACK_TIMEOUT") return "timeout";
   const code = String(field(error, "code") ?? field(field(error, "cause"), "code") ?? "");
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   if (code === "ENOENT" || /\bENOENT\b|is not recognized as an internal or external command|command not found/i.test(message)) return "command-not-found";

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { getHostCredentialVault } from "../../platform/security/host-credential-vault";
+import type { HostFetch } from "../../platform/security/public-egress-fetch";
 import type { McpServerConfig } from "./mcp-adapter";
 import { resolvePlaywrightMcpCliPath } from "./mcp-builtin-paths";
 
@@ -109,6 +111,7 @@ export interface McpCredentialAccess {
   prepareStdio?: () => Record<string, string>;
   getToken?: () => string;
   getEndpoint?: () => URL;
+  oauth?: { provider: OAuthClientProvider; fetch: HostFetch };
   redact?: (text: string) => string;
   redactStructured?: (value: unknown) => unknown;
 }

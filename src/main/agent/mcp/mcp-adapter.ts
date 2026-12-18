@@ -197,6 +197,12 @@ function createTransport(config: McpServerConfig, credentials?: McpCredentialAcc
   if (config.transport !== "stdio") {
     if (!config.url) throw new Error("MCP_ENDPOINT_REQUIRED");
     const endpoint = credentials?.getEndpoint?.() ?? new URL(config.url);
+    if (credentials?.oauth) {
+      const { provider, fetch } = credentials.oauth;
+      return config.transport === "http"
+        ? new StreamableHTTPClientTransport(endpoint, { authProvider: provider, fetch, redirectPolicy: "follow" })
+        : new SSEClientTransport(endpoint, { authProvider: provider, fetch, redirectPolicy: "follow" });
+    }
     const fetch = new McpAuthProxy().forEndpoint(endpoint, credentials?.getToken, { sameOriginForSse: config.transport === "sse" });
     return config.transport === "http" ? new StreamableHTTPClientTransport(endpoint, { fetch })
       : new SSEClientTransport(endpoint, { fetch, eventSourceInit: { fetch } });
