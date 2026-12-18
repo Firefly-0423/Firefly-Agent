@@ -90,6 +90,28 @@ describe("MCP management UI", () => {
     expect(list()?.textContent).toContain("New server");
     expect(document.querySelector<HTMLButtonElement>(".mcp-add-btn")?.disabled).toBe(false);
   });
+  it("keeps a first OAuth addition inactive until the user clicks Authorize", async () => {
+    api.listMcpServers.mockResolvedValueOnce([]);
+    await mount();
+    modal.showInputModal.mockResolvedValueOnce("https://mcp.example.invalid/mcp").mockResolvedValueOnce("Calendar");
+    api.addMcpServer.mockResolvedValueOnce({ ok: true, pendingOAuth: true });
+    api.listMcpServers.mockResolvedValueOnce([{ ...row("calendar", "Calendar", false), enabled: false, canAuthorizeOAuth: true, pendingOAuth: true }]);
+
+    click(".mcp-add-btn");
+    await flush();
+    expect(api.addMcpServer).toHaveBeenCalledWith(expect.objectContaining({ transport: "http", url: "https://mcp.example.invalid/mcp" }));
+    expect(list()?.textContent).toContain("待 OAuth 授权");
+    expect(list()?.querySelector('[data-mcp-action="enable:calendar"]')).toBeNull();
+    expect(api.authorizeMcpServer).not.toHaveBeenCalled();
+
+    api.listMcpServers.mockResolvedValueOnce([{ ...row("calendar", "Calendar"), canAuthorizeOAuth: true, hasOAuth: true }]);
+    click('[data-mcp-action="oauth:calendar"]');
+    await flush();
+    expect(api.authorizeMcpServer).toHaveBeenCalledOnce();
+    expect(api.authorizeMcpServer).toHaveBeenCalledWith("calendar");
+    expect(list()?.textContent).toContain("已连接");
+  });
+
   it("preserves rows on add failure and never echoes command/credential errors to DOM or logs", async () => {
     await mount(); inputs(); api.addMcpServer.mockResolvedValueOnce({ ok: false, error: "TOKEN=synthetic-secret" });
     const log = vi.spyOn(console, "log").mockImplementation(() => {}); const error = vi.spyOn(console, "error").mockImplementation(() => {});

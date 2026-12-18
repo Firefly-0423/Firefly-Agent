@@ -61,7 +61,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       name.textContent = server.name;
       const status = document.createElement("p");
       const reason = knownReason(server.failure);
-      status.textContent = server.quarantined ? label("credentialQuarantined") : !server.enabled ? label("disabled")
+      status.textContent = server.quarantined ? label("credentialQuarantined") : server.pendingOAuth ? label("oauthPending") : !server.enabled ? label("disabled")
         : server.connected ? label("connected", { count: server.toolCount })
         : reason ? label("disconnectedReason", { reason: label(`failure.${reason}`) })
         : label("disconnected", { count: server.toolCount });
@@ -113,10 +113,12 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
             oauthButton.addEventListener("click", () => { void authorize(server); });
             actions.append(oauthButton);
           }
-          if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
-          else {
-            if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
-            actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
+          if (!server.pendingOAuth) {
+            if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
+            else {
+              if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
+              actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
+            }
           }
         }
         const removeButton = document.createElement("button");
@@ -153,7 +155,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       // Explicit projection: commands, env and arbitrary extra fields never enter UI state.
       servers = result.map(server => ({ id: server.id, name: server.name, connected: server.connected, toolCount: server.toolCount, toolIds: [],
         enabled: server.enabled !== false, needsStdioCredentialApproval: server.needsStdioCredentialApproval === true, quarantined: server.quarantined === true,
-        canAuthorizeOAuth: server.canAuthorizeOAuth === true, hasOAuth: server.hasOAuth === true,
+        canAuthorizeOAuth: server.canAuthorizeOAuth === true, hasOAuth: server.hasOAuth === true, pendingOAuth: server.pendingOAuth === true,
         ...(knownReason(server.failure) ? { failure: knownReason(server.failure) } : {}) }));
       loaded = true;
       readError = false;
@@ -234,7 +236,8 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       if (!alive()) return;
       await refresh();
       if (!alive()) return;
-      if (result?.ok) showNotice({ tone: "success", message: label("added", { name, count: result.toolIds?.length ?? 0 }) });
+      if (result?.ok && result.pendingOAuth) showNotice({ tone: "info", message: label("oauthPendingNotice", { name }) });
+      else if (result?.ok) showNotice({ tone: "success", message: label("added", { name, count: result.toolIds?.length ?? 0 }) });
       else await failure("add", result?.reason);
     } catch {
       if (!alive()) return;

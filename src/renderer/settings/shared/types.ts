@@ -29,7 +29,7 @@ import type { CustomEndpointMode } from "../custom-endpoint-state";
 // 档案、界面配置与桥接接口各自描述，公共结果在文件内复用。
 type Acknowledgement = { ok: boolean; error?: string };
 type ConnectionResult = { ok: boolean; error?: string; detail?: Record<string, unknown> };
-type McpChangeResult = { ok: boolean; toolIds?: string[]; error?: string; reason?: string };
+type McpChangeResult = { ok: boolean; toolIds?: string[]; pendingOAuth?: true; error?: string; reason?: string };
 type WindowMode = "chat" | "work" | "code";
 type TaskMode = "work" | "code";
 type ChannelPhase = { phase?: string; message?: string };
@@ -65,7 +65,7 @@ type SkillCatalogEntry = {
 type McpServerEntry = {
   id: string; name: string; connected: boolean; toolCount: number;
   toolIds: string[]; enabled?: boolean; failure?: string; needsStdioCredentialApproval?: boolean; quarantined?: boolean;
-  canAuthorizeOAuth?: boolean; hasOAuth?: boolean;
+  canAuthorizeOAuth?: boolean; hasOAuth?: boolean; pendingOAuth?: boolean;
 };
 type ContextBindingCatalog = {
   externalChats: Array<{

@@ -34,6 +34,8 @@
     "mcpUi": {
       "authorize": "Authorize",
       "authorizeNamed": "Authorize {{name}}",
+      "oauthPending": "Awaiting OAuth authorization",
+      "oauthPendingNotice": "Saved “{{name}}”. Choose Authorize on the server to connect.",
       "reauthorize": "Reauthorize",
       "reauthorizeNamed": "Reauthorize {{name}}",
       "oauthSuccessNotice": "“{{name}}” authorized and connected with {{count}} tools",

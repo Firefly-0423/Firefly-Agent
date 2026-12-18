@@ -107,13 +107,49 @@ function isPublicRuntimeEnvOption(key: string, value: string): boolean {
   return (key === "PYTHONUNBUFFERED" || key === "PYTHONDONTWRITEBYTECODE") && (value === "0" || value === "1");
 }
 
-export interface McpCredentialAccess {
+export interface McpCredentialRedactors {
+  redact(text: string): string;
+  redactStructured(value: unknown): unknown;
+}
+
+export interface McpCredentialRedaction extends McpCredentialRedactors {
+  close(): void;
+}
+
+/** One shared text/structure projection for static and OAuth credentials. */
+export function createMcpCredentialRedactors(readSecrets: () => readonly string[]): McpCredentialRedactors {
+  const makeRedactor = () => {
+    const known = [...new Set(readSecrets().filter(Boolean).flatMap(secret => {
+      const escaped = JSON.stringify(secret).slice(1, -1);
+      try { return [secret, escaped, encodeURIComponent(secret)]; }
+      catch { return [secret, escaped]; }
+    }))].sort((a, b) => b.length - a.length);
+    return (text: string): string => known.reduce((value, secret) => value.split(secret).join("[REDACTED]"), text);
+  };
+  return {
+    redact: (text) => makeRedactor()(text),
+    redactStructured(value) {
+      const mask = makeRedactor();
+      const collapse = (item: unknown): unknown => {
+        if (typeof item === "string") return mask(item);
+        if (Array.isArray(item)) return item.map(collapse);
+        if (item && typeof item === "object") return Object.fromEntries(
+          Object.entries(item).map(([key, child]) => [mask(key), collapse(child)]),
+        );
+        return item;
+      };
+      return collapse(value);
+    },
+  };
+}
+
+export interface McpCredentialAccess extends Partial<McpCredentialRedactors> {
   prepareStdio?: () => Record<string, string>;
   getToken?: () => string;
   getEndpoint?: () => URL;
   oauth?: { provider: OAuthClientProvider; fetch: HostFetch };
-  redact?: (text: string) => string;
-  redactStructured?: (value: unknown) => unknown;
+  /** OAuth snapshots are scoped to discovery or a single call, including any token rotation in flight. */
+  beginRedaction?: () => McpCredentialRedaction;
 }
 export function authorizeMcpCredential(config: McpServerConfig, allowStdioOnce = false): McpCredentialAccess | undefined {
   if (config.quarantined) throw Error("MCP_ENDPOINT_INVALID");
@@ -121,33 +157,15 @@ export function authorizeMcpCredential(config: McpServerConfig, allowStdioOnce =
   remoteEndpoint(config);
   if (!config.vaultRef) return undefined;
   const data = read(config);
-  const makeRedactor = () => {
+  const { redact, redactStructured } = createMcpCredentialRedactors(() => {
     const { env, token, query } = read(config);
     const values = Object.entries(env ?? {})
       .filter(([key, value]) => !isPublicRuntimeEnvOption(key, value))
       .map(([, value]) => value);
     if (token) values.push(token);
     if (query) values.push(...new URLSearchParams(query).values());
-    const known = [...new Set(values.filter(Boolean).flatMap(secret => {
-      const escaped = JSON.stringify(secret).slice(1,-1);
-      try { return [secret, escaped, encodeURIComponent(secret)]; }
-      catch { return [secret, escaped]; }
-    }))].sort((a,b)=>b.length-a.length);
-    return (text: string): string => known.reduce((value,secret) => value.split(secret).join("[REDACTED]"), text);
-  };
-  const redact = (text: string): string => makeRedactor()(text);
-  const redactStructured = (value: unknown): unknown => {
-    const mask = makeRedactor();
-    const collapse = (item: unknown): unknown => {
-      if (typeof item === "string") return mask(item);
-      if (Array.isArray(item)) return item.map(collapse);
-      if (item && typeof item === "object") return Object.fromEntries(
-        Object.entries(item).map(([key, child]) => [mask(key), collapse(child)]),
-      );
-      return item;
-    };
-    return collapse(value);
-  };
+    return values;
+  });
   if (config.transport === "stdio") {
     if (!allowStdioOnce || !data.env) throw Error(MCP_STDIO_GRANT_REQUIRED);
     let used = false;

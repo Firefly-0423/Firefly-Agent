@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { HostCredentialVault, type HostCredentialProtection } from "../../platform/security/host-credential-vault";
 import type { McpServerConfig } from "./mcp-adapter";
 import {
@@ -108,6 +109,49 @@ describe("McpOAuthClientProvider", () => {
     expect(() => reloaded.tokens()).toThrow("HOST_VAULT_REFERENCE_DENIED");
   });
 
+  it("masks current and rotated credential fixtures throughout one active result projection", () => {
+    const provider = new McpOAuthClientProvider({ config: baseConfig, vault });
+    provider.saveClientInformation({ client_id: "demo-client", client_secret: "fixture-client-private" });
+    provider.saveTokens({ access_token: "fixture-first-private", token_type: "Bearer", refresh_token: "fixture-refresh-private" });
+
+    const projection = provider.beginCredentialRedaction();
+    try {
+      provider.saveTokens({ access_token: "fixture-next-private", token_type: "Bearer", refresh_token: "fixture-next-refresh" });
+      expect(projection.redact("note: fixture-first-private / fixture-next-private")).toBe("note: [REDACTED] / [REDACTED]");
+      expect(projection.redactStructured({ "fixture-client-private": ["fixture-refresh-private", "visible"] })).toEqual({ "[REDACTED]": ["[REDACTED]", "visible"] });
+    } finally {
+      projection.close();
+    }
+  });
+
+  it("refreshes expired credentials through the installed SDK from a stored provider without opening a browser", async () => {
+    const issuer = "https://auth.example.test";
+    const original = new McpOAuthClientProvider({ config: baseConfig, vault, redirectUrl: "http://127.0.0.1:43210/oauth/callback" });
+    original.saveDiscoveryState({
+      authorizationServerUrl: issuer,
+      resourceMetadata: { resource: baseConfig.url!, authorization_servers: [issuer] },
+      authorizationServerMetadata: {
+        issuer,
+        authorization_endpoint: issuer + "/authorize",
+        token_endpoint: issuer + "/token",
+        response_types_supported: ["code"],
+        code_challenge_methods_supported: ["S256"],
+      },
+    });
+    original.saveClientInformation({ client_id: "demo-client", client_secret: "fixture-client-private" });
+    original.saveTokens({ access_token: "fixture-expired", token_type: "Bearer", refresh_token: "fixture-refresh-private" });
+    const restored = new McpOAuthClientProvider({ config: baseConfig, vault, vaultRef: original.getVaultRef(), restoreOnly: true });
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      expect(String(input)).toBe(issuer + "/token");
+      expect(new URLSearchParams(String(init?.body)).get("grant_type")).toBe("refresh_token");
+      return Response.json({ access_token: "fixture-renewed", token_type: "Bearer", refresh_token: "fixture-renewed-refresh" });
+    });
+
+    await expect(auth(restored, { serverUrl: baseConfig.url!, fetchFn })).resolves.toBe("AUTHORIZED");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(restored.tokens()?.access_token).toBe("fixture-renewed");
+  });
+
   it("validates authorizationUrl origin, path, scheme, S256, and state before calling openAuthorizationUrl", async () => {
     const openAuthorizationUrl = vi.fn();
     const provider = new McpOAuthClientProvider({
@@ -153,5 +197,9 @@ describe("McpOAuthClientProvider", () => {
     const validUrl = new URL(`https://auth.example.test/oauth/authorize?code_challenge_method=S256&state=${state}`);
     await provider.redirectToAuthorization(validUrl);
     expect(openAuthorizationUrl).toHaveBeenCalledWith(validUrl);
+
+    provider.finishInteractiveAuthorization();
+    await expect(provider.redirectToAuthorization(validUrl)).rejects.toThrow("MCP_OAUTH_INTERACTIVE_REQUIRED");
+    expect(openAuthorizationUrl).toHaveBeenCalledOnce();
   });
 });

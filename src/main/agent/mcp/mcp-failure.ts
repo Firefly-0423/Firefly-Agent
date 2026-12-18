@@ -8,16 +8,21 @@ function field(error: unknown, key: string): unknown {
 }
 
 /** SDK HTTP transports expose status through status/statusCode or SseError.code. */
+export function isMcpOAuthChallenge(error: unknown): boolean {
+  const status = [field(error, "status"), field(error, "statusCode"), field(error, "code")];
+  if (status.some(value => value === 403 || value === "403")) return false;
+  return status.some(value => value === 401 || value === "401") || field(error, "name") === "UnauthorizedError";
+}
+
 export function isMcpAuthFailure(error: unknown): boolean {
-  return [field(error, "status"), field(error, "statusCode"), field(error, "code")]
-    .some(value => value === 401 || value === 403 || value === "401" || value === "403")
-    || field(error, "name") === "UnauthorizedError";
+  return isMcpOAuthChallenge(error) || [field(error, "status"), field(error, "statusCode"), field(error, "code")]
+    .some(value => value === 403 || value === "403");
 }
 
 /** Map a connection error to a content-free reason. Unknown shapes become "failed". */
 export function classifyMcpFailure(error: unknown): McpFailureReason {
   if (isMcpAuthFailure(error)) return "permission-denied";
-  if (error instanceof Error && /^MCP_(?:STDIO_CREDENTIAL_GRANT_REQUIRED|CREDENTIAL_MIGRATION_REQUIRED|AUTH_REQUIRES_HTTPS|AUTH_DESTINATION_DENIED|EGRESS_DENIED|OAUTH_STATE_MISMATCH|OAUTH_ISSUER_MISMATCH|OAUTH_ENDPOINT_DENIED)$/.test(error.message)) return "permission-denied";
+  if (error instanceof Error && /^MCP_(?:STDIO_CREDENTIAL_GRANT_REQUIRED|CREDENTIAL_MIGRATION_REQUIRED|AUTH_REQUIRES_HTTPS|AUTH_DESTINATION_DENIED|EGRESS_DENIED|OAUTH_STATE_MISMATCH|OAUTH_ISSUER_MISMATCH|OAUTH_ENDPOINT_DENIED|OAUTH_INTERACTIVE_REQUIRED)$/.test(error.message)) return "permission-denied";
   if (error instanceof Error && error.message === "MCP_OAUTH_CALLBACK_TIMEOUT") return "timeout";
   const code = String(field(error, "code") ?? field(field(error, "cause"), "code") ?? "");
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";

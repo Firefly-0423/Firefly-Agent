@@ -321,6 +321,14 @@ describe("MCP_ADD_SERVER validation", () => {
     expect(m.add).not.toHaveBeenCalled();
   });
 
+  it("projects a confirmed pending OAuth addition without pretending it connected", async () => {
+    m.add.mockResolvedValue({ ok: true, pendingOAuth: true });
+    await expect(add({ id: "calendar", name: "Calendar", transport: "http", url: "https://calendar.example.invalid/mcp" }))
+      .resolves.toEqual({ ok: true, pendingOAuth: true });
+    expect(m.showMessageBox).toHaveBeenCalledOnce();
+    expect(m.authorizeOAuth).not.toHaveBeenCalled();
+  });
+
   it("propagates an operation failure and its fixed reason", async () => {
     m.add.mockResolvedValue({ ok: false, reason: "spawn_failed" });
     await expect(add(validStdio())).resolves.toEqual({
@@ -462,6 +470,15 @@ describe("MCP_SET_ENABLED", () => {
     await expect(setEnabled({ id: "saved", enabled: false })).resolves.toEqual({ ok: true });
     expect(m.showMessageBox).not.toHaveBeenCalled();
     expect(m.setEnabled).toHaveBeenCalledWith("saved", false);
+  });
+
+  it("does not let ordinary enable activate a server awaiting OAuth", () => {
+    m.listConfigs.mockReturnValue([
+      { id: "calendar", name: "Calendar", transport: "http", url: "https://calendar.example.invalid/mcp", enabled: false, pendingOAuth: true },
+    ]);
+    expect(setEnabled({ id: "calendar", enabled: true })).toMatchObject({ ok: false, code: "MCP_OAUTH_INTERACTIVE_REQUIRED" });
+    expect(m.showMessageBox).not.toHaveBeenCalled();
+    expect(m.setEnabled).not.toHaveBeenCalled();
   });
 
   it("describes SSE configuration in the enable confirmation", async () => {

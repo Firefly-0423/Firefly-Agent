@@ -95,6 +95,29 @@ describe("MCP Manager OAuth lifecycle", () => {
     expect(() => f.manager.listMcpServers()).toThrow("ATOMIC_JSON_EXISTING_INVALID");
   });
 
+  it("retains a first OAuth challenge as a pending disabled server without connecting it on startup", async () => {
+    const f = await fixture();
+    const config = remoteServer("needs-account");
+    adapter.connect.mockRejectedValueOnce(Object.assign(new Error("Authentication required"), { code: 401 }));
+
+    await expect(f.manager.addMcpServer(config)).resolves.toMatchObject({ ok: true, pendingOAuth: true });
+    expect(f.saved()).toEqual([{ ...config, enabled: false, pendingOAuth: true }]);
+    expect(f.manager.listMcpServers()).toEqual([
+      expect.objectContaining({ id: config.id, enabled: false, connected: false, canAuthorizeOAuth: true, pendingOAuth: true, toolIds: [] }),
+    ]);
+    adapter.connect.mockClear();
+    await f.manager.initMcpManager();
+    await expect(f.manager.setMcpServerEnabled(config.id, true)).resolves.toMatchObject({ ok: false, reason: "permission-denied" });
+    expect(adapter.connect).not.toHaveBeenCalled();
+  });
+
+  it("does not save a forbidden remote connection as a pending authorization", async () => {
+    const f = await fixture();
+    adapter.connect.mockRejectedValueOnce(Object.assign(new Error("Permission denied"), { code: 403 }));
+    await expect(f.manager.addMcpServer(remoteServer("forbidden"))).resolves.toMatchObject({ ok: false, reason: "permission-denied" });
+    expect(f.saved()).toEqual([]);
+  });
+
   it("accepts valid UUID oauthVaultRef for remote transport", async () => {
     const f = await fixture([remoteServer("ok", { oauthVaultRef: OAUTH_UUID })]);
     expect(f.manager.listMcpServers()).toEqual([
@@ -140,7 +163,10 @@ describe("MCP Manager OAuth lifecycle", () => {
   });
 
   it("authorizes OAuth, persists oauthVaultRef, and immediately connects the server", async () => {
-    const f = await fixture([remoteServer("notion", { enabled: false })]);
+    const f = await fixture();
+    adapter.connect.mockRejectedValueOnce(Object.assign(new Error("Authentication required"), { status: 401 }));
+    await expect(f.manager.addMcpServer(remoteServer("notion"))).resolves.toMatchObject({ ok: true, pendingOAuth: true });
+    expect(f.saved()[0]).toMatchObject({ enabled: false, pendingOAuth: true });
     const fakeProvider = { getEndpointBindings: () => undefined };
     const fakeFetch = vi.fn();
     oauth.authorizeMcpOAuth.mockResolvedValue({
@@ -164,18 +190,20 @@ describe("MCP Manager OAuth lifecycle", () => {
     expect(adapter.connect).toHaveBeenCalledWith(
       expect.objectContaining({ id: "notion", oauthVaultRef: OAUTH_UUID }),
       undefined,
-      { oauth: { provider: fakeProvider, fetch: fakeFetch } },
+      { oauth: { provider: fakeProvider, fetch: fakeFetch }, beginRedaction: expect.any(Function) },
     );
     expect(f.saved()[0]).toMatchObject({ id: "notion", oauthVaultRef: OAUTH_UUID, enabled: true });
+    expect(f.saved()[0].pendingOAuth).toBeUndefined();
   });
 
-  it("returns classified failure reason when OAuth authorization fails", async () => {
-    const f = await fixture([remoteServer("notion")]);
+  it("returns a fixed failure and leaves a cancelled OAuth draft inactive", async () => {
+    const f = await fixture([remoteServer("notion", { enabled: false, pendingOAuth: true })]);
     oauth.authorizeMcpOAuth.mockRejectedValue(new Error("MCP_OAUTH_CALLBACK_TIMEOUT"));
 
     const res = await f.manager.authorizeMcpServerOAuth("notion", { openAuthorizationUrl: vi.fn() });
     expect(res).toEqual({ ok: false, error: "MCP_OAUTH_FAILED", reason: "timeout" });
     expect(f.saved()[0].oauthVaultRef).toBeUndefined();
+    expect(f.saved()[0]).toMatchObject({ enabled: false, pendingOAuth: true });
     expect(adapter.connect).not.toHaveBeenCalled();
   });
 
@@ -191,12 +219,12 @@ describe("MCP Manager OAuth lifecycle", () => {
 
     await f.manager.initMcpManager();
     expect(oauth.McpOAuthClientProvider).toHaveBeenCalledWith(expect.objectContaining({
-      vaultRef: OAUTH_UUID,
+      vaultRef: OAUTH_UUID, restoreOnly: true,
     }));
     expect(adapter.connect).toHaveBeenCalledWith(
       expect.objectContaining({ id: "notion", oauthVaultRef: OAUTH_UUID }),
       undefined,
-      expect.objectContaining({ oauth: expect.objectContaining({ provider: expect.anything(), fetch: expect.any(Function) }) }),
+      expect.objectContaining({ oauth: expect.objectContaining({ provider: expect.anything(), fetch: expect.any(Function) }), beginRedaction: expect.any(Function) }),
     );
     expect(f.saved()[0].oauthVaultRef).toBe(NEXT_UUID);
   });

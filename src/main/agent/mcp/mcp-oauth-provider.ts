@@ -20,7 +20,10 @@ import {
 import type { HostFetch, PinnedEgressDependencies } from "../../platform/security/public-egress-fetch";
 import { isExplicitLoopbackHost, normalizeHost } from "../../platform/security/public-egress-policy";
 import type { McpServerConfig } from "./mcp-adapter";
+import { createMcpCredentialRedactors, type McpCredentialRedaction } from "./mcp-credentials";
 import { startLoopbackOAuthCallbackServer } from "./mcp-oauth-callback";
+
+const LOOPBACK_REDIRECT_IDENTITY = "http://127.0.0.1/oauth/callback";
 
 interface McpOAuthVaultPayload {
   tokens?: OAuthTokens;
@@ -34,6 +37,8 @@ export interface McpOAuthProviderOptions {
   vaultRef?: string;
   onVaultRefChange?: (ref: string | undefined) => void;
   redirectUrl?: string | URL;
+  /** An already authorized grant; do not open a browser or a callback listener. */
+  restoreOnly?: boolean;
   state?: string;
   allowExplicitLoopback?: boolean;
   openAuthorizationUrl?: (url: URL) => void | Promise<void>;
@@ -90,12 +95,13 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
   private currentVaultRef: string | undefined;
   private readonly onVaultRefChange?: (ref: string | undefined) => void;
   private readonly allowExplicitLoopback: boolean;
-  private readonly openAuthorizationUrlCallback?: (url: URL) => void | Promise<void>;
+  private openAuthorizationUrlCallback?: (url: URL) => void | Promise<void>;
   private readonly clientName: string;
   private currentRedirectUrl: string | URL | undefined;
   private currentState: string;
   // PKCE codeVerifier stays exclusively in Main memory.
   private currentCodeVerifier: string | undefined;
+  private readonly activeRedactions = new Set<Set<string>>();
 
   constructor(options: McpOAuthProviderOptions) {
     this.owner = oauthVaultOwner(options.config);
@@ -103,9 +109,11 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
     this.currentVaultRef = options.vaultRef;
     this.onVaultRefChange = options.onVaultRefChange;
     this.allowExplicitLoopback = Boolean(options.allowExplicitLoopback);
-    this.openAuthorizationUrlCallback = options.openAuthorizationUrl;
+    this.openAuthorizationUrlCallback = options.restoreOnly ? undefined : options.openAuthorizationUrl;
     this.clientName = options.clientName ?? "Firefly";
-    this.currentRedirectUrl = options.redirectUrl;
+    // SDK 1.32.2 interprets a missing redirectUrl as a different, noninteractive grant
+    // and skips refresh. Refresh itself sends no redirect_uri. Only interactive authorization binds a port.
+    this.currentRedirectUrl = options.restoreOnly ? LOOPBACK_REDIRECT_IDENTITY : options.redirectUrl;
     this.currentState = options.state ?? randomBytes(32).toString("base64url");
   }
 
@@ -124,7 +132,7 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
   get clientMetadata(): OAuthClientMetadata {
     const redirectUri = this.currentRedirectUrl
       ? String(this.currentRedirectUrl)
-      : "http://127.0.0.1/oauth/callback";
+      : LOOPBACK_REDIRECT_IDENTITY;
     return {
       client_name: this.clientName,
       redirect_uris: [redirectUri],
@@ -138,13 +146,40 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
     return this.currentState;
   }
 
+  private credentialValues(payload: McpOAuthVaultPayload): string[] {
+    const token: Record<string, unknown> = isPlainRecord(payload.tokens) ? payload.tokens : {};
+    const client: Record<string, unknown> = isPlainRecord(payload.clientInformation) ? payload.clientInformation : {};
+    return [token.access_token, token.refresh_token, token.id_token, client.client_secret]
+      .filter((value): value is string => typeof value === "string" && value !== "");
+  }
+
+  private noteCredentialValues(payload: McpOAuthVaultPayload): void {
+    if (this.activeRedactions.size === 0) return;
+    const values = this.credentialValues(payload);
+    for (const active of this.activeRedactions) for (const value of values) active.add(value);
+  }
+
+  beginCredentialRedaction(): McpCredentialRedaction {
+    const active = new Set(this.credentialValues(this.readVaultPayload()));
+    this.activeRedactions.add(active);
+    return {
+      ...createMcpCredentialRedactors(() => [...active]),
+      close: () => {
+        this.activeRedactions.delete(active);
+        active.clear();
+      },
+    };
+  }
+
   private readVaultPayload(): McpOAuthVaultPayload {
     if (!this.currentVaultRef) return {};
     const raw = this.vault.get(this.owner, this.currentVaultRef);
     if (!isPlainRecord(raw)) {
       throw new Error("MCP_CREDENTIAL_UNREADABLE");
     }
-    return raw as McpOAuthVaultPayload;
+    const payload = raw as McpOAuthVaultPayload;
+    this.noteCredentialValues(payload);
+    return payload;
   }
 
   private writeVaultPayload(next: McpOAuthVaultPayload): void {
@@ -159,6 +194,7 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
     const nextRef = this.vault.put(this.owner, next);
     safeRemoveVaultRef(this.vault, this.owner, previousRef);
     this.currentVaultRef = nextRef;
+    this.noteCredentialValues(next);
     this.onVaultRefChange?.(nextRef);
   }
 
@@ -234,6 +270,11 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
       throw new Error("MCP_OAUTH_VERIFIER_MISSING");
     }
     return this.currentCodeVerifier;
+  }
+
+  finishInteractiveAuthorization(): void {
+    this.openAuthorizationUrlCallback = undefined;
+    this.currentCodeVerifier = undefined;
   }
 
   async redirectToAuthorization(authorizationUrl: URL): Promise<void> {
@@ -376,6 +417,9 @@ export async function authorizeMcpOAuth(
   } catch (error) {
     await callback.close();
     throw error;
+  } finally {
+    // Background refresh can fail, but only a new settings authorization may open a browser.
+    provider.finishInteractiveAuthorization();
   }
 }
 

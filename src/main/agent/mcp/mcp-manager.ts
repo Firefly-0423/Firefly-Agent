@@ -1,15 +1,17 @@
 // MCP lifecycle and persistent configuration; paths belong to StorageContext.
 import { shell } from "electron";
+import { isIP } from "node:net";
 import { AtomicJsonStore } from "../../base/storage/atomic-json-store";
 import { getStorageContext } from "../../base/storage/storage-context";
 import { connectMcpServer, disconnectMcpServer, getMcpServerStates, McpServerConfig } from "./mcp-adapter";
 import { logger, LogTag } from "../../base/logging/logger";
-import { classifyMcpFailure, type McpFailureReason } from "./mcp-failure";
-import { authorizeMcpCredential, forgetMcpCredential, isLegacyMiniMaxBuiltin, mcpHasUnprotectedValues, mcpStdioNeedsGrant, protectedMcpConfig } from "./mcp-credentials";
+import { classifyMcpFailure, isMcpOAuthChallenge, type McpFailureReason } from "./mcp-failure";
+import { authorizeMcpCredential, forgetMcpCredential, isLegacyMiniMaxBuiltin, mcpHasUnprotectedValues, mcpStdioNeedsGrant, protectedMcpConfig, type McpCredentialAccess } from "./mcp-credentials";
 import { authorizeMcpOAuth, forgetMcpOAuthCredential, McpOAuthClientProvider } from "./mcp-oauth-provider";
 import { createMcpOAuthEgressFetch } from "../../platform/security/mcp-oauth-egress";
 import type { HostCredentialVault } from "../../platform/security/host-credential-vault";
-import type { PinnedEgressDependencies } from "../../platform/security/public-egress-fetch";
+import type { HostFetch, PinnedEgressDependencies } from "../../platform/security/public-egress-fetch";
+import { isBlockedPublicHostname, isPublicNetworkAddress, normalizeHost } from "../../platform/security/public-egress-policy";
 
 const LOG_PREFIX = "[MCP Manager]";
 
@@ -47,6 +49,8 @@ function validConfigs(value: unknown): boolean {
     if (item.quarantined !== undefined && item.quarantined !== true) return false;
     if (item.vaultRef !== undefined && (typeof item.vaultRef !== "string" || !/^[0-9a-f-]{36}$/.test(item.vaultRef))) return false;
     if (item.oauthVaultRef !== undefined && (typeof item.oauthVaultRef !== "string" || !/^[0-9a-f-]{36}$/.test(item.oauthVaultRef) || item.transport === "stdio")) return false;
+    if (item.pendingOAuth !== undefined && (item.pendingOAuth !== true || item.enabled !== false || typeof item.url !== "string"
+      || item.transport === "stdio" || item.quarantined || item.vaultRef)) return false;
     if (item.env !== undefined && (!record(item.env) || !Object.values(item.env).every((entry) => typeof entry === "string"))) return false;
     return item.enabled === undefined || typeof item.enabled === "boolean";
   });
@@ -116,6 +120,20 @@ function persistOAuthVaultRef(serverId: string, nextRef: string | undefined): vo
     logger.warn(LogTag.MCP, "MCP_OAUTH_VAULT_REF_SAVE_FAILED", { serverId });
   });
 }
+function canAuthorizeMcpOAuth(config: McpServerConfig): boolean {
+  if (config.transport === "stdio" || config.vaultRef || config.quarantined || !config.url) return false;
+  try {
+    const url = new URL(config.url);
+    const host = normalizeHost(url.hostname);
+    return url.protocol === "https:" && !url.username && !url.password && !url.hash && !url.search
+      && !isBlockedPublicHostname(host) && (isIP(host) === 0 || isPublicNetworkAddress(host));
+  } catch { return false; }
+}
+
+function oauthCredentialAccess(provider: McpOAuthClientProvider, fetch: HostFetch): McpCredentialAccess {
+  return { oauth: { provider, fetch }, beginRedaction: () => provider.beginCredentialRedaction() };
+}
+
 function connectStoredMcp(config: McpServerConfig, allowStdioOnce = false) {
   const credentials = authorizeMcpCredential(config, allowStdioOnce);
   if (credentials) return connectMcpServer(config, undefined, credentials);
@@ -124,6 +142,7 @@ function connectStoredMcp(config: McpServerConfig, allowStdioOnce = false) {
     const provider = new McpOAuthClientProvider({
       config,
       vaultRef: config.oauthVaultRef,
+      restoreOnly: true,
       onVaultRefChange: (ref) => persistOAuthVaultRef(config.id, ref),
     });
     const fetch = createMcpOAuthEgressFetch({
@@ -131,7 +150,7 @@ function connectStoredMcp(config: McpServerConfig, allowStdioOnce = false) {
       sameOriginForSse: config.transport === "sse",
       getBindings: () => provider.getEndpointBindings(),
     });
-    return connectMcpServer(config, undefined, { oauth: { provider, fetch } });
+    return connectMcpServer(config, undefined, oauthCredentialAccess(provider, fetch));
   }
   return connectMcpServer(config);
 }
@@ -212,12 +231,8 @@ async function initMcpManagerNow(signal?: AbortSignal): Promise<void> {
  * 添加一个新的 MCP server 配置，连接并持久化。
  */
 type McpSettingsApproval = { token?: string; allowStdioOnce?: boolean };
-export function addMcpServer(config: McpServerConfig, approval: McpSettingsApproval = {}): Promise<{
-  ok: boolean;
-  toolIds?: string[];
-  error?: string;
-  reason?: McpFailureReason;
-}> {
+type AddMcpServerResult = { ok: boolean; toolIds?: string[]; pendingOAuth?: true; error?: string; reason?: McpFailureReason };
+export function addMcpServer(config: McpServerConfig, approval: McpSettingsApproval = {}): Promise<AddMcpServerResult> {
   const snapshot: McpServerConfig = {
     ...config,
     args: config.args === undefined ? undefined : [...config.args],
@@ -227,12 +242,7 @@ export function addMcpServer(config: McpServerConfig, approval: McpSettingsAppro
   const accepted = { ...approval };
   return queueManagerOperation(() => addMcpServerNow(snapshot, accepted));
 }
-async function addMcpServerNow(config: McpServerConfig, approval: McpSettingsApproval): Promise<{
-  ok: boolean;
-  toolIds?: string[];
-  error?: string;
-  reason?: McpFailureReason;
-}> {
+async function addMcpServerNow(config: McpServerConfig, approval: McpSettingsApproval): Promise<AddMcpServerResult> {
   logger.info(LogTag.MCP, "添加 MCP server:", config.name);
 
   // 同 id 已存在则直接拒绝
@@ -243,6 +253,7 @@ async function addMcpServerNow(config: McpServerConfig, approval: McpSettingsApp
   let connected = false;
   let accepted: ReturnType<typeof protectedMcpConfig> | undefined;
   try {
+    if (config.pendingOAuth || config.oauthVaultRef) throw Error("MCP_OAUTH_INTERACTIVE_REQUIRED");
     if (config.vaultRef || (mcpStdioNeedsGrant(config) && !approval.allowStdioOnce)) throw Error("MCP_STDIO_CREDENTIAL_GRANT_REQUIRED");
     accepted = protectedMcpConfig(config, approval.token);
     const toolIds = await connectStoredMcp(accepted.config, approval.allowStdioOnce);
@@ -250,6 +261,13 @@ async function addMcpServerNow(config: McpServerConfig, approval: McpSettingsApp
     saveConfigs([...configs, accepted.config]);
     return { ok: true, toolIds };
   } catch (err) {
+    // An initial, credential-free HTTPS 401 leaves a removable draft and no active tools.
+    if (!connected && accepted && canAuthorizeMcpOAuth(accepted.config) && isMcpOAuthChallenge(err)) {
+      try { saveConfigs([...configs, { ...accepted.config, enabled: false, pendingOAuth: true }]); }
+      catch { return { ok: false, error: "ATOMIC_JSON_WRITE_FAILED" }; }
+      lastFailures.delete(config.id);
+      return { ok: true, pendingOAuth: true };
+    }
     if (connected) {
       try { await disconnectMcpServer(config.id); }
       catch { logger.warn(LogTag.MCP, "failed to disconnect unpersisted MCP server", { serverId: config.id }); }
@@ -310,6 +328,7 @@ async function setMcpServerEnabledNow(serverId: string, enabled: boolean, allowS
     }
     return { ok: true };
   }
+  if (config.pendingOAuth) return { ok: false, error: "MCP_OAUTH_INTERACTIVE_REQUIRED", reason: "permission-denied" };
   const alreadyConnected = getMcpServerStates().some(s => s.id === serverId && s.connected);
   let toolIds: string[] | undefined;
   if (!alreadyConnected) {
@@ -363,7 +382,7 @@ async function authorizeMcpServerOAuthNow(
   const config = configs.find(c => c.id === serverId);
   if (!config) return { ok: false, error: "MCP_SERVER_NOT_FOUND" };
   if (config.quarantined) return { ok: false, error: "MCP_ENDPOINT_RECONFIGURE_REQUIRED", reason: "permission-denied" };
-  if (config.transport === "stdio" || config.vaultRef || !config.url) {
+  if (!canAuthorizeMcpOAuth(config)) {
     return { ok: false, error: "MCP_OAUTH_UNSUPPORTED", reason: "permission-denied" };
   }
 
@@ -392,28 +411,33 @@ async function authorizeMcpServerOAuthNow(
     return { ok: false, error: "MCP_OAUTH_FAILED", reason };
   }
 
-  updateStoredOAuthVaultRef(serverId, oauthResult.vaultRef);
-  const latestConfigs = loadConfigs();
-  const updatedConfig = latestConfigs.find(c => c.id === serverId);
-  if (!updatedConfig) return { ok: false, error: "MCP_SERVER_NOT_FOUND" };
-
+  let connected = false;
   try {
-    const toolIds = await connectMcpServer(updatedConfig, undefined, {
-      oauth: { provider: oauthResult.provider, fetch: oauthResult.fetch },
-    });
-    lastFailures.delete(serverId);
-    if (updatedConfig.enabled === false) {
-      const idx = latestConfigs.findIndex(c => c.id === serverId);
-      if (idx >= 0) {
-        latestConfigs[idx] = { ...latestConfigs[idx], enabled: true };
-        saveConfigs(latestConfigs);
-      }
+    updateStoredOAuthVaultRef(serverId, oauthResult.vaultRef);
+    const updatedConfig = loadConfigs().find(c => c.id === serverId);
+    if (!updatedConfig) return { ok: false, error: "MCP_SERVER_NOT_FOUND" };
+    const toolIds = await connectMcpServer(updatedConfig, undefined, oauthCredentialAccess(oauthResult.provider, oauthResult.fetch));
+    connected = true;
+    if (updatedConfig.enabled === false || updatedConfig.pendingOAuth) {
+      // Connection can rotate the vault reference. Preserve the latest saved reference.
+      const latestConfigs = loadConfigs();
+      const index = latestConfigs.findIndex(c => c.id === serverId);
+      if (index < 0) throw Error("MCP_SERVER_NOT_FOUND");
+      const enabled = { ...latestConfigs[index], enabled: true };
+      delete enabled.pendingOAuth;
+      latestConfigs[index] = enabled;
+      saveConfigs(latestConfigs);
     }
+    lastFailures.delete(serverId);
     return { ok: true, toolIds };
   } catch (err) {
+    if (connected) {
+      try { await disconnectMcpServer(serverId); }
+      catch { logger.warn(LogTag.MCP, "failed to disconnect after OAuth activation save failed", { serverId }); }
+    }
     const reason = classifyMcpFailure(err);
     lastFailures.set(serverId, reason);
-    return { ok: false, error: "MCP_CONNECTION_FAILED", reason };
+    return { ok: false, error: connected ? "ATOMIC_JSON_WRITE_FAILED" : "MCP_CONNECTION_FAILED", reason };
   }
 }
 
@@ -423,6 +447,7 @@ type McpServerSummary = {
   quarantined?: true;
   canAuthorizeOAuth?: boolean;
   hasOAuth?: boolean;
+  pendingOAuth?: true;
   enabled: boolean;
   toolIds: string[];
   toolCount: number;
@@ -452,8 +477,9 @@ export function listMcpServers(): McpServerSummary[] {
         toolIds: [...(state?.toolIds ?? [])],
         enabled: config.enabled !== false,
         ...(config.quarantined ? {quarantined:true as const} : {}),
-        ...(config.transport !== "stdio" && !config.quarantined && !config.vaultRef ? { canAuthorizeOAuth: true as const } : {}),
+        ...(canAuthorizeMcpOAuth(config) ? { canAuthorizeOAuth: true as const } : {}),
         ...(config.oauthVaultRef ? { hasOAuth: true as const } : {}),
+        ...(config.pendingOAuth ? { pendingOAuth: true as const } : {}),
         ...(!connected && mcpStdioNeedsGrant(config) ? { needsStdioCredentialApproval: true as const } : {}),
         ...(failure ? { failure } : {}),
       };

@@ -78,7 +78,7 @@ export function registerMcpManagementIpc(deps: {
   function safeOwner(event: IpcMainInvokeEvent): BrowserWindow | undefined {
     try { return ownerFor(event); } catch { return; }
   }
-  async function mutate(event: IpcMainInvokeEvent, description: string, detail: string, operation: () => Promise<{ ok: boolean; toolIds?: string[]; reason?: McpFailureReason }>, options: { confirm?: boolean } = {}) {
+  async function mutate(event: IpcMainInvokeEvent, description: string, detail: string, operation: () => Promise<{ ok: boolean; toolIds?: string[]; pendingOAuth?: true; reason?: McpFailureReason }>, options: { confirm?: boolean } = {}) {
     const owner = safeOwner(event);
     if (!owner) return failure("MCP_FORBIDDEN");
     if (pending.has(owner.webContents)) return failure("MCP_BUSY");
@@ -100,7 +100,11 @@ export function registerMcpManagementIpc(deps: {
       if (revoked || safeOwner(event) !== owner) return failure("MCP_FORBIDDEN");
       if (approval.response !== 1) return failure("MCP_CANCELLED");
       const result = await operation();
-      return result.ok ? { ok: true as const, ...(result.toolIds ? { toolIds: [...result.toolIds] } : {}) } : failure("MCP_OPERATION_FAILED", result.reason);
+      return result.ok ? {
+        ok: true as const,
+        ...(result.toolIds ? { toolIds: [...result.toolIds] } : {}),
+        ...(result.pendingOAuth === true ? { pendingOAuth: true as const } : {}),
+      } : failure("MCP_OPERATION_FAILED", result.reason);
     } catch {
       return failure("MCP_OPERATION_FAILED");
     } finally {
@@ -137,6 +141,7 @@ export function registerMcpManagementIpc(deps: {
     try { stored = listMcpServerConfigs().find(config => config.id === id); } catch { return failure("MCP_OPERATION_FAILED"); }
     if (!stored) return failure("MCP_NOT_FOUND");
     if (stored.quarantined && enabled) return failure("MCP_ENDPOINT_RECONFIGURE_REQUIRED");
+    if (stored.pendingOAuth && enabled) return failure("MCP_OAUTH_INTERACTIVE_REQUIRED", "permission-denied");
     // Starting a program asks for confirmation again, showing exactly what will run; stopping one does not.
     const needsStdio = enabled && mcpStdioNeedsGrant(stored);
     const approvedSnapshot = JSON.stringify(stored);

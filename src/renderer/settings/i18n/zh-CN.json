@@ -1129,6 +1129,8 @@
     "mcpUi": {
       "authorize": "OAuth 授权",
       "authorizeNamed": "为 {{name}} 进行 OAuth 授权",
+      "oauthPending": "待 OAuth 授权",
+      "oauthPendingNotice": "已保存“{{name}}”。选中该服务的「OAuth 授权」后才能连接。",
       "reauthorize": "重新授权",
       "reauthorizeNamed": "重新授权 {{name}}",
       "oauthSuccessNotice": "“{{name}}”已授权并连接，共 {{count}} 个工具",
