@@ -2380,6 +2380,26 @@ describe("desktop idle checkpoints", () => {
     expect(JSON.stringify(f.commands)).not.toMatch(/edited (?:&lt;|<)checkpoint|saved <checkpoint/);
   });
 
+  it("compacts appended history with the authorized checkpoint after crossing the soft limit", async () => {
+    const { f, primary } = await setup();
+    await f.memory.checkIdleConversation(f.event, id);
+    const n = f.sent.length;
+    expect(n).toBeGreaterThan(0);
+    await longHistory(f, "NEW_A");
+    await longHistory(f, "NEW_B");
+    await f.user(id, "LATEST QUESTION", "latest");
+    f.respond(async () => reply("extended summary"));
+    await next(f, primary);
+
+    const requests = f.sent.slice(n, -1).join("");
+    expect(requests).toContain("saved &lt;checkpoint&gt;");
+    expect(requests).toContain("NEW_A");
+    expect(requests).not.toContain("EARLY_TEXT");
+    expect(f.sent.at(-1)).toContain("extended summary");
+    expect(f.sent.at(-1)).toContain("LATEST QUESTION");
+    expect(f.sent.at(-1)).not.toContain("NEW_A");
+  }, 30_000);
+
   it("does not start an idle summary when sending directly from the same inactive page",async()=>{
     const {f,hooks,primary}=await setup();
     await f.user(id,"send without navigating","same-page");

@@ -14,7 +14,7 @@ export interface RuntimeSummaryProjection {
 interface ProjectionOptions extends RuntimeSummaryProjection {
   readonly authorize: <T>(operation: () => Promise<T> | T) => Promise<T>;
   readonly assertCurrent: () => void;
-  readonly automatic?: { allTurns: readonly object[]; beforeTokens: number; softTrigger: number; onAttempt(): void };
+  readonly automatic?: { checkpoint?: { prefix: number; message: ChatMessage }; allTurns: readonly object[]; beforeTokens: number; softTrigger: number; onAttempt(): void };
 }
 
 /**
@@ -45,10 +45,12 @@ export async function prepareRuntimeSummary(
   // Internal work, tool arguments/results, attachments, raw provider blocks, memory records and
   // source metadata are never sent as part of a sidecar. Only authorized visible chat text.
   const source=await context.readSummaryInput(actor,lease,signal);
-  const messages=maskContextSecrets(source.flatMap(unit=>unit.messages.flatMap(message=>{
+  // Keep the lease over the full prefix, but send only the authorized checkpoint and its tail.
+  const checkpoint = automatic?.checkpoint;
+  const messages=maskContextSecrets([...(checkpoint ? [checkpoint.message] : []), ...source.slice(checkpoint?.prefix ?? 0).flatMap(unit=>unit.messages.flatMap(message=>{
    if((message.role!=="user"&&message.role!=="assistant")||message.visibility==="internal"||message.internal!==undefined||!message.text.trim())return [];
    return [{role:message.role,content:message.text} satisfies ChatMessage];
-  })));
+  }))]);
   if(messages.length){
    let sent=0, pending=false;
    const guard: NonNullable<PreparedModelCallInput["guardSend"]> = async (send, attempt)=>{

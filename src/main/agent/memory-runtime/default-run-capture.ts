@@ -219,12 +219,16 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         }
       }
       const checkpoint = summary && options.checkpointProjection?.(current.checkpointProofs, current.summaryTurnCount(summary.protectedRecentTurns));
+      let checkpointDemand: number | undefined;
       let liveCheckpoint: typeof summaryProjection;
       if (checkpoint) {
         try {
           const lease = await context.prepareSummary(actorToken, {
             sessionId: conversationId, transcriptTokens: current.transcriptTokens.slice(0, checkpoint.prefix), leaseMs: 60_000,
           }, signal);
+          if (options.summary?.policy && options.summary.project) {
+            checkpointDemand = await context.measureSummaryProjection(actorToken, lease, current.transcriptTokens, [checkpoint.message], signal);
+          }
           const projection = await context.finishSummaryProjection(actorToken, lease, signal);
           check(signal); current.assertCurrent();
           liveCheckpoint = { ...projection, messages: [checkpoint.message] };
@@ -233,7 +237,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           // If the optional projection fails authorization, keep canonical history.
         }
       }
-      if (summary && !liveCheckpoint) {
+      if (summary && (!liveCheckpoint || checkpointDemand !== undefined)) {
         // captureRun has just rematerialized every canonical turn. A summary depends on
         // its historical turns, while the changing conversation-view guard protects this
         // request. Ordinary tool appends must not retire unchanged historical summaries.
@@ -247,9 +251,10 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           const historical = current.transcriptTokens.slice(0, current.summaryTurnCount(summary.protectedRecentTurns));
           const policy=options.summary?.policy,project=options.summary?.project;
           if(policy&&project){
-            const before=await context.measureCompactionDemand(actorToken,current.transcriptTokens,signal);
+            const activeCheckpoint = liveCheckpoint ? checkpoint : undefined;
+            const before=activeCheckpoint ? checkpointDemand! : await context.measureCompactionDemand(actorToken,current.transcriptTokens,signal);
             check(signal);current.assertCurrent();
-            if(summaryFuse.shouldTry(before>=policy.softCompactTriggerTokens)&&historical.length){
+            if(summaryFuse.shouldTry(before>=policy.softCompactTriggerTokens)&&historical.length > (activeCheckpoint?.prefix ?? 0)){
               const event={runId,reason:"auto" as const,beforeTokens:before,
                 softCompactTriggerTokens:policy.softCompactTriggerTokens,hardUsableInputTokens:policy.hardUsableInputTokens};
               const hooks=options.summary?.hooks;
@@ -264,7 +269,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
                 const receipt=await prepareRuntimeSummary(context,actorToken,
                   {sessionId:conversationId,transcriptTokens:historical,summaryIds,leaseMs:summary.leaseMs},signal,{
                     ...project,authorize:actorAuthority.coordinate,assertCurrent:()=>{check(signal);current.assertCurrent();runLifecycle?.assertCurrent();},
-                    automatic:{allTurns:current.transcriptTokens,beforeTokens:before,softTrigger:policy.softCompactTriggerTokens,
+                    automatic:{checkpoint:activeCheckpoint,allTurns:current.transcriptTokens,beforeTokens:before,softTrigger:policy.softCompactTriggerTokens,
                       onAttempt:()=>{started=true;emitPreCompact(hooks,event);}},
                   });
                 check(signal);current.assertCurrent();
@@ -315,7 +320,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           if(!policy||!project||summaryFuse.diagnostics().tripped)summaryTurn=turn;
         }
       }
-      const projection = liveCheckpoint ?? summaryProjection;
+      const projection = summaryProjection ?? liveCheckpoint;
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
         ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
