@@ -74,6 +74,21 @@ beforeEach(() => { vi.stubGlobal("window", { chat: undefined, setTimeout, clearT
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Dispatch acknowledgement and checkpoint ownership", () => {
+  test.each(["work", "code"] as const)("a rejected %s edit never creates a checkpoint or offers to take over another run", async (targetMode) => {
+    const disk = Object.assign(memory(), { get: vi.fn(async () => null) });
+    const onWorkCodeTurnAdmission = vi.fn();
+    const revision = { previousAssistantTurnId: "old-reply", workspaceRoot: "/fixtures/project", boundAt: 1, text: "new" };
+    const s = runScenario({ disk, ack: { success: false, runId: "", error: "SESSION_RUN_ACTIVE:occupied" }, input: {
+      targetMode, workCodeTurnEdit: revision, onWorkCodeTurnAdmission,
+    } });
+    await s.completed;
+    expect(onWorkCodeTurnAdmission.mock.calls).toStrictEqual([[false]]);
+    expect(s.bridge.run).toHaveBeenCalledOnce();
+    expect(disk.upsert).not.toHaveBeenCalled();
+    expect(disk.append).not.toHaveBeenCalled();
+    expect(s.host.requestTakeover).not.toHaveBeenCalled();
+    expect(s.restart).not.toHaveBeenCalled();
+  });
   test("an unavailable bridge persists the error without entering busy state", async () => {
     const s = runScenario({ unavailable: true }); await s.completed;
     s.expectPatch({ loading: false, streaming: false });

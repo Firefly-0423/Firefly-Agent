@@ -1,3 +1,4 @@
+import type { WorkCodeTurnEdit } from "../shared/work-code-turn-edit";
 import type { RunStatusItem, RunStatusRequest } from "../shared/run-status";
 import type {} from "electron";
 import type { ConversationMode } from "../shared/chat-types";
@@ -35,6 +36,7 @@ export function createAguiApi(ipcRenderer: AguiIpcRenderer) {
             recoveryContext?: string;
             resumeFromRunId?: string;
             takeoverFromRunId?: string;
+            workCodeTurnEdit?: WorkCodeTurnEdit;
             transcriptRewind?: {
                 anchorUserTurnId: string;
                 disposition: "keep_user" | "replace_user";

@@ -932,6 +932,7 @@ export function ChatPage() {
           setModelBusyByMode(current => updateModeBusy(current, targetMode, busy));
         },
         requestTakeover: (sessionId, activeRunId, retry) => updateTakeover(sessionId, { activeRunId, retry, mode: input.targetMode, phase: "offered" }),
+        publishWorkCodeTurn: replaceSessionMessages,
         clearTakeover: (sessionId) => { if (takeoverBySession.current[sessionId]) updateTakeover(sessionId); },
         onTakeoverStuck: (sessionId, activeRunId) => {
           const takeover = takeoverBySession.current[sessionId];
@@ -963,8 +964,9 @@ export function ChatPage() {
 
   const { edit: editLastChatUserMessage, regenerate: regenerateLastChatResponse, revisionBusy: lastTurnRevisionStarting } = useLastTurnActions({
     mode: () => activeModeRef.current,
-    busy: () => Boolean(modelBusyByModeRef.current.chat),
-    sessionId: () => activeSessionIdsRef.current.chat,
+    busy: (targetMode, sessionId) => Boolean(modelBusyByModeRef.current[targetMode])
+      || targetMode !== "chat" && isSessionBusy(sessionId),
+    sessionId: targetMode => activeSessionIdsRef.current[targetMode],
     messages: id => messagesBySessionRef.current[id] ?? [],
     store: chatStore, publish: replaceSessionMessages, start: input => { void runModel(input); },
   });
@@ -1670,8 +1672,12 @@ export function ChatPage() {
             mode={mode}
             preferredAddress={preferredAddress}
             stickerSize={stickerSize}
-            revisionBusy={Boolean(modelBusyByMode[mode]) || lastTurnRevisionStarting}
-            onEditLastUserMessage={mode === "chat" ? editLastChatUserMessage : undefined}
+            revisionBusy={Boolean(modelBusyByMode[mode]) || mode !== "chat" && isCurrentScopeRunning || lastTurnRevisionStarting}
+            onEditLastUserMessage={mode === "chat" ? editLastChatUserMessage : activeSession?.workspaceBinding ? async (messageId, value, expectedAssistantId) => {
+              const accepted = await editLastChatUserMessage(messageId, value, expectedAssistantId);
+              if (!accepted) feedback.notice({ tone: "error", message: t("lastTurn.taskEditNotStarted") });
+              return accepted;
+            } : undefined}
             onRegenerateLastResponse={mode === "chat" ? regenerateLastChatResponse : undefined}
 
             onScrollToBottomVisibilityChange={scrollControl.setVisible}

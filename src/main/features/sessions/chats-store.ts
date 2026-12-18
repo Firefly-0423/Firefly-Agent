@@ -759,14 +759,16 @@ export function clearStalePendingAdjustMarks(): void {
 
 
 /** Commit the trusted turn/run mapping before invoking the model or tools. */
-export function registerRun(identity: RunPresentationIdentity, userTurnId?: string): boolean {
+export function registerRun(identity: RunPresentationIdentity, userTurnId?: string, workspaceScope?: RunPresentationRecord["workspaceScope"]): boolean {
   if (identity.profileId !== RUN_PRESENTATION_PROFILE_ID || !identity.sessionId || !identity.assistantTurnId || !identity.runId) return false;
   const session = read(identity.sessionId);
   if (!session || session.id !== identity.sessionId || Object.hasOwn(session.runPresentations ?? {}, identity.assistantTurnId)) return false;
   const matches = session.messages.filter(row => row.id === identity.assistantTurnId);
   if (matches.length > 1 || matches.some(row => row.role !== "model" || row.content !== "" || (row.runSnapshot !== undefined && (row.runSnapshot.runId !== undefined || row.runSnapshot.status !== "running")) || (userTurnId !== undefined && row.answersUserMessageId !== userTurnId) || row.toolExecutions?.length || row.processMessages?.length || row.reasoning)) return false;
   if (!matches.length) session.messages.push({ id: identity.assistantTurnId, role: "model", content: "", at: Date.now() });
-  const record: RunPresentationRecord = { ...identity, version: 1, seq: 1, phase: "running" };
+  const record: RunPresentationRecord = { ...identity, version: 1, seq: 1, phase: "running",
+    ...(workspaceScope ? { workspaceScope } : {}),
+  };
   session.runPresentations = { ...session.runPresentations, [identity.assistantTurnId]: record };
   save(session);
   liveRunPresentations.set(identity.runId, record);
@@ -815,6 +817,11 @@ function isProtectedRun(record: RunPresentationRecord | undefined): boolean {
   if (record?.phase === "running") return liveRunPresentations.has(record.runId);
   if (record?.phase === "settling") return liveRunPresentations.has(record.runId) || Boolean(record.pendingMessage);
   return false;
+}
+
+/** Effective protection, excluding abandoned records from an earlier process. */
+export function protectedRunTurnIds(session: Pick<ChatSession, "runPresentations">): string[] {
+  return Object.values(session.runPresentations ?? {}).filter(isProtectedRun).map(record => record.assistantTurnId);
 }
 
 /** A snapshot of the same run that no longer owns the row: anything but its terminal after finishing, a running one after interruption. */

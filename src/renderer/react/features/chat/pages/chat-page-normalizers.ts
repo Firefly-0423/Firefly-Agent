@@ -119,6 +119,7 @@ export function toUiMessages(session: ChatSession, statuses?: readonly RunStatus
     const view: ChatMessageItem = {
       id: stored.id, role: stored.role === "model" ? "assistant" : "user", content: stored.content,
       modelContext: stored.modelContext, channelSource: normalizeChannelSource(stored.channelSource),
+      ...(session.mode !== "chat" ? { answersUserMessageId: stored.answersUserMessageId, runSnapshot: stored.runSnapshot } : {}),
       reasoning: stored.reasoning, reasoningBlocks: stored.reasoningBlocks, processMessages: stored.processMessages,
       agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity: stored.runActivity,
       ttsCacheKey: stored.ttsCacheKey, ttsCacheVersion: stored.ttsCacheVersion,

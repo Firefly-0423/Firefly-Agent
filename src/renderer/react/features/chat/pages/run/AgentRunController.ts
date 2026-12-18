@@ -1,3 +1,4 @@
+import type { WorkCodeTurnEdit } from "../../../../../../shared/work-code-turn-edit";
 import { publicRunFailure } from "../../../../../../shared/run-failure";
 import type {
   AgentRoundRecord, ChatMessage, ChatSession, ConversationMode, ProcessMessageRecord, ReasoningBlock,
@@ -31,6 +32,8 @@ type PublicText = [key: string, content: string, publish: (chunk: string) => voi
 
 export type AgentRunInput = {
   transcriptRewind?: { disposition: "keep_user" | "replace_user"; anchorUserTurnId: string };
+  workCodeTurnEdit?: WorkCodeTurnEdit;
+  onWorkCodeTurnAdmission?(accepted: boolean): void;
   claimedPendingMessageId?: string; takeoverFromRunId?: string; resumeFromRunId?: string;
   attachments: ComposerAttachment[]; session: ChatSession; assistantId: string;
   userMessageId: string; sessionId: string; targetMode: ConversationMode;
@@ -38,6 +41,7 @@ export type AgentRunInput = {
 export type AgentRunHost = {
   onRunFinished(input: { mode: ConversationMode; sessionId: string; queuePaused: boolean }): void;
   clearTakeover(sessionId: string): void;
+  publishWorkCodeTurn?(sessionId: string, messages: ChatMessageItem[]): void;
   requestTakeover(sessionId: string, activeRunId: string, retry: () => Promise<void>): void;
   onTakeoverStuck?(sessionId: string, activeRunId: string): void;
   setModeBusy(mode: ConversationMode, busy: boolean): void;
@@ -123,9 +127,26 @@ export class AgentRunController {
   }
 
   async start(): Promise<void> {
-    this.ports.host.bindPlanAttempt?.(this.request.sessionId, this.request.assistantId);
+    const workCodeTurnEdit = this.request.workCodeTurnEdit;
+    if (!workCodeTurnEdit) this.ports.host.bindPlanAttempt?.(this.request.sessionId, this.request.assistantId);
     const { api: transport, store: storage } = this.ports;
+    const publishTaskEdit = async () => {
+      const session = await storage?.get(this.request.sessionId).catch(() => null);
+      if (!session || session.mode !== this.request.targetMode
+          || session.messages.at(-1)?.id !== this.request.assistantId
+          || session.messages.at(-2)?.id !== this.request.userMessageId
+          || session.messages.at(-2)?.content !== workCodeTurnEdit?.text) return false;
+      const messages = toUiMessages(session);
+      const final = messages.at(-1);
+      if (final && final.runSnapshot?.status !== "terminal") {
+        final.loading = true;
+        final.waitingForFirstEvent = true;
+      }
+      this.ports.host.publishWorkCodeTurn?.(this.request.sessionId, messages);
+      return true;
+    };
     if (!transport || !storage) {
+      if (workCodeTurnEdit) { this.request.onWorkCodeTurnAdmission?.(false); return; }
       this.failPlan("failed");
       const notice = t("chatPage.errorModelServiceNotReady");
       this.patch({ content: notice, loading: false, waitingForFirstEvent: false, streaming: false, responseStarted: true });
@@ -136,6 +157,7 @@ export class AgentRunController {
       return;
     }
     const incumbent = this.ports.registries.activeRuns.current[this.request.sessionId];
+    if (workCodeTurnEdit && incumbent) { this.request.onWorkCodeTurnAdmission?.(false); return; }
     if (!incumbent) {
       this.ports.host.setModeBusy(this.request.targetMode, true);
       this.ports.registries.activeRuns.current = {
@@ -148,7 +170,7 @@ export class AgentRunController {
     if (!incumbent) {
       this.ports.registries.checkpointTriggers.current = { ...this.ports.registries.checkpointTriggers.current, [this.request.sessionId]: trigger };
     }
-    await this.checkpointRun("running", true);
+    if (!workCodeTurnEdit) await this.checkpointRun("running", true);
     const gate = new RunEventGate<AguiEvent>();
     const unsubscribe = transport.onEvent((packet) => {
       for (const admitted of gate.accept(packet)) this.handleEvent(admitted);
@@ -159,7 +181,9 @@ export class AgentRunController {
       const acknowledgement = await transport.run({
         messages: this.request.session.messages.map((entry) => ({ role: entry.role, content: entry.modelContext?.trim() || entry.content, at: entry.at })),
         userTurnId: this.request.userMessageId, assistantTurnId: this.request.assistantId, sessionId: this.request.sessionId,
-        recoveryContext: buildTodoRecoveryContext(this.request.session.messages, this.request.assistantId),
+        ...(workCodeTurnEdit ? { workCodeTurnEdit } : {
+          recoveryContext: buildTodoRecoveryContext(this.request.session.messages, this.request.assistantId),
+        }),
         ...(this.request.resumeFromRunId ? { resumeFromRunId: this.request.resumeFromRunId } : {}),
         ...(this.request.takeoverFromRunId ? { takeoverFromRunId: this.request.takeoverFromRunId } : {}),
         ...(this.request.transcriptRewind ? { transcriptRewind: this.request.transcriptRewind } : {}),
@@ -168,6 +192,10 @@ export class AgentRunController {
       });
       this.mainOwnsTerminal = acknowledgement.success && acknowledgement.mainOwnsTerminal === true;
       if (!acknowledgement.success) throw new Error(acknowledgement.error ?? t("chatPage.errorModelRequestStartFailed"));
+      if (workCodeTurnEdit) {
+        await publishTaskEdit();
+        this.request.onWorkCodeTurnAdmission?.(true);
+      }
       if (incumbent) this.ports.host.setModeBusy(this.request.targetMode, true);
       this.ports.registries.activeRuns.current = {
         ...this.ports.registries.activeRuns.current,
@@ -217,9 +245,15 @@ export class AgentRunController {
         reasoning: this.thoughts || undefined, reasoningBlocks: this.thoughtBlocks, processMessages: this.progressEntries,
         agentRounds: this.rounds, reasoningStreaming: false, runActivity: this.activity,
         responseStarted: committed, sticker: this.stickerId, toolExecutions: this.tools,
+        ...(this.request.targetMode !== "chat" && committed ? { answersUserMessageId: this.request.userMessageId,
+          runSnapshot: { status: "terminal", terminalStatus: "success", updatedAt: Date.now() } } : {}),
       });
       await this.settleTerminalSave();
     } catch (failure) {
+      if (workCodeTurnEdit && !this.accepted) {
+        this.request.onWorkCodeTurnAdmission?.(await publishTaskEdit());
+        return;
+      }
       this.finishStatus = this.finishStatus ?? "runtime_error";
       if (!this.ended) this.failPlan("failed");
       this.completeRunActivity(true);
