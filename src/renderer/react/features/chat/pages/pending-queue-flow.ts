@@ -160,6 +160,14 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
       await consumeCurrent(mode, sessionId);
       return;
     }
+    if (dispatch.resumeFromRunId) {
+      // A crash/other window may have dispatched the resume. Never downgrade an
+      // unconfirmed checkpoint request into a fresh ordinary run.
+      const cleared = await storage.pendingCompleteDispatch(sessionId, dispatch.messageId);
+      if (cleared.ok) ports.reportError(t("chatPage.resumeNeedsConfirmation"));
+      await syncProjection(sessionId);
+      return;
+    }
     const question = session.messages.find((entry) => entry.id === dispatch.messageId && entry.role === "user");
     if (!question) {
       blocked.add(sessionId);

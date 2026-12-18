@@ -73,7 +73,7 @@ let dispatching: Record<string, string | undefined>;
 let runCalls: Array<Parameters<AguiApi["run"]>[0]>;
 let acks: Array<Ack | Promise<Ack> | Error>;
 let enqueueReplies: Array<"ok" | "error" | Error | Promise<void>>;
-let interrupted: Record<string, { runId: string; rounds: number; todoCount: number; desktopMode?: string } | null>;
+let interrupted: Record<string, { runId: string; rounds: number; todoCount: number; desktopMode?: string; mode?: ConversationMode; reason?: "unfinished" } | null>;
 let uuid: number;
 let approvalListeners: Set<(request: PermissionApprovalRequest) => void>;
 /** window.settings is the full settings bridge; ChatPage only reads its approval half, installed in installBridges. */
@@ -124,7 +124,7 @@ function installBridges() {
     list: async options => Object.values(sessions).filter(item => !options?.mode || item.mode === options.mode).map(item => ({ ...item, messageCount: item.messages.length })) as never,
     get: async id => sessions[id] ? structuredClone({
       ...sessions[id],
-      pendingDispatch: dispatching[id] ? { messageId: dispatching[id], claimedAt: 2 } : undefined,
+      pendingDispatch: dispatching[id] ? { messageId: dispatching[id], claimedAt: 2 } : sessions[id].pendingDispatch,
     }) : null,
     append: vi.fn(async (id: string, message: ChatMessage) => { sessions[id].messages.push(message); return structuredClone(sessions[id]); }),
     upsert: vi.fn(async (id: string, message: ChatMessage) => {
@@ -159,7 +159,7 @@ function installBridges() {
         ...(entry.resumeFromRunId ? { resumeFromRunId: entry.resumeFromRunId } : {}),
       };
     }),
-    pendingCompleteDispatch: vi.fn(async (id: string) => { dispatching[id] = undefined; return { ok: true }; }),
+    pendingCompleteDispatch: vi.fn(async (id: string) => { dispatching[id] = undefined; delete sessions[id].pendingDispatch; return { ok: true }; }),
     setActiveSession: vi.fn(async () => {}), onChanged: (() => {
       const observers = new Set<(notice?: RunInsertionChanged) => void>();
       return (receive: (notice?: RunInsertionChanged) => void) => {
@@ -733,4 +733,50 @@ test("an explicit continue message reopens the interrupted desktop task in its o
   await flush();
   expect(runCalls).toHaveLength(1);
   expect(runCalls[0]).toMatchObject({ sessionId: "session-a", resumeFromRunId: "desktop-old" });
+});
+
+test.each(["work", "code"] as const)("an explicit continue in %s resumes the current ordinary task without a new-session run", async mode => {
+  sessions = { "session-a": session("session-a", mode), "session-b": session("session-b", mode) };
+  interrupted["session-a"] = { runId: "ordinary-old", rounds: 2, todoCount: 1, mode, reason: "unfinished" };
+  await mount(mode);
+  expect(host.textContent).toContain(t("workspaceNotices.unfinishedRun", { rounds: 2 }));
+  await type("continue");
+  await click("#send"); await flush();
+  expect(runCalls).toHaveLength(1);
+  expect(runCalls[0]).toMatchObject({ sessionId: "session-a", resumeFromRunId: "ordinary-old" });
+  expect(sessions["session-b"].messages).toEqual([]);
+});
+
+test("a continue candidate from another product mode cannot be submitted from the current box", async () => {
+  sessions = { "session-a": session("session-a", "work"), "session-b": session("session-b", "work") };
+  interrupted["session-a"] = { runId: "code-old", rounds: 2, todoCount: 1, mode: "code" };
+  await mount("work");
+  expect(buttonByText(t("workspaceNotices.resumeTask"))).toBeUndefined();
+  await type("continue");
+  await click("#send"); await flush();
+  expect(runCalls).toHaveLength(1);
+  expect(runCalls[0].resumeFromRunId).toBeUndefined();
+});
+
+test.each([["work", "#send"], ["work", "#queue-draft"], ["code", "#send"], ["code", "#queue-draft"]] as const)(
+  "does not queue a bare continue while %s is active through %s", async (mode, entry) => {
+    sessions = { "session-a": session("session-a", mode), "session-b": session("session-b", mode) };
+    await mount(mode);
+    await type("Run the job"); await click("#send"); await flush();
+    await type("continue"); await click(entry); await flush();
+    expect(queues["session-a"]).toEqual([]);
+    expect(texts("#draft")).toEqual(["continue"]);
+    expect(runCalls).toHaveLength(1);
+    finishRun("run-1"); await flush();
+    expect(runCalls).toHaveLength(1);
+  });
+
+test("does not dispatch a claimed but unconfirmed resume as ordinary input after a reload", async () => {
+  sessions = { "session-a": session("session-a", "work", [{ id: "claimed-resume", role: "user", content: "continue", at: 1 }]), "session-b": session("session-b", "work") };
+  sessions["session-a"].pendingDispatch = { messageId: "claimed-resume", claimedAt: 1, resumeFromRunId: "waiting-checkpoint" };
+  interrupted["session-a"] = { runId: "waiting-checkpoint", rounds: 2, todoCount: 1, mode: "work" };
+  await mount("work");
+  expect(runCalls).toEqual([]);
+  expect(page.chatStore.pendingCompleteDispatch).toHaveBeenCalledWith("session-a", "claimed-resume");
+  expect(buttonByText(t("workspaceNotices.resumeTask"))).toBeDefined();
 });

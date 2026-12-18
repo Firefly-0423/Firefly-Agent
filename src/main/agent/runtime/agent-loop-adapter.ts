@@ -13,6 +13,7 @@ import { sendAgentLoopEventAsAgui } from "./adapter/event-mapper";
 import { completePlanRun } from "./adapter/plan-lifecycle";
 import { prepareAgentLoopRun } from "./adapter/run-preparation";
 import { prepareToolRuntime } from "./adapter/tool-runtime";
+import { isWorkCodeMode, workCodeRecoveryReason } from "../loop/run-continuity";
 import { logger, LogTag } from "../../base/logging/logger";
 export { mapTerminateReasonToTerminal } from "./adapter/terminal-mapper";
 export { buildAgentLoopPromptLayers, buildAgentLoopSystemPrompt, materializeAgentLoopStartTranscript } from "./adapter/prompt-builder";
@@ -28,6 +29,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const { toolContext: context, checkPermission: permission, toolOutputStore: outputStore, agentExecutor: executeAgent, agentDefinitions: agents } = runtime;
   let deliveredInsertions = 0;
   const strict = Boolean(options.workspaceAutoPermit);
+  const taskContinuation = !strict && !options.channelToolsOnly && !options.controlledResponses && isWorkCodeMode(options.conversationMode);
   const invocation: AgentLoopInput = {
     lifecycleHooks: options.lifecycleHooks,
     systemPrompt: prefix,
@@ -37,6 +39,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     messages: history,
     runId: run,
     ...(resume ? { initialState: resume.state } : {}),
+    ...(taskContinuation ? { trackTaskContinuation: true } : {}),
     ...(resume ? { initialCache: resume.cache } : {}),
     tools: enabled,
     ...(options.allowedBuiltinToolIds ? { allowedBuiltinToolIds: options.allowedBuiltinToolIds } : {}),
@@ -82,13 +85,16 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     ...(options.memoryRun ? { memoryRun: options.memoryRun } : {}),
   };
   const completed = await runAgentLoop(invocation).finally(() => runtime.closeDesktop()).catch(error => {
-    if (runtime.foregroundDesktopState().observed || preparation.foregroundDesktopRecovery)
-      journal.markTerminal(run, "interrupted");
+    if (runtime.foregroundDesktopState().observed || preparation.foregroundDesktopRecovery) journal.markTerminal(run, "interrupted");
+    else if (taskContinuation) journal.markTerminal(run, signal.aborted ? "cancelled" : "failed");
     throw error;
   });
   const completionReason = mapTerminateReason(completed.terminateReason);
   const unresolved = completed.finalState.uncertainEffects.length > 0;
   let terminal = completed.terminal ?? mapTerminateReasonToTerminal(completed.terminateReason, unresolved, completed.failure);
+  if (taskContinuation && terminal.status === "success" && completed.finalState.uncertainEffects.some(effect => effect.backgroundJobId !== undefined)) {
+    terminal = { status: "runtime_error", reason: "E_BACKGROUND_JOB_UNCONFIRMED", errorSource: "tool", externalEffectsMayContinue: true };
+  }
   let status: "completed" | "cancelled" | "failed" = terminal.status === "success" ? "completed" : terminal.status === "cancelled" ? "cancelled" : "failed";
   if (terminal.status === "cancelled" || completed.terminateReason === "cancelled") {
     try { await options.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: journal.get(run) }); }
@@ -101,13 +107,17 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const desktop = runtime.foregroundDesktopState();
   const canResumeDesktop = (desktop.observed || preparation.foregroundDesktopRecovery)
     && (desktop.stopped || desktop.recoverable || status === "failed");
-  const session = journal.markTerminal(run, canResumeDesktop ? "interrupted" : status);
+  const recoveryReason = taskContinuation && !signal.aborted
+    ? workCodeRecoveryReason(options.conversationMode, terminal, completed.finalState.todoItems) : undefined;
+  const session = recoveryReason ? journal.markTerminal(run, "interrupted", recoveryReason)
+    : journal.markTerminal(run, canResumeDesktop ? "interrupted" : status);
   try {
     const review = getRunReviewTracker(app.getPath("userData"));
     const reviewStatus: ReviewRunStatus = status;
     review.finalizeReview(run, session.createdAt, reviewStatus);
   } catch (failure) { console.error("[AgentLoopAdapter] finalizeReview failed:", failure); }
-  completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: plan, signal, send: sendBaseEvent });
+  completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status,
+    canResume: session.status === "interrupted", planState: plan, signal, send: sendBaseEvent });
   const toolResults: ToolCallResult[] = [];
   logger.info(LogTag.Runtime, `harness run complete, rounds=${completed.rounds} terminated=${completed.terminated} terminal=${terminal.status}`);
   try { await options.transcriptSink?.checkpoint(); }

@@ -78,8 +78,7 @@ export async function prepareAgentLoopRun(
     "[AgentLoopAdapter] options.runId is required. FireflyAgent.runWithEvents must populate it before invoking the adapter.",
   );
   const conversationId = config.conversationId ?? "default";
-  const { planState: plannedState, planContextBlock: approvedContext } = await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId });
-  logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
+
   const vendor: VendorConfig = vendorConfigFromSettings(config.settings);
   const available = config.workspaceAutoPermit
     ? [...config.workspaceAutoPermit.tools]
@@ -89,9 +88,16 @@ export async function prepareAgentLoopRun(
   let foregroundDesktopRecovery = false;
   let foregroundDesktopGoal: string | undefined;
   if (config.resumeFromRunId) {
-    const stored = store.get(config.resumeFromRunId!);
+    if (config.isResumeWorkspaceCurrent?.() === false) throw new Error("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
+    const stored = store.get(config.resumeFromRunId);
     if (!stored || stored.conversationId !== conversationId) throw new Error("AGENT_RUN_RECOVERY_NOT_FOUND");
-    if (stored.foregroundDesktopObserved === true || typeof stored.foregroundDesktopGoal === "string") {
+    const desktopRecovery = stored.foregroundDesktopObserved === true || typeof stored.foregroundDesktopGoal === "string";
+    if (!desktopRecovery && (config.workspaceAutoPermit || config.channelToolsOnly || config.controlledResponses
+      || (config.conversationMode !== "work" && config.conversationMode !== "code")
+      || store.getLatestInterrupted(conversationId, config.conversationMode)?.runId !== stored.runId)) {
+      throw new Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    }
+    if (desktopRecovery) {
       const desktop = available.find(t => t.id === desktopToolId && !t.pluginMeta);
       if (!desktop || desktop !== toolRegistry.getById(desktopToolId) || !desktop.isAvailable?.()
         || registeredDesktopControl(desktop)?.owner.selectedMode() !== "foreground")
@@ -106,9 +112,14 @@ export async function prepareAgentLoopRun(
       workspaceRoot: config.resolvedWorkspaceRoot,
       provider: config.settings.provider,
       model: config.settings.model,
+      ...(config.conversationMode === "work" || config.conversationMode === "code" ? { enforceWorkspaceMatch: true } : {}),
       enabledToolIds: available.map(definition => definition.id),
     });
   }
+  const { planState: plannedState, planContextBlock: approvedContext } = await preparePlanRunContext({
+    mode: config.conversationMode, threadId: conversationId, preserveReview: Boolean(config.resumeFromRunId),
+  });
+  logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
   const incoming = config.messages.at(-1);
   const history = restoration
     ? [...restoration.messages, ...(incoming?.role === "user" ? [{ ...incoming }] : [])]
@@ -126,6 +137,17 @@ export async function prepareAgentLoopRun(
     ...(assembled.mode ? { mode: assembled.mode } : {}),
   };
   const system = stable.stablePrefix;
+  // Preparing a plan may await disk I/O. Re-check immediately before the synchronous
+  // store write, so two windows cannot both consume the same interrupted attempt.
+  if (config.resumeFromRunId && (store.getLatestInterrupted(conversationId, config.conversationMode)?.runId !== config.resumeFromRunId
+    || (foregroundDesktopRecovery && !config.isDesktopControlCurrent?.()))) {
+    throw new Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+  }
+  if (config.resumeFromRunId) {
+    if (config.isResumeWorkspaceCurrent?.() === false) throw new Error("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
+    // Keep the binding claim and journal write in the same synchronous Main turn.
+    config.claimResumeWorkspace?.();
+  }
   store.create({
     conversationId, runId: executionId, messages: transcript,
     request: snapshotAgentLoopRequest(config, stable, available),

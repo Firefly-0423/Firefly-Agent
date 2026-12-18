@@ -19,6 +19,7 @@ import { buildStableSystemPrefix } from "../../model/prompt/prompt-layers";
 import { computeTokenBudget } from "./compaction";
 import { estimateMessageTokens, estimateTokens } from "./context-manager";
 import { toolOutputRecordId, toolOutputResultRef } from "./tool-output/file-tool-output-store";
+import { taskEffectKey } from "./task-effect-key";
 import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { emitPostToolUse, preToolUseGate, type PostToolHookEvent, type ToolHookEvent } from "./lifecycle-hooks";
 import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
@@ -309,6 +310,39 @@ function readFileEvidence(call: ToolCall, result: ToolDispatchResult): FileReadE
   } catch { return undefined; }
   return undefined;
 }
+function noteBackgroundObservation(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult): void {
+  if (!run.input.trackTaskContinuation) return;
+  if (call.name === "run_shell" && result.outcome === "success") {
+    try {
+      const output = JSON.parse(result.output ?? "");
+      if (output?.ranInBackground === true && output.status === "running" && typeof output.jobId === "string") {
+        const pending = run.state.pendingShellJobIds ??= [];
+        if (!pending.includes(output.jobId)) pending.push(output.jobId);
+      }
+    } catch { /* A foreground result is not a background launch. */ }
+    return;
+  }
+  if (call.name !== "shell_job") return;
+  const requested = tryParseToolCallArgs(call)?.job_id;
+  const id = typeof requested === "string" ? requested.trim() : "";
+  if (!run.state.pendingShellJobIds?.includes(id)) return;
+  if (result.rawResult?.errorCode === "JOB_NOT_FOUND") {
+    if (!run.state.uncertainEffects.some(entry => entry.backgroundJobId === id)) run.state.uncertainEffects.push({
+      id: `${run.input.runId}:background:${id}`, toolCallId: call.id, toolName: "run_shell", backgroundJobId: id,
+      fingerprint: toolCallFingerprint("shell_job", { job_id: id }),
+      message: "原后台任务已启动，但当前查不到其状态；先核实结果，不能当作完成或重新启动。",
+    });
+    return;
+  }
+  if (result.outcome !== "success") return;
+  try {
+    if (JSON.parse(result.output ?? "")?.processSettled === true) {
+      run.state.pendingShellJobIds = run.state.pendingShellJobIds.filter(jobId => jobId !== id);
+      run.state.uncertainEffects = run.state.uncertainEffects.filter(entry => entry.backgroundJobId !== id);
+    }
+  } catch { /* Preserve the outstanding launch when the observation is malformed. */ }
+}
+
 async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult, readBudget?: number): Promise<ToolScheduleCommitDecision> {
   const host = run.input;
   const effect = result.toolSideEffect ?? resolveCallSideEffect(run, call);
@@ -321,6 +355,17 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
     changes: extractFileChangesFromOutput(result.output), taskResult: extractTaskResult(call.name, result.output, host.toolContext?.execution?.scope.parentRunId ?? host.runId) });
   const paired = workReadResultMessage(call, result, readBudget);
   const fileRead = readFileEvidence(call, result);
+  noteBackgroundObservation(run, call, result);
+  // Commit replay evidence with the paired result so compaction cannot remove it.
+  if (host.trackTaskContinuation && result.outcome === "success" && effect !== "read_only" && call.name !== "computer_use_desktop"
+    && result.rawResult?.toolExecuted !== false) {
+    const parsed = tryParseToolCallArgs(call);
+    const key = call.name === "run_shell" ? result.shellEffectKey : parsed ? taskEffectKey(call.name, parsed) : undefined;
+    if (key) {
+      const completed = run.state.completedEffectKeys ??= [];
+      if (!completed.includes(key)) completed.push(key);
+    }
+  }
   await commitToolResultMessage(run, { call, message: paired, outcome: result.outcome,
     ...(result.fullOutputRef ? { fullRef: result.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
   host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect,
@@ -359,6 +404,7 @@ function toolResultMessage(call: ToolCall, observation: ToolObservation | { outc
   }
   delete visible.rawResult;
   delete visible.toolOutputRef;
+  delete visible.shellEffectKey;
   // Set the host-owned label after copying so external content cannot forge it.
   visible.contentTrust = contentTrustFor(call.name, visible.outcome);
   return { role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(visible) };

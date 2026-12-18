@@ -1,3 +1,4 @@
+import type { InterruptedRunSummary } from "../../../../../shared/run-recovery";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { MessageSquareDashed } from "lucide-react";
@@ -248,7 +249,7 @@ export function ChatPage() {
   // 计划模式（Plan Mode 二期）：会话级计划面板内容与阶段（review → executing → completed）。
   const [planReviewBySession, setPlanReviewBySession] = useState<PlanReviewBySession>({});
   const [planDrawerOpen, setPlanDrawerOpen] = useState(false);
-  const [interruptedRun, setInterruptedRun] = useState<{ runId: string; rounds: number; todoCount: number; desktopMode?: string; sessionId: string } | null>(null);
+  const [interruptedRun, setInterruptedRun] = useState<(InterruptedRunSummary & { sessionId: string }) | null>(null);
   // 会话守卫冲突（SESSION_RUN_ACTIVE）：主进程拒绝了并发 run，
   // 等用户决定是否终止旧 run 并接管重开本轮。仅 UX 层；正确性由主进程守卫保证。
   type Takeover = {
@@ -585,8 +586,9 @@ export function ChatPage() {
     }
     let active = true;
     void api.getInterruptedRun(sessionId).then((run) => {
-      const eligible = run && (run.desktopMode ? run.desktopMode === mode : mode !== "chat");
-      if (active) setInterruptedRun(eligible ? { runId: run.runId, rounds: run.rounds, todoCount: run.todoCount, desktopMode: run.desktopMode, sessionId } : null);
+      const origin = run?.desktopMode ?? run?.mode;
+      const eligible = run && (run.desktopMode ? origin === mode : mode !== "chat" && (origin === undefined || origin === mode));
+      if (active) setInterruptedRun(eligible ? { ...run, sessionId } : null);
     }).catch(() => { if (active) setInterruptedRun(null); });
     return () => { active = false; };
   }, [activeSessionId, mode, runRegistryVersion]);
@@ -1026,8 +1028,6 @@ export function ChatPage() {
   async function applyWorkspace(targetMode: ConversationMode, workspace: { path: string; displayName: string }) {
     const store = chatStore();
     if (!store) return;
-    setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
-
     const activeId = activeSessionIdsRef.current[targetMode];
     if (activeId) {
       const result = await store.setWorkspace(activeId, workspace.path);
@@ -1036,13 +1036,16 @@ export function ChatPage() {
         await feedback.alert({
           tone: "error",
           title: t("chatPage.setWorkspaceFailedTitle"),
-          message: t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
+          message: result.error === "CHATS_WORKSPACE_RECOVERY_ACTIVE" ? t("chatPage.workspaceRecoveryInProgress")
+            : t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
         });
         return;
       }
+      setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
       await refreshSessions(targetMode, false);
     } else {
       // 还没有发送第一条消息、未创建 session，先暂存工作区，发消息时一起绑定。
+      setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
       setPendingWorkspaceByMode((current) => ({ ...current, [targetMode]: workspace }));
     }
   }
@@ -1126,18 +1129,31 @@ export function ChatPage() {
   const handleDeleteSession = (id: string) => sessionMutations.remove(mode, id);
   const handleTogglePinSession = (id: string, pinned: boolean) => sessionMutations.pin(mode, id, pinned);
 
+  function isContinueRequest(value: string): boolean {
+    return /^(继续|继续上次任务|continue|resume last task)$/i.test(value.trim());
+  }
+
+  function warnIfContinuingBusyTask(value: string, explicitResume = false): boolean {
+    if (!isCurrentScopeRunning || (!explicitResume && ((mode !== "work" && mode !== "code") || !isContinueRequest(value)))) return false;
+    feedback.notice({ tone: "info", message: t("chatPage.taskAlreadyRunning") });
+    return true;
+  }
+
   async function sendMessage(content: string, resumeFromRunId?: string, onEnqueueFailed?: () => void) {
+    if (warnIfContinuingBusyTask(content, resumeFromRunId !== undefined)) return;
     const parsedMessage = parseComposerMessage(mode, content);
     const message = parsedMessage.rawContent;
     if (!message) return;
     sharedChatTtsController.stop();
 
     const targetMode = mode;
-    const desktopContinuation = interruptedRun && interruptedRun.sessionId === activeSessionId && interruptedRun.desktopMode === targetMode
-      && attachments.length === 0 && /^(继续|继续上次任务|continue|resume last task)$/i.test(content.trim())
+    const resumeMode = interruptedRun?.desktopMode ?? interruptedRun?.mode;
+    const taskContinuation = !isCurrentScopeRunning && interruptedRun && interruptedRun.sessionId === activeSessionId
+      && (resumeMode === targetMode || (resumeMode === undefined && targetMode !== "chat"))
+      && attachments.length === 0 && isContinueRequest(content)
       ? interruptedRun.runId : undefined;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
-      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? desktopContinuation);
+      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? taskContinuation);
     const sessionId = await ensureSession(targetMode);
 
     // 如果新建任务时已选好工作区但尚未创建 session，在这里一并绑定。
@@ -1192,7 +1208,7 @@ export function ChatPage() {
 
   /** 运行中把当前草稿排进持久队列（composer 加号按钮）：入队成功才清草稿与附件。 */
   async function queueCurrentDraft(value: string) {
-    if (!activeSessionId || !value.trim()) return;
+    if (!activeSessionId || !value.trim() || warnIfContinuingBusyTask(value)) return;
     const sessionId = activeSessionId;
     const parsedMessage = parseComposerMessage(mode, value);
     if (!parsedMessage.rawContent) return;

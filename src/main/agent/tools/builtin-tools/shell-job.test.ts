@@ -10,7 +10,7 @@ vi.mock("electron", () => ({ app: {
 } }));
 import { clampWaitMs, disposeAllShellJobs, isShellJobControlAuthorized, startShellJob, stopShellJob, waitForShellJob, type ShellJobSnapshot, type ShellSpawnSpec } from "./shell-job-manager";
 import { getWorkspaceExecutionCoordinator } from "../../../tooling/execution/execution-coordinator";
-import { toolRegistry } from "../../../tooling/registry/tool-registry";
+import { resolveEffectKind, toolRegistry } from "../../../tooling/registry/tool-registry";
 import { isPidExecuting } from "../../../../../scripts/testing/process-liveness.mjs";
 
 // Fixture processes have a final self-exit so a broken OS tree-kill cannot leak them indefinitely.
@@ -212,7 +212,19 @@ describe("registered background tools", () => {
     expect(result.receivedParams).toBe("action, wait_ms");
   });
   it.each(["status", "stop"])("returns JOB_NOT_FOUND for %s on an unknown id", async action => {
-    expect((await control({ action, job_id: "unregistered-job-73" })).errorCode).toBe("JOB_NOT_FOUND");
+    expect(await control({ action, job_id: "unregistered-job-73" })).toMatchObject({
+      success: false, errorCode: "JOB_NOT_FOUND", jobStatus: "unknown", effectState: "unknown", retryable: false,
+    });
+  });
+  it("treats repeat status checks on the same id as read-only until the process exits", async () => {
+    const definition = toolRegistry.getById("shell_job")!;
+    const job = launch("setTimeout(()=>process.exit(0),700)");
+    const args = { action: "status", job_id: job.jobId };
+    expect(resolveEffectKind(definition, args)).toBe("read");
+    expect(await control(args)).toMatchObject({ jobId: job.jobId, status: "running" });
+    await job.completion;
+    expect(await control(args)).toMatchObject({ jobId: job.jobId, status: "exited", exitCode: 0, processSettled: true });
+    expect(resolveEffectKind(definition, { ...args, action: "stop" })).toBe("external_side_effect");
   });
   it.runIf(process.platform === "win32")("starts, queries and stops a real command through the public tools", async () => {
     const result = JSON.parse(await toolRegistry.getById("run_shell")!.execute({

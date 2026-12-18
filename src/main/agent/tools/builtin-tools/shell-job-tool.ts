@@ -14,8 +14,9 @@ const STATUS_HINTS: Record<string, string> = {
 function missingJob(action: string, identity: string): string {
   logger.warn(LogTag.BuiltinTools, `[shell_job] ${action} unknown job: ${identity}`);
   return JSON.stringify({
-    action, jobId: identity, errorCode: "JOB_NOT_FOUND",
-    error: `未找到任务 ${identity}。任务可能来自其他应用会话（后台任务注册表不跨重启存活），请用 run_shell 重新启动命令。`,
+    success: false, action, jobId: identity, errorCode: "JOB_NOT_FOUND",
+    category: "not_found", effectState: "unknown", jobStatus: "unknown", retryable: false,
+    error: `未找到任务 ${identity}。任务可能来自其他应用会话（后台任务注册表不跨重启存活），找不到任务不代表它未执行；先查证实际结果，不要自动重启。`,
     exitCode: -1, stdout: "", stderr: `[JOB_NOT_FOUND] 未找到任务 ${identity}`,
   });
 }
@@ -24,7 +25,7 @@ async function executeShellJob(input: Record<string, unknown>, context?: ToolCon
   const operation = input.action === "stop" ? "stop" : "status";
   const identity = String(input.job_id ?? "").trim();
   if (!identity) return JSON.stringify({
-    action: operation, errorCode: "MISSING_JOB_ID", error: "job_id 不能为空。请传 run_shell 后台模式返回的 jobId。",
+    success: false, action: operation, errorCode: "MISSING_JOB_ID", category: "invalid_arguments", error: "job_id 不能为空。请传 run_shell 后台模式返回的 jobId。",
     receivedParams: received, exitCode: -1, stdout: "",
     stderr: "[错误] job_id 不能为空（实际收到参数：" + received + "）",
   });
@@ -61,7 +62,9 @@ export const shellJobTool: ToolDefinition = {
     "code",
     "work"
   ],
+  // Keep the public mixed-effect contract; Main classifies each concrete action below.
   "effectKind": "unknown",
+  "effectResolver": input => input.action === "stop" ? "external_side_effect" : "read",
   "ledgerPolicy": "bypass",
   "needsContext": true,
   "inputSchema": {

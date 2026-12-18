@@ -23,7 +23,17 @@ export type ToolObservation = {
   retryDecision?: RetryDecision; toolSideEffect?: SideEffectKind; category?: ToolErrorCategory; outcome: ToolCallOutcome;
 };
 export type UncertainEffect = import("../../../shared/task-session").TaskUncertainEffect;
-export type AgentState = { toolFailureStreaks?: Record<string, number>; uncertainEffects: UncertainEffect[]; todoItems: TodoItem[] };
+export type AgentState = {
+  toolFailureStreaks?: Record<string, number>;
+  /** Work/Code writes already confirmed by the runtime; stored as hashes, not command text. */
+  completedEffectKeys?: string[];
+  /** Exact completed effects inherited from earlier attempts of this task. */
+  priorCompletedEffectKeys?: string[];
+  /** IDs of our own background launches whose terminal status has not been observed. */
+  pendingShellJobIds?: string[];
+  uncertainEffects: UncertainEffect[];
+  todoItems: TodoItem[];
+};
 export type AgentLoopCacheEpochReason =
   | "prompt_version_changed" | "tool_catalog_changed" | "model_changed" | "recovery" | "compaction" | "run_start";
 export type AgentLoopCacheState = { epochReason: AgentLoopCacheEpochReason; cacheEpoch: number };
@@ -136,6 +146,7 @@ export type AgentLoopInput = {
   vendorConfig: import("../../model/providers/types").VendorConfig;
   tools: ToolDefinition[];
   initialState?: AgentState;
+  trackTaskContinuation?: boolean;
   initialCache?: AgentLoopCacheState;
   initialInternalContext?: { content: string; kind: "run_start" | "recovery" };
   runId?: string;

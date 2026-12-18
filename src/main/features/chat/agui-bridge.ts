@@ -1,4 +1,5 @@
 import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
+import type { InterruptedRunSummary } from "../../../shared/run-recovery";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import { queryRunStatus } from "./run-status-query";
@@ -301,10 +302,13 @@ export function registerAgUiIpc(
     });
   }
 
-  routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (_notice, id: unknown) => {
+  routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (_notice, id: unknown): InterruptedRunSummary | null => {
     if (typeof id !== "string" || !id) return null;
     const checkpoint = getAgentRunStore(app.getPath("userData")).getLatestInterrupted(id);
+    const mode = checkpoint?.request.mode;
     return checkpoint ? {
+      ...(mode === "chat" || mode === "work" || mode === "code" ? { mode } : {}),
+      ...(checkpoint.recoveryReason ? { reason: checkpoint.recoveryReason } : {}),
       runId: checkpoint.runId,
       rounds: checkpoint.rounds,
       todoCount: checkpoint.state.todoItems.length,
@@ -384,10 +388,23 @@ export function registerAgUiIpc(
     let documents: PendingChatAttachment[] = (conversationMode === "work" || conversationMode === "code")
       ? (userRecord?.attachments ?? []).filter((entry) => entry.kind === "document") : [];
     let readScopes = documents.flatMap((entry) => entry.kind === "document" && entry.readScope ? [entry.readScope] : []);
-    if ((conversationMode === "work" || conversationMode === "code") && !storedSession.workspaceBinding?.workspaceRoot) {
+    const workspaceMode = conversationMode === "work" || conversationMode === "code";
+    const workspaceBinding = storedSession.workspaceBinding;
+    if (workspaceMode && !workspaceBinding?.workspaceRoot) {
       lifecycle?.onConversationEnded();
+      if (request.resumeFromRunId) return { success: false, runId: executionId, error: "AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH" } satisfies AguiRunAck;
       throw new Error(`${conversationMode} 模式需要先绑定项目工作区`);
     }
+
+    const pinnedRecoverySelector = request.resumeFromRunId ? { workspaceBindingSessionId: conversationId } : {};
+    const recoveryBinding = request.resumeFromRunId && workspaceMode && workspaceBinding
+      ? { workspaceRoot: workspaceBinding.workspaceRoot, boundAt: workspaceBinding.boundAt }
+      : undefined;
+    const isRecoveryBindingCurrent = () => {
+      if (!recoveryBinding) return true;
+      const current = chatsStore.getWorkspaceBinding(conversationId);
+      return current !== undefined && current.workspaceRoot === recoveryBinding.workspaceRoot && current.boundAt === recoveryBinding.boundAt;
+    };
 
     const abortSource = new AbortController();
     let settlementPort: TranscriptSink | undefined;
@@ -408,6 +425,10 @@ export function registerAgUiIpc(
         });
         relinquish = () => releaseSessionGuardEntry(conversationId, executionId, notifySettled);
         break;
+      }
+      if (request.resumeFromRunId) {
+        lifecycle?.onConversationEnded();
+        return { success: false, runId: executionId, error: "AGENT_RUN_RESUME_BUSY" } satisfies AguiRunAck;
       }
       if (request.takeoverFromRunId !== incumbent.runId) {
         lifecycle?.onConversationEnded();
@@ -469,7 +490,7 @@ export function registerAgUiIpc(
     if (request.userTurnId) {
       try {
         await optionBuilder.prepareTranscript?.({
-          ...request, mode: conversationMode, executionMode: conversationMode, modelProfileId: storedSession.modelProfileId,
+          ...request, ...pinnedRecoverySelector, mode: conversationMode, executionMode: conversationMode, modelProfileId: storedSession.modelProfileId,
         });
         await prepareTranscriptDispatch({
           store: getConversationTranscriptStore(app.getPath("userData")),
@@ -511,6 +532,7 @@ export function registerAgUiIpc(
         ? optionBuilder!(nextInput, attachmentContext) : optionBuilder!(nextInput);
       preparation = await telemetry.track("build_options", () => buildWithContext({
         ...request,
+        ...pinnedRecoverySelector,
         workDocuments: documents.map((entry) => ({
           name: entry.name,
           path: entry.kind === "document" && entry.readScope ? entry.readScope.path : entry.filePath,
@@ -530,6 +552,22 @@ export function registerAgUiIpc(
     }
 
     const { options: runOptions, latestUserText: userText } = preparation;
+    if (recoveryBinding) {
+      if (!isRecoveryBindingCurrent() || runOptions.resolvedWorkspaceRoot !== recoveryBinding.workspaceRoot) {
+        abandonPreparedRun();
+        return { success: false, runId: executionId, error: "AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH" } satisfies AguiRunAck;
+      }
+      runOptions.isResumeWorkspaceCurrent = isRecoveryBindingCurrent;
+      runOptions.claimResumeWorkspace = () => {
+        const releaseRun = relinquish;
+        if (!releaseRun || runsByConversation.get(conversationId)?.runId !== executionId) {
+          throw new Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+        }
+        const unlock = chatsStore.claimRecoveryWorkspace(conversationId, recoveryBinding);
+        if (!unlock) throw new Error("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
+        relinquish = () => { unlock(); releaseRun(); };
+      };
+    }
     runOptions.executionMode = executionMode;
     const recovery = [runOptions.recoveryContext, request.recoveryContext]
       .filter((fragment): fragment is string => Boolean(fragment?.trim())).join("\n\n");

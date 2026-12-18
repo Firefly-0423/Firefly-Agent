@@ -238,12 +238,15 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     Object.assign(limits, fitLocalContextReserves(limits.contextWindowTokens, limits.reservedOutputTokens, limits.safetyMarginTokens));
   }
   const restored: AgentState = input.initialState ? deepClone(input.initialState) : { todoItems: [], uncertainEffects: [] };
+  // An empty array is also meaningful: this checkpoint records real Shell targets, unlike legacy runs.
+  if (input.trackTaskContinuation) restored.completedEffectKeys ??= [];
   const registered: ToolSpec[] = input.tools.map((definition) => ({ name: definition.id, description: definition.description,
     parameters: { type: "object" as const, properties: definition.inputSchema.properties, required: definition.inputSchema.required } }));
   const advertised: ToolSpec[] = [...registered, ...getAgentLoopBuiltinToolSpecs({
     includeInteractive: input.includeInteractiveTools, includeAgent: Boolean(input.agentExecutor), agentDefinitions: input.agentDefinitions, planState: input.planState,
   }).filter((spec) => !input.allowedBuiltinToolIds || input.allowedBuiltinToolIds.has(spec.name))];
   const interactive: ToolDispatchContext = { state: restored, tools: input.tools, onEvent: input.onEvent,
+    trackTaskContinuation: input.trackTaskContinuation,
     requestUserClarification: input.requestUserClarification, includeInteractiveTools: input.includeInteractiveTools,
     allowedBuiltinToolIds: input.allowedBuiltinToolIds, toolOutputStore: input.toolOutputStore,
     toolContext: { userQuery: input.toolContext?.userQuery ?? "", ...input.toolContext, signal: input.signal } };

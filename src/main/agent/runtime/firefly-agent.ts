@@ -46,6 +46,9 @@ export type FireflyRunOptions = {
   /** Supplied by desktop only; never serialized as part of a tool request. */
   isDesktopApprovalCurrent?: (senderId?: number) => boolean;
   isDesktopControlCurrent?: (senderId?: number) => boolean;
+  /** Main-only binding check and exclusive claim for the lifetime of a desktop task continuation. */
+  isResumeWorkspaceCurrent?: () => boolean;
+  claimResumeWorkspace?: () => void;
   transcriptSink?: import("../loop/transcript-sink").TranscriptSink;
   pollRunAdjustments?: () => Promise<import("../loop/types").RunAdjustmentPoll> | undefined;
   onRunInsertionsCheckpointed?: () => void;

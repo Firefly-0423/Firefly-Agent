@@ -43,6 +43,8 @@ export interface WorkspaceAutoRunPermit {
 }
 
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
+export type ShellTaskEffect = { command: string; cwd: string; shell: "cmd" | "bash" };
+
 export interface ToolContext {
   userQuery: string;
   metadata?: Record<string, unknown>;
@@ -61,6 +63,8 @@ export interface ToolContext {
   permissionMode?: "normal" | "allow_all";
   authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string };
   revalidateToolPermission?: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean) => boolean;
+  /** Main-only hook for a fresh, authorized Shell invocation with its actual execution target. */
+  guardShellTaskEffect?: (effect: ShellTaskEffect) => void;
   strictWorkspacePolicy?: StrictWorkspacePolicy;
   execution?: { scope: ExecutionScope; permit?: LeafPermit; coordinator: RunExecutionCoordinator };
 }
@@ -77,7 +81,7 @@ export function getToolRunScope(runContext: ToolContext): object {
 
 export function createToolInvocationContext(
   runContext: ToolContext,
-  callContext: Pick<ToolContext, "execution" | "authorizedToolCall" | "toolCallId">,
+  callContext: Pick<ToolContext, "execution" | "authorizedToolCall" | "toolCallId" | "guardShellTaskEffect">,
 ): ToolContext {
   const combined = { ...runContext, ...callContext };
   invocationScopes.set(combined, getToolRunScope(runContext));
