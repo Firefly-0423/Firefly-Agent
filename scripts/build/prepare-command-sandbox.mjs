@@ -4,11 +4,34 @@ import { createHash } from "node:crypto";
 import { writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildCommandSandbox, cachePaths, currentHelperInputs, ensureMxcSource, verifyMxcSource, MXC_LICENSE_BLOB, MXC_LICENSE_SHA256 } from "./command-sandbox.mjs";
+import { CommandSandboxBuildError, buildCommandSandbox, cachePaths, currentHelperInputs, ensureMxcSource, verifyMxcSource, MXC_LICENSE_BLOB, MXC_LICENSE_SHA256, MXC_TARGET } from "./command-sandbox.mjs";
 import { verifyArtifacts, acceptanceStatus, verifyCommandSandbox } from "../verify/command-sandbox/package.mjs";
 import { RECORD_FILE } from "../verify/command-sandbox/unattended-acceptance.mjs";
 import { generateCommandSandboxLicenses } from "./command-sandbox-licenses.mjs";
-import { readBuildInputs } from "./command-sandbox-inputs.mjs";
+import { prefetchLockedSandboxCrates, readBuildInputs, readLinkedPackages } from "./command-sandbox-inputs.mjs";
+
+const defaultRepoRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+const prefetchSourceErrorCodes = new Set([
+  "source-clone-failed", "source-checkout-failed", "source-verification-failed", "source-pin-mismatch",
+  "source-origin-mismatch", "source-not-clean", "source-license-mismatch",
+]);
+
+export async function prefetchCommandSandboxDependencies({ repoRoot = defaultRepoRoot, run = spawnSync } = {}) {
+  let checkout;
+  try {
+    await ensureMxcSource({ repoRoot, run });
+    ({ checkout } = await verifyMxcSource({ repoRoot, run }));
+  } catch (error) {
+    // The new CI entrypoint must not expose raw launch messages or credentials in an unexpected origin URL.
+    const code = error instanceof CommandSandboxBuildError && prefetchSourceErrorCodes.has(error.code)
+      ? error.code : "source-preflight-failed";
+    throw new CommandSandboxBuildError(code, "Command sandbox source preflight failed (" + code + ").");
+  }
+  prefetchLockedSandboxCrates({ repoRoot, checkout, run });
+  // Reject an incomplete cache before starting the NSIS build (same gate as packaging).
+  readLinkedPackages({ repoRoot, checkout, target: MXC_TARGET, run });
+}
 
 /**
  * Reuse needs verified artifacts and build-input evidence equal to the repository now. Valid MXC DLL bytes are never
@@ -64,5 +87,7 @@ function assertLicense(result) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  prepareCommandSandbox().catch(error => { console.error(`command-sandbox preparation failed: ${error.message}`); process.exitCode = 1; });
+  const prefetchOnly = process.argv[2] === "--prefetch-locked-dependencies";
+  const prepare = prefetchOnly ? prefetchCommandSandboxDependencies : prepareCommandSandbox;
+  prepare().catch(error => { console.error(`command-sandbox preparation failed: ${error.message}`); process.exitCode = 1; });
 }

@@ -242,6 +242,8 @@ test("the real Windows NSIS workflow uses the same verified package entrypoint",
   assert.ok(steps.some(step => step.run === "pnpm run package:win"));
   assert.ok(!steps.some(step => /(npx|pnpm exec) electron-builder/.test(step.run ?? "")));
   assert.ok(steps.some(step => step.run === "pnpm run verify:installer"));
+  const prefetch = steps.findIndex(step => step.run === "node scripts/build/prepare-command-sandbox.mjs --prefetch-locked-dependencies");
+  assert.ok(prefetch >= 0 && prefetch < steps.findIndex(step => step.run === "pnpm run package:win"));
   // Electron 43 no longer downloads its binary on install; packaging needs it prepared first.
   const prepare = steps.findIndex(step => /pnpm exec install-electron/.test(step.run ?? ""));
   assert.ok(prepare >= 0 && prepare < steps.findIndex(step => step.run === "pnpm run package:win"));

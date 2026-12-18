@@ -30,6 +30,9 @@ jobs:
         run: |
           pnpm exec install-electron
           pnpm exec electron --version
+      # A package-specific build does not populate the workspace graph required by offline licence checks.
+      - name: Prefetch locked command sandbox dependencies
+        run: node scripts/build/prepare-command-sandbox.mjs --prefetch-locked-dependencies
       - name: Build NSIS installer
         run: pnpm run package:win
       - name: Verify installer artifacts

@@ -126,3 +126,34 @@ test("a crate with its own licence files ignores the pinned override", async t =
   assert(!output.includes("Pinned upstream text"));
   assert(result.index.packages.find(p => p.name === "alpha").files.every(x => !x.file.startsWith("(upstream")));
 });
+
+test("offline cargo diagnostics retain the exit, category and crate without logging arbitrary stderr", async t => {
+  const { generateCommandSandboxLicenses } = await import("./command-sandbox-licenses.mjs");
+  const f = await fixture(t);
+  const sensitive = "https://user:secret-value@example.org/ D:/Users/private-user";
+  const stderr = "error: failed to download `cargo-example v1.2.3`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n" + sensitive.repeat(500);
+  await assert.rejects(generateCommandSandboxLicenses({ ...f.options, run: () => ({ status: 101, stderr }) }), err => {
+    assert.match(err.message, /offline cargo metadata failed for mxc_ffi\.dll/i);
+    assert.match(err.message, /exit 101; CARGO_CACHE_MISS; crate cargo-example@1\.2\.3/);
+    assert.doesNotMatch(err.message, /secret-value|private-user|https:\/\//);
+    assert.ok(err.message.length < 300);
+    return true;
+  });
+});
+
+test("other cargo failures report bounded structured reasons, never raw stderr or launch messages", async t => {
+  const { generateCommandSandboxLicenses } = await import("./command-sandbox-licenses.mjs");
+  const f = await fixture(t);
+  for (const [result, pattern] of [
+    [{ status: null, error: Object.assign(new Error("hidden credential"), { code: "ENOENT" }) }, /CARGO_SPAWN_FAILED \(ENOENT\)/],
+    [{ status: 101, stderr: "error: the lock file D:/absolute/hidden credential needs to be updated but --locked was passed" }, /exit 101; CARGO_LOCK_MISMATCH/],
+    [{ status: 101, stderr: "error: no matching package named `anyhow` found\nlocation searched: crates.io index\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures" }, /exit 101; CARGO_CACHE_MISS; crate anyhow/],
+    [{ status: 101, stderr: "error: unknown failure with hidden credential" }, /exit 101; CARGO_UNCLASSIFIED/],
+  ]) {
+    await assert.rejects(generateCommandSandboxLicenses({ ...f.options, run: () => result }), err => {
+      assert.match(err.message, pattern);
+      assert.doesNotMatch(err.message, /hidden credential|D:\/absolute/);
+      return true;
+    });
+  }
+});

@@ -1,4 +1,4 @@
-// Build-input evidence for the staged command-sandbox binaries. Offline metadata and git only; nothing is built here.
+// Build-input evidence uses offline metadata. The separate, explicit prefetch only warms the two locked Cargo workspaces.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -34,16 +34,54 @@ export function linkedPackages(metadata, targetName) {
   return metadata.packages.filter(p => seen.has(p.id) && !metadata.workspace_members.includes(p.id));
 }
 
-/** Offline `cargo metadata` of both binaries: [{ binary, packages }]. Never touches the network. */
-export function readLinkedPackages({ repoRoot, checkout, target, run = spawnSync }) {
-  const sources = [
+function sandboxCargoSources(repoRoot, checkout) {
+  return [
     { ...BINARIES[0], manifest: path.join(checkout, "src/Cargo.toml"), features: [] },
     { ...BINARIES[1], manifest: path.join(repoRoot, "native/Cargo.toml"), features: ["--features", HELPER_FEATURE] },
   ];
-  return sources.map(source => {
+}
+
+function cargoFailure(result) {
+  const { error, status, signal } = result;
+  if (error) {
+    const code = ["ENOENT", "EACCES", "ETIMEDOUT", "ENOBUFS"].includes(error.code) ? error.code : "unknown";
+    return "CARGO_SPAWN_FAILED (" + code + ")";
+  }
+  const exit = Number.isInteger(status) ? "exit " + status
+    : ["SIGTERM", "SIGKILL", "SIGINT"].includes(signal) ? signal : "unknown exit";
+  // Cargo can print paths, registry URLs or credentials. Keep only recognized diagnostics and crate/version tokens.
+  const stderr = typeof result.stderr === "string" ? result.stderr.slice(0, 8192) : "";
+  const download = stderr.match(/^error: failed to download `([A-Za-z0-9][A-Za-z0-9_-]{0,63}) v([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:[-+][A-Za-z0-9.+-]{1,40})?)`\r?$/m);
+  const missing = stderr.match(/^error: no matching package named `([A-Za-z0-9][A-Za-z0-9_-]{0,63})` found\r?$/m);
+  const crate = download ? "; crate " + download[1] + "@" + download[2] : missing ? "; crate " + missing[1] : "";
+  let category = "CARGO_UNCLASSIFIED";
+  if (/(?:lock file|Cargo\.lock)[^\n]{0,512}--locked/.test(stderr)) category = "CARGO_LOCK_MISMATCH";
+  else if (/(?:HTTP request, but --offline was specified|offline mode[^\r\n]{0,40}--offline)/.test(stderr)) category = "CARGO_CACHE_MISS";
+  else if (/^error: failed to parse manifest/m.test(stderr)) category = "CARGO_MANIFEST_INVALID";
+  else if (download) category = "CARGO_DOWNLOAD_FAILED";
+  else if (missing) category = "CARGO_NO_MATCHING_PACKAGE";
+  return exit + "; " + category + crate;
+}
+
+/** Networked packaging preflight. Never runs from the offline evidence or licence paths. */
+export function prefetchLockedSandboxCrates({ repoRoot, checkout, run = spawnSync }) {
+  for (const { binary, manifest } of sandboxCargoSources(repoRoot, checkout)) {
+    // Metadata can still need packages omitted from a target-only fetch.
+    const args = ["fetch", "--locked", "--manifest-path", manifest];
+    const result = run("cargo", args, { cwd: repoRoot, encoding: "utf8", shell: false, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+    if (result.error || result.status !== 0) throw new Error("Locked cargo fetch failed for " + binary + " (" + cargoFailure(result) + ").");
+  }
+}
+
+/** Offline Cargo metadata of both binaries: [{ binary, packages }]. Never touches the network. */
+export function readLinkedPackages({ repoRoot, checkout, target, run = spawnSync }) {
+  return sandboxCargoSources(repoRoot, checkout).map(source => {
     const args = ["metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", target, "--manifest-path", source.manifest, ...source.features];
     const result = run("cargo", args, { cwd: repoRoot, encoding: "utf8", shell: false, windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
-    if (result.error || result.status !== 0) throw new Error(`Offline cargo metadata failed for ${source.binary}; ensure Cargo and all locked cached registry sources are available locally (no network attempted).`);
+    if (result.error || result.status !== 0) {
+      throw new Error("Offline cargo metadata failed for " + source.binary + " (" + cargoFailure(result)
+        + "); ensure Cargo and all locked cached registry sources are available locally (no network attempted).");
+    }
     return { binary: source.binary, packages: linkedPackages(JSON.parse(result.stdout), source.target) };
   });
 }

@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile, writeFile, access, rm } from "node:fs/promises";
+import { readFile, writeFile, access, rm, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { prepareCommandSandbox } from "./prepare-command-sandbox.mjs";
-
+import { prepareCommandSandbox, prefetchCommandSandboxDependencies } from "./prepare-command-sandbox.mjs";
 import { fixture } from "./command-sandbox-package-fixture.mjs";
 
 for (const status of ["missing", "valid", "stale"]) test(`valid stage is reused without build; ${status} acceptance is reported and only valid evidence remains`, async t => {
@@ -155,3 +154,86 @@ test("a rebuild whose evidence still disagrees with the sources is rejected", as
   await assert.rejects(prepareCommandSandbox({ ...f.options, build: async () => {} }), /fingerprint mismatch/);
   assert(!f.logs.some(line => line.startsWith("command-sandbox acceptance:")));
 });
+
+test("explicit prefetch verifies the pin, fetches both full lockfiles, then verifies both offline Windows graphs", async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.checkout, ".git"), { recursive: true });
+  const before = await readFile(path.join(f.stage, "command-sandbox-manifest.json"));
+  await prefetchCommandSandboxDependencies(f.options);
+  const cargo = f.calls.filter(([command]) => command === "cargo");
+  assert.deepEqual(cargo.map(([, args]) => args), [
+    ["fetch", "--locked", "--manifest-path", path.join(f.checkout, "src/Cargo.toml")],
+    ["fetch", "--locked", "--manifest-path", path.join(f.root, "native/Cargo.toml")],
+    ["metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", "x86_64-pc-windows-msvc", "--manifest-path", path.join(f.checkout, "src/Cargo.toml")],
+    ["metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", "x86_64-pc-windows-msvc", "--manifest-path", path.join(f.root, "native/Cargo.toml"), "--features", "command-host"],
+  ]);
+  const pin = f.calls.findIndex(([cmd, args]) => cmd === "git" && args.includes("HEAD:LICENSE.md"));
+  assert.ok(pin !== -1 && pin < f.calls.indexOf(cargo[0]));
+  assert.ok(cargo.every(([, , options]) => options.cwd === f.root && options.shell === false));
+  assert.deepEqual(await readFile(path.join(f.stage, "command-sandbox-manifest.json")), before);
+});
+
+test("explicit prefetch refuses an unexpected MXC pin before fetching dependencies", async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.checkout, ".git"), { recursive: true });
+  await assert.rejects(prefetchCommandSandboxDependencies({ ...f.options, run: (command, args, options) => {
+    if (command === "git" && args.includes("rev-parse") && args.at(-1) === "HEAD") return { status: 0, stdout: "different" };
+    return f.options.run(command, args, options);
+  } }), { code: "source-pin-mismatch" });
+  assert.ok(f.calls.every(([command]) => command !== "cargo"));
+});
+
+test("a failed locked fetch stops preflight before a second fetch or stage validation", async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.checkout, ".git"), { recursive: true });
+  let cargo = 0;
+  await assert.rejects(prefetchCommandSandboxDependencies({ ...f.options, run: (command, args, options) => {
+    if (command !== "cargo") return f.options.run(command, args, options);
+    cargo++;
+    assert.equal(args[0], "fetch");
+    return { status: 101, stderr: "error: failed to download `example v1.2.3`" + String.fromCharCode(10) + "https://private.example/token" };
+  } }), err => {
+    assert.equal(err.message, "Locked cargo fetch failed for mxc_ffi.dll (exit 101; CARGO_DOWNLOAD_FAILED; crate example@1.2.3).");
+    return true;
+  });
+  assert.equal(cargo, 1);
+  assert.deepEqual(f.logs, []);
+});
+
+test("successful fetches cannot report readiness when the original offline graph is incomplete", async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.checkout, ".git"), { recursive: true });
+  const cargo = [];
+  await assert.rejects(prefetchCommandSandboxDependencies({ ...f.options, run: (command, args, options) => {
+    if (command !== "cargo") return f.options.run(command, args, options);
+    cargo.push(args[0]);
+    return args[0] === "fetch" ? { status: 0 }
+      : { status: 101, stderr: "error: failed to download `iana-time-zone v0.1.65`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n" };
+  } }), /exit 101; CARGO_CACHE_MISS; crate iana-time-zone@0\.1\.65/);
+  assert.deepEqual(cargo, ["fetch", "fetch", "metadata"]);
+  assert.deepEqual(f.logs, []);
+});
+
+for (const [fault, code] of [["foreign origin", "source-origin-mismatch"], ["git launch failure", "source-clone-failed"]]) {
+  test("explicit prefetch hides raw source errors: " + fault, async t => {
+    const f = await fixture(t);
+    if (fault === "foreign origin") await mkdir(path.join(f.checkout, ".git"), { recursive: true });
+    let cargo = 0;
+    await assert.rejects(prefetchCommandSandboxDependencies({ ...f.options, run: (command, args, options) => {
+      if (command === "cargo") cargo++;
+      if (command === "git" && args.includes("get-url")) {
+        return { status: 0, stdout: "https://test-token@private.example/repo" };
+      }
+      if (command === "git" && args[0] === "clone") {
+        return { error: new Error("D:/Users/private-workspace/test-token") };
+      }
+      return f.options.run(command, args, options);
+    } }), err => {
+      assert.equal(err.code, code);
+      assert.equal(err.message, "Command sandbox source preflight failed (" + code + ").");
+      assert.equal(err.cause, undefined);
+      return true;
+    });
+    assert.equal(cargo, 0);
+  });
+}
