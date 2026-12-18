@@ -49,7 +49,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       ...(options.maxParallelToolCalls !== undefined ? { maxParallelToolCalls: options.maxParallelToolCalls } : {}),
       ...(options.maxToolRounds !== undefined ? { maxRounds: options.maxToolRounds } : {}),
       ...(options.runTimeoutMs !== undefined ? { totalTimeoutMs: options.runTimeoutMs } : {}),
-      contextWindowTokens: options.settings.contextWindowTokens,
+      ...(options.settings.contextWindowTokens !== undefined ? { contextWindowTokens: options.settings.contextWindowTokens } : {}),
       targetCompactWindowTokens: options.targetCompactWindowTokens,
       profileTargetCompactTokens: options.settings.profileTargetCompactTokens,
       globalTargetCompactTokens: options.settings.globalTargetCompactTokens,
