@@ -15,6 +15,7 @@ import { classifyMcpFailure, isMcpAuthFailure } from "./mcp-failure";
 import { logger, LogTag } from "../../base/logging/logger";
 import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { McpAuthProxy } from "../../platform/security/mcp-auth-proxy";
+import { EgressPolicyDeniedError } from "../../platform/security/egress-policy-denied-error";
 import { mcpHasUnprotectedValues, type McpCredentialAccess, type McpCredentialRedaction } from "./mcp-credentials";
 
 const SECRET_ENV_KEY = /token|secret|key|passw|auth|credential|cookie|bearer|session|signature|private/i;
@@ -263,7 +264,9 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
     connectionRedaction?.close();
     const reason = classifyMcpFailure(err, config.transport);
     if (config.transport === "stdio") console.error(LOG_PREFIX, `连接失败 [${config.name}]:`, reason);
-    else logger.warn(LogTag.MCP, "远程 MCP 握手失败:", reason);
+    else if (err instanceof EgressPolicyDeniedError) {
+      logger.warn(LogTag.MCP, "远程 MCP 握手失败:", reason, `egress-stage=${err.diagnosticStage}`);
+    } else logger.warn(LogTag.MCP, "远程 MCP 握手失败:", reason);
     // 连接失败时清理 transport
     try {
       await transport.close();

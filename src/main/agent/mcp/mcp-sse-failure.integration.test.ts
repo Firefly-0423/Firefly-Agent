@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectMcpServer, disconnectMcpServer } from "./mcp-adapter";
 import { classifyMcpFailure } from "./mcp-failure";
+import { LogTag, logger } from "../../base/logging/logger";
 import { McpSseClientTransport } from "./mcp-sse-client-transport";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 
@@ -103,6 +104,20 @@ describe("MCP SSE failure classification through the installed SDK", () => {
         .toEqual(["Bearer synthetic-sse-only", "Bearer synthetic-sse-only"]);
     } finally {
       await transport.close();
+    }
+  });
+
+  it("writes only the fixed denial category in the Main log for the real HTTP adapter", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    network.resolve.mockResolvedValueOnce([{ address: "198.18.0.7", family: 4 }]);
+    try {
+      const error = await connectMcpServer({ ...server, transport: "http", url: "https://mcp.example.com/mcp" }).catch(value => value);
+      expect(classifyMcpFailure(error, "http")).toBe("remote-egress-denied");
+      expect(warn).toHaveBeenCalledWith(LogTag.MCP, "远程 MCP 握手失败:", "remote-egress-denied", "egress-stage=dns-fake-ip");
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/198\.18\.|mcp\.example/);
+      expect(network.fetch).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
     }
   });
 

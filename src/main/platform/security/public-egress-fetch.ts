@@ -1,12 +1,13 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { Agent } from "undici";
-import { EgressPolicyDeniedError } from "./egress-policy-denied-error";
+import { EgressPolicyDeniedError, type EgressDiagnosticStage } from "./egress-policy-denied-error";
 import {
   assertLoopbackAddress,
   assertPublicAddress,
   assertPublicHostname,
   isExplicitLoopbackHost,
+  isFakeIpAddress,
   normalizeHost,
   type AddressResolver,
   type ResolvedAddress,
@@ -154,11 +155,11 @@ export function createPinnedNoRedirectFetch(
         url = input instanceof URL ? input : new URL(input);
       }
     } catch {
-      throw new EgressPolicyDeniedError(deniedErrorCode);
+      throw new EgressPolicyDeniedError(deniedErrorCode, "url-policy");
     }
 
     if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hash) {
-      throw new EgressPolicyDeniedError(deniedErrorCode);
+      throw new EgressPolicyDeniedError(deniedErrorCode, "url-policy");
     }
 
     const hostname = normalizeHost(url.hostname);
@@ -168,12 +169,13 @@ export function createPinnedNoRedirectFetch(
         assertPublicHostname(hostname);
       }
     } catch {
-      throw new EgressPolicyDeniedError(deniedErrorCode);
+      throw new EgressPolicyDeniedError(deniedErrorCode, "host-policy");
     }
 
     const addresses = await resolveWithAbort(hostname, resolve, signal);
     signal?.throwIfAborted();
 
+    let checkedPublicAddress: string | undefined;
     try {
       if (!addresses.length) {
         throw new EgressPolicyDeniedError(deniedErrorCode);
@@ -184,11 +186,17 @@ export function createPinnedNoRedirectFetch(
         }
       } else {
         for (const { address } of addresses) {
+          checkedPublicAddress = address;
           assertPublicAddress(address);
         }
       }
     } catch {
-      throw new EgressPolicyDeniedError(deniedErrorCode);
+      // Describe the first rejected answer, not another address in the same lookup.
+      let stage: EgressDiagnosticStage = "dns-non-public";
+      if (!addresses.length) stage = "dns-no-address";
+      else if (useLoopback) stage = "dns-not-loopback";
+      else if (typeof checkedPublicAddress === "string" && isFakeIpAddress(checkedPublicAddress)) stage = "dns-fake-ip";
+      throw new EgressPolicyDeniedError(deniedErrorCode, stage);
     }
 
     // Keep-alive timeouts avoid cutting off SSE streams prematurely while releasing idle sockets naturally.

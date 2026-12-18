@@ -39,10 +39,10 @@ export class McpAuthProxy {
       if (!["http:", "https:"].includes(target.protocol) || target.origin !== approved.origin
         || (!options.sameOriginForSse && target.pathname !== approved.pathname)
         || target.username || target.password || target.hash) {
-        throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED");
+        throw new EgressPolicyDeniedError("MCP_AUTH_DESTINATION_DENIED", "endpoint-policy");
       }
       if (readToken && target.protocol !== "https:") {
-        throw new EgressPolicyDeniedError("MCP_AUTH_REQUIRES_HTTPS");
+        throw new EgressPolicyDeniedError("MCP_AUTH_REQUIRES_HTTPS", "https-required");
       }
       return pinnedFetch(input, init);
     };
