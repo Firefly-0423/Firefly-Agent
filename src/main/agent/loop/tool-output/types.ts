@@ -8,11 +8,11 @@ export type ToolOutputRef = {
 };
 export type PutToolOutputInput = {
   truncatedForModel: boolean; output: string; outcome: ToolOutputOutcome; toolName: string;
-  toolCallId: string; runId: string; ownerSessionId?: string; conversationId: string;
+  toolCallId: string; runId: string; ownerSessionId?: string; conversationId: string; artifactPaging?: boolean;
 };
-export type ReadToolOutputInput = { length: number; offset: number; resultRef: string; ownerSessionId?: string; conversationId: string };
+export type ReadToolOutputInput = { length: number; offset: number; resultRef: string; ownerSessionId?: string; conversationId: string; forModel?: boolean };
 export type ReadToolOutputResult = { resultRef: string; totalCodePoints: number; offset: number; content: string };
-export type FindToolOutputInput = { query: string; resultRef: string; ownerSessionId?: string; conversationId: string };
+export type FindToolOutputInput = { query: string; resultRef: string; ownerSessionId?: string; conversationId: string; forModel?: boolean };
 export type FindToolOutputMatch = { preview: string; offset: number };
 export type FindToolOutputResult = { matches: FindToolOutputMatch[]; totalCodePoints: number; resultRef: string };
 export type ReadArtifactInput = { artifactRef: string; byteOffset: number; length: number; ownerSessionId?: string; conversationId: string };

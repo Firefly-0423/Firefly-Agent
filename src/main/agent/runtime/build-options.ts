@@ -201,9 +201,9 @@ async function withCaptionedImageAttachments(messages: ChatMessage[], input: Agu
   updated[position] = { ...message, content: text ? `${text}\n\n${observation}` : observation };
   return updated;
 }
-function buildImageCaptionFallbackMessages(systemContent: string, messages: ChatMessage[], input: AguiRunInput, deps: BuildOptionsDeps): (() => Promise<ChatMessage[]>) | undefined {
+function buildImageCaptionFallbackMessages(messages: ChatMessage[], input: AguiRunInput, deps: BuildOptionsDeps): (() => Promise<ChatMessage[]>) | undefined {
   if (!input.imageAttachments?.length || !deps.captionImageForFallback) return undefined;
-  return async () => [{ role: "system", content: systemContent }, ...await withCaptionedImageAttachments(messages, input, deps)];
+  return () => withCaptionedImageAttachments(messages, input, deps);
 }
 function withImageRejectNotice(messages: ChatMessage[], input: AguiRunInput, reason: string): ChatMessage[] {
   const images = imageList(input);
@@ -428,12 +428,11 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
     ? withDirectImageAttachments(timed.timestampedMessages as unknown as ChatMessage[], input) : withImageRejectNotice(timed.timestampedMessages as unknown as ChatMessage[], input, route.reason);
   const cleanMessages: ChatMessage[] = projection ? withProjection(timed.cleanMessages as unknown as ChatMessage[]) : direct
     ? withDirectImageAttachments(timed.cleanMessages as unknown as ChatMessage[], input) : withImageRejectNotice(timed.cleanMessages as unknown as ChatMessage[], input, route.reason);
-  const fallbackPrefix = chatting ? [soulSystem, runtimeContext].filter(Boolean).join("\n\n---\n\n") : [toolSystem, soulSystem, runtimeContext].filter(Boolean).join("\n\n---\n\n");
   const captionFallback = direct && input.imageAttachments?.length && deps.captionImageForFallback
     ? grant ? async (): Promise<ChatMessage[]> => {
       const caption = await reprepareMainAttachmentProjection(grant, (authorized) => materialize(authorized, true));
-      return [{ role: "system", content: fallbackPrefix }, ...withProjection(timed.timestampedMessages as unknown as ChatMessage[], caption)];
-    } : buildImageCaptionFallbackMessages(fallbackPrefix, timed.timestampedMessages as unknown as ChatMessage[], input, deps) : undefined;
+      return withProjection(timed.timestampedMessages as unknown as ChatMessage[], caption);
+    } : buildImageCaptionFallbackMessages(timed.timestampedMessages as unknown as ChatMessage[], input, deps) : undefined;
   const recovery = canonical?.uncertainEffects.length ? formatTranscriptUncertainEffects(canonical.uncertainEffects) : undefined;
   return {
     options: {

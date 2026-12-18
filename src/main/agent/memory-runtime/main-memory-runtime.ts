@@ -1,4 +1,4 @@
-import { clearOldToolPayloads, STORED_FACT_POLICY } from "../../model/context/working-context";
+import { clearOldToolPayloads, protectedToolUnitIds, STORED_FACT_POLICY } from "../../model/context/working-context";
 import { estimateTokens } from "../loop/context-manager";
 import { artifactObservationsForRun, replayArtifactPagesOnReceipts } from "../../model/prompt/artifact-observation";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
@@ -204,7 +204,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           ...(maxTokens!==undefined ? { maxTokens } : supplied.adapter.transport === "google-genai"
             ? { maxTokens: budget.reservedOutputTokens } : {}),
           messages: [...systems, ...memoryMessages(facts,!includesFactPolicy),
-          ...replayArtifactPagesOnReceipts(compiled, frame.artifacts ?? []),
+          ...replayArtifactPagesOnReceipts(compiled, frame.artifacts ?? [], maskContextSecrets),
           ...(frame.contextNotice ? [{ role: "user" as const, content: `<runtime_context>\n${frame.contextNotice}\n</runtime_context>` }] : []),
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
       const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length,
@@ -224,7 +224,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       if (!allowed) contextFail("MEMORY_RUN_READ_DENIED");
     }
     const contextOptions = { actorAuthority: options.actorAuthority, registry: options.registry, transport: options.transport,
-      clock: options.clock, includeFactSupportMetadata: true, counter, budget,
+      clock: options.clock, includeFactSupportMetadata: true, protectWorkingToolHistory:true, counter, budget,
       authorizeSourceRead: (_actor: unknown, ref: import("../../../shared/memory-contracts").BoundSourceRef) => authorizeRead(ref.binding),
       prepare: (units: ContextUnit[], facts: ContextFact[]) => prepare(units, facts), prepareS: (units: ContextUnit[]) => prepare(units, [], true) };
     const context = temporary ? undefined : createMainContext(contextOptions);
@@ -310,7 +310,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
             validate(); active.validateCurrent = validate;
             const units = maskContextSecrets(copyResponseJson(captured.units, true));
-            const selected = await selectBudget({ counter, budget, units, prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
+            const selected = await selectBudget({ counter, budget, units, requiredUnitIds: protectedToolUnitIds(units), prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
             const prepared = active.calls.get(selected.requestDigest); if (!prepared || !selected.selectedIds.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
             // Private preparation handle is the one-use permit for an entirely ephemeral run.
             // Return a wrapper so the shared queue does not await the model operation.

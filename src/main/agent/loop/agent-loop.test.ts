@@ -277,7 +277,7 @@ describe("Tool rounds, completion and output projection", () => {
   it("exposes an artifact handle, expands a requested page only for the next model call and never persists it", async () => {
     const artifactRef = "artifact://v1/" + "c".repeat(64);
     const source = "ORIGINAL_SOURCE_NOT_INLINE".repeat(400), content = "VISIBLE_ONE_REQUEST_你";
-    const artifactPage = { artifactRef, byteOffset: 0, nextByteOffset: 26, totalBytes: 5000, content };
+    const artifactPage = { receiptId:"99200000-6666-4000-8000-123456789000", artifactRef, byteOffset: 0, nextByteOffset: 26, totalBytes: 5000, content };
     const store = { readArtifact: vi.fn(), deleteConversation: vi.fn(), find: vi.fn(), read: vi.fn(), put: vi.fn() };
     sequence(response("", [toolCall("source", "read_fixture", {})]),
       response("", [toolCall("artifact", "load_artifact", { artifact_ref: artifactRef })]),
@@ -483,6 +483,24 @@ describe("Compaction and request diagnostics", () => {
     expect(result.finalAnswer).toBe("Continuing without compaction");
     expect(checkpoints.at(-1)!.messages.some(m => m.content === "首个历史请求".repeat(100))).toBe(true);
     expect(checkpoints.at(-1)!.cache).toEqual({ cacheEpoch: 1, epochReason: "run_start" });
+  });
+
+  it("slims the legacy model wire without replacing original tool rows in recovery checkpoints", async () => {
+    const raw = "prior synthetic tool bytes ".repeat(5000);
+    const history: ChatMessage[] = [{role:"user",content:"look up information"}];
+    for (let i=0;i<5;i++) {
+      const call = toolCall(`legacy-projection-${i}`,"read_file",{});
+      history.push({role:"assistant",toolCalls:[call]}, {role:"tool",toolCallId:call.id,name:call.name,
+        content:JSON.stringify({outcome:"success",output:i===0?raw:`recent-${i}`})});
+    }
+    history.push({role:"user",content:"finish the current task"});
+    const checkpoints: AgentLoopCheckpoint[] = [];
+    sequence(response("finished with original history intact"));
+    const result = await run({messages:history,onCheckpoint:value=>checkpoints.push(value)}).result;
+    expect(result.finalAnswer).toBe("finished with original history intact");
+    expect(JSON.stringify(sentRequest(0))).toContain("contextCleared");
+    expect(JSON.stringify(sentRequest(0))).not.toContain("prior synthetic tool bytes");
+    expect(checkpoints.at(-1)?.messages[2]).toEqual(history[2]);
   });
 
   it("stops repeating an ineffective auto-compaction while ordinary tool rounds continue inside the window", async () => {

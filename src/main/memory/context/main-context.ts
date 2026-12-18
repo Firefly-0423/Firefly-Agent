@@ -1,3 +1,4 @@
+import { protectedToolUnitIds } from "../../model/context/working-context";
 import {assertContextSecretFree,maskContextSecrets} from "../core/source-secret-screen";
 import {readHistoryEvidence,validateHistoryEvidence,claimHistoryResponseEvidence,type HistoryResponseBinding,type HistoryResponseEvidence} from "../history/main-history";
 import {createHash,randomUUID} from "node:crypto";
@@ -22,6 +23,8 @@ interface ContextOptions {
  clock?:()=>number;
  /** Set only when prepare serializes exact support provenance into the counted body. */
  includeFactSupportMetadata?:boolean;
+ /** New working compiler keeps authorized recent/pending tool turns through budget admission. */
+ protectWorkingToolHistory?:boolean;
  registry:ReturnType<typeof createMainSourceRegistry>;transport:ContextTransport;actorAuthority:MainActorAuthority;counter:TokenCounter;budget:ContextBudget;
  prepare:(units:ContextUnit[],facts:ContextFact[])=>PreparedRequest;prepareS:(units:ContextUnit[])=>PreparedRequest;
  /** Trusted Main provenance resolver, never a renderer supplied ancestry declaration. */
@@ -30,7 +33,7 @@ interface ContextOptions {
 interface ContextInput {sessionId:string;sourceRefs:BoundSourceRef[];factRefs?:FactDependency[];currentUserSourceRef?:BoundSourceRef;transcriptTokens?:object[];currentTranscript?:{token:object;user?:{turnId:string;revision:number}};summaryIds?:string[];summaryProjectionToken?:object;historyTokens?:object[];signal?:AbortSignal}
 type Snapshot=BudgetResult&{snapshotId:string;generation:number;excluded:{sourceId:string;reason:string}[]};
 interface ResponseProgress {operationId:string;expectedRefs:TranscriptDependency[];check:()=>void}
-interface SnapshotState {actorToken:object;actor:MainActorContext;units:ContextUnit[];facts:ContextFact[];snapshot:Snapshot;sourceRefs:BoundSourceRef[];transcripts:TranscriptState[];historyTokens:object[];configuration:string;responseProgress?:ResponseProgress;claimed?:boolean;historyResponse?:HistoryContinuation}
+interface SnapshotState {actorToken:object;actor:MainActorContext;units:ContextUnit[];requiredUnitIds:string[];facts:ContextFact[];snapshot:Snapshot;sourceRefs:BoundSourceRef[];transcripts:TranscriptState[];historyTokens:object[];configuration:string;responseProgress?:ResponseProgress;claimed?:boolean;historyResponse?:HistoryContinuation}
 interface HistoryContinuation {cap:object;state:SnapshotState;binding:HistoryResponseBinding;evidence:HistoryResponseEvidence[];phase:number;active:boolean;ticket?:object;observed:boolean;receipt?:object}
 interface PermitState {snapshot:SnapshotState;id:string;used:boolean}
 interface TranscriptState {actorToken:object;ref:TranscriptDependency;unit:ContextUnit;sourceRefs:BoundSourceRef[];adapter:object;locator:string;guardRefs:TranscriptDependency[];provenance?:TranscriptEventSource[];firstSeq?:number;lastSeq?:number}
@@ -306,7 +309,7 @@ export function createMainContext(options:ContextOptions){
   for(const old of state.transcripts){const fresh=await captureTranscript(state.actorToken,old.adapter,old.locator);if(canonicalJson(transcriptState(state.actorToken,fresh).ref)!==canonicalJson(old.ref))contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE")}
   const prepared=freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts)));
   if(requestDigest(prepared)!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-  const result=await selectBudget({counter:options.counter,budget:options.budget,units:state.units,prepare:u=>options.prepare(u,structuredClone(state.facts)),prepareS:options.prepareS,signal});
+  const result=await selectBudget({counter:options.counter,budget:options.budget,units:state.units,requiredUnitIds:state.requiredUnitIds,prepare:u=>options.prepare(u,structuredClone(state.facts)),prepareS:options.prepareS,signal});
   for(const cap of state.historyTokens)await validateHistoryEvidence(options.actorAuthority,state.actorToken,cap);
   for(const ref of state.sourceRefs)await readSource(state.actor,ref);
   await readFactSupports(state.actor,state.facts);
@@ -337,9 +340,13 @@ export function createMainContext(options:ContextOptions){
   if(refs.length&&toolStates.length)contextFail("MEMORY_CONTEXT_ORDER_REQUIRED");
   if(new Set(toolRefs.map(r=>r.headId)).size!==toolRefs.length)contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   if(input.summaryIds!==undefined&&(!Array.isArray(input.summaryIds)||input.summaryIds.length>1000||new Set(input.summaryIds).size!==input.summaryIds.length))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+  const protectedCanonicalIds=new Set(options.protectWorkingToolHistory ? protectedToolUnitIds(suppliedStates.map(state=>state.unit)) : []);
   const summaries:StoredSummary[]=[],summaryExcluded:{sourceId:string;reason:string}[]=[];
   for(const id of input.summaryIds??[]){const result=await command<{available:boolean;reason?:string;summary?:StoredSummary}>(a,"summaryGet",{summaryId:parseInternalId(id)});if(!result.available){summaryExcluded.push({sourceId:id,reason:result.reason!});continue}const summary=result.summary!;
    if(summary.transcriptRefs?.length){
+    if(summary.transcriptRefs.some(ref=>protectedCanonicalIds.has(ref.headId))) {
+      summaryExcluded.push({sourceId:id,reason:"MEMORY_CONTEXT_PROTECTED_TOOL_HISTORY"});continue;
+    }
     if(refs.length)contextFail("MEMORY_CONTEXT_ORDER_REQUIRED");
     try{statesForSummary(token,summary)}catch(error){if(!(error instanceof Error)||!/^MEMORY_CONTEXT_TRANSCRIPT_(DENIED|STALE)$/.test(error.message))throw error;summaryExcluded.push({sourceId:id,reason:error.message});continue}
    }
@@ -374,6 +381,7 @@ export function createMainContext(options:ContextOptions){
    const lease=projectionLeases.get(input.summaryProjectionToken);
    if(!lease||lease.actorToken!==token||!current||summaries.length)contextFail("MEMORY_CONTEXT_LEASE_DENIED");
    projectedRefs=lease.inputTranscriptRefs!;
+   if(projectedRefs.some(ref=>protectedCanonicalIds.has(ref.headId)))contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
    // Apply to the same currently authorized prefix only, never a protected or current turn.
    if(!projectedRefs.length||projectedRefs.length>=toolStates.length||projectedRefs.some((ref,index)=>
     canonicalJson(toolStates[index].ref)!==canonicalJson(ref)))contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");
@@ -389,14 +397,16 @@ export function createMainContext(options:ContextOptions){
    if(projected>=original)contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
    budgetUnits=[...allowed.slice(0,start),group,...allowed.slice(start+projectedRefs.length)];
   }
-  const result=await selectBudget({counter:options.counter,budget:options.budget,units:budgetUnits,prepare:u=>options.prepare(u,structuredClone(inspected.facts)),prepareS:options.prepareS,signal:input.signal});
+  // Protection can prevent eviction, but can never resurrect a scope-filtered unit.
+  const requiredUnitIds=budgetUnits.filter(unit=>protectedCanonicalIds.has(unit.id)).map(unit=>unit.id);
+  const result=await selectBudget({counter:options.counter,budget:options.budget,units:budgetUnits,requiredUnitIds,prepare:u=>options.prepare(u,structuredClone(inspected.facts)),prepareS:options.prepareS,signal:input.signal});
   if(projectionId&&!result.selectedIds.includes(projectionId))contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
   if(current&&!result.selectedIds.includes(current.ref.headId))contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
   for(const [index,h] of historical.entries())if(result.selectedIds.includes(h.unit.id))await validateHistoryEvidence(options.actorAuthority,token,input.historyTokens![index]);
   const snapshotId=randomUUID();
   await options.actorAuthority.coordinate(()=>command(a,"snapshot",{snapshotId,generation:baseline.generation,sourceDeps:deps,factRefs:selectedFacts,...(factQuery?{factQuery}:{}),...(includeFactSupportMetadata?{factSupportRefs:supports}:{}),recallDeps:baseline.recallDeps,transcriptRefs:dependencyRefs,guardRefs,historyDeps:historical.filter(h=>result.selectedIds.includes(h.unit.id)).flatMap(h=>h.dependencies),requiredSummaries:result.selectedIds.filter(id=>summaries.some(s=>s.id===id)),requiredTranscripts:result.selectedIds.flatMap(id=>id===projectionId?projectedRefs.map(ref=>ref.headId):toolRefs.some(r=>r.headId===id)?[id]:[]),requiredSources:[...result.selectedIds.flatMap(id=>unitSources.get(id)??[]),...(input.currentUserSourceRef?[input.currentUserSourceRef.sourceId]:[])],counterIdentity:{...result.counterIdentity,mode:options.counter.capability.mode,inputTypes:[...options.counter.capability.inputTypes]},requestDigest:result.requestDigest,...(result.admissionMode==="bounded"?{admissionMode:"bounded",estimates:result.estimates}:{promptTokens:result.promptTokens,inputLimit:result.inputLimit})},randomUUID()));
   const snapshot=Object.freeze({...result,snapshotId,generation:baseline.generation,excluded:structuredClone(excluded)});
-  snapshots.set(snapshot,{actorToken:token,actor:a,units:budgetUnits.filter(u=>result.selectedIds.includes(u.id)),facts:inspected.facts,snapshot,sourceRefs:deps.map(d=>d.sourceRef),transcripts:dependencyStates,historyTokens:(input.historyTokens??[]).filter((_cap,index)=>result.selectedIds.includes(historical[index].unit.id)),configuration:configuration()});return snapshot;
+  snapshots.set(snapshot,{actorToken:token,actor:a,units:budgetUnits.filter(u=>result.selectedIds.includes(u.id)),requiredUnitIds,facts:inspected.facts,snapshot,sourceRefs:deps.map(d=>d.sourceRef),transcripts:dependencyStates,historyTokens:(input.historyTokens??[]).filter((_cap,index)=>result.selectedIds.includes(historical[index].unit.id)),configuration:configuration()});return snapshot;
  }
  async function validateForDispatch(token:object,value:object,signal?:AbortSignal):Promise<object>{
   const state=snapshotState(token,value),result=await recount(state,signal),id=randomUUID();

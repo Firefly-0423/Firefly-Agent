@@ -35,6 +35,10 @@ it("rejects other sessions, parents or sibling owners and detects corruption in 
   for (const acl of [{ conversationId: "elsewhere", ownerSessionId: "child" }, { conversationId: "one" }, { conversationId: "one", ownerSessionId: "other" }])
     expect(await store.readArtifact({ ...page, ...acl })).toBeNull();
   expect(await store.readArtifact({ ...page, conversationId: "one", ownerSessionId: "child" })).not.toBeNull();
+  for (const ownerSessionId of [undefined,"other","child"]) {
+    expect(await store.read({conversationId:"one",ownerSessionId,resultRef:ref.resultRef,offset:0,length:20,forModel:true})).toBeNull();
+    expect(await store.find({conversationId:"one",ownerSessionId,resultRef:ref.resultRef,query:"你",forModel:true})).toBeNull();
+  }
   const [key] = await readdir(join(root, ".firefly", "sessions"));
   const f = await open(join(root, ".firefly", "sessions", key, "artifacts", ref.recordId + ".utf8"), "r+");
   try { await f.write(Buffer.from("Z"), 0, 1, 8008); } finally { await f.close(); }
@@ -51,4 +55,19 @@ it("never writes transient conversations and releases their snapshots on delete"
   await store.deleteConversation("private");
   expect(await store.readArtifact(page)).toBeNull();
   expect(await readdir(root)).toEqual([]);
+});
+
+it("denies each model page of a credential-shaped artifact even when the field straddles two pages", async () => {
+  const store = new FileToolOutputStore(root);
+  const synthetic = "fake-artifact-credential-value";
+  const output = "x".repeat(4087) + "\napi_key=" + synthetic + "\nordinary tail".repeat(500);
+  const ref = await store.put({...input,output});
+  expect(ref.artifactRef).toBeTruthy();
+  for (const byteOffset of [0,4080,4096,4120]) {
+    expect(await store.readArtifact({artifactRef:ref.artifactRef!,conversationId:"one",byteOffset,length:32})).toBeNull();
+  }
+  const raw = await store.read({resultRef:ref.resultRef,conversationId:"one",offset:4088,length:60});
+  expect(raw?.content).toContain(synthetic);
+  const legacy = await store.put({...input,toolCallId:"explicit-legacy",artifactPaging:false});
+  expect(legacy.artifactRef).toBeUndefined();
 });

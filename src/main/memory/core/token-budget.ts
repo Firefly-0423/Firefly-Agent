@@ -146,6 +146,10 @@ export async function selectBudget(input:BudgetInput):Promise<BudgetResult> {
  if(await count(input.counter,fixed,input.signal,mode)>fixedLimit)contextFail("MEMORY_CONTEXT_FIXED_OVER_BUDGET");
  const protectedIds=new Set(units.filter(u=>u.kind==="recent").slice(-integer(input.budget.minRecentCompleteTurns)).map(u=>u.id));
  if(input.budget.minRecentCompleteTurns===0)protectedIds.clear();
+ const requestedProtection=input.requiredUnitIds??[];
+ if(!Array.isArray(requestedProtection)||requestedProtection.length>units.length||requestedProtection.some(id=>!units.some(unit=>unit.id===id)))
+  contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+ for(const id of requestedProtection)protectedIds.add(id);
  let selected=units;
  for(;;){
   const request=freezeRequest(input.prepare(structuredClone(selected))),limit=inputLimit(input.budget,request),promptTokens=await count(input.counter,request,input.signal,mode);

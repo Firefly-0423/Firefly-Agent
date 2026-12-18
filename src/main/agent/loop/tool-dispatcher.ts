@@ -268,10 +268,14 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
   if (content === undefined) return result;
   const projected = result.preview !== undefined && result.truncated !== undefined
     ? { preview: result.preview, truncated: result.truncated } : truncateOutput(content, ctx.truncation ?? DEFAULT_TRUNCATION, call.id);
+  // Child/strict scopes without the explicit load permission retain their original legacy store
+  // behavior and do not create new paged artifacts they cannot read.
+  const artifactPaging = Boolean(ctx.artifactWindow && canReadArtifacts(ctx.toolContext)
+    && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)));
   const saved = await ctx.toolOutputStore.put({ conversationId: conversation, ownerSessionId: ctx.toolContext?.ownerSessionId,
-    runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content, truncatedForModel: projected.truncated });
-  const ref = saved.artifactRef && ctx.artifactWindow && canReadArtifacts(ctx.toolContext)
-    && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)) ? saved.artifactRef : undefined;
+    runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
+    truncatedForModel: projected.truncated, ...(artifactPaging ? {} : { artifactPaging:false }) });
+  const ref = artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
   return { ...result, preview: projected.preview, truncated: projected.truncated, fullOutputRef: saved.resultRef,
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };
 }

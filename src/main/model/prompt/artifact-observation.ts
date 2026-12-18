@@ -1,18 +1,20 @@
+import { contextFail } from "../context/context-contracts";
 import type { ChatMessage } from "../providers/types";
 
 type Scope = { runId: string; sessionId: string };
-type Receipt = { artifactRef: string; byteOffset: number; nextByteOffset: number | null; totalBytes: number };
+type Receipt = { receiptId: string; artifactRef: string; byteOffset: number; nextByteOffset: number | null; totalBytes: number };
 type Observation = { scope: Scope; receipt: Receipt; content: string; toolCallId: string };
 const issued = new WeakMap<ChatMessage, Observation>();
 const id = "load_artifact";
+const noncePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function sameReceipt(a: Partial<Receipt>, b: Receipt): boolean {
-  return a.artifactRef === b.artifactRef && a.byteOffset === b.byteOffset
+  return a.receiptId === b.receiptId && a.artifactRef === b.artifactRef && a.byteOffset === b.byteOffset
     && a.nextByteOffset === b.nextByteOffset && a.totalBytes === b.totalBytes;
 }
 
 export function issueArtifactObservation(original: ChatMessage, scope: Scope, receipt: Receipt, content: string): ChatMessage {
-  if (!scope.runId || !scope.sessionId || original.role !== "tool" || original.name !== id || !original.toolCallId)
+  if (!scope.runId || !scope.sessionId || !noncePattern.test(receipt.receiptId) || original.role !== "tool" || original.name !== id || !original.toolCallId)
     throw Error("ARTIFACT_OBSERVATION_INVALID");
   const result = Object.freeze({ ...original, content });
   issued.set(result, { scope: { ...scope }, receipt: { ...receipt }, content, toolCallId: original.toolCallId });
@@ -32,21 +34,32 @@ export function projectArtifactObservation(original: ChatMessage): ChatMessage |
 export function artifactObservationsForRun(messages: readonly ChatMessage[], scope: Scope): Observation[] {
   return messages.flatMap(message => {
     const proof = issued.get(message);
-    return proof?.scope.runId === scope.runId && proof.scope.sessionId === scope.sessionId ? [proof] : [];
+    if (!proof) return [];
+    if (proof.scope.runId !== scope.runId || proof.scope.sessionId !== scope.sessionId) contextFail("MEMORY_CONTEXT_ARTIFACT_SCOPE_MISMATCH");
+    return [proof];
   });
 }
 
-export function replayArtifactPagesOnReceipts(messages: ChatMessage[], pages: readonly Observation[]): ChatMessage[] {
+export function replayArtifactPagesOnReceipts(messages: ChatMessage[], pages: readonly Observation[], screen: (text: string)=>string = text=>text): ChatMessage[] {
   if (!pages.length) return messages;
-  return messages.map(message => {
-    if (message.role !== "tool" || message.name !== id || typeof message.content !== "string" || message.content.length > 2048) return message;
-    const proof = pages.find(page => page.toolCallId === message.toolCallId);
-    if (!proof) return message;
+  const byReceipt = new Map(pages.map(proof=>[proof.receipt.receiptId,proof]));
+  const match = new Map<string,{ index: number; proof: Observation } | null>();
+  for (const [index,message] of messages.entries()) {
+    if (message.role !== "tool" || message.name !== id || typeof message.content !== "string" || message.content.length > 2048) continue;
     try {
       const stored = JSON.parse(message.content);
       const receipt = typeof stored.output === "string" ? JSON.parse(stored.output) : null;
-      return stored.outcome === "success" && receipt && sameReceipt(receipt, proof.receipt)
-        ? { ...message, content: proof.content } : message;
-    } catch { return message; }
-  });
+      const proof = receipt && typeof receipt.receiptId === "string" ? byReceipt.get(receipt.receiptId) : undefined;
+      if (stored.outcome === "success" && proof?.toolCallId === message.toolCallId && proof && sameReceipt(receipt,proof.receipt)) {
+        match.set(receipt.receiptId,match.has(receipt.receiptId) ? null : {index,proof});
+      }
+    } catch { /* Invalid or legacy receipt stays unexpanded. */ }
+  }
+  const view = messages.slice();
+  for (const row of match.values()) {
+    if (!row) continue;
+    try { view[row.index] = {...view[row.index]!,content:screen(row.proof.content)}; }
+    catch { /* A failed secret screen never falls back to the page. */ }
+  }
+  return view;
 }

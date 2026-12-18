@@ -1,9 +1,10 @@
+import type { ChatMessage } from "../../model/providers/types";
 import { createHash } from "node:crypto";
 import { buildContextUsageSnapshot } from "./context-usage";
 import { buildStableSystemPrefix, projectCacheRelevantRequest, type PromptLayers } from "../../model/prompt/prompt-layers";
 import type { AgentLoopRun } from "./agent-loop";
 
-export function emitContextUsage(run: AgentLoopRun, phase: "preRequest" | "terminal"): void {
+export function emitContextUsage(run: AgentLoopRun, phase: "preRequest" | "terminal", view: ChatMessage[] = run.messages): void {
   const request = run.input;
   const persona = request.promptLayers?.stablePrefix ?? request.systemPrompt;
   const layers = request.usageParts ?? { personaContent: persona, toolLayerContent: "" };
@@ -11,7 +12,7 @@ export function emitContextUsage(run: AgentLoopRun, phase: "preRequest" | "termi
     phase, ...(request.runId ? { runId: request.runId } : {}), round: run.rounds,
     contextWindowTokens: run.config.contextWindowTokens, personaContent: layers.personaContent,
     toolLayerContent: layers.toolLayerContent, ...(layers.skillLayerContent ? { skillLayerContent: layers.skillLayerContent } : {}),
-    toolSpecs: run.allToolSpecs, messages: run.messages, ...(run.measuredUsage ? { measured: run.measuredUsage } : {}),
+    toolSpecs: run.allToolSpecs, messages: view, ...(run.measuredUsage ? { measured: run.measuredUsage } : {}),
   }) });
 }
 function fingerprintCacheDiagnostic(value: unknown): string {
@@ -19,9 +20,9 @@ function fingerprintCacheDiagnostic(value: unknown): string {
   digest.update(JSON.stringify(value));
   return digest.digest("hex");
 }
-export function emitCacheDiagnostic(run: AgentLoopRun, promptLayers: PromptLayers): void {
+export function emitCacheDiagnostic(run: AgentLoopRun, promptLayers: PromptLayers, view: ChatMessage[] = run.messages): void {
   if (!run.input.onCacheDiagnostic) return;
-  const projection = projectCacheRelevantRequest({ stableSystem: buildStableSystemPrefix(promptLayers), tools: run.allToolSpecs, messages: run.messages });
+  const projection = projectCacheRelevantRequest({ stableSystem: buildStableSystemPrefix(promptLayers), tools: run.allToolSpecs, messages: view });
   run.input.onCacheDiagnostic?.({ ...(run.input.runId ? { runId: run.input.runId } : {}),
     cacheEpoch: run.cache.cacheEpoch, round: run.rounds,
     stablePromptFingerprint: fingerprintCacheDiagnostic(projection.stableSystem), toolSchemaFingerprint: fingerprintCacheDiagnostic(projection.tools),

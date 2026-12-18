@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { maskContextSecrets } from "../../../memory/core/source-secret-screen";
 import { issueArtifactObservation } from "../../../model/prompt/artifact-observation";
 import type { ChatMessage, ToolCall, ToolSpec } from "../../../model/providers/types";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
@@ -17,11 +19,12 @@ export const loadArtifactToolSpec: ToolSpec = {
   } },
 };
 
-export type ArtifactToolObservation = ToolObservation & { artifactPage?: ReadArtifactResult };
+type ArtifactModelPage = ReadArtifactResult & { receiptId:string };
+export type ArtifactToolObservation = ToolObservation & { artifactPage?: ArtifactModelPage };
 
 export class ArtifactTurnWindow {
   private remaining = ARTIFACT_TURN_BYTES;
-  private pending = new Map<ChatMessage, ReadArtifactResult>();
+  private pending = new Map<ChatMessage, ArtifactModelPage>();
 
   reserve(requested: number): { bytes: number; finish(used: number): void } | null {
     const bytes = Math.min(this.remaining, requested);
@@ -35,7 +38,7 @@ export class ArtifactTurnWindow {
     } };
   }
 
-  attach(message: ChatMessage, page: ReadArtifactResult): void { this.pending.set(message, page); }
+  attach(message: ChatMessage, page: ArtifactModelPage): void { this.pending.set(message, page); }
   get pendingBytes(): number { return [...this.pending.values()].reduce((sum, page) => sum + Buffer.byteLength(page.content), 0); }
   get hasPending(): boolean { return this.pending.size > 0; }
   take(messages: ChatMessage[], scope?: { runId: string; sessionId: string }): ChatMessage[] {
@@ -45,7 +48,8 @@ export class ArtifactTurnWindow {
     return messages.map(message => {
       const page = pages.get(message);
       if (!page) return message;
-      const content = JSON.stringify({ contentTrust: "untrusted_tool_result", outcome: "success", tool: LOAD_ARTIFACT_TOOL_ID, ...page });
+      pages.delete(message);
+      const content = maskContextSecrets(JSON.stringify({ contentTrust: "untrusted_tool_result", outcome: "success", tool: LOAD_ARTIFACT_TOOL_ID, ...page }));
       const { content: _text, ...receipt } = page;
       return scope ? issueArtifactObservation(message, scope, receipt, content) : { ...message, content };
     });
@@ -80,14 +84,15 @@ export async function executeLoadArtifact(call: ToolCall, store: Pick<ToolOutput
   try {
     const page = await store.readArtifact({ artifactRef: ref, byteOffset: offset, length: ticket.bytes,
       conversationId: context.conversationId, ownerSessionId: context.ownerSessionId });
-    if (!page) return observation("not_found", "未找到当前会话可读取的工件");
+    if (!page) return observation("not_found", "未找到当前会话可安全展示的工件");
     if (context.signal?.aborted || !canReadArtifacts(context)) return observation("runtime_safety", "工件读取已取消或撤权");
-    const { content, ...receipt } = page;
+    const { content, ...range } = page;
+    const receipt = { ...range,receiptId:randomUUID() };
     const bytes = Buffer.byteLength(content, "utf8");
     if (bytes > ticket.bytes) return observation("runtime_safety", "工件返回的片段超出已分配预算");
     used = bytes;
     return { outcome: "success", tool: LOAD_ARTIFACT_TOOL_ID, toolSideEffect: "read_only", retryDecision: "no_retry",
-      message: "工件片段已临时展开，历史只保留读取位置。", output: JSON.stringify(receipt), artifactPage: page };
+      message: "工件片段已临时展开，历史只保留读取位置。", output: JSON.stringify(receipt), artifactPage: {...page,receiptId:receipt.receiptId} };
   } catch (cause) {
     if (cause instanceof ArtifactRangeError && cause.code !== "ARTIFACT_CONTENT_CHANGED")
       return observation("invalid_arguments", cause.code);

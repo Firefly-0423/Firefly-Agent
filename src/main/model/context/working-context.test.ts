@@ -54,6 +54,12 @@ describe("Working Context Compiler: CacheAwareClear", () => {
     const second: ChatMessage[] = [{role:"user",content:"start long build"},...pair("live","shell_job",{outcome:"success",output:JSON.stringify({jobId:"J",status:"running"})})];
     expect(historicalSummaryTurnCount([first,second,tail(),[{role:"user",content:"now"}]],1)).toBe(1);
   });
+  it.each(["running","exited","missing"])("recognizes %s state in canonical text-only job observations", state=>{
+    const job = pair("prior-job","shell_job",{outcome:"success",output:JSON.stringify({jobId:"J",...(state==="missing"?{}:{status:state})})});
+    const payload = job[1].content as string;
+    const canonicalView = [job[0],{...job[1],content:undefined,text:payload}];
+    expect(historicalSummaryTurnCount([canonicalView,tail(),[{role:"user",content:"now"}]],1)).toBe(state==="exited"?1:0);
+  });
   it("a finished foreground shell result can be slimmed; an unknown background receipt stays intact", () => {
     const foreground = pair("plain","run_shell",{outcome:"success",artifactRef:`artifact://v1/${"1".repeat(64)}`,output:log(123_000)});
     const background = pair("opaque-background","run_shell",{outcome:"success",output:log(123_000)});

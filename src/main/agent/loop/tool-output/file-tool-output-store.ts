@@ -1,3 +1,4 @@
+import { assertContextSecretFree } from "../../../memory/core/source-secret-screen";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
@@ -14,6 +15,7 @@ const artifactPrefix = "artifact://v1/";
 const hexDigest = /^[a-f0-9]{64}$/u;
 type RecordMeta = Omit<ToolOutputRef, "resultRef" | "artifactRef"> & {
   artifactBlocks?: readonly string[];
+  artifactModelReadable?: boolean;
   sha256: string; outcome: PutToolOutputInput["outcome"]; ownerSessionId?: string; conversationId: string; schemaVersion: 1;
 };
 export class ToolOutputInvalidInputError extends Error { readonly code = "E_TOOL_OUTPUT_INVALID_INPUT"; }
@@ -82,7 +84,8 @@ function isRecordMeta(value: unknown): value is RecordMeta {
     && typeof entry.truncatedForModel === "boolean" && typeof entry.sha256 === "string"
     && (entry.artifactBlocks === undefined || Array.isArray(entry.artifactBlocks) && Number.isSafeInteger(entry.bytes)
       && entry.bytes > ARTIFACT_INLINE_BYTES && entry.artifactBlocks.length === Math.ceil(entry.bytes / ARTIFACT_PAGE_BYTES)
-      && entry.artifactBlocks.every(digest => typeof digest === "string" && hexDigest.test(digest)));
+      && entry.artifactBlocks.every(digest => typeof digest === "string" && hexDigest.test(digest)))
+    && (entry.artifactModelReadable === undefined || typeof entry.artifactModelReadable === "boolean");
 }
 function toRef(record: RecordMeta): ToolOutputRef {
   return { recordId: record.recordId, resultRef: toolOutputResultRef(record.recordId), runId: record.runId,
@@ -104,8 +107,16 @@ export class FileToolOutputStore implements ToolOutputStore {
   }
   private metadata(input: PutToolOutputInput, id: string): RecordMeta {
     const body = Buffer.from(input.output, "utf8");
+    const pageable = body.length > ARTIFACT_INLINE_BYTES && input.artifactPaging !== false;
+    // Screen once while the full tool result is already available: scanning each page
+    // in isolation cannot detect a credential deliberately split at a byte boundary.
+    let readable = false;
+    if (pageable) {
+      try { assertContextSecretFree(input.output); readable = true; }
+      catch { /* No model pages if the entire original cannot be screened safely. */ }
+    }
     return { schemaVersion: 1, recordId: id, conversationId: input.conversationId,
-      ...(body.length > ARTIFACT_INLINE_BYTES ? { artifactBlocks: artifactBlocks(body) } : {}),
+      ...(pageable ? { artifactBlocks: artifactBlocks(body), artifactModelReadable: readable } : {}),
       ...(input.ownerSessionId !== undefined ? { ownerSessionId: input.ownerSessionId } : {}),
       runId: input.runId, toolCallId: input.toolCallId, toolName: input.toolName, outcome: input.outcome, createdAt: this.clock(),
       bytes: body.length, codePoints: countCodePoints(input.output),
@@ -152,7 +163,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     validateOwnerSessionId(input.ownerSessionId);
     validateRange(input.offset, input.length);
     const id = parseResultRef(input.resultRef);
-    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId);
+    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel);
     if (!stored) return null;
     return { content: sliceCodePoints(stored.output, input.offset, input.length), offset: input.offset,
       totalCodePoints: stored.meta.codePoints, resultRef: input.resultRef };
@@ -161,7 +172,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     validateOwnerSessionId(input.ownerSessionId);
     if (!input.query || Array.from(input.query).length > MAX_READ_CODE_POINTS) throw new ToolOutputInvalidInputError("query 必须是 1-8192 个 Unicode 码点");
     const id = parseResultRef(input.resultRef);
-    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId);
+    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel);
     if (!stored) return null;
     const content = Array.from(stored.output);
     const needle = Array.from(input.query);
@@ -192,7 +203,8 @@ export class FileToolOutputStore implements ToolOutputStore {
     if (!hexDigest.test(recordId)) throw new ToolOutputInvalidInputError("工件引用无效");
     const conversation = input.conversationId;
     const owned = (meta: RecordMeta | undefined | null) => meta?.recordId === recordId
-      && meta.conversationId === conversation && meta.ownerSessionId === input.ownerSessionId && Boolean(meta.artifactBlocks);
+      && meta.conversationId === conversation && meta.ownerSessionId === input.ownerSessionId
+      && Boolean(meta.artifactBlocks) && meta.artifactModelReadable === true;
     if (ephemeralConversations.has(conversation)) {
       const stored = memoryResults.get(conversation)?.get(recordId);
       if (!stored || !owned(stored.meta)) return null;
@@ -279,16 +291,18 @@ export class FileToolOutputStore implements ToolOutputStore {
       return decoded;
     } catch (cause) { if (isNodeNotFound(cause)) return null; throw cause; }
   }
-  private async readAndValidate(directory: string, conversationId: string, recordId: string, ownerSessionId?: string): Promise<Stored | null> {
+  private async readAndValidate(directory: string, conversationId: string, recordId: string, ownerSessionId?: string, forModel = false): Promise<Stored | null> {
     if (ephemeralConversations.has(conversationId)) {
       const stored = memoryResults.get(conversationId)?.get(recordId);
       if (!stored || stored.meta.recordId !== recordId || stored.meta.conversationId !== conversationId) return null;
-      if (ownerSessionId !== undefined && stored.meta.ownerSessionId !== ownerSessionId) return null;
+      if ((forModel || ownerSessionId !== undefined) && stored.meta.ownerSessionId !== ownerSessionId) return null;
+      if (forModel && stored.meta.artifactBlocks) return null;
       return stored;
     }
     const meta = await this.readMetaIfPresent(directory);
     if (!meta || meta.recordId !== recordId || meta.conversationId !== conversationId) return null;
-    if (ownerSessionId !== undefined && meta.ownerSessionId !== ownerSessionId) return null;
+    if ((forModel || ownerSessionId !== undefined) && meta.ownerSessionId !== ownerSessionId) return null;
+    if (forModel && meta.artifactBlocks) return null;
     let content: string;
     try { content = await readFile(this.bodyPath(meta, directory), "utf8"); }
     catch (cause) { if (isNodeNotFound(cause)) throw new ToolOutputCorruptError("工具结果内容缺失"); throw cause; }
