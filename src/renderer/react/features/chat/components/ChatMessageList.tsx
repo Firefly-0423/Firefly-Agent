@@ -210,7 +210,7 @@ export function AssistantMessageFooter(props: {
 }) {
   const ids = useContext(LastTurnIdsContext);
   const text = props.content.trim();
-  const regenerate = Boolean(props.onRegenerateLastResponse && props.messageId && props.messageId === ids.assistantMessageId);
+  const regenerate = Boolean(props.messageId && props.messageId === ids.assistantMessageId);
   const latestAnswer = Boolean(props.messageId && props.messageId === ids.latestAnswerId);
   if (props.streaming) {
     if (!latestAnswer) return null;
@@ -927,9 +927,10 @@ export function ChatMessageList({
   const revisable = useMemo(() => mode !== "chat" && !onEditLastUserMessage ? null : resolveRevisableLastTurn(messages, mode), [messages, mode, onEditLastUserMessage]);
   const latestAnswerId = messages.findLast(message => message.role === "assistant")?.id;
   const turnIds = useMemo<LastTurnIds>(() => ({
-    userMessageId: revisable?.userMessageId ?? null, assistantMessageId: revisable?.assistantMessageId ?? null,
+    userMessageId: revisable?.userMessageId ?? null,
+    assistantMessageId: mode === "chat" ? revisable?.assistantMessageId ?? null : null,
     latestAnswerId,
-  }), [revisable?.userMessageId, revisable?.assistantMessageId, latestAnswerId]);
+  }), [revisable?.userMessageId, revisable?.assistantMessageId, latestAnswerId, mode]);
   const expandReasoning = useCallback((id: string, open: boolean) => {
     changeExpanded((previous) => updateReasoningExpanded(previous, id, open));
   }, []);
