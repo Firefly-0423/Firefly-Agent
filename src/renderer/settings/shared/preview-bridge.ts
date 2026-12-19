@@ -78,6 +78,7 @@ export function installPreviewBridge(): void {
         travelEnabled: false,
         musicEnabled: true,
         playwrightMcpEnabled: false,
+        tunFakeIpCompatEnabled: false,
         ...previewSearchSettings(),
         ...previewEmailSettings(),
       }),

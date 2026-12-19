@@ -2,9 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, connect, Socket, type Server } from "node:net";
 import { once } from "node:events";
 import { startAuthenticatedConnectProxy, type ConnectProxy, type PinnedTarget, type ProxyDependencies } from "./authenticated-connect-proxy";
+import { resetTunFakeIpCompatGetter } from "../security/egress-tun-compat";
 
 const cleanups: Array<() => Promise<unknown>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+afterEach(async () => {
+  resetTunFakeIpCompatGetter();
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
 const publicAnswer = [{ address: "93.184.216.34", family: 4 as const }];
 function unresolvedLookups() {
@@ -39,7 +43,7 @@ async function cancelledLookups(proxy: ConnectProxy, lookups: ReturnType<typeof 
 
 // The DoH second opinion is always a stub here: by default it agrees with a fake-ip answer, so those stay restricted.
 const fakeAgain: NonNullable<ProxyDependencies["resolveVerified"]> = async () => [{ address: "198.18.0.9", family: 4 }];
-async function fixture(resolve: ProxyDependencies["resolve"] = vi.fn(async (_host: string) => publicAnswer), transport: { connect?: ProxyDependencies["connect"]; remoteAddress?: string; resolveVerified?: ProxyDependencies["resolveVerified"] } = {}, allowedHosts?: string[], beginConnection?: import("./authenticated-connect-proxy").BrowserConnectionObserver) {
+async function fixture(resolve: ProxyDependencies["resolve"] = vi.fn(async (_host: string) => publicAnswer), transport: { connect?: ProxyDependencies["connect"]; remoteAddress?: string; resolveVerified?: ProxyDependencies["resolveVerified"]; allowTunFakeIp?: ProxyDependencies["allowTunFakeIp"] } = {}, allowedHosts?: string[], beginConnection?: import("./authenticated-connect-proxy").BrowserConnectionObserver) {
   let hits = 0; const peers = new Set<Socket>(); const bytes: Buffer[] = [];
   const origin: Server = createServer((socket) => {
     hits++; peers.add(socket); socket.on("error", () => {}); socket.on("close", () => peers.delete(socket));
@@ -59,7 +63,7 @@ async function fixture(resolve: ProxyDependencies["resolve"] = vi.fn(async (_hos
   });
   const owner = new AbortController();
   const binding = { webContentsId: 19, signal: owner.signal, beginConnection, ...(allowedHosts === undefined ? {} : { allowedHosts }) };
-  const proxy = await startAuthenticatedConnectProxy(binding, { resolve, resolveVerified: transport.resolveVerified ?? fakeAgain, connect: transport.connect ?? dial });
+  const proxy = await startAuthenticatedConnectProxy(binding, { resolve, resolveVerified: transport.resolveVerified ?? fakeAgain, connect: transport.connect ?? dial, allowTunFakeIp: transport.allowTunFakeIp });
   cleanups.push(() => proxy.revoke());
   return { proxy, owner, binding, resolve, dial, targets, bytes, hits: () => hits };
 }
@@ -128,10 +132,36 @@ describe("authenticated CONNECT proxy: actual local TCP + injected public pin", 
     const fakeOnly = async () => [{ address: "198.18.0.201", family: 4 }];
     it("fails closed for a host-limited (Agent) grant without asking DoH", async () => {
       const verify = vi.fn(async () => publicAnswer), report = vi.fn();
-      const f = await fixture(fakeOnly, { resolveVerified: verify }, ["example.com"], () => report);
+      const f = await fixture(fakeOnly, { resolveVerified: verify, allowTunFakeIp: false }, ["example.com"], () => report);
       const r = await request(f.proxy, { auth: authorization(f.proxy) });
       expect(await r.response).toContain("403"); expect(report).toHaveBeenCalledExactlyOnceWith("restricted_address");
       expect(verify).not.toHaveBeenCalled(); expect(f.dial).not.toHaveBeenCalled();
+    });
+    it("allows a host-limited (Agent) grant through Fake-IP + DoH public when allowTunFakeIp is true", async () => {
+      const verify = vi.fn(async () => publicAnswer);
+      const f = await fixture(fakeOnly, { resolveVerified: verify, allowTunFakeIp: true }, ["example.com"]);
+      const r = await request(f.proxy, { auth: authorization(f.proxy) });
+      expect(await r.response).toContain("200 Connection Established");
+      expect(verify).toHaveBeenCalledExactlyOnceWith("example.com", expect.any(AbortSignal));
+      expect(f.targets).toEqual([{ address: "198.18.0.201", family: 4, port: 443 }]);
+    });
+    it("still rejects unlisted hosts and bad DoH answers for Agent grants even when allowTunFakeIp is true", async () => {
+      const verify = vi.fn(async () => publicAnswer);
+      const unlisted = await fixture(fakeOnly, { resolveVerified: verify, allowTunFakeIp: true }, ["example.com"]);
+      const unlistedRes = await request(unlisted.proxy, { auth: authorization(unlisted.proxy), authority: "other.example:443" });
+      expect(await unlistedRes.response).toContain("403");
+      expect(verify).not.toHaveBeenCalled(); expect(unlisted.dial).not.toHaveBeenCalled();
+
+      for (const badVerify of [
+        async () => [{ address: "10.0.0.1", family: 4 }],
+        fakeAgain,
+        async () => { throw new Error("EDOH"); },
+      ]) {
+        const f = await fixture(fakeOnly, { resolveVerified: badVerify, allowTunFakeIp: true }, ["example.com"]);
+        const r = await request(f.proxy, { auth: authorization(f.proxy) });
+        expect(await r.response).toContain("403");
+        expect(f.dial).not.toHaveBeenCalled();
+      }
     });
     it("verifies the name over DoH for the user's own browsing, then dials the fake-ip address so the proxy routes it by name", async () => {
       const verify = vi.fn(async (_host: string, _signal: AbortSignal) => publicAnswer);

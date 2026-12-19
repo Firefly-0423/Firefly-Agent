@@ -49,6 +49,7 @@ export function createDefaultGeneralSettings(overrides: Partial<GeneralSettings>
     travelEnabled: false,
     musicEnabled: true,
     playwrightMcpEnabled: false,
+    tunFakeIpCompatEnabled: false,
     ...searchDefaults,
     ...emailDefaults,
     ...overrides,

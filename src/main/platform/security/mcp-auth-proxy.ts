@@ -1,4 +1,5 @@
 import { EgressPolicyDeniedError } from "./egress-policy-denied-error";
+import type { DohResolver } from "./egress-tun-compat";
 import { isExplicitLoopbackHost, type AddressResolver } from "./public-egress-policy";
 import { createPinnedNoRedirectFetch, type HostFetch } from "./public-egress-fetch";
 
@@ -13,6 +14,7 @@ export class McpAuthProxy {
   constructor(
     private readonly send?: HostFetch,
     private readonly resolve?: AddressResolver,
+    private readonly resolveVerified?: DohResolver,
   ) {}
 
   forEndpoint(endpoint: URL, readToken?: () => string, options: { sameOriginForSse?: boolean } = {}): HostFetch {
@@ -31,7 +33,7 @@ export class McpAuthProxy {
     };
     const pinnedFetch = createPinnedNoRedirectFetch(
       { allowExplicitLoopback, deniedErrorCode: "MCP_EGRESS_DENIED" },
-      { send: sendWithAuth, resolve: this.resolve },
+      { send: sendWithAuth, resolve: this.resolve, resolveVerified: this.resolveVerified },
     );
 
     return async (input, init) => {

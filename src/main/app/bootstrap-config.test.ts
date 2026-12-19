@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GeneralSettings } from "../platform/settings/general-settings";
 import type { ModelSettings } from "../model/config/model-settings";
 import { IPC } from "../../shared/ipc-channels";
+import { isTunFakeIpCompatEnabled, resetTunFakeIpCompatGetter } from "../platform/security/egress-tun-compat";
 
 const h = vi.hoisted(() => ({
   model: {} as Record<string, unknown>,
@@ -114,6 +115,7 @@ function general(overrides: Partial<GeneralSettings> = {}): GeneralSettings {
     asrAliyunAccessKeyId: "ali-id",
     asrAliyunAccessKeySecret: "ali-secret",
     asrLanguage: "zh",
+    tunFakeIpCompatEnabled: false,
     ...overrides,
   } as GeneralSettings;
 }
@@ -144,6 +146,10 @@ beforeEach(() => {
   h.choiceDismiss = undefined;
   h.asr = undefined;
   setReactChatWindow(null);
+});
+
+afterEach(() => {
+  resetTunFakeIpCompatGetter();
 });
 
 function install(): void {
@@ -284,5 +290,12 @@ describe("bootstrapConfigGetters", () => {
       disableMaxToken: true,
     };
     expect(getVendorRuntimeSettings()).toEqual({ thinkingOverride: 1, disableMaxToken: true });
+  });
+
+  it("wires tunFakeIpCompatEnabled dynamically", () => {
+    install();
+    expect(isTunFakeIpCompatEnabled()).toBe(false);
+    h.general = general({ tunFakeIpCompatEnabled: true }) as unknown as Record<string, unknown>;
+    expect(isTunFakeIpCompatEnabled()).toBe(true);
   });
 });

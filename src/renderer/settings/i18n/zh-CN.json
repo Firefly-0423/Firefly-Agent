@@ -741,6 +741,11 @@
           "bochaKey": "博查 Key",
           "anySearchKey": "AnySearch Key"
         },
+        "tunCompat": {
+          "title": "本地代理 / TUN Fake-IP 兼容",
+          "desc": "仅用于桌面端本地代理或 TUN Fake-IP（如 Clash Fake-IP）兼容。开启后将把本机代理视为桌面信任边界的一部分，并在连接前通过公共 DoH 进行二次校验；命令沙箱仍保持离线。",
+          "descWarn": "默认关闭。"
+        },
         "playwright": {
           "title": "浏览器自动化（Playwright）",
           "descWarn": "默认关闭。",

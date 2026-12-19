@@ -1,6 +1,6 @@
 import { bindCredentialClear, bindCredentialReplacement, showCredentialState } from "../shared/credential-field";
 import {
-  searchEnabledCheckbox, searchConfig,
+  searchEnabledCheckbox, tunFakeIpCompatCheckbox, searchConfig,
   searchEngineSelect, searchBochaKeyInput, searchTavilyKeyInput,
   searchMinimaxKeyInput, searchAnySearchKeyInput, searchBochaRow,
   searchTavilyRow, searchMinimaxRow, searchAnySearchRow,
@@ -16,6 +16,8 @@ const searchProviders = [
 let persistedEngine = "off";
 let rememberedProvider = "bocha";
 let selectionPending = false;
+let persistedTunFakeIpCompat = false;
+let tunCompatPending = false;
 
 export function syncSearchConfigVisibility(): void {
   if (searchConfig !== null) {
@@ -53,6 +55,8 @@ export async function loadSearchConfig(): Promise<void> {
     if (searchEngineSelect) searchEngineSelect.value = rememberedProvider;
     for (const { field, input } of searchProviders) if (input) showCredentialState(input, Boolean(stored[field]));
     if (searchEnabledCheckbox) searchEnabledCheckbox.checked = restoredEngine !== "off";
+    persistedTunFakeIpCompat = Boolean(stored.tunFakeIpCompatEnabled);
+    if (tunFakeIpCompatCheckbox) tunFakeIpCompatCheckbox.checked = persistedTunFakeIpCompat;
     syncSearchConfigVisibility();
   } catch (failure) {
     console.warn("[plugins] 加载搜索配置失败", failure);
@@ -94,8 +98,27 @@ function changedSearchProvider(): void {
   syncSearchEngineRows();
   void saveSearchEngineSelection();
 }
+async function saveTunFakeIpCompat(): Promise<void> {
+  if (tunCompatPending) return;
+  tunCompatPending = true;
+  if (tunFakeIpCompatCheckbox) tunFakeIpCompatCheckbox.disabled = true;
+  const requested = Boolean(tunFakeIpCompatCheckbox?.checked);
+  try {
+    const saved = await saveSearchField("tunFakeIpCompatEnabled", requested);
+    if (saved) {
+      persistedTunFakeIpCompat = requested;
+    } else if (tunFakeIpCompatCheckbox) {
+      tunFakeIpCompatCheckbox.checked = persistedTunFakeIpCompat;
+    }
+  } finally {
+    tunCompatPending = false;
+    if (tunFakeIpCompatCheckbox) tunFakeIpCompatCheckbox.disabled = false;
+  }
+}
+
 searchEnabledCheckbox?.addEventListener("change", changedSearchEnablement);
 searchEngineSelect?.addEventListener("change", changedSearchProvider);
+tunFakeIpCompatCheckbox?.addEventListener("change", () => { void saveTunFakeIpCompat(); });
 
 for (const { input, field } of searchProviders) {
   if (!input) continue;

@@ -3,6 +3,11 @@ import { isIP } from "node:net";
 import { Agent } from "undici";
 import { EgressPolicyDeniedError, type EgressDiagnosticStage } from "./egress-policy-denied-error";
 import {
+  isTunFakeIpCompatEnabled,
+  verifyFakeIpAnswersOverDoh,
+  type DohResolver,
+} from "./egress-tun-compat";
+import {
   assertLoopbackAddress,
   assertPublicAddress,
   assertPublicHostname,
@@ -18,6 +23,8 @@ export type HostFetch = (input: string | URL | Request, init?: RequestInit) => P
 export interface PinnedEgressDependencies {
   resolve?: AddressResolver;
   send?: HostFetch;
+  allowTunFakeIp?: boolean | (() => boolean);
+  resolveVerified?: DohResolver;
 }
 
 export interface PublicGetOptions {
@@ -34,6 +41,12 @@ export interface PinnedNoRedirectOptions extends PinnedEgressDependencies {
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const DEFAULT_MAX_REDIRECTS = 5;
 const DEFAULT_DENIED_ERROR_CODE = "EGRESS_DESTINATION_DENIED";
+
+function resolveAllowTunFakeIp(option?: boolean | (() => boolean)): boolean {
+  if (typeof option === "function") return Boolean(option());
+  if (typeof option === "boolean") return option;
+  return isTunFakeIpCompatEnabled();
+}
 
 async function defaultResolveAddresses(hostname: string): Promise<ResolvedAddress[]> {
   return lookup(hostname, { all: true });
@@ -99,11 +112,23 @@ export async function withPublicGetResponse<T>(
     const addresses = await resolveWithAbort(hostname, resolve, init.signal);
     init.signal?.throwIfAborted();
     if (!addresses.length) throw new Error("DNS returned no addresses");
-    for (const { address } of addresses) {
-      assertPublicAddress(address);
+    const tunCompatEnabled = resolveAllowTunFakeIp(deps?.allowTunFakeIp);
+    const allFakeIp = addresses.every((address) => isFakeIpAddress(address.address));
+    let dialAddresses = addresses;
+    if (tunCompatEnabled && isIP(hostname) === 0 && allFakeIp) {
+      dialAddresses = await verifyFakeIpAnswersOverDoh(hostname, addresses, {
+        enabled: true,
+        signal: init.signal,
+        resolveVerified: deps?.resolveVerified,
+        deniedErrorCode: "Blocked non-public network address (DoH verification failed)",
+      });
+    } else {
+      for (const { address } of addresses) {
+        assertPublicAddress(address);
+      }
     }
 
-    const dispatcher = createPinnedAgent(addresses);
+    const dispatcher = createPinnedAgent(dialAddresses);
     let response: Response | undefined;
     try {
       const options: RequestInit = {
@@ -142,6 +167,8 @@ export function createPinnedNoRedirectFetch(
   const deniedErrorCode = options?.deniedErrorCode ?? DEFAULT_DENIED_ERROR_CODE;
   const resolve = deps?.resolve ?? options?.resolve ?? defaultResolveAddresses;
   const send = deps?.send ?? options?.send ?? fetch;
+  const allowTunFakeIpOption = deps?.allowTunFakeIp ?? options?.allowTunFakeIp;
+  const resolveVerified = deps?.resolveVerified ?? options?.resolveVerified;
 
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
@@ -175,32 +202,44 @@ export function createPinnedNoRedirectFetch(
     const addresses = await resolveWithAbort(hostname, resolve, signal);
     signal?.throwIfAborted();
 
-    let checkedPublicAddress: string | undefined;
-    try {
-      if (!addresses.length) {
-        throw new EgressPolicyDeniedError(deniedErrorCode);
-      }
-      if (useLoopback) {
-        for (const { address } of addresses) {
-          assertLoopbackAddress(address);
+    const tunCompatEnabled = resolveAllowTunFakeIp(allowTunFakeIpOption);
+    const allFakeIp = addresses.length > 0 && addresses.every((address) => isFakeIpAddress(address.address));
+    let dialAddresses = addresses;
+    if (!useLoopback && tunCompatEnabled && isIP(hostname) === 0 && allFakeIp) {
+      dialAddresses = await verifyFakeIpAnswersOverDoh(hostname, addresses, {
+        enabled: true,
+        signal,
+        resolveVerified,
+        deniedErrorCode,
+      });
+    } else {
+      let checkedPublicAddress: string | undefined;
+      try {
+        if (!addresses.length) {
+          throw new EgressPolicyDeniedError(deniedErrorCode);
         }
-      } else {
-        for (const { address } of addresses) {
-          checkedPublicAddress = address;
-          assertPublicAddress(address);
+        if (useLoopback) {
+          for (const { address } of addresses) {
+            assertLoopbackAddress(address);
+          }
+        } else {
+          for (const { address } of addresses) {
+            checkedPublicAddress = address;
+            assertPublicAddress(address);
+          }
         }
+      } catch {
+        // Describe the first rejected answer, not another address in the same lookup.
+        let stage: EgressDiagnosticStage = "dns-non-public";
+        if (!addresses.length) stage = "dns-no-address";
+        else if (useLoopback) stage = "dns-not-loopback";
+        else if (typeof checkedPublicAddress === "string" && isFakeIpAddress(checkedPublicAddress)) stage = "dns-fake-ip";
+        throw new EgressPolicyDeniedError(deniedErrorCode, stage);
       }
-    } catch {
-      // Describe the first rejected answer, not another address in the same lookup.
-      let stage: EgressDiagnosticStage = "dns-non-public";
-      if (!addresses.length) stage = "dns-no-address";
-      else if (useLoopback) stage = "dns-not-loopback";
-      else if (typeof checkedPublicAddress === "string" && isFakeIpAddress(checkedPublicAddress)) stage = "dns-fake-ip";
-      throw new EgressPolicyDeniedError(deniedErrorCode, stage);
     }
 
     // Keep-alive timeouts avoid cutting off SSE streams prematurely while releasing idle sockets naturally.
-    const dispatcher = createPinnedAgent(addresses, {
+    const dispatcher = createPinnedAgent(dialAddresses, {
       keepAliveTimeout: 1000,
       keepAliveMaxTimeout: 1000,
     });

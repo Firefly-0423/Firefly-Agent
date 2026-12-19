@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinnedNoRedirectFetch, withPublicGetResponse } from "./public-egress-fetch";
+import { resetTunFakeIpCompatGetter, setTunFakeIpCompatGetter } from "./egress-tun-compat";
 
 const transport = vi.hoisted(() => ({
   options: [] as Array<{
@@ -31,6 +32,10 @@ beforeEach(() => {
   transport.options.length = 0;
   transport.close.mockClear();
   transport.destroy.mockClear();
+});
+
+afterEach(() => {
+  resetTunFakeIpCompatGetter();
 });
 
 describe("withPublicGetResponse", () => {
@@ -153,7 +158,7 @@ describe("createPinnedNoRedirectFetch", () => {
 
   it("allows explicit loopback only when allowExplicitLoopback is true and DNS resolves strictly to loopback", async () => {
     const resolve = vi.fn().mockResolvedValue([{ address: "::1", family: 6 }]);
-    const send = vi.fn().mockResolvedValue(new Response("ok"));
+    const send = vi.fn().mockImplementation(async () => new Response("ok"));
     const pinnedFetch = createPinnedNoRedirectFetch({ allowExplicitLoopback: true, resolve, send });
 
     const res = await pinnedFetch("http://localhost:3000/mcp");
@@ -201,5 +206,122 @@ describe("createPinnedNoRedirectFetch", () => {
     await pinnedFetch("https://docs.example/mcp", { signal: controller.signal });
     controller.abort();
     expect(transport.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("TUN Fake-IP compatibility", () => {
+  const fakeIpAnswer = [{ address: "198.18.0.10", family: 4 }];
+
+  it("rejects Fake-IP when disabled without calling DoH", async () => {
+    const resolve = vi.fn().mockResolvedValue(fakeIpAnswer);
+    const resolveVerified = vi.fn().mockResolvedValue(publicAnswer);
+    const send = vi.fn();
+
+    await expect(
+      withPublicGetResponse("https://docs.example/page", {}, (r) => r.text(), { resolve, resolveVerified, send }),
+    ).rejects.toThrow("non-public");
+
+    const pinnedFetch = createPinnedNoRedirectFetch({ resolve, resolveVerified, send });
+    await expect(pinnedFetch("https://docs.example/mcp")).rejects.toMatchObject({ diagnosticStage: "dns-fake-ip" });
+
+    expect(resolveVerified).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("passes and dials Fake-IP when enabled and DoH returns public address", async () => {
+    setTunFakeIpCompatGetter(() => true);
+    const resolve = vi.fn().mockResolvedValue(fakeIpAnswer);
+    const resolveVerified = vi.fn().mockResolvedValue(publicAnswer);
+    const send = vi.fn().mockImplementation(async () => new Response("ok"));
+
+    const text = await withPublicGetResponse("https://docs.example/page", {}, (r) => r.text(), {
+      resolve,
+      resolveVerified,
+      send,
+    });
+    expect(text).toBe("ok");
+
+    const pinnedFetch = createPinnedNoRedirectFetch({ resolve, resolveVerified, send });
+    const res = await pinnedFetch("https://docs.example/mcp");
+    expect(await res.text()).toBe("ok");
+
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const opts of transport.options) {
+      const cb = vi.fn();
+      opts.connect.lookup("docs.example", { all: false }, cb);
+      expect(cb).toHaveBeenCalledWith(null, "198.18.0.10", 4);
+    }
+  });
+
+  it("rejects literal Fake-IP and mixed DNS without calling DoH", async () => {
+    const resolve = vi.fn().mockResolvedValue([...fakeIpAnswer, ...publicAnswer]);
+    const resolveVerified = vi.fn().mockResolvedValue(publicAnswer);
+    const send = vi.fn();
+    const pinnedFetch = createPinnedNoRedirectFetch({ allowTunFakeIp: true, resolve, resolveVerified, send });
+
+    await expect(pinnedFetch("https://198.18.0.1/mcp")).rejects.toMatchObject({ diagnosticStage: "dns-fake-ip" });
+    await expect(pinnedFetch("https://docs.example/mcp")).rejects.toMatchObject({ diagnosticStage: "dns-fake-ip" });
+    await expect(
+      withPublicGetResponse("https://198.18.0.1/page", {}, (r) => r.text(), {
+        allowTunFakeIp: true,
+        resolve,
+        resolveVerified,
+        send,
+      }),
+    ).rejects.toThrow("non-public");
+    expect(resolveVerified).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("rejects DoH private, metadata, fake-ip, empty, and error with 0 sends", async () => {
+    const resolve = vi.fn().mockResolvedValue(fakeIpAnswer);
+    const send = vi.fn();
+
+    for (const badDoh of [
+      [{ address: "10.0.0.1", family: 4 }],
+      [{ address: "169.254.169.254", family: 4 }],
+      [{ address: "198.18.0.99", family: 4 }],
+      [],
+    ]) {
+      const pinnedFetch = createPinnedNoRedirectFetch({
+        allowTunFakeIp: true,
+        resolve,
+        resolveVerified: vi.fn().mockResolvedValue(badDoh),
+        send,
+      });
+      await expect(pinnedFetch("https://docs.example/mcp")).rejects.toThrow("EGRESS_DESTINATION_DENIED");
+    }
+
+    const erroredFetch = createPinnedNoRedirectFetch({
+      allowTunFakeIp: true,
+      resolve,
+      resolveVerified: vi.fn().mockRejectedValue(new Error("EDOH")),
+      send,
+    });
+    await expect(erroredFetch("https://docs.example/mcp")).rejects.toThrow("EDOH");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("rejects 302 redirects to private, literal Fake-IP, or DoH-private with 0 sends to redirect target", async () => {
+    for (const [location, hop2Resolve, hop2Doh] of [
+      ["https://internal.example/next", [{ address: "192.168.1.10", family: 4 }], publicAnswer],
+      ["https://198.18.0.2/next", fakeIpAnswer, publicAnswer],
+      ["https://fake2.example/next", fakeIpAnswer, [{ address: "127.0.0.1", family: 4 }]],
+    ] as const) {
+      const resolve = vi.fn().mockResolvedValueOnce(fakeIpAnswer).mockResolvedValueOnce(hop2Resolve);
+      const resolveVerified = vi.fn().mockResolvedValueOnce(publicAnswer).mockResolvedValueOnce(hop2Doh);
+      const send = vi.fn().mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location } }),
+      );
+      await expect(
+        withPublicGetResponse("https://docs.example/start", {}, (r) => r.text(), {
+          allowTunFakeIp: true,
+          resolve,
+          resolveVerified,
+          send,
+        }),
+      ).rejects.toThrow("non-public");
+      expect(send).toHaveBeenCalledTimes(1);
+    }
   });
 });

@@ -74,6 +74,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   toastSoundEnabled: true,
   toolModeOverrides: {},
   travelEnabled: false,
+  tunFakeIpCompatEnabled: false,
   uiColors: { ...DEFAULT_UI_COLORS },
   uiFont: DEFAULT_UI_FONT,
   uiIcon: "firefly",
@@ -264,6 +265,7 @@ export function normalizeGeneralSettings(
     desktopControlGrant: normalizeDesktopControlRecord(src.desktopControlGrant),
     skillModeOverrides: cleanModeOverrides(src.skillModeOverrides, ["work", "code"]) as SkillModeOverrides,
     lspServerOverrides: normalizeLspServerOverrides(src.lspServerOverrides),
+    tunFakeIpCompatEnabled: Boolean(src.tunFakeIpCompatEnabled),
   };
 }
 

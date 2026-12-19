@@ -16,6 +16,10 @@ import { connectMcpServer, disconnectMcpServer } from "./mcp-adapter";
 import { classifyMcpFailure } from "./mcp-failure";
 import { logger } from "../../base/logging/logger";
 import { McpAuthProxy } from "../../platform/security/mcp-auth-proxy";
+import {
+  resetTunFakeIpCompatGetter,
+  setTunFakeIpCompatGetter,
+} from "../../platform/security/egress-tun-compat";
 import type { AddressResolver } from "../../platform/security/public-egress-policy";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 
@@ -40,6 +44,7 @@ function closeHttpServer(server: http.Server): Promise<void> {
 }
 
 afterEach(async () => {
+  resetTunFakeIpCompatGetter();
   vi.restoreAllMocks();
   while (SERVER_IDS.length > 0) {
     const id = SERVER_IDS.pop()!;
@@ -92,8 +97,8 @@ describe("MCP egress E2E interception", () => {
           { getToken: () => secretToken },
         ).catch((e) => e);
         expect(credErr).toBeInstanceOf(Error);
-        // HTTP throws MCP_AUTH_REQUIRES_HTTPS ("permission-denied"); SSEClientTransport wraps it as "SSE error: MCP_AUTH_REQUIRES_HTTPS" ("unreachable").
-        expect(classifyMcpFailure(credErr)).toBe(transport === "http" ? "permission-denied" : "unreachable");
+        // Both HTTP and SSE preserve MCP_AUTH_REQUIRES_HTTPS ("permission-denied").
+        expect(classifyMcpFailure(credErr)).toBe("permission-denied");
         expect(toolRegistry.getAllTools().filter((t) => t.id.startsWith(`${credId}-`))).toEqual([]);
       }
 
@@ -142,7 +147,7 @@ describe("MCP egress E2E interception", () => {
           url: target.url,
         }).catch((e) => e);
         expect(uncredErr).toBeInstanceOf(Error);
-        expect(classifyMcpFailure(uncredErr)).toBe(transport === "http" ? "permission-denied" : "unreachable");
+        expect(classifyMcpFailure(uncredErr)).toBe("permission-denied");
         expect((uncredErr as Error).message).toContain("MCP_EGRESS_DENIED");
         expect((uncredErr as Error).message).not.toContain(target.leak);
         expect((uncredErr as Error).message).not.toContain(secretToken);
@@ -160,7 +165,7 @@ describe("MCP egress E2E interception", () => {
           { getToken: () => secretToken },
         ).catch((e) => e);
         expect(credErr).toBeInstanceOf(Error);
-        expect(classifyMcpFailure(credErr)).toBe(transport === "http" ? "permission-denied" : "unreachable");
+        expect(classifyMcpFailure(credErr)).toBe("permission-denied");
         expect((credErr as Error).message).not.toContain(target.leak);
         expect((credErr as Error).message).not.toContain(secretToken);
         expect(toolRegistry.getAllTools().filter((t) => t.id.startsWith(`${credId}-`))).toEqual([]);
@@ -250,5 +255,32 @@ describe("MCP egress E2E interception", () => {
     } finally {
       await closeHttpServer(mcpServer.server);
     }
+  });
+
+  it("supports Fake-IP + DoH public when tunFakeIpCompatEnabled is true while rejecting DoH private and 302 redirects with 0 sends", async () => {
+    setTunFakeIpCompatGetter(() => true);
+    const endpoint = new URL("https://mcp.example.com/mcp");
+    const fakeResolve: AddressResolver = async () => [{ address: "198.18.0.55", family: 4 }];
+    const publicDoh = async () => [{ address: "93.184.216.34", family: 4 }];
+
+    const okSend = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const okFetch = new McpAuthProxy(okSend, fakeResolve, publicDoh).forEndpoint(endpoint, () => "tok-123");
+    const okRes = await okFetch(endpoint);
+    expect(okRes.status).toBe(200);
+    expect(okSend).toHaveBeenCalledTimes(1);
+
+    const blockedSend = vi.fn();
+    const privateDohFetch = new McpAuthProxy(
+      blockedSend,
+      fakeResolve,
+      async () => [{ address: "10.0.0.1", family: 4 }],
+    ).forEndpoint(endpoint, () => "tok-123");
+    await expect(privateDohFetch(endpoint)).rejects.toThrow("MCP_EGRESS_DENIED");
+    expect(blockedSend).not.toHaveBeenCalled();
+
+    const redirectSend = vi.fn().mockRejectedValue(new TypeError("redirect error"));
+    const redirectFetch = new McpAuthProxy(redirectSend, fakeResolve, publicDoh).forEndpoint(endpoint);
+    await expect(redirectFetch(endpoint)).rejects.toThrow("redirect error");
+    expect(redirectSend).toHaveBeenCalledWith(endpoint.href, expect.objectContaining({ redirect: "error" }));
   });
 });

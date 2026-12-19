@@ -1,11 +1,30 @@
 import { beforeEach, afterEach, it, expect, describe, vi } from "vitest";
-import { webSearchTool, setSearchConfig, clearWebSearchCache } from "./web-search-tool";
+import {
+  webSearchTool,
+  setSearchConfig,
+  clearWebSearchCache,
+  setWebSearchEgressDeps,
+  resetWebSearchEgressDeps,
+} from "./web-search-tool";
+import {
+  resetTunFakeIpCompatGetter,
+  setTunFakeIpCompatGetter,
+} from "../../../platform/security/egress-tun-compat";
 
 const response = (rows: unknown[] = []) => new Response(JSON.stringify({ webPages: { value: rows } }));
 const row = { name: "Observatory schedule", url: "https://sky.example/schedule", snippet: "Night observations" };
 const search = async (query: string) => JSON.parse(await webSearchTool.execute({ query }));
-beforeEach(() => { clearWebSearchCache(); setSearchConfig(() => "bocha", () => "fixture-bocha-73", () => "fixture-tavily-73", () => ""); });
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+beforeEach(() => {
+  clearWebSearchCache();
+  setSearchConfig(() => "bocha", () => "fixture-bocha-73", () => "fixture-tavily-73", () => "");
+  setWebSearchEgressDeps({ resolve: async () => [{ address: "93.184.216.34", family: 4 }] });
+});
+afterEach(() => {
+  resetWebSearchEgressDeps();
+  resetTunFakeIpCompatGetter();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("search freshness and cache identity", () => {
   it("reuses results with a timestamp and leaves the first response unmarked", async () => {
@@ -50,5 +69,46 @@ describe("search freshness and cache identity", () => {
     vi.advanceTimersByTime(31 * 60_000);
     expect((await search("tonight sky")).cached).toBeUndefined();
     expect(network).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("web_search egress Fake-IP compatibility", () => {
+  const fakeIpAnswer = [{ address: "198.18.0.20", family: 4 }];
+  const publicAnswer = [{ address: "93.184.216.34", family: 4 }];
+
+  it("rejects Fake-IP when disabled with 0 sends", async () => {
+    const send = vi.fn();
+    setWebSearchEgressDeps({
+      resolve: vi.fn().mockResolvedValue(fakeIpAnswer),
+      resolveVerified: vi.fn().mockResolvedValue(publicAnswer),
+      send,
+    });
+    await expect(search("fake ip disabled")).rejects.toThrow("WEB_SEARCH_EGRESS_DENIED");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("succeeds when enabled and DoH returns a public address", async () => {
+    setTunFakeIpCompatGetter(() => true);
+    const send = vi.fn(async () => response([row]));
+    setWebSearchEgressDeps({
+      resolve: vi.fn().mockResolvedValue(fakeIpAnswer),
+      resolveVerified: vi.fn().mockResolvedValue(publicAnswer),
+      send,
+    });
+    const out = await search("fake ip enabled");
+    expect(out.resultCount).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects when enabled and DoH returns a private address with 0 sends", async () => {
+    setTunFakeIpCompatGetter(() => true);
+    const send = vi.fn();
+    setWebSearchEgressDeps({
+      resolve: vi.fn().mockResolvedValue(fakeIpAnswer),
+      resolveVerified: vi.fn().mockResolvedValue([{ address: "10.0.0.1", family: 4 }]),
+      send,
+    });
+    await expect(search("fake ip doh private")).rejects.toThrow("WEB_SEARCH_EGRESS_DENIED");
+    expect(send).not.toHaveBeenCalled();
   });
 });

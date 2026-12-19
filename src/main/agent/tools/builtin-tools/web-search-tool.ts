@@ -1,9 +1,20 @@
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
+import {
+  createPinnedNoRedirectFetch,
+  type PinnedEgressDependencies,
+} from "../../../platform/security/public-egress-fetch";
 import { TtlResultCache } from "./ttl-result-cache";
 
 type SearchReaders = { engine: (() => string) | null; bocha: (() => string) | null; tavily: (() => string) | null; any: (() => string) | null };
 const readers: SearchReaders = { engine: null, bocha: null, tavily: null, any: null };
+let egressDeps: PinnedEgressDependencies | undefined;
+export function setWebSearchEgressDeps(deps?: PinnedEgressDependencies): void {
+  egressDeps = deps;
+}
+export function resetWebSearchEgressDeps(): void {
+  egressDeps = undefined;
+}
 function readSetting<T>(reader: (() => T) | null): T | undefined { return reader?.(); }
 export function setSearchConfig(engineGetter: () => string, bochaKeyGetter: () => string, tavilyKeyGetter: () => string, anySearchKeyGetter: () => string): void {
   readers.engine = engineGetter;
@@ -34,7 +45,16 @@ async function performSearch<T>(
   const combined = signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal;
   try {
     const request = makeRequest();
-    const reply = await fetch(request.endpoint, { method: "POST", signal: combined, headers: request.headers, body: request.body });
+    const pinnedFetch = createPinnedNoRedirectFetch(
+      { deniedErrorCode: "WEB_SEARCH_EGRESS_DENIED" },
+      egressDeps,
+    );
+    const reply = await pinnedFetch(request.endpoint, {
+      method: "POST",
+      signal: combined,
+      headers: request.headers,
+      body: request.body,
+    });
     if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
     return parse(await reply.json() as T);
   } catch (failure) {
