@@ -43,7 +43,8 @@ type Options = {
   settings(): ModelSettings;
   getSession(id: string): ChatSession | null | undefined;
   isRunning(id: string): boolean;
-  modelFor(id: string): MainMemoryModelBinding;
+  selectedProfile(id: string): string;
+  modelFor(id: string): Promise<MainMemoryModelBinding>;
   open(id: string): Promise<ContextDependencies>;
 };
 type Read = () => Promise<TranscriptSnapshot>;
@@ -161,7 +162,8 @@ export function createDesktopConversationCompaction(options: Options) {
         };
         const { updatedAt, mode } = assertIdle(), idleMs = options.clock() - updatedAt;
         if (reason === "idle" && (!Number.isFinite(idleMs) || idleMs < 3_600_000)) return ready();
-        const binding = options.modelFor(id);
+        const binding = await options.modelFor(id);
+        assertIdle();
         const initial = selected(id, binding.profileId);
         if (!initial) return invalid("请先给当前模型档案绑定可用的摘要模型");
         const previous = versions.get(id);
@@ -169,7 +171,7 @@ export function createDesktopConversationCompaction(options: Options) {
           const current = assertIdle();
           binding.assertCurrent();
           if (controller !== pending.get(id)?.controller || versions.get(id) !== previous
-            || initial.fingerprint !== selected(id, options.modelFor(id).profileId)?.fingerprint
+            || initial.fingerprint !== selected(id, options.selectedProfile(id))?.fingerprint
             || current.updatedAt !== updatedAt) stale();
         };
 
@@ -208,9 +210,13 @@ export function createDesktopConversationCompaction(options: Options) {
         }, signal);
         if (generation !== await context.transcriptGeneration(actorToken)) stale();
         const input = await context.readSummaryInput(actorToken, lease, signal);
-        const messages: ChatMessage[] = maskContextSecrets(input.flatMap(turn => turn.messages.flatMap(message =>
-          (message.role === "user" || message.role === "assistant") && message.visibility !== "internal"
-          && message.internal === undefined && message.text.trim() ? [{ role: message.role, content: message.text }] : [])));
+        const tail = input.slice(previousCurrent?.prefix.length ?? 0);
+        const messages: ChatMessage[] = maskContextSecrets([
+          ...(previousCurrent ? [frame(previousCurrent.checkpoint.text)] : []),
+          ...tail.flatMap(turn => turn.messages.flatMap(message =>
+            (message.role === "user" || message.role === "assistant") && message.visibility !== "internal"
+            && message.internal === undefined && message.text.trim() ? [{ role: message.role, content: message.text }] : [])),
+        ]);
         if (!messages.length) return invalid("没有可整理的会话内容");
         assertCurrent();
         event = { runId: randomUUID(), reason, beforeTokens: effective,
@@ -273,7 +279,10 @@ export function createDesktopConversationCompaction(options: Options) {
       if (!previous) return action.type === "edit" ? invalid("检查点已变化，请刷新后再编辑") : ready();
       const raw = await read(), current = rows(raw, options.runReader);
       page();
-      const binding = options.modelFor(id);
+      const binding = await options.modelFor(id);
+      page();
+      binding.assertCurrent();
+      if (binding.profileId !== options.selectedProfile(id)) stale();
       let version = usable(id, current.proofs, binding.profileId);
       if (version) {
         const opened = await options.open(id), context = createContext(opened, binding);

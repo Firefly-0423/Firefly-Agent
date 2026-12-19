@@ -1075,9 +1075,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     settings: options.settings, getSession: options.getSession,
     lifecycleHooks: options.lifecycleHooks, onChanged: options.onCheckpointChanged,
     isRunning: id => pendingUserWrites.has(id) || admissions.has(id) || records.get(id)?.active === true,
+    selectedProfile,
     modelFor: id => {
       const session = options.getSession(id);
-      return models.bind(selectedProfile(id), undefined, undefined,
+      return models.bindForCompaction(selectedProfile(id),
         { mode: session?.mode, sessionTargetCompactTokens: session?.targetCompactWindowTokens });
     },
     async open(id) {

@@ -76,19 +76,21 @@ export function createProductionModelRegistry(options:Options) {
   return Object.freeze({profileId:id,revision:value.revision,config,adapter:getAdapterForConfig(config),budget,policy,
    counter:resolveMemoryCounter(config,value.revision,{mode:"estimate",validateCurrent:assertCurrent,...(nativeOllama ? {maxContextTokens:window,reservedOutputTokens} : {})}),assertCurrent});
  }
- /** Background extraction has no authenticated chat run window. Resolve the Main-owned
+ /** Background work has no authenticated chat run window. Resolve the Main-owned
   * profile afresh without persisting an allocation; refuse to use a probe across a profile change. */
- async function bindForExtraction(id:string,expectedRevision?:number,validateEndpoint?:(baseUrl:string)=>void):Promise<MainMemoryModelBinding> {
+ async function bindForBackground(id:string,expectedRevision?:number,validateEndpoint?:(baseUrl:string)=>void,target:RunCompactTarget={}):Promise<MainMemoryModelBinding> {
   const value=read(id);if(!value)return denied();
   const assertExpected=(revision:number)=>{
    if(expectedRevision!==undefined&&revision!==expectedRevision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
   };
   assertExpected(value.revision);validateEndpoint?.(value.config.baseUrl);
-  if(value.config.explicitTransport!=="ollama-native"&&!isLocalModelEndpoint(value.config))return bind(id);
+  if(value.config.explicitTransport!=="ollama-native"&&!isLocalModelEndpoint(value.config))return bind(id,undefined,undefined,target);
   const capacity=await resolveRunContextCapacity({...value.config,contextWindowTokens:value.window});
-  const binding=bind(id,capacity.tokens,capacity);
+  const binding=bind(id,capacity.tokens,capacity,target);
   if(binding.revision!==value.revision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
   return binding;
  }
- return Object.freeze({profile,bind,bindForExtraction,invalidate(){epoch++},close(){closed=true;salt.fill(0);records.clear()}});
+ return Object.freeze({profile,bind,bindForExtraction:bindForBackground,
+  bindForCompaction:(id:string,target:RunCompactTarget)=>bindForBackground(id,undefined,undefined,target),
+  invalidate(){epoch++},close(){closed=true;salt.fill(0);records.clear()}});
 }

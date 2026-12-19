@@ -2380,6 +2380,42 @@ describe("desktop idle checkpoints", () => {
     expect(JSON.stringify(f.commands)).not.toMatch(/edited (?:&lt;|<)checkpoint|saved <checkpoint/);
   });
 
+  it("uses the loaded Ollama window for manual compaction and checkpoint reads", async () => {
+    const f = await fixture("chat", { nativeProvider: "ollama-native" });
+    const primary = f.settings.modelProfiles![0];
+    primary.ollamaNative = { keepAliveSeconds: 0 };
+    primary.summarizerProfileId = "mini";
+    f.settings.modelProfiles!.push({ id: "mini", provider: "OpenRouter", model: "mini", explicitTransport: "openai",
+      baseUrl: "https://summary.invalid/v1", apiKey: "synthetic", contextWindowTokens: 128_000 });
+    for (let i = 0; i < 8; i++) await f.user(id, "notes ".repeat(400), "note-" + i);
+    const routes: string[] = [];
+    f.respond(async req => {
+      const route = new URL(req!.url).pathname;
+      routes.push(route);
+      return route === "/api/ps" ? Response.json({ models: [{ name: primary.model, context_length: 8192 }] }) : reply("local summary");
+    });
+    const result = await f.memory.compactConversation(f.event, id, { type: "compact" });
+    expect(result).toMatchObject({ ok: true, checkpoint: { text: "local summary" } });
+    expect(await read(f)).toEqual(result);
+    expect(routes.filter(route => route === "/api/ps")).toHaveLength(2);
+  });
+
+  it("extends an edited checkpoint without resending its original turns", async () => {
+    const { f } = await setup();
+    await f.memory.checkIdleConversation(f.event, id);
+    const first = await read(f);
+    if (!first.ok || !first.checkpoint) throw Error("missing checkpoint");
+    await f.memory.compactConversation(f.event, id, { type: "edit", checkpointId: first.checkpoint.id, text: "edited marker" });
+    await longHistory(f, "APPENDED");
+    const n = f.sent.length;
+    f.respond(async () => reply("extended"));
+    expect(await f.memory.compactConversation(f.event, id, { type: "compact" })).toMatchObject({ ok: true, checkpoint: { text: "extended" } });
+    const requests = f.sent.slice(n).join("");
+    expect(requests).toContain("edited marker");
+    expect(requests).toContain("APPENDED");
+    expect(requests).not.toContain("EARLY_TEXT");
+  });
+
   it("compacts appended history with the authorized checkpoint after crossing the soft limit", async () => {
     const { f, primary } = await setup();
     await f.memory.checkIdleConversation(f.event, id);
