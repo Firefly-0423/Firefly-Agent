@@ -21,9 +21,9 @@ import type {
 } from "../../../../shared/plugin-management";
 import type { PluginV2ImportOptions, PluginV2ImportResult } from "./plugin-v2-services";
 
-// Keep the v2 catalog separate from the legacy v1 directory on main. GitHub Release
+// The official v2 catalog and packages follow the main branch. GitHub Release
 // assets remain supported. Repository files are bound to the official v2 catalog.
-export const MARKET_V2_REPOSITORY_ROOT = "https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/marketplace-v2/marketplace/";
+export const MARKET_V2_REPOSITORY_ROOT = "https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/main/marketplace/";
 const REPOSITORY_CATALOG_URL = `${MARKET_V2_REPOSITORY_ROOT}registry.json`;
 export const MARKET_REGISTRY_URLS: readonly string[] = [
   REPOSITORY_CATALOG_URL,
