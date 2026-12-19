@@ -1,3 +1,4 @@
+import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
 import { fitLocalContextReserves } from "../../../shared/context-window";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { promptTokensOf } from "./context-usage";
@@ -318,59 +319,78 @@ function compactIfNeeded(run: AgentLoopRun, promptLayers: PromptLayers, view: Ch
   const runtime = promptLayers.runtimeContext?.trim();
   const count = (messages: ChatMessage[]): TokenBudget => computeTokenBudget(runtime ? `${system}\n\n${runtime}` : system,
     run.allToolSpecs, messages, limits.contextWindowTokens,
-    limits.reservedOutputTokens, limits.safetyMarginTokens, limits.compactionThreshold);
+    limits.reservedOutputTokens, limits.safetyMarginTokens, limits.compactionThreshold,{
+      runOverrideTokens:limits.targetCompactWindowTokens,profileTargetCompactTokens:limits.profileTargetCompactTokens,
+      globalTargetCompactTokens:limits.globalTargetCompactTokens,
+    });
   const fuse = run.compactionFuse ??= new AutoCompactionFuse();
   const before = count(view);
   function enforceHardLimit(budget: TokenBudget): void {
     if (budget.estimatedInput > budget.usableInputBudget) throw new ContextError("MEMORY_CONTEXT_BUDGET_EXCEEDED");
   }
-  if (!fuse.shouldTry(before.needsCompaction)) { if (before.needsCompaction) enforceHardLimit(before); return; }
-  const source = run.messages;
-  return runCompaction(run, system, before, view).then(() => {
-    const after = count(source === run.messages ? view : workingView(run));
-    fuse.record(before.estimatedInput,after.estimatedInput,after.needsCompaction);
+  if(!fuse.shouldTry(before.needsCompaction)){enforceHardLimit(before);return;}
+  const event={runId:run.input.runId??"local-loop",reason:"auto" as const,beforeTokens:before.estimatedInput,
+    softCompactTriggerTokens:before.policy.softCompactTriggerTokens,hardUsableInputTokens:before.usableInputBudget};
+  const hooks=run.input.lifecycleHooks;
+  let started=false;
+  const onSend=()=>{if(!started){started=true;emitPreCompact(hooks,event);}};
+  const finish=(outcome:"success"|"no-benefit"|"failed"|"cancelled",after:TokenBudget)=>{
+    if(started){
+      if(outcome!=="cancelled")fuse.record(before.estimatedInput,after.estimatedInput,after.needsCompaction,outcome==="failed"?"failed":"no-benefit");
+      const {misses,tripped}=fuse.diagnostics();
+      emitPostCompact(hooks,{...event,afterTokens:after.estimatedInput,outcome,misses,tripped});
+    }
+  };
+  const source=run.messages;
+  return runCompaction(run,system,before,view,count,onSend).then(({after,failed})=>{
+    finish(failed?"failed":source===run.messages?"no-benefit":"success",after);
+    enforceHardLimit(source===run.messages?before:after);
+  },error=>{
+    const aborted=run.input.signal?.aborted===true;
+    finish(aborted?"cancelled":"failed",before);
+    if(aborted)throw error;
+    enforceHardLimit(before);
   });
 }
-async function runCompaction(run: AgentLoopRun, roundSystemPrompt: string, budget: TokenBudget, view: ChatMessage[]): Promise<void> {
-  const host = run.input;
-  const limits = run.config;
+async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:TokenBudget,view:ChatMessage[],
+  count:(messages:ChatMessage[])=>TokenBudget,onSend:()=>void):Promise<{after:TokenBudget;failed:boolean}>{
+  const host=run.input,limits=run.config;
   const officialAdapter = !host.summarizeForProfile && isOfficialOpenAIEndpoint(host.vendorConfig.baseUrl)
     ? getAdapterForConfig(host.vendorConfig) : undefined;
-  const native = officialAdapter && supportsNativeResponsesCompaction(officialAdapter, host.vendorConfig);
-  // Only native compact can replace an opaque Responses window without splitting it. Do not
-  // ask a provider to rewrite the full window if a live/recent invocation must remain intact.
-  const mayUseNative = native && earliestProtectedToolIndex(run.messages) === run.messages.length;
-  if (!mayUseNative && hasResponsesCompaction(run.messages)) return;
-  logger.info(LogTag.Runtime, `mid-loop compaction triggered (estimated=${budget.estimatedInput} budget=${budget.usableInputBudget})`);
-  const before = run.messages.length;
-  host.onCompactionLifecycle?.({ status: "started", messageCountBefore: before });
-  const signal = limits.modelRequestTimeoutMs > 0
-    ? AbortSignal.any([...(host.signal ? [host.signal] : []), AbortSignal.timeout(limits.modelRequestTimeoutMs)])
-    : host.signal;
-  let explicitFailure: { cause: unknown } | undefined;
-  const replacement = mayUseNative ? await compactResponsesHistory(officialAdapter, host.vendorConfig, {
-    model: host.vendorConfig.model, messages: [{ role: "system", content: roundSystemPrompt }, ...view],
-  }, signal) : await compressForAgentLoop({ messages: view,
-    retainTokens: Math.floor(limits.contextWindowTokens * limits.compactionRetainRatio), protectToolHistory: true,
-    summarize: async (history) => {
-      if (!host.summarizeForProfile) return summarizeHistory(host.vendorConfig, roundSystemPrompt, history, run.allToolSpecs, host.signal);
-      try {
-        if (hasResponsesCompaction(history)) throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
-        return await host.summarizeForProfile(history, signal);
-      } catch (cause) {
-        explicitFailure = { cause };
-        throw cause;
-      }
-    } });
-  if (explicitFailure) throw explicitFailure.cause;
-  if (replacement === view) return;
-  // Actual compaction still writes a recovery checkpoint. Any retained tail must
-  // come from original rows, never from the temporary CacheAwareClear view.
-  const originals = view !== run.messages ? new Map(view.map((message,index)=>[message,run.messages[index]!])) : undefined;
-  run.cache = { cacheEpoch: run.cache.cacheEpoch + 1, epochReason: "compaction" };
-  run.messages = originals ? replacement.map(message=>originals.get(message) ?? message) : replacement; run.measuredUsage = undefined;
-  host.onCompactionLifecycle?.({ status: "committed", messageCountBefore: before, messageCountAfter: replacement.length, cache: { ...run.cache } });
+  const native = officialAdapter && supportsNativeResponsesCompaction(officialAdapter,host.vendorConfig);
+  // Only an explicitly opted-in opaque window can be compacted natively. Never send live tool groups to it.
+  const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length;
+  if(!mayUseNative&&hasResponsesCompaction(run.messages))return {after:budget,failed:false};
+  const messageCount=run.messages.length;
+  const signal=limits.modelRequestTimeoutMs>0?AbortSignal.any([...(host.signal?[host.signal]:[]),AbortSignal.timeout(limits.modelRequestTimeoutMs)]):host.signal;
+  let failed=false;
+  const start=()=>{onSend();host.onCompactionLifecycle?.({status:"started",messageCountBefore:messageCount});};
+  const guard=async(send:()=>Promise<Response>)=>{signal?.throwIfAborted(); start();return send();};
+  const replacement=mayUseNative?await compactResponsesHistory(officialAdapter,host.vendorConfig,{
+    model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],
+  },signal,guard):await compressForAgentLoop({messages:view,
+    retainTokens:Math.floor(limits.contextWindowTokens*limits.compactionRetainRatio),protectToolHistory:true,mode:host.conversationMode??"work",
+    summarize:async history=>{
+      try{
+        if(!host.summarizeForProfile)return await summarizeHistory(host.vendorConfig,roundSystemPrompt,history,run.allToolSpecs,signal,start);
+        if(hasResponsesCompaction(history))throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
+        return await host.summarizeForProfile(history,signal,guard);
+      }catch(error){failed=true;throw error;}
+    }});
+  host.signal?.throwIfAborted();
+  if(replacement===view)return {after:budget,failed};
+  const after=count(replacement);
+  if(after.estimatedInput>=budget.estimatedInput
+    || (after.needsCompaction&&budget.estimatedInput-after.estimatedInput<Math.max(1024,Math.floor(budget.estimatedInput*.05))))
+    return {after,failed:false};
+  // Retained recovery rows are from the original transcript, never from the transient tool-clear view.
+  const originals=view!==run.messages?new Map(view.map((message,index)=>[message,run.messages[index]!])):undefined;
+  run.cache={cacheEpoch:run.cache.cacheEpoch+1,epochReason:"compaction"};
+  run.messages=originals?replacement.map(message=>originals.get(message)??message):replacement;
+  run.measuredUsage=undefined;
+  host.onCompactionLifecycle?.({status:"committed",messageCountBefore:messageCount,messageCountAfter:replacement.length,cache:{...run.cache}});
   checkpoint(run);
+  return {after,failed:false};
 }
 async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, roundId: string, view: ChatMessage[]): Promise<ChatResponse> {
   const reasoningId = `reasoning-${run.rounds}`;

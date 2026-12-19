@@ -1,5 +1,5 @@
 import { Popover } from "antd";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Brain, Plus, RotateCcw } from "lucide-react";
 import { EffortBar } from "./EffortBar";
 import { useTranslation } from "../../../i18n";
@@ -94,49 +94,59 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<"effort" | "models">("effort");
   const [preview, setPreview] = useState<number | null>(null);
+  const catalogRequest = useRef(0), reasoningRequest = useRef(0), selection = useRef(0);
 
   async function loadProfiles(quiet = false) {
+    const request = ++catalogRequest.current;
     if (!quiet) setLoadState("loading");
     try {
       const result = await ((window as typeof window & { settings?: ModelCatalogApi }).settings?.listModelProfiles?.());
+      if (request !== catalogRequest.current) return;
       if (!result) throw new Error("MODEL_CATALOG_UNAVAILABLE");
       setProfiles(result.profiles);
       setDefaultProfileId(result.defaultModelProfileId);
       setLoadState("ready");
     } catch {
-      if (!quiet) setLoadState("error");
+      if (request === catalogRequest.current) setLoadState(state => quiet && state === "ready" ? state : "error");
     }
   }
 
   async function refreshReasoning() {
     const api = reasoningApi();
     if (!api) return;
+    const request = ++reasoningRequest.current;
     try {
       const state = await api.getReasoningState({ sessionId, modelProfileId: activeProfileId });
+      if (request !== reasoningRequest.current) return;
       setProviderKey(state.providerKey);
       setResolvedProfileId(state.modelProfileId ?? null);
       setView(computeReasoningDropdown(state.providerId, state.model, state.preference, state.thinkingOverride, state.reasoningLevels));
     } catch {
-      setView(undefined);
+      if (request === reasoningRequest.current) setView(undefined);
     }
   }
 
-  useEffect(() => { void loadProfiles(); }, []);
-  useEffect(() => { void refreshReasoning(); }, [sessionId, activeProfileId]);
-  // Model profiles are saved in the separate settings window, which sends no change event:
-  // reload quietly whenever this window regains focus, so a newly added model replaces the
-  // add-model button without a restart.
   useEffect(() => {
-    const reload = () => {
-      if (document.visibilityState === "hidden") return;
+    const refreshSavedModel = () => {
+      setPreview(null);
+      setView(undefined);
       void loadProfiles(true);
       void refreshReasoning();
     };
-    window.addEventListener("focus", reload);
-    document.addEventListener("visibilitychange", reload);
+    const reloadVisible = () => {
+      if (document.visibilityState !== "hidden") refreshSavedModel();
+    };
+    // Settings is a separate window. A successful save must refresh the composer even
+    // while this window stays unfocused; the public event is invalidation only.
+    const unsubscribe = window.modelConfig?.onChanged?.(refreshSavedModel);
+    refreshSavedModel();
+    window.addEventListener("focus", reloadVisible);
+    document.addEventListener("visibilitychange", reloadVisible);
     return () => {
-      window.removeEventListener("focus", reload);
-      document.removeEventListener("visibilitychange", reload);
+      ++selection.current; ++catalogRequest.current; ++reasoningRequest.current;
+      unsubscribe?.();
+      window.removeEventListener("focus", reloadVisible);
+      document.removeEventListener("visibilitychange", reloadVisible);
     };
   }, [sessionId, activeProfileId]);
 
@@ -161,8 +171,9 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     const item = items[index];
     const api = reasoningApi();
     if (!item || item.disabled || !api || !providerKey) return;
+    const currentSelection = selection.current;
     await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference: item.preference });
-    await refreshReasoning();
+    if (currentSelection === selection.current) await refreshReasoning();
   }
 
   function chooseModel(id: string) {

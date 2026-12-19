@@ -306,6 +306,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "chatStore.pendingUnmark", op: "invoke", channel: IPC.CHATS_PENDING_UNMARK, callArgs: ["s-1", "m-1"], expectedArgs: [{ sessionId: "s-1", messageId: "m-1" }] },
   { path: "chatStore.pendingAdjust", op: "invoke", channel: IPC.CHATS_PENDING_ADJUST, callArgs: ["s-1", "m-1"], expectedArgs: [{ sessionId: "s-1", messageId: "m-1" }] },
   { path: "chatStore.setPinned", op: "invoke", channel: IPC.CHATS_SET_PINNED, callArgs: ["s-1", true], expectedArgs: [{ id: "s-1", pinned: true }] },
+  { path: "chatStore.setHarnessTier", op: "invoke", channel: IPC.CHATS_SET_HARNESS_TIER, callArgs: ["s-1","frontier"], expectedArgs: [{id:"s-1",tier:"frontier"}] },
   { path: "chatStore.setModelProfile", op: "invoke", channel: IPC.CHATS_SET_MODEL_PROFILE, callArgs: ["s-1", "mp-1"], expectedArgs: [{ id: "s-1", modelProfileId: "mp-1" }] },
   { path: "chatStore.openWorkspace", op: "invoke", channel: IPC.CHATS_OPEN_WORKSPACE, callArgs: ["/repo"], expectedArgs: ["/repo"] },
   { path: "chatStore.setActiveSession", op: "invoke", channel: IPC.CHATS_SET_ACTIVE_SESSION, callArgs: [null], expectedArgs: [null] },
@@ -377,13 +378,18 @@ describe("preload IPC channel and argument mapping", () => {
     harness.send.mockReset();
   });
 
+  it("forwards cancellation without any draft text", () => {
+    resolveCallable("chatStore.compactConversation")("s-1",{type:"cancel"});
+    expect(harness.invoke).toHaveBeenCalledWith(IPC.CHATS_COMPACT,{sessionId:"s-1",action:{type:"cancel"}});
+  });
+
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(239); // Retired the two executable marketplace methods.
+    expect(mapped).toHaveLength(240); // Retired the two executable marketplace methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(283);
+    expect(allExposedFunctions).toHaveLength(284);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

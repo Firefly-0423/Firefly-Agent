@@ -39,6 +39,7 @@
 - 涉及落盘路径时：`pnpm run check:storage-boundary`
 
 ## 施工文件
+- P1-3B [闲置会话整理](../../../docs/superpowers/plans/p1-3b-idle-compaction.md) · [施工进度](../../../docs/superpowers/plans/p1-3b-idle-compaction-progress.md)
 
 - P0-4A 保护目标与 Hooks：[规格](../../../docs/superpowers/specs/p0-4a-file-denials-and-hooks.md)、[施工计划](../../../docs/superpowers/plans/p0-4a-file-denials-and-hooks.md)、[进度](../../../docs/superpowers/plans/p0-4a-file-denials-and-hooks-progress.md)。
 
@@ -53,3 +54,5 @@
 - P1-2 后续：[工件与每轮上下文实施门禁](../../../docs/superpowers/plans/2026-12-18-p1-2-artifact-context.md)。
 
 - P1-2 PR 1B：[单写入者与冷恢复](../../../docs/superpowers/plans/p1-2-cold-owner.md)、[进度](../../../docs/superpowers/plans/p1-2-cold-owner-progress.md)。
+
+- P1-3A 上下文预算与整理：[验证记录](../../../docs/superpowers/plans/p1-3a-context-policy-progress.md)。

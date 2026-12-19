@@ -410,7 +410,7 @@ describe("Compaction and request diagnostics", () => {
     ...Array.from({ length: 20 }, (_, index): ChatMessage => ({ role: index % 2 ? "assistant" : "user", content: index === 0 ? "首个历史请求".repeat(100) : "历史证据".repeat(100) })),
     { role: "user", content: "继续审查".repeat(40) },
   ];
-  const smallWindow = { contextWindowTokens: 200, reservedOutputTokens: 20, safetyMarginTokens: 0, compactionThreshold: 0.3, compactionRetainRatio: 0.16 };
+  const smallWindow = { contextWindowTokens: 8000, reservedOutputTokens: 20, safetyMarginTokens: 0, compactionThreshold: 0.3, compactionRetainRatio: 0.16 };
   it("sends the exact Responses compacted window into the next model round", async () => {
     const vendorConfig = { provider: "ChatGPT(OpenAI)", responsesNativeCompaction: true, model: "gpt-5.4", baseUrl: "https://api.openai.com/v1", apiKey: "not-a-real-key" };
     const adapter = new ResponsesAdapter("chatgpt", { id: "chatgpt", displayName: vendorConfig.provider, transport: "responses",
@@ -428,7 +428,7 @@ describe("Compaction and request diagnostics", () => {
     expect(provider.stream.mock.calls[0][0]).toMatchObject({persistDiagnostics:false});
     const checkpoints: AgentLoopCheckpoint[] = [];
     fetch.mockResolvedValueOnce(new Response("private vendor details", { status: 503 }));
-    const failed = await run({ vendorConfig, messages: history(), config: smallWindow,
+    const failed = await run({ vendorConfig, messages: history(), config: {...smallWindow,contextWindowTokens:200},
       onCheckpoint: snapshot => checkpoints.push(snapshot) }).result;
     expect(failed.terminateReason).toBe("error");
     expect(provider.stream).toHaveBeenCalledTimes(1);
@@ -945,3 +945,39 @@ describe("Workspace lifetime and settlement", () => {
     expect(lifecycle.map(event => event.status)).toEqual(["planned", "started", "committed"]);
   });
 });
+
+it("does not spend a model round if the current unsummarizable turn exceeds the hard input budget",async()=>{
+  const checkpoints:AgentLoopCheckpoint[]=[];
+  const fetch=vi.fn(async()=>new Response("synthetic optional sidecar failure",{status:503}));
+  vi.stubGlobal("fetch",fetch);sequence(response("must not be sent"));
+  const text="excessive active turn ".repeat(3000);
+  const result=await run({messages:[{role:"user",content:text}],
+    config:{contextWindowTokens:10_000,reservedOutputTokens:1000,safetyMarginTokens:64},onCheckpoint:value=>checkpoints.push(value)}).result;
+  expect(result.terminateReason).toBe("error");
+  expect(provider.stream).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(checkpoints.at(-1)!.messages).toEqual([{role:"user",content:text}]);
+});
+
+it("completes 100 fallback Work tool rounds with no fourth failed summary and no soft-limit truncation",async()=>{
+  const text=String.fromCharCode(0x53F2).repeat(90_000),old="ORIGINAL_FALLBACK_420K";
+  const history:ChatMessage[]=[{role:"user",content:old},...Array.from({length:7},()=>[
+    {role:"user" as const,content:text},{role:"assistant" as const,content:"historical response"},
+  ]).flat(),{role:"user",content:"current Work task"}];
+  const fetch=vi.fn(async()=>new Response("synthetic summary unavailable",{status:503}));
+  vi.stubGlobal("fetch",fetch);
+  const pre=vi.fn(),post=vi.fn();
+  const rounds=Array.from({length:100},(_,i)=>response("",[toolCall("synthetic-read-"+i,"read_file",{})]));
+  sequence(...rounds,response("100 rounds finished"));
+  const result=await run({runId:"fallback-soak",conversationMode:"work",messages:history,
+    config:{contextWindowTokens:1_000_000},lifecycleHooks:{preCompact:pre,postCompact:post}}).result;
+  expect(result.finalAnswer).toBe("100 rounds finished");
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(provider.stream).toHaveBeenCalledTimes(101);
+  expect(provider.stream.mock.calls.every((_,i)=>sentRequest(i).messages.some(m=>m.content===old))).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(100);
+  expect(pre).toHaveBeenCalledTimes(3);
+  expect(post.mock.calls.map(([event])=>[event.outcome,event.misses,event.tripped])).toEqual([
+    ["failed",1,false],["failed",2,false],["failed",3,true],
+  ]);
+},60_000);

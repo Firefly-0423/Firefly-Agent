@@ -419,3 +419,43 @@ describe("Work / Code editing from the durable transcript", () => {
         expect(reopened.getRunStatus(session.id, "fresh-answer")?.phase).toBe("finished");
     });
 });
+
+it("routes compact, read, append-version and cancellation to the real owner's contract without touching canonical messages", async () => {
+  const checkpoint = {id:"checkpoint-1",version:1,text:"First",createdAt:1,reason:"manual",beforeTokens:4000,afterTokens:200};
+  const compactConversation = vi.fn(async () => ({ok:true,checkpoint}));
+  const store = await register({memory:{ownsSession:() => true,compactConversation}});
+  const session = invoke(IPC.CHATS_CREATE,{mode:"chat"});
+  const before = store.getSession(session.id), sender = event();
+  const actions = [undefined,{type:"read"},{type:"edit",checkpointId:"checkpoint-1",text:"Second"},{type:"cancel"}];
+  for (const action of actions)
+    expect(await invoke(IPC.CHATS_COMPACT,{sessionId:session.id,action},sender)).toEqual({ok:true,checkpoint});
+  expect(compactConversation.mock.calls).toEqual(actions.map(action => [sender,session.id,action ?? {type:"compact"}]));
+  expect(store.getSession(session.id)).toEqual(before);
+  compactConversation.mockClear();
+  for (const action of [null, {}, {type:"read",sessionId:"other"}, {type:"edit",checkpointId:"id",text:"中文".repeat(1001)}])
+    expect(await invoke(IPC.CHATS_COMPACT,{sessionId:session.id,action})).toEqual({ok:false,error:"INVALID_COMPACTION_ACTION"});
+  expect(compactConversation).not.toHaveBeenCalled();
+});
+
+it("rejects explicit edits or compaction on a legacy session and masks owner exceptions", async () => {
+  const compactConversation = vi.fn(async () => {throw Error("hidden owner text");});
+  const store = await register({memory:{ownsSession:(id:string)=>id==="owned",compactConversation}});
+  const legacy = invoke(IPC.CHATS_CREATE,{mode:"work"}).id;
+  for (const action of [{type:"compact"},{type:"edit",checkpointId:"id",text:"First"}])
+    expect(await invoke(IPC.CHATS_COMPACT,{sessionId:legacy,action})).toEqual({ok:false,error:"MEMORY_CONTEXT_LEGACY_COMPACTION_UNSUPPORTED"});
+  expect(await invoke(IPC.CHATS_COMPACT,{sessionId:legacy,action:{type:"read"}})).toEqual({ok:true,checkpoint:null});
+  expect(compactConversation).not.toHaveBeenCalled();
+  expect(await invoke(IPC.CHATS_COMPACT,{sessionId:"owned"})).toEqual({ok:false,error:"MEMORY_CONTEXT_COMPACTION_FAILED"});
+  expect(store.getSession(legacy)?.messages).toEqual([]);
+});
+
+it("the session tier override does not affect another session and resets only with auto",async () => {
+  const store = await register();
+  const {id} = invoke(IPC.CHATS_CREATE,{mode:"work"}), other = invoke(IPC.CHATS_CREATE,{mode:"chat"});
+  expect(invoke(IPC.CHATS_SET_HARNESS_TIER,{id,tier:"frontier"})).toBe(true);
+  expect(invoke(IPC.CHATS_SET_HARNESS_TIER,{id,tier:"fake"})).toBe(false);
+  expect(store.getSession(id)?.harnessTier).toBe("frontier");
+  expect(store.getSession(other.id)?.harnessTier).toBeUndefined();
+  expect(invoke(IPC.CHATS_SET_HARNESS_TIER,{id,tier:"auto"})).toBe(true);
+  expect(store.getSession(id)?.harnessTier).toBeUndefined();
+});

@@ -141,7 +141,7 @@ describe("settings IPC", () => {
     expect(() => invoke(IPC.SETTINGS_SAVE_CONFIG, { model: "changed" })).toThrow("MODEL_SETTINGS_GLOBAL_FIELDS_ONLY");
   });
 
-  it("broadcasts newly added default profiles but not other profile edits", () => {
+  it("broadcasts successful model saves but not duplicate no-ops", () => {
     fixture.saveProfile.mockReturnValue({ added: false, settings: model });
     expect(invoke(IPC.SETTINGS_MODEL_PROFILE_SAVE, {})).toMatchObject({ added: false });
     expect(settingsHost.webContents.send).not.toHaveBeenCalled();
@@ -150,6 +150,13 @@ describe("settings IPC", () => {
     expect(settingsHost.webContents.send).toHaveBeenCalledOnce();
     fixture.setDefault.mockReturnValue(model);
     expect(invoke(IPC.SETTINGS_MODEL_PROFILE_SET_DEFAULT, "second")).toMatchObject({ defaultModelProfileId: "second" });
+  });
+
+  it("publishes a saved non-default model edit to the chat control without changing the default", () => {
+    fixture.saveProfile.mockReturnValue({ added: true, settings: model });
+    expect(invoke(IPC.SETTINGS_MODEL_PROFILE_SAVE, { id: "second", provider: "openai", model: "gpt-4o" })).toMatchObject({ added: true, defaultModelProfileId: "first" });
+    expect(chatHost.webContents.send).toHaveBeenCalledExactlyOnceWith(IPC.MODEL_CONFIG_CHANGED, { model: "fixture-model" });
+    expect(deadHost.webContents.send).not.toHaveBeenCalled();
   });
 
   it("routes and persists routing updates through the dependency", () => {

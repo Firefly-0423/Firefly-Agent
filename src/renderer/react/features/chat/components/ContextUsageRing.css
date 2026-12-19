@@ -226,3 +226,39 @@
   font: var(--ff-fs-caption)/1.4 var(--rb-font-sans, sans-serif);
   color: var(--ff-text-muted);
 }
+
+.ff-context-usage-menu__progress { position: relative; }
+.ff-context-usage-menu__limit {
+  position: absolute;
+  inset-block: 0;
+  border-inline-start: 1px solid var(--ff-palette-f59e0b);
+}
+.ff-context-usage-menu__limit.is-hard { border-color: var(--ff-status-err-red); }
+.ff-context-usage-menu__policy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  color: var(--ff-text-muted);
+  font-size: var(--ff-fs-caption);
+}
+.ff-context-usage-menu__tier { display: flex; justify-content: space-between; gap: 0.5rem; }
+.ff-context-usage-menu__diagnostics, .ff-context-usage-menu__checkpoint {
+  border: 1px solid var(--ff-border);
+  border-radius: 6px;
+  padding: 0.5rem;
+}
+.ff-context-usage-menu__diagnostics ol { margin-block: 0.25rem 0; }
+.ff-context-usage-menu__checkpoint summary { cursor: pointer; }
+.ff-context-usage-menu__checkpoint pre, .ff-context-usage-menu__checkpoint textarea {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 12rem;
+}
+.ff-context-usage-menu__checkpoint textarea {
+  width: 100%;
+  min-height: 5rem;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--ff-border);
+}

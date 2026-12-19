@@ -202,10 +202,8 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     const stored = input.clearApiKey === true ? "" : modelRequestCredential({ ...input, apiKey: requestedKey, profileId: input.id }, getModelSettings).apiKey;
     const apiKey = !stored && getCustomEndpointMode(input.provider) === "local" ? LOCAL_ENDPOINT_NO_AUTH : stored;
     const outcome = saveModelProfile({ ...input, apiKey });
-    const newest = outcome.settings.modelProfiles?.at(-1);
-    if (outcome.added && outcome.settings.defaultModelProfileId === (input.id || newest?.id)) {
-      pushModelConfig(outcome.settings);
-    }
+    // Saved additions and edits can change any session’s catalog entry, not only the current default.
+    if (outcome.added) pushModelConfig(outcome.settings);
     return { added: outcome.added, ...profileList(outcome.settings) };
   });
   ipc.handle(IPC.SETTINGS_MODEL_PROFILE_DELETE, (event: IpcMainInvokeEvent, id: unknown) => {

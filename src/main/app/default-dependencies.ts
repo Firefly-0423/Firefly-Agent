@@ -76,7 +76,7 @@ import { enqueueLLMTask } from "../model/queue/llm-queue";
 import { registerPrivilegedSchemes, registerProtocolHandlers, } from "./protocols-bootstrap";
 import { memoryStore } from "../memory/legacy/memory-store";
 import { backupMemoryRagFiles, reconcileMemoryRag } from "../memory/legacy/memory-rag-reconciliation";
-import { projectSettledMessages, registerChatsIpc } from "../features/sessions/chats-ipc";
+import { broadcastChatsChanged, projectSettledMessages, registerChatsIpc } from "../features/sessions/chats-ipc";
 import { registerWorkspaceFilesIpc } from "../features/sessions/workspace-files-ipc";
 import { createElectronBrowserService } from "../platform/browser/electron-browser-service";
 import { createManualBrowserWorkspace } from "../platform/browser/manual-browser-workspace";
@@ -711,6 +711,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           })),
         store: getConversationTranscriptStore(getStorageContext().dataRoot),
         settings: loadModelSettings,
+        onCheckpointChanged: () => broadcastChatsChanged(),
         ...(batchPreview?{batchPreviewUseModel:true,batchPreviewRestrictLoopback:true,openBackend:()=>openProductionMemoryBackend({enableBatchJournal:true})}:{}),
         runReader:(runs=>({get:(runId:string)=>runs.evidence(runId),session:(runId:string)=>runs.session(runId)}))(getAgentRunStore(getStorageContext().dataRoot)),
       });
@@ -1147,10 +1148,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
             ipc,
             live2dWindowLifecycle,
             windowManager,
-            onActiveTargetChanged: () => {
+            onActiveTargetChanged: (event, sessionId) => {
               desktopAsr?.cancelAll();
               for (const host of liveBrowserHosts()) host.binding.refresh();
               desktopMemory?.refresh();
+              defaultMemory?.cancelInactiveCompaction();
+              if (sessionId) void defaultMemory?.checkIdleConversation(event, sessionId);
               pluginV2?.onContextChanged();
             },
           });

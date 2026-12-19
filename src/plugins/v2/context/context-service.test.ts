@@ -609,11 +609,18 @@ ${"中".repeat(3_600)}
         promptLayers: { stablePrefix: "Work Persona", mode: "work" },
         ...(collect ? { collectTurnPluginContext: collect } : {}),
         onCompactionLifecycle: (event: { status: string }) => { lifecycle.push(event.status); },
-        messages: [{ role: "user", content: "hi" }],
+        // Leave older turns eligible for summarization even after protecting recent turns.
+        messages: [
+          ...Array.from({ length: 8 }, (_, i) => [
+            { role: "user" as const, content: "question " + i },
+            { role: "assistant" as const, content: "answer ".repeat(20) },
+          ]).flat(),
+          { role: "user", content: "hi" },
+        ],
         tools: [],
         vendorConfig,
-        config: { maxRounds: 2, contextWindowTokens: 16_384, compactionThreshold: 0.1 },
-      }).then(() => lifecycle, () => lifecycle);
+        config: { maxRounds: 2, contextWindowTokens: 16_384, compactionThreshold: 0.1, compactionRetainRatio: 0.01 },
+      }).then(() => lifecycle);
     };
     expect(await run()).not.toContain("started");
     expect(await run(async () => context)).toContain("started");

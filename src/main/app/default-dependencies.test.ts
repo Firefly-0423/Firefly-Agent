@@ -358,7 +358,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 // --- chats / browser / asr ---
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
-vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn() }));
+vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn(), broadcastChatsChanged: vi.fn() }));
 vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
@@ -783,10 +783,15 @@ describe("core phase", () => {
     ).resolves.toBe("[v2 context]");
 
     m.defaultMemory.refresh = vi.fn();
+    m.defaultMemory.cancelInactiveCompaction = vi.fn();
+    m.defaultMemory.checkIdleConversation = vi.fn(async () => {});
     const { registerChatUiIpc } = await import("../features/sessions/chat-ui-ipc");
     m.shellDeps.registerShellIpc({ ipc: m.ipcScope, windowManager: m.windowManager, live2dWindowLifecycle: {} });
     const chatUiCall = (registerChatUiIpc as unknown as { mock: { calls: any[][] } }).mock.calls.at(-1)?.[0];
-    chatUiCall?.onActiveTargetChanged?.();
+    const entry = { sender: {}, senderFrame: {} };
+    chatUiCall?.onActiveTargetChanged?.(entry, "session-entry");
+    expect(m.defaultMemory.cancelInactiveCompaction).toHaveBeenCalledOnce();
+    expect(m.defaultMemory.checkIdleConversation).toHaveBeenCalledExactlyOnceWith(entry, "session-entry");
     expect(m.pluginV2.onContextChanged).toHaveBeenCalled();
 
     await m.publisherOpts.publish("turn:started", { runId: "r-1", mode: "work", source: "desktop", conversationId: "s-1" });

@@ -1,8 +1,21 @@
+import { finiteNonNegative, isHarnessTier, type TurnMeterSnapshot } from "./harness-tier";
+
 export type ContextUsageCategoryKey = "systemPrompt" | "tools" | "skills"
   | "runtimeAndToolLogs" | "conversation" | "other" | "toolDefinitions" | "retrieved";
 export type ContextUsagePhase = "preRequest" | "terminal";
 export type ContextUsageCategory = { tokens: number; key: ContextUsageCategoryKey };
 export type MemoryUseReceipt = Readonly<{ facts: number; historyMatches: number; historyCoverage?: "complete" | "partial"; historyExcerpted?: true }>;
+export type ContextPolicyUsage = Readonly<{
+  hardWindowTokens: number;
+  hardUsableInputTokens: number;
+  effectiveSoftWindow: number;
+  softCompactTriggerTokens: number;
+}>;
+export type ContextCompactionDiagnostics = Readonly<{
+  misses: number;
+  tripped: boolean;
+  attempts: readonly Readonly<{beforeTokens:number; afterTokens:number; reason:"failed" | "no-benefit"}>[];
+}>;
 export type ContextUsageSnapshot = {
   updatedAt: number;
   messageCount: number;
@@ -16,6 +29,9 @@ export type ContextUsageSnapshot = {
   measured?: boolean;
   /** Success-only Main receipt; no source text or identifiers are stored in this message. */
   memoryUse?: MemoryUseReceipt;
+  policy?: ContextPolicyUsage;
+  diagnostics?: ContextCompactionDiagnostics;
+  meter?: TurnMeterSnapshot;
 };
 
 const knownCategories = new Set<string>([
@@ -37,6 +53,28 @@ export function isMemoryUseReceipt(value: unknown): value is MemoryUseReceipt {
     && (data.historyCoverage === undefined || data.historyCoverage === "complete" || data.historyCoverage === "partial")
     && (data.historyExcerpted === undefined || (data.historyExcerpted === true && data.historyMatches > 0));
 }
+function narrow<T extends object>(value: unknown, fields: readonly string[]): value is T {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(field => fields.includes(field));
+}
+function isPolicy(value: unknown): value is ContextPolicyUsage {
+  if (!narrow<ContextPolicyUsage>(value, ["hardWindowTokens","hardUsableInputTokens","effectiveSoftWindow","softCompactTriggerTokens"])) return false;
+  const {hardWindowTokens:window, hardUsableInputTokens:hard, effectiveSoftWindow:target, softCompactTriggerTokens:soft} = value;
+  return [window,hard,target,soft].every(wholeCount) && soft > 0 && soft <= hard && soft <= target && hard <= window && target <= window;
+}
+function isMeter(value: unknown): value is TurnMeterSnapshot {
+  return narrow<TurnMeterSnapshot>(value, ["tier","round","sessionTokens","elapsedMs","cacheHitRate","estimatedCostUsd","partial"])
+    && isHarnessTier(value.tier) && wholeCount(value.round) && wholeCount(value.sessionTokens) && finiteNonNegative(value.elapsedMs)
+    && (value.cacheHitRate === undefined || finiteNonNegative(value.cacheHitRate) && value.cacheHitRate <= 1)
+    && (value.estimatedCostUsd === undefined || finiteNonNegative(value.estimatedCostUsd))
+    && (value.partial === undefined || value.partial === true);
+}
+function isDiagnostics(value: unknown): value is ContextCompactionDiagnostics {
+  return narrow<ContextCompactionDiagnostics>(value, ["misses","tripped","attempts"])
+    && wholeCount(value.misses) && value.misses <= 3 && value.tripped === (value.misses === 3)
+    && Array.isArray(value.attempts) && value.attempts.length === value.misses
+    && value.attempts.every(attempt => narrow<ContextCompactionDiagnostics["attempts"][number]>(attempt, ["beforeTokens","afterTokens","reason"])
+      && wholeCount(attempt.beforeTokens) && wholeCount(attempt.afterTokens) && (attempt.reason === "failed" || attempt.reason === "no-benefit"));
+}
 export function isContextUsageSnapshot(value: unknown): value is ContextUsageSnapshot {
   if (!value || typeof value !== "object") return false;
   const usage = value as Partial<ContextUsageSnapshot>;
@@ -46,6 +84,9 @@ export function isContextUsageSnapshot(value: unknown): value is ContextUsageSna
   if (!wholeCount(usage.messageCount)) return false;
   if (!finiteNumber(usage.updatedAt)) return false;
   if (!Array.isArray(usage.categories)) return false;
+  if (usage.policy !== undefined && !isPolicy(usage.policy)) return false;
+  if (usage.meter !== undefined && !isMeter(usage.meter)) return false;
+  if (usage.diagnostics !== undefined && !isDiagnostics(usage.diagnostics)) return false;
   if (usage.memoryUse !== undefined && (usage.phase !== "terminal" || !isMemoryUseReceipt(usage.memoryUse))) return false;
   if (usage.measured !== undefined && typeof usage.measured !== "boolean") return false;
   return usage.categories.every((part) => part && typeof part === "object"

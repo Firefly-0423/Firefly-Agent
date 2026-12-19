@@ -6,6 +6,8 @@ import { useContext, useEffect, useRef, useState, type ClipboardEvent, type Keyb
 import { useTranslation } from "../../../i18n";
 import { resolveAsset } from "../../../../../shared/renderer-base";
 import { FIREFLY_AUTO_STICKERS } from "../../../../../shared/firefly-stickers";
+import { ContextUsageRing, cancelPendingCompaction } from "./ContextUsageRing";
+import type { HarnessTier } from "../../../../../shared/harness-tier";
 import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
 import './ModelEffortControl.css';
 import { PermissionControl } from "./PermissionControl";
@@ -20,6 +22,8 @@ import type { StepProgressSummary } from "./step-progress";
 type ChatComposerProps = {
   stepProgress?: StepProgressSummary;
   contextUsage?: ContextUsageSnapshot;
+  harnessTier?: HarnessTier;
+  onTierChange?: (tier:HarnessTier | null) => Promise<boolean>;
   onSelectModelProfile?: (id: string) => void;
   activeModelProfileId?: string;
   onChooseSticker: (id: string) => void;
@@ -258,9 +262,15 @@ export function ChatComposer(props: ChatComposerProps) {
     modelBusy = false, pendingQueue = [], onChange, onSubmit, onCancel, onQueueMessage,
     onRemoveQueuedMessage, onEditQueuedMessage, onAdjustQueuedMessage, onUnmarkQueuedMessage, onChooseWorkspace,
     onChooseFiles, onRemoveAttachment, onScreenshot, onPasteImage, onChooseSticker,
-    activeModelProfileId, onSelectModelProfile, contextUsage, stepProgress,
+    activeModelProfileId, onSelectModelProfile, contextUsage, stepProgress, harnessTier, onTierChange,
   } = props;
-  void contextUsage;
+  const notifiedSession = useRef<string | undefined>(undefined);
+  useEffect(() => { notifiedSession.current = undefined; },[conversationId]);
+  const notifyDraftStarted = () => {
+    if (!conversationId || notifiedSession.current === conversationId) return;
+    notifiedSession.current = conversationId;
+    cancelPendingCompaction(conversationId);
+  };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const compositionActiveRef = useRef(false);
   const [enabledStickers, setEnabledStickers] = useState<EnabledSticker[]>([]);
@@ -347,6 +357,7 @@ export function ChatComposer(props: ChatComposerProps) {
   // 大小限制与临时文件由父级的 handlePastedImage 负责。
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
     const data = event.clipboardData;
+    if (data?.items?.length || data?.types?.length) notifyDraftStarted();
     if (!onPasteImage || !data) return;
     if (Array.from(data.types).includes("text/plain")) return;
     const image = Array.from(data.items).find((item) => item.kind === "file" && PASTE_IMAGE_MIME_WHITELIST.has(item.type));
@@ -393,10 +404,12 @@ export function ChatComposer(props: ChatComposerProps) {
           loading={modelBusy}
           disabled={!modelBusy && requiresWorkspace && !workspaceName}
           autoSize={{ minRows: 2, maxRows: 7 }}
-          onChange={(next) => onChange(withStickerMarkers(
-            // 智能标点（外观 → 高级）只格式化草稿末尾刚输入的内容。
-            document.documentElement.hasAttribute("data-smart-punctuation") ? smartPunctuate(visibleValue, next) : next,
-          ))}
+          onChange={(next) => {
+            if (next !== visibleValue) notifyDraftStarted();
+            onChange(withStickerMarkers(
+              document.documentElement.hasAttribute("data-smart-punctuation") ? smartPunctuate(visibleValue,next) : next,
+            ));
+          }}
           onPaste={handlePaste}
           onCancel={onCancel}
           onKeyDown={handleSenderKeyDown}
@@ -420,7 +433,9 @@ export function ChatComposer(props: ChatComposerProps) {
               <div className="ff-composer__suffix">
                 {floatingControls}
                 {modelControl}
-                <DesktopAsrButton key={`${mode}:${conversationId ?? "new"}:${workspaceRoot ?? ""}`} onText={text => onChange(`${value}${value && !/\s$/.test(value) ? " " : ""}${text}`)} />
+                <ContextUsageRing sessionId={conversationId} usage={contextUsage} busy={modelBusy}
+                  harnessTier={harnessTier} onTierChange={onTierChange} />
+                <DesktopAsrButton key={`${mode}:${conversationId ?? "new"}:${workspaceRoot ?? ""}`} onText={text => { notifyDraftStarted(); onChange(`${value}${value && !/\s$/.test(value) ? " " : ""}${text}`); }} />
                 {send}
               </div>
             );

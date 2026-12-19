@@ -1,3 +1,4 @@
+import { isDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
   ProviderCapability, HttpRequest, ChatMessageContent, ChatVendorAdapter, ChatResponse, ChatRequest, ChatMessage,
@@ -100,8 +101,12 @@ function toWireMessages(messages: ChatMessage[], options?: { cacheBreakpoints?: 
   const combined = messages.filter((entry) => entry.role === "system").map((entry) => entry.content ?? "").join("\n\n").trim();
   const system = combined || undefined;
   const serialized: Array<Record<string, unknown>> = [];
+  const dynamic = new Set<number>();
   for (const message of messages.filter((entry) => entry.role !== "system")) {
-    if (message.role === "user") serialized.push({ role: "user", content: toAnthropicContent(message.content ?? "") });
+    if (message.role === "user") {
+      if (isDynamicRequestTail(message)) dynamic.add(serialized.length);
+      serialized.push({ role: "user", content: toAnthropicContent(message.content ?? "") });
+    }
     else if (message.role === "assistant") {
       if (isReplayableAssistantContent(message, options?.allowCompaction)) serialized.push({ role: "assistant", content: message.rawAssistant });
       else {
@@ -119,7 +124,7 @@ function toWireMessages(messages: ChatMessage[], options?: { cacheBreakpoints?: 
     let marked = 0;
     const limit = options.nativeCache ? 4 - Number(Boolean(system)) : 2;
     for (let cursor = serialized.length - 1; cursor >= 0 && marked < limit; cursor--) {
-      if (markMessageCacheBreakpoint(serialized[cursor], options.nativeCache)) marked++;
+      if (!dynamic.has(cursor) && markMessageCacheBreakpoint(serialized[cursor], options.nativeCache)) marked++;
     }
   }
   return { system, messages: serialized };

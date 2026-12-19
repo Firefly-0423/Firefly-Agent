@@ -36,6 +36,7 @@
 - 涉及落盘路径时：`pnpm run check:storage-boundary`
 
 ## 施工文件
+- P1-3B [闲置会话整理](../../../docs/superpowers/plans/p1-3b-idle-compaction.md) · [施工进度](../../../docs/superpowers/plans/p1-3b-idle-compaction-progress.md)
 
 - [桌面审批拒绝与摘要（#225）](../../../docs/superpowers/plans/desktop-approval-preview.md)
 

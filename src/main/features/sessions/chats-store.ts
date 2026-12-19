@@ -354,6 +354,13 @@ export function setGeneratedTitle(id: string, firstUserMessageId: string, title:
 export function setSessionPinned(id: string, pinned: boolean): ChatSession | null {
   return change(id, (conversation) => { conversation.pinned = Boolean(pinned); });
 }
+export function setSessionHarnessTier(id: string, tier?: import("../../../shared/harness-tier").HarnessTier): ChatSession | null {
+  return change(id, conversation => {
+    if (tier) conversation.harnessTier = tier;
+    else delete conversation.harnessTier;
+  });
+}
+
 export function setSessionModelProfile(id: string, modelProfileId: string | undefined): ChatSession | null {
   return change(id, (conversation) => {
     conversation.modelProfileId = modelProfileId;

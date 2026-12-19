@@ -12,6 +12,8 @@
 // `chats:open-in-chat-window` 要创建 BrowserWindow，由 src/main/index.ts 注册，
 // 不在这里；本模块只处理纯数据操作。
 
+import { MAX_CONVERSATION_CHECKPOINT_BYTES, type ConversationCompactionAction, type ConversationCompactionResult } from "../../../shared/conversation-compaction";
+import { isHarnessTier } from "../../../shared/harness-tier";
 import type { MainDesktopMemory } from "../../agent/memory-runtime/main-desktop-memory";
 import { mainAttachmentReferences } from "../../memory/context/main-attachment-projection";
 import { canonicalJson } from "../../memory/core/repository-types";
@@ -128,12 +130,25 @@ type ChatsIpcOptions = {
     readonly usesCanonicalUserContent?: boolean;
     /** Only a memory owner that honours the session's temporary mode may host a temporary chat. */
     readonly supportsTemporarySessions?: boolean;
+    compactConversation?(event: Pick<import("electron").IpcMainInvokeEvent,"sender" | "senderFrame">,
+      id:string, action?:ConversationCompactionAction):Promise<ConversationCompactionResult>;
   };
 };
 
 // 手动压缩：窗口外的历史只是界面记录，不进入模型上下文，原样保留；
 // 窗口内保留最近若干条，更早的摘要成一条记忆消息（格式与 Chat 模式循环内的
 // 自动压缩一致，下一轮 run 归一化后会作为 assistant 消息进入模型上下文）。
+function readCompactionAction(raw: unknown): ConversationCompactionAction | undefined {
+  if (raw === undefined) return {type:"compact"};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const {type,checkpointId,text} = raw as {type?:unknown; checkpointId?:unknown; text?:unknown};
+  if ((type === "read" || type === "compact" || type === "cancel") && Object.keys(raw).length === 1) return {type};
+  if (type === "edit" && Object.keys(raw).every(key => ["type","checkpointId","text"].includes(key))
+    && typeof checkpointId === "string" && checkpointId.trim() && checkpointId.length <= 256
+    && typeof text === "string" && text.length <= MAX_CONVERSATION_CHECKPOINT_BYTES && text.trim()
+    && Buffer.byteLength(text) <= MAX_CONVERSATION_CHECKPOINT_BYTES) return {type,checkpointId,text};
+}
+
 async function compactSession(sessionId: string, memory: ChatsIpcOptions["memory"]) {
   if (memory?.ownsSession?.(sessionId)) return { ok: false, error: "MEMORY_CONTEXT_LEGACY_COMPACTION_UNSUPPORTED" };
   if (compactingSessions.has(sessionId)) return { ok: false, error: "正在压缩，请稍候" };
@@ -414,9 +429,19 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   );
 
   // 主动压缩：由上下文容量菜单里的小人点击触发
-  ipc.handle(IPC.CHATS_COMPACT, async (_event, payload: { sessionId?: unknown }) => {
-    const sessionId = payload && typeof payload === "object" ? (payload as { sessionId?: unknown }).sessionId : undefined;
-    if (typeof sessionId !== "string" || !sessionId) return { ok: false, error: "missing sessionId" };
+  ipc.handle(IPC.CHATS_COMPACT, async (event, payload: { sessionId?: unknown; action?:unknown }) => {
+    const sessionId = payload?.sessionId;
+    if (typeof sessionId !== "string" || !sessionId.trim()) return {ok:false,error:"missing sessionId"};
+    const action = readCompactionAction(payload.action);
+    if (!action) return {ok:false,error:"INVALID_COMPACTION_ACTION"};
+    if (memory?.ownsSession?.(sessionId)) {
+      if (!memory.compactConversation) return {ok:false,error:"MEMORY_CONTEXT_LEGACY_COMPACTION_UNSUPPORTED"};
+      try { return await memory.compactConversation(event, sessionId, action); }
+      catch { return {ok:false,error:"MEMORY_CONTEXT_COMPACTION_FAILED"}; }
+    }
+    if (action.type === "read" || action.type === "cancel") return {ok:true,checkpoint:null};
+    if (action.type === "edit" || payload.action !== undefined) return {ok:false,error:"MEMORY_CONTEXT_LEGACY_COMPACTION_UNSUPPORTED"};
+    // Only pre-3C no-action clients may use the legacy, unowned message path.
     return await compactSession(sessionId, memory);
   });
 
@@ -629,6 +654,13 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     return outcome;
   });
 
+  ipc.handle(IPC.CHATS_SET_HARNESS_TIER, (event, payload?: {id?:unknown; tier?:unknown}) => {
+    if (typeof payload?.id !== "string" || !payload.id.trim()
+      || (payload.tier !== "auto" && !isHarnessTier(payload.tier))) return false;
+    const updated = chatsStore.setSessionHarnessTier(payload.id,payload.tier === "auto" ? undefined : payload.tier);
+    if (updated) broadcastChanged(event.sender);
+    return Boolean(updated);
+  });
   ipc.handle(IPC.CHATS_SET_MODEL_PROFILE, (event, payload: { id: string; modelProfileId?: string }) => {
     if (!payload || typeof payload.id !== "string") return null;
     const updated = chatsStore.setSessionModelProfile(payload.id, payload.modelProfileId);

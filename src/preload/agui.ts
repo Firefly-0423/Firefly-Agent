@@ -127,13 +127,10 @@ export function createChatStoreApi(ipcRenderer: AguiIpcRenderer, pageTargetKey: 
         replaceTail: (entityId: string, startIndex: number, messages: unknown[]) => {
             return ipcRenderer.invoke(IPC.CHATS_REPLACE_TAIL, { id: entityId, startIndex, messages });
         },
-        compactConversation: (conversationKey: string) => {
-            return ipcRenderer.invoke(IPC.CHATS_COMPACT, { sessionId: conversationKey }) as Promise<{
-                ok: boolean;
-                error?: string;
-                before?: number;
-                after?: number;
-            }>;
+        compactConversation: (conversationKey: string, action?: import("../shared/conversation-compaction").ConversationCompactionAction) => {
+            return ipcRenderer.invoke(IPC.CHATS_COMPACT, {sessionId:conversationKey,...(action ? {action} : {})}) as Promise<
+                import("../shared/conversation-compaction").ConversationCompactionResult | {ok:true; before:number; after:number}
+            >;
         },
         rename: (entityId: string, title: string) => {
             return ipcRenderer.invoke(IPC.CHATS_RENAME, { id: entityId, title });
@@ -176,6 +173,8 @@ export function createChatStoreApi(ipcRenderer: AguiIpcRenderer, pageTargetKey: 
         setPinned: (entityId: string, pinned: boolean) => {
             return ipcRenderer.invoke(IPC.CHATS_SET_PINNED, { id: entityId, pinned });
         },
+        setHarnessTier: (id: string, tier: import("../shared/harness-tier").HarnessTier | "auto") =>
+            ipcRenderer.invoke(IPC.CHATS_SET_HARNESS_TIER, {id,tier}) as Promise<boolean>,
         setModelProfile: (entityId: string, modelProfileId?: string) => {
             return ipcRenderer.invoke(IPC.CHATS_SET_MODEL_PROFILE, { id: entityId, modelProfileId });
         },

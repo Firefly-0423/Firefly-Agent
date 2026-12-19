@@ -82,8 +82,8 @@ export function useSlashCommands({ value, mode, conversationId, busy = false, on
     if (item.name === "clear") return;
     if (item.name === "new") { onNewTask?.(); return; }
     if (item.name === "compact" && conversationId && !busy) {
-      const store = (window as typeof window & { chatStore?: { compactConversation?: (id: string) => Promise<{ ok?: boolean; error?: string } | undefined> } }).chatStore;
-      void store?.compactConversation?.(conversationId)
+      const store = (window as typeof window & { chatStore?: { compactConversation?: (id:string,action:{type:"compact"}) => Promise<{ ok?: boolean; error?: string } | undefined> } }).chatStore;
+      void store?.compactConversation?.(conversationId,{type:"compact"})
         .then(result => onNotice?.(t(result?.ok === false ? "slash.compactFailed" : "slash.compactDone"), result?.ok === false ? "error" : "success"))
         .catch(() => onNotice?.(t("slash.compactFailed"), "error"));
     }

@@ -13,7 +13,7 @@ import { streamChatWithSdk } from "../../model/providers/sdk-stream/runtime";
 import type { UnifiedStreamDelta } from "../../model/providers/sdk-stream/types";
 import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
 import { compressConversation } from "../loop/context-manager";
-import { buildContextUsageSnapshot, promptTokensOf } from "../loop/context-usage";
+import { buildContextUsageSnapshot, contextUsageSignals, promptTokensOf } from "../loop/context-usage";
 import { isExplicitStreamUnsupported } from "../../model/providers/stream-support";
 import { composePromptLayers } from "../../model/prompt/prompt-layers";
 import type { TranscriptSink } from "../loop/transcript-sink";
@@ -21,6 +21,9 @@ import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
 import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
 
 export interface ChatLoopOptions {
+  runId?: string;
+  targetCompactWindowTokens?: number;
+  lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks;
   transcriptSink?: TranscriptSink;
   mode?: string;
   streamChat?: typeof streamChatWithSdk;
@@ -81,22 +84,24 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   const budget = timeout.length > 0 ? AbortSignal.timeout(Math.min(...timeout)) : undefined;
   const compactSignal = options.signal && budget ? AbortSignal.any([options.signal, budget]) : options.signal ?? budget;
   const measuredMessages = options.memoryRun || hasResponsesCompaction(options.messages) ? options.messages : await compressConversation({
-    ...(explicitSummary ? { summarize: (history: ChatMessage[]) => explicitSummary(history, compactSignal) } : {}),
-    ...(native ? { compactNative: (history: ChatMessage[]) => compactResponsesHistory(options.adapter, vendor,
-      { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal) } : {}),
-    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: options.soulSystemBaseContent,
+    ...(explicitSummary ? { summarize: (history: ChatMessage[], onSend: () => void) => explicitSummary(history, compactSignal, async send => { compactSignal?.throwIfAborted(); onSend(); return send(); }) } : {}),
+    ...(native ? { compactNative: (history: ChatMessage[],onSend: () => void) => compactResponsesHistory(options.adapter, vendor,
+      { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal, async send => { compactSignal?.throwIfAborted(); onSend(); return send(); }) } : {}),
+    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: [options.soulSystemBaseContent,options.runtimeContext].filter(Boolean).join("\n\n"),
+    runId: options.runId, lifecycleHooks: options.lifecycleHooks, targetCompactWindowTokens: options.targetCompactWindowTokens,
     mode: options.mode, onEvent: options.onEvent, signal: options.signal,
   });
   const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number }): void => {
     const memoryUse = phase === "terminal" ? options.memoryRun?.getMemoryUse?.() : undefined;
+    const signals = contextUsageSignals(options.memoryRun);
     const snapshot = buildContextUsageSnapshot({
-      phase, contextWindowTokens: options.settings.contextWindowTokens, personaContent: options.soulSystemBaseContent,
+      phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: options.soulSystemBaseContent,
       // The request also carried what the memory run added (facts, retrieved history): only the provider's count sees it.
       ...(usage ? { measured: { inputTokens: promptTokensOf(usage), outputTokens: usage.output, messageCount: measuredMessages.length } } : {}),
       ...(options.runtimeContext ? { runtimeContext: options.runtimeContext } : {}),
       ...(reply !== undefined ? { messages: [...measuredMessages, { role: "assistant" as const, content: reply }] } : { messages: measuredMessages }),
     });
-    options.onEvent?.({ type: "context_usage", contextUsage: { ...snapshot, ...(memoryUse ? { memoryUse } : {}) } });
+    options.onEvent?.({ type: "context_usage", contextUsage: { ...snapshot, ...signals, ...(memoryUse ? { memoryUse } : {}) } });
   };
   publishUsage("preRequest");
   const remainingBudget = (): number => {

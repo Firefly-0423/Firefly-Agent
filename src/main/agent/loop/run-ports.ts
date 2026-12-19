@@ -31,6 +31,8 @@ export type RunModelSettings = {
   summarizerProfileId?: string;
   classifierProfileId?: string;
   contextWindowTokens: number;
+  profileTargetCompactTokens?: number;
+  globalTargetCompactTokens?: number;
   reasoningLevels?: import("../../../shared/reasoning").ReasoningLevelsConfig;
   reasoning?: import("../../../shared/reasoning").ReasoningPreference;
   explicitTransport?: import("../../../shared/api-endpoint").ApiTransport;
@@ -42,6 +44,9 @@ export type RunModelSettings = {
 export interface MainMemoryRun {
   call(input: SdkStreamRunInput): Promise<ChatResponse>;
   bindSink(sink: TranscriptSink): TranscriptSink;
+  getContextPolicy?(): import("../../../shared/context-policy").ContextPolicy | undefined;
+  getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics | undefined;
+  getTurnMeter?(): import("../../../shared/harness-tier").TurnMeterSnapshot | undefined;
   getMemoryUse?(): import("../../../shared/context-usage").MemoryUseReceipt | undefined;
   close(): Promise<void>;
 }

@@ -1,4 +1,4 @@
-import { BrowserWindow, screen } from "electron";
+import { BrowserWindow, screen, type IpcMainInvokeEvent } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
 import { createWindowDragController } from "./window-drag";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
@@ -25,7 +25,7 @@ import { activeChatTargetRegistry, parseActiveTargetPayload } from "../../platfo
 
 export interface ChatUiIpcDependencies {
   /** Refresh private browser ownership synchronously after the trusted target changes. */
-  onActiveTargetChanged?: () => void;
+  onActiveTargetChanged?: (event: IpcMainInvokeEvent, sessionId: string | null) => void;
   /** 共享的 IPC scope，便于退出时一起注销；不传则自建独立 scope。 */
   ipc?: IpcScope;
   get windowManager(): WindowManager | null;
@@ -219,15 +219,21 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
   // 只有聊天窗口自己的 webContents 才能登记，其他窗口的上报会被忽略。
   ipc.handle(IPC.CHATS_SET_ACTIVE_SESSION, (event, payload: unknown) => {
     const chat = reactChatWindow;
-    if (!chat || chat.isDestroyed() || event.sender !== chat.webContents) return false;
-
+    if (!chat || chat.isDestroyed() || event.sender !== chat.webContents
+      || !event.senderFrame || event.senderFrame !== chat.webContents.mainFrame) return false;
+    const previous = activeChatTargetRegistry.getActive();
     if (payload == null) {
+      if (!previous) return true;
       activeChatTargetRegistry.clearActive(event.sender);
+      deps.onActiveTargetChanged?.(event, null);
     } else {
       const target = parseActiveTargetPayload(payload);
-      if (target) activeChatTargetRegistry.setActive({ sender: event.sender, ...target });
+      if (!target) return false;
+      if (previous && previous.webContentsId === event.sender.id && previous.sessionId === target.sessionId
+        && previous.mode === target.mode && previous.rendererTargetId === target.rendererTargetId) return true;
+      activeChatTargetRegistry.setActive({ sender: event.sender, ...target });
+      deps.onActiveTargetChanged?.(event, target.sessionId);
     }
-    deps.onActiveTargetChanged?.();
     return true;
   });
 }

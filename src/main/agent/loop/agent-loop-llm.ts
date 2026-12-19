@@ -82,7 +82,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   throw new Error(failure);
 }
 export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt: string, history: ChatMessage[],
-  tools: ToolSpec[], signal?: AbortSignal): Promise<string> {
+  tools: ToolSpec[], signal?: AbortSignal, onSend?: () => void): Promise<string> {
   const adapter = getAdapterForConfig(vendorConfig);
   const hasNativeWindow = hasResponsesCompaction(history);
   if (hasNativeWindow && adapter.transport !== "responses") throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
@@ -91,6 +91,8 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
     tools: normalizeToolSpecsForCache(tools), stream: false,
     ...(resolveRequestMaxTokens(vendorConfig) !== undefined ? { maxTokens: resolveRequestMaxTokens(vendorConfig) } : {}) };
   const serialized = adapter.buildRequest(request, vendorConfig);
+  signal?.throwIfAborted();
+  onSend?.();
   const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, signal, redirect: "error" });
   if (!response.ok) {
     if (hasNativeWindow || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`摘要请求失败：HTTP ${response.status}`);

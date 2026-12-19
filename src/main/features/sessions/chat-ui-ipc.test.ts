@@ -17,7 +17,7 @@ vi.mock("../../model/config/model-settings", () => ({
 vi.mock("./chats-store", () => ({ getSession: (id: string) => state.sessions.get(id) }));
 vi.mock("../../platform/windows/window-state", () => ({ reactChatWindow: { webContents: state.sender, isDestroyed: () => false }, reactChatSession: {} }));
 beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); state.handlers.clear(); state.sessions.clear(); state.settings.model = "global-mirror-model"; });
-async function register(onActiveTargetChanged?: () => void) { const { registerChatUiIpc } = await import("./chat-ui-ipc"); registerChatUiIpc({ windowManager: null, live2dWindowLifecycle: { getDiagnostics: () => ({}) }, onActiveTargetChanged }); }
+async function register(onActiveTargetChanged?: (event: any, sessionId: string | null) => void) { const { registerChatUiIpc } = await import("./chat-ui-ipc"); registerChatUiIpc({ windowManager: null, live2dWindowLifecycle: { getDiagnostics: () => ({}) }, onActiveTargetChanged }); }
 describe("reasoning profile selection", () => {
     it("reads the bound model's provider, transport, preference and override", async () => {
         state.sessions.set("bound-session", { id: "bound-session", modelProfileId: "reasoning-primary" });
@@ -60,9 +60,25 @@ it("synchronously updates private browser ownership only for the trusted rendere
     const invoke = state.handlers.get(IPC.CHATS_SET_ACTIVE_SESSION);
     expect(invoke({ sender: {} }, { sessionId: "untrusted-session", mode: "chat", rendererTargetId: "renderer-317" })).toEqual(false);
     expect(changes).toEqual([]);
-    expect(invoke({ sender: state.sender }, { sessionId: "selected-session", mode: "code", rendererTargetId: "renderer-317" })).toEqual(true);
+    expect(invoke({ sender: state.sender, senderFrame: state.sender.mainFrame }, { sessionId: "selected-session", mode: "code", rendererTargetId: "renderer-317" })).toEqual(true);
     expect(changes).toEqual(["selected-session"]);
-    expect(invoke({ sender: state.sender }, null)).toEqual(true);
+    expect(invoke({ sender: state.sender, senderFrame: state.sender.mainFrame }, null)).toEqual(true);
     expect(changes).toEqual(["selected-session", null]);
     targets.dispose();
+});
+
+it("starts entry work only on an actual target transition from the current top-level frame", async () => {
+    const changed = vi.fn();
+    await register(changed);
+    const invoke = state.handlers.get(IPC.CHATS_SET_ACTIVE_SESSION);
+    const event = { sender: state.sender, senderFrame: state.sender.mainFrame };
+    const selected = { sessionId: "s-a", mode: "work", rendererTargetId: "renderer-317" };
+    expect(invoke({ ...event, senderFrame: {} }, selected)).toBe(false);
+    expect(invoke(event, { ...selected, mode: "forged" })).toBe(false);
+    expect(invoke(event, selected)).toBe(true);
+    expect(invoke(event, { ...selected })).toBe(true);
+    expect(invoke(event, { ...selected, sessionId: "s-b" })).toBe(true);
+    expect(invoke(event, null)).toBe(true);
+    expect(invoke(event, null)).toBe(true);
+    expect(changed.mock.calls).toEqual([[event, "s-a"], [event, "s-b"], [event, null]]);
 });

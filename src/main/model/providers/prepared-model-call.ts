@@ -1,3 +1,4 @@
+import { createDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { resolveGoogleGenAiEndpoint, resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
 import {requestProviderIdentity} from "./request-provider-identity";
@@ -54,6 +55,8 @@ export function resolveModelIdleDefaults(config: Pick<VendorConfig, "provider" |
 }
 const IDLE_REASON = "Model stream idle";
 export interface PreparedModelCallOptions {
+  /** Main-only ephemeral content, not a caller chat field. */
+  dynamicTail?: string;
   /** Main supplies the live grant/profile revision check. Never serialized into the counting frame. */
   validateCurrent?: () => void;
   /** Trusted Main run policy; captured privately and never read from the dispatch DTO or prompt. */
@@ -213,8 +216,11 @@ export function prepareModelCall(
     adapter, config: freeze(detachedConfig), sourceConfig: config, headers: {}, fingerprint: fingerprint(config),
     runtimeFingerprint: fingerprint(getVendorRuntimeSettings()), adapterFingerprint: adapterFingerprint(adapter),
     buildRequest: adapter.buildRequest, buildStreamRequest: adapter.buildStreamRequest, parseResponse: adapter.parseResponse,
-    validateCurrent: options.validateCurrent, persistDiagnostics: options.persistDiagnostics !== false, consumed: false,
+    validateCurrent: options.validateCurrent,
+    // Request and response share this gate. A response may repeat transient telemetry.
+    persistDiagnostics: options.persistDiagnostics !== false && !options.dynamicTail, consumed: false,
   };
+  if (options.dynamicTail) detached.messages.push(createDynamicRequestTail(options.dynamicTail));
   let http: ReturnType<ChatVendorAdapter["buildRequest"]>;
   const pinnedContext = options.ollamaContextTokens;
   if (pinnedContext !== undefined && adapter.transport !== "ollama-native") return unsupported();

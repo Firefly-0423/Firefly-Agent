@@ -10,6 +10,26 @@ const tool = { name: "calendar_read", description: "Read appointments", paramete
 function create(patch: Partial<ProviderCapability> = {}) { const cap = { ...provider, ...patch }; return new AnthropicAdapter(cap.id, cap); }
 function wire(req: Partial<ChatRequest> = {}, cfg: Partial<VendorConfig> = {}, cap: Partial<ProviderCapability> = {}) { return JSON.parse(create(cap).buildRequest({ ...request, ...req }, { ...selected, ...cfg }).body); }
 
+it("keeps all existing Anthropic cache breakpoints outside the trusted meter", async () => {
+  const {prepareModelCall} = await import("./prepared-model-call");
+  const model = "claude-opus-4-6", adapter = create({id:"claude"});
+  const config = {...selected, model, baseUrl:"https://api.anthropic.com"};
+  const request: ChatRequest = {model, stream:false, messages:[
+    {role:"system",content:"stable system"}, {role:"user",content:"stable question"},
+    {role:"assistant",content:"stable answer"}, {role:"user",content:"recent question"},
+  ],tools:[tool]};
+  const identity = {providerId:"claude",transport:"anthropic" as const,model,framingVersion:"synthetic"};
+  const before = JSON.parse(prepareModelCall(adapter,request,config,identity).serializedBody);
+  expect(JSON.stringify(before.messages)).toContain("cache_control");
+  for (const line of ["meter 1","meter 2"]) {
+    const body = JSON.parse(prepareModelCall(adapter,request,config,identity,{dynamicTail:line}).serializedBody);
+    expect(body.messages.slice(0,-1)).toEqual(before.messages);
+    expect(body.system).toEqual(before.system);
+    expect(body.tools).toEqual(before.tools);
+    expect(body.messages.at(-1)).toEqual({role:"user",content:line});
+  }
+});
+
 describe("Anthropic request shapes and selection policies", () => {
   it("uses the Anthropic schema format and omits invented prompt-JSON fields", () => {
     const schema = { type: "object", properties: { slot: { type: "string", enum: ["morning"] } }, required: ["slot"], additionalProperties: false };

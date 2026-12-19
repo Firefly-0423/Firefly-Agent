@@ -44,7 +44,7 @@ describe("Prompt layering and run settings", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ models: [{ model: "small-model:latest", context_length: 2048 }] })));
     const result = await build({ mode: "work", executionMode: "work", useTranscriptContext: true }, deps);
     expect(result.options.settings.contextWindowTokens).toBe(2_048);
-    expect(canonical).toHaveBeenCalledWith("calendar-session", 1_408);
+    expect(canonical).toHaveBeenCalledWith("calendar-session", Infinity);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(deps.loadModelSettings().contextWindowTokens).toBe(32_768);
   });

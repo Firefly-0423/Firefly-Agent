@@ -33,6 +33,9 @@ export type AgentLoopCacheDiagnostic = {
 };
 export const INITIAL_AGENT_LOOP_CACHE_STATE: AgentLoopCacheState = { cacheEpoch: 1, epochReason: "run_start" };
 export type AgentLoopConfig = {
+  targetCompactWindowTokens?: number;
+  profileTargetCompactTokens?: number;
+  globalTargetCompactTokens?: number;
   compactionRetainRatio: number; compactionThreshold: number; safetyMarginTokens: number; reservedOutputTokens: number;
   contextWindowTokens: number; userWaitTimeoutMs: number; modelRequestTimeoutMs: number; totalTimeoutMs: number;
   maxRounds: number; maxParallelToolCalls: number;
@@ -106,7 +109,8 @@ export type RunAdjustmentPoll = {
 };
 export type AgentLoopToolSpec = ToolSpec & { harnessBuiltin?: boolean };
 export type AgentLoopInput = {
-  summarizeForProfile?: (history: ChatMessage[], signal?: AbortSignal) => Promise<string>;
+  conversationMode?: "chat" | "work" | "code";
+  summarizeForProfile?: (history: ChatMessage[], signal?: AbortSignal, guardSend?: NonNullable<import("../../model/providers/prepared-model-call").PreparedModelCallInput["guardSend"]>) => Promise<string>;
   lifecycleHooks?: import("./lifecycle-hooks").RunLifecycleHooks;
   allowedBuiltinToolIds?: ReadonlySet<string>;
   agentDefinitions?: readonly { description: string; nickname: string; id: string }[];

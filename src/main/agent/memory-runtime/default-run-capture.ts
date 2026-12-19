@@ -1,3 +1,5 @@
+import type { ContextPolicy } from "../../../shared/context-policy";
+import { emitPreCompact, emitPostCompact, type RunLifecycleHooks } from "../loop/lifecycle-hooks";
 import { AutoCompactionFuse } from "../../model/context/working-context";
 import type { TranscriptRunReader } from "../loop/conversation-transcript-context";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
@@ -44,8 +46,10 @@ export interface DefaultRunCaptureOptions {
   };
   /** Called with the verified current user source of a persistent desktop run; carries no authority. */
   onUserSource?: (input: { sourceRef: BoundSourceRef; userTurnId: string; userRevision: number; userText: string }) => void;
+  /** A derived desktop checkpoint still needs a fresh canonical lease in this run. */
+  checkpointProjection?: (proofs: readonly string[], eligiblePrefix: number) => { prefix: number; message: import("../../model/providers/types").ChatMessage } | undefined;
   /** Main injects its bound budget's protected turn count. Threshold/counting stay inside context. */
-  summary?: { protectedRecentTurns: number; leaseMs?: number; project?: RuntimeSummaryProjection };
+  summary?: { protectedRecentTurns: number; leaseMs?: number; project?: RuntimeSummaryProjection; policy?: ContextPolicy; fuse?: AutoCompactionFuse; hooks?: RunLifecycleHooks };
   /** Main-owned query must return genuine evidence whose entire partition excludes this session. */
   history?: { query(capture: { userTurnId: string; userRevision: number; userText: string }, signal?: AbortSignal): Promise<object[] | { tokens: object[]; notice?: string; coverage?: "complete" | "partial" }> };
 }
@@ -81,7 +85,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
   let captured = false, closed = false, interrupted = false, round: Round | undefined;
   let tail: Promise<void> = Promise.resolve();
   let runLifecycle: MainMemoryRunLifecycle | undefined;
-  const summaryFuse = new AutoCompactionFuse();
+  const summaryFuse = options.summary?.fuse ?? new AutoCompactionFuse();
   let summaryIds: string[] = [], summaryTurn: string | undefined;
   let summaryProjection: { id: string; token: object; messages: ChatMessage[] } | undefined;
   const facades = new WeakMap<TranscriptSink, { lifecycle: MainMemoryRunLifecycle; sink: TranscriptSink }>();
@@ -214,7 +218,26 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           if ([dependency, ...dependency.partition.sessions].some(session => session.providerId === actor.providerId && session.sessionId === actor.sessionId)) contextFail("MEMORY_CONTEXT_HISTORY_CURRENT_SESSION_DENIED");
         }
       }
-      if (summary) {
+      const checkpoint = summary && options.checkpointProjection?.(current.checkpointProofs, current.summaryTurnCount(summary.protectedRecentTurns));
+      let checkpointDemand: number | undefined;
+      let liveCheckpoint: typeof summaryProjection;
+      if (checkpoint) {
+        try {
+          const lease = await context.prepareSummary(actorToken, {
+            sessionId: conversationId, transcriptTokens: current.transcriptTokens.slice(0, checkpoint.prefix), leaseMs: 60_000,
+          }, signal);
+          if (options.summary?.policy && options.summary.project) {
+            checkpointDemand = await context.measureSummaryProjection(actorToken, lease, current.transcriptTokens, [checkpoint.message], signal);
+          }
+          const projection = await context.finishSummaryProjection(actorToken, lease, signal);
+          check(signal); current.assertCurrent();
+          liveCheckpoint = { ...projection, messages: [checkpoint.message] };
+        } catch {
+          check(signal); current.assertCurrent();
+          // If the optional projection fails authorization, keep canonical history.
+        }
+      }
+      if (summary && (!liveCheckpoint || checkpointDemand !== undefined)) {
         // captureRun has just rematerialized every canonical turn. A summary depends on
         // its historical turns, while the changing conversation-view guard protects this
         // request. Ordinary tool appends must not retire unchanged historical summaries.
@@ -226,9 +249,47 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         if (summaryTurn !== turn) {
           summaryProjection = undefined;
           const historical = current.transcriptTokens.slice(0, current.summaryTurnCount(summary.protectedRecentTurns));
-          if (summaryFuse.shouldTry(historical.length > 0)) {
+          const policy=options.summary?.policy,project=options.summary?.project;
+          if(policy&&project){
+            const activeCheckpoint = liveCheckpoint ? checkpoint : undefined;
+            const before=activeCheckpoint ? checkpointDemand! : await context.measureCompactionDemand(actorToken,current.transcriptTokens,signal);
+            check(signal);current.assertCurrent();
+            if(summaryFuse.shouldTry(before>=policy.softCompactTriggerTokens)&&historical.length > (activeCheckpoint?.prefix ?? 0)){
+              const event={runId,reason:"auto" as const,beforeTokens:before,
+                softCompactTriggerTokens:policy.softCompactTriggerTokens,hardUsableInputTokens:policy.hardUsableInputTokens};
+              const hooks=options.summary?.hooks;
+              let started=false;
+              const finish=(outcome:"success"|"no-benefit"|"failed"|"cancelled",afterTokens:number)=>{
+                if(!started)return;
+                const {misses,tripped}=summaryFuse.diagnostics();
+                emitPostCompact(hooks,{...event,outcome,afterTokens,misses,tripped});
+                started=false;
+              };
+              try {
+                const receipt=await prepareRuntimeSummary(context,actorToken,
+                  {sessionId:conversationId,transcriptTokens:historical,summaryIds,leaseMs:summary.leaseMs},signal,{
+                    ...project,authorize:actorAuthority.coordinate,assertCurrent:()=>{check(signal);current.assertCurrent();runLifecycle?.assertCurrent();},
+                    automatic:{checkpoint:activeCheckpoint,allTurns:current.transcriptTokens,beforeTokens:before,softTrigger:policy.softCompactTriggerTokens,
+                      onAttempt:()=>{started=true;emitPreCompact(hooks,event);}},
+                  });
+                check(signal);current.assertCurrent();
+                const after=("afterTokens" in receipt?receipt.afterTokens:undefined)??before;
+                if(receipt.status==="projected"){ summaryProjection=receipt.modelProjection;summaryIds=[]; }
+                if(started){
+                  summaryFuse.record(before,after,after>=policy.softCompactTriggerTokens,receipt.status==="failed"?"failed":"no-benefit");
+                  finish(receipt.status==="projected"?"success":receipt.status==="failed"?"failed":"no-benefit",after);
+                }
+                if(before>policy.hardUsableInputTokens&&(receipt.status==="failed"||receipt.status==="not-attempted"))
+                  contextFail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+              } catch(error) {
+                finish(signal.aborted?"cancelled":"failed",before);
+                if(!(error instanceof Error)||error.message!=="MEMORY_CONTEXT_SOURCE_UNAVAILABLE")throw error;
+                check(signal);current.assertCurrent();
+              }
+              summaryTurn=turn;
+            }
+          }else if(!policy&&summaryFuse.shouldTry(historical.length>0)){
             try {
-              const project = options.summary?.project;
               const receipt = await prepareRuntimeSummary(context, actorToken,
                 { sessionId: conversationId, transcriptTokens: historical, summaryIds, leaseMs: summary.leaseMs }, signal,
                 project && { ...project, authorize: actorAuthority.coordinate, assertCurrent: () => {
@@ -238,7 +299,8 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
               const counting = "counting" in receipt ? receipt.counting : undefined;
               const beforeTokens = !counting ? 1 : counting.mode === "exact" ? counting.beforeTokens : counting.estimatedBeforeTokens;
               const afterTokens = !counting ? 1 : counting.mode === "exact" ? counting.afterTokens : counting.estimatedAfterTokens;
-              summaryFuse.record(beforeTokens,afterTokens,receipt.status === "no-benefit");
+              if(receipt.status==="not-needed")summaryFuse.shouldTry(false);
+              else if(receipt.status!=="not-attempted")summaryFuse.record(beforeTokens,afterTokens,receipt.status==="no-benefit");
               if (project) {
                 summaryProjection = receipt.status === "projected" ? receipt.modelProjection : undefined;
                 summaryIds = [];
@@ -250,22 +312,24 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
               // assembly can still safely filter it. Only that stable availability code
               // makes this optional optimization skippable; all other failures propagate.
               if (!(error instanceof Error) || error.message !== "MEMORY_CONTEXT_SOURCE_UNAVAILABLE") throw error;
-              check(signal); current.assertCurrent(); summaryFuse.record(1,1,true); summaryIds = []; summaryProjection = undefined;
+              check(signal); current.assertCurrent(); summaryIds = []; summaryProjection = undefined;
             }
           }
-          // No-benefit, unavailable, and empty historical sets count as an attempt for this user
-          // turn. Tool rounds keep the original units without repeatedly opening leases.
-          summaryTurn = turn;
+          // A below-line request does not spend an attempt. If a later tool round grows
+          // this same user turn above the soft line, it can still trigger once.
+          if(!policy||!project||summaryFuse.diagnostics().tripped)summaryTurn=turn;
         }
       }
+      const projection = summaryProjection ?? liveCheckpoint;
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
-        ...(summary ? { summaryIds: summaryIds.slice() } : {}),
-        ...(summaryProjection ? { summaryProjection } : {}),
+        ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
+        ...(projection ? { summaryProjection: projection } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },
         ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}),
         ...(historyCoverage ? { historyCoverage } : {}) };
     },
+    getCompactionDiagnostics:()=>summaryFuse.diagnostics(),
     async onResponse({ snapshot, signal }) {
       check(signal);
       const current = round;
