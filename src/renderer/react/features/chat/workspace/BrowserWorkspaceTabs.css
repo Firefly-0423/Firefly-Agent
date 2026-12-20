@@ -111,8 +111,8 @@
 .ff-browser-window__tab > button[data-browser-close-tab]:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 .ff-browser-window__tab > button[data-browser-close-tab]:disabled { cursor: default; }
 
-/* The tab currently handed over to Firefly keeps the same pill geometry, distinguished by its Firefly avatar. */
-.ff-browser-window__tab-avatar { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; flex: none; }
+/* The tab currently handed over to Firefly keeps the same pill geometry, distinguished by its unclipped Firefly chibi icon. */
+.ff-browser-window__tab-avatar { width: 18px; height: 18px; object-fit: contain; flex: none; }
 
 /* New tab and pane close: round, quiet controls that follow the tab row. */
 .ff-browser-window__strip > button {

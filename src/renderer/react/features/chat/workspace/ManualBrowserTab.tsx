@@ -1,5 +1,5 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
-import { Bot, ChevronDown, CircleAlert, Globe, Info, ShieldAlert } from "lucide-react";
+import { Bot, ChevronDown, CircleAlert, Globe, Hand, Info, ShieldAlert, ShieldCheck } from "lucide-react";
 import { type BrowserPermissionScope, type BrowserOwnedPageDto, type BrowserOwnedPermissionDto, type ManualBrowserApi, type BrowserReply, type ManualBrowserCommand } from "../../../../../shared/manual-browser";
 import { manualBrowserTarget, parseLocalAuthority, resolveAddressInput } from "../../../../../shared/local-network-target";
 import { useTranslation } from "../../../i18n";
@@ -57,6 +57,8 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const [confirmSnapshot, setConfirmSnapshot] = useState<string | null>(null);
   const [agentBlockedReason, setAgentBlockedReason] = useState<"observe_required" | null>(null);
   const prevIsAgentTab = useRef<boolean | undefined>(isAgentTab);
+  const takeoverTriggerRef = useRef<HTMLButtonElement>(null);
+  const takeoverConfirmRef = useRef<HTMLDivElement>(null);
   // Which parts of the consent panel are unfolded; the scope details follow the grant until the user toggles them.
   const [unfolded, setUnfolded] = useState<{ details?: boolean; agentSites?: boolean; agentScope?: boolean }>({});
   const detailsId = useId();
@@ -308,10 +310,15 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     void proposeSite(current.url, { mode: grant.scope.mode, hosts: grant.scope.hosts, actions: grant.scope.actions,
       resourceHosts: [...new Set([...(grant.scope.resourceHosts ?? []), ...chosen])], sourceBrowserId: current.browserId, sourceRequestId: current.requestId }, true);
   }
-  function closeTakeoverConfirm() {
+  function closeTakeoverConfirm(restoreFocus = false) {
     setTakeoverConfirmOpen(false);
     setConfirmSnapshot(null);
+    if (restoreFocus) takeoverTriggerRef.current?.focus();
   }
+  useEffect(() => {
+    if (!takeoverConfirmOpen) return;
+    takeoverConfirmRef.current?.querySelector<HTMLButtonElement>("[data-browser-confirm-agent]")?.focus({ preventScroll: true });
+  }, [takeoverConfirmOpen]);
   useEffect(() => {
     if (!active || agentControlled) {
       setTakeoverConfirmOpen(false);
@@ -458,7 +465,9 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const hasLiveWorkspacePage = !!workspacePageId && !!page.url && !page.error;
   const workspaceTakeoverBar = !!workspaceId && agentControlled && !scopeRef.current?.closed && (
     <div className="ff-browser-agent-bar ff-browser-agent-bar--workspace" data-state={pausedByUser ? "paused" : "granted"}>
-      <span className="ff-browser-agent-bar__dot" aria-hidden="true" />
+      {pausedByUser
+        ? <span className="ff-browser-agent-bar__dot" aria-hidden="true" />
+        : <img className="ff-browser-agent-bar__avatar" src={RUN_AVATAR_URLS.working} alt="" aria-hidden="true" draggable={false} />}
       <span className="ff-browser-agent-bar__label">
         {t(pausedByUser ? "browserWorkspace.agentTakeover.paused" : "browserWorkspace.agentTakeover.active")}
       </span>
@@ -473,14 +482,14 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
           {t("browserWorkspace.agentTakeover.takeOver")}
         </Button>
       ) : null}
-      <Button size="sm" variant="secondary" data-browser-disable-agent disabled={commandPending || agentTogglePending}
+      <Button size="sm" variant="ghost" data-browser-disable-agent disabled={commandPending || agentTogglePending}
         onClick={() => void toggleAgentControl(false)}>
         {t("browserWorkspace.agentTakeover.stop")}
       </Button>
     </div>
   );
   const takeoverTrigger = canEnableAgent ? (
-    <button type="button" className="ff-browser-takeover-trigger"
+    <button ref={takeoverTriggerRef} type="button" className="ff-browser-takeover-trigger"
       data-browser-enable-agent={!agentControlled || undefined}
       data-browser-agent-active={agentControlled ? "true" : undefined}
       aria-pressed={agentControlled}
@@ -494,23 +503,33 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     </button>
   ) : null;
   const takeoverConfirmOverlay = takeoverConfirmOpen && canEnableAgent && !agentControlled ? (
-    <div className="ff-browser-layer" data-browser-layer="takeover-confirm"
-      onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeTakeoverConfirm(); } }}>
-      <div className="ff-browser-layer__backdrop" onMouseDown={closeTakeoverConfirm} />
-      <div className="ff-browser-popover ff-browser-takeover-confirm" role="dialog" aria-label={t("browserWorkspace.agentTakeover.confirmTitle")}>
+    <div className="ff-browser-layer ff-browser-layer--scrim" data-browser-layer="takeover-confirm"
+      onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeTakeoverConfirm(true); } }}>
+      <div className="ff-browser-layer__backdrop" onMouseDown={() => closeTakeoverConfirm(false)} />
+      <div ref={takeoverConfirmRef} className="ff-browser-popover ff-browser-takeover-confirm" role="dialog" aria-label={t("browserWorkspace.agentTakeover.confirmTitle")}>
         <div className="ff-browser-takeover-confirm__head">
-          <img className="ff-browser-takeover-confirm__avatar" src={RUN_AVATAR_URLS.done} alt="" aria-hidden="true" draggable={false} />
-          <h3>{t("browserWorkspace.agentTakeover.confirmTitle")}</h3>
+          <div className="ff-browser-takeover-confirm__badge">
+            <img className="ff-browser-takeover-confirm__avatar" src={RUN_AVATAR_URLS.done} alt="" aria-hidden="true" draggable={false} />
+          </div>
+          <div className="ff-browser-takeover-confirm__titles">
+            <h3>{t("browserWorkspace.agentTakeover.confirmTitle")}</h3>
+            <p>{t("browserWorkspace.agentTakeover.confirmSubtitle")}</p>
+          </div>
         </div>
-        <ul className="ff-browser-takeover-confirm__rules">
-          <li>{t("browserWorkspace.agentTakeover.ruleScope")}</li>
-          <li>{t("browserWorkspace.agentTakeover.ruleBlocked")}</li>
-          <li>{t("browserWorkspace.agentTakeover.ruleControl")}</li>
-        </ul>
+        <div className="ff-browser-takeover-confirm__rules">
+          <div className="ff-browser-takeover-confirm__rule">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>{t("browserWorkspace.agentTakeover.ruleSafe")}</span>
+          </div>
+          <div className="ff-browser-takeover-confirm__rule">
+            <Hand size={15} aria-hidden="true" />
+            <span>{t("browserWorkspace.agentTakeover.rulePause")}</span>
+          </div>
+        </div>
         <div className="ff-browser-takeover-confirm__actions">
-          <Button size="sm" variant="secondary" data-browser-cancel-agent onClick={closeTakeoverConfirm}>{t("browserWorkspace.agentTakeover.cancel")}</Button>
+          <Button size="sm" variant="ghost" data-browser-cancel-agent onClick={() => closeTakeoverConfirm(true)}>{t("browserWorkspace.agentTakeover.cancel")}</Button>
           <Button size="sm" variant="primary" data-browser-confirm-agent disabled={agentTogglePending}
-            onClick={() => { closeTakeoverConfirm(); void toggleAgentControl(true); }}>
+            onClick={() => { closeTakeoverConfirm(false); void toggleAgentControl(true); }}>
             {t("browserWorkspace.agentTakeover.confirm")}
           </Button>
         </div>
@@ -671,7 +690,6 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
         </Button>
       </div>}
     </section>}
-    {workspaceTakeoverBar}
     {guide}
     {!showGuide && <BrowserWorkspacePanel page={!available ? { ...page, error: "blocked" } : page}
       address={address} labels={labels} navigationAvailable={available && granted && !permissionBusy && !stateFailure && !!ownerKey && !page.closed}
@@ -680,6 +698,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       viewportRef={viewport} onAddressChange={editAddress} onAddressReset={resetAddress} onNavigate={navigate}
       toolbarEnd={<>{takeoverTrigger}{chrome.toolbarEnd}</>}
       belowToolbar={<>
+        {workspaceTakeoverBar}
         {chrome.belowToolbar}
         {!!workspaceId && agentControlled && !page.closed && !pausedByUser && agentBlockedReason === "observe_required" && (
           <Note tone="info" role="status">{t("browserWorkspace.observeRequired")}</Note>
