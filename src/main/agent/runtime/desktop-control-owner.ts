@@ -352,9 +352,10 @@ export function createDesktopControlOwner(deps: Dependencies) {
           ? { hint: "动作未执行；已刷新画面，请从新观察重新定位，不要重复询问授权。" } : {}) }; }
         catch (cause) {
           logPrivateFailure(access, r.privateStage ?? "feedback_capture", privateReason(cause), cause);
-          if (session.mode === "background" && r.access.lane === "march7" && !access.signal.aborted
-            && (result.state === "delivered" || result.state === "confirmed"))
-            access.reportBackgroundFailure?.("E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED");
+          if (session.mode === "background" && r.access.lane === "march7" && !access.signal.aborted) {
+            if (result.state === "confirmed") access.reportBackgroundFailure?.("E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED");
+            else if (result.state === "delivered") access.reportBackgroundFailure?.("E_DESKTOP_BACKGROUND_ACTION_UNKNOWN");
+          }
           if (session.mode === "foreground" && live(r)) access.recoverable?.();
           await stop();
           if (foregroundWritePending) return { state: "unknown", effectState: "unknown", hint: "已投递，无法确认效果。不得自动重试。" };

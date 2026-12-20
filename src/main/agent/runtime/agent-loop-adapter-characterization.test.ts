@@ -197,7 +197,8 @@ describe("Adapter orchestration boundaries", () => {
   });
 
   it.each([
-    ["observation-failed", "confirmed", "E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED", "已执行桌面写入，但复看窗口失败"],
+    ["observation-failed", "confirmed", "E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED", "已确认桌面写入，但复看窗口失败"],
+    ["delivered-observation-failed", "delivered", "E_DESKTOP_BACKGROUND_ACTION_UNKNOWN", "桌面动作效果未知"],
     ["unknown", "unknown", "E_DESKTOP_BACKGROUND_ACTION_UNKNOWN", "桌面动作效果未知"],
   ] as const)("reports explicit post-write receipt when March 7 action is %s", async (label, actionState, code, message) => {
     const prior = getCurrentLevel();

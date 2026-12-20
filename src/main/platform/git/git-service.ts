@@ -167,14 +167,15 @@ const localAbsolute = (value: string): boolean => path.isAbsolute(value) &&
   (process.platform !== "win32" || /^[a-z]:[\\/]/iu.test(value));
 
 const localReviewGitVersionCache = new Map<string, boolean>();
+// --attr-source=HEAD landed in Git 2.40; --no-lazy-fetch landed in Git 2.45.
 function isSupportedLocalReviewGitVersion(output: string): boolean {
   const match = /git version\s+(\d+)\.(\d+)/i.exec(output);
   if (!match) return false;
   const major = Number(match[1]), minor = Number(match[2]);
-  return major > 2 || (major === 2 && minor >= 40);
+  return major > 2 || (major === 2 && minor >= 45);
 }
 
-async function localReviewGitPath(
+export async function localReviewGitPath(
   workspaceRoot: string,
   env: NodeJS.ProcessEnv,
   run: (file: string, args: readonly string[], options: { encoding: "utf8"; windowsHide: true; timeout: number; env: NodeJS.ProcessEnv }) => Promise<{ stdout: string }>,
@@ -191,15 +192,19 @@ async function localReviewGitPath(
   for (const candidate of candidates) {
     if (within(workspaceRoot, candidate) || !fs.existsSync(candidate)) continue;
     let actual: string;
+    let stat: fs.Stats;
     try {
       actual = fs.realpathSync.native(candidate);
-      if (!localAbsolute(actual) || within(workspaceRoot, actual) || !fs.statSync(actual).isFile()) continue;
+      if (!localAbsolute(actual) || within(workspaceRoot, actual)) continue;
+      stat = fs.statSync(actual);
+      if (!stat.isFile()) continue;
       fs.accessSync(actual, fs.constants.X_OK);
     } catch { continue; }
     const dedupeKey = windows ? actual.toLowerCase() : actual;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    let supported = localReviewGitVersionCache.get(dedupeKey);
+    const cacheKey = `${dedupeKey}|${stat.size}|${stat.mtimeMs}`;
+    let supported = localReviewGitVersionCache.get(cacheKey);
     if (supported === undefined) {
       try {
         const { stdout } = await run(actual, ["--version"], {
@@ -210,7 +215,7 @@ async function localReviewGitPath(
       } catch {
         supported = false;
       }
-      localReviewGitVersionCache.set(dedupeKey, supported);
+      localReviewGitVersionCache.set(cacheKey, supported);
     }
     if (supported) return actual;
     sawUnsupported = true;

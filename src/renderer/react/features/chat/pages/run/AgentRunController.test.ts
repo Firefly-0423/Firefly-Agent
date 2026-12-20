@@ -317,6 +317,8 @@ test.each([
   ["E_DESKTOP_WINDOW_SELECTION_CHANGED", "选中的窗口已关闭或变化"],
   ["E_DESKTOP_WINDOW_LIST_UNAVAILABLE", "没能列出可选窗口"],
   ["E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE", "没能读取已选窗口"],
+  ["E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED", "已确认桌面写入，但复看窗口失败"],
+  ["E_DESKTOP_BACKGROUND_ACTION_UNKNOWN", "桌面动作效果未知"],
 ])("reports the March 7 desktop failure %s without private diagnostic details", async (code, notice) => {
   const s = runScenario({ input: { targetMode: "code" } }); await s.ready();
   await s.fail("PRIVATE_NATIVE_WINDOW_TITLE", { code, errorSource: "tool" });
@@ -324,6 +326,7 @@ test.each([
   expect(shown).toContain(notice);
   expect(shown).toContain(code);
   expect(shown).not.toContain("PRIVATE_NATIVE_WINDOW_TITLE");
+  expect(shown).not.toContain("工具执行失败");
 });
 
 describe("Chat attachment that needs Work mode", () => {

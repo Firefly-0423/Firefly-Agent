@@ -38,7 +38,7 @@ const DESKTOP_BACKGROUND_FAILURE_REPLIES = {
   E_DESKTOP_WINDOW_SELECTION_CHANGED: "选中的窗口已关闭或变化，三月七没有进行桌面操作。请重新确认目标窗口。",
   E_DESKTOP_WINDOW_LIST_UNAVAILABLE: "三月七没能列出可选窗口，未进行桌面操作。",
   E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE: "三月七没能读取已选窗口，未发送任何点击或输入。",
-  E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED: "三月七已执行桌面写入，但复看窗口失败；请直接核对目标窗口，不要重复操作。",
+  E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED: "三月七已确认桌面写入，但复看窗口失败；请直接核对目标窗口，不要重复操作。",
   E_DESKTOP_BACKGROUND_ACTION_UNKNOWN: "三月七的桌面动作效果未知；请直接核对目标窗口，不要重试。",
 } as const;
 
