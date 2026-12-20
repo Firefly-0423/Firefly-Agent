@@ -346,6 +346,8 @@
       "unavailable": "当前本地检查不可用",
       "forbidden": "只可在当前 Code 会话中检查",
       "invalid-scope": "仅支持当前工作区内已跟踪且有差异的文件",
+      "unsupported-worktree": "当前本地检查暂不支持 linked worktree，请在主工作区使用",
+      "unsupported-git": "当前系统 Git 版本过旧且无兼容内置 Git（需要 >= 2.40）",
       "busy": "已有一次检查进行中",
       "stale": "本次确认已过期，或者任务、工作区、所选内容发生了变化",
       "cancelled": "检查已取消",

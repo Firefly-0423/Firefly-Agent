@@ -14,7 +14,7 @@ import { getAgentRunStore, type AgentRunRequestSnapshot } from "../../loop/run-s
 import { appendRunFact, materializeAgentLoopStartTranscript, buildAgentLoopPromptLayers } from "./prompt-builder";
 import { resolveHarnessTier } from "../../loop/turn-meter";
 import { preparePlanRunContext } from "./plan-lifecycle";
-import { getApprovedPlan, isToolAllowedInPlan } from "../../tools/plan-mode";
+import { getApprovedPlan, getPlanState, isToolAllowedInPlan } from "../../tools/plan-mode";
 import { app } from "electron";
 import { logger, LogTag } from "../../../base/logging/logger";
 
@@ -92,8 +92,11 @@ export async function prepareAgentLoopRun(
   const queuedApprovedPlan = settings.deferApprovedPlanUntilLease && config.conversationMode === "code"
     ? getApprovedPlan(conversationId) : undefined;
   // Capture the approval identity without journalling its execution instructions while the run is queued.
-  const planRun: Awaited<ReturnType<typeof preparePlanRunContext>> = queuedApprovedPlan
-    ? { planState: "EXECUTING" } : await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId });
+  const isMarch7Request = config.desktopOperatorRequest !== undefined;
+  const planRun: Awaited<ReturnType<typeof preparePlanRunContext>> = isMarch7Request
+    ? { planState: config.conversationMode === "code" ? getPlanState(conversationId) : undefined }
+    : queuedApprovedPlan
+      ? { planState: "EXECUTING" } : await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId });
   const { planState: plannedState, planFact, planContextBlock } = planRun;
   logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
   const vendor: VendorConfig = vendorConfigFromSettings(config.settings);

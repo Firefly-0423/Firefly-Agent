@@ -183,8 +183,11 @@ function createReviewConfirmation(driver: Driver) {
         entry.timer.unref();
         return preview;
       } catch (error) {
-        const failed = !entry.stillCurrent() || error instanceof Error && error.message === "OFFLINE_REVIEW_STALE" ? status("stale") :
-          error instanceof Error && error.message === "OFFLINE_REVIEW_SCOPE" ? status("invalid-scope") : status("failed");
+        const message = error instanceof Error ? error.message : "";
+        const failed = !entry.stillCurrent() || message === "OFFLINE_REVIEW_STALE" ? status("stale") :
+          message === "LOCAL_REVIEW_UNSUPPORTED_WORKTREE" ? status("unsupported-worktree") :
+            message === "LOCAL_REVIEW_GIT_UNSUPPORTED" ? status("unsupported-git") :
+              message === "OFFLINE_REVIEW_SCOPE" ? status("invalid-scope") : status("failed");
         release(entry, true);
         return failed;
       }

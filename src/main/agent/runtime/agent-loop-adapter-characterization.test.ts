@@ -196,6 +196,64 @@ describe("Adapter orchestration boundaries", () => {
     expect(publicOutput).not.toMatch(/MEMORY_CONTEXT_REQUEST_CHANGED|private window title|private native reply|private list diagnostics|private native approval failure/);
   });
 
+  it.each([
+    ["observation-failed", "confirmed", "E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED", "已执行桌面写入，但复看窗口失败"],
+    ["unknown", "unknown", "E_DESKTOP_BACKGROUND_ACTION_UNKNOWN", "桌面动作效果未知"],
+  ] as const)("reports explicit post-write receipt when March 7 action is %s", async (label, actionState, code, message) => {
+    const prior = getCurrentLevel();
+    setCurrentLevel("per-action");
+    onTestFinished(() => setCurrentLevel(prior));
+    const targetSignal = new AbortController().signal;
+    const grant = { mode: "background" as const, grantedAt: 1, expiresAt: Date.now() + 60_000 };
+    const candidate = { hwnd: 12, pid: 89, processStart: "111", title: "synthetic", app: "synthetic.exe", windowClass: "TestDraft" };
+    const observe = vi.fn()
+      .mockResolvedValueOnce({ snapshotId: "snap-1", nodes: [] })
+      .mockRejectedValueOnce(new Error("private observe failure"));
+    const act = vi.fn(async () => ({ state: actionState }));
+    const owner = createDesktopControlOwner({
+      getGrant: () => grant,
+      getSelectedMode: () => "background",
+      authorize: async () => grant,
+      grantSignal: () => targetSignal,
+      isGrantCurrent: value => value === grant,
+      pick: async () => candidate,
+      executor: () => ({ observe, act, close: async () => {} }) as never,
+      getForegroundDisplay: () => null,
+      screenExecutor: () => { throw Error("unexpected foreground work"); },
+      beginForeground: () => null,
+    });
+    const desktop = createDesktopControlTool(owner, () => true);
+    collaborators.getById.mockReturnValue(desktop);
+    collaborators.dispatchDesktop
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ id: "m7-obs", name: desktop.id, arguments: '{"kind":"observe"}' }] })
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ id: "m7-act", name: desktop.id, arguments: '{"kind":"click","snapshotId":"snap-1","elementRef":"btn-1"}' }] });
+    const runId = "march7-post-write-" + label;
+    const { AgentRunStore } = await vi.importActual<typeof import("../loop/run-store")>("../loop/run-store");
+    const journal = new AgentRunStore(collaborators.root);
+    collaborators.store.create.mockImplementation(journal.create.bind(journal));
+    collaborators.store.get.mockImplementation(journal.get.bind(journal));
+    collaborators.store.recordTool.mockImplementation(journal.recordTool.bind(journal));
+    collaborators.store.recordTools.mockImplementation(journal.recordTools.bind(journal));
+    collaborators.store.markTerminal.mockImplementation(journal.markTerminal.bind(journal));
+    collaborators.store.readTaskModelBudget.mockImplementation(journal.readTaskModelBudget.bind(journal));
+    collaborators.store.recordTaskModelBudget.mockImplementation(journal.recordTaskModelBudget.bind(journal));
+    const originalLoop = await vi.importActual<typeof import("../loop")>("../loop");
+    collaborators.run.mockImplementation(async (input: AgentLoopInput) => originalLoop.runAgentLoop(input));
+    const original = options(runId);
+    const reply = await runAgentLoopWithAdapter({
+      ...original, conversationId: runId, conversationMode: "code", desktopOperatorRequest: "点击测试按钮",
+      desktopControlTargetSignal: targetSignal, isDesktopControlCurrent: () => true, tools: [desktop],
+      settings: { ...original.settings, provider: getCustomEndpointProvider("local"), baseUrl: "http://127.0.0.1:28331/v1",
+        explicitTransport: "openai", multimodal: false },
+    } as never, new AbortController().signal, vi.fn());
+    expect(reply).toMatchObject({
+      reply: expect.stringContaining(message),
+      terminal: { status: "runtime_error", reason: code, errorSource: "tool", externalEffectsMayContinue: true },
+    });
+    expect(act).toHaveBeenCalledOnce();
+    expect(collaborators.store.markTerminal).toHaveBeenCalledWith(runId, "failed");
+  });
+
   it("preserves all checkpoint fields including a committed compaction epoch", async () => {
     const checkpoint = { messages: [], state: { todoItems: [], uncertainEffects: [] }, toolOutputs: [], rounds: 2, cache: { cacheEpoch: 5, epochReason: "compaction" },
       insertions: [], at: 83 };

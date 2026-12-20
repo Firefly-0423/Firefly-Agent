@@ -17,7 +17,8 @@ type PrivateDesktopObservation = {
 export const desktopToolId = "computer_use_desktop";
 export type DesktopControlLane = "firefly" | "march7";
 export type DesktopBackgroundFailureCode = "E_DESKTOP_BACKGROUND_NOT_APPROVED" | "E_DESKTOP_WINDOW_SELECTION_CANCELLED"
-  | "E_DESKTOP_WINDOW_SELECTION_CHANGED" | "E_DESKTOP_WINDOW_LIST_UNAVAILABLE" | "E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE";
+  | "E_DESKTOP_WINDOW_SELECTION_CHANGED" | "E_DESKTOP_WINDOW_LIST_UNAVAILABLE" | "E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE"
+  | "E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED" | "E_DESKTOP_BACKGROUND_ACTION_UNKNOWN";
 export interface DesktopRunAccess {
   /** Set by the trusted run adapter, never by model/tool arguments. */
   lane?: DesktopControlLane;
@@ -337,6 +338,8 @@ export function createDesktopControlOwner(deps: Dependencies) {
       }
       if (!live(r) || result.state === "unknown") {
         logPrivateFailure(access, "delivery", "effect_unknown");
+        if (session.mode === "background" && r.access.lane === "march7" && !access.signal.aborted)
+          access.reportBackgroundFailure?.("E_DESKTOP_BACKGROUND_ACTION_UNKNOWN");
         if (session.mode === "foreground" && live(r)) access.recoverable?.();
         await stop();
         return { state: "unknown", effectState: "unknown", hint: "操作效果未知，不得重试；请核对目标窗口。" };
@@ -349,6 +352,9 @@ export function createDesktopControlOwner(deps: Dependencies) {
           ? { hint: "动作未执行；已刷新画面，请从新观察重新定位，不要重复询问授权。" } : {}) }; }
         catch (cause) {
           logPrivateFailure(access, r.privateStage ?? "feedback_capture", privateReason(cause), cause);
+          if (session.mode === "background" && r.access.lane === "march7" && !access.signal.aborted
+            && (result.state === "delivered" || result.state === "confirmed"))
+            access.reportBackgroundFailure?.("E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED");
           if (session.mode === "foreground" && live(r)) access.recoverable?.();
           await stop();
           if (foregroundWritePending) return { state: "unknown", effectState: "unknown", hint: "已投递，无法确认效果。不得自动重试。" };

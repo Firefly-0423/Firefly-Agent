@@ -68,6 +68,15 @@ describe("Run preparation persistence boundary", () => {
     expect(collaborators.create).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({ isolatedDesktopOperator: "march7" }),
     }));
+    expect(collaborators.plan).not.toHaveBeenCalled();
+  });
+
+  it("reads plan state without mutating a pending PLAN_REVIEW when March 7 is requested in code mode", async () => {
+    const prepared = await prepareAgentLoopRun({
+      ...options(), conversationMode: "code", executionMode: "work", desktopOperatorRequest: "观察合成灯板",
+    } as never, new AbortController().signal);
+    expect(prepared.desktopOperatorBlocked).toBeTruthy();
+    expect(collaborators.plan).not.toHaveBeenCalled();
   });
 
   it("rejects an unidentified run before touching plan state or the store", async () => {

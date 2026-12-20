@@ -22,7 +22,7 @@ export type CodeReviewCoverage = Readonly<{
   partial: boolean;
 }>;
 export type CodeReviewStatusOnly = Readonly<{
-  status: "unavailable" | "forbidden" | "invalid-scope" | "busy" | "stale" |
+  status: "unavailable" | "forbidden" | "invalid-scope" | "unsupported-worktree" | "unsupported-git" | "busy" | "stale" |
     "cancelled" | "budget" | "empty" | "invalid-reply" | "failed";
 }>;
 export type CodeReviewPreview = Readonly<{

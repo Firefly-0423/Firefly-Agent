@@ -161,16 +161,33 @@ function isStatusResult(value: ReadyWorkspace | CodeGitStatus): value is CodeGit
 }
 
 const localGitError = (): never => { throw Error("OFFLINE_REVIEW_SCOPE"); };
+const unsupportedWorktreeError = (): never => { throw Error("LOCAL_REVIEW_UNSUPPORTED_WORKTREE"); };
 const samePath = (left: string, right: string) => path.relative(left, right) === "";
 const localAbsolute = (value: string): boolean => path.isAbsolute(value) &&
   (process.platform !== "win32" || /^[a-z]:[\\/]/iu.test(value));
 
-function localReviewGitPath(workspaceRoot: string, env: NodeJS.ProcessEnv, bundled?: string): string | undefined {
+const localReviewGitVersionCache = new Map<string, boolean>();
+function isSupportedLocalReviewGitVersion(output: string): boolean {
+  const match = /git version\s+(\d+)\.(\d+)/i.exec(output);
+  if (!match) return false;
+  const major = Number(match[1]), minor = Number(match[2]);
+  return major > 2 || (major === 2 && minor >= 40);
+}
+
+async function localReviewGitPath(
+  workspaceRoot: string,
+  env: NodeJS.ProcessEnv,
+  run: (file: string, args: readonly string[], options: { encoding: "utf8"; windowsHide: true; timeout: number; env: NodeJS.ProcessEnv }) => Promise<{ stdout: string }>,
+  bundled?: string,
+): Promise<string> {
   const windows = process.platform === "win32";
   const configuredPath = Object.entries(env).find(([name]) => windows ? name.toUpperCase() === "PATH" : name === "PATH")?.[1] ?? "";
   const candidates = configuredPath.split(path.delimiter).filter(localAbsolute)
     .map(dir => path.join(dir, windows ? "git.exe" : "git"));
   if (bundled && localAbsolute(bundled)) candidates.push(bundled);
+  const nullDevice = windows ? "NUL" : "/dev/null";
+  let sawUnsupported = false;
+  const seen = new Set<string>();
   for (const candidate of candidates) {
     if (within(workspaceRoot, candidate) || !fs.existsSync(candidate)) continue;
     let actual: string;
@@ -179,14 +196,35 @@ function localReviewGitPath(workspaceRoot: string, env: NodeJS.ProcessEnv, bundl
       if (!localAbsolute(actual) || within(workspaceRoot, actual) || !fs.statSync(actual).isFile()) continue;
       fs.accessSync(actual, fs.constants.X_OK);
     } catch { continue; }
-    return actual;
+    const dedupeKey = windows ? actual.toLowerCase() : actual;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    let supported = localReviewGitVersionCache.get(dedupeKey);
+    if (supported === undefined) {
+      try {
+        const { stdout } = await run(actual, ["--version"], {
+          encoding: "utf8", windowsHide: true, timeout: 3_000,
+          env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nullDevice },
+        });
+        supported = isSupportedLocalReviewGitVersion(stdout);
+      } catch {
+        supported = false;
+      }
+      localReviewGitVersionCache.set(dedupeKey, supported);
+    }
+    if (supported) return actual;
+    sawUnsupported = true;
   }
-  return undefined;
+  throw Error(sawUnsupported ? "LOCAL_REVIEW_GIT_UNSUPPORTED" : "LOCAL_REVIEW_GIT_UNAVAILABLE");
 }
 
 function assertDirectReviewMetadata(workspaceRoot: string): void {
   const metadata = path.join(workspaceRoot, ".git");
-  if (!localAbsolute(workspaceRoot) || !samePath(canonicalPath(metadata), metadata)) localGitError();
+  if (!localAbsolute(workspaceRoot)) localGitError();
+  const metadataInfo = fs.lstatSync(metadata);
+  if (metadataInfo.isSymbolicLink()) localGitError();
+  if (metadataInfo.isFile()) unsupportedWorktreeError();
+  if (!samePath(canonicalPath(metadata), metadata)) localGitError();
   for (const name of ["objects", "info", "objects/info"]) {
     const directory = path.join(metadata, name);
     try {
@@ -196,7 +234,9 @@ function assertDirectReviewMetadata(workspaceRoot: string): void {
       if (name === "objects" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  for (const name of ["commondir", "config.worktree", "objects/info/alternates", "objects/info/http-alternates"]) {
+  try { fs.lstatSync(path.join(metadata, "commondir")); unsupportedWorktreeError(); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  for (const name of ["config.worktree", "objects/info/alternates", "objects/info/http-alternates"]) {
     try { fs.lstatSync(path.join(metadata, name)); localGitError(); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
@@ -334,8 +374,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
     const env = buildMinimalHelperEnv();
     // Search only explicit absolute locations from Main's configured PATH or its
     // own bundled executable; don't probe "git" from the reviewed directory.
-    const executable = localReviewGitPath(ctx.workspaceRoot, env, deps.getBundledLocalReviewGitPath?.());
-    if (!executable) throw Error("LOCAL_REVIEW_GIT_UNAVAILABLE");
+    const executable = await localReviewGitPath(ctx.workspaceRoot, env, runGit, deps.getBundledLocalReviewGitPath?.());
     const binaryDirectory = path.dirname(executable);
     const windows = process.platform === "win32";
     const nullDevice = windows ? "NUL" : "/dev/null";

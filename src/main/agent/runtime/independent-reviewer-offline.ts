@@ -123,7 +123,11 @@ function reviewWorkspace(root: string, isolationRoot?: string): { workspace: str
   const metadata = path.join(workspace, ".git");
   // Retain the ordinary local worktree boundary; no alternate .git file grants.
   identity(workspace);
+  const metadataInfo = fs.lstatSync(metadata);
+  if (metadataInfo.isSymbolicLink()) failScope();
+  if (metadataInfo.isFile()) throw Error("LOCAL_REVIEW_UNSUPPORTED_WORKTREE");
   identity(metadata);
+  if (fs.existsSync(path.join(metadata, "commondir"))) throw Error("LOCAL_REVIEW_UNSUPPORTED_WORKTREE");
   return { workspace, metadata };
 }
 

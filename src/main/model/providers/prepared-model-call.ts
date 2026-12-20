@@ -392,10 +392,8 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
         if(started)changed();
         check(call,input.config,input.signal);
         if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
-        started=true;observe("start");
         check(call,input.config,input.signal);
         if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
-        dispatched=true;
         return attemptOnce(outgoing);
       };
       // Node's RequestInit types lag the undici package; the dispatcher option is the same at runtime.
@@ -414,6 +412,12 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
           wireLease?.settle();
           wireLease = reserveTaskWire(input.prepared.serializedBody, input.prepared.request.maxOutputTokens,
             request.signal, input.prepared.request.cachedInputTokens);
+          if(!started){
+            started=true; observe("start");
+            check(call,input.config,input.signal);
+            if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
+          }
+          dispatched=true;
           response = await delegate(watched, { dispatcher: call.adapter.transport === "ollama-native"
           ? getOllamaDirectDispatcher() : modelConnectionPool() } as unknown as RequestInit); }
         catch(error){ clearTimeout(timer); throw error; }

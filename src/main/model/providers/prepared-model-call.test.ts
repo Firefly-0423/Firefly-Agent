@@ -841,6 +841,20 @@ describe("task budget at the prepared wire boundary", () => {
     expect(sent).not.toHaveBeenCalled();
     expect(test.read()).toMatchObject({ charged: 0, attempts: 0 });
   });
+
+  it("does not emit model execution lifecycle records when the initial budget reservation rejects", async () => {
+    const f = fixture("responses"), test = budget(1_000);
+    const sent = vi.fn(async () => sse("responses"));
+    const observe = vi.fn();
+    vi.stubGlobal("fetch", sent);
+    await expect(runInTaskModelBudget(test.budget, () => dispatchPreparedModelCall({
+      prepared: prepareModelCall(f.adapter, f.request, f.config, f.identity), config: f.config, timeoutMs: 1_000,
+      onModelExecution: observe,
+    }))).rejects.toMatchObject({ code: "MEMORY_TASK_TOKEN_BUDGET_EXCEEDED" });
+    expect(sent).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
+    expect(test.read()).toMatchObject({ charged: 0, attempts: 0 });
+  });
 });
 
 it("charges a cache-read-only Anthropic reply as uncached plus cache-read tokens", async () => {

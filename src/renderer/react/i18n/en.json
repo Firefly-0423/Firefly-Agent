@@ -346,6 +346,8 @@
       "unavailable": "The local check is currently unavailable.",
       "forbidden": "Open the current Code session to check changes.",
       "invalid-scope": "Select tracked, changed files in this workspace.",
+      "unsupported-worktree": "Local checks do not support linked worktrees yet. Run from the main working tree.",
+      "unsupported-git": "Installed Git is too old and no compatible bundled Git was found (requires >= 2.40).",
       "busy": "Another check is in progress.",
       "stale": "This confirmation expired, or the task, workspace, or selection changed.",
       "cancelled": "The check was cancelled.",

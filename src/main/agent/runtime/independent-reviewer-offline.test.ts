@@ -250,6 +250,15 @@ it("an ordinary test request without a live Main read approval cannot prepare a 
   expect(f.sent).not.toHaveBeenCalled();
 });
 
+it("reports linked worktree .git file explicitly as unsupported without following external metadata", async () => {
+  const f = await setup();
+  const gitPath = path.join(f.root, ".git");
+  fs.rmSync(gitPath, { recursive: true, force: true });
+  fs.writeFileSync(gitPath, "gitdir: ../external-gitdir\n", "utf8");
+  await expect(f.prepare()).rejects.toThrow("LOCAL_REVIEW_UNSUPPORTED_WORKTREE");
+  expect(f.sent).not.toHaveBeenCalled();
+});
+
 it("does not initialize the offline reviewer on a production-profile descriptor", async () => {
   const storage = await import("../../base/storage/storage-context");
   const current = storage.getStorageContext();
