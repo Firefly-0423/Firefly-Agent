@@ -405,6 +405,9 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
     const signals = Array.from(new Set([...(prev?.signals ?? []), ...probe.signals]));
     const severity = !prev || rank(probe.severity) > rank(prev.severity) ? probe.severity : prev.severity;
     run.state.inboundTaint = { tainted: true, severity, signals };
+    if (run.toolDispatchContext.toolContext) {
+      run.toolDispatchContext.toolContext.inboundTaint = run.state.inboundTaint;
+    }
   }
   const fileRead = readFileEvidence(call, commitResult);
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);

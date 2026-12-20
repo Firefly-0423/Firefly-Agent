@@ -277,6 +277,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       conversationId: threadId,
       fileAccessLevel,
       permissionMode: options.permissionMode,
+      ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
     });
     if (evaluation.verdict === "deny") {
       logger.info(LogTag.Runtime, `governance: denied tool=${toolId} (${evaluation.errorCode ?? "policy"})`);
@@ -306,6 +307,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       conversationId: threadId,
       fileAccessLevel,
       permissionMode: options.permissionMode,
+      ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
       ...(approvalTarget ? { approvalTarget } : {}),
       runId,
       origin,
@@ -350,6 +352,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       conversationId: threadId,
       fileAccessLevel,
       permissionMode: options.permissionMode,
+      ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
     }).verdict !== "allow") return false;
     return governanceEngine.revalidate({
       tool,
@@ -358,6 +361,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       conversationId: threadId,
       fileAccessLevel,
       permissionMode: options.permissionMode,
+      ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
       approvalRequired,
       ...(governedAutoAllow ? { governedAutoAllow } : {}),
       runId,

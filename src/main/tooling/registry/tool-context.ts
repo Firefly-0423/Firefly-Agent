@@ -64,6 +64,8 @@ export interface ToolContext {
   strictWorkspacePolicy?: StrictWorkspacePolicy;
   /** Current approved, exact write_file invocation; returns the narrower fixed native root or throws. */
   codeWritePilot?: (file: string, call: ToolContext) => string;
+  /** Latched inbound prompt-injection taint from untrusted tool outputs in the current run. */
+  inboundTaint?: { tainted: boolean; severity: "none" | "low" | "high"; signals: string[] };
   execution?: { scope: ExecutionScope; permit?: LeafPermit; coordinator: RunExecutionCoordinator };
 }
 
