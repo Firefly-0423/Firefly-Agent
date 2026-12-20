@@ -34,7 +34,7 @@ interface Scope {
 export interface ManualBrowserTabHandle { close(): Promise<boolean> }
 
 /** Main owns the active conversation, permission decisions and guest. DTOs are presentation only. */
-export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true, onClose, ref }: { sessionId?: string; workspaceId?: string; tabId?: string; active?: boolean; onClose(): void; ref?: Ref<ManualBrowserTabHandle> }) {
+export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true, isAgentTab, onAgentControlChanged, onClose, ref }: { sessionId?: string; workspaceId?: string; tabId?: string; active?: boolean; isAgentTab?: boolean; onAgentControlChanged?: () => void; onClose(): void; ref?: Ref<ManualBrowserTabHandle> }) {
   const ownerSessionId = workspaceId ? undefined : sessionId;
   const ownerKey = workspaceId && tabId ? workspaceId : ownerSessionId;
   const { t } = useTranslation();
@@ -50,6 +50,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const [scopeReloaded, setScopeReloaded] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [pausedByUser, setPausedByUser] = useState(false);
+  const [agentControlled, setAgentControlled] = useState(false);
   const [agentBlockedReason, setAgentBlockedReason] = useState<"observe_required" | null>(null);
   // Which parts of the consent panel are unfolded; the scope details follow the grant until the user toggles them.
   const [unfolded, setUnfolded] = useState<{ details?: boolean; agentSites?: boolean; agentScope?: boolean }>({});
@@ -78,6 +79,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       acceptPermission(dto) {
         if (scope.disposed || scope.closed || !belongs(scope, dto)) return;
         scope.permission = dto; setPermission(dto);
+        if (scope.workspaceId) setAgentControlled(dto.agentControlled === true);
       },
       accept(dto) {
         if (scope.disposed || scope.closed || !scope.ownerKey || !belongs(scope, dto)) return;
@@ -93,6 +95,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
           setPage(emptyPage(scope.sessionId, scope.workspaceId, scope.tabId));
         } else setPage({ ...dto, error: dto.error === null ? null : dto.error === "blocked_url" || dto.error === "network_unavailable" ? "blocked" : "load_failed" });
         setPausedByUser(!dto.closed && dto.pausedByUser === true);
+        if (scope.workspaceId && dto.agentControlled !== undefined) setAgentControlled(!dto.closed && dto.agentControlled === true);
         setAgentBlockedReason(dto.closed ? null : dto.agentBlockedReason ?? null);
         if (dto.error === "cleanup_failed") { failCleanup(scope); return; }
         setFailure(dto.error);
@@ -100,7 +103,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       },
     };
     scopeRef.current = scope; setAvailable(false); setChecked(false); setAddress(""); setAgentSites(""); setAgentResources(""); setFailure(null); setAgentBlockedReason(null); setPermission(null); setPermissionBusy(false); setSelectedResources({ browserId: "", requestId: 0, hosts: [] }); setScopeReloaded(false);
-    setPausedByUser(false);
+    setPausedByUser(false); setAgentControlled(false);
     setPage(emptyPage(ownerSessionId, workspaceId, tabId));
     setCommandPending(false); setClosing(false); setStateFailure(false); setStateBusy(false);
     const readPermission = (includePage = false) => {
@@ -300,6 +303,36 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     void proposeSite(current.url, { mode: grant.scope.mode, hosts: grant.scope.hosts, actions: grant.scope.actions,
       resourceHosts: [...new Set([...(grant.scope.resourceHosts ?? []), ...chosen])], sourceBrowserId: current.browserId, sourceRequestId: current.requestId }, true);
   }
+  useEffect(() => {
+    if (workspaceId && isAgentTab === false && agentControlled) {
+      scopeRef.current?.refresh();
+    }
+  }, [workspaceId, isAgentTab, agentControlled]);
+  async function toggleAgentControl(enable: boolean) {
+    const scope = scopeRef.current;
+    if (!scope?.api || !scope.workspaceId || !scope.ownerKey || scope.disposed || scope.closed || !available || scope.commandPending) return;
+    const revision = ++scope.commandRevision;
+    scope.commandPending = true; setCommandPending(true); setFailure(null);
+    const isCurrent = () => !scope.disposed && !scope.closed && scope.commandRevision === revision;
+    try {
+      const reply = await scope.api.execute({ kind: enable ? "enable-agent" : "disable-agent" });
+      if (isCurrent()) { scope.commandPending = false; setCommandPending(false); }
+      if (!isCurrent()) return;
+      if (reply.ok) {
+        if (reply.value) scope.accept(reply.value);
+        setAgentControlled(enable);
+        if (!enable) setPausedByUser(false);
+        scope.refresh();
+        onAgentControlChanged?.();
+      } else if (reply.code !== "cancelled") {
+        setFailure(reply.code);
+      }
+    } catch {
+      if (isCurrent()) setFailure("permission_denied");
+    } finally {
+      if (isCurrent()) { scope.commandPending = false; setCommandPending(false); }
+    }
+  }
   async function command(input: ManualBrowserCommand, preserveAddress = false) {
     const scope = scopeRef.current;
     if (!scope?.api || scope.disposed || scope.closed || !available || !scope.ownerKey || scope.permissionBusy || scope.permission?.status !== "granted") return;
@@ -349,7 +382,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   }, [page.browserId, page.closed, active, overlayOpen, permission?.status, permissionBusy, stateFailure]);
   // The loading and error notices move the viewport without resizing it. Re-send its position only: detaching
   // here would count as leaving the page and cancel the agent navigation that caused the loading state.
-  useEffect(() => { relayout.current?.(); }, [page.loading, page.error]);
+  useEffect(() => { relayout.current?.(); }, [page.loading, page.error, agentControlled, pausedByUser, agentBlockedReason]);
   async function close(): Promise<boolean> {
     const scope = scopeRef.current;
     if (!scope || scope.cleaned) { onClose(); return true; }
@@ -390,6 +423,40 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   // Only a private-network grant, a pending or failed request, or an actionable block earns screen space.
   const compact = !!workspaceId && manual;
   const localHost = compact ? permission?.scope.hosts.find(host => parseLocalAuthority(host) !== null) : undefined;
+  const canEnableAgent = !!workspaceId && available && !!ownerKey && !stateFailure && !localHost && (!permission || permission.scope.mode === "manual") && (!permission?.scope.hosts.length || permission.scope.web === true);
+  const workspacePageId = workspaceId && scopeRef.current?.page && !scopeRef.current.page.closed ? scopeRef.current.page.browserId : undefined;
+  const hasLiveWorkspacePage = !!workspacePageId && !!page.url && !page.error;
+  const workspaceTakeoverBar = !!workspaceId && agentControlled && !scopeRef.current?.closed && (
+    <div className="ff-browser-agent-bar ff-browser-agent-bar--workspace" data-state={pausedByUser ? "paused" : "granted"}>
+      <span className="ff-browser-agent-bar__dot" aria-hidden="true" />
+      <span className="ff-browser-agent-bar__label">
+        {t(pausedByUser ? "browserWorkspace.agentTakeover.paused" : "browserWorkspace.agentTakeover.active")}
+      </span>
+      {pausedByUser ? (
+        <Button size="sm" variant="primary" data-browser-resume-agent disabled={commandPending || !workspacePageId}
+          onClick={() => { if (workspacePageId) void command({ kind: "resume-agent", browserId: workspacePageId }, true); }}>
+          {t("browserWorkspace.agentTakeover.resume")}
+        </Button>
+      ) : hasLiveWorkspacePage ? (
+        <Button size="sm" variant="secondary" data-browser-take-over disabled={commandPending}
+          onClick={() => { if (workspacePageId) void command({ kind: "take-over-agent", browserId: workspacePageId }, true); }}>
+          {t("browserWorkspace.agentTakeover.takeOver")}
+        </Button>
+      ) : null}
+      <Button size="sm" variant="secondary" data-browser-disable-agent disabled={commandPending}
+        onClick={() => void toggleAgentControl(false)}>
+        {t("browserWorkspace.agentTakeover.stop")}
+      </Button>
+    </div>
+  );
+  const takeoverTrigger = canEnableAgent && !agentControlled ? (
+    <button type="button" className="ff-browser-takeover-trigger" data-browser-enable-agent
+      title={t("browserWorkspace.agentTakeover.enableTitle")} disabled={commandPending || permissionBusy}
+      onClick={() => void toggleAgentControl(true)}>
+      <Bot size={14} aria-hidden="true" />
+      <span>{t("browserWorkspace.agentTakeover.enable")}</span>
+    </button>
+  ) : null;
   const attention = !compact || !!localHost || permission?.status === "pending" || permission?.status === "denied" || permissionBusy
     || failure === "permission_denied" || failure === "cancelled" || failure === "cleanup_failed" || scopeReloaded
     || !!candidates.length || !!blockedNavigationUrl;
@@ -544,16 +611,20 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
         </Button>
       </div>}
     </section>}
+    {workspaceTakeoverBar}
     {guide}
     {!showGuide && <BrowserWorkspacePanel page={!available ? { ...page, error: "blocked" } : page}
       address={address} labels={labels} navigationAvailable={available && granted && !permissionBusy && !stateFailure && !!ownerKey && !page.closed}
       addressAvailable={manual ? available && !!ownerKey && !scopeRef.current?.closed && !stateFailure && failure !== "cleanup_failed" : undefined}
       emptyContent={agentView ? <p className="ff-browser-agent-hint">{t("browserWorkspace.agentHint")}</p> : <BrowserNewTab available={available && !!ownerKey && !stateFailure} onOpen={url => { setAddress(url); navigate(url); }} />}
       viewportRef={viewport} onAddressChange={editAddress} onAddressReset={resetAddress} onNavigate={navigate}
-      toolbarEnd={chrome.toolbarEnd}
+      toolbarEnd={<>{takeoverTrigger}{chrome.toolbarEnd}</>}
       belowToolbar={<>
         {chrome.belowToolbar}
-        {/* Window-owned manual workspace tabs (workspaceId defined) never run executeAgent or hold run leases, so observe_required only occurs on conversation-scoped tabs. */}
+        {!!workspaceId && agentControlled && !page.closed && !pausedByUser && agentBlockedReason === "observe_required" && (
+          <Note tone="info" role="status">{t("browserWorkspace.observeRequired")}</Note>
+        )}
+        {/* Conversation-scoped legacy tabs */}
         {!workspaceId && !page.closed && page.browserId && pausedByUser && (
           <Note tone="info" role="status">
             {t("browserWorkspace.pausedByUser")}

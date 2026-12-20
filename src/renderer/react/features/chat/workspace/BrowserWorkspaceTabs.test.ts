@@ -70,15 +70,14 @@ it("closes the pane from its own strip through the same Main cleanup when it is 
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the panel open until Agent cleanup succeeds and exposes its failure", async () => {
+it("keeps the panel open until workspace revoke succeeds and exposes its failure", async () => {
   const onClose = vi.fn(), ref = { current: null as any };
-  vi.mocked(window.manualBrowserWorkspace!.revokePermission).mockResolvedValue({ ok: true, value: { conversationId: null, workspaceId: "w", status: "required", scope: { mode: "manual", hosts: [], actions: ["navigate"] }, requestId: null } });
-  let finish!: (result:boolean) => void; agentClose.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-  await act(async () => root.render(createElement(BrowserWorkspaceTabs,{sessionId:"s",active:true,onClose,ref})));
-  let closing!: Promise<boolean>; await act(async () => { closing = ref.current.close(); await Promise.resolve(); });
-  expect(onClose).not.toHaveBeenCalled(); expect(agentClose).toHaveBeenCalledTimes(1);
-  await act(async () => { finish(false); await closing; });
-  expect(onClose).not.toHaveBeenCalled(); expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
+  vi.mocked(window.manualBrowserWorkspace!.revokePermission).mockResolvedValue({ ok: false, code: "cleanup_failed" });
+  await act(async () => root.render(createElement(BrowserWorkspaceTabs, { sessionId: "s", active: true, onClose, ref })));
+  let ok = true; await act(async () => { ok = await ref.current.close(); });
+  expect(ok).toBe(false);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
 });
 
 it("closes the whole pane when the last tab is closed, so no empty pane keeps the width", async () => {
@@ -107,12 +106,12 @@ it("keeps the pane open when Main refuses to close the last tab", async () => {
   expect(host.querySelector('[data-tab="a"]')).not.toBeNull();
 });
 
-it("keeps the Agent page out of the tab strip until it is requested", async () => {
+it("never renders a separate Agent tab and marks only the granted tab with agent-active", async () => {
+  state = { workspaceId: "w", activeTabId: "a", agentTabId: "a", tabs: [{ tabId: "a", page: null }, { tabId: "b", page: null }] };
   await render("s");
-  expect(host.querySelector(".ff-browser-window__agent")).toBeNull();
-  const toggle = host.querySelector<HTMLButtonElement>("[data-browser-agent-toggle]");
-  expect(toggle).not.toBeNull();
-  await act(async () => toggle!.click());
-  expect(host.querySelector(".ff-browser-window__agent")).not.toBeNull();
+  expect(host.querySelector(".ff-browser-window__tab--agent")).toBeNull();
   expect(host.querySelector("[data-browser-agent-toggle]")).toBeNull();
+  expect(host.querySelectorAll('[data-agent-controlled="true"]')).toHaveLength(1);
+  expect(host.querySelector('[data-browser-select-tab="a"]')?.closest(".ff-browser-window__tab")?.classList.contains("ff-browser-window__tab--agent-active")).toBe(true);
+  expect(host.querySelector('[data-browser-select-tab="b"]')?.closest(".ff-browser-window__tab")?.classList.contains("ff-browser-window__tab--agent-active")).toBe(false);
 });

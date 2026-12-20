@@ -111,8 +111,8 @@
 .ff-browser-window__tab > button[data-browser-close-tab]:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 .ff-browser-window__tab > button[data-browser-close-tab]:disabled { cursor: default; }
 
-/* The Agent page sits inline with regular tabs using the exact same pill geometry, distinguished by its Bot icon. */
-.ff-browser-window__tab--agent > button[role="tab"] > svg { color: var(--ff-accent); }
+/* The tab currently handed over to Firefly keeps the same pill geometry, distinguished by its accent Bot icon. */
+.ff-browser-window__tab--agent-active > button[role="tab"] > svg { color: var(--ff-accent); }
 
 /* New tab and pane close: round, quiet controls that follow the tab row. */
 .ff-browser-window__strip > button {
@@ -141,6 +141,5 @@
 @media (prefers-reduced-motion: reduce) {
   .ff-browser-window__tab,
   .ff-browser-window__tab > button,
-  .ff-browser-window__strip > button,
-  .ff-browser-window__agent { animation: none; transition: none; }
+  .ff-browser-window__strip > button { animation: none; transition: none; }
 }

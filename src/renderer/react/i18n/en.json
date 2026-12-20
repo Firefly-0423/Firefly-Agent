@@ -68,6 +68,15 @@
     "agentHint": "Pages Firefly opens appear here, and you can take over at any time.",
     "agentMode": "Agent",
     "agentOpen": "Open Firefly's browsing page",
+    "agentTakeover": {
+      "active": "Firefly controls this tab",
+      "enable": "Let Firefly control",
+      "enableTitle": "Allow Firefly to view and control this tab",
+      "paused": "You took over · Firefly paused",
+      "resume": "Hand back",
+      "stop": "Stop control",
+      "takeOver": "Take over"
+    },
     "agentResources": "Resource-only hosts (optional, up to 16)",
     "agentScope": "Agent browsing requires separate native approval for the exact hosts and actions shown here. Manual permissions are not reused. Switching permission closes the current page and clears its session and history.",
     "agentSites": "Navigation hosts (up to 8)",

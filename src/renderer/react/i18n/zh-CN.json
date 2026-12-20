@@ -68,6 +68,15 @@
     "agentHint": "流萤打开网页后会显示在这里，你可以随时接管。",
     "agentMode": "代理浏览",
     "agentOpen": "打开流萤的浏览页",
+    "agentTakeover": {
+      "active": "流萤已接管此标签页",
+      "enable": "让流萤接管",
+      "enableTitle": "允许流萤查看并控制当前标签页",
+      "paused": "已由你接管 · 流萤已暂停",
+      "resume": "交还给流萤",
+      "stop": "停止接管",
+      "takeOver": "我来接管"
+    },
     "agentResources": "仅资源域名（可选，最多 16 个）",
     "agentScope": "代理浏览需单独通过原生确认授权列出的精确域名和动作，不沿用手动授权。切换授权将关闭当前页面，清空会话和历史。",
     "agentSites": "可导航域名（最多 8 个）",

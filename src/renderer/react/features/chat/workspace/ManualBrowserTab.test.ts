@@ -807,3 +807,53 @@ it("shows one slim bar with a take-over action for a granted Agent page and send
   expect(host.querySelector("[data-browser-take-over]")).toBeNull();
   expect(host.querySelector(".ff-browser-agent-bar")?.getAttribute("data-state")).toBe("paused");
 });
+
+it("unified workspace tab shows one takeover button, slim active/paused bar with no host textareas, and hides button for local tabs", async () => {
+  let wsChanged: (value: any) => void = () => {};
+  const wsExecute = vi.fn(async (cmd: any) => {
+    if (cmd.kind === "get") return { ok: true, value: { browserId: "wb", conversationId: null, workspaceId: "w", tabId: "t1", requestId: 1, closed: false, loading: false, url: "https://github.com/", pendingUrl: null, canGoBack: false, canGoForward: false, error: null, agentControlled: false } };
+    if (cmd.kind === "enable-agent") return { ok: true, value: { browserId: "wb", conversationId: null, workspaceId: "w", tabId: "t1", requestId: 1, closed: false, loading: false, url: "https://github.com/", pendingUrl: null, canGoBack: false, canGoForward: false, error: null, agentControlled: true } };
+    if (cmd.kind === "disable-agent") return { ok: true, value: { browserId: "wb", conversationId: null, workspaceId: "w", tabId: "t1", requestId: 1, closed: false, loading: false, url: "https://github.com/", pendingUrl: null, canGoBack: false, canGoForward: false, error: null, agentControlled: false } };
+    return { ok: true, value: null };
+  });
+  let wsPerm: any = { conversationId: null, workspaceId: "w", tabId: "t1", status: "granted", agentControlled: false, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] }, requestId: null };
+  window.manualBrowserWorkspace = {
+    getAvailability: async () => ({ available: true }),
+    getPermission: async () => ({ ok: true, value: wsPerm }),
+    requestPermission: vi.fn(),
+    revokePermission: vi.fn(async () => ({ ok: true as const, value: wsPerm })),
+    getTabs: vi.fn(), newTab: vi.fn(), selectTab: vi.fn(), closeTab: vi.fn(),
+    execute: wsExecute,
+    onChanged: cb => { wsChanged = cb; return () => {}; },
+  };
+  await act(async () => root.render(createElement(ManualBrowserTab, { workspaceId: "w", tabId: "t1", active: true, onClose: () => {} })));
+  expect(host.querySelector("[data-browser-enable-agent]")).not.toBeNull();
+  expect(host.querySelector(".ff-browser-agent-bar--workspace")).toBeNull();
+  expect(host.querySelector("[data-browser-agent-sites]")).toBeNull();
+
+  // Enable takeover -> slim bar appears with no host/CDN textareas.
+  wsPerm = { ...wsPerm, agentControlled: true };
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-enable-agent]")!.click());
+  expect(wsExecute).toHaveBeenCalledWith({ kind: "enable-agent" }, "t1");
+  expect(host.querySelector(".ff-browser-agent-bar--workspace")?.getAttribute("data-state")).toBe("granted");
+  expect(host.querySelector("[data-browser-enable-agent]")).toBeNull();
+  expect(host.querySelector("[data-browser-agent-sites]")).toBeNull();
+
+  // Pause -> resume button appears.
+  await act(async () => wsChanged({ browserId: "wb", conversationId: null, workspaceId: "w", tabId: "t1", requestId: 2, closed: false, loading: false, url: "https://github.com/", pendingUrl: null, canGoBack: false, canGoForward: false, error: null, agentControlled: true, pausedByUser: true }));
+  expect(host.querySelector(".ff-browser-agent-bar--workspace")?.getAttribute("data-state")).toBe("paused");
+  expect(host.querySelector("[data-browser-resume-agent]")).not.toBeNull();
+
+  // Stop takeover -> keeps page open, hides bar, restores button.
+  wsPerm = { ...wsPerm, agentControlled: false };
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-disable-agent]")!.click());
+  expect(wsExecute).toHaveBeenCalledWith({ kind: "disable-agent" }, "t1");
+  expect(host.querySelector(".ff-browser-agent-bar--workspace")).toBeNull();
+  expect(host.querySelector("[data-browser-enable-agent]")).not.toBeNull();
+
+  // Local tab hides takeover button.
+  wsPerm = { conversationId: null, workspaceId: "w", tabId: "t1", status: "granted", agentControlled: false, scope: { mode: "manual", hosts: ["localhost:5173"], resourceHosts: [], actions: ["navigate"] }, requestId: null };
+  await act(async () => root.render(createElement(ManualBrowserTab, { workspaceId: "w", tabId: "t2", active: true, onClose: () => {} })));
+  expect(host.querySelector("[data-browser-enable-agent]")).toBeNull();
+  delete window.manualBrowserWorkspace;
+});

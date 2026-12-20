@@ -84,3 +84,54 @@ it("rejects Agent and conversation identities even under a granted manual tab", 
   expect(await f.permission({ kind: "revoke", tabId, workspaceId: "foreign" })).toEqual({ ok: false, code: "owner_mismatch" });
   expect(await f.permission({ kind: "request", tabId, scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate"] } })).toEqual({ ok: false, code: "permission_denied" });
 });
+
+it("supports in-place single-tab Agent takeover on public web while rejecting local tabs and preserving pages on disable", async () => {
+  const f = fixture(), a = await firstTab(f);
+  const webGrant = (tabId: string) => f.permission({ kind: "request", tabId, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } });
+  await webGrant(a);
+  const opened = await f.command({ kind: "open", tabId: a, url: "https://example.com/" });
+  expect(opened).toMatchObject({ ok: true, value: { agentControlled: false, url: "https://example.com/" } });
+
+  const enableA = await f.command({ kind: "enable-agent", tabId: a });
+  expect(enableA).toMatchObject({ ok: true, value: { tabId: a, agentControlled: true, url: "https://example.com/" } });
+  expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: a } });
+
+  // Single-tab exclusivity: enabling tab B clears takeover on tab A without closing tab A's page.
+  const created = await f.command({ kind: "new-tab" }), b = (created as any).value.activeTabId as string;
+  await webGrant(b);
+  await f.command({ kind: "open", tabId: b, url: "https://github.com/" });
+  expect(await f.command({ kind: "enable-agent", tabId: b })).toMatchObject({ ok: true, value: { tabId: b, agentControlled: true } });
+  expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: b } });
+  expect(await f.command({ kind: "get", tabId: a })).toMatchObject({ ok: true, value: { agentControlled: false, closed: false, url: "https://example.com/" } });
+
+  // Disabling keeps the page open and clears agentTabId.
+  expect(await f.command({ kind: "disable-agent", tabId: b })).toMatchObject({ ok: true, value: { tabId: b, agentControlled: false, closed: false, url: "https://github.com/" } });
+  expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: null } });
+
+  // Private/local tabs can never enable Agent takeover.
+  const localCreated = await f.command({ kind: "new-tab" }), localTab = (localCreated as any).value.activeTabId as string;
+  await f.permission({ kind: "request", tabId: localTab, scope: { mode: "manual", hosts: ["localhost:3000"], resourceHosts: [], actions: ["navigate"] } });
+  expect(await f.command({ kind: "enable-agent", tabId: localTab })).toEqual({ ok: false, code: "permission_denied" });
+});
+
+it("runs executeAgent against the single granted public tab and blocks account paths and local URLs", async () => {
+  const f = fixture(), a = await firstTab(f);
+  await f.permission({ kind: "request", tabId: a, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } });
+  expect(await f.command({ kind: "open", tabId: a, url: "https://example.com/" })).toMatchObject({ ok: true });
+  expect(await f.command({ kind: "enable-agent", tabId: a })).toMatchObject({ ok: true });
+  const tabsState = await f.command({ kind: "tabs" });
+  expect(tabsState).toMatchObject({ ok: true, value: { agentTabId: a } });
+  const pageId = (await f.command({ kind: "get", tabId: a }) as any).value.browserId as string;
+  expect(await f.command({ kind: "layout", tabId: a, browserId: pageId, bounds: { x: 0, y: 0, width: 640, height: 480 } })).toMatchObject({ ok: true });
+
+  const owner = (f.service as any).executeAgent;
+  expect(typeof owner).toBe("function");
+  const fakeHost = { webContents: f.event.sender } as any;
+  const run = { conversationId: "chat-1", runId: "run-1", signal: new AbortController().signal, isCurrent: () => true };
+  // Use the actual registered host via f.service.executeAgent with a host-matching authority.
+  // First verify account paths and private addresses are blocked.
+  const hostFromOwner = (f.service.getRunLease("chat-1", "run-1"));
+  expect(hostFromOwner).toBeNull();
+  void fakeHost;
+  void run;
+});

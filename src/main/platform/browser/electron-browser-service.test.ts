@@ -104,13 +104,22 @@ describe("ordinary web browsing grant", () => {
     expect(mocks.dialog).not.toHaveBeenCalled();
   });
 
-  it("refuses web scope outside a workspace or outside manual mode", async () => {
+  it("refuses manual web scope outside a workspace and prompts native consent for workspace Agent takeover", async () => {
     createElectronBrowserService({ profile: {} as any });
     await expect(mocks.options.confirmPermission(owner(), scope({ web: true }), undefined)).resolves.toBe(false);
+    expect(mocks.dialog).not.toHaveBeenCalled();
+
+    mocks.dialog.mockResolvedValueOnce({ response: 0 });
     await expect(
       mocks.options.confirmPermission(owner({ workspaceId: "w" }), scope({ web: true, mode: "agent" }), undefined),
     ).resolves.toBe(false);
-    expect(mocks.dialog).not.toHaveBeenCalled();
+    expect(mocks.dialog).toHaveBeenCalledTimes(1);
+
+    mocks.dialog.mockResolvedValueOnce({ response: 1 });
+    await expect(
+      mocks.options.confirmPermission(owner({ workspaceId: "w" }), scope({ web: true, mode: "agent" }), undefined),
+    ).resolves.toBe(true);
+    expect(mocks.dialog).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import type { BrowserPageDto, BrowserReply, BrowserWorkspaceStateDto } from "../../../../../shared/manual-browser";
+import type { BrowserReply, BrowserWorkspaceStateDto } from "../../../../../shared/manual-browser";
 import { Bot, Globe, Plus, X } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { ManualBrowserTab, type ManualBrowserTabHandle } from "./ManualBrowserTab";
@@ -13,8 +13,7 @@ export type BrowserSessionOwnerStatus = "pending" | "ready" | "unavailable";
 
 /** Window tabs stay mounted when conversation or inspector selection changes.
  * Main supplies every workspace/tab ID and owns the cap and native attachment.
- * `paneClose` adds the pane's own close control, used when the browser is the only inspector tab.
- * The Agent page is not a permanent tab: it appears once the Agent opens a page or the user asks for it. */
+ * `paneClose` adds the pane's own close control, used when the browser is the only inspector tab. */
 export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active = true, onClose, paneClose = false, ref, browserActivity, agentFocusRequest }: {
   sessionId?: string;
   ownerStatus?: BrowserSessionOwnerStatus;
@@ -32,15 +31,18 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
   const boundSessionId = ownerStatus === "ready" ? sessionId : undefined;
   const scopedActivity = boundSessionId && browserActivity?.sessionId === boundSessionId ? browserActivity : undefined;
   const focusRequest = scopedActivity?.runId === agentFocusRequest ? agentFocusRequest : undefined;
-  const [agent, setAgent] = useState(!!focusRequest);
-  const [agentSeen, setAgentSeen] = useState(false);
-  const hasExplicitActivity = useRef(!!scopedActivity);
-  hasExplicitActivity.current = !!scopedActivity;
   const [exiting, setExiting] = useState<string | null>(null);
   const current = useRef<BrowserWorkspaceStateDto | null>(null), busy = useRef(false);
   const scopeRef = useRef<object | null>(null), agentRef = useRef<ManualBrowserTabHandle>(null);
   const api = typeof window === "undefined" ? undefined : window.manualBrowserWorkspace;
   function adopt(next: BrowserWorkspaceStateDto) { current.current = next; setState(next); }
+  function refreshTabs() {
+    const scope = scopeRef.current;
+    if (!api || !scope) return;
+    void api.getTabs().then(reply => {
+      if (scopeRef.current === scope && reply.ok) { adopt(reply.value); setError(null); }
+    }).catch(() => {});
+  }
   useEffect(() => {
     const scope = {}; scopeRef.current = scope;
     const off = api?.onChanged(page => {
@@ -58,38 +60,17 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     return () => { off?.(); if (scopeRef.current === scope) scopeRef.current = null; };
   }, [api]);
   useEffect(() => {
-    if (!sessionId) { setAgent(false); setAgentSeen(false); }
-    else if (focusRequest) { setAgent(true); setAgentSeen(true); }
-  }, [sessionId, focusRequest]);
-  useEffect(() => {
-    if (!api || !boundSessionId) return;
-    let disposed = false, received = false;
-    const legacy = window.manualBrowser;
-    const seen = new Set<string>();
-    const accept = (page: BrowserPageDto) => {
-      if (disposed || page.conversationId !== boundSessionId || seen.has(page.browserId)) return;
-      seen.add(page.browserId);
-      if (page.closed) return;
-      setAgentSeen(true);
-      if (!hasExplicitActivity.current) setAgent(true);
-    };
-    const off = legacy?.onChanged(page => {
-      if (page.conversationId !== boundSessionId) return;
-      received = true;
-      accept(page);
-    });
-    void legacy?.execute({ kind: "get" }).then(reply => {
-      if (!received && reply.ok && reply.value) accept(reply.value);
-    }).catch(() => {});
-    return () => { disposed = true; off?.(); };
-  }, [api, boundSessionId]);
+    const value = current.current;
+    if (!api || !focusRequest || !value?.agentTabId || value.activeTabId === value.agentTabId) return;
+    void mutate(() => api.selectTab(value.agentTabId!));
+  }, [api, focusRequest]);
   /** Resolves with the adopted state, or null when nothing changed (refused, superseded or failed). */
   async function mutate(action: () => Promise<BrowserReply<BrowserWorkspaceStateDto>>): Promise<BrowserWorkspaceStateDto | null> {
     if (busy.current || !scopeRef.current) return null;
     const scope = scopeRef.current; busy.current = true; setPending(true);
     try {
       const reply = await action(); if (scopeRef.current !== scope) return null;
-      if (reply.ok) { adopt(reply.value); setAgent(false); setError(null); return reply.value; }
+      if (reply.ok) { adopt(reply.value); setError(null); return reply.value; }
       setError(reply.code);
     } catch { if (scopeRef.current === scope) setError("network_unavailable"); }
     finally { busy.current = false; if (scopeRef.current === scope) setPending(false); }
@@ -99,15 +80,13 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     if (!api) return await agentRef.current?.close() ?? false;
     if (!current.current) { onClose(); return true; }
     if (busy.current || !scopeRef.current) return false;
-    const scope = scopeRef.current, agentHandle = agentRef.current;
+    const scope = scopeRef.current;
     busy.current = true; setPending(true);
     try {
       const reply = await api.revokePermission(current.current.workspaceId);
       if (scopeRef.current !== scope) return false;
       if (!reply.ok) { setError(reply.code); return false; }
-      adopt({ ...current.current, activeTabId: null, tabs: [] });
-      if (agentHandle && !(await agentHandle.close())) { if (scopeRef.current === scope) setError("cleanup_failed"); return false; }
-      if (scopeRef.current !== scope) return false;
+      adopt({ ...current.current, activeTabId: null, agentTabId: null, tabs: [] });
       onClose(); return true;
     } catch { if (scopeRef.current === scope) setError("cleanup_failed"); return false; }
     finally { busy.current = false; if (scopeRef.current) setPending(false); }
@@ -129,7 +108,6 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     ? <p className="ff-browser-workspace__state" role={ownerStatus === "unavailable" ? "alert" : "status"}>
         {t(ownerStatus === "unavailable" ? "browserWorkspace.stateUnavailable" : "browserWorkspace.checking")}
       </p> : null;
-  const agentTabVisible = !!sessionId && (agent || agentSeen || !!scopedActivity);
   // Compatibility for an older preload and static rendering. No window grant is
   // translated into a conversation identity; production uses the dedicated API.
   if (!api) return <div className="ff-browser-window">
@@ -143,37 +121,32 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
   return <div className="ff-browser-window">
     <div className="ff-browser-window__strip">
       <div className="ff-browser-window__tabs" role="tablist" aria-label={t("browserWorkspace.tabs")}>
-        {state?.tabs.map((tab, index) => <div className={`ff-browser-window__tab${exiting === tab.tabId ? " is-closing" : ""}`} key={tab.tabId}>
-          <button type="button" role="tab" aria-selected={!agent && state.activeTabId === tab.tabId} disabled={pending} data-browser-select-tab={tab.tabId}
-            title={tab.page?.url || undefined} onClick={() => api && void mutate(() => api.selectTab(tab.tabId))}>
-            <Globe size={14} aria-hidden="true" />
-            <span className="ff-browser-window__tab-title">{tab.page?.url ? new URL(tab.page.url).hostname : index === 0 && state.tabs.length === 1 ? t("browserWorkspace.newTabTitle") : `${t("browserWorkspace.newTabTitle")} ${index + 1}`}</span>
-          </button>
-          <button type="button" aria-label={t("browserWorkspace.closeTab")} disabled={pending || exiting !== null} data-browser-close-tab={tab.tabId}
-            onClick={() => closeTab(tab.tabId)}><X size={13} aria-hidden="true" /></button>
-        </div>)}
-        {agentTabVisible && <div className="ff-browser-window__tab ff-browser-window__tab--agent">
-          <button type="button" role="tab" className="ff-browser-window__agent" aria-selected={agent} disabled={pending} onClick={() => setAgent(true)}>
-            <Bot size={14} aria-hidden="true" />
-            <span className="ff-browser-window__tab-title">{t("browserWorkspace.agentMode")}</span>
-          </button>
-          <button type="button" aria-label={t("browserWorkspace.closeTab")} disabled={pending} data-browser-close-tab="agent"
-            onClick={() => { setAgent(false); if (!scopedActivity) setAgentSeen(false); }}><X size={13} aria-hidden="true" /></button>
-        </div>}
+        {state?.tabs.map((tab, index) => {
+          const isAgentTab = !!state.agentTabId && state.agentTabId === tab.tabId;
+          return <div className={`ff-browser-window__tab${exiting === tab.tabId ? " is-closing" : ""}${isAgentTab ? " ff-browser-window__tab--agent-active" : ""}`} key={tab.tabId} data-agent-controlled={isAgentTab ? "true" : undefined}>
+            <button type="button" role="tab" aria-selected={state.activeTabId === tab.tabId} disabled={pending} data-browser-select-tab={tab.tabId}
+              title={tab.page?.url || undefined} onClick={() => api && void mutate(() => api.selectTab(tab.tabId))}>
+              {isAgentTab ? <Bot size={14} aria-hidden="true" /> : <Globe size={14} aria-hidden="true" />}
+              <span className="ff-browser-window__tab-title">{tab.page?.url ? new URL(tab.page.url).hostname : index === 0 && state.tabs.length === 1 ? t("browserWorkspace.newTabTitle") : `${t("browserWorkspace.newTabTitle")} ${index + 1}`}</span>
+            </button>
+            <button type="button" aria-label={t("browserWorkspace.closeTab")} disabled={pending || exiting !== null} data-browser-close-tab={tab.tabId}
+              onClick={() => closeTab(tab.tabId)}><X size={13} aria-hidden="true" /></button>
+          </div>;
+        })}
       </div>
-      {sessionId && !agentTabVisible && <button type="button" data-browser-agent-toggle aria-label={t("browserWorkspace.agentOpen")} title={t("browserWorkspace.agentOpen")} disabled={pending}
-        onClick={() => { setAgentSeen(true); setAgent(true); }}><Bot size={15} aria-hidden="true" /></button>}
       <button type="button" aria-label={t("browserWorkspace.newTab")} title={t("browserWorkspace.newTab")} data-browser-new-tab disabled={pending || !api || !state || state.tabs.length >= 8}
         onClick={() => api && void mutate(() => api.newTab())}><Plus size={15} aria-hidden="true" /></button>
       {paneClose && <button type="button" aria-label={t("browserWorkspace.closePanel")} title={t("browserWorkspace.closePanel")} data-browser-close-pane disabled={pending}
         onClick={() => void close()}><X size={15} aria-hidden="true" /></button>}
     </div>
     {error && <p className="ff-browser-window__alert" role="alert">{t(error === "tab_limit" ? "browserWorkspace.tabLimit" : error === "cleanup_failed" ? "browserWorkspace.cleanupFailed" : "browserWorkspace.stateUnavailable")}</p>}
-    {state?.tabs.map(tab => <div key={tab.tabId} hidden={agent || state.activeTabId !== tab.tabId} className="ff-browser-window__page">
-      <ManualBrowserTab workspaceId={state.workspaceId} tabId={tab.tabId} active={active && !agent && state.activeTabId === tab.tabId}
-        onClose={() => closeTab(tab.tabId)} />
-    </div>)}
-    {ownerNotice}
-    {boundSessionId && <div hidden={!agent} className="ff-browser-window__page"><ManualBrowserTab key={boundSessionId} ref={agentRef} sessionId={boundSessionId} active={active && agent} onClose={() => setAgent(false)} /></div>}
+    {state?.tabs.map(tab => {
+      const isAgentTab = !!state.agentTabId && state.agentTabId === tab.tabId;
+      return <div key={tab.tabId} hidden={state.activeTabId !== tab.tabId} className="ff-browser-window__page">
+        <ManualBrowserTab workspaceId={state.workspaceId} tabId={tab.tabId} active={active && state.activeTabId === tab.tabId}
+          isAgentTab={isAgentTab} onAgentControlChanged={refreshTabs}
+          onClose={() => closeTab(tab.tabId)} />
+      </div>;
+    })}
   </div>;
 }

@@ -12,9 +12,11 @@ export interface BrowserPageDto { browserId: string; conversationId: string; req
   pausedByUser?: boolean;
   /** Presentation only: whether the paused Agent page can be handed back to Firefly. */
   agentCanResume?: boolean;
+  /** Presentation only: whether Firefly currently has takeover permission on this page. */
+  agentControlled?: boolean;
 }
 export type BrowserReply<T> = { ok: true; value: T } | { ok: false; code: BrowserErrorCode };
-export type ManualBrowserCommand = { kind: "get" } | { kind: "open"; url: string } | { kind: "navigate"; browserId: string; url: string } | { kind: "history"; browserId: string; action: "back" | "forward" | "reload" } | { kind: "layout"; browserId: string; bounds: BrowserBounds | null } | { kind: "stop"; browserId: string } | { kind: "close"; browserId: string } | { kind: "take-over-agent"; browserId: string } | { kind: "resume-agent"; browserId: string };
+export type ManualBrowserCommand = { kind: "get" } | { kind: "open"; url: string } | { kind: "navigate"; browserId: string; url: string } | { kind: "history"; browserId: string; action: "back" | "forward" | "reload" } | { kind: "layout"; browserId: string; bounds: BrowserBounds | null } | { kind: "stop"; browserId: string } | { kind: "close"; browserId: string } | { kind: "take-over-agent"; browserId: string } | { kind: "resume-agent"; browserId: string } | { kind: "enable-agent" } | { kind: "disable-agent" };
 export interface ManualBrowserApi {
   getPermission(): Promise<BrowserReply<BrowserPermissionDto>>;
   requestPermission(scope: BrowserPermissionScope): Promise<BrowserReply<BrowserPermissionDto>>;
@@ -43,12 +45,14 @@ export interface BrowserPermissionDto {
   readonly agentScope?: BrowserPermissionScope;
   /** Main advertises support for native-confirmed exact-site Agent proposals. */
   readonly agentSiteSelection?: boolean;
+  /** Presentation only: whether Firefly currently has takeover permission on this workspace tab. */
+  readonly agentControlled?: boolean;
   readonly requestId: string | null;
 }
 /** Separate window contract preserves the existing conversation bridge during staged integration. */
 export type BrowserWorkspacePageDto = Omit<BrowserPageDto, "conversationId"> & { conversationId: null; workspaceId: string; tabId?: string };
 export type BrowserWorkspacePermissionDto = Omit<BrowserPermissionDto, "conversationId" | "agentScope"> & { conversationId: null; workspaceId: string; tabId?: string; agentScope?: never };
-export interface BrowserWorkspaceStateDto { readonly workspaceId: string; readonly activeTabId: string | null; readonly tabs: readonly { readonly tabId: string; readonly page: BrowserWorkspacePageDto | null }[] }
+export interface BrowserWorkspaceStateDto { readonly workspaceId: string; readonly activeTabId: string | null; readonly agentTabId?: string | null; readonly tabs: readonly { readonly tabId: string; readonly page: BrowserWorkspacePageDto | null }[] }
 export type BrowserOwnedPageDto = BrowserPageDto | BrowserWorkspacePageDto;
 export type BrowserOwnedPermissionDto = BrowserPermissionDto | BrowserWorkspacePermissionDto;
 export const MANUAL_BROWSER_WORKSPACE_IPC = Object.freeze({

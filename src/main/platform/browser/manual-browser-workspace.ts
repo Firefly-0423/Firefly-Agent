@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { createBrowserService, BrowserHostPort, BrowserInvokeEvent, BrowserToolTarget, TrustedBrowserOwner } from "./browser-service";
+import type { createBrowserService, BrowserHostPort, BrowserInvokeEvent, BrowserRunLease, BrowserToolTarget, TrustedBrowserOwner, TrustedBrowserRun } from "./browser-service";
 import { parseBrowserToolRequest, type BrowserToolErrorCode, type BrowserToolReply, type BrowserToolRequest } from "../../../shared/browser-tools";
-import type { BrowserOwnedPageDto, BrowserReply, BrowserWorkspacePageDto, BrowserWorkspacePermissionDto, BrowserWorkspaceStateDto } from "../../../shared/manual-browser";
+import type { BrowserObservation, BrowserOwnedPageDto, BrowserReply, BrowserWorkspacePageDto, BrowserWorkspacePermissionDto, BrowserWorkspaceStateDto } from "../../../shared/manual-browser";
 
 type Service = ReturnType<typeof createBrowserService<object>>;
 interface Tab { id: string; owner: TrustedBrowserOwner; cancel: AbortController; service: Service; off(): void }
-interface Host { host: BrowserHostPort; resolve(event: BrowserInvokeEvent): TrustedBrowserOwner | null; owner?: TrustedBrowserOwner; tabs: Map<string, Tab>; active: string | null; transition: boolean }
+interface Host { host: BrowserHostPort; resolve(event: BrowserInvokeEvent): TrustedBrowserOwner | null; owner?: TrustedBrowserOwner; tabs: Map<string, Tab>; active: string | null; agentTabId: string | null; transition: boolean }
+interface RunLeaseEntry { lease: BrowserRunLease; abort: AbortController; host: Host; tab: Tab; conversationId: string; runId: string }
 const fail = (code: "owner_mismatch" | "closed" | "tab_limit" | "cleanup_failed" | "permission_denied" | "cancelled"): BrowserReply<never> => ({ ok: false, code });
 const toolFail = (code: BrowserToolErrorCode): BrowserToolReply<never> => ({ ok: false, code });
 /** Main composition of the window-browser tools (see browser-tools-hub). The workspace only routes and authorises. */
@@ -20,10 +21,25 @@ export function createManualBrowserWorkspace(options: {
   createService(onChanged: (owner: TrustedBrowserOwner, page: BrowserOwnedPageDto) => void): Service;
   onChanged(owner: TrustedBrowserOwner, page: BrowserWorkspacePageDto): void;
   tools?: BrowserToolsPort;
+  isRunActive?(conversationId: string, runId: string): boolean;
 }) {
   const hosts = new Map<BrowserHostPort, Host>(), services = new Set<Service>();
   const tabsByOwner = new Map<TrustedBrowserOwner, { host: Host; tab: Tab }>();
   const browserTabs = new Map<string, Tab>();
+  const runLeases = new Map<string, RunLeaseEntry>();
+  const runKey = (conversationId: string, runId: string) => `${conversationId}\0${runId}`;
+  function releaseRunLease(key: string): void {
+    const entry = runLeases.get(key);
+    if (!entry) return;
+    runLeases.delete(key);
+    entry.abort.abort();
+    entry.tab.service.releaseRunLease(entry.lease);
+  }
+  function releaseTabLeases(tab: Tab): void {
+    for (const [key, entry] of [...runLeases.entries()]) {
+      if (entry.tab === tab) releaseRunLease(key);
+    }
+  }
   let stopping = false;
   const publish = (owner: TrustedBrowserOwner, page: BrowserOwnedPageDto) => {
     const entry = tabsByOwner.get(owner);
@@ -35,6 +51,8 @@ export function createManualBrowserWorkspace(options: {
   let spare: Service | undefined = options.createService(publish); services.add(spare);
   const available = spare.isEnabled();
   async function closeTab(host: Host, tab: Tab): Promise<BrowserReply<null>> {
+    releaseTabLeases(tab);
+    if (host.agentTabId === tab.id) host.agentTabId = null;
     tab.cancel.abort(); tab.service.revoke(tab.owner);
     const reply = await tab.service.dispose();
     if (!reply.ok) return fail("cleanup_failed");
@@ -98,20 +116,39 @@ export function createManualBrowserWorkspace(options: {
       tabs.push({ tabId: tab.id, page });
     }
     if (stopping || host.owner?.signal.aborted || host.resolve(event) !== host.owner) return fail("owner_mismatch");
-    return { ok: true, value: { workspaceId: host.owner!.workspaceId!, activeTabId: host.active, tabs } };
+    if (host.agentTabId && !host.tabs.get(host.agentTabId)?.service.isAgentControlled()) host.agentTabId = null;
+    return { ok: true, value: { workspaceId: host.owner!.workspaceId!, activeTabId: host.active, agentTabId: host.agentTabId, tabs } };
   }
   async function dispatch(event: BrowserInvokeEvent, input: unknown): Promise<BrowserReply<BrowserWorkspacePageDto | null>> {
     const resolved = await resolve(event); if (!resolved.ok) return resolved;
     if (!input || typeof input !== "object" || Array.isArray(input)) return fail("permission_denied");
     const { tabId, ...command } = input as Record<string, unknown>;
-    const result = tabFor(resolved.value, tabId); if (!result.ok) return result;
+    const host = resolved.value;
+    const result = tabFor(host, tabId); if (!result.ok) return result;
     const tab = result.value;
     if (typeof command.browserId === "string" && browserTabs.has(command.browserId) && browserTabs.get(command.browserId) !== tab) return fail("owner_mismatch");
-    if (command.kind === "layout" && command.bounds !== null && resolved.value.active !== tab.id) return fail("owner_mismatch");
+    if (command.kind === "layout" && command.bounds !== null && host.active !== tab.id) return fail("owner_mismatch");
+    if (command.kind === "enable-agent") {
+      const reply = await tab.service.dispatch(event, { kind: "enable-agent" });
+      if (!reply.ok) return reply;
+      if (host.agentTabId && host.agentTabId !== tab.id) {
+        const previous = host.tabs.get(host.agentTabId);
+        if (previous) { releaseTabLeases(previous); previous.service.disableAgent(); }
+      }
+      host.agentTabId = tab.id;
+      return reply.value === null ? { ok: true, value: null } : workspacePage(host, tab, reply.value);
+    }
+    if (command.kind === "disable-agent") {
+      releaseTabLeases(tab);
+      const reply = await tab.service.dispatch(event, { kind: "disable-agent" });
+      if (host.agentTabId === tab.id) host.agentTabId = null;
+      if (!reply.ok) return reply;
+      return reply.value === null ? { ok: true, value: null } : workspacePage(host, tab, reply.value);
+    }
     const reply = await tab.service.dispatch(event, command);
     if (!reply.ok) return reply;
     if (reply.value === null) return { ok: true, value: null };
-    return workspacePage(resolved.value, tab, reply.value);
+    return workspacePage(host, tab, reply.value);
   }
   /** Window-browser tools. The payload is parsed strictly; tab tools need a live ordinary-browsing tab of this window,
    * window-wide ones (downloads, settings) only need the window itself. */
@@ -174,9 +211,77 @@ export function createManualBrowserWorkspace(options: {
     }
     const result = tabFor(host, tabId); if (!result.ok) return result;
     const reply = await result.value.service.dispatchPermission(event, command);
+    if (host.agentTabId === result.value.id && !result.value.service.isAgentControlled()) {
+      releaseTabLeases(result.value);
+      host.agentTabId = null;
+    }
     if (!reply.ok) return reply;
     if (reply.value.conversationId !== null || reply.value.workspaceId !== host.owner?.workspaceId) return fail("owner_mismatch");
     return { ok: true, value: { ...reply.value, tabId: result.value.id } };
+  }
+  async function executeAgent(
+    authority?: TrustedBrowserOwner | BrowserRunLease,
+    input?: unknown,
+    run?: TrustedBrowserRun,
+  ): Promise<BrowserReply<BrowserWorkspacePageDto | BrowserObservation | null>> {
+    if (!authority || !run || stopping) return fail("owner_mismatch");
+    const host = hosts.get(authority.host);
+    if (!host || !host.owner || host.owner.signal.aborted) return fail("owner_mismatch");
+    if (!host.agentTabId) return fail("permission_denied");
+    const tab = host.tabs.get(host.agentTabId);
+    if (!tab || !tab.service.isAgentControlled()) {
+      if (tab) releaseTabLeases(tab);
+      host.agentTabId = null;
+      return fail("permission_denied");
+    }
+    const key = runKey(run.conversationId, run.runId);
+    let entry = runLeases.get(key);
+    if (!entry || entry.tab !== tab || !entry.lease.isCurrent()) {
+      if (entry) releaseRunLease(key);
+      if (options.isRunActive && options.isRunActive(run.conversationId, run.runId) !== true) {
+        return fail("owner_mismatch");
+      }
+      const leaseAbort = new AbortController();
+      const revokeThisLease = () => releaseRunLease(key);
+      const lease: BrowserRunLease = Object.freeze({
+        kind: "run" as const,
+        leaseId: randomUUID(),
+        conversationId: run.conversationId,
+        runId: run.runId,
+        profile: tab.owner.profile,
+        host: host.host,
+        signal: leaseAbort.signal,
+        isCurrent: () => {
+          if (stopping || leaseAbort.signal.aborted || !runLeases.has(key)) return false;
+          if (host.agentTabId !== tab.id || !tab.service.isAgentControlled()) { revokeThisLease(); return false; }
+          if (options.isRunActive && options.isRunActive(run.conversationId, run.runId) !== true) { revokeThisLease(); return false; }
+          return true;
+        },
+        revoke: revokeThisLease,
+      });
+      entry = { lease, abort: leaseAbort, host, tab, conversationId: run.conversationId, runId: run.runId };
+      runLeases.set(key, entry);
+      if (!tab.service.attachRunLease(tab.owner, lease)) {
+        runLeases.delete(key);
+        leaseAbort.abort();
+        return fail("permission_denied");
+      }
+    }
+    const result = await tab.service.executeAgent(entry.lease, input, run);
+    if (!result.ok) return result;
+    const value = result.value;
+    if (value && "browserId" in value) return workspacePage(host, tab, value);
+    return result as BrowserReply<BrowserObservation | null>;
+  }
+  function getRunLease(conversationId: string, runId: string): BrowserRunLease | null {
+    const entry = runLeases.get(runKey(conversationId, runId));
+    if (!entry) return null;
+    return entry.lease.isCurrent() ? entry.lease : null;
+  }
+  function revokeConversation(conversationId: string): void {
+    for (const [key, entry] of [...runLeases.entries()]) {
+      if (entry.conversationId === conversationId) releaseRunLease(key);
+    }
   }
   function revoke(owner: TrustedBrowserOwner): void {
     for (const host of hosts.values()) if (host.owner === owner) for (const tab of host.tabs.values()) { tab.cancel.abort(); tab.service.revoke(tab.owner); }
@@ -193,16 +298,15 @@ export function createManualBrowserWorkspace(options: {
     hosts.clear(); tabsByOwner.clear(); browserTabs.clear();
     return replies.every(reply => reply.ok) ? { ok: true, value: null } : fail("cleanup_failed");
   }
-  return Object.freeze({ dispatch, dispatchWorkspace, dispatchPermission, revoke, revokeAll, closeHost, dispose,
+  return Object.freeze({ dispatch, dispatchWorkspace, dispatchPermission, executeAgent, getRunLease, revokeConversation, revoke, revokeAll, closeHost, dispose,
     registerHost(host: BrowserHostPort, resolveOwner: Host["resolve"]) {
       if (stopping || hosts.has(host) || host.isDestroyed()) throw Error("browser host unavailable");
-      hosts.set(host, { host, resolve: resolveOwner, tabs: new Map(), active: null, transition: false });
+      hosts.set(host, { host, resolve: resolveOwner, tabs: new Map(), active: null, agentTabId: null, transition: false });
       return () => { void closeHost(host); };
     },
     execute: async (_owner: TrustedBrowserOwner, _command: unknown): Promise<BrowserReply<BrowserOwnedPageDto | null>> => fail("permission_denied"),
     /** Tools are routed per tab by dispatchWorkspace; the workspace itself owns no single page. */
     useTab: async (): Promise<BrowserToolReply<never>> => toolFail("owner_mismatch"),
-    executeAgent: async (): Promise<BrowserReply<never>> => fail("owner_mismatch"),
     isEnabled: () => !stopping && available,
     isRegisteredBrowser: (contents: object) => [...services].some(service => service.isRegisteredBrowser(contents)),
     credentialsFor: (contents: object, challenge: Parameters<Service["credentialsFor"]>[1]) => {

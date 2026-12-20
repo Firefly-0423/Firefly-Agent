@@ -829,6 +829,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
     const created = createManualBrowserWorkspace({
       tools: toolsHub,
+      isRunActive: isActiveConversationRun,
       createService: (onChanged) =>
         createStartupBrowserService({
           profile: getStorageContext().profile,
@@ -841,6 +842,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       },
     });
     manualBrowserService = created;
+    const offSessionDeleted = activeChatTargetRegistry.onSessionDeleted((id) => {
+      created.revokeConversation(id);
+    });
+    shutdown.register({ id: "manual-browser-session-deleted", phase: "quiesce", dispose: () => offSessionDeleted() });
     app.once("will-quit", installBrowserServiceLifecycle(app, created, shutdown, "manual-browser-service"));
     return created;
   };
@@ -1225,24 +1230,18 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
             browserWorkspace: createBrowserWorkspaceExecutor({
               currentOwner: (conversationId) => {
                 for (const host of liveBrowserHosts()) {
+                  const owner = host.manualBinding.getCurrentOwner?.();
+                  if (owner) return owner;
+                }
+                for (const host of liveBrowserHosts()) {
                   const owner = host.binding.getCurrentOwner?.();
                   if (!owner) continue;
                   if (conversationId === undefined || owner.conversationId === conversationId) return owner;
                 }
                 return null;
               },
-              getRunLease: (conversationId, runId) => {
-                for (const host of liveBrowserHosts()) {
-                  const lease = host.binding.getRunLease(conversationId, runId);
-                  if (lease) return lease;
-                }
-                return null;
-              },
-              retainRunLease: (owner, input) => {
-                const host = liveHostFor((win) => win === owner.host);
-                return host?.binding.retainRunLease(owner, input) ?? null;
-              },
-              service: getBrowserService,
+              getRunLease: (conversationId, runId) => getManualBrowserWorkspace().getRunLease(conversationId, runId),
+              service: getManualBrowserWorkspace,
               isRunCurrent: isActiveConversationRun,
             }),
           }),
