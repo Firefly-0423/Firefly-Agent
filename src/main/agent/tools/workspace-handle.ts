@@ -223,6 +223,12 @@ export function createWorkspaceHandleBridge(options: {
   function scope(file: string, access: "read" | "write", context?: ToolContext) {
     const strict = context?.strictWorkspacePolicy;
     const root = workspaceRestriction(access, context, platform);
+    if (access === "write" && context?.codeWritePilot) {
+      if (!support.supported || strict) throw boundary(false, "unsupported-platform");
+      assertUnprotectedFileTargets([file]);
+      try { return { ...target(context.codeWritePilot(file, context), file), strict: undefined, rootIdentity: undefined }; }
+      catch { throw new ToolExecutionError("CODE_WRITE_PILOT_STALE", "试点的目录、任务锁或本次审批已失效，未写入", "permission_denied", false, "not_applied"); }
+    }
     if (strict) {
       if (!support.supported) throw boundary(false, "unsupported-platform");
       if (!root) throw boundary(false, "root-missing");
@@ -367,7 +373,12 @@ export function createWorkspaceHandleBridge(options: {
         finally { if (bound) clearTimeout(bound); }
         if (failure) throw failure;
       } catch (error) { fail(error instanceof WorkspaceError ? error : boundary(uncertain)); throw failure; }
-      finally { clean(); }
+      finally {
+        // This path owns a repository task lock. Even after a failed/aborted
+        // request it cannot let another writer in until the helper really exits.
+        if (context?.codeWritePilot && !closed) await exited;
+        clean();
+      }
     };
     try { await ready; if (failure) throw failure; }
     catch (error) { try { await release(); } catch { /* Preserve initial failure. */ } throw error; }
@@ -440,14 +451,18 @@ export function createWorkspaceHandleBridge(options: {
     async withWrite<T>(file: string, context: ToolContext | undefined, createParents: boolean, run: (lease: WorkspaceWriteLease | undefined) => Promise<T>): Promise<T> {
       const scoped = scope(file, "write", context); if (!scoped) return run(undefined);
       const version = scoped.strict ? 2 : 1;
+      const pilot = context?.codeWritePilot;
       return using(scoped.root, context, scoped.strict, async s => {
-        const before = snapshot((await s.request({ type: "prepare-write", version, components: scoped.components, createParents }, "snapshot")).snapshot, MAX_BYTES, true);
+        if (pilot) scope(file, "write", context);
+        const before = snapshot((await s.request({ type: "prepare-write", version, components: scoped.components,
+          createParents: pilot ? false : createParents }, "snapshot")).snapshot, MAX_BYTES, true);
         if (before.kind === "directory" || !before.canonicalPath) throw boundary();
+        if (pilot && localPath(file).toLowerCase() !== before.canonicalPath.toLowerCase()) throw boundary();
         let committed = false;
         return run({ before, async commit(bytes, mode) {
           if (committed || !Buffer.isBuffer(bytes) || bytes.length + (mode === "append" ? before.size : 0) > MAX_BYTES) throw boundary();
           const current = scope(file, "write", context);
-          if (current && current.root.toLowerCase() !== scoped.root.toLowerCase()) throw boundary();
+          if ((pilot && !current) || (current && current.root.toLowerCase() !== scoped.root.toLowerCase())) throw boundary();
           committed = true;
           const result = await s.request({ type: "commit", version, mode, bytesHex: bytes.toString("hex") }, "snapshot");
           try {

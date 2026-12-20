@@ -2,8 +2,15 @@ import { expect, it, vi } from "vitest";
 import { createDesktopControlTool, registeredDesktopControl } from "./desktop-control-tool";
 import { dispatchToolCall } from "../loop/tool-dispatcher";
 import { createDesktopControlOwner } from "./desktop-control-owner";
+import { logger, LogTag } from "../../base/logging/logger";
 
-function fixture(mode: "foreground" | "background" = "foreground", needsApproval = false) {
+vi.mock("electron", () => ({ app: undefined, nativeImage: { createFromBuffer: (encoded: Buffer) => {
+  const pixels = Buffer.alloc(80 * 30 * 4, 9);
+  pixels[pixels.length - 1] = encoded.at(-1) ?? 0;
+  return { isEmpty: () => false, getSize: () => ({width:80,height:30}), toBitmap: () => pixels };
+} } }));
+
+function fixture(mode: "foreground" | "background" = "foreground", needsApproval = false, approvePrivateClick?: Parameters<typeof createDesktopControlOwner>[0]["approvePrivateClick"]) {
   const grant = { mode, grantedAt: 1, expiresAt: 2 };
   const readonly = { mode: "readonly" as const, grantedAt: 0, expiresAt: 0 };
   let current: typeof grant | typeof readonly = needsApproval ? readonly : grant;
@@ -26,6 +33,7 @@ function fixture(mode: "foreground" | "background" = "foreground", needsApproval
     grantSignal: () => authorization.signal, isGrantCurrent: g => g === current,
     getForegroundDisplay: () => display, screenExecutor,
     pick, executor: () => ({ act, observe, close }), beginForeground: () => ({ acting, release }),
+    approvePrivateClick,
   });
   const access = { runId: "run", scope: "work:one", signal: new AbortController().signal, valid, receiveImage };
   return { owner, access, act, receiveImage, observe, release, close, authorization, pick, approve, screenExecutor, display };
@@ -88,6 +96,36 @@ it("binds a trusted display without choosing a window and observes fresh state a
   expect(f.act).toHaveBeenCalledOnce();
   await f.owner.stop();
   expect(f.release).toHaveBeenCalledOnce();
+});
+
+it("an independent desktop role can perform a sequence of actions with fresh observations after the original native approval", async () => {
+  const f = fixture("foreground", true);
+  const make = (id: string) => ({ snapshotId: id, nodes: [], image: { png: Buffer.from(id), width: 80, height: 30 } });
+  f.observe.mockReset().mockResolvedValueOnce(make("open"))
+    .mockResolvedValueOnce(make("typed")).mockResolvedValueOnce(make("keyed"))
+    .mockResolvedValueOnce(make("scrolled")).mockResolvedValueOnce(make("moved"));
+  const receive = vi.fn(() => true);
+  const action = vi.fn<NonNullable<Parameters<typeof f.owner.execute>[0]["independentModel"]>["action"]>((_, action) => action);
+  const end = vi.fn();
+  const access = { ...f.access, independentModel: { receive, action, end } };
+  expect(await f.owner.execute(access, { kind: "observe" })).toMatchObject({ state: "observed", snapshotId: "open" });
+  const steps = [
+    { kind: "type", text: "fixture text", snapshotId: "open" },
+    { kind: "key", key: "enter", snapshotId: "typed" },
+    { kind: "wheel", x: 5, y: 8, delta: -120, snapshotId: "keyed" },
+    { kind: "drag", x: 5, y: 8, toX: 15, toY: 18, snapshotId: "scrolled" },
+  ] as const;
+  for (const step of steps) expect(await f.owner.execute(access, step)).toMatchObject({ state: "delivered" });
+  expect(await f.owner.execute(access, { kind: "key", key: "enter", snapshotId: "open" })).toMatchObject({ state: "rejected" });
+  expect(f.act).toHaveBeenCalledTimes(4);
+  expect(action.mock.calls.map(([id, command]) => [id, command.kind]))
+    .toEqual([["open", "type"], ["typed", "key"], ["keyed", "wheel"], ["scrolled", "drag"]]);
+  expect(receive.mock.calls).toHaveLength(5);
+  expect(f.receiveImage).not.toHaveBeenCalled();
+  expect(f.pick).not.toHaveBeenCalled();
+  expect(f.approve).toHaveBeenCalledOnce();
+  expect(await f.owner.execute(access, { kind: "finish" })).toEqual({ state: "closed" });
+  expect(end).toHaveBeenCalledExactlyOnceWith(true);
 });
 
 it("approves on the first command only and keeps the selected window for the same conversation", async () => {
@@ -196,4 +234,185 @@ it("reports desktop interruption to the owning run only and requires a fresh obs
   expect(f.approve).toHaveBeenCalledOnce();
   await f.owner.stop();
   expect(next.interrupt).not.toHaveBeenCalled();
+});
+
+it("runs the already granted foreground owner through private observation without ever releasing an image to the parent", async () => {
+  const f = fixture("foreground", true);
+  const frames: string[] = [];
+  const closeObservation = vi.fn();
+  const openPrivateObservation = vi.fn((_, valid: () => boolean) => {
+    expect(f.approve).toHaveBeenCalledOnce();
+    expect(valid()).toBe(true);
+    return { close: closeObservation, async observe(frame: { snapshotId: string; valid(): boolean }) {
+      expect(frame.valid()).toBe(true);
+      frames.push(frame.snapshotId);
+      return { state: "observed" as const, matched: true };
+    } };
+  });
+  const access = { ...f.access, openPrivateObservation };
+  expect(await f.owner.execute(access, { kind: "observe" })).toEqual({
+    state: "observed", mode: "foreground", snapshotId: "first", privateObservation: { state: "observed", matched: true },
+  });
+  expect(await f.owner.execute(access, { kind: "observe" })).toMatchObject({ snapshotId: "second", privateObservation: { matched: true } });
+  expect(frames).toEqual(["first", "second"]);
+  expect(openPrivateObservation).toHaveBeenCalledOnce();
+  expect(f.receiveImage).not.toHaveBeenCalled();
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "second", x: 4, y: 8 })).toMatchObject({ state: "rejected", reason: "private_observation_only" });
+  expect(f.act).not.toHaveBeenCalled();
+  await f.owner.stopRun(access);
+  expect(closeObservation).toHaveBeenCalledOnce();
+  expect(f.close).toHaveBeenCalledOnce();
+});
+
+it("never falls back to a parent screenshot after private model or scope failure", async () => {
+  const f = fixture("foreground", true);
+  const neverSendPrivateData = vi.fn(async () => { throw Error("fixture"); });
+  const closeObservation = vi.fn();
+  const access = { ...f.access, openPrivateObservation: () => ({ close: closeObservation, observe: neverSendPrivateData }) };
+  expect(await f.owner.execute(access, { kind: "observe" })).toMatchObject({ state: "rejected", reason: "private_observation_unavailable" });
+  expect(neverSendPrivateData).toHaveBeenCalledOnce();
+  expect(closeObservation).toHaveBeenCalledOnce();
+  expect(f.receiveImage).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["capture", "HOSTILE_NATIVE_DETAIL_771", "unexpected"],
+  ["observation_wire", "DESKTOP_OPERATOR_WINDOW_EXCEEDED", "window_limit"],
+  ["observation_wire", "HOSTILE_PROVIDER_DETAIL_551", "unexpected"],
+] as const)("records only allowlisted private diagnostic %s/%s", async (stage, message, reason) => {
+  const f = fixture("foreground", true);
+  const log = vi.spyOn(logger, "warn").mockImplementation(() => {});
+  try {
+    if (stage === "capture") f.observe.mockReset().mockRejectedValueOnce(Error(message));
+    const lane = { close: vi.fn(), observe: vi.fn(async () => { throw Error(message); }) };
+    const access = { ...f.access, openPrivateObservation: () => lane };
+    expect(await f.owner.execute(access, { kind: "observe" })).toEqual({ state: "rejected", reason: "private_observation_unavailable" });
+    expect(log.mock.calls).toEqual([[LogTag.Runtime, "private-desktop.failure", { stage, reason }]]);
+    expect(f.receiveImage).not.toHaveBeenCalled();
+    expect(f.act).not.toHaveBeenCalled();
+  } finally { log.mockRestore(); }
+});
+
+it("reports the wire phase after the revoked owner has already cleaned up", async () => {
+  const f = fixture("foreground", true);
+  const log = vi.spyOn(logger, "warn").mockImplementation(() => {});
+  const access = { ...f.access, openPrivateObservation: () => ({ close() {}, async observe() {
+    f.authorization.abort();
+    await f.owner.stopRun(access);
+    throw Error("SYNTHETIC_STALE_PROVIDER_DETAIL");
+  } }) };
+  try {
+    expect(await f.owner.execute(access, { kind: "observe" })).toEqual({ state: "rejected", reason: "private_observation_unavailable" });
+    expect(log.mock.calls).toEqual([[LogTag.Runtime, "private-desktop.failure", { stage: "observation_wire", reason: "scope_ended" }]]);
+    expect(f.receiveImage).not.toHaveBeenCalled();
+    expect(f.close).toHaveBeenCalledOnce();
+  } finally { log.mockRestore(); }
+});
+
+it.each(["allow", "deny", "changed", "revoked"] as const)("binds the only trial input to the approved snapshot (%s)", async result => {
+  let answer!: (allowed: boolean) => void;
+  const approval = vi.fn(() => new Promise<boolean>(resolve => { answer = resolve; }));
+  const f = fixture("foreground", true, approval);
+  if (result === "changed") f.observe.mockResolvedValueOnce({snapshotId:"new-screen",nodes:[],image:{png:Buffer.from([3]),width:80,height:30}});
+  const window = {
+    observe: vi.fn(async (_frame, allowClick: boolean) => allowClick
+      ? { state: "proposed-click" as const, x: 10, y: 11 }
+      : { state: "observed" as const, matched: true }),
+    close: vi.fn(),
+  };
+  const access = { ...f.access, openPrivateObservation: () => window, privateClickObjective: "Click the fixture toggle" };
+  expect(await f.owner.execute(access, {kind:"observe"})).toEqual({
+    state:"observed",mode:"foreground",snapshotId:"first",privateObservation:{state:"proposed-click"},
+  });
+  expect(approval).not.toHaveBeenCalled();
+  expect(f.act).not.toHaveBeenCalled();
+  expect(await f.owner.execute(access, {kind:"click",snapshotId:"first",x:1,y:2})).toMatchObject({state:"rejected"});
+  expect(await f.owner.execute(access, {kind:"apply_private_click",snapshotId:"other"})).toMatchObject({state:"rejected"});
+  const pending = f.owner.execute(access, {kind:"apply_private_click",snapshotId:"first"});
+  await vi.waitFor(() => expect(approval).toHaveBeenCalledOnce());
+  expect(f.act).not.toHaveBeenCalled();
+  if (result === "revoked") f.authorization.abort();
+  answer(result !== "deny");
+  const outcome = await pending;
+  if (result === "allow") {
+    expect(f.act).toHaveBeenCalledOnce();
+    const inputs = f.act.mock.calls[0];
+    expect(inputs[2]).toMatchObject({snapshotId:"second"});
+    expect(inputs[3]).toEqual({kind:"click",x:10,y:11});
+    expect(outcome).toMatchObject({state:"delivered",privateObservation:{matched:true}});
+  } else {
+    expect(f.act).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({state:"rejected"});
+  }
+  expect(await f.owner.execute(access, {kind:"apply_private_click",snapshotId:"first"})).toMatchObject({state:"rejected"});
+  expect(approval).toHaveBeenCalledOnce();
+  expect(f.receiveImage).not.toHaveBeenCalled();
+  await f.owner.stopRun(access);
+});
+
+it.each([2,3])("rechecks the entire decoded image, including its last byte (%s)", async tail => {
+  const f = fixture("foreground", true, async () => true);
+  const frame = (snapshotId: string, png: Buffer) => ({ snapshotId, nodes: [], image: { png, width:80, height:30 } });
+  f.observe.mockReset()
+    .mockResolvedValueOnce(frame("before",Buffer.from([1,2])))
+    .mockResolvedValue(frame("after",Buffer.from([7,tail])));
+  const access = { ...f.access, privateClickObjective: "Click the fixture", openPrivateObservation: () => ({ close() {},
+    async observe(_frame: unknown, click: boolean) {
+      return click ? {state:"proposed-click" as const,x:4,y:3} : {state:"observed" as const,matched:true};
+    },
+  }) };
+  expect(await f.owner.execute(access,{kind:"observe"})).toMatchObject({snapshotId:"before"});
+  const done = await f.owner.execute(access,{kind:"apply_private_click",snapshotId:"before"});
+  if (tail === 2) {
+    expect(done).toMatchObject({state:"delivered",privateObservation:{matched:true}});
+    expect(f.act).toHaveBeenCalledTimes(1);
+  } else {
+    expect(done).toEqual({state:"rejected",reason:"fresh_snapshot_required"});
+    expect(f.act).not.toHaveBeenCalled();
+  }
+  await f.owner.stop();
+});
+
+it("requires a separate background confirmation and window for each March 7 task without changing the live Firefly foreground", async () => {
+  const foreground = { mode: "foreground" as const, surface: "display" as const, grantedAt: 1, expiresAt: 2 };
+  const scoped = { mode: "background" as const, grantedAt: 1, expiresAt: 2 };
+  const signal = new AbortController().signal;
+  const window = { hwnd: 5, pid: 12, processStart: "1", title: "Synthetic", app: "fixture.exe", windowClass: "Fixture" };
+  const approve = vi.fn(async () => scoped);
+  const pick = vi.fn(async () => window);
+  const scopedCapture = vi.fn(async () => ({ snapshotId: "bg", nodes: [] }));
+  const foregroundCapture = vi.fn(async () => ({ snapshotId: "fg", nodes: [], image: { png: Buffer.from("fixture"), width: 80, height: 30 } }));
+  const act = vi.fn(async () => ({ state: "confirmed" as const }));
+  const close = async () => {};
+  const receiveImage = vi.fn();
+  const owner = createDesktopControlOwner({
+    getGrant: () => foreground, getSelectedMode: () => "foreground", authorize: approve,
+    grantSignal: () => signal, isGrantCurrent: g => g === foreground || g === scoped,
+    pick, executor: () => ({ observe: scopedCapture, act, close }),
+    screenExecutor: () => ({ observe: foregroundCapture, act, close }),
+    getForegroundDisplay: () => ({ left: 0, top: 0, width: 80, height: 30 }),
+    beginForeground: () => ({ acting() {}, release() {} }),
+  });
+  const makeAccess = (runId: string) => ({ runId, scope: "work:one", signal, valid: () => true, receiveImage });
+  const first = { ...makeAccess("march-1"), lane: "march7" as const };
+  expect(await owner.execute(first, { kind: "observe" })).toMatchObject({ state: "observed", mode: "background", snapshotId: "bg" });
+  expect(approve).toHaveBeenCalledExactlyOnceWith("background", first);
+  expect(pick).toHaveBeenCalledOnce();
+  expect(foregroundCapture).not.toHaveBeenCalled();
+  expect(receiveImage).not.toHaveBeenCalled();
+  const regular = makeAccess("regular");
+  expect(await owner.execute(regular, { kind: "observe" })).toMatchObject({ state: "rejected" });
+  expect(await owner.execute(first, { kind: "click", snapshotId: "bg", x: 1, y: 2 })).toMatchObject({ reason: "background_action_required" });
+  expect(act).not.toHaveBeenCalled();
+  await owner.execute(first, { kind: "finish" });
+  expect(await owner.execute(regular, { kind: "observe" })).toMatchObject({ state: "observed", mode: "foreground", snapshotId: "fg" });
+  expect(pick).toHaveBeenCalledOnce();
+  expect(receiveImage).toHaveBeenCalledOnce();
+  await owner.execute(regular, { kind: "finish" });
+  const later = { ...makeAccess("march-2"), lane: "march7" as const };
+  expect(await owner.execute(later, { kind: "observe" })).toMatchObject({ state: "observed", mode: "background" });
+  expect(approve).toHaveBeenCalledTimes(2);
+  expect(pick).toHaveBeenCalledTimes(2);
+  expect(foregroundCapture).toHaveBeenCalledOnce();
+  await owner.stopRun(later);
 });

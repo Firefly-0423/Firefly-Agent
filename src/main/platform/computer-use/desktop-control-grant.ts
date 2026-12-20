@@ -1,6 +1,7 @@
 import type { DesktopGrant, DesktopWriteMode, DesktopMode, DesktopControlRecord, DesktopControlStatus } from "../../../shared/desktop-control";
 
 const ttl = 24 * 60 * 60 * 1000;
+export const DESKTOP_TASK_TIMEOUT_MS = 180_000;
 const readonly = (): DesktopGrant => Object.freeze({ mode: "readonly", grantedAt: 0, expiresAt: 0 });
 
 export function normalizeDesktopGrant(input: unknown, now = Date.now()): DesktopGrant {
@@ -18,6 +19,7 @@ function isMode(value: unknown): value is DesktopMode {
 }
 
 export function normalizeDesktopControlRecord(input: unknown): DesktopControlRecord {
+  if (input === undefined) return { ...readonly(), selectedMode: "foreground" };
   const grant = normalizeDesktopGrant(input);
   // A legacy record has no preference. Migrate only a valid, unexpired authority.
   const preferred = input && typeof input === "object" && Object.hasOwn(input, "selectedMode")
@@ -32,6 +34,7 @@ export class DesktopControlGrant {
   private active: DesktopGrant;
   private selected: DesktopMode;
   private cancel = new AbortController();
+  private readonly backgroundTasks = new WeakMap<DesktopGrant, { epoch: AbortSignal; run: AbortSignal }>();
   private timer?: ReturnType<typeof setTimeout>;
   private disposed = false;
   private retry?: ReturnType<typeof setTimeout>;
@@ -63,8 +66,23 @@ export class DesktopControlGrant {
     return this.active;
   }
   accepts(grant: DesktopGrant, mode: DesktopWriteMode) {
+    const task = this.backgroundTasks.get(grant);
+    if (task) {
+      const now = Date.now();
+      return mode === "background" && !this.disposed && this.selected !== "readonly"
+        && task.epoch === this.signal && !task.epoch.aborted && !task.run.aborted && now >= grant.grantedAt && now < grant.expiresAt;
+    }
     return !this.disposed && this.getGrant() === grant && grant.mode === mode && !this.signal.aborted;
   }
+  /** Called in Main after the native approval for this exact run. Never persisted or returned by getGrant(). */
+  grantBackgroundTask(epoch: AbortSignal, run: AbortSignal): DesktopGrant | null {
+    if (this.disposed || this.selected === "readonly" || epoch !== this.signal || epoch.aborted || run.aborted) return null;
+    const grantedAt = Date.now();
+    const grant = Object.freeze({ mode: "background" as const, grantedAt, expiresAt: grantedAt + DESKTOP_TASK_TIMEOUT_MS });
+    this.backgroundTasks.set(grant, { epoch, run });
+    return grant;
+  }
+  releaseBackgroundTask(grant: DesktopGrant) { this.backgroundTasks.delete(grant); }
   grant(mode: DesktopWriteMode, observed: DesktopGrant): DesktopGrant {
     if (this.disposed || (mode !== "background" && mode !== "foreground")) throw Error("INVALID_DESKTOP_MODE");
     if (mode !== this.selected || this.getGrant() !== observed) throw Error("STALE_DESKTOP_GRANT");

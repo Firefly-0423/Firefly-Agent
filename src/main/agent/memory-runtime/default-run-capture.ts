@@ -22,6 +22,9 @@ import type { ChatMessage } from "../../model/providers/types";
 import { prepareRuntimeSummary, type RuntimeSummaryProjection } from "../../memory/context/runtime-summary";
 import type { MainMemoryCapture, MainMemoryRunLifecycle } from "./main-memory-runtime";
 
+/** Optional, Main-owned request-time eligibility; a false gate skips only this projection. */
+export type DefaultRunSummaryProjection = RuntimeSummaryProjection & { readonly availableForCall?: () => boolean };
+
 export interface DefaultRunCaptureOptions {
   /** Main-owned live event provenance, retained between runs; never inferred from stored history. */
   observedEventEpochs?: Map<string, number>;
@@ -49,7 +52,7 @@ export interface DefaultRunCaptureOptions {
   /** A derived desktop checkpoint still needs a fresh canonical lease in this run. */
   checkpointProjection?: (proofs: readonly string[], eligiblePrefix: number) => { prefix: number; message: import("../../model/providers/types").ChatMessage } | undefined;
   /** Main injects its bound budget's protected turn count. Threshold/counting stay inside context. */
-  summary?: { protectedRecentTurns: number; leaseMs?: number; project?: RuntimeSummaryProjection; policy?: ContextPolicy; fuse?: AutoCompactionFuse; hooks?: RunLifecycleHooks };
+  summary?: { protectedRecentTurns: number; leaseMs?: number; project?: DefaultRunSummaryProjection; policy?: ContextPolicy; fuse?: AutoCompactionFuse; hooks?: RunLifecycleHooks };
   /** Main-owned query must return genuine evidence whose entire partition excludes this session. */
   history?: { query(capture: { userTurnId: string; userRevision: number; userText: string }, signal?: AbortSignal): Promise<object[] | { tokens: object[]; notice?: string; coverage?: "complete" | "partial" }> };
 }
@@ -250,7 +253,10 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           summaryProjection = undefined;
           const historical = current.transcriptTokens.slice(0, current.summaryTurnCount(summary.protectedRecentTurns));
           const policy=options.summary?.policy,project=options.summary?.project;
-          if(policy&&project){
+          // A native-only sidecar may be unavailable for a governed run. Keep the
+          // canonical source candidates and let the existing selector enforce its limits.
+          const projectAvailable = project?.availableForCall?.() !== false;
+          if(policy&&project&&projectAvailable){
             const activeCheckpoint = liveCheckpoint ? checkpoint : undefined;
             const before=activeCheckpoint ? checkpointDemand! : await context.measureCompactionDemand(actorToken,current.transcriptTokens,signal);
             check(signal);current.assertCurrent();
@@ -288,7 +294,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
               }
               summaryTurn=turn;
             }
-          }else if(!policy&&summaryFuse.shouldTry(historical.length>0)){
+          }else if(!policy&&projectAvailable&&summaryFuse.shouldTry(historical.length>0)){
             try {
               const receipt = await prepareRuntimeSummary(context, actorToken,
                 { sessionId: conversationId, transcriptTokens: historical, summaryIds, leaseMs: summary.leaseMs }, signal,

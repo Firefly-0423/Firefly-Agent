@@ -9,9 +9,13 @@ import { buildGitStatusCopy } from "./code-git-presentation";
 import { useFloatingCard } from "./floating-card";
 import { createCodeGitRefreshController, type CodeGitRefreshController } from "./code-git-refresh";
 import { PlanReviewEntry, type PlanReviewPhase } from "./PlanReviewPanel";
+import { CodeWritePilotControl } from "./CodeWritePilotControl";
+import { CodeLocalReviewControl, type CodeLocalReviewApi } from "./CodeLocalReviewControl";
+import type { CodeWritePilotRequest, CodeWritePilotStatus } from "../../../../../shared/code-write-pilot";
 import './CodeGitPanel.css';
 
-type CodeGitApi = {
+type CodeGitApi = Partial<CodeLocalReviewApi> & {
+  writePilot?(request: CodeWritePilotRequest): Promise<CodeWritePilotStatus>;
   onChanged(callback: (payload: CodeGitChangedPayload) => void): () => void;
   push(sessionId: string): Promise<void>;
   commit(sessionId: string, message: string, paths: string[]): Promise<void>;
@@ -35,6 +39,10 @@ function codeGitApi(): CodeGitApi | undefined {
   if (typeof window === "undefined") return undefined;
   const host = window as Window & { codeGit?: CodeGitApi };
   return host.codeGit;
+}
+
+function hasLocalReview(api: CodeGitApi | undefined): api is CodeGitApi & CodeLocalReviewApi {
+  return !!api?.previewReadOnlyReview && !!api.confirmReadOnlyReview && !!api.cancelReadOnlyReview;
 }
 
 function ToggleIcon() {
@@ -134,6 +142,8 @@ export function CodeGitPanel({ sessionId, projectName, todoState, planPhase, onO
             <b>›</b>
           </button>
           {operationError && <p className="ff-code-git__operation-error">{operationError}</p>}
+          {hasLocalReview(api) && <CodeLocalReviewControl key={sessionId} sessionId={sessionId} api={api} files={status?.files ?? []} />}
+          {api?.writePilot && <CodeWritePilotControl key={"write-pilot:" + sessionId} sessionId={sessionId} call={api.writePilot} />}
         </div>
 
         {/* Docked in the Code pane, the plan already shows in the run timeline, so the pane keeps to the project and Git. */}

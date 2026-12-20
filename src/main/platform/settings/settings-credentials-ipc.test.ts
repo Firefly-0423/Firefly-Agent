@@ -159,7 +159,8 @@ it("reports runtime desktop capabilities, rejects unavailable modes, and still l
   try {
     expect(get(event)).toMatchObject({ availableModes: ["foreground"] });
     expect(() => choose(event, "background")).toThrow("DESKTOP_CONTROL_MODE_UNAVAILABLE");
-    expect(get(event)).toMatchObject({ mode: "readonly" });
+    expect(get(event)).toMatchObject({ mode: "foreground", grantStatus: "pending", grantedAt: 0 });
+    expect(h.desktopControl.getGrant().mode).toBe("readonly");
     choose(event, "foreground");
     h.desktopControl.grant("foreground", h.desktopControl.getGrant());
     modes = [];
@@ -201,4 +202,18 @@ it("removes replaced and explicitly cleared credentials from the default model's
   expect(current).toMatchObject({ defaultModelProfileId: "one", apiKey: "", perProvider: { fixture: { apiKey: "" } } });
   expect(current.modelProfiles?.find(item => item.id === "one")?.apiKey).toBe("");
   expect(current.modelProfiles?.find(item => item.id === "two")?.apiKey).toBe("other-model-secret");
+});
+
+it("the settings revoke action invalidates task-only background approval even with no ordinary grant", async () => {
+  const h = await setup(), ctl = h.desktopControl, event = h.from(h.settings);
+  const pending = ctl.signal;
+  const taskSignal = new AbortController().signal;
+  const taskOnly = ctl.grantBackgroundTask(pending, taskSignal)!;
+  expect(ctl.getGrant().mode).toBe("readonly");
+  expect(ctl.accepts(taskOnly, "background")).toBe(true);
+  expect(h.handlers.get(IPC.DESKTOP_CONTROL_REVOKE)!(event)).toMatchObject({ mode: "foreground", grantStatus: "pending" });
+  expect(pending.aborted).toBe(true);
+  expect(ctl.accepts(taskOnly, "background")).toBe(false);
+  expect(ctl.grantBackgroundTask(pending, taskSignal)).toBeNull();
+  ctl.dispose();
 });

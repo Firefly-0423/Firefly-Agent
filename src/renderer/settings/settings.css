@@ -3010,4 +3010,5 @@ button:disabled, .save-btn:disabled, .ghost-btn:disabled {
 /* Hide unsupported desktop modes before Settings receives Main's availability. */
 #desktop-control-row.is-hidden,
 #desktop-control-modes .is-hidden,
-#desktop-control-revoke[hidden] { display: none; }
+#desktop-control-revoke[hidden],
+#desktop-control-scope[hidden] { display: none; }

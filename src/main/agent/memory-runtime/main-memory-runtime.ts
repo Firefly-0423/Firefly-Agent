@@ -25,6 +25,7 @@ import type { MemoryRunAuthority, MemoryRunContext, MemoryRunGrant } from "../..
 import { assertContextSecretFree, maskContextSecrets } from "../../memory/core/source-secret-screen";
 import { planManagedGoogleCache, sendManagedGoogleCache } from "../../model/providers/google-managed-cache";
 import { requestDigest, selectBudget } from "../../memory/core/token-budget";
+import { isTaskModelBudgetError } from "../../model/context/task-model-budget";
 import {factContextMessages as memoryMessages} from "../../memory/context/fact-context-messages";
 
 export interface MainMemoryModelBinding {
@@ -425,6 +426,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0));
           }, callSignal);
           if (sent.status !== "sent") {
+            if (isTaskModelBudgetError(providerFailure)) throw providerFailure;
             if (providerFailure instanceof ContextError && isOllamaContextLimitCode(providerFailure.code)) throw providerFailure;
             if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(providerFailure.message)) contextFail(providerFailure.message);
             // Timeout identifies why the result is unknown; it never authorizes replay.

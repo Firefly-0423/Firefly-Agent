@@ -3,7 +3,8 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildPlanReviewCard, buildPlanSupplementCard, executeEnterPlanMode, executeWritePlan, ENTER_PLAN_MODE_TOOL_ID, WRITE_PLAN_TOOL_ID } from "./plan-tools";
-import { approvePlan, enterPlanDiscussing, getPlanPath, getPlanState, hasPlanWrittenThisRun, initPlanPaths, markPlanWritten, moveToReview, resetPlanSessionsForTest } from "../tools/plan-mode";
+import { enterPlanDiscussing, getPlanPath, getPlanState, hasPlanWrittenThisRun, initPlanPaths, markPlanWritten, moveToReview, resetPlanSessionsForTest } from "../tools/plan-mode";
+import { approveFixturePlan } from "../tools/plan-mode.test-support";
 
 let directory: string;
 const manuscript = "# Workspace audit\n\n- [ ] Inventory exports\n- [ ] Verify contracts\n\n## Recovery\nRetain the last verified artifact.";
@@ -32,7 +33,7 @@ describe("Plan mode tool behavior", () => {
   ])("rejects reentry during %s without another event", async (phase, message) => {
     enterPlanDiscussing("dialog-cyan", directory);
     if (phase !== "discussion") { markPlanWritten("dialog-cyan"); expect(moveToReview("dialog-cyan")).toBe(true); }
-    if (phase === "execution") approvePlan("dialog-cyan");
+    if (phase === "execution") approveFixturePlan("dialog-cyan");
     const emit = vi.fn();
     expect(await executeEnterPlanMode(call({}, ENTER_PLAN_MODE_TOOL_ID), context(), emit)).toMatchObject({ outcome: "failure", category: "runtime_safety", message: expect.stringContaining(message) });
     expect(emit).not.toHaveBeenCalled();

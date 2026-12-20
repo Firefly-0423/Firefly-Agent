@@ -16,6 +16,8 @@ import { dumpRequest, dumpResponse } from "../prompt-dump";
 import { deriveAnthropicClientConfig, deriveOpenAIClientConfig, deriveResponsesClientConfig,
   type AnthropicClientConfig, type OpenAIClientConfig } from "./client-config";
 import { normalizeOpenAIChunk } from "./openai-normalizer";
+import { capTaskModelOutput, reserveTaskWire, serializedOutputCap, settleTaskWire } from "../task-budget-wire";
+import { currentTaskModelBudget, isTaskModelBudgetError } from "../../context/task-model-budget";
 import { normalizeResponsesEvent } from "./responses-normalizer";
 import { ProviderProtocolError, type UnifiedStreamDelta, type StreamDiagnostic } from "./types";
 
@@ -73,7 +75,7 @@ const sdkFactories: SdkStreamRuntimeDeps = {
 function serialize(adapter: ChatVendorAdapter, request: ChatRequest, config: VendorConfig): {
   endpoint: string; body: Record<string, unknown>; headers: Record<string, string>;
 } {
-  const outgoing = adapter.buildStreamRequest({ ...request, stream: true }, config);
+  const outgoing = adapter.buildStreamRequest({ ...capTaskModelOutput(request, adapter.transport), stream: true }, config);
   const decoded = JSON.parse(outgoing.body) as unknown;
   if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) {
     throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "模型请求体不是 JSON 对象");
@@ -125,6 +127,7 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
   const collected = new FireflyStreamAccumulator();
   const tags = createThinkFilter("leading-only");
   let trace: string | null = null;
+  let directLease: ReturnType<typeof reserveTaskWire>;
   let endpoint = "";
   let sensitiveNative = input.adapter.transport === "google-genai" || input.adapter.transport === "ollama-native" || Boolean(input.config.anthropicNative);
   const active = () => { if (cancellation.signal.aborted) throw abortReason(cancellation.signal); };
@@ -161,6 +164,7 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     if (visible) publish({ type: "text_delta", delta: visible });
   };
   const success = (protocol: ChatVendorAdapter["transport"], response: ChatResponse): ChatResponse => {
+    settleTaskWire(directLease, response.usage, protocol);
     dumpResponse(trace, { transport: protocol, ok: true, text: response.text, thinking: response.thinking,
       toolCalls: response.toolCalls, usage: response.usage, raw: response.raw });
     return response;
@@ -172,6 +176,11 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     sensitiveNative ||= containsOpaqueCompaction(payload.body);
     trace = dumpRequest({ transport: input.adapter.transport, endpoint: payload.endpoint, body: payload.body },
       input.persistDiagnostics !== false && !sensitiveNative);
+    // Prepared execution owns its own, per-attempt wire reservation in guardedFetch.
+    if (!preparedFetch && currentTaskModelBudget() && input.adapter.transport !== "ollama-native") {
+      const bound = payload.body.cachedContent === undefined ? serializedOutputCap(payload.body, input.adapter.transport) : undefined;
+      directLease = reserveTaskWire(JSON.stringify(payload.body), bound, cancellation.signal);
+    }
     if (input.adapter.transport === "ollama-native") {
       if (!preparedFetch || payload.endpoint !== resolveOllamaNativeEndpoint(input.config.baseUrl).url) {
         throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Ollama 本地请求地址不匹配");
@@ -308,10 +317,11 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     if (trace) dumpResponse(trace, { transport: input.adapter.transport, ok: false, raw: null, error: description });
     if (deadlineExpired) throw new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", "模型响应超时，请稍后重试。", { cause });
     if (input.signal?.aborted) throw abortReason(input.signal);
-    if (cause instanceof ProviderProtocolError || cause instanceof AgentRuntimeError) throw cause;
+    if (cause instanceof ProviderProtocolError || cause instanceof AgentRuntimeError || isTaskModelBudgetError(cause)) throw cause;
     if (code === "E_MODEL_CONNECTION_LOST") throw new AgentRuntimeError(code, "模型服务连接中断。", { cause });
     throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "模型服务请求失败。", { cause });
   } finally {
+    directLease?.settle();
     if (alarm !== undefined) clearTimeout(alarm);
     input.signal?.removeEventListener("abort", relay);
   }

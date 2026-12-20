@@ -1,4 +1,5 @@
 import { BackgroundExecutor } from "./background-executor";
+import { createNativeBackgroundEditor, listDesktopWindows } from "./foreground-executor";
 import type { DesktopControlGrant } from "./desktop-control-grant";
 import type { BackgroundCommand } from "./cua-protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -270,12 +271,13 @@ export function createBackgroundExecutor(locations: Parameters<typeof createCuaC
     if (!owner.supervised) throw new DriverFault("unavailable");
     return owner;
   });
+  const nativeEditor = createNativeBackgroundEditor(locations.binaryPath);
   let exitProbe: (() => boolean) | undefined;
   return new BackgroundExecutor(authority, {
+    nativeEditor,
     async live(target,signal) {
       // Read-only native re-enumeration also rejects elevated, hidden and system windows.
       // Compare process creation time, not the title (which ordinary edits may change).
-      const { listDesktopWindows } = await import("./foreground-executor");
       const windows = await listDesktopWindows(locations.binaryPath,signal);
       return windows.some(w => w.pid === target.pid && w.hwnd === target.hwnd && w.processStart === target.processStart
         && w.app === target.app && w.windowClass === target.windowClass);
@@ -283,16 +285,19 @@ export function createBackgroundExecutor(locations: Parameters<typeof createCuaC
     observe: (target,signal) => backend.backgroundSnapshot(target.pid,target.hwnd,signal),
     write: (command,signal) => backend.backgroundWrite(command,signal),
     close: async () => {
-      if (exitProbe) {
-        if (!exitProbe()) throw Error("desktop_exit_unconfirmed");
-        return;
-      }
-      exitProbe = () => false;
-      const report = await backend.close({ immediate: true });
-      if (!report.processExited) {
-        exitProbe = backend.backgroundExitProbe();
-        throw Error("desktop_exit_unconfirmed");
-      }
+      try { await nativeEditor.close(); } finally { await closeDriver(); }
     },
   });
+  async function closeDriver() {
+    if (exitProbe) {
+      if (!exitProbe()) throw Error("desktop_exit_unconfirmed");
+      return;
+    }
+    exitProbe = () => false;
+    const report = await backend.close({ immediate: true });
+    if (!report.processExited) {
+      exitProbe = backend.backgroundExitProbe();
+      throw Error("desktop_exit_unconfirmed");
+    }
+  }
 }

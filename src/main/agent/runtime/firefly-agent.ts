@@ -45,9 +45,15 @@ export type FireflyRunOptions = {
   targetCompactWindowTokens?: number;
   /** Host-owned lifecycle callbacks; never read from UI, prompts or plugins. */
   lifecycleHooks?: RunLifecycleHooks;
+  /** Main-only: expose the live parent budget to an already bound local review. */
+  publishLocalCodeReviewBudget?: (budget: import("../../model/context/task-model-budget").TaskModelBudget) => () => void;
   /** Supplied by desktop only; never serialized as part of a tool request. */
   isDesktopApprovalCurrent?: (senderId?: number) => boolean;
   isDesktopControlCurrent?: (senderId?: number) => boolean;
+  /** Irreversible lifetime of the foreground target selected by trusted Main. */
+  desktopControlTargetSignal?: AbortSignal;
+  /** Main-owned explicit request from the current desktop Work turn only. */
+  desktopOperatorRequest?: string;
   transcriptSink?: import("../loop/transcript-sink").TranscriptSink;
   pollRunAdjustments?: () => Promise<import("../loop/types").RunAdjustmentPoll> | undefined;
   onRunInsertionsCheckpointed?: () => void;
@@ -88,6 +94,8 @@ export type FireflyRunOptions = {
   allowedBuiltinToolIds?: ReadonlySet<string>;
   /** Main-only strict workspace-auto run permit (test-injected; production never sets this). */
   workspaceAutoPermit?: import("../../tooling/registry/tool-context").WorkspaceAutoRunPermit;
+  /** Main desktop only, not part of an AGUI renderer payload. */
+  codeWritePilot?: import("./code-write-pilot-run").CodeWritePilotRun;
   capabilities?: RunCapabilities;
   tools?: ToolDefinition[];
   timeoutMs: number;
@@ -202,7 +210,7 @@ export class FireflyAgent extends AbstractAgent {
         let finishError: Error | undefined;
         let stopStatus: FireflyTerminalStatus = "runtime_error";
         try {
-          if (!current.memoryRun && current.openMemoryRun) {
+          if (current.desktopOperatorRequest === undefined && !current.memoryRun && current.openMemoryRun) {
             owned = await current.openMemoryRun({ ...current, signal: cancellation.signal });
             if (!owned) throw new Error("MEMORY_CONTEXT_RUN_UNAVAILABLE");
             current.memoryRun = owned;

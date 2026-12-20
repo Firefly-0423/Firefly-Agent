@@ -82,7 +82,9 @@ vi.mock("../../features/sessions/workspace-files-ipc", () => ({ registerWorkspac
 vi.mock("../../platform/browser/electron-browser-service", () => ({ createElectronBrowserService: vi.fn() }));
 vi.mock("../../platform/browser/browser-startup-config", () => ({ createStartupBrowserService: vi.fn() }));
 vi.mock("../../platform/browser/browser-service-ipc", () => ({ registerBrowserServiceIpc: vi.fn(), registerManualBrowserWorkspaceIpc: vi.fn(), installBrowserServiceLifecycle: vi.fn() }));
-vi.mock("../../platform/interaction/active-chat-target", () => ({ activeChatTargetRegistry: vi.fn() }));
+vi.mock("../../platform/interaction/active-chat-target", () => ({
+  activeChatTargetRegistry: { onSessionDeleted: () => () => {}, onInvalidated: () => () => {} },
+}));
 vi.mock("../../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
 vi.mock("../../platform/toast/toast-window", () => ({ createToastWindowController: vi.fn() }));
@@ -122,7 +124,10 @@ vi.mock("../../memory/legacy/panel", () => ({ loadImportedDocumentPanelData: vi.
 vi.mock("../../memory/legacy/memory-store", () => ({ memoryStore: vi.fn() }));
 vi.mock("../../memory/legacy/obsidian-exporter", () => ({ exportMemoryToObsidianVault: vi.fn(), syncToBoundVault: vi.fn() }));
 vi.mock("../../memory/legacy/obsidian-vault-config", () => ({ loadObsidianVaultConfig: () => ({}), saveObsidianVaultConfig: vi.fn(), unbindVault: vi.fn() }));
-vi.mock("../../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: () => [] }));
+vi.mock("../../features/sessions/chats-store", () => ({
+  getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: () => [],
+  onWorkspaceBindingChanged: () => () => {},
+}));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: { getAll: () => [], register: vi.fn() } }));
 import { createDefaultApplicationDependencies } from "../../app/default-dependencies";
 import { IPC } from "../../../shared/ipc-channels";

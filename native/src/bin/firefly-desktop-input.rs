@@ -1,5 +1,7 @@
 //! Single request on private stdin. A second line or EOF cancels execution.
 //! No clipboard, command, script, remote activation, or arbitrary key-code API.
+#[path = "../desktop_editor.rs"]
+mod desktop_editor;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, BufRead, Read, Write},
@@ -11,12 +13,16 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT},
-        Graphics::Gdi::*,
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+            Gdi::*,
+        },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        Storage::FileSystem::GetDriveTypeW,
         System::{StationsAndDesktops::*, Threading::*},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
-    core::{BOOL, PWSTR},
+    core::{BOOL, PCWSTR, PWSTR},
 };
 static STOP: AtomicBool = AtomicBool::new(false);
 static RELEASE_FAILED: AtomicBool = AtomicBool::new(false);
@@ -38,6 +44,15 @@ struct Target {
     app: String,
     window_class: String,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowChoice {
+    window: Target,
+    x: i32,
+    y: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon_path: Option<String>,
+}
 struct Owned(HANDLE);
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -48,10 +63,18 @@ impl Drop for Owned {
 }
 
 fn window(hwnd: HWND) -> Option<Target> {
+    window_details(hwnd, true)
+}
+
+fn window_details(hwnd: HWND, require_visible: bool) -> Option<Target> {
+    window_with_path(hwnd, require_visible).map(|(target, _)| target)
+}
+
+fn window_with_path(hwnd: HWND, require_visible: bool) -> Option<(Target, String)> {
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool()
-            || IsIconic(hwnd).as_bool()
+        if !IsWindow(Some(hwnd)).as_bool()
             || GetAncestor(hwnd, GA_ROOT) != hwnd
+            || (require_visible && (!IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()))
         {
             return None;
         }
@@ -94,31 +117,37 @@ fn window(hwnd: HWND) -> Option<Target> {
             &mut len,
         )
         .ok()?;
-        let app = String::from_utf16(&name[..len as usize])
-            .ok()?
-            .rsplit('\\')
-            .next()?
-            .to_owned();
-        let mut title = [0u16; 513];
-        let n = GetWindowTextW(hwnd, &mut title);
-        if !(1..512).contains(&n) {
-            return None;
-        }
-        let title = String::from_utf16(&title[..n as usize]).ok()?;
+        let image_path = String::from_utf16(name.get(..len as usize)?).ok()?;
+        let app = image_path.rsplit('\\').next()?.to_owned();
+        let title = if require_visible {
+            // Room for the entire ordinary app title; omit, never display a
+            // truncated candidate, when the bounded buffer may have filled.
+            let mut title = [0u16; 4097];
+            let n = GetWindowTextW(hwnd, &mut title);
+            if !(1..4096).contains(&n) {
+                return None;
+            }
+            String::from_utf16(&title[..n as usize]).ok()?
+        } else {
+            String::new()
+        };
         let mut class = [0u16; 256];
         let n = GetClassNameW(hwnd, &mut class);
         if n <= 0 {
             return None;
         }
         let window_class = String::from_utf16(&class[..n as usize]).ok()?;
-        Some(Target {
-            pid,
-            hwnd: hwnd.0 as isize,
-            process_start,
-            title,
-            app,
-            window_class,
-        })
+        Some((
+            Target {
+                pid,
+                hwnd: hwnd.0 as isize,
+                process_start,
+                title,
+                app,
+                window_class,
+            },
+            image_path,
+        ))
     }
 }
 unsafe extern "system" fn collect(h: HWND, p: LPARAM) -> BOOL {
@@ -130,6 +159,98 @@ unsafe extern "system" fn collect(h: HWND, p: LPARAM) -> BOOL {
     }
     BOOL(1)
 }
+fn eligible_picker_surface(style: u32, ex: u32, owned: bool, cloaked: u32) -> bool {
+    let explicit_app = ex & WS_EX_APPWINDOW.0 != 0;
+    let caption = style & WS_CAPTION.0 == WS_CAPTION.0;
+    // Custom app frames can use a resize border and taskbar controls without
+    // drawing a Windows caption. A borderless popup/overlay alone is not a target.
+    let app_controls =
+        style & (WS_THICKFRAME.0 | WS_MINIMIZEBOX.0) == (WS_THICKFRAME.0 | WS_MINIMIZEBOX.0);
+    let floating = ex & (WS_EX_TOPMOST.0 | WS_EX_LAYERED.0) == (WS_EX_TOPMOST.0 | WS_EX_LAYERED.0);
+    cloaked == 0
+        && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
+        && !floating
+        && (explicit_app || (!owned && (caption || app_controls)))
+}
+
+fn system_app_image(image: &str, system_root: &str) -> bool {
+    let root = system_root
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    image
+        .to_ascii_lowercase()
+        .starts_with(&format!("{root}\\systemapps\\"))
+}
+
+fn fixed_executable(image: &str) -> bool {
+    let bytes = image.as_bytes();
+    if bytes.len() <= 3
+        || !bytes[0].is_ascii_alphabetic()
+        || &bytes[1..3] != b":\\"
+        || bytes[3..].contains(&b':')
+        || !image.to_ascii_lowercase().ends_with(".exe")
+    {
+        return false;
+    }
+    let root = [bytes[0] as u16, b':' as u16, b'\\' as u16, 0];
+    // DRIVE_FIXED. Never ask the shell to resolve an icon on a network,
+    // removable, virtual device or unqualified path.
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == 3 }
+}
+
+unsafe extern "system" fn collect_choice(h: HWND, p: LPARAM) -> BOOL {
+    let out = unsafe { &mut *(p.0 as *mut Vec<WindowChoice>) };
+    if out.len() >= 200 {
+        return BOOL(1);
+    }
+    unsafe {
+        if h == GetShellWindow()
+            || !IsWindowVisible(h).as_bool()
+            || IsIconic(h).as_bool()
+            || GetAncestor(h, GA_ROOT) != h
+            || !IsWindowEnabled(h).as_bool()
+        {
+            return BOOL(1);
+        }
+        let (style, ex) = (
+            GetWindowLongW(h, GWL_STYLE) as u32,
+            GetWindowLongW(h, GWL_EXSTYLE) as u32,
+        );
+        let (mut cloak, mut rect) = (0u32, RECT::default());
+        if DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED,
+            (&mut cloak as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+        .is_err()
+            || !eligible_picker_surface(style, ex, GetWindow(h, GW_OWNER).is_ok(), cloak)
+            || GetWindowRect(h, &mut rect).is_err()
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return BOOL(1);
+        }
+        let Some((window, image)) = window_with_path(h, true) else {
+            return BOOL(1);
+        };
+        if system_app_image(
+            &image,
+            &std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()),
+        ) {
+            return BOOL(1);
+        }
+        let icon_path = fixed_executable(&image).then_some(image);
+        out.push(WindowChoice {
+            window,
+            x: rect.left,
+            y: rect.top,
+            icon_path,
+        });
+    }
+    BOOL(1)
+}
+
 fn dangerous(text: &str) -> bool {
     let s = text.to_lowercase();
     [
@@ -442,6 +563,15 @@ enum Action {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Windows {},
+    WindowChoices {},
+    UiaEditorProbe {
+        target: Target,
+    },
+    UiaEditorInsert {
+        target: Target,
+        runtime_id: Vec<i32>,
+        text: String,
+    },
     CaptureDisplay {
         display: Display,
         #[serde(default, rename = "lastClick")]
@@ -795,6 +925,31 @@ fn run(req: Request) -> Maybe<()> {
             }
             println!("{}", serde_json::to_string(&out).map_err(|_| ())?);
         }
+        Request::WindowChoices {} => {
+            let mut out: Vec<WindowChoice> = vec![];
+            unsafe {
+                EnumWindows(
+                    Some(collect_choice),
+                    LPARAM((&mut out as *mut Vec<WindowChoice>) as isize),
+                )
+                .map_err(|_| ())?;
+            }
+            println!("{}", serde_json::to_string(&out).map_err(|_| ())?);
+        }
+        Request::UiaEditorProbe { target } => {
+            println!(
+                "{}",
+                serde_json::to_string(&desktop_editor::probe(&target)?).map_err(|_| ())?
+            );
+        }
+        Request::UiaEditorInsert {
+            target,
+            runtime_id,
+            text,
+        } => {
+            desktop_editor::insert(&target, &runtime_id, &text)?;
+            println!("confirmed");
+        }
         Request::CaptureDisplay {
             display,
             last_click,
@@ -829,7 +984,10 @@ fn main() {
         let _ = io::stdin().read_line(&mut cancel);
         STOP.store(true, Ordering::Release);
     });
-    let action = matches!(req, Request::ActDisplay { .. });
+    let action = matches!(
+        req,
+        Request::ActDisplay { .. } | Request::UiaEditorInsert { .. }
+    );
     if run(req).is_err() {
         println!(
             "{}",
@@ -1047,5 +1205,62 @@ mod tests {
         assert!(dangerous("确认转账"));
         assert!(dangerous("Send"));
         assert!(!dangerous("Zoom"));
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    #[test]
+    fn picker_admits_app_frames_but_not_overlay_or_owned_auxiliary_surfaces() {
+        let regular = WS_CAPTION.0;
+        assert!(eligible_picker_surface(regular, 0, false, 0));
+        assert!(eligible_picker_surface(
+            WS_THICKFRAME.0 | WS_MINIMIZEBOX.0,
+            0,
+            false,
+            0
+        ));
+        assert!(eligible_picker_surface(0, WS_EX_APPWINDOW.0, true, 0));
+        assert!(!eligible_picker_surface(0, 0, false, 0));
+        assert!(!eligible_picker_surface(regular, 0, true, 0));
+        assert!(!eligible_picker_surface(
+            regular,
+            WS_EX_TOOLWINDOW.0,
+            false,
+            0
+        ));
+        assert!(!eligible_picker_surface(
+            regular,
+            WS_EX_NOACTIVATE.0,
+            false,
+            0
+        ));
+        assert!(!eligible_picker_surface(
+            regular,
+            WS_EX_TOPMOST.0 | WS_EX_LAYERED.0,
+            false,
+            0
+        ));
+        assert!(!eligible_picker_surface(regular, 0, false, 2));
+    }
+
+    #[test]
+    fn picker_excludes_system_app_location_not_regular_store_apps() {
+        assert!(system_app_image(
+            r"D:\Win\SystemApps\ShellFamily\shell.exe",
+            r"d:\WIN\"
+        ));
+        assert!(!system_app_image(
+            r"D:\Program Files\WindowsApps\Editor\Editor.exe",
+            r"D:\Win"
+        ));
+        assert!(!system_app_image(
+            r"D:\Win\SystemAppsNotes\regular.exe",
+            r"D:\Win"
+        ));
+        assert!(!fixed_executable(r"\\server\share\editor.exe"));
+        assert!(!fixed_executable(r"C:\editor.exe:remote"));
     }
 }

@@ -15,6 +15,9 @@ import { isToolBreakerTripped, nextToolFailureStreak, toolBreakerMessage } from 
 import { isCancellationError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { AgentLoopRun } from "./agent-loop";
 import { extractTaskResult } from "./task-result-evidence";
+import { DELEGATE_AGENT_TOOL_ID } from "./builtin-tools";
+import { MAX_RESEARCH_ROUTES, parseDelegationIntent } from "./delegation-contract";
+import { currentTaskModelBudget } from "../../model/context/task-model-budget";
 import { buildStableSystemPrefix } from "../../model/prompt/prompt-layers";
 import { computeTokenBudget } from "./compaction";
 import { estimateMessageTokens, estimateTokens } from "./context-manager";
@@ -46,9 +49,42 @@ function resolveCallSideEffect(run: AgentLoopRun, call: ToolCall): SideEffectKin
   if (parsed === undefined) return "non_idempotent_side_effect";
   return resolveSideEffect(run.input.tools.find((entry) => entry.id === call.name), parsed);
 }
+export function canBatchLocalResearch(run: AgentLoopRun): boolean {
+  return run.input.delegationRouting?.localResearchBatch === true
+    && run.input.delegationRouting.capabilities.some(role => role.id === "researcher")
+    && Boolean(run.input.toolContext?.execution && currentTaskModelBudget() && run.toolDispatchContext.agentExecutor)
+    && run.allToolSpecs.some(spec => spec.name === DELEGATE_AGENT_TOOL_ID);
+}
+
+type ResearchSlot = { route: number } | { skip: string };
+function planLocalResearchBatch(run: AgentLoopRun, calls: readonly ToolCall[]): ReadonlyMap<ToolCall, ResearchSlot> | undefined {
+  if (calls.length < 2 || !canBatchLocalResearch(run)) return undefined;
+  const offered = run.input.delegationRouting!.capabilities;
+  const keys = new Set<string>(), ids = new Set<string>();
+  const slots = new Map<ToolCall, ResearchSlot>();
+  for (const call of calls) {
+    const parsed = call.name === DELEGATE_AGENT_TOOL_ID ? tryParseToolCallArgs(call) : undefined;
+    const intent = parsed && parseDelegationIntent(parsed, offered, call.id);
+    // Mixed or malformed rounds keep their existing safe serial policy.
+    if (intent?.capability !== "researcher" || !intent.toolCallId) return undefined;
+    if (keys.has(intent.objective) || ids.has(intent.toolCallId)) {
+      slots.set(call, { skip: "重复的 Researcher 目标或调用；未派出" });
+    } else if (keys.size >= MAX_RESEARCH_ROUTES) {
+      slots.set(call, { skip: "本轮已达四路 Researcher 上限；未派出" });
+    } else {
+      slots.set(call, { route: keys.size });
+      keys.add(intent.objective);
+      ids.add(intent.toolCallId);
+    }
+  }
+  return slots;
+}
+
 export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Promise<ToolRoundOutcome> {
   const host = run.input;
+  const researchSlots = planLocalResearchBatch(run, toolCalls);
   const declarations: (AgentLoopToolLifecycleEvent & { status: "planned" })[] = toolCalls.map((call) => {
+    if (researchSlots) return { toolCallId: call.id, toolName: call.name, toolSideEffect: "read_only", status: "planned" };
     let effect: SideEffectKind = "non_idempotent_side_effect";
     try { effect = resolveSideEffect(host.tools.find((entry) => entry.id === call.name), parseToolCallArgs(call)); }
     catch { /* 参数或分类器不可用时采用保守类别。 */ }
@@ -72,15 +108,33 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
   let scheduled: ToolCallScheduleResult;
   try {
     scheduled = await scheduleToolCalls({
-      calls: ordinary, maxParallel: run.config.maxParallelToolCalls, signal: host.signal,
+      calls: ordinary, signal: host.signal,
+      // Only a verified, pure read batch can use the existing delegation pool.
+      // Mixed rounds and writers retain the serial coordinator path.
+      maxParallel: !researchSlots && host.delegationRouting && ordinary.some(call => call.name === DELEGATE_AGENT_TOOL_ID)
+        ? 1 : run.config.maxParallelToolCalls,
+      ...(researchSlots ? { deferGroupCommit: true } : {}),
       onFailure: (cause) => { run.toolExecutionFailure ??= { error: cause }; host.quiesceExecution?.(); },
       classify: (call) => {
+        const slot = researchSlots?.get(call);
+        // A skipped receipt does not occupy a worker slot or issue a child credential.
+        if (slot && "skip" in slot) return "parallel";
         const mode = classifyToolExecutionMode(call, host.tools);
         return mode === "delegation" && !host.toolContext?.execution ? "exclusive" : mode;
       },
-      execute: (invocation) => executeToolCallWithRetry(run, invocation, readBudget),
+      execute: (invocation) => {
+        const slot = researchSlots?.get(invocation.call);
+        if (!slot) return executeToolCallWithRetry(run, invocation, readBudget);
+        if ("skip" in slot || !invocation.delegationScope) return Promise.resolve<ToolDispatchResult>({
+          outcome: "not_executed", category: "runtime_safety", tool: invocation.call.name,
+          message: "skip" in slot ? slot.skip : "本轮没有 Researcher 执行凭据；未派出",
+        });
+        return executeToolCallWithRetry(run, { ...invocation,
+          delegationScope: { ...invocation.delegationScope, researchRoute: slot.route },
+        }, readBudget);
+      },
       closeGroup: (group) => host.toolContext?.execution?.coordinator.closeGroup(group) ?? Promise.resolve(),
-      commit: ({ call }, result) => commitToolResult(run, call, result, readBudget),
+      commit: ({ call }, result) => commitToolResult(run, call, researchSlots ? { ...result, toolSideEffect: "read_only" } : result, readBudget),
       notExecuted: async ({ call }, reason): Promise<ToolDispatchResult> => reason === "execution_error"
         ? { outcome: "failure", category: "fatal", tool: call.name, message: "工具执行异常，结果不可用（execution error）" }
         : { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: reason },
@@ -240,7 +294,8 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
   const failures = run.state.toolFailureStreaks?.[invocation.name];
   if (isToolBreakerTripped(failures)) return { outcome: "not_executed", category: "runtime_safety", tool: invocation.name, message: toolBreakerMessage(invocation.name, failures ?? 0) };
   const host = run.input;
-  const effect = resolveCallSideEffect(run, invocation);
+  const isolatedResearch = execution.delegationScope?.researchRoute !== undefined;
+  const effect = isolatedResearch ? "read_only" : resolveCallSideEffect(run, invocation);
   const event = hookEvent(run, invocation);
   let attemptStarted = false;
   const context = { ...run.toolDispatchContext, delegationScope: execution.delegationScope,
@@ -277,7 +332,7 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
   try {
     let observed = await observe();
     let remainingLimit = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; !host.signal?.aborted && observed.outcome === "failure"; attempt++) {
+    for (let attempt = 0; !isolatedResearch && !host.signal?.aborted && observed.outcome === "failure"; attempt++) {
       if (observed.retryDecision === "no_retry") break;
       const category = observed.category ?? classifyToolResultError(observed.rawResult
         ?? { toolId: invocation.name, args: {}, output: "", status: "failed" } as ToolCallResult);

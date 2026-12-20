@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it, vi, expect } from "vitest";
 import type { DiffResult } from "simple-git";
-import { createGitService, MAX_PATCH_CHARS, shapeDiff, type GitClient, type GitDiffQuery, type GitServiceDeps, type TrustedGitContext } from "./git-service";
+import { createGitService, localReviewGitPath, MAX_PATCH_CHARS, shapeDiff, type GitClient, type GitDiffQuery, type GitServiceDeps, type TrustedGitContext } from "./git-service";
 import type { ChatSession } from "../../../shared/chat-types";
 
 const directory = "D:\\projects\\lantern";
@@ -252,5 +255,51 @@ describe("Diff limits", () => {
     const result = shapeDiff({ base: "HEAD", staged: false, summary: summary([text("a.ts"), binary]), patch: "diff --git a/a.ts b/a.ts", maxLines: 400 });
     expect(result).toMatchObject({ files: ["a.ts", "logo.png"], binaryFiles: ["logo.png"], truncated: false, incompleteFiles: [] });
     expect(result.perFile.map((entry) => entry.file)).toEqual(["a.ts"]);
+  });
+});
+
+describe("localReviewGitPath version gate and fallback", () => {
+  function makeCandidate(dir: string, version: string, label: string) {
+    fs.mkdirSync(dir, { recursive: true });
+    const bin = path.join(dir, process.platform === "win32" ? "git.exe" : "git");
+    fs.writeFileSync(bin, label, "utf8");
+    if (process.platform !== "win32") fs.chmodSync(bin, 0o755);
+    return { bin: fs.realpathSync.native(bin), version };
+  }
+
+  it("skips PATH Git 2.40–2.44 (lacking --no-lazy-fetch) and falls back to bundled Git >= 2.45", async () => {
+    const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ff-git-gate-")));
+    try {
+      const workspace = path.join(temp, "repo");
+      const oldDir = path.join(temp, "old-path");
+      const bundledDir = path.join(temp, "bundled");
+      fs.mkdirSync(workspace, { recursive: true });
+      const oldGit = makeCandidate(oldDir, "git version 2.44.9", "old");
+      const bundledGit = makeCandidate(bundledDir, "git version 2.45.0", "bundled");
+      const versions = new Map([[oldGit.bin, oldGit.version], [bundledGit.bin, bundledGit.version]]);
+      const run = vi.fn(async (file: string) => ({ stdout: versions.get(file) ?? "" }));
+
+      const chosen = await localReviewGitPath(workspace, { PATH: oldDir }, run, bundledGit.bin);
+      expect(chosen).toBe(bundledGit.bin);
+      expect(run.mock.calls.map(([file]) => file)).toEqual([oldGit.bin, bundledGit.bin]);
+
+      // Without a compatible bundled Git, old PATH Git reports unsupported instead of being selected.
+      await expect(localReviewGitPath(workspace, { PATH: oldDir }, run)).rejects.toThrow("LOCAL_REVIEW_GIT_UNSUPPORTED");
+
+      // A compatible PATH Git (>= 2.45) is accepted directly without probing bundled Git.
+      const newDir = path.join(temp, "new-path");
+      const newGit = makeCandidate(newDir, "git version 2.45.1", "new");
+      versions.set(newGit.bin, newGit.version);
+      run.mockClear();
+      expect(await localReviewGitPath(workspace, { PATH: newDir }, run, bundledGit.bin)).toBe(newGit.bin);
+      expect(run.mock.calls.map(([file]) => file)).toEqual([newGit.bin]);
+
+      // When no Git executable exists at all, report unavailable.
+      const emptyDir = path.join(temp, "empty");
+      fs.mkdirSync(emptyDir, { recursive: true });
+      await expect(localReviewGitPath(workspace, { PATH: emptyDir }, run)).rejects.toThrow("LOCAL_REVIEW_GIT_UNAVAILABLE");
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   });
 });

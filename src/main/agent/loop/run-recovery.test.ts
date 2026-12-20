@@ -20,6 +20,12 @@ function interrupted(calls: Array<Omit<PersistedToolCall, "updatedAt">> = []): A
 }
 
 describe("Explicit recovery of an interrupted run", () => {
+  it("does not resume an isolated March 7 run into a normal Work context", () => {
+    const old = interrupted();
+    old.request.isolatedDesktopOperator = "march7";
+    expect(() => prepareAgentRunRecovery(old, { workspaceRoot: workspace })).toThrow("AGENT_RUN_DESKTOP_OPERATOR_START_FRESH");
+  });
+
   it("does not mistake an interrupted desktop observation for an uncertain write", () => {
     const session = interrupted([{ toolName: "computer_use_desktop", toolCallId: "screen", sideEffect: "non_idempotent_side_effect", status: "started" }]);
     session.foregroundDesktopObserved = true;

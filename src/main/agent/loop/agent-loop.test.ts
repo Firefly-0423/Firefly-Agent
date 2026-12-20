@@ -447,6 +447,31 @@ describe("Compaction and request diagnostics", () => {
     expect(JSON.parse(adapter.buildRequest(sentRequest(1), vendorConfig).body).input).toEqual(next);
   });
 
+  it("old loop uses the hard limit without fetching a text summary for a governed native-only profile", async () => {
+    const { createTaskModelBudget, runInTaskModelBudget } = await import("../../model/context/task-model-budget");
+    const cfg = { provider: "ChatGPT(OpenAI)", responsesNativeCompaction: true, model: "gpt-5.4", baseUrl: "https://api.openai.com/v1", apiKey: "synthetic" };
+    const adapter = new ResponsesAdapter("chatgpt", { id: "chatgpt", displayName: cfg.provider, transport: "responses",
+      authStyle: "bearer", baseUrl: cfg.baseUrl, defaultModel: cfg.model, supportsTools: true,
+      supportsThinking: true, thinkingField: null, cacheStrategy: "auto", testStrategy: "text", responsesEncryptedReasoning: true });
+    provider.select.mockReturnValue(adapter as unknown as typeof provider.adapter);
+    const network = vi.fn(async () => { throw Error("Fixture has no network"); });
+    vi.stubGlobal("fetch", network);
+    sequence(response("continued without a sidecar"));
+    let snapshot: import("../../model/context/task-model-budget").TaskModelBudgetSnapshot | undefined;
+    const budget = createTaskModelBudget({ maxTotal: 300_000, maxPerRequest: 100_000, maxOutput: 1000 }, {
+      read: () => snapshot, persist: value => { snapshot = value; },
+    });
+    const original = history();
+    const within = await runInTaskModelBudget(budget, () => run({ vendorConfig: cfg, messages: original,
+      config: { ...smallWindow, contextWindowTokens: 16_000, compactionThreshold: 0.1 } }).result);
+    expect(within.finalAnswer).toBe("continued without a sidecar");
+    expect(JSON.stringify(sentRequest(0).messages)).toContain("首个历史请求");
+    const over = await runInTaskModelBudget(budget, () => run({ vendorConfig: cfg, messages: original, config: { ...smallWindow, contextWindowTokens: 200 } }).result);
+    expect(over.failure).toMatchObject({ code: "MEMORY_CONTEXT_BUDGET_EXCEEDED" });
+    expect(provider.stream).toHaveBeenCalledOnce();
+    expect(network).not.toHaveBeenCalled();
+  });
+
   it("persists a structured checkpoint and incremented cache epoch before asking the model again", async () => {
     const fetch = vi.fn(async () => ({ ok: true, json: async () => response("## 原始任务与意图\n- 核对契约\n\n## 下一步\n- 继续") }));
     vi.stubGlobal("fetch", fetch); sequence(response("Compacted audit complete"));

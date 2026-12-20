@@ -1,7 +1,10 @@
 import { desktopWindowObservation } from "../../../model/prompt/desktop-observation";
 import { app } from "electron";
 import type { ChatMessage } from "../../../model/providers/types";
-import { desktopToolId, type DesktopRunAccess } from "../desktop-control-owner";
+import { desktopToolId, type DesktopBackgroundFailureCode, type DesktopRunAccess } from "../desktop-control-owner";
+import { desktopOperatorPreviews } from "../desktop-operator-preview";
+import { createIndependentDesktopModel } from "../desktop-operator-model-port";
+import type { MainMemoryRun } from "../../loop/run-ports";
 import { registeredDesktopControl } from "../desktop-control-tool";
 import type { BaseEvent } from "@ag-ui/core";
 import type { ApprovalOrigin } from "../../../../shared/permission-approval";
@@ -15,7 +18,8 @@ import type { AgentLoopInput } from "../../loop/index";
 import { getTaskSessionStore } from "../../tasks/task-session-store";
 import { createAgentExecutor } from "../persistent-agent-runtime";
 import { createSpecialistProfiles } from "../specialist-profiles";
-import { loadModelSettings } from "../../../model/config/model-settings";
+import { createDelegationRouting, selectCapabilityProfiles } from "../delegation-routing";
+import { loadModelSettings, resolveModelSettingsProfile } from "../../../model/config/model-settings";
 import { FileToolOutputStore } from "../../loop/tool-output/file-tool-output-store";
 import { sendTaskLifecycleAsAgui } from "./event-mapper";
 import type { PreparedAgentLoopRun } from "./run-preparation";
@@ -33,6 +37,8 @@ export interface PreparedToolRuntime {
   /** Stop only this Main execution's owned work before error/cancellation drain. */
   quiesceExecution: () => void;
   takeDesktopImage(): ChatMessage | undefined;
+  desktopOperatorModel?: MainMemoryRun;
+  desktopBackgroundFailure(): DesktopBackgroundFailureCode | undefined;
   closeDesktop(): Promise<void>;
   foregroundDesktopState(): { observed: boolean; stopped: boolean; recoverable: boolean };
   toolContext: ToolContext;
@@ -40,6 +46,7 @@ export interface PreparedToolRuntime {
   toolOutputStore: FileToolOutputStore;
   agentExecutor: AgentLoopInput["agentExecutor"];
   agentDefinitions: AgentLoopInput["agentDefinitions"];
+  delegationRouting?: AgentLoopInput["delegationRouting"];
 }
 
 type ToolRuntimeInput = {
@@ -47,6 +54,7 @@ type ToolRuntimeInput = {
   prepared: PreparedAgentLoopRun;
   options: FireflyRunOptions;
   signal: AbortSignal;
+  pilot?: { alive(): boolean; readonly directory: string; assertTarget(file: string): void };
 };
 
 const DESCRIBE_APPROVAL_TIMEOUT_MS = 1_000;
@@ -83,7 +91,7 @@ async function resolvePluginApprovalTarget(
 }
 
 export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime {
-  const { options, prepared } = input;
+  const { options, prepared, pilot } = input;
   const owner = new AbortController();
   const signal = AbortSignal.any([input.signal, owner.signal]);
   const quiesceExecution = () => owner.abort();
@@ -119,33 +127,66 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     return strictPolicy.isGrantActive();
   };
-  const desktopGoal = prepared.foregroundDesktopGoal ?? extractLastUserQuery(options.messages).slice(0, 2400);
+  const march7Requested = options.desktopOperatorRequest !== undefined;
+  const desktopLane = march7Requested ? "march7" : "firefly";
+  const desktopGoal = options.desktopOperatorRequest ?? prepared.foregroundDesktopGoal ?? extractLastUserQuery(options.messages).slice(0, 2400);
   let desktopRecoverable = false;
   let desktopObserved = false;
   let desktopStopped = false;
+  let desktopBackgroundFailure: DesktopBackgroundFailureCode | undefined;
   let img: { message: ChatMessage; valid: () => boolean } | undefined;
   const desktop = tools.find(t => t.id === desktopToolId && !t.pluginMeta);
   const installedDesktop = desktop && registeredDesktopControl(desktop);
-  const desktopAccess: DesktopRunAccess = {
-    runId, scope: `${options.conversationMode}:${threadId}`, signal,
-    valid: () => !signal.aborted && app.isPackaged === false && !!installedDesktop
+  const isRegisteredDesktop = () => {
+    const live = toolRegistry.getById(desktopToolId);
+    return live === desktop || (march7Requested && !!live && !live.pluginMeta && live.execute === desktop?.execute);
+  };
+  const targetSignal = options.desktopControlTargetSignal;
+  const desktopMode = installedDesktop?.owner.selectedMode(desktopLane);
+  const privateDesktop = march7Requested && desktopMode === "background" && options.executionMode === "work"
+    && (options.conversationMode === "work" || options.conversationMode === "code")
+    && !!options.isDesktopControlCurrent && !!targetSignal;
+  const desktopSignal = privateDesktop && targetSignal ? AbortSignal.any([signal, targetSignal]) : signal;
+  const isDesktopAllowed = () => !desktopSignal.aborted && app.isPackaged === false && !!installedDesktop
+      && installedDesktop.available(desktopLane) && installedDesktop.owner.selectedMode(desktopLane) === desktopMode
+      && (!march7Requested || privateDesktop)
       && !!(options.isDesktopControlCurrent ?? options.isDesktopApprovalCurrent)?.()
       && ((options.executionMode === "work" && (options.conversationMode === "work" || options.conversationMode === "code"))
         || (options.executionMode === "chat" && options.conversationMode === "chat"
           && !!options.isDesktopControlCurrent && installedDesktop.owner.selectedMode() === "foreground"))
       && threadId === options.conversationId && runId === options.runId && !strictPolicy
       && options.interactiveTools !== false && !options.channelToolsOnly && !options.usagePluginId
-      && options.approvals !== "refuse" && (!options.resumeFromRunId
+      && options.approvals !== "refuse" && !(privateDesktop && options.resumeFromRunId) && (!options.resumeFromRunId
         || (prepared.foregroundDesktopRecovery === true && installedDesktop.owner.selectedMode() === "foreground")) && !options.controlledResponses
-      && !isPlanReadOnly(threadId) && toolRegistry.getById(desktopToolId) === desktop
-      && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny",
-    recoverable: () => { desktopRecoverable = true; },
+      && !isPlanReadOnly(threadId) && isRegisteredDesktop()
+      && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
+  const isolatedDesktop = privateDesktop ? createIndependentDesktopModel({
+    objective: desktopGoal, contextWindowTokens: options.settings.contextWindowTokens, config: vendorConfig, signal: desktopSignal,
+    preview: desktopOperatorPreviews,
+    validateCurrent() {
+      if (!isDesktopAllowed()) throw Error("DESKTOP_OPERATOR_SCOPE_UNAVAILABLE");
+      const expected = options.settings;
+      if (!expected.profileId) return;
+      const now = resolveModelSettingsProfile(loadModelSettings(), expected.profileId);
+      if (now.profileId !== expected.profileId || now.provider !== expected.provider
+        || now.model !== expected.model || now.baseUrl !== expected.baseUrl || now.apiKey !== expected.apiKey
+        || now.explicitTransport !== expected.explicitTransport)
+        throw Error("DESKTOP_OPERATOR_SCOPE_UNAVAILABLE");
+    },
+  }) : undefined;
+  const desktopAccess: DesktopRunAccess = {
+    runId, lane: desktopLane, scope: `${options.conversationMode}:${threadId}`, signal: desktopSignal, valid: isDesktopAllowed,
+    ...(isolatedDesktop ? { independentModel: isolatedDesktop } : {}),
+    ...(privateDesktop ? {
+      reportBackgroundFailure(code: DesktopBackgroundFailureCode) { desktopBackgroundFailure ??= code; },
+    } : {}),
+    recoverable: () => { if (!march7Requested) desktopRecoverable = true; },
     interrupt: () => {
       desktopStopped = true;
       quiesceExecution();
     },
     receiveImage: (image, valid) => {
-      if (!desktopAccess.valid() || !valid() || image.png.length > 12 * 1024 * 1024) return;
+      if (march7Requested || !desktopAccess.valid() || !valid() || image.png.length > 12 * 1024 * 1024) return;
       if (!desktopObserved) {
         prepared.runStore.checkpoint(runId, { foregroundDesktopObserved: true, foregroundDesktopGoal: desktopGoal });
         desktopObserved = true;
@@ -161,19 +202,44 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   };
   const closeDesktop = async () => {
     img = undefined;
-    await installedDesktop?.owner.stopRun(desktopAccess);
+    try { await installedDesktop?.owner.stopRun(desktopAccess); }
+    finally { await isolatedDesktop?.model.close(); }
   };
   const isComputerUseTool = (toolId: string): boolean => toolId === "computer_use" || toolId.startsWith("computer_use_");
+  const pilotApprovals = new WeakMap<Record<string, unknown>, { id: string; file: string; content: string; append: boolean }>();
+  const pilotWriter = pilot ? tools.find(tool => tool.id === "write_file") : undefined;
+  const pilotPath = (args: Record<string, unknown>): string | undefined => {
+    if (!pilot || !pilot.alive() || signal.aborted || isPlanReadOnly(threadId) || fileAccessLevel !== "per-action"
+      || !pilotWriter?.enabled || toolRegistry.getById("write_file")?.execute !== pilotWriter.execute
+      || typeof args.path !== "string" || typeof args.content !== "string") return undefined;
+    try {
+      const targets = pilotWriter.fileTargets?.(args, toolContext);
+      if (targets?.length !== 1) return undefined;
+      const file = targets[0];
+      if (file.split(/[\\/]/u).some(part => /^\.(git|firefly)$/iu.test(part))) return undefined;
+      // This pilot does not create directories; the old tool still may create
+      // a normal one-file artifact under an existing originally selected directory.
+      pilot.assertTarget(file);
+      return file;
+    } catch { return undefined; }
+  };
+  const matchesPilotApproval = (args: Record<string, unknown>, approved?: string) => {
+    const receipt = pilotApprovals.get(args);
+    return receipt && (approved === undefined || approved === receipt.id)
+      && receipt.file === pilotPath(args) && receipt.content === args.content && receipt.append === (args.append === true)
+      ? receipt : undefined;
+  };
   const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
     toolId: string,
     args: Record<string, unknown>,
     invocationSignal?: AbortSignal,
     origin?: ApprovalOrigin,
   ): Promise<boolean> => {
+    if (march7Requested && toolId !== desktopToolId) return false;
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly ? undefined : toolRegistry.getById(toolId));
+    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
@@ -185,9 +251,12 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       return false;
     }
     if (policyForTool(fileAccessLevel, policyTarget) === "deny") return false;
+    if (pilot && !pilot.alive()) return false;
+    const selectedFile = pilot && toolId === "write_file" ? pilotPath(args) : undefined;
+    if (pilot && toolId === "write_file" && (!selectedFile || !origin?.toolCallId || origin.childRunId || origin.agentId)) return false;
     if (toolId === desktopToolId) {
       if (!installedDesktop || !origin?.toolCallId || origin.childRunId || origin.agentId
-        || !desktopAccess.valid() || invocationSignal?.aborted || !tool.isAvailable?.()
+        || !desktopAccess.valid() || invocationSignal?.aborted
         || policyForTool(getCurrentLevel(), policyTarget) === "deny") return false;
       installedDesktop.pending.set(args, desktopAccess);
       return true;
@@ -203,9 +272,9 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     const requestSignal = invocationSignal && invocationSignal !== signal ? AbortSignal.any([signal, invocationSignal]) : signal;
     const needsPrompt = computerUse || (!policies.includes("deny") && policies.includes("ask"));
-    const approvalTarget = needsPrompt && tool.describeApproval
+    const approvalTarget = selectedFile ?? (needsPrompt && tool.describeApproval
       ? await resolvePluginApprovalTarget(tool, args, requestSignal)
-      : undefined;
+      : undefined);
     // Mutation calls are exclusive barriers. Never offer this on delegated, plugin or background work.
     const current = options.isDesktopApprovalCurrent;
     const isCurrent = (senderId?: number) => !requestSignal.aborted && !!current?.(senderId)
@@ -230,17 +299,25 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       level: fileAccessLevel,
     });
     // 等待用户审批期间也可能进入计划讨论，批准单次工具不能解除计划限制。
-    return decision.allowed && !blockedByPlan();
+    if (!decision.allowed || blockedByPlan()) return false;
+    if (pilot && toolId === "write_file") {
+      if (!needsPrompt || requestSignal.aborted || !selectedFile || pilotPath(args) !== selectedFile
+        || getCurrentLevel() !== "per-action" || !origin?.toolCallId) return false;
+      pilotApprovals.set(args, { id: origin.toolCallId, file: selectedFile, content: args.content as string, append: args.append === true });
+    }
+    return true;
   };
 
-  const executionCoordinator = options.resolvedWorkspaceRoot
+  const executionCoordinator = !march7Requested && options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
-  const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, _args, approvalRequired) => {
-    if (toolId === desktopToolId) return desktopAccess.valid() && !!desktop?.isAvailable?.() && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
+  const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, args, approvalRequired) => {
+    if (march7Requested && toolId !== desktopToolId) return false;
+    if (pilot && (!pilot.alive() || (toolId === "write_file" && (!approvalRequired || !matchesPilotApproval(args))))) return false;
+    if (toolId === desktopToolId) return desktopAccess.valid() && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly ? undefined : toolRegistry.getById(toolId));
+    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     const risk = tool.risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
@@ -252,26 +329,58 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   };
   const conversationId = options.conversationId ?? "default";
   const toolContext: ToolContext = {
-    userQuery: extractLastUserQuery(options.messages), conversationId, runId, caller: "firefly", contextRefs: contextRefRegistry,
-    signal, resolvedWorkspaceRoot: strictPolicy ? strictPolicy.rootPath : options.resolvedWorkspaceRoot, mode: options.conversationMode,
-    workReadScopes: strictPolicy ? undefined : options.workReadScopes, allowedSkillIds: strictPolicy ? undefined : options.capabilities?.skillIds,
+    userQuery: march7Requested ? desktopGoal : extractLastUserQuery(options.messages), conversationId, runId, caller: "firefly", contextRefs: contextRefRegistry,
+    signal: march7Requested ? desktopSignal : signal, mode: options.conversationMode,
+    ...(!march7Requested ? {
+      resolvedWorkspaceRoot: strictPolicy ? strictPolicy.rootPath : options.resolvedWorkspaceRoot,
+      workReadScopes: strictPolicy ? undefined : options.workReadScopes,
+      allowedSkillIds: strictPolicy ? undefined : options.capabilities?.skillIds,
+    } : {}),
     permissionMode: strictPolicy ? "normal" : options.permissionMode, fileAccessLevel, revalidateToolPermission,
     ...(strictPolicy ? { strictWorkspacePolicy: strictPolicy } : {}),
+    ...(pilot ? { codeWritePilot: (file: string, call: ToolContext) => {
+      const auth = call.authorizedToolCall, execution = call.execution;
+      if (!auth?.approvalRequired || auth.toolId !== "write_file" || call.runId !== runId || call.conversationId !== threadId
+        || !call.toolCallId || call.signal?.aborted || !execution?.permit || execution.coordinator !== executionCoordinator
+        || matchesPilotApproval(auth.args, call.toolCallId)?.file !== file) throw Error("CODE_WRITE_PILOT_STALE");
+      const bound = execution.coordinator.assertPermit(execution.permit, "exclusive");
+      if (bound.parentRunId !== runId || bound.childRunId !== runId || bound.toolCallId !== call.toolCallId)
+        throw Error("CODE_WRITE_PILOT_STALE");
+      pilot.assertTarget(file);
+      return pilot.directory;
+    } } : {}),
     ...(executionCoordinator ? { execution: { coordinator: executionCoordinator, scope: {
       workspaceId: executionCoordinator.workspaceId, parentRunId: runId, groupId: runId,
       agentId: "main", childRunId: runId, toolCallId: runId,
     } } } : {}),
   };
   const toolOutputStore = new FileToolOutputStore(app.getPath("userData"));
-  // 只有 work/code 模式允许派生任务；chat 模式不创建 TaskSession，避免出现不可见的后台执行。
-  const profiles = strictPolicy ? [] : createSpecialistProfiles(options.conversationMode ?? "chat", tools, options.capabilities?.skills ?? []);
-  const agentExecutor = !strictPolicy && options.allowDelegation !== false && (options.conversationMode === "work" || options.conversationMode === "code")
+  // 只有 work/code 模式允许派生任务。新派单以能力选择；已存角色 ID 仍用于模型配置和展示。
+  const mode = options.conversationMode;
+  // Plugin admission is already enforced by the plugin Main host. Only the existing explicit opt-in
+  // with approval-requiring actions refused can use that path; it does not own a desktop task ledger.
+  const admittedPluginPartners = Boolean(options.usagePluginId) && options.allowDelegation === true
+    && options.approvals === "refuse" && !options.channelToolsOnly && !strictPolicy;
+  const eligible = !march7Requested && !strictPolicy && !pilot && (options.usagePluginId ? admittedPluginPartners : options.allowDelegation !== false)
+    && (mode === "work" || mode === "code");
+  const delegableTools = isPlanReadOnly(threadId) ? tools.filter(tool => tool.risk !== "fs-write") : tools;
+  const routes = eligible ? selectCapabilityProfiles(createSpecialistProfiles(mode, tools, options.capabilities?.skills ?? []), delegableTools) : undefined;
+  const delegationRouting = routes?.capabilities.length ? createDelegationRouting({
+    // Main already retains the normalized user turn without its model-only timestamp.
+    // Do not strip markup from user text or alter the messages sent to the model.
+    message: (options.cleanMessages ?? options.messages).at(-1), workspaceRoot: options.resolvedWorkspaceRoot,
+    needsFullPlan: !!options.resumeFromRunId || !!prepared.planState && prepared.planState !== "NORMAL",
+    tools, capabilities: routes.capabilities,
+    ...(!options.usagePluginId && !options.channelToolsOnly && executionCoordinator ? { localResearchBatch: true as const } : {}),
+  }) : undefined;
+  const execute = eligible && routes?.capabilities.length
     ? createAgentExecutor({
-      profiles,
+      profiles: routes.profiles,
       modelSettings: loadModelSettings(),
+      admittedPluginPartners,
       parent: {
         backgroundMemory: options.backgroundMemory, memoryRun: options.memoryRun, parentConversationId: threadId, parentRunId: runId,
-        mode: options.conversationMode, capabilities: options.capabilities, systemPrompt, vendorConfig, tools,
+        mode, capabilities: options.capabilities, systemPrompt, vendorConfig, tools,
         resolvedWorkspaceRoot: options.resolvedWorkspaceRoot, signal, checkPermission: permissionCheck,
         includeInteractiveTools: options.interactiveTools, permissionMode: options.permissionMode,
         fileAccessLevel, toolOutputStore, workReadScopes: options.workReadScopes, executionCoordinator, revalidateToolPermission,
@@ -281,8 +390,19 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       onLifecycle: (event) => sendTaskLifecycleAsAgui(event, threadId, runId, input.sendBaseEvent),
     })
     : undefined;
+  const agentExecutor: PreparedToolRuntime["agentExecutor"] = routes && execute
+    ? (request, scope) => {
+      const representative = routes.representativeByCapability.get(request.agentId);
+      if (!representative || !delegationRouting?.available() || request.intent?.capability !== request.agentId)
+        throw new Error("AGENT_CAPABILITY_UNAVAILABLE");
+      if (request.intent.capability === "coder" && isPlanReadOnly(threadId)) throw new Error("AGENT_PLAN_READ_ONLY");
+      return execute({ ...request, agentId: representative }, scope);
+    }
+    : undefined;
 
-  return { signal, quiesceExecution, takeDesktopImage, closeDesktop,
-    foregroundDesktopState: () => ({ observed: desktopObserved, stopped: desktopStopped, recoverable: desktopRecoverable }), toolContext, checkPermission: permissionCheck, toolOutputStore, agentExecutor,
-    agentDefinitions: profiles.map(({ id, nickname, description }) => ({ id, nickname, description })) };
+  return { signal: march7Requested ? desktopSignal : signal, quiesceExecution, takeDesktopImage, closeDesktop,
+    ...(isolatedDesktop ? { desktopOperatorModel: isolatedDesktop.model } : {}),
+    desktopBackgroundFailure: () => desktopBackgroundFailure,
+    foregroundDesktopState: () => ({ observed: desktopObserved, stopped: desktopStopped, recoverable: desktopRecoverable }), toolContext,
+    checkPermission: permissionCheck, toolOutputStore, agentExecutor, agentDefinitions: [], delegationRouting };
 }

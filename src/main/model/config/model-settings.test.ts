@@ -84,6 +84,36 @@ describe("model settings normalization", () => {
 });
 
 describe("settings persistence and model profiles", () => {
+  it("retains a permanent revoked lease after editing/restoring or deleting/restoring one saved model", () => {
+    const other = { ...profile, id: "other", model: "other" };
+    disk({ schemaVersion: 2, modelProfiles: [profile, other], defaultModelProfileId: "p1" });
+    const first = m.acquireSavedModelProfileLease("p1")!;
+    const unchanged = m.acquireSavedModelProfileLease("other")!;
+    m.saveModelSettings({ modelProfiles: [{ ...profile, contextWindowTokens: 65_536 }, other] });
+    m.saveModelSettings({ modelProfiles: [profile, other] });
+    expect(first.signal.aborted).toBe(true);
+    expect(unchanged.signal.aborted).toBe(false);
+    const renewed = m.acquireSavedModelProfileLease("p1")!;
+    expect(renewed.signal.aborted).toBe(false);
+    m.saveModelSettings({ modelProfiles: [other] });
+    expect(m.acquireSavedModelProfileLease("p1")).toBeUndefined();
+    m.saveModelSettings({ modelProfiles: [profile, other] });
+    expect(renewed.signal.aborted).toBe(true);
+    expect(unchanged.signal.aborted).toBe(false);
+    unchanged.release();
+  });
+
+  it("does not invalidate a saved-profile lease for a rejected write or an unrelated setting", () => {
+    disk({ schemaVersion: 2, modelProfiles: [profile], defaultModelProfileId: "p1" });
+    const bound = m.acquireSavedModelProfileLease("p1")!;
+    m.saveModelSettings({ stickerEnabled: true });
+    expect(bound.signal.aborted).toBe(false);
+    io.rename.mockImplementationOnce(() => { throw Error("disk full"); });
+    expect(() => m.saveModelSettings({ modelProfiles: [{ ...profile, model: "unsaved" }] })).toThrow("disk full");
+    expect(bound.signal.aborted).toBe(false);
+    bound.release();
+  });
+
   it("clears explicit Google caching on the saved unsupported model, not on other legacy profiles", () => {
     const gemini = { ...profile, baseUrl: "https://generativelanguage.googleapis.com/v1beta",
       explicitTransport: "google-genai" as const, model: "models/gemini-2.5-flash", googleContextCaching: true };

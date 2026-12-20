@@ -34,6 +34,7 @@ export interface AguiRunInput {
 
 export interface MainBuildOptionsContext {
   attachmentGrant?: MainAttachmentGrant;
+  codeWritePilot?: true;
 }
 export type BuildOptionsFn = ((input: AguiRunInput, mainContext?: MainBuildOptionsContext) => Promise<{
   options: FireflyRunOptions;

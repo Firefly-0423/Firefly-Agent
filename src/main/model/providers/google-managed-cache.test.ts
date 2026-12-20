@@ -128,3 +128,23 @@ it("does not pay twice for concurrent attempts to create the same prefix", async
   expect(network).toHaveBeenCalledTimes(1);
   expect(readWire(cfg).cachedContent).toBe("cachedContents/single");
 });
+
+import { createTaskModelBudget, runInTaskModelBudget, type TaskModelBudgetSnapshot } from "../context/task-model-budget";
+it("charges the explicit cache's input only after its own approval, not as another generation", async () => {
+  const cfg = { ...config, profileId: "offline-p21-model-budget-proof" };
+  const plan = planManagedGoogleCache(cfg, readWire(cfg), stableProof);
+  let snapshot: TaskModelBudgetSnapshot | undefined;
+  const budget = createTaskModelBudget({ maxTotal: 20_000, maxPerRequest: 10_000, maxOutput: 500 }, {
+    read: () => snapshot, persist: value => { snapshot = value; },
+  });
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    expect(snapshot).toMatchObject({ attempts: 1, charged: Buffer.byteLength(plan.body, "utf8") + 256 });
+    return resource("cachedContents/p21-model-budget-proof");
+  });
+  await runInTaskModelBudget(budget, () => sendManagedGoogleCache(plan, cfg, async (_plan, send) => {
+    expect(snapshot).toMatchObject({ attempts: 0, charged: 0 });
+    return await send();
+  }));
+  expect(snapshot).toMatchObject({ attempts: 1, charged: 100 });
+  expect(fetch).toHaveBeenCalledOnce();
+});

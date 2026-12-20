@@ -13,6 +13,8 @@ import { streamPreparedChatWithSdk, type SdkStreamRunInput } from "./sdk-stream/
 import { assertLocalOllamaModel, getOllamaDirectDispatcher } from "./ollama-native-guard";
 import { OllamaNativeAdapter } from "./ollama-adapter";
 import { readManagedGoogleCache } from "./google-managed-cache";
+import { capTaskModelOutput, reserveTaskWire, settleTaskWire } from "./task-budget-wire";
+import { isTaskModelBudgetError } from "../context/task-model-budget";
 import type { UnifiedStreamDelta } from "./sdk-stream/types";
 import type { ChatRequest, ChatResponse, ChatVendorAdapter, Transport, VendorConfig } from "./types";
 
@@ -206,7 +208,7 @@ export function prepareModelCall(
   options: PreparedModelCallOptions = {},
 ): PreparedModelCall {
   options.validateCurrent?.();
-  const detached = copy(request), detachedConfig = copy(config), detachedIdentity = copy(identity);
+  const detached = capTaskModelOutput(copy(request), adapter.transport), detachedConfig = copy(config), detachedIdentity = copy(identity);
   if (detached.model !== detachedConfig.model || detachedIdentity.model !== detached.model
     || (detachedIdentity.providerId !== adapter.id && detachedIdentity.providerId !== requestProviderIdentity(detachedConfig.baseUrl)) || detachedIdentity.transport !== adapter.transport
     || Object.keys(detachedIdentity).some(key => !["providerId", "model", "transport", "framingVersion"].includes(key))
@@ -347,6 +349,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
   let dispatched = false;
   let terminal: "completed" | "failed" | "cancelled" = "failed";
   let boundaryError: unknown;
+  let wireLease: ReturnType<typeof reserveTaskWire>;
   let idleExpired = false;
   const limits = input.idle ?? resolveModelIdleDefaults(input.config);
   const delegate = globalThis.fetch;
@@ -389,10 +392,8 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
         if(started)changed();
         check(call,input.config,input.signal);
         if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
-        started=true;observe("start");
         check(call,input.config,input.signal);
         if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
-        dispatched=true;
         return attemptOnce(outgoing);
       };
       // Node's RequestInit types lag the undici package; the dispatcher option is the same at runtime.
@@ -405,7 +406,19 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
         const watched=new Request(request,{signal:AbortSignal.any([request.signal,watchdog.signal])});
         arm(limits.headersMs);
         let response:Response;
-        try { response = await delegate(watched, { dispatcher: call.adapter.transport === "ollama-native"
+        try {
+          // Guarded context/permission claims surround this call. Reserve only at the actual
+          // wire attempt; a retry never reuses the prior possibly-billed debit.
+          wireLease?.settle();
+          wireLease = reserveTaskWire(input.prepared.serializedBody, input.prepared.request.maxOutputTokens,
+            request.signal, input.prepared.request.cachedInputTokens);
+          if(!started){
+            started=true; observe("start");
+            check(call,input.config,input.signal);
+            if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
+          }
+          dispatched=true;
+          response = await delegate(watched, { dispatcher: call.adapter.transport === "ollama-native"
           ? getOllamaDirectDispatcher() : modelConnectionPool() } as unknown as RequestInit); }
         catch(error){ clearTimeout(timer); throw error; }
         idleExpired=false;
@@ -478,6 +491,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       })
       : await nonStreaming(input, call, guardedFetch);
     if (input.signal?.aborted) throw cancelled(input.signal);
+    settleTaskWire(wireLease, response.usage, call.adapter.transport);
     terminal = "completed";
     return response;
   } catch (error) {
@@ -488,9 +502,10 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       const seconds = Math.round(Math.max(limits.headersMs, limits.bodyMs) / 1000);
       throw new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", `模型服务长时间没有任何响应（超过 ${seconds} 秒），已停止等待。可以稍后重试，或换一个模型。`, { cause: error });
     }
-    if (!dispatched && boundaryError !== undefined) throw boundaryError;
+    if (isTaskModelBudgetError(boundaryError) || !dispatched && boundaryError !== undefined) throw boundaryError;
     throw error;
   } finally {
+    wireLease?.settle();
     if (started) observe("end", terminal);
   }
 }

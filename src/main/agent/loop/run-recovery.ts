@@ -8,6 +8,7 @@ export type PreparedAgentRunRecovery = { recoveryContext: string; cache: AgentLo
 
 export function prepareAgentRunRecovery(session: AgentRunSession, environment: AgentRunRecoveryEnvironment): PreparedAgentRunRecovery {
   if (session.status !== "interrupted") throw new Error("AGENT_RUN_RECOVERY_NOT_INTERRUPTED");
+  if (session.request.isolatedDesktopOperator) throw new Error("AGENT_RUN_DESKTOP_OPERATOR_START_FRESH");
   if (session.request.workspaceRoot && environment.workspaceRoot !== session.request.workspaceRoot) throw new Error("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
   const transcript = JSON.parse(JSON.stringify(session.messages)) as ChatMessage[];
   const restored = JSON.parse(JSON.stringify(session.state)) as AgentState;

@@ -279,6 +279,9 @@ function resolveWriteFilePolicy(args: Record<string, unknown>): VerificationPoli
   }
   return "unknown";
 }
+export function isOrdinaryFileWriter(tool: { id: string; execute: unknown; pluginMeta?: unknown }): boolean {
+  return tool.id === "write_file" && tool.execute === executeWriteFile && !tool.pluginMeta;
+}
 toolRegistry.register({
   id: "write_file",   name: "写入文件",
   description: "把文本内容写入本地文件，覆盖或追加。会自动创建父目录。\n" + "覆盖已有大文件时若新内容行数骤降过半会被拒绝（防输出截断毁文件），此时改用 str_replace 做局部修改。\n" + "笔记很长时不要一次性写入：先写前半部分，再用 append=true 续写后半部分。\n\n" + "何时用：\n" + "- 用户要保存生成的笔记、改写后的文本、配置\n" + "- 用户要写笔记 / 纯文本文件（.md / .txt）\n" + "- 用户要新建文件\n" + "- 需要持久化一段内容到磁盘\n\n" + "不要用于：\n" + "- 修改已有文件的局部内容（用 str_replace/apply_patch 更安全）\n" + "- 生成 Excel/Word/PDF 文档（用对应专用工具）\n" + "- 写入危险系统路径\n\n" + "path 两种给法：绝对路径；或相对文件名（可含子目录，如 '笔记.md'、'test/report.md'）——" + "绑定项目时落到项目根目录，未绑定时落到桌面。\n" + "参数：path，content (要写的字符串)，append (可选，true=追加，默认 false=覆盖)，createDirs (可选，默认 true)。",   enabled: true,

@@ -128,3 +128,50 @@ it("migrates a legacy live grant but never revives a mismatched one",()=>{
   f.replace({...old,selectedMode:null});
   expect(f.create().status()).toMatchObject({mode:"readonly",grantStatus:"readonly"});
 });
+
+it("defaults a new Firefly preference to foreground without persisting or authorizing anything", () => {
+  const f = fixture();
+  const ctl = f.create();
+  expect(ctl.status()).toEqual({ mode: "foreground", grantStatus: "pending", grantedAt: 0, expiresAt: 0 });
+  expect(ctl.getGrant().mode).toBe("readonly");
+  expect(f.get()).toBeUndefined();
+  f.replace({ selectedMode: "readonly", mode: "readonly", grantedAt: 0, expiresAt: 0 });
+  expect(f.create().status()).toEqual({ mode: "readonly", grantStatus: "readonly", grantedAt: 0, expiresAt: 0 });
+});
+
+it("keeps a confirmed in-memory task grant separate from Firefly and rejects stale, ended or copied proof", () => {
+  const f = fixture(), ctl = f.create();
+  const foreground = ctl.grant("foreground", ctl.getGrant());
+  const persisted = f.get();
+  const task = new AbortController();
+  const scoped = ctl.grantBackgroundTask(ctl.signal, task.signal)!;
+  expect(ctl.selectedMode).toBe("foreground");
+  expect(ctl.getGrant()).toBe(foreground);
+  expect(ctl.accepts(scoped, "background")).toBe(true);
+  expect(ctl.accepts(scoped, "foreground")).toBe(false);
+  expect(ctl.accepts({ ...scoped }, "background")).toBe(false);
+  expect(f.get()).toBe(persisted);
+  expect(f.create().accepts(scoped, "background")).toBe(false);
+  task.abort();
+  expect(ctl.accepts(scoped, "background")).toBe(false);
+  const live = new AbortController().signal;
+  const second = ctl.grantBackgroundTask(ctl.signal, live)!;
+  ctl.releaseBackgroundTask(second);
+  expect(ctl.accepts(second, "background")).toBe(false);
+  const pending = ctl.signal;
+  const third = ctl.grantBackgroundTask(pending, live)!;
+  ctl.revoke();
+  expect(ctl.accepts(third, "background")).toBe(false);
+  expect(ctl.grantBackgroundTask(pending, live)).toBeNull();
+  ctl.selectMode("readonly");
+  expect(ctl.grantBackgroundTask(ctl.signal, live)).toBeNull();
+});
+
+it("expires task-only background proof without changing the ordinary preference", () => {
+  const f = fixture(), ctl = f.create();
+  const scoped = ctl.grantBackgroundTask(ctl.signal, new AbortController().signal)!;
+  vi.setSystemTime(now + 180_000);
+  expect(ctl.accepts(scoped, "background")).toBe(false);
+  expect(ctl.status()).toEqual({ mode: "foreground", grantStatus: "pending", grantedAt: 0, expiresAt: 0 });
+  expect(f.get()).toBeUndefined();
+});

@@ -101,7 +101,8 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
   ],
   chatTts: ["onEvent", "play", "stop"],
   choice: ["resolve"],
-  codeGit: ["commit", "getStatus", "onChanged", "push", "switchBranch", "unwatch", "watch"],
+  codeGit: ["cancelReadOnlyReview", "commit", "confirmReadOnlyReview", "getStatus", "listReadOnlyReviewLocalModels",
+    "onChanged", "previewReadOnlyReview", "push", "switchBranch", "unwatch", "watch", "writePilot"],
   desktopAsr: ["cancel", "frame", "start", "stop"],
   firefly: [
     "getCursorPosition",

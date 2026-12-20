@@ -3,6 +3,7 @@ import { googleGenAiBaseUrl, normalizeGoogleGenAiModel, supportsGoogleExplicitCo
 import { hostAuthenticationHeaders } from "../../platform/security/mcp-auth-proxy";
 import { readStableSystemCacheProof, type StableSystemCacheProof } from "../prompt/prompt-layers";
 import type { ChatRequest, ChatVendorAdapter, VendorConfig } from "./types";
+import { reserveTaskWire } from "./task-budget-wire";
 
 type Wire = Record<string, unknown>;
 const NAME = /^cachedContents\/[A-Za-z0-9_-]{1,128}$/;
@@ -91,8 +92,10 @@ async function createLease(plan: GoogleCachePlan, cfg: VendorConfig, state: Plan
   const bounded = AbortSignal.timeout(15_000);
   const pending = signal ? AbortSignal.any([signal, bounded]) : bounded;
   let sent: Promise<Response> | undefined;
+  let lease: ReturnType<typeof reserveTaskWire>;
   const approved = await authorize(plan, () => {
     if (sent || pending.aborted || state.configIdentity !== identity(cfg)) throw Error("GOOGLE_CACHE_CREATE_UNAUTHORIZED");
+    lease = reserveTaskWire(plan.body, 0, pending);
     return sent = fetch(new Request(plan.endpoint, {
       method: "POST", redirect: "error", signal: pending, body: plan.body,
       headers: { "Content-Type": "application/json", ...hostAuthenticationHeaders("x-goog-api-key", cfg.apiKey.trim()) },
@@ -114,6 +117,7 @@ async function createLease(plan: GoogleCachePlan, cfg: VendorConfig, state: Plan
     typeof tokenCount !== "number" || !Number.isSafeInteger(tokenCount) || tokenCount < 1 || tokenCount > MAX_CACHE_TOKENS) {
     throw Error("GOOGLE_CACHE_RECEIPT_INVALID");
   }
+  lease?.settle({ input: tokenCount, output: 0 });
   prune(ttlNow());
   if (leases.size >= LIMIT && !leases.has(state.key)) leases.delete(leases.keys().next().value!);
   leases.set(state.key, Object.freeze({ key: state.key, name: result.name, expiresAt: Math.min(expiresAt, started + TTL_SECONDS * 1000), tokenCount, hasTools: state.hasTools }));

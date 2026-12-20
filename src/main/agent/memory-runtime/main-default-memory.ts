@@ -46,7 +46,7 @@ import type { TranscriptMutation } from "../../conversation/transcript/conversat
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
 import { createMainMemoryRuntime, type MainMemoryRun } from "./main-memory-runtime";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
-import { createDefaultRunCapture } from "./default-run-capture";
+import { createDefaultRunCapture, type DefaultRunSummaryProjection } from "./default-run-capture";
 import { createDesktopConversationCompaction } from "./desktop-conversation-compaction";
 import type { RunLifecycleHooks } from "../loop/lifecycle-hooks";
 import type { ConversationCompactionAction, ConversationCompactionResult } from "../../../shared/conversation-compaction";
@@ -66,7 +66,7 @@ import { getAdapterForConfig } from "../../model/providers";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { compactResponsesHistory } from "../../model/providers/responses-adapter";
 import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
-import type { RuntimeSummaryProjection } from "../../memory/context/runtime-summary";
+import { currentTaskModelBudget } from "../../model/context/task-model-budget";
 import { assertContextSecretFree } from "../../memory/core/source-secret-screen";
 import { estimateTokens } from "../loop/context-manager";
 import { openProductionMemoryBackend, type ProductionMemoryBackend } from "../../memory/context/production-memory-backend";
@@ -373,7 +373,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             if (!profile || live.length !== 1 || live[0].apiKey !== profile.apiKey || profileShape(live[0]) !== profileShape(profile))
               fail("MEMORY_RUN_PROFILE_CHANGED");
           };
-          let project: RuntimeSummaryProjection | undefined;
+          let project: DefaultRunSummaryProjection | undefined;
           // Only normal visible desktop runs. No channel, worker, background or temporary history sends.
           if (run.identity.entry === "desktop" && profile && !duplicate) {
             if (profile.summarizerProfileId) {
@@ -388,7 +388,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               }};
             } else if (profile.responsesNativeCompaction === true) {
               const config = vendorConfigFromSettings(profile), adapter = getAdapterForConfig(config);
-              project = { maxRequests: 1, run: async (history, signal, guard) => {
+              project = { maxRequests: 1, availableForCall: () => !currentTaskModelBudget(), run: async (history, signal, guard) => {
                 assertProfile();
                 const limit = AbortSignal.timeout(60_000);
                 const messages = await compactResponsesHistory(adapter, config, { model: config.model, messages: history },

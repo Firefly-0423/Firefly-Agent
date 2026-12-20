@@ -179,6 +179,7 @@ vi.mock("../platform/settings/settings-facade", () => ({
   loadGeneralSettings: vi.fn(() => m.generalSettings),
   saveGeneralSettings: vi.fn(),
   onGeneralSettingsChanged: vi.fn(),
+  loadTtsSettings: vi.fn(), getTtsSettingsSnapshot: vi.fn(), saveTtsSettings: vi.fn(), toTtsSettingsSnapshot: vi.fn(),
 }));
 vi.mock("../model/config/model-settings", () => ({
   getDefaultModelProfile: vi.fn(() => undefined),
@@ -265,7 +266,9 @@ vi.mock("../knowledge/skills/external-ipc", () => ({
 vi.mock("../knowledge/skills/external-install", () => ({ recoverExternalSkills: vi.fn() }));
 vi.mock("../knowledge/skills/external-state", () => ({ ExternalSkillStateStore: class {} }));
 vi.mock("../knowledge/skills/external-reviews", () => ({ EXTERNAL_SKILL_REVIEWS: [] }));
-vi.mock("../platform/interaction/active-chat-target", () => ({ activeChatTargetRegistry: {} }));
+vi.mock("../platform/interaction/active-chat-target", () => ({ activeChatTargetRegistry: {
+  onSessionDeleted: vi.fn(() => vi.fn()), onInvalidated: vi.fn(() => vi.fn()),
+} }));
 vi.mock("../agent/runtime/lifecycle-publisher", () => ({
   createLifecyclePublisher: vi.fn((options: unknown) => {
     m.publisherOpts = options;
@@ -359,7 +362,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
 vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn(), broadcastChatsChanged: vi.fn() }));
-vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []) }));
+vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
@@ -613,6 +616,49 @@ describe("prepare phase", () => {
     await m.resources.get("computer-use-emergency-stop").dispose();
     expect(signal?.aborted).toBe(true);
     expect(saveGeneralSettings).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform !== "win32")("uses one-task native consent for March 7 without changing Firefly foreground", async () => {
+    const { registerSettingsIpc } = await import("../features/settings/settings-ipc");
+    const { saveGeneralSettings } = await import("../platform/settings/settings-facade");
+    const { registeredDesktopControl } = await import("../agent/runtime/desktop-control-tool");
+    const { toolRegistry } = await import("../tooling/registry/tool-registry");
+    const native = await import("../platform/computer-use/foreground-executor");
+    const windows = vi.spyOn(native, "listDesktopWindowChoices").mockResolvedValue([]);
+    const dialogs = await import("../platform/windows/desktop-control-dialog");
+    const show = vi.spyOn(dialogs, "openDesktopControlDialog").mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce({ kind: "allow" });
+    m.storage.profile = { kind: "development", isolationRoot: "C:/isolation" };
+    m.chatWindow = { ...device(), isVisible: () => true };
+    const deps = createDeps();
+    await deps.prepare();
+    await deps.startShell();
+    await deps.startCore(m.shellResult);
+    m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, runtime: m.agentRuntime, services: m.coreResult.services });
+    const ctl = vi.mocked(registerSettingsIpc).mock.calls.at(-1)?.[0].desktopControl;
+    const tool = vi.mocked(toolRegistry.register).mock.calls.map(args => args[0]).find(entry => entry.id === "computer_use_desktop")!;
+    const owner = registeredDesktopControl(tool)!.owner;
+    const access = (runId: string, lane: "firefly" | "march7") => ({
+      runId, lane, signal: new AbortController().signal, valid: () => true, receiveImage: vi.fn(), reportBackgroundFailure: vi.fn(),
+    });
+    try {
+      expect(ctl?.status()).toMatchObject({ mode: "foreground", grantStatus: "pending" });
+      expect(await owner.execute(access("regular-denied", "firefly"), { kind: "observe" })).toMatchObject({ reason: "desktop_grant_not_approved" });
+      expect(show).toHaveBeenLastCalledWith(m.chatWindow, { kind: "consent", actor: "流萤", mode: "foreground", duration: "day" }, expect.anything(), expect.any(Function), expect.any(Object));
+      expect(await owner.execute(access("operator-denied", "march7"), { kind: "observe" })).toMatchObject({ reason: "desktop_grant_not_approved" });
+      expect(windows).not.toHaveBeenCalled();
+      expect(show).toHaveBeenLastCalledWith(m.chatWindow, { kind: "consent", actor: "三月七", mode: "background", duration: "task" }, expect.anything(), expect.any(Function), expect.any(Object));
+      const approved = access("operator-approved", "march7");
+      await owner.execute(approved, { kind: "observe" });
+      expect(windows).toHaveBeenCalledOnce();
+      expect(approved.reportBackgroundFailure).toHaveBeenCalledExactlyOnceWith("E_DESKTOP_WINDOW_LIST_UNAVAILABLE");
+      expect(approved.receiveImage).not.toHaveBeenCalled();
+      expect(ctl?.status()).toMatchObject({ mode: "foreground", grantStatus: "pending" });
+      expect(saveGeneralSettings).not.toHaveBeenCalled();
+    } finally {
+      show.mockRestore();
+      windows.mockRestore();
+      await m.resources.get("computer-use-emergency-stop").dispose();
+    }
   });
 
   it("wires document indexing, privileged schemes, GPU ACL and activation", async () => {

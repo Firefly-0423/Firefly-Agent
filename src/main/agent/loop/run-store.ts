@@ -6,12 +6,15 @@ import type { ChatMessage } from "../../model/providers/types";
 import { INITIAL_AGENT_LOOP_CACHE_STATE, type SideEffectKind, type AgentLoopCacheState, type AgentState, type RunInsertionReceipt } from "./types";
 import type { ToolOutputRef } from "./tool-output/tool-output-store";
 import { logger, LogTag } from "../../base/logging/logger";
+import { resumeTaskModelBudgetSnapshot, type TaskModelBudgetSnapshot } from "../../model/context/task-model-budget";
 
 export type AgentRunStatus = "failed" | "cancelled" | "completed" | "interrupted" | "running";
 export type PersistedToolCallStatus = "not_executed" | "unknown" | "committed" | "started" | "planned";
 export type AgentRunRequestSnapshot = {
   workspaceRoot?: string; enabledToolIds?: string[]; toolSchemaFingerprint: string; promptFingerprint: string;
   mode?: string; reasoning?: string; contextWindowTokens: number; model: string; provider: string;
+  /** Private desktop observations and approvals are not resumable. */
+  isolatedDesktopOperator?: "march7";
 };
 export type PersistedToolCall = {
   updatedAt: number; status: PersistedToolCallStatus; sideEffect: SideEffectKind; toolName: string; toolCallId: string;
@@ -22,6 +25,8 @@ export type AgentRunSession = {
    * delivered; a run saved before this field existed has none and its deliveries are unknown.
    */
   insertions?: RunInsertionReceipt[];
+  /** Additive metadata on the original run only. Old runs need no migration. */
+  taskModelBudget?: TaskModelBudgetSnapshot;
   foregroundDesktopObserved?: true;
   /** Original bounded text, retained through a restart before the next fresh screenshot. */
   foregroundDesktopGoal?: string;
@@ -124,6 +129,17 @@ export class AgentRunStore {
     const found = this.load(runId);
     return found ? copy(found) : null;
   }
+  readTaskModelBudget(runId: string, conversationId: string): TaskModelBudgetSnapshot | undefined {
+    const current = this.mustLoad(runId);
+    if (current.conversationId !== conversationId) throw Error("MEMORY_TASK_TOKEN_BUDGET_UNAVAILABLE");
+    return current.taskModelBudget === undefined ? undefined : resumeTaskModelBudgetSnapshot(current.taskModelBudget);
+  }
+  recordTaskModelBudget(runId: string, conversationId: string, snapshot: TaskModelBudgetSnapshot): void {
+    const current = this.mustLoad(runId);
+    if (current.conversationId !== conversationId || current.resumedFromRunId) throw Error("MEMORY_TASK_TOKEN_BUDGET_UNAVAILABLE");
+    // Reuse the existing run's synchronous atomic snapshot. Do not move its index position.
+    this.persist({ ...current, taskModelBudget: resumeTaskModelBudgetSnapshot(snapshot) });
+  }
   /** The whole run (same as get); named for TranscriptRunReader.session. */
   session(runId: string): AgentRunSession | null { return this.get(runId); }
   insertionEvidence(runId: string): RunInsertionEvidence | null {
@@ -148,6 +164,7 @@ export class AgentRunStore {
       .reverse().sort((a, b) => b.updatedAt - a.updatedAt);
     const candidate = rows.find(row => row.status === "interrupted");
     const run = candidate ? this.get(candidate.runId) : null;
+    if (run?.request.isolatedDesktopOperator) return null;
     if (run?.foregroundDesktopObserved === true || typeof run?.foregroundDesktopGoal === "string") {
       if (candidate !== rows[0] || (desktopMode && run.request.mode !== desktopMode)) return null;
     } else if (desktopMode) return null;

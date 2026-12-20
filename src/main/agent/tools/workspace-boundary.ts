@@ -54,7 +54,7 @@ export function assertWorkspacePathFallback(file: string, access: "read" | "writ
     if (error instanceof ToolExecutionError && effectState === "unknown") throw new ToolExecutionError(error.code, error.message, error.category, error.retryable, effectState);
     throw error;
   }
-  if (context?.strictWorkspacePolicy) {
+  if (context?.strictWorkspacePolicy || (access === "write" && context?.codeWritePilot)) {
     throw new ToolExecutionError("E_WORKSPACE_PATH_FALLBACK_DENIED", "严格工作区模式禁止回退到路径读写", "permission_denied", false, effectState);
   }
 }

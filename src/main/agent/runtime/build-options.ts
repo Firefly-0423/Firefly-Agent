@@ -1,3 +1,5 @@
+import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
+import { isCodePilotLocalModel } from "./code-write-pilot-run";
 import {prepareMainAttachmentProjection,reprepareMainAttachmentProjection,readMainAttachmentGrant,type MainAttachmentGrant,type MainAttachmentSource} from "../../memory/context/main-attachment-projection";
 import type {PendingChatAttachment} from "../../../shared/chat-types";
 import { existsSync } from "fs";
@@ -34,14 +36,15 @@ import type { RunCapabilities } from "./run-capabilities";
 import { buildStickerEmbeddingQuery } from "../../knowledge/stickers/sticker-query";
 import { stickerMoodGuard } from "../../knowledge/stickers/sticker-mood";
 import type { StickerEmbeddingEntry } from "../../knowledge/stickers/sticker-embedder";
-import { isPlanReadOnly, getPlanState } from "../tools/plan-mode";
+import { isPlanReadOnly, getPlanState, isToolAllowedInPlan } from "../tools/plan-mode";
 import { policyForTool } from "../../platform/permission/permission-policy";
-import type { MaterializedTranscript } from "../loop/conversation-transcript-context";
+import { resolveTranscriptRetainTokens, type MaterializedTranscript } from "../loop/conversation-transcript-context";
 import { resolveRunContextCapacity } from "../../model/config/ollama-show";
 import type { UncertainEffect } from "../loop/types";
 import { logger, LogTag } from "../../base/logging/logger";
 
 export type BuildOptionsDeps = {
+  codeWritePilot?: true;
   buildPluginPromptContext?: (input: { source: "conversation" | "plugin-agent"; mode: ConversationMode; userText: string; conversationId?: string; channel?: string; }) => Promise<string>;
   collectTurnPluginContext?: (input: { source: "user" | "schedule" | "plugin" | "channel"; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
   getWorkspaceBinding?: (conversationId: string) => { workspaceRoot: string; displayName: string; boundAt: number } | undefined;
@@ -90,6 +93,7 @@ export type OnRunFinishedDeps = {
 export type ModelSettingsLite = {
   targetCompactWindowTokens?: number;
   profileTargetCompactTokens?: number;
+  harnessTier?: import("../../../shared/harness-tier").HarnessTier;
   googleContextCaching?: boolean;
   ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   responsesNativeCompaction?: boolean;
@@ -253,6 +257,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
     };
   }
   const model = deps.loadModelSettings(input.modelProfileId);
+  if (deps.codeWritePilot && !isCodePilotLocalModel(model)) throw Error("CODE_WRITE_PILOT_LOCAL_MODEL_REQUIRED");
   const style = deps.loadGeneralSettings();
   if (!model.baseUrl) throw new Error("还没有填写 API URL，请先在设置里保存 API 配置。");
   const capacity = await resolveRunContextCapacity(model);
@@ -323,11 +328,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   catch (failure) { console.warn("[plugins] 构建插件提示词上下文失败，已跳过", failure); }
   const modeTools = deps.toolRegistry.getEnabledToolsForMode(mode, style.toolModeOverrides);
   const planning = (mode === "code" || mode === "chat") && isPlanReadOnly(conversation);
-  const allowedDuringPlan = (definition: ToolDefinition): boolean => {
-    const risk = definition.risk ?? "safe";
-    return risk !== "shell" && policyForTool("read-only", { risk, risks: definition.risks, isPlugin: Boolean(definition.pluginMeta) }) === "allow";
-  };
-  const planTools = planning ? (modeTools as readonly ToolDefinition[]).filter(allowedDuringPlan) : modeTools;
+  const planTools = planning ? (modeTools as readonly ToolDefinition[]).filter(isToolAllowedInPlan) : modeTools;
   let skills = mode === "chat" ? [] : deps.skillRegistry.getEnabledForMode(mode, style.skillModeOverrides);
   let catalog = deps.buildSkillCatalog(skills);
   let injectedSkills = deps.buildAutoInjectedSkillContext(skills);
@@ -362,7 +363,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   routes = skillRoutes(skills);
   const knowledge = openKnowledgeWorkspace(mode, workspace);
   const knowledgeIds = new Set(["obsidian_list_files", "obsidian_search", "obsidian_read_file", "obsidian_read_section", "obsidian_edit", "obsidian_open_note"]);
-  const tools = capabilities.tools.filter((definition) => (!planning || allowedDuringPlan(definition)) && (!knowledgeIds.has(definition.id) || knowledge !== undefined));
+  const tools = capabilities.tools.filter((definition) => (!planning || isToolAllowedInPlan(definition)) && (!knowledgeIds.has(definition.id) || knowledge !== undefined));
   const searches = searchFiltered.filter((definition) => definition.id === "web_search" || definition.id.startsWith("minimax-web-search-")).map((definition) => definition.id);
   logger.info(LogTag.Runtime, `搜索后端=${backend} 暴露搜索工具=[${searches.join(", ") || "无"}]`);
   const persona = deps.buildModePrompt?.(mode) ?? deps.buildSoulSystemBasePrompt(mode);
@@ -441,6 +442,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
         reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, contextWindowTokens,
         profileTargetCompactTokens: model.profileTargetCompactTokens,
         globalTargetCompactTokens: model.targetCompactWindowTokens,
+        ...(model.multimodal === true ? { multimodal: true as const } : {}),
+        ...(model.harnessTier ? { harnessTier: model.harnessTier } : {}),
         ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
         responsesNativeCompaction: model.responsesNativeCompaction,
         googleContextCaching: model.googleContextCaching, ollamaNative: model.ollamaNative, anthropicNative: model.anthropicNative, profileId: model.profileId,
