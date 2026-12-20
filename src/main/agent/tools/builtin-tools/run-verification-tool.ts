@@ -1,5 +1,7 @@
 import * as path from "path";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
+import type { ToolContext } from "../../../tooling/registry/tool-context";
+import { isPlanReadOnly } from "../plan-mode";
 import { resolveBuiltinExecutable, VerificationRunner, type VerificationType } from "../verification-runner";
 import { resolveWorkspaceBuildCommand } from "../workspace-build-command";
 import { logger, LogTag } from "../../../base/logging/logger";
@@ -21,10 +23,13 @@ function verificationFailure(kind: string, code: string, detail: string, stderr:
   });
 }
 
-async function executeVerification(input: Record<string, unknown>): Promise<string> {
+async function executeVerification(input: Record<string, unknown>, context?: ToolContext): Promise<string> {
   const kind = String(input.verificationType || "").trim();
   const directory = input.cwd ? String(input.cwd) : undefined;
   if (!kind) return verificationFailure("", "INVALID_INPUT", "verificationType 不能为空", "[错误] verificationType 不能为空");
+  if (context?.conversationId && isPlanReadOnly(context.conversationId)) {
+    return verificationFailure(kind, "E_PLAN_READ_ONLY", "计划讨论与审阅期间不能执行验证命令。", "[拒绝] 计划只读模式禁止执行 run_verification", { actualCwd: directory });
+  }
   const filesystem = require("fs");
   const paths = require("path");
   let commands: Record<string, WorkVerificationCommand>;
@@ -88,13 +93,27 @@ async function executeVerification(input: Record<string, unknown>): Promise<stri
   const invocation = `${executable} ${argv.join(" ")}`;
   logger.info(LogTag.BuiltinTools, "run_verification:", kind, `executable=${path.basename(executable)} args=${argv.length}`, directory ? "cwd=" + path.basename(directory) : "");
   const runner = new VerificationRunner();
+  const liveLevel = (await import("../../../platform/permission/permission")).getCurrentLevel();
+  const planReadOnly = Boolean(context?.conversationId && isPlanReadOnly(context.conversationId));
+  const level = context?.fileAccessLevel && (
+    context.fileAccessLevel === "read-only" || (context.fileAccessLevel === "per-action" && liveLevel === "full")
+  ) ? context.fileAccessLevel : liveLevel;
+  const exactGovernedAutoAllow = context?.authorizedToolCall?.toolId === "run_verification"
+    && context.authorizedToolCall.args === input
+    && context.authorizedToolCall.governedAutoAllow === true
+    && level !== "read-only"
+    && !planReadOnly;
   try {
     const outcome = await runner.runStep({
       id: `run_verification_${kind}`, type: kind as VerificationType, // `selected` 存在即说明 kind 是 commands 的键（typecheck/test/lint/build）
       packageRoot: directory || process.cwd(), cwd: directory || process.cwd(),
       configPath: selected.configPath, trust: selected.trust, executable: selected.cmd,
       args: selected.args, source: selected.source,
-    }, { permissionLevel: (await import("../../../platform/permission/permission")).getCurrentLevel(), signal: undefined });
+    }, {
+      permissionLevel: level,
+      signal: context?.signal,
+      ...(exactGovernedAutoAllow ? { onApprovalRequest: async () => true } : {}),
+    });
     const elapsed = Date.now() - started;
     const passed = outcome.passed;
     logger.info(LogTag.BuiltinTools, "run_verification 完成:", kind, "exitCode=" + outcome.exitCode, "passed=" + passed,

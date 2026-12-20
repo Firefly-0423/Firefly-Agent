@@ -2,7 +2,7 @@ import type { ToolCall } from "../../model/providers/types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
 import type { ToolCallResult, ToolExecutionOutcome } from "../../tooling/registry/tool-call-types";
-import type { ToolObservation, AgentLoopEvent, AgentState } from "./types";
+import type { ToolObservation, ToolPermissionDecision, AgentLoopEvent, AgentState } from "./types";
 import type { BeginBuiltinAction } from "./lifecycle-hooks";
 import { parseToolCallArgs, toolCallFingerprint, ToolCallArgumentsError, invalidToolCallArguments } from "./types";
 import { isAgentLoopBuiltin, isInteractiveAgentLoopBuiltin, DELEGATE_AGENT_TOOL_ID,
@@ -55,7 +55,7 @@ export type ToolDispatchContext = {
   artifactWindow?: ArtifactTurnWindow;
   truncation?: TruncationConfig;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
-  checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<boolean>;
+  checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<ToolPermissionDecision>;
   includeInteractiveTools?: boolean;
   requestUserClarification?: (card: unknown) => Promise<unknown>;
   onEvent?: (event: AgentLoopEvent) => void;
@@ -74,8 +74,14 @@ function deniedByPreToolUse(call: ToolCall): ToolDispatchResult {
 function toolPolicyTarget(tool: ToolDefinition) {
   return { risk: tool.risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
 }
-function revalidateToolPermission(ctx: ToolDispatchContext, tool: ToolDefinition, args: Record<string, unknown>, approvalRequired: boolean): boolean {
-  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired);
+function revalidateToolPermission(
+  ctx: ToolDispatchContext,
+  tool: ToolDefinition,
+  args: Record<string, unknown>,
+  approvalRequired: boolean,
+  governedAutoAllow = false,
+): boolean {
+  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow);
   const risk = tool.risk ?? "safe";
   const target = toolPolicyTarget(tool);
   if (ctx.toolContext?.conversationId && isPlanReadOnly(ctx.toolContext.conversationId)
@@ -94,7 +100,7 @@ function revalidateToolPermission(ctx: ToolDispatchContext, tool: ToolDefinition
   if (!ctx.checkPermission) return true;
   if (evaluation.verdict === "deny") return false;
   if (evaluation.verdict === "force_ask") return approvalRequired;
-  if (evaluation.verdict === "ask") return approvalRequired;
+  if (evaluation.verdict === "ask") return approvalRequired || governedAutoAllow;
   return true;
 }
 export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext): Promise<ToolDispatchResult> {
@@ -190,21 +196,38 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     };
   }
   let approvalRequired = false;
+  let governedAutoAllow = false;
   if (ctx.checkPermission) {
     if (!ctx.toolContext?.strictWorkspacePolicy && governance.verdict === "deny") {
       return { outcome: "failure", category: "permission_denied", tool: call.name, message: governance.reason ?? `工具 "${definition.id}" 被权限系统拒绝` };
     }
     approvalRequired = governance.verdict === "force_ask" || governance.verdict === "ask";
-    let permitted: boolean;
+    let permissionResult: ToolPermissionDecision;
     try {
       const signal = ctx.toolContext?.signal;
       const answer = signal ? ctx.checkPermission(definition.id, parsed, signal) : ctx.checkPermission(definition.id, parsed);
-      permitted = await raceWithSignal(answer, signal);
+      permissionResult = await raceWithSignal(answer, signal);
     } catch (cause) {
       if (isAbortError(cause) || ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
       throw cause;
     }
-    if (!permitted) return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+    if (typeof permissionResult === "boolean") {
+      if (!permissionResult) return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+    } else if (permissionResult.softReject === true) {
+      return {
+        outcome: "not_executed",
+        category: "permission_denied",
+        tool: call.name,
+        message: permissionResult.rejectContent ?? "工具调用被软拒绝，请调整参数后重试",
+        rejectContent: permissionResult.rejectContent,
+        softRejected: true,
+        retryDecision: "no_retry",
+      };
+    } else if (!permissionResult.allowed) {
+      return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+    } else if (permissionResult.governedAutoAllow === true) {
+      governedAutoAllow = true;
+    }
   }
   if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
   let executed: ToolCallResult;
@@ -218,11 +241,13 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if (ctx.toolContext?.signal?.aborted) return { status: "failed", output: "aborted_before_dispatch", category: "runtime_safety", effectState: "not_applied" };
     const beforeExecution = protectedTargetDenial();
     if (beforeExecution) return beforeExecution;
-    if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired)) return denied();
+    if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow)) return denied();
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
-      authorizedToolCall: ctx.checkPermission ? { toolId: definition.id, args: parsed, approvalRequired } : undefined,
+      authorizedToolCall: ctx.checkPermission
+        ? { toolId: definition.id, args: parsed, approvalRequired, ...(governedAutoAllow ? { governedAutoAllow: true } : {}) }
+        : undefined,
     }) : undefined;
     ctx.onExecutionStarted?.();
     ctx.onEvent?.({ type: "tool_start", toolCallId: call.id, toolName: call.name, args: parsed, displayName: definition.name });

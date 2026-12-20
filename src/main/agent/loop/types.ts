@@ -17,13 +17,22 @@ export type { TodoStatus, TodoItem } from "../../../shared/task-session";
 export type RetryDecision = "no_retry" | "retry";
 export type SideEffectKind = "non_idempotent_side_effect" | "idempotent_mutation" | "read_only";
 export type { ToolCallOutcome } from "../../../shared/tool-call-outcome";
+export type ToolPermissionDecision =
+  | boolean
+  | { allowed: boolean; softReject?: boolean; rejectContent?: string; governedAutoAllow?: boolean };
 export type ToolObservation = {
   output?: string; toolOutputRef?: ToolOutputRef; fullOutputRef?: string; preview?: string; truncated?: boolean;
   suggestion?: string; message: string; target?: string; tool: string; retryCount?: number;
   retryDecision?: RetryDecision; toolSideEffect?: SideEffectKind; category?: ToolErrorCategory; outcome: ToolCallOutcome;
+  rejectContent?: string; softRejected?: boolean;
 };
 export type UncertainEffect = import("../../../shared/task-session").TaskUncertainEffect;
-export type AgentState = { toolFailureStreaks?: Record<string, number>; uncertainEffects: UncertainEffect[]; todoItems: TodoItem[] };
+export type AgentState = {
+  toolFailureStreaks?: Record<string, number>;
+  softRejectStreaks?: Record<string, number>;
+  uncertainEffects: UncertainEffect[];
+  todoItems: TodoItem[];
+};
 export type AgentLoopCacheEpochReason =
   | "prompt_version_changed" | "tool_catalog_changed" | "model_changed" | "recovery" | "compaction" | "run_start";
 export type AgentLoopCacheState = { epochReason: AgentLoopCacheEpochReason; cacheEpoch: number };
@@ -119,7 +128,7 @@ export type AgentLoopInput = {
   transcriptSink?: import("./transcript-sink").TranscriptSink;
   toolOutputStore?: ToolOutputStore;
   executionLedger?: import("./execution-ledger").ExecutionLedger;
-  checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<boolean>;
+  checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<ToolPermissionDecision>;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
   /** Trusted current desktop observation, in-memory only; never checkpointed. */
   takeDesktopImage?: () => ChatMessage | undefined;

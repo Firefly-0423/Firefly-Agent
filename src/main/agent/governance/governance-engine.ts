@@ -17,14 +17,23 @@ import { isPlanReadOnly } from "../tools/plan-mode";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 import { isCatastrophicCommand } from "../tools/shell-execution-policy";
 import { assessHighRiskAction, type HighRiskAssessment } from "./high-risk-policy";
+import { canAutoAllowOfflineBuild } from "./offline-build-policy";
+import {
+  areAllTargetsStrictlyInsideWorkspace,
+  assessWorkspaceTrust,
+  isTargetStrictlyInsideWorkspace,
+  type WorkspaceTrustProbe,
+} from "./workspace-trust";
 
-export type GovernanceVerdict = "deny" | "force_ask" | "ask" | "allow";
+export type GovernanceVerdict = "deny" | "force_ask" | "soft_reject" | "ask" | "allow";
 
 export interface GovernanceEvaluation {
   verdict: GovernanceVerdict;
   reason?: string;
   errorCode?: string;
   highRisk?: HighRiskAssessment;
+  rejectContent?: string;
+  governedAutoAllow?: boolean;
 }
 
 export interface GovernanceAuthorizationResult {
@@ -32,7 +41,25 @@ export interface GovernanceAuthorizationResult {
   verdict: GovernanceVerdict;
   reason?: string;
   receiptIssued?: boolean;
+  rejectContent?: string;
+  governedAutoAllow?: boolean;
 }
+
+export interface AutoAllowSandboxPolicy {
+  enabled: boolean;
+  probe?: WorkspaceTrustProbe;
+}
+
+export interface SoftRejectDecision {
+  rejectContent: string;
+  reason?: string;
+}
+
+export type SoftRejectEvaluator = (input: GovernanceToolInput) => SoftRejectDecision | undefined;
+
+const ROUTINE_FILE_READ_TOOLS = new Set(["read_file", "list_dir"]);
+const ROUTINE_FILE_WRITE_TOOLS = new Set(["write_file", "apply_patch", "str_replace"]);
+const SOFT_REJECT_FUSE_LIMIT = 3;
 
 export interface GovernanceToolInput {
   tool: Pick<
@@ -84,8 +111,8 @@ function buildPolicyTarget(tool: Pick<ToolDefinition, "risk" | "risks" | "plugin
 }
 
 /**
- * 确定性 L7 治理策略求值：严格遵循 `deny > force_ask > ask > allow`。
- * 硬拒绝（受保护路径、只读档位写入、计划只读模式、灾难性命令）永不降级为弹窗。
+ * 确定性 L7 治理策略求值：严格遵循 `deny > force_ask > soft_reject > ask > allow`。
+ * 硬拒绝（受保护路径、只读档位写入、计划只读模式、灾难性命令）永不降级为弹窗或软拒绝。
  */
 export function evaluateGovernancePolicy(input: GovernanceToolInput): GovernanceEvaluation {
   const { tool, args, toolContext } = input;
@@ -158,22 +185,104 @@ export function evaluateGovernancePolicy(input: GovernanceToolInput): Governance
   return { verdict: "allow" };
 }
 
+function collectRoutineFileTargets(input: GovernanceToolInput): string[] {
+  const { tool, args, toolContext } = input;
+  if (tool.fileTargets) {
+    return [...tool.fileTargets(args, toolContext)];
+  }
+  const targets: string[] = [];
+  for (const key of ["path", "file", "target", "destination", "dir", "directory"]) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) targets.push(value);
+  }
+  if (targets.length === 0 && tool.id === "list_dir") {
+    targets.push(".");
+  }
+  return targets;
+}
+
+function canGovernedAutoAllow(
+  input: GovernanceToolInput,
+  policy: AutoAllowSandboxPolicy,
+): boolean {
+  if (!policy.enabled) return false;
+  const workspaceRoot = input.toolContext?.resolvedWorkspaceRoot?.trim();
+  if (!workspaceRoot) return false;
+
+  const trust = assessWorkspaceTrust(workspaceRoot, {
+    probe: policy.probe,
+    toolContext: input.toolContext,
+  });
+  if (!trust.allSatisfied) return false;
+
+  const { tool, args } = input;
+  if (ROUTINE_FILE_READ_TOOLS.has(tool.id) || ROUTINE_FILE_WRITE_TOOLS.has(tool.id)) {
+    const targets = collectRoutineFileTargets(input);
+    return areAllTargetsStrictlyInsideWorkspace(targets, trust.workspaceRoot);
+  }
+
+  const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
+  if (tool.id === "run_shell") {
+    if (typeof args.command !== "string") return false;
+    return canAutoAllowOfflineBuild({
+      command: args.command,
+      trust,
+      cwd,
+      workspaceRoot: trust.workspaceRoot,
+    });
+  }
+
+  if (tool.id === "run_verification") {
+    if (cwd !== undefined && cwd.trim() !== "" && !isTargetStrictlyInsideWorkspace(cwd, trust.workspaceRoot)) {
+      return false;
+    }
+    if (typeof args.command === "string") {
+      return canAutoAllowOfflineBuild({
+        command: args.command,
+        trust,
+        cwd,
+        workspaceRoot: trust.workspaceRoot,
+      });
+    }
+    return true;
+  }
+
+  return false;
+}
+
 export interface GovernanceEngine {
   evaluate: (input: GovernanceToolInput) => GovernanceEvaluation;
   authorize: (input: GovernanceAuthorizeInput) => Promise<GovernanceAuthorizationResult>;
-  revalidate: (input: GovernanceToolInput & { approvalRequired: boolean; toolCallId?: string; runId?: string }) => boolean;
+  revalidate: (input: GovernanceToolInput & {
+    approvalRequired: boolean;
+    governedAutoAllow?: boolean;
+    toolCallId?: string;
+    runId?: string;
+  }) => boolean;
 }
 
 /**
- * 创建带一次性审批凭据账本的 L7 治理引擎实例（每个运行时会话独立一份）。
+ * 创建带一次性审批凭据账本、软拒绝熔断与受控沙箱自动放行门控的 L7 治理引擎实例（每个运行时会话独立一份）。
  */
 export function createGovernanceEngine(defaults?: {
   getCurrentLevel?: () => AgentFileAccessLevel;
   requestApprovalFn?: typeof requestApproval;
   checkPermissionFn?: typeof checkPermission;
+  autoAllowSandboxPolicy?: AutoAllowSandboxPolicy;
+  softRejectEvaluator?: SoftRejectEvaluator;
 }): GovernanceEngine {
+  const autoAllowSandboxPolicy: AutoAllowSandboxPolicy = defaults?.autoAllowSandboxPolicy ?? { enabled: false };
+  const softRejectEvaluator = defaults?.softRejectEvaluator;
   const receiptsByArgs = new WeakMap<Record<string, unknown>, ForceAskReceipt>();
   const receiptsByKey = new Map<string, ForceAskReceipt>();
+  const softRejectStreaks = new Map<string, number>();
+
+  const streakKeyFor = (input: GovernanceToolInput): string =>
+    `${input.conversationId ?? input.toolContext?.conversationId ?? "default"}:${input.tool.id}`;
+
+  const resetSoftRejectStreak = (input: GovernanceToolInput): void => {
+    softRejectStreaks.delete(streakKeyFor(input));
+  };
 
   const issueReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string): void => {
     const fingerprint = stableStringify(args);
@@ -206,11 +315,48 @@ export function createGovernanceEngine(defaults?: {
     return false;
   };
 
-  const evaluate = (input: GovernanceToolInput): GovernanceEvaluation =>
+  const evaluateBase = (input: GovernanceToolInput): GovernanceEvaluation =>
     evaluateGovernancePolicy({
       ...input,
       getCurrentLevel: input.getCurrentLevel ?? defaults?.getCurrentLevel,
     });
+
+  const evaluate = (input: GovernanceToolInput): GovernanceEvaluation => {
+    const base = evaluateBase(input);
+    // 硬拒绝与 force_ask 优先级最高：绝不可被 soft_reject 或受控自动放行改写
+    if (base.verdict === "deny" || base.verdict === "force_ask") {
+      return base;
+    }
+
+    if (softRejectEvaluator) {
+      const soft = softRejectEvaluator(input);
+      if (soft) {
+        const streak = softRejectStreaks.get(streakKeyFor(input)) ?? 0;
+        if (streak >= SOFT_REJECT_FUSE_LIMIT - 1) {
+          return {
+            verdict: "ask",
+            reason: `连续软拒绝达到上限（${SOFT_REJECT_FUSE_LIMIT} 次），已升级为人工审批。`,
+            rejectContent: soft.rejectContent,
+          };
+        }
+        return {
+          verdict: "soft_reject",
+          rejectContent: soft.rejectContent,
+          reason: soft.reason ?? soft.rejectContent,
+        };
+      }
+    }
+
+    if (base.verdict === "ask" && canGovernedAutoAllow(input, autoAllowSandboxPolicy)) {
+      return {
+        verdict: "allow",
+        governedAutoAllow: true,
+        reason: "governed_auto_allow",
+      };
+    }
+
+    return base;
+  };
 
   const authorize = async (input: GovernanceAuthorizeInput): Promise<GovernanceAuthorizationResult> => {
     if (input.signal?.aborted) throw createAbortError();
@@ -223,7 +369,22 @@ export function createGovernanceEngine(defaults?: {
       return { allowed: false, verdict: "deny", reason: evaluation.reason };
     }
 
+    if (evaluation.verdict === "soft_reject") {
+      const key = streakKeyFor(input);
+      softRejectStreaks.set(key, (softRejectStreaks.get(key) ?? 0) + 1);
+      return {
+        allowed: false,
+        verdict: "soft_reject",
+        reason: evaluation.reason,
+        rejectContent: evaluation.rejectContent,
+      };
+    }
+
     if (evaluation.verdict === "allow") {
+      resetSoftRejectStreak(input);
+      if (evaluation.governedAutoAllow) {
+        return { allowed: true, verdict: "allow", governedAutoAllow: true };
+      }
       if (input.permissionMode !== "allow_all") {
         const passthroughCheck = input.checkPermissionFn ?? defaults?.checkPermissionFn ?? checkPermission;
         if (typeof passthroughCheck === "function") {
@@ -256,7 +417,7 @@ export function createGovernanceEngine(defaults?: {
         verdict: evaluation.verdict,
         reason: evaluation.verdict === "force_ask"
           ? "非交互式运行拒绝执行高风险操作。"
-          : "非交互式运行拒绝需要审批的操作。",
+          : (evaluation.reason ?? "非交互式运行拒绝需要审批的操作。"),
       };
     }
 
@@ -314,11 +475,12 @@ export function createGovernanceEngine(defaults?: {
       }
 
       // 审批返回后重新核查策略：若期间收紧为 deny 或进入计划只读模式，仍然拒绝
-      const postCheck = evaluate(input);
+      const postCheck = evaluateBase(input);
       if (postCheck.verdict === "deny") {
         return { allowed: false, verdict: "deny", reason: postCheck.reason };
       }
 
+      resetSoftRejectStreak(input);
       issueReceipt(tool.id, args, runId, origin?.toolCallId);
       return { allowed: true, verdict: "force_ask", receiptIssued: true };
     }
@@ -345,22 +507,31 @@ export function createGovernanceEngine(defaults?: {
       return { allowed: false, verdict: "ask", reason: decision.reason };
     }
 
-    const postCheck = evaluate(input);
+    const postCheck = evaluateBase(input);
     if (postCheck.verdict === "deny") {
       return { allowed: false, verdict: "deny", reason: postCheck.reason };
     }
+    resetSoftRejectStreak(input);
     return { allowed: true, verdict: "ask" };
   };
 
   const revalidate = (
-    input: GovernanceToolInput & { approvalRequired: boolean; toolCallId?: string; runId?: string },
+    input: GovernanceToolInput & {
+      approvalRequired: boolean;
+      governedAutoAllow?: boolean;
+      toolCallId?: string;
+      runId?: string;
+    },
   ): boolean => {
-    const evaluation = evaluate(input);
-    if (evaluation.verdict === "deny") return false;
-    if (evaluation.verdict === "force_ask") {
+    const base = evaluateBase(input);
+    if (base.verdict === "deny") return false;
+    if (base.verdict === "force_ask") {
       return consumeReceipt(input.tool.id, input.args, input.runId ?? input.toolContext?.runId, input.toolCallId ?? input.toolContext?.toolCallId);
     }
-    if (evaluation.verdict === "ask") return input.approvalRequired;
+    if (base.verdict === "ask") {
+      if (input.approvalRequired) return true;
+      return Boolean(input.governedAutoAllow && canGovernedAutoAllow(input, autoAllowSandboxPolicy));
+    }
     return true;
   };
 

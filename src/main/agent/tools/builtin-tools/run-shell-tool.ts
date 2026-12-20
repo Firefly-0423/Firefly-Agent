@@ -213,8 +213,14 @@ function resolveShellAccess(context: ToolContext | undefined, args: Record<strin
   if (context?.permissionMode === "allow_all") return "full";
   const live = getCurrentLevel();
   const intersection = [context?.fileAccessLevel ?? live, live];
+  const exactAuth = context?.authorizedToolCall?.toolId === "run_shell" && context.authorizedToolCall.args === args;
+  const planReadOnly = Boolean(context?.conversationId && isPlanReadOnly(context.conversationId));
+  const governedAutoAllowed = exactAuth
+    && context.authorizedToolCall?.governedAutoAllow === true
+    && !intersection.includes("read-only")
+    && !planReadOnly;
   if (intersection.some(candidate => policyFor(candidate, "shell") === "ask") &&
-    (context?.authorizedToolCall?.toolId !== "run_shell" || context.authorizedToolCall.args !== args || !context.authorizedToolCall.approvalRequired)) {
+    !(exactAuth && (context.authorizedToolCall?.approvalRequired || governedAutoAllowed))) {
     throw new ToolExecutionError("E_PERMISSION_APPROVAL_REQUIRED", "此命令需要当前调用的审批授权。", "permission_denied");
   }
   for (const candidate of ["read-only", "per-action", "full"] as const) if (intersection.includes(candidate)) return candidate;

@@ -27,6 +27,7 @@ import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { emitPostToolUse, preToolUseGate, type PostToolHookEvent, type ToolHookEvent } from "./lifecycle-hooks";
 import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
 
+export const SOFT_REJECT_STREAK_THRESHOLD = 3;
 export type ToolRoundOutcome = "cancelled" | "completed";
 type FileReadEvidence = { path: string; canonicalPath: string; sha256: string; startLine: number; endLine: number; totalLines: number };
 function hookEvent(run: AgentLoopRun, call: ToolCall): ToolHookEvent {
@@ -372,20 +373,37 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   const failures = nextToolFailureStreak(counters[call.name], result.outcome);
   if (failures > 0) counters[call.name] = failures;
   else delete counters[call.name];
-  if (result.toolOutputRef && !run.toolOutputs.some((entry) => entry.recordId === result.toolOutputRef?.recordId)) run.toolOutputs.push(result.toolOutputRef);
-  host.onEvent?.({ type: "tool_end", toolCallId: call.id, outcome: result.outcome, preview: (result.preview ?? result.message).slice(0, 200),
-    changes: extractFileChangesFromOutput(result.output), taskResult: extractTaskResult(call.name, result.output, host.toolContext?.execution?.scope.parentRunId ?? host.runId) });
-  const paired = workReadResultMessage(call, result, readBudget);
-  const fileRead = readFileEvidence(call, result);
-  if (result.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, result.artifactPage);
-  await commitToolResultMessage(run, { call, message: paired, outcome: result.outcome,
-    ...(result.fullOutputRef ? { fullRef: result.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
+  const softCounters = (run.state.softRejectStreaks ??= {});
+  let softRejectFuseTripped = false;
+  let commitResult = result;
+  if (result.softRejected === true) {
+    const softStreak = (softCounters[call.name] ?? 0) + 1;
+    softCounters[call.name] = softStreak;
+    if (softStreak >= SOFT_REJECT_STREAK_THRESHOLD) {
+      softRejectFuseTripped = true;
+      const fuseNotice = `工具 ${call.name} 已连续 ${softStreak} 次被软拒绝，触发熔断并中止本轮执行以防止循环。`;
+      commitResult = {
+        ...result,
+        message: result.message ? `${result.message}\n[软拒绝熔断] ${fuseNotice}` : `[软拒绝熔断] ${fuseNotice}`,
+      };
+    }
+  } else if (result.outcome === "success") {
+    delete softCounters[call.name];
+  }
+  if (commitResult.toolOutputRef && !run.toolOutputs.some((entry) => entry.recordId === commitResult.toolOutputRef?.recordId)) run.toolOutputs.push(commitResult.toolOutputRef);
+  host.onEvent?.({ type: "tool_end", toolCallId: call.id, outcome: commitResult.outcome, preview: (commitResult.preview ?? commitResult.message).slice(0, 200),
+    changes: extractFileChangesFromOutput(commitResult.output), taskResult: extractTaskResult(call.name, commitResult.output, host.toolContext?.execution?.scope.parentRunId ?? host.runId) });
+  const paired = workReadResultMessage(call, commitResult, readBudget);
+  const fileRead = readFileEvidence(call, commitResult);
+  if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
+  await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
+    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
   host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect,
-    status: result.outcome === "unknown" ? "unknown" : result.outcome === "not_executed" ? "not_executed" : "committed" });
+    status: commitResult.outcome === "unknown" ? "unknown" : commitResult.outcome === "not_executed" ? "not_executed" : "committed" });
   const began = run.toolCallStartedAt.get(call.id);
   run.toolCallStartedAt.delete(call.id);
-  notifyToolFinished(run, call, result.outcome, began);
-  if (result.outcome === "unknown" && effect === "non_idempotent_side_effect") {
+  notifyToolFinished(run, call, commitResult.outcome, began);
+  if (commitResult.outcome === "unknown" && effect === "non_idempotent_side_effect") {
     const parsed = tryParseToolCallArgs(call);
     const identity = toolCallFingerprint(call.name, parsed ?? {});
     const id = `${host.toolContext?.runId ?? "unknown-run"}:${call.id}`;
@@ -395,7 +413,8 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
     });
     return "halt";
   }
-  return result.category === "fatal" ? "halt" : "continue";
+  if (softRejectFuseTripped) return "halt";
+  return commitResult.category === "fatal" ? "halt" : "continue";
 }
 /** 交互工具的结果是用户本人经由宿主回答的内容，不属于外部不可信数据。 */
 const USER_RESPONSE_TOOLS: ReadonlySet<string> = new Set(["ask_user", "confirm_uncertain_effect"]);
@@ -414,6 +433,7 @@ function toolResultMessage(call: ToolCall, observation: ToolObservation | { outc
     if (visible.message === visible.output) delete visible.message;
     if (visible.preview === visible.output) delete visible.preview;
   }
+  if (visible.rejectContent !== undefined) visible.reject_content = visible.rejectContent;
   delete visible.rawResult;
   delete visible.toolOutputRef;
   delete visible.artifactPage;

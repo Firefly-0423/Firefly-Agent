@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +17,8 @@ vi.mock("../../platform/permission/permission", () => ({
 
 import { createGovernanceEngine, evaluateGovernancePolicy } from "./governance-engine";
 import { assessHighRiskAction, isHighRiskShellCommand, isPathOutsideWorkspace } from "./high-risk-policy";
+import { canAutoAllowOfflineBuild, isOfflineRoutineBuildCommand } from "./offline-build-policy";
+import { assessWorkspaceTrust, isTargetStrictlyInsideWorkspace, type WorkspaceTrustProbe } from "./workspace-trust";
 import { enterPlanDiscussing, resetPlanSessionsForTest } from "../tools/plan-mode";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../tooling/registry/tool-context";
@@ -304,5 +307,287 @@ describe("L7 governance-engine", () => {
       args: { path: path.join(os.tmpdir(), ".env") },
       toolContext: makeContext({ resolvedWorkspaceRoot: workspaceRoot, fileAccessLevel: "full", permissionMode: "allow_all" }),
     }).verdict).toBe("deny");
+  });
+});
+
+describe("workspace-trust", () => {
+  it("defaults osSandboxActive and networkDenied to false in production (git alone never satisfies)", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-trust-"));
+    try {
+      fs.mkdirSync(path.join(tmp, ".git"), { recursive: true });
+      const trust = assessWorkspaceTrust(tmp);
+      expect(trust.gitProtected).toBe(true);
+      expect(trust.workspaceAuthorized).toBe(true);
+      expect(trust.osSandboxActive).toBe(false);
+      expect(trust.networkDenied).toBe(false);
+      expect(trust.allSatisfied).toBe(false);
+      expect(trust.missingPreconditions).toEqual(["os_sandbox_inactive", "network_not_denied"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("recognizes valid .git worktree pointer file and rejects missing/empty .git", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-trust-wt-"));
+    try {
+      const probe: WorkspaceTrustProbe = {
+        isOsSandboxActive: () => true,
+        isNetworkDenied: () => true,
+        isWorkspaceAuthorized: () => true,
+      };
+      expect(assessWorkspaceTrust(tmp, { probe }).gitProtected).toBe(false);
+
+      fs.writeFileSync(path.join(tmp, ".git"), "gitdir: /some/repo/.git/worktrees/wt\n");
+      const satisfied = assessWorkspaceTrust(tmp, { probe });
+      expect(satisfied.gitProtected).toBe(true);
+      expect(satisfied.allSatisfied).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces strict containment (rejects .., .git, .env, and symlink escapes)", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-contain-ws-"));
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-contain-out-"));
+    try {
+      fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+      fs.mkdirSync(path.join(ws, ".git", "hooks"), { recursive: true });
+      fs.writeFileSync(path.join(ws, "src", "a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(out, "secret.txt"), "secret\n");
+
+      expect(isTargetStrictlyInsideWorkspace(path.join(ws, "src", "a.ts"), ws)).toBe(true);
+      expect(isTargetStrictlyInsideWorkspace(path.join(ws, "src", "new.ts"), ws)).toBe(true);
+      expect(isTargetStrictlyInsideWorkspace(path.join(ws, "..", "escape.ts"), ws)).toBe(false);
+      expect(isTargetStrictlyInsideWorkspace(path.join(ws, ".env"), ws)).toBe(false);
+      expect(isTargetStrictlyInsideWorkspace(path.join(ws, ".git", "hooks", "pre-commit"), ws)).toBe(false);
+      expect(isTargetStrictlyInsideWorkspace(path.join(ws, ".git", "config"), ws)).toBe(false);
+
+      const linkPath = path.join(ws, "src", "link-out.txt");
+      let linked = false;
+      try {
+        fs.symlinkSync(path.join(out, "secret.txt"), linkPath);
+        linked = true;
+      } catch {
+        // Skip symlink assertion if OS policy disallows unprivileged symlinks
+      }
+      if (linked) {
+        expect(isTargetStrictlyInsideWorkspace(linkPath, ws)).toBe(false);
+      }
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("offline-build-policy", () => {
+  it.each([
+    "tsc --noEmit",
+    "tsc -p tsconfig.main.json --noEmit",
+    "vitest run src/main/agent/governance/governance-engine.test.ts",
+    "jest src/app.test.ts",
+    "pytest tests/",
+    "cargo check --offline",
+    "cargo test --offline",
+    "cargo build --offline",
+    "cargo clippy --offline",
+    "npm run build",
+    "pnpm run test",
+    "yarn run lint",
+    "pnpm run typecheck",
+    "node --test test/basic.test.mjs",
+    "go test ./...",
+  ])("recognizes offline routine build/test command: %s", (cmd) => {
+    expect(isOfflineRoutineBuildCommand(cmd)).toBe(true);
+  });
+
+  it.each([
+    "cargo test",
+    "cargo build",
+    "npm install lodash",
+    "pnpm add zod",
+    "yarn add react",
+    "npm publish",
+    "curl https://example.com",
+    "wget https://example.com/a",
+    "npx vitest run",
+    "git push origin main",
+    "git pull",
+    "git fetch",
+    "git clone https://example.com/repo.git",
+    "vitest run && rm -rf dist",
+    "tsc --noEmit || echo fail",
+    "pnpm run test; ls",
+    "pnpm run lint | head",
+    "tsc --noEmit > out.log",
+    "pytest < input.txt",
+    "node -e 'process.exit(0)'",
+    "rm -rf /tmp/x",
+  ])("rejects non-offline, chained, network, or high-risk command: %s", (cmd) => {
+    expect(isOfflineRoutineBuildCommand(cmd)).toBe(false);
+  });
+
+  it("canAutoAllowOfflineBuild requires trust.allSatisfied and cwd inside workspace", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-build-ws-"));
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-build-out-"));
+    try {
+      fs.mkdirSync(path.join(ws, ".git"), { recursive: true });
+      const trustOk = assessWorkspaceTrust(ws, {
+        probe: {
+          isOsSandboxActive: () => true,
+          isNetworkDenied: () => true,
+          isWorkspaceAuthorized: () => true,
+        },
+      });
+      const trustBad = assessWorkspaceTrust(ws, {
+        probe: {
+          isOsSandboxActive: () => false,
+          isNetworkDenied: () => true,
+          isWorkspaceAuthorized: () => true,
+        },
+      });
+      expect(canAutoAllowOfflineBuild({ command: "vitest run", trust: trustOk, cwd: ws })).toBe(true);
+      expect(canAutoAllowOfflineBuild({ command: "vitest run", trust: trustBad, cwd: ws })).toBe(false);
+      expect(canAutoAllowOfflineBuild({ command: "vitest run", trust: trustOk, cwd: out })).toBe(false);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("5-state soft_reject and governedAutoAllow revalidation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getCurrentLevel.mockReturnValue("per-action");
+    checkPermission.mockResolvedValue({ allowed: true });
+    requestApproval.mockResolvedValue(false);
+    resetPlanSessionsForTest();
+  });
+
+  it("never lets softRejectEvaluator relax deny or force_ask", async () => {
+    getCurrentLevel.mockReturnValue("full");
+    const engine = createGovernanceEngine({
+      softRejectEvaluator: () => ({ rejectContent: "please tweak", reason: "lint" }),
+    });
+    const writeTool = makeTool({
+      id: "write_file",
+      risk: "fs-write",
+      fileTargets: (args) => [String(args.path)],
+    });
+    const shellTool = makeTool({ id: "run_shell", risk: "shell", effectKind: "unknown" });
+
+    // deny stays deny
+    const denyRes = await engine.authorize({
+      tool: writeTool,
+      args: { path: path.join(os.tmpdir(), ".env") },
+      fileAccessLevel: "full",
+      permissionMode: "allow_all",
+      runId: "gov-run",
+    });
+    expect(denyRes).toMatchObject({ allowed: false, verdict: "deny" });
+
+    // force_ask stays force_ask
+    const forceRes = await engine.authorize({
+      tool: shellTool,
+      args: { command: "git push --force origin main" },
+      fileAccessLevel: "full",
+      permissionMode: "allow_all",
+      runId: "gov-run",
+    });
+    expect(forceRes).toMatchObject({ allowed: false, verdict: "force_ask" });
+  });
+
+  it("enforces consecutive soft-reject fuse (3rd escalates to ask) and resets on allow", async () => {
+    let shouldReject = true;
+    const engine = createGovernanceEngine({
+      softRejectEvaluator: () => (shouldReject ? { rejectContent: "bad path arg", reason: "invalid_arg" } : undefined),
+    });
+    const writeTool = makeTool({ id: "write_file", risk: "fs-write" });
+    const baseInput = {
+      tool: writeTool,
+      args: { path: "src/a.ts" },
+      fileAccessLevel: "per-action" as const,
+      permissionMode: "normal" as const,
+      runId: "gov-run",
+    };
+
+    const r1 = await engine.authorize(baseInput);
+    expect(r1).toMatchObject({ allowed: false, verdict: "soft_reject", rejectContent: "bad path arg" });
+
+    const r2 = await engine.authorize(baseInput);
+    expect(r2).toMatchObject({ allowed: false, verdict: "soft_reject", rejectContent: "bad path arg" });
+
+    // 3rd consecutive soft reject escalates to ask (invokes checkPermission)
+    checkPermission.mockResolvedValueOnce({ allowed: true });
+    const r3 = await engine.authorize(baseInput);
+    expect(r3).toMatchObject({ allowed: true, verdict: "ask" });
+    expect(checkPermission).toHaveBeenCalledTimes(1);
+
+    // Streak reset after approval -> next soft reject starts fresh at 1
+    shouldReject = true;
+    const r4 = await engine.authorize(baseInput);
+    expect(r4).toMatchObject({ allowed: false, verdict: "soft_reject" });
+  });
+
+  it("revalidate honors governedAutoAllow only when enabled + trust satisfied, and never relaxes deny/force_ask", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-reval-ws-"));
+    try {
+      fs.mkdirSync(path.join(ws, ".git"), { recursive: true });
+      const writeTool = makeTool({
+        id: "write_file",
+        risk: "fs-write",
+        fileTargets: (args) => [String(args.path)],
+      });
+      const shellTool = makeTool({ id: "run_shell", risk: "shell", effectKind: "unknown" });
+      const probe: WorkspaceTrustProbe = {
+        isOsSandboxActive: () => true,
+        isNetworkDenied: () => true,
+        isWorkspaceAuthorized: () => true,
+      };
+      const ctx = makeContext({ resolvedWorkspaceRoot: ws, fileAccessLevel: "per-action" });
+
+      const disabledEngine = createGovernanceEngine();
+      expect(disabledEngine.revalidate({
+        tool: writeTool,
+        args: { path: path.join(ws, "a.ts") },
+        toolContext: ctx,
+        fileAccessLevel: "per-action",
+        approvalRequired: false,
+        governedAutoAllow: true,
+      })).toBe(false);
+
+      const enabledEngine = createGovernanceEngine({ autoAllowSandboxPolicy: { enabled: true, probe } });
+      expect(enabledEngine.revalidate({
+        tool: writeTool,
+        args: { path: path.join(ws, "a.ts") },
+        toolContext: ctx,
+        fileAccessLevel: "per-action",
+        approvalRequired: false,
+        governedAutoAllow: true,
+      })).toBe(true);
+
+      // deny is NEVER relaxed
+      expect(enabledEngine.revalidate({
+        tool: writeTool,
+        args: { path: path.join(ws, ".env") },
+        toolContext: ctx,
+        fileAccessLevel: "per-action",
+        approvalRequired: false,
+        governedAutoAllow: true,
+      })).toBe(false);
+
+      // force_ask is NEVER relaxed
+      expect(enabledEngine.revalidate({
+        tool: shellTool,
+        args: { command: "git push --force origin main" },
+        toolContext: ctx,
+        fileAccessLevel: "per-action",
+        approvalRequired: false,
+        governedAutoAllow: true,
+      })).toBe(false);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
   });
 });

@@ -230,13 +230,13 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       && receipt.file === pilotPath(args) && receipt.content === args.content && receipt.append === (args.append === true)
       ? receipt : undefined;
   };
-  const governanceEngine = createGovernanceEngine({ getCurrentLevel });
+  const governanceEngine = createGovernanceEngine({ getCurrentLevel, autoAllowSandboxPolicy: { enabled: false } });
   const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
     toolId: string,
     args: Record<string, unknown>,
     invocationSignal?: AbortSignal,
     origin?: ApprovalOrigin,
-  ): Promise<boolean> => {
+  ) => {
     if (march7Requested && toolId !== desktopToolId) return false;
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
@@ -301,18 +301,28 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       approvals: options.approvals,
       channelToolsOnly: options.channelToolsOnly,
     });
+    if (decision.verdict === "soft_reject") {
+      return {
+        allowed: false,
+        softReject: true,
+        ...(decision.rejectContent !== undefined ? { rejectContent: decision.rejectContent } : {}),
+      };
+    }
     if (!decision.allowed) return false;
     if (pilot && toolId === "write_file") {
       if (!needsPrompt || requestSignal.aborted || !selectedFile || pilotPath(args) !== selectedFile
         || getCurrentLevel() !== "per-action" || !origin?.toolCallId) return false;
       pilotApprovals.set(args, { id: origin.toolCallId, file: selectedFile, content: args.content as string, append: args.append === true });
     }
+    if (decision.governedAutoAllow) {
+      return { allowed: true, governedAutoAllow: true };
+    }
     return true;
   };
 
   const executionCoordinator = !march7Requested && options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
-  const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, args, approvalRequired) => {
+  const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, args, approvalRequired, governedAutoAllow) => {
     if (march7Requested && toolId !== desktopToolId) return false;
     if (pilot && (!pilot.alive() || (toolId === "write_file" && (!approvalRequired || !matchesPilotApproval(args))))) return false;
     if (toolId === desktopToolId) return desktopAccess.valid() && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
@@ -337,6 +347,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       fileAccessLevel,
       permissionMode: options.permissionMode,
       approvalRequired,
+      ...(governedAutoAllow ? { governedAutoAllow } : {}),
       runId,
     });
   };
