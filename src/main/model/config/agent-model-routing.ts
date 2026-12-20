@@ -16,8 +16,9 @@ export function normalizeAgentModelProfiles(value: unknown): Record<string, stri
 }
 
 /**
- * A route with its own binding uses that profile; every other route follows the saved default model, so the twelve
+ * A route with its own binding uses that profile; every other route follows the saved default model, so the eleven
  * specialists work as soon as one model is set up and only the ones the user changes run on something else.
+ * Legacy overrides for retired specialist IDs (e.g. "security-governance") are safely ignored.
  * There is no silent "first profile" fallback: without a saved default the route stays unconfigured.
  */
 export function resolveAgentModelProfile(settings: AgentModelRoutingSettings, route: string): SavedModelProfile {

@@ -10,7 +10,8 @@ import type { BaseEvent } from "@ag-ui/core";
 import type { ApprovalOrigin } from "../../../../shared/permission-approval";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import { toolRegistry } from "../../../tooling/registry/tool-registry";
-import { checkPermission, getCurrentLevel, type ToolRiskLevel } from "../../../platform/permission/permission";
+import { getCurrentLevel, type ToolRiskLevel } from "../../../platform/permission/permission";
+import { createGovernanceEngine } from "../../governance/governance-engine";
 import { policyForTool } from "../../../platform/permission/permission-policy";
 import { isPlanReadOnly } from "../../tools/plan-mode";
 import { contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
@@ -229,6 +230,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       && receipt.file === pilotPath(args) && receipt.content === args.content && receipt.append === (args.append === true)
       ? receipt : undefined;
   };
+  const governanceEngine = createGovernanceEngine({ getCurrentLevel });
   const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
     toolId: string,
     args: Record<string, unknown>,
@@ -243,35 +245,36 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     if (!tool) return false;
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
-    const blockedByPlan = (): boolean => isPlanReadOnly(threadId)
-      && (risk === "shell" || policyForTool("read-only", policyTarget) !== "allow");
-    // 计划限制先于显式免审批授权，并使用父会话实时状态，覆盖会话中途进入计划模式。
-    if (blockedByPlan()) {
-      logger.info(LogTag.Runtime, `plan: read-only enforcement blocked tool=${toolId} risk=${risk}`);
-      return false;
-    }
-    if (policyForTool(fileAccessLevel, policyTarget) === "deny") return false;
     if (pilot && !pilot.alive()) return false;
     const selectedFile = pilot && toolId === "write_file" ? pilotPath(args) : undefined;
     if (pilot && toolId === "write_file" && (!selectedFile || !origin?.toolCallId || origin.childRunId || origin.agentId)) return false;
     if (toolId === desktopToolId) {
+      if (isPlanReadOnly(threadId) && (risk === "shell" || policyForTool("read-only", policyTarget) !== "allow")) return false;
+      if (policyForTool(fileAccessLevel, policyTarget) === "deny") return false;
       if (!installedDesktop || !origin?.toolCallId || origin.childRunId || origin.agentId
         || !desktopAccess.valid() || invocationSignal?.aborted
         || policyForTool(getCurrentLevel(), policyTarget) === "deny") return false;
       installedDesktop.pending.set(args, desktopAccess);
       return true;
     }
-    const computerUse = isComputerUseTool(toolId);
-    if (options.permissionMode === "allow_all" && !computerUse) return true;
-    const policies = [policyForTool(fileAccessLevel, policyTarget), policyForTool(getCurrentLevel(), policyTarget)];
-    if (options.channelToolsOnly && policies.some(verdict => verdict !== "allow")) return false;
-    if (!runId || options.approvals === "refuse") {
-      // 与权限宿主取更严判定的规则一致：只有真正要问用户的审批才需要所属运行。
-      // 桌面上没人能回答的运行（插件 model.run）也一样：要审批的操作直接拒绝，不挂起等待。
-      if (computerUse || (!policies.includes("deny") && policies.includes("ask"))) return false;
-    }
     const requestSignal = invocationSignal && invocationSignal !== signal ? AbortSignal.any([signal, invocationSignal]) : signal;
-    const needsPrompt = computerUse || (!policies.includes("deny") && policies.includes("ask"));
+    const evaluation = governanceEngine.evaluate({
+      tool,
+      args,
+      toolContext,
+      conversationId: threadId,
+      fileAccessLevel,
+      permissionMode: options.permissionMode,
+    });
+    if (evaluation.verdict === "deny") {
+      logger.info(LogTag.Runtime, `governance: denied tool=${toolId} (${evaluation.errorCode ?? "policy"})`);
+      return false;
+    }
+    const needsPrompt = evaluation.verdict === "force_ask" || evaluation.verdict === "ask";
+    if (options.channelToolsOnly && evaluation.verdict !== "allow") return false;
+    if (!runId || options.approvals === "refuse") {
+      if (needsPrompt) return false;
+    }
     const approvalTarget = selectedFile ?? (needsPrompt && tool.describeApproval
       ? await resolvePluginApprovalTarget(tool, args, requestSignal)
       : undefined);
@@ -283,23 +286,22 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       && !tool.pluginMeta && !tool.describeApproval && origin?.toolCallId && !origin.agentId && !origin.childRunId
       && threadId === options.conversationId && runId === options.runId && isCurrent()
       ? { sessionId: threadId, isCurrent, stop: quiesceExecution } : undefined;
-    const decision = await checkPermission({
+    const decision = await governanceEngine.authorize({
       ...(desktopStop ? { desktopStop } : {}),
-      toolId,
-      toolName: tool.name,
-      toolDescription: tool.description,
+      tool,
       args,
-      risk,
+      toolContext,
+      conversationId: threadId,
+      fileAccessLevel,
+      permissionMode: options.permissionMode,
       ...(approvalTarget ? { approvalTarget } : {}),
-      ...(tool.risks?.length ? { risks: tool.risks } : {}),
-      ...(tool.pluginMeta ? { isPlugin: true, declaredBy: tool.pluginMeta.pluginName } : {}),
       runId,
       origin,
       signal: requestSignal,
-      level: fileAccessLevel,
+      approvals: options.approvals,
+      channelToolsOnly: options.channelToolsOnly,
     });
-    // 等待用户审批期间也可能进入计划讨论，批准单次工具不能解除计划限制。
-    if (!decision.allowed || blockedByPlan()) return false;
+    if (!decision.allowed) return false;
     if (pilot && toolId === "write_file") {
       if (!needsPrompt || requestSignal.aborted || !selectedFile || pilotPath(args) !== selectedFile
         || getCurrentLevel() !== "per-action" || !origin?.toolCallId) return false;
@@ -319,13 +321,24 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
-    const risk = tool.risk ?? "safe";
-    const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
-    if (isPlanReadOnly(threadId) && (risk === "shell" || policyForTool("read-only", policyTarget) !== "allow")) return false;
-    if (options.permissionMode === "allow_all" && !isComputerUseTool(toolId)) return true;
-    const policies = [policyForTool(fileAccessLevel, policyTarget), policyForTool(getCurrentLevel(), policyTarget)];
-    if (options.channelToolsOnly && policies.includes("ask")) return false;
-    return !policies.includes("deny") && ((!policies.includes("ask") && !isComputerUseTool(toolId)) || approvalRequired);
+    if (options.channelToolsOnly && governanceEngine.evaluate({
+      tool,
+      args,
+      toolContext,
+      conversationId: threadId,
+      fileAccessLevel,
+      permissionMode: options.permissionMode,
+    }).verdict !== "allow") return false;
+    return governanceEngine.revalidate({
+      tool,
+      args,
+      toolContext,
+      conversationId: threadId,
+      fileAccessLevel,
+      permissionMode: options.permissionMode,
+      approvalRequired,
+      runId,
+    });
   };
   const conversationId = options.conversationId ?? "default";
   const toolContext: ToolContext = {

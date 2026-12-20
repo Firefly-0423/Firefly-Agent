@@ -32,7 +32,7 @@ const EN: Record<string, string> = {
   "entries.sdk.copy": "Copy the install command",
   "entries.market.title": "Skills and plugin market", "entries.market.body": "Install from settings. Skills install only reviewed versions; plugins are checked against their SHA-256 and start disabled.",
   "entries.market.action": "Browse the plugin market",
-  "team.eyebrow": "Lead + partners", "team.title": "Firefly and 12 partners",
+  "team.eyebrow": "Lead + partners", "team.title": "Firefly and 11 partners",
   "team.body": "In Work and Code modes, Firefly splits a task, hands the pieces to the partners suited to them to run in parallel, then checks and combines what comes back. Each partner can use its own model.",
   "team.lead.name": "Firefly", "team.lead.role": "Lead agent · splits, delegates, checks",
   "showcase.eyebrow": "Features", "showcase.title": "From one message to the job done", "showcase.label": "Features",

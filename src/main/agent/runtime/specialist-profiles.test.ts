@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { SkillRegistry } from "../../knowledge/skills/skill-registry";
 import { scanSkills } from "../../knowledge/skills/skill-scanner";
 import { TASK_CHARACTERS } from "../../../shared/task-characters";
+import { GOVERNANCE_GUARDIAN } from "../../../shared/specialist-agents";
 import { createSpecialistProfiles, buildSkillOwnership } from "./specialist-profiles";
 import { resolveAgentCapabilities } from "./agent-capabilities";
 
@@ -14,15 +15,22 @@ const skills = [
 const expected = {
   "strategy-planning": "艾利欧", architecture: "姬子", implementation: "刃",
   research: "大黑塔", knowledge: "丹恒", review: "瓦尔特",
-  "security-governance": "星期日", "ui-visual": "三月七", "documents-data": "知更鸟",
+  "ui-visual": "三月七", "documents-data": "知更鸟",
   "tooling-skills": "银狼", "ops-release": "帕姆", "coordination-debug": "卡芙卡",
 };
 
 describe("production specialist profiles", () => {
-  it("routes the approved twelve identities without replacing existing portraits", () => {
+  it("routes the approved eleven delegable identities and keeps governance guardian non-delegable", () => {
     const profiles = createSpecialistProfiles("work", [], skills);
     expect(Object.fromEntries(profiles.map(profile => [profile.id, profile.nickname]))).toEqual(expected);
-    expect(new Set(profiles.map(profile => profile.nickname)).size).toBe(12);
+    expect(profiles.map(profile => profile.id)).not.toContain("security-governance");
+    expect(new Set(profiles.map(profile => profile.nickname)).size).toBe(11);
+    expect(GOVERNANCE_GUARDIAN).toEqual({
+      id: "security-governance",
+      nickname: "星期日",
+      role: "L7 安全治理引擎",
+      delegable: false,
+    });
     for (const profile of profiles) {
       expect(TASK_CHARACTERS.find(character => character.nickname === profile.nickname)).toBeDefined();
       expect(profile.role.length).toBeGreaterThan(0);
@@ -54,10 +62,10 @@ describe("production specialist profiles", () => {
 
   it("never delegates in Chat and restricts Code to development-related profiles", () => {
     expect(createSpecialistProfiles("chat", [], skills)).toEqual([]);
-    expect(createSpecialistProfiles("work", [], skills)).toHaveLength(12);
+    expect(createSpecialistProfiles("work", [], skills)).toHaveLength(11);
     expect(createSpecialistProfiles("code", [], skills).map(profile => profile.id)).toEqual([
       "strategy-planning", "architecture", "implementation", "research", "knowledge", "review",
-      "security-governance", "ui-visual", "tooling-skills", "ops-release", "coordination-debug",
+      "ui-visual", "tooling-skills", "ops-release", "coordination-debug",
     ]);
   });
 
@@ -87,7 +95,7 @@ const roleAlignedOwnership = {
   "as-git-workflow-and-versioning": "ops-release",
   "as-incremental-implementation": "implementation",
   "as-planning-and-task-breakdown": "strategy-planning",
-  "as-security-and-hardening": "security-governance",
+  "as-security-and-hardening": "review",
   "as-source-driven-development": "research",
   "as-spec-driven-development": "architecture",
   "as-using-agent-skills": "tooling-skills",
@@ -95,14 +103,14 @@ const roleAlignedOwnership = {
   "document-reader-validation": "documents-data",
   "docx": "documents-data",
   "ecc-agent-introspection-debugging": "tooling-skills",
-  "ecc-agent-security-hardening": "security-governance",
+  "ecc-agent-security-hardening": "review",
   "ecc-ai-regression-testing": "review",
   "ecc-code-tour": "knowledge",
   "ecc-codebase-onboarding": "knowledge",
-  "ecc-coding-standards": "security-governance",
+  "ecc-coding-standards": "review",
   "ecc-plan-canvas": "strategy-planning",
   "ecc-production-audit": "ops-release",
-  "ecc-security-review": "security-governance",
+  "ecc-security-review": "review",
   "ecc-tdd-workflow": "implementation",
   "frontend-design": "ui-visual",
   "knowledge-workspace": "knowledge",
@@ -126,17 +134,18 @@ const roleAlignedOwnership = {
   "ws-architecture-decision-records": "architecture",
   "ws-data-storytelling": "documents-data",
   "ws-error-handling-patterns": "implementation",
-  "ws-stride-analysis-patterns": "security-governance",
+  "ws-stride-analysis-patterns": "review",
   "xlsx": "documents-data"
 } as const;
 
 describe("role-aligned complete Skill allocation", () => {
-  it("matches all 54 unique primary owners across the twelve roles", () => {
+  it("matches all 54 unique primary owners across the eleven delegable roles", () => {
     const ownership = buildSkillOwnership(skills);
     expect(Object.fromEntries(ownership.map(row => [row.skillId, row.primaryAgent]))).toEqual(roleAlignedOwnership);
-    expect(new Set(ownership.map(row => row.primaryAgent)).size).toBe(12);
+    expect(new Set(ownership.map(row => row.primaryAgent)).size).toBe(11);
     for (const row of ownership) {
       expect(row.sharedAgents).not.toContain(row.primaryAgent);
+      expect(row.sharedAgents).not.toContain("security-governance");
       expect(new Set(row.sharedAgents).size).toBe(row.sharedAgents.length);
     }
   });
@@ -146,7 +155,7 @@ describe("role-aligned complete Skill allocation", () => {
   });
   it("shares common protocols without enabling delegation or changing Skill modes", () => {
     const ownership = buildSkillOwnership(skills);
-    for (const row of ownership.filter(row => row.globalProtocol)) expect(row.sharedAgents).toHaveLength(11);
+    for (const row of ownership.filter(row => row.globalProtocol)) expect(row.sharedAgents).toHaveLength(10);
     const registry = new SkillRegistry();
     for (const skill of skills) registry.register(skill);
     const parentSkills = registry.getEnabledForMode("code");

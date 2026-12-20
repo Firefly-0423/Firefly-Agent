@@ -16,7 +16,10 @@ const mainRoot = __dirname;
 type LayerRule = { level: number; allow: string[]; internal?: string[][] };
 const config = JSON.parse(fs.readFileSync(path.join(mainRoot, "layers.json"), "utf8")) as {
   layers: Record<string, LayerRule>;
-  sourcePolicy: { vault: string; credentialDocuments: string[]; credentialVaultDocument: string; toolExecutor: string; governedToolSymbol: string; toolDispatcher: string; toolDefinition: string; syntheticToolFixture: string };
+  sourcePolicy: {
+    vault: string; credentialDocuments: string[]; credentialVaultDocument: string; toolExecutor: string; governedToolSymbol: string; toolDispatcher: string; toolDefinition: string; syntheticToolFixture: string;
+    governanceEngine: string; permissionHost: string; specialistAgents: string;
+  };
 };
 const { layers } = config;
 /** 层内模块所在的组号；不在 internal 里的模块返回 undefined。 */
@@ -144,7 +147,10 @@ describe("src/main layering", () => {
 });
 
 const srcRoot = path.dirname(mainRoot);
-const { vault, credentialDocuments, credentialVaultDocument, toolExecutor, governedToolSymbol, toolDispatcher, toolDefinition, syntheticToolFixture } = config.sourcePolicy;
+const {
+  vault, credentialDocuments, credentialVaultDocument, toolExecutor, governedToolSymbol, toolDispatcher, toolDefinition, syntheticToolFixture,
+  governanceEngine, permissionHost, specialistAgents,
+} = config.sourcePolicy;
 
 type Origin = { module: string; members: string[] };
 const unwrap = (value: ts.Expression): ts.Expression =>
@@ -348,6 +354,14 @@ function sourcePolicyFindings(fixtures?: Record<string, string>): string[] {
       const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
       findings.add(location + ":" + line + " (" + message + ")");
     };
+    const authorizedPermissionCallers = new Set([
+      permissionHost,
+      governanceEngine,
+      "main/platform/computer-use/grant-flow.ts",
+      "main/platform/permission/bootstrap.ts",
+    ]);
+    let dispatcherImportsGovernance = false;
+    let dispatcherCallsGovernance = false;
     function checkCapability(node: ts.Node, access: Origin | undefined): void {
       if (location !== vault && access?.module === "electron" && access.members.length === 1 && access.members[0] === "safeStorage") {
         report(node, "Electron safeStorage 仅允许 Vault");
@@ -356,8 +370,40 @@ function sourcePolicyFindings(fixtures?: Record<string, string>): string[] {
         && access.members.length === 1 && access.members[0] === governedToolSymbol) {
         report(node, "工具执行必须经过治理分派器");
       }
+      if (!authorizedPermissionCallers.has(location) && access?.module === permissionHost
+        && access.members.length === 1 && (access.members[0] === "checkPermission" || access.members[0] === "requestApproval")) {
+        report(node, "原始权限调用禁止绕过 L7 治理引擎");
+      }
     }
     function visit(node: ts.Node): void {
+      if (location === toolDispatcher) {
+        if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly && ts.isStringLiteralLike(node.moduleSpecifier)
+          && moduleOf(file, node.moduleSpecifier.text) === governanceEngine) {
+          dispatcherImportsGovernance = true;
+        }
+        if (ts.isCallExpression(node)) {
+          const called = origin(node.expression);
+          if (called?.module === governanceEngine && called.members.length > 0) {
+            dispatcherCallsGovernance = true;
+          }
+        }
+      }
+      if (location === specialistAgents && ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)
+        && node.name.text === "SPECIALIST_AGENTS" && node.initializer) {
+        const arrayNode = unwrap(node.initializer);
+        if (ts.isArrayLiteralExpression(arrayNode)) {
+          for (const element of arrayNode.elements) {
+            if (ts.isObjectLiteralExpression(element)) {
+              for (const prop of element.properties) {
+                if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === "id"
+                  && ts.isStringLiteralLike(prop.initializer) && prop.initializer.text === "security-governance") {
+                  report(prop, '禁止将 "security-governance" 注册到 SPECIALIST_AGENTS');
+                }
+              }
+            }
+          }
+        }
+      }
       if (ts.isImportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly) checkCapability(node, imported(node));
       if (ts.isExportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly) checkCapability(node, imported(node));
       if (ts.isExportDeclaration(node) && !node.isTypeOnly && (!node.exportClause || ts.isNamespaceExport(node.exportClause))
@@ -389,6 +435,10 @@ function sourcePolicyFindings(fixtures?: Record<string, string>): string[] {
       ts.forEachChild(node, visit);
     }
     visit(source);
+    if (location === toolDispatcher && (!fixtures || virtual.has(path.join(srcRoot, governanceEngine)))
+      && (!dispatcherImportsGovernance || !dispatcherCallsGovernance)) {
+      findings.add(location + ":1 (工具分派器必须接入 L7 治理引擎)");
+    }
   }
   return [...findings].sort();
 }
@@ -471,6 +521,26 @@ describe("source architecture policy", () => {
         'export function unrelated(tool: { execute(): void }) { tool.execute(); }',
       ].join("\n"),
     })).toEqual(["main/agent/tools/forbidden.ts:2 (工具执行必须经过治理分派器)"]);
+  });
+
+  it("enforces L7 governance engine on tool dispatch and blocks unauthorized raw permission calls", () => {
+    expect(sourcePolicyFindings({
+      "main/platform/permission/permission.ts": "export async function checkPermission() { return { allowed: true }; } export async function requestApproval() { return true; }",
+      "main/agent/governance/governance-engine.ts": 'import { checkPermission, requestApproval } from "../../platform/permission/permission"; export function evaluateToolDispatchGovernance() {} void checkPermission; void requestApproval;',
+      "main/agent/loop/tool-dispatcher.ts": "export function dispatchToolCall() {}",
+      "main/agent/tools/bypass.ts": 'import { requestApproval } from "../../platform/permission/permission"; void requestApproval;',
+    })).toEqual([
+      "main/agent/loop/tool-dispatcher.ts:1 (工具分派器必须接入 L7 治理引擎)",
+      "main/agent/tools/bypass.ts:1 (原始权限调用禁止绕过 L7 治理引擎)",
+    ]);
+  });
+
+  it('forbids registering "security-governance" in SPECIALIST_AGENTS', () => {
+    expect(sourcePolicyFindings({
+      "shared/specialist-agents.ts": 'export const SPECIALIST_AGENTS = [{ id: "security-governance", nickname: "星期日" }] as const;',
+    })).toEqual([
+      'shared/specialist-agents.ts:1 (禁止将 "security-governance" 注册到 SPECIALIST_AGENTS)',
+    ]);
   });
 
   it("checks all production source for raw credentials and governance violations", () => {
