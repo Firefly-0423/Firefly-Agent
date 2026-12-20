@@ -244,4 +244,58 @@ describe("MCP Manager OAuth lifecycle", () => {
     await f.manager.pruneMcpServersByIds(["b"]);
     expect(oauth.forgetMcpOAuthCredential).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }), NEXT_UUID);
   });
+
+  it("preserves a rotated oauthVaultRef when addMcpServer commits after another server refreshes", async () => {
+    const f = await fixture([remoteServer("notion", { oauthVaultRef: OAUTH_UUID })]);
+    let providerOpts: { onVaultRefChange?: (ref: string | undefined) => boolean | void } | undefined;
+    adapter.connect
+      .mockImplementationOnce(async () => {
+        providerOpts = oauth.McpOAuthClientProvider.mock.calls[0][0] as {
+          onVaultRefChange?: (ref: string | undefined) => boolean | void;
+        };
+        return ["notion-tool"];
+      })
+      .mockImplementationOnce(async () => {
+        // Simulate another already-authorized server refreshing its vault ref while addMcpServer waits to connect.
+        expect(providerOpts?.onVaultRefChange?.(NEXT_UUID)).toBe(true);
+        return ["new-tool"];
+      });
+
+    await f.manager.initMcpManager();
+    expect(await f.manager.addMcpServer(remoteServer("new-remote"))).toEqual({ ok: true, toolIds: ["new-tool"] });
+
+    expect(f.saved()).toEqual([
+      expect.objectContaining({ id: "notion", oauthVaultRef: NEXT_UUID }),
+      expect.objectContaining({ id: "new-remote" }),
+    ]);
+    expect(oauth.forgetMcpOAuthCredential).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "notion" }),
+      OAUTH_UUID,
+      undefined,
+    );
+  });
+
+  it("keeps the previous OAuth credential when persisting the rotated oauthVaultRef fails", async () => {
+    const f = await fixture([remoteServer("notion", { oauthVaultRef: OAUTH_UUID })]);
+    let providerOpts: { onVaultRefChange?: (ref: string | undefined) => boolean | void } | undefined;
+    adapter.connect.mockImplementationOnce(async () => {
+      providerOpts = oauth.McpOAuthClientProvider.mock.calls[0][0] as {
+        onVaultRefChange?: (ref: string | undefined) => boolean | void;
+      };
+      return ["notion-tool"];
+    });
+    await f.manager.initMcpManager();
+
+    const writeSpy = vi.spyOn(fs, "writeFileSync").mockImplementationOnce(() => {
+      throw new Error("DISK_FULL");
+    });
+    try {
+      providerOpts?.onVaultRefChange?.(NEXT_UUID);
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    expect(f.saved()[0].oauthVaultRef).toBe(OAUTH_UUID);
+    expect(oauth.forgetMcpOAuthCredential).not.toHaveBeenCalled();
+  });
 });

@@ -35,7 +35,7 @@ export interface McpOAuthProviderOptions {
   config: McpServerConfig;
   vault?: HostCredentialVault;
   vaultRef?: string;
-  onVaultRefChange?: (ref: string | undefined) => void;
+  onVaultRefChange?: (ref: string | undefined) => boolean | void;
   redirectUrl?: string | URL;
   /** An already authorized grant; do not open a browser or a callback listener. */
   restoreOnly?: boolean;
@@ -50,7 +50,7 @@ export interface AuthorizeMcpOAuthOptions extends PinnedEgressDependencies {
   openAuthorizationUrl: (url: URL) => void | Promise<void>;
   vault?: HostCredentialVault;
   vaultRef?: string;
-  onVaultRefChange?: (ref: string | undefined) => void;
+  onVaultRefChange?: (ref: string | undefined) => boolean | void;
   allowExplicitLoopback?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -92,8 +92,9 @@ function safeRemoveVaultRef(vault: HostCredentialVault, owner: string, ref: stri
 export class McpOAuthClientProvider implements OAuthClientProvider {
   private readonly owner: string;
   private readonly vault: HostCredentialVault;
+  private readonly preservedVaultRef: string | undefined;
   private currentVaultRef: string | undefined;
-  private readonly onVaultRefChange?: (ref: string | undefined) => void;
+  private readonly onVaultRefChange?: (ref: string | undefined) => boolean | void;
   private readonly allowExplicitLoopback: boolean;
   private openAuthorizationUrlCallback?: (url: URL) => void | Promise<void>;
   private readonly clientName: string;
@@ -106,6 +107,7 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
   constructor(options: McpOAuthProviderOptions) {
     this.owner = oauthVaultOwner(options.config);
     this.vault = options.vault ?? getHostCredentialVault();
+    this.preservedVaultRef = options.vaultRef;
     this.currentVaultRef = options.vaultRef;
     this.onVaultRefChange = options.onVaultRefChange;
     this.allowExplicitLoopback = Boolean(options.allowExplicitLoopback);
@@ -186,16 +188,28 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
     const previousRef = this.currentVaultRef;
     const isEmpty = !next.tokens && !next.clientInformation && !next.discoveryState;
     if (isEmpty) {
-      safeRemoveVaultRef(this.vault, this.owner, previousRef);
       this.currentVaultRef = undefined;
-      this.onVaultRefChange?.(undefined);
+      if (this.onVaultRefChange) {
+        const persistedByCaller = this.onVaultRefChange(undefined);
+        if (persistedByCaller === false && previousRef && previousRef !== this.preservedVaultRef) {
+          safeRemoveVaultRef(this.vault, this.owner, previousRef);
+        }
+        return;
+      }
+      safeRemoveVaultRef(this.vault, this.owner, previousRef);
       return;
     }
     const nextRef = this.vault.put(this.owner, next);
-    safeRemoveVaultRef(this.vault, this.owner, previousRef);
     this.currentVaultRef = nextRef;
     this.noteCredentialValues(next);
-    this.onVaultRefChange?.(nextRef);
+    if (this.onVaultRefChange) {
+      const persistedByCaller = this.onVaultRefChange(nextRef);
+      if (persistedByCaller === false && previousRef && previousRef !== this.preservedVaultRef) {
+        safeRemoveVaultRef(this.vault, this.owner, previousRef);
+      }
+      return;
+    }
+    safeRemoveVaultRef(this.vault, this.owner, previousRef);
   }
 
   getEndpointBindings(): McpOAuthEndpointBindings | undefined {
@@ -343,50 +357,98 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
   }
 }
 
+const DEFAULT_OAUTH_FLOW_TIMEOUT_MS = 120_000;
+
 export async function authorizeMcpOAuth(
   options: AuthorizeMcpOAuthOptions,
 ): Promise<AuthorizeMcpOAuthResult> {
   if (options.config.transport === "stdio" || !options.config.url) {
     throw new Error("MCP_ENDPOINT_REQUIRED");
   }
+  if (options.signal?.aborted) {
+    throw new Error("MCP_OAUTH_CANCELLED");
+  }
 
+  const vault = options.vault ?? getHostCredentialVault();
   const resourceEndpoint = new URL(options.config.url);
   const allowExplicitLoopback = Boolean(options.allowExplicitLoopback);
   const state = randomBytes(32).toString("base64url");
+  const timeoutMs = options.timeoutMs ?? DEFAULT_OAUTH_FLOW_TIMEOUT_MS;
+  const flowAbort = new AbortController();
+  const abortReason = (): Error =>
+    flowAbort.signal.reason instanceof Error
+      ? flowAbort.signal.reason
+      : new Error("MCP_OAUTH_CANCELLED");
 
-  const callback = await startLoopbackOAuthCallbackServer({
-    expectedState: state,
-    timeoutMs: options.timeoutMs,
-    signal: options.signal,
+  const onExternalAbort = () => {
+    flowAbort.abort(new Error("MCP_OAUTH_CANCELLED"));
+  };
+  options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+  const deadlineTimer = setTimeout(() => {
+    flowAbort.abort(new Error("MCP_OAUTH_CALLBACK_TIMEOUT"));
+  }, timeoutMs);
+
+  let onFlowAbortReject: (() => void) | undefined;
+  const flowAborted = new Promise<never>((_resolve, reject) => {
+    onFlowAbortReject = () => reject(abortReason());
+    if (flowAbort.signal.aborted) {
+      onFlowAbortReject();
+    } else {
+      flowAbort.signal.addEventListener("abort", onFlowAbortReject, { once: true });
+    }
   });
+  void flowAborted.catch(() => undefined);
 
-  const provider = new McpOAuthClientProvider({
-    config: options.config,
-    vault: options.vault,
-    vaultRef: options.vaultRef,
-    onVaultRefChange: options.onVaultRefChange,
-    redirectUrl: callback.redirectUri,
-    state,
-    allowExplicitLoopback,
-    openAuthorizationUrl: options.openAuthorizationUrl,
-    clientName: options.clientName,
-  });
+  const raceWithAbort = <T>(promise: Promise<T>): Promise<T> =>
+    Promise.race([promise, flowAborted]);
 
-  const fetchFn = createMcpOAuthEgressFetch({
-    resourceEndpoint,
-    sameOriginForSse: options.config.transport === "sse",
-    allowExplicitLoopback,
-    getBindings: () => provider.getEndpointBindings(),
-    resolve: options.resolve,
-    send: options.send,
-  });
-
+  let callback: Awaited<ReturnType<typeof startLoopbackOAuthCallbackServer>> | undefined;
+  let provider: McpOAuthClientProvider | undefined;
   try {
-    const initial = await auth(provider, {
+    callback = await startLoopbackOAuthCallbackServer({
+      expectedState: state,
+      timeoutMs,
+      signal: flowAbort.signal,
+    });
+    // Handle early callback timeout/cancellation immediately so it never becomes an unhandled rejection during discovery.
+    void callback.waitForCode.catch(() => undefined);
+
+    provider = new McpOAuthClientProvider({
+      config: options.config,
+      vault,
+      vaultRef: options.vaultRef,
+      onVaultRefChange: options.onVaultRefChange,
+      redirectUrl: callback.redirectUri,
+      state,
+      allowExplicitLoopback,
+      openAuthorizationUrl: options.openAuthorizationUrl,
+      clientName: options.clientName,
+    });
+
+    const fetchFn = createMcpOAuthEgressFetch({
+      resourceEndpoint,
+      sameOriginForSse: options.config.transport === "sse",
+      allowExplicitLoopback,
+      getBindings: () => provider!.getEndpointBindings(),
+      resolve: options.resolve,
+      send: options.send,
+    });
+
+    const interactiveFetch: HostFetch = (input, init) => {
+      if (flowAbort.signal.aborted) return Promise.reject(abortReason());
+      const existingSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const combinedSignal = existingSignal
+        ? AbortSignal.any([existingSignal, flowAbort.signal])
+        : flowAbort.signal;
+      return fetchFn(input, { ...init, signal: combinedSignal });
+    };
+
+    const initial = await raceWithAbort(auth(provider, {
       serverUrl: resourceEndpoint,
       scope: options.scope,
-      fetchFn,
-    });
+      fetchFn: interactiveFetch,
+    }));
 
     if (initial === "AUTHORIZED") {
       await callback.close();
@@ -397,13 +459,13 @@ export async function authorizeMcpOAuth(
       };
     }
 
-    const code = await callback.waitForCode;
-    const completed = await auth(provider, {
+    const code = await raceWithAbort(callback.waitForCode);
+    const completed = await raceWithAbort(auth(provider, {
       serverUrl: resourceEndpoint,
       authorizationCode: code,
       scope: options.scope,
-      fetchFn,
-    });
+      fetchFn: interactiveFetch,
+    }));
 
     if (completed !== "AUTHORIZED") {
       throw new Error("MCP_OAUTH_AUTHORIZATION_DENIED");
@@ -415,11 +477,21 @@ export async function authorizeMcpOAuth(
       vaultRef: provider.getVaultRef(),
     };
   } catch (error) {
-    await callback.close();
+    if (callback) await callback.close();
+    const tempRef = provider?.getVaultRef();
+    if (tempRef && tempRef !== options.vaultRef) {
+      safeRemoveVaultRef(vault, oauthVaultOwner(options.config), tempRef);
+    }
+    if (flowAbort.signal.aborted) {
+      throw abortReason();
+    }
     throw error;
   } finally {
+    clearTimeout(deadlineTimer);
+    if (onFlowAbortReject) flowAbort.signal.removeEventListener("abort", onFlowAbortReject);
+    options.signal?.removeEventListener("abort", onExternalAbort);
     // Background refresh can fail, but only a new settings authorization may open a browser.
-    provider.finishInteractiveAuthorization();
+    provider?.finishInteractiveAuthorization();
   }
 }
 

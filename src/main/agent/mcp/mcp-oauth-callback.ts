@@ -53,7 +53,10 @@ export async function startLoopbackOAuthCallbackServer(
     throw new Error("MCP_OAUTH_STATE_MISMATCH");
   }
   if (options.signal?.aborted) {
-    throw new Error("MCP_OAUTH_CANCELLED");
+    const reason = options.signal.reason;
+    throw reason instanceof Error && reason.message === "MCP_OAUTH_CALLBACK_TIMEOUT"
+      ? reason
+      : new Error("MCP_OAUTH_CANCELLED");
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS;
@@ -101,7 +104,12 @@ export async function startLoopbackOAuthCallbackServer(
   };
 
   const onAbort = () => {
-    settleReject(new Error("MCP_OAUTH_CANCELLED"));
+    const reason = options.signal?.reason;
+    settleReject(
+      reason instanceof Error && reason.message === "MCP_OAUTH_CALLBACK_TIMEOUT"
+        ? reason
+        : new Error("MCP_OAUTH_CANCELLED"),
+    );
   };
 
   server = http.createServer((req, res) => {

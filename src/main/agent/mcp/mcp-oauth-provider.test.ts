@@ -6,6 +6,7 @@ import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { HostCredentialVault, type HostCredentialProtection } from "../../platform/security/host-credential-vault";
 import type { McpServerConfig } from "./mcp-adapter";
 import {
+  authorizeMcpOAuth,
   forgetMcpOAuthCredential,
   McpOAuthClientProvider,
 } from "./mcp-oauth-provider";
@@ -201,5 +202,87 @@ describe("McpOAuthClientProvider", () => {
     provider.finishInteractiveAuthorization();
     await expect(provider.redirectToAuthorization(validUrl)).rejects.toThrow("MCP_OAUTH_INTERACTIVE_REQUIRED");
     expect(openAuthorizationUrl).toHaveBeenCalledOnce();
+  });
+
+  it("defers removing previous vault refs when onVaultRefChange manages persistence", () => {
+    const onVaultRefChange = vi.fn(() => true);
+    const initial = new McpOAuthClientProvider({ config: baseConfig, vault });
+    initial.saveTokens({ access_token: "old-token", token_type: "Bearer" });
+    const oldRef = initial.getVaultRef()!;
+
+    const managed = new McpOAuthClientProvider({
+      config: baseConfig,
+      vault,
+      vaultRef: oldRef,
+      onVaultRefChange,
+    });
+    managed.saveTokens({ access_token: "new-token", token_type: "Bearer" });
+    const newRef = managed.getVaultRef()!;
+
+    expect(newRef).not.toBe(oldRef);
+    expect(onVaultRefChange).toHaveBeenCalledWith(newRef);
+    // Old entry remains readable until the caller persists the new ref and cleans it up.
+    expect(new McpOAuthClientProvider({ config: baseConfig, vault, vaultRef: oldRef }).tokens()?.access_token).toBe("old-token");
+    expect(new McpOAuthClientProvider({ config: baseConfig, vault, vaultRef: newRef }).tokens()?.access_token).toBe("new-token");
+  });
+
+  it("aborts stalled discovery on timeout and cancellation without unhandled rejections or deleting existing vault refs", async () => {
+    const existing = new McpOAuthClientProvider({ config: baseConfig, vault });
+    existing.saveTokens({ access_token: "keep-me", token_type: "Bearer" });
+    const existingRef = existing.getVaultRef()!;
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const timeoutSignals: AbortSignal[] = [];
+      const timeoutSend = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+        if (init?.signal) timeoutSignals.push(init.signal);
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
+        });
+      });
+
+      await expect(authorizeMcpOAuth({
+        config: baseConfig,
+        vault,
+        vaultRef: existingRef,
+        timeoutMs: 40,
+        openAuthorizationUrl: vi.fn(),
+        resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+        send: timeoutSend,
+      })).rejects.toThrow("MCP_OAUTH_CALLBACK_TIMEOUT");
+      expect(timeoutSignals.length).toBeGreaterThan(0);
+      expect(timeoutSignals.every((s) => s.aborted)).toBe(true);
+
+      const controller = new AbortController();
+      const cancelSignals: AbortSignal[] = [];
+      const cancelSend = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+        if (init?.signal) cancelSignals.push(init.signal);
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
+        });
+      });
+      setTimeout(() => controller.abort(), 30);
+
+      await expect(authorizeMcpOAuth({
+        config: baseConfig,
+        vault,
+        vaultRef: existingRef,
+        timeoutMs: 5_000,
+        signal: controller.signal,
+        openAuthorizationUrl: vi.fn(),
+        resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+        send: cancelSend,
+      })).rejects.toThrow("MCP_OAUTH_CANCELLED");
+      expect(cancelSignals.length).toBeGreaterThan(0);
+      expect(cancelSignals.every((s) => s.aborted)).toBe(true);
+
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(unhandled).toEqual([]);
+      expect(new McpOAuthClientProvider({ config: baseConfig, vault, vaultRef: existingRef }).tokens()?.access_token).toBe("keep-me");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

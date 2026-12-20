@@ -972,6 +972,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     };
     run.signal.addEventListener("abort", cancel, { once: true });
     let onAbort!: () => void;
+    let selfCloseCompleted = false;
     const cellSignal = command.operation === "close" ? undefined : cell?.abort.signal;
     owner!.agentBusy = true;
     try {
@@ -1008,10 +1009,15 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
           });
         }
         if (command.operation === "close") {
-          const closed = await execute(owner!.value, { kind: "close", browserId: cell.page.browserId });
-          if (workspaceAgent) owner!.agentControlled = false;
+          const closed = await cleanup(cell);
+          if (!runCurrent()) {
+            return fail(run.signal.aborted || authority.signal.aborted || agentAbortSignal?.aborted ? "cancelled" : "owner_mismatch");
+          }
+          selfCloseCompleted = true;
+          clearPermission(owner!);
           detachLeaseFromOwner(owner!, true);
-          return closed;
+          if (!closed.ok) return closed;
+          return { ok: true, value: Object.freeze({ ...cell.page, ...(workspaceAgent ? { agentControlled: false } : {}) }) };
         }
         const canObserveHere = command.operation === "observe" && (presented(cell) || (lease !== null && backgroundObserveAllowed(owner!)));
         const canActHere = command.operation !== "observe" && presented(cell);
@@ -1053,11 +1059,11 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         return acted ? { ok: true, value: pageDto(cell) } : fail("permission_denied");
       })();
       const result = await Promise.race([operation, new Promise<BrowserReply<never>>(resolve => {
-        onAbort = () => resolve(fail("cancelled"));
+        onAbort = () => { if (!selfCloseCompleted) resolve(fail("cancelled")); };
         run.signal.addEventListener("abort", onAbort, { once: true }); authority.signal.addEventListener("abort", onAbort, { once: true }); cellSignal?.addEventListener("abort", onAbort, { once: true }); agentAbortSignal?.addEventListener("abort", onAbort, { once: true });
         if (run.signal.aborted || authority.signal.aborted || cellSignal?.aborted || agentAbortSignal?.aborted) onAbort();
       })]);
-      if (!runCurrent()) { cancel(); return fail(run.signal.aborted || authority.signal.aborted || agentAbortSignal?.aborted ? "cancelled" : "owner_mismatch"); }
+      if (!selfCloseCompleted && !runCurrent()) { cancel(); return fail(run.signal.aborted || authority.signal.aborted || agentAbortSignal?.aborted ? "cancelled" : "owner_mismatch"); }
       // Closing intentionally consumes its grant.
       return command.operation === "close" || owner!.grant === grant ? result : fail("cancelled");
     } catch { return fail(run.signal.aborted ? "cancelled" : "load_failed"); }

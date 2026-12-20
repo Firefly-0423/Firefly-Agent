@@ -96,29 +96,40 @@ function migrateMcpConfigs(configs: McpServerConfig[]): McpServerConfig[] {
     return remaining;
   }
 }
-function updateStoredOAuthVaultRef(serverId: string, nextRef: string | undefined): void {
+function updateStoredOAuthVaultRef(serverId: string, nextRef: string | undefined, vault?: HostCredentialVault): void {
   const configs = loadConfigs();
   const index = configs.findIndex(c => c.id === serverId);
   if (index < 0) return;
   const current = configs[index];
-  if (current.oauthVaultRef === nextRef) return;
+  const previousRef = current.oauthVaultRef;
+  if (previousRef === nextRef) return;
   const updated: McpServerConfig = { ...current };
   if (nextRef) updated.oauthVaultRef = nextRef;
   else delete updated.oauthVaultRef;
   configs[index] = updated;
   saveConfigs(configs, configs.some(mcpHasUnprotectedValues) ? "next" : "previous");
+  if (previousRef) {
+    try { forgetMcpOAuthCredential(current, previousRef, vault); }
+    catch { logger.warn(LogTag.MCP, "MCP_CREDENTIAL_CLEANUP_PENDING"); }
+  }
 }
-function persistOAuthVaultRef(serverId: string, nextRef: string | undefined): void {
+function persistOAuthVaultRef(serverId: string, nextRef: string | undefined, vault?: HostCredentialVault): void {
   if (managerOperationDepth > 0) {
-    try { updateStoredOAuthVaultRef(serverId, nextRef); }
+    try { updateStoredOAuthVaultRef(serverId, nextRef, vault); }
     catch { logger.warn(LogTag.MCP, "MCP_OAUTH_VAULT_REF_SAVE_FAILED", { serverId }); }
     return;
   }
   void queueManagerOperation(async () => {
-    updateStoredOAuthVaultRef(serverId, nextRef);
+    updateStoredOAuthVaultRef(serverId, nextRef, vault);
   }).catch(() => {
     logger.warn(LogTag.MCP, "MCP_OAUTH_VAULT_REF_SAVE_FAILED", { serverId });
   });
+}
+function appendStoredMcpConfig(entry: McpServerConfig): void {
+  const latestConfigs = loadConfigs();
+  if (latestConfigs.some(mcpHasUnprotectedValues)) throw Error("MCP_CREDENTIAL_MIGRATION_REQUIRED");
+  if (latestConfigs.some(c => c.id === entry.id)) throw Error(`已存在相同 ID 的 MCP server: ${entry.id}`);
+  saveConfigs([...latestConfigs, entry]);
 }
 function canAuthorizeMcpOAuth(config: McpServerConfig): boolean {
   if (config.transport === "stdio" || config.vaultRef || config.quarantined || !config.url) return false;
@@ -143,7 +154,7 @@ function connectStoredMcp(config: McpServerConfig, allowStdioOnce = false) {
       config,
       vaultRef: config.oauthVaultRef,
       restoreOnly: true,
-      onVaultRefChange: (ref) => persistOAuthVaultRef(config.id, ref),
+      onVaultRefChange: (ref) => { persistOAuthVaultRef(config.id, ref); return true; },
     });
     const fetch = createMcpOAuthEgressFetch({
       resourceEndpoint,
@@ -259,12 +270,12 @@ async function addMcpServerNow(config: McpServerConfig, approval: McpSettingsApp
     accepted = protectedMcpConfig(config, approval.token);
     const toolIds = await connectStoredMcp(accepted.config, approval.allowStdioOnce);
     connected = true;
-    saveConfigs([...configs, accepted.config]);
+    appendStoredMcpConfig(accepted.config);
     return { ok: true, toolIds };
   } catch (err) {
     // An initial, credential-free HTTPS 401 leaves a removable draft and no active tools.
     if (!connected && accepted && canAuthorizeMcpOAuth(accepted.config) && isMcpOAuthChallenge(err)) {
-      try { saveConfigs([...configs, { ...accepted.config, enabled: false, pendingOAuth: true }]); }
+      try { appendStoredMcpConfig({ ...accepted.config, enabled: false, pendingOAuth: true }); }
       catch { return { ok: false, error: "ATOMIC_JSON_WRITE_FAILED" }; }
       lastFailures.delete(config.id);
       return { ok: true, pendingOAuth: true };
@@ -323,9 +334,11 @@ async function setMcpServerEnabledNow(serverId: string, enabled: boolean, allowS
   if (!enabled) {
     await disconnectMcpServer(serverId);
     lastFailures.delete(serverId);
-    if (config.enabled !== false) {
-      configs[index] = { ...config, enabled: false };
-      saveConfigs(configs);
+    const latestConfigs = loadConfigs();
+    const latestIndex = latestConfigs.findIndex(c => c.id === serverId);
+    if (latestIndex >= 0 && latestConfigs[latestIndex].enabled !== false) {
+      latestConfigs[latestIndex] = { ...latestConfigs[latestIndex], enabled: false };
+      saveConfigs(latestConfigs);
     }
     return { ok: true };
   }
@@ -397,7 +410,9 @@ async function authorizeMcpServerOAuthNow(
       vault: options.vault,
       vaultRef: config.oauthVaultRef,
       onVaultRefChange: (ref) => {
-        if (authorized) persistOAuthVaultRef(serverId, ref);
+        if (!authorized) return false;
+        persistOAuthVaultRef(serverId, ref, options.vault);
+        return true;
       },
       allowExplicitLoopback: options.allowExplicitLoopback,
       timeoutMs: options.timeoutMs,
@@ -414,8 +429,10 @@ async function authorizeMcpServerOAuthNow(
   }
 
   let connected = false;
+  let persisted = false;
   try {
-    updateStoredOAuthVaultRef(serverId, oauthResult.vaultRef);
+    updateStoredOAuthVaultRef(serverId, oauthResult.vaultRef, options.vault);
+    persisted = true;
     const updatedConfig = loadConfigs().find(c => c.id === serverId);
     if (!updatedConfig) return { ok: false, error: "MCP_SERVER_NOT_FOUND" };
     const toolIds = await connectMcpServer(updatedConfig, undefined, oauthCredentialAccess(oauthResult.provider, oauthResult.fetch));
@@ -433,6 +450,10 @@ async function authorizeMcpServerOAuthNow(
     lastFailures.delete(serverId);
     return { ok: true, toolIds };
   } catch (err) {
+    if (!persisted && oauthResult.vaultRef && oauthResult.vaultRef !== config.oauthVaultRef) {
+      try { forgetMcpOAuthCredential(config, oauthResult.vaultRef, options.vault); }
+      catch { logger.warn(LogTag.MCP, "MCP_CREDENTIAL_CLEANUP_PENDING"); }
+    }
     if (connected) {
       try { await disconnectMcpServer(serverId); }
       catch { logger.warn(LogTag.MCP, "failed to disconnect after OAuth activation save failed", { serverId }); }

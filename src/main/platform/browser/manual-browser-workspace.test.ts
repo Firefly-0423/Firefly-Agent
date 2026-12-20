@@ -2,10 +2,11 @@ import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { createBrowserService, type BrowserGuestPort, type BrowserHostPort, type TrustedBrowserOwner } from "./browser-service";
 import { createManualBrowserWorkspace } from "./manual-browser-workspace";
+import { createBrowserWorkspaceExecutor } from "../../agent/tools/browser-workspace-executor";
 import type { BrowserSessionPort } from "./browser-network-binding";
 
 const instances: ReturnType<typeof createManualBrowserWorkspace>[] = [];
-function fixture(confirm = vi.fn(async () => true)) {
+function fixture(confirm = vi.fn(async () => true), options: { clearStorageData?: () => Promise<void> } = {}) {
   const profile = {}, cancel = new AbortController(), frame = {}, effects: string[] = [];
   const contents = Object.assign(new EventEmitter(), { id: 10, mainFrame: frame, isDestroyed: () => false });
   const host: BrowserHostPort = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false,
@@ -13,7 +14,7 @@ function fixture(confirm = vi.fn(async () => true)) {
   let owner: TrustedBrowserOwner = { host, topFrame: frame, profile, conversationId: null, workspaceId: "window", ownerSessionId: "root", generation: 1, signal: cancel.signal };
   const factory = vi.fn(onChanged => createBrowserService({ profile, manualBrowsing: true, permissionPolicy: { hosts: ["example.com"], actions: ["navigate"] }, confirmPermission: confirm, onChanged,
     createSession: () => ({ session: {}, persistent: false, installRequestHandler() {}, denyPermissions() {}, setProxy: async () => {}, closeAllConnections: async () => {},
-      clearStorageData: async () => { effects.push("storage"); }, clearCache: async () => {}, clearAuthCache: async () => {}, clearHostResolverCache: async () => {}, runningWorkerCount: () => 0 } satisfies BrowserSessionPort<object>),
+      clearStorageData: async () => { effects.push("storage"); await options.clearStorageData?.(); }, clearCache: async () => {}, clearAuthCache: async () => {}, clearHostResolverCache: async () => {}, runningWorkerCount: () => 0 } satisfies BrowserSessionPort<object>),
     createView: session => { let url = "", destroyed = false; return {
       contents: { id: 20, session, isDestroyed: () => destroyed }, loadURL: async target => { url = target; }, history: async () => {}, snapshot: () => ({ url, canGoBack: true, canGoForward: false }),
       stop() {}, attach: () => { effects.push("attach"); }, detach: () => { effects.push("detach"); }, setBounds() {}, installCallbacks() {}, destroy: () => { destroyed = true; },
@@ -27,6 +28,7 @@ function fixture(confirm = vi.fn(async () => true)) {
   const permission = (input: unknown) => service.dispatchPermission(event, input);
   const grant = (tabId: string, hostname = "example.com") => permission({ kind: "request", tabId, scope: { mode: "manual", hosts: [hostname], resourceHosts: [], actions: ["navigate"] } });
   return { service, event, command, permission, grant, confirm, factory, changed, effects, cancel,
+    currentOwner: () => owner,
     replaceOwner() { cancel.abort(); owner = { ...owner, workspaceId: "new-window", ownerSessionId: "new", generation: 2, signal: new AbortController().signal }; } };
 }
 afterEach(async () => { await Promise.all(instances.splice(0).map(service => service.dispose())); });
@@ -134,4 +136,53 @@ it("runs executeAgent against the single granted public tab and blocks account p
   expect(hostFromOwner).toBeNull();
   void fakeHost;
   void run;
+});
+
+it("returns ok with closed page when browser_workspace close succeeds and clears agentTabId", async () => {
+  const f = fixture(), a = await firstTab(f);
+  await f.permission({ kind: "request", tabId: a, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } });
+  expect(await f.command({ kind: "open", tabId: a, url: "https://example.com/" })).toMatchObject({ ok: true });
+  expect(await f.command({ kind: "enable-agent", tabId: a })).toMatchObject({ ok: true });
+  const pageId = (await f.command({ kind: "get", tabId: a }) as any).value.browserId as string;
+
+  const exec = createBrowserWorkspaceExecutor({
+    currentOwner: () => f.currentOwner(),
+    service: () => f.service,
+    isRunCurrent: () => true,
+    getRunLease: (conversationId, runId) => f.service.getRunLease(conversationId, runId),
+  });
+  const reply = await exec(
+    { operation: "close", browserId: pageId },
+    { conversationId: "chat-1", runId: "run-1", signal: new AbortController().signal } as any,
+  );
+  expect(reply).toMatchObject({ ok: true, value: { closed: true, agentControlled: false } });
+  expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: null } });
+  expect(f.service.getRunLease("chat-1", "run-1")).toBeNull();
+});
+
+it("still reports cancelled if an external abort arrives while browser_workspace close is cleaning up", async () => {
+  let releaseStorage!: () => void;
+  const storageGate = new Promise<void>(resolve => { releaseStorage = resolve; });
+  const f = fixture(vi.fn(async () => true), { clearStorageData: () => storageGate }), a = await firstTab(f);
+  await f.permission({ kind: "request", tabId: a, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } });
+  expect(await f.command({ kind: "open", tabId: a, url: "https://example.com/" })).toMatchObject({ ok: true });
+  expect(await f.command({ kind: "enable-agent", tabId: a })).toMatchObject({ ok: true });
+  const pageId = (await f.command({ kind: "get", tabId: a }) as any).value.browserId as string;
+
+  const runAbort = new AbortController();
+  const exec = createBrowserWorkspaceExecutor({
+    currentOwner: () => f.currentOwner(),
+    service: () => f.service,
+    isRunCurrent: () => !runAbort.signal.aborted,
+    getRunLease: (conversationId, runId) => f.service.getRunLease(conversationId, runId),
+  });
+  const pending = exec(
+    { operation: "close", browserId: pageId },
+    { conversationId: "chat-1", runId: "run-1", signal: runAbort.signal } as any,
+  );
+  await Promise.resolve();
+  runAbort.abort();
+  releaseStorage();
+
+  await expect(pending).resolves.toEqual({ ok: false, code: "cancelled" });
 });

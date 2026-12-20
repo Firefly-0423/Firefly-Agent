@@ -268,6 +268,9 @@ export function createManualBrowserWorkspace(options: {
       }
     }
     const result = await tab.service.executeAgent(entry.lease, input, run);
+    if (host.agentTabId === tab.id && !tab.service.isAgentControlled()) {
+      host.agentTabId = null;
+    }
     if (!result.ok) return result;
     const value = result.value;
     if (value && "browserId" in value) return workspacePage(host, tab, value);
