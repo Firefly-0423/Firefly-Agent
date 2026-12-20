@@ -176,6 +176,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
   schedulerEvents: ["onEvent"],
   settings: [
     "addMcpServer",
+    "authorizeMcpServer",
     "beginScreenshotHotkeyCapture",
     "channelsContextBind",
     "channelsContextBindingsGet",
