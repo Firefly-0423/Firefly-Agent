@@ -842,10 +842,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       },
     });
     manualBrowserService = created;
-    const offSessionDeleted = activeChatTargetRegistry.onSessionDeleted((id) => {
+    const offSessionDeleted = activeChatTargetRegistry.onSessionDeleted?.((id) => {
       created.revokeConversation(id);
     });
-    shutdown.register({ id: "manual-browser-session-deleted", phase: "quiesce", dispose: () => offSessionDeleted() });
+    if (offSessionDeleted) {
+      shutdown.register({ id: "manual-browser-session-deleted", phase: "quiesce", dispose: () => offSessionDeleted() });
+    }
     app.once("will-quit", installBrowserServiceLifecycle(app, created, shutdown, "manual-browser-service"));
     return created;
   };

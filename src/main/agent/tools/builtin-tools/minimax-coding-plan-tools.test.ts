@@ -6,6 +6,9 @@ import { requestUserChoice } from "../../../platform/interaction/user-choice";
 import { createMiniMaxCodingPlanTools } from "./minimax-coding-plan-tools";
 
 vi.mock("../../../platform/interaction/user-choice", () => ({ requestUserChoice: vi.fn() }));
+vi.mock("node:dns/promises", () => ({
+  lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+}));
 
 const image = Buffer.from([137,80,78,71,13,10,26,10,1,2,3]);
 
@@ -56,8 +59,8 @@ describe("MiniMax host tools", () => {
     const [search, vision] = createMiniMaxCodingPlanTools({ readKey: () => "public-synthetic-only", fetch });
     expect([search.id, vision.id]).toEqual(["minimax-web-search-web_search", "minimax-web-search-understand_image"]);
     expect(JSON.parse(String(await search.execute({ query: "fixture" })))).toMatchObject({ organic: [{ title: "Synthetic result" }] });
-    const [url, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
-    expect(url.href).toBe("https://api.minimaxi.com/v1/coding_plan/search");
+    const [url, init] = fetch.mock.calls[0] as unknown as [string | URL, RequestInit];
+    expect(typeof url === "string" ? url : url.href).toBe("https://api.minimaxi.com/v1/coding_plan/search");
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer public-synthetic-only");
     expect(init.redirect).toBe("error");
     expect(init.body).toBe('{"q":"fixture"}');
@@ -92,8 +95,8 @@ describe("MiniMax host tools", () => {
     expect(fetch).not.toHaveBeenCalled();
     await expect(vision.execute({prompt:"Describe",image_source:"https://example.invalid/demo.png"})).resolves.toBe("Synthetic vision result");
     expect(fetchImage).toHaveBeenCalledExactlyOnceWith("https://example.invalid/demo.png", expect.any(AbortSignal));
-    const [url, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
-    expect(url.href).toBe("https://api.minimaxi.com/v1/coding_plan/vlm");
+    const [url, init] = fetch.mock.calls[0] as unknown as [string | URL, RequestInit];
+    expect(typeof url === "string" ? url : url.href).toBe("https://api.minimaxi.com/v1/coding_plan/vlm");
     expect(JSON.parse(String(init.body))).toEqual({ prompt:"Describe", image_url:"data:image/png;base64," + fixture.toString("base64") });
   });
 });
