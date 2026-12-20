@@ -344,6 +344,10 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (!isGeneralWriter(event)) {
       throw new Error("GENERAL_SETTINGS_FORBIDDEN");
     }
+    if ("tunFakeIpCompatEnabled" in settings) {
+      if (!isSettingsSender(event)) throw new Error("GENERAL_SETTINGS_FORBIDDEN");
+      if (typeof settings.tunFakeIpCompatEnabled !== "boolean") throw new Error("GENERAL_SETTINGS_INVALID");
+    }
     const credentialFields = Object.keys(settings).filter(key => GENERAL_CREDENTIAL_FIELDS.has(key));
     if (credentialFields.length && !isSettingsSender(event)) throw new Error("GENERAL_SETTINGS_FORBIDDEN");
     for (const key of credentialFields) {

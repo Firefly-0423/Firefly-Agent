@@ -77,6 +77,8 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   /** 工具按模式可见性覆盖，键为 toolId；覆盖优先于工具自身声明的 modes。 */
   toolModeOverrides: ToolModeOverrides;
   travelEnabled: boolean;
+  /** 兼容本机代理/TUN Fake-IP 解析，默认关闭；仅影响桌面端出站校验，不影响命令沙盒。 */
+  tunFakeIpCompatEnabled: boolean;
   /** 截图热键，Electron Accelerator 写法，例如 "Alt+Shift+S"。 */
   screenshotHotkey: string;
   uiColors: UiColors;

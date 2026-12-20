@@ -183,6 +183,17 @@ describe("settings IPC", () => {
     expect(deps.saveGeneralSettings).not.toHaveBeenCalled();
   });
 
+  it("validates tunFakeIpCompatEnabled as boolean from settings window only", async () => {
+    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL, { tunFakeIpCompatEnabled: "yes" })).rejects.toThrow(new Error("GENERAL_SETTINGS_INVALID"));
+    const chat = host("react");
+    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL, { tunFakeIpCompatEnabled: true }, { sender: chat.webContents, senderFrame: chat.webContents.mainFrame })).rejects.toThrow(new Error("GENERAL_SETTINGS_FORBIDDEN"));
+    expect(deps.saveGeneralSettings).not.toHaveBeenCalled();
+
+    const saved = await invoke(IPC.SETTINGS_SAVE_GENERAL, { tunFakeIpCompatEnabled: true });
+    expect(saved).toMatchObject({ tunFakeIpCompatEnabled: true });
+    expect(deps.saveGeneralSettings).toHaveBeenCalledWith({ tunFakeIpCompatEnabled: true });
+  });
+
   it("runs only the lifecycle actions selected by saved general settings", async () => {
     const invalidate = vi.fn(); deps.proactiveLifecycle.getProactiveChatService = () => ({ invalidate });
     await invoke(IPC.SETTINGS_SAVE_GENERAL, { language: "en" });

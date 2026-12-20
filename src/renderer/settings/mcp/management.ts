@@ -1,5 +1,6 @@
 import type {} from "../../global";
 import type { SettingsApi } from "../shared/types";
+import { MCP_FAILURE_REASONS, MCP_REMOTE_FAILURE_REASONS } from "../../../shared/mcp-failure-reasons";
 import { showAlert, showConfirm, showInputModal, showNotice } from "../shared/modal";
 import { parseCommandLine } from "../shared/parse";
 import { remoteServer } from "./remote-server";
@@ -7,7 +8,8 @@ import { subscribeLocaleChanged, t } from "../i18n";
 
 type McpServer = Awaited<ReturnType<NonNullable<SettingsApi["listMcpServers"]>>>[number] & { enabled: boolean };
 // Main only ever sends one of these fixed reasons; anything else is shown as an unknown failure.
-const FAILURE_REASONS = new Set(["command-not-found", "permission-denied", "timeout", "exited", "unreachable", "failed"]);
+const FAILURE_REASONS = new Set<string>(MCP_FAILURE_REASONS);
+const REMOTE_REASONS = new Set<string>([...MCP_REMOTE_FAILURE_REASONS, "timeout", "unreachable"]);
 const knownReason = (reason: unknown): string | undefined => typeof reason === "string" ? (FAILURE_REASONS.has(reason) ? reason : "failed") : undefined;
 const label = (key: string, values?: Record<string, string | number>) => t(`settings.mcpUi.${key}`, values);
 
@@ -61,7 +63,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       name.textContent = server.name;
       const status = document.createElement("p");
       const reason = knownReason(server.failure);
-      status.textContent = server.quarantined ? label("credentialQuarantined") : !server.enabled ? label("disabled")
+      status.textContent = server.quarantined ? label("credentialQuarantined") : server.pendingOAuth ? label("oauthPending") : !server.enabled ? label("disabled")
         : server.connected ? label("connected", { count: server.toolCount })
         : reason ? label("disconnectedReason", { reason: label(`failure.${reason}`) })
         : label("disconnected", { count: server.toolCount });
@@ -102,10 +104,23 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
           return button;
         };
         if (!server.quarantined) {
-          if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
-          else {
-            if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
-            actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
+          if (server.canAuthorizeOAuth) {
+            const oauthButton = document.createElement("button");
+            oauthButton.type = "button";
+            oauthButton.className = "btn-secondary";
+            oauthButton.textContent = label(server.hasOAuth ? "reauthorize" : "authorize");
+            oauthButton.setAttribute("aria-label", label(server.hasOAuth ? "reauthorizeNamed" : "authorizeNamed", { name: server.name }));
+            oauthButton.dataset.mcpAction = `oauth:${server.id}`;
+            oauthButton.disabled = pending || !window.settings?.authorizeMcpServer;
+            oauthButton.addEventListener("click", () => { void authorize(server); });
+            actions.append(oauthButton);
+          }
+          if (!server.pendingOAuth) {
+            if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
+            else {
+              if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
+              actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
+            }
           }
         }
         const removeButton = document.createElement("button");
@@ -141,7 +156,9 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       if (!Array.isArray(result)) throw new Error("MCP_LIST_INVALID");
       // Explicit projection: commands, env and arbitrary extra fields never enter UI state.
       servers = result.map(server => ({ id: server.id, name: server.name, connected: server.connected, toolCount: server.toolCount, toolIds: [],
-        enabled: server.enabled !== false, needsStdioCredentialApproval: server.needsStdioCredentialApproval === true, quarantined: server.quarantined === true, ...(knownReason(server.failure) ? { failure: knownReason(server.failure) } : {}) }));
+        enabled: server.enabled !== false, needsStdioCredentialApproval: server.needsStdioCredentialApproval === true, quarantined: server.quarantined === true,
+        canAuthorizeOAuth: server.canAuthorizeOAuth === true, hasOAuth: server.hasOAuth === true, pendingOAuth: server.pendingOAuth === true,
+        ...(knownReason(server.failure) ? { failure: knownReason(server.failure) } : {}) }));
       loaded = true;
       readError = false;
     } catch {
@@ -170,25 +187,30 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
     pending = false;
     render();
   }
-  async function failure(action: "add" | "remove" | "enable" | "disable", rawReason?: unknown): Promise<void> {
+  async function failure(action: "add" | "remove" | "enable" | "disable" | "oauth", rawReason?: unknown, remoteAdd = false): Promise<void> {
     if (!alive()) return;
     // MCP transport errors may echo process arguments, URLs or credentials.
     // Do not log or show arbitrary error objects in this renderer; only the fixed reason from Main is shown.
     const reason = knownReason(rawReason);
-    const message = reason && action === "add" ? label("addFailedWhy", { reason: label(`failure.${reason}`) })
+    const remote = remoteAdd || (reason !== undefined && reason.startsWith("remote-"));
+    const message = action === "add" && remote ? label(`failure.${reason && REMOTE_REASONS.has(reason) ? reason : "remote-failed"}`)
+      : reason && action === "add" ? label("addFailedWhy", { reason: label(`failure.${reason}`) })
       : reason && action === "enable" ? label("enableFailedWhy", { reason: label(`failure.${reason}`) })
+      : reason && action === "oauth" ? label("oauthFailedWhy", { reason: label(`failure.${reason}`) })
       : label(`${action}FailedMessage`);
     await showAlert({ tone: "error", title: label(`${action}Failed`), message });
   }
 
   async function add(withCredential = false): Promise<void> {
     if (!begin()) return;
+    let remoteAdd = false;
     try {
       if (!window.settings?.addMcpServer) { await failure("add"); return; }
       const command = await showInputModal({ title: label("add"), message: label("commandPrompt"), placeholder: "node path/to/server.js  /  https://example.com/mcp" });
       if (!alive() || !command?.trim()) return;
       // An http(s) address adds a remote server; anything else is a local command.
       const remote = remoteServer(command);
+      remoteAdd = remote !== null;
       const parsed = remote ? null : parseCommandLine(command.trim());
       if (!remote && !parsed?.command) { showNotice({ tone: "warning", message: label("invalidCommand") }); return; }
       const nameInput = await showInputModal({ title: label("nameTitle"), message: label("namePrompt"), placeholder: label("namePlaceholder") });
@@ -220,12 +242,13 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       if (!alive()) return;
       await refresh();
       if (!alive()) return;
-      if (result?.ok) showNotice({ tone: "success", message: label("added", { name, count: result.toolIds?.length ?? 0 }) });
-      else await failure("add", result?.reason);
+      if (result?.ok && result.pendingOAuth) showNotice({ tone: "info", message: label("oauthPendingNotice", { name }) });
+      else if (result?.ok) showNotice({ tone: "success", message: label("added", { name, count: result.toolIds?.length ?? 0 }) });
+      else await failure("add", result?.reason, remoteAdd);
     } catch {
       if (!alive()) return;
       await refresh();
-      await failure("add");
+      await failure("add", undefined, remoteAdd);
     } finally { finish(); }
   }
 
@@ -251,6 +274,31 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
       if (alive()) {
         // Rendering replaces the buttons: put focus back on this server's action, or on Refresh if it is gone.
         const target = [...list.querySelectorAll<HTMLButtonElement>("[data-mcp-action]")].find(button => button.dataset.mcpAction?.endsWith(`:${server.id}`));
+        (target ?? refreshButton).focus();
+      }
+    }
+  }
+
+  async function authorize(server: McpServer): Promise<void> {
+    if (server.id === "playwright-mcp" || !server.canAuthorizeOAuth || !begin()) return;
+    try {
+      if (!window.settings?.authorizeMcpServer) { await failure("oauth"); return; }
+      invalidateRead();
+      const result = await window.settings.authorizeMcpServer(server.id);
+      if (!alive()) return;
+      await refresh();
+      if (!alive()) return;
+      if (result?.ok) showNotice({ tone: "success", message: label("oauthSuccessNotice", { name: server.name, count: result.toolIds?.length ?? server.toolCount }) });
+      else if ((result as { code?: string } | undefined)?.code !== "MCP_CANCELLED") await failure("oauth", result?.reason);
+    } catch {
+      if (!alive()) return;
+      await refresh();
+      await failure("oauth");
+    } finally {
+      finish();
+      if (alive()) {
+        const target = [...list.querySelectorAll<HTMLButtonElement>("[data-mcp-action]")].find(button => button.dataset.mcpAction === `oauth:${server.id}`)
+          ?? [...list.querySelectorAll<HTMLButtonElement>("[data-mcp-action]")].find(button => button.dataset.mcpAction?.endsWith(`:${server.id}`));
         (target ?? refreshButton).focus();
       }
     }

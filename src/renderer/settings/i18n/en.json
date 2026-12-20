@@ -32,6 +32,16 @@
       "placeholder": "Pick a date"
     },
     "mcpUi": {
+      "authorize": "Authorize",
+      "authorizeNamed": "Authorize {{name}}",
+      "oauthPending": "Awaiting OAuth authorization",
+      "oauthPendingNotice": "Saved “{{name}}”. Choose Authorize on the server to connect.",
+      "reauthorize": "Reauthorize",
+      "reauthorizeNamed": "Reauthorize {{name}}",
+      "oauthSuccessNotice": "“{{name}}” authorized and connected with {{count}} tools",
+      "oauthFailed": "Authorization failed",
+      "oauthFailedMessage": "OAuth authorization or connection did not finish. Refresh the status and retry.",
+      "oauthFailedWhy": "Authorization failed: {{reason}}.",
       "credentialQuarantined": "This old endpoint is no longer accepted. Add it again with a supported address.",
       "addWithCredential": "Add with credentials",
       "credentialTitle": "MCP credentials",
@@ -93,6 +103,10 @@
       "failure": {
         "command-not-found": "The start command was not found. Make sure the program is installed and on PATH",
         "permission-denied": "No permission to start the program",
+        "remote-egress-denied": "Firefly’s network safety policy blocked the connection",
+        "remote-network-permission-denied": "The operating system denied the network connection",
+        "remote-forbidden": "The remote MCP server denied access (HTTP 403)",
+        "remote-failed": "Could not connect to the remote MCP server",
         "timeout": "The connection timed out",
         "exited": "The program exited right after starting",
         "unreachable": "Could not reach the service address",
@@ -583,6 +597,13 @@
         "timezoneLabel": "Time zone",
         "timezoneDesc": "Only used for time calculations; it does not indicate your city.",
         "fieldHint": "The call preference takes priority over the nickname; if both are empty, Firefly calls you Pioneer. The default city is used by location-based tools such as weather; the time zone is only used for time calculations and does not indicate your city."
+      },
+      "plugins": {
+        "tunCompat": {
+          "title": "Local Proxy / TUN Fake-IP Compatibility",
+          "desc": "Only for desktop local proxy or TUN Fake-IP (e.g. Clash Fake-IP) compatibility. Treats the local proxy as part of the desktop trust boundary and performs a public DoH secondary check before dialing; the command sandbox remains offline.",
+          "descWarn": "Off by default."
+        }
       }
     },
     "nav": {

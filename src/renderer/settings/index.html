@@ -3523,6 +3523,32 @@
             </article>
 
             <article
+                id="plugin-tun-compat-card" class="plugin-card">
+              <div class="plugin-card__icon"><svg
+                    fill="none" height="22" viewBox="0 0 48 48" width="22" xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"><circle
+                      cx="24" cy="24" r="18" stroke="currentColor" stroke-width="4" /><path
+                      d="M6 24H42" stroke="currentColor" stroke-linecap="round" stroke-width="4" /><path
+                      d="M24 6C29.5 11.5 32 17.5 32 24C32 30.5 29.5 36.5 24 42C18.5 36.5 16 30.5 16 24C16 17.5 18.5 11.5 24 6Z"
+                      stroke="currentColor" stroke-linejoin="round" stroke-width="4" /></svg></div>
+              <div class="plugin-card__body">
+                <h2><span
+                      data-i18n="panel.plugins.tunCompat.title">本地代理 / TUN Fake-IP 兼容</span></h2>
+                <p><span
+                      data-i18n="panel.plugins.tunCompat.desc">仅用于桌面端本地代理或 TUN Fake-IP（如 Clash Fake-IP）兼容。开启后将把本机代理视为桌面信任边界的一部分，并在连接前通过公共 DoH 进行二次校验；命令沙箱仍保持离线。</span><strong><span
+                        data-i18n="panel.plugins.tunCompat.descWarn">默认关闭。</span></strong></p>
+              </div>
+              <label
+                  class="plugin-switch"
+                  aria-label="启用本地代理 / TUN Fake-IP 兼容">
+                <input
+                    id="tun-fake-ip-compat-enabled"
+                    type="checkbox" />
+                <span></span>
+              </label>
+            </article>
+
+            <article
                 id="plugin-email-card" class="plugin-card">
               <div class="plugin-card__icon"><svg
                     fill="none" height="22" viewBox="0 0 48 48" width="22" xmlns="http://www.w3.org/2000/svg"

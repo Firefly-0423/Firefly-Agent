@@ -332,3 +332,37 @@ it("market_browser_ipc both native lanes quiesce and dispose through real shutdo
     expect(order.slice(2).sort()).toEqual(["agent:dispose", "manual:dispose"]);
   } })).toBe(true);
 });
+
+it("unified_browser_ipc single-tab Agent takeover enforces explicit consent, blocks account/local URLs and foreign senders", async () => {
+  const f = browserLanes();
+  const webScope = { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } as const;
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "request", scope: webScope })).toMatchObject({ ok: true, value: { status: "granted" } });
+  const opened = await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "open", url: "https://example.com/" });
+  expect(opened).toMatchObject({ ok: true, value: { agentControlled: false } });
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "layout", browserId: opened.value.browserId, bounds: { x: 0, y: 0, width: 640, height: 480 } })).toMatchObject({ ok: true });
+  const run = { conversationId: "agent-chat", runId: "unified-run", signal: new AbortController().signal, isCurrent: () => true };
+
+  // Without explicit takeover consent, Agent cannot touch the manual tab.
+  expect(await f.manual.executeAgent(f.manualOwner, { operation: "navigate", url: "https://example.com/" }, run)).toEqual({ ok: false, code: "permission_denied" });
+
+  // Foreign window/subframe cannot enable takeover.
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "enable-agent" }, { ...f.event, senderFrame: {} })).toEqual({ ok: false, code: "owner_mismatch" });
+
+  // User declines takeover -> stays ungranted.
+  f.decide(async () => false);
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "enable-agent" })).toEqual({ ok: false, code: "cancelled" });
+  expect(await f.manual.executeAgent(f.manualOwner, { operation: "navigate", url: "https://example.com/" }, run)).toEqual({ ok: false, code: "permission_denied" });
+
+  // User approves takeover on this single tab.
+  f.decide(async () => true);
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "enable-agent" })).toMatchObject({ ok: true, value: { agentControlled: true } });
+
+  // Account paths and private/local targets remain blocked for Agent.
+  expect(await f.manual.executeAgent(f.manualOwner, { operation: "navigate", url: "https://example.com/login" }, run)).toEqual({ ok: false, code: "blocked_url" });
+  expect(await f.manual.executeAgent(f.manualOwner, { operation: "navigate", url: "http://127.0.0.1:3000/" }, run)).toEqual({ ok: false, code: "blocked_url" });
+  expect(await f.manual.executeAgent(f.manualOwner, { operation: "navigate", url: "https://localhost/" }, run)).toEqual({ ok: false, code: "blocked_url" });
+
+  // Stopping takeover revokes Agent authority immediately while keeping the page open.
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "disable-agent" })).toMatchObject({ ok: true, value: { agentControlled: false, closed: false } });
+  expect(await f.manual.executeAgent(f.manualOwner, { operation: "navigate", url: "https://example.com/" }, run)).toEqual({ ok: false, code: "permission_denied" });
+});

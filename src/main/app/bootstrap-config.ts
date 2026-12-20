@@ -9,6 +9,7 @@ import { setTravelConfig } from "../agent/tools/travel-tools";
 import { resolveVendorRuntimeSettings, setVendorRuntimeSettingsGetter } from "../model/providers/runtime-settings";
 import { setChoiceCardSender, setChoiceDismissSender } from "../platform/interaction/user-choice";
 import { setAsrConfig } from "../platform/speech/asr/asr-config";
+import { setTunFakeIpCompatGetter } from "../platform/security/egress-tun-compat";
 import { reactChatWindow } from "../platform/windows/window-state";
 
 export type BootstrapConfigContext = { loadGeneralSettings: () => GeneralSettings };
@@ -53,4 +54,5 @@ export function bootstrapConfigGetters(environment: BootstrapConfigContext): voi
       accessKeySecret: preferences.asrAliyunAccessKeySecret, language: preferences.asrLanguage,
     };
   });
+  setTunFakeIpCompatGetter(setting("tunFakeIpCompatEnabled"));
 }

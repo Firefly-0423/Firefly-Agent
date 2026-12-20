@@ -30,10 +30,20 @@ describe("public-network GET guard", () => {
     "http://169.254.169.254/", "http://100.100.100.200/", "http://168.63.129.16/",
     "http://[::1]/", "http://[::]/", "http://[fe80::1]/", "http://[fc00::1]/",
     "http://[fd00:ec2::254]/", "http://[::ffff:127.0.0.1]/", "http://[2002:7f00:1::]/",
+    "http://192.88.99.1/", "https://[2620:4f:8000::1]/",
   ])("blocks non-public and alternate-form IP URL %s without a request", async (url) => {
     await expect(read(url)).rejects.toThrow("non-public");
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it.each(["http://localhost/", "http://foo.localhost/", "http://printer.local/"])(
+    "blocks local hostname %s before DNS resolution",
+    async (url) => {
+      await expect(read(url)).rejects.toThrow("non-public");
+      expect(lookup).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["127.0.0.1", "10.0.0.1", "172.31.0.1", "192.168.0.1", "169.254.169.254", "::1", "fd00::1", "fe80::1"])(
     "rejects DNS answer %s even alongside a public answer", async (address) => {

@@ -81,7 +81,9 @@ describe("search enable persistence", () => {
   it("keeps controls disabled until the save settles", async () => {
     await load();
     let finish!: () => void;
-    save.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    save.mockImplementationOnce((patch: Record<string, unknown>) => new Promise<void>((resolve) => {
+      finish = () => { Object.assign(settings, patch); resolve(); };
+    }));
     checkbox().checked = false;
     checkbox().dispatchEvent(new Event("change"));
     expect(checkbox().disabled).toBe(true);
@@ -120,4 +122,64 @@ it("commits a search credential on change only, not while typing or again on blu
     expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({ searchTavilyKey:"prefix-complete" });
     expect(key.value).toBe("");
   } finally { vi.useRealTimers(); delete window.settings; }
+});
+
+describe("tun fake-ip compat toggle", () => {
+  function compatCheckbox(): HTMLInputElement {
+    return document.getElementById("tun-fake-ip-compat-enabled") as HTMLInputElement;
+  }
+
+  async function toggleCompat(checked: boolean): Promise<void> {
+    compatCheckbox().checked = checked;
+    compatCheckbox().dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(compatCheckbox().disabled).toBe(false));
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    document.body.innerHTML = html;
+    settings = { searchEngine: "off", tunFakeIpCompatEnabled: false };
+    save = vi.fn(async (patch: Record<string, unknown>) => { Object.assign(settings, patch); });
+    Object.defineProperty(window, "settings", {
+      configurable: true,
+      value: { getGeneral: vi.fn(async () => ({ ...settings })), saveGeneral: save },
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("loads persisted state and saves tunFakeIpCompatEnabled changes", async () => {
+    settings.tunFakeIpCompatEnabled = true;
+    await import("./panel");
+    await vi.waitFor(() => expect(compatCheckbox().checked).toBe(true));
+
+    await toggleCompat(false);
+    expect(save).toHaveBeenCalledWith({ tunFakeIpCompatEnabled: false });
+    expect(settings.tunFakeIpCompatEnabled).toBe(false);
+
+    await toggleCompat(true);
+    expect(save).toHaveBeenCalledWith({ tunFakeIpCompatEnabled: true });
+    expect(settings.tunFakeIpCompatEnabled).toBe(true);
+  });
+
+  it("disables the toggle while saving and reverts on save failure", async () => {
+    await import("./panel");
+    await vi.waitFor(() => expect(compatCheckbox().checked).toBe(false));
+
+    let finish!: () => void;
+    save.mockImplementationOnce((patch: Record<string, unknown>) => new Promise<void>((resolve) => {
+      finish = () => { Object.assign(settings, patch); resolve(); };
+    }));
+    compatCheckbox().checked = true;
+    compatCheckbox().dispatchEvent(new Event("change"));
+    expect(compatCheckbox().disabled).toBe(true);
+    finish();
+    await vi.waitFor(() => expect(compatCheckbox().disabled).toBe(false));
+    expect(settings.tunFakeIpCompatEnabled).toBe(true);
+
+    save.mockRejectedValueOnce(new Error("synthetic save failure"));
+    await toggleCompat(false);
+    expect(compatCheckbox().checked).toBe(true);
+    expect(settings.tunFakeIpCompatEnabled).toBe(true);
+  });
 });

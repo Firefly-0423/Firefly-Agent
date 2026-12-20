@@ -4,6 +4,7 @@ import { lookup } from "node:dns/promises";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isFakeIpAddress, isPublicNetworkAddress, parseConnectAuthority } from "./public-network-target";
 import { resolveOverHttps } from "./browser-doh";
+import { isTunFakeIpCompatEnabled } from "../security/egress-tun-compat";
 import type { BrowserConnectionError } from "../../../shared/manual-browser";
 /** Main-only snapshot at CONNECT admission; no URL, credentials or raw error crosses it. */
 export type BrowserConnectionObserver = (host: string) => ((code: BrowserConnectionError) => void) | undefined;
@@ -21,6 +22,13 @@ export interface ProxyDependencies {
   /** Second opinion for a name the resolver only maps to fake-ip addresses. Defaults to DNS-over-HTTPS. */
   resolveVerified?(host: string, signal: AbortSignal): Promise<readonly { address: string; family: number }[]>;
   connect(target: PinnedTarget, signal: AbortSignal): Socket;
+  allowTunFakeIp?: boolean | (() => boolean);
+}
+
+function resolveAllowTunFakeIp(option?: boolean | (() => boolean)): boolean {
+  if (typeof option === "function") return Boolean(option());
+  if (typeof option === "boolean") return option;
+  return isTunFakeIpCompatEnabled();
 }
 const defaults: ProxyDependencies = {
   resolve: (host) => lookup(host, { all: true, verbatim: true }),
@@ -132,9 +140,9 @@ export async function startAuthenticatedConnectProxy(ownerInput: { webContentsId
           // still goes to the fake-ip address: the proxy routes by name, and a bare real IP misses its rules under TUN.
           if (answers.length && answers.every(answer => isFakeIpAddress(answer.address)) && !scope.signal.aborted) {
             // The proxy resolves the name again on its own, so a public DoH answer cannot promise where the connection lands
-            // (split-horizon DNS, a local override). Only the user's own browsing accepts that; an Agent grant, which is
-            // host-limited, fails closed (owner's decision, 2026-10-30).
-            if (owner.allowedHosts !== undefined) { report("restricted_address"); reject(client, 403); return; }
+            // (split-horizon DNS, a local override). Only the user's own browsing accepts that by default; an Agent grant,
+            // which is host-limited, fails closed unless explicit TUN Fake-IP compatibility is enabled.
+            if (owner.allowedHosts !== undefined && !resolveAllowTunFakeIp(dependencies.allowTunFakeIp)) { report("restricted_address"); reject(client, 403); return; }
             fakeIp = answers[0];
             answers = await abortable(Promise.resolve((dependencies.resolveVerified ?? resolveOverHttps)(target.host, scope.signal)), scope.signal);
           }

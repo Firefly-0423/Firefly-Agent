@@ -14,6 +14,9 @@ export function createElectronBrowserService(options: { profile: RuntimeProfile;
     permissionPolicy: BROWSER_PUBLIC_SCOPE,
     confirmPermission: async (owner, scope, signal) => {
       if (owner.signal?.aborted || signal?.aborted) return false;
+      if (scope.mode === "agent" && scope.web === true && owner.workspaceId !== undefined) {
+        return true;
+      }
       // Ordinary browsing is the window's own feature, started by the user's typed address. It grants nothing
       // beyond what any browser tab has; private networks and Agent scopes keep their explicit dialogs.
       if (scope.web === true) return owner.workspaceId !== undefined && scope.mode === "manual";

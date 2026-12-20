@@ -4,6 +4,7 @@ function control<T extends HTMLElement | null>(id: string): T {
 }
 
 export const searchEnabledCheckbox = control<HTMLInputElement | null>("plugin-search-enabled");
+export const tunFakeIpCompatCheckbox = control<HTMLInputElement | null>("tun-fake-ip-compat-enabled");
 export const searchConfig = control<HTMLElement | null>("plugin-search-config");
 export const searchEngineSelect = control<HTMLSelectElement | null>("search-engine");
 export const searchBochaKeyInput = control<HTMLInputElement | null>("search-bocha-key");

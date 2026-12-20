@@ -8,10 +8,17 @@ const operation = String.raw`(input => {
   if (location.href !== input.url || location.protocol !== 'https:') return denied();
   const sensitive = new RegExp(${JSON.stringify(SENSITIVE_FIELD_SOURCE)}, 'i');
   const account = new RegExp(${JSON.stringify(ACCOUNT_PATH_SOURCE)}, 'i');
+  try { if (account.test(decodeURIComponent(location.pathname))) return denied(); } catch { return denied(); }
   const accountAction = new RegExp(${JSON.stringify(ACCOUNT_ACTION_LABEL_SOURCE)}, 'i');
   const safeUrl = value => {
-    try { const u = new URL(value, location.href); return u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443') && !account.test(decodeURIComponent(u.pathname)) && (!input.hosts || input.hosts.includes(u.hostname)); }
-    catch { return false; }
+    try {
+      const u = new URL(value, location.href);
+      if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443') || account.test(decodeURIComponent(u.pathname))) return false;
+      if (input.hosts) return input.hosts.includes(u.hostname);
+      const h = u.hostname.toLowerCase();
+      if (h === 'localhost' || h === '[::1]' || h.includes(':') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(h)) return false;
+      return true;
+    } catch { return false; }
   };
   const visible = el => {
     if (!el.isConnected || el.closest('[hidden],[inert]')) return false;

@@ -741,6 +741,11 @@
           "bochaKey": "博查 Key",
           "anySearchKey": "AnySearch Key"
         },
+        "tunCompat": {
+          "title": "本地代理 / TUN Fake-IP 兼容",
+          "desc": "仅用于桌面端本地代理或 TUN Fake-IP（如 Clash Fake-IP）兼容。开启后将把本机代理视为桌面信任边界的一部分，并在连接前通过公共 DoH 进行二次校验；命令沙箱仍保持离线。",
+          "descWarn": "默认关闭。"
+        },
         "playwright": {
           "title": "浏览器自动化（Playwright）",
           "descWarn": "默认关闭。",
@@ -1127,6 +1132,16 @@
       "byFeature": "按功能"
     },
     "mcpUi": {
+      "authorize": "OAuth 授权",
+      "authorizeNamed": "为 {{name}} 进行 OAuth 授权",
+      "oauthPending": "待 OAuth 授权",
+      "oauthPendingNotice": "已保存“{{name}}”。选中该服务的「OAuth 授权」后才能连接。",
+      "reauthorize": "重新授权",
+      "reauthorizeNamed": "重新授权 {{name}}",
+      "oauthSuccessNotice": "“{{name}}”已授权并连接，共 {{count}} 个工具",
+      "oauthFailed": "授权失败",
+      "oauthFailedMessage": "未能完成 OAuth 授权或连接，请刷新状态后重试。",
+      "oauthFailedWhy": "授权失败：{{reason}}。",
       "credentialQuarantined": "旧地址不符合当前要求。请使用受支持的地址重新添加。",
       "addWithCredential": "添加需凭证的服务",
       "credentialTitle": "MCP 凭证",
@@ -1165,6 +1180,10 @@
         "unreachable": "无法连接到服务地址",
         "timeout": "连接超时",
         "permission-denied": "没有权限启动该程序",
+        "remote-egress-denied": "流萤的出网安全规则拒绝了这次连接",
+        "remote-network-permission-denied": "系统拒绝了网络连接",
+        "remote-forbidden": "远程 MCP 服务拒绝访问（HTTP 403）",
+        "remote-failed": "未能连接远程 MCP 服务",
         "failed": "连接失败，原因未知",
         "exited": "程序启动后立即退出",
         "command-not-found": "找不到启动命令，请确认程序已安装且在 PATH 中"

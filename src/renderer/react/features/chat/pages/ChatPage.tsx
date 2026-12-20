@@ -8,6 +8,7 @@ import { useInspectorPanelVisibility } from "./useInspectorPanelVisibility";
 import { CHANGES_TAB_PREFIX, changesTabId, collectWorkspaceOutputs, createWorkspaceResultRevealer, workspaceFileRevision, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { WorkspaceResultsIndex } from "../workspace/WorkspaceRunResults";
 import { useBrowserWorkspaceActivation } from "../workspace/useBrowserWorkspaceActivation";
+import { advanceAgentBrowserActivity, type AgentBrowserActivity } from "../workspace/agent-browser-activity";
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
 import { ComposerSlot } from "../components/ComposerSlot";
 import { FloatingComposer } from "../components/FloatingComposer";
@@ -172,6 +173,8 @@ export function ChatPage() {
   /** 工作区文件树标签是否打开（ID 固定为 files） */
   const [filesTabOpen, setFilesTabOpen] = useState(false);
   const [browserTabOpen, setBrowserTabOpen] = useState(false);
+  const [browserActivityBySession, setBrowserActivityBySession] = useState<Record<string, AgentBrowserActivity>>({});
+  const [agentFocusRequest, setAgentFocusRequest] = useState<string>();
   const [tasksTabOpen, setTasksTabOpen] = useState(false);
   const [pluginBorrowing, setPluginBorrowing] = useState<PluginV2BorrowingEntry[]>([]);
   // The overview cards stay where the user left them, across modes, conversations and restarts.
@@ -236,6 +239,7 @@ export function ChatPage() {
   const [sessionsByMode, setSessionsByMode] = useState<Partial<Record<ConversationMode, ChatSessionMeta[]>>>({});
   const [sessionListErrors, setSessionListErrors] = useState<Partial<Record<ConversationMode, boolean>>>({});
   const [activeSessionIds, setActiveSessionIds] = useState<Partial<Record<ConversationMode, string>>>({});
+  const [browserOwner, setBrowserOwner] = useState<{ sessionId: string; mode: ConversationMode; accepted: boolean }>();
   const { activeSessionId, scopeKey, activeModeRef, activeSessionIdsRef, activeScopeRef, sessionSelectionGeneration } = useSessionScope(mode, activeSessionIds);
 
   const [modelBusyByMode, setModelBusyByMode] = useState<Partial<Record<ConversationMode, boolean>>>({});
@@ -740,8 +744,22 @@ export function ChatPage() {
     let statusMessages = toUiMessages(session, query ? [] : undefined);
     let presentationSession = session;
     let unresolvedRunStatus = false;
+    const bindActiveSession = async () => {
+      setBrowserOwner(current => current?.sessionId === sessionId && current.mode === targetMode ? current : undefined);
+      const publish = (accepted: boolean) => {
+        if (generation !== sessionSelectionGeneration.current || targetMode !== activeModeRef.current) return;
+        setBrowserOwner(current => current?.sessionId === sessionId && current.mode === targetMode && current.accepted === accepted
+          ? current : { sessionId, mode: targetMode, accepted });
+      };
+      try {
+        publish((await store.setActiveSession(sessionId, targetMode)) !== false);
+      } catch (error) {
+        publish(false);
+        throw error;
+      }
+    };
     if (query && targetMode === activeModeRef.current) {
-      await store.setActiveSession(sessionId, targetMode);
+      await bindActiveSession();
       if (generation !== sessionSelectionGeneration.current) return "stale";
       let observerReady = false;
       const observer = observeSessionRunStatus({ sessionId,
@@ -815,7 +833,9 @@ export function ChatPage() {
       ...current,
       [targetMode]: session.workspaceBinding?.displayName,
     }));
-    if (!query && targetMode === activeModeRef.current) void store.setActiveSession(sessionId, targetMode);
+    if (!query && targetMode === activeModeRef.current) void bindActiveSession().catch(error => {
+      console.warn("[ChatPage] Unable to register the browser conversation:", error);
+    });
     // 切到会话即对账队列投影，并尝试消费队列/恢复残留认领
     // （页面刷新、进程重启后队列消费的恢复入口；会话忙或队列空时内部直接返回）
     void queueFlow.syncProjection(sessionId);
@@ -884,7 +904,10 @@ export function ChatPage() {
           return next;
         });
         setWorkspaceNames(current => ({ ...current, [mode]: undefined }));
-        if (mode === activeModeRef.current) void store.setActiveSession(null, mode);
+        if (mode === activeModeRef.current) {
+          setBrowserOwner(undefined);
+          void store.setActiveSession(null, mode);
+        }
       },
     });
   }
@@ -897,12 +920,31 @@ export function ChatPage() {
    * run 结束后的会话列表刷新与待发队列消费在 onRunFinished 中协调。
    */
   async function runModel(input: AgentRunInput) {
+    let agentBrowserActivity: AgentBrowserActivity | undefined;
+    let browserRunId: string | undefined;
     await startAgentRun(input, {
       host: {
         patchMessage: (sessionId, messageId, patch) => {
           updateMessage(sessionId, messageId, patch);
           if (!patch.toolExecutions) return;
-          const id = revealWorkspaceResult.current(sessionId, activeRunsBySession.current[sessionId]?.runId,
+          const activeRun = activeRunsBySession.current[sessionId];
+          if (browserRunId && input.sessionId === sessionId && input.assistantId === messageId
+              && activeRun?.runId === browserRunId && activeRun.assistantId === messageId && activeRun.mode === input.targetMode) {
+            const update = advanceAgentBrowserActivity(agentBrowserActivity, {
+              sessionId, assistantId: messageId, runId: browserRunId, mode: input.targetMode, tools: patch.toolExecutions,
+            });
+            if (update) {
+              agentBrowserActivity = update.activity;
+              setBrowserActivityBySession(current => ({ ...current, [sessionId]: update.activity }));
+              if (update.focus && activeModeRef.current === input.targetMode && activeSessionIdsRef.current[input.targetMode] === sessionId) {
+                setAgentFocusRequest(browserRunId);
+                setBrowserTabOpen(true); setActiveTabId("browser"); setInspectorHidden(false);
+                inspectorPanelRef.current?.expand();
+                return;
+              }
+            }
+          }
+          const id = revealWorkspaceResult.current(sessionId, activeRun?.runId,
             patch.toolExecutions, activeSessionIdsRef.current[activeModeRef.current]);
           if (!id) return;
           setResultTabIds(ids => ids.includes(id) ? ids : [...ids, id]);
@@ -911,7 +953,13 @@ export function ChatPage() {
         setInteraction: setInteractionForSession,
         clearInteraction: clearInteractionForSession,
         bindPlanAttempt: (sessionId, assistantId) => setPlanReviewBySession(planClaimedByMessage(sessionId, assistantId)),
-        bindPlanRun: (sessionId, runId) => setPlanReviewBySession(planRunStarted(sessionId, input.assistantId, runId)),
+        bindPlanRun: (sessionId, runId) => {
+          if (input.targetMode !== "chat") {
+            browserRunId = runId;
+            setBrowserActivityBySession(current => current[sessionId] ? withoutKey(current, sessionId) : current);
+          }
+          setPlanReviewBySession(planRunStarted(sessionId, input.assistantId, runId));
+        },
         failPlan: (sessionId, runId, phase) => setPlanReviewBySession(planRunEnded(sessionId, input.assistantId, runId, phase)),
         completePlan: (sessionId, planPath, runId) => setPlanReviewBySession(planCompleted(sessionId, planPath, runId)),
         dismissAskIfMatched: (sessionId, value) => {
@@ -942,6 +990,13 @@ export function ChatPage() {
         },
 
         onRunFinished: ({ mode, sessionId, queuePaused }) => {
+          if (browserRunId && agentBrowserActivity?.status === "running") {
+            setBrowserActivityBySession(current => {
+              const activity = current[sessionId];
+              return activity?.runId === browserRunId && activity.status === "running"
+                ? { ...current, [sessionId]: { ...activity, status: "interrupted" } } : current;
+            });
+          }
           setWorkspaceRevisionBySession(current => ({ ...current, [sessionId]: (current[sessionId] ?? 0) + 1 }));
           setRunRegistryVersion((version) => version + 1);
           // 刷新列表与队列投影；queuePaused 时暂停消费（先恢复认领再说），否则消费下一条
@@ -1248,10 +1303,19 @@ export function ChatPage() {
     setFilesTabOpen(false);
     setTasksTabOpen(mode !== "chat");
     setInspectorHidden(false);
+    setAgentFocusRequest(undefined);
     setActiveTabId(current => current === "browser" ? "browser" : mode !== "chat" ? "tasks" : null);
   }, [activeSessionId, mode]);
 
-  useBrowserWorkspaceActivation(activeSessionId, () => {
+  const browserActivity = mode !== "chat" && activeSessionId ? browserActivityBySession[activeSessionId] : undefined;
+  const visibleRun = activeSessionId ? activeRunsBySession.current[activeSessionId] : undefined;
+  const sessionBrowserActivity = !visibleRun || visibleRun.runId === browserActivity?.runId ? browserActivity : undefined;
+  // A cached conversation may be visible before Main acknowledges the mode/session switch.
+  const browserOwnerStatus = browserOwner && browserOwner.sessionId === activeSessionId && browserOwner.mode === mode
+    ? (browserOwner.accepted ? "ready" : "unavailable") : "pending";
+  useBrowserWorkspaceActivation(browserOwnerStatus === "ready" ? activeSessionId : undefined, () => {
+    // The explicit tool owns activation for this view; a recovered/late page must not reclaim focus.
+    if (sessionBrowserActivity) return;
     setBrowserTabOpen(true); setActiveTabId("browser"); setInspectorHidden(false);
   });
   const workspaceOutputs = useMemo(() => collectWorkspaceOutputs(activeSessionId ?? "", messages), [activeSessionId, messages]);
@@ -1373,6 +1437,7 @@ export function ChatPage() {
     const remaining = inspectorTabIds.filter((tabId) => tabId !== id);
     if (id === "browser") {
       setBrowserTabOpen(false);
+      setAgentFocusRequest(undefined);
     } else if (id === "tasks") {
       setTasksTabOpen(false);
     } else if (id === "files") {
@@ -1497,6 +1562,7 @@ export function ChatPage() {
   const navModeChange = useCallback((nextMode: string) => {
     if (isConversationMode(nextMode)) {
       sessionSelectionGeneration.current++;
+      if (nextMode !== activeModeRef.current) setBrowserOwner(undefined);
       setPendingTemporary(false);
       setMode(nextMode);
     }
@@ -1625,7 +1691,7 @@ export function ChatPage() {
               {/* 面板开关：打开时按下高亮，再点一次关掉对应面板（面板本身在右侧一列里上下叠放）。 */}
               <button type="button" className="ff-inspector-toggle" aria-label={t("browserWorkspace.open")}
                 title={t("browserWorkspace.open")} aria-expanded={browserTabOpen && inspectorShown} aria-pressed={browserTabOpen && inspectorShown}
-                onClick={() => togglePanel("browser", browserTabOpen, () => { setBrowserTabOpen(true); setInspectorHidden(false); setActiveTabId("browser"); })}>
+                onClick={() => togglePanel("browser", browserTabOpen, () => { setAgentFocusRequest(undefined); setBrowserTabOpen(true); setInspectorHidden(false); setActiveTabId("browser"); })}>
                 <GlobalOutlined aria-hidden="true" />
               </button>
               <button type="button" className="ff-inspector-toggle" aria-label={t("fileTree.title")}
@@ -1853,6 +1919,9 @@ export function ChatPage() {
                 outputFiles={outputsTabOpen ? outputFiles : undefined}
                 browserCloseRequest={browserCloseRequest}
                 browserTabOpen={browserTabOpen}
+                browserOwnerStatus={browserOwnerStatus}
+                browserActivity={sessionBrowserActivity}
+                agentFocusRequest={sessionBrowserActivity?.runId === agentFocusRequest ? agentFocusRequest : undefined}
                 tasksTabOpen={tasksTabOpen}
                 onOpenFilesTab={openFilesTab}
                 onOpenTasksTab={mode !== "chat" || workspaceOutputs.length > 0

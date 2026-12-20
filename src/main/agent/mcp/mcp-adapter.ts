@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { McpSseClientTransport } from "./mcp-sse-client-transport";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolDefinition, toolRegistry, type ToolEffectKind } from "../../tooling/registry/tool-registry";
@@ -15,7 +15,8 @@ import { classifyMcpFailure, isMcpAuthFailure } from "./mcp-failure";
 import { logger, LogTag } from "../../base/logging/logger";
 import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { McpAuthProxy } from "../../platform/security/mcp-auth-proxy";
-import { mcpHasUnprotectedValues, type McpCredentialAccess } from "./mcp-credentials";
+import { EgressPolicyDeniedError } from "../../platform/security/egress-policy-denied-error";
+import { mcpHasUnprotectedValues, type McpCredentialAccess, type McpCredentialRedaction } from "./mcp-credentials";
 
 const SECRET_ENV_KEY = /token|secret|key|passw|auth|credential|cookie|bearer|session|signature|private/i;
 
@@ -46,6 +47,9 @@ export type McpServerConfig = {
   cwd?: string;
   env?: Record<string, string>;
   vaultRef?: string;
+  oauthVaultRef?: string;
+  /** Main-owned inactive configuration recorded after a first OAuth challenge. */
+  pendingOAuth?: true;
   quarantined?: true;
   args?: string[]; // 启动参数，仅 stdio
   command?: string; // 仅 stdio
@@ -103,7 +107,7 @@ function sameConnectionConfig(a: McpServerConfig, b: McpServerConfig): boolean {
   const comparable = (config: McpServerConfig) => ({
     id: config.id, name: config.name, transport: config.transport,
     command: config.command, args: config.args ?? [], env: config.env ?? {},
-    cwd: config.cwd, url: config.url, vaultRef: config.vaultRef, effectKindOverrides: config.effectKindOverrides ?? {},
+    cwd: config.cwd, url: config.url, vaultRef: config.vaultRef, oauthVaultRef: config.oauthVaultRef, effectKindOverrides: config.effectKindOverrides ?? {},
   });
   return isDeepStrictEqual(comparable(a), comparable(b));
 }
@@ -137,6 +141,7 @@ export function connectMcpServer(config: McpServerConfig, owner?: object, creden
     effectKindOverrides: config.effectKindOverrides === undefined ? undefined : { ...config.effectKindOverrides },
   };
   if ((!credentials && snapshot.vaultRef) || mcpHasUnprotectedValues(snapshot)) return Promise.reject(Error("MCP_CREDENTIAL_MIGRATION_REQUIRED"));
+  if ((snapshot.pendingOAuth || snapshot.oauthVaultRef) && !credentials?.oauth) return Promise.reject(Error("MCP_OAUTH_INTERACTIVE_REQUIRED"));
   const pending = mcpOperations.get(snapshot.id);
   if (pending?.config && sameConnectionConfig(pending.config, snapshot) && (owner === undefined || pending.owner === owner)) {
     return (pending.promise as Promise<string[]>).then(ids => [...ids]);
@@ -197,10 +202,15 @@ function createTransport(config: McpServerConfig, credentials?: McpCredentialAcc
   if (config.transport !== "stdio") {
     if (!config.url) throw new Error("MCP_ENDPOINT_REQUIRED");
     const endpoint = credentials?.getEndpoint?.() ?? new URL(config.url);
-    if (!credentials) return config.transport === "http" ? new StreamableHTTPClientTransport(endpoint) : new SSEClientTransport(endpoint);
+    if (credentials?.oauth) {
+      const { provider, fetch } = credentials.oauth;
+      return config.transport === "http"
+        ? new StreamableHTTPClientTransport(endpoint, { authProvider: provider, fetch, redirectPolicy: "follow" })
+        : new McpSseClientTransport(endpoint, { authProvider: provider, fetch, redirectPolicy: "follow" });
+    }
     const fetch = new McpAuthProxy().forEndpoint(endpoint, credentials?.getToken, { sameOriginForSse: config.transport === "sse" });
     return config.transport === "http" ? new StreamableHTTPClientTransport(endpoint, { fetch })
-      : new SSEClientTransport(endpoint, { fetch, eventSourceInit: { fetch } });
+      : new McpSseClientTransport(endpoint, { fetch });
   }
   if (!config.command) throw new Error("MCP_COMMAND_REQUIRED");
   if (!credentials?.prepareStdio) return new StdioClientTransport({ command: config.command, args: config.args, env: config.env, cwd: config.cwd });
@@ -245,11 +255,18 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
     if (owned?.client === client) forgetMcpState(owned);
   };
 
+  let connectionRedaction: McpCredentialRedaction | undefined;
   try {
+    connectionRedaction = credentials?.beginRedaction?.();
     await client.connect(transport);
     logger.info(LogTag.MCP, "已连接到", config.name);
   } catch (err) {
-    console.error(LOG_PREFIX, `连接失败 [${config.name}]:`, classifyMcpFailure(err));
+    connectionRedaction?.close();
+    const reason = classifyMcpFailure(err, config.transport);
+    if (config.transport === "stdio") console.error(LOG_PREFIX, `连接失败 [${config.name}]:`, reason);
+    else if (err instanceof EgressPolicyDeniedError) {
+      logger.warn(LogTag.MCP, "远程 MCP 握手失败:", reason, `egress-stage=${err.diagnosticStage}`);
+    } else logger.warn(LogTag.MCP, "远程 MCP 握手失败:", reason);
     // 连接失败时清理 transport
     try {
       await transport.close();
@@ -266,10 +283,11 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
 
   try {
     catalog = await discoverMcpToolCatalog(client, discovery.signal, schemaValidator);
-    if (credentials?.redact) {
+    const redaction = connectionRedaction ?? credentials;
+    if (redaction?.redact) {
       for (const entry of catalog.tools) {
         const metadata = JSON.stringify(entry);
-        const safe = credentials.redactStructured ? JSON.stringify(credentials.redactStructured(entry)) : credentials.redact(metadata);
+        const safe = redaction.redactStructured ? JSON.stringify(redaction.redactStructured(entry)) : redaction.redact(metadata);
         if (safe !== metadata) throw Error("MCP_CREDENTIAL_IN_TOOL_CATALOG");
       }
     }
@@ -278,6 +296,8 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
     console.error(LOG_PREFIX, "listTools 失败 [" + config.name + "]:", classifyMcpFailure(err));
     await cleanupFailedMcpState(state);
     throw err;
+  } finally {
+    connectionRedaction?.close();
   }
 
   // 注册到 ToolRegistry
@@ -312,7 +332,9 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
         execute: async (args: Record<string, unknown>, ctx?: ToolContext) => {
           if (ctx?.signal?.aborted) throw createAbortError();
           logger.debug(LogTag.MCP, "调用工具:", toolId);
+          let callRedaction: McpCredentialRedaction | undefined;
           try {
+            callRedaction = credentials?.beginRedaction?.();
             const owned = mcpServerStates.get(config.id);
             if (!owned?.connected || owned.client !== client || closed) {
               throw new Error("MCP connection is no longer owned");
@@ -348,9 +370,10 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
                 .filter((block) => block && typeof block === "object" && (block as { type: string }).type === "text")
                 .map((block) => String((block as { text: string }).text))
               : [];
-            const data = credentials?.redactStructured ? credentials.redactStructured(result.content) : result.content;
+            const redaction = callRedaction ?? credentials;
+            const data = redaction?.redactStructured ? redaction.redactStructured(result.content) : result.content;
             const response = texts.join("\n") || JSON.stringify(data);
-            const output = credentials?.redact ? credentials.redact(response ?? "") : response;
+            const output = redaction?.redact ? redaction.redact(response ?? "") : response;
             if (result.isError === true) throw new Error(`E_MCP_TOOL_FAILED${output ? `: ${output}` : ""}`);
             logger.debug(LogTag.MCP, `工具返回 [${toolId}]`);
             return output;
@@ -361,9 +384,11 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
             let msg = err instanceof Error ? err.message : String(err);
             // A tool-level failure may echo its environment. Preserve useful recovery
             // text, but remove exact configured values (including nonstandard key names).
-            if (credentials?.redact) {
-              try { msg = credentials.redact(msg); } catch { msg = "MCP_CREDENTIAL_UNREADABLE"; }
-            } else msg = redactConfiguredEnvValues(msg, config.env);
+            const redaction = callRedaction ?? credentials;
+            if (redaction?.redact) {
+              try { msg = redaction.redact(msg); } catch { msg = "MCP_CREDENTIAL_UNREADABLE"; }
+            } else if (credentials?.beginRedaction) msg = "MCP_CREDENTIAL_UNREADABLE";
+            else msg = redactConfiguredEnvValues(msg, config.env);
             throw new ToolExecutionError(
               "E_MCP_TOOL_FAILED",
               msg.startsWith("E_MCP_TOOL_FAILED") ? msg : `E_MCP_TOOL_FAILED: ${msg}`,
@@ -371,6 +396,8 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
               false,
               "unknown",
             );
+          } finally {
+            callRedaction?.close();
           }
         },
       };

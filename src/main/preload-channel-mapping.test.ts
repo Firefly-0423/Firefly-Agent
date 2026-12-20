@@ -177,6 +177,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.getSkillModeOverrides", op: "invoke", channel: IPC.SKILL_GET_MODE_OVERRIDES, callArgs: [], expectedArgs: [] },
   { path: "settings.setSkillModeOverride", op: "invoke", channel: IPC.SKILL_SET_MODE_OVERRIDE, callArgs: ["sk-1", "code", false], expectedArgs: [{ skillId: "sk-1", mode: "code", enabled: false }] },
   { path: "settings.addMcpServer", op: "invoke", channel: IPC.MCP_ADD_SERVER, callArgs: [{ id: "mcp-1" }], expectedArgs: [{ id: "mcp-1" }] },
+  { path: "settings.authorizeMcpServer", op: "invoke", channel: IPC.MCP_AUTHORIZE_SERVER, callArgs: ["mcp-1"], expectedArgs: ["mcp-1"] },
   { path: "settings.removeMcpServer", op: "invoke", channel: IPC.MCP_REMOVE_SERVER, callArgs: ["mcp-1"], expectedArgs: ["mcp-1"] },
   { path: "settings.listMcpServers", op: "invoke", channel: IPC.MCP_LIST_SERVERS, callArgs: [], expectedArgs: [] },
   { path: "settings.setMcpServerEnabled", op: "invoke", channel: IPC.MCP_SET_ENABLED, callArgs: ["mcp-1", true], expectedArgs: [{ id: "mcp-1", enabled: true }] },
@@ -386,10 +387,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(240); // Retired the two executable marketplace methods.
+    expect(mapped).toHaveLength(241); // Retired the two executable marketplace methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(284);
+    expect(allExposedFunctions).toHaveLength(285);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

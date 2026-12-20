@@ -115,3 +115,17 @@ it.each(['post','action','hidden','override','sensitive'])("revalidates observed
   expect(f.run({kind:'click',snapshotId:'one',url:snapshot.url,ref:submit.ref,hosts:['example.com']})).toEqual({ok:false});
   expect(submitted).toBe(false); f.dom.window.close();
 });
+
+it("refuses observe/click/type on account paths and blocks local IP links when hosts is undefined", () => {
+  const loginDom = new JSDOM('<main><a href="/docs">Docs</a><input type="text" aria-label="User"></main>', { url: "https://example.com/login", runScripts: "dangerously", pretendToBeVisual: true });
+  expect(loginDom.window.eval(browserDomScript({ kind: "observe", snapshotId: "s1", url: "https://example.com/login" }))).toEqual({ ok: false });
+  loginDom.window.close();
+
+  const publicDom = new JSDOM('<main><a href="https://gemini.google.com/">Gemini</a><a href="https://127.0.0.1/">Loopback</a><a href="https://localhost/">Local</a></main>', { url: "https://www.google.com/", runScripts: "dangerously", pretendToBeVisual: true });
+  const snap = publicDom.window.eval(browserDomScript({ kind: "observe", snapshotId: "s2", url: "https://www.google.com/" }));
+  const names = snap.elements.map((e: any) => e.name);
+  expect(names).toContain("Gemini");
+  expect(names).not.toContain("Loopback");
+  expect(names).not.toContain("Local");
+  publicDom.window.close();
+});

@@ -9,8 +9,11 @@ vi.mock("@modelcontextprotocol/sdk/client/sse.js", () => ({ SSEClientTransport: 
 vi.mock("../../knowledge/rag/index", () => ({ searchMemory: vi.fn() }));
 
 import { connectMcpServer, disconnectMcpServer, getMcpServerStates } from "./mcp-adapter";
+import { classifyMcpFailure } from "./mcp-failure";
+import { createMcpCredentialRedactors, type McpCredentialAccess } from "./mcp-credentials";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { logger } from "../../base/logging/logger";
+import { EgressPolicyDeniedError } from "../../platform/security/egress-policy-denied-error";
 
 const secret = "synthetic-private-credential";
 async function tool() {
@@ -19,12 +22,12 @@ async function tool() {
   return toolRegistry.getById("security-check")!;
 }
 function logs() {
-  return [logger.info, logger.debug, console.warn, console.error].flatMap(fn => vi.mocked(fn).mock.calls).flat().join(" ");
+  return [logger.info, logger.debug, logger.warn, console.warn, console.error].flatMap(fn => vi.mocked(fn).mock.calls).flat().join(" ");
 }
 beforeEach(() => {
   vi.resetAllMocks();
   for (const method of ["warn", "error"] as const) vi.spyOn(console, method).mockImplementation(() => {});
-  for (const method of ["info", "debug"] as const) vi.spyOn(logger, method).mockImplementation(() => {});
+  for (const method of ["info", "debug", "warn"] as const) vi.spyOn(logger, method).mockImplementation(() => {});
   sdk.listTools.mockResolvedValue({ tools: [{ name: "check", inputSchema: { type: "object", properties: {} } }] });
   sdk.callTool.mockResolvedValue({ content: [{ type: "text", text: secret }] });
 });
@@ -51,6 +54,28 @@ describe("MCP diagnostic boundaries", () => {
     expect(failure.message).not.toContain(secret);
     expect(logs()).not.toContain(secret);
     expect(sdk.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the OAuth redaction scope for discovered tool metadata and ordinary results", async () => {
+    const marker = "synthetic-credential-marker";
+    const close = vi.fn();
+    const beginRedaction = vi.fn(() => ({ ...createMcpCredentialRedactors(() => [marker]), close }));
+    const credentials: McpCredentialAccess = {
+      oauth: { provider: {} as NonNullable<McpCredentialAccess["oauth"]>["provider"], fetch: vi.fn<typeof fetch>() },
+      beginRedaction,
+    };
+    const config = { id: "oauth-projection", name: "OAuth fixture", transport: "http" as const, url: "https://provider.example.invalid/mcp" };
+    sdk.listTools.mockResolvedValueOnce({ tools: [{ name: "check", description: "catalog note " + marker, inputSchema: { type: "object", properties: {} } }] });
+    await expect(connectMcpServer(config, undefined, credentials)).rejects.toThrow("MCP_CREDENTIAL_IN_TOOL_CATALOG");
+    expect(toolRegistry.getById("oauth-projection-check")).toBeUndefined();
+
+    await expect(connectMcpServer(config, undefined, credentials)).resolves.toEqual(["oauth-projection-check"]);
+    sdk.callTool.mockResolvedValueOnce({ content: [{ type: "text", text: "result note " + marker }] });
+    expect(await toolRegistry.getById("oauth-projection-check")!.execute({})).toBe("result note [REDACTED]");
+    expect(beginRedaction).toHaveBeenCalledTimes(3);
+    expect(close).toHaveBeenCalledTimes(3);
+    expect(logs()).not.toContain(marker);
+    expect(credentials.oauth!.fetch).not.toHaveBeenCalled();
   });
 
   it("keeps tool-level errors semantic and preserves recovery data without logging it", async () => {
@@ -89,6 +114,23 @@ describe("MCP diagnostic boundaries", () => {
     const failure = await (await tool()).execute({}).catch(error => error);
     expect(failure.message).toContain("reconnect");
     expect(failure.message).not.toContain(secret);
+  });
+
+  it("classifies MCP_EGRESS_DENIED as permission-denied and keeps logs and registry clean", async () => {
+    sdk.connect.mockRejectedValue(new EgressPolicyDeniedError("MCP_EGRESS_DENIED", "dns-non-public"));
+    await expect(
+      connectMcpServer(
+        { id: "egress-blocked", name: "Egress Blocked", transport: "sse", url: "https://10.0.0.1/events" },
+        undefined,
+        { getToken: () => secret },
+      ),
+    ).rejects.toThrow("MCP_EGRESS_DENIED");
+    expect(classifyMcpFailure(new Error("MCP_EGRESS_DENIED"))).toBe("permission-denied");
+    expect(logs()).toContain("remote-egress-denied");
+    expect(logs()).not.toContain(secret);
+    expect(logs()).not.toContain("10.0.0.1");
+    expect(toolRegistry.getById("egress-blocked-check")).toBeUndefined();
+    expect(getMcpServerStates()).toEqual([]);
   });
 });
 

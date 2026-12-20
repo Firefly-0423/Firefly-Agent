@@ -13,7 +13,8 @@ import { PlanContent, planTabDotClass, planTabLabel, type PlanReviewPhase } from
 import { ReviewDiffContent } from "./ReviewInspector";
 import { RightInspector, type InspectorTab } from "./RightInspector";
 import type { ManualBrowserTabHandle } from "../workspace/ManualBrowserTab";
-import { BrowserWorkspaceTabs } from "../workspace/BrowserWorkspaceTabs";
+import { BrowserWorkspaceTabs, type BrowserSessionOwnerStatus } from "../workspace/BrowserWorkspaceTabs";
+import type { AgentBrowserActivity } from "../workspace/agent-browser-activity";
 import { BrowserNewTabToolsContext, type BrowserNewTabTool } from "../workspace/BrowserNewTab";
 import "./ChatPageInspector.css";
 
@@ -99,6 +100,9 @@ export interface ChatPageInspectorProps {
   /** The session's produced files, listed in their own tab (opened from the overview's 产出 card). */
   outputFiles?: readonly WorkspaceOutputFile[];
   browserTabOpen?: boolean;
+  browserOwnerStatus?: BrowserSessionOwnerStatus;
+  browserActivity?: AgentBrowserActivity;
+  agentFocusRequest?: string;
   tasksTabOpen?: boolean;
   taskPanel?: ReactNode;
   /** Entry points offered on the browser new-tab page; omit one to hide it. */
@@ -136,6 +140,9 @@ export function ChatPageInspector({
   filesTabOpen,
   outputFiles,
   browserTabOpen = false,
+  browserOwnerStatus,
+  browserActivity,
+  agentFocusRequest,
   tasksTabOpen = false,
   taskPanel,
   onOpenFilesTab,
@@ -251,7 +258,8 @@ export function ChatPageInspector({
       kind: "browser",
       label: t("browserWorkspace.title"),
       content: <BrowserNewTabToolsContext.Provider value={newTabTools}>
-        <BrowserWorkspaceTabs ref={browserRef} sessionId={sessionId} paneClose={soleTab}
+        <BrowserWorkspaceTabs ref={browserRef} sessionId={sessionId} ownerStatus={browserOwnerStatus} paneClose={soleTab}
+          browserActivity={browserActivity} agentFocusRequest={agentFocusRequest}
           // Tiled panels are all on screen at once: the page stays attached while the panel is shown, whichever panel has focus.
           // A panel hidden by another one's enlarge has no size, and the browser detaches its page for that on its own.
           active={visible && !moving}

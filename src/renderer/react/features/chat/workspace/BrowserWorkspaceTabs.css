@@ -111,29 +111,8 @@
 .ff-browser-window__tab > button[data-browser-close-tab]:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 .ff-browser-window__tab > button[data-browser-close-tab]:disabled { cursor: default; }
 
-/* The Agent page is a conversation-owned tab. It sits at the far end of the tab row and is marked by a dot. */
-.ff-browser-window__agent {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  margin-left: auto;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 14px;
-  background: transparent;
-  color: var(--ff-text-muted, inherit);
-  font: 500 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
-}
-.ff-browser-window__agent::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ff-accent); }
-.ff-browser-window__agent:hover:enabled { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-browser-window__agent[aria-selected="true"] { background: var(--ff-bg-workspace, var(--ff-surface)); color: var(--ff-text); box-shadow: 0 1px 2px var(--ff-palette-1f2330-8); }
-.ff-browser-window__agent:disabled { opacity: .5; cursor: default; }
-.ff-browser-window__agent:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
+/* The tab currently handed over to Firefly keeps the same pill geometry, distinguished by its unclipped Firefly chibi icon. */
+.ff-browser-window__tab-avatar { width: 18px; height: 18px; object-fit: contain; flex: none; }
 
 /* New tab and pane close: round, quiet controls that follow the tab row. */
 .ff-browser-window__strip > button {
@@ -162,6 +141,5 @@
 @media (prefers-reduced-motion: reduce) {
   .ff-browser-window__tab,
   .ff-browser-window__tab > button,
-  .ff-browser-window__strip > button,
-  .ff-browser-window__agent { animation: none; transition: none; }
+  .ff-browser-window__strip > button { animation: none; transition: none; }
 }
