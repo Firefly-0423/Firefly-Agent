@@ -19,43 +19,58 @@ vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: () => 
 import { prepareToolRuntime } from "./adapter/tool-runtime";
 import { saveModelSettings } from "../../model/config/model-settings";
 import { getTaskSessionStore, TaskSessionStore } from "../tasks/task-session-store";
-import { SPECIALIST_AGENTS } from "../../../shared/specialist-agents";
+import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { getAgentLoopBuiltinToolSpecs } from "../loop/builtin-tools";
+import { getAgentRunStore } from "../loop/run-store";
+import { openTaskModelBudget } from "./task-model-budget-owner";
+import { runInTaskModelBudget } from "../../model/context/task-model-budget";
 
 afterEach(() => { if (fixture.root) fs.rmSync(fixture.root, { recursive: true, force: true }); fixture.requests.length = 0; });
 
-it("uses Main's real factory, shared store and child Harness for all twelve identities and persistent resume", async () => {
+it("uses Main's real factory, shared store and child Harness for capability dispatch and persistent resume", async () => {
+  await import("../tools/fs-tools");
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-specialist-main-"));
   saveModelSettings({ modelProfiles: [{ id: "fixture-saved", provider: "fixture", baseUrl: "https://synthetic.invalid/v1", model: "offline-fixture", apiKey: "" }],
     agentModelProfiles: { reasoning: "fixture-saved", coding: "fixture-saved", document: "fixture-saved", research: "fixture-saved", vision: "fixture-saved", fast: "fixture-saved" } });
+  const parentStore = getAgentRunStore(fixture.root);
+  parentStore.create({ conversationId: "public-conversation", runId: "public-run", messages: [],
+    request: { provider: "fixture", model: "offline-fixture", contextWindowTokens: 128_000,
+      promptFingerprint: "a".repeat(64), toolSchemaFingerprint: "b".repeat(64) } });
+  const budget = openTaskModelBudget(parentStore, "public-run", "public-conversation", 128_000);
   const runtime = prepareToolRuntime({
     options: { conversationId: "public-conversation", conversationMode: "work", messages: [],
       settings: {}, resolvedWorkspaceRoot: fixture.root, capabilities: { tools: [], toolIds: new Set(), skills: [], skillIds: new Set(), mode: "work" } } as never,
     signal: new AbortController().signal,
-    prepared: { threadId: "public-conversation", runId: "public-run", systemPrompt: "Main fixture", vendorConfig: {}, tools: [] } as never,
+    prepared: { threadId: "public-conversation", runId: "public-run", systemPrompt: "Main fixture", vendorConfig: {},
+      tools: [toolRegistry.getById("read_file")!, toolRegistry.getById("write_file")!] } as never,
     sendBaseEvent: vi.fn(),
   });
-  const spec = getAgentLoopBuiltinToolSpecs({ includeAgent: true, agentDefinitions: runtime.agentDefinitions });
-  expect(spec.find(tool => tool.name === "delegate_agent")?.description).toContain("strategy-planning（艾利欧）");
+  const spec = getAgentLoopBuiltinToolSpecs({ includeAgent: true, delegationCapabilities: runtime.delegationRouting?.capabilities });
+  expect(spec.find(tool => tool.name === "delegate_agent")?.parameters?.properties?.capability).toMatchObject({ enum: ["researcher", "coder"] });
+  expect(() => runtime.agentExecutor!({ agentId: "security-governance", prompt: "Not a capability" })).toThrow("AGENT_CAPABILITY_UNAVAILABLE");
+  const dispatch = (capability: "researcher" | "coder", objective: string, toolCallId: string) =>
+    runInTaskModelBudget(budget, () => runtime.agentExecutor!({ agentId: capability, prompt: objective,
+      intent: { capability, objective, done_when: "Return a brief result.", toolCallId } }));
   const sessions = new Map<string, string>();
-  for (const id of SPECIALIST_AGENTS.map(agent => agent.id)) {
-    const result = await runtime.agentExecutor!({ agentId: id, prompt: `Public ${id} fixture` });
+  for (const id of ["researcher", "coder"] as const) {
+    const result = await dispatch(id, `Public ${id} fixture`, "first-" + id);
     expect(result.status).toBe("completed");
     sessions.set(id, result.sessionId);
   }
-  expect(new Set(sessions.values()).size).toBe(12);
-  const again = await runtime.agentExecutor!({ agentId: "review", prompt: "Public follow-up" });
-  expect(again.sessionId).toBe(sessions.get("review"));
+  expect(new Set(sessions.values()).size).toBe(2);
+  const again = await dispatch("researcher", "Public follow-up", "fresh-researcher");
+  expect(again.sessionId).toBe(sessions.get("researcher"));
   const store = getTaskSessionStore(fixture.root);
-  expect(store.get(again.sessionId)?.messages.filter(message => message.role === "user").map(message => message.content))
-    .toEqual(["Public review fixture", "Public follow-up"]);
+  const userTurns = store.get(again.sessionId)?.messages.filter(message => message.role === "user").map(message => message.content);
+  expect(userTurns?.map(message => typeof message === "string" && JSON.parse(message.split("\n")[1]).objective))
+    .toEqual(["Public researcher fixture", "Public follow-up"]);
   expect(fixture.requests.at(-1)?.request.messages[0]?.content).not.toContain(fixture.root);
   expect(fixture.requests.at(-1)?.request.messages.at(-1)).toMatchObject({
     role: "user", content: expect.stringMatching(/<runtime_context>[\s\S]*会话模式：work[\s\S]*<\/runtime_context>/u),
   });
   const restored = new TaskSessionStore(fixture.root);
   expect(restored.get(again.sessionId)?.agent?.savedModelProfileId).toBe("fixture-saved");
-  expect(restored.get(again.sessionId)?.agent?.id).toBe("review");
+  expect(restored.get(again.sessionId)?.agent?.id).toBe("research");
   for (const { request, config } of fixture.requests) {
     expect(config.model).toBe("offline-fixture");
     expect(request.tools?.map(tool => tool.name)).not.toEqual(expect.arrayContaining(["delegate_agent"]));

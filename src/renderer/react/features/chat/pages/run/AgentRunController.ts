@@ -297,7 +297,14 @@ export class AgentRunController {
         MEMORY_ATTACHMENT_NEEDS_WORK_MODE: "chatPage.errorAttachmentNeedsWorkMode",
         MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE: "chatPage.errorOllamaWindowTooLarge",
         MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED: "chatPage.errorOllamaWindowUnverified",
-      } as Partial<Record<string, "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut" | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified">>;
+        E_DESKTOP_BACKGROUND_NOT_APPROVED: "chatPage.errorDesktopBackgroundNotApproved",
+        E_DESKTOP_WINDOW_SELECTION_CANCELLED: "chatPage.errorDesktopNoWindowSelected",
+        E_DESKTOP_WINDOW_SELECTION_CHANGED: "chatPage.errorDesktopWindowChanged",
+        E_DESKTOP_WINDOW_LIST_UNAVAILABLE: "chatPage.errorDesktopWindowListUnavailable",
+        E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE: "chatPage.errorDesktopWindowReadUnavailable",
+      } as Partial<Record<string, "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut"
+        | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified"
+        | "chatPage.errorDesktopBackgroundNotApproved" | "chatPage.errorDesktopNoWindowSelected" | "chatPage.errorDesktopWindowChanged" | "chatPage.errorDesktopWindowListUnavailable" | "chatPage.errorDesktopWindowReadUnavailable">>;
       const plain = plainNotices[publicFailure.code];
       const notice = plain ? t(plain, { code: publicFailure.code }) : t(labels[publicFailure.source], { message: publicFailure.code });
       this.moveCandidateToInterruptedProcess();

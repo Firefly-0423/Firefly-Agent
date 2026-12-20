@@ -40,6 +40,8 @@ export interface ActiveChatTargetRegistry {
   clearActive(sender: WebContents): void;
   /** 返回当前目标的快照；没有目标时为 null。 */
   getActive(): ActiveChatTarget | null;
+  /** Foreground-only authority: changing the active target permanently stops this capture. */
+  captureActiveSignal(): AbortSignal | undefined;
   /**
    * 订阅目标失效事件（WebContents 销毁、主框架导航、当前会话被删除）。
    * affected 是失效之前的目标快照，没有目标时为 null。
@@ -82,6 +84,13 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
   const invalidatedSubscribers = new Set<InvalidatedListener>();
   const deletionSubscribers = new Set<(sessionId: string) => void>();
   let snapshot: ActiveChatTarget | null = null;
+  let foregroundEpoch: AbortController | undefined;
+  function update(next: ActiveChatTarget | null): void {
+    const previous = foregroundEpoch;
+    snapshot = next;
+    foregroundEpoch = next ? new AbortController() : undefined;
+    previous?.abort();
+  }
   // 当前挂着失效监听的 WebContents。同一页面里切换会话时不重复挂载。
   let attachedTo: WebContents | null = null;
   let closed = false;
@@ -108,7 +117,7 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
 
   function onTargetDestroyed(): void {
     const dropped = snapshot;
-    snapshot = null;
+    update(null);
     attachedTo = null;
     broadcastInvalidated("target-destroyed", dropped);
   }
@@ -122,13 +131,14 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
     // 只关心主框架导航。页内锚点或子框架跳转不算重载，旧渲染桥依然有效。
     if (!isMainFrame) return;
     const dropped = snapshot;
-    snapshot = null;
+    update(null);
     broadcastInvalidated("navigation", dropped);
   }
 
   return {
     setActive({ sender, sessionId, mode, rendererTargetId }) {
       if (closed || sender.isDestroyed()) return;
+      if (attachedTo === sender && snapshot?.sessionId === sessionId && snapshot.mode === mode && snapshot.rendererTargetId === rendererTargetId) return;
       if (attachedTo !== sender) {
         // 首次登记，或页面已重新加载：挂上新页面的失效监听。
         unhook();
@@ -137,19 +147,21 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
         // 必须用 on 而不是 once：同文档或子框架导航不应消耗掉这个监听。
         sender.on("did-start-navigation", onTargetNavigated);
       }
-      snapshot = { sessionId, mode, rendererTargetId, webContentsId: sender.id };
+      update({ sessionId, mode, rendererTargetId, webContentsId: sender.id });
     },
 
     clearActive(sender) {
       if (closed) return;
       if (snapshot && snapshot.webContentsId === sender.id) {
-        snapshot = null;
+        update(null);
       }
     },
 
     getActive() {
       return snapshot ? { ...snapshot } : null;
     },
+
+    captureActiveSignal() { return foregroundEpoch?.signal; },
 
     onInvalidated(listener) {
       invalidatedSubscribers.add(listener);
@@ -170,7 +182,7 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
       }
       if (snapshot && snapshot.sessionId === sessionId) {
         const dropped = snapshot;
-        snapshot = null;
+        update(null);
         broadcastInvalidated("session-deleted", dropped);
       }
     },
@@ -186,7 +198,7 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
       if (closed) return;
       closed = true;
       unhook();
-      snapshot = null;
+      update(null);
       invalidatedSubscribers.clear();
       deletionSubscribers.clear();
     },

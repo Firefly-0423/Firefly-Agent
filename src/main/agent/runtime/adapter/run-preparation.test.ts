@@ -6,11 +6,16 @@ const collaborators = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({ app: { getPath: vi.fn(() => "D:\\isolated-profile") } }));
 vi.mock("./plan-lifecycle", () => ({ preparePlanRunContext: collaborators.plan }));
-vi.mock("./prompt-builder", () => ({ buildAgentLoopPromptLayers: collaborators.layers, materializeAgentLoopStartTranscript: collaborators.transcript }));
+vi.mock("./prompt-builder", async actual => ({
+  ...await actual<typeof import("./prompt-builder")>(),
+  buildAgentLoopPromptLayers: collaborators.layers,
+  materializeAgentLoopStartTranscript: collaborators.transcript,
+}));
 vi.mock("../../loop/run-store", () => ({ getAgentRunStore: () => ({ create: collaborators.create, get: collaborators.lookup }) }));
 vi.mock("../../loop/run-recovery", () => ({ prepareAgentRunRecovery: collaborators.recover }));
 vi.mock("../../../tooling/registry/tool-registry", () => ({ toolRegistry: { getEnabledTools: collaborators.enabled } }));
 import { prepareAgentLoopRun } from "./run-preparation";
+import { isTrustedInternalTranscriptMessage } from "../../../model/prompt/internal-transcript";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -35,7 +40,10 @@ describe("Run preparation persistence boundary", () => {
     expect(prepared.systemPrompt).toEqual("Reusable system layer");
     expect(prepared.runMessages).toEqual([
       { role: "user", content: "Audit this workspace" }, { role: "user", content: "Prepared runtime facts" },
+      expect.objectContaining({ role: "user", visibility: "internal", content: expect.stringMatching(/^\[EFFORT_POLICY\]\nStandard/u),
+        internal: expect.objectContaining({ kind: "effort_policy", runId: "preflight-copper" }) }),
     ]);
+    expect(isTrustedInternalTranscriptMessage(prepared.runMessages[2])).toBe(true);
     expect(collaborators.create).toHaveBeenCalledWith({
       conversationId: "thread-copper", runId: "preflight-copper", messages: prepared.runMessages,
       request: {
@@ -45,6 +53,21 @@ describe("Run preparation persistence boundary", () => {
       },
     });
     expect(prepared.agentLoopPromptLayers).toEqual({ stablePrefix: "Reusable system layer", mode: "work" });
+  });
+
+  it("prepares an explicitly requested but unavailable March 7 without parent history or normal tools", async () => {
+    const prepared = await prepareAgentLoopRun({
+      ...options(), executionMode: "work", desktopOperatorRequest: "观察合成灯板",
+      messages: [{ role: "user", content: "PRIVATE_PARENT_HISTORY_MARKER" }],
+    } as never, new AbortController().signal);
+    expect(prepared.runMessages).toStrictEqual([{ role: "user", content: "观察合成灯板" }]);
+    expect(prepared.tools).toEqual([]);
+    expect(prepared.desktopOperatorBlocked).toBeTruthy();
+    expect(JSON.stringify(prepared)).not.toContain("PRIVATE_PARENT_HISTORY_MARKER");
+    expect(collaborators.layers).not.toHaveBeenCalled();
+    expect(collaborators.create).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ isolatedDesktopOperator: "march7" }),
+    }));
   });
 
   it("rejects an unidentified run before touching plan state or the store", async () => {

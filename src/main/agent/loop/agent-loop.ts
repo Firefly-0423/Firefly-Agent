@@ -10,7 +10,7 @@ import type { RunAdjustmentMessage, RunAdjustmentPoll, RunInsertionReceipt, Agen
 import { ArtifactTurnWindow, canReadArtifacts, LOAD_ARTIFACT_TOOL_ID } from "./tool-output/load-artifact";
 import type { ToolOutputRef } from "./tool-output/tool-output-store";
 import { INITIAL_AGENT_LOOP_CACHE_STATE, DEFAULT_AGENT_LOOP_CONFIG } from "./types";
-import { getAgentLoopBuiltinToolSpecs } from "./builtin-tools";
+import { DELEGATE_AGENT_TOOL_ID, getAgentLoopBuiltinToolSpecs } from "./builtin-tools";
 import type { ToolDispatchContext } from "./tool-dispatcher";
 import { computeTokenBudget, compressForAgentLoop, type TokenBudget } from "./compaction";
 import { estimateTokens } from "./context-manager";
@@ -21,8 +21,9 @@ import { TimeoutClock } from "./timeout-clock";
 import { buildCurrentTodoNotebookContext } from "./todo-working-notebook";
 import { appendInternalTranscriptMessage, createInternalTranscriptMessage } from "../../model/prompt/internal-transcript";
 import { callLLM, summarizeHistory } from "./agent-loop-llm";
+import { currentTaskModelBudget } from "../../model/context/task-model-budget";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
-import { runToolRound, type ToolRoundOutcome } from "./tool-round";
+import { canBatchLocalResearch, runToolRound, type ToolRoundOutcome } from "./tool-round";
 import { TranscriptWriteError } from "./transcript-sink";
 import { publicRunFailure, type RunFailure, type RunFailureSource } from "../../../shared/run-failure";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
@@ -54,6 +55,7 @@ export type AgentLoopRun = {
   pluginContext?: { loaded: boolean; value?: string };
   messages: ChatMessage[];
   allToolSpecs: ToolSpec[];
+  fullToolSpecs: ToolSpec[];
   streamController: StreamController;
   clock: TimeoutClock;
   state: AgentState;
@@ -123,6 +125,7 @@ async function acceptAdjustments(run: AgentLoopRun, firstPoll: Promise<RunAdjust
         run.insertions.push({ messageId: entry.id, revision: entry.revision, sourceRunId: host.runId ?? "", round: run.rounds, order: run.insertions.length + 1 });
       }
       accepted += fresh.length;
+      host.delegationRouting?.userScopeChanged();
       checkpoint(run);
       if (run.checkpointFailure) return checkpointFailed(run);
     }
@@ -156,9 +159,10 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       if (typeof inserted !== "number") return inserted;
       if (inserted > 0 && run.pluginContext) run.pluginContext.loaded = false;
     }
-    const layers = host.collectTurnPluginContext
+    activateDelegationForRequest(run);
+    const layers = withLocalResearchGuide(run, host.collectTurnPluginContext
       ? await buildRoundPromptLayersWithPluginContext(run)
-      : buildRoundPromptLayers(host);
+      : buildRoundPromptLayers(host));
     const round = `round-${run.rounds}`;
     host.onEvent?.({ type: "round_start", roundId: round });
     // 无需压缩时同步穿过这里，首次模型调用不增加等待点。
@@ -197,7 +201,10 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       checkpoint(run);
       if (run.checkpointFailure) return checkpointFailed(run);
       let disposition: ToolRoundOutcome;
-      try { disposition = await runToolRound(run, calls); }
+      try {
+        host.delegationRouting?.observeTools(calls);
+        disposition = await runToolRound(run, calls);
+      }
       catch (cause) {
         if (!run.toolExecutionFailure && host.signal?.aborted) return abortedResult(run);
         const initiating = run.toolExecutionFailure ? run.toolExecutionFailure.error : cause;
@@ -238,6 +245,18 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
   return finishRun(run, reply, true, "timeout");
 }
 
+// A tool is callable only if this request exposed the capability. Observing a broader
+// tool operation can expose delegation for the next request, never from the same reply.
+function activateDelegationForRequest(run: AgentLoopRun): void {
+  const routing = run.input.delegationRouting;
+  if (!routing) return;
+  const available = routing.available() && run.fullToolSpecs.some(spec => spec.name === DELEGATE_AGENT_TOOL_ID);
+  const currentlyExposed = run.allToolSpecs === run.fullToolSpecs;
+  if (available === currentlyExposed) return;
+  run.allToolSpecs = available ? run.fullToolSpecs : run.fullToolSpecs.filter(spec => spec.name !== DELEGATE_AGENT_TOOL_ID);
+  run.toolDispatchContext.agentExecutor = available ? run.input.agentExecutor : undefined;
+}
+
 function createRun(input: AgentLoopInput): AgentLoopRun {
   const limits: AgentLoopConfig = { ...DEFAULT_AGENT_LOOP_CONFIG, ...input.config };
   if (isLocalModelEndpoint(input.vendorConfig) && input.vendorConfig.explicitTransport !== "anthropic") {
@@ -249,7 +268,8 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
   const artifactWindow = input.toolOutputStore?.readArtifact && canReadArtifacts(input.toolContext) ? new ArtifactTurnWindow() : undefined;
   const advertised: ToolSpec[] = [...registered, ...getAgentLoopBuiltinToolSpecs({
     includeArtifacts: Boolean(artifactWindow),
-    includeInteractive: input.includeInteractiveTools, includeAgent: Boolean(input.agentExecutor), agentDefinitions: input.agentDefinitions, planState: input.planState,
+    includeInteractive: input.includeInteractiveTools, includeAgent: Boolean(input.agentExecutor), agentDefinitions: input.agentDefinitions,
+    delegationCapabilities: input.delegationRouting?.capabilities, planState: input.planState,
   }).filter((spec) => !input.allowedBuiltinToolIds || input.allowedBuiltinToolIds.has(spec.name))];
   const interactive: ToolDispatchContext = { state: restored, tools: input.tools, onEvent: input.onEvent,
     requestUserClarification: input.requestUserClarification, includeInteractiveTools: input.includeInteractiveTools,
@@ -257,11 +277,13 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     toolContext: { userQuery: input.toolContext?.userQuery ?? "", ...input.toolContext, signal: input.signal } };
   return {
     input, config: limits, state: restored, clock: new TimeoutClock(limits.totalTimeoutMs, limits.userWaitTimeoutMs),
-    streamController: new StreamController(), allToolSpecs: advertised, messages: [...input.messages], toolOutputs: [], insertions: [],
+    streamController: new StreamController(), allToolSpecs: advertised, fullToolSpecs: advertised,
+    messages: [...input.messages], toolOutputs: [], insertions: [],
     cache: input.initialCache ? { ...input.initialCache } : { ...INITIAL_AGENT_LOOP_CACHE_STATE }, rounds: 0,
     checkpoint() { checkpoint(this); }, askDispatchContext: interactive,
     toolDispatchContext: { ...interactive, checkPermission: input.checkPermission, toolContext: input.toolContext,
-      executionLedger: input.executionLedger, agentExecutor: input.agentExecutor, deferOutputPersistence: true }, toolCallStartedAt: new Map(),
+      executionLedger: input.executionLedger, agentExecutor: input.agentExecutor, deferOutputPersistence: true,
+      delegationCapabilities: input.delegationRouting?.capabilities }, toolCallStartedAt: new Map(),
   };
 }
 function materializeInitialContext(run: AgentLoopRun): void {
@@ -275,6 +297,13 @@ function materializeInitialContext(run: AgentLoopRun): void {
     kind: host.initialInternalContext?.kind ?? "run_start", revision: revision + 1, runId: host.runId ?? "harness-run", content: facts.join("\n\n---\n\n"),
   }));
 }
+function withLocalResearchGuide(run: AgentLoopRun, layers: PromptLayers): PromptLayers {
+  if (!canBatchLocalResearch(run)) return layers;
+  // This round hint belongs to the trusted dynamic suffix, not tool schemas or history.
+  const research = "复杂的本地资料核对确需分工时，可在同一轮只发 2–4 路互不重复的 researcher 派单。仅按已授权范围只读；勿混发修改或其他工具。等待回执后综合可用证据并说明缺项。简单任务直接完成。";
+  return { ...layers, runtimeContext: [layers.runtimeContext, research].filter(Boolean).join("\n\n---\n\n") };
+}
+
 function buildRoundPromptLayers(input: AgentLoopInput, turnPluginContext?: string): PromptLayers {
   // Child workspace/mode and plugin context are current observations, not durable user messages.
   const runtimeContext = [input.promptLayers?.runtimeContext?.trim(), turnPluginContext?.trim()]
@@ -358,6 +387,12 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   const officialAdapter = !host.summarizeForProfile && isOfficialOpenAIEndpoint(host.vendorConfig.baseUrl)
     ? getAdapterForConfig(host.vendorConfig) : undefined;
   const native = officialAdapter && supportsNativeResponsesCompaction(officialAdapter,host.vendorConfig);
+  if (native && currentTaskModelBudget()) {
+    // Native-only opt-in is not consent to create a text-summary request. Keep
+    // the available history and the same full input ceiling; do not swap models.
+    if (budget.estimatedInput > budget.usableInputBudget) throw new ContextError("MEMORY_CONTEXT_BUDGET_EXCEEDED");
+    return { after: budget, failed: false };
+  }
   // Only an explicitly opted-in opaque window can be compacted natively. Never send live tool groups to it.
   const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length;
   if(!mayUseNative&&hasResponsesCompaction(run.messages))return {after:budget,failed:false};
@@ -440,7 +475,8 @@ function drainRunExecution(run: AgentLoopRun): Promise<void> {
 async function settleRun(run: AgentLoopRun): Promise<void> {
   await drainRunExecution(run);
   run.clock.stopActive();
-  emitContextUsage(run, "terminal", run.messages, buildRoundPromptLayers(run.input, run.pluginContext?.value).runtimeContext);
+  const layers = withLocalResearchGuide(run, buildRoundPromptLayers(run.input, run.pluginContext?.value));
+  emitContextUsage(run, "terminal", run.messages, layers.runtimeContext);
   checkpoint(run);
 }
 function abortedResult(run: AgentLoopRun): Promise<AgentLoopResult> {

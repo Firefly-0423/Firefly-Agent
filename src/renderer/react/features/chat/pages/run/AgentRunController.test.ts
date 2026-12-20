@@ -311,6 +311,21 @@ test.each([
   expect(shown).not.toContain("synthetic untrusted provider error");
 });
 
+test.each([
+  ["E_DESKTOP_BACKGROUND_NOT_APPROVED", "没有获得本次后台控制授权"],
+  ["E_DESKTOP_WINDOW_SELECTION_CANCELLED", "没有选定窗口"],
+  ["E_DESKTOP_WINDOW_SELECTION_CHANGED", "选中的窗口已关闭或变化"],
+  ["E_DESKTOP_WINDOW_LIST_UNAVAILABLE", "没能列出可选窗口"],
+  ["E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE", "没能读取已选窗口"],
+])("reports the March 7 desktop failure %s without private diagnostic details", async (code, notice) => {
+  const s = runScenario({ input: { targetMode: "code" } }); await s.ready();
+  await s.fail("PRIVATE_NATIVE_WINDOW_TITLE", { code, errorSource: "tool" });
+  const shown = JSON.stringify(s.disk.upsert.mock.calls.at(-1));
+  expect(shown).toContain(notice);
+  expect(shown).toContain(code);
+  expect(shown).not.toContain("PRIVATE_NATIVE_WINDOW_TITLE");
+});
+
 describe("Chat attachment that needs Work mode", () => {
   test("a run refused with MEMORY_ATTACHMENT_NEEDS_WORK_MODE tells the user to switch to Work instead of a generic failure", async () => {
     const s = runScenario({ acknowledge: async () => { throw new Error("MEMORY_ATTACHMENT_NEEDS_WORK_MODE"); } });

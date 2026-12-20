@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  approvePlan,
   buildWorkspacePlanPath,
   completeExecution,
   enterPlanDiscussing,
@@ -17,6 +16,7 @@ import {
   resetPlanSessionsForTest,
   supplementPlan,
 } from "./plan-mode";
+import { approveFixturePlan } from "./plan-mode.test-support";
 
 const CONV = "conv-1";
 
@@ -112,7 +112,7 @@ describe("plan state machine", () => {
       reason: "计划待审批，等待用户决定",
     });
 
-    expect(approvePlan(CONV)).toBe(true);
+    expect(approveFixturePlan(CONV)).toBe(true);
     expect(enterPlanDiscussing(CONV, "/workspace")).toEqual({
       ok: false,
       reason: "计划执行中，不可进入计划模式",
@@ -135,7 +135,7 @@ describe("plan state machine", () => {
 
   it("allows supplements and approval only from review", () => {
     expect(supplementPlan("missing")).toBe(false);
-    expect(approvePlan("missing")).toBe(false);
+    expect(approveFixturePlan("missing")).toBe(false);
 
     enterReview();
     expect(supplementPlan(CONV)).toBe(true);
@@ -144,16 +144,16 @@ describe("plan state machine", () => {
 
     markPlanWritten(CONV);
     expect(moveToReview(CONV)).toBe(true);
-    expect(approvePlan(CONV)).toBe(true);
+    expect(approveFixturePlan(CONV)).toBe(true);
     expect(getPlanState(CONV)).toBe("EXECUTING");
-    expect(approvePlan(CONV)).toBe(false);
+    expect(approveFixturePlan(CONV)).toBe(false);
     expect(supplementPlan(CONV)).toBe(false);
   });
 
   it("completes execution exactly once and returns the active plan path", () => {
     enterReview();
     expect(completeExecution(CONV)).toBeUndefined();
-    expect(approvePlan(CONV)).toBe(true);
+    expect(approveFixturePlan(CONV)).toBe(true);
     const path = getPlanPath(CONV);
 
     expect(completeExecution(CONV)).toBe(path);
@@ -191,7 +191,7 @@ describe("state broadcaster", () => {
     supplementPlan(CONV);
     markPlanWritten(CONV);
     moveToReview(CONV);
-    approvePlan(CONV);
+    approveFixturePlan(CONV);
     completeExecution(CONV);
     exitPlanMode(CONV);
 

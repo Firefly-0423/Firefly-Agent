@@ -2,7 +2,11 @@ import { availableDesktopControlModes } from "../platform/computer-use/desktop-c
 import { DesktopControlGrant } from "../platform/computer-use/desktop-control-grant";
 import { createDesktopControlOwner, type DesktopControlOwner } from "../agent/runtime/desktop-control-owner";
 import { createDesktopControlTool } from "../agent/runtime/desktop-control-tool";
-import { createForegroundExecutor, listDesktopWindows } from "../platform/computer-use/foreground-executor";
+import { createForegroundExecutor, listDesktopWindowChoices } from "../platform/computer-use/foreground-executor";
+import { sameDesktopWindow } from "../platform/computer-use/desktop-action";
+import { openDesktopControlDialog } from "../platform/windows/desktop-control-dialog";
+import { selectDesktopWindow } from "../platform/windows/desktop-window-picker";
+import { findPinnedForegroundDisplay, parseForegroundDisplayPin } from "../platform/computer-use/foreground-display-pin";
 import { createSidebarLayoutStore } from "../features/sessions/sidebar-layout-store";
 import { registerSidebarLayoutIpc } from "../features/sessions/sidebar-layout-ipc";
 import { SIDEBAR_LAYOUT_IPC } from "../../shared/sidebar-layout";
@@ -27,7 +31,7 @@ import { getAgentRunStore } from "../agent/loop/run-store";
 import { startTranscriptPersistence } from "./transcript-startup";
 import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
-import { app, BrowserWindow, dialog, globalShortcut, Menu, powerMonitor, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -50,7 +54,7 @@ import {
   toTtsSettingsSnapshot,
 } from "../platform/settings/settings-facade";
 import { getCurrentAppIconPath, markStartupPhaseReady, reactChatWindow, setGetCurrentAppIconPath, sidebarWindow, settingsWindow, } from "../platform/windows/window-state";
-import { getDefaultModelProfile, getCachedSavedModelProfile, listCachedSavedModelProfileIds, loadModelSettings, saveModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
+import { acquireSavedModelProfileLease, getDefaultModelProfile, getCachedSavedModelProfile, listCachedSavedModelProfileIds, loadModelSettings, saveModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
 import { registerSettingsIpc } from "../features/settings/settings-ipc";
 import { applyGeneralSettings, handleGeneralSettingsChanged, syncVolcanoSearchMcp, } from "../features/settings/general-settings-lifecycle";
 import { registerMemoryUserToolIpc } from "../features/memory/memory-user-ipc";
@@ -93,7 +97,7 @@ import { registerChatUiIpc, getActiveChatSessionId } from "../features/sessions/
 import { createToastWindowController } from "../platform/toast/toast-window";
 import { createToastService } from "../platform/toast/toast-service";
 import { createApprovalReview } from "../platform/toast/approval-review";
-import { answerApproval, getPendingApproval } from "../platform/permission/permission";
+import { answerApproval, getCurrentLevel, getPendingApproval } from "../platform/permission/permission";
 import { toastEvents } from "../platform/interaction/toast-events";
 import { createToastWindowShell } from "../platform/windows/create-toast-window";
 import { clearComputerUseBannerPath, createComputerUseBannerWindowShell, positionComputerUseBannerWindow } from "../platform/windows/create-computer-use-banner-window";
@@ -134,6 +138,13 @@ import { createSocialContextService } from "../agent/services/social-context/soc
 import { createGitService } from "../platform/git/git-service";
 import { resolveGitExecutable, type ResolvedGitExecutable } from "../platform/git/git-executable";
 import { registerCodeGitIpc } from "../platform/git/code-git-ipc";
+import { registerCodeReviewConfirmationIpc } from "../features/sessions/code-review-confirmation-ipc";
+import { createLocalCodeReviewConfirmation } from "../features/sessions/code-review-confirmation";
+import { createCodeWritePilot, getCodeWritePilotIsolationRoot } from "../features/sessions/code-write-pilot";
+import { registerCodeWritePilotIpc } from "../features/sessions/code-write-pilot-ipc";
+import { sessionRunOwners } from "../features/chat/session-run-owners";
+import { within } from "../base/identity/runtime-profile";
+import { workspaceHelperPath } from "../agent/tools/workspace-handle";
 import { installSingleInstanceGuard } from "../base/identity/single-instance";
 import { createWindowManager, type WindowManager } from "../platform/windows/window-manager";
 import { createTray } from "../platform/windows/tray";
@@ -273,13 +284,11 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
     app.isPackaged
       ? path.join(process.resourcesPath, "mingit", "cmd", "git.exe")
       : path.join(app.getAppPath(), "resources", "mingit", "cmd", "git.exe");
-  const git = createGitService({
-    getSession: chatsStore.getSession,
-    resolveExecutable: async () => {
-      gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
-      return gitExecutable;
-    },
-  });
+  const resolveCodeGit = async () => {
+    gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
+    return gitExecutable;
+  };
+  const git = createGitService({ getSession: chatsStore.getSession, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
 
   const lsp = new LspManager({ getServerOverrides: () => loadGeneralSettings().lspServerOverrides });
 
@@ -297,7 +306,7 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
   // 更新服务：检查和下载按需触发，安装必须走受控退出
   const update = createGitHubAppUpdateService({ currentVersion: app.getVersion(), isPackaged: app.isPackaged });
 
-  return { llm, social, embedding, proactive, git, lsp, screenshot, music, update };
+  return { llm, social, embedding, proactive, git, resolveCodeGit, lsp, screenshot, music, update };
 }
 
 // ---- 提醒中心 ----
@@ -567,69 +576,95 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   function registerDesktopControl(windowManager: WindowManager, desktopControl: DesktopControlGrant): void {
     if (process.platform !== "win32" || app.isPackaged || desktopOwner || getStorageContext().profile.kind !== "development") return;
     const { appPath, binaryPath, resourcesDirectory, manifestPath } = desktopLocations();
+    const privateObservationTrial = hasSwitch("firefly-p21-private-desktop") && !!getStorageContext().profile.isolationRoot;
+    const privateClickTrial = privateObservationTrial && hasSwitch("firefly-p21-private-desktop-click");
+    const pinRequested = hasSwitch("firefly-p21-private-display-pin");
+    const pin = privateObservationTrial && pinRequested
+      ? parseForegroundDisplayPin(app.commandLine.getSwitchValue("firefly-p21-private-display-pin")) : undefined;
+    const physical = (display: ReturnType<typeof screen.getPrimaryDisplay>) => {
+      const { x, y, width, height } = screen.dipToScreenRect(null, display.bounds);
+      return { left: x, top: y, width, height };
+    };
+    const desktopAppearance = () => {
+      const { uiTheme, uiColors, uiFontSize } = loadGeneralSettings();
+      return { uiTheme, uiColors, uiFontSize };
+    };
     const owner = createDesktopControlOwner({
       getGrant: () => desktopControl.getGrant(),
       getSelectedMode: () => desktopControl.selectedMode,
       async authorize(mode, access) {
         const host = reactChatWindow;
-        if (!host || host.isDestroyed() || !access.valid() || desktopControl.selectedMode !== mode) return null;
-        const before = desktopControl.getGrant();
-        const result = await dialog.showMessageBox(host, {
-          type: "warning", title: "流萤 · 桌面控制", defaultId: 0, cancelId: 0,
-          buttons: ["取消", "允许 24 小时"], signal: access.signal,
-          message: mode === "foreground" ? "允许流萤查看整个显示器并操作实际鼠标和键盘？" : "允许流萤在后台操作选定窗口？",
-          detail: mode === "foreground"
-            ? "操作时，目标显示器的整屏截图会发送给当前模型，屏幕上的其他应用也可能被看到。授权有效 24 小时，不逐步询问；可随时停止或在设置撤权。"
-            : "不会接管前台或真实鼠标。24 小时内无需重复批准，可在设置撤权。",
-        });
-        if (result.response !== 1 || !access.valid() || reactChatWindow !== host || desktopControl.selectedMode !== mode) return null;
+        const scoped = access.lane === "march7";
+        const modeCurrent = () => scoped
+          ? mode === "background" && desktopControl.selectedMode !== "readonly"
+          : desktopControl.selectedMode === mode;
+        if (!host || host.isDestroyed() || !access.valid() || !modeCurrent()) return null;
+        const before = scoped ? undefined : desktopControl.getGrant();
+        const epoch = desktopControl.signal;
+        const signal = AbortSignal.any([access.signal, epoch]);
+        if (signal.aborted) return null;
+        const current = () => !signal.aborted && !host.isDestroyed() && reactChatWindow === host && access.valid() && modeCurrent();
+        const result = await openDesktopControlDialog(host, {
+          kind: "consent", actor: scoped ? "三月七" : "流萤", mode, duration: scoped ? "task" : "day",
+        }, signal, current, desktopAppearance());
+        if (result?.kind !== "allow" || !current()) return null;
+        if (scoped) return desktopControl.grantBackgroundTask(epoch, access.signal);
+        if (!before) return null;
         if (mode === "foreground") {
           // Windows may still be compositing the dismissed native dialog.
           // Never send that transition frame as the first authorized observation.
           await new Promise<void>(resolve => setTimeout(resolve, 180));
-          if (!access.valid() || reactChatWindow !== host || desktopControl.selectedMode !== mode) return null;
+          if (!current()) return null;
         }
         try { return desktopControl.grant(mode, before); }
         catch { return null; }
       },
+      ...(privateClickTrial ? { async approvePrivateClick(click, access, signal) {
+        const host = reactChatWindow;
+        if (!host || host.isDestroyed() || !host.isVisible() || signal.aborted || !access.valid()) return false;
+        const result = await dialog.showMessageBox(host, {
+          type: "warning", title: "流萤 · 三月七单次点击", buttons: ["取消", "允许这一次点击"],
+          defaultId: 0, cancelId: 0, signal,
+          message: "是否允许在当前授权显示器上执行一次点击？",
+          detail: "本轮目标：" + click.goal.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 240)
+            + "\n原图位置：(" + click.x + ", " + click.y + ")\n只允许这一处点击；审批期间画面变化就不执行。",
+        });
+        if (result.response !== 1 || signal.aborted || !access.valid() || reactChatWindow !== host) return false;
+        await new Promise<void>(resolve => setTimeout(resolve, 180));
+        return !signal.aborted && access.valid() && reactChatWindow === host && !host.isDestroyed();
+      } } : {}),
       grantSignal: () => desktopControl.signal,
+      releaseBackgroundTask: grant => desktopControl.releaseBackgroundTask(grant),
       isGrantCurrent: grant => grant.mode !== "readonly" && desktopControl.accepts(grant, grant.mode),
       getForegroundDisplay() {
-        foregroundDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-        const { x, y, width, height } = screen.dipToScreenRect(null, foregroundDisplay.bounds);
-        return { left: x, top: y, width, height };
+        foregroundDisplay = pinRequested
+          ? findPinnedForegroundDisplay(pin, screen.getAllDisplays(), screen.getPrimaryDisplay().id, physical)
+          : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+        return foregroundDisplay ? physical(foregroundDisplay) : null;
       },
       screenExecutor: () => createForegroundExecutor({ binaryPath, authority: desktopControl,
         clearBannerPath: (display, action) => clearComputerUseBannerPath(display, action, foregroundDisplay?.workArea) }),
       executor: () => createBackgroundExecutor({ resourcesDirectory, manifestPath, binaryPath,
           supervisorPath: resolveCuaSupervisorPath({ appPath, resourcesDirectory }) ?? undefined }, desktopControl),
       async refreshWindow(window, signal) {
-        const candidates = await listDesktopWindows(binaryPath, signal);
-        return candidates.find(next => next.hwnd === window.hwnd && next.pid === window.pid
-          && next.processStart === window.processStart && next.app === window.app
-          && next.windowClass === window.windowClass) ?? null;
+        const candidates = await listDesktopWindowChoices(binaryPath, signal);
+        return candidates.find(next => sameDesktopWindow(next.window, window))?.window ?? null;
       },
-      async pick(mode, signal) {
+      async pick(_mode, signal, access) {
         const host = reactChatWindow;
-        if (!host || host.isDestroyed() || !host.isVisible() || signal.aborted) return null;
-        const windows = await listDesktopWindows(binaryPath, signal);
-        if (!windows.length || signal.aborted || host.isDestroyed() || reactChatWindow !== host) return null;
-        return new Promise(resolve => {
-          let done = false;
-          const finish = (selected: typeof windows[number] | null) => {
-            if (done) return;
-            done = true;
-            signal.removeEventListener("abort", abort);
-            resolve(signal.aborted ? null : selected);
-          };
-          const title = mode === "foreground" ? "前台控制" : "后台控制 · 选择目标窗口";
-          const menu = Menu.buildFromTemplate([{ label: title, enabled: false },
-            ...windows.slice(0, 32).map(w => ({ label: w.title.replace(/[\\r\\n&]/g, " ").slice(0, 120), click: () => finish(w) })),
-            { type: "separator" }, { label: "取消", click: () => finish(null) }]);
-          const abort = () => { finish(null); if (!host.isDestroyed()) menu.closePopup(host); };
-          signal.addEventListener("abort", abort, { once: true });
-          if (signal.aborted) abort();
-          else menu.popup({ window: host, callback: () => finish(null) });
+        if (!host) return null;
+        const current = () => reactChatWindow === host && !host.isDestroyed() && host.isVisible() && access.valid();
+        return selectDesktopWindow({
+          actor: access.lane === "march7" ? "三月七" : "流萤", signal, isCurrent: current,
+          list: scope => listDesktopWindowChoices(binaryPath, scope),
+          async icon(file) {
+            const image = await app.getFileIcon(file, { size: "small" });
+            return image.isEmpty() ? undefined : image.toDataURL();
+          },
+          async present(view) {
+            const selected = await openDesktopControlDialog(host, view, signal, current, desktopAppearance());
+            return selected?.kind === "choose" ? selected : null;
+          },
         });
       },
       beginForeground() {
@@ -655,10 +690,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       },
     });
     desktopOwner = owner;
-    toolRegistry.register(createDesktopControlTool(owner, () => {
-      const mode = desktopControl.selectedMode;
+    toolRegistry.register(createDesktopControlTool(owner, lane => {
+      const mode = owner.selectedMode(lane);
       return mode !== "readonly" && getDesktopControlAvailableModes().includes(mode);
-    }));
+    }, privateObservationTrial ? { privateObservationTrial: true } : undefined));
   }
   computerUseInputReady = () => computerUseEmergencyStop.isShortcutRegistered() && computerUseEmergencyStop.isBannerAlive()
     && resolveCuaSupervisorPath({ resourcesDirectory: process.resourcesPath, appPath: app.getAppPath() }) !== null;
@@ -1050,6 +1085,64 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     });
     const codeGitIpc = registerCodeGitIpc({ ipc, service: services.git, getChatContents: () => reactChatWindow?.webContents });
     shutdown.register({ id: "code-git-ipc", phase: "quiesce", dispose: () => codeGitIpc.dispose() });
+    const localCodeReview = createLocalCodeReviewConfirmation({
+      git: services.git,
+      currentRun: id => sessionRunOwners.get(id)?.localCodeReview,
+      getLocalModelProfiles: () => loadModelSettings().modelProfiles ?? [],
+      acquireLocalModelLease: id => acquireSavedModelProfileLease(id),
+      binding: id => {
+        const session = chatsStore.getSession(id);
+        return session?.mode === "code" ? session.workspaceBinding ?? undefined : undefined;
+      },
+    });
+    const codeReviewIpc = registerCodeReviewConfirmationIpc({ ipc, controller: localCodeReview,
+      getChatContents: () => reactChatWindow?.webContents, getActiveTarget: () => activeChatTargetRegistry.getActive(),
+      captureTargetSignal: () => activeChatTargetRegistry.captureActiveSignal() });
+    shutdown.register({ id: "code-review-ipc", phase: "quiesce", dispose: () => codeReviewIpc.dispose() });
+    const pilotTestRoot = () => getCodeWritePilotIsolationRoot(getStorageContext().profile, app.isPackaged);
+    const pilotAvailable = () => process.platform === "win32" && primaryProcess && app.hasSingleInstanceLock()
+      && !!pilotTestRoot() && fs.existsSync(workspaceHelperPath(app, process.resourcesPath));
+    const codeWritePilot = createCodeWritePilot({
+      available: pilotAvailable, resolveGit: () => services.resolveCodeGit?.() ?? Promise.resolve(null),
+      canSelect: id => !sessionRunOwners.has(id),
+      allowWorkspace: root => {
+        const testRoot = pilotTestRoot();
+        return !!testRoot && within(testRoot, fs.realpathSync.native(root));
+      },
+    });
+    const stopPilotOnDeletion = activeChatTargetRegistry.onSessionDeleted(codeWritePilot.invalidateSession);
+    const stopPilotOnNavigation = activeChatTargetRegistry.onInvalidated(reason => {
+      if (reason !== "session-deleted") codeWritePilot.invalidateSelection();
+    });
+    shutdown.register({ id: "code-write-pilot", phase: "quiesce", dispose: () => {
+      stopPilotOnDeletion(); stopPilotOnNavigation(); codeWritePilot.dispose();
+    } });
+    registerCodeWritePilotIpc({ ipc, pilot: codeWritePilot, available: pilotAvailable, getWindow: () => reactChatWindow,
+      getTarget: () => activeChatTargetRegistry.getActive(),
+      getCodeBinding: id => {
+        const kind = chatsStore.getSessionKind(id);
+        return kind?.mode === "code" && !kind.temporary ? chatsStore.getWorkspaceBinding(id) : undefined;
+      },
+      pickDirectory: async (window, root, index) => {
+        const picked = await dialog.showOpenDialog(window as BrowserWindow, {
+          title: index === 0 ? "选择第一个 Code 任务的目录 / Choose the first Code task’s directory"
+            : "选择第二个 Code 任务的目录 / Choose the second Code task’s directory",
+          defaultPath: root, properties: ["openDirectory"],
+        });
+        return !picked.canceled && picked.filePaths.length === 1 ? picked.filePaths[0] : undefined;
+      },
+      confirm: async (window, scopes) => {
+        if (getCurrentLevel() !== "per-action") return false;
+        const answer = await dialog.showMessageBox(window as BrowserWindow, {
+          type: "question", title: "双 Code 任务试点 / Two Code tasks pilot",
+          message: "启用两个已选目录的试点？ / Enable the pilot for these two directories?",
+          detail: scopes.map(scope => path.join(scope.root, scope.relativeDirectory)).join("\n")
+            + "\n\n只启用试点；文件写入仍需逐次审批。\nThis does not approve a file write. Each write still needs approval.",
+          buttons: ["取消 / Cancel", "启用试点 / Enable pilot"], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        return answer.response === 1 && getCurrentLevel() === "per-action";
+      },
+    });
     // 会话工作区的只读文件（右侧文件树与预览）
     workspaceFiles = registerWorkspaceFilesIpc(ipc, { getChatContents: () => reactChatWindow?.webContents });
     // 工作区右上角“打开”菜单：探测本机应用并执行打开
@@ -1072,6 +1165,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       pendingTurnLifecycle,
       desktopMemory ?? undefined,
       chatTtsService ? withOwnerLifecycle(chatTtsService, bindChatTtsOwner) : undefined,
+      codeWritePilot,
     );
 
     // 应用更新：安装走受控退出；autoUpdater 的兜底路径汇入同一个协调器

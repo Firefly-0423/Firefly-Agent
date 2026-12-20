@@ -44,7 +44,8 @@ describe("pinned background lane",()=>{
   it.each([["ax",true,"confirmed"],["key_events",true,"delivered"],["ax",false,"delivered"]])("classifies %s with verified %s",async(path,verified,state)=>{
     const f=fixture("Win32",{content:[],structuredContent:{path,verified,verify:verified?"confirmed":"unreadable",effect:verified?"confirmed":"unverifiable"}});
     const frame=await f.observe(),a={kind:"type",text:"中文",elementRef:frame.nodes[0].elementRef} as const;
-    expect((await f.exec.act(f.grant,f.target,frame,a)).state).toBe(state);
+    expect(await f.exec.act(f.grant,f.target,frame,a)).toEqual(state === "confirmed"
+      ? { state, verification: "exact_text_readback" } : { state });
     expect(f.port.write.mock.calls[0][0]).toMatchObject({name:"type_text",arguments:{element_token:"s1234abcd:1",delivery_mode:"background"}});
     expect((await f.exec.act(f.grant,f.target,frame,a)).state).toBe("background_unavailable");
     expect(f.port.write).toHaveBeenCalledTimes(1);
@@ -85,5 +86,104 @@ describe("pinned background lane",()=>{
     expect((await f.perform(scroll)).state).toBe("unknown");
     await expect(f.observe()).rejects.toThrow();
     expect(f.port.write).toHaveBeenCalledTimes(1);
+  });
+});
+describe("capability-bound native editors", () => {
+  const text = "M7-FIXTURE-PRINTABLE";
+  const privateLabel = "PRIVATE_DOCUMENT_CONTENT";
+  const document = {
+    element_index: 1, element_token: "s1234abcd:1", role: "Document", enabled: true,
+    label: privateLabel, actions: ["set_value"],
+    // Pinned Cua Driver omits the affirmative non-password flag for Document.
+  };
+  const editorProof = [42, 7, 331] as const;
+
+  function documentFixture(app: string, windowClass: string, nodes: Record<string, unknown>[] = [document]) {
+    const authority = new DesktopControlGrant(() => null, () => {});
+    authority.selectMode("background");
+    const grant = authority.grant("background", authority.getGrant());
+    const target = {
+      hwnd: 7, pid: 42, processStart: "555", app, title: "fixture", windowClass,
+      validate: () => true, signal: new AbortController().signal,
+    };
+    const nativeEditor = {
+      probe: vi.fn(async (_target: typeof target, _signal: AbortSignal): Promise<readonly number[] | undefined> => editorProof),
+      insert: vi.fn(async (_target: typeof target, _proof: readonly number[], _text: string, _signal: AbortSignal): Promise<import("./desktop-action").DesktopOutcome> =>
+        ({ state: "confirmed", verification: "exact_text_readback" })),
+    };
+    const port = {
+      live: vi.fn(async () => true),
+      observe: vi.fn(async () => ({ pid: 42, window_id: 7, snapshot_id: "s1234abcd", elements: nodes })),
+      write: vi.fn(async () => { throw Error("an editor must not fall back to general input"); }),
+      close: vi.fn(async () => {}),
+      nativeEditor,
+    };
+    const exec = new BackgroundExecutor(authority, port);
+    const observe = () => exec.observe(grant, target);
+    return { exec, observe, authority, target, grant, nativeEditor, port };
+  }
+
+  it.each([
+    ["writer-fixture.exe", "NativeEditorHost"],
+    ["different-notes.exe", "AnotherNativeSurface"],
+  ])("admits a proven editor in %s by live capability, writes once, and shares only the verification state", async (app, cls) => {
+    const f = documentFixture(app, cls);
+    const frame = await f.observe();
+    expect(f.nativeEditor.probe).toHaveBeenCalledExactlyOnceWith(f.target, expect.any(AbortSignal));
+    expect(frame.nodes).toEqual([{ role: "Document", name: expect.any(String), elementRef: expect.any(String), actions: ["type"] }]);
+    expect(JSON.stringify(frame)).not.toMatch(/PRIVATE_DOCUMENT_CONTENT|primary-editor|s1234abcd|331/);
+    const action = { kind: "type" as const, elementRef: frame.nodes[0].elementRef, text };
+    expect(await f.exec.act(f.grant, f.target, frame, action)).toEqual({ state: "confirmed", verification: "exact_text_readback" });
+    expect(await f.exec.act(f.grant, f.target, frame, action)).toEqual({ state: "background_unavailable" });
+    expect(f.nativeEditor.insert).toHaveBeenCalledExactlyOnceWith(f.target, editorProof, text, expect.any(AbortSignal));
+    expect(f.port.write).not.toHaveBeenCalled();
+    await f.exec.close();
+  });
+
+  it("does not issue any write if the native non-password/empty control proof is unavailable", async () => {
+    const f = documentFixture("writer.exe", "NativeEditorHost");
+    f.nativeEditor.probe.mockResolvedValueOnce(undefined);
+    const frame = await f.observe();
+    expect(frame.nodes).toHaveLength(0);
+    expect(await f.exec.act(f.grant, f.target, frame, { kind: "type", elementRef: "unproven", text })).toEqual({ state: "background_unavailable" });
+    expect(f.nativeEditor.insert).not.toHaveBeenCalled();
+    expect(f.port.write).not.toHaveBeenCalled();
+    await f.exec.close();
+  });
+
+  it.each([
+    [ [{ ...document, in_web_content: true }], "web descendant" ],
+    [ [{ ...document, actions: ["read"] }], "nonwritable control" ],
+    [ [{ ...document, value: "Existing native text" }], "nonempty control" ],
+    [ [document, { ...document, element_index: 2, element_token: "s1234abcd:2" }], "multiple possible document controls" ],
+    [ [{ ...document, label: "password field" }], "sensitive control label" ],
+  ] as const)("does not probe or expose less trusted documents: %s (%s)", async (nodes) => {
+    const f = documentFixture("writer.exe", "NativeEditorHost", [...nodes]);
+    expect((await f.observe()).nodes).toHaveLength(0);
+    expect(f.nativeEditor.probe).not.toHaveBeenCalled();
+    expect(f.nativeEditor.insert).not.toHaveBeenCalled();
+    await f.exec.close();
+  });
+
+  it("does not attempt native read or input in a window containing a known password control", async () => {
+    const f = documentFixture("writer.exe", "NativeEditorHost", [document, {
+      ...document, role: "Edit", is_password: true, element_index: 2, element_token: "s1234abcd:2",
+    }]);
+    await expect(f.observe()).rejects.toThrow("background_unavailable");
+    expect(f.nativeEditor.probe).not.toHaveBeenCalled();
+    expect(f.nativeEditor.insert).not.toHaveBeenCalled();
+    await f.exec.close();
+  });
+
+  it("never falls back or replays a native editor write after an uncertain effect", async () => {
+    const f = documentFixture("writer.exe", "NativeEditorHost");
+    const frame = await f.observe();
+    const action = { kind: "type" as const, elementRef: frame.nodes[0].elementRef, text };
+    f.nativeEditor.insert.mockResolvedValueOnce({ state: "unknown" });
+    expect(await f.exec.act(f.grant, f.target, frame, action)).toEqual({ state: "unknown" });
+    expect(await f.exec.act(f.grant, f.target, frame, action)).toEqual({ state: "cancelled" });
+    expect(f.nativeEditor.insert).toHaveBeenCalledOnce();
+    expect(f.port.write).not.toHaveBeenCalled();
+    await f.exec.close();
   });
 });

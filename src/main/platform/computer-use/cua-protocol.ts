@@ -99,7 +99,7 @@ export function backgroundOutcome(command: BackgroundCommand, reply: unknown): D
     if (envelope.content.length === 1 && record(envelope.content[0]).text === expected) return { state: "delivered" };
   }
   if (name === "type_text" && data.path === "ax" && data.effect === "confirmed" && data.verified === true && data.verify === "confirmed") {
-    return { state: "confirmed" };
+    return { state: "confirmed", verification: "exact_text_readback" };
   }
   if ((data.effect === "unverifiable" || data.effect === "confirmed") && (data.path === "ax" || data.path === "key_events"
     || (name === "click" && data.path === "post_message"))) return { state: "delivered" };

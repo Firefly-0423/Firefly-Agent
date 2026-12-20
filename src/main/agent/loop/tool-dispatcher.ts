@@ -22,7 +22,7 @@ import { isPlanReadOnly } from "../tools/plan-mode";
 import { classifyToolExecutionMode } from "./tool-call-scheduler";
 import { isShellJobControlAuthorized } from "../tools/builtin-tools/shell-job-manager";
 import { shellJobTool } from "../tools/builtin-tools/shell-job-tool";
-import type { DelegationScope } from "./run-ports";
+import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
@@ -45,6 +45,7 @@ export type ToolDispatchContext = {
   onExecutionStarted?: () => void;
   allowPreToolUse?: () => boolean;
   delegationScope?: DelegationScope;
+  delegationCapabilities?: readonly DelegationCapability[];
   allowedBuiltinToolIds?: ReadonlySet<string>;
   agentExecutor?: import("./types").AgentLoopInput["agentExecutor"];
   executionLedger?: ExecutionLedger;
@@ -230,7 +231,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     executed = { toolId: definition.id, args: parsed, ...cached.outcome, ...(cached.cached ? { deduplicated: true } : {}) };
   } else executed = { toolId: definition.id, args: parsed, ...await coordinate() };
   const limits = ctx.truncation ?? DEFAULT_TRUNCATION;
-  const strictNoReplay = Boolean(ctx.toolContext?.strictWorkspacePolicy);
+  const strictNoReplay = Boolean(ctx.toolContext?.strictWorkspacePolicy || ctx.toolContext?.codeWritePilot);
   const baseEffect = resolveSideEffect(definition, parsed);
   const effect = strictNoReplay && baseEffect === "idempotent_mutation" ? "non_idempotent_side_effect" : baseEffect;
   const projected = truncateOutput(executed.output, limits, call.id);
@@ -288,7 +289,7 @@ async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext,
   }
   if (call.name === ENTER_PLAN_MODE_TOOL_ID) return executeEnterPlanMode(call, ctx.toolContext, ctx.onEvent, beginAction);
   if (call.name === WRITE_PLAN_TOOL_ID) return executeWritePlan(call, ctx.toolContext, ctx.onEvent, beginAction);
-  if (call.name === DELEGATE_AGENT_TOOL_ID) return executeDelegateAgent(call, ctx.agentExecutor, ctx.delegationScope, beginAction);
+  if (call.name === DELEGATE_AGENT_TOOL_ID) return executeDelegateAgent(call, ctx.agentExecutor, ctx.delegationScope, beginAction, ctx.delegationCapabilities);
   if (call.name === LOAD_ARTIFACT_TOOL_ID) return executeLoadArtifact(call, ctx.toolOutputStore, ctx.toolContext, ctx.artifactWindow, beginAction);
   if (call.name === READ_TOOL_RESULT_TOOL_ID) return executeReadToolResult(call, ctx.toolOutputStore, ctx.toolContext, beginAction, Boolean(ctx.artifactWindow)
     && canReadArtifacts(ctx.toolContext) && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)));

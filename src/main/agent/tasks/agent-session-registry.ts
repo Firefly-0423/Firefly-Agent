@@ -1,5 +1,5 @@
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { TaskSession } from "../../../shared/task-session";
 import { TaskSessionStore } from "./task-session-store";
 
@@ -15,17 +15,30 @@ export interface AcquireAgentSessionInput {
   prompt: string;
 }
 
+type PersistentSessionKey = Pick<AcquireAgentSessionInput, "parentConversationId" | "resolvedWorkspaceRoot" | "agentId">;
+function persistentSessionId(input: PersistentSessionKey): string {
+  return `agent-${createHash("sha256").update(JSON.stringify([input.parentConversationId, path.resolve(input.resolvedWorkspaceRoot), input.agentId])).digest("hex")}`;
+}
+
 export class AgentSessionRegistry {
   constructor(private readonly store: TaskSessionStore) {}
 
-  acquire(input: AcquireAgentSessionInput): TaskSession {
+  getPersistent(input: PersistentSessionKey): TaskSession | null {
+    return path.isAbsolute(input.resolvedWorkspaceRoot) ? this.store.get(persistentSessionId(input)) : null;
+  }
+
+  acquire(input: AcquireAgentSessionInput): TaskSession { return this.open(input, false); }
+  createIsolated(input: AcquireAgentSessionInput): TaskSession { return this.open(input, true); }
+
+  private open(input: AcquireAgentSessionInput, isolated: boolean): TaskSession {
     if (!input.savedModelProfileId.trim() || !input.modelProfile.trim()) throw new Error("AGENT_MODEL_PROFILE_REQUIRED");
     if (!input.agentId.trim() || !input.parentConversationId.trim() || !input.prompt.trim()) throw new Error("AGENT_SESSION_INPUT_INVALID");
     if (!path.isAbsolute(input.resolvedWorkspaceRoot)) throw new Error("AGENT_WORKSPACE_REQUIRED");
     const workspace = path.resolve(input.resolvedWorkspaceRoot);
     const agent = { id: input.agentId, modelProfile: input.modelProfile, savedModelProfileId: input.savedModelProfileId };
-    const sessionId = `agent-${createHash("sha256").update(JSON.stringify([input.parentConversationId, workspace, input.agentId])).digest("hex")}`;
-    const session = this.store.get(sessionId);
+    const sessionId = isolated ? `agent-${randomBytes(32).toString("hex")}` : persistentSessionId(input);
+    // A single-route run may resume only its deterministic ID, never a sibling window.
+    const session = isolated ? null : this.store.get(sessionId);
     if (session) {
       return this.store.resumeAgent(session.id, {
         agent, parentConversationId: input.parentConversationId, parentRunId: input.parentRunId,

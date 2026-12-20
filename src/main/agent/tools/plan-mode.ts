@@ -1,5 +1,19 @@
+import { policyForTool } from "../../platform/permission/permission-policy";
+import type { ToolDefinition } from "../../tooling/registry/tool-registry";
+
 export type PlanStateName = "NORMAL" | "PLAN_DISCUSSING" | "PLAN_REVIEW" | "EXECUTING";
-interface PlanSessionState { enteredAt: number; planPath: string; planWrittenThisRun: boolean; state: PlanStateName }
+/** In-process identity of one pending review; the plan filename alone is not an approval. */
+type PlanReview = Readonly<{ planPath: string }>;
+type PlanPreview = Readonly<{ review: PlanReview; content: string }>;
+interface PlanSessionState {
+  enteredAt: number;
+  planPath: string;
+  planWrittenThisRun: boolean;
+  state: PlanStateName;
+  review?: PlanReview;
+  preview?: PlanPreview;
+  approved?: PlanPreview;
+}
 type PlanStateBroadcaster = (conversationId: string, state: PlanStateName) => void;
 const conversations = new Map<string, PlanSessionState>();
 let fallbackRoot: string | null = null;
@@ -32,6 +46,10 @@ export function isInPlanDiscussion(conversationId: string): boolean {
   return phase === "PLAN_DISCUSSING" || phase === "PLAN_REVIEW";
 }
 export function isPlanReadOnly(conversationId: string): boolean { return isInPlanDiscussion(conversationId); }
+export function isToolAllowedInPlan(definition: ToolDefinition): boolean {
+  const risk = definition.risk ?? "safe";
+  return risk !== "shell" && policyForTool("read-only", { risk, risks: definition.risks, isPlugin: Boolean(definition.pluginMeta) }) === "allow";
+}
 
 function ensureSession(conversationId: string): PlanSessionState {
   const present = conversations.get(conversationId);
@@ -62,23 +80,60 @@ export function moveToReview(conversationId: string): boolean {
   if (!session || session.state !== "PLAN_DISCUSSING" || !session.planWrittenThisRun) return false;
   session.state = "PLAN_REVIEW";
   session.planWrittenThisRun = false;
+  session.review = Object.freeze({ planPath: session.planPath });
   broadcastState(conversationId, session.state);
   return true;
 }
-function leaveReview(conversationId: string, destination: "PLAN_DISCUSSING" | "EXECUTING"): boolean {
+export function getPlanReview(conversationId: string): PlanReview | undefined {
+  return conversations.get(conversationId)?.review;
+}
+export function recordPlanPreview(conversationId: string, review: PlanReview | undefined, content: string): PlanPreview | undefined {
   const session = conversations.get(conversationId);
-  if (!session || session.state !== "PLAN_REVIEW") return false;
-  session.state = destination;
+  if (!review || session?.review !== review || !content.trim()) return undefined;
+  const preview = Object.freeze({ review, content });
+  session.preview = preview;
+  return preview;
+}
+export function supplementPlan(conversationId: string, expectedReview?: PlanReview): boolean {
+  const session = conversations.get(conversationId);
+  if (!session?.review || (expectedReview && session.review !== expectedReview)) return false;
+  session.review = undefined;
+  session.preview = undefined;
+  session.state = "PLAN_DISCUSSING";
   broadcastState(conversationId, session.state);
   return true;
 }
-export function supplementPlan(conversationId: string): boolean { return leaveReview(conversationId, "PLAN_DISCUSSING"); }
-export function approvePlan(conversationId: string): boolean { return leaveReview(conversationId, "EXECUTING"); }
+export function approvePlan(conversationId: string, preview: PlanPreview | undefined, currentContent: string): boolean {
+  const session = conversations.get(conversationId);
+  if (!preview || session?.preview !== preview || session.review !== preview.review || currentContent !== preview.content) return false;
+  session.approved = preview;
+  session.review = undefined;
+  session.preview = undefined;
+  session.state = "EXECUTING";
+  broadcastState(conversationId, session.state);
+  return true;
+}
+export function getApprovedPlan(conversationId: string): PlanPreview | undefined {
+  return conversations.get(conversationId)?.approved;
+}
+/** An ordinary edit while execution was waiting means the new text must be reviewed separately. */
+export function reopenChangedPlan(conversationId: string, expected: PlanPreview | undefined, currentContent: string | undefined): boolean {
+  const session = conversations.get(conversationId);
+  if (!session || session.state !== "EXECUTING" || session.approved !== expected) return false;
+  session.approved = undefined;
+  session.state = "PLAN_DISCUSSING";
+  session.planWrittenThisRun = Boolean(currentContent?.trim());
+  broadcastState(conversationId, session.state);
+  return true;
+}
 export function exitPlanMode(conversationId: string): void {
   const session = conversations.get(conversationId);
   if (!session) return;
   session.state = "NORMAL";
   session.planWrittenThisRun = false;
+  session.review = undefined;
+  session.preview = undefined;
+  session.approved = undefined;
   broadcastState(conversationId, session.state);
 }
 export function completeExecution(conversationId: string): string | undefined {
@@ -86,6 +141,7 @@ export function completeExecution(conversationId: string): string | undefined {
   if (!session || session.state !== "EXECUTING") return undefined;
   session.state = "NORMAL";
   session.planWrittenThisRun = false;
+  session.approved = undefined;
   broadcastState(conversationId, session.state);
   return session.planPath;
 }

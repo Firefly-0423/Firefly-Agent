@@ -4,7 +4,8 @@ import type { ToolObservation, TodoStatus, TodoItem, AgentLoopEvent, AgentState 
 import { tryParseToolCallArgs, invalidToolCallArguments } from "./types";
 import { createAbortError, isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import { resolveUncertainEffect } from "./uncertain-effect-guard";
-import type { DelegationScope } from "./run-ports";
+import type { DelegationCapability, DelegationScope } from "./run-ports";
+import { parseDelegationIntent, type DelegationIntent } from "./delegation-contract";
 import type { AgentExecuteResult, AgentExecuteRequest } from "./run-ports";
 import { LOAD_ARTIFACT_TOOL_ID, loadArtifactToolSpec } from "./tool-output/load-artifact";
 import { READ_TOOL_RESULT_TOOL_ID, readToolResultToolSpec } from "./tool-output/read-tool-result";
@@ -20,6 +21,18 @@ export const delegateAgentToolSpec = {
     prompt: { type: "string", description: "本次完整委托指令" },
   }, required: ["agent_id", "prompt"], additionalProperties: false },
 } satisfies ToolSpec;
+function capabilityDelegateToolSpec(capabilities: readonly DelegationCapability[]): ToolSpec {
+  return {
+    name: DELEGATE_AGENT_TOOL_ID,
+    description: "复杂任务确实需要协作才委派。权限与工具不因委派而扩大；等待结果后由主代理继续。"
+      + capabilities.map(({ id, description }) => `\n${id}: ${description}`).join(""),
+    parameters: { type: "object", properties: {
+      capability: { type: "string", enum: capabilities.map(role => role.id) },
+      objective: { type: "string", description: "授权范围内的完整子任务目标" },
+      done_when: { type: "string", description: "可验证的完成条件" },
+    }, required: ["capability", "objective", "done_when"], additionalProperties: false },
+  };
+}
 export const updateTodoToolSpec: ToolSpec = {
   name: UPDATE_TODO_TOOL_ID,
   description: "更新可变工作笔记（Todo）。传入完整的新 TodoItem 数组（整表替换）。\n何时使用：预计任务需要至少 2 个 execution step（执行步骤）或 tool round（工具推进轮次）时，优先建立并持续更新清单；不按 LLM 调用次数计算。\n不要用于简单问答、纯闲聊或单次工具即可完成的任务。Todo 是可随事实和改变方向而重写的工作笔记，不是后续行动的强约束，也不是外部操作已经成功的证明。\n规则：\n- id 必须唯一\n- 同一时刻最多一个 in_progress\n- 状态转移：pending → in_progress → completed/cancelled；pending 也可直接 completed/cancelled（一轮内可批量收尾多条，无需逐条经过 in_progress）\n- 不要把已 completed/cancelled 的任务改回 pending\nRuntime 会校验并修正违规，修正后的实际列表会回告给你。",
@@ -115,20 +128,32 @@ export async function executeUpdateTodo(call: ToolCall, state: AgentState, onEve
 }
 export async function executeDelegateAgent(call: ToolCall,
   executor: ((request: AgentExecuteRequest, scope?: DelegationScope) => Promise<AgentExecuteResult>) | undefined,
-  scope?: DelegationScope, beginAction?: BeginBuiltinAction): Promise<ToolObservation> {
+  scope?: DelegationScope, beginAction?: BeginBuiltinAction, capabilities?: readonly DelegationCapability[]): Promise<ToolObservation> {
   if (!executor) return { outcome: "failure", category: "runtime_safety", tool: DELEGATE_AGENT_TOOL_ID, message: "当前运行未配置持久 Agent 委托" };
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return { outcome: "failure", category: "invalid_arguments", tool: DELEGATE_AGENT_TOOL_ID, message: "delegate_agent 参数必须是对象" };
-  const roleId = typeof parsed.agent_id === "string" ? parsed.agent_id.trim() : "";
-  const instruction = typeof parsed.prompt === "string" ? parsed.prompt.trim() : "";
-  if (!roleId || !instruction || Object.keys(parsed).some((name) => name !== "agent_id" && name !== "prompt")) return {
-    outcome: "failure", category: "invalid_arguments", tool: DELEGATE_AGENT_TOOL_ID, message: "delegate_agent 仅接受非空 agent_id 与 prompt",
-  };
+  let roleId: string, instruction: string, intent: DelegationIntent | undefined;
+  if (capabilities) {
+    intent = parseDelegationIntent(parsed, capabilities, call.id);
+    if (!intent) return {
+      outcome: "failure", category: "invalid_arguments", tool: DELEGATE_AGENT_TOOL_ID,
+      message: "委派必须选择本轮提供的能力，并给出目标和可验证的完成条件",
+    };
+    roleId = intent.capability;
+    instruction = `目标：${intent.objective}\n完成条件：${intent.done_when}`;
+  } else {
+    roleId = typeof parsed.agent_id === "string" ? parsed.agent_id.trim() : "";
+    instruction = typeof parsed.prompt === "string" ? parsed.prompt.trim() : "";
+    if (!roleId || !instruction || Object.keys(parsed).some(name => name !== "agent_id" && name !== "prompt")) return {
+      outcome: "failure", category: "invalid_arguments", tool: DELEGATE_AGENT_TOOL_ID, message: "delegate_agent 仅接受非空 agent_id 与 prompt",
+    };
+  }
   const blocked = beginAction?.();
   if (blocked) return blocked;
   let terminal: AgentExecuteResult;
   try {
-    terminal = scope ? await executor({ agentId: roleId, prompt: instruction }, scope) : await executor({ agentId: roleId, prompt: instruction });
+    const request = { agentId: roleId, prompt: instruction, ...(intent ? { intent } : {}) };
+    terminal = scope ? await executor(request, scope) : await executor(request);
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
     return { outcome: "failure", category: "runtime_safety", tool: DELEGATE_AGENT_TOOL_ID, message: cause instanceof Error ? cause.message : String(cause) };
@@ -280,11 +305,14 @@ function planToolSpecsFor(planState: import("../tools/plan-mode").PlanStateName 
 export function getAgentLoopBuiltinToolSpecs(options?: {
   includeInteractive?: boolean; includeAgent?: boolean; includeArtifacts?: boolean;
   agentDefinitions?: readonly { id: string; nickname: string; description: string }[];
+  delegationCapabilities?: readonly DelegationCapability[];
   planState?: import("../tools/plan-mode").PlanStateName;
 }): ToolSpec[] {
   const interactive = options?.includeInteractive !== false ? [askUserToolSpec, confirmUncertainEffectToolSpec] : [];
   const roles = options?.agentDefinitions;
-  const delegation = options?.includeAgent === true ? [{ ...delegateAgentToolSpec,
+  const delegation = options?.includeAgent === true ? options.delegationCapabilities
+    ? [capabilityDelegateToolSpec(options.delegationCapabilities)]
+    : [{ ...delegateAgentToolSpec,
     description: delegateAgentToolSpec.description + (roles?.length ? `\n可用角色：${roles.map((entry) => `${entry.id}（${entry.nickname}）：${entry.description}`).join("；")}` : ""),
     parameters: roles?.length ? { ...delegateAgentToolSpec.parameters, properties: { ...delegateAgentToolSpec.parameters.properties,
       agent_id: { type: "string", enum: roles.map((entry) => entry.id) } } } : delegateAgentToolSpec.parameters,

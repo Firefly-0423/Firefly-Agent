@@ -174,3 +174,24 @@ describe("native Responses caching and compaction", () => {
     } finally { mockFetch.mockRestore(); }
   });
 });
+
+import { createTaskModelBudget, runInTaskModelBudget, type TaskModelBudgetSnapshot } from "../context/task-model-budget";
+it("declines unbounded native compaction inside a managed task before requesting approval or fetch", async () => {
+  const cap = { ...provider, responsesEncryptedReasoning: true };
+  const adapter = new ResponsesAdapter(cap.id, cap);
+  const cfg = { ...config, baseUrl: "https://api.openai.com/v1", responsesNativeCompaction: true, model: "gpt-5.4" };
+  let snapshot: TaskModelBudgetSnapshot | undefined;
+  const budget = createTaskModelBudget({ maxTotal: 20_000, maxPerRequest: 10_000, maxOutput: 500 }, {
+    read: () => snapshot, persist: value => { snapshot = value; },
+  });
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Fixture prohibits network"));
+  const approval = vi.fn();
+  try {
+    await expect(runInTaskModelBudget(budget, () => compactResponsesHistory(adapter, cfg,
+      { model: cfg.model, messages: [{ role: "user", content: "Fixture text" }] }, undefined, approval)))
+      .rejects.toMatchObject({ code: "MEMORY_TASK_TOKEN_OUTPUT_UNVERIFIED" });
+    expect(approval).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(snapshot).toMatchObject({ attempts: 0, charged: 0 });
+  } finally { fetch.mockRestore(); }
+});

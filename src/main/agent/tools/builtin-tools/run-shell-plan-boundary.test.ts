@@ -4,8 +4,9 @@ import * as os from "os";
 import * as path from "path";
 import type { AgentFileAccessLevel } from "../../../platform/permission/permission-policy";
 import {
-  approvePlan, enterPlanDiscussing, markPlanWritten, moveToReview, resetPlanSessionsForTest,
+  enterPlanDiscussing, markPlanWritten, moveToReview, resetPlanSessionsForTest,
 } from "../plan-mode";
+import { approveFixturePlan } from "../plan-mode.test-support";
 
 const mocks = vi.hoisted(() => ({
   level: "full" as AgentFileAccessLevel,
@@ -184,7 +185,7 @@ describe.runIf(process.platform === "win32")("actual run_shell plan and workspac
     });
   }
   it("EXECUTING full retains a real legal write in A", async () => {
-    enterPlanDiscussing(id, rootA); markPlanWritten(id); moveToReview(id); expect(approvePlan(id)).toBe(true);
+    enterPlanDiscussing(id, rootA); markPlanWritten(id); moveToReview(id); expect(approveFixturePlan(id)).toBe(true);
     const result = await run({ command: "echo SYNTHETIC_OK> marker.txt", cwd: rootA });
     expect(result.exitCode).toBe(0); expect(mocks.spawn).toHaveBeenCalledTimes(1);
     expect(fs.readFileSync(path.join(rootA, "marker.txt"), "utf8").trim()).toBe("SYNTHETIC_OK");

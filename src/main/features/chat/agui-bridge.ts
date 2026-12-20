@@ -1,4 +1,5 @@
 import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
+import { parseDesktopOperatorRequest } from "../../agent/runtime/desktop-operator-request";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import { queryRunStatus } from "./run-status-query";
@@ -48,7 +49,7 @@ import {
 } from "../../platform/interaction/user-choice";
 import { cancelPendingApprovalsForRun, getCurrentLevel } from "../../platform/permission/permission";
 import { cancelPendingQuizzesForRun, takeQuizEvidenceForRun } from "../../agent/runtime/pop-quiz";
-import { approvePlan, getPlanPath, getPlanState, moveToReview, supplementPlan } from "../../agent/tools/plan-mode";
+import { approvePlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
 import { buildPlanReviewCard, buildPlanSupplementCard } from "../../agent/loop/plan-tools";
 import type { AskUserAnswer } from "../../../shared/ask-clarification";
 import type { PluginPromptMode, PluginTurnCompletedEvent } from "../../../shared/plugin-host-events";
@@ -57,6 +58,8 @@ import { runWithUsageAttribution } from "../../base/storage/usage-attribution";
 import type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext } from "../../agent/runtime/run-input-types";
 import { matchesEditWorkspace, prepareTaskTurnEdit, recoverTaskTurnEditBeforeRun, WORK_CODE_TURN_EDIT_DENIED } from "./work-code-turn-edit";
 import { sessionRunOwners as runsByConversation } from "./session-run-owners";
+import type { CodeWritePilot } from "../sessions/code-write-pilot";
+import { isCodePilotLocalModel } from "../../agent/runtime/code-write-pilot-run";
 export type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext };
 
 export interface RunFinishedEffects {
@@ -136,8 +139,11 @@ export function __releaseSessionGuardForTest(sessionId: string, runId: string): 
 }
 
 function releaseSessionGuardEntry(sessionId: string, runId: string, resolveSettled?: () => void): void {
-  const owned = runsByConversation.get(sessionId)?.runId === runId;
-  if (owned) runsByConversation.delete(sessionId);
+  const owner = runsByConversation.get(sessionId);
+  if (owner?.runId === runId) {
+    runsByConversation.delete(sessionId);
+    owner.endLocalCodeReview?.();
+  }
   resolveSettled?.();
 }
 
@@ -189,60 +195,59 @@ function startPlanReviewFlow(params: {
     });
   };
 
-  // 审批在终态之后独立运行，卡片仍沿用该轮身份。
+  // 审批在终态之后独立运行，卡片仍沿用该轮身份；每个卡片只批准它已展示的版本。
+  if (!moveToReview(conversation)) return;
+  const review = getPlanReview(conversation);
+  if (!review) return;
+  const documentPath = review.planPath;
+  const ended = () => toastEvents.publishPlanReviewEnded({ sessionId: conversation, runId: execution });
   void (async () => {
-    if (!moveToReview(conversation)) return;
     logger.info(LogTag.AgUiBridge, "plan: run finished with write_plan, entering PLAN_REVIEW");
-    const documentPath = getPlanPath(conversation);
-    let documentText = "";
-    try {
-      documentText = await fs.promises.readFile(documentPath, "utf8");
-    } catch (failure) {
-      console.warn("[AgUiBridge][Plan] read plan.md for review failed:", failure);
-    }
-    deliver({
-      type: "CUSTOM", name: "firefly.plan.review",
-      value: { planPath: documentPath, planContent: documentText, sessionId: conversation },
-      threadId: thread, runId: execution,
-    });
-    toastEvents.publishPlanReview({ sessionId: conversation, runId: execution });
-    const reviewReply = await requestUserClarification(
-      buildPlanReviewCard(documentPath), sendPlanCard, sendPlanDismiss,
-      { runId: execution, revision: 1 },
-    ) as AskUserAnswer;
-    const selected = reviewReply.answers.find((field) => field.field === "plan_decision");
-    if (selected?.selectedValues?.includes("approve") && approvePlan(conversation)) {
-      logger.info(LogTag.AgUiBridge, "plan: plan approved, entering EXECUTING");
+    for (let revision = 1; getPlanReview(conversation) === review; revision++) {
+      const documentText = await fs.promises.readFile(documentPath, "utf8");
+      const preview = recordPlanPreview(conversation, review, documentText);
+      if (!preview) return;
       deliver({
-        type: "CUSTOM", name: "firefly.plan.approved",
-        value: { planPath: documentPath, sessionId: conversation },
+        type: "CUSTOM", name: "firefly.plan.review",
+        value: { planPath: documentPath, planContent: preview.content, sessionId: conversation },
         threadId: thread, runId: execution,
       });
-      toastEvents.publishPlanApproved({ sessionId: conversation, runId: execution });
+      toastEvents.publishPlanReview({ sessionId: conversation, runId: execution });
+      const reviewReply = await requestUserClarification(
+        buildPlanReviewCard(documentPath), sendPlanCard, sendPlanDismiss, { runId: execution, revision },
+      ) as AskUserAnswer;
+      const selected = reviewReply.answers.find((field) => field.field === "plan_decision");
+      if (selected?.selectedValues?.includes("approve")) {
+        if (getPlanReview(conversation) !== review) return;
+        const latest = await fs.promises.readFile(documentPath, "utf8");
+        if (!approvePlan(conversation, preview, latest)) continue;
+        logger.info(LogTag.AgUiBridge, "plan: reviewed version approved, entering EXECUTING");
+        deliver({
+          type: "CUSTOM", name: "firefly.plan.approved",
+          value: { planPath: documentPath, sessionId: conversation },
+          threadId: thread, runId: execution,
+        });
+        toastEvents.publishPlanApproved({ sessionId: conversation, runId: execution });
+        return;
+      }
+      if (!supplementPlan(conversation, review)) return;
+      ended();
+      if (!selected?.selectedValues?.includes("supplement")) return;
+      const detailsReply = await requestUserClarification(
+        buildPlanSupplementCard(), sendPlanCard, sendPlanDismiss, { runId: execution, revision: revision + 1 },
+      ) as AskUserAnswer;
+      const details = detailsReply.answers.find((field) => field.field === "plan_supplement")?.customText?.trim();
+      if (details) deliver({
+        type: "CUSTOM", name: "firefly.plan.supplement",
+        value: { sessionId: conversation, text: details },
+        threadId: thread, runId: execution,
+      });
       return;
     }
-    supplementPlan(conversation);
-    if (!selected?.selectedValues?.includes("supplement")) return;
-    logger.info(LogTag.AgUiBridge, "plan: user wants to supplement, asking for details");
-    const detailsReply = await requestUserClarification(
-      buildPlanSupplementCard(), sendPlanCard, sendPlanDismiss,
-      { runId: execution, revision: 2 },
-    ) as AskUserAnswer;
-    const details = detailsReply.answers.find((field) => field.field === "plan_supplement")?.customText?.trim();
-    if (!details) {
-      logger.info(LogTag.AgUiBridge, "plan: supplement card timed out / empty, waiting for user message");
-      return;
-    }
-    logger.info(LogTag.AgUiBridge, "plan: supplement submitted, back to PLAN_DISCUSSING with user text");
-    deliver({
-      type: "CUSTOM", name: "firefly.plan.supplement",
-      value: { sessionId: conversation, text: details },
-      threadId: thread, runId: execution,
-    });
   })().catch((failure) => {
     console.warn("[AgUiBridge][Plan] review flow failed:", failure);
-    supplementPlan(conversation);
-    toastEvents.publishPlanReviewEnded({ sessionId: conversation, runId: execution });
+  }).finally(() => {
+    if (supplementPlan(conversation, review)) ended();
   });
 }
 
@@ -279,6 +284,7 @@ export function registerAgUiIpc(
     prepareAttachmentGrant?:(event:Electron.IpcMainInvokeEvent,sessionId:string,input:{userTurnId:string;authorization?:object})=>Promise<MainAttachmentGrant|undefined>;
   },
   ttsAutoRead?: AguiTtsAutoReadHook,
+  codeWritePilot?: CodeWritePilot,
 ): void {
   const routes = ipcOption ?? createIpcScope();
   optionBuilder = buildOptions;
@@ -376,6 +382,7 @@ export function registerAgUiIpc(
     const transcriptStore = getConversationTranscriptStore(app.getPath("userData"));
     let mustUseTranscript = false;
     const conversationMode = storedSession.mode ?? (storedSession.purpose === "proactive-chat" ? "chat" : "work");
+    const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
     const taskEdit = request.workCodeTurnEdit;
     const selectedTarget = taskEdit ? activeChatTargetRegistry.getActive() : null;
     let editProjection: ReturnType<typeof prepareTaskTurnEdit> | undefined;
@@ -552,6 +559,7 @@ export function registerAgUiIpc(
       const attachmentContext: MainBuildOptionsContext | undefined = memory?.prepareAttachmentGrant && request.userTurnId
         ? { attachmentGrant: await memory.prepareAttachmentGrant(invocation, conversationId, { userTurnId: request.userTurnId, ...(memoryAuthorization ? { authorization: memoryAuthorization } : {}) }) }
         : undefined;
+      const mainContext = pilotToken ? { ...attachmentContext, codeWritePilot: true as const } : attachmentContext;
       if (memory?.prepareAttachmentGrant) {
         if (readScopes.length && !attachmentContext?.attachmentGrant) throw Error("MEMORY_ATTACHMENT_DENIED");
         if (attachmentContext?.attachmentGrant) {
@@ -566,8 +574,8 @@ export function registerAgUiIpc(
           }
         }
       }
-      const buildWithContext = (nextInput: AguiRunInput) => attachmentContext
-        ? optionBuilder!(nextInput, attachmentContext) : optionBuilder!(nextInput);
+      const buildWithContext = (nextInput: AguiRunInput) => mainContext
+        ? optionBuilder!(nextInput, mainContext) : optionBuilder!(nextInput);
       preparation = await telemetry.track("build_options", () => buildWithContext({
         ...request,
         workDocuments: documents.map((entry) => ({
@@ -608,6 +616,17 @@ export function registerAgUiIpc(
     }
     runOptions.workReadScopes = readScopes;
     const writesTranscript = Boolean(request.userTurnId);
+    if (writesTranscript && (conversationMode === "work" || conversationMode === "code") && !request.resumeFromRunId) {
+      for (let index = storedSession.messages.length - 1; index >= 0; index--) {
+        const latestUser = storedSession.messages[index];
+        if (latestUser?.role !== "user") continue;
+        if (latestUser.id === request.userTurnId) {
+          const requestForMarch7 = parseDesktopOperatorRequest(latestUser.content);
+          if (requestForMarch7 !== undefined) runOptions.desktopOperatorRequest = requestForMarch7;
+        }
+        break;
+      }
+    }
     runOptions.transcriptSink = writesTranscript ? createTranscriptSink({
       store: transcriptStore,
       conversationId,
@@ -617,6 +636,27 @@ export function registerAgUiIpc(
     if (runOptions.controlledResponses && runOptions.transcriptSink) settlementPort = runOptions.transcriptSink;
     runOptions.signal = abortSource.signal;
     const target = activeChatTargetRegistry.getActive();
+    if (codeWritePilot && pilotToken) {
+      const window = resolveChatWindow();
+      const senderFrame = invocation.senderFrame;
+      const startedInTrustedCode = !!window && !window.isDestroyed() && window.webContents === origin
+        && !!senderFrame && senderFrame === origin.mainFrame && target?.sessionId === conversationId
+        && target.mode === "code" && target.webContentsId === origin.id && !request.resumeFromRunId
+        && !request.workCodeTurnEdit && request.workspaceBindingSessionId === undefined;
+      const admitted = codeWritePilot.forRun(conversationId, executionId, runOptions.resolvedWorkspaceRoot,
+        preparation.boundRunWorkspace?.boundAt, pilotToken, () => startedInTrustedCode && !abortSource.signal.aborted
+          && !origin.isDestroyed() && origin.mainFrame === senderFrame && resolveChatWindow() === window
+          && !window?.isDestroyed() && runsByConversation.get(conversationId)?.runId === executionId);
+      if (!admitted || runOptions.controlledResponses || !startedInTrustedCode) {
+        abandonPreparedRun();
+        throw Error("CODE_WRITE_PILOT_STALE");
+      }
+      if (!isCodePilotLocalModel(runOptions.settings)) {
+        abandonPreparedRun();
+        throw Error("CODE_WRITE_PILOT_LOCAL_MODEL_REQUIRED");
+      }
+      runOptions.codeWritePilot = admitted;
+    }
     if (target?.sessionId === conversationId && target.webContentsId === origin.id
       && !runOptions.controlledResponses) {
       const isCurrent = (senderId?: number) => {
@@ -629,7 +669,35 @@ export function registerAgUiIpc(
           && runsByConversation.get(conversationId)?.runId === executionId;
       };
       runOptions.isDesktopControlCurrent = isCurrent;
+      if (invocation.senderFrame && invocation.senderFrame === origin.mainFrame && target.mode === conversationMode)
+        runOptions.desktopControlTargetSignal = activeChatTargetRegistry.captureActiveSignal();
       if (executionMode === "work" && !request.resumeFromRunId) runOptions.isDesktopApprovalCurrent = isCurrent;
+      const reviewEpoch = runOptions.desktopControlTargetSignal;
+      const binding = preparation.boundRunWorkspace;
+      const owner = runsByConversation.get(conversationId);
+      if (runOptions.desktopOperatorRequest === undefined && owner?.runId === executionId && target.mode === "code" && conversationMode === "code" && reviewEpoch &&
+        isCurrent() && binding && binding.workspaceRoot === runOptions.resolvedWorkspaceRoot &&
+        !runOptions.codeWritePilot && !runOptions.workspaceAutoPermit && !runOptions.channelToolsOnly && !runOptions.usagePluginId &&
+        request.workspaceBindingSessionId === undefined) {
+        const ended = new AbortController();
+        const budgetLifetime = new AbortController();
+        let liveBudget: import("../../model/context/task-model-budget").TaskModelBudget | undefined;
+        runOptions.publishLocalCodeReviewBudget = budget => {
+          liveBudget = budget;
+          return () => { liveBudget = undefined; budgetLifetime.abort(); };
+        };
+        owner.endLocalCodeReview = () => { ended.abort(); budgetLifetime.abort(); };
+        owner.localCodeReview = Object.freeze({
+          built: Object.freeze({
+            options: Object.freeze({ runId: executionId, conversationId, conversationMode: "code" as const,
+              resolvedWorkspaceRoot: binding.workspaceRoot }),
+            boundRunWorkspace: Object.freeze({ workspaceRoot: binding.workspaceRoot, boundAt: binding.boundAt }),
+          }),
+          signal: AbortSignal.any([reviewEpoch, abortSource.signal, ended.signal]),
+          budgetSignal: budgetLifetime.signal,
+          getBudget: () => liveBudget,
+        });
+      }
     }
     if (conversationMode !== "chat") {
       const notifyInsertionChanged = () => {
@@ -1020,20 +1088,20 @@ export function registerAgUiIpc(
         try {
           if (runner.lastResult && succeeded) {
             const response = runner.lastResult;
-            const extras = await telemetry.track("on_run_finished", async () => finishTurn(response, userText, {
+            const extras = runOptions.codeWritePilot ? undefined : await telemetry.track("on_run_finished", async () => finishTurn(response, userText, {
               source: "desktop",
               mode: conversationMode,
               conversationId,
               runId: executionId,
               modelProfileId: request.modelProfileId,
             }));
-            void runWithUsageAttribution(
+            if (!runOptions.codeWritePilot) void runWithUsageAttribution(
               { feature: "memory" }, async () => memory?.onTurnSucceeded?.({ sessionId: conversationId, runId: executionId }),
             ).catch(() => undefined);
             if (conversationMode !== "code" && extras?.sticker !== undefined) {
               emit({ type: "CUSTOM", name: "firefly.sticker", value: extras.sticker, threadId: threadKey, runId: executionId });
             }
-            if (!isControlled && memory?.retiresLegacyHistoryIndex !== true) {
+            if (!isControlled && !runOptions.codeWritePilot && memory?.retiresLegacyHistoryIndex !== true) {
               void indexConversationTurn(request.sessionId || "default", userText, response.reply);
             }
             if (learningSpace) {

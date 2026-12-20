@@ -310,3 +310,37 @@ describe("generateRendererTargetId", () => {
     for (const id of ids) expect(id.length).toBeGreaterThan(0);
   });
 });
+
+describe("活动目标临时权限", () => {
+  test("同一个页面切走再切回也会永久取消旧租期，不影响留存语音租约", () => {
+    const {registry, log} = setup();
+    const page = new FakePage(5);
+    registry.setActive(report(page, "first", "same", "work"));
+    const first = registry.captureActiveSignal()!;
+    registry.setActive(report(page, "first", "same", "work"));
+    expect(registry.captureActiveSignal()).toBe(first);
+    expect(first.aborted).toBe(false);
+    registry.setActive(report(page, "other", "same", "code"));
+    expect(first.aborted).toBe(true);
+    const other = registry.captureActiveSignal()!;
+    registry.setActive(report(page, "first", "same", "work"));
+    expect(other.aborted).toBe(true);
+    expect(first.aborted).toBe(true);
+    expect(registry.captureActiveSignal()?.aborted).toBe(false);
+    expect(log).toEqual([]);
+  });
+
+  test.each(["clear", "navigate", "destroy", "delete", "dispose"] as const)("%s immediately stops the captured foreground scope", (event) => {
+    const {registry} = setup();
+    const page = new FakePage(5);
+    registry.setActive(report(page, "test", "rt", "work"));
+    const scope = registry.captureActiveSignal()!;
+    if (event === "clear") registry.clearActive(page.asContents());
+    if (event === "navigate") page.navigate(true);
+    if (event === "destroy") page.destroy();
+    if (event === "delete") registry.notifySessionDeleted("test");
+    if (event === "dispose") registry.dispose();
+    expect(scope.aborted).toBe(true);
+    expect(registry.captureActiveSignal()).toBeUndefined();
+  });
+});

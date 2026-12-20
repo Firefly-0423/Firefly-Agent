@@ -250,6 +250,13 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       }
     }
     const dependencies = optionDependencies();
+    if (mainContext?.codeWritePilot) {
+      dependencies.codeWritePilot = true;
+      dependencies.buildPluginPromptContext = undefined;
+      dependencies.collectTurnPluginContext = undefined;
+      dependencies.buildAlwaysOnContext = async () => "";
+      dependencies.buildRelationshipContext = async () => "";
+    }
     if (rawDeps.defaultMemory) {
       dependencies.requireAttachmentGrant = true;
       dependencies.attachmentGrant = mainContext?.attachmentGrant;

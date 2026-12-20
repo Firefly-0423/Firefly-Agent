@@ -12,6 +12,8 @@ import { resolveConnectionTestTimeoutMs, formatConnectionTestTimeoutError } from
 import { resolveAutomaticToolChoicePolicy, resolveToolChoicePolicy } from "./tool-choice-policy";
 import { getVendorRuntimeSettings } from "./runtime-settings";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
+import { contextFail } from "../context/context-contracts";
+import { currentTaskModelBudget, TASK_TOKEN_OUTPUT_UNVERIFIED } from "../context/task-model-budget";
 
 type MessageItem = { content: Array<{ type: "output_text"; text: string } | { type: "refusal"; refusal: string }>; role: "assistant"; id: string; status?: string; type: "message" };
 type CallItem = { arguments: string; name: string; call_id: string; id: string; type: "function_call" };
@@ -146,6 +148,9 @@ export function supportsNativeResponsesCompaction(adapter: ChatVendorAdapter, cf
 export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: VendorConfig, request: ChatRequest,
   signal?: AbortSignal, guardSend?: (send: () => Promise<Response>, attempt: number) => Promise<Response>,
   admit?: (body: string) => void): Promise<ChatMessage[]> {
+  // /compact cannot enforce a provider output cap. Do not silently spend
+  // from an admitted Work/Code task or use a different provider for it.
+  if (currentTaskModelBudget()) contextFail(TASK_TOKEN_OUTPUT_UNVERIFIED);
   if (!supportsNativeResponsesCompaction(adapter, cfg) || request.model !== cfg.model)
     throw new Error("RESPONSES_COMPACTION_UNSUPPORTED");
   const endpoint = new URL(resolveApiEndpoint(cfg.baseUrl, "responses").url);

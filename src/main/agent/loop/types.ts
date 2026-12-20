@@ -114,6 +114,7 @@ export type AgentLoopInput = {
   lifecycleHooks?: import("./lifecycle-hooks").RunLifecycleHooks;
   allowedBuiltinToolIds?: ReadonlySet<string>;
   agentDefinitions?: readonly { description: string; nickname: string; id: string }[];
+  delegationRouting?: import("./run-ports").DelegationRouting;
   agentExecutor?: (request: import("./run-ports").AgentExecuteRequest, scope?: import("./run-ports").DelegationScope) => Promise<import("./run-ports").AgentExecuteResult>;
   transcriptSink?: import("./transcript-sink").TranscriptSink;
   toolOutputStore?: ToolOutputStore;

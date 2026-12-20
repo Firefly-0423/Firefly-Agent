@@ -1,5 +1,7 @@
 import type {} from "electron";
 import { IPC } from "../shared/ipc-channels";
+import type { CodeWritePilotRequest, CodeWritePilotStatus } from "../shared/code-write-pilot";
+import type { CodeReviewConfirmResult, CodeReviewLocalModel, CodeReviewPreviewInput, CodeReviewPreviewResult, CodeReviewStatusOnly, CodeReviewTicket } from "../shared/code-review-confirmation";
 import type { OpenInAppListResult, OpenInAppOpenResult } from "../shared/open-in-app-types";
 import type { ReviewRestoreOutcome, ReviewSnapshot } from "../shared/review-types";
 import type { WorkspaceListResult, WorkspaceReadResult, WorkspaceSaveResult } from "../shared/workspace-files-types";
@@ -53,6 +55,18 @@ export function createOpenInAppApi(ipcRenderer: WorkspaceIpcRenderer) {
 
 export function createCodeGitApi(ipcRenderer: WorkspaceIpcRenderer) {
     return {
+        writePilot: (request: CodeWritePilotRequest): Promise<CodeWritePilotStatus> => ipcRenderer.invoke(IPC.CODE_WRITE_PILOT, request),
+        listReadOnlyReviewLocalModels: (sessionId: string): Promise<readonly CodeReviewLocalModel[]> =>
+            ipcRenderer.invoke(IPC.CODE_REVIEW_PREVIEW, { sessionId, action: "list-local-models" }),
+        previewReadOnlyReview: (request: CodeReviewPreviewInput): Promise<CodeReviewPreviewResult> => {
+            return ipcRenderer.invoke(IPC.CODE_REVIEW_PREVIEW, request);
+        },
+        confirmReadOnlyReview: (ticket: CodeReviewTicket): Promise<CodeReviewConfirmResult> => {
+            return ipcRenderer.invoke(IPC.CODE_REVIEW_CONFIRM, ticket);
+        },
+        cancelReadOnlyReview: (ticket: CodeReviewTicket): Promise<CodeReviewStatusOnly> => {
+            return ipcRenderer.invoke(IPC.CODE_REVIEW_CANCEL, ticket);
+        },
         getStatus: (conversationKey: string) => {
             return ipcRenderer.invoke(IPC.CODE_GIT_STATUS, conversationKey);
         },

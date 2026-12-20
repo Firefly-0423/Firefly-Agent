@@ -69,6 +69,7 @@ function bindDesktopControl(): void {
   const row = document.getElementById("desktop-control-row");
   const group = document.getElementById("desktop-control-modes");
   const status = document.getElementById("desktop-grant-status");
+  const scope = document.getElementById("desktop-control-scope");
   const revoke = document.querySelector<HTMLButtonElement>("#desktop-control-revoke");
   const api = window.settings;
   if (!row || !group || !status || !revoke || !api?.getDesktopGrant || !api.selectDesktopControlMode || !api.revokeDesktopControl) return;
@@ -95,7 +96,8 @@ function bindDesktopControl(): void {
         button.classList.toggle("is-active", selected);
         button.setAttribute("aria-pressed", String(selected));
       }
-      revoke.hidden = value.grantStatus !== "active";
+      if (scope) scope.hidden = !visibleModes.has("background");
+      revoke.hidden = value.mode === "readonly";
       status.textContent = value.mode !== "readonly" && !visibleModes.has(value.mode) ? "当前环境不可使用所选的桌面控制模式。"
         : value.grantStatus === "readonly" ? "只读，不操作键鼠"
         : value.grantStatus === "pending" ? "首次执行桌面命令时请求授权，批准后 24 小时内有效"

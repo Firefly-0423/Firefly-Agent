@@ -1,6 +1,6 @@
 import type { AgentExecuteRequest, AgentExecuteResult } from "../loop/run-ports";
 export type { AgentExecuteRequest, AgentExecuteResult };
-import path from "node:path";
+import type { AcquireAgentSessionInput } from "../tasks/agent-session-registry";
 import { getStorageContext } from "../../base/storage/storage-context";
 import { getAgentRunStore } from "../loop/run-store";
 import { prepareAgentRunRecovery } from "../loop/run-recovery";
@@ -21,13 +21,22 @@ import type { ChildSessionParent, DelegationScope } from "./child-session-types"
 import type { runAgentLoop } from "../loop/agent-loop";
 import { createAbortError } from "../../base/utils/abort-utils";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { currentTaskModelBudget } from "../../model/context/task-model-budget";
+import { toolOutputRecordId, toolOutputResultRef } from "../loop/tool-output/file-tool-output-store";
+import { buildDelegationContract, DELEGATED_BUILTINS, describeDelegationContract, MAX_RESEARCH_ROUTES } from "../loop/delegation-contract";
+import { resolveHarnessTier } from "../loop/turn-meter";
 
+// Presentation only. Every lane uses the same admitted Researcher capability,
+// regardless of the skin, matching the existing scheduler's three-partner pool.
+const researchPortraits = ["大黑塔", "丹恒", "知更鸟"] as const;
 
 export function createAgentExecutor(input: {
   parent: ChildSessionParent;
   store: TaskSessionStore;
   profiles: readonly AgentProfile[];
   modelSettings: AgentModelRoutingSettings;
+  /** Main's existing plugin model.run admission; never inferred from the model's intent. */
+  admittedPluginPartners?: boolean;
   runLoop?: typeof runAgentLoop;
   runStore?: import("../loop/run-store").AgentRunStore;
   characterPool?: Pick<TaskCharacterLeasePool, "acquire">;
@@ -42,6 +51,13 @@ export function createAgentExecutor(input: {
     const profile = input.profiles.find(entry => entry.id === request.agentId);
     if (!profile) throw new Error("AGENT_NOT_FOUND");
     if (!request.prompt.trim()) throw new Error("AGENT_PROMPT_REQUIRED");
+    const route = delegationScope?.researchRoute;
+    const taskBudget = currentTaskModelBudget();
+    if (route !== undefined && (!Number.isInteger(route) || route < 0 || route >= MAX_RESEARCH_ROUTES
+      || request.intent?.capability !== "researcher" || request.intent.toolCallId !== delegationScope?.toolCallId
+      || input.admittedPluginPartners || !taskBudget || !input.parent.resolvedWorkspaceRoot || !input.parent.executionCoordinator)) {
+      throw new Error("AGENT_RESEARCH_ROUTE_UNAVAILABLE");
+    }
     const capabilities = resolveAgentCapabilities(profile, input.parent.mode, input.parent.tools, input.parent.capabilities?.skills ?? []);
     const skillBodies = new Map<string, string>();
     for (const skill of capabilities.skills) {
@@ -52,10 +68,32 @@ export function createAgentExecutor(input: {
     }
     const skillContext = buildAutoInjectedSkillContext([...capabilities.skills], id => skillBodies.get(id) ?? null);
     const model = resolveSpecialistModelProfile(input.modelSettings, profile.id, profile.modelProfile);
+    let prompt = request.prompt;
+    if (request.intent) {
+      const { intent } = request;
+      const ownMode = input.parent.mode;
+      const isSupported = (intent.capability === "researcher" && profile.id === "research")
+        || (intent.capability === "coder" && profile.id === "implementation");
+      const budget = taskBudget ? "shared-parent" : input.admittedPluginPartners ? "plugin-run-policy" : undefined;
+      if (!isSupported || (ownMode !== "work" && ownMode !== "code") || !budget ||
+        !input.parent.toolOutputStore || !intent.toolCallId) throw new Error("AGENT_CONTRACT_UNAVAILABLE");
+      const recordId = toolOutputRecordId(input.parent.parentConversationId, input.parent.parentRunId, intent.toolCallId);
+      const contract = buildDelegationContract(intent, {
+        mode: ownMode, boundWorkspace: Boolean(input.parent.resolvedWorkspaceRoot),
+        allowedTools: [...capabilities.tools.map(tool => tool.id), ...DELEGATED_BUILTINS],
+        resultRef: toolOutputResultRef(recordId), budget, effort: resolveHarnessTier(model, model.harnessTier),
+      });
+      prompt = describeDelegationContract(contract);
+    }
     // Restore only factual interruption state from the real prior run. A new run
     // receives fresh source capabilities; this audit projection authorizes no send.
-    const previous = input.store.listForParent(input.parent.parentConversationId).find(session => session.agent.id === profile.id
-      && session.resolvedWorkspaceRoot === (input.parent.resolvedWorkspaceRoot ? path.resolve(input.parent.resolvedWorkspaceRoot) : undefined));
+    const sessionInput: AcquireAgentSessionInput = {
+      agentId: profile.id, modelProfile: profile.modelProfile, savedModelProfileId: model.id,
+      parentConversationId: input.parent.parentConversationId, parentRunId: input.parent.parentRunId,
+      mode: input.parent.mode, resolvedWorkspaceRoot: input.parent.resolvedWorkspaceRoot ?? "",
+      description: profile.role, prompt,
+    };
+    const previous = route === undefined ? registry.getPersistent(sessionInput) : undefined;
     let recoverRunId: string | undefined;
     if (previous && (previous.status === "interrupted" || previous.recoveryRunId)) {
       const recoveryStore = input.runStore ?? (input.parent.backgroundMemory ? getAgentRunStore(getStorageContext().dataRoot) : undefined);
@@ -82,21 +120,17 @@ export function createAgentExecutor(input: {
         });
       }
     }
-    const lease = (input.characterPool ?? taskCharacterLeasePool).acquire(input.parent.parentConversationId, profile.nickname);
+    const nickname = route === undefined ? profile.nickname : researchPortraits[route % researchPortraits.length]!;
+    const lease = (input.characterPool ?? taskCharacterLeasePool).acquire(input.parent.parentConversationId, nickname);
     let session;
     try {
-      session = registry.acquire({
-        agentId: profile.id, modelProfile: profile.modelProfile, savedModelProfileId: model.id,
-        parentConversationId: input.parent.parentConversationId, parentRunId: input.parent.parentRunId,
-        mode: input.parent.mode, resolvedWorkspaceRoot: input.parent.resolvedWorkspaceRoot ?? "",
-        description: profile.role, prompt: request.prompt,
-      });
+      session = route === undefined ? registry.acquire(sessionInput) : registry.createIsolated(sessionInput);
     } catch (error) {
       lease.release();
       throw error;
     }
     const result = await runChildSession({
-      ...input, session, lease, delegationScope, recoverRunId, prompt: request.prompt, description: profile.role,
+      ...input, session, lease, delegationScope, recoverRunId, prompt, description: profile.role,
       systemPrompt: [profile.systemPrompt, buildSkillCatalog([...capabilities.skills]), skillContext].filter(Boolean).join("\n\n"),
       tools: [...capabilities.tools],
       config: { totalTimeoutMs: profile.timeoutMs, ...(model.contextWindowTokens ? { contextWindowTokens: model.contextWindowTokens } : {}) },

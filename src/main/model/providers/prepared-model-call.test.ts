@@ -2,6 +2,7 @@ import OpenAI from "openai";
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AnthropicAdapter } from "./anthropic-adapter";
+import { createTaskModelBudget, runInTaskModelBudget, type TaskModelBudgetSnapshot } from "../context/task-model-budget";
 import { OpenAICompatAdapter } from "./openai-adapter";
 import { ResponsesAdapter } from "./responses-adapter";
 import { setVendorRuntimeSettingsGetter } from "./runtime-settings";
@@ -788,4 +789,73 @@ describe("Local endpoint first-token idle defaults", () => {
       vi.useRealTimers();
     }
   });
+});
+
+
+describe("task budget at the prepared wire boundary", () => {
+  function budget(total = 20000) {
+    let stored: TaskModelBudgetSnapshot | undefined;
+    const journal = { read: () => stored, persist: (snapshot: TaskModelBudgetSnapshot) => { stored = snapshot; } };
+    return { budget: createTaskModelBudget({ maxTotal: total, maxPerRequest: total, maxOutput: 500 }, journal),
+      read: () => stored };
+  }
+  it("adds a bounded wire output before proof and settles the authorized attempt once", async () => {
+    const f = fixture("responses"), test = budget();
+    const sent = vi.fn(async () => sse("responses"));
+    vi.stubGlobal("fetch", sent);
+    const result = await runInTaskModelBudget(test.budget, async () => {
+      const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
+      expect(prepared.request.maxOutputTokens).toBe(500);
+      expect(prepared.request.body.max_output_tokens).toBe(500);
+      return dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 1_000 });
+    });
+    expect(result.text).toBe("完成");
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(test.read()).toMatchObject({ charged: 15, attempts: 1, providerExceeded: false });
+  });
+
+  it("rechecks the remaining task budget before a real wire retry, retaining the uncertain prior debit", async () => {
+    const f = fixture("responses"), test = budget(3_100);
+    const sent = vi.fn(async () => new Response("{}", { status: 503, headers: { "Retry-After": "0" } }));
+    vi.stubGlobal("fetch", sent);
+    let debit = 0;
+    const attempt = runInTaskModelBudget(test.budget, async () => {
+      const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
+      debit = Buffer.byteLength(prepared.serializedBody) + 256 + 500;
+      expect(debit).toBeLessThan(3_100); expect(debit * 2).toBeGreaterThan(3_100);
+      return dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 5_000 });
+    });
+    await expect(attempt).rejects.toMatchObject({ code: "MEMORY_TASK_TOKEN_BUDGET_EXCEEDED" });
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(test.read()).toMatchObject({ charged: debit, attempts: 1 });
+  });
+
+  it("does not record or send a request whose original claim denies dispatch", async () => {
+    const f = fixture("responses"), test = budget();
+    const sent = vi.fn(async () => sse("responses"));
+    vi.stubGlobal("fetch", sent);
+    await expect(runInTaskModelBudget(test.budget, () => dispatchPreparedModelCall({
+      prepared: prepareModelCall(f.adapter, f.request, f.config, f.identity), config: f.config, timeoutMs: 1_000,
+      guardSend: async () => { throw Error("expired synthetic claim"); },
+    }))).rejects.toThrow("expired synthetic claim");
+    expect(sent).not.toHaveBeenCalled();
+    expect(test.read()).toMatchObject({ charged: 0, attempts: 0 });
+  });
+});
+
+it("charges a cache-read-only Anthropic reply as uncached plus cache-read tokens", async () => {
+  const f = fixture("anthropic");
+  let saved: TaskModelBudgetSnapshot | undefined;
+  const budget = createTaskModelBudget({ maxTotal: 20_000, maxPerRequest: 10_000, maxOutput: 500 }, {
+    read: () => saved, persist: snapshot => { saved = snapshot; },
+  });
+  const offline = vi.fn(async () => Response.json({ id: "fixture", type: "message", role: "assistant",
+    content: [{ type: "text", text: "Fixtures reviewed" }], stop_reason: "end_turn",
+    usage: { input_tokens: 12, output_tokens: 3, cache_read_input_tokens: 39 } }));
+  vi.stubGlobal("fetch", offline);
+  await runInTaskModelBudget(budget, () => dispatchPreparedModelCall({
+    prepared: prepareModelCall(f.adapter, { ...f.request, stream: false }, f.config, f.identity), config: f.config, timeoutMs: 5_000,
+  }));
+  expect(saved).toMatchObject({ attempts: 1, charged: 54 });
+  expect(offline).toHaveBeenCalledOnce();
 });

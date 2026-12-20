@@ -31,3 +31,7 @@
 - 施工计划与进度：`docs/superpowers/plans/main-process-layering.md` 及同名 `-progress.md`
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
 - P1-2 PR 1B：[单写入者与冷恢复](../../../docs/superpowers/plans/p1-2-cold-owner.md)、[进度](../../../docs/superpowers/plans/p1-2-cold-owner-progress.md)。
+
+- P2-1 Code 只读独立审查：[施工计划](../../../docs/superpowers/plans/p2-1-code-review-confirmation.md)。
+
+- P2-1 双 Code 任务试点：[施工计划](../../../docs/superpowers/plans/p2-1-code-write-pilot.md)。

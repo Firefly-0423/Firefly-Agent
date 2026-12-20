@@ -121,6 +121,23 @@ async function bridge(options: {
 function running(cooperative = false) { wire.omitTerminal = true; wire.keepOpen = true; wire.finishOnAbort = cooperative; }
 const agentOptions = () => wire.run.mock.calls.at(-1)![0];
 const terminals = (events: any[]) => events.filter(event => ["RUN_FINISHED", "RUN_ERROR"].includes(event.type));
+describe("explicit March 7 Work ingress", () => {
+    it.each([
+        ["work", "三月七，观察合成灯板", "观察合成灯板"],
+        ["work", "请用普通 Work 操作桌面，不要找三月七", undefined],
+        ["code", "三月七：核对空白文档", "核对空白文档"],
+    ] as const)("does not infer a Desktop Operator from %s history or another mode (%s)", async (mode, text, expected) => {
+        session("conversation", mode, [user("old-march7", "三月七：这是历史消息", 1), user("march7-fixture-user", text, 2),
+            { ...answer("march7-fixture-answer", "", 3), answersUserMessageId: "march7-fixture-user" }]);
+        const f = await bridge({ taskRevisionMode: mode, build: vi.fn(async () => built({}, text)) });
+        const ack = await f.run("conversation", { userTurnId: "march7-fixture-user", assistantTurnId: "march7-fixture-answer",
+            messages: [{ role: "user", content: text }] });
+        await f.idle();
+        expect(ack.success).toBe(true);
+        expect(agentOptions().desktopOperatorRequest).toBe(expected);
+    });
+});
+
 describe("run identity and terminal presentation", () => {
     it("uses canonical identity for acknowledgement, options, events and successful effects", async () => {
         session();
@@ -268,6 +285,43 @@ describe("stream content and interactions", () => {
         expect(f.sent[card].value).toMatchObject({ sessionId: "plan-session", interactionId: "plan-approval" });
         if (dismiss)
             expect(f.sent.find(event => event.name === "firefly.choice.dismiss").value).toMatchObject({ id: "plan-approval", runId: f.sent.find(event => event.type === "RUN_STARTED").runId, revision: 1, reason: "timeout" });
+    });
+    it("requires another preview and separate approval when the user edits the plan already on screen", async () => {
+        session("plan-edit", "code");
+        const plan = await import("../../agent/tools/plan-mode");
+        plan.enterPlanDiscussing("plan-edit", wire.root);
+        const file = plan.getPlanPath("plan-edit");
+        fs.mkdirSync(dirname(file), { recursive: true });
+        const first = "# Calendar cleanup\n- Sort completed appointments.\n";
+        const edited = "# Calendar cleanup\n- Leave completed appointments as they are.\n";
+        fs.writeFileSync(file, first);
+        plan.markPlanWritten("plan-edit");
+        const choices: Array<() => void> = [];
+        wire.ask.mockImplementation((_card, send, dismiss, identity) => new Promise(resolve => {
+            const interactionId = "plan-edit-" + identity.revision;
+            send({ interactionId, ...identity, mode: "semantic_clarification", questions: [] });
+            choices.push(() => {
+                dismiss({ id: interactionId, ...identity, reason: "answered" });
+                resolve({ requestId: interactionId, answers: [{ field: "plan_decision", selectedValues: ["approve"] }] });
+            });
+        }));
+        const f = await bridge();
+        await f.run("plan-edit");
+        await vi.waitFor(() => expect(choices).toHaveLength(1));
+        expect(f.sent.find(event => event.name === "firefly.plan.review")?.value.planContent).toBe(first);
+        fs.writeFileSync(file, edited);
+        choices[0]();
+        await vi.waitFor(() => {
+            expect(f.sent.filter(event => event.name === "firefly.plan.approved")).toEqual([]);
+            expect(choices).toHaveLength(2);
+        });
+        expect(plan.getPlanState("plan-edit")).toBe("PLAN_REVIEW");
+        expect(f.sent.filter(event => event.name === "firefly.plan.review").map(event => event.value.planContent)).toEqual([first, edited]);
+        expect(f.sent.filter(event => event.name === "firefly.choice").map(event => event.value.revision)).toEqual([1, 2]);
+        choices[1]();
+        await vi.waitFor(() => expect(f.sent.filter(event => event.name === "firefly.plan.approved")).toHaveLength(1));
+        expect(plan.getPlanState("plan-edit")).toBe("EXECUTING");
+        expect(wire.run).toHaveBeenCalledTimes(1);
     });
     it("requires Main persistence before publishing managed completion despite a forged renderer receipt", async () => {
         session("conversation", "chat", [user("input"), { ...answer("output", ""), answersUserMessageId: "input" }]);
@@ -965,6 +1019,31 @@ describe("run lifetime is independent of the visible page",()=>{
  });
 });
 
+
+describe("local Code review run binding", () => {
+  it("exposes only the active Code binding and retires the review without stopping the Code run", async () => {
+    session("conversation", "code");
+    running();
+    const f = await bridge({ taskRevisionMode: "code" });
+    const { sessionRunOwners } = await import("./session-run-owners");
+    const { activeChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+    const ack = await f.run();
+    const review = sessionRunOwners.get("conversation")?.localCodeReview;
+    expect(review?.built).toEqual({
+      options: { runId: ack.runId, conversationId: "conversation", conversationMode: "code", resolvedWorkspaceRoot: wire.root },
+      boundRunWorkspace: { workspaceRoot: wire.root, boundAt: 23 },
+    });
+    expect(review?.signal.aborted).toBe(false);
+    activeChatTargetRegistry.setActive({ sender: f.sender as never, sessionId: "another", mode: "code", rendererTargetId: "desktop-frame" });
+    expect(review?.signal.aborted).toBe(true);
+    expect(agentOptions().signal.aborted).toBe(false);
+    const subscriber = wire.subscriptions[0];
+    subscriber.next({ type: "RUN_FINISHED", runId: ack.runId, result: { status: "success", externalEffectsMayContinue: false } });
+    subscriber.complete();
+    await f.idle();
+    expect(sessionRunOwners.get("conversation")).toBeUndefined();
+  });
+});
 
 describe("run identity admission", () => {
     it("registers the exact session and assistant identity before invoking the model", async () => {

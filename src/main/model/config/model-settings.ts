@@ -5,7 +5,7 @@ import { createModelConnectionState, normalizeConnectionConfig } from "./model-c
 import type { ModelConnectionSnapshot } from "../../../shared/model-connection-types";
 import type { TestConnectionResult, VendorConfig } from "../providers/types";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { RuntimeProfile } from "../../base/identity/runtime-profile";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "./";
 import { profileContextWindowTokens, LEGACY_DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint, parseContextWindowTokens } from "../../../shared/context-window";
@@ -29,13 +29,12 @@ import { decodeCredentials, migrateCredentials, writeCredentials, MODEL_CREDENTI
 export type { PublicModelConfig } from "../../../shared/model-connection-types";
 import type { AnthropicNativeOptions } from "../providers/types";
 import type { PublicModelConfig } from "../../../shared/model-connection-types";
-
-import { isHarnessTier, normalizeTurnMeterRates } from "../../../shared/harness-tier";
+import { isHarnessTier, normalizeTurnMeterRates, type HarnessTier } from "../../../shared/harness-tier";
 
 // 每个厂商各存一份配置：切走再切回来时，从这里把字段原样恢复。
 export type ProviderProfile = {
   targetCompactWindowTokens?: number;
-  harnessTier?: import("../../../shared/harness-tier").HarnessTier;
+  harnessTier?: HarnessTier;
   meterRates?: import("../../../shared/harness-tier").TurnMeterRates;
   responsesNativeCompaction?: boolean;
   googleContextCaching?: boolean;
@@ -70,6 +69,7 @@ export type ModelSettings = {
   profileTargetCompactTokens?: number;
   /** Default soft compaction target, independent of the active profile's value. */
   targetCompactWindowTokens?: number;
+  harnessTier?: HarnessTier;
   responsesNativeCompaction?: boolean;
   googleContextCaching?: boolean;
   ollamaNative?: OllamaNativeOptions;
@@ -140,6 +140,35 @@ export type ModelSettings = {
 /** 当前配置文件的 schema 版本。 */
 const MODEL_SETTINGS_SCHEMA_VERSION = 2;
 const modelConnections = createModelConnectionState();
+
+export type SavedModelProfileLease = Readonly<{ signal: AbortSignal; release(): void }>;
+type SavedProfileLeaseEntry = { id: string; digest: string; stop: AbortController };
+const savedProfileLeases = new Set<SavedProfileLeaseEntry>();
+
+function savedProfileDigest(settings: ModelSettings, id: string): string | undefined {
+  const matches = settings.modelProfiles?.filter(profile => profile.id === id) ?? [];
+  return matches.length === 1 ? createHash("sha256").update(JSON.stringify(matches[0])).digest("hex") : undefined;
+}
+
+/** Main-only, process-local identity for one saved profile during a confirmed operation. */
+export function acquireSavedModelProfileLease(id: string): SavedModelProfileLease | undefined {
+  const settings = loadModelSettings();
+  if (diagnosticReadOnly || modelSettingsReadFailed) return undefined;
+  const digest = savedProfileDigest(settings, id);
+  if (!digest) return undefined;
+  const stop = new AbortController();
+  const entry = { id, digest, stop };
+  savedProfileLeases.add(entry);
+  return { signal: stop.signal, release: () => { savedProfileLeases.delete(entry); } };
+}
+
+function retireChangedProfileLeases(settings: ModelSettings): void {
+  for (const entry of [...savedProfileLeases]) {
+    if (savedProfileDigest(settings, entry.id) === entry.digest) continue;
+    savedProfileLeases.delete(entry);
+    entry.stop.abort();
+  }
+}
 
 function refreshModelConnections(settings: ModelSettings): void {
   modelConnections.refresh(listSavedModelProfiles(settings), getDefaultModelProfile(settings)?.id);
@@ -262,6 +291,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
       model: typeof input?.model === "string" ? input.model : provider === DEFAULT_MODEL_SETTINGS.provider ? DEFAULT_MODEL_SETTINGS.model : "",
       apiKey: typeof input?.apiKey === "string" ? input.apiKey : "",
       explicitTransport: input?.explicitTransport,
+      harnessTier: input?.harnessTier,
       googleContextCaching: input?.googleContextCaching, ollamaNative: input?.ollamaNative,
     }, provider, legacyContextWindow);
   }
@@ -286,6 +316,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
   const defaultWindow = defaultContextWindowTokensForEndpoint(endpoint);
   return {
     mode, schemaVersion: MODEL_SETTINGS_SCHEMA_VERSION, provider, displayName: profile.displayName,
+    ...(profile.harnessTier ? { harnessTier: profile.harnessTier } : {}),
     baseUrl: profile.baseUrl, model: profile.model, apiKey: profile.apiKey, explicitTransport: profile.explicitTransport,
     reasoning: profile.reasoning, // 顶层镜像，与 explicitTransport 同源（perProvider[currentProvider].reasoning）
     responsesNativeCompaction: profile.responsesNativeCompaction,
@@ -356,6 +387,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
   return {
     ...settings,
     provider: profile.provider, displayName: profile.displayName, baseUrl: profile.baseUrl, model: profile.model,
+    harnessTier: profile.harnessTier,
     apiKey: profile.apiKey, explicitTransport: profile.explicitTransport, reasoning: profile.reasoning, reasoningLevels: profile.reasoningLevels,
     summarizerProfileId: profile.summarizerProfileId, classifierProfileId: profile.classifierProfileId,
     responsesNativeCompaction: profile.responsesNativeCompaction,
@@ -607,6 +639,7 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
   writeCredentials(target, next, MODEL_CREDENTIAL_FIELDS, { requireEncryption: true });
   Object.assign(existing, next);
   if (next.googleContextCaching === undefined) delete existing.googleContextCaching;
+  retireChangedProfileLeases(next);
   refreshModelConnections(next);
   return next;
 }

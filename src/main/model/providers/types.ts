@@ -36,7 +36,7 @@ export type ChatMessage = {
     id: string;
     digest: string;
     revision: number;
-    kind: "run_start" | "state_delta" | "recovery";
+    kind: "run_start" | "state_delta" | "recovery" | "plan_state" | "effort_policy";
   };
   visibility?: "user" | "internal";
   rawAssistant?: unknown;

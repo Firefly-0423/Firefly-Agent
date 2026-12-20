@@ -1,32 +1,57 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const collaborators = vi.hoisted(() => ({
   root: "", run: vi.fn(), trace: [] as string[],
-  store: { create: vi.fn(), checkpoint: vi.fn(), recordTool: vi.fn(), recordTools: vi.fn(), recordCompaction: vi.fn(), markTerminal: vi.fn() },
+  getById: vi.fn(), dispatchDesktop: vi.fn(),
+  store: { create: vi.fn(), get: vi.fn(), readTaskModelBudget: vi.fn(), recordTaskModelBudget: vi.fn(), checkpoint: vi.fn(), recordTool: vi.fn(), recordTools: vi.fn(), recordCompaction: vi.fn(), markTerminal: vi.fn() },
   finalize: vi.fn(),
 }));
-vi.mock("electron", () => ({ app: { getPath: () => collaborators.root } }));
+vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => collaborators.root } }));
 vi.mock("../loop", async original => ({ ...await original<typeof import("../loop")>(), runAgentLoop: collaborators.run }));
+vi.mock("../../model/providers/prepared-model-call", async original => ({
+  ...await original<typeof import("../../model/providers/prepared-model-call")>(),
+  dispatchPreparedModelCall: collaborators.dispatchDesktop,
+}));
 vi.mock("../loop/run-store", () => ({ getAgentRunStore: () => collaborators.store }));
 vi.mock("../review/run-review-tracker", () => ({ getRunReviewTracker: () => ({ finalizeReview: collaborators.finalize }) }));
-vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: { getEnabledTools: () => [], getById: vi.fn() } }));
+vi.mock("../../tooling/registry/tool-registry", async original => ({
+  ...await original<typeof import("../../tooling/registry/tool-registry")>(),
+  toolRegistry: { getEnabledTools: () => [], getById: collaborators.getById },
+}));
 vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: () => "Auditing policy" }));
 import { runAgentLoopWithAdapter } from "./agent-loop-adapter";
 import { DEFAULT_AGENT_LOOP_CONFIG, type AgentLoopInput } from "../loop/types";
+import { createDesktopControlTool } from "./desktop-control-tool";
+import { createDesktopControlOwner } from "./desktop-control-owner";
+import { DesktopWindowSelectionChanged } from "../../platform/computer-use/desktop-action";
+import { initializeStorageContext } from "../../base/storage/storage-context";
+import { resolveRuntimeProfile } from "../../base/identity/runtime-profile";
+import { getCurrentLevel, setCurrentLevel } from "../../platform/permission/permission";
+import { getCustomEndpointProvider } from "../../../shared/custom-endpoint-state";
 
 const result = () => ({ finalAnswer: "Audit ready", finalState: { todoItems: [], uncertainEffects: [] }, terminated: false, rounds: 2 });
 const options = (runId: string) => ({
   runId, settings: { provider: "custom", model: "audit-model", apiKey: "", baseUrl: "https://fixture.invalid", contextWindowTokens: 96000 },
   messages: [{ role: "user", content: "Audit contracts" }], toolSystemContent: "", soulSystemBaseContent: "Workspace identity", executionMode: "work", conversationMode: "work",
 });
-beforeAll(() => { collaborators.root = fs.mkdtempSync(path.join(os.tmpdir(), "adapter-order-")); });
+beforeAll(() => {
+  collaborators.root = fs.mkdtempSync(path.join(os.tmpdir(), "adapter-order-"));
+  initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + collaborators.root],
+    env: {}, isPackaged: false, productionAppData: path.join(collaborators.root, "..", "synthetic-production-unopened") }));
+});
 afterAll(() => fs.rmSync(collaborators.root, { recursive: true, force: true }));
 beforeEach(() => {
   vi.resetAllMocks(); collaborators.trace.length = 0;
-  collaborators.store.create.mockImplementation(() => collaborators.trace.push("persist initial"));
+  const started = new Map<string, { runId: string; conversationId: string }>();
+  collaborators.store.create.mockImplementation(input => {
+    started.set(input.runId, input);
+    collaborators.trace.push("persist initial");
+  });
+  collaborators.store.get.mockImplementation(id => started.get(id));
+  collaborators.store.readTaskModelBudget.mockReturnValue(undefined);
   collaborators.store.markTerminal.mockImplementation(() => { collaborators.trace.push("persist terminal"); return { createdAt: 83 }; });
   collaborators.finalize.mockImplementation(() => collaborators.trace.push("finalize review"));
   collaborators.run.mockImplementation(async () => { collaborators.trace.push("invoke harness"); return result(); });
@@ -48,6 +73,127 @@ describe("Adapter orchestration boundaries", () => {
     expect(collaborators.run).toHaveBeenCalledWith(expect.objectContaining({ memoryRun, transcriptSink: guarded }));
     expect(guarded.checkpoint).toHaveBeenCalledOnce();
     expect(unguarded.checkpoint).not.toHaveBeenCalled();
+  });
+
+  it("does not enter a normal Work model loop when addressed March 7 is unavailable", async () => {
+    const result = await runAgentLoopWithAdapter({
+      ...options("unavailable-march7"), desktopOperatorRequest: "观察合成灯板",
+    } as never, new AbortController().signal, vi.fn());
+    expect(result.reply).toContain("三月七没有操作桌面");
+    expect(collaborators.run).not.toHaveBeenCalled();
+    expect(collaborators.store.markTerminal).toHaveBeenCalledWith("unavailable-march7", "failed");
+  });
+
+  it("routes March 7 to bounded background despite Firefly foreground and a text-only model", async () => {
+    const desktop = createDesktopControlTool(createDesktopControlOwner({
+      getSelectedMode: () => "foreground", getGrant: () => ({ mode: "readonly", grantedAt: 0, expiresAt: 0 }),
+      grantSignal: () => new AbortController().signal, isGrantCurrent: () => false,
+      pick: async () => null, executor: () => { throw Error("unexpected native work"); },
+      getForegroundDisplay: () => null, beginForeground: () => null,
+      screenExecutor: () => { throw Error("unexpected foreground work"); },
+    }), () => true);
+    collaborators.getById.mockReturnValue(desktop);
+    const original = options("private-march7");
+    const signal = new AbortController().signal;
+    await runAgentLoopWithAdapter({
+      ...original, conversationId: "isolated-work", desktopOperatorRequest: "核对独立测试文档",
+      desktopControlTargetSignal: signal, isDesktopControlCurrent: () => true, tools: [desktop],
+      settings: { ...original.settings, provider: getCustomEndpointProvider("local"), baseUrl: "http://127.0.0.1:28331/v1",
+        explicitTransport: "openai", multimodal: false },
+      collectTurnPluginContext: vi.fn(), pollRunAdjustments: vi.fn(),
+    } as never, signal, vi.fn());
+    expect(collaborators.run).toHaveBeenCalledOnce();
+    const input = collaborators.run.mock.calls[0]?.[0] as AgentLoopInput;
+    expect(input.messages).toEqual([{ role: "user", content: "核对独立测试文档" }]);
+    expect(input.config).toMatchObject({ contextWindowTokens: 65_536, maxParallelToolCalls: 1 });
+    expect(input.allowedBuiltinToolIds).toEqual(new Set());
+    expect(input.collectTurnPluginContext).toBeUndefined();
+    expect(input.pollRunAdjustments).toBeUndefined();
+    expect(input.memoryRun).toBeDefined();
+    expect(input.transcriptSink).toBeUndefined();
+    expect(input.tools).toHaveLength(1);
+    expect(input.tools![0].validateArgs?.({ kind: "click", snapshotId: "new", x: 10, y: 10 })).toMatchObject({ valid: false });
+    expect((input.tools![0].inputSchema.properties!.kind as { enum: string[] }).enum)
+      .toEqual(["observe", "select_window", "click", "type", "key", "scroll", "finish"]);
+  });
+
+  it.each([
+    { fault: "consent", code: "E_DESKTOP_BACKGROUND_NOT_APPROVED", message: "没有获得本次后台控制授权", reads: 0 },
+    { fault: "dialog-error", code: "E_DESKTOP_BACKGROUND_NOT_APPROVED", message: "没有获得本次后台控制授权", reads: 0 },
+    { fault: "selection", code: "E_DESKTOP_WINDOW_SELECTION_CANCELLED", message: "没有选定窗口", reads: 0 },
+    { fault: "changed", code: "E_DESKTOP_WINDOW_SELECTION_CHANGED", message: "选中的窗口已关闭或变化", reads: 0 },
+    { fault: "window-list", code: "E_DESKTOP_WINDOW_LIST_UNAVAILABLE", message: "没能列出可选窗口", reads: 0 },
+    { fault: "read", code: "E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE", message: "没能读取已选窗口", reads: 1 },
+  ])("stops March 7 after background $fault failure without reentering its model or hiding the reason", async ({
+    fault, code, message, reads,
+  }) => {
+    const prior = getCurrentLevel();
+    setCurrentLevel("per-action");
+    onTestFinished(() => setCurrentLevel(prior));
+    const targetSignal = new AbortController().signal;
+    const grant = { mode: "background" as const, grantedAt: 1, expiresAt: 2 };
+    const candidate = { hwnd: 12, pid: 89, processStart: "111", title: "private window title", app: "fixture.exe", windowClass: "TestDraft" };
+    const observe = vi.fn(async () => { throw Error("private native reply"); });
+    const act = vi.fn(async () => ({ state: "confirmed" as const }));
+    const owner = createDesktopControlOwner({
+      getSelectedMode: () => "background", getGrant: () => grant, grantSignal: () => targetSignal,
+      isGrantCurrent: value => value === grant,
+      authorize: async () => {
+        if (fault === "dialog-error") throw Error("private native approval failure");
+        return fault === "consent" ? null : grant;
+      },
+      pick: async () => {
+        if (fault === "consent" || fault === "dialog-error") throw Error("picker must not open without consent");
+        if (fault === "window-list") throw Error("private list diagnostics");
+        if (fault === "changed") throw new DesktopWindowSelectionChanged();
+        return fault === "selection" ? null : candidate;
+      },
+      executor: () => ({ observe, act, close: async () => {} }),
+      getForegroundDisplay: () => null, beginForeground: () => null,
+      screenExecutor: () => { throw Error("unexpected foreground work"); },
+    });
+    const desktop = createDesktopControlTool(owner, () => true);
+    collaborators.getById.mockReturnValue(desktop);
+    collaborators.dispatchDesktop.mockResolvedValueOnce({
+      text: "", toolCalls: [{ id: "start-desktop", name: desktop.id, arguments: '{"kind":"observe"}' }],
+    });
+    const runId = "march7-background-" + fault;
+    const { AgentRunStore } = await vi.importActual<typeof import("../loop/run-store")>("../loop/run-store");
+    const journal = new AgentRunStore(collaborators.root);
+    collaborators.store.create.mockImplementation(journal.create.bind(journal));
+    collaborators.store.get.mockImplementation(journal.get.bind(journal));
+    collaborators.store.recordTool.mockImplementation(journal.recordTool.bind(journal));
+    collaborators.store.recordTools.mockImplementation(journal.recordTools.bind(journal));
+    collaborators.store.markTerminal.mockImplementation(journal.markTerminal.bind(journal));
+    collaborators.store.readTaskModelBudget.mockImplementation(journal.readTaskModelBudget.bind(journal));
+    collaborators.store.recordTaskModelBudget.mockImplementation(journal.recordTaskModelBudget.bind(journal));
+    const originalLoop = await vi.importActual<typeof import("../loop")>("../loop");
+    let invocations = 0;
+    collaborators.run.mockImplementation(async (input: AgentLoopInput) => {
+      const model = input.memoryRun!;
+      const call = model.call.bind(model);
+      return originalLoop.runAgentLoop({ ...input,
+        memoryRun: { ...model, call: wire => { invocations++; return call(wire); } },
+      });
+    });
+    const original = options(runId);
+    const event = vi.fn();
+    const reply = await runAgentLoopWithAdapter({
+      ...original, conversationId: runId, conversationMode: "code", desktopOperatorRequest: "只观察合成的空白记事本",
+      desktopControlTargetSignal: targetSignal, isDesktopControlCurrent: () => true, tools: [desktop],
+      settings: { ...original.settings, provider: getCustomEndpointProvider("local"), baseUrl: "http://127.0.0.1:28331/v1",
+        explicitTransport: "openai", multimodal: false },
+    } as never, new AbortController().signal, event);
+    expect(reply).toMatchObject({ reply: expect.stringContaining(message),
+      terminal: { status: "runtime_error", reason: code, errorSource: "tool", externalEffectsMayContinue: false } });
+    expect(invocations).toBe(1);
+    expect(collaborators.dispatchDesktop).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledTimes(reads);
+    expect(act).not.toHaveBeenCalled();
+    expect(collaborators.store.markTerminal).toHaveBeenCalledWith(runId, "failed");
+    const publicOutput = JSON.stringify({ reply, events: event.mock.calls });
+    expect(publicOutput).toContain(message);
+    expect(publicOutput).not.toMatch(/MEMORY_CONTEXT_REQUEST_CHANGED|private window title|private native reply|private list diagnostics|private native approval failure/);
   });
 
   it("preserves all checkpoint fields including a committed compaction epoch", async () => {
@@ -81,6 +227,7 @@ describe("Adapter orchestration boundaries", () => {
     const { AgentRunStore } = await vi.importActual<typeof import("../loop/run-store")>("../loop/run-store");
     const durable = new AgentRunStore(collaborators.root);
     collaborators.store.create.mockImplementation(input => durable.create(input));
+    collaborators.store.get.mockImplementation(id => durable.get(id));
     collaborators.store.recordTools.mockImplementation((id, calls) => durable.recordTools(id, calls));
     collaborators.store.markTerminal.mockImplementation((id, status) => durable.markTerminal(id, status));
     collaborators.run.mockImplementation(async (input: AgentLoopInput) => {

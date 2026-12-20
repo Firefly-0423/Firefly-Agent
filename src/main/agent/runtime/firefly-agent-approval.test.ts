@@ -11,9 +11,19 @@ const host = vi.hoisted(() => ({ root: "", send: vi.fn(), handle: vi.fn(), llm: 
 vi.mock("electron", () => ({ app: { getPath: () => host.root, on: vi.fn(), isPackaged: false },
   BrowserWindow: { getAllWindows: () => [{ webContents: { send: host.send } }] },
   ipcMain: { handle: host.handle } }));
-vi.mock("../loop/agent-loop-llm", () => ({ callLLM: host.llm, summarizeHistory: vi.fn() }));
-vi.mock("../../model/providers", async original => ({ ...await original<typeof import("../../model/providers")>(),
-  getAdapterForConfig: () => ({ id: "g2-model" }) }));
+vi.mock("../loop/agent-loop-llm", async importActual => {
+  const actual = await importActual<typeof import("../loop/agent-loop-llm")>();
+  return {
+    callLLM: (...args: Parameters<typeof actual.callLLM>) => args[0].model === "p21-private-background-fixture"
+      ? actual.callLLM(...args) : host.llm(...args),
+    summarizeHistory: vi.fn(),
+  };
+});
+vi.mock("../../model/providers", async original => {
+  const actual = await original<typeof import("../../model/providers")>();
+  return { ...actual, getAdapterForConfig: (config: VendorConfig) => config.model === "p21-private-background-fixture"
+    ? actual.getAdapterForConfig(config) : { id: "g2-model" } };
+});
 vi.mock("../../base/storage/token-usage-store", () => ({ recordMessage: vi.fn(), recordPluginCall: vi.fn(),
   recordModelCall: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordRequest: vi.fn() }));
 
@@ -32,6 +42,12 @@ import { getAgentRunStore } from "../loop/run-store";
 import { createTranscriptSink } from "../loop/transcript-sink";
 import { createDesktopControlOwner } from "./desktop-control-owner";
 import { createDesktopControlTool } from "./desktop-control-tool";
+import { composePromptLayers, type PromptLayers } from "../../model/prompt/prompt-layers";
+import { isTrustedInternalTranscriptMessage } from "../../model/prompt/internal-transcript";
+import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
+import { ResponsesAdapter } from "../../model/providers/responses-adapter";
+import type { ChatMessage, ChatResponse, ToolSpec, VendorConfig } from "../../model/providers/types";
+import type { AgentLoopConfig } from "../loop/types";
 
 const execute = vi.fn(async () => "g2 saved");
 const tool: ToolDefinition = { id: "g2_save", name: "G2 save", description: "Synthetic approval probe", enabled: true,
@@ -66,14 +82,23 @@ afterEach(() => {
   fs.rmSync(host.root, { recursive: true, force: true });
 });
 
-it.each([["chat", true], ["work", true], ["code", true], ["chat", false]] as const)(
-  "%s with trusted desktop=%s sends a snapshot only when trusted", async (mode, trusted) => {
-  const runId = "desktop-vision-" + mode + "-" + trusted;
+const desktopCases = [
+  ["chat", true, "complete"], ["chat", false, "complete"],
+  ["work", true, "complete"], ["work", false, "complete"],
+  ["code", true, "complete"], ["code", false, "complete"],
+  ["code", true, "cancel"],
+] as const;
+
+it.each(desktopCases)("%s with trusted desktop=%s (%s) serializes only the authorized, live observation", async (mode, trusted, ending) => {
+  const runId = "desktop-vision-" + mode + "-" + trusted + "-" + ending;
   const config = options(mode, runId);
   const grant = { mode: "foreground" as const, grantedAt: 1, expiresAt: 2 };
   const control = new AbortController();
+  const userCancel = new AbortController();
   const close = vi.fn().mockResolvedValue(undefined);
-  const observe = vi.fn().mockResolvedValue({ snapshotId: "fixture-snapshot", nodes: [],
+  const snapshotId = "fixture-snapshot";
+  const pngDataUrl = "data:image/png;base64,VklTSU9OX0ZJWFRVUkU=";
+  const observe = vi.fn().mockResolvedValue({ snapshotId, nodes: [],
     image: { png: Buffer.from("VISION_FIXTURE"), width: 80, height: 40 } });
   const pick = vi.fn().mockResolvedValue({ hwnd: 33, pid: 321, processStart: "99", title: "Demo", app: "draft.exe", windowClass: "Fixture" });
   const owner = createDesktopControlOwner({ getGrant: () => grant, grantSignal: () => control.signal,
@@ -84,36 +109,198 @@ it.each([["chat", true], ["work", true], ["code", true], ["chat", false]] as con
   const desktop = createDesktopControlTool(owner, () => true);
   toolRegistry.register(desktop);
   const calls = [{ id: "observe-call", name: desktop.id, arguments: '{"kind":"observe"}' }];
-  host.llm.mockReset().mockResolvedValueOnce({
-    text: "", toolCalls: calls, finishReason: "tool_calls", raw: {},
-    assistantMessage: { role: "assistant", content: "", toolCalls: calls },
-  }).mockResolvedValue({
-    text: "Observed", toolCalls: [], finishReason: "stop", raw: {},
-    assistantMessage: { role: "assistant", content: "Observed" },
+  const adapter = new ResponsesAdapter("offline-desktop", {
+    id: "offline-desktop", displayName: "Offline Responses", transport: "openai", baseUrl: "https://fixture.invalid/v1",
+    authStyle: "bearer", defaultModel: "fixture", supportsTools: true, supportsThinking: false,
+    thinkingField: null, cacheStrategy: "none", testStrategy: "text",
+  });
+  type WireBlock = { type: string; text?: string; image_url?: string };
+  const wire: Array<{
+    body: string;
+    blocks: WireBlock[];
+    proof: ReturnType<typeof liveDesktopObservation>;
+    effort: boolean[];
+    observationCalls: number;
+  }> = [];
+  // The two replies are fixtures. Compose, validate and serialize the actual Main
+  // messages during the run (while any transient proof is still live).
+  host.llm.mockReset().mockImplementation(async (vendor: VendorConfig, layers: PromptLayers, messages: ChatMessage[],
+    tools: ToolSpec[], _config: AgentLoopConfig, signal?: AbortSignal): Promise<ChatResponse> => {
+    const projected = composePromptLayers(layers, messages);
+    const proof = liveDesktopObservation(projected.messages);
+    const body = adapter.buildStreamRequest({
+      model: vendor.model, messages: projected.messages, promptLayers: projected.metadata, tools,
+    }, vendor).body;
+    const input: Array<{ content?: WireBlock[] }> = JSON.parse(body).input;
+    wire.push({ body, blocks: input.flatMap(item => Array.isArray(item.content) ? item.content : []), proof,
+      effort: messages.filter(message => message.internal?.kind === "effort_policy").map(isTrustedInternalTranscriptMessage),
+      observationCalls: observe.mock.calls.length });
+    if (wire.length === 1) return { text: "", toolCalls: calls, finishReason: "tool_calls", raw: {},
+      assistantMessage: { role: "assistant", content: "", toolCalls: calls } };
+    if (ending === "cancel") {
+      userCancel.abort();
+      signal?.throwIfAborted(); // Match an offline transport honoring the real run signal.
+    }
+    return { text: "Observed", toolCalls: [], finishReason: "stop", raw: {},
+      assistantMessage: { role: "assistant", content: "Observed" } };
   });
   try {
-    await lastValueFrom(new FireflyAgent({ threadId: config.conversationId! }).runWithEvents({
-      ...config, tools: [desktop], ...(trusted ? { isDesktopControlCurrent: () => true } : {}),
+    const agent = new FireflyAgent({ threadId: config.conversationId! });
+    const events = await lastValueFrom(agent.runWithEvents({
+      ...config, signal: userCancel.signal, tools: [desktop],
+      ...(trusted ? { isDesktopControlCurrent: () => true } : {}),
     }).pipe(toArray()));
+    expect(events.filter(event => event.type === EventType.RUN_FINISHED)).toEqual([
+      expect.objectContaining({ runId, result: expect.objectContaining({ status: ending === "cancel" ? "cancelled" : "success" }) }),
+    ]);
     expect(pick).not.toHaveBeenCalled();
+    expect(cards()).toHaveLength(0);
+    expect(wire).toHaveLength(2);
+    const [first, second] = wire;
+    const expectNoDesktop = (frame: typeof first) => {
+      expect(frame.proof).toBeUndefined();
+      expect(frame.observationCalls).toBe(0);
+      expect(frame.blocks.some(part => part.type === "input_image")).toBe(false);
+      expect(frame.body).not.toContain(pngDataUrl);
+      expect(frame.body).not.toContain(snapshotId);
+      expect(frame.body).not.toContain("这是桌面工具回传的整屏观察");
+    };
+    expectNoDesktop(first);
+    expect(first.effort).toEqual(mode === "chat" ? [] : [true]);
+    expect(first.blocks.some(part => part.type === "input_text" && part.text?.startsWith("[EFFORT_POLICY]\n")))
+      .toBe(mode !== "chat");
     if (!trusted) {
+      expectNoDesktop(second);
       expect(observe).not.toHaveBeenCalled();
       expect(close).not.toHaveBeenCalled();
-      expect(host.llm.mock.calls.every(call => !call[2].some((m: { visibility?: string }) => m.visibility === "internal"))).toBe(true);
       return;
     }
+    expect(second.observationCalls).toBe(1);
     expect(observe).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
-    expect(host.llm).toHaveBeenCalledTimes(2);
-    expect(host.llm.mock.calls[0][2].some((m: { visibility?: string }) => m.visibility === "internal")).toBe(false);
-    expect(host.llm.mock.calls[1][2].at(-1)).toMatchObject({ role: "user", visibility: "internal", content: [
-      expect.objectContaining({ type: "text", text: expect.stringContaining("Save synthetic note") }), expect.objectContaining({ type: "image_url" }),
-    ] });
-    expect(cards()).toHaveLength(0);
+    expect(second.proof).toMatchObject({ runId, sessionId: config.conversationId });
+    expect(second.blocks.filter(part => part.type === "input_image"))
+      .toEqual([{ type: "input_image", image_url: pngDataUrl }]);
+    expect(second.blocks).toContainEqual({ type: "input_text", text: expect.stringContaining("本轮聊天里已经收到的用户任务（不是从截图读到的）：\"Save synthetic note\"") });
+    expect(control.signal.aborted).toBe(false);
+    expect(() => second.proof!.assertCurrent()).toThrow("MEMORY_CONTEXT_OBSERVATION_STALE");
   } finally {
     control.abort();
     toolRegistry.unregister(desktop.id);
     await owner.stop();
+  }
+});
+
+it.each(["complete", "target-changed"] as const)("keeps March 7's Code desktop task and model turns isolated (%s)", async variant => {
+  const runId = "private-desktop-code-" + variant;
+  const config = options("code", runId);
+  const objective = "在空白测试文档输入 M7_FIXTURE_TEXT，核对后结束";
+  const grant = { mode: "background" as const, grantedAt: 1, expiresAt: 2 };
+  const foreground = { mode: "foreground" as const, surface: "display" as const, grantedAt: 1, expiresAt: 2 };
+  const control = new AbortController();
+  const epoch = new AbortController();
+  const close = vi.fn().mockResolvedValue(undefined);
+  let index = 0;
+  const observe = vi.fn(async () => {
+    const round = index++;
+    return { snapshotId: "synthetic-frame-" + round,
+      nodes: [{ role: "Edit", name: "synthetic editor", elementRef: "editor-" + round }] };
+  });
+  const act = vi.fn().mockResolvedValue({ state: "confirmed" });
+  const choose = vi.fn(async () => ({ hwnd: 5, pid: 12, processStart: "1", title: "PRIVATE_WINDOW_TITLE",
+    app: "fixture.exe", windowClass: "Fixture" }));
+  const authorize = vi.fn(async (mode: string) => mode === "background" ? grant : null);
+  const screenExecutor = vi.fn(() => { throw Error("foreground must not run for March 7"); });
+  const owner = createDesktopControlOwner({
+    getGrant: () => foreground, authorize, grantSignal: () => control.signal, isGrantCurrent: value => value === grant || value === foreground,
+    pick: choose, executor: () => ({ observe, act, close }),
+    getForegroundDisplay: () => null, screenExecutor, beginForeground: () => null,
+  });
+  const desktop = createDesktopControlTool(owner, () => true);
+  const wires: Array<{ request: Request; text: string }> = [];
+  const sender = vi.fn(async (source: Request, init?: RequestInit) => {
+    const request = new Request(source, init);
+    wires.push({ request, text: await request.clone().text() });
+    const round = wires.length;
+    // When the visible target changes and immediately returns, its dynamic
+    // callback may look current again, but the in-flight epoch is dead.
+    if (variant === "target-changed" && round === 2) epoch.abort();
+    const args = round <= 3 ? { kind: "observe" } : round === 4
+      ? { kind: "type", snapshotId: "synthetic-frame-2", elementRef: "editor-2", text: "M7_FIXTURE_TEXT" }
+      : round === 5 ? { kind: "finish" } : undefined;
+    const delta = args
+      ? { role: "assistant", tool_calls: [{ index: 0, id: "m7-tool-" + round, type: "function",
+        function: { name: desktop.id, arguments: JSON.stringify(args) } }] }
+      : { role: "assistant", content: "M7_FIXTURE_COMPLETE" };
+    const response = { id: "m7-chunk-" + round, object: "chat.completion.chunk", created: 1,
+      model: "p21-private-background-fixture", choices: [{ index: 0, delta, finish_reason: args ? "tool_calls" : "stop" }],
+      usage: { prompt_tokens: 64, completion_tokens: 10, total_tokens: 74 } };
+    return new Response("data: " + JSON.stringify(response) + "\n\ndata: [DONE]\n\n", {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  vi.stubGlobal("fetch", sender);
+  toolRegistry.register(desktop);
+  try {
+    const run = new FireflyAgent({ threadId: config.conversationId! }).runWithEvents({
+      ...config, maxToolRounds: 7, isDesktopControlCurrent: () => true, tools: [desktop, tool],
+      desktopOperatorRequest: objective, desktopControlTargetSignal: epoch.signal,
+      messages: [{ role: "user", content: "PRIVATE_PARENT_HISTORY_CANARY" },
+        { role: "assistant", content: "Parent history is not Desktop Operator input." }, ...config.messages],
+      settings: { ...config.settings, provider: "自定义端点（本地）", baseUrl: "http://127.0.0.1:49151/v1", apiKey: "",
+        model: "p21-private-background-fixture", explicitTransport: "openai", multimodal: false } as FireflyRunOptions["settings"],
+    });
+    const events = await lastValueFrom(run.pipe(toArray()));
+    const expectedRounds = variant === "target-changed" ? 2 : 6;
+    expect(sender).toHaveBeenCalledTimes(expectedRounds);
+    expect(host.llm).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(cards()).toHaveLength(0);
+    expect(events.filter(event => event.type === EventType.RUN_FINISHED)).toEqual([
+      expect.objectContaining({ runId, result: expect.objectContaining({
+        status: variant === "target-changed" ? "cancelled" : "success",
+      }) }),
+    ]);
+    expect(authorize).toHaveBeenCalledExactlyOnceWith("background", expect.objectContaining({ lane: "march7" }));
+    expect(choose).toHaveBeenCalledOnce();
+    expect(screenExecutor).not.toHaveBeenCalled();
+    const recorded = JSON.stringify(getAgentRunStore(host.root).get(runId));
+    expect(recorded).not.toContain("PRIVATE_PARENT_HISTORY_CANARY");
+    type WireMessage = { content?: Array<{ type: string; image_url: { url: string } }> | string };
+    const pics = (body: { messages: WireMessage[] }) => body.messages.flatMap(message =>
+      Array.isArray(message.content) ? message.content.filter(block => block.type === "image_url").map(block => block.image_url.url) : []);
+    for (const [round, { request, text }] of wires.entries()) {
+      const body = JSON.parse(text);
+      expect(request.url).toBe("http://127.0.0.1:49151/v1/chat/completions");
+      expect(request.redirect).toBe("error");
+      expect(["authorization", "cookie", "x-api-key"].some(name => request.headers.has(name))).toBe(false);
+      expect(text).toContain(objective);
+      expect(text).not.toContain("PRIVATE_PARENT_HISTORY_CANARY");
+      expect(text).not.toContain("Save synthetic note");
+      expect(body.tools.map((row: { function: { name: string } }) => row.function.name)).toEqual([desktop.id]);
+      expect(Buffer.byteLength(text, "utf8") + 256 + body.max_tokens).toBeLessThanOrEqual(65_536);
+      expect(pics(body)).toEqual([]);
+      expect(text).not.toContain("PRIVATE_WINDOW_TITLE");
+      if (round === 1) expect(text).toContain("editor-0");
+    }
+    expect(recorded).not.toContain("PRIVATE_WINDOW_TITLE");
+    if (variant === "target-changed") {
+      expect(wires[1]!.request.signal.aborted).toBe(true);
+      expect(observe).toHaveBeenCalledOnce();
+      expect(act).not.toHaveBeenCalled();
+      expect(JSON.stringify(events)).not.toContain("M7_FIXTURE_COMPLETE");
+      return;
+    }
+    expect(observe).toHaveBeenCalledTimes(4);
+    expect(act).toHaveBeenCalledExactlyOnceWith(grant, expect.anything(),
+      expect.objectContaining({ snapshotId: "synthetic-frame-2" }), { kind: "type", elementRef: "editor-2", text: "M7_FIXTURE_TEXT" });
+    expect(JSON.stringify(events)).toContain("M7_FIXTURE_COMPLETE");
+  } finally {
+    control.abort();
+    toolRegistry.unregister(desktop.id);
+    await owner.stop();
+    vi.unstubAllGlobals();
   }
 });
 

@@ -37,3 +37,14 @@ describe("Internal facts in a model transcript", () => {
     expect(() => isTrustedInternalTranscriptMessage(recorded)).toThrow("MEMORY_CONTEXT_PROMPT_CHANGED");
   });
 });
+
+it("keeps a saved copy as history but does not let it suppress a new host fact", () => {
+  const issue = (runId: string) => createInternalTranscriptMessage({
+    kind: "effort_policy", runId, revision: 1, content: "Same Standard guidance",
+  });
+  const diskCopy: ChatMessage = JSON.parse(JSON.stringify(issue("fixture-old")));
+  const fresh = issue("fixture-new");
+  const result = appendInternalTranscriptMessage([diskCopy], fresh);
+  expect(result).toEqual([diskCopy, fresh]);
+  expect(result.filter(isTrustedInternalTranscriptMessage)).toEqual([fresh]);
+});

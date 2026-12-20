@@ -3,7 +3,7 @@ import { DesktopControlGrant } from "./desktop-control-grant";
 import { EventEmitter } from "node:events";
 import { resolve } from "node:path";
 import { spawn } from "node:child_process";
-import { ForegroundExecutor, createForegroundExecutor } from "./foreground-executor";
+import { ForegroundExecutor, createForegroundExecutor, createNativeBackgroundEditor } from "./foreground-executor";
 
 vi.mock("node:child_process", async importOriginal => ({
   ...await importOriginal<typeof import("node:child_process")>(), spawn: vi.fn(),
@@ -213,3 +213,56 @@ it.each([["Ctrl+Esc","ctrl+escape"],["Return","enter"],["Control_L + L","ctrl+l"
     await f.executor.close();
   },
 );
+
+function editorWorker(response: string, code = 0) {
+  const worker = Object.assign(new EventEmitter(), {
+    stdin: Object.assign(new EventEmitter(), { writable: true, write: vi.fn(), end: vi.fn() }),
+    stdout: new EventEmitter(), kill: vi.fn(),
+  });
+  worker.stdin.write.mockImplementation(() => {
+    worker.stdout.emit("data", Buffer.from(response));
+    worker.emit("close", code);
+  });
+  return worker;
+}
+
+it("forwards only a projected approved window and exact editor proof over native private stdin", async () => {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const probe = editorWorker("[41,2,88]\n");
+  const insert = editorWorker("confirmed\nreleased\n");
+  const start = vi.mocked(spawn);
+  start.mockReset().mockReturnValueOnce(probe as unknown as ReturnType<typeof spawn>)
+    .mockReturnValueOnce(insert as unknown as ReturnType<typeof spawn>);
+  const identity = { pid: 41, hwnd: 2, processStart: "71", app: "fixture.exe", title: "Test", windowClass: "NativeSurface" };
+  const target = { ...identity, signal: new AbortController().signal, validate: () => true };
+  const path = resolve("firefly-desktop-input.exe");
+  const port = createNativeBackgroundEditor(path);
+  try {
+    const id = await port.probe(target, target.signal);
+    expect(id).toEqual([41,2,88]);
+    expect(await port.insert(target, id!, "ready", target.signal))
+      .toEqual({ state: "confirmed", verification: "exact_text_readback" });
+    expect(JSON.parse(probe.stdin.write.mock.calls[0]![0])).toEqual({ op: "uia_editor_probe", target: identity });
+    expect(JSON.parse(insert.stdin.write.mock.calls[0]![0])).toEqual({
+      op: "uia_editor_insert", target: identity, runtime_id: [41,2,88], text: "ready",
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledWith(path, [], expect.objectContaining({ shell: false, windowsHide: true }));
+  } finally { await port.close(); start.mockReset(); vi.unstubAllGlobals(); }
+});
+
+it.each([
+ ["confirmed\n", 0], ["confirmed\nreleased\n", 1], ["confirmed\nrelease_failed\n", 0],
+])("does not surface a native editor success without release and process exit (%s/%s)", async (reply, exitCode) => {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const start = vi.mocked(spawn);
+  start.mockReset().mockReturnValueOnce(editorWorker(reply, exitCode) as unknown as ReturnType<typeof spawn>);
+  const target = { pid: 41, hwnd: 2, processStart: "71", app: "editor.exe", title: "Test", windowClass: "NativeSurface",
+    signal: new AbortController().signal, validate: () => true };
+  const port = createNativeBackgroundEditor(resolve("firefly-desktop-input.exe"));
+  try {
+    await expect(port.insert(target, [41,2,88], "ready", target.signal)).rejects.toThrow("desktop_input_unconfirmed");
+    await expect(port.close()).rejects.toThrow("desktop_release_unconfirmed");
+    expect(start).toHaveBeenCalledOnce();
+  } finally { start.mockReset(); vi.unstubAllGlobals(); }
+});

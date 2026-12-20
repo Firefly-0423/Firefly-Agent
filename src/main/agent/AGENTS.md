@@ -48,6 +48,7 @@
 - 分层设计：`docs/design/main-process-layering.md`
 - 施工计划与进度：`docs/superpowers/plans/main-process-layering.md` 及同名 `-progress.md`
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
+- P2-1：[伙伴外观与能力路由](../../../docs/superpowers/specs/p2-1-capability-routing.md)、[施工计划](../../../docs/superpowers/plans/p2-1-capability-routing.md)、[进度](../../../docs/superpowers/plans/p2-1-capability-routing-progress.md)。
 - 记忆运行准入修复：[施工计划](../../../docs/superpowers/plans/run-lifecycle-fix.md)、[验证报告](../../../docs/superpowers/plans/run-lifecycle-fix-progress.md)。
 - 运行中插入的提交与恢复（#96）：[施工计划](../../../docs/superpowers/plans/queue-insert-commit.md)、[验证报告](../../../docs/superpowers/plans/queue-insert-commit-progress.md)。
 - 运行中插入的模型说明（#96 后续 PR 2）：[施工计划](../../../docs/superpowers/plans/queue-insert-framing.md)、[验证报告](../../../docs/superpowers/plans/queue-insert-framing-progress.md)。
@@ -56,3 +57,11 @@
 - P1-2 PR 1B：[单写入者与冷恢复](../../../docs/superpowers/plans/p1-2-cold-owner.md)、[进度](../../../docs/superpowers/plans/p1-2-cold-owner-progress.md)。
 
 - P1-3A 上下文预算与整理：[验证记录](../../../docs/superpowers/plans/p1-3a-context-policy-progress.md)。
+
+- P2-1 Code 只读独立审查：[施工计划](../../../docs/superpowers/plans/p2-1-code-review-confirmation.md)。
+
+- P2-1 编排主线：[派单、计划与 Effort](../../../docs/superpowers/plans/p2-1-mainline-contract-plan-effort.md)。
+
+- P2-1 双 Code 任务试点：[施工计划](../../../docs/superpowers/plans/p2-1-code-write-pilot.md)。
+
+- P2-1 三月七独立桌面上下文：[施工计划](../../../docs/superpowers/plans/p2-1-desktop-operator-window.md)。

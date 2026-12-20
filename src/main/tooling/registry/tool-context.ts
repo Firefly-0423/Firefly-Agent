@@ -62,6 +62,8 @@ export interface ToolContext {
   authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string };
   revalidateToolPermission?: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean) => boolean;
   strictWorkspacePolicy?: StrictWorkspacePolicy;
+  /** Current approved, exact write_file invocation; returns the narrower fixed native root or throws. */
+  codeWritePilot?: (file: string, call: ToolContext) => string;
   execution?: { scope: ExecutionScope; permit?: LeafPermit; coordinator: RunExecutionCoordinator };
 }
 

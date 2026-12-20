@@ -28,6 +28,8 @@ export type ToolCallSchedulerOptions<T> = {
   classify: (call: ToolCall) => ToolExecutionMode;
   signal?: AbortSignal;
   maxParallel: number;
+  /** A pure read-only batch can wait for every wave before changing the parent history. */
+  deferGroupCommit?: boolean;
   calls: ToolCall[];
 };
 
@@ -257,11 +259,11 @@ async function runParallelGroup<T>(calls: ToolCallExecution[], maxParallel: numb
       } else {
         settled[next.index] = { ready: true, result: next.result };
       }
-      // While a partner is still running, results and new launches wait. Committing appends to the parent transcript,
-      // which revokes the parent history every running partner read (memory evidence is bound to the transcript as
-      // read); launches wait too, so a commit that halts still stops everything after it.
+      // Never change parent history while a partner reads it. A pure read-only
+      // research batch also keeps the same history for later waves. All other
+      // groups commit before launching more work so a halt remains a barrier.
       if (activeCounts.delegation === 0) {
-        await commitReady();
+        if (!options.deferGroupCommit) await commitReady();
         launchAvailable();
       }
     }

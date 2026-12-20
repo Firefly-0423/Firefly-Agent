@@ -18,6 +18,7 @@ import type { AgentRuntime } from "../agent/runtime/agent-runtime";
 import type { EmbeddingIndexService } from "../agent/services/embedding/embedding-index-service";
 import type { ProactiveLifecycle } from "../features/proactive/proactive-lifecycle";
 import type { GitService } from "../platform/git/git-service";
+import type { ResolvedGitExecutable } from "../platform/git/git-executable";
 import type { LspManager } from "../platform/lsp/manager";
 import type { ScreenshotService } from "../platform/screenshot/screenshot-lifecycle";
 import type { MusicBootstrap } from "../features/music/bootstrap";
@@ -40,6 +41,7 @@ export interface CoreServices {
   screenshot: ScreenshotService;
   lsp: LspManager;
   git: GitService;
+  resolveCodeGit?: () => Promise<ResolvedGitExecutable | null>;
   proactive: ProactiveLifecycle;
   embedding: EmbeddingIndexService;
   social: SocialContextService;

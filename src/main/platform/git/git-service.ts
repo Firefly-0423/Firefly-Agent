@@ -1,11 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { simpleGit, type DiffResult } from "simple-git";
 import type { ChatSession } from "../../../shared/chat-types";
 import { emptyCodeGitStatus, MAX_UNTRACKED_LINE_STATS } from "../../../shared/code-git-types";
 import type { CodeGitChangeKind, CodeGitFileChange, CodeGitStatus } from "../../../shared/code-git-types";
 import type { ResolvedGitExecutable } from "./git-executable";
-import { buildToolExecutionEnv } from "../../base/security/child-process-env";
+import { buildMinimalHelperEnv, buildToolExecutionEnv } from "../../base/security/child-process-env";
+import { canonicalPath, within } from "../../base/identity/runtime-profile";
 import { createGitWorkspaceWatcher } from "./git-workspace-watcher";
 import type { GitWorkspaceWatcher } from "./git-workspace-watcher";
 
@@ -108,6 +111,7 @@ export type GitServiceDeps = {
   createWorkspaceWatcher?: (onWorkspaceChanged: (sessionIds: readonly string[]) => void) => GitWorkspaceWatcher;
   createClient?: (input: { workspaceRoot: string; executable: ResolvedGitExecutable }) => GitClient;
   resolveExecutable: () => Promise<ResolvedGitExecutable | null>;
+  getBundledLocalReviewGitPath?: () => string;
   getSession: (sessionId: string) => ChatSession | null;
 };
 
@@ -131,6 +135,8 @@ export type GitService = {
   revert: (ctx: TrustedGitContext, commit: string) => Promise<string>;
   diff: (ctx: TrustedGitContext, options?: GitDiffQuery) => Promise<GitDiffResult>;
   log: (ctx: TrustedGitContext, options?: GitLogQuery) => Promise<GitLogEntry[]>;
+  localReviewHead: (ctx: TrustedGitContext, signal: AbortSignal) => Promise<string | undefined>;
+  localReviewDiff: (ctx: TrustedGitContext, query: { ref: string; file: string; maxLines: number }, signal: AbortSignal) => Promise<GitDiffResult>;
   switchBranchForSession: (sessionId: string, branch: string, create: boolean) => Promise<string>;
   commitForSession: (sessionId: string, message: string, paths: string[]) => Promise<string>;
   pushForSession: (sessionId: string) => Promise<string>;
@@ -152,6 +158,67 @@ function repositoryKey(workspaceRoot: string): string {
 
 function isStatusResult(value: ReadyWorkspace | CodeGitStatus): value is CodeGitStatus {
   return "state" in value;
+}
+
+const localGitError = (): never => { throw Error("OFFLINE_REVIEW_SCOPE"); };
+const samePath = (left: string, right: string) => path.relative(left, right) === "";
+const localAbsolute = (value: string): boolean => path.isAbsolute(value) &&
+  (process.platform !== "win32" || /^[a-z]:[\\/]/iu.test(value));
+
+function localReviewGitPath(workspaceRoot: string, env: NodeJS.ProcessEnv, bundled?: string): string | undefined {
+  const windows = process.platform === "win32";
+  const configuredPath = Object.entries(env).find(([name]) => windows ? name.toUpperCase() === "PATH" : name === "PATH")?.[1] ?? "";
+  const candidates = configuredPath.split(path.delimiter).filter(localAbsolute)
+    .map(dir => path.join(dir, windows ? "git.exe" : "git"));
+  if (bundled && localAbsolute(bundled)) candidates.push(bundled);
+  for (const candidate of candidates) {
+    if (within(workspaceRoot, candidate) || !fs.existsSync(candidate)) continue;
+    let actual: string;
+    try {
+      actual = fs.realpathSync.native(candidate);
+      if (!localAbsolute(actual) || within(workspaceRoot, actual) || !fs.statSync(actual).isFile()) continue;
+      fs.accessSync(actual, fs.constants.X_OK);
+    } catch { continue; }
+    return actual;
+  }
+  return undefined;
+}
+
+function assertDirectReviewMetadata(workspaceRoot: string): void {
+  const metadata = path.join(workspaceRoot, ".git");
+  if (!localAbsolute(workspaceRoot) || !samePath(canonicalPath(metadata), metadata)) localGitError();
+  for (const name of ["objects", "info", "objects/info"]) {
+    const directory = path.join(metadata, name);
+    try {
+      const info = fs.lstatSync(directory);
+      if (!info.isDirectory() || !samePath(canonicalPath(directory), directory)) localGitError();
+    } catch (error) {
+      if (name === "objects" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  for (const name of ["commondir", "config.worktree", "objects/info/alternates", "objects/info/http-alternates"]) {
+    try { fs.lstatSync(path.join(metadata, name)); localGitError(); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  for (const name of ["config", "HEAD", "index"]) {
+    const file = path.join(metadata, name);
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1 || !samePath(canonicalPath(file), file)) localGitError();
+  }
+  const attributes = path.join(metadata, "info", "attributes");
+  try {
+    const info = fs.lstatSync(attributes);
+    if (!info.isFile() || info.nlink !== 1 || info.size > 65_536 || !samePath(canonicalPath(attributes), attributes)) localGitError();
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  // Git may read indirect config while parsing its own repository, without any Git transport.
+  const config = path.join(metadata, "config");
+  const handle = fs.openSync(config, fs.constants.O_RDONLY);
+  try {
+    const bytes = Buffer.alloc(65_537);
+    const length = fs.readSync(handle, bytes);
+    if (length > 65_536 || length !== fs.fstatSync(handle).size ||
+      /(?:^|\n)\s*\[\s*include(?:if)?(?=[\s.\]"])/iu.test(bytes.toString("utf8", 0, length))) localGitError();
+  } finally { fs.closeSync(handle); }
 }
 
 export function createGitService(deps: GitServiceDeps): GitService {
@@ -257,6 +324,33 @@ export function createGitService(deps: GitServiceDeps): GitService {
     const gate = await gateSession(sessionId);
     if (isStatusResult(gate)) throw new Error(gate.message ?? "Git 状态暂时不可用");
     return gate;
+  }
+
+
+  const runGit = promisify(execFile);
+  async function readWithoutGitEgress(ctx: TrustedGitContext, args: readonly string[], signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    assertDirectReviewMetadata(ctx.workspaceRoot);
+    const env = buildMinimalHelperEnv();
+    // Search only explicit absolute locations from Main's configured PATH or its
+    // own bundled executable; don't probe "git" from the reviewed directory.
+    const executable = localReviewGitPath(ctx.workspaceRoot, env, deps.getBundledLocalReviewGitPath?.());
+    if (!executable) throw Error("LOCAL_REVIEW_GIT_UNAVAILABLE");
+    const binaryDirectory = path.dirname(executable);
+    const windows = process.platform === "win32";
+    const nullDevice = windows ? "NUL" : "/dev/null";
+    const system = env.SystemRoot ?? env.SYSTEMROOT ?? env.WINDIR;
+    for (const name of Object.keys(env)) if (windows ? name.toUpperCase() === "PATH" : name === "PATH") delete env[name];
+    env.PATH = [binaryDirectory, ...(windows ? (system && localAbsolute(system) ? [path.join(system, "System32"), system] : []) : ["/usr/bin", "/bin"])].join(path.delimiter);
+    const { stdout } = await runGit(executable, [
+      "--no-pager", "--no-lazy-fetch", "--no-optional-locks", "--no-replace-objects",
+      "--attr-source=HEAD", "--git-dir=" + path.join(ctx.workspaceRoot, ".git"), "--work-tree=" + ctx.workspaceRoot,
+      "-c", "core.fsmonitor=false", "-c", "core.attributesFile=" + nullDevice, ...args,
+    ], {
+      cwd: binaryDirectory, encoding: "utf8", windowsHide: true, timeout: 4_000, maxBuffer: 1024 * 1024, signal,
+      env: { ...env, GIT_ALLOW_PROTOCOL: "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nullDevice, GIT_ATTR_NOSYSTEM: "1" },
+    });
+    return stdout;
   }
 
   async function clientFor(ctx: TrustedGitContext): Promise<GitClient> {
@@ -378,6 +472,37 @@ export function createGitService(deps: GitServiceDeps): GitService {
         ...(ctx.assertToolFileTargets ? { assertReadPaths: ctx.assertToolFileTargets } : {}) };
       query.staged = options.staged ?? false;
       return client.getDiff(query);
+    },
+
+    async localReviewHead(ctx, signal) {
+      if (ctx.mode !== "code") throw Error("LOCAL_REVIEW_GIT_SCOPE");
+      const head = (await readWithoutGitEgress(ctx, ["rev-parse", "--verify", "HEAD"], signal)).trim();
+      return /^(?:[\da-f]{40}|[\da-f]{64})$/iu.test(head) ? head : undefined;
+    },
+
+    async localReviewDiff(ctx, { ref, file, maxLines }, signal) {
+      if (ctx.mode !== "code" || !ctx.assertToolFileTargets || !/^(?:[\da-f]{40}|[\da-f]{64})$/iu.test(ref)
+        || !isRepoRelative(file) || !Number.isInteger(maxLines) || maxLines <= 0 || maxLines > MAX_PATCH_LINES) {
+        throw Error("LOCAL_REVIEW_GIT_SCOPE");
+      }
+      ctx.assertToolFileTargets([file]);
+      const common = ["--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", "--color=never"];
+      const files = ["--", literalPathspec(file)];
+      const stat = await readWithoutGitEgress(ctx, ["diff", ...common, "--numstat", "-z", ref, ...files], signal);
+      const entry = /^(\d+|-)\t(\d+|-)\t([^\0]+)\0$/u.exec(stat);
+      const summary: DiffResult = { files: [], insertions: 0, deletions: 0, changed: 0 };
+      if (!entry) return shapeDiff({ base: ref, staged: true, summary, patch: "", maxLines });
+      const [, added, removed, name] = entry;
+      ctx.assertToolFileTargets([name]);
+      if (name !== file) throw Error("LOCAL_REVIEW_GIT_SCOPE");
+      const binary = added === "-" || removed === "-";
+      const insertions = countToken(added), deletions = countToken(removed);
+      summary.files = [binary ? { binary: true, file, before: 0, after: 0 } : { binary: false, file, insertions, deletions, changes: insertions + deletions }];
+      Object.assign(summary, { insertions, deletions, changed: 1 });
+      const patch = await readWithoutGitEgress(ctx, ["diff", ...common, "--patch", "--no-indent-heuristic",
+        "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ", ref, ...files], signal);
+      ctx.assertToolFileTargets([name]);
+      return shapeDiff({ base: ref, staged: true, summary, patch, maxLines });
     },
 
     async log(ctx, options = {}) {

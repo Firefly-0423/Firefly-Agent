@@ -1,6 +1,6 @@
 import { STORED_FACT_POLICY } from "../../../model/context/working-context";
 import { buildCurrentTodoNotebookContext, TODO_WORKING_NOTEBOOK_POLICY } from "../../loop/todo-working-notebook";
-import { createInternalTranscriptMessage, appendInternalTranscriptMessage } from "../../../model/prompt/internal-transcript";
+import { createInternalTranscriptMessage, appendInternalTranscriptMessage, type InternalTranscriptKind } from "../../../model/prompt/internal-transcript";
 import type { FireflyRunOptions } from "../firefly-agent";
 import type { PromptLayers } from "../../../model/prompt/prompt-layers";
 import type { ChatMessage } from "../../../model/providers/types";
@@ -32,6 +32,12 @@ export function materializeAgentLoopStartTranscript(start: {
     runId: start.runId, content: contexts.join(layerSeparator),
   });
   return appendInternalTranscriptMessage(start.messages, addition);
+}
+
+/** Journal a new host fact without replacing the user's history or any prior run prompt. */
+export function appendRunFact(messages: readonly ChatMessage[], runId: string, kind: InternalTranscriptKind, content: string): ChatMessage[] {
+  const revision = messages.reduce((highest, entry) => Math.max(highest, entry.internal?.revision ?? 0), 0) + 1;
+  return appendInternalTranscriptMessage(messages, createInternalTranscriptMessage({ runId, revision, kind, content }));
 }
 
 export function buildAgentLoopPromptLayers(

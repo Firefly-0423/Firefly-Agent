@@ -18,10 +18,18 @@ vi.mock("../../../model/config/model-settings", () => ({ loadModelSettings: () =
 vi.mock("../../tasks/task-session-store", () => ({ getTaskSessionStore: taskStore }));
 vi.mock("../../loop/tool-output/file-tool-output-store", () => ({ FileToolOutputStore: toolOutputStore }));
 vi.mock("./event-mapper", () => ({ sendTaskLifecycleAsAgui: vi.fn() }));
-vi.mock("electron", () => ({ app: { getPath: vi.fn(() => "E:\\synthetic-firefly-runtime") } }));
+vi.mock("electron", () => ({ app: { isPackaged: false, getPath: vi.fn(() => "E:\\synthetic-firefly-runtime") } }));
 
 import { prepareToolRuntime } from "./tool-runtime";
-import { approvePlan, enterPlanDiscussing, markPlanWritten, moveToReview, resetPlanSessionsForTest } from "../../tools/plan-mode";
+import { createDesktopControlTool } from "../desktop-control-tool";
+import type { DesktopRunAccess } from "../desktop-control-owner";
+import { enterPlanDiscussing, markPlanWritten, moveToReview, resetPlanSessionsForTest } from "../../tools/plan-mode";
+import { approveFixturePlan } from "../../tools/plan-mode.test-support";
+
+const testRead = { id: "read_file", name: "Read", description: "Read fixture", enabled: true,
+  risk: "fs-read", effectKind: "read", inputSchema: { type: "object", properties: {} }, execute: async () => "" };
+const testWrite = { id: "write_file", name: "Write", description: "Write fixture", enabled: true,
+  risk: "fs-write", effectKind: "mutation", inputSchema: { type: "object", properties: {} }, execute: async () => "" };
 
 function prepareRuntime(mode: "code" | "chat" | "work" = "code", permissionMode: "normal" | "allow_all" = "normal", identity: { runId?: string } = { runId: "run-synthetic" }) {
   return prepareToolRuntime({
@@ -30,7 +38,7 @@ function prepareRuntime(mode: "code" | "chat" | "work" = "code", permissionMode:
       messages: [{ role: "user", content: "Inspect synthetic plan" }] } as never,
     signal: new AbortController().signal,
     prepared: { threadId: "plan-runtime", runId: identity.runId, systemPrompt: "system",
-      vendorConfig: {}, tools: [], runStore: {} } as never,
+      vendorConfig: {}, tools: [testRead, testWrite], runStore: {} } as never,
     sendBaseEvent: vi.fn(),
   });
 }
@@ -50,6 +58,44 @@ describe("harness tool runtime", () => {
       description: "reads a file",
       risk: "safe",
     });
+  });
+
+
+  it.each([
+    { label: "ordinary Work with old preview enabled", explicit: false, mode: "foreground", legacy: true, current: true, backgroundAvailable: true, admitted: true },
+    { label: "addressed March 7 with Firefly foreground and no preview flags", explicit: true, mode: "foreground", legacy: false, current: true, backgroundAvailable: true, admitted: true },
+    { label: "addressed March 7 in existing background mode", explicit: true, mode: "background", legacy: false, current: true, backgroundAvailable: true, admitted: true },
+    { label: "unavailable March 7", explicit: true, mode: "readonly", legacy: false, current: true, backgroundAvailable: true, admitted: false },
+    { label: "March 7 without a background driver despite available foreground", explicit: true, mode: "foreground", legacy: false, current: true, backgroundAvailable: false, admitted: false },
+    { label: "stale March 7", explicit: true, mode: "foreground", legacy: false, current: false, backgroundAvailable: true, admitted: false },
+  ] as const)("only sends $label down its authorized desktop path", async ({ explicit, mode, legacy, current, backgroundAvailable, admitted }) => {
+    getCurrentLevel.mockReturnValue("per-action");
+    const execute = vi.fn(async (_access: DesktopRunAccess) => ({ state: "observed" }));
+    const tool = createDesktopControlTool({
+      selectedMode: (lane: string) => lane === "march7" && mode !== "readonly" ? "background" : mode, execute,
+    } as never, lane => lane === "firefly" || backgroundAvailable, legacy ? { privateObservationTrial: true } : undefined);
+    getById.mockReturnValue(tool);
+    const target = new AbortController();
+    if (!current) target.abort();
+    const options = {
+      conversationId: "march-route-fixture", conversationMode: "work", executionMode: "work", runId: "march-run",
+      settings: { multimodal: true, contextWindowTokens: 96_000 }, isDesktopControlCurrent: () => true, desktopControlTargetSignal: target.signal,
+      messages: [{ role: "user", content: "请操作测试文档" }],
+      ...(explicit ? { desktopOperatorRequest: "操作测试文档" } : {}),
+    };
+    const runtime = prepareToolRuntime({ options: options as never, signal: new AbortController().signal,
+      prepared: { threadId: options.conversationId, runId: options.runId, tools: [tool],
+        vendorConfig: {}, runStore: {} } as never, sendBaseEvent: vi.fn() });
+    const args = { kind: "observe" };
+    expect(await runtime.checkPermission(tool.id, args, undefined, { toolCallId: "call-fixture" })).toBe(admitted);
+    await tool.execute(args, { runId: options.runId, caller: "firefly", authorizedToolCall: { toolId: tool.id, args } } as never);
+    if (!admitted) expect(execute).not.toHaveBeenCalled();
+    else {
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.[0].openPrivateObservation).toBeUndefined();
+      expect(execute.mock.calls[0]?.[0].lane).toBe(explicit ? "march7" : "firefly");
+      expect(Boolean(execute.mock.calls[0]?.[0].independentModel)).toBe(explicit);
+    }
   });
 
   it("does not consult desktop registry or accept an approval receipt for a remote run", async () => {
@@ -114,7 +160,7 @@ describe("harness tool runtime", () => {
     enterPlanDiscussing("plan-runtime");
     markPlanWritten("plan-runtime");
     expect(moveToReview("plan-runtime")).toBe(true);
-    expect(approvePlan("plan-runtime")).toBe(true);
+    expect(approveFixturePlan("plan-runtime")).toBe(true);
     getCurrentLevel.mockReturnValue("full");
     const runtime = prepareRuntime("code", "allow_all");
     getById.mockReturnValue({ id: "run_shell", risk: "shell" });
@@ -168,7 +214,7 @@ describe("harness tool runtime", () => {
       settings: { provider: "test", baseUrl: "", model: "model", apiKey: "" },
       messages: [{ role: "user", content: "读文件" }], requestUserClarification: clarify, permissionMode: "prompt" };
     const prepared = { threadId: options.conversationId, runId: "run-1", systemPrompt: "system",
-      vendorConfig: {}, tools: [], runStore: {} };
+      vendorConfig: {}, tools: [testRead, testWrite], runStore: {} };
     const runtime = prepareToolRuntime({ options: options as never, prepared: prepared as never,
       signal: controller.signal, sendBaseEvent: vi.fn() });
 
@@ -184,7 +230,8 @@ describe("harness tool runtime", () => {
     expect(createAgentExecutor).toHaveBeenCalledWith(expect.objectContaining({
       parent: expect.objectContaining({ signal: runtime.signal }),
     }));
-    expect(createAgentExecutor.mock.calls[0][0].profiles).toHaveLength(12);
+    expect(createAgentExecutor.mock.calls[0][0].profiles.map(profile => profile.id)).toEqual(["research", "implementation"]);
+    expect(runtime.delegationRouting?.capabilities.map(capability => capability.id)).toEqual(["researcher", "coder"]);
     controller.abort();
     expect(runtime.signal.aborted).toBe(true);
   });
@@ -200,7 +247,7 @@ it("uses the canonical Main registry and injects the same coordinator into the c
       options: { conversationId: "synthetic-main", conversationMode: "work", resolvedWorkspaceRoot,
         settings: {}, messages: [] } as never,
       signal: new AbortController().signal,
-      prepared: { threadId: "synthetic-main", runId, systemPrompt: "synthetic", vendorConfig: {}, tools: [], runStore: {} } as never,
+      prepared: { threadId: "synthetic-main", runId, systemPrompt: "synthetic", vendorConfig: {}, tools: [testRead], runStore: {} } as never,
       sendBaseEvent: vi.fn(),
     });
     const first = prepare(root, "main-a");

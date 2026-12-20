@@ -109,6 +109,10 @@ export const IPC = {
   CODE_GIT_SWITCH_BRANCH: "code-git:switch-branch",
   CODE_GIT_UNWATCH: "code-git:unwatch",
   CODE_GIT_WATCH: "code-git:watch",
+  CODE_REVIEW_CANCEL: "code-review:cancel",
+  CODE_REVIEW_CONFIRM: "code-review:confirm",
+  CODE_REVIEW_PREVIEW: "code-review:preview",
+  CODE_WRITE_PILOT: "code-write-pilot:request",
   // ---- DESKTOP ----
   DESKTOP_ASR_CANCEL: "desktop-asr:cancel",
   DESKTOP_ASR_FRAME: "desktop-asr:frame",

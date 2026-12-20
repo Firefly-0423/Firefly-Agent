@@ -1,17 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const services = vi.hoisted(() => ({
-  state: vi.fn(), supplement: vi.fn(), path: vi.fn(), release: vi.fn(), read: vi.fn(),
+  state: vi.fn(), supplement: vi.fn(), approved: vi.fn(), reopen: vi.fn(), release: vi.fn(), read: vi.fn(),
 }));
 vi.mock("fs", () => ({ promises: { readFile: services.read } }));
 vi.mock("../../tools/plan-mode", () => ({
-  getPlanState: services.state, supplementPlan: services.supplement, getPlanPath: services.path, completeExecution: services.release,
+  getPlanState: services.state, supplementPlan: services.supplement, getApprovedPlan: services.approved,
+  reopenChangedPlan: services.reopen, completeExecution: services.release,
 }));
 import { completePlanRun, preparePlanRunContext } from "./plan-lifecycle";
 
 beforeEach(() => {
   vi.resetAllMocks();
-  services.path.mockReturnValue("D:\\workspace\\approved.md");
+  services.approved.mockReturnValue({ review: { planPath: "D:\\workspace\\approved.md" }, content: " \n- Verify cancellation\n " });
   services.release.mockReturnValue("D:\\workspace\\approved.md");
 });
 
@@ -29,7 +30,11 @@ describe("Plan state at run boundaries", () => {
   });
   it("reopens review before capturing the discussion state", async () => {
     services.state.mockReturnValueOnce("PLAN_REVIEW").mockReturnValueOnce("PLAN_DISCUSSING");
-    expect(await preparePlanRunContext({ mode: "code", threadId: "planning-thread" })).toEqual({ planState: "PLAN_DISCUSSING" });
+    services.supplement.mockReturnValue(true);
+    expect(await preparePlanRunContext({ mode: "code", threadId: "planning-thread" })).toEqual({
+      planState: "PLAN_DISCUSSING", planFact: "[PLAN_STATE]\nPLAN_DISCUSSING\n收到追加修改，原版本不视为批准。\n只讨论和读取；草稿未批准，不可派写入工作。按现有计划入口送审。",
+    });
+    expect(services.read).not.toHaveBeenCalled();
     expect(services.supplement).toHaveBeenCalledExactlyOnceWith("planning-thread");
     expect(services.state.mock.invocationCallOrder[0]).toBeLessThan(services.supplement.mock.invocationCallOrder[0]);
     expect(services.supplement.mock.invocationCallOrder[0]).toBeLessThan(services.state.mock.invocationCallOrder[1]);
@@ -61,11 +66,19 @@ describe("Plan state at run boundaries", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("does not append older approval text if the state changed while reading it", async () => {
+    services.state.mockReturnValueOnce("EXECUTING").mockReturnValueOnce("EXECUTING").mockReturnValue("NORMAL");
+    services.read.mockResolvedValue("Earlier local fixture.");
+    expect(await preparePlanRunContext({ mode: "code", threadId: "planning-thread" })).toEqual({ planState: "NORMAL" });
+    expect(services.read).toHaveBeenCalledOnce();
+  });
+
   it("awaits and trims the approved plan when preparing an executing run", async () => {
     services.state.mockReturnValue("EXECUTING");
     services.read.mockResolvedValue(" \n- Verify cancellation\n ");
     expect(await preparePlanRunContext({ mode: "code", threadId: "planning-thread" })).toEqual({
       planState: "EXECUTING", planContextBlock: "[PLAN_CONTEXT]\n用户已批准以下实施计划。请严格按计划清单顺序执行，用 update_todo 维护任务进度：\n\n- Verify cancellation",
+      planFact: "[PLAN_STATE]\nEXECUTING\n按已批准计划推进，原有文件权限和逐项审批仍然生效。\n[PLAN_CONTEXT]\n用户已批准以下实施计划。请严格按计划清单顺序执行，用 update_todo 维护任务进度：\n\n- Verify cancellation",
     });
     expect(services.read).toHaveBeenCalledExactlyOnceWith("D:\\workspace\\approved.md", "utf8");
   });

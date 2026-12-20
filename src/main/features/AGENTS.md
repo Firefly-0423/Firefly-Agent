@@ -50,3 +50,8 @@
 - 运行中插入的模型说明（#96 后续 PR 2）：[施工计划](../../../docs/superpowers/plans/queue-insert-framing.md)、[验证报告](../../../docs/superpowers/plans/queue-insert-framing-progress.md)。
 
 - 插件仅保留本地导入和已安装管理：[施工计划](../../../docs/superpowers/plans/local-extension-intake.md)。
+
+- P2-1 Code 只读独立审查：[施工计划](../../../docs/superpowers/plans/p2-1-code-review-confirmation.md)。
+
+- P2-1 多工作树宿主只读预检：[施工计划](../../../docs/superpowers/plans/p2-1-mainline-contract-plan-effort.md#coder-多工作树宿主只读预检不切写入)。
+- P2-1 双 Code 任务试点：[施工计划](../../../docs/superpowers/plans/p2-1-code-write-pilot.md)。

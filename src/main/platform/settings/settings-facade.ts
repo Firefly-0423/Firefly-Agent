@@ -41,6 +41,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   chatSocialContextEnabled: true,
   chatToolsEnabled: false,
   computerUseEnabled: false,
+  desktopControlGrant: normalizeDesktopControlRecord(null),
   emailEnabled: false,
   emailFromName: "",
   emailSmtpHost: "",

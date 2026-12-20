@@ -64,3 +64,75 @@ test("opens branch actions in an application dialog without native prompt", asyn
     expect(prompt).not.toHaveBeenCalled();
   } finally { await React.act(async () => root.unmount()); prompt.mockRestore(); Reflect.deleteProperty(window, "codeGit"); }
 });
+
+
+test("requires explicit selection and a second confirmation for the existing local Code review", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const preview = {
+    status: "preview", previewId: "11111111-2222-3333-4444-555555555555", expiresInMs: 60_000,
+    destination: { provider: "local-rules", destinationId: "this-device", checkId: "conflict-markers" },
+    scope: { workspaceRoot: "fixture", baseRevision: "synthetic", view: "staged", paths: ["one.txt"] },
+    coverage: { partial: false, included: [{ path: "one.txt", hunks: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 3 }] }], omitted: [] },
+  };
+  const api = {
+    getStatus: vi.fn().mockResolvedValue({
+      sessionId: "git-session", state: "ready", branch: null, lines: { insertions: 1, deletions: 0 },
+      summary: { added: 1, modified: 1, deleted: 0, renamed: 0, conflicted: 0 },
+      files: [
+        { path: "one.txt", kind: "modified", staged: true, unstaged: false, insertions: 1, deletions: 0 },
+        { path: "untracked.txt", kind: "added", staged: false, unstaged: true, insertions: 1, deletions: 0 },
+      ], ahead: 0, behind: 0,
+    }),
+    listReadOnlyReviewLocalModels: vi.fn().mockResolvedValue([{ profileId: "local-choice", label: "Synthetic local model",
+      modelId: "synthetic-model", url: "http://127.0.0.1:18080/v1/chat/completions" }]),
+    previewReadOnlyReview: vi.fn().mockResolvedValue(preview),
+    confirmReadOnlyReview: vi.fn().mockResolvedValue({
+      status: "reviewed", coverage: preview.coverage,
+      findings: [{ path: "one.txt", line: 2, note: "合并冲突标记" }],
+    }),
+    cancelReadOnlyReview: vi.fn().mockResolvedValue({ status: "cancelled" }),
+    watch: vi.fn().mockResolvedValue(undefined), unwatch: vi.fn().mockResolvedValue(undefined), onChanged: vi.fn(() => vi.fn()),
+  };
+  Object.defineProperty(window, "codeGit", { configurable: true, value: api });
+  const host = document.body.appendChild(document.createElement("main"));
+  const root = createRoot(host);
+  const button = (name: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent?.includes(name));
+  try {
+    await React.act(async () => root.render(React.createElement(CodeGitPanel, { sessionId: "git-session", todoState: null })));
+    expect(button("瓦尔特 · 本地检查")).toBeDefined();
+    await React.act(async () => button("瓦尔特 · 本地检查")!.click());
+    expect(button("预览检查范围")?.disabled).toBe(true);
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="检查方式"]')?.value).toBe("");
+    expect(host.textContent).not.toContain("untracked.txt");
+    await React.act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await React.act(async () => button("预览检查范围")!.click());
+    expect(api.previewReadOnlyReview).toHaveBeenCalledExactlyOnceWith({ sessionId: "git-session", paths: ["one.txt"], view: "staged" });
+    expect(api.confirmReadOnlyReview).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("不发送源码");
+    await React.act(async () => button("确认本地检查")!.click());
+    expect(api.confirmReadOnlyReview).toHaveBeenCalledExactlyOnceWith({ sessionId: "git-session", previewId: preview.previewId });
+    expect(host.textContent).toContain("one.txt:2");
+    expect(host.textContent).toContain("合并冲突标记");
+
+    await React.act(async () => button("关闭")!.click());
+    api.previewReadOnlyReview.mockResolvedValueOnce({
+      ...preview, destination: { provider: "local-model", profileId: "local-choice", modelId: "synthetic-model",
+        url: "http://127.0.0.1:18080/v1/chat/completions" },
+    });
+    await React.act(async () => button("瓦尔特 · 本地检查")!.click());
+    await React.act(async () => {
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="检查方式"]')!;
+      select.value = "local-choice";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await React.act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await React.act(async () => button("预览检查范围")!.click());
+    expect(api.previewReadOnlyReview).toHaveBeenLastCalledWith({
+      sessionId: "git-session", paths: ["one.txt"], view: "staged", localModelProfileId: "local-choice",
+    });
+    expect(api.confirmReadOnlyReview).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("http://127.0.0.1:18080/v1/chat/completions");
+    expect(host.textContent).toContain("synthetic-model");
+  } finally { await React.act(async () => root.unmount()); Reflect.deleteProperty(window, "codeGit"); }
+});

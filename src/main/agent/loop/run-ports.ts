@@ -4,6 +4,7 @@ import type { SdkStreamRunInput } from "../../model/providers/sdk-stream/runtime
 import type { ChatResponse } from "../../model/providers/types";
 import type { TranscriptSink } from "./transcript-sink";
 import type { TaskSessionStatus } from "../../../shared/task-session";
+import type { DelegationCapabilityId, DelegationIntent } from "./delegation-contract";
 import type { TaskWriteEvidence, ModelExecutionEvent } from "../../../shared/agent-execution-evidence";
 
 export type RunEvent = {
@@ -22,6 +23,9 @@ export type RunEvent = {
   type: string;
 };
 export type RunModelSettings = {
+  /** Satellite vision is admitted only when the Main model profile supports images. */
+  multimodal?: boolean;
+  harnessTier?: import("../../../shared/harness-tier").HarnessTier;
   googleContextCaching?: boolean;
   ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity;
@@ -50,6 +54,20 @@ export interface MainMemoryRun {
   getMemoryUse?(): import("../../../shared/context-usage").MemoryUseReceipt | undefined;
   close(): Promise<void>;
 }
-export interface DelegationScope { groupId: string; toolCallId: string }
-export interface AgentExecuteRequest { agentId: string; prompt: string }
+export interface DelegationCapability { id: DelegationCapabilityId; description: string }
+export interface DelegationRouting {
+  readonly capabilities: readonly DelegationCapability[];
+  /** Main-only opt-in for a normal, workspace-bound desktop task. */
+  readonly localResearchBatch?: true;
+  available(): boolean;
+  observeTools(calls: readonly import("../../model/providers/types").ToolCall[]): void;
+  userScopeChanged(): void;
+}
+export interface DelegationScope {
+  groupId: string;
+  toolCallId: string;
+  /** Ordinal assigned only to an admitted, read-only Researcher branch by Main. */
+  researchRoute?: number;
+}
+export interface AgentExecuteRequest { agentId: string; prompt: string; intent?: DelegationIntent }
 export interface AgentExecuteResult { agentId: string; sessionId: string; status: TaskSessionStatus; text: string; writes?: TaskWriteEvidence[]; executionEvents?: ModelExecutionEvent[]; error?: { code: string; message: string } }

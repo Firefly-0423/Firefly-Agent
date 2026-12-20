@@ -1,6 +1,9 @@
 # Firefly 文档
 
 - [P1-3B：闲置会话整理](superpowers/plans/p1-3b-idle-compaction.md) · [施工进度](superpowers/plans/p1-3b-idle-compaction-progress.md)
+- [P2-1 双 Code 任务试点](superpowers/specs/p2-1-code-write-pilot.md) · [施工计划](superpowers/plans/p2-1-code-write-pilot.md) · [验证记录](superpowers/plans/p2-1-code-write-pilot-progress.md)
+- [P2-1 三月七独立桌面上下文](superpowers/specs/p2-1-desktop-operator-window.md) · [施工计划](superpowers/plans/p2-1-desktop-operator-window.md) · [验证记录](superpowers/plans/p2-1-desktop-operator-window-progress.md)
+- [P2-1：伙伴外观与能力路由](superpowers/specs/p2-1-capability-routing.md) · [施工计划](superpowers/plans/p2-1-capability-routing.md) · [验证记录](superpowers/plans/p2-1-capability-routing-progress.md)
 
 - [P1-2 PR 1B：单写入者与冷恢复](superpowers/specs/p1-2-cold-owner.md) · [施工计划](superpowers/plans/p1-2-cold-owner.md) · [验证记录](superpowers/plans/p1-2-cold-owner-progress.md)
 

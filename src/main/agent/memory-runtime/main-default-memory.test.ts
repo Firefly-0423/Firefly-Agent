@@ -30,6 +30,9 @@ import type { MemoryPanelAction, MemoryPanelOutcome } from "../../../shared/memo
 import { exactly } from "../../../shared/testing/error-code.test-support";
 import { frameRunInsertion, RUN_INSERTION_FRAME_HEAD } from "../loop/run-insertion-framing";
 
+const isolatedAgentApp = vi.hoisted(() => ({ userData: "" }));
+vi.mock("electron", () => ({ app: { getPath: () => isolatedAgentApp.userData } }));
+
 const isolation = fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
 const cleanups: Array<() => Promise<void>> = [];
@@ -2524,4 +2527,260 @@ describe("desktop idle checkpoints", () => {
     expect(await read(f)).toEqual(expected);
     if(cause!=="append")expect(await f.store.read(id)).toEqual(raw);
   });
+});
+
+it.each(["fits", "older-selected", "explicit-summary", "hard-limit"] as const)("keeps governed desktop SMH Responses usable without calling unbounded compact (%s)", async outcome => {
+  const f = await fixture("code", { nativeProvider: "responses" });
+  const { vendorConfigFromSettings } = await import("../../model/providers/vendor-config");
+  const { createTaskModelBudget, runInTaskModelBudget } = await import("../../model/context/task-model-budget");
+  f.settings.contextWindowTokens = f.settings.modelProfiles![0].contextWindowTokens = 18_000;
+  f.settings.modelProfiles![0].responsesNativeCompaction = true;
+  if (outcome === "explicit-summary") {
+    f.settings.modelProfiles![0].summarizerProfileId = "configured-text";
+    f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "configured-text", provider: "OpenRouter",
+      model: "configured-summary-fixture", baseUrl: "https://summary.invalid/v1", explicitTransport: "openai", responsesNativeCompaction: undefined });
+  }
+  await f.user("session-a", "OLD_VISIBLE_DIALOG ".repeat(outcome === "older-selected" || outcome === "explicit-summary" ? 3200 : 60) + "ORIGINAL_OLD_TAIL", "u-old");
+  for (let n = 0; n < 4; n++) await f.user("session-a", "near turn " + n, "u-near-" + n);
+  await f.user("session-a", outcome === "hard-limit" ? "PROTECTED_CURRENT ".repeat(2900) : "current question", "u-current");
+  const original = await f.store.read("session-a");
+  const egress: Array<{ url: string; summary: boolean }> = [], slices: string[] = [];
+  f.respond(async request => {
+    if (!request) throw Error("missing fixture request");
+    const body = await request.json(), raw = JSON.stringify(body);
+    const summary = new URL(request.url).hostname === "summary.invalid";
+    egress.push({ url: request.url, summary });
+    if (summary) {
+      expect(outcome).toBe("explicit-summary");
+      expect(request.url).toBe("https://summary.invalid/v1/chat/completions");
+      expect(body.model).toBe("configured-summary-fixture");
+      expect(body.max_tokens).toBeGreaterThan(0);
+      expect(raw).not.toContain("current question");
+      slices.push(...JSON.parse(body.messages.at(-1).content).history.map((part: { text:string }) => part.text));
+      return Response.json({ choices: [{ message: { content: "EXPLICIT_BOUNDED_SUMMARY" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 90, completion_tokens: 10 } });
+    }
+    expect(new URL(request.url).pathname).toBe("/v1/responses");
+    expect(body.model).toBe(f.config.model);
+    expect(body.max_output_tokens).toBeGreaterThan(0);
+    expect(raw).toContain("current question");
+    expect(raw).toContain(outcome === "explicit-summary" ? "EXPLICIT_BOUNDED_SUMMARY" : "ORIGINAL_OLD_TAIL");
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant",
+      content: [{ type: "output_text", text: "continued" }] }], usage: { input_tokens: 90, output_tokens: 10 } });
+  });
+  const admission = f.memory.authorizeRun(f.event, "session-a")!;
+  const run = await f.memory.openRun(f.input("session-a", "budget-native-" + outcome));
+  let snapshot: import("../../model/context/task-model-budget").TaskModelBudgetSnapshot | undefined;
+  const budget = createTaskModelBudget({ maxTotal: 300_000, maxPerRequest: 75_000, maxOutput: 4500 }, {
+    read: () => snapshot, persist: value => { snapshot = value; },
+  });
+  try {
+    const config = vendorConfigFromSettings(f.settings.modelProfiles![0]);
+    const result = runInTaskModelBudget(budget, () => run.call({ ...f.call(), adapter: getAdapterForConfig(config), config }));
+    if (outcome === "hard-limit" || outcome === "older-selected") {
+      await expect(result).rejects.toThrow("MEMORY_CONTEXT_RECENT_OVER_BUDGET");
+      expect(f.sent).toHaveLength(0);
+    } else {
+      await expect(result).resolves.toMatchObject({ text: "continued" });
+      expect(egress.at(-1)).toMatchObject({ url: "https://api.openai.com/v1/responses", summary: false });
+      if (outcome === "explicit-summary") {
+        expect(slices.join("")).toBe("OLD_VISIBLE_DIALOG ".repeat(3200) + "ORIGINAL_OLD_TAIL");
+        expect(egress.length).toBeGreaterThan(2);
+        expect(egress.slice(0, -1).every(request => request.summary)).toBe(true);
+      } else expect(egress).toHaveLength(1);
+    }
+    expect(snapshot).toMatchObject({ attempts: egress.length, charged: egress.length * 100 });
+    expect(await f.store.read("session-a")).toEqual(original);
+  } finally { await run.close(); admission.release(); }
+});
+
+it("includes one current same-tier Effort and Plan fact after JSON recovery on the real SMH Code request", async () => {
+  const f = await fixture("code", { nativeProvider: "responses" });
+  isolatedAgentApp.userData = f.root;
+  const { prepareAgentLoopRun } = await import("../runtime/adapter/run-preparation");
+  const { composePromptLayers } = await import("../../model/prompt/prompt-layers");
+  const { isTrustedInternalTranscriptMessage } = await import("../../model/prompt/internal-transcript");
+  const plan = await import("../tools/plan-mode");
+  const id = "session-a";
+  plan.enterPlanDiscussing(id, f.root);
+  await f.user(id, "Review the calendar fixture together.", "current-calendar");
+  f.respond(async () => Response.json({ status: "completed", output: [{ type: "message", role: "assistant",
+    content: [{ type: "output_text", text: "calendar fixture" }] }], usage: { input_tokens: 71, output_tokens: 8 } }));
+  const run = async (runId: string, resumeFromRunId?: string) => {
+    const config = f.input(id, runId);
+    const input: FireflyRunOptions = { ...config, tools: [], settings: { ...config.settings, harnessTier: "standard" },
+      soulSystemBaseContent: "Stable calendar fixture identity.", ...(resumeFromRunId ? { resumeFromRunId } : {}) };
+    const prepared = await prepareAgentLoopRun(input, new AbortController().signal);
+    const admission = f.memory.authorizeRun(f.event, id);
+    const owner = await f.memory.openRun(input);
+    try {
+      const composed = composePromptLayers(prepared.agentLoopPromptLayers, prepared.runMessages);
+      await expect(owner.call({ ...f.call(), request: { ...f.call().request, messages: composed.messages, promptLayers: composed.metadata } }))
+        .resolves.toMatchObject({ text: "calendar fixture" });
+    } finally { await owner.close(); admission.release(); }
+    return prepared;
+  };
+  try {
+    const first = await run("calendar-fresh");
+    first.runStore.markTerminal("calendar-fresh", "interrupted");
+    const original = first.runStore.get("calendar-fresh");
+    expect(original?.messages.filter(m => m.internal?.kind === "plan_state" || m.internal?.kind === "effort_policy")).toHaveLength(2);
+    expect(original?.messages.some(isTrustedInternalTranscriptMessage)).toBe(false);
+    await run("calendar-resumed", "calendar-fresh");
+    expect(f.sent).toHaveLength(2);
+    const body = f.sent.map(wire => JSON.parse(wire));
+    expect(body[0].instructions).toContain("Stable calendar fixture identity.");
+    expect(body[1].instructions).toBe(body[0].instructions);
+    for (const request of body) {
+      const wireInput = JSON.stringify(request.input);
+      expect(wireInput.split("[EFFORT_POLICY]").length - 1).toBe(1);
+      expect(wireInput.split("[PLAN_STATE]").length - 1).toBe(1);
+      expect(wireInput).toContain("Standard");
+      expect(wireInput).toContain("PLAN_DISCUSSING");
+    }
+    expect(first.runStore.get("calendar-fresh")).toEqual(original);
+  } finally { plan.exitPlanMode(id); }
+});
+
+
+it("routes four local Researcher windows through desktop Code and one SMH budget without sharing sibling results", async () => {
+  const f = await fixture("code");
+  isolatedAgentApp.userData = f.root;
+  const modelSettings = await import("../../model/config/model-settings");
+  const { toolRegistry } = await import("../../tooling/registry/tool-registry");
+  const { getTaskSessionStore } = await import("../tasks/task-session-store");
+  const { getAgentRunStore } = await import("../loop/run-store");
+  const { runAgentLoopWithAdapter } = await import("../runtime/agent-loop-adapter");
+  await import("../tools/fs-tools");
+  // Same synthetic saved profile for the desktop owner and its children; do not
+  // ask Electron's real credential store to persist any key in this fixture.
+  const saved = vi.spyOn(modelSettings, "loadModelSettings").mockReturnValue(f.settings);
+  cleanups.push(async () => { saved.mockRestore(); isolatedAgentApp.userData = ""; });
+  const id = "session-a", runId = "parallel-calendar-research";
+  const current = "Compare the four local calendar draft notes before reporting their differences.";
+  const ref = "session-calendar-reference";
+  f.sessions.set(ref, { id: ref, mode: "work", messages: [], modelProfileId: "luna" });
+  f.select(ref);
+  await f.user(ref, "Calendar project earlier record: use the COMET_WORKWEEK timetable.", "calendar-prior");
+  await f.store.checkpoint(ref);
+  await primeHistory(f, ref);
+  f.select(id);
+  await f.user(id, current, "calendar-question", 2000);
+  await f.store.checkpoint(id);
+  const workspace = path.join(f.root, "workspace");
+  fs.mkdirSync(workspace);
+  const routes = [1, 2, 3, 4].map(index => ({
+    id: "calendar-review-" + index, objective: "Read calendar draft " + index + " in the calendar project.",
+    path: "draft-" + index + ".md", evidence: "CALENDAR_DRAFT_VALUE_" + index,
+  }));
+  for (const route of routes) fs.writeFileSync(path.join(workspace, route.path), route.evidence + "\n");
+  const requestOptions: FireflyRunOptions = {
+    ...f.input(id, runId), resolvedWorkspaceRoot: workspace, executionMode: "work", backgroundMemory: f.memory,
+    messages: [{ role: "user", content: current }], permissionMode: "normal", interactiveTools: false,
+    tools: [toolRegistry.getById("read_file")!], soulSystemBaseContent: "Stable calendar comparison fixture.",
+  };
+  const fixtureHost = new URL(f.config.baseUrl).hostname;
+  type WireCall = { id: string; name: string; args: object };
+  const func = (call: WireCall) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } });
+  const response = (stream: boolean, kind: { text: string } | { calls: WireCall[] }) => {
+    const finish_reason = "text" in kind ? "stop" : "tool_calls";
+    const payload = "text" in kind ? { content: kind.text }
+      : { tool_calls: kind.calls.map((call, index) => ({ ...func(call), ...(stream ? { index } : {}) })) };
+    const usage = { prompt_tokens: 80, completion_tokens: 8, total_tokens: 88 };
+    if (!stream) return Response.json({ choices: [{ message: { role: "assistant", ...payload }, finish_reason }], usage });
+    const frames = [
+      { id: "calendar-offline", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", ...payload }, finish_reason }] },
+      { id: "calendar-offline", object: "chat.completion.chunk", choices: [], usage },
+    ];
+    return new Response(frames.map(frame => "data: " + JSON.stringify(frame) + "\n\n").join("") + "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } });
+  };
+  type Wire = { stream: boolean; messages: Array<{ role: string; content?: string; tool_call_id?: string }>;
+    tools: { function: { name: string } }[] };
+  let parentFirst: Wire | undefined, parentLast: Wire | undefined;
+  const childFirst = new Map<string, Wire>(), childLast = new Map<string, Wire>();
+  const threeEntered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const journal = getAgentRunStore(f.root);
+  const reservedAtWire: number[] = [];
+  let earlyParentReceipts: string[] | undefined;
+  f.respond(async request => {
+    expect(new URL(request!.url).hostname).toBe(fixtureHost);
+    const body: Wire = await request!.json();
+    const isChild = body.messages.some(message => message.role === "system" && message.content?.includes("你是大黑塔"));
+    const output = (text: string) => response(body.stream, { text });
+    const calls = (items: WireCall[]) => response(body.stream, { calls: items });
+    reservedAtWire.push(journal.get(runId)?.taskModelBudget?.attempts ?? 0);
+    if (!isChild) {
+      if (!parentFirst) {
+        parentFirst = body;
+        return calls(routes.map(route => ({ id: route.id, name: "delegate_agent",
+          args: { capability: "researcher", objective: route.objective, done_when: "Read just the named draft and give its written calendar value." } })));
+      }
+      parentLast = body;
+      return output("Four drafts compared.");
+    }
+    const own = body.messages.find(message => message.role === "user" && message.content?.startsWith("[DELEGATION_CONTRACT]\n"))?.content;
+    const route = routes.find(entry => own?.includes(entry.objective));
+    if (!route) throw new Error("No Researcher contract in the real SMH wire: " + body.messages.map(message => message.role).join(","));
+    if (!body.messages.some(message => message.role === "tool")) {
+      if (route === routes[3]) {
+        const snapshot = await f.store.read(id);
+        earlyParentReceipts = snapshot.entries.filter(entry => entry.kind === "tool_result").map(entry => entry.id);
+      }
+      childFirst.set(route.id, body);
+      if (childFirst.size === 3) threeEntered.resolve();
+      await release.promise;
+      return calls([{ id: route.id + "-file", name: "read_file", args: { path: path.join(workspace, route.path) } }]);
+    }
+    childLast.set(route.id, body);
+    return output(route.evidence + " checked.");
+  });
+  const admission = f.memory.authorizeRun(f.event, id);
+  const owner = await f.memory.openRun(requestOptions);
+  const abort = new AbortController();
+  const pending = runAgentLoopWithAdapter({ ...requestOptions, memoryRun: owner }, abort.signal, vi.fn());
+  const fallback = setTimeout(() => release.resolve(), 5000);
+  try {
+    const overlap = await Promise.race([threeEntered.promise.then(() => childFirst.size), pending.then(() => -1)]);
+    release.resolve();
+    const result = await pending;
+    expect(overlap).toBe(3);
+    expect(result).toMatchObject({ reply: "Four drafts compared.", terminal: { status: "success" } });
+    expect(childFirst.size).toBe(4);
+    expect(childLast.size).toBe(4);
+    expect(earlyParentReceipts).toEqual([]);
+    const prefix = (body: Wire) => JSON.stringify([body.messages.filter(message => message.role === "system"), body.tools]);
+    expect(prefix(parentLast!)).toBe(prefix(parentFirst!));
+    const workerPrefix = prefix(childFirst.values().next().value!);
+    for (const route of routes) {
+      const first = childFirst.get(route.id)!, last = childLast.get(route.id)!;
+      // Reuse the parent's verified historical read set, not other workers' windows.
+      expect(JSON.stringify(first.messages)).toContain("COMET_WORKWEEK");
+      expect(JSON.stringify(last.messages)).toContain(route.evidence);
+      expect(prefix(first)).toBe(workerPrefix);
+      expect(prefix(last)).toBe(workerPrefix);
+      expect(first.tools.map(tool => tool.function.name).sort()).toEqual(["read_file", "read_tool_result", "update_todo"]);
+      for (const other of routes.filter(entry => entry !== route)) {
+        expect(JSON.stringify(first.messages)).not.toContain(other.objective);
+        expect(JSON.stringify(last.messages)).not.toContain(other.evidence);
+      }
+      expect(fs.readFileSync(path.join(workspace, route.path), "utf8")).toBe(route.evidence + "\n");
+    }
+    expect(parentLast?.messages.filter(message => message.role === "tool").map(message => message.tool_call_id)).toEqual(routes.map(route => route.id));
+    const children = getTaskSessionStore(f.root).listForParent(id);
+    expect(children.map(session => session.status)).toEqual(["completed", "completed", "completed", "completed"]);
+    expect(new Set(children.map(session => session.id)).size).toBe(4);
+    expect(new Set(children.map(session => session.childRunId)).size).toBe(4);
+    expect(reservedAtWire).toHaveLength(10);
+    expect(Math.min(...reservedAtWire)).toBe(1);
+    expect(Math.max(...reservedAtWire)).toBe(10);
+    expect(journal.get(runId)?.taskModelBudget).toMatchObject({ attempts: 10, charged: 880, providerExceeded: false });
+  } finally {
+    clearTimeout(fallback);
+    release.resolve();
+    abort.abort();
+    await pending.catch(() => undefined);
+    await owner.close();
+    admission.release();
+  }
 });

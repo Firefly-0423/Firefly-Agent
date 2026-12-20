@@ -5,6 +5,7 @@ import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
 import { getAgentRunStore, type AgentRunStore } from "../loop/run-store";
 import type { TranscriptSink } from "../loop/transcript-sink";
 import { DEFAULT_AGENT_LOOP_CONFIG } from "../loop/types";
+import { DELEGATED_BUILTINS } from "../loop/delegation-contract";
 import type { TaskSession, TaskDelegationPresentation, TaskTranscriptMessage } from "../../../shared/task-session";
 import type { TaskSessionStore } from "../tasks/task-session-store";
 import type { TaskCharacterLease } from "../tasks/task-character-pool";
@@ -169,7 +170,7 @@ async function runChildSessionInner(input: {
       checkPermission: parent.checkPermission && ((toolId, args, signal, origin) => parent.checkPermission!(
         toolId, args, signal, { ...origin, agentId: session.agent.id, ...(lease?.nickname ? { agentName: lease.nickname } : {}), childRunId: session.childRunId },
       )), includeInteractiveTools: parent.includeInteractiveTools,
-      allowedBuiltinToolIds: new Set(["update_todo", "read_tool_result"]),
+      allowedBuiltinToolIds: new Set(DELEGATED_BUILTINS),
       onEvent: event => {
         const trace = projectTaskTraceEvent(event);
         if (trace) traceBuffer.add(trace);

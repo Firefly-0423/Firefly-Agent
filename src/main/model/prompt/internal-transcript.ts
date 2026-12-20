@@ -39,7 +39,8 @@ export function appendInternalTranscriptMessage(
   const identity = addition.internal;
   if (identity) {
     const latestOfKind = [...history].reverse().find(entry => entry.internal?.kind === identity.kind);
-    if (latestOfKind?.internal?.digest === identity.digest) return [...history];
+    // A saved audit copy has the same metadata but is not a host-issued live fact.
+    if (latestOfKind?.internal?.digest === identity.digest && isTrustedInternalTranscriptMessage(latestOfKind)) return [...history];
   }
   return [...history, addition];
 }

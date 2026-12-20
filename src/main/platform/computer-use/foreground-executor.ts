@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { isEditorRuntimeId, type NativeBackgroundEditor } from "./background-executor";
 import { buildMinimalHelperEnv } from "../../base/security/child-process-env";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -7,10 +8,15 @@ import type { DesktopGrant } from "../../../shared/desktop-control";
 import type { DesktopControlGrant } from "./desktop-control-grant";
 import { setTimeout as wait } from "node:timers/promises";
 import { exactKeys, permittedTarget, permittedText, type DesktopDisplay, type DesktopFrame,
-  type DesktopOutcome, type ScreenAction, type ScreenTarget, type DesktopWindow } from "./desktop-action";
+  type DesktopOutcome, type ScreenAction, type ScreenTarget, type DesktopWindow, type DesktopWindowChoice } from "./desktop-action";
 
 type Point = {x:number;y:number};
 type Capture = { image:NonNullable<DesktopFrame["image"]>; binding:DesktopDisplay };
+export class ForegroundCaptureFailure extends Error {
+  constructor(readonly kind: "native_exchange" | "native_unavailable" | "capture_format" | "capture_binding" | "capture_encode") {
+    super("foreground_unavailable");
+  }
+}
 interface InputPort {
   capture(display:DesktopDisplay, signal:AbortSignal, lastClick?:Point):Promise<Capture>;
   send(binding:DesktopDisplay, action:ScreenAction, signal:AbortSignal):Promise<DesktopOutcome>;
@@ -198,13 +204,14 @@ class InputWorker implements InputPort {
   private running?:Promise<Buffer>;
   private releaseUnconfirmed=false;
   constructor(private binary:string){}
-  private async exchange(request:{op:"windows"|"capture_display"|"act_display";[k:string]:unknown},stop:AbortSignal){
+  private async exchange(request:{op:"windows"|"window_choices"|"capture_display"|"act_display"|"uia_editor_probe"|"uia_editor_insert";[k:string]:unknown},stop:AbortSignal){
+    const sendsInput = request.op === "act_display" || request.op === "uia_editor_insert";
     if(this.running || this.releaseUnconfirmed || process.platform!=="win32" || !path.isAbsolute(this.binary)
       || path.basename(this.binary)!=="firefly-desktop-input.exe" || !lstatSync(this.binary).isFile())throw Error("foreground_unavailable");
     const signal=AbortSignal.any([this.shutdown.signal,stop,AbortSignal.timeout(12_000)]);
     signal.throwIfAborted();
     this.running=new Promise<Buffer>((resolve,reject)=>{
-      if(request.op==="act_display")this.releaseUnconfirmed=true;
+      if(sendsInput)this.releaseUnconfirmed=true;
       const worker=spawn(this.binary,[],{stdio:["pipe","pipe","ignore"],shell:false,windowsHide:true,env:buildMinimalHelperEnv()});
       const chunks:Buffer[]=[];
       const cap=request.op==="capture_display" ? 64*1024*1024+4096 : 1024*1024;
@@ -214,7 +221,7 @@ class InputWorker implements InputPort {
         failed=true;
         // Cancellation goes to a dedicated reader, not the input thread.
         if(worker.stdin.writable)worker.stdin.end("stop\n");
-        if(request.op!=="act_display")worker.kill();
+        if(!sendsInput)worker.kill();
         else if(!releaseDeadline) {
           // A hung native worker can stall before the first input. Never report an
           // exit or allow another task while cleanup acknowledgement is missing.
@@ -233,11 +240,11 @@ class InputWorker implements InputPort {
         clearTimeout(releaseDeadline);
         signal.removeEventListener("abort",cancel);
         let output=Buffer.concat(chunks);
-        if(request.op==="act_display"){
+        if(sendsInput){
           const [state,ack,...extra]=output.toString("utf8").trim().split(/\r?\n/);
           // Only this worker’s close event can discharge its own input ledger.
           this.releaseUnconfirmed=code!==0 || size>cap || extra.length!==0 || ack!=="released"
-            || !["delivered","unknown","unavailable"].includes(state);
+            || !(request.op === "uia_editor_insert" ? ["confirmed","unknown","unavailable"] : ["delivered","unknown","unavailable"]).includes(state);
           output=Buffer.from(state);
         }
         if(code!==0 || failed || this.releaseUnconfirmed || signal.aborted || !size)reject(Error("desktop_input_unconfirmed"));
@@ -253,23 +260,63 @@ class InputWorker implements InputPort {
     if(!Array.isArray(list) || list.length>200)throw Error("foreground_unavailable");
     return list.map(project).filter(t=>permittedTarget({...t,signal,validate:()=>true}));
   }
+  async listChoices(signal: AbortSignal): Promise<DesktopWindowChoice[]> {
+    const list: unknown = JSON.parse((await this.exchange({op:"window_choices"},signal)).toString("utf8"));
+    if (!Array.isArray(list) || list.length > 200) throw Error("background_unavailable");
+    return list.flatMap((row: Partial<DesktopWindowChoice> | null) => {
+      if (!row) return [];
+      const w = row.window;
+      if (!w || typeof w.title !== "string" || w.title.length > 4096 || typeof w.app !== "string"
+          || typeof w.windowClass !== "string" || typeof w.processStart !== "string"
+          || !permittedTarget({...w,signal,validate:()=>true})
+          || !Number.isSafeInteger(row.x) || !Number.isSafeInteger(row.y)) return [];
+      const candidate: DesktopWindowChoice = { window:project(w), x:row.x!, y:row.y! };
+      if (typeof row.iconPath === "string" && row.iconPath.length <= 2048
+          && /^[A-Z]:\\[^:]+\.exe$/iu.test(row.iconPath) && path.win32.normalize(row.iconPath) === row.iconPath
+          && path.win32.basename(row.iconPath).toLowerCase() === w.app.toLowerCase()) candidate.iconPath = row.iconPath;
+      return [candidate];
+    });
+  }
+  async probeEditor(target: DesktopWindow,signal: AbortSignal): Promise<readonly number[] | undefined> {
+    const bytes = await this.exchange({op:"uia_editor_probe",target:project(target)},signal);
+    if(bytes.length>512)return;
+    try {
+      const decoded: unknown = JSON.parse(bytes.toString("utf8"));
+      return isEditorRuntimeId(decoded) ? decoded : undefined;
+    } catch { return undefined; }
+  }
+  async insertEditor(target: DesktopWindow,runtimeId: readonly number[],text: string,signal: AbortSignal): Promise<DesktopOutcome> {
+    const result = (await this.exchange({op:"uia_editor_insert",target:project(target),runtime_id:runtimeId,text},signal)).toString("utf8").trim();
+    return result==="confirmed" ? {state:"confirmed",verification:"exact_text_readback"} : result==="unavailable"
+      ? {state:"background_unavailable"} : {state:"unknown"};
+  }
   async capture(display:DesktopDisplay,signal:AbortSignal,lastClick?:Point):Promise<Capture>{
-    const bytes=await this.exchange({op:"capture_display",display,lastClick},signal);
+    let bytes: Buffer;
+    try { bytes = await this.exchange({op:"capture_display",display,lastClick},signal); }
+    catch { signal.throwIfAborted(); throw new ForegroundCaptureFailure("native_exchange"); }
+    // The native worker can decline a capture and still exit 0. Only an exact
+    // enum is diagnostic; arbitrary native output must never reach Main logs.
+    if (bytes.length <= 13 && /^unavailable\r?\n$/u.test(bytes.toString("utf8")))
+      throw new ForegroundCaptureFailure("native_unavailable");
     const header=bytes.indexOf(10);
-    if(header<1 || header>4096)throw Error("foreground_unavailable");
-    const {binding}=JSON.parse(bytes.toString("utf8",0,header)) as {binding:DesktopDisplay};
-    if(!sameDisplay(binding,display))throw Error("foreground_unavailable");
+    if(header<1 || header>4096)throw new ForegroundCaptureFailure("capture_format");
+    let binding: DesktopDisplay;
+    try { ({ binding } = JSON.parse(bytes.toString("utf8",0,header)) as {binding:DesktopDisplay}); }
+    catch { throw new ForegroundCaptureFailure("capture_format"); }
+    if(!sameDisplay(binding,display))throw new ForegroundCaptureFailure("capture_binding");
     const {width,height}=binding;
     const bitmap=bytes.subarray(header+1);
-    if(width*height*4!==bitmap.length)throw Error("foreground_unavailable");
+    if(width*height*4!==bitmap.length)throw new ForegroundCaptureFailure("capture_format");
     const {nativeImage}=await import("electron");
     signal.throwIfAborted();
-    const source=nativeImage.createFromBitmap(bitmap,{width,height,scaleFactor:1});
-    const size=imageSize(binding);
-    const encoded=size.width===width && size.height===height ? source : source.resize({...size,quality:"good"});
-    const actual=encoded.getSize();
-    if(actual.width!==size.width || actual.height!==size.height)throw Error("foreground_unavailable");
-    return {binding,image:{...size,png:encoded.toPNG()}};
+    try {
+      const source=nativeImage.createFromBitmap(bitmap,{width,height,scaleFactor:1});
+      const size=imageSize(binding);
+      const encoded=size.width===width && size.height===height ? source : source.resize({...size,quality:"good"});
+      const actual=encoded.getSize();
+      if(actual.width!==size.width || actual.height!==size.height)throw Error("foreground_unavailable");
+      return {binding,image:{...size,png:encoded.toPNG()}};
+    } catch { throw new ForegroundCaptureFailure("capture_encode"); }
   }
   async send(binding:DesktopDisplay,action:ScreenAction,signal:AbortSignal):Promise<DesktopOutcome>{
     const result=(await this.exchange({op:"act_display",binding,action,tag:0},signal)).toString("utf8").trim();
@@ -282,8 +329,19 @@ class InputWorker implements InputPort {
     if(this.releaseUnconfirmed)throw Error("desktop_release_unconfirmed");
   }
 }
+export function createNativeBackgroundEditor(binaryPath: string): NativeBackgroundEditor & { close(): Promise<void> } {
+  const worker = new InputWorker(binaryPath);
+  return {
+    probe: (target,signal) => worker.probeEditor(target,signal),
+    insert: (target,runtimeId,text,signal) => worker.insertEditor(target,runtimeId,text,signal),
+    close: () => worker.close(),
+  };
+}
 export function listDesktopWindows(binaryPath:string,signal:AbortSignal):Promise<DesktopWindow[]>{
   return new InputWorker(binaryPath).list(signal);
+}
+export function listDesktopWindowChoices(binaryPath:string,signal:AbortSignal):Promise<DesktopWindowChoice[]> {
+  return new InputWorker(binaryPath).listChoices(signal);
 }
 export function createForegroundExecutor(options:{
   binaryPath:string;

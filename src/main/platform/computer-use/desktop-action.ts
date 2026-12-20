@@ -7,6 +7,16 @@ export interface DesktopWindow {
   app: string;
   windowClass: string;
 }
+/** Presentation metadata is Main-only; it is not part of the authorized target or native input payload. */
+export interface DesktopWindowChoice { window: DesktopWindow; x: number; y: number; iconPath?: string }
+export function sameDesktopWindow(candidate: DesktopWindow, previous: DesktopWindow): boolean {
+  return candidate.hwnd === previous.hwnd && candidate.pid === previous.pid
+    && candidate.processStart === previous.processStart && candidate.app === previous.app
+    && candidate.windowClass === previous.windowClass;
+}
+export class DesktopWindowSelectionChanged extends Error {
+  constructor() { super("DESKTOP_WINDOW_SELECTION_CHANGED"); }
+}
 export type DesktopTarget = DesktopWindow & { driverTag?: number; signal: AbortSignal; validate(): boolean };
 export type DesktopAction =
   | { kind: "click"; elementRef: string }
@@ -25,11 +35,12 @@ export type ScreenAction =
   | { kind:"key"; key:string };
 export interface DesktopFrame {
   snapshotId: string;
-  nodes: { role: string; name: string; elementRef: string; x?: number; y?: number }[];
+  nodes: { role: string; name: string; elementRef: string; actions?: readonly "type"[]; x?: number; y?: number }[];
   image?: { png: Buffer; width: number; height: number };
 }
 export interface DesktopOutcome {
   state: "confirmed" | "delivered" | "unknown" | "background_unavailable" | "foreground_unavailable" | "cancelled";
+  verification?: "exact_text_readback";
   reason?: "snapshot_expired" | "snapshot_invalid" | "focus_not_editable" | "action_not_admitted" | "native_guard_rejected" | "banner_path_blocked";
 }
 

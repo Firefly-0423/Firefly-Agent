@@ -3,6 +3,7 @@ import { getAdapterForConfig, streamChatWithSdk, resolveTransport } from "../../
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
 import type { VendorConfig, ToolSpec, ChatResponse, ChatRequest, ChatMessage } from "../../model/providers/types";
 import { hasResponsesCompaction } from "../../model/providers/responses-adapter";
+import { capTaskModelOutput, reserveTaskSerializedBody, settleTaskWire } from "../../model/providers/task-budget-wire";
 import type { AgentLoopConfig } from "./types";
 import type { MainMemoryRun } from "./run-ports";
 import { AGENT_COMPACTION_PROMPT } from "./compaction";
@@ -62,11 +63,16 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   const retry: ChatRequest = { ...outgoing, stream: false };
   if (memoryRun) return account(await memoryRun.call({ adapter, request: retry, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
   observation?.assertCurrent();
-  const serialized = adapter.buildRequest(retry, vendorConfig);
-  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, redirect: "error",
-    signal: config.modelRequestTimeoutMs > 0
-      ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(config.modelRequestTimeoutMs)]) : signal });
-  if (response.ok) return account(adapter.parseResponse(await response.json(), vendorConfig));
+  const serialized = adapter.buildRequest(capTaskModelOutput(retry, adapter.transport), vendorConfig);
+  const pending = config.modelRequestTimeoutMs > 0
+    ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(config.modelRequestTimeoutMs)]) : signal;
+  const lease = reserveTaskSerializedBody(serialized.body, adapter.transport, pending);
+  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, redirect: "error", signal: pending });
+  if (response.ok) {
+    const result = adapter.parseResponse(await response.json(), vendorConfig);
+    if (!pending?.aborted) settleTaskWire(lease, result.usage, adapter.transport);
+    return account(result);
+  }
   if (hasNativeWindow || transientArtifact || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`模型请求失败：HTTP ${response.status}`);
   if (hasNativeWindow) throw new Error("RESPONSES_COMPACTED_REQUEST_HTTP_" + response.status);
   const detail = await response.text().catch(() => "");
@@ -90,8 +96,9 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
     messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: AGENT_COMPACTION_PROMPT }],
     tools: normalizeToolSpecsForCache(tools), stream: false,
     ...(resolveRequestMaxTokens(vendorConfig) !== undefined ? { maxTokens: resolveRequestMaxTokens(vendorConfig) } : {}) };
-  const serialized = adapter.buildRequest(request, vendorConfig);
+  const serialized = adapter.buildRequest(capTaskModelOutput(request, adapter.transport), vendorConfig);
   signal?.throwIfAborted();
+  const lease = reserveTaskSerializedBody(serialized.body, adapter.transport, signal);
   onSend?.();
   const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, signal, redirect: "error" });
   if (!response.ok) {
@@ -102,6 +109,7 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
     throw new Error(`摘要请求失败：HTTP ${response.status}`);
   }
   const parsed = adapter.parseResponse(await response.json(), vendorConfig);
+  if (!signal?.aborted) settleTaskWire(lease, parsed.usage, adapter.transport);
   if (parsed.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
   return parsed.text;
 }

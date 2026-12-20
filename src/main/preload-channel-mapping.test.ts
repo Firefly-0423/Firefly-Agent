@@ -325,6 +325,17 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "openInApp.listApps", op: "invoke", channel: IPC.WORKSPACE_OPEN_IN_LIST_APPS, callArgs: ["s-1"], expectedArgs: [{ sessionId: "s-1" }] },
   { path: "openInApp.open", op: "invoke", channel: IPC.WORKSPACE_OPEN_IN, callArgs: ["s-1", "vscode"], expectedArgs: [{ sessionId: "s-1", appId: "vscode" }] },
   { path: "codeGit.getStatus", op: "invoke", channel: IPC.CODE_GIT_STATUS, callArgs: ["s-1"], expectedArgs: ["s-1"] },
+  { path: "codeGit.writePilot", op: "invoke", channel: IPC.CODE_WRITE_PILOT,
+    callArgs: [{ action: "enable", sessionId: "s-1", otherSessionId: "s-2" }],
+    expectedArgs: [{ action: "enable", sessionId: "s-1", otherSessionId: "s-2" }] },
+  { path: "codeGit.listReadOnlyReviewLocalModels", op: "invoke", channel: IPC.CODE_REVIEW_PREVIEW,
+    callArgs: ["s-1"], expectedArgs: [{ sessionId: "s-1", action: "list-local-models" }] },
+  { path: "codeGit.previewReadOnlyReview", op: "invoke", channel: IPC.CODE_REVIEW_PREVIEW,
+    callArgs: [{ sessionId: "s-1", view: "staged", paths: ["src/a.ts"] }], expectedArgs: [{ sessionId: "s-1", view: "staged", paths: ["src/a.ts"] }] },
+  { path: "codeGit.confirmReadOnlyReview", op: "invoke", channel: IPC.CODE_REVIEW_CONFIRM,
+    callArgs: [{ sessionId: "s-1", previewId: "fixture" }], expectedArgs: [{ sessionId: "s-1", previewId: "fixture" }] },
+  { path: "codeGit.cancelReadOnlyReview", op: "invoke", channel: IPC.CODE_REVIEW_CANCEL,
+    callArgs: [{ sessionId: "s-1", previewId: "fixture" }], expectedArgs: [{ sessionId: "s-1", previewId: "fixture" }] },
   { path: "codeGit.watch", op: "invoke", channel: IPC.CODE_GIT_WATCH, callArgs: ["s-1"], expectedArgs: ["s-1"] },
   { path: "codeGit.unwatch", op: "invoke", channel: IPC.CODE_GIT_UNWATCH, callArgs: ["s-1"], expectedArgs: ["s-1"] },
   { path: "codeGit.switchBranch", op: "invoke", channel: IPC.CODE_GIT_SWITCH_BRANCH, callArgs: ["s-1", "feat/x", true], expectedArgs: [{ sessionId: "s-1", branch: "feat/x", create: true }] },
@@ -387,10 +398,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(241); // Retired the two executable marketplace methods.
+    expect(mapped).toHaveLength(246); // Combines P1-3, P1-4, and P2-1 methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(285);
+    expect(allExposedFunctions).toHaveLength(290);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { buildAgentRunOptions, buildChannelSystem, onAgentRunFinished, type BuildOptionsDeps, type OnRunFinishedDeps } from "./build-options";
-import { enterPlanDiscussing, markPlanWritten, moveToReview, approvePlan, resetPlanSessionsForTest } from "../tools/plan-mode";
+import { enterPlanDiscussing, markPlanWritten, moveToReview, resetPlanSessionsForTest } from "../tools/plan-mode";
+import { approveFixturePlan } from "../tools/plan-mode.test-support";
 import type { SocialAtom } from "../../knowledge/social/types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import * as promptLoader from "../../base/prompts/prompt-loader";
@@ -159,7 +160,7 @@ describe("Capabilities, planning and workspace boundaries", () => {
     for (const file of ["coverage-check.md", "execution-handoff.md", "plan-templates.md"]) expect(loader).toHaveBeenCalledWith("workflow-support/references/" + file);
     expect(planning.options.planSkillContext).toContain("CALENDAR_PLANNING_PROTOCOL"); expect(planning.options.toolSystemContent).not.toContain("CALENDAR_PLANNING_PROTOCOL");
     expect(getBody).not.toHaveBeenCalledWith("firefly-plan-mode");
-    markPlanWritten(sessionId); expect(moveToReview(sessionId)).toEqual(true); expect(approvePlan(sessionId)).toEqual(true);
+    markPlanWritten(sessionId); expect(moveToReview(sessionId)).toEqual(true); expect(approveFixturePlan(sessionId)).toEqual(true);
     const executing = await build({ sessionId, mode: "code" }, deps);
     expect(executing.options.tools?.map(({ id }) => id)).toEqual(["run_shell", "write_file"]); expect([...executing.options.capabilities!.toolIds]).toEqual(["run_shell", "write_file"]);
   });
