@@ -964,8 +964,9 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     const stillCurrent = () => runCurrent() && owner!.grant === grant && (!workspaceAgent || isAgentWorkspaceGrant(owner!)) && (command.operation === "close" || !cell?.page.pausedByUser);
     let closeCommitted = false;
     const cancel = () => {
+      // Once close revoked its own grant, a late abort must not touch a grant the user re-approved meanwhile.
+      if (closeCommitted) return;
       if (workspaceAgent) {
-        if (closeCommitted) clearPermission(owner!);
         detachLeaseFromOwner(owner!, true);
         if (cell) { cell.navigation?.abort(); invalidateObservation(cell); }
         return;
@@ -1011,15 +1012,15 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
           });
         }
         if (command.operation === "close") {
-          closeCommitted = true;
-          const closed = await cleanup(cell);
-          const stillValid = runCurrent();
-          if (stillValid) selfCloseCompleted = true;
+          // terminate() inside cleanup() runs synchronously, so the close is effective here:
+          // revoke exactly this grant and lease once, before awaiting native cleanup.
+          const externallyCancelled = run.signal.aborted || authority.signal.aborted || agentAbortSignal?.aborted === true;
+          const closing = cleanup(cell);
+          closeCommitted = true; selfCloseCompleted = true;
           clearPermission(owner!);
           detachLeaseFromOwner(owner!, true);
-          if (!stillValid) {
-            return fail(run.signal.aborted || authority.signal.aborted || agentAbortSignal?.aborted ? "cancelled" : "owner_mismatch");
-          }
+          const closed = await closing;
+          if (externallyCancelled || run.signal.aborted) return fail("cancelled");
           if (!closed.ok) return closed;
           return { ok: true, value: Object.freeze({ ...cell.page, ...(workspaceAgent ? { agentControlled: false } : {}) }) };
         }
@@ -1063,7 +1064,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         return acted ? { ok: true, value: pageDto(cell) } : fail("permission_denied");
       })();
       const result = await Promise.race([operation, new Promise<BrowserReply<never>>(resolve => {
-        onAbort = () => { if (!selfCloseCompleted) resolve(fail("cancelled")); };
+        onAbort = () => { if (!selfCloseCompleted || run.signal.aborted) resolve(fail("cancelled")); };
         run.signal.addEventListener("abort", onAbort, { once: true }); authority.signal.addEventListener("abort", onAbort, { once: true }); cellSignal?.addEventListener("abort", onAbort, { once: true }); agentAbortSignal?.addEventListener("abort", onAbort, { once: true });
         if (run.signal.aborted || authority.signal.aborted || cellSignal?.aborted || agentAbortSignal?.aborted) onAbort();
       })]);

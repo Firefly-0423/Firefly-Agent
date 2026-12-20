@@ -144,31 +144,27 @@ it("returns ok with closed page when browser_workspace close succeeds and clears
   expect(await f.command({ kind: "open", tabId: a, url: "https://example.com/" })).toMatchObject({ ok: true });
   expect(await f.command({ kind: "enable-agent", tabId: a })).toMatchObject({ ok: true });
   const pageId = (await f.command({ kind: "get", tabId: a }) as any).value.browserId as string;
-
   const exec = createBrowserWorkspaceExecutor({
     currentOwner: () => f.currentOwner(),
     service: () => f.service,
     isRunCurrent: () => true,
     getRunLease: (conversationId, runId) => f.service.getRunLease(conversationId, runId),
   });
-  const reply = await exec(
-    { operation: "close", browserId: pageId },
-    { conversationId: "chat-1", runId: "run-1", signal: new AbortController().signal } as any,
-  );
+  const reply = await exec({ operation: "close", browserId: pageId }, { conversationId: "chat-1", runId: "run-1", signal: new AbortController().signal } as any);
   expect(reply).toMatchObject({ ok: true, value: { closed: true, agentControlled: false } });
   expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: null } });
   expect(f.service.getRunLease("chat-1", "run-1")).toBeNull();
 });
 
-it("still reports cancelled if an external abort arrives while browser_workspace close is cleaning up", async () => {
+async function closeWithGate() {
   let releaseStorage!: () => void;
   const storageGate = new Promise<void>(resolve => { releaseStorage = resolve; });
   const f = fixture(vi.fn(async () => true), { clearStorageData: () => storageGate }), a = await firstTab(f);
-  await f.permission({ kind: "request", tabId: a, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } });
+  const scope = { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] };
+  await f.permission({ kind: "request", tabId: a, scope });
   expect(await f.command({ kind: "open", tabId: a, url: "https://example.com/" })).toMatchObject({ ok: true });
   expect(await f.command({ kind: "enable-agent", tabId: a })).toMatchObject({ ok: true });
   const pageId = (await f.command({ kind: "get", tabId: a }) as any).value.browserId as string;
-
   const runAbort = new AbortController();
   const exec = createBrowserWorkspaceExecutor({
     currentOwner: () => f.currentOwner(),
@@ -176,14 +172,15 @@ it("still reports cancelled if an external abort arrives while browser_workspace
     isRunCurrent: () => !runAbort.signal.aborted,
     getRunLease: (conversationId, runId) => f.service.getRunLease(conversationId, runId),
   });
-  const pending = exec(
-    { operation: "close", browserId: pageId },
-    { conversationId: "chat-1", runId: "run-1", signal: runAbort.signal } as any,
-  );
+  const pending = exec({ operation: "close", browserId: pageId }, { conversationId: "chat-1", runId: "run-1", signal: runAbort.signal } as any);
   await Promise.resolve();
+  return { f, a, scope, runAbort, pending, releaseStorage };
+}
+
+it("still reports cancelled if an external abort arrives while browser_workspace close is cleaning up", async () => {
+  const { f, runAbort, pending, releaseStorage } = await closeWithGate();
   runAbort.abort();
   releaseStorage();
-
   await expect(pending).resolves.toEqual({ ok: false, code: "cancelled" });
   expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: null } });
   expect(f.service.getRunLease("chat-1", "run-1")).toBeNull();
