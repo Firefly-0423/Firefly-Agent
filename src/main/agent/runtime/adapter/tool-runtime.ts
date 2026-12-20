@@ -12,6 +12,8 @@ import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import { toolRegistry } from "../../../tooling/registry/tool-registry";
 import { getCurrentLevel, type ToolRiskLevel } from "../../../platform/permission/permission";
 import { createGovernanceEngine } from "../../governance/governance-engine";
+import { createAutoModeClassifier } from "../../governance/auto-mode-classifier";
+import { getGovernanceSettings } from "../../../platform/settings/governance-settings";
 import { policyForTool } from "../../../platform/permission/permission-policy";
 import { isPlanReadOnly } from "../../tools/plan-mode";
 import { contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
@@ -230,7 +232,17 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       && receipt.file === pilotPath(args) && receipt.content === args.content && receipt.append === (args.append === true)
       ? receipt : undefined;
   };
-  const governanceEngine = createGovernanceEngine({ getCurrentLevel, autoAllowSandboxPolicy: { enabled: false } });
+  let autoModeClassifierEnabled = false;
+  try {
+    autoModeClassifierEnabled = getGovernanceSettings().autoModeClassifierEnabled === true;
+  } catch {
+    autoModeClassifierEnabled = false;
+  }
+  const governanceEngine = createGovernanceEngine({
+    getCurrentLevel,
+    autoAllowSandboxPolicy: { enabled: false },
+    autoModeClassifier: createAutoModeClassifier({ enabled: autoModeClassifierEnabled }),
+  });
   const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
     toolId: string,
     args: Record<string, unknown>,

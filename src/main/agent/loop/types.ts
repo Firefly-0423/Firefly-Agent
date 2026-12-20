@@ -30,6 +30,7 @@ export type UncertainEffect = import("../../../shared/task-session").TaskUncerta
 export type AgentState = {
   toolFailureStreaks?: Record<string, number>;
   softRejectStreaks?: Record<string, number>;
+  inboundTaint?: { tainted: boolean; severity: "none" | "low" | "high"; signals: string[] };
   uncertainEffects: UncertainEffect[];
   todoItems: TodoItem[];
 };

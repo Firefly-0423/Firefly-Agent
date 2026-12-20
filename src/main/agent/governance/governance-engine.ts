@@ -16,7 +16,13 @@ import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import { isPlanReadOnly } from "../tools/plan-mode";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 import { isCatastrophicCommand } from "../tools/shell-execution-policy";
+import {
+  applyClassifierTightening,
+  type AutoModeClassifierInput,
+  type AutoModeClassifierResult,
+} from "./auto-mode-classifier";
 import { assessHighRiskAction, type HighRiskAssessment } from "./high-risk-policy";
+import type { InboundProbeResult } from "./inbound-injection-probe";
 import { canAutoAllowOfflineBuild } from "./offline-build-policy";
 import {
   areAllTargetsStrictlyInsideWorkspace,
@@ -72,6 +78,7 @@ export interface GovernanceToolInput {
   fileAccessLevel?: AgentFileAccessLevel;
   permissionMode?: "normal" | "allow_all";
   getCurrentLevel?: () => AgentFileAccessLevel;
+  inboundTaint?: InboundProbeResult;
 }
 
 export interface GovernanceAuthorizeInput extends GovernanceToolInput {
@@ -270,9 +277,17 @@ export function createGovernanceEngine(defaults?: {
   checkPermissionFn?: typeof checkPermission;
   autoAllowSandboxPolicy?: AutoAllowSandboxPolicy;
   softRejectEvaluator?: SoftRejectEvaluator;
+  autoModeClassifier?: {
+    enabled: boolean;
+    classify: (input: AutoModeClassifierInput) => Promise<AutoModeClassifierResult>;
+  };
 }): GovernanceEngine {
   const autoAllowSandboxPolicy: AutoAllowSandboxPolicy = defaults?.autoAllowSandboxPolicy ?? { enabled: false };
   const softRejectEvaluator = defaults?.softRejectEvaluator;
+  const autoModeClassifier = defaults?.autoModeClassifier ?? {
+    enabled: false,
+    classify: async () => ({ verdict: "allow" as const }),
+  };
   const receiptsByArgs = new WeakMap<Record<string, unknown>, ForceAskReceipt>();
   const receiptsByKey = new Map<string, ForceAskReceipt>();
   const softRejectStreaks = new Map<string, number>();
@@ -360,9 +375,59 @@ export function createGovernanceEngine(defaults?: {
 
   const authorize = async (input: GovernanceAuthorizeInput): Promise<GovernanceAuthorizationResult> => {
     if (input.signal?.aborted) throw createAbortError();
-    const evaluation = evaluate(input);
+    let evaluation = evaluate(input);
     const { tool, args, runId, origin, signal } = input;
     const risk: ToolRiskLevel = tool.risk ?? "safe";
+
+    if (
+      autoModeClassifier.enabled === true &&
+      evaluation.verdict !== "deny" &&
+      evaluation.verdict !== "force_ask"
+    ) {
+      let outcome: AutoModeClassifierResult;
+      try {
+        outcome = await autoModeClassifier.classify({
+          tool,
+          args,
+          baseVerdict: evaluation.verdict,
+          inboundTaint: input.inboundTaint,
+          conversationId: input.conversationId ?? input.toolContext?.conversationId,
+        });
+      } catch {
+        outcome = { verdict: "ask", reason: "classifier_fail_closed", failClosed: true };
+      }
+
+      if (signal?.aborted) throw createAbortError();
+
+      const tightened = applyClassifierTightening(evaluation.verdict, outcome);
+      if (tightened === "deny") {
+        evaluation = {
+          verdict: "deny",
+          reason: outcome.reason ?? "Auto Mode classifier denied this tool call.",
+          errorCode: "E_CLASSIFIER_DENY",
+        };
+      } else if (tightened === "soft_reject") {
+        const streak = softRejectStreaks.get(streakKeyFor(input)) ?? 0;
+        if (streak >= SOFT_REJECT_FUSE_LIMIT - 1) {
+          evaluation = {
+            verdict: "ask",
+            reason: `连续软拒绝达到上限（${SOFT_REJECT_FUSE_LIMIT} 次），已升级为人工审批。`,
+            rejectContent: outcome.rejectContent ?? outcome.reason,
+          };
+        } else {
+          evaluation = {
+            verdict: "soft_reject",
+            rejectContent: outcome.rejectContent ?? outcome.reason ?? "Auto Mode classifier rejected this tool call.",
+            reason: outcome.reason ?? outcome.rejectContent,
+          };
+        }
+      } else if (tightened === "ask" && evaluation.verdict !== "ask") {
+        evaluation = {
+          verdict: "ask",
+          reason: outcome.reason ?? "Auto Mode classifier requires human approval.",
+        };
+      }
+    }
 
     if (evaluation.verdict === "deny") {
       logger.info(LogTag.Permission, `L7 governance deny: ${tool.id} (${evaluation.errorCode ?? "policy"})`);

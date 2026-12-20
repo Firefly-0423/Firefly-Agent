@@ -25,6 +25,7 @@ import { toolOutputRecordId, toolOutputResultRef } from "./tool-output/file-tool
 import { LOAD_ARTIFACT_TOOL_ID } from "./tool-output/load-artifact";
 import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { emitPostToolUse, preToolUseGate, type PostToolHookEvent, type ToolHookEvent } from "./lifecycle-hooks";
+import { probeInboundToolOutput } from "../governance/inbound-injection-probe";
 import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
 
 export const SOFT_REJECT_STREAK_THRESHOLD = 3;
@@ -394,6 +395,17 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   host.onEvent?.({ type: "tool_end", toolCallId: call.id, outcome: commitResult.outcome, preview: (commitResult.preview ?? commitResult.message).slice(0, 200),
     changes: extractFileChangesFromOutput(commitResult.output), taskResult: extractTaskResult(call.name, commitResult.output, host.toolContext?.execution?.scope.parentRunId ?? host.runId) });
   const paired = workReadResultMessage(call, commitResult, readBudget);
+  const serializedOutput = typeof commitResult.output === "string"
+    ? commitResult.output
+    : String(paired.content ?? "");
+  const probe = probeInboundToolOutput(serializedOutput, contentTrustFor(call.name, commitResult.outcome));
+  if (probe.tainted) {
+    const rank = (severity: "none" | "low" | "high") => (severity === "high" ? 2 : severity === "low" ? 1 : 0);
+    const prev = run.state.inboundTaint;
+    const signals = Array.from(new Set([...(prev?.signals ?? []), ...probe.signals]));
+    const severity = !prev || rank(probe.severity) > rank(prev.severity) ? probe.severity : prev.severity;
+    run.state.inboundTaint = { tainted: true, severity, signals };
+  }
   const fileRead = readFileEvidence(call, commitResult);
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,

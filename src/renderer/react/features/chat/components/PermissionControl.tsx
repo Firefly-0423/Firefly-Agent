@@ -1,11 +1,16 @@
-import { Popover } from "antd";
+import { Popover, Switch } from "antd";
 import { useEffect, useState } from "react";
 import { useTranslation } from "../../../i18n";
 
 type PermissionLevel = "read-only" | "per-action" | "full";
+interface GovernanceSettingsSnapshot {
+  autoModeClassifierEnabled: boolean;
+}
 interface PermissionSettingsApi {
   setPermissionLevel?: (level: PermissionLevel) => Promise<{ ok: boolean; level?: PermissionLevel }>;
   getPermissionLevel?: () => Promise<{ level: PermissionLevel }>;
+  getGovernanceSettings?: () => Promise<GovernanceSettingsSnapshot>;
+  saveGovernanceSettings?: (partial: Partial<GovernanceSettingsSnapshot>) => Promise<GovernanceSettingsSnapshot>;
 }
 const PERMISSION_OPTIONS: ReadonlyArray<{ level: PermissionLevel; labelKey: string; descKey: string }> = [
   ["read-only", "permission.levelReadOnly", "permission.descReadOnly"],
@@ -38,12 +43,22 @@ function labelFor(choice: PermissionLevel, translate: (key: string) => string): 
 export function PermissionControl() {
   const { t: translate } = useTranslation();
   const [selected, updateSelection] = useState<PermissionLevel>("read-only");
+  const [autoModeEnabled, setAutoModeEnabled] = useState(false);
+  const [savingAutoMode, setSavingAutoMode] = useState(false);
   const [expanded, expand] = useState(false);
   const reload = async () => {
     try {
       const reply = await permissionApi()?.getPermissionLevel?.();
       if (reply) updateSelection(normalizePermissionLevel(reply.level));
     } catch { updateSelection("read-only"); }
+    try {
+      const governance = await permissionApi()?.getGovernanceSettings?.();
+      if (governance && typeof governance.autoModeClassifierEnabled === "boolean") {
+        setAutoModeEnabled(governance.autoModeClassifierEnabled);
+      } else {
+        setAutoModeEnabled(false);
+      }
+    } catch { setAutoModeEnabled(false); }
   };
   useEffect(() => { void reload(); }, []);
 
@@ -53,6 +68,17 @@ export function PermissionControl() {
       if (reply?.ok) updateSelection(normalizePermissionLevel(reply.level ?? target));
       expand(false);
     } catch { await reload(); }
+  };
+  const toggleAutoMode = async (checked: boolean) => {
+    setSavingAutoMode(true);
+    try {
+      const reply = await permissionApi()?.saveGovernanceSettings?.({ autoModeClassifierEnabled: checked });
+      setAutoModeEnabled(reply?.autoModeClassifierEnabled === true);
+    } catch {
+      await reload();
+    } finally {
+      setSavingAutoMode(false);
+    }
   };
   const panel = <div className="ff-permission-panel">
     <strong className="ff-permission-panel__title">{translate("permission.panelQuestion")}</strong>
@@ -64,6 +90,14 @@ export function PermissionControl() {
         <span className="ff-permission-panel__text"><span className="ff-permission-panel__label">{translate(candidate.labelKey)}</span><small>{translate(candidate.descKey)}</small></span>
         <svg className="ff-permission-panel__check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
       </button>)}
+    </div>
+    <div className="ff-permission-panel__footer" style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid rgba(128, 128, 128, 0.2)", fontSize: 12 }}>
+      <div style={{ opacity: 0.72, marginBottom: 6 }}>{translate("permission.governanceStatus")}</div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <span>{translate("permission.governanceAutoMode")}</span>
+        <Switch size="small" checked={autoModeEnabled} loading={savingAutoMode} onChange={(checked) => void toggleAutoMode(checked)}
+          aria-label={translate("permission.governanceAutoMode")} />
+      </div>
     </div>
   </div>;
   return <Popover trigger="click" placement="topLeft" open={expanded}

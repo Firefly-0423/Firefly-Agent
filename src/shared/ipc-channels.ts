@@ -126,6 +126,9 @@ export const IPC = {
   EXTERNAL_SKILLS_DETAIL: "external-skills:detail",
   EXTERNAL_SKILLS_LIST: "external-skills:list",
   EXTERNAL_SKILLS_PREPARE: "external-skills:prepare",
+  // ---- GOVERNANCE ----
+  GOVERNANCE_GET_SETTINGS: "governance:get-settings",
+  GOVERNANCE_SAVE_SETTINGS: "governance:save-settings",
   // ---- HARNESS ----
   AGENT_RUN_GET_INTERRUPTED: "agent-run:get-interrupted",
   // ---- LIVE2D ----
