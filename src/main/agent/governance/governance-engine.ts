@@ -378,6 +378,7 @@ export function createGovernanceEngine(defaults?: {
     let evaluation = evaluate(input);
     const { tool, args, runId, origin, signal } = input;
     const risk: ToolRiskLevel = tool.risk ?? "safe";
+    let classifierRequiredApproval = false;
 
     if (
       autoModeClassifier.enabled === true &&
@@ -409,6 +410,7 @@ export function createGovernanceEngine(defaults?: {
       } else if (tightened === "soft_reject") {
         const streak = softRejectStreaks.get(streakKeyFor(input)) ?? 0;
         if (streak >= SOFT_REJECT_FUSE_LIMIT - 1) {
+          classifierRequiredApproval = true;
           evaluation = {
             verdict: "ask",
             reason: `连续软拒绝达到上限（${SOFT_REJECT_FUSE_LIMIT} 次），已升级为人工审批。`,
@@ -422,6 +424,7 @@ export function createGovernanceEngine(defaults?: {
           };
         }
       } else if (tightened === "ask" && evaluation.verdict !== "ask") {
+        classifierRequiredApproval = true;
         evaluation = {
           verdict: "ask",
           reason: outcome.reason ?? "Auto Mode classifier requires human approval.",
@@ -486,7 +489,7 @@ export function createGovernanceEngine(defaults?: {
       };
     }
 
-    if (evaluation.verdict === "force_ask") {
+    if (evaluation.verdict === "force_ask" || classifierRequiredApproval) {
       let resolvedRequestApproval = input.requestApprovalFn ?? defaults?.requestApprovalFn;
       if (!resolvedRequestApproval) {
         try {
@@ -536,7 +539,13 @@ export function createGovernanceEngine(defaults?: {
 
       if (signal?.aborted) throw createAbortError();
       if (!approved) {
-        return { allowed: false, verdict: "force_ask", reason: "用户拒绝了此次高风险操作。" };
+        return {
+          allowed: false,
+          verdict: evaluation.verdict,
+          reason: evaluation.verdict === "force_ask"
+            ? "用户拒绝了此次高风险操作。"
+            : (evaluation.reason ?? "用户拒绝了此次审批请求。"),
+        };
       }
 
       // 审批返回后重新核查策略：若期间收紧为 deny 或进入计划只读模式，仍然拒绝
@@ -546,8 +555,11 @@ export function createGovernanceEngine(defaults?: {
       }
 
       resetSoftRejectStreak(input);
-      issueReceipt(tool.id, args, runId, origin?.toolCallId);
-      return { allowed: true, verdict: "force_ask", receiptIssued: true };
+      if (evaluation.verdict === "force_ask") {
+        issueReceipt(tool.id, args, runId, origin?.toolCallId);
+        return { allowed: true, verdict: "force_ask", receiptIssued: true };
+      }
+      return { allowed: true, verdict: "ask" };
     }
 
     // verdict === "ask"

@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { app } from "electron";
+import { getStorageContext } from "../../base/storage/storage-context";
 
 export interface GovernanceSettings {
   autoModeClassifierEnabled: boolean;
@@ -13,7 +13,7 @@ const DEFAULT_GOVERNANCE_SETTINGS: GovernanceSettings = {
 const SETTINGS_FILE_NAME = "governance-settings.json";
 
 function settingsFilePath(): string {
-  return path.join(app.getPath("userData"), SETTINGS_FILE_NAME);
+  return path.join(getStorageContext().configRoot, SETTINGS_FILE_NAME);
 }
 
 function normalizeGovernanceSettings(raw: unknown): GovernanceSettings {

@@ -3,12 +3,12 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getPath } = vi.hoisted(() => ({
-  getPath: vi.fn<() => string>(),
+const { getStorageContext } = vi.hoisted(() => ({
+  getStorageContext: vi.fn<() => { configRoot: string }>(),
 }));
 
-vi.mock("electron", () => ({
-  app: { getPath },
+vi.mock("../../base/storage/storage-context", () => ({
+  getStorageContext,
 }));
 
 import { getGovernanceSettings, saveGovernanceSettings } from "./governance-settings";
@@ -18,7 +18,7 @@ describe("governance-settings", () => {
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-gov-settings-"));
-    getPath.mockReturnValue(tempDir);
+    getStorageContext.mockReturnValue({ configRoot: tempDir });
   });
 
   afterEach(() => {

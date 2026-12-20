@@ -343,9 +343,11 @@ describe("governance-engine Auto Mode classifier integration", () => {
 
   it("tightens tainted write call to soft_reject and applies 3-strike fuse to ask", async () => {
     const classifier = createAutoModeClassifier({ enabled: true });
-    const checkPermissionFn = vi.fn().mockResolvedValue({ allowed: false, reason: "user denied" });
+    const requestApprovalFn = vi.fn().mockResolvedValue(false);
+    const checkPermissionFn = vi.fn().mockResolvedValue({ allowed: true });
     const engine = createGovernanceEngine({
       getCurrentLevel: () => "full",
+      requestApprovalFn,
       checkPermissionFn,
       autoModeClassifier: classifier,
     });
@@ -364,7 +366,8 @@ describe("governance-engine Auto Mode classifier integration", () => {
     const third = await engine.authorize(baseInput);
     expect(third.allowed).toBe(false);
     expect(third.verdict).toBe("ask");
-    expect(checkPermissionFn).toHaveBeenCalledTimes(1);
+    expect(requestApprovalFn).toHaveBeenCalledTimes(1);
+    expect(checkPermissionFn).not.toHaveBeenCalled();
   });
 
   it("tightens allow to deny when classifier returns deny", async () => {
@@ -382,9 +385,11 @@ describe("governance-engine Auto Mode classifier integration", () => {
   });
 
   it("fails closed to human approval when classifier throws inside authorize", async () => {
-    const checkPermissionFn = vi.fn().mockResolvedValue({ allowed: false, reason: "approval required" });
+    const requestApprovalFn = vi.fn().mockResolvedValue(false);
+    const checkPermissionFn = vi.fn().mockResolvedValue({ allowed: true });
     const engine = createGovernanceEngine({
       getCurrentLevel: () => "full",
+      requestApprovalFn,
       checkPermissionFn,
       autoModeClassifier: {
         enabled: true,
@@ -397,7 +402,65 @@ describe("governance-engine Auto Mode classifier integration", () => {
     const res = await engine.authorize({ ...makeToolInput(), runId: "run-1" });
     expect(res.allowed).toBe(false);
     expect(res.verdict).toBe("ask");
-    expect(checkPermissionFn).toHaveBeenCalledTimes(1);
+    expect(requestApprovalFn).toHaveBeenCalledTimes(1);
+    expect(checkPermissionFn).not.toHaveBeenCalled();
+  });
+
+  it("prompts via requestApproval when classifier tightens allow to ask and blocks execution on reject or cancel", async () => {
+    const execute = vi.fn(async () => "executed");
+    const requestApprovalFn = vi.fn<(...args: unknown[]) => Promise<boolean>>();
+    const checkPermissionFn = vi.fn().mockResolvedValue({ allowed: true });
+    const engine = createGovernanceEngine({
+      getCurrentLevel: () => "full",
+      requestApprovalFn,
+      checkPermissionFn,
+      autoModeClassifier: {
+        enabled: true,
+        classify: async () => ({ verdict: "ask", reason: "needs_human_confirmation" }),
+      },
+    });
+
+    const tool = {
+      id: "write_file",
+      name: "write_file",
+      description: "write",
+      risk: "fs-write" as const,
+      effectKind: "mutation" as const,
+      execute,
+    };
+
+    // 1. User rejects -> requestApproval was actually called, tool never executes
+    requestApprovalFn.mockResolvedValueOnce(false);
+    const rejected = await engine.authorize({
+      tool,
+      args: { path: "note.txt" },
+      fileAccessLevel: "full",
+      permissionMode: "allow_all",
+      runId: "run-chain-1",
+    });
+    expect(requestApprovalFn).toHaveBeenCalledTimes(1);
+    expect(checkPermissionFn).not.toHaveBeenCalled();
+    expect(rejected).toMatchObject({ allowed: false, verdict: "ask" });
+    if (rejected.allowed) await execute();
+    expect(execute).not.toHaveBeenCalled();
+
+    // 2. Cancelled mid-approval -> throws AbortError, tool never executes
+    const controller = new AbortController();
+    requestApprovalFn.mockImplementationOnce(async () => {
+      controller.abort();
+      return true;
+    });
+    await expect(
+      engine.authorize({
+        tool,
+        args: { path: "note.txt" },
+        fileAccessLevel: "full",
+        permissionMode: "allow_all",
+        runId: "run-chain-2",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("never relaxes ask to allow even if classifier returns allow", async () => {

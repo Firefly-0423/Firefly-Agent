@@ -2,6 +2,7 @@ import * as path from "path";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 import { isPlanReadOnly } from "../plan-mode";
+import { resolveContainedPath } from "../path-containment";
 import { resolveBuiltinExecutable, VerificationRunner, type VerificationType } from "../verification-runner";
 import { resolveWorkspaceBuildCommand } from "../workspace-build-command";
 import { logger, LogTag } from "../../../base/logging/logger";
@@ -98,15 +99,20 @@ async function executeVerification(input: Record<string, unknown>, context?: Too
   const level = context?.fileAccessLevel && (
     context.fileAccessLevel === "read-only" || (context.fileAccessLevel === "per-action" && liveLevel === "full")
   ) ? context.fileAccessLevel : liveLevel;
+  const containedDir = context?.resolvedWorkspaceRoot
+    ? resolveContainedPath(context.resolvedWorkspaceRoot, workingDirectory)
+    : null;
+  const effectiveWorkingDirectory = containedDir ?? workingDirectory;
   const exactGovernedAutoAllow = context?.authorizedToolCall?.toolId === "run_verification"
     && context.authorizedToolCall.args === input
     && context.authorizedToolCall.governedAutoAllow === true
     && level !== "read-only"
-    && !planReadOnly;
+    && !planReadOnly
+    && containedDir !== null;
   try {
     const outcome = await runner.runStep({
       id: `run_verification_${kind}`, type: kind as VerificationType, // `selected` 存在即说明 kind 是 commands 的键（typecheck/test/lint/build）
-      packageRoot: directory || process.cwd(), cwd: directory || process.cwd(),
+      packageRoot: effectiveWorkingDirectory, cwd: effectiveWorkingDirectory,
       configPath: selected.configPath, trust: selected.trust, executable: selected.cmd,
       args: selected.args, source: selected.source,
     }, {
