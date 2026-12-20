@@ -834,10 +834,22 @@ it("unified workspace tab shows one takeover button, slim active/paused bar with
   expect(host.querySelector(".ff-browser-agent-bar--workspace")).toBeNull();
   expect(host.querySelector("[data-browser-agent-sites]")).toBeNull();
 
-  // Enable takeover -> slim bar appears with no host/CDN textareas, circular avatar stays active.
+  // Clicking the Firefly avatar opens the in-app confirmation popover first.
+  await act(async () => trigger!.click());
+  expect(wsExecute).not.toHaveBeenCalledWith({ kind: "enable-agent" }, "t1");
+  expect(host.querySelector('[data-browser-layer="takeover-confirm"]')).not.toBeNull();
+
+  // Cancel closes popover without enabling takeover.
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-cancel-agent]")!.click());
+  expect(host.querySelector('[data-browser-layer="takeover-confirm"]')).toBeNull();
+  expect(wsExecute).not.toHaveBeenCalledWith({ kind: "enable-agent" }, "t1");
+
+  // Re-open and confirm -> slim bar appears with no host/CDN textareas, circular avatar stays active.
   wsPerm = { ...wsPerm, agentControlled: true };
   await act(async () => trigger!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-confirm-agent]")!.click());
   expect(wsExecute).toHaveBeenCalledWith({ kind: "enable-agent" }, "t1");
+  expect(host.querySelector('[data-browser-layer="takeover-confirm"]')).toBeNull();
   expect(host.querySelector(".ff-browser-agent-bar--workspace")?.getAttribute("data-state")).toBe("granted");
   expect(host.querySelector("[data-browser-enable-agent]")).toBeNull();
   expect(host.querySelector('[data-browser-agent-active="true"]')).not.toBeNull();

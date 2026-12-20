@@ -71,10 +71,16 @@
     "agentTakeover": {
       "active": "Firefly controls this tab",
       "activeTitle": "Firefly controls this tab (click to stop)",
+      "cancel": "Cancel",
+      "confirm": "Allow",
+      "confirmTitle": "Let Firefly control this tab?",
       "enable": "Let Firefly control",
       "enableTitle": "Allow Firefly to view and control this tab",
       "paused": "You took over · Firefly paused",
       "resume": "Hand back",
+      "ruleBlocked": "Login/payment paths, password/OTP inputs, downloads, and arbitrary scripts remain blocked.",
+      "ruleControl": "Click the page or Take over to pause anytime; stopping keeps the page open.",
+      "ruleScope": "Applies only to this public tab — never other tabs or local/private networks.",
       "stop": "Stop control",
       "takeOver": "Take over"
     },

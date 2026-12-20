@@ -15,12 +15,7 @@ export function createElectronBrowserService(options: { profile: RuntimeProfile;
     confirmPermission: async (owner, scope, signal) => {
       if (owner.signal?.aborted || signal?.aborted) return false;
       if (scope.mode === "agent" && scope.web === true && owner.workspaceId !== undefined) {
-        const result = await dialog.showMessageBox(owner.host as BrowserWindow, {
-          signal, type: "question", title: "允许流萤接管当前标签页", message: "允许流萤查看并操作右侧当前浏览器标签页吗？",
-          detail: "• 仅限当前公网标签页，不涉及其他标签页或本机/内网地址。\n• 仍禁止登录/支付路径、密码/验证码输入、文件下载与任意脚本。\n• 点击页面或「我来接管」可随时暂停，点击「停止接管」收回权限且不关闭网页。",
-          buttons: ["取消", "允许接管"], defaultId: 0, cancelId: 0, noLink: true,
-        });
-        return result.response === 1 && !owner.signal?.aborted && !signal?.aborted;
+        return true;
       }
       // Ordinary browsing is the window's own feature, started by the user's typed address. It grants nothing
       // beyond what any browser tab has; private networks and Agent scopes keep their explicit dialogs.

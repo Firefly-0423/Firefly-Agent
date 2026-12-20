@@ -53,6 +53,8 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const [pausedByUser, setPausedByUser] = useState(false);
   const [agentControlled, setAgentControlled] = useState(false);
   const [agentTogglePending, setAgentTogglePending] = useState(false);
+  const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
+  const [confirmSnapshot, setConfirmSnapshot] = useState<string | null>(null);
   const [agentBlockedReason, setAgentBlockedReason] = useState<"observe_required" | null>(null);
   const prevIsAgentTab = useRef<boolean | undefined>(isAgentTab);
   // Which parts of the consent panel are unfolded; the scope details follow the grant until the user toggles them.
@@ -67,7 +69,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     enabled: active && permission?.status === "granted" && permission.scope.mode === "manual" && permission.scope.web === true,
     pageLoaded: !!page.url && !page.closed, navigate: url => { setAddress(url); navigate(url); },
     reload: () => { const id = scopeRef.current?.page?.browserId; if (id) void command({ kind: "history", browserId: id, action: "reload" }); } });
-  const overlayOpen = chrome.overlayOpen;
+  const overlayOpen = chrome.overlayOpen || takeoverConfirmOpen;
   useEffect(() => {
     const workspace = window.manualBrowserWorkspace;
     const api: ViewApi | undefined = workspaceId && tabId ? workspace && {
@@ -106,7 +108,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       },
     };
     scopeRef.current = scope; setAvailable(false); setChecked(false); setAddress(""); setAgentSites(""); setAgentResources(""); setFailure(null); setAgentBlockedReason(null); setPermission(null); setPermissionBusy(false); setSelectedResources({ browserId: "", requestId: 0, hosts: [] }); setScopeReloaded(false);
-    setPausedByUser(false); setAgentControlled(false);
+    setPausedByUser(false); setAgentControlled(false); setTakeoverConfirmOpen(false); setConfirmSnapshot(null);
     setPage(emptyPage(ownerSessionId, workspaceId, tabId));
     setCommandPending(false); setAgentTogglePending(false); setClosing(false); setStateFailure(false); setStateBusy(false);
     const readPermission = (includePage = false) => {
@@ -306,6 +308,29 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     void proposeSite(current.url, { mode: grant.scope.mode, hosts: grant.scope.hosts, actions: grant.scope.actions,
       resourceHosts: [...new Set([...(grant.scope.resourceHosts ?? []), ...chosen])], sourceBrowserId: current.browserId, sourceRequestId: current.requestId }, true);
   }
+  function closeTakeoverConfirm() {
+    setTakeoverConfirmOpen(false);
+    setConfirmSnapshot(null);
+  }
+  useEffect(() => {
+    if (!active || agentControlled) {
+      setTakeoverConfirmOpen(false);
+      setConfirmSnapshot(null);
+    }
+  }, [active, agentControlled]);
+  async function openTakeoverConfirm() {
+    if (takeoverConfirmOpen) { closeTakeoverConfirm(); return; }
+    let image: string | null = null;
+    if (workspaceId && tabId && page.url && !page.closed && window.manualBrowserWorkspace?.tool) {
+      try {
+        const reply = await window.manualBrowserWorkspace.tool({ tool: "snapshot" }, tabId);
+        if (reply.ok) image = reply.value.image;
+      } catch { /* fall back to popover without stand-in picture */ }
+    }
+    if (scopeRef.current?.disposed || scopeRef.current?.closed) return;
+    setConfirmSnapshot(image);
+    setTakeoverConfirmOpen(true);
+  }
   useEffect(() => {
     const previous = prevIsAgentTab.current;
     prevIsAgentTab.current = isAgentTab;
@@ -459,12 +484,38 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       data-browser-enable-agent={!agentControlled || undefined}
       data-browser-agent-active={agentControlled ? "true" : undefined}
       aria-pressed={agentControlled}
+      aria-expanded={!agentControlled ? takeoverConfirmOpen : undefined}
+      aria-haspopup={!agentControlled ? "dialog" : undefined}
       aria-label={t(agentControlled ? "browserWorkspace.agentTakeover.activeTitle" : "browserWorkspace.agentTakeover.enableTitle")}
       title={t(agentControlled ? "browserWorkspace.agentTakeover.activeTitle" : "browserWorkspace.agentTakeover.enableTitle")}
       disabled={agentTogglePending || permissionBusy}
-      onClick={() => void toggleAgentControl(!agentControlled)}>
+      onClick={() => agentControlled ? void toggleAgentControl(false) : void openTakeoverConfirm()}>
       <img className="ff-browser-takeover-trigger__avatar" src={agentControlled ? RUN_AVATAR_URLS.working : RUN_AVATAR_URLS.done} alt="" aria-hidden="true" draggable={false} />
     </button>
+  ) : null;
+  const takeoverConfirmOverlay = takeoverConfirmOpen && canEnableAgent && !agentControlled ? (
+    <div className="ff-browser-layer" data-browser-layer="takeover-confirm"
+      onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeTakeoverConfirm(); } }}>
+      <div className="ff-browser-layer__backdrop" onMouseDown={closeTakeoverConfirm} />
+      <div className="ff-browser-popover ff-browser-takeover-confirm" role="dialog" aria-label={t("browserWorkspace.agentTakeover.confirmTitle")}>
+        <div className="ff-browser-takeover-confirm__head">
+          <img className="ff-browser-takeover-confirm__avatar" src={RUN_AVATAR_URLS.done} alt="" aria-hidden="true" draggable={false} />
+          <h3>{t("browserWorkspace.agentTakeover.confirmTitle")}</h3>
+        </div>
+        <ul className="ff-browser-takeover-confirm__rules">
+          <li>{t("browserWorkspace.agentTakeover.ruleScope")}</li>
+          <li>{t("browserWorkspace.agentTakeover.ruleBlocked")}</li>
+          <li>{t("browserWorkspace.agentTakeover.ruleControl")}</li>
+        </ul>
+        <div className="ff-browser-takeover-confirm__actions">
+          <Button size="sm" variant="secondary" data-browser-cancel-agent onClick={closeTakeoverConfirm}>{t("browserWorkspace.agentTakeover.cancel")}</Button>
+          <Button size="sm" variant="primary" data-browser-confirm-agent disabled={agentTogglePending}
+            onClick={() => { closeTakeoverConfirm(); void toggleAgentControl(true); }}>
+            {t("browserWorkspace.agentTakeover.confirm")}
+          </Button>
+        </div>
+      </div>
+    </div>
   ) : null;
   const attention = !compact || !!localHost || permission?.status === "pending" || permission?.status === "denied" || permissionBusy
     || failure === "permission_denied" || failure === "cancelled" || failure === "cleanup_failed" || scopeReloaded
@@ -644,7 +695,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
         )}
         {!workspaceId && !page.closed && !pausedByUser && agentBlockedReason === "observe_required" && <Note tone="info" role="status">{t("browserWorkspace.observeRequired")}</Note>}
       </>}
-      overlay={chrome.overlay} snapshot={chrome.snapshot}
+      overlay={chrome.overlay ?? takeoverConfirmOverlay} snapshot={chrome.snapshot ?? confirmSnapshot}
       commandPending={commandPending}
       onCommand={action => { const id = scopeRef.current?.page?.browserId; if (id) void command(action === "stop" ? { kind: "stop", browserId: id } : { kind: "history", browserId: id, action }); }} />}
   </div>;

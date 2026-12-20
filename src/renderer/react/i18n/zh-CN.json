@@ -71,10 +71,16 @@
     "agentTakeover": {
       "active": "流萤已接管此标签页",
       "activeTitle": "流萤已接管此标签页（点击停止接管）",
+      "cancel": "取消",
+      "confirm": "允许接管",
+      "confirmTitle": "允许流萤接管当前标签页？",
       "enable": "让流萤接管",
       "enableTitle": "允许流萤查看并控制当前标签页",
       "paused": "已由你接管 · 流萤已暂停",
       "resume": "交还给流萤",
+      "ruleBlocked": "禁止登录/支付路径、密码/验证码输入、文件下载与任意脚本",
+      "ruleControl": "点击页面或「我来接管」随时暂停，「停止接管」不关闭网页",
+      "ruleScope": "仅限当前公网标签页，不涉及其他标签页或本机/内网地址",
       "stop": "停止接管",
       "takeOver": "我来接管"
     },
