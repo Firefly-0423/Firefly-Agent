@@ -75,7 +75,7 @@ function parseCommand(value: unknown): ManualBrowserCommand | null {
   if (v.kind === "get") return { kind: "get" };
   if (v.kind === "open") return typeof v.url === "string" ? { kind: "open", url: v.url } : null;
   if (typeof v.browserId !== "string" || !v.browserId || v.browserId.length > 128) return null;
-  if (v.kind === "close" || v.kind === "stop" || v.kind === "resume-agent") return { kind: v.kind, browserId: v.browserId };
+  if (v.kind === "close" || v.kind === "stop" || v.kind === "take-over-agent" || v.kind === "resume-agent") return { kind: v.kind, browserId: v.browserId };
   if (v.kind === "navigate") return typeof v.url === "string" ? { kind: "navigate", browserId: v.browserId, url: v.url } : null;
   if (v.kind === "history" && ["back", "forward", "reload"].includes(String(v.action))) return { kind: "history", browserId: v.browserId, action: v.action as "back" | "forward" | "reload" };
   if (v.kind === "layout") {
@@ -95,7 +95,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
   type Host = { host: BrowserHostPort; resolveOwner(event: BrowserInvokeEvent): TrustedBrowserOwner | null; current?: Owner; transitioning: boolean; lastGeneration: number; detach(): void; overlay: boolean; visible: boolean; minimized: boolean; focused: boolean };
   type PendingPermission = { id: string; scope: BrowserPermissionScope; cancel: AbortController; promise: Promise<BrowserReply<BrowserPermissionDto>> };
   type Owner = { agentBusy?: boolean; grant?: BrowserPermissionScope; pending?: PendingPermission; denied?: boolean; value: TrustedBrowserOwner; host: Host; event: BrowserInvokeEvent; retired: boolean; cells: Set<Cell>; lease?: BrowserRunLease; leaseOnAbort?: () => void; validGenerations: Set<number> };
-  type Cell = { connectionFailure?: BrowserConnectionError | "load_failed"; attached: boolean; lastBounds?: BrowserBounds; presentationRevision: number; observation?: { value: BrowserObservation; requestId: number; runId: string; foreground: boolean }; owner: Owner; context: BrowserDomainContext; abort: AbortController; page: BrowserPageDto; preparing?: Promise<BrowserNetworkReply<BrowserNetworkBinding<S>>>; binding?: BrowserNetworkBinding<S>; guest?: BrowserGuestPort<S>; navigation?: AbortController; manualRequestId?: number; closing: boolean; failed: boolean; cleanup?: Promise<BrowserReply<null>>; onAbort(): void };
+  type Cell = { connectionFailure?: BrowserConnectionError | "load_failed"; attached: boolean; lastBounds?: BrowserBounds; presentationRevision: number; explicitTakeover?: boolean; observation?: { value: BrowserObservation; requestId: number; runId: string; foreground: boolean }; owner: Owner; context: BrowserDomainContext; abort: AbortController; page: BrowserPageDto; preparing?: Promise<BrowserNetworkReply<BrowserNetworkBinding<S>>>; binding?: BrowserNetworkBinding<S>; guest?: BrowserGuestPort<S>; navigation?: AbortController; manualRequestId?: number; closing: boolean; failed: boolean; cleanup?: Promise<BrowserReply<null>>; onAbort(): void };
   const hosts = new Map<BrowserHostPort, Host>(), owners = new WeakMap<TrustedBrowserOwner, Owner>(), retired = new WeakSet<TrustedBrowserOwner>();
   const leasedSlots = new Map<string, Owner>();
   const cells = new Map<string, Cell>(), guests = new WeakMap<S, BrowserGuestPort<S>>(), byContents = new WeakMap<object, Cell>();
@@ -288,8 +288,15 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       && owner.value.conversationId === cell.page.conversationId
       && owner.value.generation === owner.host.lastGeneration
     ) {
-      try { options.onChanged?.(owner.value, Object.freeze({ ...cell.page })); } catch { /* presentation callback cannot grant authority */ }
+      try { options.onChanged?.(owner.value, pageDto(cell)); } catch { /* presentation callback cannot grant authority */ }
     }
+  }
+  function canResumePausedCell(cell: Cell): boolean {
+    return cell.owner.grant?.mode === "agent" && (hasLiveLease(cell.owner) || cell.explicitTakeover === true);
+  }
+  function pageDto(cell: Cell): BrowserPageDto {
+    if (!cell.page.pausedByUser) return Object.freeze({ ...cell.page });
+    return Object.freeze({ ...cell.page, agentCanResume: canResumePausedCell(cell) });
   }
   function usable(cell: Cell): boolean { return !cell.closing && !cell.abort.signal.aborted && current(cell.owner) && cell.binding?.isCurrent() === true; }
   function hostVisible(owner: Owner): boolean {
@@ -323,12 +330,18 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       publish(cell);
     }
   }
-  function pauseForHuman(cell: Cell): void {
-    if (!usable(cell) || !presented(cell) || !currentPage(cell.owner)
-        || !hasLiveLease(cell.owner) || cell.owner.grant?.mode !== "agent" || cell.page.pausedByUser) return;
+  function pauseForHuman(cell: Cell, explicit = false): boolean {
+    if (!usable(cell) || !presented(cell) || !currentPage(cell.owner) || cell.owner.grant?.mode !== "agent") return false;
+    if (!explicit && !hasLiveLease(cell.owner)) return false;
+    if (cell.page.pausedByUser) {
+      if (explicit && !cell.explicitTakeover) { cell.explicitTakeover = true; publish(cell); }
+      return true;
+    }
     invalidateObservation(cell);
+    if (explicit) cell.explicitTakeover = true;
     cell.page = { ...cell.page, pausedByUser: true, agentBlockedReason: "observe_required" };
     publish(cell);
+    return true;
   }
   function presented(cell: Cell): boolean { return cell.attached && hostInteractive(cell.owner); }
   function detach(cell: Cell): void {
@@ -489,8 +502,8 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     cell.manualRequestId = requestId;
     const stop = () => { try { cell.guest?.stop(); } catch { cell.failed = true; } };
     navigation.signal.addEventListener("abort", stop, { once: true });
-    cell.page = { ...cell.page, requestId, loading: true, pendingUrl: url, error: null, agentBlockedReason: undefined,
-      ...(cell.owner.grant?.mode === "manual" ? { blockedResourceHosts: [], blockedNavigationUrl: undefined, blockedRequest: false } : {}) }; publish(cell);
+    cell.page = { ...cell.page, requestId, loading: true, pendingUrl: url, error: null, agentBlockedReason: undefined, blockedNavigationUrl: undefined,
+      ...(cell.owner.grant?.mode === "manual" ? { blockedResourceHosts: [], blockedRequest: false } : {}) }; publish(cell);
     const presentationRevision = cell.presentationRevision;
     let abort!: () => void;
     try {
@@ -518,7 +531,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     } catch (error) {
       if (navigation.signal.aborted || cell.page.requestId !== requestId || !usable(cell)) return fail(cell.owner.value.signal.aborted || navigation.signal.aborted ? "cancelled" : "owner_mismatch");
       const tunnel = error !== null && typeof error === "object" && (("code" in error && error.code === "ERR_TUNNEL_CONNECTION_FAILED") || ("errno" in error && error.errno === -111));
-      const code = tunnel ? cell.connectionFailure ?? "load_failed" : "load_failed";
+      const code = tunnel ? cell.connectionFailure ?? "load_failed" : cell.page.error === "blocked_url" ? "blocked_url" : "load_failed";
       cell.connectionFailure = undefined;
       cell.page = { ...cell.page, loading: false, pendingUrl: null, error: code }; publish(cell); return fail(code);
     } finally { navigation.signal.removeEventListener("abort", stop); if (abort) navigation.signal.removeEventListener("abort", abort); if (cell.manualRequestId === requestId) cell.manualRequestId = undefined; if (cell.navigation === navigation) cell.navigation = undefined; }
@@ -599,18 +612,23 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     }
     if (!usable(cell) || !cell.guest) return fail("owner_mismatch");
     if (command.kind === "resume-agent") {
-      if (awaitGuard || !currentPage(owner) || !presented(cell) || !hasLiveLease(owner) || owner.grant?.mode !== "agent") return fail("permission_denied");
+      if (awaitGuard || !currentPage(owner) || !presented(cell) || !canResumePausedCell(cell)) return fail("permission_denied");
       if (cell.page.pausedByUser) {
         invalidateObservation(cell);
+        cell.explicitTakeover = false;
         cell.page = { ...cell.page, pausedByUser: false, agentBlockedReason: "observe_required" };
         publish(cell);
       }
-      return { ok: true, value: Object.freeze({ ...cell.page }) };
+      return { ok: true, value: pageDto(cell) };
     }
-    if (!awaitGuard && (command.kind === "navigate" || command.kind === "history" || command.kind === "stop")) pauseForHuman(cell);
-    if (command.kind === "stop") {
+    if (command.kind === "take-over-agent") {
+      if (awaitGuard || owner.agentBusy || !permits(owner, "navigate") || !pauseForHuman(cell, true)) return fail("permission_denied");
+    } else if (!awaitGuard && (command.kind === "navigate" || command.kind === "history" || command.kind === "stop")) {
+      pauseForHuman(cell);
+    }
+    if (command.kind === "stop" || command.kind === "take-over-agent") {
       if (!permits(owner, "navigate")) return fail("permission_denied");
-      if (!cell.page.loading) return { ok: true, value: Object.freeze({ ...cell.page }) };
+      if (!cell.page.loading) return { ok: true, value: pageDto(cell) };
       const requestId = cell.page.requestId + 1;
       cell.manualRequestId = requestId;
       cell.observation = undefined; cell.connectionFailure = undefined;

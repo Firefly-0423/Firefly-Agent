@@ -106,3 +106,13 @@ it("keeps the pane open when Main refuses to close the last tab", async () => {
   expect(onClose).not.toHaveBeenCalled();
   expect(host.querySelector('[data-tab="a"]')).not.toBeNull();
 });
+
+it("keeps the Agent page out of the tab strip until it is requested", async () => {
+  await render("s");
+  expect(host.querySelector(".ff-browser-window__agent")).toBeNull();
+  const toggle = host.querySelector<HTMLButtonElement>("[data-browser-agent-toggle]");
+  expect(toggle).not.toBeNull();
+  await act(async () => toggle!.click());
+  expect(host.querySelector(".ff-browser-window__agent")).not.toBeNull();
+  expect(host.querySelector("[data-browser-agent-toggle]")).toBeNull();
+});

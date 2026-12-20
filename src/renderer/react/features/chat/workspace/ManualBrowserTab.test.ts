@@ -783,3 +783,27 @@ it("shows a resume button for the human-controlled page and sends only its brows
   expect(host.textContent).toContain("browserWorkspace.observeRequired");
   expect(host.textContent).not.toContain("browserWorkspace.resumeAgent");
 });
+
+it("shows a single guide card instead of an address bar before the Agent has any site", async () => {
+  window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...permission("required"), scope: { mode: "manual", hosts: [], actions: ["navigate"] }, agentScope: permission("required").scope, agentSiteSelection: true } });
+  await render();
+  expect(host.querySelector(".ff-browser-agent-empty")).not.toBeNull();
+  expect(host.querySelector("input")).toBeNull();
+  expect(host.textContent).not.toContain("browserWorkspace.newTabSites");
+  expect(host.querySelector(".ff-browser-permission__details")).toBeNull();
+});
+
+it("shows one slim bar with a take-over action for a granted Agent page and sends only its browser ID", async () => {
+  window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...permission("granted"), scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate", "observe", "click", "type"] }, agentSiteSelection: true } });
+  await render();
+  await act(async () => changed(page()));
+  expect(host.querySelector(".ff-browser-agent-bar")).not.toBeNull();
+  expect(host.querySelector(".ff-browser-permission__details")).toBeNull();
+  const takeOver = host.querySelector<HTMLButtonElement>("[data-browser-take-over]");
+  expect(takeOver).not.toBeNull();
+  await act(async () => takeOver!.click());
+  expect(execute).toHaveBeenCalledWith({ kind: "take-over-agent", browserId: "b" });
+  await act(async () => changed({ ...page("b", 2), pausedByUser: true, agentBlockedReason: "observe_required" }));
+  expect(host.querySelector("[data-browser-take-over]")).toBeNull();
+  expect(host.querySelector(".ff-browser-agent-bar")?.getAttribute("data-state")).toBe("paused");
+});

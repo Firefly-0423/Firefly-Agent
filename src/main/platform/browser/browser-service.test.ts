@@ -1510,6 +1510,31 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     } finally { binding.dispose(); f.targets.dispose(); await f.service.dispose(); }
   });
 
+  it("pauses the leased agent on an explicit take-over command, invalidates the observation and lets the trusted page resume it", async () => {
+    const f = leasedFixture();
+    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
+    try {
+      f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
+      binding.refresh();
+      await f.service.dispatchPermission(f.sender, { kind: "request", scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate", "observe", "click", "type"] } });
+      const lease = binding.retainRunLease(binding.getCurrentOwner()!, { conversationId: "a", runId: "run-1" })!;
+      const run = { conversationId: "a", runId: "run-1", signal: new AbortController().signal, isCurrent: () => true };
+      const opened = await f.service.executeAgent(lease, { operation: "open", url: "https://example.com/" }, run);
+      if (!opened.ok || !opened.value || !("browserId" in opened.value)) throw new Error("page missing");
+      const browserId = opened.value.browserId;
+      await f.service.dispatch(f.sender, { kind: "layout", browserId, bounds: { x: 0, y: 0, width: 400, height: 300 } });
+      const before = await f.service.executeAgent(lease, { operation: "observe" }, run);
+      if (!before.ok || !before.value || !("snapshotId" in before.value)) throw new Error("snapshot missing");
+      expect(await f.service.dispatch(f.sender, { kind: "take-over-agent", browserId })).toMatchObject({ ok: true, value: { pausedByUser: true } });
+      expect(await f.service.executeAgent(lease, { operation: "observe" }, run)).toEqual({ ok: false, code: "observe_required" });
+      expect(await f.service.executeAgent(lease, { operation: "click", snapshotId: before.value.snapshotId, ref: "1" }, run)).toEqual({ ok: false, code: "observe_required" });
+      expect(f.effects.filter(e => e.startsWith("click:"))).toEqual([]);
+      expect(await f.service.dispatch(f.sender, { kind: "resume-agent", browserId })).toMatchObject({ ok: true, value: { pausedByUser: false } });
+      expect(await f.service.executeAgent(lease, { operation: "observe" }, run)).toMatchObject({ ok: true });
+    } finally { binding.dispose(); f.targets.dispose(); await f.service.dispose(); }
+  });
+
   it("lets the leased run close a page the user took over, without resuming the agent first", async () => {
     const f = leasedFixture();
     const { registerBrowserHostOwner } = await import("./browser-host-owner");
