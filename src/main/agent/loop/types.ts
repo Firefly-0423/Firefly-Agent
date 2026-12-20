@@ -19,7 +19,7 @@ export type SideEffectKind = "non_idempotent_side_effect" | "idempotent_mutation
 export type { ToolCallOutcome } from "../../../shared/tool-call-outcome";
 export type ToolPermissionDecision =
   | boolean
-  | { allowed: boolean; softReject?: boolean; rejectContent?: string; governedAutoAllow?: boolean };
+  | { allowed: boolean; softReject?: boolean; rejectContent?: string; governedAutoAllow?: boolean; governedVerifiedCwd?: string };
 export type ToolObservation = {
   output?: string; toolOutputRef?: ToolOutputRef; fullOutputRef?: string; preview?: string; truncated?: boolean;
   suggestion?: string; message: string; target?: string; tool: string; retryCount?: number;

@@ -59,7 +59,7 @@ export interface ToolContext {
   workReadScopes?: readonly WorkReadScope[];
   fileAccessLevel?: AgentFileAccessLevel;
   permissionMode?: "normal" | "allow_all";
-  authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string; governedAutoAllow?: boolean };
+  authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string; governedAutoAllow?: boolean; governedVerifiedCwd?: string };
   revalidateToolPermission?: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean, governedAutoAllow?: boolean) => boolean;
   strictWorkspacePolicy?: StrictWorkspacePolicy;
   /** Current approved, exact write_file invocation; returns the narrower fixed native root or throws. */

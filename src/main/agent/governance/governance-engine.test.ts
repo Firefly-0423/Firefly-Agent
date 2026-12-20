@@ -317,11 +317,79 @@ describe("workspace-trust", () => {
       fs.mkdirSync(path.join(tmp, ".git"), { recursive: true });
       const trust = assessWorkspaceTrust(tmp);
       expect(trust.gitProtected).toBe(true);
-      expect(trust.workspaceAuthorized).toBe(true);
+      expect(trust.workspaceAuthorized).toBe(false);
       expect(trust.osSandboxActive).toBe(false);
       expect(trust.networkDenied).toBe(false);
       expect(trust.allSatisfied).toBe(false);
-      expect(trust.missingPreconditions).toEqual(["os_sandbox_inactive", "network_not_denied"]);
+      expect(trust.missingPreconditions).toEqual(["os_sandbox_inactive", "network_not_denied", "workspace_unauthorized"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses auto-allow when explicit workspace authorization is missing even if sandbox and git are active", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-trust-noauth-"));
+    try {
+      fs.mkdirSync(path.join(tmp, ".git"), { recursive: true });
+      const probe: WorkspaceTrustProbe = {
+        isOsSandboxActive: () => true,
+        isNetworkDenied: () => true,
+      };
+      const trust = assessWorkspaceTrust(tmp, { probe });
+      expect(trust.workspaceAuthorized).toBe(false);
+      expect(trust.allSatisfied).toBe(false);
+      expect(trust.missingPreconditions).toEqual(["workspace_unauthorized"]);
+
+      const engine = createGovernanceEngine({
+        getCurrentLevel: () => "per-action",
+        autoAllowSandboxPolicy: { enabled: true, probe },
+      });
+      const evaluation = engine.evaluate({
+        tool: { id: "run_verification", name: "run_verification", description: "verify", risk: "shell", effectKind: "verification" },
+        args: { verificationType: "test" },
+        toolContext: { userQuery: "test", resolvedWorkspaceRoot: tmp },
+      });
+      expect(evaluation.verdict).toBe("ask");
+      expect(evaluation.governedAutoAllow).toBeUndefined();
+      expect(evaluation.governedVerifiedCwd).toBeUndefined();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("emits governedVerifiedCwd for run_verification when cwd is omitted or relative", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-trust-cwd-"));
+    try {
+      fs.mkdirSync(path.join(tmp, ".git"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "subpkg"), { recursive: true });
+      const engine = createGovernanceEngine({
+        getCurrentLevel: () => "per-action",
+        autoAllowSandboxPolicy: {
+          enabled: true,
+          probe: {
+            isOsSandboxActive: () => true,
+            isNetworkDenied: () => true,
+            isWorkspaceAuthorized: () => true,
+          },
+        },
+      });
+      const omitted = engine.evaluate({
+        tool: { id: "run_verification", name: "run_verification", description: "verify", risk: "shell", effectKind: "verification" },
+        args: { verificationType: "test" },
+        toolContext: { userQuery: "test", resolvedWorkspaceRoot: tmp },
+      });
+      expect(omitted.verdict).toBe("allow");
+      expect(omitted.governedAutoAllow).toBe(true);
+      expect(omitted.governedVerifiedCwd).toBe(fs.realpathSync.native(tmp));
+
+      const relative = engine.evaluate({
+        tool: { id: "run_verification", name: "run_verification", description: "verify", risk: "shell", effectKind: "verification" },
+        args: { verificationType: "test", cwd: "subpkg" },
+        toolContext: { userQuery: "test", resolvedWorkspaceRoot: tmp },
+      });
+      expect(relative.verdict).toBe("allow");
+      expect(relative.governedAutoAllow).toBe(true);
+      expect(relative.governedVerifiedCwd).toBe(fs.realpathSync.native(path.join(tmp, "subpkg")));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

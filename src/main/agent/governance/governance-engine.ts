@@ -27,7 +27,7 @@ import { canAutoAllowOfflineBuild } from "./offline-build-policy";
 import {
   areAllTargetsStrictlyInsideWorkspace,
   assessWorkspaceTrust,
-  isTargetStrictlyInsideWorkspace,
+  resolveTargetStrictlyInsideWorkspace,
   type WorkspaceTrustProbe,
 } from "./workspace-trust";
 
@@ -40,6 +40,7 @@ export interface GovernanceEvaluation {
   highRisk?: HighRiskAssessment;
   rejectContent?: string;
   governedAutoAllow?: boolean;
+  governedVerifiedCwd?: string;
 }
 
 export interface GovernanceAuthorizationResult {
@@ -49,6 +50,7 @@ export interface GovernanceAuthorizationResult {
   receiptIssued?: boolean;
   rejectContent?: string;
   governedAutoAllow?: boolean;
+  governedVerifiedCwd?: string;
 }
 
 export interface AutoAllowSandboxPolicy {
@@ -211,50 +213,54 @@ function collectRoutineFileTargets(input: GovernanceToolInput): string[] {
 function canGovernedAutoAllow(
   input: GovernanceToolInput,
   policy: AutoAllowSandboxPolicy,
-): boolean {
-  if (!policy.enabled) return false;
+): { allowed: boolean; verifiedCwd?: string } {
+  if (!policy.enabled) return { allowed: false };
   const workspaceRoot = input.toolContext?.resolvedWorkspaceRoot?.trim();
-  if (!workspaceRoot) return false;
+  if (!workspaceRoot) return { allowed: false };
 
   const trust = assessWorkspaceTrust(workspaceRoot, {
     probe: policy.probe,
     toolContext: input.toolContext,
   });
-  if (!trust.allSatisfied) return false;
+  if (!trust.allSatisfied) return { allowed: false };
 
   const { tool, args } = input;
   if (ROUTINE_FILE_READ_TOOLS.has(tool.id) || ROUTINE_FILE_WRITE_TOOLS.has(tool.id)) {
     const targets = collectRoutineFileTargets(input);
-    return areAllTargetsStrictlyInsideWorkspace(targets, trust.workspaceRoot);
+    return { allowed: areAllTargetsStrictlyInsideWorkspace(targets, trust.workspaceRoot) };
   }
 
   const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
+  const requestedCwd = cwd && cwd.trim() !== "" ? cwd : ".";
   if (tool.id === "run_shell") {
-    if (typeof args.command !== "string") return false;
-    return canAutoAllowOfflineBuild({
+    if (typeof args.command !== "string") return { allowed: false };
+    const allowed = canAutoAllowOfflineBuild({
       command: args.command,
       trust,
       cwd,
       workspaceRoot: trust.workspaceRoot,
     });
+    if (!allowed) return { allowed: false };
+    const verifiedCwd = resolveTargetStrictlyInsideWorkspace(requestedCwd, trust.workspaceRoot);
+    return verifiedCwd ? { allowed: true, verifiedCwd } : { allowed: false };
   }
 
   if (tool.id === "run_verification") {
-    if (cwd !== undefined && cwd.trim() !== "" && !isTargetStrictlyInsideWorkspace(cwd, trust.workspaceRoot)) {
-      return false;
-    }
+    const verifiedCwd = resolveTargetStrictlyInsideWorkspace(requestedCwd, trust.workspaceRoot);
+    if (!verifiedCwd) return { allowed: false };
     if (typeof args.command === "string") {
-      return canAutoAllowOfflineBuild({
+      const allowed = canAutoAllowOfflineBuild({
         command: args.command,
         trust,
-        cwd,
+        cwd: verifiedCwd,
         workspaceRoot: trust.workspaceRoot,
       });
+      return allowed ? { allowed: true, verifiedCwd } : { allowed: false };
     }
-    return true;
+    return { allowed: true, verifiedCwd };
   }
 
-  return false;
+  return { allowed: false };
 }
 
 export interface GovernanceEngine {
@@ -362,12 +368,16 @@ export function createGovernanceEngine(defaults?: {
       }
     }
 
-    if (base.verdict === "ask" && canGovernedAutoAllow(input, autoAllowSandboxPolicy)) {
-      return {
-        verdict: "allow",
-        governedAutoAllow: true,
-        reason: "governed_auto_allow",
-      };
+    if (base.verdict === "ask") {
+      const autoAllow = canGovernedAutoAllow(input, autoAllowSandboxPolicy);
+      if (autoAllow.allowed) {
+        return {
+          verdict: "allow",
+          governedAutoAllow: true,
+          ...(autoAllow.verifiedCwd ? { governedVerifiedCwd: autoAllow.verifiedCwd } : {}),
+          reason: "governed_auto_allow",
+        };
+      }
     }
 
     return base;
@@ -451,7 +461,12 @@ export function createGovernanceEngine(defaults?: {
     if (evaluation.verdict === "allow") {
       resetSoftRejectStreak(input);
       if (evaluation.governedAutoAllow) {
-        return { allowed: true, verdict: "allow", governedAutoAllow: true };
+        return {
+          allowed: true,
+          verdict: "allow",
+          governedAutoAllow: true,
+          ...(evaluation.governedVerifiedCwd ? { governedVerifiedCwd: evaluation.governedVerifiedCwd } : {}),
+        };
       }
       if (input.permissionMode !== "allow_all") {
         const passthroughCheck = input.checkPermissionFn ?? defaults?.checkPermissionFn ?? checkPermission;
@@ -607,7 +622,7 @@ export function createGovernanceEngine(defaults?: {
     }
     if (base.verdict === "ask") {
       if (input.approvalRequired) return true;
-      return Boolean(input.governedAutoAllow && canGovernedAutoAllow(input, autoAllowSandboxPolicy));
+      return Boolean(input.governedAutoAllow && canGovernedAutoAllow(input, autoAllowSandboxPolicy).allowed);
     }
     return true;
   };

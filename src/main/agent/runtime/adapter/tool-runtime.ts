@@ -329,7 +329,11 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       pilotApprovals.set(args, { id: origin.toolCallId, file: selectedFile, content: args.content as string, append: args.append === true });
     }
     if (decision.governedAutoAllow) {
-      return { allowed: true, governedAutoAllow: true };
+      return {
+        allowed: true,
+        governedAutoAllow: true,
+        ...(decision.governedVerifiedCwd ? { governedVerifiedCwd: decision.governedVerifiedCwd } : {}),
+      };
     }
     return true;
   };

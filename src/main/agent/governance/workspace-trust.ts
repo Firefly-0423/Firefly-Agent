@@ -117,10 +117,17 @@ export function assessWorkspaceTrust(
   const networkDenied = resolvedRoot && probe?.isNetworkDenied
     ? Boolean(probe.isNetworkDenied(resolvedRoot))
     : false;
+  const strictPolicy = options?.toolContext?.strictWorkspacePolicy;
+  const strictAuthorized = Boolean(
+    resolvedRoot
+    && strictPolicy
+    && strictPolicy.isGrantActive()
+    && normalizeForCompare(strictPolicy.rootPath) === normalizeForCompare(resolvedRoot),
+  );
   const workspaceAuthorized = resolvedRoot
     ? (probe?.isWorkspaceAuthorized
       ? Boolean(probe.isWorkspaceAuthorized(resolvedRoot, options?.toolContext))
-      : true)
+      : strictAuthorized)
     : false;
   const gitProtected = resolvedRoot
     ? (probe?.isGitProtected
@@ -146,15 +153,15 @@ export function assessWorkspaceTrust(
 }
 
 /**
- * 严格校验目标路径是否完全位于已授权工作区根目录之内：
+ * 严格校验并解析目标路径到已授权工作区根目录之内（返回规范化后的绝对路径）：
  * - 拒绝空路径、NUL 字符、`..` 越界、符号链接/联接点逃逸及悬空链接
  * - 拒绝 `.git` 内部路径及 `protectedFilePolicy()` 拦截的任何受保护路径
  */
-export function isTargetStrictlyInsideWorkspace(targetPath: string, workspaceRoot: string): boolean {
+export function resolveTargetStrictlyInsideWorkspace(targetPath: string, workspaceRoot: string): string | undefined {
   const trimmedRoot = workspaceRoot.trim();
   const trimmedTarget = targetPath.trim();
-  if (!trimmedRoot || !trimmedTarget) return false;
-  if (trimmedRoot.includes("\0") || trimmedTarget.includes("\0")) return false;
+  if (!trimmedRoot || !trimmedTarget) return undefined;
+  if (trimmedRoot.includes("\0") || trimmedTarget.includes("\0")) return undefined;
 
   const resolvedRoot = path.resolve(trimmedRoot);
   const resolvedTarget = path.isAbsolute(trimmedTarget)
@@ -162,21 +169,25 @@ export function isTargetStrictlyInsideWorkspace(targetPath: string, workspaceRoo
     : path.resolve(resolvedRoot, trimmedTarget);
 
   const lexicalRel = path.relative(normalizeForCompare(resolvedRoot), normalizeForCompare(resolvedTarget));
-  if (isRelOutside(lexicalRel) || hasGitSegment(lexicalRel)) return false;
+  if (isRelOutside(lexicalRel) || hasGitSegment(lexicalRel)) return undefined;
 
   const isProtected = protectedFilePolicy();
-  if (isProtected(resolvedTarget)) return false;
+  if (isProtected(resolvedTarget)) return undefined;
 
   const canonicalRoot = canonicalExistingPrefix(resolvedRoot) ?? resolvedRoot;
   const canonicalTarget = canonicalExistingPrefix(resolvedTarget);
-  if (!canonicalTarget) return false;
+  if (!canonicalTarget) return undefined;
 
   const canonicalRel = path.relative(normalizeForCompare(canonicalRoot), normalizeForCompare(canonicalTarget));
-  if (isRelOutside(canonicalRel) || hasGitSegment(canonicalRel)) return false;
+  if (isRelOutside(canonicalRel) || hasGitSegment(canonicalRel)) return undefined;
 
-  if (isProtected(canonicalTarget)) return false;
+  if (isProtected(canonicalTarget)) return undefined;
 
-  return true;
+  return canonicalTarget;
+}
+
+export function isTargetStrictlyInsideWorkspace(targetPath: string, workspaceRoot: string): boolean {
+  return resolveTargetStrictlyInsideWorkspace(targetPath, workspaceRoot) !== undefined;
 }
 
 export function areAllTargetsStrictlyInsideWorkspace(

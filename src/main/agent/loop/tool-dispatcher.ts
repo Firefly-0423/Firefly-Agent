@@ -197,6 +197,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   }
   let approvalRequired = false;
   let governedAutoAllow = false;
+  let governedVerifiedCwd: string | undefined;
   if (ctx.checkPermission) {
     if (!ctx.toolContext?.strictWorkspacePolicy && governance.verdict === "deny") {
       return { outcome: "failure", category: "permission_denied", tool: call.name, message: governance.reason ?? `工具 "${definition.id}" 被权限系统拒绝` };
@@ -227,6 +228,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
     } else if (permissionResult.governedAutoAllow === true) {
       governedAutoAllow = true;
+      governedVerifiedCwd = permissionResult.governedVerifiedCwd;
     }
   }
   if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
@@ -246,7 +248,13 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
       authorizedToolCall: ctx.checkPermission
-        ? { toolId: definition.id, args: parsed, approvalRequired, ...(governedAutoAllow ? { governedAutoAllow: true } : {}) }
+        ? {
+          toolId: definition.id,
+          args: parsed,
+          approvalRequired,
+          ...(governedAutoAllow ? { governedAutoAllow: true } : {}),
+          ...(governedVerifiedCwd ? { governedVerifiedCwd } : {}),
+        }
         : undefined,
     }) : undefined;
     ctx.onExecutionStarted?.();
