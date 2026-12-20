@@ -185,4 +185,6 @@ it("still reports cancelled if an external abort arrives while browser_workspace
   releaseStorage();
 
   await expect(pending).resolves.toEqual({ ok: false, code: "cancelled" });
+  expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: null } });
+  expect(f.service.getRunLease("chat-1", "run-1")).toBeNull();
 });

@@ -962,8 +962,10 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     const grant = owner!.grant;
     const agentAbortSignal = owner!.agentAbort?.signal;
     const stillCurrent = () => runCurrent() && owner!.grant === grant && (!workspaceAgent || isAgentWorkspaceGrant(owner!)) && (command.operation === "close" || !cell?.page.pausedByUser);
+    let closeCommitted = false;
     const cancel = () => {
       if (workspaceAgent) {
+        if (closeCommitted) clearPermission(owner!);
         detachLeaseFromOwner(owner!, true);
         if (cell) { cell.navigation?.abort(); invalidateObservation(cell); }
         return;
@@ -1009,13 +1011,15 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
           });
         }
         if (command.operation === "close") {
+          closeCommitted = true;
           const closed = await cleanup(cell);
-          if (!runCurrent()) {
-            return fail(run.signal.aborted || authority.signal.aborted || agentAbortSignal?.aborted ? "cancelled" : "owner_mismatch");
-          }
-          selfCloseCompleted = true;
+          const stillValid = runCurrent();
+          if (stillValid) selfCloseCompleted = true;
           clearPermission(owner!);
           detachLeaseFromOwner(owner!, true);
+          if (!stillValid) {
+            return fail(run.signal.aborted || authority.signal.aborted || agentAbortSignal?.aborted ? "cancelled" : "owner_mismatch");
+          }
           if (!closed.ok) return closed;
           return { ok: true, value: Object.freeze({ ...cell.page, ...(workspaceAgent ? { agentControlled: false } : {}) }) };
         }

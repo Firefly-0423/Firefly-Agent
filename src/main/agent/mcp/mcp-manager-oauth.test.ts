@@ -291,6 +291,8 @@ describe("MCP Manager OAuth lifecycle", () => {
     });
     try {
       providerOpts?.onVaultRefChange?.(NEXT_UUID);
+      await f.manager.pruneMcpServersByIds([]);
+      expect(writeSpy).toHaveBeenCalledTimes(1);
     } finally {
       writeSpy.mockRestore();
     }
