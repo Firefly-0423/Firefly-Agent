@@ -1,7 +1,8 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { BrowserReply, BrowserWorkspaceStateDto } from "../../../../../shared/manual-browser";
-import { Bot, Globe, Plus, X } from "lucide-react";
+import { Globe, Plus, X } from "lucide-react";
 import { useTranslation } from "../../../i18n";
+import { RUN_AVATAR_URLS } from "../../../run-avatar";
 import { ManualBrowserTab, type ManualBrowserTabHandle } from "./ManualBrowserTab";
 import type { AgentBrowserActivity } from "./agent-browser-activity";
 import "./BrowserWorkspaceTabs.css";
@@ -126,7 +127,7 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
           return <div className={`ff-browser-window__tab${exiting === tab.tabId ? " is-closing" : ""}${isAgentTab ? " ff-browser-window__tab--agent-active" : ""}`} key={tab.tabId} data-agent-controlled={isAgentTab ? "true" : undefined}>
             <button type="button" role="tab" aria-selected={state.activeTabId === tab.tabId} disabled={pending} data-browser-select-tab={tab.tabId}
               title={tab.page?.url || undefined} onClick={() => api && void mutate(() => api.selectTab(tab.tabId))}>
-              {isAgentTab ? <Bot size={14} aria-hidden="true" /> : <Globe size={14} aria-hidden="true" />}
+              {isAgentTab ? <img className="ff-browser-window__tab-avatar" src={RUN_AVATAR_URLS.working} alt="" aria-hidden="true" draggable={false} /> : <Globe size={14} aria-hidden="true" />}
               <span className="ff-browser-window__tab-title">{tab.page?.url ? new URL(tab.page.url).hostname : index === 0 && state.tabs.length === 1 ? t("browserWorkspace.newTabTitle") : `${t("browserWorkspace.newTabTitle")} ${index + 1}`}</span>
             </button>
             <button type="button" aria-label={t("browserWorkspace.closeTab")} disabled={pending || exiting !== null} data-browser-close-tab={tab.tabId}

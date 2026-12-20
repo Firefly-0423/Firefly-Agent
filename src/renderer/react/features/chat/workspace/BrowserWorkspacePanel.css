@@ -448,29 +448,49 @@
 
 .ff-browser-agent-bar--workspace { min-height: 34px; }
 .ff-browser-workspace__toolbar .ff-browser-takeover-trigger {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 5px;
-  width: auto;
+  justify-content: center;
+  width: 36px;
   height: 36px;
-  padding: 0 12px;
+  padding: 0;
   border: 1px solid var(--ff-border);
-  border-radius: 18px;
+  border-radius: 50%;
   background: var(--ff-bg-page, var(--ff-surface));
-  color: var(--ff-text-secondary);
-  font: 500 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif);
-  white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--ff-state-duration) ease, color var(--ff-state-duration) ease, border-color var(--ff-state-duration) ease;
+  overflow: visible;
+  transition: background-color var(--ff-state-duration) ease, border-color var(--ff-state-duration) ease, box-shadow var(--ff-state-duration) ease;
 }
-.ff-browser-workspace__toolbar .ff-browser-takeover-trigger > svg { flex: none; }
+.ff-browser-workspace__toolbar .ff-browser-takeover-trigger__avatar {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  pointer-events: none;
+}
 .ff-browser-workspace__toolbar .ff-browser-takeover-trigger:hover:enabled {
-  border-color: color-mix(in srgb, var(--ff-accent) 45%, var(--ff-border));
+  border-color: color-mix(in srgb, var(--ff-accent) 55%, var(--ff-border));
   background: var(--ff-bg-hover);
-  color: var(--ff-text);
 }
-.ff-browser-workspace__toolbar .ff-browser-takeover-trigger:hover:enabled > svg { color: var(--ff-accent); }
+.ff-browser-workspace__toolbar .ff-browser-takeover-trigger[data-browser-agent-active="true"] {
+  border-color: var(--ff-success, var(--ff-accent));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ff-success, var(--ff-accent)) 22%, transparent);
+}
+.ff-browser-workspace__toolbar .ff-browser-takeover-trigger[data-browser-agent-active="true"]::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--ff-bg-page, var(--ff-surface));
+  border-radius: 50%;
+  background: var(--ff-success, var(--ff-accent));
+  pointer-events: none;
+}
 .ff-browser-workspace__toolbar .ff-browser-takeover-trigger:disabled { opacity: .5; cursor: default; }
 .ff-browser-workspace__toolbar .ff-browser-takeover-trigger:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 2px; }
 

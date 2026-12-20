@@ -4,6 +4,7 @@ import { type BrowserPermissionScope, type BrowserOwnedPageDto, type BrowserOwne
 import { manualBrowserTarget, parseLocalAuthority, resolveAddressInput } from "../../../../../shared/local-network-target";
 import { useTranslation } from "../../../i18n";
 import { Button } from "../../../components/ui/Button";
+import { RUN_AVATAR_URLS } from "../../../run-avatar";
 import { BrowserWorkspacePanel, type BrowserWorkspaceLabels } from "./BrowserWorkspacePanel";
 import { BrowserNewTab, rememberVisitedSite } from "./BrowserNewTab";
 import { useBrowserChrome } from "./useBrowserChrome";
@@ -26,7 +27,7 @@ function emptyPage(sessionId?: string, workspaceId?: string, tabId?: string): Br
 interface Scope {
   sessionId?: string; workspaceId?: string; tabId?: string; ownerKey?: string; api?: ViewApi; disposed: boolean; closed: boolean; opening: boolean;
   commandRevision: number; permissionRevision: number; preserveAddress: boolean; permissionBusy: boolean; permission: BrowserOwnedPermissionDto | null;
-  addressDirty: boolean; addressRevision: number; commandPending: boolean; closing: boolean; cleaned: boolean; cleanupFailed: boolean;
+  addressDirty: boolean; addressRevision: number; commandPending: boolean; agentTogglePending: boolean; closing: boolean; cleaned: boolean; cleanupFailed: boolean;
   refresh(): void;
   page: BrowserOwnedPageDto | null; accept(page: BrowserOwnedPageDto): void;
   acceptPermission(permission: BrowserOwnedPermissionDto): void;
@@ -51,7 +52,9 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const [failure, setFailure] = useState<string | null>(null);
   const [pausedByUser, setPausedByUser] = useState(false);
   const [agentControlled, setAgentControlled] = useState(false);
+  const [agentTogglePending, setAgentTogglePending] = useState(false);
   const [agentBlockedReason, setAgentBlockedReason] = useState<"observe_required" | null>(null);
+  const prevIsAgentTab = useRef<boolean | undefined>(isAgentTab);
   // Which parts of the consent panel are unfolded; the scope details follow the grant until the user toggles them.
   const [unfolded, setUnfolded] = useState<{ details?: boolean; agentSites?: boolean; agentScope?: boolean }>({});
   const detailsId = useId();
@@ -75,7 +78,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     } : window.manualBrowser;
     const scope: Scope = {
       sessionId: ownerSessionId, workspaceId, tabId, ownerKey, api, disposed: false, closed: false, opening: false, commandRevision: 0, permissionRevision: 0, preserveAddress: false, permissionBusy: false, permission: null, page: null,
-      addressDirty: false, addressRevision: 0, commandPending: false, closing: false, cleaned: false, cleanupFailed: false, refresh() {},
+      addressDirty: false, addressRevision: 0, commandPending: false, agentTogglePending: false, closing: false, cleaned: false, cleanupFailed: false, refresh() {},
       acceptPermission(dto) {
         if (scope.disposed || scope.closed || !belongs(scope, dto)) return;
         scope.permission = dto; setPermission(dto);
@@ -105,7 +108,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     scopeRef.current = scope; setAvailable(false); setChecked(false); setAddress(""); setAgentSites(""); setAgentResources(""); setFailure(null); setAgentBlockedReason(null); setPermission(null); setPermissionBusy(false); setSelectedResources({ browserId: "", requestId: 0, hosts: [] }); setScopeReloaded(false);
     setPausedByUser(false); setAgentControlled(false);
     setPage(emptyPage(ownerSessionId, workspaceId, tabId));
-    setCommandPending(false); setClosing(false); setStateFailure(false); setStateBusy(false);
+    setCommandPending(false); setAgentTogglePending(false); setClosing(false); setStateFailure(false); setStateBusy(false);
     const readPermission = (includePage = false) => {
       if (!api || scope.disposed || scope.closed || scope.permissionBusy) return;
       const revision = ++scope.permissionRevision;
@@ -304,19 +307,21 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       resourceHosts: [...new Set([...(grant.scope.resourceHosts ?? []), ...chosen])], sourceBrowserId: current.browserId, sourceRequestId: current.requestId }, true);
   }
   useEffect(() => {
-    if (workspaceId && isAgentTab === false && agentControlled) {
+    const previous = prevIsAgentTab.current;
+    prevIsAgentTab.current = isAgentTab;
+    if (workspaceId && previous === true && isAgentTab === false && agentControlled) {
       scopeRef.current?.refresh();
     }
   }, [workspaceId, isAgentTab, agentControlled]);
   async function toggleAgentControl(enable: boolean) {
     const scope = scopeRef.current;
-    if (!scope?.api || !scope.workspaceId || !scope.ownerKey || scope.disposed || scope.closed || !available || scope.commandPending) return;
+    if (!scope?.api || !scope.workspaceId || !scope.ownerKey || scope.disposed || scope.closed || !available || scope.agentTogglePending) return;
     const revision = ++scope.commandRevision;
-    scope.commandPending = true; setCommandPending(true); setFailure(null);
+    scope.agentTogglePending = true; setAgentTogglePending(true); setFailure(null);
     const isCurrent = () => !scope.disposed && !scope.closed && scope.commandRevision === revision;
     try {
       const reply = await scope.api.execute({ kind: enable ? "enable-agent" : "disable-agent" });
-      if (isCurrent()) { scope.commandPending = false; setCommandPending(false); }
+      if (isCurrent()) { scope.agentTogglePending = false; setAgentTogglePending(false); }
       if (!isCurrent()) return;
       if (reply.ok) {
         if (reply.value) scope.accept(reply.value);
@@ -330,7 +335,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     } catch {
       if (isCurrent()) setFailure("permission_denied");
     } finally {
-      if (isCurrent()) { scope.commandPending = false; setCommandPending(false); }
+      if (isCurrent()) { scope.agentTogglePending = false; setAgentTogglePending(false); }
     }
   }
   async function command(input: ManualBrowserCommand, preserveAddress = false) {
@@ -443,18 +448,22 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
           {t("browserWorkspace.agentTakeover.takeOver")}
         </Button>
       ) : null}
-      <Button size="sm" variant="secondary" data-browser-disable-agent disabled={commandPending}
+      <Button size="sm" variant="secondary" data-browser-disable-agent disabled={commandPending || agentTogglePending}
         onClick={() => void toggleAgentControl(false)}>
         {t("browserWorkspace.agentTakeover.stop")}
       </Button>
     </div>
   );
-  const takeoverTrigger = canEnableAgent && !agentControlled ? (
-    <button type="button" className="ff-browser-takeover-trigger" data-browser-enable-agent
-      title={t("browserWorkspace.agentTakeover.enableTitle")} disabled={commandPending || permissionBusy}
-      onClick={() => void toggleAgentControl(true)}>
-      <Bot size={14} aria-hidden="true" />
-      <span>{t("browserWorkspace.agentTakeover.enable")}</span>
+  const takeoverTrigger = canEnableAgent ? (
+    <button type="button" className="ff-browser-takeover-trigger"
+      data-browser-enable-agent={!agentControlled || undefined}
+      data-browser-agent-active={agentControlled ? "true" : undefined}
+      aria-pressed={agentControlled}
+      aria-label={t(agentControlled ? "browserWorkspace.agentTakeover.activeTitle" : "browserWorkspace.agentTakeover.enableTitle")}
+      title={t(agentControlled ? "browserWorkspace.agentTakeover.activeTitle" : "browserWorkspace.agentTakeover.enableTitle")}
+      disabled={agentTogglePending || permissionBusy}
+      onClick={() => void toggleAgentControl(!agentControlled)}>
+      <img className="ff-browser-takeover-trigger__avatar" src={agentControlled ? RUN_AVATAR_URLS.working : RUN_AVATAR_URLS.done} alt="" aria-hidden="true" draggable={false} />
     </button>
   ) : null;
   const attention = !compact || !!localHost || permission?.status === "pending" || permission?.status === "denied" || permissionBusy

@@ -70,6 +70,7 @@
     "agentOpen": "打开流萤的浏览页",
     "agentTakeover": {
       "active": "流萤已接管此标签页",
+      "activeTitle": "流萤已接管此标签页（点击停止接管）",
       "enable": "让流萤接管",
       "enableTitle": "允许流萤查看并控制当前标签页",
       "paused": "已由你接管 · 流萤已暂停",

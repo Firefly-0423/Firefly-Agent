@@ -827,17 +827,22 @@ it("unified workspace tab shows one takeover button, slim active/paused bar with
     onChanged: cb => { wsChanged = cb; return () => {}; },
   };
   await act(async () => root.render(createElement(ManualBrowserTab, { workspaceId: "w", tabId: "t1", active: true, onClose: () => {} })));
-  expect(host.querySelector("[data-browser-enable-agent]")).not.toBeNull();
+  const trigger = host.querySelector<HTMLButtonElement>("[data-browser-enable-agent]");
+  expect(trigger).not.toBeNull();
+  expect(trigger?.querySelector("img")).not.toBeNull();
+  expect(trigger?.textContent).toBe("");
   expect(host.querySelector(".ff-browser-agent-bar--workspace")).toBeNull();
   expect(host.querySelector("[data-browser-agent-sites]")).toBeNull();
 
-  // Enable takeover -> slim bar appears with no host/CDN textareas.
+  // Enable takeover -> slim bar appears with no host/CDN textareas, circular avatar stays active.
   wsPerm = { ...wsPerm, agentControlled: true };
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-enable-agent]")!.click());
+  await act(async () => trigger!.click());
   expect(wsExecute).toHaveBeenCalledWith({ kind: "enable-agent" }, "t1");
   expect(host.querySelector(".ff-browser-agent-bar--workspace")?.getAttribute("data-state")).toBe("granted");
   expect(host.querySelector("[data-browser-enable-agent]")).toBeNull();
+  expect(host.querySelector('[data-browser-agent-active="true"]')).not.toBeNull();
   expect(host.querySelector("[data-browser-agent-sites]")).toBeNull();
+  expect(host.textContent).not.toContain("browserWorkspace.loading");
 
   // Pause -> resume button appears.
   await act(async () => wsChanged({ browserId: "wb", conversationId: null, workspaceId: "w", tabId: "t1", requestId: 2, closed: false, loading: false, url: "https://github.com/", pendingUrl: null, canGoBack: false, canGoForward: false, error: null, agentControlled: true, pausedByUser: true }));

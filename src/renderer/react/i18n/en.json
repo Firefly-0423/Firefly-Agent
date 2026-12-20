@@ -70,6 +70,7 @@
     "agentOpen": "Open Firefly's browsing page",
     "agentTakeover": {
       "active": "Firefly controls this tab",
+      "activeTitle": "Firefly controls this tab (click to stop)",
       "enable": "Let Firefly control",
       "enableTitle": "Allow Firefly to view and control this tab",
       "paused": "You took over · Firefly paused",
