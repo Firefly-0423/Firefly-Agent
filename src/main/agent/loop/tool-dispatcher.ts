@@ -227,6 +227,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     } else if (!permissionResult.allowed) {
       return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
     } else if (permissionResult.governedAutoAllow === true) {
+      // 自动放行与人工审批严格分离：清除 approvalRequired，确保 revalidate 必须在执行前重新核验沙箱与工作区授权
+      approvalRequired = false;
       governedAutoAllow = true;
       governedVerifiedCwd = permissionResult.governedVerifiedCwd;
     }

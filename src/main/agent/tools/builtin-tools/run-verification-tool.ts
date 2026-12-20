@@ -64,18 +64,19 @@ async function executeVerification(input: Record<string, unknown>, context?: Too
   else switch (kind) {
     case "typecheck": {
       let configuration: string;
-      if (directory) {
-        const mainExists = filesystem.existsSync(paths.join(directory, "tsconfig.main.json"));
-        const defaultExists = filesystem.existsSync(paths.join(directory, "tsconfig.json"));
-        if (mainExists) configuration = paths.join(directory, "tsconfig.main.json");
-        else if (defaultExists) configuration = paths.join(directory, "tsconfig.json");
+      const configRoot = exactGovernedAutoAllow ? workingDirectory : directory;
+      if (configRoot) {
+        const mainExists = filesystem.existsSync(paths.join(configRoot, "tsconfig.main.json"));
+        const defaultExists = filesystem.existsSync(paths.join(configRoot, "tsconfig.json"));
+        if (mainExists) configuration = paths.join(configRoot, "tsconfig.main.json");
+        else if (defaultExists) configuration = paths.join(configRoot, "tsconfig.json");
         else return verificationFailure(kind, "VERIFICATION_CONFIG_NOT_FOUND",
-          `cwd 下未找到 tsconfig.main.json 或 tsconfig.json: ${directory}`,
-          `[错误] 未找到 TypeScript 配置文件: ${directory}`, { actualCwd: directory });
+          `cwd 下未找到 tsconfig.main.json 或 tsconfig.json: ${configRoot}`,
+          `[错误] 未找到 TypeScript 配置文件: ${configRoot}`, { actualCwd: workingDirectory });
       } else configuration = "tsconfig.main.json";
       if (!resolveBuiltinExecutable("builtin:tsc", workingDirectory, configuration)) return verificationFailure(kind,
         "TYPESCRIPT_NOT_FOUND", `本地 TypeScript 未安装: ${workingDirectory}`,
-        `[TYPESCRIPT_NOT_FOUND] local typescript CLI not found in ${workingDirectory}`, { actualCwd: directory });
+        `[TYPESCRIPT_NOT_FOUND] local typescript CLI not found in ${workingDirectory}`, { actualCwd: workingDirectory });
       commands = { typecheck: { cmd: "builtin:tsc", args: ["-p", configuration, "--noEmit"], trust: "builtin", source: "tsconfig", configPath: configuration } };
       break;
     }

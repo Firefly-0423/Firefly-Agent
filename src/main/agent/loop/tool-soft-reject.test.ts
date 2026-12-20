@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+vi.mock("../../platform/permission/permission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../platform/permission/permission")>();
+  return { ...actual, getCurrentLevel: () => "per-action" as const };
+});
 import type { ToolCall } from "../../model/providers/types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { AgentLoopRun } from "./agent-loop";
@@ -9,6 +13,9 @@ import { TimeoutClock } from "./timeout-clock";
 import { DEFAULT_AGENT_LOOP_CONFIG, INITIAL_AGENT_LOOP_CACHE_STATE, type AgentState } from "./types";
 import { createAutoModeClassifier } from "../governance/auto-mode-classifier";
 import { createGovernanceEngine } from "../governance/governance-engine";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 function makeTool(execute: ToolDefinition["execute"]): ToolDefinition {
   return {
@@ -232,5 +239,102 @@ describe("soft_reject channel and consecutive fuse", () => {
     });
     expect(decision.allowed).toBe(false);
     expect(["soft_reject", "ask", "deny"]).toContain(decision.verdict);
+  });
+
+  it("keeps governedAutoAllow separate from human approval and re-verifies sandbox/workspace auth before execution", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-auto-revalidate-"));
+    try {
+      fs.mkdirSync(path.join(ws, ".git"), { recursive: true });
+      let sandboxActive = true;
+      let workspaceAuthorized = true;
+      const engine = createGovernanceEngine({
+        getCurrentLevel: () => "per-action",
+        autoAllowSandboxPolicy: {
+          enabled: true,
+          probe: {
+            isOsSandboxActive: () => sandboxActive,
+            isNetworkDenied: () => true,
+            isWorkspaceAuthorized: () => workspaceAuthorized,
+          },
+        },
+      });
+      const execute = vi.fn(async (_args: Record<string, unknown>, ctx?: { authorizedToolCall?: unknown }) => {
+        expect(ctx?.authorizedToolCall).toMatchObject({ approvalRequired: false, governedAutoAllow: true });
+        return "written";
+      });
+      const writeTool: ToolDefinition = {
+        id: "write_file",
+        name: "Write file",
+        description: "Write inside workspace",
+        enabled: true,
+        risk: "fs-write",
+        effectKind: "mutation",
+        inputSchema: { type: "object", properties: { path: { type: "string" } } },
+        execute,
+      };
+      const toolContext = {
+        userQuery: "write",
+        conversationId: "conv-auto",
+        runId: "run-auto",
+        resolvedWorkspaceRoot: ws,
+        fileAccessLevel: "per-action" as const,
+        revalidateToolPermission: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean, governedAutoAllow?: boolean) =>
+          engine.revalidate({
+            tool: writeTool,
+            args,
+            toolContext,
+            conversationId: "conv-auto",
+            fileAccessLevel: "per-action",
+            approvalRequired,
+            governedAutoAllow,
+            runId: "run-auto",
+          }),
+      };
+
+      // Case 1: auth & sandbox stay valid -> approvalRequired stays false, governedAutoAllow true, executes
+      const okResult = await dispatchToolCall(makeCall("c-ok", { path: "src/ok.ts" }, "write_file"), {
+        state: { uncertainEffects: [], todoItems: [] },
+        tools: [writeTool],
+        toolContext,
+        checkPermission: async (_toolId, args) => {
+          const auth = await engine.authorize({
+            tool: writeTool,
+            args,
+            toolContext,
+            conversationId: "conv-auto",
+            fileAccessLevel: "per-action",
+            runId: "run-auto",
+          });
+          return { allowed: auth.allowed, governedAutoAllow: auth.governedAutoAllow, governedVerifiedCwd: auth.governedVerifiedCwd };
+        },
+      });
+      expect(okResult.outcome).toBe("success");
+      expect(execute).toHaveBeenCalledTimes(1);
+
+      // Case 2: sandbox revoked after checkPermission, before invoke -> revalidate blocks execution
+      const blockedResult = await dispatchToolCall(makeCall("c-revoked", { path: "src/ok.ts" }, "write_file"), {
+        state: { uncertainEffects: [], todoItems: [] },
+        tools: [writeTool],
+        toolContext,
+        checkPermission: async (_toolId, args) => {
+          const auth = await engine.authorize({
+            tool: writeTool,
+            args,
+            toolContext,
+            conversationId: "conv-auto",
+            fileAccessLevel: "per-action",
+            runId: "run-auto",
+          });
+          sandboxActive = false;
+          workspaceAuthorized = false;
+          return { allowed: auth.allowed, governedAutoAllow: auth.governedAutoAllow, governedVerifiedCwd: auth.governedVerifiedCwd };
+        },
+      });
+      expect(blockedResult.outcome).toBe("failure");
+      expect(blockedResult.rawResult?.errorCode).toBe("E_PERMISSION_CHANGED");
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
   });
 });

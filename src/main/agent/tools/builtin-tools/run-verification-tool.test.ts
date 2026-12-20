@@ -4,14 +4,14 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const runner = vi.hoisted(() => ({
-  steps: [] as Array<{ executable: string; args: string[]; trust: string; cwd: string; packageRoot?: string }>,
+  steps: [] as Array<{ executable: string; args: string[]; trust: string; cwd: string; packageRoot?: string; configPath?: string }>,
   hasApprovalCallback: [] as boolean[],
 }));
 vi.mock("../verification-runner", () => ({
-  resolveBuiltinExecutable: () => null,
+  resolveBuiltinExecutable: (cmd: string) => cmd === "builtin:tsc" ? { executable: "tsc", args: [] } : null,
   VerificationRunner: class {
     async runStep(
-      step: { executable: string; args: string[]; trust: string; cwd: string; packageRoot?: string },
+      step: { executable: string; args: string[]; trust: string; cwd: string; packageRoot?: string; configPath?: string },
       options?: { onApprovalRequest?: unknown },
     ) {
       runner.steps.push(step);
@@ -110,4 +110,31 @@ it("does not auto-approve when governedVerifiedCwd is missing or outside resolve
   } as never);
 
   expect(runner.hasApprovalCallback).toEqual([false, false]);
+});
+
+it("resolves tsconfig.json from governedVerifiedCwd when cwd is omitted and only tsconfig.json exists", async () => {
+  const ws = workspace({ "tsconfig.json": '{"compilerOptions":{}}\n' });
+  const realWs = fs.realpathSync(ws);
+  const expectedConfig = path.join(realWs, "tsconfig.json");
+  const args = { verificationType: "typecheck" };
+  const result = JSON.parse(await runVerificationTool.execute!(args, {
+    userQuery: "typecheck",
+    resolvedWorkspaceRoot: ws,
+    fileAccessLevel: "per-action",
+    authorizedToolCall: {
+      toolId: "run_verification",
+      args,
+      approvalRequired: false,
+      governedAutoAllow: true,
+      governedVerifiedCwd: ws,
+    },
+  } as never) as string);
+  expect(result).toMatchObject({ passed: true, verificationType: "typecheck", actualCwd: realWs });
+  expect(runner.steps[0]).toMatchObject({
+    cwd: realWs,
+    packageRoot: realWs,
+    configPath: expectedConfig,
+    args: ["-p", expectedConfig, "--noEmit"],
+  });
+  expect(runner.hasApprovalCallback).toEqual([true]);
 });
