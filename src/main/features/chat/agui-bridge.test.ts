@@ -125,6 +125,7 @@ describe("explicit March 7 Work ingress", () => {
     it.each([
         ["work", "三月七，观察合成灯板", "观察合成灯板"],
         ["work", "请用普通 Work 操作桌面，不要找三月七", undefined],
+        ["work", "三月七测试授权选窗", "测试授权选窗"],
         ["code", "三月七：核对空白文档", "核对空白文档"],
     ] as const)("does not infer a Desktop Operator from %s history or another mode (%s)", async (mode, text, expected) => {
         session("conversation", mode, [user("old-march7", "三月七：这是历史消息", 1), user("march7-fixture-user", text, 2),

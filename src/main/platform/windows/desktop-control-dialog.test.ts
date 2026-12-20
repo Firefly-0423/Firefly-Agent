@@ -77,10 +77,12 @@ describe("desktop consent and target selection", () => {
     const response = openDesktopControlDialog(host as never, dialog, stop.signal, () => true, { uiTheme: "firefly-dark" });
     await Promise.resolve();
     const [win] = fake.windows;
-    expect(win.options).toMatchObject({ frame: false, width: 468, height: 242, x: 266, y: 279 });
+    expect(win.options).toMatchObject({ frame: false, width: 488, height: 272, x: 256, y: 264 });
     const doc = parse(Buffer.from(win.webContents.getURL().split(",")[1], "base64").toString("utf8"));
     expect(doc.documentElement.getAttribute("data-ui-theme")).toBe("firefly-dark");
     expect(doc.querySelector("style")?.textContent).toMatch(/--ff-action:\s*#10b981/u);
+    expect(doc.querySelector("header .avatar")).not.toBeNull();
+    expect(doc.querySelector("header .actor-badge")?.textContent).toContain("三月七 · 后台控制");
     stop.abort();
     await expect(response).resolves.toBeNull();
   });
@@ -118,7 +120,7 @@ describe("desktop consent and target selection", () => {
     const result = openDesktopControlDialog(host as never, picker, abort.signal, () => true);
     await Promise.resolve();
     const [win] = fake.windows;
-    expect(win.options).toMatchObject({ parent: host, modal: true, frame: false, show: false, x: 104, width: 592, webPreferences: { sandbox: true, nodeIntegration: false, javascript: false } });
+    expect(win.options).toMatchObject({ parent: host, modal: true, frame: false, show: false, x: 92, width: 616, webPreferences: { sandbox: true, nodeIntegration: false, javascript: false } });
     const navigation = { url: "https://outside.invalid", preventDefault: vi.fn() };
     win.webContents.emit("will-navigate", navigation);
     expect(navigation.preventDefault).toHaveBeenCalledOnce();

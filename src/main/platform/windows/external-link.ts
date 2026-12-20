@@ -4,6 +4,12 @@ import { routeBrowserGuestNavigation } from "../browser/browser-guest-routing";
 
 const WEB_SCHEMES = ["http://", "https://"];
 const DENY_OPEN = { action: "deny" } as const;
+const INTERNAL_DESKTOP_CHOICE_ORIGIN = "https://desktop-choice.invalid/";
+const suppressedNavigationContents = new WeakSet<object>();
+
+export function suppressExternalNavigation(contents: object): void {
+  suppressedNavigationContents.add(contents);
+}
 
 /**
  * 外链交给系统浏览器：只接受 http / https；开发时的本地前端地址（5173）不外送。
@@ -12,6 +18,7 @@ const DENY_OPEN = { action: "deny" } as const;
 export function openExternalUrl(url: string): boolean {
   const isWebUrl = WEB_SCHEMES.some((scheme) => url.startsWith(scheme));
   if (!isWebUrl) return false;
+  if (url.startsWith(INTERNAL_DESKTOP_CHOICE_ORIGIN)) return false;
   const isDevFrontend = isDev && url.startsWith("http://localhost:5173");
   if (isDevFrontend) return false;
   void shell.openExternal(url);
@@ -27,12 +34,17 @@ export function openExternalUrl(url: string): boolean {
 export function installGlobalNavigationGuard(): void {
   app.on("web-contents-created", (_event, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
+      if (suppressedNavigationContents.has(contents)) return DENY_OPEN;
       const routedToGuest = routeBrowserGuestNavigation(contents, { preventDefault() {} }, url);
       if (!routedToGuest) openExternalUrl(url);
       return DENY_OPEN;
     });
 
     contents.on("will-navigate", (event, url) => {
+      if (suppressedNavigationContents.has(contents)) {
+        event.preventDefault();
+        return;
+      }
       const routedToGuest = routeBrowserGuestNavigation(contents, event, event.url ?? url);
       if (routedToGuest) return;
       event.preventDefault();

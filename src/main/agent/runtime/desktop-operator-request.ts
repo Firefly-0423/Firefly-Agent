@@ -1,7 +1,7 @@
 /** Only a direct address at the start of the current, trusted Work user turn selects this role. */
 export function parseDesktopOperatorRequest(text: string): string | undefined {
   const message = text.trim();
-  const match = /^(?:@三月七(?=$|[\s:：,，])|三月七(?=$|[\s:：,，]|帮我|请|打开|单击|点击|观察|看看|操作)|(?:请(?:让)?|让|叫|由)\s*三月七(?=$|[\s:：,，]|帮我|打开|单击|点击|观察|看看|操作|确认))/u.exec(message);
+  const match = /^(?:@三月七(?=$|[\s:：,，])|三月七(?=$|[\s:：,，]|帮我|请|打开|单击|点击|观察|看看|操作|测试|检查|控制|选窗|查看|处理|切换|输入)|(?:请(?:让)?|让|叫|由)\s*三月七(?=$|[\s:：,，]|帮我|打开|单击|点击|观察|看看|操作|确认|测试|检查|控制|选窗|查看|处理|切换|输入))/u.exec(message);
   return match ? message.slice(match[0].length).replace(/^[\s:：,，]+/u, "") : undefined;
 }
 

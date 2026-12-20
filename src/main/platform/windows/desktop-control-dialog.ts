@@ -1,9 +1,12 @@
-import { BrowserWindow, screen, session } from "electron";
+import { app, BrowserWindow, screen, session } from "electron";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { DesktopWriteMode } from "../../../shared/desktop-control";
 import { isDarkUiTheme, normalizeUiTheme } from "../../../shared/ui-theme";
 import { uiColorTokens } from "../../../shared/ui-colors";
 import { UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN } from "../../../shared/chat-appearance";
+import { suppressExternalNavigation } from "./external-link";
 
 const origin = "https://desktop-choice.invalid";
 const partition = "firefly-desktop-control-dialog";
@@ -31,78 +34,134 @@ const pngIcon = (value: string | undefined) => !!value && value.length <= 12_288
   && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/u.test(value);
 const rowKey = (row: DesktopDialogRow) => JSON.stringify([row.title, row.app.toLowerCase()]);
 
+const avatarCache = new Map<Actor, string | null>();
+function getActorAvatar(actor: Actor): string | undefined {
+  if (avatarCache.has(actor)) return avatarCache.get(actor) ?? undefined;
+  const fileName = actor === "三月七" ? "三月七-working.png" : "firefly-run-working.png";
+  const roots = [
+    (() => { try { return app?.getAppPath?.(); } catch { return undefined; } })(),
+    process.cwd(),
+    path.resolve(__dirname, "..", "..", "..", ".."),
+    path.resolve(__dirname, "..", "..", "..", "..", ".."),
+  ].filter((v): v is string => typeof v === "string" && v.length > 0);
+  for (const root of roots) {
+    const candidate = path.join(root, "src", "renderer", "assets", "run-avatar", fileName);
+    try {
+      const data = fs.readFileSync(candidate);
+      if (data.length > 0 && data.length <= 200_000) {
+        const uri = `data:image/png;base64,${data.toString("base64")}`;
+        avatarCache.set(actor, uri);
+        return uri;
+      }
+    } catch { /* fallback to next root or monogram */ }
+  }
+  avatarCache.set(actor, null);
+  return undefined;
+}
+
 // Match Firefly's PermissionPanel/RunExperience.css, react-root.css and
 // ui/controls.css in this scriptless window whose document cannot load the app.
 const styles = `
 :root[data-ui-theme="pearl-white"] {
   color-scheme: light;
-  --ff-popover: #f1f2f6; --ff-surface: #fafbfc; --ff-border: #dfe1e8;
-  --ff-text: #3d3e55; --ff-text-secondary: #5b5c75; --ff-text-muted: #6a6b81;
-  --ff-bg-hover: #e6e8ee; --ff-action: #2d7a5f; --ff-action-fg: #ffffff;
-  --ff-warning: #7a4f0e;
+  --ff-popover: #f4f5f8; --ff-surface: #ffffff; --ff-surface-soft: #eef0f5; --ff-border: #e1e4eb;
+  --ff-text: #2e3044; --ff-text-secondary: #565870; --ff-text-muted: #6c6e85;
+  --ff-bg-hover: #e9ecf2; --ff-action: #2d7a5f; --ff-action-soft: rgba(45, 122, 95, .09); --ff-action-fg: #ffffff;
+  --ff-warning: #9a600e; --ff-warning-soft: rgba(154, 96, 14, .09);
+  --ff-march-ring: #69a7d8;
+  --ff-shadow: 0 18px 44px rgba(24, 28, 42, .16), 0 2px 8px rgba(24, 28, 42, .06);
 }
 :root[data-ui-theme="firefly-dark"] {
   color-scheme: dark;
-  --ff-popover: #353535; --ff-surface: #2b2b2b; --ff-border: rgba(255, 255, 255, .1);
-  --ff-text: #e6e6e6; --ff-text-secondary: #b4b4b4; --ff-text-muted: #9a9a9a;
-  --ff-bg-hover: rgba(255, 255, 255, .06); --ff-action: #10b981; --ff-action-fg: #0a0a0a;
-  --ff-warning: #e8c36a;
+  --ff-popover: #2e3033; --ff-surface: #252729; --ff-surface-soft: #35383c; --ff-border: rgba(255, 255, 255, .1);
+  --ff-text: #eceef1; --ff-text-secondary: #b6bac2; --ff-text-muted: #9398a3;
+  --ff-bg-hover: rgba(255, 255, 255, .065); --ff-action: #10b981; --ff-action-soft: rgba(16, 185, 129, .14); --ff-action-fg: #08120e;
+  --ff-warning: #e8c36a; --ff-warning-soft: rgba(232, 195, 106, .12);
+  --ff-march-ring: #7ec8ff;
+  --ff-shadow: 0 22px 50px rgba(0, 0, 0, .48), 0 2px 10px rgba(0, 0, 0, .28);
 }
 :root {
   --rb-font-sans: "Noto Sans SC Variable", "Noto Sans SC", "Segoe UI", "Microsoft YaHei", sans-serif;
   --ff-fs-caption: max(12px, calc(var(--ff-ui-font-size, 16px) * .75));
   --ff-fs-ui: max(12px, calc(var(--ff-ui-font-size, 16px) * .8125));
   --ff-fs-body: max(12px, calc(var(--ff-ui-font-size, 16px) * .875));
-  --ff-fs-heading: max(12px, calc(var(--ff-ui-font-size, 16px) * 1.125));
-  --ff-ctl-h-md: 32px;
+  --ff-fs-heading: max(14px, calc(var(--ff-ui-font-size, 16px) * 1.125));
+  --ff-ctl-h-md: 34px;
   --ff-action-hover: color-mix(in srgb, var(--ff-action) 88%, var(--ff-text));
   font: 400 var(--ff-fs-body)/1.5 var(--rb-font-sans);
 }
 * { box-sizing: border-box }
-body { margin: 0; background: transparent; color: var(--ff-text) }
-form { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, auto) auto; align-content: center;
-  padding: 10px 16px 12px; background: var(--ff-popover); border: 1px solid var(--ff-border); border-radius: 12px; }
+body { margin: 0; padding: 6px; background: transparent; color: var(--ff-text); overflow: hidden }
+form { height: calc(100dvh - 12px); display: grid; grid-template-rows: auto minmax(0, auto) auto; align-content: space-between;
+  padding: 14px 18px 14px; background: var(--ff-popover); border: 1px solid var(--ff-border); border-radius: 16px;
+  box-shadow: var(--ff-shadow); overflow: hidden; }
 form.picker { grid-template-rows: auto minmax(0, 1fr) auto; align-content: stretch }
-.chrome { height: 26px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+header { position: relative }
+.chrome { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
   app-region: drag; -webkit-app-region: drag; }
-.mode { display: flex; align-items: center; gap: 7px; color: var(--ff-text-secondary);
-  font: 500 var(--ff-fs-caption)/1.4 var(--rb-font-sans); }
-.mode svg { width: 16px; height: 16px; fill: none; stroke: var(--ff-action); stroke-width: 1.7;
-  stroke-linecap: round; stroke-linejoin: round; }
-.foreground .mode svg { stroke: var(--ff-warning) }
-.close { app-region: no-drag; -webkit-app-region: no-drag; width: 26px; height: 26px; display: grid; place-items: center;
-  padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--ff-text-secondary); cursor: pointer; }
-.close svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
-.close:hover { background: var(--ff-bg-hover) }
-h1 { margin: 5px 0 2px; font-size: var(--ff-fs-heading); line-height: 1.35; font-weight: 650 }
-p { margin: 0; color: var(--ff-text-secondary) }
-main { min-height: 0; overflow: auto; margin-top: 10px; scrollbar-gutter: stable }
-.facts { display: grid; gap: 4px; margin: 0; font: 400 var(--ff-fs-ui)/1.45 var(--rb-font-sans) }
-.fact { display: grid; grid-template-columns: minmax(3.4em, auto) minmax(0, 1fr); gap: 8px }
-dt { color: var(--ff-text-muted) }
+.identity { display: flex; align-items: center; gap: 13px; min-width: 0 }
+.avatar { position: relative; flex: 0 0 48px; width: 48px; height: 48px; border-radius: 999px;
+  display: grid; place-items: center; background: var(--ff-surface);
+  box-shadow: 0 0 0 2px var(--ff-action), 0 4px 12px color-mix(in srgb, var(--ff-action) 20%, transparent); }
+.actor-march7 .avatar {
+  box-shadow: 0 0 0 2px var(--ff-march-ring), 0 0 0 4px color-mix(in srgb, var(--ff-action) 18%, transparent); }
+.foreground .avatar {
+  box-shadow: 0 0 0 2px var(--ff-warning), 0 4px 12px color-mix(in srgb, var(--ff-warning) 20%, transparent); }
+.avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: 999px; display: block }
+.avatar-fallback { font-size: 18px; font-weight: 700; color: var(--ff-action) }
+.status-dot { position: absolute; right: -1px; bottom: -1px; width: 14px; height: 14px; border-radius: 999px;
+  background: var(--ff-action); border: 2.5px solid var(--ff-popover); }
+.foreground .status-dot { background: var(--ff-warning) }
+.heading-group { min-width: 0 }
+.actor-badge { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px;
+  background: var(--ff-action-soft); color: var(--ff-action);
+  font: 600 var(--ff-fs-caption)/1.45 var(--rb-font-sans); }
+.foreground .actor-badge { background: var(--ff-warning-soft); color: var(--ff-warning) }
+h1 { margin: 4px 0 1px; font-size: var(--ff-fs-heading); line-height: 1.3; font-weight: 700; letter-spacing: -.01em }
+.subtitle { margin: 0; color: var(--ff-text-secondary); font-size: var(--ff-fs-ui); line-height: 1.45 }
+.close { app-region: no-drag; -webkit-app-region: no-drag; flex: 0 0 28px; width: 28px; height: 28px;
+  display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px;
+  background: transparent; color: var(--ff-text-muted); cursor: pointer; transition: background .12s, color .12s; }
+.close svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+.close:hover { background: var(--ff-bg-hover); color: var(--ff-text) }
+main { min-height: 0; overflow: auto; margin-top: 12px; scrollbar-gutter: stable }
+.facts { display: grid; gap: 8px; margin: 0; padding: 11px 13px; border-radius: 12px;
+  background: var(--ff-surface); border: 1px solid var(--ff-border); border-left: 3px solid var(--ff-action);
+  font: 400 var(--ff-fs-ui)/1.48 var(--rb-font-sans); }
+.foreground .facts { border-left-color: var(--ff-warning) }
+.fact { display: grid; grid-template-columns: minmax(4.2em, auto) minmax(0, 1fr); gap: 10px; align-items: baseline }
+dt { color: var(--ff-text-muted); font-weight: 500 }
 dd { margin: 0; color: var(--ff-text); overflow-wrap: anywhere }
+.picker-meta { display: flex; justify-content: flex-end; margin: 0 2px 6px;
+  color: var(--ff-text-muted); font-size: var(--ff-fs-caption); }
 fieldset { padding: 0; border: 0; margin: 0; min-width: 0 }
 .sr { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
-.row { display: grid; grid-template-columns: 16px 32px minmax(0, 1fr); align-items: center; gap: 9px;
-  margin-bottom: 5px; padding: 7px 10px; border: 1px solid var(--ff-border); border-radius: 12px;
-  background: var(--ff-surface); cursor: pointer; }
-.row:hover, .row:has(input:checked) { border-color: var(--ff-action); background: var(--ff-bg-hover) }
-.row input { margin: 0; accent-color: var(--ff-action); width: 15px; height: 15px }
-.row:focus-within { outline: 1px solid var(--ff-action); outline-offset: -1px }
-.icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px;
-  background: var(--ff-popover); font-weight: 650; color: var(--ff-text-secondary) }
-.icon img { max-width: 22px; max-height: 22px }
-.window-title { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 600 }
-.window-meta { display: block; color: var(--ff-text-muted); font-size: var(--ff-fs-caption); overflow-wrap: anywhere; margin-top: 2px }
-footer { display: flex; justify-content: end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px }
-footer button { min-width: 64px; min-height: var(--ff-ctl-h-md); padding: 6px 12px; border: 1px solid var(--ff-border);
-  border-radius: 12px; background: var(--ff-surface); color: var(--ff-text); cursor: pointer;
-  font: 500 var(--ff-fs-ui)/1.2 var(--rb-font-sans) }
+.row { display: grid; grid-template-columns: 18px 36px minmax(0, 1fr); align-items: center; gap: 11px;
+  margin-bottom: 6px; padding: 9px 12px; border: 1px solid var(--ff-border); border-radius: 12px;
+  background: var(--ff-surface); cursor: pointer; transition: border-color .12s, background .12s, box-shadow .12s; }
+.row:hover { border-color: color-mix(in srgb, var(--ff-action) 45%, var(--ff-border)); background: var(--ff-bg-hover) }
+.row:has(input:checked) { border-color: var(--ff-action); background: var(--ff-action-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ff-action) 25%, transparent); }
+.row input { margin: 0; accent-color: var(--ff-action); width: 16px; height: 16px; cursor: pointer }
+.row:focus-within { outline: 2px solid color-mix(in srgb, var(--ff-action) 55%, transparent); outline-offset: -1px }
+.icon { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px;
+  background: var(--ff-surface-soft); font-size: 14px; font-weight: 650; color: var(--ff-text-secondary) }
+.icon img { max-width: 24px; max-height: 24px; border-radius: 4px }
+.window-title { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 650; line-height: 1.38 }
+.window-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--ff-text-muted);
+  font-size: var(--ff-fs-caption); overflow-wrap: anywhere; margin-top: 3px }
+.app-pill { display: inline-block; padding: 0 6px; border-radius: 5px; background: var(--ff-surface-soft);
+  color: var(--ff-text-secondary); font-weight: 500; line-height: 1.5; }
+footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--ff-border); }
+footer button { min-width: 72px; min-height: var(--ff-ctl-h-md); padding: 6px 15px; border: 1px solid var(--ff-border);
+  border-radius: 10px; background: var(--ff-surface); color: var(--ff-text); cursor: pointer;
+  font: 550 var(--ff-fs-ui)/1.2 var(--rb-font-sans); transition: background .12s, border-color .12s, opacity .12s; }
 footer button:not(.primary):hover { background: var(--ff-bg-hover) }
 footer .primary { color: var(--ff-action-fg); background: var(--ff-action); border-color: var(--ff-action) }
 footer .primary:hover { background: var(--ff-action-hover) }
-button:focus-visible { outline: 1px solid var(--ff-action); outline-offset: 2px }
-.picker:not(:has(input:checked)) .primary { opacity: .55 }
+button:focus-visible { outline: 2px solid var(--ff-action); outline-offset: 2px }
+.picker:not(:has(input:checked)) .primary { opacity: .5 }
 `;
 
 interface DesktopDialogAppearance { uiTheme?: unknown; uiColors?: unknown; uiFontSize?: unknown }
@@ -140,12 +199,17 @@ export function desktopDialogHtml(dialog: DesktopControlDialog, endpoint: string
   const { theme, style } = resolveAppearance(appearance);
   const { label, title, subtitle } = displayText(dialog);
   const scope = dialog.kind === "picker" ? "picker" : dialog.mode;
+  const actorClass = dialog.actor === "三月七" ? "actor-march7" : "actor-firefly";
+  const avatarUri = getActorAvatar(dialog.actor);
+  const avatarHtml = avatarUri
+    ? `<img src="${avatarUri}" alt="">`
+    : `<span class="avatar-fallback" aria-hidden="true">${dialog.actor === "三月七" ? "三" : "萤"}</span>`;
   const formContent = dialog.kind === "picker" ? (() => {
     const totals = new Map<string, number>();
     const occurrences = new Map<string, number>();
     let iconBytes = 0;
     for (const row of dialog.rows) totals.set(rowKey(row), (totals.get(rowKey(row)) ?? 0) + 1);
-    return `<fieldset><legend class="sr">可选应用窗口</legend>${dialog.rows.map(row => {
+    return `<div class="picker-meta">共 ${dialog.rows.length} 个可选窗口</div><fieldset><legend class="sr">可选应用窗口</legend>${dialog.rows.map(row => {
       const key = rowKey(row);
       const ordinal = (occurrences.get(key) ?? 0) + 1;
       occurrences.set(key, ordinal);
@@ -155,7 +219,7 @@ export function desktopDialogHtml(dialog: DesktopControlDialog, endpoint: string
       if (showIcon) iconBytes += row.icon!.length;
       return `<label class="row"><input type="radio" name="target" value="${escapeText(row.id)}" required>
         <span class="icon" aria-hidden="true">${showIcon ? `<img src="${row.icon}" alt="">` : "▣"}</span>
-        <span><bdi class="window-title" dir="auto">${escapeText(row.title)}</bdi><span class="window-meta"><bdi dir="auto">${escapeText(row.app)}</bdi> · ${escapeText(distinction)}</span></span>
+        <span><bdi class="window-title" dir="auto">${escapeText(row.title)}</bdi><span class="window-meta"><span class="app-pill"><bdi dir="auto">${escapeText(row.app)}</bdi></span><span>${escapeText(distinction)}</span></span></span>
       </label>`;
     }).join("")}</fieldset>`;
   })() : (() => {
@@ -173,10 +237,10 @@ export function desktopDialogHtml(dialog: DesktopControlDialog, endpoint: string
     <meta name="referrer" content="no-referrer">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action ${origin}; base-uri 'none'">
     <title>${label}</title><style>${styles}</style>
-    <form class="${scope}" action="${escapeText(endpoint)}" method="get" aria-labelledby="desktop-dialog-title">
-      <header><div class="chrome"><span class="mode"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18m-9 10v2m-4 0h8"/></svg>${label}</span>
-        <button class="close" type="submit" name="decision" value="cancel" formnovalidate aria-label="${dialog.kind === "consent" ? "关闭授权窗口" : "关闭选窗面板"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
-        <h1 id="desktop-dialog-title">${title}</h1><p>${subtitle}</p></header>
+    <form class="${scope} ${actorClass}" action="${escapeText(endpoint)}" method="get" aria-labelledby="desktop-dialog-title">
+      <header><div class="chrome"><div class="identity"><div class="avatar" aria-hidden="true">${avatarHtml}<span class="status-dot"></span></div>
+        <div class="heading-group"><span class="actor-badge">${label}</span><h1 id="desktop-dialog-title">${title}</h1><p class="subtitle">${subtitle}</p></div></div>
+        <button class="close" type="submit" name="decision" value="cancel" formnovalidate aria-label="${dialog.kind === "consent" ? "关闭授权窗口" : "关闭选窗面板"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></header>
       <main>${formContent}</main>
       <footer><button type="submit" name="decision" value="cancel" formnovalidate autofocus>取消</button>
         <button class="primary" type="submit" name="decision" value="${action}">${confirm}</button></footer>
@@ -215,10 +279,10 @@ export function openDesktopControlDialog(
   const hostArea = host.getBounds();
   const area = screen.getDisplayMatching(hostArea).workArea;
   const font = resolveAppearance(appearance).font;
-  const width = Math.max(1, Math.min(dialog.kind === "picker" ? 592 : 468, area.width - 20));
+  const width = Math.max(1, Math.min(dialog.kind === "picker" ? 616 : 488, area.width - 20));
   const preferredHeight = dialog.kind === "picker"
-    ? 185 + 54 * Math.max(2, Math.min(dialog.rows.length, 7))
-    : (dialog.mode === "foreground" ? 258 : 242) + Math.max(0, font - 16) * 12;
+    ? 212 + 62 * Math.max(2, Math.min(dialog.rows.length, 7))
+    : (dialog.mode === "foreground" ? 286 : 272) + Math.max(0, font - 16) * 12;
   const height = Math.max(1, Math.min(preferredHeight, area.height - 20));
   const x = Math.round(Math.max(area.x, Math.min(hostArea.x + (hostArea.width - width) / 2, area.x + area.width - width)));
   const y = Math.round(Math.max(area.y, Math.min(hostArea.y + (hostArea.height - height) / 2, area.y + area.height - height)));
@@ -231,6 +295,7 @@ export function openDesktopControlDialog(
       webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
         javascript: false, devTools: false, webviewTag: false },
     });
+    suppressExternalNavigation(win.webContents);
     let done = false;
     let loadedUrl: string | undefined;
     const current = () => !signal.aborted && !host.isDestroyed() && !win.isDestroyed() && isCurrent();
