@@ -4,6 +4,10 @@ import { dispatchToolCall } from "../loop/tool-dispatcher";
 import { createDesktopControlOwner } from "./desktop-control-owner";
 import { logger, LogTag } from "../../base/logging/logger";
 
+vi.mock("../../platform/permission/permission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../platform/permission/permission")>();
+  return { ...actual, getCurrentLevel: () => "per-action" };
+});
 vi.mock("electron", () => ({ app: undefined, nativeImage: { createFromBuffer: (encoded: Buffer) => {
   const pixels = Buffer.alloc(80 * 30 * 4, 9);
   pixels[pixels.length - 1] = encoded.at(-1) ?? 0;

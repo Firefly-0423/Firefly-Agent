@@ -198,7 +198,7 @@ it("shows capabilities rather than cosmetic identities; research cannot write an
   expect(fixture.permission).not.toHaveBeenCalledWith(expect.objectContaining({ toolId: "write_file" }));
   expect(fs.readFileSync(setting, "utf8")).toBe(ORIGINAL);
   expect(sessions().map(session => session.agent.id)).toEqual(["research"]);
-  expect(SPECIALIST_AGENTS).toHaveLength(12);
+  expect(SPECIALIST_AGENTS).toHaveLength(11);
 });
 
 it("uses the same runtime executor for a serial coding capability and preserves its representative's model binding", async () => {

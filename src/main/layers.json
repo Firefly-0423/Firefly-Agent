@@ -112,6 +112,9 @@
           "tools"
         ],
         [
+          "governance"
+        ],
+        [
           "loop"
         ],
         [
@@ -161,6 +164,9 @@
     "toolDispatcher": "main/agent/loop/tool-dispatcher.ts",
     "credentialVaultDocument": "host-credential-vault.json",
     "toolDefinition": "main/tooling/registry/tool-registry.ts",
-    "syntheticToolFixture": "main/features/diagnostics/device-simulation/mcp-fixture.ts"
+    "syntheticToolFixture": "main/features/diagnostics/device-simulation/mcp-fixture.ts",
+    "governanceEngine": "main/agent/governance/governance-engine.ts",
+    "permissionHost": "main/platform/permission/permission.ts",
+    "specialistAgents": "shared/specialist-agents.ts"
   }
 }

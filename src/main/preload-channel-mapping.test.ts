@@ -197,6 +197,8 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.channelsContextUnbind", op: "invoke", channel: IPC.CHANNELS_CONTEXT_UNBIND, callArgs: ["c-1"], expectedArgs: ["c-1"] },
   { path: "settings.getPermissionLevel", op: "invoke", channel: IPC.PERMISSION_GET_LEVEL, callArgs: [], expectedArgs: [] },
   { path: "settings.setPermissionLevel", op: "invoke", channel: IPC.PERMISSION_SET_LEVEL, callArgs: ["strict"], expectedArgs: ["strict"] },
+  { path: "settings.getGovernanceSettings", op: "invoke", channel: IPC.GOVERNANCE_GET_SETTINGS, callArgs: [], expectedArgs: [] },
+  { path: "settings.saveGovernanceSettings", op: "invoke", channel: IPC.GOVERNANCE_SAVE_SETTINGS, callArgs: [{ autoModeClassifierEnabled: true }], expectedArgs: [{ autoModeClassifierEnabled: true }] },
   { path: "settings.setPlanMode", op: "invoke", channel: IPC.PLAN_SET_MODE, callArgs: [{ conversationId: "c-1", target: "on", workspaceRoot: "/repo" }], expectedArgs: [{ conversationId: "c-1", target: "on", workspaceRoot: "/repo" }] },
   { path: "settings.getPlanState", op: "invoke", channel: IPC.PLAN_GET_STATE, callArgs: ["c-1"], expectedArgs: [{ conversationId: "c-1" }] },
   { path: "settings.rejectAndStopApproval", op: "invoke", channel: IPC.PERMISSION_APPROVAL_RESOLVE, callArgs: ["a","s","r","c"],
@@ -398,10 +400,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(246); // Combines P1-3, P1-4, and P2-1 methods.
+    expect(mapped).toHaveLength(248); // Combines P1-3, P1-4, P2-1, and P2-2 methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(290);
+    expect(allExposedFunctions).toHaveLength(292);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

@@ -1,5 +1,8 @@
 import * as path from "path";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
+import type { ToolContext } from "../../../tooling/registry/tool-context";
+import { isPlanReadOnly } from "../plan-mode";
+import { resolveContainedPath } from "../path-containment";
 import { resolveBuiltinExecutable, VerificationRunner, type VerificationType } from "../verification-runner";
 import { resolveWorkspaceBuildCommand } from "../workspace-build-command";
 import { logger, LogTag } from "../../../base/logging/logger";
@@ -21,14 +24,37 @@ function verificationFailure(kind: string, code: string, detail: string, stderr:
   });
 }
 
-async function executeVerification(input: Record<string, unknown>): Promise<string> {
+async function executeVerification(input: Record<string, unknown>, context?: ToolContext): Promise<string> {
   const kind = String(input.verificationType || "").trim();
   const directory = input.cwd ? String(input.cwd) : undefined;
   if (!kind) return verificationFailure("", "INVALID_INPUT", "verificationType 不能为空", "[错误] verificationType 不能为空");
+  if (context?.conversationId && isPlanReadOnly(context.conversationId)) {
+    return verificationFailure(kind, "E_PLAN_READ_ONLY", "计划讨论与审阅期间不能执行验证命令。", "[拒绝] 计划只读模式禁止执行 run_verification", { actualCwd: directory });
+  }
+  const liveLevel = (await import("../../../platform/permission/permission")).getCurrentLevel();
+  const planReadOnly = Boolean(context?.conversationId && isPlanReadOnly(context.conversationId));
+  const level = context?.fileAccessLevel && (
+    context.fileAccessLevel === "read-only" || (context.fileAccessLevel === "per-action" && liveLevel === "full")
+  ) ? context.fileAccessLevel : liveLevel;
+  const auth = context?.authorizedToolCall;
+  const verifiedFromGate = auth?.toolId === "run_verification"
+    && auth.args === input
+    && auth.governedAutoAllow === true
+    && typeof auth.governedVerifiedCwd === "string"
+    && auth.governedVerifiedCwd.length > 0
+    && level !== "read-only"
+    && !planReadOnly
+    && context?.resolvedWorkspaceRoot
+    ? resolveContainedPath(context.resolvedWorkspaceRoot, auth.governedVerifiedCwd)
+    : null;
+  const exactGovernedAutoAllow = verifiedFromGate !== null
+    && (process.platform === "win32"
+      ? verifiedFromGate.toLowerCase() === path.resolve(auth!.governedVerifiedCwd!).toLowerCase()
+      : verifiedFromGate === path.resolve(auth!.governedVerifiedCwd!));
   const filesystem = require("fs");
   const paths = require("path");
   let commands: Record<string, WorkVerificationCommand>;
-  const workingDirectory = directory || process.cwd();
+  const workingDirectory = exactGovernedAutoAllow ? verifiedFromGate! : (directory || process.cwd());
   const has = (name: string) => filesystem.existsSync(paths.join(workingDirectory, name));
   const javascript = has("package.json") || has("tsconfig.json") || has("tsconfig.main.json");
   if (!javascript && !has("Cargo.toml")) return verificationFailure(kind, "VERIFICATION_PROJECT_UNSUPPORTED",
@@ -38,18 +64,19 @@ async function executeVerification(input: Record<string, unknown>): Promise<stri
   else switch (kind) {
     case "typecheck": {
       let configuration: string;
-      if (directory) {
-        const mainExists = filesystem.existsSync(paths.join(directory, "tsconfig.main.json"));
-        const defaultExists = filesystem.existsSync(paths.join(directory, "tsconfig.json"));
-        if (mainExists) configuration = paths.join(directory, "tsconfig.main.json");
-        else if (defaultExists) configuration = paths.join(directory, "tsconfig.json");
+      const configRoot = exactGovernedAutoAllow ? workingDirectory : directory;
+      if (configRoot) {
+        const mainExists = filesystem.existsSync(paths.join(configRoot, "tsconfig.main.json"));
+        const defaultExists = filesystem.existsSync(paths.join(configRoot, "tsconfig.json"));
+        if (mainExists) configuration = paths.join(configRoot, "tsconfig.main.json");
+        else if (defaultExists) configuration = paths.join(configRoot, "tsconfig.json");
         else return verificationFailure(kind, "VERIFICATION_CONFIG_NOT_FOUND",
-          `cwd 下未找到 tsconfig.main.json 或 tsconfig.json: ${directory}`,
-          `[错误] 未找到 TypeScript 配置文件: ${directory}`, { actualCwd: directory });
+          `cwd 下未找到 tsconfig.main.json 或 tsconfig.json: ${configRoot}`,
+          `[错误] 未找到 TypeScript 配置文件: ${configRoot}`, { actualCwd: workingDirectory });
       } else configuration = "tsconfig.main.json";
       if (!resolveBuiltinExecutable("builtin:tsc", workingDirectory, configuration)) return verificationFailure(kind,
         "TYPESCRIPT_NOT_FOUND", `本地 TypeScript 未安装: ${workingDirectory}`,
-        `[TYPESCRIPT_NOT_FOUND] local typescript CLI not found in ${workingDirectory}`, { actualCwd: directory });
+        `[TYPESCRIPT_NOT_FOUND] local typescript CLI not found in ${workingDirectory}`, { actualCwd: workingDirectory });
       commands = { typecheck: { cmd: "builtin:tsc", args: ["-p", configuration, "--noEmit"], trust: "builtin", source: "tsconfig", configPath: configuration } };
       break;
     }
@@ -91,10 +118,14 @@ async function executeVerification(input: Record<string, unknown>): Promise<stri
   try {
     const outcome = await runner.runStep({
       id: `run_verification_${kind}`, type: kind as VerificationType, // `selected` 存在即说明 kind 是 commands 的键（typecheck/test/lint/build）
-      packageRoot: directory || process.cwd(), cwd: directory || process.cwd(),
+      packageRoot: workingDirectory, cwd: workingDirectory,
       configPath: selected.configPath, trust: selected.trust, executable: selected.cmd,
       args: selected.args, source: selected.source,
-    }, { permissionLevel: (await import("../../../platform/permission/permission")).getCurrentLevel(), signal: undefined });
+    }, {
+      permissionLevel: level,
+      signal: context?.signal,
+      ...(exactGovernedAutoAllow ? { onApprovalRequest: async () => true } : {}),
+    });
     const elapsed = Date.now() - started;
     const passed = outcome.passed;
     logger.info(LogTag.BuiltinTools, "run_verification 完成:", kind, "exitCode=" + outcome.exitCode, "passed=" + passed,
@@ -104,7 +135,7 @@ async function executeVerification(input: Record<string, unknown>): Promise<stri
     const timeout = code === "VERIFICATION_TIMEOUT" || outcome.timedOut;
     return JSON.stringify({
       success: !approval && !timeout, verificationType: kind, command: invocation,
-      actualCwd: directory || process.cwd(), exitCode: outcome.exitCode ?? -1,
+      actualCwd: workingDirectory, exitCode: outcome.exitCode ?? -1,
       stderr: outcome.stderr, stdout: outcome.stdout, spawnError: null, timedOut: outcome.timedOut,
       passed, truncated: outcome.stdout.includes("... (truncated") || outcome.stderr.includes("... (truncated"),
       durationMs: elapsed, errorCode: code, retryable: timeout, ...(approval ? { approvalRequired: true } : {}),

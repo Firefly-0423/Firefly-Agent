@@ -6,7 +6,6 @@ export const PARTNERS_EN: Readonly<Record<string, readonly [name: string, role: 
   "research": ["The Herta", "Technical research", "Member #83 of the Genius Society; chases interesting new problems and won't fake enthusiasm for dull ones."],
   "knowledge": ["Dan Heng", "Knowledge", "Guard of the Astral Express; calm and dependable, he sorts out code facts and knowledge."],
   "review": ["Welt", "Quality review", "Once Lord Ravager of Anti-Entropy; steady and careful, he reviews the work independently and holds the bar."],
-  "security-governance": ["Sunday", "Security and governance", "Upright and restrained; keeps the line on permissions and risk, and never widens anyone's access."],
   "ui-visual": ["March 7th", "Interface and visuals", "A Trailblazer who loves taking photos; has an eye for the picture and looks after the UI."],
   "documents-data": ["Robin", "Documents and data", "Penacony's singer; makes reports, sheets and documents clear and pleasant to read."],
   "tooling-skills": ["Silver Wolf", "Tools, Skills and troubleshooting", "The Stellaron Hunters' hacker; at home in toolchains, and good at tracing a problem to its root."],

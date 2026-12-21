@@ -836,6 +836,8 @@
     "descFull": "Unrestricted files and commands",
     "descPerAction": "Asks before changes or commands",
     "descReadOnly": "Reads files, changes nothing",
+    "governanceAutoMode": "Auto Mode classifier (tighten-only)",
+    "governanceStatus": "Sunday · L7 Safety Governance",
     "levelFull": "Full access",
     "levelPerAction": "Ask first",
     "levelReadOnly": "Read only",

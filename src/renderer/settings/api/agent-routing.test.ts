@@ -17,7 +17,7 @@ it("distinguishes equal saved model labels without exposing service addresses or
   expect(root.textContent).not.toMatch(/127\.0\.0\.1|private=value|private-key/);
 });
 
-it("renders twelve agents and saves only one selected identity through the bridge", async () => {
+it("renders eleven agents and saves only one selected identity through the bridge", async () => {
   const root = document.createElement("div");
   const view: AgentRoutingView = {
     profiles: [{ id: "fixture-model", label: "Public local fixture" }],
@@ -26,7 +26,7 @@ it("renders twelve agents and saves only one selected identity through the bridg
   };
   const updateAgentRouting = vi.fn(async () => view);
   await loadAgentRoutingPanel(root, { getAgentRouting: async () => view, updateAgentRouting });
-  expect(root.querySelectorAll('[data-routing-kind="agent"]')).toHaveLength(12);
+  expect(root.querySelectorAll('[data-routing-kind="agent"]')).toHaveLength(11);
   expect(root.querySelectorAll('[data-routing-kind="route"]')).toHaveLength(0);
   // 每个角色都带一句简介，且来自共享定义而不是 description（后者是给模型看的职责说明）
   const intros = [...root.querySelectorAll(".agent-routing-intro")].map(node => node.textContent);

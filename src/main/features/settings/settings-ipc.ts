@@ -40,6 +40,7 @@ import { assertGeneralSettingsReadable } from "../../platform/settings/settings-
 import { maskCredentials, MODEL_CREDENTIAL_FIELDS, GENERAL_CREDENTIAL_FIELDS } from "../../platform/settings/credential-storage";
 import { isFromHostDocument } from "../plugins/host/plugin-management-ipc-guard";
 import { getTimeoutSettings, saveTimeoutSettings } from "../../platform/settings/timeout-manager";
+import { getGovernanceSettings, saveGovernanceSettings, type GovernanceSettings } from "../../platform/settings/governance-settings";
 import type { syncVolcanoSearchMcp } from "./general-settings-lifecycle";
 import type { syncPlaywrightMcp } from "../../agent/mcp/sync-mcp-builtin";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -264,6 +265,17 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
 
   ipc.handle(IPC.SETTINGS_GET_TIMEOUT_SETTINGS, () => getTimeoutSettings());
   ipc.handle(IPC.SETTINGS_SAVE_TIMEOUT_SETTINGS, (_event, settings: Partial<TimeoutSettings>) => saveTimeoutSettings(settings));
+
+  ipc.handle(IPC.GOVERNANCE_GET_SETTINGS, () => getGovernanceSettings());
+  ipc.handle(IPC.GOVERNANCE_SAVE_SETTINGS, (event: IpcMainInvokeEvent, partial: unknown) => {
+    if (!isGeneralWriter(event)) {
+      throw new Error("GOVERNANCE_SETTINGS_FORBIDDEN");
+    }
+    if (!partial || typeof partial !== "object" || Array.isArray(partial)) {
+      throw new TypeError("GOVERNANCE_SETTINGS_INVALID");
+    }
+    return saveGovernanceSettings(partial as Partial<GovernanceSettings>);
+  });
 
   ipc.handle(IPC.UI_COLORS_GET, () => getGeneralSettings().uiColors);
   ipc.handle(IPC.UI_THEME_GET, () => getGeneralSettings().uiTheme);

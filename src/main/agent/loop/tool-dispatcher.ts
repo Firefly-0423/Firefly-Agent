@@ -2,7 +2,7 @@ import type { ToolCall } from "../../model/providers/types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
 import type { ToolCallResult, ToolExecutionOutcome } from "../../tooling/registry/tool-call-types";
-import type { ToolObservation, AgentLoopEvent, AgentState } from "./types";
+import type { ToolObservation, ToolPermissionDecision, AgentLoopEvent, AgentState } from "./types";
 import type { BeginBuiltinAction } from "./lifecycle-hooks";
 import { parseToolCallArgs, toolCallFingerprint, ToolCallArgumentsError, invalidToolCallArguments } from "./types";
 import { isAgentLoopBuiltin, isInteractiveAgentLoopBuiltin, DELEGATE_AGENT_TOOL_ID,
@@ -29,6 +29,7 @@ import { policyForTool } from "../../platform/permission/permission-policy";
 import { createToolInvocationContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
+import { evaluateToolDispatchGovernance } from "../governance/governance-engine";
 
 export type TruncationConfig = { tailChars: number; headChars: number; thresholdChars: number };
 export const DEFAULT_TRUNCATION: TruncationConfig = { thresholdChars: 30_000, headChars: 12_000, tailChars: 8_000 };
@@ -54,7 +55,7 @@ export type ToolDispatchContext = {
   artifactWindow?: ArtifactTurnWindow;
   truncation?: TruncationConfig;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
-  checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<boolean>;
+  checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<ToolPermissionDecision>;
   includeInteractiveTools?: boolean;
   requestUserClarification?: (card: unknown) => Promise<unknown>;
   onEvent?: (event: AgentLoopEvent) => void;
@@ -73,11 +74,14 @@ function deniedByPreToolUse(call: ToolCall): ToolDispatchResult {
 function toolPolicyTarget(tool: ToolDefinition) {
   return { risk: tool.risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
 }
-function isComputerUseTool(toolId: string): boolean {
-  return toolId === "computer_use" || toolId.startsWith("computer_use_");
-}
-function revalidateToolPermission(ctx: ToolDispatchContext, tool: ToolDefinition, args: Record<string, unknown>, approvalRequired: boolean): boolean {
-  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired);
+function revalidateToolPermission(
+  ctx: ToolDispatchContext,
+  tool: ToolDefinition,
+  args: Record<string, unknown>,
+  approvalRequired: boolean,
+  governedAutoAllow = false,
+): boolean {
+  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow);
   const risk = tool.risk ?? "safe";
   const target = toolPolicyTarget(tool);
   if (ctx.toolContext?.conversationId && isPlanReadOnly(ctx.toolContext.conversationId)
@@ -89,11 +93,15 @@ function revalidateToolPermission(ctx: ToolDispatchContext, tool: ToolDefinition
     if (policyForTool(level, target) === "deny" || policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target) === "deny") return false;
     return strict.isGrantActive();
   }
-  if (ctx.toolContext?.permissionMode === "allow_all" && !isComputerUseTool(tool.id)) return true;
+  const evaluation = evaluateToolDispatchGovernance({ tool, args, toolContext: ctx.toolContext });
+  if (evaluation.errorCode === "E_PROTECTED_TARGET" || evaluation.errorCode === "E_PLAN_READ_ONLY" || evaluation.errorCode === "E_SHELL_REJECTED") {
+    return false;
+  }
   if (!ctx.checkPermission) return true;
-  const level = getCurrentLevel();
-  const decisions = [policyForTool(level, target), policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target)];
-  return !decisions.includes("deny") && (!decisions.includes("ask") || approvalRequired);
+  if (evaluation.verdict === "deny") return false;
+  if (evaluation.verdict === "force_ask") return approvalRequired;
+  if (evaluation.verdict === "ask") return approvalRequired || governedAutoAllow;
+  return true;
 }
 export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext): Promise<ToolDispatchResult> {
   if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
@@ -177,22 +185,53 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   if (beforeApproval) return { outcome: "not_executed", tool: call.name, category: "permission_denied",
     message: beforeApproval.output, retryDecision: "no_retry", rawResult: beforeApproval };
   if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
+  const governance = evaluateToolDispatchGovernance({ tool: definition, args: parsed, toolContext: ctx.toolContext });
+  if (governance.errorCode === "E_SHELL_REJECTED" || (!ctx.checkPermission && governance.errorCode === "E_PLAN_READ_ONLY")) {
+    return {
+      outcome: "not_executed",
+      tool: call.name,
+      category: "permission_denied",
+      message: governance.reason ?? `工具 "${definition.id}" 被 L7 治理引擎拒绝`,
+      retryDecision: "no_retry",
+    };
+  }
   let approvalRequired = false;
+  let governedAutoAllow = false;
+  let governedVerifiedCwd: string | undefined;
   if (ctx.checkPermission) {
-    const level = getCurrentLevel();
-    const target = toolPolicyTarget(definition);
-    approvalRequired = (ctx.toolContext?.permissionMode !== "allow_all" || isComputerUseTool(definition.id))
-      && (isComputerUseTool(definition.id) || policyForTool(level, target) === "ask" || policyForTool(ctx.toolContext?.fileAccessLevel ?? level, target) === "ask");
-    let permitted: boolean;
+    if (!ctx.toolContext?.strictWorkspacePolicy && governance.verdict === "deny") {
+      return { outcome: "failure", category: "permission_denied", tool: call.name, message: governance.reason ?? `工具 "${definition.id}" 被权限系统拒绝` };
+    }
+    approvalRequired = governance.verdict === "force_ask" || governance.verdict === "ask";
+    let permissionResult: ToolPermissionDecision;
     try {
       const signal = ctx.toolContext?.signal;
       const answer = signal ? ctx.checkPermission(definition.id, parsed, signal) : ctx.checkPermission(definition.id, parsed);
-      permitted = await raceWithSignal(answer, signal);
+      permissionResult = await raceWithSignal(answer, signal);
     } catch (cause) {
       if (isAbortError(cause) || ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
       throw cause;
     }
-    if (!permitted) return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+    if (typeof permissionResult === "boolean") {
+      if (!permissionResult) return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+    } else if (permissionResult.softReject === true) {
+      return {
+        outcome: "not_executed",
+        category: "permission_denied",
+        tool: call.name,
+        message: permissionResult.rejectContent ?? "工具调用被软拒绝，请调整参数后重试",
+        rejectContent: permissionResult.rejectContent,
+        softRejected: true,
+        retryDecision: "no_retry",
+      };
+    } else if (!permissionResult.allowed) {
+      return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+    } else if (permissionResult.governedAutoAllow === true) {
+      // 自动放行与人工审批严格分离：清除 approvalRequired，确保 revalidate 必须在执行前重新核验沙箱与工作区授权
+      approvalRequired = false;
+      governedAutoAllow = true;
+      governedVerifiedCwd = permissionResult.governedVerifiedCwd;
+    }
   }
   if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
   let executed: ToolCallResult;
@@ -206,11 +245,19 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if (ctx.toolContext?.signal?.aborted) return { status: "failed", output: "aborted_before_dispatch", category: "runtime_safety", effectState: "not_applied" };
     const beforeExecution = protectedTargetDenial();
     if (beforeExecution) return beforeExecution;
-    if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired)) return denied();
+    if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow)) return denied();
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
-      authorizedToolCall: ctx.checkPermission ? { toolId: definition.id, args: parsed, approvalRequired } : undefined,
+      authorizedToolCall: ctx.checkPermission
+        ? {
+          toolId: definition.id,
+          args: parsed,
+          approvalRequired,
+          ...(governedAutoAllow ? { governedAutoAllow: true } : {}),
+          ...(governedVerifiedCwd ? { governedVerifiedCwd } : {}),
+        }
+        : undefined,
     }) : undefined;
     ctx.onExecutionStarted?.();
     ctx.onEvent?.({ type: "tool_start", toolCallId: call.id, toolName: call.name, args: parsed, displayName: definition.name });

@@ -15,6 +15,12 @@ export function createSettingsApprovalMethods(ipcRenderer: Electron.IpcRenderer)
         setPermissionLevel: (level: string) => {
             return ipcRenderer.invoke(IPC.PERMISSION_SET_LEVEL, level);
         },
+        getGovernanceSettings: (): Promise<{ autoModeClassifierEnabled: boolean }> => {
+            return ipcRenderer.invoke(IPC.GOVERNANCE_GET_SETTINGS);
+        },
+        saveGovernanceSettings: (partial: { autoModeClassifierEnabled?: boolean }): Promise<{ autoModeClassifierEnabled: boolean }> => {
+            return ipcRenderer.invoke(IPC.GOVERNANCE_SAVE_SETTINGS, partial);
+        },
         setPlanMode: (message: {
             conversationId: string;
             target: "on" | "off";
