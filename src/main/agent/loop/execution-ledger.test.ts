@@ -4,6 +4,16 @@ import { ExecutionLedger, ExecutionLedgerStore } from "./execution-ledger";
 const invocation = { logicalInvocationId: "agenda-run:export-8", capability: "agenda.export", targetRefs: ["ctx_agenda"], args: { destination: "calendar.ics" } };
 
 describe("Logical invocation replay", () => {
+  it("same logical ID conflicts across plugin/MCP owner generations and concurrent external calls cannot execute twice",async()=>{
+    const ledger=new ExecutionLedger();let finish!:()=>void;
+    const effect=vi.fn(async()=>{await new Promise<void>(resolve=>{finish=resolve;});return {status:"succeeded" as const,output:"prior-private-result"};});
+    const first=ledger.execute({...invocation,ownerGeneration:"host-owner-a"},effect);
+    await expect(ledger.execute({...invocation,ownerGeneration:"host-owner-a"},effect)).rejects.toMatchObject({code:"E_LOGICAL_INVOCATION_CONFLICT"});
+    finish();await first;
+    expect((await ledger.execute({...invocation,ownerGeneration:"host-owner-a"},effect)).cached).toBe(true);
+    await expect(ledger.execute({...invocation,ownerGeneration:"host-owner-b"},effect)).rejects.toMatchObject({code:"E_LOGICAL_INVOCATION_CONFLICT"});
+    expect(effect).toHaveBeenCalledTimes(1);
+  });
   it.each([true, undefined])("replays a successful terminal=%s operation exactly once", async (terminal) => {
     const ledger = new ExecutionLedger();
     const effect = vi.fn(async () => ({ status: "succeeded" as const, output: "Export ready", ...(terminal === undefined ? {} : { terminal }) }));

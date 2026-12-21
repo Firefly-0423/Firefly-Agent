@@ -49,6 +49,7 @@ export interface MainMemoryRun {
   call(input: SdkStreamRunInput): Promise<ChatResponse>;
   bindSink(sink: TranscriptSink): TranscriptSink;
   getContextPolicy?(): import("../../../shared/context-policy").ContextPolicy | undefined;
+  getAcceptedCompactionGeneration?(): number | undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics | undefined;
   getTurnMeter?(): import("../../../shared/harness-tier").TurnMeterSnapshot | undefined;
   getMemoryUse?(): import("../../../shared/context-usage").MemoryUseReceipt | undefined;

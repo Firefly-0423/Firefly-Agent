@@ -351,8 +351,10 @@ describe("MCP uncertain effects", () => {
 
     expect(first).toMatchObject({ outcome: "unknown", toolSideEffect: "non_idempotent_side_effect", retryDecision: "no_retry" });
     expect(first.rawResult).toMatchObject({ status: "failed", errorCode: "E_MCP_TOOL_FAILED", effectState: "unknown" });
+    // Persist only the digest of the same canonical real tool and arguments, never their plaintext.
+    expect(JSON.stringify(context.state.uncertainEffects)).not.toContain('test-error-explode(value=');
     expect(context.state.uncertainEffects).toEqual([expect.objectContaining({
-      id: "run-1:call-old", toolCallId: "call-old", fingerprint: 'test-error-explode(value="x")', toolName: "test-error-explode",
+      id: "run-1:call-old", toolCallId: "call-old", fingerprint: "sha256:bc6419b29fffb3a16ec3ecdc294cbf25f1df920756748b3f57c6b3c1e120725b", toolName: "test-error-explode",
     })]);
     expect(await dispatchToolCall(call("call-new"), context)).toMatchObject({ outcome: "not_executed", category: "runtime_safety" });
     expect(callTool).toHaveBeenCalledTimes(1);

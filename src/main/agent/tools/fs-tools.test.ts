@@ -298,3 +298,73 @@ describe("coordinated reads and trusted versions", () => {
     await coordinator.closeGroup(valid.groupId);
   });
 });
+
+describe("P2-3 local file ACI", () => {
+  it("bounds concise reads on rows and long lines without claiming a complete clipped observation", async () => {
+    const text = Array.from({ length: 40 }, (_, i) => "row" + i + ":" + "萤".repeat(275) + " END").join("\n");
+    const file = prepare(text);
+    const detailed = await read(file, { response_format: "detailed" });
+    expect(detailed).toEqual(await read(file));
+    const page = await read(file, { response_format: "concise" });
+    expect(page).toMatchObject({ startLine: 1, endLine: 12, totalLines: 40, sha256: detailed.sha256, truncated: true });
+    expect(page.content).toContain("row0:");
+    expect(page.content).not.toContain(" END");
+    expect(page.content.length).toBeLessThan(3200);
+    const exact = await read(prepare("first\nsecond"), { response_format: "concise", startLine: 2 });
+    expect(exact).toMatchObject({ startLine: 2, endLine: 2, truncated: false, content: "    2 | second" });
+  });
+  it("preserves a user-confirmed line range during concise presentation", async () => {
+    const file = prepare("first\nsecond\noutside-observation");
+    const confirmed = { ...inspectWorkReadFile(file), endLine: 2, partialAccepted: true };
+    const result = await read(file, { response_format: "concise" }, { mode: "work", userQuery: "", workReadScopes: [confirmed] });
+    expect(result).toMatchObject({ endLine: 2, scopeLimited: true });
+    expect(result.content).not.toContain("outside-observation");
+  });
+  it("lists bounded names only in concise mode and preserves the original detailed listing", async () => {
+    for (let i = 0; i < 25; i++) prepare("x", "item" + String(i).padStart(2, "0") + ".txt");
+    prepare("synthetic", ".env");
+    const listing = (format?: string) => tool("list_dir").execute({ path: fixture.root, showHidden: true, ...(format ? { response_format: format } : {}) });
+    const detailed = await listing("detailed"), concise = await listing("concise");
+    expect(detailed).toBe(await listing());
+    expect(detailed).toContain("item24.txt  1B");
+    expect(concise).toContain("count: 25");
+    expect(concise).toContain("item19.txt");
+    expect(concise).not.toMatch(/item20|\.env|1B/);
+    expect(concise).toContain("20");
+  });
+  it.each(["read_file", "list_dir"])("%s validates format before filesystem work, with a parseable repair example", async id => {
+    const result = JSON.parse(await tool(id).execute({ path: fixture.root, response_format: "csv" }));
+    expect(result).toMatchObject({ success: false, errorCode: "INVALID_RESPONSE_FORMAT", retryable: false,
+      cause: expect.stringMatching(/concise.*detailed/), example: { name: id, arguments: { path: expect.any(String), response_format: "concise" } } });
+    expect(tool(id).inputSchema.properties.response_format).toMatchObject({ enum: ["concise", "detailed"] });
+  });
+  it.each(["read_file", "list_dir", "read_image"])("%s rejects ambiguous paths with safe local examples", async id => {
+    const cases = ["relative/marker", join(fixture.root, "x") + sep + ".." + sep + "marker"];
+    if (process.platform === "win32") cases.push("C:marker", "\\marker", "/marker");
+    for (const candidate of cases) {
+      const result = JSON.parse(await tool(id).execute({ path: candidate }));
+      expect(result).toMatchObject({ success: false, errorCode: "INVALID_PATH", cause: expect.stringContaining("绝对路径"),
+        example: { name: id, arguments: { path: expect.any(String) } } });
+      expect(result.cause).not.toContain("marker");
+      expect(tool(id).fileTargets?.({ path: candidate })).toEqual([]);
+    }
+  });
+  it.each(["concise", "detailed"])("presentation %s cannot grant access to a protected path", async response_format => {
+    const hidden = prepare("synthetic", ".env");
+    for (const id of ["read_file", "list_dir"]) {
+      await expect(tool(id).execute({ path: hidden, response_format })).rejects.toMatchObject({ code: "E_PROTECTED_TARGET" });
+    }
+  });
+});
+
+it("does not reinterpret ambiguous writer targets as work-relative filenames; ordinary relative files remain supported", async () => {
+  const cases = ["", "docs/../output.txt", "a/../../output.txt"];
+  if (process.platform === "win32") cases.push("D:report.md", "\\report.md");
+  for (const candidate of cases) {
+    const context = { userQuery: "", resolvedWorkspaceRoot: fixture.root };
+    expect(tool("write_file").fileTargets?.({ path: candidate }, context)).toEqual([]);
+    await expect(tool("write_file").execute({ path: candidate, content: "local fixture" }, context))
+      .rejects.toMatchObject({ code: "E_PATH_NOT_ABSOLUTE", effectState: "not_applied" });
+  }
+  expect(fs.readdirSync(fixture.root)).toEqual([]);
+});

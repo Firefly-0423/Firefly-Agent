@@ -49,12 +49,16 @@ export interface ToolDefinition {
   risk?: ToolRiskLevel;
   risks?: ToolRiskLevel[];
   pluginMeta?: PluginToolMeta;
+  /** Trusted source identity and original input contract, never supplied by model arguments. */
+  mcpServerId?: string;
+  externalWireSchema?: Record<string, unknown>;
+  isExternalCurrent?: () => boolean;
   /** Live gate evaluated each time the model-visible list is built; false hides the tool from new runs (execution still re-checks). */
   isAvailable?: () => boolean;
   describeApproval?: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ summary: string; target?: string } | null>;
   /** Model-selected filesystem arguments, resolved without reading file contents. Internal application files are not targets. */
   fileTargets?: (args: Record<string, unknown>, context?: ToolContext) => readonly string[];
-  validateArgs?: (args: Record<string, unknown>) => { valid: true } | { valid: false; message: string };
+  validateArgs?: (args: Record<string, unknown>) => { valid: true } | { valid: false; message: string; safeIssue?: string };
   /** execute() reports failure only by throwing; its return value is never re-read as a legacy status payload. */
   explicitOutcome?: boolean;
   chatBuiltin?: boolean;

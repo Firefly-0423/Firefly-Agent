@@ -604,3 +604,13 @@ it("rechecks owner lifetime after an awaited existing-marker read lease", async 
   const rejected = expect(pending).rejects.toThrow("owner stopped");
   await entered; stopped = true; release(); await rejected; expect(append).not.toHaveBeenCalled();
 });
+
+it("closes an unpaired gateway without host evidence as unknown, not as verified non-execution",async()=>{
+ const store=makeStore(),runId="offline",conversationId="conversation";
+ const sink=createTranscriptSink({store,conversationId,runId});
+ await sink.appendAssistant({message:{role:"assistant",toolCalls:[{id:"call",name:"mcp_call_tool",arguments:"{}"}]},roundId:"round"});
+ await expect(sink.closeInterruption({reason:"user_cancel",runSession:null})).rejects.toThrow("TRANSCRIPT_RUN_EVIDENCE_MISSING");
+ await sink.closeInterruption({reason:"user_cancel",runSession:{...makeRunSession([]),runId,conversationId}});
+ const result=(await store.read(conversationId)).entries.find(e=>e.kind==="tool_result");
+ expect(result?.kind==="tool_result"&&result.payload.outcome).toBe("unknown");
+});

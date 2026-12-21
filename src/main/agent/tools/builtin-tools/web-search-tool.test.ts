@@ -112,3 +112,15 @@ describe("web_search egress Fake-IP compatibility", () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+it("projects a cached result without modifying cache contents, attribution or reported result count", async () => {
+  const network = vi.fn(async () => response([{ ...row, snippet: "long ".repeat(80) }]));
+  vi.stubGlobal("fetch", network);
+  const first = await search("local fixture");
+  const brief = JSON.parse(await webSearchTool.execute({ query: "local fixture", response_format: "concise" }));
+  expect(brief).toMatchObject({success:true,cached:true,resultCount:1,presentation:{available:1,returned:1,truncated:true}});
+  expect(brief.results[0]).toMatchObject({ title:row.name,url:row.url,previewTruncated:true });
+  expect(brief.results[0].snippet.length).toBeLessThan(first.results[0].snippet.length);
+  expect((await search("local fixture")).results).toEqual(first.results);
+  expect(network).toHaveBeenCalledOnce();
+});

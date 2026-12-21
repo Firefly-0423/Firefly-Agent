@@ -25,6 +25,16 @@ afterEach(() => {
 });
 
 describe("registered text-search behavior", () => {
+  it("keeps the legacy detailed result and supports an explicit concise result without surrounding source",async()=>{
+    put("demo.ts","before text\nneedle here\nafter text");
+    const details=await search({query:"needle",response_format:"detailed"});
+    const concise=await search({query:"needle",response_format:"concise"});
+    expect(concise.returnedMatches).toBe(details.returnedMatches);
+    expect(details.matches[0].before).toContain("before text");expect(concise.matches[0]).not.toHaveProperty("before");
+    expect(concise.matches[0]).toMatchObject({path:"demo.ts",line:2});
+    const bad=await search({query:"needle",response_format:"other"});
+    expect(bad).toMatchObject({errorCode:"INVALID_RESPONSE_FORMAT",example:{name:"search_text",arguments:{response_format:"concise"}}});
+  });
   it("publishes read-only and concurrency-safe metadata", () => {
     expect(catalog.registered).toHaveLength(1);
     const entry = catalog.registered[0];

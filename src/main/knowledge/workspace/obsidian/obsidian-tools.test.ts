@@ -75,3 +75,17 @@ it("refuses obsidian_edit with a stale content hash and leaves the note unchange
     { userQuery: "edit", mode: "work", resolvedWorkspaceRoot: root })).rejects.toThrow("CONTENT_CONFLICT");
   expect(fs.readFileSync(path.join(root, "note.md"), "utf8")).toBe("original");
 });
+
+it("keeps the canonical trailing contentHash separate from an explicitly incomplete preview", async () => {
+  registerObsidianTools();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-tools-")); roots.push(root);
+  fs.mkdirSync(path.join(root, ".obsidian"));
+  fs.writeFileSync(path.join(root, "book.md"), "First line\n" + "萤".repeat(6000) + "\nLAST LINE");
+  const ctx = { userQuery: "", mode: "work" as const, resolvedWorkspaceRoot: root };
+  const read = toolRegistry.getById("obsidian_read_file")!;
+  const detail = await read.execute({ path: "book.md" }, ctx);
+  const brief = await read.execute({ path: "book.md", response_format: "concise" }, ctx);
+  expect(brief.length).toBeLessThan(2000); expect(brief).toContain("First line");
+  expect(brief).not.toContain("LAST LINE"); expect(brief).toContain("detailed");
+  expect(brief.match(/contentHash: ([a-f0-9]+)$/)?.[1]).toBe(detail.match(/contentHash: ([a-f0-9]+)$/)?.[1]);
+});

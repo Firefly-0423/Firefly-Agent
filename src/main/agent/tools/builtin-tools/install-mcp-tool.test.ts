@@ -11,7 +11,8 @@ vi.mock("../../../platform/interaction/user-choice", () => ({ requestUserChoice:
 import { installMcpServerTool } from "./install-mcp-tool";
 import { logger } from "../../../base/logging/logger";
 
-const args = { id: "demo", name: "demo", command: "node", args: ["server.js"], cwd: "E:\\work" };
+const exampleCwd = process.platform === "win32" ? "E:\\work" : "/work";
+const args = { id: "demo", name: "demo", command: "node", args: ["server.js"], cwd: exampleCwd };
 
 describe("install_mcp_server confirmation", () => {
   beforeEach(() => {
@@ -26,7 +27,7 @@ describe("install_mcp_server confirmation", () => {
     const [question, options, fallback] = mocks.requestUserChoice.mock.calls[0]!;
     expect(question).toContain("node");
     expect(question).toContain("server.js");
-    expect(question).toContain("E:\\work");
+    expect(question).toContain(exampleCwd);
     expect(question).not.toContain("secret-value");
     expect(options).toEqual([{ label: "安装并连接", value: "install" }, { label: "取消", value: "cancel" }]);
     expect(fallback).toBe("cancel");
@@ -97,5 +98,26 @@ describe("install_mcp_server confirmation", () => {
       await installMcpServerTool.execute({ ...args, args: ["--token", "synthetic-private-credential"] });
       expect(JSON.stringify(log.mock.calls)).not.toContain("synthetic-private-credential");
     } finally { log.mockRestore(); }
+  });
+});
+
+describe("P2-3 semantic MCP arguments", () => {
+  beforeEach(() => {
+    mocks.addMcpServer.mockClear(); mocks.requestUserChoice.mockClear();
+    mocks.requestUserChoice.mockResolvedValue("install");
+  });
+  it.each([{ serverId: "demo" }, { id: "demo" }, { serverId: "demo", id: "demo" }])("preserves validated stable identity %j", async identity => {
+    const { parseAndValidateToolCallArguments } = await import("../../../tooling/registry/tool-argument-validator");
+    const raw = { ...identity, command: "node" };
+    const parsed = parseAndValidateToolCallArguments({ id: "fixture-call", name: installMcpServerTool.id, arguments: JSON.stringify(raw) }, installMcpServerTool, [], []);
+    await installMcpServerTool.execute(parsed);
+    expect(mocks.addMcpServer).toHaveBeenCalledWith(expect.objectContaining({ id: "demo" }));
+    expect(mocks.requestUserChoice).toHaveBeenCalledOnce();
+  });
+  it.each([{ id: "old", serverId: "new" }, { serverId: "demo", cwd: "relative" }])("rejects ambiguous identity/cwd before prompting %j", async fields => {
+    const result = JSON.parse(await installMcpServerTool.execute({ command: "node", ...fields }));
+    expect(result).toMatchObject({ success: false, cause: expect.any(String), retryable: false, example: {
+      name: "install_mcp_server", arguments: { serverId: expect.any(String), command: expect.any(String) } } });
+    expect(mocks.requestUserChoice).not.toHaveBeenCalled(); expect(mocks.addMcpServer).not.toHaveBeenCalled();
   });
 });

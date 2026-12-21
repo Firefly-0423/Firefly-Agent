@@ -44,6 +44,7 @@ export interface WorkspaceAutoRunPermit {
 
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
 export interface ToolContext {
+  recommendedPluginTools?: (recommendedPluginIds: readonly string[]) => readonly { pluginId:string; toolId:string; disclosure:'direct'|'load_schema' }[];
   userQuery: string;
   metadata?: Record<string, unknown>;
   signal?: AbortSignal;
@@ -81,7 +82,7 @@ export function getToolRunScope(runContext: ToolContext): object {
 
 export function createToolInvocationContext(
   runContext: ToolContext,
-  callContext: Pick<ToolContext, "execution" | "authorizedToolCall" | "toolCallId">,
+  callContext: Pick<ToolContext, "execution" | "authorizedToolCall" | "toolCallId" | "recommendedPluginTools">,
 ): ToolContext {
   const combined = { ...runContext, ...callContext };
   invocationScopes.set(combined, getToolRunScope(runContext));

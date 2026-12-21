@@ -1,7 +1,10 @@
+import { defineOwnedRead } from "../../tooling/registry/owned-read-format";
 // 早期记忆与文档检索工具的登记。从 tooling/registry/tool-registry.ts 拆出：
 // 注册表本身只定义契约，不直接依赖检索和记忆；这些工具在这里登记，由 tool-registration.ts 引入。
 import { searchMemory } from "../../knowledge/rag/index";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
+
+import { invalidArgument, semanticId } from "./ordinary-tool-arguments";
 
 function retrievedText(payload: unknown): string {
   if (typeof payload === "string") return payload;
@@ -11,7 +14,7 @@ function retrievedText(payload: unknown): string {
   return typeof entry.text === "string" ? entry.text : "";
 }
 
-toolRegistry.register({
+toolRegistry.register(defineOwnedRead({
   "id": "imported_docs",
   "name": "导入文档",
   "description": "在用户上传导入的文档/小说/文件范围内做语义检索，返回相关片段。\n\n何时用：\n- 用户提到「文件」「文档」「小说」，或消息包含「已上传文件」标记\n- 用户问的内容可能在导入的文档里\n- 用户要「在文档里找 xxx」「小说里有没有写到 yyy」\n\n不要用于：\n- 本机任意路径的文件（那是 read_file）\n- 用户的历史对话记忆（那是 user_memory）\n- 联网信息（那是 web_search）\n\n参数：query (必填，搜索关键词)，topK (可选，返回条数，默认5)。",
@@ -34,12 +37,11 @@ toolRegistry.register({
       "query"
     ]
   },
-  execute: async (input) => {
+}, async (input) => {
     const matches = await searchMemory(String(input.query), "imported_doc", Number(input.topK) || 5);
     return matches.map((entry: unknown) => String(entry)).join("\n");
-  },
-});
-toolRegistry.register({
+}));
+toolRegistry.register(defineOwnedRead({
   "id": "user_memory",
   "name": "用户记忆",
   "description": "查询用户的历史记忆、个人信息、过往对话中提到的事实。\n\n何时用：\n- 用户说「你还记得」「我之前说过」「以前」「上次」等指代词\n- 用户问自己的偏好/习惯/背景（「我喜欢什么」「我是做什么的」）\n- 需要确认用户曾经提过的具体信息\n\n不要用于：\n- 当前对话最近几轮能看到的内容\n- 导入文档内容（那是 imported_docs）\n- 用户从没提过的信息（查不到就老实说不知道）\n\n参数：query (必填，搜索关键词)，topK (可选，返回条数，默认5)。",
@@ -62,11 +64,10 @@ toolRegistry.register({
       "query"
     ]
   },
-  execute: async (input) => {
+}, async (input) => {
     const matches = await searchMemory(String(input.query), "user_memory", Number(input.topK) || 5);
     return matches.map(retrievedText).filter(Boolean).join("\n");
-  },
-});
+}));
 
 type L2OverviewItem = { status: string; createdAt: number; title: string; id: string };
 
@@ -103,7 +104,7 @@ export function formatMemoryOverview(
       overview.push(`- [${memory.id}] ${memory.title} · ${memory.status} · ${day}`);
     }
   }
-  overview.push("", "带 id 参数可读取单条 L2 全文。");
+  overview.push("", "带 memoryId 参数可读取单条 L2 全文。");
   return overview.join("\n");
 }
 
@@ -127,25 +128,25 @@ export function buildWriteCandidate(request: {
   };
 }
 
-toolRegistry.register({
+toolRegistry.register(defineOwnedRead({
   "id": "read_memory",
   "name": "通读记忆",
-  "description": "完整读取自己的三层记忆（核心画像 L0 / 近期状态 L1 / 对话记忆 L2），直接读存储、不走语义检索。\n\n何时用：\n- 用户说「你到底记得我什么」「看看你的记忆」「你都记了些啥」\n- user_memory 检索没命中但用户坚称说过（检索是抽查，这个是通读）\n- 需要核对记忆内容是否准确/过时（用户说「你记错了」）\n\n不要用于：\n- 语义模糊的主题查询（「我喜欢的颜色」→ 用 user_memory 更省 token）\n- 导入文档内容（那是 imported_docs）\n\n参数：无参 = 概览（L0/L1 全量 + L2 目录最新 50 条）；id (可选，L2 条目 id) = 读该条全文。",
+  "description": "完整读取自己的三层记忆（核心画像 L0 / 近期状态 L1 / 对话记忆 L2），直接读存储、不走语义检索。\n\n何时用：\n- 用户说「你到底记得我什么」「看看你的记忆」「你都记了些啥」\n- user_memory 检索没命中但用户坚称说过（检索是抽查，这个是通读）\n- 需要核对记忆内容是否准确/过时（用户说「你记错了」）\n\n不要用于：\n- 语义模糊的主题查询（「我喜欢的颜色」→ 用 user_memory 更省 token）\n- 导入文档内容（那是 imported_docs）\n\n参数：无参 = 概览（L0/L1 全量 + L2 目录最新 50 条）；memoryId（可选，L2 条目标识；旧 id 是兼容别名）= 读该条全文。",
   "enabled": true,
   "effectKind": "read",
   "verificationPolicy": "none",
   "inputSchema": {
     "type": "object",
     "properties": {
-      "id": {
-        "type": "string",
-        "description": "L2 条目 id（来自概览列表），传入则读该条全文"
-      }
+      "memoryId": { "type": "string", "description": "L2 条目标识（来自概览列表），传入则读该条全文" },
+      "id": { "type": "string", "description": "旧调用兼容别名；新调用用 memoryId" }
     }
   },
-  execute: async (input) => {
-    const { memoryStore: storage } = require("../../memory/legacy/memory-store") as typeof import("../../memory/legacy/memory-store");
-    const requestedId = String(input.id || "").trim();
+}, async (input) => {
+    const requestedId = semanticId(input, "memoryId");
+    if (requestedId === null) return invalidArgument("read_memory", "AMBIGUOUS_MEMORY_ID", "memoryId 必须是字符串；旧 id 不能与 memoryId 指向不同记忆。",
+      { memoryId: "l2_example" });
+    const { memoryStore: storage } = await import("../../memory/legacy/memory-store");
     if (requestedId) {
       const collection = await storage.getAllL2();
       const memory = collection.find(entry => entry.id === requestedId);
@@ -167,8 +168,7 @@ toolRegistry.register({
       createdAt: memory.createdAt, status: memory.status,
     }));
     return formatMemoryOverview(core as unknown as Record<string, unknown>, recent as unknown as Record<string, unknown>, directory);
-  },
-});
+}));
 
 toolRegistry.register({
   "id": "write_memory",

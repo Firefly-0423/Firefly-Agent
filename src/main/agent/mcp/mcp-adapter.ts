@@ -10,6 +10,7 @@ import type { ToolRiskLevel } from "../../platform/permission/permission-policy"
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import { createAbortError, isCancellationError, raceWithSignal } from "../../base/utils/abort-utils";
+import { createMcpInputCompiler } from "./mcp-input-contract";
 import { createMcpSchemaValidator, discoverMcpToolCatalog } from "./mcp-tool-catalog";
 import { classifyMcpFailure, isMcpAuthFailure } from "./mcp-failure";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -236,6 +237,7 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
   };
 
   const schemaValidator = createMcpSchemaValidator();
+  const compileInput = createMcpInputCompiler();
   const client = new Client(
     { name: "firefly", version: "0.8.0" },
     { capabilities: {}, jsonSchemaValidator: schemaValidator },
@@ -323,7 +325,11 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
       }
 
       const schemaProperties = (mt.inputSchema?.properties as Record<string, { type: string; description: string }>) || {};
+      const validateInput = compileInput(mt.inputSchema);
       const toolDef: ToolDefinition = {
+        mcpServerId: config.id, externalWireSchema: mt.inputSchema,
+        isExternalCurrent: () => !closed && mcpServerStates.get(config.id)?.connected === true && mcpServerStates.get(config.id)?.client === client && toolRegistry.getById(toolId) === toolDef,
+        validateArgs: validateInput,
         id: toolId, name: `[${config.name}] ${mt.name}`, description: mt.description || mt.name, enabled: true,
         effectKind: resolvedEffectKind, risk: MCP_EFFECT_RISK[resolvedEffectKind],
         inputSchema: { type: "object", properties: schemaProperties, required: mt.inputSchema?.required },
@@ -389,6 +395,7 @@ async function connectMcpServerNow(config: McpServerConfig, owner?: object, cred
               try { msg = redaction.redact(msg); } catch { msg = "MCP_CREDENTIAL_UNREADABLE"; }
             } else if (credentials?.beginRedaction) msg = "MCP_CREDENTIAL_UNREADABLE";
             else msg = redactConfiguredEnvValues(msg, config.env);
+            msg = msg.split(/[\r\n]/, 1)[0].replace(/[\u0000-\u001f\u007f]/g," ").slice(0,240);
             throw new ToolExecutionError(
               "E_MCP_TOOL_FAILED",
               msg.startsWith("E_MCP_TOOL_FAILED") ? msg : `E_MCP_TOOL_FAILED: ${msg}`,

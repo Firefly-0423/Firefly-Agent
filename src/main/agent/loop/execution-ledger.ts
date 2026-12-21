@@ -5,6 +5,8 @@ export interface LogicalInvocationInput {
   targetRefs: string[];
   capability: string;
   logicalInvocationId: string;
+  /** Trusted transport/plugin registration identity, never supplied by tool arguments. */
+  ownerGeneration?: string;
 }
 
 function canonicalFacts(facts: unknown): unknown {
@@ -16,7 +18,7 @@ function canonicalFacts(facts: unknown): unknown {
 }
 
 function requestFingerprint(input: LogicalInvocationInput): string {
-  const facts = { capability: input.capability, targetRefs: input.targetRefs, args: input.args };
+  const facts = { ...(input.ownerGeneration?{ownerGeneration:input.ownerGeneration}:{}),capability: input.capability, targetRefs: input.targetRefs, args: input.args };
   return JSON.stringify(canonicalFacts(facts));
 }
 
@@ -26,6 +28,7 @@ export class LogicalInvocationConflictError extends Error {
 
 export class ExecutionLedger {
   private readonly fingerprints = new Map<string, string>();
+  private readonly pendingExternal = new Set<string>();
   private readonly completed = new Map<string, ToolExecutionOutcome>();
 
   async execute(input: LogicalInvocationInput, run: () => Promise<ToolExecutionOutcome>): Promise<{ outcome: ToolExecutionOutcome; cached: boolean }> {
@@ -38,9 +41,13 @@ export class ExecutionLedger {
     this.fingerprints.set(invocationId, digest);
     const replay = this.completed.get(invocationId);
     if (replay) return { outcome: replay, cached: true };
-    const outcome = await run();
-    if (outcome.status === "succeeded" && outcome.terminal !== false) this.completed.set(invocationId, outcome);
-    return { outcome, cached: false };
+    if (input.ownerGeneration && this.pendingExternal.has(invocationId)) throw new LogicalInvocationConflictError("External invocation is already in progress");
+    if (input.ownerGeneration) this.pendingExternal.add(invocationId);
+    try {
+      const outcome = await run();
+      if (outcome.status === "succeeded" && outcome.terminal !== false) this.completed.set(invocationId, outcome);
+      return { outcome, cached: false };
+    } finally { if(input.ownerGeneration)this.pendingExternal.delete(invocationId); }
   }
 }
 

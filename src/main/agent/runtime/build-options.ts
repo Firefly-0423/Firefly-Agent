@@ -228,7 +228,7 @@ function readWorkspaceMeta(root: string): { projectName: string; isGitRepo: bool
   catch { return { projectName: "", isGitRepo: false }; }
 }
 export function formatTranscriptUncertainEffects(effects: UncertainEffect[]): string {
-  const details = effects.map((effect) => `- [${effect.toolName}]（调用 ${effect.toolCallId}，指纹 ${effect.fingerprint}）：${effect.message}`);
+  const details = effects.map((effect) => `- [${effect.toolName}]（effectId: ${effect.id}）：${effect.message}`);
   return ["【上次运行的未确认外部副作用】", ...details, "以上副作用结果未知，不得自动重放；先向用户查证实际结果后再决定下一步。"].join("\n");
 }
 function requireBuildModelContext(deps: BuildOptionsDeps): NonNullable<BuildOptionsDeps["buildModelContext"]> {
@@ -263,8 +263,10 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const capacity = await resolveRunContextCapacity(model);
   const contextWindowTokens = capacity.tokens;
   // Compaction and hard admission use the complete authorized history, not a pre-cut soft budget.
-  const canonical = input.useTranscriptContext && input.sessionId ? await requireBuildModelContext(deps)(input.sessionId, Infinity) : undefined;
-  let history = canonical?.messages ?? deps.normalizeChatMessages(input.messages);
+  // Display-history selection only chooses the prompt source, never the safety ledger.
+  const reader = input.useTranscriptContext ? requireBuildModelContext(deps) : input.userTurnId ? deps.buildModelContext : undefined;
+  const canonical = input.sessionId && reader ? await reader(input.sessionId, Infinity) : undefined;
+  let history = (input.useTranscriptContext ? canonical?.messages : undefined) ?? deps.normalizeChatMessages(input.messages);
   if (source) {
     const position = history.map((entry) => entry.role).lastIndexOf("user");
     if (position < 0) throw Error("MEMORY_ATTACHMENT_DENIED");
@@ -355,6 +357,12 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
     : filterToolsBySearchBackend(planTools as unknown as Array<{ id: string }>, backend);
   const fallback: RunCapabilities = { mode, tools: searchFiltered as unknown as ToolDefinition[], toolIds: new Set(searchFiltered.map((definition) => definition.id)),
     skills: skills as never[], skillIds: new Set((skills as Array<{ id?: unknown }>).map((entry) => String(entry.id ?? "")).filter(Boolean)) };
+  const currentScopedExternalTools=deps.resolveRunCapabilities?()=>{
+    const active=deps.loadGeneralSettings();
+    const fresh=deps.resolveRunCapabilities!({mode,activeSearchBackend:((active as Record<string,unknown>).searchEngine??"off") as SearchBackend,
+      toolModeOverrides:active.toolModeOverrides,skillModeOverrides:active.skillModeOverrides,chatToolsEnabled:active.chatToolsEnabled===true});
+    return fresh.tools.filter(d=>(!isPlanReadOnly(conversation)||isToolAllowedInPlan(d))&&(!knowledgeIds.has(d.id)||knowledge!==undefined));
+  }:undefined;
   const capabilities = deps.resolveRunCapabilities?.({ mode, activeSearchBackend: backend, toolModeOverrides: style.toolModeOverrides, skillModeOverrides: style.skillModeOverrides, chatToolsEnabled: style.chatToolsEnabled === true }) ?? fallback;
   skills = capabilities.skills;
   catalog = deps.buildSkillCatalog(skills);
@@ -456,7 +464,10 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       ...(planContext ? { planSkillContext: planContext } : {}),
       ...(socialEnabled && input.userTurnId && input.assistantTurnId ? { socialContext: { enabled: true as const, conversationId: conversation, userTurnId: input.userTurnId,
         assistantTurnId: input.assistantTurnId, retrievedAtoms: atoms, now: Date.now() } } : {}),
-      ...(recovery ? { recoveryContext: recovery } : {}), ...(captionFallback ? { imageCaptionFallback: captionFallback } : {}),
+      ...(recovery && canonical && input.sessionId ? { recoveryContext: recovery,
+        canonicalRecovery: { conversationId: input.sessionId, effects: canonical.uncertainEffects } } : {}), ...(captionFallback ? { imageCaptionFallback: captionFallback } : {}),
+      ...(currentScopedExternalTools?{currentScopedExternalTools}:{}),
+      ...(!chatting&&!planning&&currentScopedExternalTools?{refreshScopedExternalTools:currentScopedExternalTools}:{}),
       tools: [...tools], capabilities: { ...capabilities, tools, toolIds: new Set(tools.map((definition) => definition.id)) },
       ...(deps.collectTurnPluginContext && usesAgentLoop ? {
         collectTurnPluginContext: ({ signal }) => deps.collectTurnPluginContext!({ source: contextSourceKind, mode, sessionId: conversation, signal }),
