@@ -1,3 +1,4 @@
+import { projectSkillRequest } from "../prompt/skill-budget";
 import { randomUUID } from "node:crypto";
 import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
 import { getCustomEndpointMode } from "../../../shared/custom-endpoint-state";
@@ -129,6 +130,7 @@ export class OllamaNativeAdapter implements ChatVendorAdapter {
   readonly transport = "ollama-native" as const;
   constructor(readonly id:string, readonly capability:ProviderCapability) {}
   buildNativeRequest(req:ChatRequest,cfg:VendorConfig):HttpRequest {
+    req=projectSkillRequest(req,"ollama-native");
     if (cfg.explicitTransport!=="ollama-native" || getCustomEndpointMode(cfg.provider)!=="local" || req.model!==cfg.model)
       invalid("OLLAMA_NATIVE_REQUIRES_SAVED_LOCAL_PROFILE");
     const nativeOptions=normalizeOllamaNativeOptions(cfg.ollamaNative);

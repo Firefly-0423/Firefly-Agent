@@ -75,7 +75,7 @@ function isWriteShellOrNetworkTool(tool: AutoModeClassifierInput["tool"]): boole
   if (tool.risk && WRITE_SHELL_NETWORK_RISKS.has(tool.risk)) return true;
   if (tool.risks?.some((risk) => WRITE_SHELL_NETWORK_RISKS.has(risk))) return true;
   if (
-    tool.effectKind === "mutation" ||
+    tool.effectKind === "mutation" || tool.effectKind === "external_side_effect" || tool.effectKind === "unknown" ||
     tool.effectKind === "write" ||
     tool.effectKind === "shell" ||
     tool.effectKind === "network"

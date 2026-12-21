@@ -74,22 +74,22 @@ const READ_DESCRIPTION = [
   "参数：skill_id（必填），ref（必填）；默认读取清单中的 reference。source=body 且 ref=SKILL.md 时续读该 Skill 正文。offset 为字符偏移，默认 0，每次最多 8000 字符。",
 ].join("\n");
 
-function availableOrNone(): string {
-  return skillRegistry.getEnabled().map((s) => s.id).join(", ") || "(无)";
+function availableOrNone(scope?:ReadonlySet<string>): string {
+  return skillRegistry.getEnabled().filter(s=>!scope||scope.has(s.id)).map((s) => s.id).join(", ") || "(无)";
 }
 
 function invokeEffect(args: Record<string, unknown>): ToolEffectKind {
   const id = String(args.skill_id || "");
   const found = skillRegistry.getById(id);
-  if (!found) return "unknown";
+  if (!found?.enabled || !skillRegistry.isAvailable(id)) return "unknown";
   // 没有声明时只是 unknown 元数据，真正的工具权限仍由各自的检查决定。
   return found.effectKind ?? "unknown";
 }
 
 function readEffect(args: Record<string, unknown>): ToolEffectKind {
-  if (args.source !== "body") return "read";
-  const id = String(args.skill_id || "");
-  return skillRegistry.getById(id)?.effectKind ?? "unknown";
+  const id = typeof args.skill_id==="string"?args.skill_id:"";
+  if(!skillRegistry.getById(id)?.enabled||!skillRegistry.isAvailable(id))return "unknown";
+  return args.source !== "body" ? "read" : invokeEffect(args);
 }
 
 // 参数说明会原样序列化后发给模型，所以属性顺序和每个属性内的键顺序保持固定。
@@ -112,6 +112,23 @@ const READ_SCHEMA = {
   required: ["skill_id", "ref"],
 };
 
+export interface RecommendationContext {
+  recommendedPluginTools?: (ids: readonly string[]) => readonly { pluginId: string; toolId: string; disclosure: "direct" | "load_schema" }[];
+}
+function recommendationSuffix(ids: readonly string[] | undefined, ctx?: ToolContext & RecommendationContext): string {
+  if (!ids?.length || !ctx?.allowedSkillIds || !ctx.recommendedPluginTools || ctx.signal?.aborted) return "";
+  try {
+    const accepted = new Map<string,string>();
+    for (const hint of ctx.recommendedPluginTools(ids)) {
+      if (!ids.includes(hint.pluginId) || !/^[a-zA-Z0-9_.-]{1,128}$/.test(hint.toolId) ||
+        !(hint.disclosure === "direct" || hint.disclosure === "load_schema")) continue;
+      const line = hint.disclosure === "load_schema" ? "mcp_load_schema: " + hint.toolId : hint.toolId;
+      accepted.set(hint.toolId, line);
+    }
+    const lines = [...accepted.keys()].sort().slice(0,32).map(id => accepted.get(id));
+    return lines.length && !ctx.signal?.aborted ? "\n[已启用的可选工具；仅发现，不代表执行授权]\n" + lines.join("\n") : "";
+  } catch { return ""; }
+}
 async function runInvoke(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
   const id = String(args.skill_id || "");
   if (!isSkillAllowedForRun(id, ctx?.allowedSkillIds)) {
@@ -119,7 +136,7 @@ async function runInvoke(args: Record<string, unknown>, ctx?: ToolContext): Prom
   }
   const found = skillRegistry.getById(id);
   if (!found || !found.enabled || !skillRegistry.isAvailable(id)) {
-    return `[invoke_skill] skill not found: ${id}。可用 skill: ${availableOrNone()}`;
+    return `[invoke_skill] skill not found: ${id}。可用 skill: ${availableOrNone(ctx?.allowedSkillIds)}`;
   }
   const text = skillRegistry.getBody(id);
   if (text === null) {
@@ -133,7 +150,7 @@ async function runInvoke(args: Record<string, unknown>, ctx?: ToolContext): Prom
   logger.info(LogTag.SkillTools, "invoke_skill:", id, `bodyLen=${text.length}`);
   const nextCall = `read_skill_reference({skill_id: ${JSON.stringify(id)}, source: "body", ref: "SKILL.md", offset: ${BODY_PAGE_CHARS}})`;
   const clipped = clipForContext(text, BODY_PAGE_CHARS, `继续正文请调用 ${nextCall}`);
-  return `[已加载 skill: ${id}]\nSkill 本地目录（仅用于定位资源，不授权执行）：${found.dirPath}\n${clipped}${refBlock}${DISCIPLINE_FOOTER}`;
+  return `[已加载 skill: ${id}]\nSkill 本地目录（仅用于定位资源，不授权执行）：${found.dirPath}\n${clipped}${refBlock}${DISCIPLINE_FOOTER}${recommendationSuffix(found.recommendedPlugins, ctx)}`;
 }
 
 /** 取得本次运行专属的已读集合；没有可信上下文时只给一份临时集合。 */

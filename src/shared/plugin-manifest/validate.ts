@@ -312,6 +312,13 @@ export function validateManifest(input: unknown, options: ValidateManifestOption
   readString(c, input, "name", "", true);
   const version = readString(c, input, "version", "", true);
   if (version !== undefined && !parseSemVer(version)) c.add("invalid_version", "/version", `version 必须是 SemVer，实际是 ${JSON.stringify(version)}`);
+  if (input.recommendedSkills !== undefined) {
+    const hints = readArray(c, input, "recommendedSkills", "", false);
+    if (hints && (hints.length > 32 || new Set(hints).size !== hints.length ||
+      hints.some(id => typeof id !== "string" || id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)))) {
+      c.add("invalid_value", "/recommendedSkills", "expected at most 32 distinct Skill slugs");
+    }
+  }
   validateSdkRange(c, readString(c, input, "sdk", "", true), options.hostVersion);
 
   readString(c, input, "description", "", false);

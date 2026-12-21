@@ -1,3 +1,4 @@
+import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
 import { fitLocalContextReserves } from "../../../shared/context-window";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
@@ -449,7 +450,7 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
     return { after: budget, failed: false };
   }
   // Only an explicitly opted-in opaque window can be compacted natively. Never send live tool groups to it.
-  const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length;
+  const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length&&canUseOpaqueSkillCompaction({model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],tools:run.allToolSpecs});
   if(!mayUseNative&&hasResponsesCompaction(run.messages))return {after:budget,failed:false};
   const messageCount=run.messages.length;
   const signal=limits.modelRequestTimeoutMs>0?AbortSignal.any([...(host.signal?[host.signal]:[]),AbortSignal.timeout(limits.modelRequestTimeoutMs)]):host.signal;

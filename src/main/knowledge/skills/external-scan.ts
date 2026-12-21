@@ -32,6 +32,8 @@ export function scanExternalSkills(storage: StorageContext, state: ExternalSkill
         version: record.skill.version, dirPath, bodyPath: path.join(dirPath, "SKILL.md"),
         references: record.skill.files.filter(file => file.path.startsWith(prefix)).map(file => file.path.slice(prefix.length)),
         enabled: record.enabled, source: "user" as const, hiddenFromUi: false, external: { status: "ready" as const },
+        ...(native?.minHostVersion ? { minHostVersion: native.minHostVersion } : {}),
+        ...(native?.recommendedPlugins ? { recommendedPlugins: [...native.recommendedPlugins] } : {}),
         ...(native?.modes ? { modes: [...native.modes] } : {}), ...(native?.effectKind ? { effectKind: native.effectKind } : {}) };
     } catch { return unavailable; }
   });

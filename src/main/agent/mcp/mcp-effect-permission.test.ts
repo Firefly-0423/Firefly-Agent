@@ -52,6 +52,8 @@ import { cancelPendingApprovalsForRun, registerPermissionIpc, setCurrentLevel } 
 import { policyFor, type AgentFileAccessLevel, type ToolRiskLevel } from "../../platform/permission/permission-policy";
 import { connectMcpServer, disconnectMcpServer } from "./mcp-adapter";
 import { ExecutionLedger } from "../loop/execution-ledger";
+import { registerSkillTools } from "../../knowledge/skills/skill-tools";
+import { skillRegistry } from "../../knowledge/skills/skill-registry";
 import type { FireflyRunOptions } from "../runtime/firefly-agent";
 import { prepareToolRuntime } from "../runtime/adapter/tool-runtime";
 import type { PreparedAgentLoopRun } from "../runtime/adapter/run-preparation";
@@ -392,16 +394,42 @@ describe("MCP uncertain effects", () => {
 
   it.each(["read-only", "per-action"] as AgentFileAccessLevel[])("%s still admits safe metadata reads with unknown effect bookkeeping", async (level) => {
     setCurrentLevel(level);
-    const execute = vi.fn(async () => "Skill instructions");
+    // This case covers ordinary metadata bookkeeping, not the reserved Skill activation gate.
+    const metadataId = "fixture_read_metadata";
+    const execute = vi.fn(async () => "fixture metadata");
     toolRegistry.register({
-      id: "invoke_skill", name: "调用 Skill", description: "读取 Skill 正文", enabled: true, risk: "safe",
+      id: metadataId, name: "metadata", description: "Read inert fixture metadata", enabled: true, risk: "safe",
       effectKind: "read", effectResolver: () => "unknown", inputSchema: { type: "object", properties: {} }, execute,
     });
     const context = dispatchContext();
-    expect(await dispatchToolCall(call("call-1", "x", "invoke_skill"), context)).toMatchObject({ outcome: "success", output: "Skill instructions" });
+    expect(await dispatchToolCall(call("call-1", "x", metadataId), context)).toMatchObject({ outcome: "success", output: "fixture metadata" });
     expect(execute).toHaveBeenCalledTimes(1);
-    expect(resolveSideEffect(toolRegistry.getById("invoke_skill"), {})).toBe("non_idempotent_side_effect");
+    expect(resolveSideEffect(toolRegistry.getById(metadataId), {})).toBe("non_idempotent_side_effect");
     expect(context.state.uncertainEffects).toEqual([]);
     expect(approvalRequests).toEqual([]);
+  });
+
+  it("reserved unknown Skill activation requires a live decision; denial and no owner never execute", async () => {
+    setCurrentLevel("per-action");
+    const id = "p24-unknown-effect-fixture";
+    skillRegistry.register({ id, name: id, description: "inert fixture", source: "user", enabled: true, bodyPath: "", dirPath: "", references: [] });
+    registerSkillTools();
+    const execute = vi.spyOn(toolRegistry.getById("invoke_skill")!, "execute");
+    try {
+      const context = dispatchContext();
+      context.toolContext!.allowedSkillIds = new Set([id]);
+      const invoke = { id: "reserved-with-owner", name: "invoke_skill", arguments: JSON.stringify({ skill_id: id }) };
+      const pending = dispatchToolCall(invoke, context);
+      await vi.waitFor(() => expect(approvalRequests).toHaveLength(1));
+      expect(approvalRequests[0]).toMatchObject({ toolId: invoke.name, runId: "run-1", args: { skill_id: id } });
+      expect(execute).not.toHaveBeenCalled();
+      answerApproval(false);
+      expect(await pending).toMatchObject({ outcome: "failure", category: "permission_denied" });
+      const detached = await dispatchToolCall({ ...invoke, id: "reserved-no-owner" }, { ...context, checkPermission: undefined });
+      expect(detached).toMatchObject({ outcome: "not_executed", category: "permission_denied" });
+      expect(execute).not.toHaveBeenCalled();
+      expect(approvalRequests).toHaveLength(1);
+      expect(context.state.uncertainEffects).toEqual([]);
+    } finally { execute.mockRestore(); skillRegistry.unregister(id); }
   });
 });

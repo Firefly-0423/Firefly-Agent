@@ -53,6 +53,8 @@ export interface ToolDefinition {
   mcpServerId?: string;
   externalWireSchema?: Record<string, unknown>;
   isExternalCurrent?: () => boolean;
+  /** Host-only deferred metadata for the currently successful, governed result. Never serialized in tools. */
+  modelSkillRecommendations?: (ctx:ToolContext)=>readonly string[];
   /** Live gate evaluated each time the model-visible list is built; false hides the tool from new runs (execution still re-checks). */
   isAvailable?: () => boolean;
   describeApproval?: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ summary: string; target?: string } | null>;

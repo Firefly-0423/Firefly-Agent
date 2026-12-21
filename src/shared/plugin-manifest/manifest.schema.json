@@ -11,6 +11,7 @@
     "name": { "$ref": "#/definitions/nonBlank" },
     "version": { "type": "string", "minLength": 1 },
     "sdk": { "type": "string", "minLength": 1 },
+    "recommendedSkills": { "type": "array", "uniqueItems": true, "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" } },
     "description": { "$ref": "#/definitions/nonBlank" },
     "author": {
       "type": "object",
