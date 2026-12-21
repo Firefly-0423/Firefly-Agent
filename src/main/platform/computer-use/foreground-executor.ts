@@ -86,7 +86,7 @@ function validAction(a:ScreenAction,b:ReturnType<typeof imageSize>):boolean {
   switch(a.kind) {
     case "type": return exactKeys(a,["kind","text"]) && permittedScreenText(a.text);
     case "key": return exactKeys(a,["kind","key"]) && admittedKey(a.key);
-    case "click": case "move": return exactKeys(a,["kind","x","y"]) && point(a.x,a.y);
+    case "click": case "double_click": case "right_click": case "move": return exactKeys(a,["kind","x","y"]) && point(a.x,a.y);
     case "drag": return exactKeys(a,["kind","x","y","toX","toY"]) && point(a.x,a.y) && point(a.toX,a.toY);
     case "wheel": return exactKeys(a,["kind","x","y","delta"]) && point(a.x,a.y) && Number.isInteger(a.delta)
       && a.delta!==0 && Math.abs(a.delta)<=1200 && a.delta%120===0;
@@ -172,7 +172,7 @@ export class ForegroundExecutor {
       const outcome=await this.port.send(c.binding,physical,this.owner.signal);
       if(this.valid(grant,target) && outcome.state!=="unknown"){
         this.settle=outcome.state==="delivered" || outcome.state==="confirmed";
-        if(this.settle && physical.kind==="click")this.lastClick={x:physical.x,y:physical.y};
+        if(this.settle && (physical.kind==="click" || physical.kind==="double_click" || physical.kind==="right_click"))this.lastClick={x:physical.x,y:physical.y};
         return outcome;
       }
     }catch{/* Completion may have raced cancellation: never replay. */}
@@ -204,7 +204,7 @@ class InputWorker implements InputPort {
   private running?:Promise<Buffer>;
   private releaseUnconfirmed=false;
   constructor(private binary:string){}
-  private async exchange(request:{op:"windows"|"window_choices"|"capture_display"|"act_display"|"uia_editor_probe"|"uia_editor_insert";[k:string]:unknown},stop:AbortSignal){
+  private async exchange(request:{op:"windows"|"window_choices"|"foreground_window"|"restore_foreground_window"|"capture_display"|"act_display"|"uia_editor_probe"|"uia_editor_insert";[k:string]:unknown},stop:AbortSignal){
     const sendsInput = request.op === "act_display" || request.op === "uia_editor_insert";
     if(this.running || this.releaseUnconfirmed || process.platform!=="win32" || !path.isAbsolute(this.binary)
       || path.basename(this.binary)!=="firefly-desktop-input.exe" || !lstatSync(this.binary).isFile())throw Error("foreground_unavailable");
@@ -277,6 +277,31 @@ class InputWorker implements InputPort {
       return [candidate];
     });
   }
+  async captureForeground(signal: AbortSignal): Promise<DesktopWindow | null> {
+    const raw = (await this.exchange({ op: "foreground_window" }, signal)).toString("utf8").trim();
+    if (!raw || raw === "null") return null;
+    const w = JSON.parse(raw) as Partial<DesktopWindow> | null;
+    if (!w || typeof w.title !== "string" || w.title.length > 4096 || typeof w.app !== "string"
+        || typeof w.windowClass !== "string" || typeof w.processStart !== "string"
+        || !permittedTarget({ ...(w as DesktopWindow), signal, validate: () => true })) return null;
+    return project(w as DesktopWindow);
+  }
+  async captureForegroundPid(signal: AbortSignal): Promise<number | null> {
+    const raw = (await this.exchange({ op: "foreground_window" }, signal)).toString("utf8").trim();
+    if (!raw || raw === "null") return null;
+    const w = JSON.parse(raw) as { pid?: unknown } | null;
+    return w && Number.isSafeInteger(w.pid) && (w.pid as number) > 0 ? (w.pid as number) : null;
+  }
+  async restoreForeground(expectedCurrentPid: number, target: DesktopWindow, signal: AbortSignal): Promise<boolean> {
+    if (!Number.isSafeInteger(expectedCurrentPid) || expectedCurrentPid <= 0
+        || !permittedTarget({ ...target, signal, validate: () => true })) return false;
+    const result = (await this.exchange({
+      op: "restore_foreground_window",
+      expected_current_pid: expectedCurrentPid,
+      target: project(target),
+    }, signal)).toString("utf8").trim();
+    return result === "restored";
+  }
   async probeEditor(target: DesktopWindow,signal: AbortSignal): Promise<readonly number[] | undefined> {
     const bytes = await this.exchange({op:"uia_editor_probe",target:project(target)},signal);
     if(bytes.length>512)return;
@@ -342,6 +367,20 @@ export function listDesktopWindows(binaryPath:string,signal:AbortSignal):Promise
 }
 export function listDesktopWindowChoices(binaryPath:string,signal:AbortSignal):Promise<DesktopWindowChoice[]> {
   return new InputWorker(binaryPath).listChoices(signal);
+}
+export function captureForegroundWindow(binaryPath: string, signal: AbortSignal): Promise<DesktopWindow | null> {
+  return new InputWorker(binaryPath).captureForeground(signal);
+}
+export function captureForegroundWindowPid(binaryPath: string, signal: AbortSignal): Promise<number | null> {
+  return new InputWorker(binaryPath).captureForegroundPid(signal);
+}
+export function restoreForegroundWindow(
+  binaryPath: string,
+  expectedCurrentPid: number,
+  target: DesktopWindow,
+  signal: AbortSignal,
+): Promise<boolean> {
+  return new InputWorker(binaryPath).restoreForeground(expectedCurrentPid, target, signal);
 }
 export function createForegroundExecutor(options:{
   binaryPath:string;

@@ -212,11 +212,11 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
   call: ToolCall; message: ChatMessage; outcome: ToolCallOutcome; fullRef?: string; fileRead?: FileReadEvidence;
   roundId: string; toolSideEffect?: SideEffectKind;
 }): Promise<void> {
-  const advertised=run.disclosureRefs?.has(input.call) ? CALL : undefined;
-  if(advertised)input={...input,message:{...input.message,name:advertised}};
-  run.messages.push(input.message);
+  const advertised = run.disclosureRefs?.has(input.call) ? CALL : run.routedToolDeclarations?.get(input.call)?.name;
+  const message = advertised ? { ...input.message, name: advertised } : input.message;
+  run.messages.push(message);
   try {
-    await run.input.transcriptSink?.appendToolResult({ assistantEntryId: requireAssistantEntryId(run), message: input.message,
+    await run.input.transcriptSink?.appendToolResult({ assistantEntryId: requireAssistantEntryId(run), message,
       outcome: input.outcome, ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);

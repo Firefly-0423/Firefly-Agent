@@ -1,9 +1,13 @@
 import type { DesktopGrant, DesktopWriteMode } from "../../../shared/desktop-control";
 import { DESKTOP_TASK_TIMEOUT_MS } from "../../platform/computer-use/desktop-control-grant";
+import { adviseCuaRoute } from "../../platform/computer-use/cua-route-advisor";
+import { getStableBackgroundNodeKey } from "../../platform/computer-use/background-executor";
 import { DesktopWindowSelectionChanged, type DesktopAction, type DesktopFrame, type DesktopOutcome, type DesktopTarget, type DesktopWindow, type DesktopDisplay, type ScreenAction, type ScreenTarget } from "../../platform/computer-use/desktop-action";
 import { ForegroundCaptureFailure } from "../../platform/computer-use/foreground-executor";
 import { logger, LogTag } from "../../base/logging/logger";
 import { samePrivateFramePixels } from "./desktop-private-frame";
+import { createDesktopStallDetector, type DesktopStallDetector } from "./desktop-stall-detector";
+import { createDesktopTrailLedger, type DesktopTrailLedger, type DesktopTrailSummary, type TrailActionKind, type TrailCoords, type TrailOutcomeState } from "./desktop-trail-ledger";
 
 import { DesktopOperatorWindowLimit, type DesktopOperatorFrame } from "./desktop-operator-window";
 import type { LocalDesktopObservationReceipt } from "./desktop-operator-local-observation";
@@ -34,6 +38,8 @@ export interface DesktopRunAccess {
   openPrivateObservation?(signal: AbortSignal, valid: () => boolean): PrivateDesktopObservation;
   privateClickObjective?: string;
   independentModel?: Pick<IndependentDesktopModel, "receive" | "action" | "end">;
+  /** Optional readonly callback receiving non-sensitive folded trail summaries. Never includes text, keys, or screenshots. */
+  recordTrail?(summary: DesktopTrailSummary): void;
   receiveImage(image: NonNullable<DesktopFrame["image"]>, valid: () => boolean): void;
 }
 interface DesktopExecutor<Target = DesktopTarget, Action = DesktopAction> {
@@ -70,9 +76,29 @@ type Run = {
   proposedClick?: { snapshotId: string; image: NonNullable<DesktopFrame["image"]>; x: number; y: number; expiresAt: number };
   privateClickAttempted?: true;
   privateStage?: PrivateStage;
+  stallDetector?: DesktopStallDetector;
+  trailLedger?: DesktopTrailLedger;
   steps: number;
   closing?: Promise<void>;
 };
+
+function extractTrailCoords(action: DesktopAction | ScreenAction): TrailCoords | undefined {
+  if (!("x" in action) || !("y" in action)) return undefined;
+  return action.kind === "drag"
+    ? { x: action.x, y: action.y, toX: action.toX, toY: action.toY }
+    : { x: action.x, y: action.y };
+}
+function targetRoleForAction(frame: DesktopFrame, action: DesktopAction | ScreenAction): string | undefined {
+  if (!("elementRef" in action)) return undefined;
+  return frame.nodes.find(n => n.elementRef === action.elementRef)?.role;
+}
+function contextKeyForSession(session: NonNullable<Run["session"]>): string {
+  if (session.mode === "foreground") {
+    const { left, top, width, height } = session.target.display;
+    return `${left}:${top}:${width}:${height}`;
+  }
+  return `${session.target.hwnd}:${session.target.pid}:${session.target.processStart}`;
+}
 
 type PrivateStage = "open" | "capture" | "observation_wire" | "proposal" | "approval" | "recheck" | "delivery" | "feedback_capture" | "feedback_wire";
 const privateReason = (cause: unknown) => {
@@ -113,7 +139,7 @@ export function parseDesktopAction(args: Record<string, unknown>): DesktopAction
   if (kind === "type" && typeof text === "string" && text.length <= 1024 && exact("text")) return { kind, text };
   if (kind === "key" && typeof key === "string" && key.length <= 32 && exact("key")) return { kind, key: key.toLowerCase() };
   if (!coord(x) || !coord(y)) return null;
-  if ((kind === "move" || kind === "click") && exact("x","y")) return { kind, x, y };
+  if ((kind === "move" || kind === "click" || kind === "double_click" || kind === "right_click") && exact("x","y")) return { kind, x, y };
   if (kind === "drag" && coord(toX) && coord(toY) && exact("x","y","toX","toY")) return { kind, x, y, toX, toY };
   if (kind === "wheel" && typeof delta === "number" && Number.isInteger(delta) && delta !== 0 && Math.abs(delta) <= 1200 && exact("x","y","delta")) return { kind, x, y, delta };
   return null;
@@ -197,6 +223,22 @@ export function createDesktopControlOwner(deps: Dependencies) {
     return { snapshotId: frame.snapshotId, nodes: frame.nodes.slice(0, 100) };
   };
   const stopRun = (access: DesktopRunAccess) => active?.access === access ? stop() : Promise.resolve();
+  const emitTrail = (r: Run, entry: {
+    actionKind: TrailActionKind;
+    outcomeState: TrailOutcomeState;
+    coords?: TrailCoords;
+    targetRole?: string;
+    verification?: "exact_text_readback";
+    stalled?: boolean;
+  }) => {
+    if (!r.trailLedger) return;
+    try {
+      r.trailLedger.record({ step: r.steps, ...entry });
+      r.trailLedger.emitSummary(r.access.recordTrail);
+    } catch {
+      // Trail recording is strictly best-effort and must never interrupt or retry input.
+    }
+  };
   // Emergency retries may outlive finally/stopRun. Never target a later session.
   const captureStopTarget = () => {
     const target = active;
@@ -233,10 +275,41 @@ export function createDesktopControlOwner(deps: Dependencies) {
           }
           return { state: "cancelled", reason: "desktop_grant_not_approved" };
         }
+        const routeDecision = adviseCuaRoute({
+          target: grant.mode === "background" ? "desktop_window" : "desktop_screen",
+          intent: "read",
+          capabilities: {
+            backgroundUia: grant.mode === "background",
+            foregroundVision: grant.mode === "foreground",
+          },
+          authorizations: {
+            backgroundUia: grant.mode === "background",
+            foregroundVision: grant.mode === "foreground",
+          },
+          preferBackground: grant.mode === "background",
+          explicitForegroundApproved: grant.mode === "foreground",
+        });
+        logger.info(LogTag.Runtime, "desktop-control.route", {
+          tier: routeDecision.selectedTier,
+          reasonCode: routeDecision.reasonCode,
+          ...(routeDecision.selectedTier === "L4_FOREGROUND_VISION" ? {
+            necessity: "full_display_observation",
+            rejectedTiers: routeDecision.rejectedTiers.map(({ tier, code }) => ({ tier, code })),
+          } : {}),
+        });
+        if (routeDecision.selectedTier !== "L3_BACKGROUND_UIA" && routeDecision.selectedTier !== "L4_FOREGROUND_VISION") {
+          ended.add(access);
+          if (taskBackground) deps.releaseBackgroundTask?.(grant);
+          return { state: "rejected", reason: routeDecision.reasonCode, hint: routeDecision.reason };
+        }
         const abort = new AbortController();
         const timeout = AbortSignal.timeout(DESKTOP_TASK_TIMEOUT_MS);
         const signal = AbortSignal.any([abort.signal, access.signal, deps.grantSignal(), timeout]);
-        const r: Run = { access, grant, abort, signal, steps: 0 };
+        const r: Run = {
+          access, grant, abort, signal, steps: 0,
+          stallDetector: createDesktopStallDetector(),
+          trailLedger: createDesktopTrailLedger({ runId: access.runId, mode: grant.mode, routeTier: routeDecision.selectedTier }),
+        };
         runGeneration++;
         active = r;
         diagnosticRun = r;
@@ -273,11 +346,17 @@ export function createDesktopControlOwner(deps: Dependencies) {
           void stop().catch(() => {});
         }, { once: true });
         if (grant.mode === "background") backgroundFirstStep = "observation";
-        return { state: "observed", mode: grant.mode, ...await observe(r) };
+        const initial = await observe(r);
+        emitTrail(r, { actionKind: "observe", outcomeState: "observed" });
+        return { state: "observed", mode: grant.mode, ...initial };
       }
       const r = active;
       if (!live(r)) { await stop(); return rejected; }
-      if (args.kind === "finish" && Object.keys(args).length === 1) { await stop("finished"); return { state: "closed" }; }
+      if (args.kind === "finish" && Object.keys(args).length === 1) {
+        emitTrail(r, { actionKind: "finish", outcomeState: "closed" });
+        await stop("finished");
+        return { state: "closed" };
+      }
       const applyPrivate = r.privateObservation && args.kind === "apply_private_click" && Object.keys(args).length === 2;
       if (r.privateObservation && !applyPrivate && (args.kind !== "observe" || Object.keys(args).length !== 1))
         return { state: "rejected", reason: "private_observation_only" };
@@ -286,7 +365,11 @@ export function createDesktopControlOwner(deps: Dependencies) {
         await stop();
         return { state: "rejected", reason: "desktop_step_limit" };
       }
-      if (args.kind === "observe" && Object.keys(args).length === 1) return { state: "observed", ...await observe(r) };
+      if (args.kind === "observe" && Object.keys(args).length === 1) {
+        const observed = await observe(r);
+        emitTrail(r, { actionKind: "observe", outcomeState: "observed" });
+        return { state: "observed", ...observed };
+      }
       if (applyPrivate) {
         const proposed = r.proposedClick, session = r.session, approve = deps.approvePrivateClick, goal = r.access.privateClickObjective;
         if (!proposed || !goal || !approve || r.privateClickAttempted || session?.mode !== "foreground"
@@ -336,7 +419,29 @@ export function createDesktopControlOwner(deps: Dependencies) {
         r.frame = undefined;
         result = await session.executor.act(r.grant, session.target, frame, action);
       }
+      const contextKey = contextKeyForSession(session);
+      const trailCoords = extractTrailCoords(action);
+      const targetRole = targetRoleForAction(frame, action);
+      const stableTargetId = (() => {
+        if (!("elementRef" in action)) return undefined;
+        const backed = getStableBackgroundNodeKey(frame, action.elementRef);
+        if (backed) return backed;
+        const index = frame.nodes.findIndex(n => n.elementRef === action.elementRef);
+        if (index < 0) return undefined;
+        const node = frame.nodes[index]!;
+        let ordinal = 0;
+        for (let i = 0; i < index; i++) {
+          const prev = frame.nodes[i]!;
+          if (prev.role === node.role && prev.name === node.name) ordinal++;
+        }
+        const actions = node.actions ? [...node.actions].sort().join(",") : "";
+        const bx = typeof node.x === "number" ? Math.round(node.x / 8) : "";
+        const by = typeof node.y === "number" ? Math.round(node.y / 8) : "";
+        return `${node.role}|${node.name}|#${ordinal}|${actions}|${bx},${by}`;
+      })();
       if (!live(r) || result.state === "unknown") {
+        r.stallDetector?.record({ mode: session.mode, contextKey, action, stableTargetId, before: frame, outcome: result });
+        emitTrail(r, { actionKind: applyPrivate ? "apply_private_click" : action.kind, coords: trailCoords, targetRole, outcomeState: "unknown" });
         logPrivateFailure(access, "delivery", "effect_unknown");
         if (session.mode === "background" && r.access.lane === "march7" && !access.signal.aborted)
           access.reportBackgroundFailure?.("E_DESKTOP_BACKGROUND_ACTION_UNKNOWN");
@@ -344,13 +449,48 @@ export function createDesktopControlOwner(deps: Dependencies) {
         await stop();
         return { state: "unknown", effectState: "unknown", hint: "操作效果未知，不得重试；请核对目标窗口。" };
       }
-      if (result.state === "background_unavailable") return { ...result, hint: r.access.lane === "march7"
-        ? "三月七不能在当前窗口后台执行此动作，不切换到前台。"
-        : "此动作不能纯后台执行。需要时由用户手动切换设置。" };
+      if (result.state === "background_unavailable") {
+        emitTrail(r, { actionKind: action.kind, coords: trailCoords, targetRole, outcomeState: "background_unavailable" });
+        return { ...result, hint: r.access.lane === "march7"
+          ? "三月七不能在当前窗口后台执行此动作，不切换到前台。"
+          : "此动作不能纯后台执行。需要时由用户手动切换设置。" };
+      }
       if (result.state === "delivered" || result.state === "confirmed" || result.state === "foreground_unavailable") {
-        try { return { ...result, ...await observe(r, true), ...(result.state === "foreground_unavailable"
-          ? { hint: "动作未执行；已刷新画面，请从新观察重新定位，不要重复询问授权。" } : {}) }; }
-        catch (cause) {
+        try {
+          const observed = await observe(r, true);
+          const afterFrame = r.privateObservation ? undefined : r.frame;
+          const stall = r.stallDetector?.record({
+            mode: session.mode,
+            contextKey,
+            action,
+            stableTargetId,
+            before: frame,
+            after: afterFrame,
+            outcome: result,
+          });
+          emitTrail(r, {
+            actionKind: applyPrivate ? "apply_private_click" : action.kind,
+            coords: trailCoords,
+            targetRole,
+            outcomeState: result.state,
+            verification: result.verification,
+            stalled: stall?.stalled || undefined,
+          });
+          return {
+            ...result,
+            ...observed,
+            ...(stall?.stalled ? { stalled: true as const, stallReason: stall.reason, consecutiveNoChange: stall.consecutiveNoChange } : {}),
+            ...(result.state === "foreground_unavailable"
+              ? { hint: "动作未执行（用户临时移动鼠标或界面变化）；已刷新画面，请基于最新截图继续当前任务，不要重复询问授权。" } : {}),
+          };
+        } catch (cause) {
+          emitTrail(r, {
+            actionKind: applyPrivate ? "apply_private_click" : action.kind,
+            coords: trailCoords,
+            targetRole,
+            outcomeState: foregroundWritePending ? "unknown" : result.state,
+            verification: result.verification,
+          });
           logPrivateFailure(access, r.privateStage ?? "feedback_capture", privateReason(cause), cause);
           if (session.mode === "background" && r.access.lane === "march7" && !access.signal.aborted) {
             if (result.state === "confirmed") access.reportBackgroundFailure?.("E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED");

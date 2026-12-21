@@ -47,6 +47,7 @@ export function createPetWindow(environment: CreatePetWindowContext, appearance:
   });
   if (environment.isDev) pet.loadURL("http://localhost:5173");
   else pet.loadFile(path.join(app.getAppPath(), "dist", "renderer", "index.html"));
+  if (process.platform === "win32") pet.setContentProtection(true);
   if (!environment.isDev) pet.setIgnoreMouseEvents(true, { forward: true });
 
   const sendVisibility = (visible: boolean): void => { pet.webContents.send(IPC.PET_VISIBILITY_CHANGED, visible); };

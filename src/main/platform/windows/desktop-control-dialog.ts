@@ -266,6 +266,7 @@ export function desktopDialogResponse(dialog: DesktopControlDialog, endpoint: st
 export function openDesktopControlDialog(
   host: BrowserWindow, dialog: DesktopControlDialog, signal: AbortSignal, isCurrent: () => boolean,
   appearance: DesktopDialogAppearance = {},
+  lifecycle?: { onFocusLost?: (reason?: string) => void; verifyOsForeground?: () => Promise<boolean> },
 ): Promise<Exclude<Reply, { kind: "cancel" }> | null> {
   if (signal.aborted || host.isDestroyed() || !isCurrent()) return Promise.resolve(null);
   if (!networkBlocked) {
@@ -298,9 +299,27 @@ export function openDesktopControlDialog(
     suppressExternalNavigation(win.webContents);
     let done = false;
     let loadedUrl: string | undefined;
+    let initialFocusWindowOpen = false;
+    let gainedInitialFocus = false;
+    let focusLost = false;
+    let initialFocusTimer: ReturnType<typeof setTimeout> | undefined;
+    let osVerifyTimer: ReturnType<typeof setTimeout> | undefined;
+    let focusPollTimer: ReturnType<typeof setInterval> | undefined;
+    const markFocusLost = (reason: string) => {
+      if (focusLost) return;
+      focusLost = true;
+      lifecycle?.onFocusLost?.(reason);
+    };
     const current = () => !signal.aborted && !host.isDestroyed() && !win.isDestroyed() && isCurrent();
     const finish = (answer: Exclude<Reply, { kind: "cancel" }> | null) => {
       if (done) return;
+      clearTimeout(initialFocusTimer);
+      initialFocusTimer = undefined;
+      clearTimeout(osVerifyTimer);
+      osVerifyTimer = undefined;
+      clearInterval(focusPollTimer);
+      focusPollTimer = undefined;
+      if (!gainedInitialFocus) markFocusLost("never_gained_initial_focus");
       const accepted = answer && current();
       done = true;
       signal.removeEventListener("abort", abort);
@@ -320,6 +339,23 @@ export function openDesktopControlDialog(
     win.webContents.on("before-input-event", (event, input) => {
       if (input.type === "keyDown" && input.key === "Escape") { event.preventDefault(); abort(); }
     });
+    win.on("focus", () => {
+      if (done) return;
+      if (initialFocusWindowOpen) {
+        gainedInitialFocus = true;
+        initialFocusWindowOpen = false;
+        clearTimeout(initialFocusTimer);
+        initialFocusTimer = undefined;
+      } else if (!gainedInitialFocus) {
+        markFocusLost("delayed_focus");
+      }
+    });
+    win.on("blur", () => {
+      if (!done) markFocusLost("win_blur");
+    });
+    win.webContents.on("blur", () => {
+      if (!done) markFocusLost("webcontents_blur");
+    });
     win.webContents.once("render-process-gone", abort);
     win.once("closed", abort);
     host.once("closed", abort);
@@ -328,8 +364,42 @@ export function openDesktopControlDialog(
     void win.loadURL(documentUrl).then(() => {
       if (done || !current()) { abort(); return; }
       loadedUrl = win.webContents.getURL();
-      if (loadedUrl.startsWith("data:text/html;")) win.show();
-      else abort();
+      if (loadedUrl.startsWith("data:text/html;")) {
+        initialFocusWindowOpen = true;
+        win.show();
+        if (typeof win.isFocused === "function" && win.isFocused()) {
+          gainedInitialFocus = true;
+          initialFocusWindowOpen = false;
+        } else {
+          initialFocusTimer = setTimeout(() => {
+            initialFocusTimer = undefined;
+            if (!done && !gainedInitialFocus) {
+              initialFocusWindowOpen = false;
+              markFocusLost("initial_focus_timeout");
+            }
+          }, 150);
+          initialFocusTimer.unref?.();
+        }
+        focusPollTimer = setInterval(() => {
+          if (done || !gainedInitialFocus) return;
+          if (typeof BrowserWindow.getFocusedWindow === "function" && BrowserWindow.getFocusedWindow() !== win) {
+            markFocusLost("focused_window_changed");
+          }
+        }, 80);
+        focusPollTimer.unref?.();
+        if (lifecycle?.verifyOsForeground) {
+          osVerifyTimer = setTimeout(() => {
+            osVerifyTimer = undefined;
+            if (done) return;
+            void Promise.resolve(lifecycle.verifyOsForeground!()).then(ok => {
+              if (!done && !ok) markFocusLost("os_foreground_not_borrowed");
+            }, () => {
+              if (!done) markFocusLost("os_foreground_not_borrowed");
+            });
+          }, 80);
+          osVerifyTimer.unref?.();
+        }
+      } else abort();
     }, abort);
   });
 }

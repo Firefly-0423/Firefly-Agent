@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DesktopGrant } from "../../../shared/desktop-control";
 import type { DesktopControlGrant } from "./desktop-control-grant";
 import { backgroundCommand, backgroundOutcome, items, MAX_ITEMS, type BackgroundCommand } from "./cua-protocol";
@@ -32,6 +32,13 @@ interface BackgroundPort {
   observe(target: DesktopTarget, signal: AbortSignal): Promise<Record<string,unknown>>;
   write(command: BackgroundCommand, signal: AbortSignal): Promise<unknown>;
   close(): Promise<void>;
+}
+
+const stableNodeKeys = new WeakMap<DesktopFrame, Map<string, string>>();
+
+/** Main-process-only stable node identity for cross-frame stall detection; never exposed to model. */
+export function getStableBackgroundNodeKey(frame: DesktopFrame, elementRef: string): string | undefined {
+  return stableNodeKeys.get(frame)?.get(elementRef);
 }
 
 /** One owner per task. Only the last frame may be used, exactly once. */
@@ -74,6 +81,7 @@ export class BackgroundExecutor {
       const refs = new Set<string>();
       const edits = nodes.filter(n => n.role === "Edit").length;
       const frame: DesktopFrame = { snapshotId:randomUUID(), nodes:[] };
+      const nodeKeys = new Map<string, string>();
       for (const n of nodes) {
         if (typeof n.element_token !== "string" || !Number.isSafeInteger(n.element_index)
           || n.element_token !== result.snapshot_id + ":" + n.element_index || refs.has(n.element_token)) throw Error("background_unavailable");
@@ -86,17 +94,27 @@ export class BackgroundExecutor {
         if (isEditorRuntimeId(runtimeId)) {
           const elementRef = randomUUID();
           this.editors.set(elementRef,[...runtimeId]);
+          const docDigest = createHash("sha256").update(runtimeId.join(",")).digest("hex");
+          nodeKeys.set(elementRef, `doc:${docDigest}`);
           frame.nodes.push({ role:"Document", name:"Document editor", elementRef, actions:["type"] });
         }
       }
+      const labelOrdinals = new Map<string, number>();
       for (const n of nodes) {
         if (n.enabled !== true || (n.role !== "Button" && n.role !== "Edit") || (n.role === "Edit" && edits !== 1)) continue;
         const label = typeof n.label === "string" ? n.label.trim() : "";
         if (!label || sensitive(label) || label.length > 128 || (n.role === "Button" && label === n.value)) continue;
         const elementRef = randomUUID();
         this.elements.set(elementRef, n);
+        const groupKey = `${n.role}|${label === n.value ? "" : label}`;
+        const ordinal = labelOrdinals.get(groupKey) ?? 0;
+        labelOrdinals.set(groupKey, ordinal + 1);
+        const actions = Array.isArray(n.actions) ? [...n.actions].map(String).sort().join(",") : "";
+        const digest = createHash("sha256").update(`${groupKey}|${actions}|#${ordinal}`).digest("hex");
+        nodeKeys.set(elementRef, `node:${n.role}:${ordinal}:${digest}`);
         frame.nodes.push({ role:n.role, name:label === n.value ? "" : label, elementRef });
       }
+      stableNodeKeys.set(frame, nodeKeys);
       this.deadline = Date.now() + 30_000;
       this.frame = frame;
       return frame;

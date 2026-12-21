@@ -43,6 +43,27 @@ function fixture(mode: "foreground" | "background" = "foreground", needsApproval
   return { owner, access, act, receiveImage, observe, release, close, authorization, pick, approve, screenExecutor, display };
 }
 
+it("records why an authorized whole-display observation uses foreground vision", async () => {
+  const f = fixture();
+  const log = vi.spyOn(logger, "info");
+  try {
+    expect(await f.owner.execute(f.access, { kind: "observe" })).toMatchObject({ state: "observed", mode: "foreground" });
+    expect(log).toHaveBeenCalledWith(LogTag.Runtime, "desktop-control.route", {
+      tier: "L4_FOREGROUND_VISION", reasonCode: "selected_l4_foreground_vision", necessity: "full_display_observation",
+      rejectedTiers: [
+        { tier: "L1_STRUCTURED", code: "target_mismatch" },
+        { tier: "L2_BROWSER_CDP", code: "target_mismatch" },
+        { tier: "L3_BACKGROUND_UIA", code: "target_mismatch" },
+      ],
+    });
+    expect(f.screenExecutor).toHaveBeenCalledOnce();
+    expect(f.pick).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+    await f.owner.stopRun(f.access);
+  }
+});
+
 it("binds delayed release checks to the stopped run even after its finalizer closes it", async () => {
   const f = fixture();
   const idle = f.owner.captureStopTarget();
@@ -419,4 +440,109 @@ it("requires a separate background confirmation and window for each March 7 task
   expect(pick).toHaveBeenCalledTimes(2);
   expect(foregroundCapture).toHaveBeenCalledOnce();
   await owner.stopRun(later);
+});
+
+it("emits non-sensitive trail summaries and swallows callback failures without retrying input", async () => {
+  const f = fixture("foreground");
+  const recordTrail = vi.fn(() => { throw new Error("trail sink down"); });
+  const access = { ...f.access, recordTrail };
+  expect(await f.owner.execute(access, { kind: "observe" })).toMatchObject({ state: "observed" });
+  expect(await f.owner.execute(access, { kind: "type", snapshotId: "first", text: "sensitive-input-xyz" })).toMatchObject({ state: "delivered" });
+  expect(f.act).toHaveBeenCalledOnce();
+  expect(recordTrail).toHaveBeenCalledTimes(2);
+  const lastSummary = recordTrail.mock.calls[1]![0] as { totalSteps: number; lastStep: { actionKind: string; outcomeState: string } };
+  expect(lastSummary.totalSteps).toBe(2);
+  expect(lastSummary.lastStep).toMatchObject({ actionKind: "type", outcomeState: "delivered" });
+  expect(JSON.stringify(lastSummary)).not.toContain("sensitive-input-xyz");
+  await f.owner.stopRun(access);
+});
+
+it("reports stalled after 3 consecutive unchanged background observations on the same target", async () => {
+  const f = fixture("background");
+  const nodes = [{ role: "button", name: "Unresponsive", elementRef: "btn-same", x: 10, y: 10 }];
+  f.observe.mockReset()
+    .mockResolvedValueOnce({ snapshotId: "s0", nodes })
+    .mockResolvedValueOnce({ snapshotId: "s1", nodes })
+    .mockResolvedValueOnce({ snapshotId: "s2", nodes })
+    .mockResolvedValueOnce({ snapshotId: "s3", nodes });
+  const summaries: unknown[] = [];
+  const access = { ...f.access, recordTrail: (s: unknown) => { summaries.push(s); } };
+  expect(await f.owner.execute(access, { kind: "observe" })).toMatchObject({ snapshotId: "s0" });
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s0", elementRef: "btn-same" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s1", elementRef: "btn-same" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s2", elementRef: "btn-same" })).toMatchObject({
+    state: "delivered",
+    stalled: true,
+    stallReason: "repeated_no_change",
+    consecutiveNoChange: 3,
+  });
+  expect(f.act).toHaveBeenCalledTimes(3);
+  expect(summaries.at(-1)).toMatchObject({ stalled: true, lastStep: { targetRole: "button", stalled: true } });
+  await f.owner.stopRun(access);
+});
+
+it("keeps foreground session alive and re-observes when mouse movement yields to user", async () => {
+  const f = fixture("foreground");
+  f.act
+    .mockResolvedValueOnce({ state: "foreground_unavailable", reason: "native_guard_rejected" })
+    .mockResolvedValueOnce({ state: "delivered" });
+  const initial = await f.owner.execute(f.access, { kind: "observe" });
+  expect(initial).toMatchObject({ state: "observed", mode: "foreground" });
+  const yielded = await f.owner.execute(f.access, {
+    kind: "click",
+    snapshotId: (initial as { snapshotId: string }).snapshotId,
+    x: 10,
+    y: 12,
+  });
+  expect(yielded).toMatchObject({
+    state: "foreground_unavailable",
+    reason: "native_guard_rejected",
+    hint: expect.stringContaining("继续当前任务"),
+  });
+  expect(f.close).not.toHaveBeenCalled();
+  expect(f.release).not.toHaveBeenCalled();
+  const nextSnapshot = (yielded as { snapshotId: string }).snapshotId;
+  const continued = await f.owner.execute(f.access, { kind: "click", snapshotId: nextSnapshot, x: 20, y: 24 });
+  expect(continued).toMatchObject({ state: "delivered" });
+  expect(await f.owner.execute(f.access, { kind: "finish" })).toEqual({ state: "closed" });
+});
+
+it("accumulates background stall across rotating per-frame elementRefs and records routeTier", async () => {
+  const f = fixture("background");
+  f.observe.mockReset()
+    .mockResolvedValueOnce({ snapshotId: "s0", nodes: [{ role: "button", name: "Apply", elementRef: "ref-0", x: 10, y: 10 }] })
+    .mockResolvedValueOnce({ snapshotId: "s1", nodes: [{ role: "button", name: "Apply", elementRef: "ref-1", x: 10, y: 10 }] })
+    .mockResolvedValueOnce({ snapshotId: "s2", nodes: [{ role: "button", name: "Apply", elementRef: "ref-2", x: 10, y: 10 }] })
+    .mockResolvedValueOnce({ snapshotId: "s3", nodes: [{ role: "button", name: "Apply", elementRef: "ref-3", x: 10, y: 10 }] });
+  const summaries: unknown[] = [];
+  const access = { ...f.access, recordTrail: (s: unknown) => { summaries.push(s); } };
+  expect(await f.owner.execute(access, { kind: "observe" })).toMatchObject({ snapshotId: "s0" });
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s0", elementRef: "ref-0" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s1", elementRef: "ref-1" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s2", elementRef: "ref-2" })).toMatchObject({
+    state: "delivered",
+    stalled: true,
+    stallReason: "repeated_no_change",
+    consecutiveNoChange: 3,
+  });
+  expect(summaries.at(-1)).toMatchObject({ routeTier: "L3_BACKGROUND_UIA", stalled: true });
+  await f.owner.stopRun(access);
+});
+
+it("does not conflate two same-named background buttons into a false stall", async () => {
+  const f = fixture("background");
+  const makeNodes = (suffix: string) => [
+    { role: "Button", name: "Apply", elementRef: `first-${suffix}` },
+    { role: "Button", name: "Apply", elementRef: `second-${suffix}` },
+  ];
+  f.observe.mockReset()
+    .mockResolvedValueOnce({ snapshotId: "s0", nodes: makeNodes("0") })
+    .mockResolvedValueOnce({ snapshotId: "s1", nodes: makeNodes("1") })
+    .mockResolvedValueOnce({ snapshotId: "s2", nodes: makeNodes("2") })
+    .mockResolvedValueOnce({ snapshotId: "s3", nodes: makeNodes("3") });
+  expect(await f.owner.execute(f.access, { kind: "observe" })).toMatchObject({ snapshotId: "s0" });
+  expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s0", elementRef: "first-0" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s1", elementRef: "second-1" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s2", elementRef: "first-2" })).not.toHaveProperty("stalled");
+  await f.owner.stopRun(f.access);
 });

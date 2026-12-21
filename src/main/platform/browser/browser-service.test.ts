@@ -1,3 +1,4 @@
+import * as cuaRouting from "../computer-use/cua-route-advisor";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createBrowserService, type BrowserGuestPort, type BrowserHostPort, type TrustedBrowserOwner } from "./browser-service";
@@ -512,6 +513,36 @@ describe("Agent operations require the presented page", () => {
 });
 
 describe("trusted current run controls the same browser page", () => {
+  it("routes a browser click to L2 only after the user grant and matching observation", async () => {
+    const f = fixture(false, async () => true);
+    const route = vi.spyOn(cuaRouting, "adviseCuaRoute");
+    const run = { conversationId: "a", runId: "run-route", signal: new AbortController().signal, isCurrent: () => true };
+    const click = { operation: "click", ref: "1", snapshotId: "observed" };
+    try {
+      await f.service.dispatchPermission(f.sender, { kind: "get" });
+      expect(await f.service.executeAgent(f.owner(), click, run)).toEqual({ ok: false, code: "permission_denied" });
+      expect(route).not.toHaveBeenCalled();
+      await f.service.dispatchPermission(f.sender, { kind: "request", scope });
+      expect(await f.service.executeAgent(f.owner(), { operation: "open", url: "https://example.com/" }, run)).toMatchObject({ ok: true });
+      await showPage(f);
+      route.mockClear();
+      expect(await f.service.executeAgent(f.owner(), click, run)).toEqual({ ok: false, code: "permission_denied" });
+      expect(route).not.toHaveBeenCalled();
+      expect(f.effects).not.toContain("click:1");
+      expect(await f.service.executeAgent(f.owner(), { operation: "observe" }, run)).toMatchObject({ ok: true });
+      route.mockClear();
+      expect(await f.service.executeAgent(f.owner(), click, run)).toMatchObject({ ok: true });
+      expect(route).toHaveBeenCalledExactlyOnceWith({
+        target: "builtin_browser", intent: "write",
+        capabilities: { browserCdp: true }, authorizations: { browserCdp: true },
+      });
+      expect(f.effects).toContain("click:1");
+    } finally {
+      route.mockRestore();
+      await f.service.dispose();
+    }
+  });
+
   it("requires user permission, blocks self-authorization and returns actual guest observation", async () => {
     const f = fixture(false, async () => true), service = f.service as any, abort = new AbortController();
     expect(service.executeAgent).toBeTypeOf("function");

@@ -6,7 +6,7 @@ use super::{
 use std::{ffi::c_void, mem::ManuallyDrop, sync::atomic::Ordering};
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, LPARAM, WPARAM},
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -27,10 +27,14 @@ use windows::{
                 UIA_DocumentControlTypeId, UIA_IsPasswordPropertyId, UIA_ValuePatternId,
             },
             Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
-            WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow, IsWindow},
+            WindowsAndMessaging::{
+                EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow,
+                GetParent, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG,
+                SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXTLENGTH, WM_SETTEXT,
+            },
         },
     },
-    core::{BSTR, Interface},
+    core::{BOOL, Interface},
 };
 
 struct Com;
@@ -216,17 +220,184 @@ fn bounded_automation() -> Maybe<IUIAutomation> {
     }
 }
 
+fn is_supported_text_class(class: &str) -> bool {
+    ["richeditd2dpt", "richedit50w", "richedit20w", "edit"]
+        .iter()
+        .any(|allowed| class.eq_ignore_ascii_case(allowed))
+}
+
+fn encode_wm_settext_utf16(text: &str) -> Maybe<Vec<u16>> {
+    check(allowed_text(text))?;
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    check(!wide.contains(&0))?;
+    wide.push(0);
+    Ok(wide)
+}
+
+fn window_class_name(hwnd: HWND) -> Maybe<String> {
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    check(len > 0)?;
+    String::from_utf16(&buf[..len as usize]).map_err(|_| ())
+}
+
+fn is_verified_text_child(root: HWND, child: HWND, target_pid: u32) -> bool {
+    if child.0.is_null() {
+        return false;
+    }
+    unsafe {
+        if !IsWindow(Some(child)).as_bool()
+            || !IsWindowVisible(child).as_bool()
+            || GetAncestor(child, GA_ROOT) != root
+        {
+            return false;
+        }
+        let mut child_pid = 0;
+        GetWindowThreadProcessId(child, Some(&mut child_pid));
+        if child_pid != target_pid {
+            return false;
+        }
+    }
+    window_class_name(child).is_ok_and(|class| is_supported_text_class(&class))
+}
+
+struct ChildTextSearch {
+    root: HWND,
+    target_pid: u32,
+    matches: Vec<HWND>,
+}
+
+unsafe extern "system" fn collect_text_child(child: HWND, lparam: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(lparam.0 as *mut ChildTextSearch) };
+    if is_verified_text_child(search.root, child, search.target_pid) {
+        let parent = unsafe { GetParent(child).unwrap_or_default() };
+        if !parent.0.is_null() && unsafe { IsWindowVisible(parent).as_bool() } {
+            search.matches.push(child);
+        }
+    }
+    BOOL(1)
+}
+
+fn editor_identity_matches(
+    compare_same: bool,
+    child_is_document: bool,
+    el_runtime_id: &[i32],
+    child_runtime_id: Option<&[i32]>,
+) -> bool {
+    compare_same
+        || (child_is_document
+            && !el_runtime_id.is_empty()
+            && child_runtime_id.is_some_and(|cid| cid == el_runtime_id))
+}
+
+fn verify_child_bound_to_editor(
+    automation: &IUIAutomation,
+    el: &IUIAutomationElement,
+    child: HWND,
+    target_pid: u32,
+) -> bool {
+    unsafe {
+        let Ok(child_el) = automation.ElementFromHandle(child) else {
+            return false;
+        };
+        if child_el.CurrentProcessId().ok() != Some(target_pid as i32) {
+            return false;
+        }
+        let compare_same = automation
+            .CompareElements(el, &child_el)
+            .is_ok_and(|same| same.as_bool());
+        if compare_same {
+            return true;
+        }
+        let child_is_document = child_el.CurrentControlType().ok() == Some(UIA_DocumentControlTypeId);
+        let Ok(el_rid) = runtime_id(el) else {
+            return false;
+        };
+        let child_rid = runtime_id(&child_el).ok();
+        editor_identity_matches(compare_same, child_is_document, &el_rid, child_rid.as_deref())
+    }
+}
+
+fn resolve_direct_text_hwnd(
+    automation: &IUIAutomation,
+    root: HWND,
+    el: &IUIAutomationElement,
+    target: &Target,
+) -> Maybe<HWND> {
+    let candidate = unsafe { el.CurrentNativeWindowHandle() }.ok();
+    let text_hwnd = if let Some(h) = candidate.filter(|h| is_verified_text_child(root, *h, target.pid))
+    {
+        h
+    } else {
+        let mut search = ChildTextSearch {
+            root,
+            target_pid: target.pid,
+            matches: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumChildWindows(
+                Some(root),
+                Some(collect_text_child),
+                LPARAM((&mut search as *mut ChildTextSearch) as isize),
+            );
+        }
+        check(search.matches.len() == 1)?;
+        let child = search.matches[0];
+        check(verify_child_bound_to_editor(automation, el, child, target.pid))?;
+        child
+    };
+    let mut len: usize = 0;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            text_hwnd,
+            WM_GETTEXTLENGTH,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            500,
+            Some(&mut len),
+        )
+    };
+    check(ok.0 != 0 && len == 0)?;
+    Ok(text_hwnd)
+}
+
 pub(super) fn probe(target: &Target) -> Maybe<Vec<i32>> {
     let _com = Com::init()?;
     let automation = bounded_automation()?;
+    let hwnd = selected_window(target)?;
     let editor = find_editor(&automation, target)?;
     writable_empty(&editor)?;
+    resolve_direct_text_hwnd(&automation, hwnd, &editor, target)?;
     alive()?;
     runtime_id(&editor)
 }
 
-/// Never activate a window. An already-foreground window is not disabled; UIA
-/// providers capable of raising a background host see it disabled during the write.
+fn foreground_conflicts_with_target(
+    fg_hwnd: isize,
+    fg_pid: u32,
+    target_hwnd: isize,
+    target_pid: u32,
+) -> bool {
+    fg_hwnd == 0 || fg_pid == 0 || fg_hwnd == target_hwnd || fg_pid == target_pid
+}
+
+fn target_conflicts_with_foreground(hwnd: HWND, target: &Target) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut fg_pid = 0;
+        fg.0.is_null()
+            || GetWindowThreadProcessId(fg, Some(&mut fg_pid)) == 0
+            || GetForegroundWindow() != fg
+            || foreground_conflicts_with_target(fg.0 as isize, fg_pid, hwnd.0 as isize, target.pid)
+    }
+}
+
+/// Never activate a window. Missing foreground identity blocks the write.
+/// An already-foreground window (or any sibling window
+/// sharing its PID, such as Win11 multi-window Notepad) is refused so the target
+/// process cannot transfer focus within itself; UIA providers capable of raising
+/// a background host see it disabled during the write.
 struct BackgroundShield<'a> {
     hwnd: HWND,
     target: &'a Target,
@@ -234,11 +405,11 @@ struct BackgroundShield<'a> {
 impl<'a> BackgroundShield<'a> {
     fn arm(hwnd: HWND, target: &'a Target) -> Maybe<Self> {
         unsafe {
-            check(GetForegroundWindow() != hwnd && IsWindowEnabled(hwnd).as_bool())?;
-            check(selected_window(target)? == hwnd && GetForegroundWindow() != hwnd)?;
+            check(!target_conflicts_with_foreground(hwnd, target) && IsWindowEnabled(hwnd).as_bool())?;
+            check(selected_window(target)? == hwnd && !target_conflicts_with_foreground(hwnd, target))?;
             let _ = EnableWindow(hwnd, false);
             let shield = Self { hwnd, target };
-            check(!IsWindowEnabled(hwnd).as_bool() && GetForegroundWindow() != hwnd)?;
+            check(!IsWindowEnabled(hwnd).as_bool() && !target_conflicts_with_foreground(hwnd, target))?;
             Ok(shield)
         }
     }
@@ -273,13 +444,15 @@ fn allowed_text(text: &str) -> bool {
 }
 
 pub(super) fn insert(target: &Target, admitted_id: &[i32], text: &str) -> Maybe<()> {
-    check(allowed_text(text) && (2..=32).contains(&admitted_id.len()))?;
+    let wide = encode_wm_settext_utf16(text)?;
+    check((2..=32).contains(&admitted_id.len()))?;
     let _com = Com::init()?;
     let automation = bounded_automation()?;
+    let hwnd = selected_window(target)?;
     let editor = find_editor(&automation, target)?;
     check(runtime_id(&editor)? == admitted_id)?;
     let value = writable_empty(&editor)?;
-    let hwnd = selected_window(target)?;
+    let text_hwnd = resolve_direct_text_hwnd(&automation, hwnd, &editor, target)?;
     let shield = BackgroundShield::arm(hwnd, target)?;
     let rebound = find_editor(&automation, target)?;
     check(
@@ -288,17 +461,34 @@ pub(super) fn insert(target: &Target, admitted_id: &[i32], text: &str) -> Maybe<
                 .map_err(|_| ())?
                 .as_bool(),
     )?;
+    let verified_hwnd = resolve_direct_text_hwnd(&automation, hwnd, &rebound, target)?;
+    check(verified_hwnd == text_hwnd)?;
     unsafe {
         check(
             value.CurrentValue().map_err(|_| ())?.is_empty()
                 && !value.CurrentIsReadOnly().map_err(|_| ())?.as_bool(),
         )?;
         alive()?;
+        check(!target_conflicts_with_foreground(hwnd, target))?;
         SENT.store(true, Ordering::Release);
-        value.SetValue(&BSTR::from(text)).map_err(|_| ())?;
+        // Bypass UIA ValuePattern::SetValue because UIAutomationCore invokes
+        // SetFocus internally and bypasses ForegroundLockTimeout. WM_SETTEXT
+        // updates the verified RichEdit/Edit buffer without activating it.
+        let mut result: usize = 0;
+        let ok = SendMessageTimeoutW(
+            verified_hwnd,
+            WM_SETTEXT,
+            WPARAM(0),
+            LPARAM(wide.as_ptr() as isize),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            800,
+            Some(&mut result),
+        );
+        check(ok.0 != 0 && result != 0)?;
     }
     drop(shield);
     check(!RELEASE_FAILED.load(Ordering::Acquire))?;
+    check(!target_conflicts_with_foreground(hwnd, target))?;
     let same_editor = find_editor(&automation, target)?;
     check(
         runtime_id(&same_editor)? == admitted_id
@@ -370,5 +560,49 @@ mod tests {
         observed = selected.clone();
         observed.hwnd = 89;
         assert!(!window_matches(&selected, &observed));
+    }
+
+    #[test]
+    fn same_process_sibling_window_in_foreground_is_refused() {
+        assert!(foreground_conflicts_with_target(199174, 20016, 199174, 20016));
+        assert!(foreground_conflicts_with_target(5113070, 20016, 199174, 20016));
+        assert!(!foreground_conflicts_with_target(461218, 24764, 199174, 20016));
+    }
+
+    #[test]
+    fn missing_foreground_identity_blocks_background_write() {
+        assert!(foreground_conflicts_with_target(0, 0, 199174, 20016));
+        assert!(foreground_conflicts_with_target(461218, 0, 199174, 20016));
+    }
+
+    #[test]
+    fn supported_text_classes_are_narrow() {
+        for ok in ["RichEditD2DPT", "richeditd2dpt", "RICHEDIT50W", "RichEdit20W", "Edit"] {
+            assert!(is_supported_text_class(ok), "{ok}");
+        }
+        for bad in ["Chrome_WidgetWin_1", "NotepadTextBox", "InputSiteWindowClass", ""] {
+            assert!(!is_supported_text_class(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn wm_settext_utf16_encodes_nul_terminated_without_interior_nul() {
+        let encoded = encode_wm_settext_utf16("床前明月光").expect("valid utf16");
+        assert_eq!(encoded.last(), Some(&0));
+        assert!(!encoded[..encoded.len() - 1].contains(&0));
+        assert!(encode_wm_settext_utf16("a\0b").is_err());
+        assert!(encode_wm_settext_utf16("line\n").is_err());
+    }
+
+    #[test]
+    fn editor_identity_binding_rejects_unrelated_edit_controls() {
+        let doc_rid = [42, 1001];
+        let search_box_rid = [42, 2002];
+        assert!(editor_identity_matches(true, false, &doc_rid, None));
+        assert!(editor_identity_matches(false, true, &doc_rid, Some(&doc_rid)));
+        assert!(!editor_identity_matches(false, false, &doc_rid, Some(&doc_rid)));
+        assert!(!editor_identity_matches(false, true, &doc_rid, Some(&search_box_rid)));
+        assert!(!editor_identity_matches(false, false, &doc_rid, Some(&search_box_rid)));
+        assert!(!editor_identity_matches(false, true, &doc_rid, None));
     }
 }

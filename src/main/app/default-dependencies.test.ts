@@ -640,13 +640,31 @@ describe("prepare phase", () => {
     const access = (runId: string, lane: "firefly" | "march7") => ({
       runId, lane, signal: new AbortController().signal, valid: () => true, receiveImage: vi.fn(), reportBackgroundFailure: vi.fn(),
     });
+    const focusGuard = {
+      onFocusLost: expect.any(Function),
+      verifyOsForeground: expect.any(Function),
+    };
     try {
       expect(ctl?.status()).toMatchObject({ mode: "foreground", grantStatus: "pending" });
       expect(await owner.execute(access("regular-denied", "firefly"), { kind: "observe" })).toMatchObject({ reason: "desktop_grant_not_approved" });
-      expect(show).toHaveBeenLastCalledWith(m.chatWindow, { kind: "consent", actor: "流萤", mode: "foreground", duration: "day" }, expect.anything(), expect.any(Function), expect.any(Object));
+      expect(show).toHaveBeenLastCalledWith(
+        m.chatWindow,
+        { kind: "consent", actor: "流萤", mode: "foreground", duration: "day" },
+        expect.any(AbortSignal),
+        expect.any(Function),
+        expect.any(Object),
+        focusGuard,
+      );
       expect(await owner.execute(access("operator-denied", "march7"), { kind: "observe" })).toMatchObject({ reason: "desktop_grant_not_approved" });
       expect(windows).not.toHaveBeenCalled();
-      expect(show).toHaveBeenLastCalledWith(m.chatWindow, { kind: "consent", actor: "三月七", mode: "background", duration: "task" }, expect.anything(), expect.any(Function), expect.any(Object));
+      expect(show).toHaveBeenLastCalledWith(
+        m.chatWindow,
+        { kind: "consent", actor: "三月七", mode: "background", duration: "task" },
+        expect.any(AbortSignal),
+        expect.any(Function),
+        expect.any(Object),
+        focusGuard,
+      );
       const approved = access("operator-approved", "march7");
       await owner.execute(approved, { kind: "observe" });
       expect(windows).toHaveBeenCalledOnce();

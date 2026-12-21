@@ -64,6 +64,8 @@ export type AgentLoopRun = {
   refreshDisclosureEpoch?: () => void;
   disclosure?: DisclosureCatalog;
   disclosureRefs?: WeakMap<ToolCall,string>;
+  /** Canonical model declarations for routed desktop observations. Execution uses the map key. */
+  routedToolDeclarations?: WeakMap<ToolCall, ToolCall>;
   streamController: StreamController;
   clock: TimeoutClock;
   state: AgentState;
@@ -213,13 +215,19 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求，未执行工具"), "model");
     // A round without usage must not keep the previous round's count as the baseline: the card falls back to the estimate.
     run.measuredUsage = generated.usage ? { inputTokens: promptTokensOf(generated.usage), outputTokens: generated.usage.output, messageCount: requested } : undefined;
+    const declaredCalls = generated.toolCalls ?? [];
+    const routeDesktopObservation = host.routeDesktopObservation;
+    const calls = routeDesktopObservation ? declaredCalls.map(call => {
+      const routed = routeDesktopObservation(call);
+      if (routed !== call) (run.routedToolDeclarations ??= new WeakMap()).set(routed, call);
+      return routed;
+    }) : declaredCalls;
     const declaration = toAssistantMessage(generated);
     run.messages.push(declaration);
     try { run.currentAssistantEntryId = await host.transcriptSink?.appendAssistant({ message: declaration, roundId: round }); }
     catch (cause) { return failedStage(run, cause, "runtime", "会话轨迹保存失败："); }
     if (generated.text) run.streamController.bufferProgressContent(generated.text);
     if (generated.finishReason === "length") console.warn(`${logTag} round ${run.rounds} finishReason=length (输出命中上限被截断)`);
-    const calls = generated.toolCalls ?? [];
     if (calls.length > 0) {
       checkpoint(run);
       if (run.checkpointFailure) return checkpointFailed(run);
