@@ -6,7 +6,7 @@ use super::{
 use std::{ffi::c_void, mem::ManuallyDrop, sync::atomic::Ordering};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -29,8 +29,8 @@ use windows::{
             Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
             WindowsAndMessaging::{
                 EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow,
-                GetParent, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG,
-                SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXTLENGTH, WM_SETTEXT,
+                GetParent, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+                SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXTLENGTH, WM_SETTEXT,
             },
         },
     },
@@ -278,7 +278,54 @@ unsafe extern "system" fn collect_text_child(child: HWND, lparam: LPARAM) -> BOO
     BOOL(1)
 }
 
+fn rects_overlap_for_binding(el: RECT, child: RECT) -> bool {
+    if el.right <= el.left || el.bottom <= el.top || child.right <= child.left || child.bottom <= child.top {
+        return false;
+    }
+    let inter_w = el.right.min(child.right) - el.left.max(child.left);
+    let inter_h = el.bottom.min(child.bottom) - el.top.max(child.top);
+    if inter_w <= 0 || inter_h <= 0 {
+        return false;
+    }
+    const TOL: i32 = 16;
+    child.left >= el.left - TOL
+        && child.top >= el.top - TOL
+        && child.right <= el.right + TOL
+        && child.bottom <= el.bottom + TOL
+}
+
+fn verify_child_bound_to_editor(
+    automation: &IUIAutomation,
+    el: &IUIAutomationElement,
+    child: HWND,
+    target_pid: u32,
+) -> bool {
+    unsafe {
+        let Ok(child_el) = automation.ElementFromHandle(child) else {
+            return false;
+        };
+        if child_el.CurrentProcessId().ok() != Some(target_pid as i32) {
+            return false;
+        }
+        if automation
+            .CompareElements(el, &child_el)
+            .is_ok_and(|same| same.as_bool())
+        {
+            return true;
+        }
+        let Ok(el_rect) = el.CurrentBoundingRectangle() else {
+            return false;
+        };
+        let mut child_rect = RECT::default();
+        if GetWindowRect(child, &mut child_rect).is_err() {
+            return false;
+        }
+        rects_overlap_for_binding(el_rect, child_rect)
+    }
+}
+
 fn resolve_direct_text_hwnd(
+    automation: &IUIAutomation,
     root: HWND,
     el: &IUIAutomationElement,
     target: &Target,
@@ -301,7 +348,9 @@ fn resolve_direct_text_hwnd(
             );
         }
         check(search.matches.len() == 1)?;
-        search.matches[0]
+        let child = search.matches[0];
+        check(verify_child_bound_to_editor(automation, el, child, target.pid))?;
+        child
     };
     let mut len: usize = 0;
     let ok = unsafe {
@@ -325,7 +374,7 @@ pub(super) fn probe(target: &Target) -> Maybe<Vec<i32>> {
     let hwnd = selected_window(target)?;
     let editor = find_editor(&automation, target)?;
     writable_empty(&editor)?;
-    resolve_direct_text_hwnd(hwnd, &editor, target)?;
+    resolve_direct_text_hwnd(&automation, hwnd, &editor, target)?;
     alive()?;
     runtime_id(&editor)
 }
@@ -409,7 +458,7 @@ pub(super) fn insert(target: &Target, admitted_id: &[i32], text: &str) -> Maybe<
     let editor = find_editor(&automation, target)?;
     check(runtime_id(&editor)? == admitted_id)?;
     let value = writable_empty(&editor)?;
-    let text_hwnd = resolve_direct_text_hwnd(hwnd, &editor, target)?;
+    let text_hwnd = resolve_direct_text_hwnd(&automation, hwnd, &editor, target)?;
     let shield = BackgroundShield::arm(hwnd, target)?;
     let rebound = find_editor(&automation, target)?;
     check(
@@ -418,6 +467,8 @@ pub(super) fn insert(target: &Target, admitted_id: &[i32], text: &str) -> Maybe<
                 .map_err(|_| ())?
                 .as_bool(),
     )?;
+    let verified_hwnd = resolve_direct_text_hwnd(&automation, hwnd, &rebound, target)?;
+    check(verified_hwnd == text_hwnd)?;
     unsafe {
         check(
             value.CurrentValue().map_err(|_| ())?.is_empty()
@@ -431,7 +482,7 @@ pub(super) fn insert(target: &Target, admitted_id: &[i32], text: &str) -> Maybe<
         // updates the verified RichEdit/Edit buffer without activating it.
         let mut result: usize = 0;
         let ok = SendMessageTimeoutW(
-            text_hwnd,
+            verified_hwnd,
             WM_SETTEXT,
             WPARAM(0),
             LPARAM(wide.as_ptr() as isize),
@@ -542,5 +593,16 @@ mod tests {
         assert!(!encoded[..encoded.len() - 1].contains(&0));
         assert!(encode_wm_settext_utf16("a\0b").is_err());
         assert!(encode_wm_settext_utf16("line\n").is_err());
+    }
+
+    #[test]
+    fn rects_overlap_for_binding_rejects_unrelated_edit_controls() {
+        let doc = RECT { left: 100, top: 100, right: 900, bottom: 700 };
+        let inside = RECT { left: 102, top: 104, right: 896, bottom: 696 };
+        let toolbar_edit = RECT { left: 10, top: 10, right: 80, bottom: 35 };
+        let empty = RECT { left: 100, top: 100, right: 100, bottom: 100 };
+        assert!(rects_overlap_for_binding(doc, inside));
+        assert!(!rects_overlap_for_binding(doc, toolbar_edit));
+        assert!(!rects_overlap_for_binding(doc, empty));
     }
 }

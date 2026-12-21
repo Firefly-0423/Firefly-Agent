@@ -965,6 +965,10 @@ fn move_to(d: Display, desktop: [i32; 4], p: POINT, tag: usize) -> Maybe<()> {
     })
 }
 
+fn cursor_within_click_target(actual: POINT, expected: POINT) -> bool {
+    (actual.x - expected.x).abs() <= 2 && (actual.y - expected.y).abs() <= 2
+}
+
 fn wait_for_cursor(p: POINT, mut sample: impl FnMut() -> Maybe<POINT>) -> Maybe<()> {
     // SendInput queues a move; the cursor can still show the old point on the
     // first read. Only poll (never re-inject); a second off-target position
@@ -1070,6 +1074,14 @@ fn act(d: Display, action: Action, tag: usize) -> Maybe<()> {
                     held.release()?;
                     thread::sleep(Duration::from_millis(45));
                     alive()?;
+                    interactive_desktop()?;
+                    d.verify()?;
+                    check(virtual_desktop()? == desktop)?;
+                    let mut pos = POINT::default();
+                    unsafe {
+                        GetCursorPos(&mut pos).map_err(|_| ())?;
+                    }
+                    check(cursor_within_click_target(pos, p))?;
                     held.press(
                         mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
                         mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
@@ -1567,5 +1579,14 @@ mod picker_tests {
         assert!(!is_pointer_move_only(&mouse(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)));
         assert!(!is_pointer_move_only(&mouse(MOUSEEVENTF_WHEEL, 0, 0, 120, 0)));
         assert!(!is_pointer_move_only(&keyboard(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0), 0)));
+    }
+
+    #[test]
+    fn double_click_second_tap_rejects_moved_cursor() {
+        let target = POINT { x: 400, y: 300 };
+        assert!(cursor_within_click_target(POINT { x: 400, y: 300 }, target));
+        assert!(cursor_within_click_target(POINT { x: 402, y: 298 }, target));
+        assert!(!cursor_within_click_target(POINT { x: 403, y: 300 }, target));
+        assert!(!cursor_within_click_target(POINT { x: 400, y: 305 }, target));
     }
 }

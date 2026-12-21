@@ -1,4 +1,5 @@
 import { sensitive } from "../../platform/computer-use/desktop-action";
+import type { CuaRouteTier } from "../../platform/computer-use/cua-route-advisor";
 
 export type TrailMode = "foreground" | "background";
 
@@ -55,6 +56,7 @@ export interface DesktopTrailEntry {
 export interface DesktopTrailSummary {
   readonly runId: string;
   readonly mode: TrailMode;
+  readonly routeTier?: CuaRouteTier;
   readonly totalSteps: number;
   readonly lastStep: DesktopTrailEntry;
   readonly entries: readonly DesktopTrailEntry[];
@@ -110,6 +112,7 @@ export interface DesktopReplayFrameInput {
 export interface DesktopTrailLedgerOptions {
   runId: string;
   mode: TrailMode;
+  routeTier?: CuaRouteTier;
   maxEntries?: number;
   now?: () => number;
   /** Disabled by default: zero screenshot persistence unless explicitly enabled with a valid localOnly sink. */
@@ -230,6 +233,7 @@ export function createDesktopTrailLedger(options: DesktopTrailLedgerOptions) {
     return Object.freeze({
       runId: options.runId,
       mode: options.mode,
+      ...(options.routeTier ? { routeTier: options.routeTier } : {}),
       totalSteps,
       lastStep: snapshot[snapshot.length - 1]!,
       entries: Object.freeze(snapshot),

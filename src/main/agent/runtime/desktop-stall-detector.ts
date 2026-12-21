@@ -52,6 +52,8 @@ export interface DesktopStallCheckInput {
   mode: "foreground" | "background";
   contextKey: string;
   action: DesktopAction | ScreenAction;
+  /** Main-process stable structural node identifier (used instead of ephemeral per-frame elementRef). */
+  stableTargetId?: string;
   before: DesktopFrame;
   after?: DesktopFrame;
   outcome: DesktopOutcome;
@@ -192,10 +194,17 @@ export function areFingerprintsUnchanged(
   return false;
 }
 
-function buildTargetKey(mode: "foreground" | "background", contextKey: string, action: DesktopAction | ScreenAction): string {
+function buildTargetKey(
+  mode: "foreground" | "background",
+  contextKey: string,
+  action: DesktopAction | ScreenAction,
+  stableTargetId?: string,
+): string {
   const hash = createHash("sha256");
   hash.update(`${mode}|${contextKey}|${action.kind}|`);
-  if ("elementRef" in action) {
+  if (stableTargetId) {
+    hash.update(`stable:${stableTargetId}`);
+  } else if ("elementRef" in action) {
     // Hash elementRef so raw token is never kept in detector state.
     hash.update(`ref:${action.elementRef}`);
   } else if (action.kind === "scroll") {
@@ -327,7 +336,7 @@ export function createDesktopStallDetector(options: DesktopStallDetectorOptions 
       };
     }
 
-    const targetKey = buildTargetKey(input.mode, input.contextKey, input.action);
+    const targetKey = buildTargetKey(input.mode, input.contextKey, input.action, input.stableTargetId);
     if (lastTargetKey === targetKey) {
       consecutive += 1;
     } else {

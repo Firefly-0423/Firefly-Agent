@@ -1,5 +1,5 @@
 import { BackgroundExecutor } from "./background-executor";
-import { captureForegroundWindow, createNativeBackgroundEditor, listDesktopWindows } from "./foreground-executor";
+import { captureForegroundWindowPid, createNativeBackgroundEditor, listDesktopWindows } from "./foreground-executor";
 import type { DesktopControlGrant } from "./desktop-control-grant";
 import type { BackgroundCommand } from "./cua-protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -284,8 +284,8 @@ export function createBackgroundExecutor(locations: Parameters<typeof createCuaC
     },
     observe: (target,signal) => backend.backgroundSnapshot(target.pid,target.hwnd,signal),
     async write(command,signal) {
-      const fg = await captureForegroundWindow(locations.binaryPath, signal).catch(() => null);
-      if (fg && (fg.hwnd === command.arguments.window_id || fg.pid === command.arguments.pid)) {
+      const fgPid = await captureForegroundWindowPid(locations.binaryPath, signal).catch(() => null);
+      if (fgPid === null || fgPid === command.arguments.pid) {
         return { structuredContent: { code: "background_unavailable" } };
       }
       return backend.backgroundWrite(command,signal);

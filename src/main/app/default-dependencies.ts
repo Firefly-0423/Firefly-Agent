@@ -648,6 +648,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           }
           if (scoped) {
             await restoreFocus();
+            if (!current()) return null;
             return desktopControl.grantBackgroundTask(epoch, access.signal);
           }
           if (!before) {
@@ -655,6 +656,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
             return null;
           }
           await restoreFocus();
+          if (!current()) return null;
           if (mode === "foreground") {
             // Windows may still be compositing the dismissed native dialog.
             // Never send that transition frame as the first authorized observation.
@@ -672,11 +674,14 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         const current = () => !signal.aborted && access.valid() && reactChatWindow === host && !!host && !host.isDestroyed();
         if (!host || host.isDestroyed() || !host.isVisible() || signal.aborted || !access.valid()) return false;
         const focusSnapshot = await captureApprovalFocusSnapshot(approvalFocusPorts, signal, current);
+        let focusIntact = true;
         let focusRestored = false;
+        const onHostBlur = () => { focusIntact = false; };
+        host.on("blur", onHostBlur);
         const restoreFocus = async () => {
           if (focusRestored || !focusSnapshot) return;
           focusRestored = true;
-          await focusSnapshot.restore(process.pid, signal, current);
+          await focusSnapshot.restore(process.pid, signal, current, { focusIntact });
         };
         try {
           const result = await dialog.showMessageBox(host, {
@@ -691,9 +696,11 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
             return false;
           }
           await restoreFocus();
+          if (!current()) return false;
           await new Promise<void>(resolve => setTimeout(resolve, 180));
           return current();
         } finally {
+          host.off("blur", onHostBlur);
           await restoreFocus();
         }
       } } : {}),

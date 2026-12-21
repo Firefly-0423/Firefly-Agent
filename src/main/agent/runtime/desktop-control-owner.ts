@@ -1,5 +1,6 @@
 import type { DesktopGrant, DesktopWriteMode } from "../../../shared/desktop-control";
 import { DESKTOP_TASK_TIMEOUT_MS } from "../../platform/computer-use/desktop-control-grant";
+import { adviseCuaRoute } from "../../platform/computer-use/cua-route-advisor";
 import { DesktopWindowSelectionChanged, type DesktopAction, type DesktopFrame, type DesktopOutcome, type DesktopTarget, type DesktopWindow, type DesktopDisplay, type ScreenAction, type ScreenTarget } from "../../platform/computer-use/desktop-action";
 import { ForegroundCaptureFailure } from "../../platform/computer-use/foreground-executor";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -273,13 +274,36 @@ export function createDesktopControlOwner(deps: Dependencies) {
           }
           return { state: "cancelled", reason: "desktop_grant_not_approved" };
         }
+        const routeDecision = adviseCuaRoute({
+          target: grant.mode === "background" ? "desktop_window" : "desktop_screen",
+          intent: "write",
+          capabilities: {
+            backgroundUia: grant.mode === "background",
+            foregroundVision: grant.mode === "foreground",
+          },
+          authorizations: {
+            backgroundUia: grant.mode === "background",
+            foregroundVision: grant.mode === "foreground",
+          },
+          preferBackground: grant.mode === "background",
+          explicitForegroundApproved: grant.mode === "foreground",
+        });
+        logger.info(LogTag.Runtime, "desktop-control.route", {
+          tier: routeDecision.selectedTier,
+          reasonCode: routeDecision.reasonCode,
+        });
+        if (routeDecision.state !== "selected" || !routeDecision.selectedTier) {
+          ended.add(access);
+          if (taskBackground) deps.releaseBackgroundTask?.(grant);
+          return { state: "rejected", reason: routeDecision.reasonCode };
+        }
         const abort = new AbortController();
         const timeout = AbortSignal.timeout(DESKTOP_TASK_TIMEOUT_MS);
         const signal = AbortSignal.any([abort.signal, access.signal, deps.grantSignal(), timeout]);
         const r: Run = {
           access, grant, abort, signal, steps: 0,
           stallDetector: createDesktopStallDetector(),
-          trailLedger: createDesktopTrailLedger({ runId: access.runId, mode: grant.mode }),
+          trailLedger: createDesktopTrailLedger({ runId: access.runId, mode: grant.mode, routeTier: routeDecision.selectedTier }),
         };
         runGeneration++;
         active = r;
@@ -393,8 +417,17 @@ export function createDesktopControlOwner(deps: Dependencies) {
       const contextKey = contextKeyForSession(session);
       const trailCoords = extractTrailCoords(action);
       const targetRole = targetRoleForAction(frame, action);
+      const stableTargetId = (() => {
+        if (!("elementRef" in action)) return undefined;
+        const node = frame.nodes.find(n => n.elementRef === action.elementRef);
+        if (!node) return undefined;
+        const actions = node.actions ? [...node.actions].sort().join(",") : "";
+        const bx = typeof node.x === "number" ? Math.round(node.x / 8) : "";
+        const by = typeof node.y === "number" ? Math.round(node.y / 8) : "";
+        return `${node.role}|${node.name}|${actions}|${bx},${by}`;
+      })();
       if (!live(r) || result.state === "unknown") {
-        r.stallDetector?.record({ mode: session.mode, contextKey, action, before: frame, outcome: result });
+        r.stallDetector?.record({ mode: session.mode, contextKey, action, stableTargetId, before: frame, outcome: result });
         emitTrail(r, { actionKind: applyPrivate ? "apply_private_click" : action.kind, coords: trailCoords, targetRole, outcomeState: "unknown" });
         logPrivateFailure(access, "delivery", "effect_unknown");
         if (session.mode === "background" && r.access.lane === "march7" && !access.signal.aborted)
@@ -417,6 +450,7 @@ export function createDesktopControlOwner(deps: Dependencies) {
             mode: session.mode,
             contextKey,
             action,
+            stableTargetId,
             before: frame,
             after: afterFrame,
             outcome: result,

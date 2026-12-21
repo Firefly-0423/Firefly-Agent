@@ -485,3 +485,25 @@ it("keeps foreground session alive and re-observes when mouse movement yields to
   expect(continued).toMatchObject({ state: "delivered" });
   expect(await f.owner.execute(f.access, { kind: "finish" })).toEqual({ state: "closed" });
 });
+
+it("accumulates background stall across rotating per-frame elementRefs and records routeTier", async () => {
+  const f = fixture("background");
+  f.observe.mockReset()
+    .mockResolvedValueOnce({ snapshotId: "s0", nodes: [{ role: "button", name: "Apply", elementRef: "ref-0", x: 10, y: 10 }] })
+    .mockResolvedValueOnce({ snapshotId: "s1", nodes: [{ role: "button", name: "Apply", elementRef: "ref-1", x: 10, y: 10 }] })
+    .mockResolvedValueOnce({ snapshotId: "s2", nodes: [{ role: "button", name: "Apply", elementRef: "ref-2", x: 10, y: 10 }] })
+    .mockResolvedValueOnce({ snapshotId: "s3", nodes: [{ role: "button", name: "Apply", elementRef: "ref-3", x: 10, y: 10 }] });
+  const summaries: unknown[] = [];
+  const access = { ...f.access, recordTrail: (s: unknown) => { summaries.push(s); } };
+  expect(await f.owner.execute(access, { kind: "observe" })).toMatchObject({ snapshotId: "s0" });
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s0", elementRef: "ref-0" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s1", elementRef: "ref-1" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(access, { kind: "click", snapshotId: "s2", elementRef: "ref-2" })).toMatchObject({
+    state: "delivered",
+    stalled: true,
+    stallReason: "repeated_no_change",
+    consecutiveNoChange: 3,
+  });
+  expect(summaries.at(-1)).toMatchObject({ routeTier: "L3_BACKGROUND_UIA", stalled: true });
+  await f.owner.stopRun(access);
+});
