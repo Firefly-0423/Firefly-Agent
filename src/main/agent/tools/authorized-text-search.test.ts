@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { writeFileSync } from "node:fs";
 import os from "node:os";
 import { createHash } from "node:crypto";
-import { authorizedSearch } from "./authorized-text-search";
+import { authorizedSearch, searchTargets } from "./authorized-text-search";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
 import type { SearchHostOptions } from "./text-search-backend";
 import type { ToolContext } from "../../tooling/registry/tool-context";
@@ -216,3 +216,16 @@ it.runIf(process.platform === "win32")(
     expect(a.matches.map((x: { column: number }) => x.column)).toEqual([6, 3]);
   },
 );
+it("declares the same external selected file plus workspace root to the governance layer as it actually searches", async () => {
+  const w = path.join(dir, "workspace"),
+    f = path.join(dir, "outside.md");
+  await fs.mkdir(w);
+  await fs.writeFile(f, "visible outside");
+  root = w;
+  doc = { filePath: f, name: "outside.md", kind: "document" };
+  const ctx = mkContext();
+  expect(searchTargets("search_text", {}, ctx)).toEqual([w, f]);
+  expect(
+    (await run({ query: "visible" }, options("async-node"), ctx)).matches.map((x: { path: string }) => x.path),
+  ).toEqual(["outside.md"]);
+});

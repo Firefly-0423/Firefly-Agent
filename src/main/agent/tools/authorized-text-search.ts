@@ -101,7 +101,7 @@ export function searchTargets(id: string, args: Record<string, unknown>, ctx?: B
   const selected = owner.listDocuments(id);
   const paths = args.paths === undefined ? null : list(args.paths, 32);
   if (args.paths !== undefined && !paths) return [];
-  return (paths ?? (root ? ["."] : selected.map((d) => d.filePath)))
+  return (paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)])
     .map((p) => (path.isAbsolute(p) ? path.normalize(p) : root ? path.resolve(root, p) : ""))
     .filter((p) => p && owner.assertCandidate(id, p));
 }
