@@ -1,6 +1,6 @@
 import type {DatabaseSync} from "node:sqlite";
 import {ENTITY_TABLES} from "./repository-types";
-export const MEMORY_SCHEMA_VERSION=12;
+export const MEMORY_SCHEMA_VERSION=13;
 function baseSchema(db:DatabaseSync,databaseId:string){
  db.exec("CREATE TABLE memory_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), database_id TEXT NOT NULL, key_version INTEGER NOT NULL CHECK(key_version=1)) STRICT");
  db.prepare("INSERT INTO memory_metadata VALUES (1,?,1)").run(databaseId);
@@ -24,9 +24,9 @@ function factSchema(db:DatabaseSync){
 }
 export function initializeSchema(db:DatabaseSync,databaseId:string):void{
  const version=db.prepare("PRAGMA user_version").get()?.user_version;
- if(![0,1,2,3,4,5,6,7,8,9,10,11,12].includes(version as number))throw new Error("MEMORY_SCHEMA_UNSUPPORTED");
+ if(![0,1,2,3,4,5,6,7,8,9,10,11,12,13].includes(version as number))throw new Error("MEMORY_SCHEMA_UNSUPPORTED");
  if(version!==0){
-  const metadata=db.prepare("SELECT database_id,key_version FROM memory_metadata WHERE singleton=1").get();
+ const metadata=db.prepare("SELECT database_id,key_version FROM memory_metadata WHERE singleton=1").get();
   if(metadata?.database_id!==databaseId||metadata.key_version!==1)throw new Error("MEMORY_DATABASE_AUTH_MISMATCH");
  }
  if(version===0||version===1){
@@ -86,6 +86,16 @@ export function initializeSchema(db:DatabaseSync,databaseId:string):void{
   db.exec("BEGIN IMMEDIATE");
   try{db.exec("CREATE TABLE history_origins(id TEXT NOT NULL,scope_key TEXT NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(id,scope_key)) STRICT; PRAGMA user_version=12; COMMIT")}
   catch(error){db.exec("ROLLBACK");throw error}
+ }
+ if((version as number)<13){
+  db.exec("BEGIN IMMEDIATE");
+  try{db.exec(`CREATE INDEX dream_policy_page ON policy_records(scope_key,id);
+   CREATE TABLE dream_state(scope_key TEXT NOT NULL,id TEXT NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(scope_key,id)) STRICT;
+   CREATE TABLE dream_unindexed_use(scope_key TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(scope_key,id)) STRICT;
+   INSERT INTO dream_unindexed_use SELECT scope_key,id FROM recall_records WHERE kind='use';
+   CREATE TABLE dream_use_dependency(scope_key TEXT NOT NULL,ticket_id TEXT NOT NULL,dep_key TEXT NOT NULL,PRIMARY KEY(scope_key,ticket_id,dep_key)) STRICT;
+   CREATE INDEX dream_dependency ON dream_use_dependency(scope_key,dep_key);
+   PRAGMA user_version=13; COMMIT`)}catch(error){db.exec("ROLLBACK");throw error}
  }
  const metadata=db.prepare("SELECT database_id,key_version FROM memory_metadata WHERE singleton=1").get();
  if(metadata?.database_id!==databaseId||metadata.key_version!==1)throw new Error("MEMORY_DATABASE_AUTH_MISMATCH");

@@ -130,12 +130,12 @@ it('allows adjacent same-slot intervals but rejects overlap and correction expan
 it('upgrades the slot index transactionally and restores the old unique index on interruption',async()=>{
  const f=fixture(),active=await f.active();f.repository.close();const db=new DatabaseSync(path.join(f.root,'memory.sqlite'));
  const before=db.prepare('SELECT payload FROM current_facts WHERE id=?').get(active.id)?.payload;
- db.exec("DROP TABLE history_origins; DROP INDEX current_subject_identity; CREATE UNIQUE INDEX current_subject_identity ON current_facts(scope_key,subject_index) WHERE state='active' AND subject_index IS NOT NULL; PRAGMA user_version=10");
+ db.exec("DROP TABLE dream_state; DROP TABLE dream_use_dependency; DROP TABLE dream_unindexed_use; DROP INDEX dream_policy_page; DROP TABLE history_origins; DROP INDEX current_subject_identity; CREATE UNIQUE INDEX current_subject_identity ON current_facts(scope_key,subject_index) WHERE state='active' AND subject_index IS NOT NULL; PRAGMA user_version=10");
  const databaseId=db.prepare('SELECT database_id FROM memory_metadata').get()!.database_id as string;
  const {initializeSchema}=await import('./schema');
  const interrupted={prepare:db.prepare.bind(db),exec(sql:string){if(sql.includes('DROP INDEX current_subject_identity')){db.exec('DROP INDEX current_subject_identity');throw Error('SYNTHETIC_MIGRATION_INTERRUPTION')}return db.exec(sql)}};
  expect(()=>initializeSchema(interrupted as unknown as DatabaseSync,databaseId)).toThrow('SYNTHETIC_MIGRATION_INTERRUPTION');
  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10);expect(db.prepare("SELECT sql FROM sqlite_master WHERE name='current_subject_identity'").get()?.sql).toContain('UNIQUE');
- initializeSchema(db,databaseId);expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);
+ initializeSchema(db,databaseId);expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
  expect(db.prepare('SELECT payload FROM current_facts WHERE id=?').get(active.id)?.payload).toEqual(before);db.close();
 });

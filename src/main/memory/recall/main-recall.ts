@@ -23,6 +23,9 @@ export function createMainRecall(options:{actorAuthority:MainActorAuthority;tran
   return {mode,candidates,archived,batches,cancelled:!!settings.signal?.aborted};
  }
  return {preview,apply,maintain,
+  async dreamPage(token:object,signal:AbortSignal):Promise<{more:boolean;archived:number}>{
+   const a=actor(token);return options.actorAuthority.coordinate(()=>signal.aborted?{more:false,archived:0}:command<{more:boolean;archived:number}>(a,"dreamPage",{limit:8}));
+  },
   async recover(token:object):Promise<{unknown:number}>{const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,"recover",{},randomUUID()))},
   async rank(token:object,factQuery?:FactQueryInput):Promise<RecallRank>{const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,"rank",factQuery?{factQuery:structuredClone(factQuery)}:{}))},
   async metadata(token:object,factRefs:RecallFactRef[]):Promise<RecallMetadata>{const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,"metadata",{factRefs:structuredClone(factRefs)}))},

@@ -174,12 +174,26 @@ export class PolicyRepository {
  }
 
  private records(scope:string):Candidate[] {
-  return this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? ORDER BY id").all(scope).map(row=>{
+  return this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? ORDER BY id").all(scope).map(row=>this.decodeRow(scope,row));
+ }
+ private decodeRow(scope:string,row:Record<string,unknown>):Candidate{
    const record=this.codec.open<Candidate>("policy-record",scope,row.id as string,row.payload);
    if(record.id!==row.id||record.revision!==row.revision||record.fact.subjectKey!==subject(record.actorKey,record.extraction.attribute,record.contextKey,record.cardinality,record.extraction.value,record.projectKey))throw new Error("MEMORY_DATA_INVALID");
    if(record.typed){assertTypedUserFact(record.actorKey,record.typed);if(record.projectKey!==undefined||record.typed.slotKey!==record.fact.subjectKey||record.typed.legacyAttribute!==record.extraction.attribute||record.typed.canonicalValue!==record.extraction.value)throw Error("MEMORY_DATA_INVALID")}
    return record;
-  });
+ }
+ /** Indexed owner page; bound the authenticated support/review fanout too. Ambiguous or oversized facts stay unchanged. */
+ dreamingPage(scope:string,actor:string,after:string,limit:number,now:number){
+  if(now!==transactionNow(this.db)||!Number.isInteger(limit)||limit<1||limit>16)throw Error("MEMORY_INPUT_INVALID");
+  const rows=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id>? ORDER BY id LIMIT ?").all(scope,after,limit);
+  const ids=new Set<string>();const items=rows.flatMap(row=>{
+   const r=this.decodeRow(scope,row);if(r.actorKey!==actor||!r.factId||r.state!=="active"||ids.has(r.factId))return [];
+   const f=this.facts.currentById(scope,r.factId);if(!f||f.subjectKey!==r.fact.subjectKey||!isFactEffectiveAt(f.time,now))return [];
+   for(const table of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+table+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,f.factId))return [];
+   if(r.typed){try{this.source(scope,r.sourceRef)}catch{return []}}
+   const audit=this.supports.audit(scope,actor,f.factId,f);if(audit.status!=="eligible")return [];
+   ids.add(f.factId);return [{fact:f,confirmed:audit.supports.some(s=>s.factRevision===f.revision&&s.validity==="valid"&&s.kind==="explicitUserConfirmed"&&s.proof!==null)}];
+  });return {items,scanned:rows.length,next:rows.length===limit?String(rows.at(-1)!.id):""};
  }
  private save(scope:string,record:Candidate):void {
   this.db.prepare("INSERT INTO policy_records(id,scope_key,revision,payload) VALUES(?,?,?,?) ON CONFLICT(id,scope_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload")

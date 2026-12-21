@@ -826,6 +826,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   const defaultMemory = memoryEnabled
     ? null
     : createMainDefaultMemory({
+        systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
         getChatWindow: () => reactChatWindow,
         getSettingsWindow: () => settingsWindow,
         targets: activeChatTargetRegistry,
@@ -1249,6 +1250,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       () => reactChatWindow,
       {
         ...services.proactive.proactiveConversationLifecycle,
+        onConversationStarted(){defaultMemory?.onForegroundStarted();services.proactive.proactiveConversationLifecycle.onConversationStarted()},
+        onConversationEnded(){try{services.proactive.proactiveConversationLifecycle.onConversationEnded()}finally{defaultMemory?.onForegroundEnded()}},
         onConversationRunEnded: (conversationId, runId) => {
           for (const host of liveBrowserHosts()) {
             host.binding.releaseRunLease(conversationId, runId);

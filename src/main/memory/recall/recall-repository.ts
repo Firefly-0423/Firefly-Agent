@@ -45,6 +45,32 @@ export class RecallRepository {
  private save(scope:string,kind:"policy"|"state"|"use",r:PolicyRecord|RecallState|UseRecord):void{
   this.transaction();const revision="projectionRevision" in r?r.projectionRevision:r.revision;
   this.db.prepare("INSERT INTO recall_records VALUES(?,?,?,?,?) ON CONFLICT(id,scope_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload WHERE kind=excluded.kind").run(r.id,scope,kind,revision,this.codec.seal("recall-"+kind,scope,r.id,r));this.fault?.("after-record");
+  if(kind==="use")this.indexUse(scope,r as UseRecord);
+ }
+ private indexUse(scope:string,r:UseRecord){
+  this.db.prepare("DELETE FROM dream_use_dependency WHERE scope_key=? AND ticket_id=?").run(scope,r.id);
+  if(r.state==="pending"){const ins=this.db.prepare("INSERT INTO dream_use_dependency VALUES(?,?,?)");
+   for(const d of parseRecallDependencies(r.dependencies))ins.run(scope,r.id,opaque("dep",{actor:r.actorKey,id:d.factId,rev:d.revision}));}
+  this.db.prepare("DELETE FROM dream_unindexed_use WHERE scope_key=? AND id=?").run(scope,r.id);
+ }
+ private dreamPage(scope:string,actor:string,policy:RecallPolicy,now:number,limit:unknown){
+  if(typeof limit!=="number"||!Number.isInteger(limit)||limit<1||limit>16)recallFail("MEMORY_RECALL_INPUT_INVALID");
+  const legacy=this.db.prepare("SELECT id FROM dream_unindexed_use WHERE scope_key=? ORDER BY id LIMIT ?").all(scope,limit);
+  if(legacy.length){for(const row of legacy){const id=String(row.id),raw=this.db.prepare("SELECT payload FROM recall_records WHERE scope_key=? AND id=? AND kind='use'").get(scope,id);
+   if(!raw)recallFail("MEMORY_DATA_INVALID");const r=this.codec.open<UseRecord>("recall-use",scope,id,raw.payload);this.indexUse(scope,this.use(scope,r,id));}
+   return {more:true,scanned:legacy.length,candidates:0,archived:0};}
+  const id=opaque("cursor",actor),row=this.db.prepare("SELECT payload FROM dream_state WHERE scope_key=? AND id=?").get(scope,id);
+  const cursor=row?this.codec.open<{actor:string;after:string}>("dream-cursor",scope,id,row.payload):{actor,after:""};
+  if(cursor.actor!==actor||typeof cursor.after!=="string")recallFail("MEMORY_DATA_INVALID");
+  const page=this.facts.dreamingPage(scope,actor,cursor.after,limit,now);let candidates=0,archived=0;
+  for(const {fact,confirmed} of page.items){
+   const state=this.state(scope,actor,fact,policy,now);
+   const required=!!this.db.prepare("SELECT 1 FROM dream_use_dependency WHERE scope_key=? AND dep_key=? LIMIT 1").get(scope,opaque("dep",{actor,id:fact.factId,rev:fact.revision}));
+   if(state.visibility!=="normal"||!isArchiveCandidate(strength(state),now,policy,{pinned:state.pinned,required,explicitConfirmation:confirmed}))continue;
+   candidates++;if(policy.maintenanceMode==="enabled"){this.save(scope,"state",{...state,projectionRevision:state.projectionRevision+1,visibilityRevision:state.visibilityRevision+1,visibility:"archived",archivedAt:now,archiveReason:"decay"});archived++;}
+  }
+  this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload").run(scope,id,this.codec.seal("dream-cursor",scope,id,{actor,after:page.next}));
+  return {more:!!page.next,scanned:page.scanned,candidates,archived};
  }
  private policy(scope:string,actor:string,now:number):PolicyRecord{
   const id=opaque("policy",actor),r=this.read<PolicyRecord>(scope,id,"policy",actor);
@@ -106,12 +132,13 @@ export class RecallRepository {
  unknownUseWithinTransaction(scope:string,owner:RecallUseOwner,id:string):{useStatus:"unknown"|"invoked"}{this.transaction();const ticket=this.use(scope,owner,id);if(ticket.state==="invoked")return {useStatus:"invoked"};if(ticket.state==="pending")this.save(scope,"use",{...ticket,state:"unknown",revision:ticket.revision+1});return {useStatus:"unknown"}}
  execute(value:unknown):unknown{
   const c=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(c.scopeKey),identity=["actorKey","providerId","sessionId","bootId"];
-  const b=objectFields(c.body,identity,["factRefs","policy","action","preview","requiredFactRefs","factQuery"]),actor=parseInternalId(b.actorKey);for(const k of identity)parseInternalId(b[k]);
-  if(!["rank","metadata","configure","preview","maintenancePreview","commit","recover"].includes(c.kind as string))recallFail("MEMORY_RECALL_INPUT_INVALID");
-  const fields:Record<string,string[]>={rank:[],metadata:["factRefs"],configure:["policy"],preview:["factRefs","action"],maintenancePreview:["requiredFactRefs"],commit:["preview"],recover:[]};objectFields(b,[...identity,...fields[c.kind as string]],c.kind==="rank"?["factQuery"]:[]);
+  const b=objectFields(c.body,identity,["factRefs","policy","action","preview","requiredFactRefs","factQuery","limit"]),actor=parseInternalId(b.actorKey);for(const k of identity)parseInternalId(b[k]);
+  if(!["rank","metadata","configure","preview","maintenancePreview","commit","recover","dreamPage"].includes(c.kind as string))recallFail("MEMORY_RECALL_INPUT_INVALID");
+  const fields:Record<string,string[]>={rank:[],metadata:["factRefs"],configure:["policy"],preview:["factRefs","action"],maintenancePreview:["requiredFactRefs"],commit:["preview"],recover:[],dreamPage:["limit"]};objectFields(b,[...identity,...fields[c.kind as string]],c.kind==="rank"?["factQuery"]:[]);
   const mutation=["configure","commit","recover"].includes(c.kind as string);if(!mutation&&c.commandId!==undefined)recallFail("MEMORY_RECALL_INPUT_INVALID");
   const apply=()=>{
    const now=this.now(),stored=this.policy(scope,actor,now),policy=stored.policy;
+   if(c.kind==="dreamPage")return this.dreamPage(scope,actor,policy,now,b.limit);
    if(c.kind==="recover"){let unknown=0;for(const row of this.db.prepare("SELECT id,payload FROM recall_records WHERE scope_key=? AND kind='use'").all(scope)){const r=this.codec.open<UseRecord>("recall-use",scope,row.id as string,row.payload);if(r.actorKey===actor&&r.bootId!==b.bootId&&r.state==="pending"){this.use(scope,r,r.id);this.save(scope,"use",{...r,state:"unknown",revision:r.revision+1});unknown++}}return {unknown}}
    if(c.kind==="configure"){
     const next=validateRecallPolicy(b.policy);if(policy.version===next.version&&canonicalJson(policy)!==canonicalJson(next))recallFail("MEMORY_RECALL_POLICY_CONFLICT");

@@ -32,6 +32,7 @@ import { createMainFactSelector } from "../../memory/recall/main-fact-selector";
 import { projectKeyForWorkspaceRoot } from "../../memory/policy/project-scope";
 import { resolveProjectNames } from "../../memory/context/project-names";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
+import {createDreamingScheduler} from "./dreaming-scheduler";
 import type { FireflyRunOptions } from "../runtime/firefly-agent";
 import { createTranscriptSink, readTranscriptSinkBinding } from "../loop/transcript-sink";
 import type { ModelSettings } from "../../model/config/model-settings";
@@ -88,6 +89,7 @@ export interface DefaultMemoryHistoryCoverage {
   readonly excerpted?: number;
 }
 export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getChatWindow" | "targets"> {
+  systemIdleSeconds?(): number;
   getSettingsWindow?(): Pick<BrowserWindow, "webContents" | "isDestroyed"> | null;
   getSession(id: string): ChatSession | undefined | null;
   /** Mode and temporariness without reading the session file; owned() runs on every read check. */
@@ -491,7 +493,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           return eligible;
         },
       });
-      const core={ backend, actorAuthority, registry, router, access, policy, history, coordinator, selector, runAuthority, runtime, models, sessionModes, settingsActor, natural, batchIntake };
+      const core={ backend, recall, actorAuthority, registry, router, access, policy, history, coordinator, selector, runAuthority, runtime, models, sessionModes, settingsActor, natural, batchIntake };
       const batchRecovery: ReturnType<typeof createMainBatchRecovery> | undefined = backend.batchSimulation && backend.batchJournal && batchIntake && (options.batchSimulationModel || options.batchPreviewUseModel)
         ? createMainBatchRecovery({
             owner: {scopeKey:SCOPE,actorKey:ACTOR}, listSessionIds: options.listSessionIds,
@@ -1087,6 +1089,15 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         actorToken: state.actor, eventEpochs: state.eventEpochs };
     },
   });
+  const dreaming=createDreamingScheduler({step:async signal=>{
+    // Never initialize an opt-out/unused store for a background hint.
+    if(!boot||closing||signal.aborted)return false;
+    const core=await boot;if(closing||signal.aborted)return false;
+    const page=await core.recall.dreamPage(core.settingsActor,signal);return page.more;
+  }});
+  const releaseForeground:(()=>void)[]=[];
+  const idleTimer=options.systemIdleSeconds?setInterval(()=>{try{if(boot&&!closing&&options.systemIdleSeconds!()>=60)dreaming.hint()}catch{/* unavailable while the OS is shutting down */}},60000):null;
+  idleTimer?.unref();
   const pendingUserWrites = new Map<string, number>();
   function compactionPage(event: Event, id: string) {
     if (closing || !owned(id) || isTemporary(id)) return fail();
@@ -1094,6 +1105,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     return () => authority.require(grant, id).signal;
   }
   const owner = {
+    onForegroundStarted(){releaseForeground.push(dreaming.enterForeground())},
+    onForegroundEnded(){releaseForeground.pop()?.()},
     async checkIdleConversation(event: Event, id: string): Promise<void> {
       try { await compaction.checkIdle(id, compactionPage(event, id)); }
       catch { /* Optional idle work never prevents navigation or reveals provider errors. */ }
@@ -1325,7 +1338,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();releaseForeground.length=0; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();
@@ -1335,7 +1348,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       if (closePromise) return closePromise;
       // Publish before aborting: a synchronous abort listener may reenter close().
       closePromise = Promise.resolve().then(async () => {
-        await Promise.allSettled([mutations, compaction.drain(), ...opening, ...naturalTasks, ...(naturalRecovery?[naturalRecovery]:[])]);
+        await Promise.allSettled([mutations, dreaming.drain(), compaction.drain(), ...opening, ...naturalTasks, ...(naturalRecovery?[naturalRecovery]:[])]);
         const core = await boot?.catch(() => undefined);
         if (!core) { await attachments.close(); await settingsSource.close(); await channelSource.close(); await taskSource.close(); models.close(); return; }
         const failures: unknown[] = [];
