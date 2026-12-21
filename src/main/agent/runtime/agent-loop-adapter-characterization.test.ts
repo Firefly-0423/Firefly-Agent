@@ -311,3 +311,68 @@ describe("Adapter orchestration boundaries", () => {
     expect(effective).toBe(configured ?? 4);
   });
 });
+
+it.each(["paired","unpaired"] as const)("fresh run blocks %s uncertain gateway at real dispatch until explicit card consent", async kind=>{
+ const {materializeTranscript}=await import("../loop/conversation-transcript-context");
+ const {dispatchToolCall}=await import("../loop/tool-dispatcher");
+ const {toolCallFingerprint}=await import("../loop/types");
+ const {digestInvocation}=await import("../loop/external-recovery-identity");
+ const source="old", conversationId="receipt-scope", name="plugin_synthetic__record", raw={label:"private-fixture"};
+ const gate={id:"one",name:"mcp_call_tool",arguments:JSON.stringify({schemaRef:"old-token",args:raw})};
+ const entries:unknown[]=[{kind:"assistant",id:"decl",runId:source,seq:1,at:1,payload:{role:"assistant",toolCalls:[gate]}}];
+ if(kind==="paired") entries.push({kind:"tool_result",runId:source,id:"result",seq:2,at:2,payload:{assistantEntryId:"decl",toolCallId:gate.id,outcome:"unknown",
+  message:{role:"tool",name:gate.name,toolCallId:gate.id,content:'{"authorized":true}'}}});
+ const receipt={toolCallId:gate.id,toolName:name,sideEffect:"non_idempotent_side_effect",status:kind==="paired"?"unknown":"started",
+   externalTargetFingerprint:digestInvocation(toolCallFingerprint(name,raw))};
+ const built=materializeTranscript(entries as never,{get:()=>({runId:source,conversationId,toolCalls:[receipt]}) as never},{conversationId});
+ const handler=vi.fn(async()=>"synthetic result"), human=vi.fn();
+ const def={id:name,enabled:true,name,description:"offline",effectKind:"external_side_effect" as const,inputSchema:{type:"object" as const,properties:{}},execute:handler};
+ collaborators.run.mockImplementation(async (inv:AgentLoopInput)=>{
+   const state=structuredClone(inv.initialState??{todoItems:[],uncertainEffects:[]});const ctx={tools:[def],state,requestUserClarification:human,toolContext:{userQuery:"repeat it now",runId:"fresh",conversationId}};
+   const attempted={id:"next",name,arguments:JSON.stringify(raw)};
+   expect((await dispatchToolCall(attempted,ctx)).outcome).toBe("not_executed");expect(handler).not.toHaveBeenCalled();
+   expect(JSON.stringify(state.uncertainEffects)).not.toMatch(/private-fixture|old-token/);
+   const confirm={name:"confirm_uncertain_effect",id:"card",arguments:JSON.stringify({effectId:"old:one"})};
+   human.mockResolvedValueOnce({answers:[{field:"decision",selectedValues:["do_not_repeat"]}]});await dispatchToolCall(confirm,ctx);
+   expect((await dispatchToolCall(attempted,ctx)).outcome).toBe("not_executed");expect(handler).not.toHaveBeenCalled();
+   human.mockResolvedValueOnce({answers:[{field:"decision",selectedValues:["allow_repeat"]}]});const yes=await dispatchToolCall(confirm,ctx);
+   expect(yes.confirmedEffectId).toBe("old:one");expect(human).toHaveBeenCalledTimes(2);
+   expect((await dispatchToolCall(attempted,ctx)).outcome).toBe("success");expect(handler).toHaveBeenCalledOnce();return result();
+ });
+ const {buildAgentRunOptions}=await import("./build-options");
+ const messages=[{role:"user" as const,content:"next synthetic request"}];
+ const assembled=await buildAgentRunOptions({sessionId:conversationId,userTurnId:"next-turn",messages,mode:"chat",executionMode:"chat",useTranscriptContext:true}, {
+   loadModelSettings:()=>({provider:"custom",model:"audit-model",baseUrl:"https://fixture.invalid",apiKey:"",contextWindowTokens:96000}),
+   loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",
+   skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",
+   buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"Synthetic host",
+   toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as never,chatRequestTimeoutMs:900,
+   buildModelContext:async key=>{expect(key).toBe(conversationId);return {...built,messages:[...built.messages,...messages]};}
+ });
+ await runAgentLoopWithAdapter({...assembled.options,runId:"fresh",conversationMode:"chat"},new AbortController().signal,vi.fn());
+ expect(collaborators.store.create.mock.calls.at(-1)?.[0].state.uncertainEffects[0].id).toBe("old:one");
+});
+
+it("explicit resume closes a paired old direct plugin call with an unknown host lifecycle even when checkpoint has no pending effect", async () => {
+  const {dispatchToolCall} = await import("../loop/tool-dispatcher");
+  const source = "paused", conversationId = "legacy-fixture", name = "legacy_plugin__send", raw = {body:"private-fixture"};
+  const call = {id:"old-call",name,arguments:JSON.stringify(raw)};
+  const stored = {schemaVersion:1,conversationId,runId:source,status:"interrupted",rounds:1,
+    messages:[{role:"assistant",content:null,toolCalls:[call]},{role:"tool",name,toolCallId:call.id,content:'{"outcome":"success"}'}],
+    state:{todoItems:[],uncertainEffects:[]},cache:{cacheEpoch:1,epochReason:"startup"},request:{provider:"custom",model:"audit-model"},
+    toolCalls:[{toolName:name,toolCallId:call.id,sideEffect:"non_idempotent_side_effect",status:"unknown",updatedAt:1}]};
+  const old = structuredClone(stored);
+  collaborators.store.get.mockReturnValue(stored);
+  const handler = vi.fn(async()=>"offline"), def = {id:name,enabled:true,name,description:"fixture",effectKind:"external_side_effect" as const,inputSchema:{type:"object" as const,properties:{}},execute:handler};
+  collaborators.run.mockImplementation(async (inv:AgentLoopInput) => {
+    const state = inv.initialState!;
+    const attempted = await dispatchToolCall({...call,id:"retry"},{tools:[def],state});
+    expect(attempted.outcome).toBe("not_executed");expect(handler).not.toHaveBeenCalled();
+    expect(state.uncertainEffects[0].fingerprint).toMatch(/^sha256:[a-f0-9]{64}$/);
+    return result();
+  });
+  await runAgentLoopWithAdapter({...options("new-resume"),conversationId,resumeFromRunId:source} as never,new AbortController().signal,vi.fn());
+  expect(collaborators.run).toHaveBeenCalledOnce();
+  expect(collaborators.store.create.mock.calls.at(-1)?.[0].state.uncertainEffects).toEqual([expect.objectContaining({id:"paused:old-call"})]);
+  expect(stored).toEqual(old);
+});

@@ -3,7 +3,6 @@ import type { BeginBuiltinAction } from "./lifecycle-hooks";
 import type { ToolObservation, TodoStatus, TodoItem, AgentLoopEvent, AgentState } from "./types";
 import { tryParseToolCallArgs, invalidToolCallArguments } from "./types";
 import { createAbortError, isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
-import { resolveUncertainEffect } from "./uncertain-effect-guard";
 import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { parseDelegationIntent, type DelegationIntent } from "./delegation-contract";
 import type { AgentExecuteResult, AgentExecuteRequest } from "./run-ports";
@@ -270,8 +269,10 @@ export async function executeConfirmUncertainEffect(call: ToolCall, state: Agent
   const id = String(parsed.effectId ?? "").trim();
   const pending = state.uncertainEffects.find((entry) => entry.id === id);
   if (!pending) return { outcome: "failure", category: "invalid_arguments", tool: CONFIRM_UNCERTAIN_EFFECT_TOOL_ID, message: `未找到 unresolved uncertain effect: ${id || "(empty)"}` };
+  if (pending.argumentsUnavailable) return { outcome: "not_executed", category: "runtime_safety", tool: CONFIRM_UNCERTAIN_EFFECT_TOOL_ID,
+    message: "缺少原操作的可信目标或参数，不能批准不明确的重试。请先核实原结果。" };
   if (!requestUserClarification) return { outcome: "failure", category: "runtime_safety", tool: CONFIRM_UNCERTAIN_EFFECT_TOOL_ID, message: "requestUserClarification 函数未注入，无法取得用户确认" };
-  const card = { mode: "semantic_clarification" as const, intro: `前一次 ${pending.toolName} 的结果无法确认。再次执行可能产生重复副作用。`,
+  const card = { mode: "semantic_clarification" as const, intro: `前一次 ${pending.toolName}（${id}）的结果无法确认。再次执行可能产生重复副作用。`,
     questions: [{ field: "decision", question: "是否仍要允许下一次相同操作？", type: "single_select" as const,
       options: [{ value: "allow_repeat", label: "仍然允许一次" }, { value: "do_not_repeat", label: "不要重复执行" }],
       allowCustom: false, freeTextPlaceholder: "" }], deferredFields: [] };
@@ -283,8 +284,8 @@ export async function executeConfirmUncertainEffect(call: ToolCall, state: Agent
     const choice = response.answers?.find((entry) => entry.field === "decision")?.selectedValues?.[0];
     const current = state.uncertainEffects.find((entry) => entry.id === id);
     const allowed = choice === "allow_repeat" && Boolean(current);
-    if (allowed && current) resolveUncertainEffect(state, current.toolCallId);
-    return { outcome: "success", tool: CONFIRM_UNCERTAIN_EFFECT_TOOL_ID,
+    if (allowed) state.uncertainEffects = state.uncertainEffects.filter(effect => effect.id !== id);
+    return { outcome: "success", tool: CONFIRM_UNCERTAIN_EFFECT_TOOL_ID, ...(allowed ? { confirmedEffectId: id } : {}),
       message: allowed ? "用户已明确授权下一次匹配操作；授权只消费一次。" : "用户未授权重复操作；uncertain effect 保持 unresolved。",
       output: JSON.stringify({ effectId: id, authorized: allowed }) };
   } catch (cause) {

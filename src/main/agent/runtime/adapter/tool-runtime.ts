@@ -37,6 +37,7 @@ import { logger, LogTag } from "../../../base/logging/logger";
  * cancellation and is shared by Harness, tools, approvals and delegated children.
  */
 export interface PreparedToolRuntime {
+  updateExternalAdmission?: (tools: readonly ToolDefinition[])=>void;
   signal: AbortSignal;
   /** Stop only this Main execution's owned work before error/cancellation drain. */
   quiesceExecution: () => void;
@@ -103,6 +104,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const signal = AbortSignal.any([input.signal, owner.signal]);
   const quiesceExecution = () => owner.abort();
   const { threadId, runId, systemPrompt, vendorConfig, tools } = prepared;
+  let currentTools:readonly ToolDefinition[]=tools;
   const strictPermit = options.workspaceAutoPermit;
   const strictPolicy: StrictWorkspacePolicy | undefined = strictPermit ? Object.freeze({
     taskId: strictPermit.taskId,
@@ -257,7 +259,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
+    const tool = currentTools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
@@ -351,7 +353,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
-    const tool = tools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
+    const tool = currentTools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
     if (options.channelToolsOnly && governanceEngine.evaluate({
       tool,
@@ -459,7 +461,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     : undefined;
 
-  return { signal: march7Requested ? desktopSignal : signal, quiesceExecution, takeDesktopImage, closeDesktop,
+  return { updateExternalAdmission:fresh=>{currentTools=[...tools.filter(d=>!d.mcpServerId&&!d.pluginMeta),...fresh.filter(d=>d.mcpServerId||d.pluginMeta)];}, signal: march7Requested ? desktopSignal : signal, quiesceExecution, takeDesktopImage, closeDesktop,
     ...(isolatedDesktop ? { desktopOperatorModel: isolatedDesktop.model } : {}),
     desktopBackgroundFailure: () => desktopBackgroundFailure,
     foregroundDesktopState: () => ({ observed: desktopObserved, stopped: desktopStopped, recoverable: desktopRecoverable }), toolContext,

@@ -365,3 +365,11 @@ describe("Post-run effects and sticker policy", () => {
     expect(deps.scheduleSocialAtomExtraction).toHaveBeenCalledWith({ conversationId: "calendar-session", userTurn: { id: "calendar-user", role: "user", text: "我喜欢提前安排日程" }, assistantTurn: { id: "calendar-answer", role: "assistant", text: "提前安排确实很方便" }, retrievedAtoms: [], now: 840 });
   });
 });
+
+it.each([true,false])("binds typed recovery evidence independently of prompt history (%s)",async useTranscriptContext=>{
+ const effect={id:"old:call",toolName:"plugin_fixture__save",toolCallId:"call",fingerprint:"sha256:"+"a".repeat(64),message:"unknown"};
+ const deps=dependencies();deps.buildModelContext=vi.fn(async()=>({messages:[{role:"user" as const,content:"canonical history"}],uncertainEffects:[effect],throughSeq:3}));
+ const {options}=await build({useTranscriptContext,mode:"work",userTurnId:"visible-turn"},deps);
+ expect(options.canonicalRecovery).toEqual({conversationId:"calendar-session",effects:[effect]});
+ expect(deps.buildModelContext).toHaveBeenCalledWith("calendar-session",Infinity);
+});

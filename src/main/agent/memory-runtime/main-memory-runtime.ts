@@ -56,6 +56,7 @@ export interface MainMemoryRunLifecycle {
 }
 /** Supplied only by trusted Main composition; strings from the request confer no source authority. */
 export interface MainMemoryCapture {
+  getAcceptedCompactionGeneration?():number|undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics;
   capture(request: Readonly<ChatRequest>, signal: AbortSignal): Promise<MainMemoryCapturedContext>;
   /** Receives the opaque successful snapshot only inside trusted Main composition. */
@@ -459,6 +460,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const boundSinks = new WeakMap<TranscriptSink, TranscriptSink>();
     const ownFacades = new WeakSet<TranscriptSink>();
     return Object.freeze({ call, getContextPolicy: () => stopped ? undefined : supplied.policy,
+      getAcceptedCompactionGeneration:()=>stopped?undefined:("getAcceptedCompactionGeneration" in capture?capture.getAcceptedCompactionGeneration?.():undefined),
       getCompactionDiagnostics: () => stopped ? undefined : ("getCompactionDiagnostics" in capture ? capture.getCompactionDiagnostics?.() : undefined),
       getTurnMeter: () => stopped ? undefined : meter?.snapshot(),
       getMemoryUse: () => stopped ? undefined : memoryUse, bindSink(sink: TranscriptSink) {

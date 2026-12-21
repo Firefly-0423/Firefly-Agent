@@ -21,6 +21,8 @@ export type ToolPermissionDecision =
   | boolean
   | { allowed: boolean; softReject?: boolean; rejectContent?: string; governedAutoAllow?: boolean; governedVerifiedCwd?: string };
 export type ToolObservation = {
+  /** Fixed host confirmation only; not part of the model's output. */
+  confirmedEffectId?: string;
   output?: string; toolOutputRef?: ToolOutputRef; fullOutputRef?: string; preview?: string; truncated?: boolean;
   suggestion?: string; message: string; target?: string; tool: string; retryCount?: number;
   retryDecision?: RetryDecision; toolSideEffect?: SideEffectKind; category?: ToolErrorCategory; outcome: ToolCallOutcome;
@@ -78,6 +80,8 @@ export type AgentLoopEvent =
   | { roundId: string; type: "round_end" }
   | { roundId: string; type: "round_start" };
 export type AgentLoopToolLifecycleEvent = {
+  confirmedEffectId?: string;
+  externalTargetFingerprint?: string;
   status: "planned" | "started" | "committed" | "unknown" | "not_executed";
   toolSideEffect: SideEffectKind; toolName: string; toolCallId: string;
 };
@@ -119,6 +123,13 @@ export type RunAdjustmentPoll = {
 };
 export type AgentLoopToolSpec = ToolSpec & { harnessBuiltin?: boolean };
 export type AgentLoopInput = {
+  /** Restricted runs keep their existing directly governed tool table. */
+  disableExternalDisclosure?: boolean;
+  currentScopedExternalTools?:()=>readonly ToolDefinition[];
+  refreshScopedExternalTools?:()=>readonly ToolDefinition[];
+  externalToolTier?: import("../../../shared/harness-tier").HarnessTier;
+  /** Ordinary desktop scope only; restricted/worker runs never share a catalog. */
+  disclosureSessionKey?: string;
   conversationMode?: "chat" | "work" | "code";
   summarizeForProfile?: (history: ChatMessage[], signal?: AbortSignal, guardSend?: NonNullable<import("../../model/providers/prepared-model-call").PreparedModelCallInput["guardSend"]>) => Promise<string>;
   lifecycleHooks?: import("./lifecycle-hooks").RunLifecycleHooks;

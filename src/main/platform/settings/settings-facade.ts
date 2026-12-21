@@ -1,3 +1,4 @@
+import { recordCommittedToolModeRevocations, recordChatEnhancementDisabled } from "./tool-mode-revocations";
 import { normalizeDesktopControlRecord } from "../computer-use/desktop-control-grant";
 import * as fs from "fs";
 import * as path from "path";
@@ -328,6 +329,8 @@ export function saveGeneralSettings(partial: Partial<GeneralSettings>): GeneralS
   const next = normalizeGeneralSettings({ ...before, ...partial });
   writeCredentials(getGeneralSettingsPath(), next, GENERAL_CREDENTIAL_FIELDS, { requireEncryption: true });
   settingsCache = next;
+  if(before.chatToolsEnabled && !next.chatToolsEnabled)recordChatEnhancementDisabled();
+  if(partial.toolModeOverrides !== undefined)recordCommittedToolModeRevocations(before.toolModeOverrides,next.toolModeOverrides);
   emitChange(before, next);
   return next;
 }

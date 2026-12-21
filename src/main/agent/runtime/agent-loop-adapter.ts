@@ -103,6 +103,15 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   let deliveredInsertions = 0;
   const invocation: AgentLoopInput = {
     lifecycleHooks: options.lifecycleHooks,
+    ...(!strict && !march7 && !pilot && !options.usagePluginId && !options.channelToolsOnly && !options.allowedBuiltinToolIds && options.refreshScopedExternalTools && runtime.updateExternalAdmission ? {
+      refreshScopedExternalTools:()=>{const fresh=options.refreshScopedExternalTools!();runtime.updateExternalAdmission!(fresh);return fresh;},
+    }:{}),
+    currentScopedExternalTools:options.currentScopedExternalTools,
+    externalToolTier: options.settings.harnessTier,
+    disableExternalDisclosure: Boolean(strict || march7 || pilot || options.usagePluginId || options.channelToolsOnly || options.allowedBuiltinToolIds),
+    ...(!strict && !march7 && !pilot && !options.usagePluginId && !options.channelToolsOnly && !options.allowedBuiltinToolIds && options.conversationId ? {
+      disclosureSessionKey: JSON.stringify([options.conversationId, options.conversationMode, options.resolvedWorkspaceRoot ?? '', options.permissionMode, plan ?? '', vendor.provider, vendor.baseUrl, vendor.model]),
+    } : {}),
     conversationMode: options.conversationMode,
     systemPrompt: prefix,
     promptLayers: requestLayers,
@@ -110,7 +119,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     usageParts: layers.usageParts,
     messages: history,
     runId: run,
-    ...(resume ? { initialState: resume.state } : {}),
+    ...(preparation.initialState ? { initialState: preparation.initialState } : {}),
     ...(resume ? { initialCache: resume.cache } : {}),
     tools: enabled,
     ...(march7 ? { allowedBuiltinToolIds: new Set<string>() } : pilot ? { allowedBuiltinToolIds: new Set(["update_todo", "read_tool_result", "load_artifact"].filter(
@@ -149,8 +158,8 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
         options.onRunInsertionsCheckpointed();
       }
     },
-    onToolsPlanned: (events) => { journal.recordTools(run, events.map((event) => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }))); },
-    onToolLifecycle: (event) => { journal.recordTool(run, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }); },
+    onToolsPlanned: (events) => { journal.recordTools(run, events.map((event) => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), status: event.status }))); },
+    onToolLifecycle: (event) => { journal.recordTool(run, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), ...(event.toolName==="confirm_uncertain_effect" && event.status==="committed" && event.confirmedEffectId ? {confirmedEffectId:event.confirmedEffectId}:{}), status: event.status }); },
     onCompactionLifecycle: (event) => journal.recordCompaction(run, event),
     ...(march7 ? { onToolFinished(event) {
       // Stop only after the tool receipt was settled; no further model turn may mask the first failure.
@@ -224,7 +233,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     if ((scopedTask || pilot) && !enteredLoop) {
       // The run journal already exists. Fall through to the normal interrupt,
       // review, plan, and transcript closure, without entering the model/tool loop.
-      const finalState = resume?.state ?? { todoItems: [], uncertainEffects: [] };
+      const finalState = preparation.initialState ?? { todoItems: [], uncertainEffects: [] };
       const externalEffectsMayContinue = finalState.uncertainEffects.length > 0;
       const unopened = { rounds: 0, terminated: true, finalState, finalAnswer: "" };
       if (runtime.signal.aborted)

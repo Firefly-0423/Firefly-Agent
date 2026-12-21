@@ -1,6 +1,11 @@
-import { expect, it, describe } from "vitest";
+import { expect, it, describe, vi } from "vitest";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { formatMemoryOverview, buildWriteCandidate } from "./legacy-memory-tools";
+
+const rows = vi.hoisted(() => vi.fn(async () => ["selected fixture", "other fixture"].map((content, n) => ({
+  id: n ? "l2_other" : "l2_demo", slug: content, content, status: "active", createdAt: 0, lastAccessedAt: 0, accessCount: 1,
+}))));
+vi.mock("../../memory/legacy/memory-store", () => ({ memoryStore: { getAllL2: rows } }));
 
 describe("memory tools exposed by the registry", () => {
   it("registers separate read and mutation capabilities with explicit-user guidance", () => {
@@ -18,7 +23,7 @@ describe("memory overview visible to the model", () => {
   it("renders the exact empty three-layer overview", () => {
     expect(formatMemoryOverview({}, {}, [])).toEqual([
       "== 核心画像（L0）==", "- （空）", "", "== 近期状态（L1）==", "- （空）", "",
-      "== 对话记忆（L2，共 0 条，列出最新 0 条）==", "- （空）", "", "带 id 参数可读取单条 L2 全文。",
+      "== 对话记忆（L2，共 0 条，列出最新 0 条）==", "- （空）", "", "带 memoryId 参数可读取单条 L2 全文。",
     ].join("\n"));
   });
   it("omits blank profile fields and includes the pinned-profile explanation", () => {
@@ -60,5 +65,21 @@ describe("explicit memory write candidates", () => {
   });
   it.each([{ layer: "L7", content: "A note" }, { layer: "L2", content: "   " }])("rejects unusable candidate %j", (args) => {
     expect(buildWriteCandidate({ ...args, triggerText: "Remember this" })).toBeNull();
+  });
+});
+
+describe("P2-3 semantic memory identifier", () => {
+  it.each([{ memoryId: "l2_demo" }, { id: "l2_demo" }, { memoryId: "l2_demo", id: "l2_demo" }])("loads only the selected synthetic memory for %j", async raw => {
+    const def = toolRegistry.getById("read_memory")!;
+    const { parseAndValidateToolCallArguments } = await import("../../tooling/registry/tool-argument-validator");
+    const input = parseAndValidateToolCallArguments({ id: "fixture-call", name: def.id, arguments: JSON.stringify(raw) }, def, [], []);
+    const output = await def.execute(input);
+    expect(output).toContain("selected fixture"); expect(output).not.toContain("other fixture");
+  });
+  it("rejects conflicting aliases without retrieving any personal record", async () => {
+    const calls = rows.mock.calls.length;
+    const out = JSON.parse(await toolRegistry.getById("read_memory")!.execute({ memoryId: "new", id: "old" }));
+    expect(out).toMatchObject({ success: false, retryable: false, example: { name: "read_memory", arguments: { memoryId: expect.any(String) } } });
+    expect(rows.mock.calls).toHaveLength(calls);
   });
 });

@@ -60,6 +60,7 @@ function snapshotAgentLoopRequest(
 }
 
 export interface PreparedAgentLoopRun {
+  initialState?: import("../../loop/types").AgentState;
   runStore: ReturnType<typeof getAgentRunStore>;
   foregroundDesktopRecovery?: boolean;
   foregroundDesktopGoal?: string;
@@ -187,6 +188,15 @@ export async function prepareAgentLoopRun(
       enabledToolIds: available.map(definition => definition.id),
     });
   }
+  const inherited = config.canonicalRecovery;
+  if (inherited && inherited.conversationId !== conversationId) throw Error("RECOVERY_CONVERSATION_MISMATCH");
+  const initialState = restoration?.state ?? (inherited?.effects.length ? { todoItems: [], uncertainEffects: [] } : undefined);
+  if (initialState && inherited) {
+    const known = new Set(initialState.uncertainEffects.map(e => e.id));
+    for (const effect of inherited.effects) if (!known.has(effect.id)) {
+      initialState.uncertainEffects.push({ ...effect }); known.add(effect.id);
+    }
+  }
   const incoming = config.messages.at(-1);
   const history = restoration
     ? [...restoration.messages, ...(incoming?.role === "user" ? [{ ...incoming }] : [])]
@@ -219,7 +229,7 @@ export async function prepareAgentLoopRun(
   store.create({
     conversationId, runId: executionId, messages: transcript,
     request: snapshotAgentLoopRequest(config, stable, available),
-    ...(restoration ? { state: restoration.state, cache: restoration.cache } : {}),
+    ...(initialState ? { state: initialState } : {}), ...(restoration ? { cache: restoration.cache } : {}),
     ...(config.resumeFromRunId ? { resumedFromRunId: config.resumeFromRunId, foregroundDesktopGoal } : {}),
   });
   return {
@@ -228,7 +238,7 @@ export async function prepareAgentLoopRun(
     ...(queuedApprovedPlan ? { queuedApprovedPlan } : {}),
     promptLayers: assembled, agentLoopPromptLayers: stable, systemPrompt: system,
     runMessages: transcript,
-    ...(restoration ? { recovered: restoration } : {}),
+    ...(initialState ? { initialState } : {}), ...(restoration ? { recovered: restoration } : {}),
     ...(foregroundDesktopRecovery ? { foregroundDesktopRecovery, foregroundDesktopGoal } : {}),
     runStore: store,
   };

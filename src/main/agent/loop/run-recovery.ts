@@ -1,3 +1,5 @@
+import { digestInvocation, recoveredExternalIdentity } from "./external-recovery-identity";
+import { CALL } from "../../tooling/registry/disclosure-catalog";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import { tryParseToolCallArgs, toolCallFingerprint, type AgentLoopCacheState, type AgentState } from "./types";
 import { isNonWritingDesktopCall } from "./uncertain-effect-guard";
@@ -16,26 +18,46 @@ export function prepareAgentRunRecovery(session: AgentRunSession, environment: A
   const declared = new Map<string, ToolCall>();
   for (const entry of transcript) for (const call of entry.toolCalls ?? []) declared.set(call.id, call);
   const recorded = new Map(session.toolCalls.map((entry) => [entry.toolCallId, entry]));
+  // A resumed run receives a copy, never a rewrite of the old run or its provider transcript.
+  // 1.2.x stored comparable raw identities; hash once on this new state, including inherited effects.
+  for (const effect of restored.uncertainEffects) {
+    if (!/^sha256:[a-f0-9]{64}$/.test(effect.fingerprint)) effect.fingerprint = digestInvocation(effect.fingerprint);
+  }
   for (const call of declared.values()) {
-    const pending = restored.uncertainEffects.find((entry) => entry.toolCallId === call.id);
+    const id = `${session.runId}:${call.id}`;
     const parsed = tryParseToolCallArgs(call);
+    // Legacy unscoped IDs are not proof of a specific retry. For malformed args
+    // we may reuse an existing same-tool *blanket blocker*, never an approval.
+    const pending = restored.uncertainEffects.find(entry => entry.id === id) ??
+      (parsed === undefined ? restored.uncertainEffects.find(entry => !entry.id.includes(":") &&
+        entry.toolCallId === call.id && entry.toolName === call.name) : undefined);
     const nonWritingDesktop = isNonWritingDesktopCall(call.name, parsed);
-    if (nonWritingDesktop && pending?.toolName === call.name && pending.id === `${session.runId}:${call.id}`) {
+    if (nonWritingDesktop && pending?.toolName === call.name) {
       restored.uncertainEffects = restored.uncertainEffects.filter(effect => effect !== pending);
     }
-    if (pending && parsed === undefined) pending.argumentsUnavailable = true;
-    if (paired.has(call.id)) continue;
     const lifecycle = recorded.get(call.id);
-    const dispatched = lifecycle?.status === "started" || lifecycle?.status === "unknown"
-      || (call.name === "computer_use_desktop" && lifecycle?.status === "committed");
-    if (dispatched && !nonWritingDesktop && lifecycle?.sideEffect !== "read_only") {
-      const identity = toolCallFingerprint(call.name, parsed ?? {});
-      if (!pending) restored.uncertainEffects.push({
-        id: `${session.runId}:${call.id}`, toolCallId: call.id, fingerprint: identity,
-        ...(parsed === undefined ? { argumentsUnavailable: true as const } : {}),
-        toolName: call.name, message: "该外部副作用在应用中断时尚未确认结果",
-      });
+    const hasPair = paired.has(call.id);
+    if (pending && parsed === undefined) pending.argumentsUnavailable = true;
+    const external = call.name === CALL || !!lifecycle?.externalTargetFingerprint;
+    if (pending && external) Object.assign(pending, recoveredExternalIdentity(lifecycle));
+    // A tool-role message pairs the protocol, not the physical operation. Only a
+    // committed host confirmation for this exact effect authorizes a repeat.
+    if (call.name === "confirm_uncertain_effect" && hasPair && lifecycle?.toolName === call.name &&
+        lifecycle.status === "committed" && lifecycle.confirmedEffectId && parsed?.effectId === lifecycle.confirmedEffectId) {
+      restored.uncertainEffects = restored.uncertainEffects.filter(effect => effect.id !== lifecycle.confirmedEffectId);
     }
+    const dispatched = lifecycle?.status === "started" || lifecycle?.status === "unknown"
+      || (call.name === CALL && (!lifecycle || (!hasPair && lifecycle.status === "committed")))
+      || (!hasPair && call.name === "computer_use_desktop" && lifecycle?.status === "committed");
+    if (dispatched && !pending && !nonWritingDesktop && lifecycle?.sideEffect !== "read_only") {
+      const identity = external ? recoveredExternalIdentity(lifecycle) : {
+        toolName: call.name, fingerprint: digestInvocation(toolCallFingerprint(call.name, parsed ?? {})),
+        ...(parsed === undefined ? { argumentsUnavailable: true as const } : {}),
+      };
+      restored.uncertainEffects.push({ id, toolCallId: call.id, ...identity,
+        message: "该外部副作用在应用中断时尚未确认结果" });
+    }
+    if (hasPair) continue;
     transcript.push({ role: "tool", toolCallId: call.id, content: JSON.stringify({
       outcome: dispatched ? "unknown_after_interruption" : "not_executed_after_interruption", tool: call.name,
       message: dispatched ? "应用在该副作用完成前中断；不得自动重放，先查证或询问用户。" : "应用在工具执行完成前中断；请根据当前任务自行决定是否重新读取。",

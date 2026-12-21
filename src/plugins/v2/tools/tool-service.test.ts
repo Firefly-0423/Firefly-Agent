@@ -725,6 +725,8 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
   });
 
   it("supports all 4 tool result states (succeeded, failed, not_executed, unknown)", async () => {
+    // This fixture exercises results of explicitly authorized execution, not prompt rendering.
+    setCurrentLevel("per-action");
     const registry = new ToolRegistry();
     const service = createPluginToolService({ registry });
     const responses = [
@@ -753,6 +755,7 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
     const ctx = {
       state,
       tools: [toolDef],
+      checkPermission: async () => true,
       toolContext: { userQuery: "weather", mode: "work" as const, runId: "run-4states", conversationId: "sess-4" },
     };
 
@@ -777,6 +780,8 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
   });
 
   it("maps plugin process crash during tool.execute to unknown via PluginHostManager", async () => {
+    // This fixture exercises results of explicitly authorized execution, not prompt rendering.
+    setCurrentLevel("per-action");
     const fakeChild = new EventEmitter() as EventEmitter & HostChild;
     Object.assign(fakeChild, {
       pid: 4242,
@@ -870,6 +875,7 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       {
         state,
         tools: [toolDef],
+        checkPermission: async () => true,
         toolContext: { userQuery: "weather", mode: "work", runId: "run-crash", conversationId: "sess-crash" },
       },
     );
@@ -974,6 +980,8 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
   });
 
   it("settles post-dispatch timeout, mid-execution cancellation, and ERR_UNAVAILABLE as unknown, while pre-dispatch abort settles as not_executed", async () => {
+    // This fixture exercises results of explicitly authorized execution, not prompt rendering.
+    setCurrentLevel("per-action");
     const [hostTransport, pluginTransport] = createPairedTransports();
     const hostRpc = createRpcEndpoint(hostTransport);
     const pluginRpc = createRpcEndpoint(pluginTransport);
@@ -1042,6 +1050,7 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       {
         state: preAbortState,
         tools: [toolDef],
+        checkPermission: async () => true,
         toolContext: { userQuery: "send", mode: "work", runId: "run-pre", conversationId: "sess-1", signal: preAborted.signal },
       },
     );
@@ -1057,6 +1066,7 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       {
         state: timeoutState,
         tools: [toolDef],
+        checkPermission: async () => true,
         toolContext: { userQuery: "send", mode: "work", runId: "run-timeout", conversationId: "sess-1" },
       },
     );
@@ -1129,6 +1139,7 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       {
         state: cancelState,
         tools: [dispatchRegistry.getById(toolId)!],
+        checkPermission: async () => true,
         toolContext: { userQuery: "send", mode: "work", runId: "run-cancel", conversationId: "sess-1", signal: midAbort2.signal },
       },
     );

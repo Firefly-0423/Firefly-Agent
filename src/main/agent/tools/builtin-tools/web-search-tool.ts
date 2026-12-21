@@ -1,3 +1,4 @@
+import { defineOwnedRead } from "../../../tooling/registry/owned-read-format";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 import {
@@ -122,7 +123,7 @@ async function executeWebSearch(args: Record<string, unknown>, ctx?: ToolContext
   return JSON.stringify(response);
 }
 const HANDLER_web_search = executeWebSearch;
-export const webSearchTool: ToolDefinition = {
+export const webSearchTool: ToolDefinition = defineOwnedRead({
   "id": "web_search",
   "name": "联网搜索",
   "description": "搜索互联网获取实时信息。返回搜索结果的标题、链接和摘要。\n\n何时用：\n- 用户问'最近有什么新闻''搜一下 xxx 怎么用''xxx 是什么'\n- 用户问的事需要联网才能知道（股价、赛事、最新技术）\n- 用户只给关键词，没给具体网址\n\n不要用于：\n- 用户已经给了明确网址 -> 用 fetch_url\n- 用户问本机文件 -> read_file / list_dir\n- 能凭已有知识直接回答的简单问题\n\n参数：query（必填，搜索关键词）。",
@@ -142,4 +143,4 @@ export const webSearchTool: ToolDefinition = {
       "query"
     ]
   }
-, execute: HANDLER_web_search };
+}, HANDLER_web_search);

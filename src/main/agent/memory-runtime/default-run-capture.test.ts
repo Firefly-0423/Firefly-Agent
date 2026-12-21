@@ -1,4 +1,5 @@
 import path from "node:path";
+vi.mock("../../base/storage/token-usage-store",()=>({recordRequest:vi.fn(),recordUsage:vi.fn(),recordModelCall:vi.fn(),recordToolCall:vi.fn()}));
 import fs from "node:fs";
 import {historyOriginEvent} from '../../memory/history/history-origins';
 import { expect, it, vi } from "vitest";
@@ -266,14 +267,49 @@ it("blocks a poller adjustment cancelled before its canonical user write after t
 });
 
 
+it.each([true,false])("propagates only an adopted default-capture summary to the real running tool catalog (adopted=%s)",async adopted=>{
+ const {runAgentLoop}=await import("../loop/agent-loop");
+ const f=await fixture({historyTexts:[adopted?"old discard ".repeat(500):"short history","retained historical user"],
+   maxSTokens:adopted?1500:10000,summary:{protectedRecentTurns:1}});
+ const execute=vi.fn(async()=>"authorized fixture read");
+ const defs:import("../../tooling/registry/tool-registry").ToolDefinition[]=Array.from({length:16},(_,i)=>({
+   id:"plugin_fixture__read_"+i,name:"Read",description:"Read fixture",enabled:true,effectKind:"read",inputSchema:{type:"object",properties:{}},execute,
+   pluginMeta:{pluginId:"dev.fixture",pluginName:"Fixture",toolName:"read_"+i}}));
+ const extra={...defs[0],id:"plugin_fixture__new"},refresh=vi.fn(()=>[...defs,extra]);
+ const wires:string[]=[];let round=0,ref="",terminalResult="",duringCommit="",undeclared="";
+ const done=await runAgentLoop({tools:defs,systemPrompt:"static",messages:[{role:"user",content:"fixture"}],
+   checkPermission:async()=>true,refreshScopedExternalTools:refresh,
+   vendorConfig:{provider:"openai",model:"gpt-6.2-astra",baseUrl:"https://offline.invalid",apiKey:""},
+   memoryRun:{close:async()=>{},bindSink:s=>s,getAcceptedCompactionGeneration:f.capture.getAcceptedCompactionGeneration,
+     call:async({request})=>{
+       wires.push(JSON.stringify(request.tools));let name="",args:unknown;
+       const previous=()=>JSON.parse(String(request.messages.filter(m=>m.role==="tool").at(-1)?.content));
+       if(round===0){name="mcp_load_schema";args={toolId:defs[0].id};}
+       if(round===1){ref=JSON.parse(previous().output).schemaRef;expect(ref).toBeTruthy();
+         const selected=await f.response();expect(Boolean(selected.sources.summaryIds?.length)).toBe(adopted);
+         name="mcp_call_tool";args={schemaRef:ref,args:{}};}
+       if(round===2){duringCommit=String(request.messages.find(m=>m.role==="tool"&&m.toolCallId==="round-1")?.content);
+         undeclared=String(request.messages.find(m=>m.role==="tool"&&m.toolCallId==="unoffered")?.content);expect(wires[2].includes(extra.id)).toBe(adopted);name="mcp_call_tool";args={schemaRef:ref,args:{}};}
+       if(round===3)terminalResult=String(request.messages.filter(m=>m.role==="tool").at(-1)?.content);
+       const calls=name?[{id:"round-"+round,name,arguments:JSON.stringify(args)}]:[];
+       if(round===1)calls.push({id:"unoffered",name:extra.id,arguments:"{}"});round++;
+       return {text:name?"":"finished",raw:{},toolCalls:calls,finishReason:name?"tool_calls":"stop",assistantMessage:{role:"assistant",content:name?"":"finished",toolCalls:calls}};
+     }}});
+ expect(done.finalAnswer).toBe("finished");expect(JSON.parse(undeclared)).toMatchObject({category:"not_found"});
+ if(adopted){expect(duringCommit).toContain("schema_reference_invalid");expect(terminalResult).toContain("schema_reference_invalid");}
+ else expect(JSON.parse(terminalResult)).toMatchObject({category:"permission_denied",tool:defs[0].id}); // unchanged ref resolves; the actual read-only session still governs the target
+ expect(execute).not.toHaveBeenCalled();
+ expect(refresh).toHaveBeenCalledTimes(adopted?1:0);expect(wires).toHaveLength(4);
+ expect(new Set(wires).size).toBe(adopted?2:1);
+});
 it("uses an automatic historical summary across two tool rounds without reopening its lease",async()=>{
  const f=await fixture({historyTexts:["old discard ".repeat(500),"retained historical user"],maxSTokens:1500,summary:{protectedRecentTurns:1}});
- const first=await f.response();expect(first.sources.summaryIds).toHaveLength(1);
+ const first=await f.response();expect(first.sources.summaryIds).toHaveLength(1);expect(f.capture.getAcceptedCompactionGeneration?.()).toBe(1);
  expect(first.snapshot.request.body.messages.map((m:any)=>m.text)).toEqual(["retained historical user","synthetic question"]);
  for(const [index,callIds] of [["1",["t1","t2"]],["2",["t3"]]] as const){
   const assistantEntryId=await f.sink.appendAssistant({message:{role:"assistant",content:`round ${index}`,toolCalls:callIds.map(id=>({id,name:"lookup",arguments:"{}"}))},roundId:`r${index}`});
   for(const toolCallId of callIds)await f.sink.appendToolResult({assistantEntryId,message:{role:"tool",name:"lookup",toolCallId,content:`result ${toolCallId}`},outcome:"success",roundId:`r${index}`});
-  const next=await f.response();expect(next.sources.summaryIds).toEqual(first.sources.summaryIds);expect(next.snapshot.excluded).toEqual([]);
+  const next=await f.response();expect(next.sources.summaryIds).toEqual(first.sources.summaryIds);expect(f.capture.getAcceptedCompactionGeneration?.()).toBe(1);expect(next.snapshot.excluded).toEqual([]);
   expect(JSON.stringify(next.snapshot.request)).toContain("retained historical user");expect(JSON.stringify(next.snapshot.request)).toContain(`result ${callIds.at(-1)}`);
  }
  expect(f.commands.filter((c:any)=>c.kind==="summaryLease")).toHaveLength(1);expect(f.commands.filter((c:any)=>c.kind==="summaryCommit")).toHaveLength(1);
@@ -281,7 +317,7 @@ it("uses an automatic historical summary across two tool rounds without reopenin
 });
 it("does not retry an automatic no-benefit selection on every tool round",async()=>{
  const f=await fixture({historyTexts:["history one","history two"],maxSTokens:10000,summary:{protectedRecentTurns:1}}),first=await f.response();
- expect(first.sources.summaryIds??[]).toEqual([]);
+ expect(first.sources.summaryIds??[]).toEqual([]);expect(f.capture.getAcceptedCompactionGeneration?.()).toBe(0);
  const assistantEntryId=await f.sink.appendAssistant({message:{role:"assistant",content:"checking",toolCalls:[{id:"t1",name:"lookup",arguments:"{}"}]},roundId:"r1"});
  await f.sink.appendToolResult({assistantEntryId,message:{role:"tool",toolCallId:"t1",content:"done"},outcome:"success",roundId:"r1"});
  const next=await f.response();expect(next.sources.summaryIds??[]).toEqual([]);expect(JSON.stringify(next.snapshot.request)).toContain("history one");
@@ -289,9 +325,9 @@ it("does not retry an automatic no-benefit selection on every tool round",async(
 });
 it("retains an existing summary when a trusted adjustment introduces a new user turn with no further benefit",async()=>{
  const f=await fixture({historyTexts:["old discard ".repeat(500),"retained historical user"],maxSTokens:1500,summary:{protectedRecentTurns:1}}),first=await f.response();
- expect(first.sources.summaryIds).toHaveLength(1);await f.sink.appendAssistant({message:{role:"assistant",content:"first answer"},roundId:"r1"});
+ expect(first.sources.summaryIds).toHaveLength(1);expect(f.capture.getAcceptedCompactionGeneration?.()).toBe(1);await f.sink.appendAssistant({message:{role:"assistant",content:"first answer"},roundId:"r1"});
  const a=adjustment(f);try{
-  await a.poller();const next=await f.response();expect(next.sources.summaryIds).toEqual(first.sources.summaryIds);
+  await a.poller();const next=await f.response();expect(next.sources.summaryIds).toEqual(first.sources.summaryIds);expect(f.capture.getAcceptedCompactionGeneration?.()).toBe(1);
   expect(next.sources.currentTranscript?.user).toEqual({turnId:"adjust-user",revision:1});
   expect(JSON.stringify(next.snapshot.request)).toContain("retained historical user");expect(JSON.stringify(next.snapshot.request)).toContain("another trusted question");
   expect(f.commands.filter((c:any)=>c.kind==="summaryLease")).toHaveLength(2);expect(f.commands.filter((c:any)=>c.kind==="summaryCommit")).toHaveLength(1);
@@ -299,7 +335,7 @@ it("retains an existing summary when a trusted adjustment introduces a new user 
 });
 it("invalidated summaries are discarded and never reused after suppression changes",async()=>{
  const f=await fixture({historyTexts:["old discard ".repeat(500),"retained historical user"],userText:"I prefer English",maxSTokens:1500,summary:{protectedRecentTurns:1}}),active=await f.active(),first=await f.response();
- expect(first.sources.summaryIds).toHaveLength(1);await f.forget(active.factId!);
+ expect(first.sources.summaryIds).toHaveLength(1);expect(f.capture.getAcceptedCompactionGeneration?.()).toBe(1);await f.forget(active.factId!);
  const next=await f.response();expect(next.sources.summaryIds??[]).toEqual([]);
  expect((f.commands.filter((c:any)=>c.kind==="snapshot").at(-1) as any).body.requiredSummaries).toEqual([]);
  expect(f.commands.filter((c:any)=>c.kind==="summaryLease")).toHaveLength(1);
