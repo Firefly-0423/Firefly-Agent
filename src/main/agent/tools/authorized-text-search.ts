@@ -261,6 +261,77 @@ export async function authorizedSearch(
       await fh.close();
     }
   }
+  async function directoryRules(dir: string, rules: Rule[]): Promise<Rule[] | null> {
+    if (!allowed(dir)) return null;
+    const ig = path.join(dir, ".gitignore");
+    try {
+      const data = await readBytes(ig, 32 * 1024);
+      if (!data) {
+        // A missing file is fine. An existing but unreadable/oversize rules file must not
+        // turn into permission to traverse a subtree with unknown exclusions.
+        if (!allowed(dir)) return null;
+        try {
+          await fs.lstat(ig);
+          oversized = true;
+          return null;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") return rules;
+          throw e;
+        }
+      }
+      const lines = data.bytes.toString("utf8").split(/\r?\n/);
+      if (lines.length > 256) {
+        oversized = true;
+        return null;
+      }
+      const extra: Rule[] = [];
+      for (let line of lines) {
+        line = line.trim();
+        if (!line || line.startsWith("#") || line.startsWith("!")) continue;
+        if (line.length > 180 || rules.length + extra.length >= 1024) {
+          oversized = true;
+          return null;
+        }
+        const dirOnly = line.endsWith("/");
+        if (dirOnly) line = line.slice(0, -1);
+        if (line.startsWith("/")) line = line.slice(1);
+        if (line) extra.push({ base: dir, pattern: line, dirOnly });
+      }
+      return [...rules, ...extra];
+    } catch {
+      check();
+      oversized = true;
+      return null;
+    }
+  }
+  async function inherited(p: string): Promise<Rule[] | null> {
+    if (!root || key(p) === key(root) || !nested(p, root)) return [];
+    // A direct path still inherits all ancestor exclusions. This is not an indexable
+    // traversal: the default root path is separately observed and cached.
+    cacheable = false;
+    let dir = root,
+      rules: Rule[] = [];
+    for (const part of path.relative(root, p).split(path.sep)) {
+      if (ignoreDirs.has(part)) {
+        skippedDirs.add(part);
+        return null;
+      }
+      if (!allowed(dir) || !(await samePhysical(dir))) return null;
+      const next = await directoryRules(dir, rules);
+      if (!next) return null;
+      rules = next;
+      dir = path.join(dir, part);
+      if (
+        rules.some(
+          (rule) =>
+            (!rule.dirOnly || key(dir) !== key(p)) &&
+            maybeGlob(path.relative(rule.base, dir).split(path.sep).join("/"), rule.pattern),
+        )
+      )
+        return null;
+    }
+    return rules;
+  }
   async function visit(p: string, rules: Rule[], depth: number): Promise<void> {
     check();
     if (limited) return;
@@ -300,26 +371,8 @@ export async function authorizedSearch(
         skippedDirs.add(name);
         return;
       }
-      let localRules = rules;
-      const ig = path.join(p, ".gitignore");
-      try {
-        const data = await readBytes(ig, 32 * 1024);
-        if (data) {
-          const extra: Rule[] = [];
-          for (let line of data.bytes.toString("utf8").split(/\r?\n/).slice(0, 256)) {
-            line = line.trim();
-            if (!line || line.length > 180 || line.startsWith("#") || line.startsWith("!")) continue;
-            const dirOnly = line.endsWith("/");
-            if (dirOnly) line = line.slice(0, -1);
-            if (line.startsWith("/")) line = line.slice(1);
-            if (line) extra.push({ base: p, pattern: line, dirOnly });
-          }
-          localRules = [...rules, ...extra].slice(-1024);
-        }
-      } catch (err) {
-        check();
-        if ((err as NodeJS.ErrnoException).code !== "ENOENT") return;
-      }
+      const localRules = await directoryRules(p, rules);
+      if (!localRules) return;
       if (!allowed(p)) return;
       let dir;
       try {
@@ -488,7 +541,8 @@ export async function authorizedSearch(
           rejectedPaths.push(item);
           continue;
         }
-        await visit(p, [], 0);
+        const rules = paths ? await inherited(p) : [];
+        if (rules) await visit(p, rules, 0);
       }
     }
     host.onCorpus?.(reusable ? "revalidated" : "materialized");

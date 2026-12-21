@@ -288,3 +288,22 @@ it("repeated queries can reuse only hit coordinates; changes, scopes and final s
   expect((await run({ query: "foo" }, h, ctx)).matches).toEqual([]);
   expect(calls.at(-1)).toBe("async-node");
 });
+it("skips a subtree rather than silently discard unprocessed exclusion rules", async () => {
+  const sub = path.join(dir, "docs");
+  await fs.mkdir(sub);
+  await fs.writeFile(path.join(sub, ".gitignore"), "# fixture\n".repeat(257) + "hidden.md");
+  await fs.writeFile(path.join(sub, "hidden.md"), "needle");
+  await put("ok.md", "needle");
+  const out = await run({ query: "needle" }, options("async-node"));
+  expect(out.matches.map((x: { path: string }) => x.path)).toEqual(["ok.md"]);
+  expect(out).toMatchObject({ truncated: true, scanLimited: true });
+});
+it("explicit workspace starts cannot jump over ancestor exclusions or mirrored dirs", async () => {
+  await fs.mkdir(path.join(dir, "docs"));
+  await fs.mkdir(path.join(dir, "node_modules"));
+  await put(".gitignore", "docs/hidden.md\n");
+  await put("docs/hidden.md", "needle");
+  await put("node_modules/file.md", "needle");
+  const out = await run({ query: "needle", paths: ["docs/hidden.md", "node_modules/file.md"] }, options("async-node"));
+  expect(out.matches).toEqual([]);
+});
