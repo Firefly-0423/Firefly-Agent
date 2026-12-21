@@ -1,3 +1,5 @@
+import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { createRunLocalRetrieval } from "./run-local-retrieval";
 import { frameSkillText } from "../../model/prompt/skill-budget";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { isCodePilotLocalModel } from "./code-write-pilot-run";
@@ -48,6 +50,7 @@ export type BuildOptionsDeps = {
   codeWritePilot?: true;
   buildPluginPromptContext?: (input: { source: "conversation" | "plugin-agent"; mode: ConversationMode; userText: string; conversationId?: string; channel?: string; }) => Promise<string>;
   collectTurnPluginContext?: (input: { source: "user" | "schedule" | "plugin" | "channel"; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
+  getCurrentSessionMode?: (sessionId:string)=>ConversationMode|undefined;
   getWorkspaceBinding?: (conversationId: string) => { workspaceRoot: string; displayName: string; boundAt: number } | undefined;
   buildChatSocialContext?: (input: { conversationId: string; query: string; }) => Promise<{ contextBlock: string; retrievedAtoms: SocialAtom[]; }>;
   captionImageForFallback?: (filePath: string) => Promise<{ ok: boolean; caption?: string; error?: string }>;
@@ -372,7 +375,15 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   routes = skillRoutes(skills);
   const knowledge = openKnowledgeWorkspace(mode, workspace);
   const knowledgeIds = new Set(["obsidian_list_files", "obsidian_search", "obsidian_read_file", "obsidian_read_section", "obsidian_edit", "obsidian_open_note"]);
-  const tools = capabilities.tools.filter((definition) => (!planning || isToolAllowedInPlan(definition)) && (!knowledgeIds.has(definition.id) || knowledge !== undefined));
+  const localRetrieval = input.sessionId && deps.getCurrentSessionMode ? createRunLocalRetrieval({
+    mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation), workspace:binding,
+    liveWorkspace:()=>bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined,
+    documents:()=>grant ? readMainAttachmentGrant(grant).attachments : [],
+    materialize:deps.materializeAttachmentDocument,
+    available:id=>{ const live=deps.loadGeneralSettings();return (mode!=="chat"||live.chatToolsEnabled===true)
+      &&live.toolModeOverrides?.[id]?.[mode]!==false&&(id!=="imported_docs"||live.toolModeOverrides?.[id]?.chat===true); }
+  }):undefined;
+  const tools = capabilities.tools.filter(d=>!isLocalRetrievalId(d.id)||!localRetrieval||localRetrieval.current(d.id)).filter((definition) => (!planning || isToolAllowedInPlan(definition)) && (!knowledgeIds.has(definition.id) || knowledge !== undefined));
   const searches = searchFiltered.filter((definition) => definition.id === "web_search" || definition.id.startsWith("minimax-web-search-")).map((definition) => definition.id);
   logger.info(LogTag.Runtime, `搜索后端=${backend} 暴露搜索工具=[${searches.join(", ") || "无"}]`);
   const persona = deps.buildModePrompt?.(mode) ?? deps.buildSoulSystemBasePrompt(mode);
@@ -473,6 +484,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
         assistantTurnId: input.assistantTurnId, retrievedAtoms: atoms, now: Date.now() } } : {}),
       ...(recovery && canonical && input.sessionId ? { recoveryContext: recovery,
         canonicalRecovery: { conversationId: input.sessionId, effects: canonical.uncertainEffects } } : {}), ...(captionFallback ? { imageCaptionFallback: captionFallback } : {}),
+      ...(localRetrieval?{localRetrieval}:{}),
       ...(currentScopedExternalTools?{currentScopedExternalTools}:{}),
       ...(!chatting&&!planning&&currentScopedExternalTools?{refreshScopedExternalTools:currentScopedExternalTools}:{}),
       tools: [...tools], capabilities: { ...capabilities, tools, toolIds: new Set(tools.map((definition) => definition.id)) },

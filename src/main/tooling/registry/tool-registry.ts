@@ -127,6 +127,7 @@ export class ToolRegistry {
       if (definition.isAvailable && !definition.isAvailable()) return false;
       // 规格 §4 / §7：插件工具绝不在 Chat 模式暴露（即使自定义模式覆写存在）。
       if (selected === "chat" && definition.pluginMeta) return false;
+      if (definition.id === "imported_docs" && selected !== "chat") return false;
       const chosen = custom?.[definition.id]?.[selected];
       if (chosen !== undefined) return chosen;
       return !definition.modes || definition.modes.includes(selected);

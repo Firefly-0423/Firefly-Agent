@@ -418,6 +418,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     ...(!march7Requested ? {
       resolvedWorkspaceRoot: strictPolicy ? strictPolicy.rootPath : options.resolvedWorkspaceRoot,
       workReadScopes: strictPolicy ? undefined : options.workReadScopes,
+      localRetrieval: strictPolicy ? undefined : options.localRetrieval,
       allowedSkillIds: strictPolicy ? undefined : options.capabilities?.skillIds,
     } : {}),
     permissionMode: strictPolicy ? "normal" : options.permissionMode, fileAccessLevel, revalidateToolPermission,

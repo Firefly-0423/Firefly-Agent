@@ -15,7 +15,7 @@ function retrievedText(payload: unknown): string {
 }
 
 toolRegistry.register(defineOwnedRead({
-  "id": "imported_docs",
+  "id": "imported_docs", modes:["chat"], needsContext:true,
   "name": "导入文档",
   "description": "在用户上传导入的文档/小说/文件范围内做语义检索，返回相关片段。\n\n何时用：\n- 用户提到「文件」「文档」「小说」，或消息包含「已上传文件」标记\n- 用户问的内容可能在导入的文档里\n- 用户要「在文档里找 xxx」「小说里有没有写到 yyy」\n\n不要用于：\n- 本机任意路径的文件（那是 read_file）\n- 用户的历史对话记忆（那是 user_memory）\n- 联网信息（那是 web_search）\n\n参数：query (必填，搜索关键词)，topK (可选，返回条数，默认5)。",
   "enabled": true,
@@ -37,9 +37,9 @@ toolRegistry.register(defineOwnedRead({
       "query"
     ]
   },
-}, async (input) => {
-    const matches = await searchMemory(String(input.query), "imported_doc", Number(input.topK) || 5);
-    return matches.map((entry: unknown) => String(entry)).join("\n");
+}, async (input, ctx) => {
+    if(ctx?.mode!=="chat"||!ctx.localRetrieval?.current("imported_docs"))throw new Error("RETRIEVAL_SCOPE_UNAVAILABLE");
+    return ctx.localRetrieval.queryDocuments(String(input.query),Math.max(1,Math.min(8,Number(input.topK)||5)));
 }));
 toolRegistry.register(defineOwnedRead({
   "id": "user_memory",

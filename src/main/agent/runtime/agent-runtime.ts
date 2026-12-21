@@ -73,7 +73,7 @@ export type AgentRuntimeDeps = {
   buildPluginPromptContext: (input: PluginPromptBuildInput) => Promise<string>;
   collectTurnPluginContext?: (input: { source: PluginRunSource; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
   socialAtomStore: { listActive: (conversationId: string, now: number) => SocialAtom[] };
-  chatsStore: { getWorkspaceBinding: (conversationId: string) => { workspaceRoot: string; displayName: string; boundAt: number } | undefined };
+  chatsStore: { getSessionKind?: (sessionId:string)=>{mode:ConversationMode}|null; getWorkspaceBinding: (conversationId: string) => { workspaceRoot: string; displayName: string; boundAt: number } | undefined };
   socialContextScheduler: { schedule: (input: SocialExtractionInput) => void };
   getEmbeddingProvider: () => unknown;
   getStickerEmbeddingIndex: () => unknown;
@@ -210,6 +210,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         const retrieved = rankSocialAtoms(query, active, { now: timestamp, limit: 5 });
         return { contextBlock: compileSocialContextBlock(retrieved), retrievedAtoms: retrieved };
       },
+      getCurrentSessionMode: rawDeps.chatsStore.getSessionKind ? id => rawDeps.chatsStore.getSessionKind!(id)?.mode : undefined,
       getWorkspaceBinding: (conversation: string) => rawDeps.chatsStore.getWorkspaceBinding(conversation),
       buildPluginPromptContext: (request) => rawDeps.buildPluginPromptContext(request),
       ...(rawDeps.collectTurnPluginContext ? { collectTurnPluginContext: rawDeps.collectTurnPluginContext } : {}),

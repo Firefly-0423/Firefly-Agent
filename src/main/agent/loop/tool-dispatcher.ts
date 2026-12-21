@@ -1,3 +1,4 @@
+import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import type { ToolCall } from "../../model/providers/types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
@@ -87,6 +88,11 @@ function revalidateToolPermission(
   approvalRequired: boolean,
   governedAutoAllow = false,
 ): boolean {
+  const retrieval=ctx.toolContext?.localRetrieval;
+  if(retrieval && isLocalRetrievalId(tool.id)){
+    if(!retrieval.current(tool.id))return false;
+    if((tool.id==="read_file"||tool.id==="list_dir")&&typeof args.path==="string"&&!retrieval.assertCandidate(tool.id,args.path))return false;
+  }
   if(isExternalDefinition(tool) && ctx.isExternalAdmitted?.(tool)===false)return false;
   if (isExternalDefinition(tool) && !externalDefinitionPresent(tool)) return false;
   if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow);
@@ -290,7 +296,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     return owner.coordinator.runLeaf(scope, classifyToolExecutionMode(call, ctx.tools) === "parallel" ? "shared" : "exclusive", ctx.toolContext?.signal, invoke);
   };
   // A cached success can contain output. Recheck the live target before looking it up, not just when executing.
-  if (isExternalDefinition(definition) && !revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow))
+  if ((isExternalDefinition(definition) || (ctx.toolContext?.localRetrieval && isLocalRetrievalId(definition.id))) && !revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow))
     return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"External tool is no longer authorized.",retryDecision:"no_retry"};
   if (ctx.executionLedger) {
     const cached = await ctx.executionLedger.execute({ logicalInvocationId: `${ctx.toolContext?.runId ?? "unknown"}:${call.id}`,
@@ -301,6 +307,9 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const strictNoReplay = Boolean(ctx.toolContext?.strictWorkspacePolicy || ctx.toolContext?.codeWritePilot);
   const baseEffect = resolveSideEffect(definition, parsed);
   const effect = strictNoReplay && baseEffect === "idempotent_mutation" ? "non_idempotent_side_effect" : baseEffect;
+  if(ctx.toolContext?.localRetrieval && isLocalRetrievalId(definition.id) &&
+      (!ctx.toolContext.localRetrieval.current(definition.id) || ((definition.id==="read_file"||definition.id==="list_dir")&&typeof parsed.path==="string"&&!ctx.toolContext.localRetrieval.assertCandidate(definition.id,parsed.path))))
+    return {outcome:"failure",category:"permission_denied",tool:call.name,message:"Retrieval authority changed; no result was disclosed.",retryDecision:"no_retry"};
   const projected = truncateOutput(executed.output, limits, call.id);
   const outcome: ToolObservation["outcome"] = executed.status === "succeeded" ? "success"
     : executed.toolExecuted === false ? "not_executed"

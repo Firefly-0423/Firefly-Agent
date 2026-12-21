@@ -104,6 +104,7 @@ export type FireflyRunOptions = {
   capabilities?: RunCapabilities;
   tools?: ToolDefinition[];
   timeoutMs: number;
+  localRetrieval?: import("../../tooling/registry/tool-context").LocalRetrievalAccess;
   workReadScopes?: import("../../../shared/chat-types").WorkReadScope[];
   conversationMode?: ConversationMode;
   executionMode?: AgentExecutionMode;
