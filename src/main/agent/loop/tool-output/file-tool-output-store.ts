@@ -159,13 +159,17 @@ export class FileToolOutputStore implements ToolOutputStore {
       throw new ToolOutputPersistenceError("工具结果保存失败", cause);
     }
   }
+  private sourceBudgetClass(name:string):"skill"|"other" {
+    // A re-read can contain an earlier readback; never discard transitive or unknown provenance.
+    return !name || ["invoke_skill","read_skill_reference","read_tool_result","load_artifact"].includes(name) ? "skill" : "other";
+  }
   async read(input: ReadToolOutputInput): Promise<ReadToolOutputResult | null> {
     validateOwnerSessionId(input.ownerSessionId);
     validateRange(input.offset, input.length);
     const id = parseResultRef(input.resultRef);
     const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel);
     if (!stored) return null;
-    return { content: sliceCodePoints(stored.output, input.offset, input.length), offset: input.offset,
+    return { ...(input.forModel?{sourceBudgetClass:this.sourceBudgetClass(stored.meta.toolName)}:{}), content: sliceCodePoints(stored.output, input.offset, input.length), offset: input.offset,
       totalCodePoints: stored.meta.codePoints, resultRef: input.resultRef };
   }
   async find(input: FindToolOutputInput): Promise<FindToolOutputResult | null> {
@@ -183,7 +187,7 @@ export class FileToolOutputStore implements ToolOutputStore {
       const until = Math.min(content.length, cursor + needle.length + 160);
       matches.push({ offset: cursor, preview: content.slice(from, until).join("") });
     }
-    return { resultRef: input.resultRef, totalCodePoints: content.length, matches };
+    return { ...(input.forModel?{sourceBudgetClass:this.sourceBudgetClass(stored.meta.toolName)}:{}), resultRef: input.resultRef, totalCodePoints: content.length, matches };
   }
   /** Resolve only storage metadata so the compatibility tool can redirect a new
    * artifact without silently switching the caller's byte and code-point units. */
@@ -211,7 +215,7 @@ export class FileToolOutputStore implements ToolOutputStore {
       const bytes = Buffer.from(stored.output, "utf8");
       const page = await readArtifactTextRange({ read: async (target, offset, length, start) =>
         ({ bytesRead: bytes.copy(target, offset, start, start + length) }) }, bytes.length, input.byteOffset, input.length);
-      return { artifactRef: input.artifactRef, ...page };
+      return { sourceBudgetClass:this.sourceBudgetClass(stored.meta.toolName), artifactRef: input.artifactRef, ...page };
     }
     const location = this.recordDir(conversation, recordId);
     const meta = await this.readMetaIfPresent(location);
@@ -246,7 +250,7 @@ export class FileToolOutputStore implements ToolOutputStore {
       const latest = await handle.stat();
       if (latest.size !== initial.size || latest.mtimeMs !== initial.mtimeMs || latest.ctimeMs !== initial.ctimeMs)
         throw new ToolOutputCorruptError("ARTIFACT_CONTENT_CHANGED");
-      return { artifactRef: input.artifactRef, ...page };
+      return { sourceBudgetClass:this.sourceBudgetClass(meta.toolName), artifactRef: input.artifactRef, ...page };
     } finally { await handle.close(); }
   }
   async deleteConversation(conversationId: string): Promise<void> {

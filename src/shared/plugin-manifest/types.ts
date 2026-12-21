@@ -92,6 +92,8 @@ export interface PluginManifestV1 {
   version: string;
   /** 插件要求的宿主版本范围，如 ^1.2.0。 */
   sdk: string;
+  /** Discovery hints only; never install, enable or authorize a Skill. */
+  recommendedSkills?: string[];
   description?: string;
   author?: PluginManifestAuthor;
   license?: string;
@@ -119,6 +121,7 @@ export const MANIFEST_KEYS = {
     name: true,
     version: true,
     sdk: true,
+    recommendedSkills: true,
     description: true,
     author: true,
     license: true,

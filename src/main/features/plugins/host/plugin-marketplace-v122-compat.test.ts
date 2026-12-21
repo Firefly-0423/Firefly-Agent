@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -53,6 +53,7 @@ function createV122GitPlugin(): esbuild.Plugin {
 }
 
 let tempDir: string;
+let v122Import: typeof import("../../../../plugins/v2/package/importer").importPluginPackage;
 let v122ValidateManifest: (
   input: unknown,
   opts: { hostVersion: string },
@@ -103,6 +104,10 @@ beforeAll(async () => {
     plugins: [plugin],
   });
 
+  const importerOut = path.join(tempDir,"importer.cjs");
+  await esbuild.build({stdin:{contents:'export {importPluginPackage} from "v122:src/plugins/v2/package/importer.ts";',resolveDir:REPO_ROOT,loader:"ts"},
+    bundle:true,platform:"node",format:"cjs",outfile:importerOut,plugins:[plugin]});
+  v122Import = require(importerOut).importPluginPackage;
   const validateMod = await import(pathToFileURL(validateOut).href);
   v122ValidateManifest = validateMod.validateManifest;
   v122Marketplace = await import(pathToFileURL(marketOut).href);
@@ -126,6 +131,18 @@ function baseManifest(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 describe("v1.2.2 real compatibility contract", () => {
+  it("P2-4: old wire loads; recommendations and a genuine higher sdk floor are rejected by the original importer",async()=>{
+    for(const [kind,patch,ok] of [["legacy",{},true],["modern",{recommendedSkills:["diagram"]},false],["floor",{sdk:">=2.0.0"},false]] as const){
+      const pack=path.join(tempDir,"src-"+kind);mkdirSync(pack);writeFileSync(path.join(pack,"firefly.plugin.json"),JSON.stringify(baseManifest(patch)));
+      writeFileSync(path.join(pack,"index.mjs"),"export default {};");
+      const archiveRoot=process.env.FIREFLY_P24_TEST_ARCHIVES;
+      const origin=archiveRoot?path.join(archiveRoot,kind+".ffplugin"):pack;
+      const target=path.join(tempDir,"installed-"+kind);mkdirSync(target);
+      const result=await v122Import(origin,{pluginsRoot:target,hostVersion:"1.2.2"});expect(result.ok,JSON.stringify(result)).toBe(ok);
+      if(result.ok)await result.commit();
+      else expect(result.errors.some(e=>kind==="modern"?e.code==="unknown_field":e.code==="sdk_incompatible" || /sdk/.test(e.code))).toBe(true);
+    }
+  });
   it("reads the empty marketplace-v2 catalog cleanly", async () => {
     expect(v122Marketplace.MARKET_V2_REPOSITORY_ROOT).toBe(
       "https://raw.githubusercontent.com/Firefly-0423/firefly-plugins/marketplace-v2/marketplace/",

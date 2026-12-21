@@ -1,5 +1,5 @@
 {
-  "source": "Firefly-Agent stable releases v1.1.0–v1.2.2. Vendor inventories: bundled manifest. Project: released trees in both Git checkout line-ending formats. No skill content.",
+  "source": "Firefly-Agent stable releases v1.1.0–v1.2.2. Vendor inventories: bundled manifest. Project: released trees in both Git checkout line-ending formats. No skill content. Also includes exact non-installed P2-4 plugin-development author-template tree fingerprints (LF/CRLF).",
   "vendor": {
     "ac-documentation-writer": [
       "7bad847599fab3e6b6e4c298c9c0c3a13c603ebbb3c9563f9a2026d30cee679b"
@@ -179,7 +179,10 @@
       "d7845206a42015bc02bc86737b28133a090a546615cc4cc7cf03cff9ff0ae51d",
       "357575556a64f0618864786506f73adbbe923db80a566d9deea99789decd2538",
       "c0867793cbc68d559a4a19b45e2aafdb65d220feb4e1a261e8af31c0ae015f2e",
-      "485fd461fccf6b2e9c51533724d6cade73009c2df2749d388333ce687c311812"
+      "485fd461fccf6b2e9c51533724d6cade73009c2df2749d388333ce687c311812",
+      "87bc8b933a89aa965792b5a8a06242a846fd6a8a868431038cf3dbeb30475d68",
+      "70119d05736543e239f57ba0c1e80601cc9b4450af631f516f805b63c99adcd9",
+      "4acc186af5bbfc2a50b7216682ec8c6c13bc3417d6573c1bd5cced22af1a6747"
     ]
   }
 }

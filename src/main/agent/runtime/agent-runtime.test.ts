@@ -1,3 +1,5 @@
+import {p24FixtureWire} from "../../model/providers/p24-wire.test-support";
+import {skillTokens} from "../../model/prompt/skill-budget";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import os from "node:os";
@@ -154,6 +156,17 @@ describe("Options dependency assembly", () => {
 });
 
 describe("Scheduled run assembly", () => {
+  it("charges actual non-strict scheduled catalog at the provider boundary; strict retains no skills",async()=>{
+    const deps=dependencies();const item={id:"p24-scheduler",name:"p24-scheduler",description:" a".repeat(25500),enabled:true,source:"user",references:[]};
+    deps.skillRegistry.getEnabledForMode=vi.fn(()=>[item]) as typeof deps.skillRegistry.getEnabledForMode;
+    const runtime=createAgentRuntime(deps);
+    const normal=await runtime.buildSchedulerOptions(task()),strict=await runtime.buildSchedulerOptions(task(),{strictWorkspaceAuto:true});
+    const wire=p24FixtureWire(normal.messages!);const sys=wire.messages[0].content;
+    const start=sys.indexOf("## Skill 选择"),end=sys.indexOf("[skill tail omitted]",start);expect(start).toBeGreaterThan(-1);expect(end).toBeGreaterThan(start);
+    expect(skillTokens(sys.slice(start,end+"[skill tail omitted]".length))).toBeLessThanOrEqual(25000);
+    expect(sys).toContain("不能降低目标工具");expect(sys).not.toContain("[firefly.skill.v1:");
+    expect(p24FixtureWire(strict.messages!).messages[0].content).not.toContain("p24-scheduler");
+  });
   it("expands the saved profile and builds ordered work context with frozen mode and unlimited run duration", async () => {
     const deps = dependencies(), options = await createAgentRuntime(deps).buildSchedulerOptions(task());
     expect(options.settings).toMatchObject({ provider: "Calendar provider", baseUrl: "https://calendar-profile.invalid/v1", model: "calendar-model", apiKey: "calendar-profile-key", explicitTransport: "anthropic" });

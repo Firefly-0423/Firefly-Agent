@@ -1,0 +1,33 @@
+import {describe,it,expect,vi} from "vitest";
+import {bindSkillHintReceipt} from "../../../main/model/prompt/skill-result-hints";
+import {composePromptLayers} from "../../../main/model/prompt/prompt-layers";
+import {projectSkillRequest} from "../../../main/model/prompt/skill-budget";
+import {ToolRegistry} from "../../../main/tooling/registry/tool-registry";
+import {createPluginToolService} from "./tool-service";
+import {resolveRecommendedSkillIds} from "../../../main/knowledge/skills/skill-recommendations";
+import type {SkillEntry} from "../../../main/knowledge/skills/types";
+import {SkillRegistry} from "../../../main/knowledge/skills/skill-registry";
+import type {PluginToolExecuteHost} from "./types";
+const skill=(id:string)=>({id,name:id,source:"user",enabled:true,dirPath:"",bodyPath:"",description:id,references:[]} as SkillEntry);
+it("reverse hint: scope, user installation, enablement, availability and mode are live; cycles never invoke",async()=>{
+ const skills=new SkillRegistry();for(const id of ["diagram","disabled","blocked","out","builtin"]){skills.register({...skill(id),enabled:id!=="disabled",source:id==="builtin"?"builtin":"user"});}skills.setAvailability("blocked",()=>false);
+ const scope=new Set(["diagram","disabled","blocked","builtin"]); const reg=new ToolRegistry();const allowed=vi.fn(()=>true);
+ const toolModes:Record<string,{work?:boolean}>={};
+ const svc=createPluginToolService({registry:reg,readToolModeOverrides:()=>toolModes,canExecute:allowed,resolveRecommendedSkills:(ids,ctx)=>resolveRecommendedSkillIds(skills,ids,ctx,{})});
+ const host={call:vi.fn().mockResolvedValue({status:"succeeded",output:"OK"})} as unknown as PluginToolExecuteHost;
+ const manifest={schemaVersion:1 as const,id:"dev.firefly.sample",name:"S",version:"1.0.0",main:"index.cjs",sdk:"^1.2.0",recommendedSkills:["diagram","disabled","blocked","out","builtin"],tools:[{name:"show",title:"show",risk:["fs-read" as const],modes:["work" as const]}]};
+ const def=svc.registerTool({manifest,registration:{name:"show",description:"show",parameters:{type:"object",properties:{}}},host});
+ const execute=()=>reg.getById(def.toolId)!.execute({}, {userQuery:"",runId:"r",toolCallId:"t",conversationId:"c",mode:"work",allowedSkillIds:scope});
+ const output=await execute();expect(output).toBe("OK");
+ const ctx={userQuery:"",runId:"r",toolCallId:"t",conversationId:"c",mode:"work" as const,allowedSkillIds:scope};
+ const success={role:"tool" as const,name:def.toolId,toolCallId:"t",content:JSON.stringify({outcome:"success",tool:def.toolId,output})};
+ const original=JSON.stringify(success);
+ bindSkillHintReceipt(success,()=>reg.getById(def.toolId)?.modelSkillRecommendations?.(ctx)??[]);
+ const render=()=>projectSkillRequest({model:"fixture",...composePromptLayers({stablePrefix:"fixed"},[success])}).messages;
+ expect(render().at(-1)?.content).toContain("diagram");expect(render().at(-1)?.content).not.toMatch(/disabled|blocked|builtin|\bout\b/);expect(host.call).toHaveBeenCalledTimes(1);
+ for(const obj of [{value:3},[1,2]]){vi.mocked(host.call).mockResolvedValueOnce({status:"succeeded",output:Array.isArray(obj)?JSON.stringify(obj):obj} as never);expect(await execute()).toBe(JSON.stringify(obj));}
+ toolModes[def.toolId]={work:false};expect(render().at(-1)?.content).not.toContain("diagram");delete toolModes[def.toolId];expect(render().at(-1)?.content).toContain("diagram");
+ expect(JSON.stringify(success)).toBe(original);expect(composePromptLayers({stablePrefix:"fixed"},[structuredClone(success)]).messages).toHaveLength(2);
+ skills.setEnabled("diagram",false);expect(render().at(-1)?.content).not.toContain("diagram");expect(await execute()).toBe("OK");expect(host.call).toHaveBeenCalledTimes(4);
+ allowed.mockReturnValue(false);await expect(execute()).rejects.toThrow();expect(host.call).toHaveBeenCalledTimes(4);
+});

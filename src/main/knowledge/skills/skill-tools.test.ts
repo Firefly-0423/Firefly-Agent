@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { scanSkills } from "./skill-scanner";
 import { dispatchToolCall } from "../../agent/loop/tool-dispatcher";
+import { createGovernanceEngine } from "../../agent/governance/governance-engine";
 
 describe("Skill run allowlist", () => {
   it("rejects a globally known skill outside the current mode snapshot", () => {
@@ -52,10 +53,17 @@ it("keeps same-run page deduplication through real dispatcher invocation clones 
     skillRegistry.register(scanSkills(root, "user")[0]); registerSkillTools();
     const read = toolRegistry.getById("read_skill_reference")!;
     const context = { userQuery: "synthetic", conversationId: "same-label", ownerSessionId: "same-owner-label", runId: "same-run-label", allowedSkillIds: new Set([id]) };
+    // A positive paging scenario has a run-owned approval service; unknown body effects still ask.
+    const owner = createGovernanceEngine({ getCurrentLevel: () => "full",
+      requestApprovalFn: async ({ toolId, args }) => toolId === read.id && args.skill_id === id,
+      checkPermissionFn: async ({ toolId, args }) => ({ allowed: toolId === read.id && args.skill_id === id }),
+    });
     let sequence = 0;
     const dispatch = async (toolContext: typeof context, args: Record<string, unknown>) => dispatchToolCall({
       id: `page-${++sequence}`, name: read.id, arguments: JSON.stringify(args),
-    }, { state: { todoItems: [], uncertainEffects: [] }, tools: [read], toolContext });
+    }, { state: { todoItems: [], uncertainEffects: [] }, tools: [read], toolContext,
+      checkPermission: (toolId, parsed) => owner.authorize({runId: toolContext.runId, fileAccessLevel: "full", tool: read, args: parsed, toolContext}).then(d => toolId === read.id && d.allowed),
+    });
     for (const args of [
       { skill_id: id, ref: "public.md" },
       { skill_id: id, source: "body", ref: "SKILL.md", offset: 6000 },

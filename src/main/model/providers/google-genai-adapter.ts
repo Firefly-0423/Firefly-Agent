@@ -1,3 +1,4 @@
+import { projectSkillRequest } from "../prompt/skill-budget";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { resolveGoogleGenAiEndpoint } from "../../../shared/api-endpoint";
@@ -180,6 +181,7 @@ export class GoogleGenAiAdapter implements ChatVendorAdapter {
   buildStreamRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest { return this.build(req, cfg, true); }
 
   private build(req: ChatRequest, cfg: VendorConfig, streaming: boolean): HttpRequest {
+    req=projectSkillRequest(req,"google-genai");
     if (req.model !== cfg.model) throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Gemini 请求模型与档案不符");
     const endpoint = resolveGoogleGenAiEndpoint(cfg.baseUrl, cfg.model, streaming);
     const { system, contents } = messagesFor(req.messages, cfg);

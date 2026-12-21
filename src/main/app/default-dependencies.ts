@@ -1298,7 +1298,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           if (!externalHost.isPrimaryProcess()) throw new Error("STATE_INVALID");
           const storage = getStorageContext();
           recoverExternalSkills(storage, new ExternalSkillStateStore(storage, externalHost));
-          await initSkills(storage, externalHost, readSkillModeOverrides);
+          await initSkills(storage, externalHost, readSkillModeOverrides, app.getVersion());
         },
 
         createLowCostServices: () => buildLowCostServices(shell, defaultMemory),

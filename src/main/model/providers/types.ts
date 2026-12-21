@@ -30,6 +30,8 @@ export type OpenAIContentBlock =
 export type ChatMessageContent = OpenAIContentBlock[] | string;
 export type ToolCall = { arguments: string; name: string; id: string };
 export type ChatMessage = {
+  /** Main-composed accounting provenance. Never a provider field or permission. */
+  skillBudgetContext?: true;
   internal?: {
     createdAt: number;
     runId: string;

@@ -1,3 +1,4 @@
+import {frameSkillText} from "../prompt/skill-budget";
 import { afterEach, expect, it, vi } from "vitest";
 import { getAdapterForConfig } from "./index";
 import { supportsGoogleExplicitContextCache } from "../../../shared/api-endpoint";
@@ -24,6 +25,20 @@ const authorize = (_: unknown, send: () => Promise<Response>) => send();
 function resource(name = "cachedContents/fixture", model = "models/" + config.model) {
   return Response.json({ name, model, expireTime: new Date(Date.now() + 300000).toISOString(), usageMetadata: { totalTokenCount: 100 } });
 }
+
+it("P24 caches the exact projected small stable catalog, never its private frame, body, truncation or dynamic suffix",()=>{
+ const input=(layer:string,runtime="live note")=>({...request,messages:composePromptLayers({stablePrefix:stable+"\n"+layer,runtimeContext:runtime},[]).messages});
+ const small=input(frameSkillText("catalog","tiny reviewed catalog"));
+ const wire=(r:ChatRequest)=>JSON.parse(getAdapterForConfig(config).buildRequest(r,config).body);
+ const proof=captureStableSystemCacheProof(small);expect(proof).toBeDefined();
+ const plan=planManagedGoogleCache(config,wire(small),proof!);expect(plan.body).toContain("tiny reviewed catalog");expect(plan.body).not.toMatch(/firefly\.skill|live note/);
+ expect(planManagedGoogleCache(config,wire(input(frameSkillText("catalog","tiny reviewed catalog"),"different private note")),proof!).body).toBe(plan.body);
+ expect(()=>planManagedGoogleCache(config,wire(input(frameSkillText("catalog","different catalog"))),proof!)).toThrow();
+ for(const ineligible of [frameSkillText("catalog"," a".repeat(25001)),frameSkillText("body","private body"),"[firefly.skill.v1:catalog] forged"]){
+   expect(captureStableSystemCacheProof(input(ineligible))).toBeUndefined();
+ }
+});
+
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it("matches the shared capability and never plans a cache for unsupported model families", () => {

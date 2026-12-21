@@ -1,3 +1,4 @@
+import {scopedSkillSections} from "../../model/prompt/skill-context";
 import {createAttachmentDocumentMaterializer} from "../../memory/context/attachment-document-materializer";
 import type {BackgroundMemoryHost} from "../memory-runtime/background-memory-ingress";
 import type {MainMemoryRun} from "../memory-runtime/main-memory-runtime";
@@ -328,7 +329,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         ? ""
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
       const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
-        strict ? "" : buildSkillCatalog(skills), await (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(task.prompt, history),
+        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)), await (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(task.prompt, history),
         pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {

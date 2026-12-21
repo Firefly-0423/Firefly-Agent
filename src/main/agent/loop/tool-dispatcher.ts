@@ -200,6 +200,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     message: beforeApproval.output, retryDecision: "no_retry", rawResult: beforeApproval };
   if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
   const governance = evaluateToolDispatchGovernance({ tool: definition, args: parsed, toolContext: ctx.toolContext });
+  if(!ctx.checkPermission && !definition.pluginMeta && (definition.id==="invoke_skill"||definition.id==="read_skill_reference") && governance.verdict!=="allow")
+    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"Skill 需要当前运行的审批服务；未执行。",retryDecision:"no_retry"};
   if (governance.errorCode === "E_SHELL_REJECTED" || (!ctx.checkPermission && governance.errorCode === "E_PLAN_READ_ONLY")) {
     return {
       outcome: "not_executed",
