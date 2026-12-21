@@ -1,6 +1,7 @@
 import type { DesktopGrant, DesktopWriteMode } from "../../../shared/desktop-control";
 import { DESKTOP_TASK_TIMEOUT_MS } from "../../platform/computer-use/desktop-control-grant";
-import { adviseCuaRoute } from "../../platform/computer-use/cua-route-advisor";
+import { adviseCuaRoute, type CuaRouteTargetKind } from "../../platform/computer-use/cua-route-advisor";
+import { getStableBackgroundNodeKey } from "../../platform/computer-use/background-executor";
 import { DesktopWindowSelectionChanged, type DesktopAction, type DesktopFrame, type DesktopOutcome, type DesktopTarget, type DesktopWindow, type DesktopDisplay, type ScreenAction, type ScreenTarget } from "../../platform/computer-use/desktop-action";
 import { ForegroundCaptureFailure } from "../../platform/computer-use/foreground-executor";
 import { logger, LogTag } from "../../base/logging/logger";
@@ -25,6 +26,8 @@ export type DesktopBackgroundFailureCode = "E_DESKTOP_BACKGROUND_NOT_APPROVED" |
 export interface DesktopRunAccess {
   /** Set by the trusted run adapter, never by model/tool arguments. */
   lane?: DesktopControlLane;
+  /** Optional trusted target classification for four-tier route arbitration. */
+  routeTarget?: CuaRouteTargetKind;
   runId: string;
   scope?: string;
   signal: AbortSignal;
@@ -60,6 +63,13 @@ interface Dependencies {
   getForegroundDisplay(): DesktopDisplay | null;
   screenExecutor(): DesktopExecutor<ScreenTarget, ScreenAction>;
   beginForeground(): { acting(): void; release(reaped: boolean): void } | null;
+  /** Read-only probe of non-desktop lower-cost tiers (L1 structured / L2 browser CDP). */
+  routeContext?(): {
+    structuredApiAvailable?: boolean;
+    structuredApiAuthorized?: boolean;
+    browserCdpAvailable?: boolean;
+    browserCdpAuthorized?: boolean;
+  };
 }
 type Run = {
   access: DesktopRunAccess;
@@ -274,14 +284,19 @@ export function createDesktopControlOwner(deps: Dependencies) {
           }
           return { state: "cancelled", reason: "desktop_grant_not_approved" };
         }
+        const lowerTiers = deps.routeContext?.() ?? {};
         const routeDecision = adviseCuaRoute({
-          target: grant.mode === "background" ? "desktop_window" : "desktop_screen",
+          target: access.routeTarget ?? (grant.mode === "background" ? "desktop_window" : "desktop_screen"),
           intent: "write",
           capabilities: {
+            structuredApi: lowerTiers.structuredApiAvailable === true,
+            browserCdp: lowerTiers.browserCdpAvailable === true,
             backgroundUia: grant.mode === "background",
             foregroundVision: grant.mode === "foreground",
           },
           authorizations: {
+            structuredApi: lowerTiers.structuredApiAuthorized === true,
+            browserCdp: lowerTiers.browserCdpAuthorized === true,
             backgroundUia: grant.mode === "background",
             foregroundVision: grant.mode === "foreground",
           },
@@ -292,10 +307,20 @@ export function createDesktopControlOwner(deps: Dependencies) {
           tier: routeDecision.selectedTier,
           reasonCode: routeDecision.reasonCode,
         });
-        if (routeDecision.state !== "selected" || !routeDecision.selectedTier) {
+        if (
+          routeDecision.state !== "selected"
+          || (routeDecision.selectedTier !== "L3_BACKGROUND_UIA" && routeDecision.selectedTier !== "L4_FOREGROUND_VISION")
+        ) {
           ended.add(access);
           if (taskBackground) deps.releaseBackgroundTask?.(grant);
-          return { state: "rejected", reason: routeDecision.reasonCode };
+          return {
+            state: "rejected",
+            reason: routeDecision.reasonCode,
+            ...(routeDecision.selectedTier ? { recommendedTier: routeDecision.selectedTier } : {}),
+            hint: routeDecision.selectedTier
+              ? "优先使用受治理的 L1/L2 低成本通道，不要降级到桌面控制。"
+              : routeDecision.reason,
+          };
         }
         const abort = new AbortController();
         const timeout = AbortSignal.timeout(DESKTOP_TASK_TIMEOUT_MS);
@@ -419,12 +444,20 @@ export function createDesktopControlOwner(deps: Dependencies) {
       const targetRole = targetRoleForAction(frame, action);
       const stableTargetId = (() => {
         if (!("elementRef" in action)) return undefined;
-        const node = frame.nodes.find(n => n.elementRef === action.elementRef);
-        if (!node) return undefined;
+        const backed = getStableBackgroundNodeKey(frame, action.elementRef);
+        if (backed) return backed;
+        const index = frame.nodes.findIndex(n => n.elementRef === action.elementRef);
+        if (index < 0) return undefined;
+        const node = frame.nodes[index]!;
+        let ordinal = 0;
+        for (let i = 0; i < index; i++) {
+          const prev = frame.nodes[i]!;
+          if (prev.role === node.role && prev.name === node.name) ordinal++;
+        }
         const actions = node.actions ? [...node.actions].sort().join(",") : "";
         const bx = typeof node.x === "number" ? Math.round(node.x / 8) : "";
         const by = typeof node.y === "number" ? Math.round(node.y / 8) : "";
-        return `${node.role}|${node.name}|${actions}|${bx},${by}`;
+        return `${node.role}|${node.name}|#${ordinal}|${actions}|${bx},${by}`;
       })();
       if (!live(r) || result.state === "unknown") {
         r.stallDetector?.record({ mode: session.mode, contextKey, action, stableTargetId, before: frame, outcome: result });

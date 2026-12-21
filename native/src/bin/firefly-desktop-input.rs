@@ -965,6 +965,39 @@ fn move_to(d: Display, desktop: [i32; 4], p: POINT, tag: usize) -> Maybe<()> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PointWindowIdentity {
+    hwnd: isize,
+    root_hwnd: isize,
+    pid: u32,
+}
+
+fn same_click_hit_target(before: PointWindowIdentity, after: PointWindowIdentity) -> bool {
+    before.hwnd != 0
+        && before.root_hwnd != 0
+        && before.pid != 0
+        && before.hwnd == after.hwnd
+        && before.root_hwnd == after.root_hwnd
+        && before.pid == after.pid
+}
+
+fn window_identity_at_point(p: POINT) -> Maybe<PointWindowIdentity> {
+    unsafe {
+        let hwnd = WindowFromPoint(p);
+        check(!hwnd.0.is_null())?;
+        let root_hwnd = GetAncestor(hwnd, GA_ROOT);
+        check(!root_hwnd.0.is_null())?;
+        let mut pid = 0;
+        GetWindowThreadProcessId(root_hwnd, Some(&mut pid));
+        check(pid != 0)?;
+        Ok(PointWindowIdentity {
+            hwnd: hwnd.0 as isize,
+            root_hwnd: root_hwnd.0 as isize,
+            pid,
+        })
+    }
+}
+
 fn cursor_within_click_target(actual: POINT, expected: POINT) -> bool {
     (actual.x - expected.x).abs() <= 2 && (actual.y - expected.y).abs() <= 2
 }
@@ -1067,6 +1100,7 @@ fn act(d: Display, action: Action, tag: usize) -> Maybe<()> {
                     )?;
                 }
                 Action::DoubleClick { .. } => {
+                    let hit_before = window_identity_at_point(p)?;
                     held.press(
                         mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
                         mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
@@ -1082,6 +1116,8 @@ fn act(d: Display, action: Action, tag: usize) -> Maybe<()> {
                         GetCursorPos(&mut pos).map_err(|_| ())?;
                     }
                     check(cursor_within_click_target(pos, p))?;
+                    let hit_after = window_identity_at_point(p)?;
+                    check(same_click_hit_target(hit_before, hit_after))?;
                     held.press(
                         mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
                         mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
@@ -1588,5 +1624,15 @@ mod picker_tests {
         assert!(cursor_within_click_target(POINT { x: 402, y: 298 }, target));
         assert!(!cursor_within_click_target(POINT { x: 403, y: 300 }, target));
         assert!(!cursor_within_click_target(POINT { x: 400, y: 305 }, target));
+    }
+
+    #[test]
+    fn double_click_second_tap_rejects_changed_hit_window() {
+        let before = PointWindowIdentity { hwnd: 101, root_hwnd: 100, pid: 5000 };
+        assert!(same_click_hit_target(before, before));
+        assert!(!same_click_hit_target(before, PointWindowIdentity { hwnd: 102, root_hwnd: 100, pid: 5000 }));
+        assert!(!same_click_hit_target(before, PointWindowIdentity { hwnd: 101, root_hwnd: 200, pid: 5000 }));
+        assert!(!same_click_hit_target(before, PointWindowIdentity { hwnd: 101, root_hwnd: 100, pid: 5001 }));
+        assert!(!same_click_hit_target(PointWindowIdentity { hwnd: 0, root_hwnd: 100, pid: 5000 }, before));
     }
 }

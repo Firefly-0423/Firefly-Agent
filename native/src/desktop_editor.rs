@@ -6,7 +6,7 @@ use super::{
 use std::{ffi::c_void, mem::ManuallyDrop, sync::atomic::Ordering};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        Foundation::{HWND, LPARAM, WPARAM},
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -29,8 +29,8 @@ use windows::{
             Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
             WindowsAndMessaging::{
                 EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow,
-                GetParent, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-                SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXTLENGTH, WM_SETTEXT,
+                GetParent, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG,
+                SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXTLENGTH, WM_SETTEXT,
             },
         },
     },
@@ -278,20 +278,16 @@ unsafe extern "system" fn collect_text_child(child: HWND, lparam: LPARAM) -> BOO
     BOOL(1)
 }
 
-fn rects_overlap_for_binding(el: RECT, child: RECT) -> bool {
-    if el.right <= el.left || el.bottom <= el.top || child.right <= child.left || child.bottom <= child.top {
-        return false;
-    }
-    let inter_w = el.right.min(child.right) - el.left.max(child.left);
-    let inter_h = el.bottom.min(child.bottom) - el.top.max(child.top);
-    if inter_w <= 0 || inter_h <= 0 {
-        return false;
-    }
-    const TOL: i32 = 16;
-    child.left >= el.left - TOL
-        && child.top >= el.top - TOL
-        && child.right <= el.right + TOL
-        && child.bottom <= el.bottom + TOL
+fn editor_identity_matches(
+    compare_same: bool,
+    child_is_document: bool,
+    el_runtime_id: &[i32],
+    child_runtime_id: Option<&[i32]>,
+) -> bool {
+    compare_same
+        || (child_is_document
+            && !el_runtime_id.is_empty()
+            && child_runtime_id.is_some_and(|cid| cid == el_runtime_id))
 }
 
 fn verify_child_bound_to_editor(
@@ -307,20 +303,18 @@ fn verify_child_bound_to_editor(
         if child_el.CurrentProcessId().ok() != Some(target_pid as i32) {
             return false;
         }
-        if automation
+        let compare_same = automation
             .CompareElements(el, &child_el)
-            .is_ok_and(|same| same.as_bool())
-        {
+            .is_ok_and(|same| same.as_bool());
+        if compare_same {
             return true;
         }
-        let Ok(el_rect) = el.CurrentBoundingRectangle() else {
+        let child_is_document = child_el.CurrentControlType().ok() == Some(UIA_DocumentControlTypeId);
+        let Ok(el_rid) = runtime_id(el) else {
             return false;
         };
-        let mut child_rect = RECT::default();
-        if GetWindowRect(child, &mut child_rect).is_err() {
-            return false;
-        }
-        rects_overlap_for_binding(el_rect, child_rect)
+        let child_rid = runtime_id(&child_el).ok();
+        editor_identity_matches(compare_same, child_is_document, &el_rid, child_rid.as_deref())
     }
 }
 
@@ -596,13 +590,14 @@ mod tests {
     }
 
     #[test]
-    fn rects_overlap_for_binding_rejects_unrelated_edit_controls() {
-        let doc = RECT { left: 100, top: 100, right: 900, bottom: 700 };
-        let inside = RECT { left: 102, top: 104, right: 896, bottom: 696 };
-        let toolbar_edit = RECT { left: 10, top: 10, right: 80, bottom: 35 };
-        let empty = RECT { left: 100, top: 100, right: 100, bottom: 100 };
-        assert!(rects_overlap_for_binding(doc, inside));
-        assert!(!rects_overlap_for_binding(doc, toolbar_edit));
-        assert!(!rects_overlap_for_binding(doc, empty));
+    fn editor_identity_binding_rejects_unrelated_edit_controls() {
+        let doc_rid = [42, 1001];
+        let search_box_rid = [42, 2002];
+        assert!(editor_identity_matches(true, false, &doc_rid, None));
+        assert!(editor_identity_matches(false, true, &doc_rid, Some(&doc_rid)));
+        assert!(!editor_identity_matches(false, false, &doc_rid, Some(&doc_rid)));
+        assert!(!editor_identity_matches(false, true, &doc_rid, Some(&search_box_rid)));
+        assert!(!editor_identity_matches(false, false, &doc_rid, Some(&search_box_rid)));
+        assert!(!editor_identity_matches(false, true, &doc_rid, None));
     }
 }

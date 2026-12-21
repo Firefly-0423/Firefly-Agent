@@ -507,3 +507,53 @@ it("accumulates background stall across rotating per-frame elementRefs and recor
   expect(summaries.at(-1)).toMatchObject({ routeTier: "L3_BACKGROUND_UIA", stalled: true });
   await f.owner.stopRun(access);
 });
+
+it("does not conflate two same-named background buttons into a false stall", async () => {
+  const f = fixture("background");
+  const makeNodes = (suffix: string) => [
+    { role: "Button", name: "Apply", elementRef: `first-${suffix}` },
+    { role: "Button", name: "Apply", elementRef: `second-${suffix}` },
+  ];
+  f.observe.mockReset()
+    .mockResolvedValueOnce({ snapshotId: "s0", nodes: makeNodes("0") })
+    .mockResolvedValueOnce({ snapshotId: "s1", nodes: makeNodes("1") })
+    .mockResolvedValueOnce({ snapshotId: "s2", nodes: makeNodes("2") })
+    .mockResolvedValueOnce({ snapshotId: "s3", nodes: makeNodes("3") });
+  expect(await f.owner.execute(f.access, { kind: "observe" })).toMatchObject({ snapshotId: "s0" });
+  expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s0", elementRef: "first-0" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s1", elementRef: "second-1" })).not.toHaveProperty("stalled");
+  expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s2", elementRef: "first-2" })).not.toHaveProperty("stalled");
+  await f.owner.stopRun(f.access);
+});
+
+it("refuses desktop control when four-tier routing selects available L1 or L2 lower-cost channels", async () => {
+  const f = fixture("foreground");
+  const owner = createDesktopControlOwner({
+    getGrant: () => ({ mode: "foreground", grantedAt: 1, expiresAt: 2, surface: "display" }),
+    grantSignal: () => new AbortController().signal,
+    isGrantCurrent: () => true,
+    pick: vi.fn(),
+    executor: vi.fn(),
+    getForegroundDisplay: () => f.display,
+    screenExecutor: () => f.screenExecutor,
+    beginForeground: () => ({ acting: vi.fn(), release: vi.fn() }),
+    routeContext: () => ({
+      structuredApiAvailable: true,
+      structuredApiAuthorized: true,
+      browserCdpAvailable: true,
+      browserCdpAuthorized: true,
+    }),
+  });
+  const l1Result = await owner.execute({ ...f.access, routeTarget: "structured" }, { kind: "observe" });
+  expect(l1Result).toMatchObject({
+    state: "rejected",
+    reason: "selected_l1_structured",
+    recommendedTier: "L1_STRUCTURED",
+  });
+  const l2Result = await owner.execute({ ...f.access, runId: "run-2", routeTarget: "builtin_browser" }, { kind: "observe" });
+  expect(l2Result).toMatchObject({
+    state: "rejected",
+    reason: "selected_l2_browser_cdp",
+    recommendedTier: "L2_BROWSER_CDP",
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DesktopControlGrant } from "./desktop-control-grant";
-import { BackgroundExecutor } from "./background-executor";
+import { BackgroundExecutor, getStableBackgroundNodeKey } from "./background-executor";
 import type { DesktopAction } from "./desktop-action";
 
 function fixture(windowClass = "Win32", response:unknown = { content: [{ type:"text", text:"✅ Scrolled pid 42 down via 2× SB_LINEDOWN message(s)." }] }) {
@@ -184,6 +184,37 @@ describe("capability-bound native editors", () => {
     expect(await f.exec.act(f.grant, f.target, frame, action)).toEqual({ state: "cancelled" });
     expect(f.nativeEditor.insert).toHaveBeenCalledOnce();
     expect(f.port.write).not.toHaveBeenCalled();
+    await f.exec.close();
+  });
+
+  it("assigns stable distinct Main-only keys to same-named buttons across rotating snapshots", async () => {
+    const f = fixture("Chrome_WidgetWin_1");
+    f.port.observe
+      .mockResolvedValueOnce({
+        pid: 42, window_id: 7, snapshot_id: "s1111aaaa",
+        elements: [
+          { element_index: 1, element_token: "s1111aaaa:1", role: "Button", enabled: true, is_password: false, label: "Apply" },
+          { element_index: 2, element_token: "s1111aaaa:2", role: "Button", enabled: true, is_password: false, label: "Apply" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        pid: 42, window_id: 7, snapshot_id: "s2222bbbb",
+        elements: [
+          { element_index: 1, element_token: "s2222bbbb:1", role: "Button", enabled: true, is_password: false, label: "Apply" },
+          { element_index: 2, element_token: "s2222bbbb:2", role: "Button", enabled: true, is_password: false, label: "Apply" },
+        ],
+      });
+    const frame1 = await f.exec.observe(f.grant, f.target);
+    const frame2 = await f.exec.observe(f.grant, f.target);
+    const k1a = getStableBackgroundNodeKey(frame1, frame1.nodes[0]!.elementRef);
+    const k1b = getStableBackgroundNodeKey(frame1, frame1.nodes[1]!.elementRef);
+    const k2a = getStableBackgroundNodeKey(frame2, frame2.nodes[0]!.elementRef);
+    const k2b = getStableBackgroundNodeKey(frame2, frame2.nodes[1]!.elementRef);
+    expect(k1a).toBeDefined();
+    expect(k1b).toBeDefined();
+    expect(k1a).not.toBe(k1b);
+    expect(k1a).toBe(k2a);
+    expect(k1b).toBe(k2b);
     await f.exec.close();
   });
 });
