@@ -10,6 +10,8 @@ export interface SearchHostOptions {
   limits?: { files?: number; entries?: number; bytes?: number; timeoutMs?: number }; // may only lower built-in limits
   /** Composition/test harness only. No executable, command line or paths from tool arguments. */
   application?: { isPackaged: boolean; getAppPath(): string; resources: string };
+  onHitCache?(): void; // coordinates reused; onBackend fires only for real matching work
+  onCorpus?(stage: "materialized" | "revalidated"): void; // host-only telemetry
   onBackend?(backend: "native" | "async-node"): void;
 }
 const cmp = (p: string) => (process.platform === "win32" ? path.normalize(p).toLowerCase() : path.normalize(p));
@@ -159,7 +161,10 @@ async function nodeMatch(
   }
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const worker = new Worker(workerCode, { eval: true, workerData: { docs, query, sensitive, max } });
+    const worker = new Worker(workerCode, {
+      eval: true,
+      workerData: { docs: docs.map((d) => ({ text: d.text })), query, sensitive, max },
+    });
     let done = false;
     const finish = (result: SearchHit[] | Error) => {
       if (done) return;

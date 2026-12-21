@@ -229,3 +229,62 @@ it("declares the same external selected file plus workspace root to the governan
     (await run({ query: "visible" }, options("async-node"), ctx)).matches.map((x: { path: string }) => x.path),
   ).toEqual(["outside.md"]);
 });
+it("reuses the bounded same-lease search corpus only while all watched identities, allowances and limits match", async () => {
+  const ctx = mkContext(),
+    transitions: string[] = [];
+  const h: SearchHostOptions = { ...options("async-node"), onCorpus: (x) => transitions.push(x) };
+  await put("cached.md", "first");
+  expect((await run({ query: "first" }, h, ctx)).matches).toHaveLength(1);
+  expect((await run({ query: "first" }, h, ctx)).matches).toHaveLength(1);
+  expect(transitions).toEqual(["materialized", "revalidated"]);
+  await put("cached.md", "second");
+  expect((await run({ query: "first" }, h, ctx)).matches).toEqual([]);
+  await put("other.md", "second");
+  expect((await run({ query: "second" }, h, ctx)).matches).toHaveLength(2);
+  await put(".gitignore", "other.md");
+  expect((await run({ query: "second" }, h, ctx)).matches).toHaveLength(1);
+  active = false;
+  expect((await run({ query: "second" }, h, ctx)).matches).toEqual([]);
+  active = true;
+  expect((await run({ query: "second" }, h, ctx)).matches).toHaveLength(1);
+  expect(transitions.at(-1)).toBe("materialized");
+  expect((await run({ query: "second" }, { ...h, limits: { bytes: 1 } }, ctx)).matches).toEqual([]);
+});
+it("cannot turn a cached candidate into a returned result after revocation, or reuse it across owners", async () => {
+  const f = path.join(dir, "note.md");
+  await fs.writeFile(f, "unique title");
+  const c = mkContext(),
+    other = mkContext();
+  const live = c as unknown as { localRetrieval: { assertCandidate: (i: string, p: string) => boolean } };
+  const original = live.localRetrieval.assertCandidate;
+  let enabled = true;
+  live.localRetrieval.assertCandidate = (i, p) => original(i, p) && (p !== f || enabled);
+  const steps: string[] = [],
+    h: SearchHostOptions = { ...options("async-node"), onCorpus: (s) => steps.push(s) };
+  expect((await run({ query: "unique" }, h, c)).matches).toHaveLength(1);
+  enabled = false;
+  expect(await run({ query: "unique" }, h, c)).toMatchObject({
+    errorCode: "SEARCH_NOT_AUTHORIZED",
+    matches: [],
+    totalMatches: 0,
+  });
+  expect((await run({ query: "unique" }, h, other)).matches).toHaveLength(1);
+  expect(steps).toEqual(["materialized", "revalidated", "materialized"]);
+});
+it("repeated queries can reuse only hit coordinates; changes, scopes and final source checks still win", async () => {
+  const ctx = mkContext(),
+    calls: string[] = [],
+    h: SearchHostOptions = {
+      ...options("async-node", (v) => calls.push(v)),
+      onHitCache: () => calls.push("coordinates"),
+    };
+  await put("r.txt", "🥝foo");
+  const a = await run({ query: "foo", response_format: "concise" }, h, ctx);
+  const b = await run({ query: "foo", response_format: "detailed" }, h, ctx);
+  expect(a.matches[0].column).toBe(3);
+  expect(b.matches[0].after).toEqual([]);
+  expect(calls).toEqual(["async-node", "coordinates"]);
+  await put("r.txt", "changed");
+  expect((await run({ query: "foo" }, h, ctx)).matches).toEqual([]);
+  expect(calls.at(-1)).toBe("async-node");
+});
