@@ -11,11 +11,17 @@ vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: {
 import { registerSearchCodeTool } from "./search-code-tools";
 let directory: string;
 const put = (name: string, text: string) => { const target = join(directory, name); mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, text); };
-const search = async (args: Record<string, unknown>, signal?: AbortSignal) => JSON.parse(await catalog.registered[0].execute(args, { userQuery: "Locate observation", signal }));
+const bound = () => ({ current:()=>true, workspaceRoot:()=>directory, document:()=>undefined,listDocuments:()=>[],assertCandidate:(_id:string,f:string)=>f===directory||f.startsWith(directory+sep) });
+const search = async (args: Record<string, unknown>, signal?: AbortSignal) => JSON.parse(await catalog.registered[0].execute(args, { userQuery: "Locate observation", signal, localRetrieval:bound() } as Parameters<ToolDefinition["execute"]>[1]));
+it("missing host owner cannot implicitly search the current working directory",async()=>{
+  put("sample.md","only-under-bound-root");
+  const result=JSON.parse(await catalog.registered[0].execute({query:"only-under-bound-root"},{userQuery:"locate"}));
+  expect(result.matches).toEqual([]);expect(result.errorCode).toBe("SEARCH_NOT_AUTHORIZED");
+});
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "search-contract-73-"));
   catalog.registered.length = 0;
-  registerSearchCodeTool();
+  registerSearchCodeTool({native:"off"});
   vi.spyOn(process, "cwd").mockReturnValue(directory);
 });
 afterEach(() => {

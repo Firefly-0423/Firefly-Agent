@@ -1,0 +1,218 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { writeFileSync } from "node:fs";
+import os from "node:os";
+import { createHash } from "node:crypto";
+import { authorizedSearch } from "./authorized-text-search";
+import type { PendingChatAttachment } from "../../../shared/chat-types";
+import type { SearchHostOptions } from "./text-search-backend";
+import type { ToolContext } from "../../tooling/registry/tool-context";
+let dir: string, doc: PendingChatAttachment | undefined, active: boolean, root: string | undefined;
+const appRoot = path.resolve(__dirname, "../../../..");
+const mkContext = () =>
+  ({
+    userQuery: "local fixture",
+    mode: "work",
+    localRetrieval: {
+      current: () => active,
+      workspaceRoot: () => root,
+      listDocuments: () => (doc ? [doc] : []),
+      document: (_id: string, p: string) => (doc && p === doc.filePath ? doc : undefined),
+      assertCandidate: (_id: string, p: string) =>
+        active && !!((root && (p === root || p.startsWith(root + path.sep))) || doc?.filePath === p),
+    },
+  }) as ToolContext;
+const options = (backend: "native" | "async-node", onBackend: (x: string) => void = () => {}): SearchHostOptions => ({
+  native: backend === "native" ? "auto" : "off",
+  onBackend,
+  application: { isPackaged: false, resources: path.join(appRoot, "resources"), getAppPath: () => appRoot },
+});
+const run = (args: Record<string, unknown>, h: SearchHostOptions, ctx = mkContext()) =>
+  authorizedSearch("search_text", args, ctx, h).then((x) => JSON.parse(x));
+function put(name: string, text: string | Buffer) {
+  return fs.writeFile(path.join(dir, name), text);
+}
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "ff-p31-search-"));
+  root = dir;
+  doc = undefined;
+  active = true;
+});
+afterEach(async () => {
+  if (path.dirname(path.resolve(dir)) !== path.resolve(os.tmpdir()) || !path.basename(dir).startsWith("ff-p31-search-"))
+    throw Error("fixture");
+  await fs.rm(dir, { recursive: true });
+});
+async function office() {
+  const zip = new (require("jszip"))();
+  zip.file(
+    "word/document.xml",
+    '<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>visible office</w:t></w:r></w:p><w:p><w:r><w:t>hidden tail</w:t></w:r></w:p></w:body></w:document>',
+  );
+  return zip.generateAsync({ type: "nodebuffer" }) as Promise<Buffer>;
+}
+async function makePdf() {
+  const PDF = require("pdfkit"),
+    d = new PDF({ autoFirstPage: true });
+  const out: Buffer[] = [];
+  return new Promise<Buffer>((res, rej) => {
+    d.on("data", (b: Buffer) => out.push(b));
+    d.on("end", () => res(Buffer.concat(out)));
+    d.on("error", rej);
+    d.text("visible pdf");
+    d.end();
+  });
+}
+for (const backend of process.platform === "win32" ? (["native", "async-node"] as const) : (["async-node"] as const)) {
+  describe(backend, () => {
+    it("searches code, markdown/vault, real DOCX/PDF; excludes denied file and ignored output via the same scope", async () => {
+      await put("source.ts", "before\nvisible code");
+      await put("notes.md", "visible note");
+      await put("guide.docx", await office());
+      await put("guide.pdf", await makePdf());
+      await put(".env", "visible denied");
+      await put(".gitignore", "ignored.md\n");
+      await put("ignored.md", "visible ignored");
+      const used: string[] = [];
+      const r = await run(
+        { query: "visible", contextLines: 0 },
+        options(backend, (x) => used.push(x)),
+      );
+      expect(used).toEqual([backend]);
+      expect(r.matches.map((m: { path: string }) => m.path).sort()).toEqual([
+        "guide.docx",
+        "guide.pdf",
+        "notes.md",
+        "source.ts",
+      ]);
+    });
+    it("only an exact selected document when no root; hash and endLine constrain previews and surrounding lines", async () => {
+      const data = await office();
+      const file = path.join(dir, "guide.docx");
+      await fs.writeFile(file, data);
+      await put("unselected.md", "visible other");
+      root = undefined;
+      doc = {
+        filePath: file,
+        name: "guide.docx",
+        kind: "document",
+        readScope: {
+          name: "guide.docx",
+          path: file,
+          partialAccepted: true,
+          sha256: createHash("sha256").update(data).digest("hex"),
+          endLine: 1,
+          totalLines: 2,
+        },
+      };
+      const r = await run({ query: "visible", contextLines: 5 }, options(backend));
+      expect(r.matches).toHaveLength(1);
+      expect(r.matches[0].after).toEqual([]);
+      expect(JSON.stringify(r)).not.toContain("hidden tail");
+      expect((await run({ query: "hidden" }, options(backend))).matches).toEqual([]);
+      doc.readScope!.sha256 = "wrong";
+      expect((await run({ query: "visible" }, options(backend))).matches).toEqual([]);
+    });
+    it("revocation after authorized materialization suppresses all results and counts", async () => {
+      await put("a.md", "visible");
+      const r = await run(
+        { query: "visible" },
+        options(backend, () => {
+          active = false;
+        }),
+      );
+      expect(r).toMatchObject({ errorCode: "SEARCH_NOT_AUTHORIZED", totalMatches: 0, matches: [] });
+    });
+    it("reports bounded scans instead of reporting no match as exhaustive", async () => {
+      await put("a.md", "some source text");
+      const r = await run({ query: "text" }, { ...options(backend), limits: { bytes: 4 } });
+      expect(r).toMatchObject({ truncated: true, scanLimited: true, matches: [] });
+    });
+  });
+}
+it("unavailable packaged helper or a binary from inside the active workspace stays on the async backend", async () => {
+  const used: string[] = [];
+  await put("local.md", "visible");
+  const h: SearchHostOptions = {
+    native: "auto",
+    onBackend: (x) => used.push(x),
+    application: { isPackaged: true, resources: dir, getAppPath: () => dir },
+  };
+  await run({ query: "visible" }, h);
+  expect(used).toEqual(["async-node"]);
+  if (process.platform === "win32") {
+    await fs.mkdir(path.join(dir, "bin"));
+    await fs.copyFile(
+      path.join(appRoot, "native/target/text-search-stage/firefly-text-search.exe"),
+      path.join(dir, "bin/firefly-text-search.exe"),
+    );
+    await run({ query: "visible" }, h);
+    expect(used).toEqual(["async-node", "async-node"]);
+  }
+});
+it("does not expose stale content when a file changes after capture but before return", async () => {
+  const p = path.join(dir, "note.md");
+  await fs.writeFile(p, "visible");
+  const r = await run(
+    { query: "visible" },
+    options("async-node", () => writeFileSync(p, "now changed")),
+  );
+  expect(r).toMatchObject({ errorCode: "SEARCH_NOT_AUTHORIZED", matches: [], totalMatches: 0 });
+});
+it("marks oversized files as a partial scan while continuing to valid smaller files", async () => {
+  await put("large.md", Buffer.alloc(1024 * 1024 + 1, 97));
+  await put("small.md", "visible");
+  const r = await run({ query: "visible" }, options("async-node"));
+  expect(r).toMatchObject({ scanLimited: true, truncated: true });
+  expect(r.matches[0].path).toBe("small.md");
+});
+it("honors host cancellation and timeout without returning partial context", async () => {
+  await put("note.md", "visible");
+  const controller = new AbortController();
+  const ctx = { ...mkContext(), signal: controller.signal };
+  const r = await run(
+    { query: "visible", mode: "regex" },
+    options("async-node", () => controller.abort()),
+    ctx,
+  );
+  expect(r).toMatchObject({ errorCode: "SEARCH_CANCELLED", matches: [] });
+  await put("large.md", "visible\n".repeat(100000));
+  const r2 = await run({ query: "visible" }, { ...options("async-node"), limits: { timeoutMs: 1 } });
+  expect(r2).toMatchObject({ errorCode: "SEARCH_TIMEOUT", matches: [] });
+});
+it.runIf(process.platform === "win32")(
+  "uses packaged Windows resources and reports exactly the same UTF-16 locations as the fallback",
+  async () => {
+    const work = path.join(dir, "workspace"),
+      resources = path.join(dir, "synthetic-resources"),
+      bin = path.join(resources, "bin");
+    await fs.mkdir(work);
+    await fs.mkdir(bin, { recursive: true });
+    root = work;
+    await fs.copyFile(
+      path.join(appRoot, "native/target/text-search-stage/firefly-text-search.exe"),
+      path.join(bin, "firefly-text-search.exe"),
+    );
+    await fs.writeFile(path.join(work, "note.md"), "🍃流萤 Needle\n🪷needle");
+    const used: string[] = [];
+    const h: SearchHostOptions = {
+      application: {
+        isPackaged: true,
+        resources,
+        getAppPath: () => {
+          throw Error("not a dev build");
+        },
+      },
+      onBackend: (x) => used.push(x),
+    };
+    const a = await run({ query: "needle", contextLines: 0 }, h),
+      b = await run(
+        { query: "needle", contextLines: 0 },
+        options("async-node", (x) => used.push(x)),
+      );
+    expect(used).toEqual(["native", "async-node"]);
+    expect(a.matches).toEqual(b.matches);
+    expect(a.matches.map((x: { column: number }) => x.column)).toEqual([6, 3]);
+  },
+);
