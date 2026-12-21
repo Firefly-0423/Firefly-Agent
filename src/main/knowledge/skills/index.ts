@@ -109,8 +109,10 @@ export async function initSkills(
   storage: StorageContext = getStorageContext(),
   host?: ExternalHostSession,
   readModeOverrides: () => SkillModeOverrides = () => ({}),
+  hostVersion?: string,
 ): Promise<void> {
   // Reset before reading the new profile, including a failed initialization.
+  skillRegistry.setHostVersion(hostVersion);
   skillRegistry.setExternalAccessGate(() => false);
   for (const skill of skillRegistry.getAll()) skillRegistry.unregister(skill.id);
   context = { storage, state: new ExternalSkillStateStore(storage, host), expected: new Map(), readModeOverrides, retainedPresets: new Set() };

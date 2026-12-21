@@ -1,3 +1,6 @@
+import {p24FixtureWire} from "../../model/providers/p24-wire.test-support";
+import {skillTokens} from "../../model/prompt/skill-budget";
+import {buildSkillCatalog} from "../../knowledge/skills/skill-catalog";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -111,7 +114,7 @@ describe("persistent specialist runtime", () => {
       modes: ["code"], effectKind: "read",
       manifest: { id: "fixture-auto", version: "1.0.0", defaultEnabled: true, entry: "", dependencies: [], autoInject: true },
     };
-    fs.writeFileSync(skill.bodyPath, "---\nname: fixture-auto\ndescription: fixture\n---\nAuthorized fixture rules");
+    fs.writeFileSync(skill.bodyPath, "---\nname: fixture-auto\ndescription: fixture\n---\nAuthorized fixture rules"+" a".repeat(25500));
     skillRegistry.register(skill);
     const runLoop = vi.fn(complete);
     const scopes = [{ name: "fixture", path: path.join(parent.resolvedWorkspaceRoot!, "public.txt"), sha256: "a".repeat(64), totalLines: 10, endLine: 2, partialAccepted: true }];
@@ -120,6 +123,12 @@ describe("persistent specialist runtime", () => {
         capabilities: { mode: "code", tools: [read], toolIds: new Set([read.id]), skills: [skill], skillIds: new Set([skill.id]) } },
         profiles: [{ ...profile, allowedSkillIds: [skill.id] }], modelSettings: models, runLoop });
       await execute({ agentId: profile.id, prompt: "fixture" });
+      const input=runLoop.mock.calls[0][0];const wire=p24FixtureWire([{role:"system",content:input.systemPrompt}]);const sys=wire.messages[0].content;
+      expect(sys).toContain("Fixture specialist identity");expect(sys).toContain("不能降低目标工具");
+      expect(sys).not.toContain("[firefly.skill.v1:");const omitted=sys.indexOf("[skill tail omitted]");expect(omitted).toBeGreaterThan(sys.indexOf("Authorized fixture rules"));
+      const catalogAt=sys.indexOf("## Skill 选择");const cat=buildSkillCatalog([skill]);expect(sys.slice(catalogAt,catalogAt+cat.length)).toBe(cat);
+      const body=sys.slice(catalogAt+cat.length,omitted+"[skill tail omitted]".length).trim();
+      expect(skillTokens(cat)+skillTokens(body)).toBeLessThanOrEqual(25000);
       expect(runLoop.mock.calls[0][0].systemPrompt).toContain("Authorized fixture rules");
       expect(runLoop.mock.calls[0][0].toolContext?.workReadScopes).toEqual(scopes);
       expect(runLoop.mock.calls[0][0].allowedBuiltinToolIds).toEqual(new Set(["update_todo", "read_tool_result"]));

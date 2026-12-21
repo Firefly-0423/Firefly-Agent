@@ -1,3 +1,4 @@
+import { projectSkillRequest } from "../prompt/skill-budget";
 import { isDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
@@ -139,6 +140,7 @@ export class AnthropicAdapter implements ChatVendorAdapter {
   constructor(public readonly id: string, public capability: ProviderCapability) {}
 
   buildRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest {
+    req=projectSkillRequest(req,"anthropic");
     const cacheMessages = this.capability.cacheStrategy === "cache_control" && supportsMessageCacheBreakpoint(this.id, req.model);
     const endpoint = resolveApiEndpoint(cfg.baseUrl, this.transport).url;
     const url = new URL(endpoint);

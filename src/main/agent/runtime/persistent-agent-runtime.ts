@@ -1,3 +1,4 @@
+import {scopedSkillSections} from "../../model/prompt/skill-context";
 import type { AgentExecuteRequest, AgentExecuteResult } from "../loop/run-ports";
 export type { AgentExecuteRequest, AgentExecuteResult };
 import type { AcquireAgentSessionInput } from "../tasks/agent-session-registry";
@@ -131,7 +132,7 @@ export function createAgentExecutor(input: {
     }
     const result = await runChildSession({
       ...input, session, lease, delegationScope, recoverRunId, prompt, description: profile.role,
-      systemPrompt: [profile.systemPrompt, buildSkillCatalog([...capabilities.skills]), skillContext].filter(Boolean).join("\n\n"),
+      systemPrompt: [profile.systemPrompt, scopedSkillSections(buildSkillCatalog([...capabilities.skills]), skillContext)].filter(Boolean).join("\n\n"),
       tools: [...capabilities.tools],
       config: { totalTimeoutMs: profile.timeoutMs, ...(model.contextWindowTokens ? { contextWindowTokens: model.contextWindowTokens } : {}) },
       parent: {

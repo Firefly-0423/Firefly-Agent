@@ -57,16 +57,18 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
       const matches = await store.find({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
         resultRef: reference.value, query: needle, forModel:true });
       if (!matches) return notFound();
-      return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,
+      const {sourceBudgetClass,...data}=matches;
+      return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"skill"},
         message: matches.matches.length > 0 ? `在完整工具结果中找到 ${matches.matches.length} 处匹配` : "完整工具结果中没有匹配内容",
-        output: JSON.stringify(matches) };
+        output: JSON.stringify(data) };
     }
     if (typeof from !== "number" || typeof count !== "number") return invalidArguments("offset 和 length 必须是数字");
     const page = await store.read({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
       resultRef: reference.value, offset: from, length: count, forModel:true });
     if (!page) return notFound();
-    return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,
-      message: `已读取完整工具结果的第 ${page.offset} 个码点起内容`, output: JSON.stringify(page) };
+    const {sourceBudgetClass,...data}=page;
+    return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"skill"},
+      message: `已读取完整工具结果的第 ${page.offset} 个码点起内容`, output: JSON.stringify(data) };
   } catch (cause) {
     if (cause instanceof ToolOutputInvalidInputError) return invalidArguments(cause.message);
     return runtimeSafety(cause instanceof ToolOutputCorruptError ? "工具结果记录损坏，无法安全读取" : "工具结果读取失败");

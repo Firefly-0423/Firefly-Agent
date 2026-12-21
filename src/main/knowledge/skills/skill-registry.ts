@@ -2,11 +2,16 @@
 // 启动阶段由 initSkills 注入扫描结果；正文与 references 按需读取，正文读取后会缓存。
 
 import * as fs from "fs";
+import { createHash } from "node:crypto";
 import * as path from "path";
 import type { SkillEntry, SkillMode, SkillModeOverrides } from "./types";
 import { isExternalSkillId, parseSkillFrontmatter } from "./skill-scanner";
 
+import { skillCompatibleWithHost } from "./skill-metadata";
+
 export class SkillRegistry {
+  private hostVersion?: string;
+  setHostVersion(version: string | undefined): void { this.hostVersion = version; this.bodyCache.clear(); }
   private availability = new Map<string, () => boolean>();
   private skills = new Map<string, SkillEntry>();
   private bodyCache = new Map<string, string>();
@@ -18,8 +23,19 @@ export class SkillRegistry {
     this.bodyCache.clear();
   }
 
+  private matchesLocalRevision(skill:SkillEntry,bytes:Buffer):boolean {
+    if(!skill.sourceRevision||createHash("sha256").update(bytes).digest("hex")===skill.sourceRevision)return true;
+    // Preserve the old headerless text-only editing path, but never transplant a
+    // version floor, effect, recommendation, dependency or visibility declaration.
+    return !skill.minHostVersion&&!skill.recommendedPlugins&&!skill.effectKind&&!skill.tools&&!skill.modes&&!skill.hiddenFromUi
+      &&!bytes.toString("utf8").replace(/^\uFEFF/,"").startsWith("---");
+  }
   private canAccess(skill: SkillEntry): boolean {
-    if (!isExternalSkillId(skill.id)) return true;
+    if (!skillCompatibleWithHost(skill.minHostVersion, this.hostVersion)) return false;
+    if (!isExternalSkillId(skill.id)) {
+      if(!skill.sourceRevision)return true;
+      try{return this.matchesLocalRevision(skill,fs.readFileSync(skill.bodyPath));}catch{return false;}
+    }
     if (!skill.enabled || skill.external?.status !== "ready") return false;
     try { return this.externalAccessGate(skill) === true; } catch { return false; }
   }
@@ -86,7 +102,7 @@ export class SkillRegistry {
 
   isAvailable(id: string): boolean {
     const skill = this.skills.get(id);
-    if (isExternalSkillId(id) && (!skill || !this.canAccess(skill))) return false;
+    if (skill ? !this.canAccess(skill) : isExternalSkillId(id)) return false;
     return this.probeAvailable(id);
   }
 
@@ -99,16 +115,18 @@ export class SkillRegistry {
     const skill = this.skills.get(id);
     if (!skill || !this.canAccess(skill)) return null;
     const cached = this.bodyCache.get(id);
-    if (cached !== undefined) return cached;
+    if (!skill.sourceRevision && cached !== undefined) return cached;
     try {
-      const raw = fs.readFileSync(skill.bodyPath, "utf8");
+      const bytes = fs.readFileSync(skill.bodyPath);
+      const raw=bytes.toString("utf8");
+      if(!this.matchesLocalRevision(skill,bytes))return null;
       // 复用扫描器的纯数据解析器：头部一旦变化或不安全，就不能当作指令原样使用；无头部的旧式纯文本仍然支持
       let parseFailed = false;
       const parsed = parseSkillFrontmatter(raw, () => { parseFailed = true; });
-      if (parseFailed) return null;
+      if (parseFailed || (parsed && (!skillCompatibleWithHost(parsed.minHostVersion,this.hostVersion) || parsed.minHostVersion!==skill.minHostVersion))) return null;
       const body = parsed ? parsed.body : raw.trim();
       if (!this.canAccess(skill)) return null;
-      return this.remember(id, body);
+      return skill.sourceRevision ? body : this.remember(id, body);
     } catch {
       return null;
     }

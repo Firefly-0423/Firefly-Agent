@@ -23,6 +23,8 @@ export interface SkillEntry {
   description: string;
   dirPath: string;
   bodyPath: string;
+  /** Local user installation: only the exact scanned bytes may supply metadata, bodies or references. */
+  sourceRevision?: string;
   source: "builtin" | "user";
   enabled: boolean;
   references: string[];
@@ -31,6 +33,8 @@ export interface SkillEntry {
   manifest?: SkillManifest;
   /** 缺省按 unknown 处理，不会借此获得任何工具权限。 */
   effectKind?: ToolEffectKind;
+  minHostVersion?: string;
+  recommendedPlugins?: string[];
   /** 缺省表示 work/code 两种模式都可用；覆盖层优先于此字段。 */
   modes?: SkillMode[];
   /** 为 true 则设置面板不展示（如系统级语气校准 skill）。 */
@@ -41,7 +45,7 @@ export interface SkillEntry {
 
 /** frontmatter 解析结果；body 是剥离 frontmatter 后剩下的正文。 */
 export interface ParsedSkill
-  extends Pick<SkillEntry, "tools" | "version" | "effectKind" | "modes" | "hiddenFromUi"> {
+  extends Pick<SkillEntry, "tools" | "version" | "effectKind" | "modes" | "hiddenFromUi" | "minHostVersion" | "recommendedPlugins"> {
   body: string;
   description: string;
   name: string;

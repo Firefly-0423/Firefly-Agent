@@ -38,6 +38,8 @@ export interface ExternalSkillRevisions {
 
 /** Reviewed Firefly metadata of a Firefly-native Skill (visibility and labels only, never a grant). */
 export interface ExternalNativeMetadata {
+  minHostVersion?: string;
+  recommendedPlugins?: string[];
   modes?: ("work" | "code")[];
   effectKind?: "read" | "mutation" | "verification" | "external_side_effect";
   tools?: string[];

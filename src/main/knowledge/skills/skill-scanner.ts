@@ -1,6 +1,7 @@
 // Skill 目录扫描与 frontmatter 解析。这里的函数不依赖 electron，路径由调用方传入。
 
 import * as fs from "fs";
+import { createHash } from "node:crypto";
 import * as path from "path";
 import { parseSkillMatter, SkillFrontmatterError, type SkillFrontmatterErrorCode } from "./skill-frontmatter";
 import type { ParsedSkill, SkillEntry, SkillManifest, SkillMode } from "./types";
@@ -8,7 +9,7 @@ import type { ToolEffectKind } from "../../tooling/registry/tool-registry";
 import { logger } from "../../../shared/logger";
 import { LogTag } from "../../../shared/logger-tags";
 
-import { KNOWN_SKILL_EFFECTS as KNOWN_EFFECTS, KNOWN_SKILL_MODES as KNOWN_MODES } from "./skill-metadata";
+import { readDisclosureMetadata, KNOWN_SKILL_EFFECTS as KNOWN_EFFECTS, KNOWN_SKILL_MODES as KNOWN_MODES } from "./skill-metadata";
 const EXTERNAL_PREFIX = "external-";
 
 /** 读取并校验 manifest.json；任一字段不符或解析失败都视为没有 manifest。 */
@@ -78,10 +79,13 @@ export function parseSkillFrontmatter(content: string, onError?: (code: SkillFro
     if (typeof meta.name !== "string" || !meta.name) return null;
     if (typeof meta.description !== "string" || !meta.description) return null;
     if (meta.tools !== undefined && !Array.isArray(meta.tools)) return null;
+    const disclosure = readDisclosureMetadata(meta);
+    if (!disclosure) { onError?.("SKILL_FRONTMATTER_PARSE_ERROR"); return null; }
     const effect = typeof meta.effectKind === "string" && KNOWN_EFFECTS.has(meta.effectKind)
       ? meta.effectKind as ToolEffectKind
       : undefined;
     return {
+      ...disclosure,
       name: meta.name,
       description: meta.description,
       tools: Array.isArray(meta.tools) ? meta.tools.map(String) : undefined,
@@ -136,9 +140,9 @@ export function scanSkills(dir: string, source: "builtin" | "user"): SkillEntry[
       console.warn("[Skills] 跳过无 SKILL.md 的目录:", skillDir);
       continue;
     }
-    let text: string;
+    let text: string, raw: Buffer;
     try {
-      text = fs.readFileSync(mdFile, "utf8");
+      raw=fs.readFileSync(mdFile);text=raw.toString("utf8");
     } catch {
       continue;
     }
@@ -160,12 +164,15 @@ export function scanSkills(dir: string, source: "builtin" | "user"): SkillEntry[
       version: parsed.version ?? manifest?.version,
       dirPath: skillDir,
       bodyPath: mdFile,
+      ...(source==="user"?{sourceRevision:createHash("sha256").update(raw).digest("hex")}:{ }),
       references: listReferenceFiles(skillDir),
       enabled: manifest?.defaultEnabled ?? true,
       source,
       manifest,
       effectKind: parsed.effectKind,
       modes: parsed.modes,
+      ...(parsed.minHostVersion ? { minHostVersion: parsed.minHostVersion } : {}),
+      ...(parsed.recommendedPlugins ? { recommendedPlugins: parsed.recommendedPlugins } : {}),
       hiddenFromUi: parsed.hiddenFromUi,
     });
   }

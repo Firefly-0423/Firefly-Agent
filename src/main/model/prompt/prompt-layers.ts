@@ -1,3 +1,5 @@
+import {cacheableSkillSystemText,projectSkillRequest} from "./skill-budget";
+import { liveSkillHintFrame } from "./skill-result-hints";
 import { projectArtifactObservation } from "./artifact-observation";
 import { projectDesktopObservation } from "./desktop-observation";
 import { createHash } from "crypto";
@@ -16,14 +18,24 @@ export function captureStableSystemCacheProof(request: ChatRequest): StableSyste
   const system = systems[0];
   const text = issuedCacheableSystems.get(system);
   if (!text || system.content !== text || system.visibility !== undefined || system.internal !== undefined) return undefined;
+  let permitted=text;
+  if(text.includes("[firefly.skill.v1:")){
+    try{
+      const stable=cacheableSkillSystemText(text);if(!stable)return;
+      const actual=projectSkillRequest(request,"google-genai").messages[request.messages.indexOf(system)];
+      if(actual?.content!==stable)return;
+      permitted=stable;
+    }catch{return;}
+  }
   const proof = Object.freeze({ purpose: "explicit-provider-cache" as const });
-  issuedCacheProofs.set(proof, text);
+  issuedCacheProofs.set(proof, permitted);
   return proof;
 }
 export function readStableSystemCacheProof(proof: StableSystemCacheProof): string | undefined {
   return issuedCacheProofs.get(proof);
 }
 function trustPromptContext(message: ChatMessage): ChatMessage {
+  if (typeof message.content === "string" && message.content.includes("[firefly.skill.v1:")) message.skillBudgetContext = true;
   issuedContexts.set(message, JSON.stringify(message));
   return message;
 }
@@ -81,6 +93,8 @@ export function composePromptLayers(layers: PromptLayers, persistedMessages: rea
     const observation = projectDesktopObservation(persisted) ?? projectArtifactObservation(persisted);
     if (observation) return observation;
     const projected = toModelVisibleMessage(persisted);
+    // Old audit copies can carry optional bounded data, never a live privilege.
+    if (persisted.visibility === "internal" && typeof projected.content === "string" && projected.content.includes("[firefly.skill.v1:")) projected.skillBudgetContext = true;
     // Portable summaries are prior model output, not new system instructions. Providers
     // that hoist all system messages must not absorb a newly generated summary in the prefix.
     if (projected.role === "system" && typeof projected.content === "string"
@@ -91,8 +105,9 @@ export function composePromptLayers(layers: PromptLayers, persistedMessages: rea
     }
     return isTrustedInternalTranscriptMessage(persisted) ? trustPromptContext(projected) : projected;
   })];
-  if (layers.runtimeContext?.trim()) messages.push(trustPromptContext({
-    role: "user", content: `<runtime_context>\n${layers.runtimeContext.trim()}\n</runtime_context>`,
+  const runtime=[layers.runtimeContext?.trim(),liveSkillHintFrame(persistedMessages)].filter(Boolean).join("\n\n");
+  if (runtime) messages.push(trustPromptContext({
+    role: "user", content: `<runtime_context>\n${runtime}\n</runtime_context>`,
   }));
   return {
     messages, metadata: {

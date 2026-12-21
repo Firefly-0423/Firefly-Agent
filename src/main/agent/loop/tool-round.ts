@@ -1,3 +1,4 @@
+import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
 import { TranscriptWriteError } from "./transcript-sink";
@@ -136,6 +137,17 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
   const buffered = run.streamController.flushProgressBufferAsProgress();
   if (buffered) host.onEvent?.({ type: "progress_text", content: buffered });
   const readBudget = workReadBudget(run, ordinary);
+  // Bind the actual target and its original admission before approval/dispatch, not a
+  // same-named tool (or a new grant) found after awaiting persistence.
+  const hintReaders = new Map<ToolCall, () => readonly string[]>();
+  const scope = run.toolDispatchContext.toolContext;
+  if (catalog && scope) for (const call of ordinary) {
+    const target = run.toolDispatchContext.tools.find(t => t.id === call.name);
+    const read = target?.modelSkillRecommendations;
+    if (target?.pluginMeta && read && !guarded.has(call) && catalog.available(target.id) === target) {
+      hintReaders.set(call, () => catalog.available(target.id) === target ? read(scope) : []);
+    }
+  }
   let scheduled: ToolCallScheduleResult;
   try {
     scheduled = await scheduleToolCalls({
@@ -167,7 +179,7 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
         }, readBudget);
       },
       closeGroup: (group) => host.toolContext?.execution?.coordinator.closeGroup(group) ?? Promise.resolve(),
-      commit: ({ call }, result) => commitToolResult(run, call, researchSlots ? { ...result, toolSideEffect: "read_only" } : result, readBudget),
+      commit: ({ call }, result) => commitToolResult(run, call, researchSlots ? { ...result, toolSideEffect: "read_only" } : result, readBudget, hintReaders.get(call)),
       notExecuted: async ({ call }, reason): Promise<ToolDispatchResult> => reason === "execution_error"
         ? { outcome: "failure", category: "fatal", tool: call.name, message: "工具执行异常，结果不可用（execution error）" }
         : { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: reason },
@@ -408,7 +420,7 @@ function readFileEvidence(call: ToolCall, result: ToolDispatchResult): FileReadE
   } catch { return undefined; }
   return undefined;
 }
-async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult, readBudget?: number): Promise<ToolScheduleCommitDecision> {
+async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult, readBudget?: number, readHints?: () => readonly string[]): Promise<ToolScheduleCommitDecision> {
   const host = run.input;
   const effect = result.toolSideEffect ?? resolveCallSideEffect(run, call);
   const counters = (run.state.toolFailureStreaks ??= {});
@@ -454,6 +466,10 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
     ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
+  if (commitResult.outcome === "success" && readHints) {
+    const saved = run.messages.at(-1);
+    if (saved?.toolCallId === call.id) bindSkillHintReceipt(saved, readHints);
+  }
   host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect, ...externalReceipt(run, call),
     status: commitResult.outcome === "unknown" ? "unknown" : commitResult.outcome === "not_executed" ? "not_executed" : "committed" });
   const began = run.toolCallStartedAt.get(call.id);
