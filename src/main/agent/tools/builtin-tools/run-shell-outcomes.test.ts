@@ -77,7 +77,7 @@ describe("R3 actual shell through shared executor, scheduler and ledger", () => 
   const cases = [
     { name: "unsupported shell", input: { ...args, shell: "powershell" }, outcome: "failure", code: "SHELL_UNSUPPORTED", category: "invalid_arguments", spawn: 0 },
     { name: "missing Bash", input: { ...args, shell: "bash" }, outcome: "failure", code: "BASH_UNAVAILABLE", category: "not_found", spawn: 0 },
-    { name: "catastrophic refusal", input: { ...args, command: "shutdown /s /t 0" }, outcome: "failure", code: "E_SHELL_REJECTED", category: "permission_denied", spawn: 0 },
+    { name: "catastrophic refusal", input: { ...args, command: "shutdown /s /t 0" }, outcome: "not_executed", code: "E_SHELL_REJECTED", category: "permission_denied", spawn: 0 },
     { name: "sandbox refusal", input: args, outcome: "failure", code: "E_SHELL_REJECTED", category: "permission_denied", spawn: 0 },
     { name: "spawn error", input: args, outcome: "failure", code: "E_SHELL_SPAWN", category: "semantic_failure", spawn: 1 },
     { name: "setup error", input: args, outcome: "failure", code: "E_SHELL_SETUP", category: "semantic_failure", spawn: 0 },
@@ -118,8 +118,9 @@ describe("R3 actual shell through shared executor, scheduler and ledger", () => 
       expect(raw.outcome).toMatchObject({ status: scenario.outcome === "success" ? "succeeded" : "failed", terminal: true, retryable: false });
       expect(raw.outcome.errorCode).toBe(scenario.code);
       expect(raw.cached).toBe(scenario.outcome === "success");
-      expect(execute).toHaveBeenCalledTimes(scenario.outcome === "success" ? 1 : 2);
-      expect(mocks.spawn).toHaveBeenCalledTimes(scenario.spawn * (scenario.outcome === "success" ? 1 : 2));
+      const expectedExecutes = scenario.outcome === "success" || scenario.outcome === "not_executed" ? 1 : 2;
+      expect(execute).toHaveBeenCalledTimes(expectedExecutes);
+      expect(mocks.spawn).toHaveBeenCalledTimes(scenario.spawn * expectedExecutes);
       if (scenario.spawn) expect(observation.output).toContain("shell evidence");
       expect(fixture.run.state.uncertainEffects).toHaveLength(scenario.outcome === "unknown" ? 1 : 0);
     });

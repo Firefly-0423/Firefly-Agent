@@ -7,11 +7,11 @@ const profiles = [
 ];
 
 describe("agent model routing", () => {
-  it("returns twelve identity-only rows and validates single updates without leaking credentials", () => {
+  it("returns eleven identity-only rows and validates single updates without leaking credentials", () => {
     const settings = { modelProfiles: profiles.map(profile => ({ ...profile, apiKey: "private-fixture" })),
       agentModelProfiles: { reasoning: "local-default" } };
     const view = getAgentRoutingView(settings);
-    expect(view.agents).toHaveLength(12);
+    expect(view.agents).toHaveLength(11);
     expect(JSON.stringify(view)).not.toMatch(/private-fixture|baseUrl|apiKey/);
     const patch = updateAgentRouting(settings, { kind: "agent", id: "review", profileId: "local-code" });
     expect(patch.specialistModelProfiles).toEqual({ review: "local-code" });

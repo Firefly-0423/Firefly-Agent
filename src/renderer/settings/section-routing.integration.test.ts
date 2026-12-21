@@ -273,12 +273,12 @@ describe("settings section routing, hash initialization, IPC switch & lazy loadi
     expect(activeNavSections()).toEqual(["subagents"]);
     expect(byId("section-title").textContent).toBe("子代理");
     expect(byId("section-hint").textContent).toBe(
-      "12 位专业子代理并列列出。每位可以继承主模型，也可以单独指定一个模型档案。",
+      "11 位专业子代理并列列出。每位可以继承主模型，也可以单独指定一个模型档案。",
     );
 
     await vi.waitFor(() => {
       expect(getAgentRouting).toHaveBeenCalledTimes(1);
-      expect(byId("agent-routing-panel").querySelectorAll(".agent-routing-row")).toHaveLength(12);
+      expect(byId("agent-routing-panel").querySelectorAll(".agent-routing-row")).toHaveLength(11);
     });
     expect(tokenUsageHistory).toHaveBeenCalledTimes(1);
     expect(musicGetStatus).toHaveBeenCalledTimes(0);

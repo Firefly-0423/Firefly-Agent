@@ -10,7 +10,7 @@ describe("three approved Skills delivery",()=>{
   for(const [id,primary] of [["tob-property-based-testing","implementation"],["ecc-production-audit","ops-release"],["document-reader-validation","documents-data"]]){expect(pool.find(s=>s.id===id)).toBeDefined();expect(owners.find(s=>s.skillId===id)?.primaryAgent).toBe(primary)}
   for(const id of ["diagram","knowledge-workspace"])expect(pool.some(s=>s.id===id)).toBe(true);
   for(const id of ["assessment","tutoring","differential-review","agentic-actions-auditor"])expect(pool.some(s=>s.id===id)).toBe(false);
-  const profiles=createSpecialistProfiles("work",[],pool);expect(profiles).toHaveLength(12);for(const p of profiles)expect(p.allowedToolIds).not.toContain("delegate_agent");
+  const profiles=createSpecialistProfiles("work",[],pool);expect(profiles).toHaveLength(11);for(const p of profiles)expect(p.allowedToolIds).not.toContain("delegate_agent");
  });
  it("ships the five PBT references and complete CC license, pinned production audit MIT and independent reader workflow",()=>{
   const pool=skills(),pbt=pool.find(s=>s.id==="tob-property-based-testing")!;expect(pbt).toBeDefined();expect(pbt.references?.sort()).toEqual(["generating.md","interpreting-failures.md","libraries.md","refactoring.md","reviewing.md"]);

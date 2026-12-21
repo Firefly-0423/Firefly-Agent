@@ -2,6 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../platform/permission/permission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../platform/permission/permission")>();
+  return { ...actual, getCurrentLevel: () => "per-action" };
+});
 import { policyFor } from "../../platform/permission/permission-policy";
 import { dispatchToolCall } from "../../agent/loop/tool-dispatcher";
 import { createSpecialistProfiles } from "../../agent/runtime/specialist-profiles";

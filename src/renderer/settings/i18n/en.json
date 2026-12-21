@@ -182,7 +182,7 @@
     },
     "subagents": {
       "title": "Sub-agents",
-      "hint": "All 12 specialist sub-agents, side by side. Each one can inherit the main model or use its own model profile."
+      "hint": "All 11 specialist sub-agents, side by side. Each one can inherit the main model or use its own model profile."
     },
     "search": {
       "placeholder": "Search settings",
