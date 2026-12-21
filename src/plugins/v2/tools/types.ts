@@ -48,7 +48,7 @@ export interface RegisteredPluginTool {
   parameters: Record<string, unknown>;
   risks: PluginToolRisk[];
   modes: PluginToolMode[];
-  validateArgs: (args: unknown) => { valid: true } | { valid: false; message: string };
+  validateArgs: (args: unknown) => { valid: true } | { valid: false; message: string; safeIssue?: string };
 }
 
 export interface PluginToolProgressEvent {

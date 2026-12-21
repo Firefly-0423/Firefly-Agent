@@ -1,3 +1,4 @@
+import {safeSchemaIssue} from "../../../main/tooling/registry/external-argument-error";
 import { createHash } from "node:crypto";
 import Ajv, { type ValidateFunction } from "ajv";
 import {
@@ -420,7 +421,7 @@ export function createPluginToolService(options: PluginToolServiceOptions = {}):
         return { valid: false, message: "arguments must be a JSON object" };
       }
       if (validate(args)) return { valid: true };
-      return { valid: false, message: formatAjvErrors(validate) };
+      return { valid: false, message: formatAjvErrors(validate), safeIssue:safeSchemaIssue(validate.errors?.[0]) };
     };
 
     const toolId = pluginToolId(manifest.id, name);
@@ -462,7 +463,8 @@ export function createPluginToolService(options: PluginToolServiceOptions = {}):
         pluginName: manifest.name,
         toolName: name,
       },
-      inputSchema,
+      inputSchema, externalWireSchema: registration.parameters,
+      isExternalCurrent: () => tools.get(mapKey)?.definition === definition && registry.getById(toolId) === definition,
       // The four-state result is the outcome; output content must not be re-read as a status.
       explicitOutcome: true,
       needsContext: true,

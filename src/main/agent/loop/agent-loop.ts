@@ -2,7 +2,7 @@ import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
 import { fitLocalContextReserves } from "../../../shared/context-window";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { promptTokensOf } from "./context-usage";
-import type { ToolSpec, ChatResponse, ChatMessage } from "../../model/providers/types";
+import type { ToolSpec, ToolCall, ChatResponse, ChatMessage } from "../../model/providers/types";
 import { getAdapterForConfig } from "../../model/providers";
 import { compactResponsesHistory, hasResponsesCompaction, isOfficialOpenAIEndpoint, supportsNativeResponsesCompaction } from "../../model/providers/responses-adapter";
 import { causeCodes } from "../../model/providers/error-chain";
@@ -32,6 +32,9 @@ import { buildStableSystemPrefix, type PromptLayers } from "../../model/prompt/p
 import { logger, LogTag } from "../../base/logging/logger";
 import { frameRunInsertion } from "./run-insertion-framing";
 
+import { createDisclosureCatalog, isExternalDefinition, type DisclosureCatalog, type DisclosureEpoch } from "../../tooling/registry/disclosure-catalog";
+import { resolveHarnessTier } from "./turn-meter";
+const sessionCatalogs = new Map<string, {number:number;snapshot:DisclosureEpoch}>();
 const logTag = "[AgentLoop]";
 export type AgentLoopRun = {
   deadlineExceeded?: boolean;
@@ -56,6 +59,10 @@ export type AgentLoopRun = {
   messages: ChatMessage[];
   allToolSpecs: ToolSpec[];
   fullToolSpecs: ToolSpec[];
+  observedMemoryGeneration?:number;
+  refreshDisclosureEpoch?: () => void;
+  disclosure?: DisclosureCatalog;
+  disclosureRefs?: WeakMap<ToolCall,string>;
   streamController: StreamController;
   clock: TimeoutClock;
   state: AgentState;
@@ -76,6 +83,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   let returned = false;
   try {
     const terminal = await runAgentLoopRounds(current);
+    syncMemoryDisclosureEpoch(current);
     returned = true;
     return terminal;
   } finally {
@@ -142,9 +150,22 @@ async function acceptAdjustments(run: AgentLoopRun, firstPoll: Promise<RunAdjust
 function checkpointFailed(run: AgentLoopRun): Promise<AgentLoopResult> {
   return finishRun(run, `执行状态保存失败：${run.checkpointFailure}`, true, "error");
 }
+function rotateDisclosureEpoch(run:AgentLoopRun):void {
+  run.cache={cacheEpoch:run.cache.cacheEpoch+1,epochReason:"compaction"};
+  run.refreshDisclosureEpoch?.();
+}
+function syncMemoryDisclosureEpoch(run:AgentLoopRun,phase:"next_request"|"returned_response"="next_request"):void {
+  const accepted=run.input.memoryRun?.getAcceptedCompactionGeneration?.();
+  if(accepted!==undefined && accepted>(run.observedMemoryGeneration??0)){
+    // The model replied against the previous advertised table. Revoke refs now, but never grant a tool it did not see.
+    if(phase==="returned_response"){run.disclosure?.retireReferences();return;}
+    run.observedMemoryGeneration=accepted;rotateDisclosureEpoch(run);
+  }
+}
 async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
   const host = run.input;
   while (!run.clock.isExecutionTimeout()) {
+    syncMemoryDisclosureEpoch(run);
     if (run.checkpointFailure) return checkpointFailed(run);
     if (host.signal?.aborted) return abortedResult(run);
     if (run.config.maxRounds > 0 && run.rounds >= run.config.maxRounds) {
@@ -186,6 +207,7 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       if (host.signal?.aborted) return abortedResult(run);
       return failedStage(run, cause, cause instanceof ContextError ? "context" : "model");
     }
+    syncMemoryDisclosureEpoch(run,"returned_response");
     if (generated.safety?.blockReason) return failedStage(run,
       new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求，未执行工具"), "model");
     // A round without usage must not keep the previous round's count as the baseline: the card falls back to the estimate.
@@ -251,6 +273,12 @@ function activateDelegationForRequest(run: AgentLoopRun): void {
   const routing = run.input.delegationRouting;
   if (!routing) return;
   const available = routing.available() && run.fullToolSpecs.some(spec => spec.name === DELEGATE_AGENT_TOOL_ID);
+  // Progressive sessions advertise a stable slot only for an already configured delegation route.
+  // Eligibility is still checked on every request; a visible slot is not an execution grant.
+  if (run.disclosure?.progressive) {
+    run.toolDispatchContext.agentExecutor = available ? run.input.agentExecutor : undefined;
+    return;
+  }
   const currentlyExposed = run.allToolSpecs === run.fullToolSpecs;
   if (available === currentlyExposed) return;
   run.allToolSpecs = available ? run.fullToolSpecs : run.fullToolSpecs.filter(spec => spec.name !== DELEGATE_AGENT_TOOL_ID);
@@ -263,25 +291,52 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     Object.assign(limits, fitLocalContextReserves(limits.contextWindowTokens, limits.reservedOutputTokens, limits.safetyMarginTokens));
   }
   const restored: AgentState = input.initialState ? deepClone(input.initialState) : { todoItems: [], uncertainEffects: [] };
-  const registered: ToolSpec[] = input.tools.filter(definition => definition.id !== LOAD_ARTIFACT_TOOL_ID).map((definition) => ({ name: definition.id, description: definition.description,
-    parameters: { type: "object" as const, properties: definition.inputSchema.properties, required: definition.inputSchema.required } }));
   const artifactWindow = input.toolOutputStore?.readArtifact && canReadArtifacts(input.toolContext) ? new ArtifactTurnWindow() : undefined;
-  const advertised: ToolSpec[] = [...registered, ...getAgentLoopBuiltinToolSpecs({
-    includeArtifacts: Boolean(artifactWindow),
-    includeInteractive: input.includeInteractiveTools, includeAgent: Boolean(input.agentExecutor), agentDefinitions: input.agentDefinitions,
-    delegationCapabilities: input.delegationRouting?.capabilities, planState: input.planState,
-  }).filter((spec) => !input.allowedBuiltinToolIds || input.allowedBuiltinToolIds.has(spec.name))];
+  const local = isLocalModelEndpoint(input.vendorConfig) || input.vendorConfig.explicitTransport === "ollama-native";
+  const frontier = !input.disableExternalDisclosure && !input.allowedBuiltinToolIds && !input.toolContext?.strictWorkspacePolicy &&
+    !input.toolContext?.codeWritePilot && input.externalToolTier !== "standard" && resolveHarnessTier(input.vendorConfig) === "frontier";
+  const scope = input.disclosureSessionKey && JSON.stringify([input.disclosureSessionKey,frontier,local]);
+  const previous = scope ? sessionCatalogs.get(scope) : undefined;
+  const initialCache = input.initialCache ?? (previous ? {cacheEpoch:previous.number,epochReason:"run_start" as const}:INITIAL_AGENT_LOOP_CACHE_STATE);
+  const surface = (number:number, initial:boolean) => {
+    const reuse = initial && initialCache.epochReason!=="recovery" && previous?.number===number ? previous.snapshot:undefined;
+    const catalog=createDisclosureCatalog(input.tools,{frontier,local,mode:input.conversationMode??input.toolContext?.mode,currentScopedTools:input.currentScopedExternalTools},reuse);
+    if(scope){sessionCatalogs.delete(scope);sessionCatalogs.set(scope,{number,snapshot:catalog.epoch});
+      if(sessionCatalogs.size>128)sessionCatalogs.delete(sessionCatalogs.keys().next().value!);}
+    const specs:ToolSpec[] = catalog.advertise(input.tools).filter(d=>d.id!==LOAD_ARTIFACT_TOOL_ID).map(d=>({
+      name:d.id,description:d.description,parameters:d.externalWireSchema??{type:"object",properties:d.inputSchema.properties,required:d.inputSchema.required}
+    }));
+    specs.push(...getAgentLoopBuiltinToolSpecs({includeArtifacts:Boolean(artifactWindow),includeInteractive:input.includeInteractiveTools,
+      includeAgent:Boolean(input.agentExecutor),agentDefinitions:input.agentDefinitions,delegationCapabilities:input.delegationRouting?.capabilities,
+      planState:input.planState}).filter(spec=>!input.allowedBuiltinToolIds||input.allowedBuiltinToolIds.has(spec.name)));
+    return {catalog,specs};
+  };
+  const {catalog:disclosure,specs:advertised}=surface(initialCache.cacheEpoch,true);
   const interactive: ToolDispatchContext = { state: restored, tools: input.tools, onEvent: input.onEvent,
     requestUserClarification: input.requestUserClarification, includeInteractiveTools: input.includeInteractiveTools,
     allowedBuiltinToolIds: input.allowedBuiltinToolIds, toolOutputStore: input.toolOutputStore, artifactWindow,
     toolContext: { userQuery: input.toolContext?.userQuery ?? "", ...input.toolContext, signal: input.signal } };
   return {
-    input, config: limits, state: restored, clock: new TimeoutClock(limits.totalTimeoutMs, limits.userWaitTimeoutMs),
+    observedMemoryGeneration:input.memoryRun?.getAcceptedCompactionGeneration?.()??0,
+    refreshDisclosureEpoch() {
+      if(input.refreshScopedExternalTools && !input.disableExternalDisclosure && !input.allowedBuiltinToolIds) {
+        const fresh=input.refreshScopedExternalTools();
+        input.tools=[...input.tools.filter(d=>!isExternalDefinition(d)),...fresh.filter(isExternalDefinition)];
+        this.toolDispatchContext.tools=input.tools;this.askDispatchContext.tools=input.tools;
+      }
+      const next=surface(this.cache.cacheEpoch,false);
+      this.disclosure=next.catalog;this.disclosureRefs=new WeakMap();
+      this.toolDispatchContext.recommendedPluginTools=next.catalog.recommend;
+      this.toolDispatchContext.isExternalAdmitted=d=>next.catalog.available(d.id)===d;
+      this.fullToolSpecs=next.specs;this.allToolSpecs=next.specs;
+      activateDelegationForRequest(this);
+    },
+    input, disclosure, disclosureRefs:new WeakMap(), config: limits, state: restored, clock: new TimeoutClock(limits.totalTimeoutMs, limits.userWaitTimeoutMs),
     streamController: new StreamController(), allToolSpecs: advertised, fullToolSpecs: advertised,
     messages: [...input.messages], toolOutputs: [], insertions: [],
-    cache: input.initialCache ? { ...input.initialCache } : { ...INITIAL_AGENT_LOOP_CACHE_STATE }, rounds: 0,
+    cache: {...initialCache}, rounds: 0,
     checkpoint() { checkpoint(this); }, askDispatchContext: interactive,
-    toolDispatchContext: { ...interactive, checkPermission: input.checkPermission, toolContext: input.toolContext,
+    toolDispatchContext: { ...interactive, recommendedPluginTools:disclosure.recommend,isExternalAdmitted:d=>disclosure.available(d.id)===d, checkPermission: input.checkPermission, toolContext: input.toolContext,
       executionLedger: input.executionLedger, agentExecutor: input.agentExecutor, deferOutputPersistence: true,
       delegationCapabilities: input.delegationRouting?.capabilities }, toolCallStartedAt: new Map(),
   };
@@ -420,7 +475,7 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
     return {after,failed:false};
   // Retained recovery rows are from the original transcript, never from the transient tool-clear view.
   const originals=view!==run.messages?new Map(view.map((message,index)=>[message,run.messages[index]!])):undefined;
-  run.cache={cacheEpoch:run.cache.cacheEpoch+1,epochReason:"compaction"};
+  rotateDisclosureEpoch(run);
   run.messages=originals?replacement.map(message=>originals.get(message)??message):replacement;
   run.measuredUsage=undefined;
   host.onCompactionLifecycle?.({status:"committed",messageCountBefore:messageCount,messageCountAfter:replacement.length,cache:{...run.cache}});

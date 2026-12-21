@@ -17,6 +17,10 @@ export type AgentRunRequestSnapshot = {
   isolatedDesktopOperator?: "march7";
 };
 export type PersistedToolCall = {
+  /** Set only by the host after an explicit confirmation of this exact prior effect. */
+  confirmedEffectId?: string;
+  /** Host-produced only; never store a second copy of sensitive model arguments. */
+  externalTargetFingerprint?: string;
   updatedAt: number; status: PersistedToolCallStatus; sideEffect: SideEffectKind; toolName: string; toolCallId: string;
 };
 export type AgentRunSession = {

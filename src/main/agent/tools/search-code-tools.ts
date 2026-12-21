@@ -82,6 +82,10 @@ function searchTree(directory: string, root: string, needle: string, mode: "lite
 }
 
 async function executeSearchCode(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
+  if (args.response_format !== undefined && args.response_format !== "concise" && args.response_format !== "detailed") {
+    return JSON.stringify({success:false,errorCode:"INVALID_RESPONSE_FORMAT",cause:"response_format must be concise or detailed.",
+      example:{name:"search_text",arguments:{query:"example",response_format:"concise"}},retryable:false});
+  }
   const needle = String(args.query || "").trim();
   if (!needle) return JSON.stringify({ success: false, errorCode: "INVALID_QUERY", error: "query 不能为空", retryable: false, matches: [], totalMatches: 0, returnedMatches: 0, truncated: false });
   const mode: "literal" | "regex" = args.mode === "regex" ? "regex" : "literal";
@@ -129,7 +133,8 @@ async function executeSearchCode(args: Record<string, unknown>, ctx?: ToolContex
     const response = await Promise.race([pending, timeout]);
     if (timer) clearTimeout(timer);
     logger.info(LogTag.BuiltinTools, `搜索完成: queryLen=${needle.length} mode=${mode} matches=${response.returnedMatches}/${response.totalMatches} truncated=${response.truncated}`);
-    return JSON.stringify(response);
+    return JSON.stringify(args.response_format === "concise" ? {...response,matches:response.matches.map(
+      ({path,line,column,preview})=>({path,line,column,preview:preview.slice(0,160)}))} : response);
   } catch (failure) {
     if (timer) clearTimeout(timer);
     const message = failure instanceof Error ? failure.message : String(failure);
@@ -145,7 +150,7 @@ export function registerSearchCodeTool(): void {
     enabled: true,     risk: "safe",
     modes: ["code", "work"],     effectKind: "read" as const,
     isConcurrencySafe: () => true,     verificationPolicy: "none" as const,
-    needsContext: true,     inputSchema: { type: "object", properties: { query: { type: "string", description: "搜索文本" }, paths: { type: "array", description: "搜索路径（相对于工作区根目录，默认 '.'）", items: { type: "string" } }, fileGlobs: { type: "array", description: "文件过滤 glob（如 '*.ts', 'src/**/*.js'）", items: { type: "string" } }, mode: { type: "string", enum: ["literal", "regex"], description: "搜索模式：literal（默认）或 regex" }, maxMatches: { type: "number", description: "最多返回匹配数（默认 20，上限 100）" }, contextLines: { type: "number", description: "上下文行数（默认 2，上限 5）" }, caseSensitive: { type: "boolean", description: "是否区分大小写（默认 false）" }, }, required: ["query"], },
+    needsContext: true,     inputSchema: { type: "object", properties: { response_format: { type: "string", enum: ["concise","detailed"], description: "concise: file, line and short preview only; detailed: include surrounding lines (legacy default)." }, query: { type: "string", description: "搜索文本" }, paths: { type: "array", description: "搜索路径（相对于工作区根目录，默认 '.'）", items: { type: "string" } }, fileGlobs: { type: "array", description: "文件过滤 glob（如 '*.ts', 'src/**/*.js'）", items: { type: "string" } }, mode: { type: "string", enum: ["literal", "regex"], description: "搜索模式：literal（默认）或 regex" }, maxMatches: { type: "number", description: "最多返回匹配数（默认 20，上限 100）" }, contextLines: { type: "number", description: "上下文行数（默认 2，上限 5）" }, caseSensitive: { type: "boolean", description: "是否区分大小写（默认 false）" }, }, required: ["query"], },
     fileTargets: (args, ctx) => searchFileTargets(args, ctx?.resolvedWorkspaceRoot ?? process.cwd()),
     execute: executeSearchCode,
   });
@@ -158,7 +163,7 @@ export function registerSearchTextTool(): void {
     enabled: true,     risk: "safe",
     modes: ["code", "work"],     effectKind: "read" as const,
     isConcurrencySafe: () => true,     verificationPolicy: "none" as const,
-    needsContext: true,     inputSchema: { type: "object", properties: { query: { type: "string", description: "要搜索的文本" }, mode: { type: "string", enum: ["literal", "regex"], description: "搜索模式：literal（默认，字面匹配）或 regex（正则表达式）" }, paths: { type: "array", description: "搜索路径（相对于工作区根目录，默认 '.'）", items: { type: "string" } }, fileGlobs: { type: "array", description: "文件过滤 glob（如 '*.ts' 会自动扩展为 '**/*.ts' 覆盖子目录）", items: { type: "string" } }, maxMatches: { type: "number", description: "最多返回匹配数（默认 20，上限 100）" }, contextLines: { type: "number", description: "上下文行数（默认 2，上限 5）" }, caseSensitive: { type: "boolean", description: "是否区分大小写（默认 false）" }, }, required: ["query"], },
+    needsContext: true,     inputSchema: { type: "object", properties: { response_format: { type: "string", enum: ["concise","detailed"], description: "concise: file, line and short preview only; detailed: include surrounding lines (legacy default)." }, query: { type: "string", description: "要搜索的文本" }, mode: { type: "string", enum: ["literal", "regex"], description: "搜索模式：literal（默认，字面匹配）或 regex（正则表达式）" }, paths: { type: "array", description: "搜索路径（相对于工作区根目录，默认 '.'）", items: { type: "string" } }, fileGlobs: { type: "array", description: "文件过滤 glob（如 '*.ts' 会自动扩展为 '**/*.ts' 覆盖子目录）", items: { type: "string" } }, maxMatches: { type: "number", description: "最多返回匹配数（默认 20，上限 100）" }, contextLines: { type: "number", description: "上下文行数（默认 2，上限 5）" }, caseSensitive: { type: "boolean", description: "是否区分大小写（默认 false）" }, }, required: ["query"], },
     fileTargets: (args, ctx) => searchFileTargets(args, ctx?.resolvedWorkspaceRoot ?? process.cwd()),
     execute: executeSearchCode,
   });

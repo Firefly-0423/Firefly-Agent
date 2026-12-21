@@ -89,6 +89,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
   let tail: Promise<void> = Promise.resolve();
   let runLifecycle: MainMemoryRunLifecycle | undefined;
   const summaryFuse = options.summary?.fuse ?? new AutoCompactionFuse();
+  let acceptedCompactionGeneration=0;
   let summaryIds: string[] = [], summaryTurn: string | undefined;
   let summaryProjection: { id: string; token: object; messages: ChatMessage[] } | undefined;
   const facades = new WeakMap<TranscriptSink, { lifecycle: MainMemoryRunLifecycle; sink: TranscriptSink }>();
@@ -222,6 +223,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         }
       }
       const checkpoint = summary && options.checkpointProjection?.(current.checkpointProofs, current.summaryTurnCount(summary.protectedRecentTurns));
+      let acceptedNewSummary=false;
       let checkpointDemand: number | undefined;
       let liveCheckpoint: typeof summaryProjection;
       if (checkpoint) {
@@ -280,7 +282,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
                   });
                 check(signal);current.assertCurrent();
                 const after=("afterTokens" in receipt?receipt.afterTokens:undefined)??before;
-                if(receipt.status==="projected"){ summaryProjection=receipt.modelProjection;summaryIds=[]; }
+                if(receipt.status==="projected"){ acceptedNewSummary=true; summaryProjection=receipt.modelProjection;summaryIds=[]; }
                 if(started){
                   summaryFuse.record(before,after,after>=policy.softCompactTriggerTokens,receipt.status==="failed"?"failed":"no-benefit");
                   finish(receipt.status==="projected"?"success":receipt.status==="failed"?"failed":"no-benefit",after);
@@ -309,9 +311,10 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
               else if(receipt.status!=="not-attempted")summaryFuse.record(beforeTokens,afterTokens,receipt.status==="no-benefit");
               if (project) {
                 summaryProjection = receipt.status === "projected" ? receipt.modelProjection : undefined;
+                acceptedNewSummary=receipt.status==="projected";
                 summaryIds = [];
               } else if (receipt.status === "committed" && receipt.summaryId) {
-                summaryIds = [receipt.summaryId];
+                summaryIds = [receipt.summaryId];acceptedNewSummary=true;
               }
             } catch (error) {
               // Existing policy may suppress an older summary input while canonical
@@ -327,6 +330,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         }
       }
       const projection = summaryProjection ?? liveCheckpoint;
+      if(acceptedNewSummary && (projection || summaryIds.length))acceptedCompactionGeneration++;
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
         ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
@@ -335,6 +339,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}),
         ...(historyCoverage ? { historyCoverage } : {}) };
     },
+    getAcceptedCompactionGeneration:()=>acceptedCompactionGeneration,
     getCompactionDiagnostics:()=>summaryFuse.diagnostics(),
     async onResponse({ snapshot, signal }) {
       check(signal);

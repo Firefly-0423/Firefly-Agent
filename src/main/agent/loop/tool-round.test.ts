@@ -97,8 +97,8 @@ describe("runToolRound", () => {
     const f = fixture({ effectKind: "external_side_effect" });
     f.run.input.toolContext = { runId: "context-run" } as NonNullable<AgentLoopInput["toolContext"]>;
     vi.mocked(dispatchToolCall).mockResolvedValueOnce({ outcome: "unknown", tool: "fixture", message: "unknown", toolSideEffect: "non_idempotent_side_effect" });
-    await runToolRound(f.run, [call("a"), call("b")]);
-    expect(f.state.uncertainEffects).toEqual([{ id: "context-run:a", toolCallId: "a", fingerprint: "fixture()", toolName: "fixture", message: "副作用已发起，但 Runtime 无法确认是否生效" }]);
+    await runToolRound(f.run, [call("a", "fixture", '{"value":"private-native-fixture"}'), call("b")]);
+    expect(f.state.uncertainEffects).toEqual([{ id: "context-run:a", toolCallId: "a", fingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/), toolName: "fixture", message: "副作用已发起，但 Runtime 无法确认是否生效" }]);
     expect(f.observations().map(o => o.outcome)).toEqual(["unknown", "not_executed"]);
   });
   it("continues after unknown read-only results but halts on fatal results", async () => {
@@ -195,4 +195,14 @@ describe("interactive tool rounds", () => {
     expect(f.observations()[0]).toMatchObject({ outcome: "failure", category: "not_found", message: "当前渠道不支持交互式工具" });
     expect(f.observations()[1].outcome).toBe("success"); expect(f.run.clock.startUserWait).not.toHaveBeenCalled();
   });
+});
+
+it("persists opaque, real target identity on ordinary direct external calls and unknown local result-write failure", async()=>{
+ const f=fixture({mcpServerId:"fixture",effectKind:"external_side_effect"},{runId:"run"});
+ f.run.input.transcriptSink={appendToolResult:async()=>{throw Error("fixture-storage");}} as never;
+ await expect(runToolRound(f.run,[call("logical","fixture",'{"value":"private-fixture"}')])).rejects.toThrow();
+ expect(f.state.uncertainEffects[0]?.fingerprint).toMatch(/^sha256:[a-f0-9]{64}$/);
+ const records=f.lifecycle.mock.calls.map(([event])=>event).filter(e=>e.status==="planned"||e.status==="started");
+ expect(records.length).toBeGreaterThan(0);for(const record of records)expect(record.externalTargetFingerprint).toBe(f.state.uncertainEffects[0].fingerprint);
+ expect(JSON.stringify([...records,...f.state.uncertainEffects])).not.toContain("private-fixture");
 });

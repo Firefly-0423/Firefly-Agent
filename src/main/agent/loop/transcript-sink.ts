@@ -330,7 +330,8 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
         // 派发过但没有结果的（started / unknown）记为 unknown；还没派发的（planned）记为 not_executed。
         // 其它状态的结果在生命周期发布前已经写入轨迹，这里不需要再补。
         const status = statusById.get(call.toolCallId)?.status;
-        const outcome: ToolCallOutcome = status === "started" || status === "unknown" ? "unknown" : "not_executed";
+        const unknownGateway = call.toolName === "mcp_call_tool" && !status;
+        const outcome: ToolCallOutcome = status === "started" || status === "unknown" || unknownGateway ? "unknown" : "not_executed";
         const assistantEntryId = assistantEntryOfCall.get(call.toolCallId) ?? "unknown-assistant";
         const reasonText = outcome === "unknown" ? "工具执行中被取消，结果未知" : "取消时未开始执行";
         const message: ChatMessage = {

@@ -1,3 +1,4 @@
+import { defineOwnedRead } from "../../../tooling/registry/owned-read-format";
 import { toolRegistry, type ToolDefinition } from "../../../tooling/registry/tool-registry";
 import { openKnowledgeWorkspace } from "../knowledge-workspace";
 import { openNote } from "./obsidian-open";
@@ -280,7 +281,7 @@ const executions: Record<string, Executor> = {
   obsidian_read_section: readNoteSection, obsidian_edit: editNote, obsidian_open_note: openNoteInApp,
 };
 export function registerObsidianTools(): void {
-  for (const specification of specifications()) toolRegistry.register({ ...specification, execute: executions[specification.id] });
+  for (const specification of specifications()) toolRegistry.register(defineOwnedRead(specification, executions[specification.id]));
 }
 export function unregisterObsidianTools(): void {
   for (const id of Object.keys(executions)) toolRegistry.unregister(id);

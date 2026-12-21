@@ -12,7 +12,10 @@ import { canReadArtifacts, executeLoadArtifact, LOAD_ARTIFACT_TOOL_ID, type Arti
 import { executeReadToolResult, READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { resolveSideEffect } from "./side-effect-resolver";
 import { extractFileChangesFromOutput } from "../../tooling/registry/tool-evidence";
+import { digestInvocation } from "./external-recovery-identity";
 import { findBlockingUncertainEffect, isNonWritingDesktopCall } from "./uncertain-effect-guard";
+import { externalArgumentError } from "../../tooling/registry/external-argument-error";
+import { isExternalDefinition, externalDefinitionPresent, externalOwnerGeneration } from "../../tooling/registry/disclosure-catalog";
 import { ExecutionLedger } from "./execution-ledger";
 import { executeToolDefinition } from "../../tooling/registry/tool-executor";
 import type { ToolOutputStore } from "./tool-output/tool-output-store";
@@ -26,7 +29,7 @@ import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
-import { createToolInvocationContext } from "../../tooling/registry/tool-context";
+import { createToolInvocationContext, type ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 import { evaluateToolDispatchGovernance } from "../governance/governance-engine";
@@ -55,6 +58,9 @@ export type ToolDispatchContext = {
   artifactWindow?: ArtifactTurnWindow;
   truncation?: TruncationConfig;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
+  recommendedPluginTools?: ToolContext["recommendedPluginTools"];
+  isExternalAdmitted?: (tool:ToolDefinition)=>boolean;
+  externalSchemaRef?: string;
   checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<ToolPermissionDecision>;
   includeInteractiveTools?: boolean;
   requestUserClarification?: (card: unknown) => Promise<unknown>;
@@ -81,6 +87,8 @@ function revalidateToolPermission(
   approvalRequired: boolean,
   governedAutoAllow = false,
 ): boolean {
+  if(isExternalDefinition(tool) && ctx.isExternalAdmitted?.(tool)===false)return false;
+  if (isExternalDefinition(tool) && !externalDefinitionPresent(tool)) return false;
   if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow);
   const risk = tool.risk ?? "safe";
   const target = toolPolicyTarget(tool);
@@ -143,24 +151,29 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   // snapshotId changes even for an otherwise identical physical write.
   const uncertain = call.name === "computer_use_desktop"
     ? !isNonWritingDesktopCall(call.name, parsed) && ctx.state.uncertainEffects.find(entry => entry.toolName === call.name)
-    : findBlockingUncertainEffect(ctx.state, identity, call.name);
+    : findBlockingUncertainEffect(ctx.state, identity, call.name, Boolean(definition && isExternalDefinition(definition) && resolveSideEffect(definition,parsed)!=="read_only"));
   if (uncertain) return { outcome: "not_executed", category: "runtime_safety", tool: call.name,
     message: call.name === "computer_use_desktop"
       ? `桌面操作结果未确认（${uncertain.id}），可先 observe 核对；继续写入前必须通过 confirm_uncertain_effect 获得明确同意。`
       : `该副作用已有一次未确认结果（${uncertain?.id ?? "unknown"}），在 reconcile 或 ask 用户前不能重复执行` };
   if (!definition) return { outcome: "failure", category: "not_found", tool: call.name, message: `工具 "${call.name}" 未注册` };
+  if (isExternalDefinition(definition) && ctx.isExternalAdmitted?.(definition)===false)return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"External tool is outside the current scope.",retryDecision:"no_retry"};
+  if (isExternalDefinition(definition) && !externalDefinitionPresent(definition))
+    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"External tool is no longer available.",retryDecision:"no_retry"};
   if (definition.validateArgs) {
     const checked = definition.validateArgs(parsed);
     if (!checked.valid) {
-      const detail = `ERR_INVALID_ARGUMENT: ${checked.message}`;
+      const external = isExternalDefinition(definition);
+      const detail = external ? JSON.stringify(externalArgumentError(definition,ctx.externalSchemaRef,checked)) : `ERR_INVALID_ARGUMENT: ${checked.message}`;
       return {
         outcome: "not_executed",
         category: "invalid_arguments",
         tool: call.name,
         message: detail,
+        ...(external ? {output:detail,retryDecision:"no_retry" as const}:{}),
         rawResult: {
           toolId: definition.id,
-          args: parsed,
+          args: external ? {} : parsed,
           status: "failed",
           output: detail,
           errorCode: "ERR_INVALID_ARGUMENT",
@@ -171,6 +184,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       };
     }
   }
+  if (isExternalDefinition(definition) && !ctx.checkPermission) return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"No authorization service is available for this external call.",retryDecision:"no_retry"};
   const protectedTargetDenial = (): ToolCallResult | undefined => {
     if (!definition.fileTargets) return undefined;
     try {
@@ -247,6 +261,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if (beforeExecution) return beforeExecution;
     if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow)) return denied();
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
+      ...(ctx.recommendedPluginTools ? {recommendedPluginTools:ctx.recommendedPluginTools}:{}),
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
       authorizedToolCall: ctx.checkPermission
@@ -272,9 +287,12 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if (ownedControl) return invoke();
     return owner.coordinator.runLeaf(scope, classifyToolExecutionMode(call, ctx.tools) === "parallel" ? "shared" : "exclusive", ctx.toolContext?.signal, invoke);
   };
+  // A cached success can contain output. Recheck the live target before looking it up, not just when executing.
+  if (isExternalDefinition(definition) && !revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow))
+    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"External tool is no longer authorized.",retryDecision:"no_retry"};
   if (ctx.executionLedger) {
     const cached = await ctx.executionLedger.execute({ logicalInvocationId: `${ctx.toolContext?.runId ?? "unknown"}:${call.id}`,
-      capability: definition.id, targetRefs: targets, args: parsed }, coordinate);
+      ...(isExternalDefinition(definition)?{ownerGeneration:externalOwnerGeneration(definition,ctx.toolContext?.mode)}:{}),capability: definition.id, targetRefs: targets, args: parsed }, coordinate);
     executed = { toolId: definition.id, args: parsed, ...cached.outcome, ...(cached.cached ? { deduplicated: true } : {}) };
   } else executed = { toolId: definition.id, args: parsed, ...await coordinate() };
   const limits = ctx.truncation ?? DEFAULT_TRUNCATION;
@@ -288,7 +306,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   if (outcome === "unknown") {
     const effectId = `${ctx.toolContext?.runId ?? "unknown-run"}:${call.id}`;
     if (!ctx.state.uncertainEffects.some((entry) => entry.id === effectId)) ctx.state.uncertainEffects.push({
-      id: effectId, toolCallId: call.id, fingerprint: identity, toolName: call.name, message: "副作用已发起，但 Runtime 无法确认是否生效",
+      id: effectId, toolCallId: call.id, fingerprint: digestInvocation(identity), toolName: call.name, message: "副作用已发起，但 Runtime 无法确认是否生效",
     });
   }
   const observed: ToolDispatchResult = {

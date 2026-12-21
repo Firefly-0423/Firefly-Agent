@@ -1,3 +1,4 @@
+import { defineOwnedRead } from "../../tooling/registry/owned-read-format";
 import { addMemory, isUserMemoryVectorStoreReady, searchHistoryEntries } from "../../knowledge/rag";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { currentUserTimezone } from "./built-in-tools";
@@ -50,7 +51,7 @@ export function registerRecallHistoryTool(options: { personalMemoryMode?: "legac
     });
     return `[recall_history] 找到 ${chronological.length} 条相关历史：\n\n${excerpts.join("\n\n")}`;
   };
-  toolRegistry.register({
+  toolRegistry.register(defineOwnedRead({
   "id": "recall_history",
   "name": "回忆历史",
   "description": "从所有历史对话中语义检索相关内容。返回按时间排序的相关片段（最多 5 条），每条带角色和时间戳。\n\n何时用：\n- 用户说「还记得」「上次」「之前」「那个」「前几天」等指代词\n- 用户问的事在最近几轮对话里找不到答案\n- 用户接续之前的话题但当前上下文没有细节\n\n不要用于：\n- 当前对话最近几轮里能直接看到的信息\n- 完全无关的闲聊\n- 用户从没提过的事（查不到就老实说不知道）\n\n参数：query（必填，检索关键词或自然语言问题），days（可选，限制最近 N 天，默认 30）。",
@@ -74,5 +75,5 @@ export function registerRecallHistoryTool(options: { personalMemoryMode?: "legac
       "query"
     ]
   }
-, execute: HANDLER_recall_history });
+}, HANDLER_recall_history));
 }

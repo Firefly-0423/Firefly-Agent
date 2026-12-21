@@ -144,3 +144,13 @@ describe("Builtin tool contracts visible to the model", () => {
     expect(state.uncertainEffects[0].repeatAuthorization).toBeUndefined();
   });
 });
+
+it("never authorizes an unidentified external action and never clears a second run reusing the provider call ID",async()=>{
+ const state=pendingState(),old=state.uncertainEffects[0];state.uncertainEffects.push({...old,id:"other-run:same"});
+ const prompt=vi.fn(async()=>({answers:[{field:"decision",selectedValues:["allow_repeat"]}]}));
+ await executeConfirmUncertainEffect(invocation("confirm_uncertain_effect",{effectId:old.id}),state,prompt);
+ expect(state.uncertainEffects.map(e=>e.id)).toEqual(["other-run:same"]);
+ const remaining=state.uncertainEffects[0];remaining.argumentsUnavailable=true;remaining.toolName="mcp_call_tool";
+ prompt.mockClear();const denied=await executeConfirmUncertainEffect(invocation("confirm_uncertain_effect",{effectId:remaining.id}),state,prompt);
+ expect(denied.outcome).not.toBe("success");expect(prompt).not.toHaveBeenCalled();expect(state.uncertainEffects).toHaveLength(1);
+});

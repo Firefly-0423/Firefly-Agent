@@ -64,6 +64,8 @@ export type FireflyRunOptions = {
   availableSkills?: SkillRouteInfo[];
   socialContext?: { enabled: true; conversationId: string; userTurnId: string; assistantTurnId: string; retrievedAtoms: SocialAtom[]; now: number; };
   requestUserClarification?: ( card: import("../../../shared/ask-clarification").AskClarificationCard, signal?: AbortSignal, ) => Promise<import("../../../shared/ask-clarification").AskUserAnswer>;
+  /** Host only; never derived from renderer instructions or model messages. */
+  canonicalRecovery?: { conversationId: string; effects: import("../loop/types").UncertainEffect[] };
   recoveryContext?: string;
   runtimeEnvironmentContext?: string;
   cleanMessages?: ChatMessage[];
@@ -96,6 +98,9 @@ export type FireflyRunOptions = {
   workspaceAutoPermit?: import("../../tooling/registry/tool-context").WorkspaceAutoRunPermit;
   /** Main desktop only, not part of an AGUI renderer payload. */
   codeWritePilot?: import("./code-write-pilot-run").CodeWritePilotRun;
+  /** Fresh mode-filtered candidates only for ordinary desktop cache-epoch transitions. */
+  currentScopedExternalTools?:()=>readonly ToolDefinition[];
+  refreshScopedExternalTools?:()=>readonly ToolDefinition[];
   capabilities?: RunCapabilities;
   tools?: ToolDefinition[];
   timeoutMs: number;

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  settingsFile: "",
   reactChatWindow: null as unknown,
   sidebarWindow: null as unknown,
   settingsWindow: null as unknown,
@@ -72,6 +73,7 @@ vi.mock("../../memory/legacy/panel", () => ({
 }));
 vi.mock("../../knowledge/rag", () => ({ deleteImportedDoc: mocks.deleteImportedDoc }));
 vi.mock("../../base/storage/settings-store", () => ({
+  getGeneralSettingsPath: () => { if(!state.settingsFile)throw Error("NO_FIXTURE_SETTINGS");return state.settingsFile; },
   loadUserProfile: mocks.loadUserProfile,
   saveUserProfile: mocks.saveUserProfile,
   getAvatarPath: mocks.getAvatarPath,
@@ -477,6 +479,85 @@ describe("tool catalog and mode overrides", () => {
     expect(mocks.saveGeneralSettings).not.toHaveBeenCalled();
   });
 
+  it("retires only opted-in Chat MCP access when the real master setting is turned off and on between requests",async()=>{
+    const {ToolRegistry}=await vi.importActual<typeof import("../../tooling/registry/tool-registry")>("../../tooling/registry/tool-registry");
+    const {createDisclosureCatalog}=await import("../../tooling/registry/disclosure-catalog");
+    const {resolveRunCapabilities}=await import("../../agent/runtime/run-capabilities");
+    const settings=await vi.importActual<typeof import("../../platform/settings/settings-facade")>("../../platform/settings/settings-facade");
+    state.settingsFile=path.join(tempDir(),"general.json");
+    try{
+      const registry=new ToolRegistry(),toolModeOverrides:import("../../../shared/mode-overrides").ToolModeOverrides={};
+      for(let i=0;i<16;i++){const id="fixture_remote__lookup_"+i;
+        registry.register({id,mcpServerId:"fixture_remote",name:"Lookup",description:"Lookup",enabled:true,
+          inputSchema:{type:"object",properties:{}},execute:vi.fn()});toolModeOverrides[id]={chat:true};}
+      settings.saveGeneralSettings({chatToolsEnabled:true,toolModeOverrides});
+      const options=(mode:"chat"|"work")=>({local:false,frontier:true,mode,currentScopedTools:()=>resolveRunCapabilities({
+        mode,toolRegistry:registry,skillRegistry:{getEnabledForMode:()=>[]},activeSearchBackend:"off",
+        toolModeOverrides:settings.loadGeneralSettings().toolModeOverrides,chatToolsEnabled:settings.loadGeneralSettings().chatToolsEnabled}).tools});
+      const cp=options("chat"),wp=options("work"),defs=cp.currentScopedTools();expect(defs).toHaveLength(16);
+      const chat=createDisclosureCatalog(defs,cp),work=createDisclosureCatalog(defs,wp),toolId=defs[0].id;
+      const ref=chat.load({toolId}).schemaRef,workRef=work.load({toolId}).schemaRef;
+      const prefix=JSON.stringify(chat.advertise(defs));expect(ref).toBeTruthy();
+      settings.saveGeneralSettings({chatToolsEnabled:false});settings.saveGeneralSettings({chatToolsEnabled:true});
+      expect(JSON.parse(fs.readFileSync(state.settingsFile,"utf8")).chatToolsEnabled).toBe(true);
+      expect(chat.resolve({schemaRef:ref,args:{}})).toHaveProperty("error");
+      expect(chat.load({toolId})).toHaveProperty("error");expect(JSON.stringify(chat.advertise(defs))).toBe(prefix);
+      expect(work.resolve({schemaRef:workRef,args:{}})).toHaveProperty("target",defs[0]);
+      expect(createDisclosureCatalog(defs,cp).load({toolId}).schemaRef).toBeTruthy();
+    }finally{state.settingsFile="";}
+  });
+  it("retires the Work authority on committed off/on IPC saves even with no query in between",async()=>{
+    const {ToolRegistry}=await vi.importActual<typeof import("../../tooling/registry/tool-registry")>("../../tooling/registry/tool-registry");
+    const {createDisclosureCatalog}=await import("../../tooling/registry/disclosure-catalog");
+    const settings=await vi.importActual<typeof import("../../platform/settings/settings-facade")>("../../platform/settings/settings-facade");
+    state.settingsFile=path.join(tempDir(),"general.json");
+    mocks.loadGeneralSettings.mockImplementation(settings.loadGeneralSettings);mocks.saveGeneralSettings.mockImplementation(settings.saveGeneralSettings);
+    try {
+      const f=fixture(),registry=new ToolRegistry(),pluginId="dev.authority.fixture";
+      for(let i=0;i<16;i++)registry.register({id:"plugin_authority__read_"+i,name:"Read",description:"Read",enabled:true,
+        pluginMeta:{pluginId,pluginName:"Fixture",toolName:"read_"+i},inputSchema:{type:"object",properties:{}},execute:vi.fn()});
+      const live=(mode:"work"|"code")=>registry.getEnabledToolsForMode(mode,settings.loadGeneralSettings().toolModeOverrides);
+      const options=(mode:"work"|"code")=>({local:false,frontier:true,mode,currentScopedTools:()=>live(mode)});
+      const snapshot=live("work"), target=snapshot[0], w=options("work"), c=options("code");
+      const work=createDisclosureCatalog(snapshot,w),code=createDisclosureCatalog(snapshot,c);
+      const ref=work.load({toolId:target.id}).schemaRef,codeRef=code.load({toolId:target.id}).schemaRef;
+      const prefix=JSON.stringify(work.advertise(snapshot));expect(ref).toBeTruthy();
+      for(const enabled of [false,true]){
+        await expect(f.invoke(IPC.TOOL_SET_MODE_OVERRIDE,{toolId:target.id,mode:"work",enabled})).resolves.toEqual({ok:true});
+      }
+      expect(JSON.parse(fs.readFileSync(state.settingsFile,"utf8")).toolModeOverrides[target.id].work).toBe(true);
+      expect(live("work")).toContain(target);expect(work.resolve({schemaRef:ref,args:{}})).toHaveProperty("error");
+      expect(work.load({toolId:target.id})).toHaveProperty("error");
+      expect(work.recommend([pluginId]).some(row=>row.toolId===target.id)).toBe(false);
+      expect(work.search({query:target.id}).tools).toEqual([]);expect(JSON.stringify(work.advertise(snapshot))).toBe(prefix);
+      expect(createDisclosureCatalog(snapshot,w,work.epoch).load({toolId:target.id})).toHaveProperty("error");
+      expect(code.resolve({schemaRef:codeRef,args:{}})).toHaveProperty("target",target);
+      expect(createDisclosureCatalog(snapshot,w).load({toolId:target.id}).schemaRef).toBeTruthy();
+    } finally {state.settingsFile="";}
+  });
+  it("immediately narrows an active Work catalog after the actual settings IPC acknowledges a mode override", async () => {
+    const { ToolRegistry } = await vi.importActual<typeof import("../../tooling/registry/tool-registry")>("../../tooling/registry/tool-registry");
+    const { resolveRunCapabilities } = await import("../../agent/runtime/run-capabilities");
+    const { createDisclosureCatalog } = await import("../../tooling/registry/disclosure-catalog");
+    const f = fixture(), registry = new ToolRegistry();
+    let overrides: import("../../tooling/registry/tool-registry").ToolModeOverrides = {};
+    mocks.loadGeneralSettings.mockImplementation(() => ({toolModeOverrides:overrides}));
+    mocks.saveGeneralSettings.mockImplementation(next => { overrides = next.toolModeOverrides; });
+    for (let i=0; i<16; i++) registry.register({id:"plugin_fixture__read_"+i,name:"Read",description:"Read",enabled:true,
+      pluginMeta:{pluginId:"dev.fixture",pluginName:"Fixture",toolName:"read_"+i},inputSchema:{type:"object",properties:{}},execute:vi.fn()});
+    const current = () => resolveRunCapabilities({mode:"work",toolRegistry:registry,skillRegistry:{getEnabledForMode:()=>[]},
+      activeSearchBackend:"off",toolModeOverrides:mocks.loadGeneralSettings().toolModeOverrides}).tools;
+    const snapshot=current(), target=snapshot[0], catalog=createDisclosureCatalog(snapshot,{local:false,frontier:true,currentScopedTools:current});
+    const prefix=JSON.stringify(catalog.advertise(snapshot));const ref=catalog.load({toolId:target.id}).schemaRef;
+    expect(ref).toBeTruthy();
+    await expect(f.invoke(IPC.TOOL_SET_MODE_OVERRIDE,{toolId:target.id,mode:"work",enabled:false})).resolves.toEqual({ok:true});
+    expect(target.enabled).toBe(true);expect(current()).not.toContain(target);
+    expect(catalog.load({toolId:target.id})).toHaveProperty("error");
+    expect(catalog.resolve({schemaRef:ref,args:{}})).toHaveProperty("error");
+    expect(catalog.search({query:target.id}).tools).toEqual([]);
+    expect(catalog.recommend(["dev.fixture"]).some(row=>row.toolId===target.id)).toBe(false);
+    expect(JSON.stringify(catalog.advertise(snapshot))).toBe(prefix);
+  });
   it("merges a tool override into the existing per-tool record", async () => {
     const f = fixture();
     mocks.loadGeneralSettings.mockReturnValue({

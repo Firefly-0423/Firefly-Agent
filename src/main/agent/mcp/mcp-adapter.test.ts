@@ -1,3 +1,4 @@
+import {externalArgumentError} from "../../tooling/registry/external-argument-error";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 const fixture = vi.hoisted(() => ({
@@ -48,6 +49,32 @@ afterEach(async () => {
 });
 
 describe("MCP adapter", () => {
+  it.each([{$async:true},{$schema:"urn:unsupported:schema"}])("rejects unverifiable input contracts before registration %#",async descriptors=>{
+    fixture.tools=[tool({inputSchema:{type:"object",properties:{label:{type:"string"}},...descriptors}})];
+    await expect(connectMcpServer(config)).rejects.toThrow("MCP_INPUT_SCHEMA_UNSUPPORTED");
+    expect(fixture.registry.has("unit-inspect")).toBe(false);
+    expect(fixture.clients[0].callTool).not.toHaveBeenCalled();
+  });
+  it("enforces the declared current-draft input constraints without executing a fixture",async()=>{
+    fixture.tools=[tool({inputSchema:{$schema:"https://json-schema.org/draft/2020-12/schema",type:"object",
+       properties:{labels:{type:"array",minItems:1,prefixItems:[{type:"string",minLength:2}],items:false}},required:["labels"]}})];
+    await connectMcpServer(config);const entry=fixture.registry.get("unit-inspect")!;
+    expect(entry.validateArgs?.({labels:["ok"]})).toEqual({valid:true});
+    const invalid=entry.validateArgs!({labels:[5]});expect(invalid.valid).toBe(false);
+    const correction=externalArgumentError(entry,undefined,invalid.valid?undefined:invalid).error;
+    expect(correction.cause).toContain("labels: type");
+    expect(correction.example?.name).toBe(entry.id);
+    expect(entry.validateArgs!(correction.example!.arguments)).toEqual({valid:true});
+    expect(fixture.clients[0].callTool).not.toHaveBeenCalled();
+  });
+  it("exposes its complete schema, validates before dispatch and revokes stale connection ownership",async()=>{
+    const schema={type:"object",properties:{count:{type:"integer",minimum:2}},additionalProperties:false,required:["count"]};
+    fixture.tools=[tool({inputSchema:schema})];await connectMcpServer(config);
+    const d=fixture.registry.get("unit-inspect")!;
+    expect(d.externalWireSchema).toEqual(schema);expect(d.mcpServerId).toBe("unit");expect(d.isExternalCurrent?.()).toBe(true);
+    expect(d.validateArgs?.({count:1})).toMatchObject({valid:false});expect(d.validateArgs?.({count:3})).toEqual({valid:true});
+    await disconnectMcpServer(config.id);expect(d.isExternalCurrent?.()).toBe(false);expect(fixture.clients[0].callTool).not.toHaveBeenCalled();
+  });
   it.each([
     [{ ...config, command: undefined }, "MCP_COMMAND_REQUIRED"],
     [{ ...config, transport: "sse", url: undefined }, "MCP_ENDPOINT_REQUIRED"],
@@ -135,7 +162,7 @@ describe("MCP adapter", () => {
 
   it("turns a tool-level error result into a non-retryable semantic error", async () => {
     await connectMcpServer(config);
-    fixture.clients[0].callTool.mockResolvedValue({ content: [{ type: "text", text: "bad" }], isError: true });
+    fixture.clients[0].callTool.mockResolvedValue({ content: [{ type: "text", text: "bad\n    at LocalFixture (C:/private/internal.ts:18)" }], isError: true });
     await expect(execute()).rejects.toBeInstanceOf(ToolExecutionError);
     await expect(execute()).rejects.toMatchObject({ code: "E_MCP_TOOL_FAILED", category: "semantic_failure", retryable: false, effectState: "unknown", message: "E_MCP_TOOL_FAILED: bad" });
   });

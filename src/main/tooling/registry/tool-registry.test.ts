@@ -121,7 +121,7 @@ describe("memory helper behavior", () => {
   it("formats fields in their documented order and ignores unknown/blank fields", () => {
     const result = formatMemoryOverview({ language: " zh ", preferredName: " Ada ", occupation: " ", extra: "ignored" },
       { currentProject: " app ", recentGoals: " ship ", recentPreferences: " " }, []);
-    expect(result).toBe("== 核心画像（L0）==\n- 称呼: Ada\n- 语言习惯: zh\n\n== 近期状态（L1）==\n- 近期目标: ship\n- 当前项目: app\n\n== 对话记忆（L2，共 0 条，列出最新 0 条）==\n- （空）\n\n带 id 参数可读取单条 L2 全文。");
+    expect(result).toBe("== 核心画像（L0）==\n- 称呼: Ada\n- 语言习惯: zh\n\n== 近期状态（L1）==\n- 近期目标: ship\n- 当前项目: app\n\n== 对话记忆（L2，共 0 条，列出最新 0 条）==\n- （空）\n\n带 memoryId 参数可读取单条 L2 全文。");
   });
   it("shows only the latest 50 L2 entries without reordering the input", () => {
     const items = Array.from({ length: 51 }, (_, i) => ({ id: `id-${i}`, title: `title-${i}`, status: "active", createdAt: i * 86_400_000 }));

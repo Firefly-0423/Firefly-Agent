@@ -82,7 +82,35 @@ function planLocalResearchBatch(run: AgentLoopRun, calls: readonly ToolCall[]): 
   return slots;
 }
 
+import { digestInvocation } from "./external-recovery-identity";
+import { CALL, LOAD, SEARCH, repair, isExternalDefinition } from "../../tooling/registry/disclosure-catalog";
 export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Promise<ToolRoundOutcome> {
+  const guarded = new Map<ToolCall,()=>ToolDispatchResult>();
+  const catalog=run.disclosure;
+  if(catalog){
+    const reply=(call:ToolCall, value:object):ToolDispatchResult=>{
+      const failed="error" in value;
+      return {tool:call.name,outcome:failed?"not_executed":"success",category:failed?"invalid_arguments":undefined,
+        message:failed?"External tool request declined":"Scoped external catalog",output:JSON.stringify(value),
+        toolSideEffect:"read_only",retryDecision:"no_retry"};
+    };
+    toolCalls=toolCalls.map(call=>{
+      const params=tryParseToolCallArgs(call)??{};
+      if(call.name===SEARCH || call.name===LOAD){
+        guarded.set(call,()=>reply(call,catalog.progressive ? (call.name===SEARCH?catalog.search(params):catalog.load(params)) : {error:{code:"slot_not_advertised",cause:"This scope uses direct external tool definitions."}}));
+      }else if(call.name===CALL){
+        if(!catalog.progressive){guarded.set(call,()=>reply(call,{error:{code:"slot_not_advertised",cause:"Use a directly advertised tool in this scope."}}));return call;}
+        const resolved=catalog.resolve(params);
+        if("error" in resolved){guarded.set(call,()=>reply(call,resolved));return call;}
+        const target={...call,name:resolved.target.id,arguments:JSON.stringify(resolved.args)};
+        run.disclosureRefs?.set(target,params.schemaRef as string);
+        return target;
+      }else if(run.input.tools.some(tool=>tool.id===call.name && isExternalDefinition(tool)) && (catalog.progressive||!catalog.available(call.name))){
+        guarded.set(call,()=>reply(call,catalog.progressive ? repair("schema_reference_required","Use a loaded schema and the call slot.",call.name) : {error:{code:"tool_unavailable",cause:"Tool is not available in this scope."}}));
+      }
+      return call;
+    });
+  }
   const host = run.input;
   const researchSlots = planLocalResearchBatch(run, toolCalls);
   const declarations: (AgentLoopToolLifecycleEvent & { status: "planned" })[] = toolCalls.map((call) => {
@@ -90,7 +118,8 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
     let effect: SideEffectKind = "non_idempotent_side_effect";
     try { effect = resolveSideEffect(host.tools.find((entry) => entry.id === call.name), parseToolCallArgs(call)); }
     catch { /* 参数或分类器不可用时采用保守类别。 */ }
-    return { toolCallId: call.id, toolName: call.name, toolSideEffect: effect, status: "planned" };
+    return { toolCallId: call.id, toolName: call.name, toolSideEffect: effect,
+      ...externalReceipt(run, call),status: "planned" };
   });
   if (host.onToolsPlanned) host.onToolsPlanned(declarations);
   else for (const declaration of declarations) host.onToolLifecycle?.(declaration);
@@ -125,6 +154,8 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
         return mode === "delegation" && !host.toolContext?.execution ? "exclusive" : mode;
       },
       execute: (invocation) => {
+        const control=guarded.get(invocation.call);
+        if(control)return Promise.resolve(control());
         const slot = researchSlots?.get(invocation.call);
         if (!slot) return executeToolCallWithRetry(run, invocation, readBudget);
         if ("skip" in slot || !invocation.delegationScope) return Promise.resolve<ToolDispatchResult>({
@@ -147,6 +178,11 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
   }
   return scheduled.cancelled || host.signal?.aborted ? "cancelled" : "completed";
 }
+function externalReceipt(run: AgentLoopRun, call: ToolCall): { externalTargetFingerprint?: string } {
+  const external = run.disclosureRefs?.has(call) || run.input.tools.some(t => t.id === call.name && isExternalDefinition(t));
+  const args = external ? tryParseToolCallArgs(call) : undefined;
+  return args ? { externalTargetFingerprint: digestInvocation(toolCallFingerprint(call.name, args)) } : {};
+}
 function requireAssistantEntryId(run: AgentLoopRun): string {
   if (!run.currentAssistantEntryId) throw new Error("TRANSCRIPT_ASSISTANT_ENTRY_MISSING");
   return run.currentAssistantEntryId;
@@ -156,13 +192,16 @@ function preserveUncertainEffectIfNeeded(run: AgentLoopRun, call: ToolCall, tool
   const id = `${run.input.runId ?? run.input.toolContext?.runId ?? "unknown-run"}:${call.id}`;
   if (run.state.uncertainEffects.some((entry) => entry.id === id)) return;
   const parsed = tryParseToolCallArgs(call);
-  run.state.uncertainEffects.push({ id, toolCallId: call.id, fingerprint: toolCallFingerprint(call.name, parsed ?? {}),
+  const canonical = toolCallFingerprint(call.name, parsed ?? {});
+  run.state.uncertainEffects.push({ id, toolCallId: call.id, fingerprint: digestInvocation(canonical),
     ...(parsed === undefined ? { argumentsUnavailable: true as const } : {}), toolName: call.name, message: "工具已执行，但结果持久化失败，效果状态未知" });
 }
 async function commitToolResultMessage(run: AgentLoopRun, input: {
   call: ToolCall; message: ChatMessage; outcome: ToolCallOutcome; fullRef?: string; fileRead?: FileReadEvidence;
   roundId: string; toolSideEffect?: SideEffectKind;
 }): Promise<void> {
+  const advertised=run.disclosureRefs?.has(input.call) ? CALL : undefined;
+  if(advertised)input={...input,message:{...input.message,name:advertised}};
   run.messages.push(input.message);
   try {
     await run.input.transcriptSink?.appendToolResult({ assistantEntryId: requireAssistantEntryId(run), message: input.message,
@@ -215,6 +254,8 @@ async function runAskUserRound(run: AgentLoopRun, askCalls: ToolCall[], otherCal
   const paired = toolResultMessage(selected, observed);
   await commitToolResultMessage(run, { call: selected, message: paired, outcome: observed.outcome, roundId: `round-${run.rounds}` });
   host.onToolLifecycle?.({ toolCallId: selected.id, toolName: selected.name, toolSideEffect: "read_only",
+    ...(selected.name === "confirm_uncertain_effect" && observed.outcome === "success" && observed.confirmedEffectId
+      ? { confirmedEffectId: observed.confirmedEffectId } : {}),
     status: observed.outcome === "unknown" ? "unknown" : observed.outcome === "not_executed" ? "not_executed" : "committed" });
   notifyToolFinished(run, selected, observed.outcome, began);
 }
@@ -300,13 +341,13 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
   const effect = isolatedResearch ? "read_only" : resolveCallSideEffect(run, invocation);
   const event = hookEvent(run, invocation);
   let attemptStarted = false;
-  const context = { ...run.toolDispatchContext, delegationScope: execution.delegationScope,
+  const context = { ...run.toolDispatchContext, externalSchemaRef: run.disclosureRefs?.get(invocation), delegationScope: execution.delegationScope,
     allowPreToolUse: preToolUseGate(host.lifecycleHooks, event),
     checkPermission: run.toolDispatchContext.checkPermission ? (toolId: string, args: Record<string, unknown>) => raceWithSignal(
       run.toolDispatchContext.checkPermission!(toolId, args, host.signal, { toolCallId: invocation.id }), host.signal) : undefined,
     onExecutionStarted: () => {
       if (!run.toolCallStartedAt.has(invocation.id)) {
-        host.onToolLifecycle?.({ toolCallId: invocation.id, toolName: invocation.name, toolSideEffect: effect, status: "started" });
+        host.onToolLifecycle?.({ toolCallId: invocation.id, toolName: invocation.name, toolSideEffect: effect, ...externalReceipt(run, invocation), status: "started" });
         run.toolCallStartedAt.set(invocation.id, Date.now());
       }
       attemptStarted = true;
@@ -413,7 +454,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
     ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
-  host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect,
+  host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect, ...externalReceipt(run, call),
     status: commitResult.outcome === "unknown" ? "unknown" : commitResult.outcome === "not_executed" ? "not_executed" : "committed" });
   const began = run.toolCallStartedAt.get(call.id);
   run.toolCallStartedAt.delete(call.id);
@@ -423,7 +464,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
     const identity = toolCallFingerprint(call.name, parsed ?? {});
     const id = `${host.toolContext?.runId ?? "unknown-run"}:${call.id}`;
     if (!run.state.uncertainEffects.some((entry) => entry.id === id)) run.state.uncertainEffects.push({
-      id, toolCallId: call.id, fingerprint: identity, ...(parsed === undefined ? { argumentsUnavailable: true as const } : {}),
+      id, toolCallId: call.id, fingerprint: externalReceipt(run, call).externalTargetFingerprint ?? digestInvocation(identity), ...(parsed === undefined ? { argumentsUnavailable: true as const } : {}),
       toolName: call.name, message: "副作用已发起，但 Runtime 无法确认是否生效",
     });
     return "halt";

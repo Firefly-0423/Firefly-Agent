@@ -1,3 +1,4 @@
+import { defineOwnedRead } from "../../tooling/registry/owned-read-format";
 import { assertUnprotectedFileTargets, protectedFilePolicy, searchFileTargets } from "./protected-file-targets";
 import { beginWriteBatch } from "./file-write-evidence";
 import * as fs from "fs";
@@ -216,15 +217,14 @@ async function executeAstGrepReplace(args: Record<string, unknown>, ctx?: ToolCo
 const PATTERN_SYNTAX_DOC = "pattern 语法：写一段普通代码作为模板。$VAR 匹配并捕获单个节点，$$ 匹配单个任意节点，$$$ 匹配任意数量节点（含零）。\n" + "例：\n" + '- "console.log($$$ARGS)" 匹配所有 console.log 调用\n' + '- "function $NAME($$$) { $$$ }" 匹配所有函数声明\n' + 'rewrite 中可引用捕获的 $VAR。';
 const LANGUAGES_DOC = `支持的语言：${SUPPORTED_LANGUAGES.join("、")}（language 不传时按文件扩展名自动识别）`;
 export function registerAstGrepTools(): void {
-  toolRegistry.register({
+  toolRegistry.register(defineOwnedRead({
     id: "ast_grep_search",     name: "AST 代码搜索",
     description: "用 AST 结构模式在代码中搜索（语法级，非文本匹配）。\n\n" + "何时用：\n" + "- 找某种代码结构（所有 console.log 调用、所有 new Error(...)、某种 API 用法模式）\n" + "- 文本搜索会误伤注释/字符串里的同名内容时\n" + "- 重构前先摸清影响面\n\n" + "不要用于：\n" + "- 纯文本搜索（用 search_text）\n" + "- 找符号定义/引用（用 lsp 的 workspaceSymbol/findReferences，语义级更精确）\n\n" + PATTERN_SYNTAX_DOC + "\n\n" + LANGUAGES_DOC + "\n\n" + "参数：pattern（必填），paths（可选，相对工作区的文件/目录，默认全工作区），language（可选），maxMatches（可选，默认 50）。",     enabled: true,
     risk: "fs-read",     modes: ["code", "work"],
     effectKind: "read" as const,     verificationPolicy: "none" as const,
     needsContext: true,     inputSchema: { type: "object", properties: { pattern: { type: "string", description: "AST 模式（一段普通代码作模板，$$$/$$/$VAR 为通配符）" }, paths: { type: "array", items: { type: "string" }, description: "相对工作区的文件或目录列表，默认 [\".\"]" }, language: { type: "string", enum: SUPPORTED_LANGUAGES, description: "限定语言；不传则按扩展名自动识别" }, maxMatches: { type: "number", description: "最多返回匹配数，默认 50" }, }, required: ["pattern"], },
     fileTargets: (args, ctx) => ctx?.resolvedWorkspaceRoot ? searchFileTargets(args, ctx.resolvedWorkspaceRoot) : [],
-    execute: executeAstGrepSearch,
-  });
+  }, executeAstGrepSearch));
   toolRegistry.register({
     id: "ast_grep_replace",     name: "AST 批量改写",
     description: "用 AST 结构模式批量改写代码（语法级，保持未匹配区域原样、保留换行符）。\n\n" + "何时用：\n" + "- 同一代码模式的大量机械改写（API 迁移、错误调用规范化、测试断言格式统一）\n" + "- 文本替换会误伤注释/字符串时\n\n" + "不要用于：\n" + "- 单文件单处修改（用 str_replace 更直接）\n" + "- 精确改名某个符号（用 lsp rename 语义级改名，ast-grep 不区分同名符号）\n" + "- 复杂多行结构调整（用 apply_patch）\n\n" + "流程：先 dryRun=true（默认）预览影响面，确认后 dryRun=false 写入。\n\n" + PATTERN_SYNTAX_DOC + "\n\n" + LANGUAGES_DOC + "\n\n" + "参数：pattern（必填），rewrite（必填，替换模板），paths（可选），language（可选），dryRun（可选，默认 true 只预览）。",     enabled: true,

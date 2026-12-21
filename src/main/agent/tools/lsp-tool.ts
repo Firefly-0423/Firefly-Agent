@@ -1,3 +1,4 @@
+import { defineOwnedRead } from "../../tooling/registry/owned-read-format";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertUnprotectedFileTargets, protectedFilePolicy } from "./protected-file-targets";
@@ -70,14 +71,14 @@ function returnedProtectedLocation(item: unknown, blocked: (file: string) => boo
 }
 
 export function createLspTool(manager: LspManagerPort): ToolDefinition {
-  return {
+  return defineOwnedRead({
     id: "lsp",     name: "代码语义查询",
     description: "仅在 Code 模式中，通过用户已安装的语言服务器查询定义、引用、悬停、符号和诊断；不会修改文件或安装软件。",     enabled: true,
     modes: ["code"],     risk: "fs-read",
     effectKind: "read",     verificationPolicy: "none",
     needsContext: true,     inputSchema: { type: "object", properties: { operation: { type: "string", enum: [...LSP_OPERATIONS], description: "语义查询类型" }, filePath: { type: "string", description: "绑定工作目录内的相对文件路径；workspaceSymbol 不需要。" }, line: { type: "number", description: "从 1 开始的行号；位置类操作需要。" }, character: { type: "number", description: "从 1 开始的字符号；位置类操作需要。" }, query: { type: "string", description: "workspaceSymbol 的搜索词。" }, item: { type: "object", description: "仅 incomingCalls/outgoingCalls 使用：prepareCallHierarchy 返回的条目。" }, }, required: ["operation"], },
     fileTargets: lspTargets,
-    execute: async (args, ctx) => {
+  }, async (args, ctx) => {
       const request = queryFrom(args);
       const workspace = trustedWorkspace(ctx);
       assertUnprotectedFileTargets(lspTargets(args, ctx));
@@ -86,8 +87,7 @@ export function createLspTool(manager: LspManagerPort): ToolDefinition {
       const items = response.items.filter(item => !returnedProtectedLocation(item, blocked));
       return JSON.stringify(items.length === response.items.length ? response
         : { ...response, items, message: items.length ? response.message : "语言服务未返回可展示结果。" });
-    },
-  };
+  });
 }
 export function registerLspTool(
   manager: LspManagerPort,

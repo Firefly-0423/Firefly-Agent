@@ -1,3 +1,5 @@
+import { digestInvocation } from "./external-recovery-identity";
+import { CALL } from "../../tooling/registry/disclosure-catalog";
 import type { UncertainEffect, AgentState } from "./types";
 
 export function isNonWritingDesktopCall(toolName: string, args: Record<string, unknown> | undefined): boolean {
@@ -5,9 +7,10 @@ export function isNonWritingDesktopCall(toolName: string, args: Record<string, u
     && (args.kind === "observe" || args.kind === "finish");
 }
 
-export function findBlockingUncertainEffect(state: AgentState, fingerprint: string, toolName?: string): UncertainEffect | undefined {
+export function findBlockingUncertainEffect(state: AgentState, fingerprint: string, toolName?: string, externalWrite=false): UncertainEffect | undefined {
   return state.uncertainEffects.find((entry) => {
-    if (entry.fingerprint === fingerprint) return true;
+    if (entry.fingerprint === fingerprint || (entry.fingerprint.startsWith("sha256:") && entry.fingerprint===digestInvocation(fingerprint))) return true;
+    if(externalWrite && entry.argumentsUnavailable===true && entry.toolName===CALL)return true;
     return entry.argumentsUnavailable === true && entry.toolName === toolName;
   });
 }

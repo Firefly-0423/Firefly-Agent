@@ -17,14 +17,37 @@ import { fileTarget, protectedFilePolicy } from "./protected-file-targets";
 import { DocumentTextError, extractDocumentText, isExtractedDocumentExt, legacyDocumentReason } from "../../knowledge/rag/document-text";
 import { readWorkspaceFile, listWorkspaceDirectory, withWorkspaceWrite, type WorkspaceSnapshot, type WorkspaceWriteLease } from "./workspace-handle";
 
-const LOG_PREFIX = "[FsTools]";
+import { invalidArgument, localAbsolutePath, localPathExample } from "./ordinary-tool-arguments";
+
+const CONCISE_ROWS = 12;
+const CONCISE_COLUMNS = 240;
+const CONCISE_ENTRIES = 20;
+const responseFormat = { type: "string", enum: ["concise", "detailed"],
+  description: "concise：有界预览；detailed：完整当前页（默认，与旧调用相同）。" };
+const argPath = (args: Record<string, unknown>) => typeof args.path === "string" ? args.path.trim() : "";
+const examplePath = (id: string) => localPathExample(id === "list_dir" ? "" : id === "read_image" ? "image.png" : "notes.txt");
+const badPath = (id: string) => invalidArgument(id, "INVALID_PATH",
+  "path 必须是本机绝对路径，不含 ..；Windows 需明确盘符。仅使用已获授权的路径。", { path: examplePath(id) });
+function badFormat(id: string, args: Record<string, unknown>): string | undefined {
+  if (args.response_format === undefined || args.response_format === "concise" || args.response_format === "detailed") return;
+  return invalidArgument(id, "INVALID_RESPONSE_FORMAT", "response_format 必须为 concise 或 detailed。",
+    { path: examplePath(id), response_format: "concise" });
+}
+function conciseLine(row: string): string {
+  if (row.length <= CONCISE_COLUMNS) return row;
+  let preview = "", count = 0;
+  for (const point of row) {
+    if (count++ === CONCISE_COLUMNS) return preview + "…";
+    preview += point;
+  }
+  return preview;
+}
 const READ_MAX_BYTES = 10 * 1024 * 1024;
 const LIST_MAX_ENTRIES = 200;
 const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico"]);
 const errorText = (failure: unknown): string => failure instanceof Error ? failure.message : String(failure);
-function absolutePath(value: string): string | null { return value && path.isAbsolute(value) ? path.normalize(value) : null; }
-const absoluteFileTargets = (args: Record<string, unknown>) => fileTarget(absolutePath(String(args.path || "").trim()));
+const absoluteFileTargets = (args: Record<string, unknown>) => fileTarget(localAbsolutePath(argPath(args)));
 function statOrNull(location: string): fs.Stats | null { try { return fs.statSync(location); } catch { return null; } }
 function observedStat(snapshot: WorkspaceSnapshot | undefined, location: string) {
   if (!snapshot) return statOrNull(location);
@@ -53,11 +76,10 @@ function lineWindow(text: string, start: number, maximum: number): { rows: strin
   return { rows, count };
 }
 async function executeReadFile(args: Record<string, unknown>, context?: ToolContext): Promise<string> {
-  const supplied = String(args.path || "").trim(), location = absolutePath(supplied);
-  if (!location) {
-    logger.info(LogTag.FsTools, "read_file 非绝对路径:", path.basename(supplied), "cwd=", path.basename(process.cwd()));
-    return JSON.stringify({ success: false, errorCode: "INVALID_PATH", error: "path 必须是绝对路径: " + supplied, retryable: false });
-  }
+  const error = badFormat("read_file", args);
+  if (error) return error;
+  const supplied = argPath(args), location = localAbsolutePath(supplied);
+  if (!location) return badPath("read_file");
   const observed = await readWorkspaceFile(location, context, READ_MAX_BYTES);
   if (!observed) assertWorkspacePathFallback(location, "read", context);
   const entry = observedStat(observed, location);
@@ -100,11 +122,13 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
       error: "这看起来是二进制文件，read_file 只支持文本和 .docx/.xlsx/.pptx/.pdf 文档。如果是图片，请改用 read_image。", path: location, size: formatBytes(entry.size), retryable: false });
     text = bytes.toString("utf8");
   }
-  const selected = lineWindow(text, start, maximum);
+  const concise = args.response_format === "concise";
+  const selected = lineWindow(text, start, concise ? Math.min(maximum, CONCISE_ROWS) : maximum);
+  const rows = concise ? selected.rows.map(conciseLine) : selected.rows;
   const end = start + selected.rows.length - 1;
   const response = { path: location, canonicalPath: canonical, startLine: start, endLine: end, totalLines: selected.count, sha256: digest,
-    content: selected.rows.map((row, index) => String(start + index).padStart(5, " ") + " | " + row).join("\n"),
-    truncated: false, ...(extracted ? { extractedText: true } : {}), ...(confirmed && requested > maximum ? { scopeLimited: true } : {}) };
+    content: rows.map((row, index) => String(start + index).padStart(5, " ") + " | " + row).join("\n"),
+    truncated: rows.some((row, index) => row !== selected.rows[index]), ...(extracted ? { extractedText: true } : {}), ...(confirmed && requested > maximum ? { scopeLimited: true } : {}) };
   logger.info(LogTag.FsTools, "read_file 完成: lines=" + start + ".." + end + "/" + selected.count);
   return JSON.stringify(response);
 }
@@ -113,14 +137,16 @@ toolRegistry.register({
   description: "读取本地文本文件（小说、笔记、代码、配置、日志等）和 Word/Excel/PowerPoint/PDF 文档（.docx/.xlsx/.pptx/.pdf，返回提取出的文字，extractedText 为 true；行号按提取后的文字计算）。返回带行号的文本内容。" + "支持最大 10MB 的文件；totalLines 是真实总行数，可用 startLine/maxLines 精确翻页。\n" + "文件超过 10MB 会明确报错，改用 search_text 直接获取匹配行的上下文。\n\n" + "何时用：\n" + "- 用户消息里出现任何本地文件路径、文件名、扩展名（.txt/.md/.json/.py/.log/.docx/.xlsx/.pdf 等）\n" + "- 用户问'这个文件写了什么''看看 xxx'\n" + "- 需要拿文件实际内容才能回答的问题\n\n" + "不要用于：\n" + "- 凭印象猜内容（绝对不行，必须先 read）\n" + "- 读图片 → read_image\n" + "- 列目录 → list_dir\n\n" + "参数：path (必填，绝对路径)，startLine (可选，默认 1)，maxLines (可选，默认 500)。",   enabled: true,
   risk: "fs-read",   modes: ["code", "work"],
   effectKind: "read" as const,   isConcurrencySafe: () => true,
-  verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { path: { type: "string", description: "要读的文件绝对路径，例如 'C:\\\\Users\\\\me\\\\notes.txt'" }, startLine: { type: "number", description: "起始行号，默认 1" }, maxLines: { type: "number", description: "最多读多少行，默认 500，最大 2000" }, }, required: ["path"], },
+  verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { response_format: responseFormat, path: { type: "string", description: "要读的文件绝对路径，例如 'C:\\\\Users\\\\me\\\\notes.txt'" }, startLine: { type: "number", description: "起始行号，默认 1" }, maxLines: { type: "number", description: "最多读多少行，默认 500，最大 2000" }, }, required: ["path"], },
   fileTargets: absoluteFileTargets,
   execute: executeReadFile,
 });
 
 async function executeListDir(args: Record<string, unknown>, context?: ToolContext): Promise<string> {
-  const supplied = String(args.path || "").trim(), directory = absolutePath(supplied);
-  if (!directory) return "[错误] path 必须是绝对路径";
+  const error = badFormat("list_dir", args);
+  if (error) return error;
+  const directory = localAbsolutePath(argPath(args));
+  if (!directory) return badPath("list_dir");
   const observed = await listWorkspaceDirectory(directory, context);
   if (!observed) assertWorkspacePathFallback(directory, "read", context);
   const entry = observed ? { isDirectory: () => true } : statOrNull(directory);
@@ -139,12 +165,14 @@ async function executeListDir(args: Record<string, unknown>, context?: ToolConte
     const a = left.isDirectory() ? 0 : 1, b = right.isDirectory() ? 0 : 1;
     return a !== b ? a - b : left.name.localeCompare(right.name);
   });
-  const limited = children.length > LIST_MAX_ENTRIES, visible = limited ? children.slice(0, LIST_MAX_ENTRIES) : children;
+  const concise = args.response_format === "concise", limit = concise ? CONCISE_ENTRIES : LIST_MAX_ENTRIES;
+  const limited = children.length > limit, visible = children.slice(0, limit);
   const pictures = children.filter(child => child.isFile() && IMAGE_EXTS.has(path.extname(child.name).toLowerCase())).length;
   const output: string[] = ["dir: " + directory,
     "count: " + children.length + (pictures > 0 ? " (其中图片 " + pictures + " 张)" : "") +
-    (filter ? " (filter: " + filter + ")" : "") + (limited ? " (仅显示前 " + LIST_MAX_ENTRIES + " 项)" : ""), ""];
+    (filter ? " (filter: " + filter + ")" : "") + (limited ? " (仅显示前 " + limit + " 项)" : ""), ""];
   for (const child of visible) {
+    if (concise) { output.push(child.name + (child.isDirectory() ? "/" : "")); continue; }
     const full = path.join(directory, child.name);
     if (child.isDirectory()) output.push("[D] " + child.name + "/");
     else if (child.isFile()) {
@@ -161,22 +189,23 @@ toolRegistry.register({
   description: "列出某个目录下的子目录和文件。输出会对图片文件标注 [图片]，并在 count 行汇总图片数量。\n\n" + "何时用：\n" + "- 用户问'我那里有什么文件''看看 D:/小说 下面''有几张图片'\n" + "- 用户提到目录名但不知道里面有什么\n" + "- 想确认某个文件是否存在于某个目录\n\n" + "不要用于：\n" + "- 读具体文件内容 → read_file\n" + "- 用户给了完整文件路径 → 直接 read_file\n\n" + "参数：path (必填，绝对路径)，showHidden (可选，是否显示以 . 开头的隐藏项，默认 false)。",   enabled: true,
   risk: "fs-read",   modes: ["code", "work"],
   effectKind: "read" as const,   isConcurrencySafe: () => true,
-  verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { path: { type: "string", description: "要列举的目录绝对路径" }, showHidden: { type: "boolean", description: "是否包含隐藏项（以 . 开头），默认 false" }, }, required: ["path"], },
+  verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { response_format: responseFormat, path: { type: "string", description: "要列举的目录绝对路径" }, showHidden: { type: "boolean", description: "是否包含隐藏项（以 . 开头），默认 false" }, }, required: ["path"], },
   fileTargets: absoluteFileTargets,
   execute: executeListDir,
 });
 
 function resolveWritePath(rawPath: string, workspaceRoot?: string, strict = false): string | null {
-  if (path.isAbsolute(rawPath)) return path.normalize(rawPath);
+  if (!rawPath || rawPath.includes("\0") || rawPath.split(/[\\/]/).includes("..")) return null;
+  if (path.isAbsolute(rawPath)) return localAbsolutePath(rawPath);
+  if (process.platform === "win32" && rawPath.includes(":")) return null;
   const relativeName = path.normalize(rawPath).replace(/\\/g, "/");
-  if (relativeName.includes("..")) return null;
-  if (strict && !workspaceRoot) return null;
+  if (relativeName.includes("..") || (strict && !workspaceRoot)) return null;
   const root = path.resolve(workspaceRoot || app.getPath("desktop"));
   const location = path.resolve(root, relativeName), relative = path.relative(root, location);
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? null : location;
 }
 async function executeWriteFile(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
-  const supplied = String(args.path || "").trim();
+  const supplied = argPath(args);
   const strict = Boolean(ctx?.strictWorkspacePolicy);
   const effectiveRoot = strict ? ctx?.strictWorkspacePolicy?.rootPath : ctx?.resolvedWorkspaceRoot;
   const location = resolveWritePath(supplied, effectiveRoot, strict);
@@ -288,7 +317,7 @@ toolRegistry.register({
   risk: "fs-write",   modes: ["code", "work"],
   effectKind: "mutation" as const,   verificationPolicyResolver: resolveWriteFilePolicy,
   inputSchema: { type: "object", properties: { path: { type: "string", description: "目标文件绝对路径，或相对文件名（可含子目录，如 '笔记.md'；绑定项目时落到项目根目录，未绑定时落到桌面）" }, content: { type: "string", description: "要写入的文本内容（UTF-8）" }, append: { type: "boolean", description: "true=追加，false=覆盖（默认）" }, createDirs: { type: "boolean", description: "是否自动创建父目录，默认 true" }, }, required: ["path", "content"], },
-  fileTargets: (args, ctx) => fileTarget(resolveWritePath(String(args.path || "").trim(),
+  fileTargets: (args, ctx) => fileTarget(resolveWritePath(argPath(args),
     ctx?.strictWorkspacePolicy?.rootPath ?? ctx?.resolvedWorkspaceRoot, Boolean(ctx?.strictWorkspacePolicy))),
   execute: executeWriteFile,
 });
@@ -300,8 +329,8 @@ async function loadCaptionVisionConfigLazy(): Promise<import("../../model/vision
   return routing.resolveCaptionVisionConfig(selected);
 }
 async function executeReadImage(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
-  const supplied = String(args.path || "").trim(), location = absolutePath(supplied);
-  if (!location) return "[错误] path 必须是绝对路径";
+  const supplied = argPath(args), location = localAbsolutePath(supplied);
+  if (!location) return badPath("read_image");
   const observed = await readWorkspaceFile(location, ctx, IMAGE_MAX_BYTES);
   if (!observed) assertWorkspacePathFallback(location, "read", ctx);
   const entry = observedStat(observed, location);

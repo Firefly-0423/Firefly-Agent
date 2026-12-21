@@ -200,3 +200,13 @@ describe("independent write evidence for AST mutations", () => {
     await coordinator.closeGroup(owner.groupId);
   });
 });
+
+it("compact AST results retain scope, counts and positions, and flag a clipped match separately", async () => {
+  put("sample.ts", Array.from({length:16}, () => 'console.warn("' + "a".repeat(250) + '");').join("\n"));
+  const detail = await search({ response_format: "detailed" }), compact = await search({ response_format: "concise" });
+  expect(detail).toEqual(await search());
+  expect(compact).toMatchObject({success:true,scannedFiles:1,filesWithMatches:1,matchCount:16,truncated:false,
+    presentation:{available:16,returned:12,truncated:true}});
+  expect(compact.matches[0]).toMatchObject({file:"sample.ts",line:1,previewTruncated:true});
+  expect(compact.matches[0].text.length).toBeLessThan(detail.matches[0].text.length);
+});

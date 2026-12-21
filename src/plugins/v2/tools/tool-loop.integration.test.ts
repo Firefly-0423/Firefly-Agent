@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../../../main/platform/permission/permission", async original=>({...await original<typeof import("../../../main/platform/permission/permission")>(),getCurrentLevel:()=>"per-action"}));
 const sdkMock = vi.hoisted(() => ({ stream: vi.fn() }));
 vi.mock("electron", () => ({
   app: { getPath: vi.fn(() => "C:\\tmp\\firefly-plugin-loop-test") },
@@ -161,7 +162,9 @@ describe("G37 Item 6: Plugin tool effectKind and uncertainEffects gate in AgentL
       };
     });
 
+    const authorize=vi.fn(async (resolvedId:string)=>resolvedId===toolId);
     const result = await runAgentLoop({
+      checkPermission:authorize,
       runId: "run-loop-crash",
       systemPrompt: "Test harness",
       messages: [{ role: "user", content: "Notify Alice" }],
@@ -169,6 +172,7 @@ describe("G37 Item 6: Plugin tool effectKind and uncertainEffects gate in AgentL
       toolContext: {
         userQuery: "Notify Alice",
         mode: "work",
+        fileAccessLevel:"per-action",
         runId: "run-loop-crash",
         conversationId: "conv-loop-crash",
       },
@@ -182,6 +186,7 @@ describe("G37 Item 6: Plugin tool effectKind and uncertainEffects gate in AgentL
       config: { maxRounds: 5 },
     });
 
+    expect(authorize).toHaveBeenCalledTimes(1);
     expect(pluginExecuteCount).toBe(1);
     expect(result.finalState.uncertainEffects).toHaveLength(1);
     expect(result.finalState.uncertainEffects[0]).toMatchObject({

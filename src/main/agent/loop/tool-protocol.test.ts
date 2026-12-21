@@ -10,6 +10,7 @@ import { AgentRunStore } from "./run-store";
 import { prepareAgentRunRecovery } from "./run-recovery";
 import { StreamController } from "./stream-controller";
 import { TimeoutClock } from "./timeout-clock";
+import { digestInvocation } from "./external-recovery-identity";
 import { runToolRound } from "./tool-round";
 import { dispatchToolCall } from "./tool-dispatcher";
 import { DEFAULT_AGENT_LOOP_CONFIG, parseToolCallArgs, ToolCallArgumentsError, type AgentState } from "./types";
@@ -170,11 +171,16 @@ describe("tool arguments at the protocol boundary", () => {
 
 describe("legacy interrupted calls with invalid arguments", () => {
   it("does not recreate a cleared effect from a paired historical unknown result", () => {
-    const call = { id: "cleared", name: "synthetic_read", arguments: "null" };
+    const call = { id: "cleared", name: "synthetic_read", arguments: '{"path":"fixture"}' };
     const f = fixture([call]);
+    const effectId = "protocol-run:cleared";
+    const card = { id: "accept", name: "confirm_uncertain_effect", arguments: JSON.stringify({effectId}) };
     f.store.checkpoint("protocol-run", { state: { todoItems: [], uncertainEffects: [] },
-      messages: [...f.run.messages, { role: "tool", toolCallId: call.id, content: '{"outcome":"unknown"}' }] });
+      messages: [...f.run.messages, { role: "tool", toolCallId: call.id, content: '{"outcome":"unknown"}' },
+        {role:"assistant",content:null,toolCalls:[card]}, {role:"tool",toolCallId:card.id,content:'{"outcome":"success"}'}] });
     f.store.recordTool("protocol-run", { toolCallId: call.id, toolName: call.name, sideEffect: "non_idempotent_side_effect", status: "unknown" });
+    // An empty checkpoint and a paired message alone are not settlement.
+    f.store.recordTool("protocol-run", { toolCallId: card.id, toolName: card.name, sideEffect: "read_only", status: "committed", confirmedEffectId: effectId });
     const recovered = prepareAgentRunRecovery(new AgentRunStore(f.root).get("protocol-run")!, {});
     expect(recovered.state.uncertainEffects).toEqual([]);
     expect(recovered.messages.filter(message => message.toolCallId === call.id)).toHaveLength(1);
@@ -207,6 +213,6 @@ describe("legacy interrupted calls with invalid arguments", () => {
     const result = await dispatchToolCall({ ...call, id: "corrected", arguments: '{"path":"new"}' }, { ...f.run.toolDispatchContext, state: recovered.state });
     expect(result).toMatchObject({ outcome: "not_executed", category: "runtime_safety" });
     expect(f.executions()).toBe(0);
-    expect(recovered.state.uncertainEffects).toEqual([{ ...state.uncertainEffects[0], argumentsUnavailable: true }]);
+    expect(recovered.state.uncertainEffects).toEqual([{ ...state.uncertainEffects[0], fingerprint: digestInvocation(state.uncertainEffects[0].fingerprint), argumentsUnavailable: true }]);
   });
 });
