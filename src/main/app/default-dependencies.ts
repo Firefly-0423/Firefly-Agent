@@ -2,7 +2,14 @@ import { availableDesktopControlModes } from "../platform/computer-use/desktop-c
 import { DesktopControlGrant } from "../platform/computer-use/desktop-control-grant";
 import { createDesktopControlOwner, type DesktopControlOwner } from "../agent/runtime/desktop-control-owner";
 import { createDesktopControlTool } from "../agent/runtime/desktop-control-tool";
-import { createForegroundExecutor, listDesktopWindowChoices } from "../platform/computer-use/foreground-executor";
+import {
+  captureForegroundWindow,
+  captureForegroundWindowPid,
+  createForegroundExecutor,
+  listDesktopWindowChoices,
+  restoreForegroundWindow,
+} from "../platform/computer-use/foreground-executor";
+import { captureApprovalFocusSnapshot } from "../platform/computer-use/approval-focus-restore";
 import { sameDesktopWindow } from "../platform/computer-use/desktop-action";
 import { openDesktopControlDialog } from "../platform/windows/desktop-control-dialog";
 import { selectDesktopWindow } from "../platform/windows/desktop-window-picker";
@@ -589,6 +596,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       const { uiTheme, uiColors, uiFontSize } = loadGeneralSettings();
       return { uiTheme, uiColors, uiFontSize };
     };
+    const approvalFocusPorts = {
+      capture: (signal: AbortSignal) => captureForegroundWindow(binaryPath, signal),
+      restore: (expectedCurrentPid: number, target: Parameters<typeof restoreForegroundWindow>[2], signal: AbortSignal) =>
+        restoreForegroundWindow(binaryPath, expectedCurrentPid, target, signal),
+    };
+    let foregroundSessionGeneration = 0;
     const owner = createDesktopControlOwner({
       getGrant: () => desktopControl.getGrant(),
       getSelectedMode: () => desktopControl.selectedMode,
@@ -604,34 +617,85 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         const signal = AbortSignal.any([access.signal, epoch]);
         if (signal.aborted) return null;
         const current = () => !signal.aborted && !host.isDestroyed() && reactChatWindow === host && access.valid() && modeCurrent();
-        const result = await openDesktopControlDialog(host, {
-          kind: "consent", actor: scoped ? "三月七" : "流萤", mode, duration: scoped ? "task" : "day",
-        }, signal, current, desktopAppearance());
-        if (result?.kind !== "allow" || !current()) return null;
-        if (scoped) return desktopControl.grantBackgroundTask(epoch, access.signal);
-        if (!before) return null;
-        if (mode === "foreground") {
-          // Windows may still be compositing the dismissed native dialog.
-          // Never send that transition frame as the first authorized observation.
-          await new Promise<void>(resolve => setTimeout(resolve, 180));
-          if (!current()) return null;
+        const focusSnapshot = await captureApprovalFocusSnapshot(approvalFocusPorts, signal, current);
+        let focusIntact = true;
+        let focusLostReason: string | undefined;
+        let focusRestored = false;
+        const restoreFocus = async () => {
+          if (focusRestored) return;
+          focusRestored = true;
+          if (!focusSnapshot) {
+            logger.info(LogTag.Runtime, "desktop-control.focus-restore", {
+              phase: "authorize", hasSnapshot: false, focusIntact, focusLostReason, reason: "no_snapshot",
+            });
+            return;
+          }
+          const outcome = await focusSnapshot.restore(process.pid, signal, current, { focusIntact });
+          logger.info(LogTag.Runtime, "desktop-control.focus-restore", {
+            phase: "authorize", hasSnapshot: true, focusIntact, focusLostReason, reason: outcome.reason,
+          });
+        };
+        try {
+          const result = await openDesktopControlDialog(host, {
+            kind: "consent", actor: scoped ? "三月七" : "流萤", mode, duration: scoped ? "task" : "day",
+          }, signal, current, desktopAppearance(), {
+            onFocusLost: (reason) => { focusIntact = false; focusLostReason ??= reason ?? "unknown"; },
+            verifyOsForeground: async () => (await captureForegroundWindowPid(binaryPath, signal).catch(() => null)) === process.pid,
+          });
+          if (result?.kind !== "allow" || !current()) {
+            await restoreFocus();
+            return null;
+          }
+          if (scoped) {
+            await restoreFocus();
+            return desktopControl.grantBackgroundTask(epoch, access.signal);
+          }
+          if (!before) {
+            await restoreFocus();
+            return null;
+          }
+          await restoreFocus();
+          if (mode === "foreground") {
+            // Windows may still be compositing the dismissed native dialog.
+            // Never send that transition frame as the first authorized observation.
+            await new Promise<void>(resolve => setTimeout(resolve, 180));
+            if (!current()) return null;
+          }
+          try { return desktopControl.grant(mode, before); }
+          catch { return null; }
+        } finally {
+          await restoreFocus();
         }
-        try { return desktopControl.grant(mode, before); }
-        catch { return null; }
       },
       ...(privateClickTrial ? { async approvePrivateClick(click, access, signal) {
         const host = reactChatWindow;
+        const current = () => !signal.aborted && access.valid() && reactChatWindow === host && !!host && !host.isDestroyed();
         if (!host || host.isDestroyed() || !host.isVisible() || signal.aborted || !access.valid()) return false;
-        const result = await dialog.showMessageBox(host, {
-          type: "warning", title: "流萤 · 三月七单次点击", buttons: ["取消", "允许这一次点击"],
-          defaultId: 0, cancelId: 0, signal,
-          message: "是否允许在当前授权显示器上执行一次点击？",
-          detail: "本轮目标：" + click.goal.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 240)
-            + "\n原图位置：(" + click.x + ", " + click.y + ")\n只允许这一处点击；审批期间画面变化就不执行。",
-        });
-        if (result.response !== 1 || signal.aborted || !access.valid() || reactChatWindow !== host) return false;
-        await new Promise<void>(resolve => setTimeout(resolve, 180));
-        return !signal.aborted && access.valid() && reactChatWindow === host && !host.isDestroyed();
+        const focusSnapshot = await captureApprovalFocusSnapshot(approvalFocusPorts, signal, current);
+        let focusRestored = false;
+        const restoreFocus = async () => {
+          if (focusRestored || !focusSnapshot) return;
+          focusRestored = true;
+          await focusSnapshot.restore(process.pid, signal, current);
+        };
+        try {
+          const result = await dialog.showMessageBox(host, {
+            type: "warning", title: "流萤 · 三月七单次点击", buttons: ["取消", "允许这一次点击"],
+            defaultId: 0, cancelId: 0, signal,
+            message: "是否允许在当前授权显示器上执行一次点击？",
+            detail: "本轮目标：" + click.goal.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 240)
+              + "\n原图位置：(" + click.x + ", " + click.y + ")\n只允许这一处点击；审批期间画面变化就不执行。",
+          });
+          if (result.response !== 1 || !current()) {
+            await restoreFocus();
+            return false;
+          }
+          await restoreFocus();
+          await new Promise<void>(resolve => setTimeout(resolve, 180));
+          return current();
+        } finally {
+          await restoreFocus();
+        }
       } } : {}),
       grantSignal: () => desktopControl.signal,
       releaseBackgroundTask: grant => desktopControl.releaseBackgroundTask(grant),
@@ -662,27 +726,50 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
             return image.isEmpty() ? undefined : image.toDataURL();
           },
           async present(view) {
-            const selected = await openDesktopControlDialog(host, view, signal, current, desktopAppearance());
-            return selected?.kind === "choose" ? selected : null;
+            const focusSnapshot = await captureApprovalFocusSnapshot(approvalFocusPorts, signal, current);
+            let focusIntact = true;
+            let focusLostReason: string | undefined;
+            try {
+              const selected = await openDesktopControlDialog(host, view, signal, current, desktopAppearance(), {
+                onFocusLost: (reason) => { focusIntact = false; focusLostReason ??= reason ?? "unknown"; },
+                verifyOsForeground: async () => (await captureForegroundWindowPid(binaryPath, signal).catch(() => null)) === process.pid,
+              });
+              return selected?.kind === "choose" ? selected : null;
+            } finally {
+              if (!focusSnapshot) {
+                logger.info(LogTag.Runtime, "desktop-control.focus-restore", {
+                  phase: "pick", hasSnapshot: false, focusIntact, focusLostReason, reason: "no_snapshot",
+                });
+              } else {
+                const outcome = await focusSnapshot.restore(process.pid, signal, current, { focusIntact });
+                logger.info(LogTag.Runtime, "desktop-control.focus-restore", {
+                  phase: "pick", hasSnapshot: true, focusIntact, focusLostReason, reason: outcome.reason,
+                });
+              }
+            }
           },
         });
       },
       beginForeground() {
         computerUseBanner.preload();
         if (!computerUseEmergencyStop.isBannerAlive() || !computerUseEmergencyStop.registerShortcut()) return null;
+        const sessionGeneration = ++foregroundSessionGeneration;
         const pet = BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && windowManager.isPetWindowSender(w.webContents.id));
         const restorePet = !!pet?.isVisible();
         if (restorePet) pet!.hide();
         computerUseBanner.setStatus("observing");
         return {
-          acting: () => computerUseBanner.setStatus("acting"),
+          acting: () => {
+            if (sessionGeneration === foregroundSessionGeneration) computerUseBanner.setStatus("acting");
+          },
           release(reaped) {
+            if (sessionGeneration !== foregroundSessionGeneration) return;
             if (!reaped) {
               computerUseBanner.setStoppedConfirmed({ generation: computerUseGate.getGeneration(), processExited: false, processTreeReaped: false });
               return;
             }
             computerUseEmergencyStop.unregisterShortcut();
-            if (restorePet && pet && !pet.isDestroyed()) pet.showInactive();
+            if (restorePet && pet && !pet.isDestroyed() && !pet.isVisible()) pet.showInactive();
             computerUseBanner.hide();
             foregroundDisplay = undefined;
           },

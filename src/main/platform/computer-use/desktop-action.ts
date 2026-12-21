@@ -23,7 +23,7 @@ export type DesktopAction =
   | { kind: "type"; elementRef: string; text: string }
   | { kind: "key"; elementRef: string; key: string }
   | { kind: "scroll"; direction: "up" | "down"; amount: number }
-  | { kind: "move" | "click"; x: number; y: number }
+  | { kind: "move" | "click" | "double_click" | "right_click"; x: number; y: number }
   | { kind: "drag"; x: number; y: number; toX: number; toY: number }
   | { kind: "wheel"; x: number; y: number; delta: number };
 /** Main binds a single physical monitor for a run. Never supplied by the model. */

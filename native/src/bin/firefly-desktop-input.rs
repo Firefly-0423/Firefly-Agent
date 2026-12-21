@@ -528,13 +528,21 @@ fn pixels(d: Display, click: Option<Pixel>) -> Maybe<Vec<u8>> {
     }
 }
 #[derive(Deserialize, Debug)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Move {
         x: i32,
         y: i32,
     },
     Click {
+        x: i32,
+        y: i32,
+    },
+    DoubleClick {
+        x: i32,
+        y: i32,
+    },
+    RightClick {
         x: i32,
         y: i32,
     },
@@ -559,11 +567,80 @@ enum Action {
     },
 }
 
+fn same_target_identity(live: &Target, expected: &Target) -> bool {
+    live.hwnd == expected.hwnd
+        && live.pid == expected.pid
+        && live.process_start == expected.process_start
+        && live.app == expected.app
+        && live.window_class == expected.window_class
+}
+
+fn can_restore_foreground(
+    current_pid: u32,
+    expected_current_pid: u32,
+    live: Option<&Target>,
+    expected: &Target,
+) -> bool {
+    expected_current_pid > 0
+        && current_pid == expected_current_pid
+        && live.is_some_and(|target| same_target_identity(target, expected))
+}
+
+fn foreground_window(hwnd: HWND) -> Option<Target> {
+    unsafe {
+        if hwnd.0.is_null() || hwnd == GetShellWindow() {
+            return None;
+        }
+        let (target, image) = window_with_path(hwnd, true)?;
+        if target.pid == 0 || target.pid == std::process::id() {
+            return None;
+        }
+        if system_app_image(
+            &image,
+            &std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()),
+        ) {
+            return None;
+        }
+        Some(target)
+    }
+}
+
+fn restore_foreground(expected_current_pid: u32, target: &Target) -> bool {
+    if expected_current_pid == 0 || target.hwnd <= 0 || target.pid == 0 {
+        return false;
+    }
+    if STOP.load(Ordering::Acquire) {
+        return false;
+    }
+    unsafe {
+        let current = GetForegroundWindow();
+        if current.0.is_null() {
+            return false;
+        }
+        let mut current_pid = 0;
+        GetWindowThreadProcessId(current, Some(&mut current_pid));
+        let target_hwnd = HWND(target.hwnd as *mut _);
+        let live = foreground_window(target_hwnd);
+        if !can_restore_foreground(current_pid, expected_current_pid, live.as_ref(), target) {
+            return false;
+        }
+        if STOP.load(Ordering::Acquire) {
+            return false;
+        }
+        SetForegroundWindow(target_hwnd).as_bool()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Windows {},
     WindowChoices {},
+    ForegroundWindow {},
+    RestoreForegroundWindow {
+        expected_current_pid: u32,
+        target: Target,
+    },
     UiaEditorProbe {
         target: Target,
     },
@@ -618,9 +695,23 @@ fn keyboard(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS, tag: usize) ->
         },
     }
 }
+fn is_pointer_move_only(event: &INPUT) -> bool {
+    if event.r#type != INPUT_MOUSE {
+        return false;
+    }
+    let flags = unsafe { event.Anonymous.mi.dwFlags };
+    let move_mask = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    flags.contains(MOUSEEVENTF_MOVE) && (flags.0 & !move_mask.0) == 0
+}
+
 fn send(event: INPUT) -> Maybe<()> {
     check(unsafe { SendInput(&[event], size_of::<INPUT>() as i32) } == 1)?;
-    SENT.store(true, Ordering::Release);
+    // Pure pointer movement carries no click/key/wheel side effect: if the user
+    // takes the mouse during glide, report "unavailable" so the agent re-observes
+    // and continues instead of halting on "unknown".
+    if !is_pointer_move_only(&event) {
+        SENT.store(true, Ordering::Release);
+    }
     Ok(())
 }
 #[derive(Default)]
@@ -780,6 +871,76 @@ fn display_chord(key: &str) -> Maybe<Vec<VIRTUAL_KEY>> {
     Ok(keys)
 }
 
+fn glide_waypoints(start: POINT, target: POINT) -> Vec<POINT> {
+    let dx = (target.x - start.x) as f64;
+    let dy = (target.y - start.y) as f64;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist <= 12.0 {
+        return vec![target];
+    }
+    let steps = ((dist / 65.0).round() as i32).clamp(8, 16);
+    let mut points = Vec::with_capacity(steps as usize);
+    for i in 1..steps {
+        let t = i as f64 / steps as f64;
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let p = POINT {
+            x: (start.x as f64 + dx * eased).round() as i32,
+            y: (start.y as f64 + dy * eased).round() as i32,
+        };
+        if p != start && p != target && points.last().copied() != Some(p) {
+            points.push(p);
+        }
+    }
+    points.push(target);
+    points
+}
+
+fn glide_to(d: Display, desktop: [i32; 4], target: POINT, tag: usize) -> Maybe<()> {
+    let mut start = POINT::default();
+    let has_start = unsafe { GetCursorPos(&mut start).is_ok() }
+        && start.x >= desktop[0]
+        && start.x < desktop[0] + desktop[2]
+        && start.y >= desktop[1]
+        && start.y < desktop[1] + desktop[3];
+    if !has_start {
+        return move_to(d, desktop, target, tag);
+    }
+    let waypoints = glide_waypoints(start, target);
+    let mut prev = start;
+    for (idx, wp) in waypoints.iter().copied().enumerate() {
+        if idx + 1 == waypoints.len() {
+            return move_to(d, desktop, wp, tag);
+        }
+        alive()?;
+        interactive_desktop()?;
+        d.verify()?;
+        check(virtual_desktop()? == desktop)?;
+        let dx = axis(wp.x, desktop[0], desktop[2])?;
+        let dy = axis(wp.y, desktop[1], desktop[3])?;
+        send(mouse(
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            dx,
+            dy,
+            0,
+            tag,
+        ))?;
+        thread::sleep(Duration::from_millis(11));
+        alive()?;
+        interactive_desktop()?;
+        let mut pos = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pos).map_err(|_| ())?;
+        }
+        let far_from_wp = (pos.x - wp.x).abs() > 64 || (pos.y - wp.y).abs() > 64;
+        let far_from_prev = (pos.x - prev.x).abs() > 64 || (pos.y - prev.y).abs() > 64;
+        if far_from_wp && far_from_prev {
+            return Err(());
+        }
+        prev = wp;
+    }
+    move_to(d, desktop, target, tag)
+}
+
 fn move_to(d: Display, desktop: [i32; 4], p: POINT, tag: usize) -> Maybe<()> {
     alive()?;
     d.verify()?;
@@ -877,6 +1038,8 @@ fn act(d: Display, action: Action, tag: usize) -> Maybe<()> {
         }
         Action::Move { x, y }
         | Action::Click { x, y }
+        | Action::DoubleClick { x, y }
+        | Action::RightClick { x, y }
         | Action::Drag { x, y, .. }
         | Action::Wheel { x, y, .. } => {
             let p = d.point(x, y)?;
@@ -886,21 +1049,49 @@ fn act(d: Display, action: Action, tag: usize) -> Maybe<()> {
             if let Action::Wheel { delta, .. } = action {
                 check(delta != 0 && (-1200..=1200).contains(&delta) && delta % 120 == 0)?;
             }
-            move_to(d, desktop, p, tag)?;
+            glide_to(d, desktop, p, tag)?;
             alive()?;
-            if let Action::Wheel { delta, .. } = action {
-                send(mouse(MOUSEEVENTF_WHEEL, 0, 0, delta, tag))?;
-            } else if !matches!(action, Action::Move { .. }) {
-                held.press(
-                    mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
-                    mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
-                )?;
-                if let Action::Drag { to_x, to_y, .. } = action {
+            match action {
+                Action::Move { .. } => {}
+                Action::Wheel { delta, .. } => {
+                    send(mouse(MOUSEEVENTF_WHEEL, 0, 0, delta, tag))?;
+                }
+                Action::RightClick { .. } => {
+                    held.press(
+                        mouse(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, tag),
+                        mouse(MOUSEEVENTF_RIGHTUP, 0, 0, 0, tag),
+                    )?;
+                }
+                Action::DoubleClick { .. } => {
+                    held.press(
+                        mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
+                        mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
+                    )?;
+                    held.release()?;
+                    thread::sleep(Duration::from_millis(45));
+                    alive()?;
+                    held.press(
+                        mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
+                        mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
+                    )?;
+                }
+                Action::Click { .. } => {
+                    held.press(
+                        mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
+                        mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
+                    )?;
+                }
+                Action::Drag { to_x, to_y, .. } => {
+                    held.press(
+                        mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
+                        mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
+                    )?;
                     for i in 1..=24 {
                         let next = d.point(x + (to_x - x) * i / 24, y + (to_y - y) * i / 24)?;
                         move_to(d, desktop, next, tag)?;
                     }
                 }
+                _ => {}
             }
         }
     }
@@ -935,6 +1126,22 @@ fn run(req: Request) -> Maybe<()> {
                 .map_err(|_| ())?;
             }
             println!("{}", serde_json::to_string(&out).map_err(|_| ())?);
+        }
+        Request::ForegroundWindow {} => {
+            let current = unsafe { GetForegroundWindow() };
+            let out = foreground_window(current);
+            println!("{}", serde_json::to_string(&out).map_err(|_| ())?);
+        }
+        Request::RestoreForegroundWindow {
+            expected_current_pid,
+            target,
+        } => {
+            let status = if restore_foreground(expected_current_pid, &target) {
+                "restored"
+            } else {
+                "skipped"
+            };
+            println!("{status}");
         }
         Request::UiaEditorProbe { target } => {
             println!(
@@ -1262,5 +1469,103 @@ mod picker_tests {
         ));
         assert!(!fixed_executable(r"\\server\share\editor.exe"));
         assert!(!fixed_executable(r"C:\editor.exe:remote"));
+    }
+
+    fn sample_target() -> Target {
+        Target {
+            pid: 4120,
+            hwnd: 98304,
+            process_start: "133800000000000000".into(),
+            title: "Document".into(),
+            app: "notepad.exe".into(),
+            window_class: "Notepad".into(),
+        }
+    }
+
+    #[test]
+    fn foreground_restore_wire_protocol_is_strict() {
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"op":"foreground_window"}"#),
+            Ok(Request::ForegroundWindow {})
+        ));
+        assert!(
+            serde_json::from_str::<Request>(r#"{"op":"foreground_window","extra":1}"#).is_err()
+        );
+        let ok = r#"{"op":"restore_foreground_window","expected_current_pid":777,"target":{"pid":4120,"hwnd":98304,"processStart":"133800000000000000","title":"Document","app":"notepad.exe","windowClass":"Notepad"}}"#;
+        assert!(matches!(
+            serde_json::from_str::<Request>(ok),
+            Ok(Request::RestoreForegroundWindow { expected_current_pid: 777, .. })
+        ));
+        assert!(
+            serde_json::from_str::<Request>(&ok.replace("\"target\":", "\"force\":true,\"target\":"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn restore_requires_expected_current_pid_and_exact_identity() {
+        let target = sample_target();
+        assert!(can_restore_foreground(777, 777, Some(&target), &target));
+        assert!(!can_restore_foreground(777, 0, Some(&target), &target));
+        assert!(!can_restore_foreground(888, 777, Some(&target), &target));
+        assert!(!can_restore_foreground(777, 777, None, &target));
+
+        let mut renamed = target.clone();
+        renamed.title = "Document - edited".into();
+        assert!(can_restore_foreground(777, 777, Some(&renamed), &target));
+
+        for mutate in [
+            |t: &mut Target| t.hwnd += 1,
+            |t: &mut Target| t.pid += 1,
+            |t: &mut Target| t.process_start = "133800000000000001".into(),
+            |t: &mut Target| t.app = "other.exe".into(),
+            |t: &mut Target| t.window_class = "OtherClass".into(),
+        ] {
+            let mut changed = target.clone();
+            mutate(&mut changed);
+            assert!(!can_restore_foreground(777, 777, Some(&changed), &target));
+        }
+    }
+
+    #[test]
+    fn glide_waypoints_eases_smoothly_and_ends_at_exact_target() {
+        let short = glide_waypoints(POINT { x: 100, y: 100 }, POINT { x: 105, y: 104 });
+        assert_eq!(short.len(), 1);
+        assert_eq!((short[0].x, short[0].y), (105, 104));
+
+        let target = POINT { x: 900, y: 500 };
+        let path = glide_waypoints(POINT { x: 100, y: 100 }, target);
+        assert!((8..=16).contains(&path.len()), "len={}", path.len());
+        assert_eq!((path.last().unwrap().x, path.last().unwrap().y), (900, 500));
+        for pair in path.windows(2) {
+            assert!(pair[1].x >= pair[0].x && pair[1].y >= pair[0].y);
+        }
+    }
+
+    #[test]
+    fn double_click_and_right_click_wire_protocol() {
+        let dbl: Action =
+            serde_json::from_str(r#"{"kind":"double_click","x":120,"y":240}"#).expect("double");
+        assert!(matches!(dbl, Action::DoubleClick { x: 120, y: 240 }));
+        let right: Action =
+            serde_json::from_str(r#"{"kind":"right_click","x":30,"y":40}"#).expect("right");
+        assert!(matches!(right, Action::RightClick { x: 30, y: 40 }));
+        assert!(serde_json::from_str::<Action>(r#"{"kind":"double_click","x":1,"y":2,"extra":3}"#).is_err());
+    }
+
+    #[test]
+    fn pointer_move_only_does_not_mark_side_effect_sent() {
+        let mv = mouse(
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            100,
+            200,
+            0,
+            0,
+        );
+        assert!(is_pointer_move_only(&mv));
+        assert!(!is_pointer_move_only(&mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)));
+        assert!(!is_pointer_move_only(&mouse(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)));
+        assert!(!is_pointer_move_only(&mouse(MOUSEEVENTF_WHEEL, 0, 0, 120, 0)));
+        assert!(!is_pointer_move_only(&keyboard(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0), 0)));
     }
 }

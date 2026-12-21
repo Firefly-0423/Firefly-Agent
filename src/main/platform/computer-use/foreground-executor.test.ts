@@ -3,7 +3,14 @@ import { DesktopControlGrant } from "./desktop-control-grant";
 import { EventEmitter } from "node:events";
 import { resolve } from "node:path";
 import { spawn } from "node:child_process";
-import { ForegroundExecutor, createForegroundExecutor, createNativeBackgroundEditor } from "./foreground-executor";
+import {
+  ForegroundExecutor,
+  captureForegroundWindow,
+  captureForegroundWindowPid,
+  createForegroundExecutor,
+  createNativeBackgroundEditor,
+  restoreForegroundWindow,
+} from "./foreground-executor";
 
 vi.mock("node:child_process", async importOriginal => ({
   ...await importOriginal<typeof import("node:child_process")>(), spawn: vi.fn(),
@@ -265,4 +272,90 @@ it.each([
     await expect(port.close()).rejects.toThrow("desktop_release_unconfirmed");
     expect(start).toHaveBeenCalledOnce();
   } finally { start.mockReset(); vi.unstubAllGlobals(); }
+});
+
+it("captures and conditionally restores the foreground window over native private stdin", async () => {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const identity = { pid: 4120, hwnd: 98304, processStart: "133800000000000000", app: "notepad.exe", title: "Notes", windowClass: "Notepad" };
+  const captureWorker = editorWorker(JSON.stringify(identity) + "\n");
+  const restoreWorker = editorWorker("restored\n");
+  const skippedWorker = editorWorker("skipped\n");
+  const start = vi.mocked(spawn);
+  start.mockReset()
+    .mockReturnValueOnce(captureWorker as unknown as ReturnType<typeof spawn>)
+    .mockReturnValueOnce(restoreWorker as unknown as ReturnType<typeof spawn>)
+    .mockReturnValueOnce(skippedWorker as unknown as ReturnType<typeof spawn>);
+  const bin = resolve("firefly-desktop-input.exe");
+  const signal = new AbortController().signal;
+  try {
+    expect(await captureForegroundWindow(bin, signal)).toEqual(identity);
+    expect(await restoreForegroundWindow(bin, 777, identity, signal)).toBe(true);
+    expect(await restoreForegroundWindow(bin, 777, identity, signal)).toBe(false);
+    expect(JSON.parse(captureWorker.stdin.write.mock.calls[0]![0])).toEqual({ op: "foreground_window" });
+    expect(JSON.parse(restoreWorker.stdin.write.mock.calls[0]![0])).toEqual({
+      op: "restore_foreground_window",
+      expected_current_pid: 777,
+      target: identity,
+    });
+    expect(await restoreForegroundWindow(bin, 0, identity, signal)).toBe(false);
+    expect(start).toHaveBeenCalledTimes(3);
+  } finally { start.mockReset(); vi.unstubAllGlobals(); }
+});
+
+it("returns null when native foreground capture reports null or an excluded process", async () => {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const nullWorker = editorWorker("null\n");
+  const start = vi.mocked(spawn);
+  start.mockReset().mockReturnValueOnce(nullWorker as unknown as ReturnType<typeof spawn>);
+  try {
+    expect(await captureForegroundWindow(resolve("firefly-desktop-input.exe"), new AbortController().signal)).toBeNull();
+  } finally { start.mockReset(); vi.unstubAllGlobals(); }
+});
+
+it("captureForegroundWindowPid returns raw OS pid (including own electron.exe) or null", async () => {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const selfWorker = editorWorker(JSON.stringify({ pid: 9999, app: "electron.exe" }) + "\n");
+  const nullWorker = editorWorker("null\n");
+  const start = vi.mocked(spawn);
+  start.mockReset()
+    .mockReturnValueOnce(selfWorker as unknown as ReturnType<typeof spawn>)
+    .mockReturnValueOnce(nullWorker as unknown as ReturnType<typeof spawn>);
+  const bin = resolve("firefly-desktop-input.exe");
+  const signal = new AbortController().signal;
+  try {
+    expect(await captureForegroundWindowPid(bin, signal)).toBe(9999);
+    expect(await captureForegroundWindowPid(bin, signal)).toBeNull();
+  } finally { start.mockReset(); vi.unstubAllGlobals(); }
+});
+
+it("ForegroundExecutor scales double_click and right_click coordinates and records lastClick marker", async () => {
+  const auth = new DesktopControlGrant(() => undefined, () => {});
+  auth.selectMode("foreground");
+  const grant = auth.grant("foreground", auth.getGrant());
+  const display = { left: 0, top: 0, width: 3840, height: 2160 };
+  const target = { display, signal: new AbortController().signal, validate: () => true };
+  const captureCalls: Array<{ lastClick?: { x: number; y: number } }> = [];
+  const sendCalls: Array<{ action: unknown }> = [];
+  const executor = new ForegroundExecutor(auth, {
+    async capture(binding, _signal, lastClick) {
+      captureCalls.push({ lastClick });
+      return { binding, image: { width: 1920, height: 1080, png: Buffer.from("png") } };
+    },
+    async send(_binding, action) {
+      sendCalls.push({ action });
+      return { state: "delivered" };
+    },
+    async close() {},
+  });
+  const f1 = await executor.observe(grant, target);
+  expect(await executor.act(grant, target, f1, { kind: "double_click", x: 100, y: 50 })).toEqual({ state: "delivered" });
+  expect(sendCalls[0]?.action).toEqual({ kind: "double_click", x: 200, y: 100 });
+  const f2 = await executor.observe(grant, target);
+  expect(captureCalls[1]?.lastClick).toEqual({ x: 200, y: 100 });
+  expect(await executor.act(grant, target, f2, { kind: "right_click", x: 300, y: 150 })).toEqual({ state: "delivered" });
+  expect(sendCalls[1]?.action).toEqual({ kind: "right_click", x: 600, y: 300 });
+  await executor.observe(grant, target);
+  expect(captureCalls.at(-1)?.lastClick).toEqual({ x: 600, y: 300 });
+  await executor.close();
+  auth.dispose();
 });

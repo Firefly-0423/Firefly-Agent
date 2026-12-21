@@ -149,4 +149,84 @@ describe("desktop consent and target selection", () => {
     next.webContents.emit("before-input-event", { preventDefault: vi.fn() }, { type: "keyDown", key: "Escape" });
     await expect(pending).resolves.toBeNull();
   });
+
+  it("reports focus loss only when the dialog blurs after gaining focus", async () => {
+    const host = Object.assign(new EventEmitter(), { getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }), isDestroyed: () => false });
+    const signal = new AbortController().signal;
+    const onFocusLostA = vi.fn();
+    const intact = openDesktopControlDialog(host as never, picker, signal, () => true, {}, { onFocusLost: onFocusLostA });
+    await Promise.resolve();
+    const winA = fake.windows[0];
+    const routeA = parse(Buffer.from(winA.webContents.getURL().split(",")[1], "base64").toString("utf8")).querySelector("form")!.getAttribute("action");
+    winA.emit("focus");
+    winA.webContents.emit("will-navigate", { url: routeA + "?target=synthetic-1&decision=choose", preventDefault: vi.fn() });
+    await expect(intact).resolves.toEqual({ kind: "choose", id: "synthetic-1" });
+    expect(onFocusLostA).not.toHaveBeenCalled();
+
+    const onFocusLostB = vi.fn();
+    const switched = openDesktopControlDialog(host as never, picker, signal, () => true, {}, { onFocusLost: onFocusLostB });
+    await Promise.resolve();
+    const winB = fake.windows[1];
+    const routeB = parse(Buffer.from(winB.webContents.getURL().split(",")[1], "base64").toString("utf8")).querySelector("form")!.getAttribute("action");
+    winB.emit("focus");
+    winB.emit("blur");
+    winB.webContents.emit("will-navigate", { url: routeB + "?target=synthetic-2&decision=choose", preventDefault: vi.fn() });
+    await expect(switched).resolves.toEqual({ kind: "choose", id: "synthetic-2" });
+    expect(onFocusLostB).toHaveBeenCalledOnce();
+  });
+
+  it("reports focus loss when the dialog never takes initial focus and only gains focus later on click", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = Object.assign(new EventEmitter(), { getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }), isDestroyed: () => false });
+      const signal = new AbortController().signal;
+      const onFocusLost = vi.fn();
+      const delayed = openDesktopControlDialog(host as never, picker, signal, () => true, {}, { onFocusLost });
+      await Promise.resolve();
+      const win = fake.windows[0];
+      const route = parse(Buffer.from(win.webContents.getURL().split(",")[1], "base64").toString("utf8")).querySelector("form")!.getAttribute("action");
+      await vi.advanceTimersByTimeAsync(200);
+      win.emit("focus");
+      win.webContents.emit("will-navigate", { url: route + "?target=synthetic-1&decision=choose", preventDefault: vi.fn() });
+      await expect(delayed).resolves.toEqual({ kind: "choose", id: "synthetic-1" });
+      expect(onFocusLost).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports focus loss on webContents blur and when OS foreground verification fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = Object.assign(new EventEmitter(), { getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }), isDestroyed: () => false });
+      const signal = new AbortController().signal;
+      const onFocusLostWc = vi.fn();
+      const wcDialog = openDesktopControlDialog(host as never, picker, signal, () => true, {}, { onFocusLost: onFocusLostWc });
+      await Promise.resolve();
+      const winA = fake.windows[0];
+      winA.emit("focus");
+      winA.webContents.emit("blur");
+      const routeA = parse(Buffer.from(winA.webContents.getURL().split(",")[1], "base64").toString("utf8")).querySelector("form")!.getAttribute("action");
+      winA.webContents.emit("will-navigate", { url: routeA + "?target=synthetic-1&decision=choose", preventDefault: vi.fn() });
+      await expect(wcDialog).resolves.toEqual({ kind: "choose", id: "synthetic-1" });
+      expect(onFocusLostWc).toHaveBeenCalledWith("webcontents_blur");
+
+      const onFocusLostOs = vi.fn();
+      const osDialog = openDesktopControlDialog(host as never, picker, signal, () => true, {}, {
+        onFocusLost: onFocusLostOs,
+        verifyOsForeground: async () => false,
+      });
+      await Promise.resolve();
+      const winB = fake.windows[1];
+      winB.emit("focus");
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.resolve();
+      const routeB = parse(Buffer.from(winB.webContents.getURL().split(",")[1], "base64").toString("utf8")).querySelector("form")!.getAttribute("action");
+      winB.webContents.emit("will-navigate", { url: routeB + "?target=synthetic-2&decision=choose", preventDefault: vi.fn() });
+      await expect(osDialog).resolves.toEqual({ kind: "choose", id: "synthetic-2" });
+      expect(onFocusLostOs).toHaveBeenCalledWith("os_foreground_not_borrowed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
