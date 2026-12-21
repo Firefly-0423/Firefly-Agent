@@ -1,3 +1,5 @@
+import { logger, LogTag } from "../../base/logging/logger";
+import { adviseCuaRoute } from "../computer-use/cua-route-advisor";
 import type { View } from "electron";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
@@ -962,6 +964,14 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     const grant = owner!.grant;
     const agentAbortSignal = owner!.agentAbort?.signal;
     const stillCurrent = () => runCurrent() && owner!.grant === grant && (!workspaceAgent || isAgentWorkspaceGrant(owner!)) && (command.operation === "close" || !cell?.page.pausedByUser);
+    const selectBrowserRoute = () => {
+      const route = adviseCuaRoute({
+        target: "builtin_browser", intent: command.operation === "observe" ? "read" : "write",
+        capabilities: { browserCdp: true }, authorizations: { browserCdp: true },
+      });
+      logger.info(LogTag.Runtime, "desktop-control.route", { tier: route.selectedTier, reasonCode: route.reasonCode });
+      return route.selectedTier === "L2_BROWSER_CDP";
+    };
     let closeCommitted = false;
     const cancel = () => {
       // Once close revoked its own grant, a late abort must not touch a grant the user re-approved meanwhile.
@@ -983,6 +993,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         if (!stillCurrent()) return fail("cancelled");
         if (command.operation === "open") {
           if (!allowedUrl(owner!, command.url, true)) return fail("blocked_url");
+          if (!selectBrowserRoute()) return fail("permission_denied");
           if (workspaceAgent && cell && !cell.closing && cell.guest && usable(cell)) {
             const targetCell = cell;
             return execute(owner!.value, { kind: "navigate", browserId: targetCell.page.browserId, url: command.url }, {
@@ -998,6 +1009,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         cell = activeCell(); if (!cell || !cell.guest || !usable(cell)) return fail("closed");
         if (command.operation === "navigate") {
           if (!allowedUrl(owner!, command.url, true)) return fail("blocked_url");
+          if (!selectBrowserRoute()) return fail("permission_denied");
           const targetCell = cell;
           return execute(owner!.value, { kind: "navigate", browserId: targetCell.page.browserId, url: command.url }, {
             stillCurrent,
@@ -1005,6 +1017,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
           });
         }
         if (["back", "forward", "reload"].includes(command.operation)) {
+          if (!selectBrowserRoute()) return fail("permission_denied");
           const targetCell = cell;
           return execute(owner!.value, { kind: "history", browserId: targetCell.page.browserId, action: command.operation }, {
             stillCurrent,
@@ -1035,6 +1048,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         const domHosts = workspaceAgent ? undefined : grant!.hosts;
         if (command.operation === "observe") {
           if (!cell.guest.observe) return fail("network_unavailable");
+          if (!selectBrowserRoute()) return fail("permission_denied");
           const value = await cell.guest.observe(domHosts);
           if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId || value.url !== cell.page.url) {
             invalidateObservation(cell);
@@ -1056,6 +1070,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
           || (command.operation === "type" && (typeof command.text !== "string" || command.text.length > 4000))) return fail("permission_denied");
         cell.observation = undefined;
         if (!stillCurrent() || !samePresentation() || cell.page.requestId !== requestId) return fail("cancelled");
+        if (!selectBrowserRoute()) return fail("permission_denied");
         const acted = await cell.guest.act({ kind: command.operation as "click" | "type", snapshotId: observed.value.snapshotId, ref: command.ref!, text: command.text, url: observed.value.url, hosts: domHosts });
         if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId) {
           invalidateObservation(cell);

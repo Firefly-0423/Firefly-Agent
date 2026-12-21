@@ -605,16 +605,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     const owner = createDesktopControlOwner({
       getGrant: () => desktopControl.getGrant(),
       getSelectedMode: () => desktopControl.selectedMode,
-      routeContext: () => {
-        const hasStructured = toolRegistry.getEnabledTools().some(t => t.id !== "computer_use_desktop");
-        const hasBrowser = Boolean(browserService);
-        return {
-          structuredApiAvailable: hasStructured,
-          structuredApiAuthorized: hasStructured,
-          browserCdpAvailable: hasBrowser,
-          browserCdpAuthorized: hasBrowser,
-        };
-      },
       async authorize(mode, access) {
         const host = reactChatWindow;
         const scoped = access.lane === "march7";

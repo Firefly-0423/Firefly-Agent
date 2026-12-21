@@ -1002,6 +1002,22 @@ fn cursor_within_click_target(actual: POINT, expected: POINT) -> bool {
     (actual.x - expected.x).abs() <= 2 && (actual.y - expected.y).abs() <= 2
 }
 
+fn cursor_position() -> Maybe<POINT> {
+    let mut pos = POINT::default();
+    unsafe { GetCursorPos(&mut pos).map_err(|_| ())? };
+    Ok(pos)
+}
+
+fn validate_click_hit(
+    actual: POINT,
+    expected: POINT,
+    expected_hit: PointWindowIdentity,
+    hit_at: impl FnOnce(POINT) -> Maybe<PointWindowIdentity>,
+) -> Maybe<()> {
+    check(cursor_within_click_target(actual, expected))?;
+    check(same_click_hit_target(expected_hit, hit_at(actual)?))
+}
+
 fn wait_for_cursor(p: POINT, mut sample: impl FnMut() -> Maybe<POINT>) -> Maybe<()> {
     // SendInput queues a move; the cursor can still show the old point on the
     // first read. Only poll (never re-inject); a second off-target position
@@ -1101,6 +1117,7 @@ fn act(d: Display, action: Action, tag: usize) -> Maybe<()> {
                 }
                 Action::DoubleClick { .. } => {
                     let hit_before = window_identity_at_point(p)?;
+                    validate_click_hit(cursor_position()?, p, hit_before, window_identity_at_point)?;
                     held.press(
                         mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
                         mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
@@ -1111,13 +1128,7 @@ fn act(d: Display, action: Action, tag: usize) -> Maybe<()> {
                     interactive_desktop()?;
                     d.verify()?;
                     check(virtual_desktop()? == desktop)?;
-                    let mut pos = POINT::default();
-                    unsafe {
-                        GetCursorPos(&mut pos).map_err(|_| ())?;
-                    }
-                    check(cursor_within_click_target(pos, p))?;
-                    let hit_after = window_identity_at_point(p)?;
-                    check(same_click_hit_target(hit_before, hit_after))?;
+                    validate_click_hit(cursor_position()?, p, hit_before, window_identity_at_point)?;
                     held.press(
                         mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, tag),
                         mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, tag),
@@ -1624,6 +1635,19 @@ mod picker_tests {
         assert!(cursor_within_click_target(POINT { x: 402, y: 298 }, target));
         assert!(!cursor_within_click_target(POINT { x: 403, y: 300 }, target));
         assert!(!cursor_within_click_target(POINT { x: 400, y: 305 }, target));
+    }
+
+    #[test]
+    fn double_click_rejects_cursor_crossing_a_window_boundary_within_tolerance() {
+        let intended = POINT { x: 400, y: 300 };
+        let actual = POINT { x: 401, y: 300 };
+        let before = PointWindowIdentity { hwnd: 101, root_hwnd: 100, pid: 5000 };
+        let probe = |point: POINT| Ok(PointWindowIdentity {
+            hwnd: if point.x == intended.x { 101 } else { 102 },
+            ..before
+        });
+        assert!(validate_click_hit(intended, intended, before, probe).is_ok());
+        assert!(validate_click_hit(actual, intended, before, probe).is_err());
     }
 
     #[test]

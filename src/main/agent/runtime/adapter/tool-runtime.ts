@@ -1,5 +1,6 @@
 import { desktopWindowObservation } from "../../../model/prompt/desktop-observation";
 import { app } from "electron";
+import { adviseCuaRoute } from "../../../platform/computer-use/cua-route-advisor";
 import type { ChatMessage } from "../../../model/providers/types";
 import { desktopToolId, type DesktopBackgroundFailureCode, type DesktopRunAccess } from "../desktop-control-owner";
 import { desktopOperatorPreviews } from "../desktop-operator-preview";
@@ -59,6 +60,9 @@ type ToolRuntimeInput = {
   signal: AbortSignal;
   pilot?: { alive(): boolean; readonly directory: string; assertTarget(file: string): void };
 };
+
+// Only Main-owned structured operations with known semantics participate here.
+const STRUCTURED_ROUTE_TOOLS = new Set(["read_file", "write_file", "lsp", "fetch_url"]);
 
 const DESCRIBE_APPROVAL_TIMEOUT_MS = 1_000;
 
@@ -358,7 +362,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       permissionMode: options.permissionMode,
       ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
     }).verdict !== "allow") return false;
-    return governanceEngine.revalidate({
+    const allowed = governanceEngine.revalidate({
       tool,
       args,
       toolContext,
@@ -370,6 +374,17 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       ...(governedAutoAllow ? { governedAutoAllow } : {}),
       runId,
     });
+    if (!allowed || signal.aborted) return false;
+    if (!tool.pluginMeta && STRUCTURED_ROUTE_TOOLS.has(toolId) && tool.enabled
+      && toolRegistry.getById(toolId)?.execute === tool.execute) {
+      const route = adviseCuaRoute({
+        target: "structured", intent: tool.effectKind === "read" ? "read" : "write",
+        capabilities: { structuredApi: true }, authorizations: { structuredApi: true },
+      });
+      logger.info(LogTag.Runtime, "desktop-control.route", { tier: route.selectedTier, reasonCode: route.reasonCode });
+      return route.selectedTier === "L1_STRUCTURED";
+    }
+    return true;
   };
   const conversationId = options.conversationId ?? "default";
   const toolContext: ToolContext = {

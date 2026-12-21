@@ -18,6 +18,8 @@
 - 每次判定均输出结构化 `reasonCode`、`reason`、`rejectedTiers` 供审计记录。
 - 工具描述同步声明该优先顺序：[desktop-control-tool.ts](../../src/main/agent/runtime/desktop-control-tool.ts)（不改动权限或执行契约）。
 
+生产执行按具体操作匹配通道。工具运行时在权限复核通过后，按 Main 注册的工具实现选择 L1（本轮接入 `read_file`、`write_file`、`lsp`、`fetch_url`）。右侧浏览器服务在会话、动作和目标授权检查通过后选择 L2，DOM 写入还要求当前运行的有效观察快照。桌控 owner 使用实际桌控授权选择 L3 或 L4。四层共用判定器，动作失败后不会跨通道重发。
+
 ## 2. 已覆盖项与源码 / 测试证据
 
 | 蓝图项 | 实现与边界说明 | 源码 / 配置证据 | 测试证据 |

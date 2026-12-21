@@ -20,6 +20,7 @@ vi.mock("../../loop/tool-output/file-tool-output-store", () => ({ FileToolOutput
 vi.mock("./event-mapper", () => ({ sendTaskLifecycleAsAgui: vi.fn() }));
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: vi.fn(() => "E:\\synthetic-firefly-runtime") } }));
 
+import * as cuaRouting from "../../../platform/computer-use/cua-route-advisor";
 import { prepareToolRuntime } from "./tool-runtime";
 import { createDesktopControlTool } from "../desktop-control-tool";
 import type { DesktopRunAccess } from "../desktop-control-owner";
@@ -95,6 +96,26 @@ describe("harness tool runtime", () => {
       expect(execute.mock.calls[0]?.[0].openPrivateObservation).toBeUndefined();
       expect(execute.mock.calls[0]?.[0].lane).toBe(explicit ? "march7" : "firefly");
       expect(Boolean(execute.mock.calls[0]?.[0].independentModel)).toBe(explicit);
+    }
+  });
+
+  it("routes only the authorized registered structured operation to L1", async () => {
+    const route = vi.spyOn(cuaRouting, "adviseCuaRoute");
+    try {
+      getById.mockImplementation(id => id === testRead.id ? testRead : testWrite);
+      const runtime = prepareRuntime();
+      const args = { path: "fixture.txt", routeTarget: "builtin_browser" };
+      expect(await runtime.checkPermission(testWrite.id, args)).toBe(false);
+      expect(runtime.toolContext.revalidateToolPermission!(testWrite.id, args, false)).toBe(false);
+      expect(route).not.toHaveBeenCalled();
+      expect(await runtime.checkPermission(testRead.id, args)).toBe(true);
+      expect(runtime.toolContext.revalidateToolPermission!(testRead.id, args, false)).toBe(true);
+      expect(route).toHaveBeenCalledExactlyOnceWith({
+        target: "structured", intent: "read",
+        capabilities: { structuredApi: true }, authorizations: { structuredApi: true },
+      });
+    } finally {
+      route.mockRestore();
     }
   });
 

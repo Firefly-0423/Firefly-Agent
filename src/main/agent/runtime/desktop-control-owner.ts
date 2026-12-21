@@ -1,6 +1,6 @@
 import type { DesktopGrant, DesktopWriteMode } from "../../../shared/desktop-control";
 import { DESKTOP_TASK_TIMEOUT_MS } from "../../platform/computer-use/desktop-control-grant";
-import { adviseCuaRoute, type CuaRouteTargetKind } from "../../platform/computer-use/cua-route-advisor";
+import { adviseCuaRoute } from "../../platform/computer-use/cua-route-advisor";
 import { getStableBackgroundNodeKey } from "../../platform/computer-use/background-executor";
 import { DesktopWindowSelectionChanged, type DesktopAction, type DesktopFrame, type DesktopOutcome, type DesktopTarget, type DesktopWindow, type DesktopDisplay, type ScreenAction, type ScreenTarget } from "../../platform/computer-use/desktop-action";
 import { ForegroundCaptureFailure } from "../../platform/computer-use/foreground-executor";
@@ -26,8 +26,6 @@ export type DesktopBackgroundFailureCode = "E_DESKTOP_BACKGROUND_NOT_APPROVED" |
 export interface DesktopRunAccess {
   /** Set by the trusted run adapter, never by model/tool arguments. */
   lane?: DesktopControlLane;
-  /** Optional trusted target classification for four-tier route arbitration. */
-  routeTarget?: CuaRouteTargetKind;
   runId: string;
   scope?: string;
   signal: AbortSignal;
@@ -63,13 +61,6 @@ interface Dependencies {
   getForegroundDisplay(): DesktopDisplay | null;
   screenExecutor(): DesktopExecutor<ScreenTarget, ScreenAction>;
   beginForeground(): { acting(): void; release(reaped: boolean): void } | null;
-  /** Read-only probe of non-desktop lower-cost tiers (L1 structured / L2 browser CDP). */
-  routeContext?(): {
-    structuredApiAvailable?: boolean;
-    structuredApiAuthorized?: boolean;
-    browserCdpAvailable?: boolean;
-    browserCdpAuthorized?: boolean;
-  };
 }
 type Run = {
   access: DesktopRunAccess;
@@ -284,19 +275,14 @@ export function createDesktopControlOwner(deps: Dependencies) {
           }
           return { state: "cancelled", reason: "desktop_grant_not_approved" };
         }
-        const lowerTiers = deps.routeContext?.() ?? {};
         const routeDecision = adviseCuaRoute({
-          target: access.routeTarget ?? (grant.mode === "background" ? "desktop_window" : "desktop_screen"),
+          target: grant.mode === "background" ? "desktop_window" : "desktop_screen",
           intent: "write",
           capabilities: {
-            structuredApi: lowerTiers.structuredApiAvailable === true,
-            browserCdp: lowerTiers.browserCdpAvailable === true,
             backgroundUia: grant.mode === "background",
             foregroundVision: grant.mode === "foreground",
           },
           authorizations: {
-            structuredApi: lowerTiers.structuredApiAuthorized === true,
-            browserCdp: lowerTiers.browserCdpAuthorized === true,
             backgroundUia: grant.mode === "background",
             foregroundVision: grant.mode === "foreground",
           },
@@ -307,20 +293,10 @@ export function createDesktopControlOwner(deps: Dependencies) {
           tier: routeDecision.selectedTier,
           reasonCode: routeDecision.reasonCode,
         });
-        if (
-          routeDecision.state !== "selected"
-          || (routeDecision.selectedTier !== "L3_BACKGROUND_UIA" && routeDecision.selectedTier !== "L4_FOREGROUND_VISION")
-        ) {
+        if (routeDecision.selectedTier !== "L3_BACKGROUND_UIA" && routeDecision.selectedTier !== "L4_FOREGROUND_VISION") {
           ended.add(access);
           if (taskBackground) deps.releaseBackgroundTask?.(grant);
-          return {
-            state: "rejected",
-            reason: routeDecision.reasonCode,
-            ...(routeDecision.selectedTier ? { recommendedTier: routeDecision.selectedTier } : {}),
-            hint: routeDecision.selectedTier
-              ? "优先使用受治理的 L1/L2 低成本通道，不要降级到桌面控制。"
-              : routeDecision.reason,
-          };
+          return { state: "rejected", reason: routeDecision.reasonCode, hint: routeDecision.reason };
         }
         const abort = new AbortController();
         const timeout = AbortSignal.timeout(DESKTOP_TASK_TIMEOUT_MS);

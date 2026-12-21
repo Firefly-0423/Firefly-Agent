@@ -379,22 +379,22 @@ fn foreground_conflicts_with_target(
     target_hwnd: isize,
     target_pid: u32,
 ) -> bool {
-    fg_hwnd == target_hwnd || (fg_pid != 0 && fg_pid == target_pid)
+    fg_hwnd == 0 || fg_pid == 0 || fg_hwnd == target_hwnd || fg_pid == target_pid
 }
 
 fn target_conflicts_with_foreground(hwnd: HWND, target: &Target) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null() {
-            return false;
-        }
         let mut fg_pid = 0;
-        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-        foreground_conflicts_with_target(fg.0 as isize, fg_pid, hwnd.0 as isize, target.pid)
+        fg.0.is_null()
+            || GetWindowThreadProcessId(fg, Some(&mut fg_pid)) == 0
+            || GetForegroundWindow() != fg
+            || foreground_conflicts_with_target(fg.0 as isize, fg_pid, hwnd.0 as isize, target.pid)
     }
 }
 
-/// Never activate a window. An already-foreground window (or any sibling window
+/// Never activate a window. Missing foreground identity blocks the write.
+/// An already-foreground window (or any sibling window
 /// sharing its PID, such as Win11 multi-window Notepad) is refused so the target
 /// process cannot transfer focus within itself; UIA providers capable of raising
 /// a background host see it disabled during the write.
@@ -567,7 +567,12 @@ mod tests {
         assert!(foreground_conflicts_with_target(199174, 20016, 199174, 20016));
         assert!(foreground_conflicts_with_target(5113070, 20016, 199174, 20016));
         assert!(!foreground_conflicts_with_target(461218, 24764, 199174, 20016));
-        assert!(!foreground_conflicts_with_target(0, 0, 199174, 20016));
+    }
+
+    #[test]
+    fn missing_foreground_identity_blocks_background_write() {
+        assert!(foreground_conflicts_with_target(0, 0, 199174, 20016));
+        assert!(foreground_conflicts_with_target(461218, 0, 199174, 20016));
     }
 
     #[test]
