@@ -21,8 +21,20 @@ vi.mock("./event-mapper", () => ({ sendTaskLifecycleAsAgui: vi.fn() }));
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: vi.fn(() => "E:\\synthetic-firefly-runtime") } }));
 
 import * as cuaRouting from "../../../platform/computer-use/cua-route-advisor";
+const stream = vi.hoisted(() => vi.fn());
+vi.mock("../../../model/providers", async original => ({
+  ...await original<typeof import("../../../model/providers")>(), streamChatWithSdk: stream,
+}));
+vi.mock("../../../base/storage/token-usage-store", () => ({
+  recordModelCall: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordRequest: vi.fn(),
+}));
+
+import { runAgentLoop } from "../../loop/agent-loop";
+import type { ChatRequest } from "../../../model/providers/types";
+import { createBrowserWorkspaceTool } from "../../tools/browser-workspace-tool";
 import { prepareToolRuntime } from "./tool-runtime";
 import { createDesktopControlTool } from "../desktop-control-tool";
+import { createDesktopControlOwner } from "../desktop-control-owner";
 import type { DesktopRunAccess } from "../desktop-control-owner";
 import { enterPlanDiscussing, markPlanWritten, moveToReview, resetPlanSessionsForTest } from "../../tools/plan-mode";
 import { approveFixturePlan } from "../../tools/plan-mode.test-support";
@@ -117,6 +129,72 @@ describe("harness tool runtime", () => {
     } finally {
       route.mockRestore();
     }
+  });
+
+  it.each([
+    ["file", "read_file", true],
+    ["browser_page", "browser_workspace", true],
+    ["browser_page", "browser_workspace", false],
+  ] as const)("dispatches an exact %s observation through %s only (authorized=%s)", async (target, selectedTool, authorized) => {
+    getCurrentLevel.mockReturnValue("full");
+    const screenExecutor = vi.fn(() => { throw new Error("foreground capture must not start"); });
+    const foregroundGrant = { mode: "foreground", surface: "display", grantedAt: Date.now(), expiresAt: Date.now() + 60_000 } as const;
+    const desktop = createDesktopControlTool(createDesktopControlOwner({
+      getGrant: () => foregroundGrant,
+      getSelectedMode: () => "foreground",
+      isGrantCurrent: grant => grant === foregroundGrant,
+      grantSignal: () => new AbortController().signal,
+      getForegroundDisplay: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      beginForeground: () => ({ acting: vi.fn(), release: vi.fn() }),
+      screenExecutor,
+      pick: async () => null,
+      executor: () => { throw new Error("background capture must not start"); },
+    }), () => true);
+    const file = { ...testRead, execute: vi.fn(async () => "isolated-document") };
+    const browserAction = vi.fn(async () => authorized
+      ? { ok: true as const, value: null }
+      : { ok: false as const, code: "permission_denied" as const });
+    const browser = createBrowserWorkspaceTool(browserAction);
+    const tools = [desktop, file, browser];
+    getById.mockImplementation(id => tools.find(tool => tool.id === id));
+    const options = {
+      conversationId: "exact-observation", conversationMode: "work", executionMode: "work", runId: "exact-run",
+      settings: {}, messages: [], isDesktopControlCurrent: () => true,
+    };
+    const runtime = prepareToolRuntime({ options: options as never, signal: new AbortController().signal,
+      prepared: { threadId: options.conversationId, runId: options.runId, tools, runStore: {} } as never, sendBaseEvent: vi.fn() });
+    // The foreground entry really is admissible before the target is classified.
+    expect(await runtime.checkPermission(desktop.id, { kind: "observe" }, undefined, { toolCallId: "admission" })).toBe(true);
+    const onToolsPlanned = vi.fn();
+    const exact = target === "file" ? { path: "/fixture/document.txt" } : { browserId: "selected-page" };
+    const call = { name: desktop.id, id: "same-target", arguments: JSON.stringify({ kind: "observe", target, ...exact }) };
+    stream.mockReset().mockResolvedValueOnce({ text: "", toolCalls: [call], finishReason: "tool_calls", raw: {} })
+      .mockResolvedValueOnce({ text: "complete", toolCalls: [], finishReason: "stop", raw: {} });
+    const outcome = await runAgentLoop({
+      tools, runId: options.runId, toolContext: runtime.toolContext, routeDesktopObservation: runtime.routeDesktopObservation,
+      checkPermission: runtime.checkPermission, onToolsPlanned, signal: runtime.signal,
+      disableExternalDisclosure: true, conversationMode: "work", systemPrompt: "Observe the exact target",
+      messages: [{ role: "user", content: "Read the selected target" }],
+      vendorConfig: { provider: "custom", explicitTransport: "openai", baseUrl: "https://test.invalid", model: "fixture", apiKey: "" },
+    });
+    expect(outcome.finalAnswer).toBe("complete");
+    expect(onToolsPlanned).toHaveBeenCalledWith([expect.objectContaining({ toolName: selectedTool, toolCallId: "same-target" })]);
+    expect(screenExecutor).not.toHaveBeenCalled();
+    if (target === "file") {
+      expect(file.execute).toHaveBeenCalledWith(exact, expect.anything());
+      expect(browserAction).not.toHaveBeenCalled();
+    } else {
+      expect(browserAction).toHaveBeenCalledExactlyOnceWith({ operation: "observe", ...exact }, expect.anything());
+      expect(file.execute).not.toHaveBeenCalled();
+    }
+    const next = (stream.mock.calls[1][0].request as ChatRequest).messages;
+    expect(next.find(message => message.toolCalls?.some(toolCall => toolCall.id === call.id))?.toolCalls)
+      .toEqual([expect.objectContaining({ id: call.id, name: selectedTool })]);
+    const result = next.find(message => message.role === "tool" && message.toolCallId === call.id);
+    expect(result?.name).toBe(selectedTool);
+    expect(JSON.parse(String(result?.content))).toMatchObject({
+      tool: selectedTool, outcome: authorized ? "success" : "failure",
+    });
   });
 
   it("does not consult desktop registry or accept an approval receipt for a remote run", async () => {

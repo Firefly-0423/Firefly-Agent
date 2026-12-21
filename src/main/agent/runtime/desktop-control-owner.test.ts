@@ -43,6 +43,27 @@ function fixture(mode: "foreground" | "background" = "foreground", needsApproval
   return { owner, access, act, receiveImage, observe, release, close, authorization, pick, approve, screenExecutor, display };
 }
 
+it("records why an authorized whole-display observation uses foreground vision", async () => {
+  const f = fixture();
+  const log = vi.spyOn(logger, "info");
+  try {
+    expect(await f.owner.execute(f.access, { kind: "observe" })).toMatchObject({ state: "observed", mode: "foreground" });
+    expect(log).toHaveBeenCalledWith(LogTag.Runtime, "desktop-control.route", {
+      tier: "L4_FOREGROUND_VISION", reasonCode: "selected_l4_foreground_vision", necessity: "full_display_observation",
+      rejectedTiers: [
+        { tier: "L1_STRUCTURED", code: "target_mismatch" },
+        { tier: "L2_BROWSER_CDP", code: "target_mismatch" },
+        { tier: "L3_BACKGROUND_UIA", code: "target_mismatch" },
+      ],
+    });
+    expect(f.screenExecutor).toHaveBeenCalledOnce();
+    expect(f.pick).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+    await f.owner.stopRun(f.access);
+  }
+});
+
 it("binds delayed release checks to the stopped run even after its finalizer closes it", async () => {
   const f = fixture();
   const idle = f.owner.captureStopTarget();

@@ -212,13 +212,16 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求，未执行工具"), "model");
     // A round without usage must not keep the previous round's count as the baseline: the card falls back to the estimate.
     run.measuredUsage = generated.usage ? { inputTokens: promptTokensOf(generated.usage), outputTokens: generated.usage.output, messageCount: requested } : undefined;
-    const declaration = toAssistantMessage(generated);
+    const declaredCalls = generated.toolCalls ?? [];
+    const calls = host.routeDesktopObservation ? declaredCalls.map(host.routeDesktopObservation) : declaredCalls;
+    const assistant = toAssistantMessage(generated);
+    const declaration = calls.some((call, index) => call !== declaredCalls[index])
+      ? { ...assistant, toolCalls: calls } : assistant;
     run.messages.push(declaration);
     try { run.currentAssistantEntryId = await host.transcriptSink?.appendAssistant({ message: declaration, roundId: round }); }
     catch (cause) { return failedStage(run, cause, "runtime", "会话轨迹保存失败："); }
     if (generated.text) run.streamController.bufferProgressContent(generated.text);
     if (generated.finishReason === "length") console.warn(`${logTag} round ${run.rounds} finishReason=length (输出命中上限被截断)`);
-    const calls = generated.toolCalls ?? [];
     if (calls.length > 0) {
       checkpoint(run);
       if (run.checkpointFailure) return checkpointFailed(run);

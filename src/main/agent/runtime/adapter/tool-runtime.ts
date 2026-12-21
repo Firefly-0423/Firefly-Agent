@@ -19,6 +19,7 @@ import { policyForTool } from "../../../platform/permission/permission-policy";
 import { isPlanReadOnly } from "../../tools/plan-mode";
 import { contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
 import type { AgentLoopInput } from "../../loop/index";
+import { tryParseToolCallArgs } from "../../loop/types";
 import { getTaskSessionStore } from "../../tasks/task-session-store";
 import { createAgentExecutor } from "../persistent-agent-runtime";
 import { createSpecialistProfiles } from "../specialist-profiles";
@@ -48,6 +49,7 @@ export interface PreparedToolRuntime {
   foregroundDesktopState(): { observed: boolean; stopped: boolean; recoverable: boolean };
   toolContext: ToolContext;
   checkPermission: NonNullable<AgentLoopInput["checkPermission"]>;
+  routeDesktopObservation: NonNullable<AgentLoopInput["routeDesktopObservation"]>;
   toolOutputStore: FileToolOutputStore;
   agentExecutor: AgentLoopInput["agentExecutor"];
   agentDefinitions: AgentLoopInput["agentDefinitions"];
@@ -169,6 +171,27 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
         || (prepared.foregroundDesktopRecovery === true && installedDesktop.owner.selectedMode() === "foreground")) && !options.controlledResponses
       && !isPlanReadOnly(threadId) && isRegisteredDesktop()
       && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
+  const routeDesktopObservation: PreparedToolRuntime["routeDesktopObservation"] = call => {
+    if (call.name !== desktopToolId || march7Requested || pilot) return call;
+    const args = tryParseToolCallArgs(call);
+    if (!args || args.kind !== "observe" || Object.keys(args).length !== 3 || !isDesktopAllowed()) return call;
+
+    const path = args.path;
+    const browserId = args.browserId;
+    const candidate = args.target === "file" && typeof path === "string" && path.trim() && path.length <= 4096
+      ? { id: "read_file", input: { path } }
+      : args.target === "browser_page" && typeof browserId === "string" && browserId.trim() && browserId.length <= 256
+        ? { id: "browser_workspace", input: { operation: "observe", browserId } }
+        : undefined;
+    if (!candidate) return call;
+
+    const tool = tools.find(entry => entry.id === candidate.id);
+    if (!tool?.enabled || tool.pluginMeta || toolRegistry.getById(candidate.id)?.execute !== tool.execute
+      || tool.isAvailable?.() === false) return call;
+    // Preserve the exact target and call ID. The selected tool still runs through its own
+    // validation and authorization; a failed structured/browser read never becomes screen capture.
+    return { id: call.id, name: candidate.id, arguments: JSON.stringify(candidate.input) };
+  };
   const isolatedDesktop = privateDesktop ? createIndependentDesktopModel({
     objective: desktopGoal, contextWindowTokens: options.settings.contextWindowTokens, config: vendorConfig, signal: desktopSignal,
     preview: desktopOperatorPreviews,
@@ -465,5 +488,5 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     ...(isolatedDesktop ? { desktopOperatorModel: isolatedDesktop.model } : {}),
     desktopBackgroundFailure: () => desktopBackgroundFailure,
     foregroundDesktopState: () => ({ observed: desktopObserved, stopped: desktopStopped, recoverable: desktopRecoverable }), toolContext,
-    checkPermission: permissionCheck, toolOutputStore, agentExecutor, agentDefinitions: [], delegationRouting };
+    checkPermission: permissionCheck, routeDesktopObservation, toolOutputStore, agentExecutor, agentDefinitions: [], delegationRouting };
 }

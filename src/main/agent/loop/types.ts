@@ -142,6 +142,8 @@ export type AgentLoopInput = {
   executionLedger?: import("./execution-ledger").ExecutionLedger;
   checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<ToolPermissionDecision>;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
+  /** Main maps explicit observation targets to a governed tool before scheduling. */
+  routeDesktopObservation?: (call: ToolCall) => ToolCall;
   /** Trusted current desktop observation, in-memory only; never checkpointed. */
   takeDesktopImage?: () => ChatMessage | undefined;
   planState?: import("../tools/plan-mode").PlanStateName;

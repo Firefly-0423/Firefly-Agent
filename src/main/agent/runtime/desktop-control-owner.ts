@@ -277,7 +277,7 @@ export function createDesktopControlOwner(deps: Dependencies) {
         }
         const routeDecision = adviseCuaRoute({
           target: grant.mode === "background" ? "desktop_window" : "desktop_screen",
-          intent: "write",
+          intent: "read",
           capabilities: {
             backgroundUia: grant.mode === "background",
             foregroundVision: grant.mode === "foreground",
@@ -292,6 +292,10 @@ export function createDesktopControlOwner(deps: Dependencies) {
         logger.info(LogTag.Runtime, "desktop-control.route", {
           tier: routeDecision.selectedTier,
           reasonCode: routeDecision.reasonCode,
+          ...(routeDecision.selectedTier === "L4_FOREGROUND_VISION" ? {
+            necessity: "full_display_observation",
+            rejectedTiers: routeDecision.rejectedTiers.map(({ tier, code }) => ({ tier, code })),
+          } : {}),
         });
         if (routeDecision.selectedTier !== "L3_BACKGROUND_UIA" && routeDecision.selectedTier !== "L4_FOREGROUND_VISION") {
           ended.add(access);

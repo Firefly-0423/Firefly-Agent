@@ -172,6 +172,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     toolContext: context,
     ...(!march7 ? { toolOutputStore: outputStore, executionLedger: options.executionLedger } : {}),
     checkPermission: permission,
+    routeDesktopObservation: runtime.routeDesktopObservation,
     agentExecutor: executeAgent,
     agentDefinitions: agents,
     ...(runtime.delegationRouting ? { delegationRouting: runtime.delegationRouting } : {}),
