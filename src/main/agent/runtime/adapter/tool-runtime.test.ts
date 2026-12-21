@@ -30,7 +30,11 @@ vi.mock("../../../base/storage/token-usage-store", () => ({
 }));
 
 import { runAgentLoop } from "../../loop/agent-loop";
-import type { ChatRequest } from "../../../model/providers/types";
+import type { TranscriptSink } from "../../loop/transcript-sink";
+import type { ChatRequest, VendorConfig } from "../../../model/providers/types";
+import { getAdapterForConfig } from "../../../model/providers";
+import { prepareModelCall } from "../../../model/providers/prepared-model-call";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../../shared/custom-endpoint-state";
 import { createBrowserWorkspaceTool } from "../../tools/browser-workspace-tool";
 import { prepareToolRuntime } from "./tool-runtime";
 import { createDesktopControlTool } from "../desktop-control-tool";
@@ -132,10 +136,12 @@ describe("harness tool runtime", () => {
   });
 
   it.each([
-    ["file", "read_file", true],
-    ["browser_page", "browser_workspace", true],
-    ["browser_page", "browser_workspace", false],
-  ] as const)("dispatches an exact %s observation through %s only (authorized=%s)", async (target, selectedTool, authorized) => {
+    ["google-genai", "file", "read_file", true],
+    ["google-genai", "browser_page", "browser_workspace", true],
+    ["openai", "file", "read_file", true],
+    ["openai", "browser_page", "browser_workspace", false],
+    ["ollama-native", "browser_page", "browser_workspace", true],
+  ] as const)("%s continues the original %s observation after routing to %s (authorized=%s)", async (transport, target, selectedTool, authorized) => {
     getCurrentLevel.mockReturnValue("full");
     const screenExecutor = vi.fn(() => { throw new Error("foreground capture must not start"); });
     const foregroundGrant = { mode: "foreground", surface: "display", grantedAt: Date.now(), expiresAt: Date.now() + 60_000 } as const;
@@ -166,19 +172,48 @@ describe("harness tool runtime", () => {
     // The foreground entry really is admissible before the target is classified.
     expect(await runtime.checkPermission(desktop.id, { kind: "observe" }, undefined, { toolCallId: "admission" })).toBe(true);
     const onToolsPlanned = vi.fn();
+    const appendAssistant = vi.fn<TranscriptSink["appendAssistant"]>(async () => "assistant-entry");
+    const appendToolResult = vi.fn<TranscriptSink["appendToolResult"]>();
+    const transcriptSink: TranscriptSink = {
+      appendAssistant, appendToolResult, appendSAssistant: vi.fn(), settleSAssistant: vi.fn(),
+      closeInterruption: vi.fn(), checkpoint: vi.fn(),
+    };
     const exact = target === "file" ? { path: "/fixture/document.txt" } : { browserId: "selected-page" };
-    const call = { name: desktop.id, id: "same-target", arguments: JSON.stringify({ kind: "observe", target, ...exact }) };
-    stream.mockReset().mockResolvedValueOnce({ text: "", toolCalls: [call], finishReason: "tool_calls", raw: {} })
-      .mockResolvedValueOnce({ text: "complete", toolCalls: [], finishReason: "stop", raw: {} });
+    const args = { kind: "observe", target, ...exact };
+    const call = { name: desktop.id, id: "same-target", arguments: JSON.stringify(args) };
+    const functionPart = { functionCall: { name: call.name, id: call.id, args }, thoughtSignature: "opaque-fixture" };
+    const config: VendorConfig = {
+      provider: transport === "google-genai" ? "Gemini（Google）"
+        : transport === "ollama-native" ? CUSTOM_ENDPOINT_PROVIDERS.local : "custom",
+      explicitTransport: transport, model: "fixture", apiKey: "",
+      baseUrl: transport === "google-genai" ? "https://generativelanguage.googleapis.com/v1beta"
+        : transport === "ollama-native" ? "http://127.0.0.1:11434" : "https://test.invalid",
+    };
+    const adapter = getAdapterForConfig(config);
+    const first = transport === "google-genai"
+      ? adapter.parseResponse({ candidates: [{ index: 0, content: { role: "model", parts: [functionPart] }, finishReason: "STOP" }] }, config)
+      : { text: "", toolCalls: [call], finishReason: "tool_calls", raw: {} };
+    let continuation: object | undefined;
+    stream.mockReset().mockResolvedValueOnce(first).mockImplementationOnce(async ({ request }: { request: ChatRequest }) => {
+      const wire = prepareModelCall(adapter, request, config, {
+        providerId: adapter.id, transport, model: config.model, framingVersion: "route-fixture",
+      });
+      continuation = JSON.parse(wire.serializedBody);
+      return { text: "complete", toolCalls: [], finishReason: "stop", raw: {} };
+    });
     const outcome = await runAgentLoop({
       tools, runId: options.runId, toolContext: runtime.toolContext, routeDesktopObservation: runtime.routeDesktopObservation,
-      checkPermission: runtime.checkPermission, onToolsPlanned, signal: runtime.signal,
+      checkPermission: runtime.checkPermission, onToolsPlanned, signal: runtime.signal, transcriptSink,
       disableExternalDisclosure: true, conversationMode: "work", systemPrompt: "Observe the exact target",
       messages: [{ role: "user", content: "Read the selected target" }],
-      vendorConfig: { provider: "custom", explicitTransport: "openai", baseUrl: "https://test.invalid", model: "fixture", apiKey: "" },
+      vendorConfig: config,
     });
     expect(outcome.finalAnswer).toBe("complete");
-    expect(onToolsPlanned).toHaveBeenCalledWith([expect.objectContaining({ toolName: selectedTool, toolCallId: "same-target" })]);
+    expect(onToolsPlanned).toHaveBeenCalledWith([expect.objectContaining({ toolName: selectedTool, toolCallId: call.id })]);
+    expect(appendAssistant.mock.calls[0]?.[0].message.toolCalls).toEqual([call]);
+    expect(appendToolResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      assistantEntryId: "assistant-entry", message: expect.objectContaining({ toolCallId: call.id, name: call.name }),
+    }));
     expect(screenExecutor).not.toHaveBeenCalled();
     if (target === "file") {
       expect(file.execute).toHaveBeenCalledWith(exact, expect.anything());
@@ -189,12 +224,29 @@ describe("harness tool runtime", () => {
     }
     const next = (stream.mock.calls[1][0].request as ChatRequest).messages;
     expect(next.find(message => message.toolCalls?.some(toolCall => toolCall.id === call.id))?.toolCalls)
-      .toEqual([expect.objectContaining({ id: call.id, name: selectedTool })]);
+      .toEqual([call]);
     const result = next.find(message => message.role === "tool" && message.toolCallId === call.id);
-    expect(result?.name).toBe(selectedTool);
+    expect(result?.name).toBe(call.name);
     expect(JSON.parse(String(result?.content))).toMatchObject({
       tool: selectedTool, outcome: authorized ? "success" : "failure",
     });
+    if (transport === "google-genai") {
+      expect(continuation).toMatchObject({ contents: expect.arrayContaining([
+        { role: "model", parts: [functionPart] },
+        { role: "user", parts: [{ functionResponse: { id: call.id, name: call.name,
+          response: expect.objectContaining({ tool: selectedTool, outcome: "success" }) } }] },
+      ]) });
+    } else if (transport === "ollama-native") {
+      expect(continuation).toMatchObject({ messages: expect.arrayContaining([
+        expect.objectContaining({ role: "assistant", tool_calls: [{ type: "function", function: { index: 0, name: call.name, arguments: args } }] }),
+        expect.objectContaining({ role: "tool", tool_name: call.name }),
+      ]) });
+    } else {
+      expect(continuation).toMatchObject({ messages: expect.arrayContaining([
+        expect.objectContaining({ role: "assistant", tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } }] }),
+        expect.objectContaining({ role: "tool", tool_call_id: call.id }),
+      ]) });
+    }
   });
 
   it("does not consult desktop registry or accept an approval receipt for a remote run", async () => {
