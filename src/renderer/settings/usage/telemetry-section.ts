@@ -715,7 +715,9 @@ function renderKpiStrip(dash: TelemetryDashboardSnapshot): HTMLElement {
   healthCard.append(el("span", "tel-kpi__label", "本地存储健康"));
   healthCard.append(el("span", "tel-kpi__value", `保留 ${dash.retainedSpans} spans · 队列 ${dash.queueDepth}`));
   const healthMeta = el("div", "tel-kpi__meta");
-  if (dash.droppedSpans > 0) {
+  if (dash.unavailable) {
+    healthMeta.append(el("span", "tel-badge tel-badge--warn", "无法确认写入状态"));
+  } else if (dash.droppedSpans > 0) {
     healthMeta.append(el("span", "tel-badge tel-badge--warn", `丢弃 ${dash.droppedSpans}`));
     healthMeta.append(el("span", undefined, "写入队列曾满，请检查负载"));
   } else {

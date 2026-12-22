@@ -1,4 +1,4 @@
-import { markSent, wasSent } from "../../model/providers/wire-attempt";
+import { httpFailure, markSent, wasSent } from "../../model/providers/wire-attempt";
 import { dispatchPreparedModelCall, prepareModelCall } from "../../model/providers/prepared-model-call";
 import { requestProviderIdentity } from "../../model/providers/request-provider-identity";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
@@ -75,7 +75,8 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
       startedAtMs,
       durationMs,
       ...(ttftMs !== undefined ? { ttftMs } : {}),
-      status: "ok",
+      status: response.safety?.blockReason ? "error" : "ok",
+      ...(response.safety?.blockReason ? { errorType: "E_MODEL_SAFETY_BLOCKED" } : {}),
       sessionId: telemetry?.sessionId,
       runId: telemetry?.runId,
       round: telemetry?.round,
@@ -112,7 +113,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
       durationMs: Math.max(0, performance.now() - began),
       ...(firstToken !== undefined ? { ttftMs: firstToken - began } : {}),
       status: isAbortLike(cause, activeSignal) ? "cancelled" : "error",
-      error: cause,
+      error: isAbortLike(cause, activeSignal) ? cause : httpFailure(wireAttempt) ?? cause,
       sessionId: telemetry?.sessionId,
       runId: telemetry?.runId,
       round: telemetry?.round,
@@ -224,6 +225,7 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
   signal?.throwIfAborted();
   const lease = reserveTaskSerializedBody(serialized.body, adapter.transport, signal);
   onSend?.();
+  signal?.throwIfAborted();
   const startedAtMs = Date.now();
   const began = performance.now();
   let response: Response;
@@ -273,8 +275,10 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
       `\n  error: HTTP ${response.status} ${detail.slice(0, 500) || "(无响应体)"}`);
     throw new Error(`摘要请求失败：HTTP ${response.status}`);
   }
+  let summaryUsage: ChatResponse["usage"];
   try {
     const parsed = adapter.parseResponse(await response.json(), vendorConfig);
+    summaryUsage = parsed.usage;
     if (!signal?.aborted) settleTaskWire(lease, parsed.usage, adapter.transport);
     if (parsed.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
     recordLlmSpan({
@@ -297,6 +301,7 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
     return parsed.text;
   } catch (cause) {
     recordLlmSpan({
+      usage: summaryUsage,
       kind: "compaction",
       operationName: "compaction",
       primitive: "compaction",

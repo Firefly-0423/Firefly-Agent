@@ -492,3 +492,23 @@ it("does not report active capture when the worker cannot open its database", as
   expect(getTelemetryHealth()).toMatchObject({ enabled: false, initialized: false });
   await expect(setTelemetryEnabled(true)).rejects.toThrow("TELEMETRY_UNAVAILABLE");
 });
+
+it("pages complete traces with stable ties, failed children and scoped totals even past the end", async () => {
+  initializeTelemetry({ dbPath: makeTempDb(), enabled: true, accountScope: "scope-a" });
+  const now = Date.now();
+  for (const [id, offset, scope] of [["c", 0, "scope-a"], ["b", 0, "scope-a"], ["a", 1, "scope-a"], ["d", 2, "scope-b"]] as const) {
+    const traceId = id.repeat(32);
+    const root = recordLlmSpan({ providerName: "openai", model: "gpt-5", traceId, accountScope: scope,
+      startedAtMs: now + offset, durationMs: 4, usage: { input: 6, output: 1 } })!;
+    if (id !== "a") recordLlmSpan({ providerName: "openai", model: "gpt-5", traceId, parentSpanId: root.spanId,
+      accountScope: scope, startedAtMs: now + 3, status: "error", durationMs: 1, usage: { input: 1, output: 1 } });
+  }
+  const options = { pageSize: 1, failedOnly: true, accountScope: "scope-a" };
+  for (const [page, id] of [[1, "b"], [2, "c"]] as const) {
+    const result = await listTelemetryTraces({ ...options, page });
+    expect(result.total).toBe(2);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ traceId: id.repeat(32), spanCount: 2, failedSpanCount: 1, totalTokens: 9 });
+  }
+  expect(await listTelemetryTraces({ ...options, page: 3 })).toEqual({ page: 3, pageSize: 1, total: 2, items: [] });
+});

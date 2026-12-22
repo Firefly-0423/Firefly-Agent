@@ -1,3 +1,4 @@
+import { wasSent } from "./wire-attempt";
 import { resolveSecondaryModel, type SecondaryModelRole } from "../config/secondary-model-routing";
 import { loadModelSettings, type ModelSettings } from "../config/model-settings";
 import { profileContextWindowTokens } from "../../../shared/context-window";
@@ -98,7 +99,7 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
   async function request(role: SecondaryModelRole, system: string, data: string, tokens: number, signal?: AbortSignal, guardSend?: GuardSend,
     admission?: { assert: () => void; wireLimit: number; nativeWindow?: number }) {
     const failure = role === "summarizer" ? "SECONDARY_SUMMARY_UNAVAILABLE" : "SECONDARY_CLASSIFICATION_UNAVAILABLE";
-    let dispatched = false;
+    const wireAttempt = {};
     let recorded = false;
     let dispatchStartedAtMs = 0;
     let dispatchBegan = 0;
@@ -130,13 +131,12 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
         dispatchedRates = catalog().modelProfiles?.find((item) => item.id === selected.summarizerProfileId)?.meterRates;
       }
       const trackedSend = (send: () => Promise<Response>) => {
-        dispatched = true;
         dispatchStartedAtMs = Date.now();
         dispatchBegan = performance.now();
         return send();
       };
       const response = await dispatchPreparedModelCall({
-        prepared, config, timeoutMs: role === "classifier" ? 10_000 : 60_000, signal, allowRetries: false,
+        prepared, config, wireAttempt, timeoutMs: role === "classifier" ? 10_000 : 60_000, signal, allowRetries: false,
         guardSend: (send: () => Promise<Response>, attempt: number) => {
           if (attempt !== 0) return Promise.reject(new Error(failure));
           if (guardSend) {
@@ -145,7 +145,7 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
           return trackedSend(send);
         },
       });
-      if (role === "summarizer" && dispatched && dispatchedConfig && !recorded) {
+      if (role === "summarizer" && wasSent(wireAttempt) && dispatchedConfig && !recorded) {
         recorded = true;
         const validReply = completedReply(dispatchedTransport, response) && !response.refusal && !response.toolCalls.length && Boolean(response.text.trim());
         recordLlmSpan({
@@ -168,7 +168,7 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
       if (!completedReply(dispatchedTransport, response) || response.refusal || response.toolCalls.length || !response.text.trim()) throw new Error(failure);
       return response.text.trim();
     } catch (error) {
-      if (role === "summarizer" && dispatched && dispatchedConfig && !recorded) {
+      if (role === "summarizer" && wasSent(wireAttempt) && dispatchedConfig && !recorded) {
         recorded = true;
         const aborted = signal?.aborted === true || (error instanceof Error && error.name === "AbortError");
         recordLlmSpan({

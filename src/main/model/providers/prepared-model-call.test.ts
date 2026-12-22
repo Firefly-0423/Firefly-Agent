@@ -431,6 +431,8 @@ describe("prepared dispatch boundary", () => {
     const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
     await expect(dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 1000, onModelExecution: observer })).rejects.toMatchObject({ code: "E_MODEL_REQUEST_FAILED", cause: { status } });
     expect(spans).toHaveBeenCalledTimes(requests - 1);
+    for (const [span] of spans.mock.calls) expect(span.errorType).toBe(`HTTP_${status}`);
+    expect(JSON.stringify(spans.mock.calls)).not.toContain("synthetic failure");
     spans.mockRestore();
     expect(fetch).toHaveBeenCalledTimes(requests); expect(observer.mock.calls.at(-1)).toEqual(["end", "failed"]);
   });

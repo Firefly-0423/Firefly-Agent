@@ -484,10 +484,11 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
     let compactBegan=performance.now();
     let compactUsage:ChatResponse["usage"]|undefined;
     const trackedGuard=async(send:()=>Promise<Response>)=>guard(async()=>{
+      const pending=send();
       dispatched=true;
       compactStartedAtMs=Date.now();
       compactBegan=performance.now();
-      return send();
+      return pending;
     });
     try{
       const compacted=await compactResponsesHistory(officialAdapter,host.vendorConfig,{

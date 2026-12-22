@@ -1,4 +1,4 @@
-import { markSent, wasSent } from "../../model/providers/wire-attempt";
+import { httpFailure, markSent, noteHttpStatus, wasSent } from "../../model/providers/wire-attempt";
 import { STORED_FACT_POLICY } from "../../model/context/working-context";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
@@ -98,10 +98,11 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
           { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal, async send => {
             compactSignal?.throwIfAborted();
             onSend();
+            const pending = send();
             dispatched = true;
             compactStartedAtMs = Date.now();
             compactBegan = performance.now();
-            return send();
+            return pending;
           }, undefined, usage => { compactUsage = usage; });
         if (dispatched) {
           recordLlmSpan({
@@ -177,6 +178,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     try {
       markSent(wireAttempt);
       const response = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
+      noteHttpStatus(wireAttempt, response.status);
       if (!response.ok) {
         if (hasResponsesCompaction(hinted.messages) || options.adapter.transport === "google-genai" || vendor.anthropicNative)
           throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "HTTP " + response.status);
@@ -235,7 +237,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       durationMs: Math.max(0, ended - attemptBegan),
       ...(firstContentAt !== undefined ? { ttftMs: Math.max(0, firstContentAt - attemptBegan) } : {}),
       status,
-      ...(detail?.error !== undefined ? { error: detail.error } : {}),
+      ...(detail?.error !== undefined ? { error: status === "error" ? httpFailure(wireAttempt) ?? detail.error : detail.error } : {}),
       ...(options.runId ? { runId: options.runId } : {}),
       round: 1,
     });
@@ -265,7 +267,8 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         adapter: options.adapter, request: hinted, config: vendor, wireAttempt, timeoutMs: remainingBudget(), signal: options.signal, onDelta: handleDelta,
         ...(hasResponsesCompaction(hinted.messages) ? { persistDiagnostics: false } : {}),
       });
-      if (response.safety?.blockReason) throw new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求");
+      // Preserve the provider's usage for accounting, without publishing blocked text.
+      if (response.safety?.blockReason) return { response, needsReveal: false };
       publishText(timeFilter.finish());
       if (!visible.trim()) {
         if (response.text.trim()) return { response, needsReveal: true };

@@ -147,6 +147,7 @@ export async function callSummarizeModel(messages: ChatMessage[], adapter: ChatV
   try {
     signal?.throwIfAborted();
     onSend?.();
+    signal?.throwIfAborted();
     startedAtMs = Date.now();
     const reply = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
     if (!reply.ok) {

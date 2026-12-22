@@ -1,4 +1,4 @@
-import { markSent } from "../wire-attempt";
+import { markSent, noteHttpStatus } from "../wire-attempt";
 import Anthropic from "@anthropic-ai/sdk";
 export { getOllamaDirectDispatcher } from "../ollama-native-guard";
 import OpenAI from "openai";
@@ -120,7 +120,10 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
   const attempt = input.wireAttempt;
   const transportFetch = preparedFetch ?? (attempt ? ((url, init) => {
     markSent(attempt);
-    return globalThis.fetch(url, init);
+    return globalThis.fetch(url, init).then(response => {
+      noteHttpStatus(attempt, response.status);
+      return response;
+    });
   }) as typeof fetch : undefined);
   const cancellation = new AbortController();
   let deadlineExpired = false;

@@ -416,10 +416,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 let compactUsage: import("../../model/providers/types").ChatResponse["usage"] | undefined;
                 const trackedGuard = async (send: () => Promise<Response>, attempt: number) =>
                   guard(async () => {
+                    const pending = send();
                     dispatched = true;
                     compactStartedAtMs = Date.now();
                     compactBegan = performance.now();
-                    return send();
+                    return pending;
                   }, attempt);
                 try {
                   const messages = await compactResponsesHistory(adapter, config, { model: config.model, messages: history },

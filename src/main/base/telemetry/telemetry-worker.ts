@@ -648,16 +648,34 @@ function listTraces(params: {
     args.push(params.sessionId);
   }
 
+  const filter = where.join(" AND ");
+  // Apply the failure predicate to whole traces, retaining successful siblings.
+  const qualifying = `
+    FROM telemetry_spans WHERE ${filter}
+    GROUP BY trace_id
+    ${params.failedOnly ? "HAVING MAX(status = 'error') = 1" : ""}
+  `;
+  const count = db.prepare(`SELECT COUNT(*) AS total FROM (SELECT trace_id ${qualifying})`).get(...args);
+  const total = Number(count?.total ?? 0);
+  const offset = (page - 1) * pageSize;
+  if (offset >= total) return { items: [], total, page, pageSize };
+
   const sql = `
+    WITH selected AS (
+      SELECT trace_id, COALESCE(MIN(started_at_ms) FILTER (WHERE parent_span_id IS NULL), MIN(started_at_ms)) AS start
+      ${qualifying}
+      ORDER BY start DESC, trace_id ASC
+      LIMIT ? OFFSET ?
+    )
     SELECT
       trace_id, span_id, parent_span_id, kind, primitive, name, status,
       started_at_ms, duration_ms, session_id, run_id,
       input_tokens, output_tokens, cost_usd, cost_complete
-    FROM telemetry_spans
-    WHERE ${where.join(" AND ")}
-    ORDER BY started_at_ms ASC, id ASC
+    FROM telemetry_spans JOIN selected USING (trace_id)
+    WHERE ${filter}
+    ORDER BY selected.start DESC, trace_id ASC, started_at_ms ASC, id ASC
   `;
-  const rows = db.prepare(sql).all(...args);
+  const rows = db.prepare(sql).iterate(...args, pageSize, offset, ...args);
 
   const grouped = new Map<string, {
     traceId: string;
@@ -747,10 +765,9 @@ function listTraces(params: {
     }
   }
 
-  let summaries: TelemetryTraceSummary[] = [];
+  const items: TelemetryTraceSummary[] = [];
   for (const g of grouped.values()) {
-    if (params.failedOnly && g.failedSpanCount === 0) continue;
-    summaries.push({
+    items.push({
       traceId: g.traceId,
       rootSpanId: g.rootSpanId,
       sessionId: g.sessionId,
@@ -768,10 +785,6 @@ function listTraces(params: {
     });
   }
 
-  summaries.sort((a, b) => b.startedAtMs - a.startedAtMs);
-  const total = summaries.length;
-  const start = (page - 1) * pageSize;
-  const items = summaries.slice(start, start + pageSize);
   return { items, total, page, pageSize };
 }
 

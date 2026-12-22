@@ -1,3 +1,4 @@
+import { markSent } from "../../model/providers/wire-attempt";
 import * as telemetry from "../../base/telemetry/otel-tracer";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
@@ -241,5 +242,21 @@ it("does not count a local rejection before any model request leaves the host", 
     const streamChat = vi.fn(async () => { throw new Error("LOCAL_VALIDATION_FAILED"); });
     await expect(scenario({ streamChat }).run()).rejects.toThrow("LOCAL_VALIDATION_FAILED");
     expect(spans).not.toHaveBeenCalled();
+  } finally { spans.mockRestore(); }
+});
+
+it("preserves billed Gemini usage once on a streaming safety refusal without revealing blocked content", async () => {
+  const spans = vi.spyOn(telemetry, "recordLlmSpan");
+  const usage = { input: 73, output: 5, cachedInput: 10 };
+  try {
+    const f = scenario({ adapter: { ...gateway().adapter, transport: "google-genai" },
+      streamChat: async input => {
+        markSent(input.wireAttempt);
+        return { ...completed("blocked fixture"), usage, safety: { blockReason: "SAFETY", ratings: [] } };
+      } });
+    await expect(f.run()).rejects.toMatchObject({ code: "E_MODEL_SAFETY_BLOCKED" });
+    expect(spans).toHaveBeenCalledTimes(1);
+    expect(spans.mock.calls[0][0]).toMatchObject({ status: "error", usage });
+    expect(JSON.stringify([spans.mock.calls, f.emit.mock.calls])).not.toContain("blocked fixture");
   } finally { spans.mockRestore(); }
 });

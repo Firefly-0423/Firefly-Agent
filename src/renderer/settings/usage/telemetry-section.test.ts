@@ -294,9 +294,10 @@ describe("telemetry debug section", () => {
 
   it("reports an unavailable worker separately from an empty dashboard", async () => {
     await mountTelemetrySection(host, {
-      getDashboard: async () => ({ ...makeDashboard(), enabled: false, unavailable: true }),
+      getDashboard: async () => ({ ...makeDashboard(), enabled: false, unavailable: true, droppedSpans: 0 }),
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("观测服务不可用");
+    expect(host.textContent).not.toContain("写入正常");
   });
 
   it("shows a visible role=alert message when OTLP export is invalidated by clear", async () => {

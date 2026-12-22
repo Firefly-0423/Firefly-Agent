@@ -1,3 +1,4 @@
+import * as telemetry from "../../base/telemetry/otel-tracer";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSecondaryModelTasks } from "./secondary-model-tasks";
 const main = { summarizerProfileId: "short", classifierProfileId: "guard" };
@@ -102,4 +103,20 @@ it("dispatches classification from the selected saved primary only, and ignores 
   expect(fetcher).not.toHaveBeenCalled();
   expect(await classifyWithBoundModel("primary", "fixture", undefined, () => saved)).toBe("unavailable");
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("does not bill a summary if its binding changes inside the final send guard", async () => {
+  const profiles = catalog();
+  const spans = vi.spyOn(telemetry, "recordLlmSpan");
+  const network = vi.fn();
+  vi.stubGlobal("fetch", network);
+  try {
+    const tasks = createSecondaryModelTasks(main, () => profiles);
+    await expect(tasks.summarize([{ role: "user", content: "fixture" }], undefined, async send => {
+      profiles.modelProfiles[0].model = "changed";
+      return send();
+    })).rejects.toThrow("SECONDARY_SUMMARY_UNAVAILABLE");
+    expect(network).not.toHaveBeenCalled();
+    expect(spans).not.toHaveBeenCalled();
+  } finally { spans.mockRestore(); }
 });
