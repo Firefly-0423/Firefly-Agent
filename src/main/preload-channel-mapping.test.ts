@@ -324,7 +324,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "workspaceFiles.list", op: "invoke", channel: IPC.WORKSPACE_FILES_LIST, callArgs: ["s-1", "src"], expectedArgs: [{ sessionId: "s-1", relPath: "src" }] },
   { path: "workspaceFiles.read", op: "invoke", channel: IPC.WORKSPACE_FILES_READ, callArgs: ["s-1", "src/a.ts"], expectedArgs: [{ sessionId: "s-1", relPath: "src/a.ts" }] },
   { path: "workspaceFiles.save", op: "invoke", channel: IPC.WORKSPACE_FILES_SAVE, callArgs: ["s-1", "src/a.ts", "export {};", "rev-1"], expectedArgs: [{ sessionId: "s-1", relPath: "src/a.ts", content: "export {};", editVersion: "rev-1" }] },
-  { path:"openInApp.projectLessonGrant",op:"invoke",channel:IPC.PROJECT_LESSON_GRANT,callArgs:["s-1",{op:"write",enabled:true,revision:0}],expectedArgs:[{sessionId:"s-1",op:"write",enabled:true,revision:0}] },
+  { path:"workspaceFiles.projectLessonGrant",op:"invoke",channel:IPC.PROJECT_LESSON_GRANT,callArgs:["s-1",{op:"write",enabled:true,revision:0,scopeNonce:"e72b225e-cc30-47c3-b109-620e34717474"}],expectedArgs:[{sessionId:"s-1",op:"write",enabled:true,revision:0,scopeNonce:"e72b225e-cc30-47c3-b109-620e34717474"}] },
   { path: "openInApp.listApps", op: "invoke", channel: IPC.WORKSPACE_OPEN_IN_LIST_APPS, callArgs: ["s-1"], expectedArgs: [{ sessionId: "s-1" }] },
   { path: "openInApp.open", op: "invoke", channel: IPC.WORKSPACE_OPEN_IN, callArgs: ["s-1", "vscode"], expectedArgs: [{ sessionId: "s-1", appId: "vscode" }] },
   { path: "codeGit.getStatus", op: "invoke", channel: IPC.CODE_GIT_STATUS, callArgs: ["s-1"], expectedArgs: ["s-1"] },

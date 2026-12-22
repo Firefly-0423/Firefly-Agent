@@ -11,7 +11,7 @@ const sha=(s:string)=>createHash("sha256").update(s).digest("hex");
 export interface LessonSession {sessionId:string;project:string;root:string;profileId:string;destination:string|null;bindingId:string;account:string;actor:string}
 type Target={accountKey:string;actorKey:string;sessionId:string;projectKey:string|null;runId:string;modelProfileId:string;grantEpoch:number;
  evidenceEpoch?:{kind:"new"|"resume";originRunId:string};assertCurrent():void};
-type Options={session:(id:string)=>LessonSession|null;read:(project:string)=>Promise<ProjectJournal>;epoch:(project:string,request:ProjectEpochRequest)=>Promise<ProjectEpochSnapshot|null>;cas:(project:string,previous:number,j:ProjectJournal)=>Promise<ProjectJournal>;hint:()=>void;ownsSink:(sink:object,id:string,run:string)=>boolean};
+type Options={session:(id:string)=>LessonSession|null;read:(project:string)=>Promise<ProjectJournal>;epoch:(project:string,request:ProjectEpochRequest)=>Promise<ProjectEpochSnapshot|null>;cas:(project:string,previous:number,j:ProjectJournal,check?:()=>void)=>Promise<ProjectJournal>;hint:()=>void;ownsSink:(sink:object,id:string,run:string)=>boolean};
 const section=(rows:JournalEntry[])=> {
  const grouped=new Map<keyof typeof repairGuidance,Set<string>>();
  for(const e of rows)if(isRepairLessonKind(e.lessonKind)){
@@ -29,7 +29,7 @@ export function createProjectLessons(o:Options){
  const staged=new Map<string,{candidate:RepairCandidate;s:LessonSession;epoch:number;rootKey:string}>();
  const get=(id:string)=>{try{const session=closed?null:o.session(id);return session?{...session}:null}catch{return null}};
  const load=async(project:string)=>{const j=await o.read(project);const seen=active.get(project);if(!seen||j.revision>=seen.revision)active.set(project,j);return active.get(project)!};
- const save=async(s:LessonSession,j:ProjectJournal,n:ProjectJournal)=>{const next=await o.cas(s.project,j.revision,{...n,revision:j.revision+1});const seen=active.get(s.project);if(!seen||next.revision>=seen.revision)active.set(s.project,next);return next};
+ const save=async(s:LessonSession,j:ProjectJournal,n:ProjectJournal,check?:()=>void)=>{const next=await o.cas(s.project,j.revision,{...n,revision:j.revision+1},check);const seen=active.get(s.project);if(!seen||next.revision>=seen.revision)active.set(s.project,next);return next};
  function live(s:LessonSession,epoch:number,rootKey:string,willWrite:boolean){
   const j=active.get(s.project);return !changing.has(s.project)&&same(get(s.sessionId),s)&&!!j&&j.epoch===epoch&&j.rootKey===rootKey&&(willWrite?j.write:s.destination!==null&&j.readProfile===s.destination)&&inspectRepairRoot(s.root)?.key===rootKey;
  }
@@ -58,7 +58,7 @@ export function createProjectLessons(o:Options){
     entries:unchangedRoot?j.entries:[],fileDigest:unchangedRoot?j.fileDigest:null,pendingDigest:unchangedRoot?j.pendingDigest:null,
     fileStamp:unchangedRoot?j.fileStamp??null:null,pendingStamp:unchangedRoot?j.pendingStamp??null:null,
     pendingWriter:unchangedRoot?j.pendingWriter??null:null};
-   const saved=await save(s,j,next);check();return grantDTO(saved,s);
+   const saved=await save(s,j,next,()=>{check();if(!same(get(id),s)||inspectRepairRoot(s.root)?.key!==root.key)throw Error("MEMORY_PROJECT_STALE")});check();return grantDTO(saved,s);
   }finally{changing.delete(s.project)}
  }
  function resolveHost(ctx:ToolContext):ProjectRepairRegistration|null{

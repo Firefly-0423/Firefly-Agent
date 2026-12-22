@@ -1796,7 +1796,9 @@ export function ChatPage() {
             onNotice={(message, tone) => feedback.notice({ tone, message })}
             conversationId={activeSessionId ?? undefined}
             workspaceName={workspaceNames[mode]}
-            workspaceRoot={activeSession?.workspaceBinding?.workspaceRoot}
+            workspaceRoot={activeSession?.id === activeSessionId ? activeSession?.workspaceBinding?.workspaceRoot : undefined}
+            workspaceBindingKey={activeSession?.id === activeSessionId && activeSession?.workspaceBinding ?
+              activeSession.workspaceBinding.bindingId ?? String(activeSession.workspaceBinding.boundAt) : undefined}
             attachments={attachments}
             requireDocumentRead={requiredReadsByScope[scopeKey] === true}
             onRequireDocumentReadChange={(value) => setRequiredReadsByScope((current) => ({ ...current, [scopeKey]: value }))}

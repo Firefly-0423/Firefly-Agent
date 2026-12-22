@@ -834,6 +834,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         getSettingsWindow: () => settingsWindow,
         targets: activeChatTargetRegistry,
         getSession: chatsStore.getSession,
+        getSessionModelSelectionRevision: chatsStore.getSessionModelSelectionRevision,
         getSessionKind: chatsStore.getSessionKind,
         lookupSessionTitles: chatsStore.lookupSessionTitles,
         listSessionIds: () => chatsStore.listSessions().map((session) => session.id),

@@ -49,6 +49,7 @@ type ChatComposerProps = {
   attachments: ComposerAttachment[];
   /** 当前会话绑定的项目根路径：计划文件优先落到工作区的 .firefly/ 目录。 */
   workspaceRoot?: string;
+  workspaceBindingKey?: string;
   workspaceName?: string;
   /** 当前会话 ID：用于上下文用量与计划模式状态。 */
   conversationId?: string;
@@ -257,7 +258,7 @@ function ChevronIcon() {
 
 export function ChatComposer(props: ChatComposerProps) {
   const {
-    value, mode, docked, onNewTask, onNotice, conversationId, workspaceName, workspaceRoot,
+    value, mode, docked, onNewTask, onNotice, conversationId, workspaceName, workspaceRoot, workspaceBindingKey,
     attachments, requireDocumentRead = false, onRequireDocumentReadChange, attachmentBusy = false,
     modelBusy = false, pendingQueue = [], onChange, onSubmit, onCancel, onQueueMessage,
     onRemoveQueuedMessage, onEditQueuedMessage, onAdjustQueuedMessage, onUnmarkQueuedMessage, onChooseWorkspace,
@@ -327,7 +328,9 @@ export function ChatComposer(props: ChatComposerProps) {
   const hasComposerHeader = attachments.length > 0 || selectedStickers.length > 0;
 
   // 空页面和对话中是同一个输入框：文字在上，权限、工作区、模型、语音和发送都在框内底部一行；只有宽度随 docked 切换。
-  const permissionControl = supportsPermission ? <PermissionControl /> : null;
+  const permissionControl = supportsPermission ? <PermissionControl projectScope={conversationId && workspaceRoot ? {
+    sessionId: conversationId, workspaceRoot, bindingKey: workspaceBindingKey ?? workspaceRoot, profileId: activeModelProfileId,
+  } : undefined} /> : null;
   const floatingControls = useContext(FloatingComposerControls);
   const modelControl = onSelectModelProfile
     ? <ModelEffortControl sessionId={conversationId} activeProfileId={activeModelProfileId} onSelectModelProfile={onSelectModelProfile} />

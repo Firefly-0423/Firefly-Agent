@@ -826,9 +826,6 @@
     "switchTitle": "切换当前对话模型"
   },
   "openWorkspace": {
-    "lessonNeedsReview": "项目学规已变更或上次写入未确认，不会自动覆盖或送给模型。",
-    "lessonWrite": "允许已验证修复更新本项目 .firefly/learned-rules.md",
-    "lessonRead": "允许将本项目已验证经验提供给当前模型",
     "appExplorer": "资源管理器",
     "detecting": "正在检测本机应用…",
     "menuToggle": "选择打开方式",
@@ -844,6 +841,13 @@
     "levelFull": "完全访问",
     "levelPerAction": "请求审批",
     "levelReadOnly": "只读",
+    "lessonTitle": "当前项目的经验权限",
+    "lessonBindFirst": "绑定工作区后才能管理项目经验权限。",
+    "lessonLoading": "正在读取当前授权…",
+    "lessonUnavailable": "当前授权不可用，请重新打开面板。",
+    "lessonNeedsReview": "项目经验文件已变更或上次写入未确认，不会自动覆盖或送给模型。",
+    "lessonWrite": "允许将已验证的修复写入项目经验",
+    "lessonRead": "允许将本项目已验证经验提供给当前模型",
     "panelQuestion": "Firefly 的操作应如何批准？",
     "panelTitle": "权限等级"
   },
