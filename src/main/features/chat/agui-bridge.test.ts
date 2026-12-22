@@ -18,7 +18,7 @@ vi.mock("fs", async () => {
     return { ...actual, readFileSync: (...args: any[]) => { wire.reads.push(args[0]); return (actual.readFileSync as any)(...args); } };
 });
 vi.mock("electron", () => ({ app: { getPath: () => wire.root }, BrowserWindow: { getAllWindows: () => [] }, ipcMain: { handle: (channel: string, callback: any) => wire.handlers.set(channel, callback), on: (channel: string, callback: any) => wire.notifications.set(channel, callback), removeListener: vi.fn() } }));
-vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, protectedRunTurnIds: () => [], replaceMessagesTail: wire.replaceTail, getSession: (id: string) => wire.sessions.get(id) ?? null, getPendingMessages: wire.pending,
+vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", getWorkspaceBinding:(id:string)=>wire.sessions.get(id)?.workspaceBinding, registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, protectedRunTurnIds: () => [], replaceMessagesTail: wire.replaceTail, getSession: (id: string) => wire.sessions.get(id) ?? null, getPendingMessages: wire.pending,
     listRunInsertions: () => [], commitPendingAdjust: wire.commitInsertion, markPendingAdjust: wire.mark, resetPendingAdjustByRun: wire.reset }));
 vi.mock("../../platform/interaction/user-choice", () => ({ requestUserClarification: wire.ask, cancelPendingChoicesForRun: vi.fn() }));
 vi.mock("../../platform/permission/permission", () => ({ cancelPendingApprovalsForRun: vi.fn(), checkPermission: vi.fn(), getCurrentLevel: () => "read-only" }));
@@ -1022,6 +1022,33 @@ describe("run lifetime is independent of the visible page",()=>{
 
 
 describe("ordinary Code Main display admission",()=>{
+  it.each(["no_change","same_root_rebind","same_root_aba"] as const)("binds the original Main project identity before async build-options: %s",async variant=>{
+    const sessionRecord=session("conversation","code",[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);
+    sessionRecord.workspaceBinding={...sessionRecord.workspaceBinding,bindingId:"origin-a"};
+    const {observePermissionRegistration}=await import("../../base/status/observed-permission-generation");
+    const scope=observePermissionRegistration({handle:()=>{},removeHandler:()=>{},dispose:()=>{},on:()=>{}} as never,()=>"full");
+    scope.handle(IPC.PERMISSION_SET_LEVEL,()=>({ok:true,level:"full"}));
+    const {activateObservedCodeRuntime}=await import("../../agent/loop/observed-code-runtime");
+    const start=deferred(),resume=deferred(),f=await bridge({taskRevisionMode:"code",build:async()=>{start.resolve();await resume.promise;return built();}});
+    function freezePure(options:any){const input={...options,toolContext:{userQuery:"",runId:options.runId,conversationId:"conversation"}};
+      activateObservedCodeRuntime(input,options.signal,()=>true)?.end();}
+    wire.run.mockImplementationOnce(freezePure);
+    wire.terminal={status:"success",externalEffectsMayContinue:false};
+    try{
+      const running=f.run("conversation",{userTurnId:"input",assistantTurnId:"output"});
+      await start.promise;
+      if(variant!=="no_change")wire.sessions.set("conversation",{...sessionRecord,workspaceBinding:{...sessionRecord.workspaceBinding,bindingId:"replacement-b"}});
+      if(variant==="same_root_aba")wire.sessions.set("conversation",{...sessionRecord,workspaceBinding:{...sessionRecord.workspaceBinding,bindingId:"replacement-c"}});
+      resume.resolve();const ack=await running;await f.idle();
+      expect(ack.observedCodeTurn).toBe(true);
+      expect(terminals(f.sent).at(-1)?.observedCode?.observation).toEqual(variant==="no_change"?{work:"analysis",verification:{}}:{work:"unknown",verification:"unavailable"});
+      if(variant!=="no_change"){
+        wire.run.mockImplementationOnce(freezePure);
+        await f.run("conversation",{userTurnId:"input",assistantTurnId:"output"});await f.idle();
+        expect(terminals(f.sent).at(-1)?.observedCode?.observation).toEqual({work:"analysis",verification:{}});
+      }
+    }finally{resume.resolve();scope.dispose()}
+  });
   it.each(["code","work"] as const)("only real registered foreground Code owns a neutral report and ignores provider/request values: %s",async mode=>{
     session("conversation",mode,[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);running();
     const f=await bridge({taskRevisionMode:mode});

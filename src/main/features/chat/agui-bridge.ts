@@ -399,6 +399,23 @@ export function registerAgUiIpc(
     let mustUseTranscript = false;
     const conversationMode = storedSession.mode ?? (storedSession.purpose === "proactive-chat" ? "chat" : "work");
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
+    // Sample the original native Code selection before *any* asynchronous preparation. A new
+    // binding at the same path must never supply proof for the already-started turn.
+    const initialCode=(()=>{
+      const saved=storedSession.workspaceBinding,frame=invocation.senderFrame;
+      if(conversationMode!=="code" || pilotToken || !saved?.bindingId || !request.assistantTurnId || !request.userTurnId
+        || request.resumeFromRunId || request.takeoverFromRunId || request.workCodeTurnEdit || request.transcriptRewind
+        || request.workspaceBindingSessionId!==undefined || origin.isDestroyed() || !frame || frame!==origin.mainFrame)return;
+      const target=activeChatTargetRegistry.getActive(),window=resolveChatWindow(),grant=readPermissionGeneration();
+      if(!window || window.isDestroyed() || window.webContents!==origin || target?.mode!=="code"
+        || target.sessionId!==conversationId || target.webContentsId!==origin.id || !grant)return;
+      const epoch=activeChatTargetRegistry.captureActiveSignal();
+      if(!epoch || epoch.aborted)return;
+      const unchanged=()=>!epoch.aborted && !origin.isDestroyed() && origin.mainFrame===frame;
+      const proof=captureCodeBinding({root:saved.workspaceRoot,readBinding:()=>chatsStore.getWorkspaceBinding(conversationId),
+        readGrant:readPermissionGeneration,active:unchanged,visible:unchanged});
+      return proof && proof.bindingId===saved.bindingId ? {proof,root:saved.workspaceRoot,grant} : undefined;
+    })();
     const taskEdit = request.workCodeTurnEdit;
     const selectedTarget = taskEdit ? activeChatTargetRegistry.getActive() : null;
     let editProjection: ReturnType<typeof prepareTaskTurnEdit> | undefined;
@@ -708,13 +725,12 @@ export function registerAgUiIpc(
           };
           selectCodeReport=()=>{
             if(!sink)return;
-            const grant=readPermissionGeneration();
-            const bound=captureCodeBinding({root:binding.workspaceRoot,readBinding:()=>chatsStore.getWorkspaceBinding(conversationId),
-              readGrant:readPermissionGeneration,active:isCurrent,visible});
+            const bound=initialCode?.root===binding.workspaceRoot && initialCode.proof.live()?initialCode.proof:undefined;
+            const stillVisible=()=>Boolean(bound?.visible()) && visible();
             return openDesktopCodeReport(sink,transcriptStore,{runId:executionId,conversationId,assistantTurnId},
               {account:chatsStore.RUN_PRESENTATION_PROFILE_ID,actor:"desktop-local-user-v1",session:conversationId,run:executionId,
-                rootKey:bound?.rootKey??"",binding:bound?.bindingId??"",grant:grant?.id??""},
-              {live:bound?.live??(()=>false),visible:bound?.visible??(()=>false)});
+                rootKey:bound?.rootKey??"",binding:bound?.bindingId??"",grant:initialCode?.grant.id??""},
+              {live:()=>isCurrent() && stillVisible(),visible:stillVisible});
           };
         }
         const ended = new AbortController();
