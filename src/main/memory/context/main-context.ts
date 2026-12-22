@@ -18,6 +18,8 @@ import type {TranscriptEntry} from "../../conversation/transcript/conversation-t
 import type {ContextFact} from "../../model/context/context-contracts";
 
 interface ContextOptions {
+ /** Only called with Main's inspected worker facts and verified historical groups. Not model data. */
+ onInspectedRecall?:(selection:{generation:number;facts:ContextFact[];history:ContextUnit[]})=>Promise<void>;
  /** Main run grant must authorize each source before source-provider I/O. */
  authorizeSourceRead?:(actor:MainActorContext,ref:BoundSourceRef)=>void;
  clock?:()=>number;
@@ -402,6 +404,7 @@ export function createMainContext(options:ContextOptions){
   for(const state of toolStates)units.push(structuredClone(state.unit));
   const inspected=await command<{generation:number;sourceStates:{sourceId:string;reason:string}[];facts:ContextFact[]}>(a,"inspect",{generation:baseline.generation,sourceDeps:deps,factRefs:selectedFacts,...(factQuery?{factQuery}:{}),recallDeps:baseline.recallDeps,transcriptRefs:toolRefs,historyDeps});
   if(input.currentUserSourceRef&&inspected.sourceStates.some(s=>s.sourceId===input.currentUserSourceRef!.sourceId&&s.reason!=="allowed"))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+  await options.onInspectedRecall?.({generation:inspected.generation,facts:inspected.facts,history:historical.filter(h=>h.dependencies.length).map(h=>h.unit)});
   const supports=inspected.facts.map(f=>({factId:f.factId,revision:f.revision,sourceRefs:f.supportSourceRefs}));
   const excluded=[...summaryExcluded,...inspected.sourceStates.filter(s=>s.reason!=="allowed")],allowed=units.filter(u=>!excluded.some(e=>e.sourceId===u.id)&&!(unitSources.get(u.id)??[]).some(id=>excluded.some(e=>e.sourceId===id))&&!summaries.some(s=>s.id===u.id&&s.sourceDeps.some(d=>excluded.some(e=>e.sourceId===d.sourceRef.sourceId))));
   if(current&&!allowed.some(u=>u.id===current.ref.headId))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");

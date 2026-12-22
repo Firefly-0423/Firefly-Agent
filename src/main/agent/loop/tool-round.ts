@@ -1,7 +1,8 @@
 import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
-import { TranscriptWriteError } from "./transcript-sink";
+import { bindScopedRetrievalReceipt, TranscriptWriteError } from "./transcript-sink";
+import { bindLiveRetrievalMessage } from "./scoped-retrieval-evidence";
 import type { ToolObservation, ToolCallOutcome, SideEffectKind, AgentLoopToolLifecycleEvent, AgentLoopToolFinishedEvent } from "./types";
 import type { ToolRiskLevel } from "../../platform/permission/permission-policy";
 import { parseToolCallArgs, tryParseToolCallArgs, toolCallFingerprint } from "./types";
@@ -210,7 +211,7 @@ function preserveUncertainEffectIfNeeded(run: AgentLoopRun, call: ToolCall, tool
 }
 async function commitToolResultMessage(run: AgentLoopRun, input: {
   call: ToolCall; message: ChatMessage; outcome: ToolCallOutcome; fullRef?: string; fileRead?: FileReadEvidence;
-  roundId: string; toolSideEffect?: SideEffectKind;
+  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;
 }): Promise<void> {
   const advertised = run.disclosureRefs?.has(input.call) ? CALL : run.routedToolDeclarations?.get(input.call)?.name;
   const message = advertised ? { ...input.message, name: advertised } : input.message;
@@ -218,6 +219,10 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
   try {
     await run.input.transcriptSink?.appendToolResult({ assistantEntryId: requireAssistantEntryId(run), message,
       outcome: input.outcome, ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
+    if(input.retrievalCurrent){
+      bindLiveRetrievalMessage(message,input.retrievalCurrent);
+      if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent);
+    }
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);
   } catch (cause) {
@@ -310,14 +315,14 @@ function limitWorkRead(run: AgentLoopRun, call: ToolCall, result: ToolDispatchRe
   const context = run.toolDispatchContext.toolContext;
   if (budget === undefined || call.name !== "read_file" || result.outcome !== "success" || !context?.conversationId || !context.runId
       || result.output === undefined || result.preview === undefined || result.message !== result.preview || result.toolOutputRef) return result;
-  const fullOutputRef = toolOutputResultRef(toolOutputRecordId(context.conversationId, context.runId, call.id));
+  const fullOutputRef = result.retrievalCurrent ? undefined : toolOutputResultRef(toolOutputRecordId(context.conversationId, context.runId, call.id));
   const fits = (candidate: ToolDispatchResult) =>
     estimateMessageTokens([toolResultMessage(call, { ...candidate, fullOutputRef })]) <= budget;
   if (fits(result)) return result;
   const points = Array.from(result.output);
   return fitReadPreview(Math.min(points.length, Array.from(result.preview).length), count => ({
     ...result, truncated: true, preview: points.slice(0, count).join(""),
-    message: `共 ${points.length} 个 Unicode 码点；${readContinuation(0, count)}`,
+    message: `共 ${points.length} 个 Unicode 码点；${result.retrievalCurrent ? "Use read_file with a narrower line range to continue." : readContinuation(0, count)}`,
   }), fits);
 }
 
@@ -465,7 +470,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   const fileRead = readFileEvidence(call, commitResult);
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
-    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
+    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent });
   if (commitResult.outcome === "success" && readHints) {
     const saved = run.messages.at(-1);
     if (saved?.toolCallId === call.id) bindSkillHintReceipt(saved, readHints);

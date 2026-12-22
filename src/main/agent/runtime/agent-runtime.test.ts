@@ -83,7 +83,9 @@ describe("Run-finish dependency assembly", () => {
     await createAgentRuntime(dependencies({ getEmbeddingProvider: () => provider, getStickerEmbeddingIndex: () => [] } as never)).onRunFinished(result, "Read my calendar", context);
     const supplied = effects.finish.mock.calls[0][2] as builders.OnRunFinishedDeps;
     expect(supplied.getEmbeddingProvider()).toBe(provider);
-    await expect(supplied.matchSticker("Tuesday is available", supplied.getEmbeddingProvider(), supplied.stickerEmbeddingIndex, 0.55)).resolves.toBeNull();
+    const loaded=await supplied.getStickerEmbeddingIndex?.();
+    expect(loaded).toEqual([]);
+    await expect(supplied.matchSticker("Tuesday is available", supplied.getEmbeddingProvider(), loaded, 0.55)).resolves.toBeNull();
     expect(embed).not.toHaveBeenCalled();
   });
 });
@@ -122,8 +124,8 @@ describe("Options dependency assembly", () => {
     expect(effects.legacy).toHaveBeenCalledWith("Tuesday?", history); expect(effects.worldbook).not.toHaveBeenCalled();
     effects.legacy.mockClear();
     const worldbook = await capture(dependencies({ defaultMemory: true } as never));
-    await expect(worldbook.observed.buildAlwaysOnContext("Tuesday?", history)).resolves.toBe("[CALENDAR_WORLDBOOK]");
-    expect(effects.worldbook).toHaveBeenCalledWith("Tuesday?", history); expect(effects.legacy).not.toHaveBeenCalled();
+    await expect(worldbook.observed.buildAlwaysOnContext("Tuesday?", history)).resolves.toBe("");
+    expect(effects.worldbook).not.toHaveBeenCalled();expect(effects.legacy).not.toHaveBeenCalled();
   });
   it("normalizes history and resolves slash activation through the real helpers", async () => {
     const { observed } = await capture(dependencies());
@@ -172,7 +174,8 @@ describe("Scheduled run assembly", () => {
     expect(options.settings).toMatchObject({ provider: "Calendar provider", baseUrl: "https://calendar-profile.invalid/v1", model: "calendar-model", apiKey: "calendar-profile-key", explicitTransport: "anthropic" });
     expect(deps.skillRegistry.getEnabledForMode).toHaveBeenCalledWith("work", { chat: ["calendar-skill"] });
     expect(options.messages[0].role).toEqual("system");
-    for (const fragment of ["[CALENDAR_LEGACY]", "[CALENDAR_PLUGIN]", "---"]) expect(options.messages[0].content).toContain(fragment);
+    expect(options.messages[0].content).not.toContain("[CALENDAR_LEGACY]");
+    for (const fragment of ["[CALENDAR_PLUGIN]", "---"]) expect(options.messages[0].content).toContain(fragment);
     expect(deps.buildPluginPromptContext).toHaveBeenCalledWith({ source: "scheduler", mode: "work", userText: "Find Tuesday appointments" });
     expect(options.messages[1]).toEqual({ role: "user", content: "Find Tuesday appointments" });
     expect(options.timeoutMs).toEqual(0); expect(options.onToolFinished).toBeUndefined();
@@ -276,8 +279,8 @@ describe("Ordinary Main memory and attachment authority", () => {
     effects.root = temporary(); const openRun = vi.fn(), runtime = createAgentRuntime(dependencies({ defaultMemory: { openRun } }));
     const built = await runtime.buildOptions({ sessionId: "calendar-session", messages: [{ role: "user", content: "Read the calendar" }], mode: "chat", modelProfileId: "calendar-profile" } as never);
     expect(openRun).not.toHaveBeenCalled(); expect(built.options.openMemoryRun).toBeTypeOf("function");
-    expect(effects.legacy).not.toHaveBeenCalled(); expect(effects.worldbook).toHaveBeenCalled();
-    expect(built.options.soulRuntimeContext).toContain("[CALENDAR_WORLDBOOK]");
+    expect(effects.legacy).not.toHaveBeenCalled();expect(effects.worldbook).not.toHaveBeenCalled();
+    expect(built.options.prepareRunEvidence).toBeTypeOf("function");expect(built.options.soulRuntimeContext).not.toContain("[CALENDAR_WORLDBOOK]");
     const current = { ...built.options, runId: "calendar-run" }; await built.options.openMemoryRun!(current);
     expect(openRun).toHaveBeenCalledWith(current);
     effects.finish.mockResolvedValueOnce({ sticker: "calendar-sticker" });
@@ -317,4 +320,48 @@ it("carries the exact Main-resolved workspace scope through the real AGUI option
   expect(deps.chatsStore.getWorkspaceBinding).toHaveBeenCalledWith("calendar-session");
   expect(result.options.resolvedWorkspaceRoot).toBe("E:/calendar-workspace");
   expect(result.boundRunWorkspace).toEqual({ workspaceRoot: "E:/calendar-workspace", boundAt: 84 });
+});
+
+it("builds an ordinary run without granting local retrieval when the desktop owner is absent", async () => {
+  const { chatsStore: _desktopOwner, ...withoutOwner } = dependencies();
+  const runtime = createAgentRuntime(withoutOwner as AgentRuntimeDeps);
+  const result = await runtime.buildOptions({ sessionId: "no-desktop-owner", mode: "work", executionMode: "work",
+    messages: [{ role: "user", content: "Find Tuesday appointments" }] });
+  expect(result.options.cleanMessages).toContainEqual(expect.objectContaining({ content: "Find Tuesday appointments" }));
+  expect(result.options.localRetrieval).toBeUndefined();
+  expect(result.options.resolvedWorkspaceRoot).toBeUndefined();
+  expect(result.boundRunWorkspace).toBeUndefined();
+});
+
+it("does not promote missing-owner history or attachments into an ordinary non-controlled run",async()=>{
+ const createPort=vi.fn(),selected=vi.fn(()=>false);
+ const runtime=createAgentRuntime(dependencies({sContext:{enabled:true,isControlledSession:selected,createPort}}));
+ const request={sessionId:"ordinary-other-profile",mode:"work" as const,executionMode:"work" as const,messages:[{role:"user" as const,content:"Find Tuesday appointments"}]};
+ const ordinary=await runtime.buildOptions(request);
+ expect(selected).toHaveBeenCalledWith(request.sessionId);
+ expect(JSON.stringify(ordinary.options)).not.toContain("[CALENDAR_LEGACY]");
+ expect(ordinary.options.cleanMessages).toContainEqual(expect.objectContaining({content:"Find Tuesday appointments"}));
+ expect(effects.legacy).not.toHaveBeenCalled();
+ await expect(runtime.buildOptions({...request,workDocuments:[{name:"quarterly data",path:"C:/synthetic/quarterly.txt"}]})).rejects.toThrow(exactly("MEMORY_ATTACHMENT_DENIED"));
+ expect(createPort).not.toHaveBeenCalled();
+});
+
+it("retires the old desktop workspace grant after same-tick clear and rebind, without asking the old lease to observe the gap",async()=>{
+ const folder=temporary(),file=path.join(folder,"notes.md");fs.writeFileSync(file,"current workspace data");
+ const fixed={workspaceRoot:folder,displayName:"Bound",boundAt:10};
+ let live:typeof fixed|undefined=fixed;
+ let changed:(session:string)=>void=()=>{};
+ const runtime=createAgentRuntime(dependencies({chatsStore:{getSessionKind:()=>({mode:"work"}),getWorkspaceBinding:()=>live,
+   onWorkspaceBindingChanged(listener:(session:string)=>void){changed=listener;return ()=>{};},
+ } as unknown as AgentRuntimeDeps["chatsStore"]}));
+ const request={sessionId:"same-tick",mode:"work" as const,executionMode:"work" as const,messages:[{role:"user" as const,content:"Find notes"}]};
+ const old=(await runtime.buildOptions(request)).options.localRetrieval!;
+ expect(old.assertCandidate("search_text",file)).toBe(true);
+ changed("another-session");
+ expect(old.assertCandidate("search_text",file)).toBe(true);
+ live=undefined;changed(request.sessionId);
+ live={...fixed};changed(request.sessionId);
+ live={...fixed};changed(request.sessionId);
+ expect(old.assertCandidate("search_text",file)).toBe(false);
+ expect((await runtime.buildOptions(request)).options.localRetrieval!.assertCandidate("search_text",file)).toBe(true);
 });

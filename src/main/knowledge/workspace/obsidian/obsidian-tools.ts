@@ -3,7 +3,8 @@ import { toolRegistry, type ToolDefinition } from "../../../tooling/registry/too
 import { openKnowledgeWorkspace } from "../knowledge-workspace";
 import { openNote } from "./obsidian-open";
 import * as path from "path";
-import type { ObsidianEditRequest } from "./obsidian-workspace-service";
+import { ObsidianWorkspaceService, type ObsidianEditRequest } from "./obsidian-workspace-service";
+import { ObsidianReadBoundaryError, ObsidianReadGuard } from "./obsidian-read-guard";
 
 // Schemas and model-facing prose are immutable contracts, separate from execution.
 function specifications(): Array<Omit<ToolDefinition, "execute">> { return [
@@ -228,36 +229,57 @@ function workspaceFor(context: Context) {
 const stringOption = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 const headingsOption = (value: unknown): string[] | undefined => Array.isArray(value) ? value.map(String) : undefined;
 
+async function readWorkspace(context: Context, id: string) {
+  const lease = context?.localRetrieval;
+  const root = context?.resolvedWorkspaceRoot;
+  if (context?.signal?.aborted) throw new ObsidianReadBoundaryError("OBSIDIAN_READ_ABORTED");
+  if (context?.mode !== "work" || !root || !lease) throw new ObsidianReadBoundaryError("RETRIEVAL_SCOPE_UNAVAILABLE");
+  const access = new ObsidianReadGuard(root, () => lease.current(id) && lease.workspaceRoot(id) === root,
+    (absolute) => lease.assertCandidate(id, absolute), context.signal);
+  if (!await access.hasWorkspaceMarker()) throw new Error("KNOWLEDGE_WORKSPACE_REQUIRED");
+  const workspace = new ObsidianWorkspaceService();
+  workspace.configure({ enabled: true, vaultPath: root });
+  return { workspace, access };
+}
+
+const limitedMessage = "（达到扫描上限，结果不完整。）";
+const discloseList = (lines: string, limited: boolean) => limited ? limitedMessage + (lines ? "\n" + lines : "") : lines;
 const listNotes: Executor = async (args, context) => {
-  const workspace = workspaceFor(context);
-  const notes = await workspace.listFiles({ relativeDir: stringOption(args.relativeDir), recursive: args.recursive !== false });
-  if (!notes.length) return "（未找到 Markdown 笔记文件）";
-  return notes.map((note) => `- ${note.path} (${(note.size / 1024).toFixed(1)} KB, ${new Date(note.modifiedAt).toLocaleString("zh-CN")})`).join("\n");
+  const { workspace, access } = await readWorkspace(context, "obsidian_list_files");
+  const notes = await workspace.listFiles({ relativeDir: stringOption(args.relativeDir), recursive: args.recursive !== false }, access);
+  await access.verifyResults(notes.map(n => n.path));
+  if (!notes.length && !access.limited) return "（未找到 Markdown 笔记文件）";
+  return discloseList(notes.map(note => "- " + note.path + " (" + (note.size / 1024).toFixed(1) + " KB, "
+    + new Date(note.modifiedAt).toLocaleString("zh-CN") + ")").join("\n"), access.limited);
 };
 const searchNotes: Executor = async (args, context) => {
-  const workspace = workspaceFor(context);
-  const matches = await workspace.search({ query: String(args.query), relativeDir: stringOption(args.relativeDir),
-    limit: typeof args.limit === "number" ? args.limit : undefined });
-  if (!matches.length) return `（未找到匹配 "${args.query}" 的笔记）`;
-  return matches.map((match) => {
+  const { workspace, access } = await readWorkspace(context, "obsidian_search");
+  const query = String(args.query);
+  if (!query.trim() || Buffer.byteLength(query) > 4096) throw new Error("OBSIDIAN_QUERY_INVALID");
+  const matches = await workspace.search({ query, relativeDir: stringOption(args.relativeDir),
+    limit: typeof args.limit === "number" ? args.limit : undefined }, access);
+  await access.verifyResults(matches.map(n => n.path));
+  if (!matches.length && !access.limited) return "（未找到匹配 \"" + query + "\" 的笔记）";
+  return discloseList(matches.map(match => {
     const label = match.matchType === "filename" ? "文件名匹配"
-      : match.matchType === "heading" ? `标题匹配: ${match.headingPath?.join(" > ") ?? match.matchText}` : "正文匹配";
-    return `- ${match.path} [${label}]${match.matchText ? ` "${match.matchText}"` : ""}`;
-  }).join("\n");
+      : match.matchType === "heading" ? "标题匹配: " + (match.headingPath?.join(" > ") ?? match.matchText) : "正文匹配";
+    return "- " + match.path + " [" + label + "]" + (match.matchText ? " \"" + match.matchText + "\"" : "");
+  }).join("\n"), access.limited);
 };
 const readNote: Executor = async (args, context) => {
-  const workspace = workspaceFor(context);
-  const note = await workspace.readFile({ path: String(args.path) });
+  const { workspace, access } = await readWorkspace(context, "obsidian_read_file");
+  const note = await workspace.readFile({ path: String(args.path) }, access);
+  await access.verifyResults([note.path]);
   const outline = note.headings.length > 0
-    ? "\n\n---\n标题列表:\n" + note.headings.map((heading) => `${"  ".repeat(heading.depth - 1)}- ${heading.text}`).join("\n") : "";
-  return note.content + outline + `\n\n---\ncontentHash: ${note.contentHash}`;
+    ? "\n\n---\n标题列表:\n" + note.headings.map(heading => "  ".repeat(heading.depth - 1) + "- " + heading.text).join("\n") : "";
+  return note.content + outline + "\n\n---\ncontentHash: " + note.contentHash;
 };
 const readNoteSection: Executor = async (args, context) => {
-  const workspace = workspaceFor(context);
+  const { workspace, access } = await readWorkspace(context, "obsidian_read_section");
   const section = await workspace.readSection({ path: String(args.path), headingPath: headingsOption(args.headingPath) ?? [],
-    includeChildren: args.includeChildren === true });
-  const label = section.headingPath.join(" > ");
-  return `## ${label}\n\n${section.content}`;
+    includeChildren: args.includeChildren === true }, access);
+  await access.verifyResults([section.path]);
+  return "## " + section.headingPath.join(" > ") + "\n\n" + section.content;
 };
 const editNote: Executor = async (args, context) => {
   const workspace = workspaceFor(context);

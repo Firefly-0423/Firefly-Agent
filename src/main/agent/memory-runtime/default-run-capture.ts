@@ -37,6 +37,7 @@ export interface DefaultRunCaptureOptions {
   conversationId: string;
   runId: string;
   assistantTurnId: string;
+  scopedRetrieval?:boolean;
   /** Main-only authorized attachment projection provider. */
   attachmentProjection?: object;
   /** Share the canonical adapter's observer so native invalidation precedes each write. */
@@ -83,7 +84,9 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
   const summary = options.summary ? { protectedRecentTurns: options.summary.protectedRecentTurns, leaseMs: options.summary.leaseMs ?? 60000 } : undefined;
   if (summary && (!Number.isSafeInteger(summary.protectedRecentTurns) || summary.protectedRecentTurns < 1 || summary.protectedRecentTurns > 1000
     || !Number.isSafeInteger(summary.leaseMs) || summary.leaseMs < 1 || summary.leaseMs > 300000)) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
-  const transcript = createConversationTranscriptAdapter({ enabled: true, store, context, actorAuthority, actorToken, runReader: options.runReader, beforeMutation: options.beforeMutation, attachmentProjection: options.attachmentProjection, observedEventEpochs: options.observedEventEpochs })!;
+  const transcript = createConversationTranscriptAdapter({ enabled: true, store, context, actorAuthority, actorToken, runReader: options.runReader,
+    scopedRetrieval:options.scopedRetrieval, scopedRetrievalRunId:runId, beforeMutation: options.beforeMutation,
+    attachmentProjection: options.attachmentProjection, observedEventEpochs: options.observedEventEpochs })!;
   const target = { conversationId, runId, assistantTurnId };
   let captured = false, closed = false, interrupted = false, round: Round | undefined;
   let tail: Promise<void> = Promise.resolve();
@@ -333,6 +336,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       if(acceptedNewSummary && (projection || summaryIds.length))acceptedCompactionGeneration++;
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
+        ...(current.transientRetrieval ? {transientRetrieval:true} : {}),
         ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
         ...(projection ? { summaryProjection: projection } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },

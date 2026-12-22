@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const deps = vi.hoisted(() => ({ provider: vi.fn(), build: vi.fn(), manifest: vi.fn() }));
 vi.mock("../../../base/logging/logger", () => ({ logger: { info: vi.fn() }, LogTag: { StickerEmbed: "sticker" } }));
-vi.mock("../../../knowledge/rag/embedding", () => ({ getEmbeddingProvider: deps.provider }));
+vi.mock("../../../knowledge/rag/embedding", () => ({ createLocalEmbeddingProvider: deps.provider }));
 vi.mock("../../../knowledge/stickers/sticker-embedding-cache", () => ({ buildCachedStickerEmbeddingIndex: deps.build }));
 vi.mock("../../../knowledge/stickers/sticker-storage", () => ({ loadUserStickerManifest: deps.manifest }));
 import { createEmbeddingIndexService } from "./embedding-index-service";

@@ -70,6 +70,8 @@ jobs:
       - name: Build workspace helper and run its native tests
         shell: pwsh
         run: |
+          pnpm run build:text-search-helper
+          cargo test --locked --offline --manifest-path native/text-search/Cargo.toml --target-dir native/target/search-test
           pnpm run build:workspace-helper
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "FIREFLY_REQUIRE_WORKSPACE_HELPER=1" >> $env:GITHUB_ENV

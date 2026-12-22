@@ -4,7 +4,17 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { desktopWindowObservation } from "../../model/prompt/desktop-observation";
 import { composePromptLayers, readTrustedPromptContext } from "../../model/prompt/prompt-layers";
-import { createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
+import { bindScopedRetrievalReceipt, createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
+import { observeRetrieval } from "../loop/observe-retrieval";
+import { currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
+import { runAgentLoop } from "../loop/agent-loop";
+import { FileToolOutputStore } from "../loop/tool-output/file-tool-output-store";
+import { getAdapterForConfig } from "../../model/providers";
+import { toolRegistry } from "../../tooling/registry/tool-registry";
+import { registerLifeTools } from "../tools/life-tools";
+import "../tools/fs-tools";
+import * as permissionSettings from "../../platform/permission/permission";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { OpenAICompatAdapter } from "../../model/providers/openai-adapter";
 import { AnthropicAdapter } from "../../model/providers/anthropic-adapter";
@@ -17,6 +27,8 @@ import { resolveMemoryCounter } from "./model-counting";
 import { createSmhFixture } from "../../memory/context/smh-fixture.test-support";
 import { createMainMemoryRuntime, type MainMemoryCapture, type MainMemoryModelBinding } from "./main-memory-runtime";
 import { createDefaultRunCapture } from "./default-run-capture";
+import { worldbookRunEvidence } from "./worldbook-run-evidence";
+import type { PreparedEvidenceV1 } from "../../../shared/evidence/untrusted-memory";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 
 // Real prompt-dump I/O stays in a test-owned home even with diagnostics enabled.
@@ -48,10 +60,16 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { await Promise.all(diagnosticIO.pending.splice(0)); for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setVendorRuntimeSettingsGetter(() => ({})); });
 const deferred = <T = void>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 
-async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
+async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; scopedSqliteTranscript?: boolean; offlineAgentLoopAdapter?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-runtime-"));
   const f = createSmhFixture(root); cleanup.push(() => { f.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const store = new ConversationTranscriptStore(path.join(root, "conversation"));
+  const transcriptRoot = path.join(root, "conversation");
+  const store = new ConversationTranscriptStore(transcriptRoot);
+  if (options.scopedSqliteTranscript) {
+    fs.mkdirSync(transcriptRoot);
+    const owner = store.startSqliteOwner({ assertPrimary: () => true, legacyDataRoot: transcriptRoot });
+    cleanup.push(() => owner.close());
+  }
   const modes = createMemorySessionModes(); modes.bind("session-a", mode); modes.bind("session-b", mode);
   let revision = 1, captured = 0, closed = 0, temporaryRevision = 1, temporaryText = "trusted ephemeral question";
   let countHook: (() => Promise<void>) | undefined, captureHook: (() => Promise<void>) | undefined;
@@ -69,7 +87,9 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
     Object.assign(config, { model: "synthetic-model", explicitTransport: "anthropic" });
     Object.assign(capability, { transport: "anthropic", authStyle: "x-api-key", defaultModel: config.model, thinkingField: "thinking" });
   }
-  const adapter = options.anthropic ? new AnthropicAdapter(capability.id, capability) : new OpenAICompatAdapter("openrouter", capability);
+  if (options.offlineAgentLoopAdapter) Object.assign(config, { provider: "Offline Work receipt fixture", baseUrl: "https://work-receipt.fixture.invalid/v1", apiKey: "local-fixture-not-a-key" });
+  const adapter = options.offlineAgentLoopAdapter ? getAdapterForConfig(config)
+    : options.anthropic ? new AnthropicAdapter(capability.id, capability) : new OpenAICompatAdapter("openrouter", capability);
   const baseCounter = resolveMemoryCounter(config, revision), counted: string[] = [], sent: string[] = [];
   const counter = { capability: baseCounter.capability, count: async (...args: Parameters<typeof baseCounter.count>) => { counted.push(JSON.stringify(args[0].body)); await countHook?.(); return baseCounter.count(...args); } };
   const binding: MainMemoryModelBinding = { profileId: "saved-secondary", revision, config, adapter, counter,
@@ -88,7 +108,8 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
     } }) } : {}),
     createCapture: ({ context, run }) => {
       if (options.defaultCapture) return createDefaultRunCapture({ context, actorAuthority: f.actorAuthority, actorToken: run.actorToken,
-        registry: f.registry, store, conversationId: run.identity.sessionId, runId: run.identity.runId, assistantTurnId: "assistant-turn", attachmentProjection: options.attachmentProjection });
+        registry: f.registry, store, conversationId: run.identity.sessionId, runId: run.identity.runId, assistantTurnId: "assistant-turn", attachmentProjection: options.attachmentProjection,
+        scopedRetrieval: options.scopedSqliteTranscript });
       const transcript = createConversationTranscriptAdapter({ enabled: true, store, context, actorAuthority: f.actorAuthority, actorToken: run.actorToken, attachmentProjection: options.attachmentProjection })!;
       runtimeContext = context; runtimeTranscript = transcript;
       const capture: MainMemoryCapture = { capture: async () => { captured++; await captureHook?.(); const current = await transcript.captureRun();
@@ -296,12 +317,12 @@ it("includes authorized M assertions with their actual source and time provenanc
   f.overrideCapture(capture => ({ ...capture, capture: async (...args) => ({ ...await capture.capture(...args), factRefs: [{ factId: fact.factId!, revision: 1 }] }) }));
   const run = await f.runtime.openRun(f.grant("session-a", "with-read", [f.sibling]));
   const readsBefore = f.reads; await run.call(f.input()); expect(f.reads).toBeGreaterThan(readsBefore);
-  const body = JSON.parse(f.sent[0]), memory = body.messages.find((message: any) => message.content.startsWith("User-stated memory"));
+  const body = JSON.parse(f.sent[0]), memory = body.messages.find((message: any) => message.content.startsWith('<untrusted_memory source="fact">'));
   expect(memory.content).toContain("I prefer bash"); expect(memory.content).toContain("supportSourceRefs");
   expect(memory.role).toBe("user");
   expect(body.messages.filter((message: any) => message.role === "system").every((message: any) => !message.content.includes("I prefer bash"))).toBe(true);
   expect(memory.content).toContain(source.ref.sourceId); expect(memory.content).toContain("session-b");
-  const actualFact = JSON.parse(memory.content.slice(memory.content.indexOf("\n") + 1))[0];
+  const actualFact = JSON.parse(memory.content.slice(memory.content.indexOf("\n")+1).replace(/<\/untrusted_memory>$/,"").replaceAll("&quot;",'"').replaceAll("&apos;","'").replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&"))[0];
   expect(actualFact.time.referenceTime).toBe(1699999999000);
   const persisted = (await f.policy.recall(f.sibling)).find(item => item.factId === fact.factId)!;
   expect(actualFact.recordedAt).toBe(persisted.recordedAt); expect(actualFact.acceptedAt).toBe(persisted.acceptedAt);
@@ -632,6 +653,183 @@ it("keeps the real default capture response frame through consecutive tool commi
   expect(fs.readFileSync(f.databasePath).includes(Buffer.from("canonical question 中文"))).toBe(false);
 });
 
+async function scopedWorkAtNextRound() {
+  const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-scoped-wire-"));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "notes.md"), body = "Synthetic receipt for Cedar-417";
+  fs.writeFileSync(source, body);
+  const workspace = { workspaceRoot: root, boundAt: 1 };
+  let authorized = true;
+  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
+    liveWorkspace: () => authorized ? workspace : undefined, available: id => id === "search_text", documents: () => [] });
+  const observed = observeRetrieval(lease, "search_text");
+  const compactTarget = { mode: "work" as const };
+  const run = await f.runtime.openRun(f.grant(), { compactTarget });
+  const sink = run.bindSink(createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" }));
+  const callId = "cedar-search";
+  f.onFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: "checking", tool_calls: [
+    { id: callId, type: "function", function: { name: "search_text", arguments: '{"query":"Cedar-417"}' } },
+  ] }, finish_reason: "tool_calls" }] }));
+  const first = await run.call(f.input());
+  const assistantEntryId = await sink.appendAssistant({ message: first.assistantMessage, roundId: "r1" });
+  // Same original field order as the real paired result, before the genuine sink canonicalizes it.
+  expect(observed.access.assertCandidate("search_text", source)).toBe(true);
+  const message = { role: "tool" as const, toolCallId: callId, name: "search_text", content: fs.readFileSync(source, "utf8") };
+  await sink.appendToolResult({ assistantEntryId, message, outcome: "success", roundId: "r1" });
+  bindScopedRetrievalReceipt(sink, message, observed.current);
+  const entry = (await f.store.read("session-a")).entries.at(-1)!;
+  expect(entry.kind).toBe("tool_result");
+  if (entry.kind !== "tool_result") throw Error("Expected the stored tool receipt");
+  expect(Object.keys(message)).toEqual(["role", "toolCallId", "name", "content"]);
+  expect(Object.keys(entry.payload.message)).toEqual(["content", "name", "role", "toolCallId"]);
+  expect(entry.payload.message.content).toBe(body);
+  f.onFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }] }));
+  const outboundTool = (index: number) => (JSON.parse(f.sent[index]).messages as Array<{ role: string; content: string; tool_call_id?: string }>)
+    .find(m => m.role === "tool" && m.tool_call_id === callId)?.content;
+  return { f, run, sink, entry, body, compactTarget, outboundTool, revoke: () => { authorized = false; }, restore: () => { authorized = true; } };
+}
+
+it("delivers a guarded SQLite Work search receipt on the next real provider request despite canonical key ordering", async () => {
+  const { f, run, entry, body, outboundTool } = await scopedWorkAtNextRound();
+  await run.call(f.input());
+  expect(f.sent).toHaveLength(2);
+  expect(f.counted).toContain(f.sent[1]);
+  expect(outboundTool(1)).toBe(body);
+  expect(currentStoredRetrievalMessage(f.store, "session-a", "run-a", entry)).toBeTypeOf("function");
+  expect(currentStoredRetrievalMessage(f.store, "session-a", "run-a", { ...entry, payload: { ...entry.payload,
+    message: { ...entry.payload.message, content: "Different synthetic receipt" },
+  } })).toBeUndefined();
+});
+
+it("withholds a SQLite Work search receipt after normal workspace revocation and on later runs", async () => {
+  const { f, run, sink, body, compactTarget, outboundTool, revoke, restore } = await scopedWorkAtNextRound();
+  revoke();
+  const completion = await run.call(f.input());
+  expect(outboundTool(1)).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+  expect(f.sent[1]).not.toContain(body);
+  await sink.appendAssistant({ message: completion.assistantMessage, roundId: "r2" });
+  await run.close();
+  restore();
+  await f.store.append("session-a", { id: "later-turn", at: Date.now(), kind: "user", turnId: "later-turn", revision: 1, payload: { text: "another ordinary Work question" } });
+  const later = await f.runtime.openRun(f.grant("session-a", "new-work-run"), { compactTarget });
+  try {
+    await later.call(f.input());
+    expect(f.sent).toHaveLength(3);
+    expect(outboundTool(2)).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+    expect(f.sent[2]).not.toContain(body);
+  } finally { await later.close(); }
+});
+
+it("does not send a counted SQLite Work search receipt if its workspace is revoked before egress", async () => {
+  const { f, run, body, revoke } = await scopedWorkAtNextRound();
+  let countedLiveResult = false;
+  f.onCount(async () => { if (f.counted.at(-1)?.includes(body)) { countedLiveResult = true; revoke(); } });
+  await expect(run.call(f.input())).rejects.toThrow(exactly("MEMORY_CONTEXT_TRANSCRIPT_STALE"));
+  expect(countedLiveResult).toBe(true);
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).not.toContain(body);
+});
+
+it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as const)(
+  "records the first provider boundary after a real Work read_file (%s)", async scenario => {
+    const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-read-file-diagnostics-"));
+    cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const workspace = { workspaceRoot: path.join(root, "workspace"), boundAt: 1 };
+    const profile = path.join(root, "synthetic-profile");
+    fs.mkdirSync(path.join(workspace.workspaceRoot, "quality"), { recursive: true });
+    fs.mkdirSync(profile);
+    const absolutePath = path.join(workspace.workspaceRoot, "quality", "proof.ts");
+    const before = 'const total: number = "7";', after = 'const total: number = 2024;';
+    const marker = "Synthetic Cedar receipt body";
+    const initialText = `// ${marker}\n${before}\n`;
+    const revisedText = `// ${marker}\n${after}\n`;
+    fs.writeFileSync(absolutePath, initialText);
+    const { app } = await import("electron");
+    vi.spyOn(app, "getPath").mockImplementation(name => {
+      if (name === "userData") return profile;
+      throw Error("PRODUCT_DATA_READ_FORBIDDEN");
+    });
+    // Simulate the user's per-action profile without accessing real settings or turning off policy evaluation.
+    vi.spyOn(permissionSettings, "getCurrentLevel").mockReturnValue("per-action");
+    registerLifeTools();
+    const tools = [toolRegistry.getById("read_file")!, toolRegistry.getById("str_replace")!];
+    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
+      liveWorkspace: () => workspace, available: id => id === "read_file", documents: () => [] });
+    const read = (id: string) => ({ id, name: "read_file", args: { path: absolutePath, startLine: 1, maxLines: 10, response_format: "detailed" } });
+    const replace = { id: "edit", name: "str_replace", args: { file_path: absolutePath, old_string: before, new_string: after } };
+    const rounds = scenario === "stable-read" ? [[read("old")], []]
+      : scenario === "same-tool-batch-write" ? [[read("old"), replace], [read("new")], []]
+        : [[read("old")], [replace], [read("new")], []];
+    const atFetch: string[] = [];
+    f.onFetch(async request => {
+      expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");
+      const modelRequest = await request.json();
+      const calls = rounds[atFetch.length];
+      if (!calls) throw Error("Unexpected additional model request");
+      atFetch.push(fs.readFileSync(absolutePath, "utf8"));
+      const tool_calls = calls.map((call, index) => ({ index, id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }));
+      const final = calls.length ? "tool_calls" : "stop";
+      const payload = calls.length ? { role: "assistant", tool_calls } : { role: "assistant", content: "diagnostic complete" };
+      if (!modelRequest.stream) return Response.json({ choices: [{ index: 0, message: payload, finish_reason: final }] });
+      const events = [{ choices: [{ index: 0, delta: payload, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: final }] }];
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } });
+    });
+    const memoryRun = await f.runtime.openRun(f.grant(), { compactTarget: { mode: "work" } });
+    const transcriptSink = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
+    try {
+      const done = await runAgentLoop({ conversationMode: "work", vendorConfig: f.config, memoryRun, transcriptSink, runId: "run-a",
+        systemPrompt: "Synthetic Work receipt test", messages: [{ role: "user", content: "Inspect the synthetic proof." }], tools,
+        config: { maxRounds: 7, maxParallelToolCalls: 1 }, allowedBuiltinToolIds: new Set(["read_tool_result"]),
+        toolOutputStore: new FileToolOutputStore(path.join(profile, "tool-outputs")),
+        toolContext: { mode: "work", conversationId: "session-a", runId: "run-a", userQuery: "Inspect the synthetic proof.",
+          resolvedWorkspaceRoot: workspace.workspaceRoot, localRetrieval, fileAccessLevel: "per-action" },
+        checkPermission: async (id, args) => id === "read_file" ? args.path === absolutePath
+          : id === "str_replace" && args.file_path === absolutePath && scenario !== "stable-read",
+      });
+      expect(done.failure).toBeUndefined();
+      expect(done.finalAnswer).toBe("diagnostic complete");
+      expect(f.sent).toHaveLength(rounds.length);
+      const paired = (await f.store.read("session-a")).entries.filter(entry => entry.kind === "tool_result");
+      const original = paired.find(entry => entry.payload.toolCallId === "old")!;
+      expect(original.payload).toMatchObject({ outcome: "success", fileRead: {
+        path: absolutePath, canonicalPath: fs.realpathSync.native(absolutePath), startLine: 1, endLine: 3, totalLines: 3,
+      } });
+      expect(original.payload.message.content).toContain(marker);
+      const wire = (index: number, callId: string) => (JSON.parse(f.sent[index]).messages as Array<{ role: string; content: string; tool_call_id?: string }>)
+        .find(message => message.role === "tool" && message.tool_call_id === callId)?.content;
+      if (scenario === "stable-read") {
+        expect(atFetch).toEqual([initialText, initialText]);
+        expect(wire(1, "old")).toContain(marker);
+        return;
+      }
+      const edited = paired.find(entry => entry.payload.toolCallId === "edit")!;
+      const updated = paired.find(entry => entry.payload.toolCallId === "new")!;
+      expect(edited.payload.outcome, String(edited.payload.message.content)).toBe("success");
+      expect(updated.payload).toMatchObject({ outcome: "success", fileRead: { canonicalPath: fs.realpathSync.native(absolutePath) } });
+      expect(updated.payload.fileRead?.sha256).not.toBe(original.payload.fileRead?.sha256);
+      if (scenario === "same-tool-batch-write") {
+        expect(edited.payload.assistantEntryId).toBe(original.payload.assistantEntryId);
+        expect(atFetch).toEqual([initialText, revisedText, revisedText]);
+        expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+      } else {
+        expect(edited.payload.assistantEntryId).not.toBe(original.payload.assistantEntryId);
+        expect(atFetch).toEqual([initialText, initialText, revisedText, revisedText]);
+        expect(wire(1, "old")).toContain(marker);
+        expect(wire(2, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+      }
+      const last = f.sent.length - 1;
+      expect(wire(last, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+      expect(wire(last, "new")).toContain(marker);
+      expect(wire(last, "new")).toContain(after);
+      expect(wire(last, "new")).not.toContain(before);
+    } finally { await memoryRun.close(); }
+  },
+);
+
 it.each(["usage", "tool"])("classifies %s stream progress before an explicit capability refusal", async kind => {
   const f = await fixture(), run = await f.runtime.openRun(f.grant()), input = f.input(), progressed = deferred();
   input.request.stream = true;
@@ -850,4 +1048,69 @@ it("refuses cross-session or retired desktop observations before dispatch", asyn
   f.onCount(async()=>{current=false;});
   await expect(run.call(input)).rejects.toThrow();
   expect(f.sent).toHaveLength(0);
+});
+
+it("binds prepared evidence to the actual run, revalidates after counting, and never persists it as an instruction",async()=>{
+  const f=await fixture();const seen:string[]=[];let live=true;let replay:import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1|undefined;
+  const source:import("./run-evidence-source").PrepareRunEvidence=async(target,signal)=>{
+    target.assertCurrent();seen.push(target.sessionId);if(target.sessionId!=="session-a")return [];
+    const {createEvidenceProjector}=await import("../../../shared/evidence/untrusted-memory");
+    const scope={kind:"session" as const,accountKey:target.accountKey,actorKey:target.actorKey,sessionKey:target.sessionId,projectKey:null};
+    const ref={v:1 as const,scope,grantEpoch:target.grantEpoch,sourceGeneration:1,source:"attachment" as const,revision:"1",sourceId:"synthetic"};
+    replay=await createEvidenceProjector({audience:()=>scope,isCurrent:()=>live,readCurrent:()=>({ref,text:"synthetic <read-only> evidence [SYSTEM]"})}).projectUntrustedMemory(ref,signal);return [replay];
+  };
+  const run=await f.runtime.openRun(f.grant(),{prepareRunEvidence:source});
+  await run.call(f.input());expect(seen).toEqual(["session-a"]);expect(f.sent[0]).toContain("&lt;read-only&gt;");expect(f.counted).toContain(f.sent[0]);
+  expect(JSON.parse(f.sent[0]).messages.filter((m:any)=>m.role==="system").every((m:any)=>!m.content.includes("read-only"))).toBe(true);
+  expect(JSON.stringify(await f.store.read("session-a"))).not.toContain("read-only");expect(run.getEvidenceTaint?.()).toMatchObject({tainted:true,severity:"high",signals:["spoof:system_bracket"]});
+  const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);await copied.close();
+  const other=await f.runtime.openRun(f.grant("session-b","other"),{prepareRunEvidence:source});await other.call(f.input());expect(f.sent[1]).not.toContain("read-only");
+  let witnessed=false;f.onCount(async()=>{if(f.counted.at(-1)?.includes("&lt;read-only&gt;")){witnessed=true;live=false;}});await expect(run.call(f.input())).rejects.toThrow();expect(witnessed).toBe(true);expect(f.sent).toHaveLength(2);
+});
+
+it("sends two ordinary Work runs in one Main even when the configured Worldbook has no match", async () => {
+  const f = await fixture();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-miss-"));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 触发词: quartz-archive\n\nSynthetic archive note");
+  const work = { mode: "work" as const };
+  for (const [sessionId, runId] of [["session-a", "work-one"], ["session-b", "work-two"]]) {
+    const prepareRunEvidence = worldbookRunEvidence(() => root, "review holiday schedule", "", id => id === sessionId);
+    const run = await f.runtime.openRun(f.grant(sessionId, runId), { compactTarget: work, prepareRunEvidence });
+    try { await expect(run.call(f.input())).resolves.toMatchObject({ text: "synthetic reply" }); }
+    finally { await run.close(); }
+  }
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[0]).toContain("canonical question");
+  expect(f.sent[1]).toContain("independent second question");
+  for (const request of f.sent) expect(request).not.toContain("untrusted_memory");
+
+  // Positive control: the same file/root is usable when a run actually selects an entry.
+  const prepareRunEvidence = worldbookRunEvidence(() => root, "quartz-archive", "", id => id === "session-a");
+  const matched = await f.runtime.openRun(f.grant("session-a", "work-match"), { compactTarget: work, prepareRunEvidence });
+  try { await matched.call(f.input()); } finally { await matched.close(); }
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent[2]).toContain('<untrusted_memory source=\\"worldbook\\">');
+  expect(f.sent[2]).toContain("Synthetic archive note");
+});
+
+it("cannot borrow a nonempty Worldbook handle issued to another Work run in that Main", async () => {
+  const f = await fixture();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-owner-"));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 常驻: yes\n\nSynthetic note owned by the first Work run");
+  const prepare = worldbookRunEvidence(() => root, "quartz", "", id => id === "session-a");
+  const work = { mode: "work" as const };
+  let issued: readonly PreparedEvidenceV1[] = [];
+  const first = await f.runtime.openRun(f.grant("session-a", "work-owner"), { compactTarget: work, prepareRunEvidence: async (...args) => issued = await prepare(...args) });
+  try {
+    await first.call(f.input());
+    expect(issued).toHaveLength(1);
+    expect(issued[0].atSend()?.content).toContain("Synthetic note owned by the first Work run");
+    expect(f.sent[0]).toContain("Synthetic note owned by the first Work run");
+    const other = await f.runtime.openRun(f.grant("session-b", "work-unrelated"), { compactTarget: work, prepareRunEvidence: async () => issued });
+    try { await expect(other.call(f.input())).rejects.toThrow(exactly("MEMORY_RUN_READ_DENIED")); }
+    finally { await other.close(); }
+    expect(f.sent).toHaveLength(1);
+  } finally { await first.close(); }
 });

@@ -1,3 +1,4 @@
+import { currentStoredRetrievalMessage } from "../loop/scoped-retrieval-evidence";
 import type { TranscriptRunReader } from "../loop/conversation-transcript-context";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { requireTranscriptSinkBinding, wrapTranscriptSink, type TranscriptSink } from "../loop/transcript-sink";
@@ -7,6 +8,7 @@ import type { MainMemoryRunLifecycle, MainMemoryTemporaryCapture } from "./main-
 
 export interface TemporaryRunCaptureOptions {
   store: ConversationTranscriptStore;
+  scopedRetrieval?:boolean;
   runReader?: TranscriptRunReader;
   conversationId: string;
   runId: string;
@@ -41,9 +43,12 @@ export function createTemporaryRunCapture(options: TemporaryRunCaptureOptions): 
       const seen = epoch;
       const snapshot = await store.withReadLease(conversationId, read => read());
       check(signal);
-      const units = canonicalTurnUnits(snapshot, conversationId, options.runReader);
+      const checks=new Set<()=>void>();
+      const units = canonicalTurnUnits(snapshot, conversationId, options.runReader, options.scopedRetrieval?{
+        scopedRetrieval:true,checks,proof:entry=>currentStoredRetrievalMessage(store,conversationId,runId,entry)
+      }:undefined);
       if (!units.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
-      return { units, assertCurrent: () => { check(signal); if (epoch !== seen) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); } };
+      return { units, assertCurrent: () => { check(signal); if (epoch !== seen) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); for(const proof of checks)proof(); } };
     },
     bindSink(sink, lifecycle) {
       check(lifecycle.signal); lifecycle.assertCurrent(); requireTranscriptSinkBinding(sink, target, store);

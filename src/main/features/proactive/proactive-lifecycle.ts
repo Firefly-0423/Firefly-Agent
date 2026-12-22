@@ -5,7 +5,7 @@ import { createBackgroundMemoryIngressIssuer, type BackgroundMemoryHost, type Ba
 import type { MainMemoryRun } from "../../agent/memory-runtime/main-memory-runtime";
 import type { ChatMessage } from "../../model/providers/types";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
-import { searchMemory } from "../../knowledge/rag";
+import {configuredWorldbookEvidence} from "../../agent/memory-runtime/worldbook-run-evidence";
 import { randomUUID } from "crypto";
 import { powerMonitor } from "electron";
 import * as chatsStore from "../sessions/chats-store";
@@ -14,7 +14,6 @@ import { setChannelsConversationLifecycle } from "../channels/init";
 import { channelManager } from "../channels/manager";
 import { sendProactiveChannelMessage, canStartProactiveChannelDelivery, type ProactiveMobileChannel } from "../channels/proactive-delivery";
 import { resolveChatContextTimezone } from "../../model/text/chat-time-context";
-import { buildAlwaysOnContext, buildMemoryInjection, buildWorldbookContext } from "../../agent/runtime";
 import { loadPromptFile } from "../../base/prompts/prompt-loader";
 import type { GeneralSettings } from "../../platform/settings/general-settings";
 import { loadModelSettings, getDefaultModelProfile, resolveModelSettingsProfile } from "../../model/config/model-settings";
@@ -23,7 +22,7 @@ import { loadUserProfile } from "../../base/storage/settings-store";
 import { createProactiveChatService } from "./proactive-service";
 import type { ProactiveChatService, ProactiveCommitInput, ProactiveCommitResult } from "./proactive-service";
 import { routeProactiveDelivery } from "./proactive-delivery-routing";
-import { buildProactiveMessages, type ProactiveHistoryTurn } from "./proactive-prompt";
+import { buildProactiveMessages } from "./proactive-prompt";
 import { getZonedDateParts } from "./proactive-clock";
 import { canCommitProactiveMessage } from "./proactive-policy";
 import { loadProactiveState, saveProactiveState } from "./proactive-state-store";
@@ -50,11 +49,9 @@ export type ProactiveLifecycle = {
   };
 };
 
-type GenerationTicket = { candidate: ProactiveCandidate; epoch: number; signal: AbortSignal };
+type GenerationTicket = { candidate: ProactiveCandidate; epoch: number; signal: AbortSignal; instruction:string };
 
 const PROACTIVE_CALL_TIMEOUT_MS = 45_000;
-const HISTORY_TAKE = 16;
-const TOPIC_TAKE = 4;
 const PROACTIVE_SESSION_PURPOSE = "proactive-chat";
 const PROACTIVE_SESSION_TITLE = "流萤的主动消息";
 const MEMORY_ERROR_PATTERN = /^MEMORY_[A-Z0-9_]+$/;
@@ -88,23 +85,6 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
     return pieces.join("\n\n---\n\n");
   }
 
-  function trimHistory(turns: Array<{ role: "user" | "model"; content: string; at: number }>): ProactiveHistoryTurn[] {
-    return turns
-      .filter((turn) => turn.content.trim())
-      .slice(-HISTORY_TAKE)
-      .map((turn) => ({ role: turn.role, content: turn.content, at: turn.at }));
-  }
-
-  function readHistories(): { ordinary: ProactiveHistoryTurn[]; proactive: ProactiveHistoryTurn[] } {
-    const firstOrdinary = chatsStore.listSessions().find((meta) => meta.purpose !== PROACTIVE_SESSION_PURPOSE);
-    const ordinarySession = firstOrdinary ? chatsStore.getSession(firstOrdinary.id) : null;
-    const proactiveSession = chatsStore.getSessionByPurpose(PROACTIVE_SESSION_PURPOSE);
-    return {
-      ordinary: trimHistory(ordinarySession?.messages ?? []),
-      proactive: trimHistory(proactiveSession?.messages ?? []),
-    };
-  }
-
   function currentSnapshot(): ProactiveRuntimeSnapshot {
     const nowMs = Date.now();
     let idle = Number.POSITIVE_INFINITY;
@@ -128,32 +108,13 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
   }
 
   async function assembleMessages(candidate: ProactiveCandidate): Promise<ChatMessage[]> {
-    const host = options.memoryHost;
-    const histories = host ? { ordinary: [], proactive: [] } : readHistories();
-    const topic = histories.ordinary.slice(-TOPIC_TAKE).map((turn) => turn.content).join("\n");
-    const query = `${candidate.sceneId}\n${topic}`.trim();
-    const [profileContext, memoryContext] = host
-      ? await Promise.all([
-        buildWorldbookContext(query, []).catch(() => ""),
-        searchMemory(query, "imported_doc", 2)
-          .then((docs) => (docs.length ? "【相关文档】\n" + docs.join("\n") : ""))
-          .catch(() => ""),
-      ])
-      : await Promise.all([
-        buildAlwaysOnContext(query, histories.ordinary.map((turn) => ({ role: turn.role, content: turn.content })))
-          .catch(() => ""),
-        buildMemoryInjection(query).catch(() => ""),
-      ]);
     const persisted = loadProactiveState();
     const snap = currentSnapshot();
     const timezone = resolveChatContextTimezone(loadUserProfile().timezone);
     return buildProactiveMessages({
       basePersona: assemblePersona(),
       sceneId: candidate.sceneId,
-      proactiveHistory: histories.proactive,
-      ordinaryHistory: histories.ordinary,
-      relevantMemory: memoryContext,
-      userProfile: profileContext,
+      proactiveHistory: [], ordinaryHistory: [],
       localNow: new Date(snap.now),
       idleSec: snap.idleSec,
       unansweredCount: persisted.unansweredCount,
@@ -259,10 +220,7 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
     if (!stillCurrent) return { kind: "error", reason: "MEMORY_CONTEXT_CANCELLED" };
 
     const runId = randomUUID();
-    const instructionText = messages
-      .filter((message) => message.role === "user")
-      .map((message) => message.content)
-      .join("\n");
+    const instructionText = ticket.instruction;
     liveSources.add(source);
     let prepared: BackgroundMemoryPreparedRun | undefined;
     let memoryRun: MainMemoryRun | undefined;
@@ -277,6 +235,7 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
       prepared = await host.prepareBackgroundRun({
         ingress,
         modelProfileId: defaultProfile.id,
+        prepareRunEvidence:configuredWorldbookEvidence(ticket.candidate.sceneId,"",id=>id==="proactive-memory-v1"&&loadProactiveState().proactiveEpoch===ticket.epoch&&!signal.aborted&&!closing),
         runId,
         userTurnId: `${runId}-instruction`,
         assistantTurnId: `${runId}-assistant`,
@@ -323,7 +282,8 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
       buildMessages: async (candidate, state, signal) => {
         const epoch = state.proactiveEpoch;
         const messages = await assembleMessages(candidate);
-        tickets.set(messages, { candidate, epoch, signal });
+        const framing=messages.at(-1);if(framing?.role!=="user"||typeof framing.content!=="string")throw Error("PROACTIVE_CANDIDATE_UNAVAILABLE");
+        tickets.set(messages, { candidate, epoch, signal,instruction:framing.content });
         return messages;
       },
       runModel: (messages, signal) => invokeModel(messages, signal),

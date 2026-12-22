@@ -80,6 +80,7 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
   if (error) return error;
   const supplied = argPath(args), location = localAbsolutePath(supplied);
   if (!location) return badPath("read_file");
+  if(context?.localRetrieval&&!context.localRetrieval.assertCandidate("read_file",location))throw new Error("RETRIEVAL_SCOPE_UNAVAILABLE");
   const observed = await readWorkspaceFile(location, context, READ_MAX_BYTES);
   if (!observed) assertWorkspacePathFallback(location, "read", context);
   const entry = observedStat(observed, location);
@@ -123,6 +124,7 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
     text = bytes.toString("utf8");
   }
   const concise = args.response_format === "concise";
+  if(context?.localRetrieval&&!context.localRetrieval.assertCandidate("read_file",canonical))throw new Error("RETRIEVAL_SCOPE_UNAVAILABLE");
   const selected = lineWindow(text, start, concise ? Math.min(maximum, CONCISE_ROWS) : maximum);
   const rows = concise ? selected.rows.map(conciseLine) : selected.rows;
   const end = start + selected.rows.length - 1;
@@ -147,6 +149,7 @@ async function executeListDir(args: Record<string, unknown>, context?: ToolConte
   if (error) return error;
   const directory = localAbsolutePath(argPath(args));
   if (!directory) return badPath("list_dir");
+  if(context?.localRetrieval&&!context.localRetrieval.assertCandidate("list_dir",directory))throw new Error("RETRIEVAL_SCOPE_UNAVAILABLE");
   const observed = await listWorkspaceDirectory(directory, context);
   if (!observed) assertWorkspacePathFallback(directory, "read", context);
   const entry = observed ? { isDirectory: () => true } : statOrNull(directory);

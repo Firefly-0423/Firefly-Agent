@@ -1,0 +1,61 @@
+import { canonicalJson } from "../../base/utils/canonical-json";
+import { maskContextSecrets } from "../../memory/core/source-secret-screen";
+import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
+import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
+import type { ChatMessage } from "../../model/providers/types";
+import { contextFail } from "../../model/context/context-contracts";
+import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+
+export const RETRIEVAL_RESULT_UNAVAILABLE = "[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
+
+type Witness = { current: () => boolean; expected: string };
+const liveMessages = new WeakMap<ChatMessage, () => boolean>();
+const byStore = new WeakMap<ConversationTranscriptStore, Map<string, Map<string, Map<string, Witness>>>>();
+
+function live(check: () => boolean): boolean { try { return check() === true; } catch { return false; } }
+// The guarded sink canonicalizes object keys. Compare all message fields without relying on their insertion order.
+function receiptBody(message: ChatMessage): string | undefined {
+  try { return canonicalJson(message); } catch { return undefined; }
+}
+function bind(current: () => boolean): () => boolean {
+  let revoked = false;
+  return () => { if (!revoked) revoked = !live(current); return !revoked; };
+}
+export function bindLiveRetrievalMessage(message: ChatMessage, current: () => boolean): void {
+  liveMessages.set(message, bind(current));
+}
+export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, message: ChatMessage, current: () => boolean): void {
+  if (!message.toolCallId || !isLocalRetrievalId(message.name ?? "")) return;
+  const expected = receiptBody(message);
+  if (expected === undefined) return;
+  const conversations = byStore.get(store) ?? new Map();
+  byStore.set(store, conversations);
+  const runs = conversations.get(conversation) ?? new Map();
+  conversations.set(conversation, runs);
+  const calls = runs.get(run) ?? new Map<string, Witness>();
+  runs.set(run, calls);
+  // A repeated call ID must never exchange the original result for another authorization.
+  if (!calls.has(message.toolCallId) && calls.size < 2048)
+    calls.set(message.toolCallId, { expected, current: bind(current) });
+}
+export function retireStoredRetrievalMessages(store: ConversationTranscriptStore, conversation: string, run: string): void {
+  const conversations=byStore.get(store), runs=conversations?.get(conversation);
+  runs?.delete(run);
+  if(runs && !runs.size)conversations?.delete(conversation);
+}
+export function currentStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, entry: TranscriptEntry): (() => void) | undefined {
+  if (entry.kind !== "tool_result" || entry.runId !== run || entry.payload.outcome !== "success") return undefined;
+  const witness = byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId);
+  if (!witness || !witness.current() || witness.expected !== receiptBody(entry.payload.message)) return undefined;
+  return () => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!witness.current()) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
+}
+export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true): { messages: ChatMessage[]; checks: (()=>boolean)[] } {
+  const checks: (()=>boolean)[] = [];
+  const projected=messages.map(message=>{
+    if (message.role !== "tool" || !isLocalRetrievalId(message.name ?? "")) return message;
+    const witness = liveMessages.get(message);
+    if (retainLive && witness?.()) { checks.push(witness); return maskContextSecrets(message); }
+    return { role:"tool" as const, toolCallId:message.toolCallId, name:message.name, content:RETRIEVAL_RESULT_UNAVAILABLE };
+  });
+  return {messages:projected,checks};
+}

@@ -1,6 +1,8 @@
 import OpenAI from "openai";
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GoogleGenAiAdapter } from "./google-genai-adapter";
+import { OllamaNativeAdapter } from "./ollama-adapter";
 import { AnthropicAdapter } from "./anthropic-adapter";
 import { createTaskModelBudget, runInTaskModelBudget, type TaskModelBudgetSnapshot } from "../context/task-model-budget";
 import { OpenAICompatAdapter } from "./openai-adapter";
@@ -872,4 +874,60 @@ it("charges a cache-read-only Anthropic reply as uncached plus cache-read tokens
   }));
   expect(saved).toMatchObject({ attempts: 1, charged: 54 });
   expect(offline).toHaveBeenCalledOnce();
+});
+
+it.each(transports)("appends live non-instruction evidence only as data and refuses a prepared send after withdrawal: %s",async transport=>{
+ const f=fixture(transport), sentinel="granted-evidence-X53";let live=true;
+ const permit={atSend:()=>live?{role:"user" as const,content:"<untrusted_memory>"+sentinel+"</untrusted_memory>"}:null};
+ const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[permit]});
+ expect(prepared.serializedBody).toContain(sentinel);
+ const payload=JSON.parse(prepared.serializedBody);
+ expect(JSON.stringify(payload.system??payload.instructions??payload.messages?.filter((m:{role:string})=>m.role==="system")??[])).not.toContain(sentinel);
+ live=false;const wire=vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("unexpected egress"));
+ try {await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");expect(wire).not.toHaveBeenCalled();}finally{wire.mockRestore();}
+});
+
+async function evidenceFixture(){
+ const {createEvidenceProjector}=await import("../../../shared/evidence/untrusted-memory");
+ let generation=1;
+ const audience={accountKey:"owner",actorKey:"actor",sessionKey:"work-1",projectKey:null};
+ const ref={v:1 as const,source:"attachment" as const,sourceId:"report",revision:"1",sourceGeneration:1,grantEpoch:1,scope:{...audience,kind:"session" as const}};
+ const projector=createEvidenceProjector({audience:()=>audience,readCurrent:r=>({ref:r,text:"local quarterly evidence <quoted>"}),isCurrent:r=>r.grantEpoch===generation});
+ return {permit:await projector.projectUntrustedMemory(ref),revoke:()=>{generation++;}};
+}
+it.each([...transports,"google-genai"] as const)("never sends the prior permitted source on an actual wire retry after revocation (%s)",async transport=>{
+ const base=fixture(transport);
+ const f=transport!=="google-genai"?base:{
+    ...base,
+    adapter:new GoogleGenAiAdapter("synthetic-google",{...base.adapter.capability,id:"synthetic-google",transport,authStyle:"x-goog-api-key"}),
+    identity:{...base.identity,providerId:"synthetic-google",transport,model:"gemini-2.5-flash"},
+    request:{...base.request,model:"gemini-2.5-flash"},
+    config:{...base.config,baseUrl:"https://generativelanguage.googleapis.com/v1beta",model:"gemini-2.5-flash"},
+ };
+ const {permit,revoke}=await evidenceFixture();
+ const observed:string[]=[];
+ const fetch=vi.fn(async(request:Request)=>{
+   observed.push(await request.text());
+   revoke();
+   return new Response("synthetic temporary failure",{status:503,headers:{"Retry-After":"0"}});
+ });
+ vi.stubGlobal("fetch",fetch);
+ const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[permit]});
+ await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:5_000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");
+ expect(observed).toEqual([prepared.serializedBody]);
+ expect(observed[0]).toContain("local quarterly evidence &lt;quoted&gt;");
+ expect(JSON.stringify((prepared.request.body as Record<string,unknown>).systemInstruction??(prepared.request.body as Record<string,unknown>).system??""))
+   .not.toContain("local quarterly evidence");
+},10_000);
+it("does not send revoked Ollama evidence or probe a local model for an already denied frame",async()=>{
+ const base=fixture("ollama-native");
+ const adapter=new OllamaNativeAdapter("ollama",{...base.adapter.capability,id:"ollama",transport:"ollama-native"});
+ const config={...base.config,provider:CUSTOM_ENDPOINT_PROVIDERS.local,baseUrl:"http://127.0.0.1:11434",apiKey:""};
+ const {permit,revoke}=await evidenceFixture();
+ const request={...base.request,messages:[{role:"system" as const,content:"fixed policy"},{role:"user" as const,content:"current question"}]};
+ const prepared=prepareModelCall(adapter,request,config,{...base.identity,providerId:"ollama"},{evidence:[permit]});
+ const fetch=vi.fn();vi.stubGlobal("fetch",fetch);
+ revoke();
+ await expect(dispatchPreparedModelCall({prepared,config,timeoutMs:1_000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");
+ expect(fetch).not.toHaveBeenCalled();
 });

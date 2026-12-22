@@ -62,8 +62,8 @@ export async function initRAG(
   provider = getEmbeddingProvider(ragMode, cloudBaseUrl, cloudApiKey, embeddingModel, cloudDimensions);
   // 历史混合文件仍整读整写；旧的个人条目保持原样，不搜索、不维护、不删除也不迁移。
   store = new JsonVectorStore(dataDir);
-  // 向量检索依赖 embedding，没有 provider 就不建 retriever
-  if (provider) retriever = new HybridRetriever(store, provider);
+  // 已授权的现有文档在无模型时仍可按词查找；新上传的空库文档由 Work/Code 文件检索处理。
+  retriever = new HybridRetriever(store, provider);
 
   worldbook = new WorldbookManager(
     findPromptPath("worldbook") ?? join(app.getPath("userData"), "empty-worldbook"),

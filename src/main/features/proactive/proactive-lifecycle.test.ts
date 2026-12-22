@@ -18,7 +18,7 @@ vi.mock("../../base/storage/token-usage-store", () => ({ recordUsage: vi.fn(), r
 vi.mock("../../model/providers", () => ({ getAdapterForConfig: () => ({}) }));
 import { createProactiveLifecycle } from "./proactive-lifecycle";
 beforeEach(() => { vi.clearAllMocks(); mocks.state = createDefaultProactiveState(); mocks.profile.provider = "fixture"; mocks.profile.apiKey = "synthetic"; });
-it.each([false, true])("uses only its own trusted canonical S and preserves worldbook/imported docs without legacy reads (local=%s)", async local => {
+it.each([false, true])("uses only its own trusted canonical S and uses only owned worldbook evidence without global imported doc or legacy reads (local=%s)", async local => {
   if (local) { mocks.profile.provider = "自定义端点（本地）"; mocks.profile.apiKey = ""; }
   const call = vi.fn(async () => ({ text: '{"decision":"silent","text":""}' }));
   const close = vi.fn(async () => {}), sink = { appendAssistant: vi.fn(async () => "a"), checkpoint: vi.fn(async () => {}) };
@@ -26,6 +26,7 @@ it.each([false, true])("uses only its own trusted canonical S and preserves worl
     const ingress = requireBackgroundMemoryIngress(input.ingress);
     expect(ingress).toMatchObject({ entry: "proactive", sourceTrust: "system", sessionId: "proactive-memory-v1" });
     expect(input).not.toHaveProperty("readParentGrant");
+    expect(input.prepareRunEvidence).toBeTypeOf("function");expect(input.instructionText).toBe(ingress.instructionText);expect(input.instructionText).not.toMatch(/worldbook stays|imported stays/);
     return { sessionId: ingress.sessionId, signal: ingress.signal, transcriptSink: sink,
       openMemoryRun: async () => ({ call, bindSink: () => sink, close }), close };
   });
@@ -34,9 +35,9 @@ it.each([false, true])("uses only its own trusted canonical S and preserves worl
   await lifecycle.getProactiveChatService()!.evaluateCandidate({ sceneId: "work_break", score: 90, sceneCooldownMs: 0 });
   expect(prepareBackgroundRun).toHaveBeenCalledOnce(); expect(call).toHaveBeenCalledOnce();
   expect(mocks.listSessions).not.toHaveBeenCalled(); expect(mocks.getSessionByPurpose).not.toHaveBeenCalled(); expect(mocks.legacy).not.toHaveBeenCalled();
-  expect(mocks.searchMemory).toHaveBeenCalledWith("work_break", "imported_doc", 2);
-  expect(call.mock.calls[0][0].request.messages[0].content).toContain("worldbook stays");
-  expect(call.mock.calls[0][0].request.messages[0].content).toContain("imported stays");
+  expect(mocks.searchMemory).not.toHaveBeenCalled();
+  expect(call.mock.calls[0][0].request.messages[0].content).not.toContain("worldbook stays");
+  expect(call.mock.calls[0][0].request.messages[0].content).not.toContain("imported stays");
   expect(call.mock.calls[0][0].request.maxTokens).toBe(600);
   await lifecycle.close(); expect(close).toHaveBeenCalled();
 });

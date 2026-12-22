@@ -42,8 +42,30 @@ export interface WorkspaceAutoRunPermit {
   readonly isGrantActive: () => boolean;
 }
 
+export interface LocalRetrievalAccess {
+  current(id:string):boolean;
+  workspaceRoot(id:string):string|undefined;
+  assertCandidate(id:string,file:string):boolean;
+  listDocuments(id:string):readonly import("../../../shared/chat-types").PendingChatAttachment[];
+  document(id:string,file:string):import("../../../shared/chat-types").PendingChatAttachment|undefined;
+  queryDocuments(query:string,max:number):Promise<string>;
+}
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
+const retrievalCacheScopes=new WeakMap<LocalRetrievalAccess,object>();
+/** An opaque cache partition, never a reader or a proof of current access. */
+export function localRetrievalCacheScope(access:LocalRetrievalAccess):object{
+ let partition=retrievalCacheScopes.get(access);
+ if(!partition){partition=Object.freeze({});retrievalCacheScopes.set(access,partition);}
+ return partition;
+}
+export function observeLocalRetrievalAccess(owner:LocalRetrievalAccess,overlay:Partial<LocalRetrievalAccess>):LocalRetrievalAccess {
+ const observed=Object.freeze({...owner,...overlay});
+ retrievalCacheScopes.set(observed,localRetrievalCacheScope(owner));
+ return observed;
+}
+
 export interface ToolContext {
+  localRetrieval?: LocalRetrievalAccess;
   recommendedPluginTools?: (recommendedPluginIds: readonly string[]) => readonly { pluginId:string; toolId:string; disclosure:'direct'|'load_schema' }[];
   userQuery: string;
   metadata?: Record<string, unknown>;

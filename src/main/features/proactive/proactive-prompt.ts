@@ -32,7 +32,6 @@ export type ProactiveModelDecision =
   | { kind: "silent" }
   | { kind: "invalid"; reason: string };
 
-const HISTORY_WINDOW = 16;
 const TEXT_CEILING = 500;
 
 // 提示词按行拼接，内容与逐字版本一致。
@@ -87,26 +86,8 @@ function localStamp(date: Date, timezone: string): string {
   return `${datePart} ${twoDigits(parts.hour)}:${twoDigits(parts.minute)}`;
 }
 
-function renderHistory(label: string, turns: ProactiveHistoryTurn[], timezone: string): string {
-  const usable = turns
-    .filter((t) => t && (t.role === "user" || t.role === "model") && t.content.trim())
-    .slice(-HISTORY_WINDOW);
-  const rows = usable.map((t) => {
-    const speaker = t.role === "model" ? "assistant" : "user";
-    return `[${localStamp(new Date(t.at), timezone)}] ${speaker}: ${t.content.trim()}`;
-  });
-  const body = rows.length > 0 ? rows.join("\n") : "（暂无）";
-  return `[${label}]\n${body}`;
-}
-
 export function buildProactiveMessages(input: BuildProactiveMessagesInput): ChatMessage[] {
   const pieces: string[] = [input.basePersona.trim(), SYSTEM_BLOCK];
-  const profileText = input.userProfile?.trim();
-  if (profileText) pieces.push(`[用户画像]\n${profileText}`);
-  const memoryText = input.relevantMemory?.trim();
-  if (memoryText) pieces.push(`[相关长期记忆]\n${memoryText}`);
-  pieces.push(renderHistory("最近使用的普通聊天会话", input.ordinaryHistory, input.timezone));
-  pieces.push(renderHistory("主动聊天专用会话", input.proactiveHistory, input.timezone));
   if (isActiveNight(input.localNow, input.timezone, input.idleSec)) pieces.push(NIGHT_BLOCK);
   if (input.unansweredCount === 1) pieces.push(FOLLOWUP_BLOCK);
 

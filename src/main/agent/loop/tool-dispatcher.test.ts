@@ -470,3 +470,29 @@ describe("Approval and acquired workspace ownership", () => {
     }
   });
 });
+it("does not replay a same-invocation local retrieval body after its source changed",async()=>{
+  const {mkdtempSync,writeFileSync,rmSync}=await import("node:fs");
+  const directory=mkdtempSync(path.join(os.tmpdir(),"firefly-tool-source-"));
+  try{
+    const file=path.join(directory,"local-report.txt");
+    writeFileSync(file,"first revision");
+    const execute=vi.fn(async (_args,context)=> {
+      expect(context?.localRetrieval?.assertCandidate("search_text",file)).toBe(true);
+      return "first revision";
+    });
+    const ctx=setup(execute);
+    ctx.tools[0].id="search_text";ctx.tools[0].needsContext=true;
+    ctx.toolContext={...ctx.toolContext!,mode:"work",localRetrieval:{
+      current:()=>true,workspaceRoot:()=>directory,assertCandidate:(_id,p)=>p===file,listDocuments:()=>[],
+      document:()=>undefined,queryDocuments:async()=>"",
+    }};
+    ctx.executionLedger=new ExecutionLedger();
+    const call={id:"local-query",name:"search_text",arguments:"{}"};
+    expect(await dispatchToolCall(call,ctx)).toMatchObject({outcome:"success",output:"first revision"});
+    writeFileSync(file,"second, different revision");
+    const revoked=await dispatchToolCall(call,ctx);
+    expect(revoked).toMatchObject({outcome:"failure",category:"permission_denied"});
+    expect(JSON.stringify(revoked)).not.toContain("first revision");
+    expect(execute).toHaveBeenCalledTimes(1);
+  }finally{rmSync(directory,{recursive:true,force:true})}
+});

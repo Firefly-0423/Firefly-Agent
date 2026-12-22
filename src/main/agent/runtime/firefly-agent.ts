@@ -41,6 +41,7 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  prepareRunEvidence?:import("../memory-runtime/run-evidence-source").PrepareRunEvidence;
   /** Host-only soft compaction override, never a physical provider cap. */
   targetCompactWindowTokens?: number;
   /** Host-owned lifecycle callbacks; never read from UI, prompts or plugins. */
@@ -104,6 +105,7 @@ export type FireflyRunOptions = {
   capabilities?: RunCapabilities;
   tools?: ToolDefinition[];
   timeoutMs: number;
+  localRetrieval?: import("../../tooling/registry/tool-context").LocalRetrievalAccess;
   workReadScopes?: import("../../../shared/chat-types").WorkReadScope[];
   conversationMode?: ConversationMode;
   executionMode?: AgentExecutionMode;

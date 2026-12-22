@@ -11,6 +11,7 @@ export type MemoryRunGrant = Readonly<{ [runGrant]: true }>;
 export interface MemoryRunContext {
   readonly identity: Readonly<MemoryRunIdentity>;
   readonly profileRevision: number;
+  readonly grantGeneration:number;
   readonly actorToken: object;
   readonly sourceProvider: object;
   readonly readActorTokens: readonly object[];
@@ -41,7 +42,8 @@ function identity(value: unknown): Readonly<MemoryRunIdentity> {
 /** Extra run lifetime binding around the existing Main actor/source authority, not a new source of trust. */
 export function createMemoryRunAuthority(options: Options) {
   const grants = new WeakMap<object, RecordState>();
-  function inspect(context: Readonly<Omit<MemoryRunContext, "profileRevision">>) {
+  let generation=0;
+  function inspect(context: Readonly<Omit<MemoryRunContext, "profileRevision"|"grantGeneration">>) {
     if (!(context.signal instanceof AbortSignal) || context.signal.aborted) fail("MEMORY_RUN_CANCELLED");
     const actor = options.actors.requireActor(context.actorToken), mode = options.sessionModes.capture(context.identity.sessionId);
     if (actor.sessionId !== context.identity.sessionId || actor.sessionMode !== context.identity.sessionMode || mode.mode !== context.identity.sessionMode) fail("MEMORY_RUN_IDENTITY_DENIED");
@@ -68,7 +70,7 @@ export function createMemoryRunAuthority(options: Options) {
         readActorTokens: Object.freeze([...input.readActorTokens]), signal: input.signal });
       const current = inspect(context), grant = Object.freeze({}) as MemoryRunGrant, controller = new AbortController();
       const signal = AbortSignal.any([input.signal, controller.signal, ...(current.entrySignal ? [current.entrySignal] : [])]);
-      grants.set(grant, { context: Object.freeze({ ...context, profileRevision: current.profileRevision, signal, ...(current.accountKey ? { accountKey: current.accountKey } : {}) }),
+      grants.set(grant, { context: Object.freeze({ ...context, grantGeneration:++generation,profileRevision: current.profileRevision, signal, ...(current.accountKey ? { accountKey: current.accountKey } : {}) }),
         mode: current.mode, profileRevision: current.profileRevision, entryRevision: current.entryRevision, controller, entrySignal: current.entrySignal });
       return grant;
     },

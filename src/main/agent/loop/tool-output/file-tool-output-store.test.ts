@@ -111,3 +111,35 @@ describe("Opaque durable tool output", () => {
     await expect(store.read(range(ref.resultRef, 0, 10))).rejects.toBeInstanceOf(ToolOutputCorruptError);
   });
 });
+it("does not serve an archived local source to desktop model paging; the user can still read saved output", async()=>{
+ const {store}=await openStore();
+ const body="saved locally scoped result ".repeat(950);
+ const saved=await store.put(invocation(body));
+ const page={...range(saved.resultRef,0,24),denyScopedRetrieval:true};
+ await expect(store.read({...page,forModel:true})).resolves.toBeNull();
+ await expect(store.find({...page,query:"scoped",forModel:true})).resolves.toBeNull();
+ await expect(store.read(page)).resolves.toMatchObject({content:body.slice(0,24)});
+ const archived=await store.put({...invocation(body),toolCallId:"artifact-search",artifactPaging:true});
+ expect(archived.artifactRef).toBeDefined();
+ await expect(store.readArtifact({artifactRef:archived.artifactRef!,byteOffset:0,length:24,conversationId:"dialog-silver",denyScopedRetrieval:true})).resolves.toBeNull();
+});
+
+it("rejects a source-leased stored body on every model route even if the caller has no retrieval port",async()=>{
+ const {root,store}=await openStore(),body="scope-limited quarterly report".repeat(900);
+ const small=await store.put({...invocation("scope-limited inline body"),requiresSourceLease:true});
+ const big=await store.put({...invocation(body),toolCallId:"leased-big",requiresSourceLease:true,artifactPaging:true});
+ const reopened=new FileToolOutputStore(root);
+ const inline=range(small.resultRef,0,200);
+ expect(await reopened.read({...inline,forModel:true})).toBeNull();
+ expect(await reopened.find({...inline,query:"quarterly",forModel:true})).toBeNull();
+ expect(await reopened.read(inline)).toMatchObject({content:"scope-limited inline body"});
+ expect(big.artifactRef).toBeDefined();
+ expect(await reopened.findArtifactRef({conversationId:"dialog-silver",resultRef:big.resultRef})).toBeNull();
+ expect(await reopened.readArtifact({conversationId:"dialog-silver",artifactRef:big.artifactRef!,byteOffset:0,length:64})).toBeNull();
+ expect(await reopened.read(range(big.resultRef,0,20))).toMatchObject({content:body.slice(0,20)});
+ const old=await store.put({...invocation("older unmarked local result"),toolCallId:"legacy-local"});
+ const metadata=recordPath(root,old.recordId,"meta.json"),prior=JSON.parse(await readFile(metadata,"utf8"));
+ delete prior.requiresSourceLease;await writeFile(metadata,JSON.stringify(prior),"utf8");
+ expect(await reopened.read({...range(old.resultRef),forModel:true})).toBeNull();
+ expect(await reopened.read(range(old.resultRef))).toMatchObject({content:"older unmarked local result"});
+});

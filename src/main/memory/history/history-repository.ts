@@ -196,7 +196,7 @@ export class HistoryRepository {
  }
  validateWithinTransaction(scope:string,actorKey:string,value:unknown):StoredHistory[]{return this.validateDocuments(scope,actorKey,value)}
  execute(value:unknown):unknown {
-  const c=objectFields(value,['kind','scopeKey','body'],['commandId']),scope=parseInternalId(c.scopeKey),b=objectFields(c.body,['actorKey','providerId','sessionId'],['sessions','query','settings','vector','customWords','document','generation','documentId','revision','dependencies','documents','digest','transcriptHeads','temporal','event','mutation','entry']);
+  const c=objectFields(value,['kind','scopeKey','body'],['commandId']),scope=parseInternalId(c.scopeKey),b=objectFields(c.body,['actorKey','providerId','sessionId'],['sessions','query','settings','vector','customWords','document','generation','documentId','revision','dependencies','documents','digest','transcriptHeads','temporal','semanticPool','event','mutation','entry']);
   const owner={actorKey:parseInternalId(b.actorKey),providerId:parseInternalId(b.providerId),sessionId:parseInternalId(b.sessionId)},identity=['actorKey','providerId','sessionId'];
   const apply=()=>{
    if(c.kind==='retireOrigins'){objectFields(b,[...identity,'mutation'],['entry']);if(!['append','delete','repair'].includes(b.mutation as string))fail();new HistoryOrigins(this.db,this.key).retire(scope,owner,b.mutation as 'append'|'delete'|'repair',b.entry as {kind:string});return {retired:true}}
@@ -232,7 +232,8 @@ export class HistoryRepository {
    if(c.kind==='query'){
     this.readSnapshot={origins:new HistoryOrigins(this.db,this.key,{snapshot:true}),states:new WeakMap()};
     try{
-    objectFields(b,[...identity,'sessions','query','settings'],['vector','customWords','transcriptHeads','temporal']);const temporal=parseHistoryTemporal(b.temporal),activeHeads=new Set(list(b.transcriptHeads??[],4096).map(parseInternalId));const sessions=parseHistorySessions(b.sessions),config=settings(b.settings),query=text(b.query,4096),v=b.vector===undefined?null:vector(b.vector),partition:HistoryPartition={actorKey:owner.actorKey,sessions};
+    objectFields(b,[...identity,'sessions','query','settings'],['vector','customWords','transcriptHeads','temporal','semanticPool']);const temporal=parseHistoryTemporal(b.temporal),activeHeads=new Set(list(b.transcriptHeads??[],4096).map(parseInternalId));const sessions=parseHistorySessions(b.sessions),config=settings(b.settings),query=text(b.query,4096),v=b.vector===undefined?null:vector(b.vector),partition:HistoryPartition={actorKey:owner.actorKey,sessions};
+    if(b.semanticPool!==undefined&&(b.semanticPool!==true||v||temporal))fail();
     const rows=this.db.prepare("SELECT * FROM history_records WHERE scope_key=? AND kind='document' AND partition_index IN ("+sessions.map(()=>'?').join(',')+") ORDER BY id LIMIT ?").all(scope,...sessions.map(s=>this.partition(scope,owner.actorKey,s)),config.maxIndexDocuments+1);
     const result:HistoryResult={status:'ok',hits:[],diversity:v?'vector-mmr':'lexical-dedup',settingsVersion:config.version};if(rows.length>config.maxIndexDocuments)return {...result,status:'index-budget-exhausted'};
     let bytes=0;const documents:StoredHistory[]=[];
@@ -242,8 +243,14 @@ export class HistoryRepository {
     const candidateDocuments=new Map(documents.map(d=>[this.id(scope,d.actorKey,d,d.id),d]));
     const ranked=rankHistory([...candidateDocuments].map(([id,d])=>({id,text:d.messages.map(m=>m.text).join('\n'),...(()=>{const units=toWindows(d.messages,config.windowTurns);return units?{units}:{}})(),timeSpan:historyTimeSpan(d.messages),exactIdentity:createHmac('sha256',this.key).update(canonicalJson({origin:d.origin,providerId:d.providerId,sessionId:d.sessionId,messages:d.messages,sourceDeps:d.sourceDeps,transcriptRef:d.transcriptRef??null,...(!d.sourceDeps.length?{documentId:d.id,incarnation:d.incarnation}:{})})).digest('hex'),...(v?{vector:d.vector!.values}:{})})),query,{limit:config.limit,candidateLimit:config.candidateLimit,rrfK:config.rrfK,mmrLambda:config.mmrLambda,...(temporal?{temporal}:{}),...(v?{queryVector:v.values}:{}),...(config.recencyAlpha>0?{recency:{alpha:config.recencyAlpha,halfLifeDays:config.recencyHalfLifeDays,now:transactionNow(this.db)}}:{}),tokenizer});
     if(ranked.temporal)result.temporal=ranked.temporal;
-    const budget=result.budget=emptyHistoryBudgetStats();budget.ranked=ranked.items.length;
-    let used=0;for(const candidate of ranked.items){const d=candidateDocuments.get(candidate.id)!,sizes=d.messages.map(historyMessageChars),length=sizes.reduce((n,x)=>n+x,0);let shown:HistoryHitDocument=d,excerpt:HistoryExcerptRef|undefined,chars=length;
+    // Only explicit local Chat uses this bounded weak candidate route. No unpaired or scope-sensitive tool output reaches a local model.
+    const candidates=b.semanticPool===true
+     ? [...candidateDocuments].filter(([,d])=>d.origin==="canonical"&&d.messages.every(m=>(m.role==="user"||m.role==="assistant")&&!m.toolCallIds?.length))
+       .sort(([a,x],[b,y])=>(historyTimeSpan(y.messages)?.end??0)-(historyTimeSpan(x.messages)?.end??0)||(a<b?-1:a>b?1:0))
+       .slice(0,Math.min(8,config.limit)).map(([id,d])=>({id,score:0,unit:Math.max(0,(toWindows(d.messages,config.windowTurns)?.length??1)-1)}))
+     : ranked.items;
+    const budget=result.budget=emptyHistoryBudgetStats();budget.ranked=candidates.length;
+    let used=0;for(const candidate of candidates){const d=candidateDocuments.get(candidate.id)!,sizes=d.messages.map(historyMessageChars),length=sizes.reduce((n,x)=>n+x,0);let shown:HistoryHitDocument=d,excerpt:HistoryExcerptRef|undefined,chars=length;
      if(length>config.maxExcerptChars||used+length>config.maxTotalChars){
       // Only a document too large for the per-document limit is excerpted; one that merely no longer fits the remaining total is dropped as before.
       const range=length>config.maxExcerptChars?this.excerptRange(d,sizes,candidate.unit,config,config.maxTotalChars-used,temporal):null;

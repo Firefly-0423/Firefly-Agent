@@ -57,6 +57,8 @@ export function resolveModelIdleDefaults(config: Pick<VendorConfig, "provider" |
 }
 const IDLE_REASON = "Model stream idle";
 export interface PreparedModelCallOptions {
+  /** Only the composition owner can attach evidence. Not a ChatRequest or vendor parameter. */
+  evidence?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
   /** Main-only ephemeral content, not a caller chat field. */
   dynamicTail?: string;
   /** Main supplies the live grant/profile revision check. Never serialized into the counting frame. */
@@ -84,6 +86,9 @@ interface PrivateCall {
   consumed: boolean;
 }
 const calls = new WeakMap<PreparedModelCall, PrivateCall>();
+class RetrievalEvidenceRevoked extends Error {
+  constructor(){super("RETRIEVAL_EVIDENCE_REVOKED");}
+}
 const changed = (): never => contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
 const unsupported = (): never => contextFail("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
 const copy = <T>(value: T): T => copyResponseJson(value, true, unsupported);
@@ -214,13 +219,20 @@ export function prepareModelCall(
     || Object.keys(detachedIdentity).some(key => !["providerId", "model", "transport", "framingVersion"].includes(key))
     || Object.values(detachedIdentity).some(value => typeof value !== "string" || !value || value.length > 1024)
     || !detachedIdentity.framingVersion) unsupported();
+  // Exact bytes are admitted and counted once. Recheck every original witness (including SDK
+  // retries) and refuse stale bytes rather than editing a counted/native request in place.
+  const witnesses=(options.evidence??[]).map(permit=>({permit,message:permit.atSend()})).filter(row=>row.message!==null);
+  if(witnesses.length){
+    let offset=detached.messages.map(m=>m.role).lastIndexOf("user");if(offset<0)offset=detached.messages.length;
+    detached.messages.splice(offset,0,...witnesses.map(row=>({...row.message!})));
+  }
   const privateCall: PrivateCall = {
     adapter, config: freeze(detachedConfig), sourceConfig: config, headers: {}, fingerprint: fingerprint(config),
     runtimeFingerprint: fingerprint(getVendorRuntimeSettings()), adapterFingerprint: adapterFingerprint(adapter),
     buildRequest: adapter.buildRequest, buildStreamRequest: adapter.buildStreamRequest, parseResponse: adapter.parseResponse,
-    validateCurrent: options.validateCurrent,
+    validateCurrent: ()=>{options.validateCurrent?.();for(const row of witnesses){const now=row.permit.atSend();if(!now||now.role!=="user"||now.content!==row.message!.content)throw new RetrievalEvidenceRevoked();}},
     // Request and response share this gate. A response may repeat transient telemetry.
-    persistDiagnostics: options.persistDiagnostics !== false && !options.dynamicTail, consumed: false,
+    persistDiagnostics: options.persistDiagnostics !== false && !options.dynamicTail && !witnesses.length, consumed: false,
   };
   if (options.dynamicTail) detached.messages.push(createDynamicRequestTail(options.dynamicTail));
   let http: ReturnType<ChatVendorAdapter["buildRequest"]>;
@@ -502,7 +514,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       const seconds = Math.round(Math.max(limits.headersMs, limits.bodyMs) / 1000);
       throw new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", `模型服务长时间没有任何响应（超过 ${seconds} 秒），已停止等待。可以稍后重试，或换一个模型。`, { cause: error });
     }
-    if (isTaskModelBudgetError(boundaryError) || !dispatched && boundaryError !== undefined) throw boundaryError;
+    if (boundaryError instanceof RetrievalEvidenceRevoked || isTaskModelBudgetError(boundaryError) || !dispatched && boundaryError !== undefined) throw boundaryError;
     throw error;
   } finally {
     wireLease?.settle();

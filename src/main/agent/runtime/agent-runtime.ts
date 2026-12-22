@@ -23,7 +23,11 @@ import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext } from "./environment";
 import { buildToneInjection } from "./tone-injector";
-import { buildAlwaysOnContext, buildWorldbookContext, scheduleMemoryWrite } from "./index";
+import {createHash as evidenceHash} from "node:crypto";
+const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
+import {workspaceBindingEpochReader,type BoundWorkspace} from "./run-local-retrieval";
+import {configuredWorldbookEvidence} from "../memory-runtime/worldbook-run-evidence";
+import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
 import { buildRelationshipContext, recordRelationshipTurn } from "../../knowledge/relationship/relationship-log";
 import { compileSocialContextBlock } from "../../knowledge/social/context";
@@ -73,7 +77,7 @@ export type AgentRuntimeDeps = {
   buildPluginPromptContext: (input: PluginPromptBuildInput) => Promise<string>;
   collectTurnPluginContext?: (input: { source: PluginRunSource; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
   socialAtomStore: { listActive: (conversationId: string, now: number) => SocialAtom[] };
-  chatsStore: { getWorkspaceBinding: (conversationId: string) => { workspaceRoot: string; displayName: string; boundAt: number } | undefined };
+  chatsStore: { getSessionKind?: (sessionId:string)=>{mode:ConversationMode}|null; getWorkspaceBinding: (conversationId: string) => (BoundWorkspace & { displayName:string }) | undefined; onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void };
   socialContextScheduler: { schedule: (input: SocialExtractionInput) => void };
   getEmbeddingProvider: () => unknown;
   getStickerEmbeddingIndex: () => unknown;
@@ -110,6 +114,8 @@ export type AgentRuntime = {
 type SchedulerRunOptions = Omit<FireflyRunOptions, "toolSystemContent" | "soulSystemBaseContent">;
 
 export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
+  const chatsStore = rawDeps.chatsStore;
+  const workspaceEpoch=workspaceBindingEpochReader(chatsStore);
   const background: BackgroundMemoryHost | undefined = rawDeps.defaultMemory?.prepareBackgroundRun
     ? { prepareBackgroundRun: (request) => rawDeps.defaultMemory!.prepareBackgroundRun!(request) } : undefined;
   const retiredTools = RETIRED_MEMORY_TOOL_IDS;
@@ -184,7 +190,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       },
       resolveSlashActivation: ((history, mode, overrides) => resolveSlashActivation(history as Parameters<typeof resolveSlashActivation>[0], mode, overrides)) as BuildOptionsDeps["resolveSlashActivation"],
       buildToneInjection: (() => buildToneInjection()) as BuildOptionsDeps["buildToneInjection"],
-      buildAlwaysOnContext: ((query, history) => (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(query, history as Parameters<typeof buildAlwaysOnContext>[1])) as BuildOptionsDeps["buildAlwaysOnContext"],
+      buildAlwaysOnContext: ((query, history) => rawDeps.defaultMemory?Promise.resolve(""):buildAlwaysOnContext(query, history as Parameters<typeof buildAlwaysOnContext>[1])) as BuildOptionsDeps["buildAlwaysOnContext"],
       buildRelationshipContext,
       buildModePrompt,
       buildToolSystemPrompt: ((mode, definitions) => buildToolSystemPrompt(mode, definitions as ToolDefinition[])) as BuildOptionsDeps["buildToolSystemPrompt"],
@@ -210,7 +216,11 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         const retrieved = rankSocialAtoms(query, active, { now: timestamp, limit: 5 });
         return { contextBlock: compileSocialContextBlock(retrieved), retrievedAtoms: retrieved };
       },
-      getWorkspaceBinding: (conversation: string) => rawDeps.chatsStore.getWorkspaceBinding(conversation),
+      ...(chatsStore ? {
+        getCurrentSessionMode: chatsStore.getSessionKind ? (id: string) => chatsStore.getSessionKind?.(id)?.mode : undefined,
+        getWorkspaceBinding: (conversation: string) => chatsStore.getWorkspaceBinding(conversation),
+        getWorkspaceBindingEpoch: workspaceEpoch,
+      } : {}),
       buildPluginPromptContext: (request) => rawDeps.buildPluginPromptContext(request),
       ...(rawDeps.collectTurnPluginContext ? { collectTurnPluginContext: rawDeps.collectTurnPluginContext } : {}),
       buildModelContext: (conversationId, retainTokens) => buildModelContext({
@@ -224,7 +234,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       scheduleMemoryWrite,
       ...(rawDeps.defaultMemory ? { personalMemoryMode: "smh" as const } : {}),
       scheduleSocialAtomExtraction: (request) => rawDeps.socialContextScheduler.schedule(request),
-      stickerEmbeddingIndex: rawDeps.getStickerEmbeddingIndex(),
+      stickerEmbeddingIndex:null,getStickerEmbeddingIndex:rawDeps.getStickerEmbeddingIndex,
       getEmbeddingProvider: (() => rawDeps.getEmbeddingProvider() as unknown) as OnRunFinishedDeps["getEmbeddingProvider"],
       matchSticker: ((text, provider, index, threshold) => matchSticker(text, provider as Parameters<typeof matchSticker>[1], index as Parameters<typeof matchSticker>[2], threshold) as Promise<{ id: string } | null | undefined>) as OnRunFinishedDeps["matchSticker"],
       loadStickerSettings,
@@ -260,10 +270,19 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
     }
     if (rawDeps.defaultMemory) {
       dependencies.requireAttachmentGrant = true;
+      if(!controlled&&!mainContext?.codeWritePilot&&!input.channel&&input.promptSource!=="plugin-agent"&&input.sessionId)dependencies.worldbookEvidence=(query,previous)=>configuredWorldbookEvidence(query,previous,id=>id===input.sessionId);
       dependencies.attachmentGrant = mainContext?.attachmentGrant;
       dependencies.materializeAttachmentDocument = createAttachmentDocumentMaterializer();
       dependencies.buildRelationshipContext = async () => "";
       dependencies.buildChatSocialContext = undefined;
+    }
+    if(configuration?.enabled===true&&!controlled&&!rawDeps.defaultMemory){
+      // The controlled profile is not selected here. Its legacy conversation fallback
+      // has no evidence owner, so plain conversation can continue without private data.
+      dependencies.requireAttachmentGrant=true;
+      dependencies.buildAlwaysOnContext=async()=> "";
+      dependencies.buildRelationshipContext=async()=> "";
+      dependencies.buildChatSocialContext=undefined;
     }
     if (controlled) {
       dependencies.buildAlwaysOnContext = async () => "";
@@ -329,11 +348,12 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         ? ""
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
       const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
-        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)), await (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(task.prompt, history),
+        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)),
         pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
+        ...(!strict&&background?{prepareRunEvidence:configuredWorldbookEvidence(task.prompt,"",id=>id===scheduledEvidenceSession(task.id))}:{}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
           summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
           responsesNativeCompaction: configuration.responsesNativeCompaction,

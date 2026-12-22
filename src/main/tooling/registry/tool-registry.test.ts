@@ -10,6 +10,7 @@ import {
 } from "./tool-registry";
 // 早期记忆工具在 agent/tools 登记；引入它才会出现在全局注册表里。
 import { buildWriteCandidate, formatMemoryOverview } from "../../agent/tools/legacy-memory-tools";
+import type { LocalRetrievalAccess } from "./tool-context";
 
 function tool(id: string, extra: Partial<ToolDefinition> = {}): ToolDefinition {
   return { id, name: id, description: "fixture", enabled: true,
@@ -149,9 +150,20 @@ describe("memory helper behavior", () => {
       .toMatchObject({ field: undefined, slug: undefined, sourceQuote: undefined });
   });
   it("searches imported documents with coercion/default count and preserves result order", async () => {
-    searchMemory.mockResolvedValueOnce(["second", 0, "first"]);
-    expect(await toolRegistry.getById("imported_docs")!.execute({ query: 42, topK: 0 })).toBe("second\n0\nfirst");
-    expect(searchMemory).toHaveBeenLastCalledWith("42", "imported_doc", 5);
+    searchMemory.mockClear();
+    const queryDocuments = vi.fn(async () => "second\n0\nfirst");
+    const localRetrieval: LocalRetrievalAccess = {
+      current: id => id === "imported_docs", queryDocuments, workspaceRoot: () => undefined,
+      assertCandidate: () => false, listDocuments: () => [], document: () => undefined,
+    };
+    const imported = toolRegistry.getById("imported_docs")!;
+    const args = { query: 42, topK: 0 }, chat = { userQuery: "find a document", mode: "chat" as const };
+    await expect(imported.execute(args, chat)).rejects.toThrow("RETRIEVAL_SCOPE_UNAVAILABLE");
+    await expect(imported.execute(args, { ...chat, mode: "work", localRetrieval })).rejects.toThrow("RETRIEVAL_SCOPE_UNAVAILABLE");
+    expect(queryDocuments).not.toHaveBeenCalled();
+    expect(await imported.execute(args, { ...chat, localRetrieval })).toBe("second\n0\nfirst");
+    expect(queryDocuments).toHaveBeenCalledExactlyOnceWith("42", 5);
+    expect(searchMemory).not.toHaveBeenCalled();
   });
   it("formats semantic memory entries and filters invalid result shapes", async () => {
     searchMemory.mockResolvedValueOnce(["plain", { entry: { text: "nested" }, text: "ignored" }, { text: "direct" }, null, 0, {}, { text: 4 }]);

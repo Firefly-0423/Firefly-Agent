@@ -83,7 +83,7 @@ export async function executeLoadArtifact(call: ToolCall, store: Pick<ToolOutput
   let used = 0;
   try {
     const page = await store.readArtifact({ artifactRef: ref, byteOffset: offset, length: ticket.bytes,
-      conversationId: context.conversationId, ownerSessionId: context.ownerSessionId });
+      conversationId: context.conversationId, ownerSessionId: context.ownerSessionId,...(context.localRetrieval?{denyScopedRetrieval:true}:{}) });
     if (!page) return observation("not_found", "未找到当前会话可安全展示的工件");
     if (context.signal?.aborted || !canReadArtifacts(context)) return observation("runtime_safety", "工件读取已取消或撤权");
     const { content, ...range } = page;

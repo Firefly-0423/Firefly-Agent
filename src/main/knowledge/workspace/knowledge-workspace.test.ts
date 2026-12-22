@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { createRunLocalRetrieval } from "../../agent/runtime/run-local-retrieval";
 import { registerObsidianTools, unregisterObsidianTools } from "./obsidian/obsidian-tools";
+import { ObsidianWorkspaceService } from "./obsidian/obsidian-workspace-service";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 
 it("reads user-provided templates through the real bound Obsidian tool", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-templates-"));
+  const readNote = vi.spyOn(ObsidianWorkspaceService.prototype, "readFile");
   try {
     fs.mkdirSync(path.join(root, ".obsidian"));
     fs.mkdirSync(path.join(root, "templates"), { recursive: true });
@@ -18,13 +21,22 @@ it("reads user-provided templates through the real bound Obsidian tool", async (
     }
     registerObsidianTools();
     const read = toolRegistry.getById("obsidian_read_file")!;
+    const workspace = { workspaceRoot: root, boundAt: 1 };
+    const localRetrieval = createRunLocalRetrieval({
+      session: "knowledge-template-work", mode: "work", currentMode: () => "work",
+      workspace, liveWorkspace: () => workspace, available: id => id === "obsidian_read_file", documents: () => [],
+    });
+    const context = { userQuery: "read template", mode: "work" as const, resolvedWorkspaceRoot: root };
+    await expect(read.execute({ path: "templates/topic-template.md" }, context)).rejects.toThrow("RETRIEVAL_SCOPE_UNAVAILABLE");
+    expect(readNote).not.toHaveBeenCalled();
     for (const filename of ["topic-template.md", "review-template.md", "outline-template.md"]) {
       const relativePath = `templates/${filename}`;
       const content = fs.readFileSync(path.join(root, relativePath), "utf8");
       expect(content.trim().length).toBeGreaterThan(0);
-      expect(await read.execute({ path: relativePath }, { userQuery: "read template", mode: "work", resolvedWorkspaceRoot: root })).toContain(content);
+      expect(await read.execute({ path: relativePath }, { ...context, localRetrieval })).toContain(content);
     }
   } finally {
+    readNote.mockRestore();
     unregisterObsidianTools();
     fs.rmSync(root, { recursive: true, force: true });
   }

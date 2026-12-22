@@ -1,6 +1,11 @@
 import {afterEach,it,expect,vi} from 'vitest';
 // Real SQLite / filesystem integration cases: the 5 s default is too tight on CI runners, so this file allows 30 s. Other files keep the default.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+const admittedFixtureEmbeddings=vi.hoisted(()=>new WeakSet<object>());
+vi.mock("../../knowledge/rag/embedding",async original=>{
+ const api=await original<typeof import("../../knowledge/rag/embedding")>();
+ return {...api,isLocalEmbeddingProvider:(value:unknown)=>api.isLocalEmbeddingProvider(value)||(typeof value==="object"&&value!==null&&admittedFixtureEmbeddings.has(value))};
+});
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {SyntheticSourceProvider} from '../../../../scripts/verify/memory-sources/synthetic-provider';
@@ -286,4 +291,30 @@ it('temporal queries still work with an excerpt and are still refused together w
 it('budget statistics count excerpted documents and still carry numbers only',async()=>{
  const seen:any[]=[],{f,provider}=await bigFixture({onBudgetStats:(s:any)=>seen.push(s)});await f.history.captureTranscript(f.actor,provider,'big-turn');await f.history.query(f.actor,{query:NEEDLE});
  expect(seen).toEqual([expect.objectContaining({ranked:1,returned:1,excerpted:1,droppedOversized:0})]);expect(JSON.stringify(seen)).not.toMatch(/zebra|filler|big-turn|session/);
+});
+
+it("an opted-in local Chat supplement finds a zero-lexical match inside its live history partition",async()=>{
+ const f=fixture(),relevant=await capture(f,"换乘机场要预留两小时"),unrelated=await capture(f,"这份松饼需要少放糖"),foreign=await secondScope(f);
+ foreign.reads.count=0;
+ const query="airport transfer schedule";
+ expect((await f.history.query(f.actor,{query})).hits).toEqual([]);
+ let opted=true;
+ const embedBatch=vi.fn(async (rows:string[])=>rows.map(t=>t===query||t.includes("换乘机场")?[1,0]:[0,1]));
+ const model={name:"fixture on-device BGE-M3",dims:2,embed:vi.fn(),embedBatch};
+ admittedFixtureEmbeddings.add(model);
+ const policy={current:()=>opted,load:async()=>undefined,loadEmbedding:()=>model};
+ const result=await f.history.query(f.actor,{query},policy);
+ expect(result.hits.map(hit=>hit.document.id)).toEqual([relevant.ref.documentId]);
+ expect(result.hits.map(hit=>hit.document.id)).not.toContain(unrelated.ref.documentId);
+ expect(embedBatch).toHaveBeenCalledTimes(1);
+ expect(embedBatch.mock.calls[0][0]).toEqual(expect.arrayContaining([query,"换乘机场要预留两小时"]));
+ expect(JSON.stringify(embedBatch.mock.calls)).not.toContain("private B");
+ expect(foreign.reads.count).toBe(0);
+ const snapshot=await f.context.assemble(f.actor,{sessionId:"session-a",sourceRefs:[],historyTokens:[result.evidence]});
+ const permit=await f.context.validateForDispatch(f.actor,snapshot);
+ opted=false;const send=vi.fn();
+ await expect(f.context.dispatch(f.actor,permit,send)).rejects.toThrow(exactly("MEMORY_HISTORY_ACCESS_DENIED"));
+ expect(send).not.toHaveBeenCalled();
+ expect((await f.history.query(f.actor,{query},policy)).hits).toEqual([]);
+ expect(embedBatch).toHaveBeenCalledTimes(1);
 });

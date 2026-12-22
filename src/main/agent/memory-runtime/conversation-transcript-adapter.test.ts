@@ -53,10 +53,10 @@ async function contextFixture(){
 }
 
 const user=(id="u1",text="synthetic user"):TranscriptAppendInput=>({id,at:1000,kind:"user",turnId:id,revision:1,payload:{text}});
-async function fixture(beforeMutation?:Parameters<typeof createConversationTranscriptAdapter>[0]["beforeMutation"],attachmentProjection?:object){
+async function fixture(beforeMutation?:Parameters<typeof createConversationTranscriptAdapter>[0]["beforeMutation"],attachmentProjection?:object,scopedRetrieval=false){
  const f=await contextFixture(),store=new ConversationTranscriptStore(path.join(f.root,"conversation"));
  await store.append("session-a",user());
- const adapter=createConversationTranscriptAdapter({enabled:true,store,context:f.context,actorAuthority:f.actorAuthority,actorToken:f.actor,beforeMutation,attachmentProjection})!;
+ const adapter=createConversationTranscriptAdapter({enabled:true,store,context:f.context,actorAuthority:f.actorAuthority,actorToken:f.actor,beforeMutation,attachmentProjection,scopedRetrieval})!;
  const capture=()=>adapter.capture();
  const assemble=async()=>f.context.assemble(f.actor,{sessionId:"session-a",sourceRefs:[],transcriptTokens:[await capture()]});
  return {...f,store,adapter,capture,assemble};
@@ -488,4 +488,37 @@ it("retires only projected S versions for caption fallback while canonical user 
  await prepareMainAttachmentProjection(edited,async()=>[{type:"text",text:"new authorized attachment"}]);
  await f.store.append("session-a",{id:"image-edit",at:1002,kind:"turn_rewind",turnId:"image-user",revision:2,payload:{anchorUserTurnId:"image-user",disposition:"replace_user",reason:"edit",replacementUser:{text:"edited human",attachments}}});
  expect(JSON.stringify((await f.assemble()).request.body)).toContain("edited human");
+});
+it("withholds an old scoped search result without dropping its paired provider call",async()=>{
+ const f=await fixture(undefined,undefined,true),call={id:"scoped",name:"search_text",arguments:'{"query":"local report"}'};
+ await f.store.append("session-a",{id:"search-decl",runId:"old",at:1001,kind:"assistant",payload:{role:"assistant",content:"",toolCalls:[call]}});
+ await f.store.append("session-a",{id:"search-result",runId:"old",at:1002,kind:"tool_result",payload:{assistantEntryId:"search-decl",toolCallId:call.id,outcome:"success",message:{role:"tool",toolCallId:call.id,name:call.name,content:"prior authorized quarterly report"}}});
+ const snapshot=await f.assemble();
+ const messages=snapshot.request.body.messages as Array<{role:string;text:string;toolCallId?:string;toolCalls?:unknown[]}>;
+ expect(messages.find(m=>m.role==="assistant")?.toolCalls).toEqual([call]);
+ expect(messages.find(m=>m.role==="tool")).toMatchObject({toolCallId:call.id,text:"[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]"});
+ expect(JSON.stringify(snapshot.request)).not.toContain("prior authorized quarterly report");
+ expect(JSON.stringify((await f.store.read("session-a")).entries)).toContain("prior authorized quarterly report");
+});
+
+it("keeps only the active run's exact scoped result and refuses its prepared projection after revocation",async()=>{
+ const f=await fixture(undefined,undefined,true);
+ const {createTranscriptSink,bindScopedRetrievalReceipt}=await import("../loop/transcript-sink");
+ const sink=createTranscriptSink({store:f.store,conversationId:"session-a",runId:"active"});
+ let allowed=true;
+ await f.adapter.captureRun("active");
+ const toolCalls=[{id:"live-read",name:"search_text",arguments:'{"query":"quarterly"}'}];
+ const assistantEntryId=await sink.appendAssistant({message:{role:"assistant",content:"",toolCalls}});
+ const message={role:"tool" as const,toolCallId:"live-read",name:"search_text",content:"current authorized quarterly report"};
+ await sink.appendToolResult({assistantEntryId,outcome:"success",message});
+ bindScopedRetrievalReceipt(sink,message,()=>allowed);
+ const active=await f.adapter.captureRunRound("active");
+ const seen=await f.context.assemble(f.actor,{sessionId:"session-a",sourceRefs:[],transcriptTokens:active.transcriptTokens});
+ expect(JSON.stringify(seen.request)).toContain(message.content);
+ allowed=false;
+ expect(()=>active.assertCurrent()).toThrow(exactly("MEMORY_CONTEXT_TRANSCRIPT_STALE"));
+ allowed=true;
+ const next=await f.adapter.captureRunRound("active");
+ const withheld=await f.context.assemble(f.actor,{sessionId:"session-a",sourceRefs:[],transcriptTokens:next.transcriptTokens});
+ expect(JSON.stringify(withheld.request)).not.toContain(message.content);
 });

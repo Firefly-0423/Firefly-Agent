@@ -1,3 +1,4 @@
+import { isLocalRetrievalId } from "../../../tooling/registry/local-retrieval-ids";
 import { assertContextSecretFree } from "../../../memory/core/source-secret-screen";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -16,6 +17,7 @@ const hexDigest = /^[a-f0-9]{64}$/u;
 type RecordMeta = Omit<ToolOutputRef, "resultRef" | "artifactRef"> & {
   artifactBlocks?: readonly string[];
   artifactModelReadable?: boolean;
+  requiresSourceLease?:boolean;
   sha256: string; outcome: PutToolOutputInput["outcome"]; ownerSessionId?: string; conversationId: string; schemaVersion: 1;
 };
 export class ToolOutputInvalidInputError extends Error { readonly code = "E_TOOL_OUTPUT_INVALID_INPUT"; }
@@ -81,11 +83,16 @@ function isRecordMeta(value: unknown): value is RecordMeta {
     && typeof entry.runId === "string" && typeof entry.toolCallId === "string" && typeof entry.toolName === "string"
     && (entry.outcome === "success" || entry.outcome === "failure" || entry.outcome === "unknown")
     && typeof entry.createdAt === "number" && typeof entry.bytes === "number" && typeof entry.codePoints === "number"
+    && (entry.requiresSourceLease === undefined || typeof entry.requiresSourceLease === "boolean")
     && typeof entry.truncatedForModel === "boolean" && typeof entry.sha256 === "string"
     && (entry.artifactBlocks === undefined || Array.isArray(entry.artifactBlocks) && Number.isSafeInteger(entry.bytes)
       && entry.bytes > ARTIFACT_INLINE_BYTES && entry.artifactBlocks.length === Math.ceil(entry.bytes / ARTIFACT_PAGE_BYTES)
       && entry.artifactBlocks.every(digest => typeof digest === "string" && hexDigest.test(digest)))
     && (entry.artifactModelReadable === undefined || typeof entry.artifactModelReadable === "boolean");
+}
+function modelMayRead(meta:RecordMeta,denyScopedRetrieval=false):boolean {
+  // Older local-tool records did not preserve whether their original scope can be recovered.
+  return meta.requiresSourceLease !== true&&!(isLocalRetrievalId(meta.toolName)&&(denyScopedRetrieval||meta.requiresSourceLease===undefined));
 }
 function toRef(record: RecordMeta): ToolOutputRef {
   return { recordId: record.recordId, resultRef: toolOutputResultRef(record.recordId), runId: record.runId,
@@ -111,11 +118,11 @@ export class FileToolOutputStore implements ToolOutputStore {
     // Screen once while the full tool result is already available: scanning each page
     // in isolation cannot detect a credential deliberately split at a byte boundary.
     let readable = false;
-    if (pageable) {
+    if (pageable && input.requiresSourceLease!==true) {
       try { assertContextSecretFree(input.output); readable = true; }
       catch { /* No model pages if the entire original cannot be screened safely. */ }
     }
-    return { schemaVersion: 1, recordId: id, conversationId: input.conversationId,
+    return { schemaVersion: 1, recordId: id, conversationId: input.conversationId, requiresSourceLease:input.requiresSourceLease===true,
       ...(pageable ? { artifactBlocks: artifactBlocks(body), artifactModelReadable: readable } : {}),
       ...(input.ownerSessionId !== undefined ? { ownerSessionId: input.ownerSessionId } : {}),
       runId: input.runId, toolCallId: input.toolCallId, toolName: input.toolName, outcome: input.outcome, createdAt: this.clock(),
@@ -123,7 +130,7 @@ export class FileToolOutputStore implements ToolOutputStore {
       truncatedForModel: input.truncatedForModel, sha256: sha256(input.output) };
   }
   private sameInvocation(meta: RecordMeta, input: PutToolOutputInput): void {
-    if (meta.runId !== input.runId || meta.toolCallId !== input.toolCallId || meta.ownerSessionId !== input.ownerSessionId) throw new ToolOutputCorruptError("工具结果记录身份不匹配");
+    if (meta.runId !== input.runId || meta.toolCallId !== input.toolCallId || meta.ownerSessionId !== input.ownerSessionId || meta.requiresSourceLease===false&&input.requiresSourceLease===true) throw new ToolOutputCorruptError("工具结果记录身份不匹配");
   }
   async put(input: PutToolOutputInput): Promise<ToolOutputRef> {
     this.validatePutInput(input);
@@ -167,7 +174,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     validateOwnerSessionId(input.ownerSessionId);
     validateRange(input.offset, input.length);
     const id = parseResultRef(input.resultRef);
-    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel);
+    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel, input.denyScopedRetrieval);
     if (!stored) return null;
     return { ...(input.forModel?{sourceBudgetClass:this.sourceBudgetClass(stored.meta.toolName)}:{}), content: sliceCodePoints(stored.output, input.offset, input.length), offset: input.offset,
       totalCodePoints: stored.meta.codePoints, resultRef: input.resultRef };
@@ -176,7 +183,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     validateOwnerSessionId(input.ownerSessionId);
     if (!input.query || Array.from(input.query).length > MAX_READ_CODE_POINTS) throw new ToolOutputInvalidInputError("query 必须是 1-8192 个 Unicode 码点");
     const id = parseResultRef(input.resultRef);
-    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel);
+    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel, input.denyScopedRetrieval);
     if (!stored) return null;
     const content = Array.from(stored.output);
     const needle = Array.from(input.query);
@@ -191,13 +198,13 @@ export class FileToolOutputStore implements ToolOutputStore {
   }
   /** Resolve only storage metadata so the compatibility tool can redirect a new
    * artifact without silently switching the caller's byte and code-point units. */
-  async findArtifactRef(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId">): Promise<string | null> {
+  async findArtifactRef(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId" | "denyScopedRetrieval">): Promise<string | null> {
     validateOwnerSessionId(input.ownerSessionId);
     const id = parseResultRef(input.resultRef);
     const meta = ephemeralConversations.has(input.conversationId) ? memoryResults.get(input.conversationId)?.get(id)?.meta
       : await this.readMetaIfPresent(this.recordDir(input.conversationId, id));
     return meta?.conversationId === input.conversationId && meta.recordId === id
-      && meta.ownerSessionId === input.ownerSessionId && meta.artifactBlocks ? artifactPrefix + id : null;
+      && meta.ownerSessionId === input.ownerSessionId && modelMayRead(meta,input.denyScopedRetrieval) && meta.artifactBlocks ? artifactPrefix + id : null;
   }
   /** Receipts may be retained, but tool resumption never receives this body unless requested.
    * Hash only the bounded set of blocks selected by the requested byte range. */
@@ -208,7 +215,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     const conversation = input.conversationId;
     const owned = (meta: RecordMeta | undefined | null) => meta?.recordId === recordId
       && meta.conversationId === conversation && meta.ownerSessionId === input.ownerSessionId
-      && Boolean(meta.artifactBlocks) && meta.artifactModelReadable === true;
+      && modelMayRead(meta,input.denyScopedRetrieval) && Boolean(meta.artifactBlocks) && meta.artifactModelReadable === true;
     if (ephemeralConversations.has(conversation)) {
       const stored = memoryResults.get(conversation)?.get(recordId);
       if (!stored || !owned(stored.meta)) return null;
@@ -295,18 +302,18 @@ export class FileToolOutputStore implements ToolOutputStore {
       return decoded;
     } catch (cause) { if (isNodeNotFound(cause)) return null; throw cause; }
   }
-  private async readAndValidate(directory: string, conversationId: string, recordId: string, ownerSessionId?: string, forModel = false): Promise<Stored | null> {
+  private async readAndValidate(directory: string, conversationId: string, recordId: string, ownerSessionId?: string, forModel = false, denyScopedRetrieval = false): Promise<Stored | null> {
     if (ephemeralConversations.has(conversationId)) {
       const stored = memoryResults.get(conversationId)?.get(recordId);
       if (!stored || stored.meta.recordId !== recordId || stored.meta.conversationId !== conversationId) return null;
       if ((forModel || ownerSessionId !== undefined) && stored.meta.ownerSessionId !== ownerSessionId) return null;
-      if (forModel && stored.meta.artifactBlocks) return null;
+      if (forModel && (stored.meta.artifactBlocks || !modelMayRead(stored.meta,denyScopedRetrieval))) return null;
       return stored;
     }
     const meta = await this.readMetaIfPresent(directory);
     if (!meta || meta.recordId !== recordId || meta.conversationId !== conversationId) return null;
     if ((forModel || ownerSessionId !== undefined) && meta.ownerSessionId !== ownerSessionId) return null;
-    if (forModel && meta.artifactBlocks) return null;
+    if (forModel && (meta.artifactBlocks || !modelMayRead(meta,denyScopedRetrieval))) return null;
     let content: string;
     try { content = await readFile(this.bodyPath(meta, directory), "utf8"); }
     catch (cause) { if (isNodeNotFound(cause)) throw new ToolOutputCorruptError("工具结果内容缺失"); throw cause; }

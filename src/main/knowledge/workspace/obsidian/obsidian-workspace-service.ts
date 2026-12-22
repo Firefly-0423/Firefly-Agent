@@ -1,6 +1,7 @@
-﻿import * as fs from "fs/promises";
+import * as fs from "fs/promises";
 import * as fsSync from "fs";
 import * as path from "path";
+import { ObsidianReadBoundaryError, ObsidianReadGuard, VAULT_DEPTH_LIMIT, isVaultReadInternal } from "./obsidian-read-guard";
 import { extractHeadings, readSection, replaceSection, appendToSection, contentHash, type MarkdownHeading } from "./obsidian-markdown";
 
 export interface LearnObsidianSettings { enabled: boolean; vaultPath: string }
@@ -91,7 +92,8 @@ export class ObsidianWorkspaceService {
     }
     return absolute;
   }
-  async listFiles(input?: { relativeDir?: string; recursive?: boolean }): Promise<ObsidianFileInfo[]> {
+  async listFiles(input?: { relativeDir?: string; recursive?: boolean }, read?: ObsidianReadGuard): Promise<ObsidianFileInfo[]> {
+    if (read) return this.listAuthorized(read, input?.relativeDir ?? "", input?.recursive ?? true);
     const root = this.root();
     const relative = input?.relativeDir ?? "";
     const recursive = input?.recursive ?? true;
@@ -113,19 +115,57 @@ export class ObsidianWorkspaceService {
     await visit(start);
     return notes.sort((left, right) => left.path.localeCompare(right.path));
   }
-  async search(input: { query: string; relativeDir?: string; limit?: number }): Promise<ObsidianSearchResult[]> {
-    const candidates = await this.listFiles({ relativeDir: input.relativeDir, recursive: true });
+  private async listAuthorized(read: ObsidianReadGuard, relative: string, recursive: boolean): Promise<ObsidianFileInfo[]> {
+    const start = read.resolve(relative);
+    const notes: ObsidianFileInfo[] = [];
+    let exhausted = false;
+    const visit = async (directory: string, depth: number): Promise<void> => {
+      if (depth > VAULT_DEPTH_LIMIT) { read.limited = true; return; }
+      const before = await read.stat(directory);
+      if (!before.isDirectory()) return;
+      read.assert(directory);
+      const opened = await fs.opendir(directory);
+      try {
+        const openedAt = await read.stat(directory);
+        if (openedAt.dev !== before.dev || openedAt.ino !== before.ino) throw new ObsidianReadBoundaryError("RETRIEVAL_SCOPE_UNAVAILABLE");
+        while (!exhausted) {
+          read.assert(directory);
+          const child = await opened.read();
+          read.checkpoint();
+          if (!child) break;
+          if (!read.takeEntry()) { exhausted = true; break; }
+          if (child.isSymbolicLink() || isVaultReadInternal(child.name)) continue;
+          const absolute = path.join(directory, child.name);
+          if (child.isDirectory() && recursive) {
+            if (read.authorized(absolute)) await visit(absolute, depth + 1);
+          } else if (child.isFile() && isNote(child.name) && read.authorized(absolute)) {
+            const attributes = await read.stat(absolute);
+            if (!attributes.isFile()) throw new ObsidianReadBoundaryError("RETRIEVAL_SCOPE_UNAVAILABLE");
+            if (!read.takeNote()) { exhausted = true; break; }
+            read.remember(absolute, attributes);
+            notes.push({ path: path.relative(read.root, absolute).split(path.sep).join("/"), name: child.name,
+              size: Number(attributes.size), modifiedAt: attributes.mtime.toISOString() });
+          }
+        }
+      } finally { await opened.close(); }
+    };
+    await visit(start, path.relative(read.root, start).split(path.sep).filter(Boolean).length);
+    return notes.sort((left, right) => left.path.localeCompare(right.path));
+  }
+  async search(input: { query: string; relativeDir?: string; limit?: number }, read?: ObsidianReadGuard): Promise<ObsidianSearchResult[]> {
+    const candidates = await this.listFiles({ relativeDir: input.relativeDir, recursive: true }, read);
     const needle = input.query.toLowerCase();
-    const maximum = input.limit ?? 20;
+    const maximum = read ? Math.max(1, Math.min(100, Number.isFinite(input.limit) ? Math.floor(input.limit!) : 20)) : input.limit ?? 20;
     const matches: ObsidianSearchResult[] = [];
     for (const candidate of candidates) {
+      read?.checkpoint();
       if (matches.length >= maximum) break;
       if (candidate.name.toLowerCase().includes(needle)) {
         matches.push({ path: candidate.path, name: candidate.name, matchType: "filename" });
         continue;
       }
       try {
-        const note = await this.readFile({ path: candidate.path });
+        const note = await this.readFile({ path: candidate.path }, read);
         const contents = note.content;
         for (const heading of note.headings) {
           if (matches.length >= maximum) break;
@@ -138,15 +178,21 @@ export class ObsidianWorkspaceService {
           const listed = matches.some((match) => match.path === candidate.path);
           if (!listed) matches.push({ path: candidate.path, name: candidate.name, matchType: "body" });
         }
-      } catch { continue; }
+      } catch (error) {
+        if (!read) continue;
+        if (error instanceof ObsidianReadBoundaryError && error.code === "OBSIDIAN_READ_LIMIT") continue;
+        throw error;
+      }
     }
     return matches.slice(0, maximum);
   }
-  async readFile(input: { path: string }): Promise<ObsidianReadResult> {
-    const absolute = this.notePath(input.path);
+  async readFile(input: { path: string }, read?: ObsidianReadGuard): Promise<ObsidianReadResult> {
+    const absolute = read ? read.resolve(input.path) : this.notePath(input.path);
+    if (read && !isNote(absolute)) throw new ObsidianError("FILE_TYPE_NOT_SUPPORTED", "仅支持 Markdown 笔记");
     let contents: string;
-    try { contents = await fs.readFile(absolute, "utf8"); }
+    try { contents = read ? await read.readText(absolute) : await fs.readFile(absolute, "utf8"); }
     catch (cause) {
+      if (cause instanceof ObsidianReadBoundaryError) throw cause;
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") throw new ObsidianError("PATH_NOT_FOUND", `文件不存在: ${input.path}`);
       throw new ObsidianError("READ_FAILED", `读取文件失败: ${input.path}`, cause);
     }
@@ -154,8 +200,8 @@ export class ObsidianWorkspaceService {
     const outline = extractHeadings(contents);
     return { path: input.path, content: contents, contentHash: hash, headings: outline };
   }
-  async readSection(input: { path: string; headingPath: string[]; includeChildren?: boolean }): Promise<ObsidianSectionResult> {
-    const note = await this.readFile({ path: input.path });
+  async readSection(input: { path: string; headingPath: string[]; includeChildren?: boolean }, read?: ObsidianReadGuard): Promise<ObsidianSectionResult> {
+    const note = await this.readFile({ path: input.path }, read);
     const section = readSection(note.content, input.headingPath, input.includeChildren ?? false);
     if (typeof section === "object" && "kind" in section) {
       if (section.kind === "NOT_FOUND") throw headingFailure(input.path, input.headingPath, false);
