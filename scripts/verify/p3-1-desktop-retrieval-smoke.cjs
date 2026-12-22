@@ -78,7 +78,8 @@ fs.writeFileSync(path.join(next,"different.md"),"Windows compiled offline source
     const result=await dispatchToolCall(data.call,data.ctx);
     const output=result.output;
     const hit=output&&(toolName==="search_text"?JSON.parse(output).matches?.find(v=>v.path==="manual.md"&&v.line===2)
-      : output.includes("RhoObsidian-A-417")&&(toolName!=="obsidian_search"||output.replaceAll("\\","/").includes("notes/observatory.md")));
+      : toolName==="obsidian_search"?output.replaceAll("\\","/").split("\n").includes("- notes/observatory.md [正文匹配]")
+        : output.includes("RhoObsidian-A-417"));
     return {mode,epoch,toolName,outcome:result.outcome,category:result.category,hit:!!hit,network,
       genuineApp:!app.isPackaged&&app.getName()==="Firefly-smoke",platform:process.platform};
    }finally{globalThis.fetch=fetch;require("node:net").Socket.prototype.connect=connect;}
