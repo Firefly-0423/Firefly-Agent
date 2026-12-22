@@ -31,7 +31,11 @@ export function worldbookRunEvidence(resolve:()=>string|null,query:string,previo
     book.updateActivation(trigger,previous.slice(0,4000),1);
     const text=[...book.getPermanentEntries(),...book.getActiveEntries(),...book.getCascadeEntries().map(s=>s.content)].join("\n\n").slice(0,12000);
     return text?{ref,text:maskContextSecrets(text)}:null;
-  }});return [await projector.projectUntrustedMemory(ref,signal)];
+  }});
+  const prepared=await projector.projectUntrustedMemory(ref,signal);
+  // No selection must not register the shared empty projection as a run-owned handle.
+  // Keep only the handle, never the text; transport still checks it for every attempted send.
+  return prepared.atSend()?[prepared]:[];
  };
 }
 export const configuredWorldbookEvidence=(query:string,previous:string,admit:(id:string)=>boolean)=>worldbookRunEvidence(()=>findPromptPath("worldbook"),query,previous,admit);

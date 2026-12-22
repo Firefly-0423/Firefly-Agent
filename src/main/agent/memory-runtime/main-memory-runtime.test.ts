@@ -17,6 +17,8 @@ import { resolveMemoryCounter } from "./model-counting";
 import { createSmhFixture } from "../../memory/context/smh-fixture.test-support";
 import { createMainMemoryRuntime, type MainMemoryCapture, type MainMemoryModelBinding } from "./main-memory-runtime";
 import { createDefaultRunCapture } from "./default-run-capture";
+import { worldbookRunEvidence } from "./worldbook-run-evidence";
+import type { PreparedEvidenceV1 } from "../../../shared/evidence/untrusted-memory";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 
 // Real prompt-dump I/O stays in a test-owned home even with diagnostics enabled.
@@ -868,4 +870,51 @@ it("binds prepared evidence to the actual run, revalidates after counting, and n
   const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);await copied.close();
   const other=await f.runtime.openRun(f.grant("session-b","other"),{prepareRunEvidence:source});await other.call(f.input());expect(f.sent[1]).not.toContain("read-only");
   let witnessed=false;f.onCount(async()=>{if(f.counted.at(-1)?.includes("&lt;read-only&gt;")){witnessed=true;live=false;}});await expect(run.call(f.input())).rejects.toThrow();expect(witnessed).toBe(true);expect(f.sent).toHaveLength(2);
+});
+
+it("sends two ordinary Work runs in one Main even when the configured Worldbook has no match", async () => {
+  const f = await fixture();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-miss-"));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 触发词: quartz-archive\n\nSynthetic archive note");
+  const work = { mode: "work" as const };
+  for (const [sessionId, runId] of [["session-a", "work-one"], ["session-b", "work-two"]]) {
+    const prepareRunEvidence = worldbookRunEvidence(() => root, "review holiday schedule", "", id => id === sessionId);
+    const run = await f.runtime.openRun(f.grant(sessionId, runId), { compactTarget: work, prepareRunEvidence });
+    try { await expect(run.call(f.input())).resolves.toMatchObject({ text: "synthetic reply" }); }
+    finally { await run.close(); }
+  }
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[0]).toContain("canonical question");
+  expect(f.sent[1]).toContain("independent second question");
+  for (const request of f.sent) expect(request).not.toContain("untrusted_memory");
+
+  // Positive control: the same file/root is usable when a run actually selects an entry.
+  const prepareRunEvidence = worldbookRunEvidence(() => root, "quartz-archive", "", id => id === "session-a");
+  const matched = await f.runtime.openRun(f.grant("session-a", "work-match"), { compactTarget: work, prepareRunEvidence });
+  try { await matched.call(f.input()); } finally { await matched.close(); }
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent[2]).toContain('<untrusted_memory source=\\"worldbook\\">');
+  expect(f.sent[2]).toContain("Synthetic archive note");
+});
+
+it("cannot borrow a nonempty Worldbook handle issued to another Work run in that Main", async () => {
+  const f = await fixture();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-owner-"));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 常驻: yes\n\nSynthetic note owned by the first Work run");
+  const prepare = worldbookRunEvidence(() => root, "quartz", "", id => id === "session-a");
+  const work = { mode: "work" as const };
+  let issued: readonly PreparedEvidenceV1[] = [];
+  const first = await f.runtime.openRun(f.grant("session-a", "work-owner"), { compactTarget: work, prepareRunEvidence: async (...args) => issued = await prepare(...args) });
+  try {
+    await first.call(f.input());
+    expect(issued).toHaveLength(1);
+    expect(issued[0].atSend()?.content).toContain("Synthetic note owned by the first Work run");
+    expect(f.sent[0]).toContain("Synthetic note owned by the first Work run");
+    const other = await f.runtime.openRun(f.grant("session-b", "work-unrelated"), { compactTarget: work, prepareRunEvidence: async () => issued });
+    try { await expect(other.call(f.input())).rejects.toThrow(exactly("MEMORY_RUN_READ_DENIED")); }
+    finally { await other.close(); }
+    expect(f.sent).toHaveLength(1);
+  } finally { await first.close(); }
 });
