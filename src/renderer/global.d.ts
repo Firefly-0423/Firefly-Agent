@@ -16,6 +16,7 @@ interface ReviewApi {
   get: (runId: string) => Promise<ReviewSnapshot | null>;
 }
 interface WorkspaceFilesApi {
+  projectLessonGrant?: (sessionId: string, change?: import("../shared/open-in-app-types").ProjectLessonChange) => Promise<import("../shared/open-in-app-types").ProjectLessonGrant | null>;
   save: (sessionId: string, relPath: string, content: string, editVersion: string) => Promise<WorkspaceSaveResult>;
   read: (sessionId: string, relPath: string) => Promise<WorkspaceReadResult>;
   list: (sessionId: string, relPath: string) => Promise<WorkspaceListResult>;

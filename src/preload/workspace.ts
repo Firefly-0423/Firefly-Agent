@@ -25,6 +25,8 @@ export function createReviewApi(ipcRenderer: WorkspaceIpcRenderer) {
 
 export function createWorkspaceFilesApi(ipcRenderer: WorkspaceIpcRenderer) {
     return {
+        projectLessonGrant: (sessionId: string, change?: import("../shared/open-in-app-types").ProjectLessonChange) =>
+            ipcRenderer.invoke(IPC.PROJECT_LESSON_GRANT, { sessionId, ...change }) as Promise<import("../shared/open-in-app-types").ProjectLessonGrant | null>,
         list: (conversationKey: string, relPath: string) => {
             return ipcRenderer.invoke(IPC.WORKSPACE_FILES_LIST, { sessionId: conversationKey, relPath }) as Promise<WorkspaceListResult>;
         },

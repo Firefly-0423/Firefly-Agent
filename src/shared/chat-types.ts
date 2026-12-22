@@ -187,6 +187,8 @@ export type WorkReadReport = {
 };
 export type ConversationWorkspaceBinding = {
     boundAt: number;
+    /** Optional only for legacy sessions; real set/clear/rebind ownership lives in Main. */
+    bindingId?: string;
     displayName: string;
     workspaceRoot: string;
 };

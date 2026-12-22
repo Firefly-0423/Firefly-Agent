@@ -22,11 +22,11 @@ export function snapshotVersion(snapshot: WorkspaceSnapshot | undefined): FileVe
 }
 
 /** Hash actual bytes, never intended text or a preview diff. */
-function fileVersion(file: string, context?: ToolContext, observed?: (snapshot: WorkspaceSnapshot | undefined) => void): FileVersionEvidence | undefined {
+function fileVersion(file: string, context?: ToolContext, observed?: (snapshot: WorkspaceSnapshot | undefined) => void, read?: () => WorkspaceSnapshot): FileVersionEvidence | undefined {
   try {
     // This API is synchronous. If a formerly unrestricted mutation is downgraded
     // before observation, omit its version rather than reopening the path.
-    const snapshot = readWorkspaceReviewSource(file, context, Infinity, "write");
+    const snapshot = read ? read() : readWorkspaceReviewSource(file, context, Infinity, "write");
     observed?.(snapshot);
     return snapshotVersion(snapshot);
   } catch {
@@ -53,7 +53,8 @@ export interface WriteBatch {
 }
 
 /** Call only after approval and full path/input prevalidation, before any mutation. */
-export function beginWriteBatch(context: ToolContext | undefined, paths: readonly string[], observations?: WriteBatchObservations): WriteBatch {
+export function beginWriteBatch(context: ToolContext | undefined, paths: readonly string[], observations?: WriteBatchObservations,
+  beginAppliedPathRead?: (file: string) => ((snapshot: WorkspaceSnapshot) => void) | undefined): WriteBatch {
   const execution = context?.execution;
   const entries = new Map<string, TaskWriteEvidence>();
   const resolved = [...new Set(paths.map((file) => path.resolve(file)))];
@@ -114,8 +115,17 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
   };
   const settle = (selected: TaskWriteEvidence[], success: boolean, files: readonly string[]) => {
     const sources = new Map<string, WorkspaceSnapshot | undefined>();
+    const actualPathAfter = (file:string) => {
+      let observe:((snapshot: WorkspaceSnapshot) => void)|undefined;
+      if(success)try{observe=beginAppliedPathRead?.(file)}catch{/* Optional evidence. */}
+      // This is the existing authorized after-image, not another read for learning.
+      const snapshot=readWorkspaceReviewSource(file, context, Infinity, "write");
+      try{observe?.(snapshot)}catch{/* Optional evidence. */}
+      return snapshot;
+    };
     for (const item of selected) {
-      const after = observations ? snapshotVersion(observations.after(item.path)) : fileVersion(item.path, context, snapshot => sources.set(item.path, snapshot));
+      const after = observations ? snapshotVersion(observations.after(item.path)) :
+        fileVersion(item.path, context, snapshot => sources.set(item.path, snapshot), beginAppliedPathRead ? () => actualPathAfter(item.path) : undefined);
       if (after) item.after = after;
       else delete item.after;
       item.state = success ? "applied" : failureState(item.before, after);
@@ -137,7 +147,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
       for (const file of new Set(files.map(f => path.resolve(f)))) {
         try {
           tracker.recordAfterBatch(context.runId, file, () => observations ? observations.after(file)
-            : sources.has(file) ? sources.get(file) : readWorkspaceReviewSource(file, context, Infinity, "write"));
+            : sources.has(file) ? sources.get(file) : actualPathAfter(file));
         } catch (error) {
           if (!publicationFailed) firstPublicationError = error;
           publicationFailed = true;

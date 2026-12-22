@@ -1,4 +1,6 @@
 import { beginWriteBatch } from "./file-write-evidence";
+import { MAX_REPAIR_SOURCE_BYTES, observeStrReplace } from "./project-repair-observer";
+import { readWorkspaceReviewSource } from "../review/workspace-review-source";
 import * as fs from "fs";
 import * as path from "path";
 import { app } from "electron";
@@ -244,9 +246,11 @@ function requestedEdits(args: ToolArguments): Replacement[] {
 async function replaceFile(args: ToolArguments, context?: ToolContext): Promise<string> {
   const target = String(args.file_path || "");
   if (!target) return JSON.stringify({ success: false, errorCode: "INVALID_PATH", error: "file_path 不能为空", retryable: false });
-  return withWorkspaceWrite(target, context, false, lease => replaceObservedFile(args, context, target, lease));
+  const observation=observeStrReplace(context,args,target);
+  return withWorkspaceWrite(target, context, false, lease => replaceObservedFile(args, context, target, lease, observation));
 }
-async function replaceObservedFile(args: ToolArguments, context: ToolContext | undefined, target: string, lease?: WorkspaceWriteLease): Promise<string> {
+async function replaceObservedFile(args: ToolArguments, context: ToolContext | undefined, target: string,
+  lease?: WorkspaceWriteLease, observation?: ReturnType<typeof observeStrReplace>): Promise<string> {
   if (lease ? !lease.before.exists : !fs.existsSync(target)) return JSON.stringify({ success: false, errorCode: "FILE_NOT_FOUND",
     error: `文件不存在：${target}。不要重复相同路径，请先用 read_file 或 search_text 确认文件存在。`, retryable: true });
   const replacements = requestedEdits(args);
@@ -257,12 +261,29 @@ async function replaceObservedFile(args: ToolArguments, context: ToolContext | u
       error: "需要提供 old_string/new_string（单处替换）或 edits 数组（多处替换），本次收到的参数键：" + Object.keys(args).join(", "), retryable: false });
     replacements.push({ old_string: before, new_string: after });
   }
-  const original = lease ? lease.before.bytes!.toString("utf8") : fs.readFileSync(target, "utf8");
+  // For evidence-capable work, the edit consumes the actual bytes from the same
+  // authorized fd as the identity. If that observation is unavailable, edit as
+  // before but do not give the learning lane a before-image.
+  let before=lease?.before;
+  if(!lease&&observation)try{before=readWorkspaceReviewSource(target,context,MAX_REPAIR_SOURCE_BYTES,"write")}catch{/* No evidence. */}
+  const attested=before?.bytes&&observation?.actualBefore(before);
+  const original = lease ? lease.before.bytes!.toString("utf8") : before?.bytes?.toString("utf8") ?? fs.readFileSync(target, "utf8");
   logger.info(LogTag.LifeTools, "str_replace:", path.basename(target), "edits=" + replacements.length);
   const outcome = applyStrReplaceEdits(original, replacements);
   if (!outcome.ok) return JSON.stringify({ success: false, errorCode: outcome.errorCode, error: outcome.error, retryable: false, diagnostic: outcome.diagnostic });
+  let learning:typeof observation;
+  if(attested&&observation&&outcome.appliedEdits===1&&!outcome.eolNormalized&&!outcome.whitespaceNormalized&&
+     Buffer.byteLength(outcome.newContent,"utf8")<=MAX_REPAIR_SOURCE_BYTES){
+    const edit=replacements[0],at=edit.old_string?original.indexOf(edit.old_string):-1;
+    // The editor is unchanged. Scope learning tighter than its path: even
+    // overlapping anchors or replacement-string expansions are not exact evidence.
+    if(at>=0&&at===original.lastIndexOf(edit.old_string)&&outcome.newContent===
+       original.slice(0,at)+edit.new_string+original.slice(at+edit.old_string.length))learning=observation;
+  }
+  // A strict/native source never falls back to a path read.
   let after: WorkspaceSnapshot | undefined = lease?.before;
-  const writes = beginWriteBatch(context, [target], lease ? { before: () => lease.before, after: () => after } : undefined);
+  const writes = beginWriteBatch(context, [target], lease ? { before: () => lease.before, after: () => after } : undefined,
+    !lease&&learning ? () => learning.beginActualPathAfterRead() : undefined);
   const review = context?.runId ? reviewTrackerFor() : undefined;
   if (context?.runId) {
     if (!lease) assertWorkspacePathFallback(target, "write", context);
@@ -272,14 +293,18 @@ async function replaceObservedFile(args: ToolArguments, context: ToolContext | u
     if (lease) {
       after = undefined;
       review?.recordHandleAfter(context!.runId!, target);
+      learning?.beforeCommit();
       after = await lease.commit(Buffer.from(outcome.newContent, "utf8"), "replace");
+      learning?.actualNativeAfter(after);
     } else {
       assertWorkspacePathFallback(target, "write", context);
+      learning?.beforeCommit();
       fs.writeFileSync(target, outcome.newContent, "utf8");
     }
   });
   if (!lease) assertWorkspacePathFallback(target, "write", context, "unknown");
   const bytes = lease ? after!.size : fs.statSync(target).size;
+  if(learning)learning.finished(Buffer.from(outcome.newContent,"utf8"));
   logger.info(LogTag.LifeTools, "str_replace:", path.basename(target), "size=" + bytes,
     outcome.eolNormalized ? "eolNormalized=true" : "", outcome.whitespaceNormalized ? "whitespaceNormalized=true" : "");
   const fileChanges = outcome.segments.map(segment => ({ file: target, kind: "modified" as const,

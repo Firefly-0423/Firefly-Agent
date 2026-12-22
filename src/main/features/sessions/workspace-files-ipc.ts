@@ -14,6 +14,7 @@ import { BrowserWindow, dialog, type IpcMainInvokeEvent, type WebContents } from
 import { inspectWorkspaceText, saveWorkspaceText } from "./workspace-file-editor";
 import { IPC } from "../../../shared/ipc-channels";
 import type { WorkspaceFileEntry, WorkspaceListResult, WorkspaceReadResult, WorkspaceFileErrorCode } from "../../../shared/workspace-files-types";
+import type { ProjectLessonChange, ProjectLessonGrant } from "../../../shared/open-in-app-types";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import * as chatsStore from "./chats-store";
 
@@ -135,8 +136,21 @@ export async function readFile(root: string, relPath: string): Promise<Workspace
 
 export function registerWorkspaceFilesIpc(ipcOption?: IpcScope, options?: {
   getChatContents: () => WebContents | null | undefined;
+  projectGrant?:(event:IpcMainInvokeEvent,id:string,req?:ProjectLessonChange)=>Promise<ProjectLessonGrant>;
 }): { confirmBeforeShutdown(): Promise<boolean> } {
   const ipc = ipcOption ?? createIpcScope();
+  ipc.handle(IPC.PROJECT_LESSON_GRANT,async(event,input:unknown)=>{
+    const w=options?.getChatContents();
+    if(!options?.projectGrant||!w||w.isDestroyed()||event.sender!==w||!event.senderFrame||event.senderFrame!==w.mainFrame)return null;
+    if(!input||typeof input!=="object"||Array.isArray(input))return null;const d=input as Record<string,unknown>,keys=Object.keys(d);
+    if(!Object.hasOwn(d,"sessionId")||typeof d.sessionId!=="string"||!d.sessionId||d.sessionId.length>256)return null;
+    try{if(keys.length===1)return await options.projectGrant(event,d.sessionId);
+     if(keys.length!==5||!["op","enabled","revision","scopeNonce"].every(key=>Object.hasOwn(d,key))
+       ||(d.op!=="write"&&d.op!=="read")||typeof d.enabled!=="boolean"||!Number.isSafeInteger(d.revision)||Number(d.revision)<0
+       ||typeof d.scopeNonce!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(d.scopeNonce))return null;
+     return await options.projectGrant(event,d.sessionId,{op:d.op,enabled:d.enabled,revision:Number(d.revision),scopeNonce:d.scopeNonce});
+    }catch{return null}
+  });
   const saving = new Set<WebContents>();
   const unloadGuarded = new WeakSet<WebContents>();
   const closeChecks = new Map<WebContents, (approved: boolean) => void>();

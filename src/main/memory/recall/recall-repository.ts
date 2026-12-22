@@ -1,3 +1,5 @@
+import {emptyProjectJournal,parseProjectEpoch,parseProjectJournal,snapshotProjectEpoch,type ProjectEpochSnapshot,type ProjectJournal} from "./project-journal";
+import {isProjectKey} from "../policy/project-scope";
 import {FactQuery} from "../policy/fact-query";
 import {transactionNow,withTransactionClock} from "../core/transaction-clock";
 import {createHash} from "node:crypto";
@@ -45,6 +47,32 @@ export class RecallRepository {
  private save(scope:string,kind:"policy"|"state"|"use",r:PolicyRecord|RecallState|UseRecord):void{
   this.transaction();const revision="projectionRevision" in r?r.projectionRevision:r.revision;
   this.db.prepare("INSERT INTO recall_records VALUES(?,?,?,?,?) ON CONFLICT(id,scope_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload WHERE kind=excluded.kind").run(r.id,scope,kind,revision,this.codec.seal("recall-"+kind,scope,r.id,r));this.fault?.("after-record");
+  if(kind==="use")this.indexUse(scope,r as UseRecord);
+ }
+ private indexUse(scope:string,r:UseRecord){
+  this.db.prepare("DELETE FROM dream_use_dependency WHERE scope_key=? AND ticket_id=?").run(scope,r.id);
+  if(r.state==="pending"){const ins=this.db.prepare("INSERT INTO dream_use_dependency VALUES(?,?,?)");
+   for(const d of parseRecallDependencies(r.dependencies))ins.run(scope,r.id,opaque("dep",{actor:r.actorKey,id:d.factId,rev:d.revision}));}
+  this.db.prepare("DELETE FROM dream_unindexed_use WHERE scope_key=? AND id=?").run(scope,r.id);
+ }
+ private dreamPage(scope:string,actor:string,policy:RecallPolicy,now:number,limit:unknown){
+  if(typeof limit!=="number"||!Number.isInteger(limit)||limit<1||limit>16)recallFail("MEMORY_RECALL_INPUT_INVALID");
+  const legacy=this.db.prepare("SELECT id FROM dream_unindexed_use WHERE scope_key=? ORDER BY id LIMIT ?").all(scope,limit);
+  if(legacy.length){for(const row of legacy){const id=String(row.id),raw=this.db.prepare("SELECT payload FROM recall_records WHERE scope_key=? AND id=? AND kind='use'").get(scope,id);
+   if(!raw)recallFail("MEMORY_DATA_INVALID");const r=this.codec.open<UseRecord>("recall-use",scope,id,raw.payload);this.indexUse(scope,this.use(scope,r,id));}
+   return {more:true,scanned:legacy.length,candidates:0,archived:0};}
+  const id=opaque("cursor",actor),row=this.db.prepare("SELECT payload FROM dream_state WHERE scope_key=? AND id=?").get(scope,id);
+  const cursor=row?this.codec.open<{actor:string;after:string}>("dream-cursor",scope,id,row.payload):{actor,after:""};
+  if(cursor.actor!==actor||typeof cursor.after!=="string")recallFail("MEMORY_DATA_INVALID");
+  const page=this.facts.dreamingPage(scope,actor,cursor.after,limit,now);let candidates=0,archived=0;
+  for(const {fact,confirmed} of page.items){
+   const state=this.state(scope,actor,fact,policy,now);
+   const required=!!this.db.prepare("SELECT 1 FROM dream_use_dependency WHERE scope_key=? AND dep_key=? LIMIT 1").get(scope,opaque("dep",{actor,id:fact.factId,rev:fact.revision}));
+   if(state.visibility!=="normal"||!isArchiveCandidate(strength(state),now,policy,{pinned:state.pinned,required,explicitConfirmation:confirmed}))continue;
+   candidates++;if(policy.maintenanceMode==="enabled"){this.save(scope,"state",{...state,projectionRevision:state.projectionRevision+1,visibilityRevision:state.visibilityRevision+1,visibility:"archived",archivedAt:now,archiveReason:"decay"});archived++;}
+  }
+  this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload").run(scope,id,this.codec.seal("dream-cursor",scope,id,{actor,after:page.next}));
+  return {more:!!page.next,scanned:page.scanned,candidates,archived,...(page.consolidated?{consolidated:page.consolidated}:{})};
  }
  private policy(scope:string,actor:string,now:number):PolicyRecord{
   const id=opaque("policy",actor),r=this.read<PolicyRecord>(scope,id,"policy",actor);
@@ -106,12 +134,32 @@ export class RecallRepository {
  unknownUseWithinTransaction(scope:string,owner:RecallUseOwner,id:string):{useStatus:"unknown"|"invoked"}{this.transaction();const ticket=this.use(scope,owner,id);if(ticket.state==="invoked")return {useStatus:"invoked"};if(ticket.state==="pending")this.save(scope,"use",{...ticket,state:"unknown",revision:ticket.revision+1});return {useStatus:"unknown"}}
  execute(value:unknown):unknown{
   const c=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(c.scopeKey),identity=["actorKey","providerId","sessionId","bootId"];
-  const b=objectFields(c.body,identity,["factRefs","policy","action","preview","requiredFactRefs","factQuery"]),actor=parseInternalId(b.actorKey);for(const k of identity)parseInternalId(b[k]);
-  if(!["rank","metadata","configure","preview","maintenancePreview","commit","recover"].includes(c.kind as string))recallFail("MEMORY_RECALL_INPUT_INVALID");
-  const fields:Record<string,string[]>={rank:[],metadata:["factRefs"],configure:["policy"],preview:["factRefs","action"],maintenancePreview:["requiredFactRefs"],commit:["preview"],recover:[]};objectFields(b,[...identity,...fields[c.kind as string]],c.kind==="rank"?["factQuery"]:[]);
-  const mutation=["configure","commit","recover"].includes(c.kind as string);if(!mutation&&c.commandId!==undefined)recallFail("MEMORY_RECALL_INPUT_INVALID");
+  const b=objectFields(c.body,identity,["factRefs","policy","action","preview","requiredFactRefs","factQuery","limit","panelSnapshot","project","previous","journal","epochRequest"]),actor=parseInternalId(b.actorKey);for(const k of identity)parseInternalId(b[k]);
+  if(!["rank","metadata","configure","preview","maintenancePreview","commit","recover","dreamPage","panelMetadata","projectRead","projectCas","projectEpoch"].includes(c.kind as string))recallFail("MEMORY_RECALL_INPUT_INVALID");
+  const fields:Record<string,string[]>={rank:[],metadata:["factRefs"],configure:["policy"],preview:["factRefs","action"],maintenancePreview:["requiredFactRefs"],commit:["preview"],recover:[],dreamPage:["limit"],panelMetadata:["factRefs"],projectRead:["project"],projectCas:["project","previous","journal"],projectEpoch:["project","epochRequest"]};objectFields(b,[...identity,...fields[c.kind as string]],c.kind==="rank"?["factQuery"]:c.kind==="preview"?["panelSnapshot"]:[]);
+  const mutation=["configure","commit","recover","projectCas"].includes(c.kind as string);if(!mutation&&c.commandId!==undefined)recallFail("MEMORY_RECALL_INPUT_INVALID");
   const apply=()=>{
+   if(c.kind==="projectRead"||c.kind==="projectCas"||c.kind==="projectEpoch"){
+    if(!isProjectKey(b.project))throw Error("MEMORY_PROJECT_INVALID");const id=opaque("project",{actor,project:b.project}),row=this.db.prepare("SELECT payload FROM dream_state WHERE scope_key=? AND id=?").get(scope,id);
+    const current=row?parseProjectJournal(this.codec.open<ProjectJournal>("dream-project",scope,id,row.payload),actor,scope,b.project):emptyProjectJournal();
+    if(c.kind==="projectRead")return current;
+    if(c.kind==="projectEpoch"){
+     const request=parseProjectEpoch(b.epochRequest),snapshotId=opaque("project-epochs",{actor,project:b.project});
+     const previous=this.db.prepare("SELECT payload FROM dream_state WHERE scope_key=? AND id=?").get(scope,snapshotId);
+     const epochs=previous?this.codec.open<ProjectEpochSnapshot[]>("dream-project-epochs",scope,snapshotId,previous.payload):[];
+     const {snapshot,updated}=snapshotProjectEpoch(request,current,epochs);
+     if(updated)this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload")
+      .run(scope,snapshotId,this.codec.seal("dream-project-epochs",scope,snapshotId,updated));
+     return snapshot;
+    }
+    if(natural(b.previous)!==current.revision)throw Error("MEMORY_PROJECT_STALE");
+    const next=parseProjectJournal(b.journal,actor,scope,b.project);if(next.revision!==current.revision+1||next.epoch<current.epoch||next.fileRevision<current.fileRevision||
+     (next.writeEpoch??0)<(current.writeEpoch??0)||next.pendingWriter&&current.pendingWriter?.receiptId===next.pendingWriter.receiptId&&
+     canonicalJson(next.pendingWriter)!==canonicalJson(current.pendingWriter))throw Error("MEMORY_PROJECT_STALE");
+    this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload").run(scope,id,this.codec.seal("dream-project",scope,id,next));return next;
+   }
    const now=this.now(),stored=this.policy(scope,actor,now),policy=stored.policy;
+   if(c.kind==="dreamPage")return this.dreamPage(scope,actor,policy,now,b.limit);
    if(c.kind==="recover"){let unknown=0;for(const row of this.db.prepare("SELECT id,payload FROM recall_records WHERE scope_key=? AND kind='use'").all(scope)){const r=this.codec.open<UseRecord>("recall-use",scope,row.id as string,row.payload);if(r.actorKey===actor&&r.bootId!==b.bootId&&r.state==="pending"){this.use(scope,r,r.id);this.save(scope,"use",{...r,state:"unknown",revision:r.revision+1});unknown++}}return {unknown}}
    if(c.kind==="configure"){
     const next=validateRecallPolicy(b.policy);if(policy.version===next.version&&canonicalJson(policy)!==canonicalJson(next))recallFail("MEMORY_RECALL_POLICY_CONFLICT");
@@ -127,6 +175,11 @@ export class RecallRepository {
    if(c.kind==="preview"||c.kind==="maintenancePreview"){
     const kind=c.kind==="maintenancePreview"?"maintenance":action(b.action);if(c.kind==="preview"&&kind==="maintenance")recallFail("MEMORY_RECALL_INPUT_INVALID");
     const requiredFactRefs=c.kind==="maintenancePreview"?refs(b.requiredFactRefs):[],selected=c.kind==="maintenancePreview"?available.map(f=>({factId:f.factId,revision:f.revision})):refs(b.factRefs);
+    if(b.panelSnapshot!==undefined){
+     const snap=objectFields(b.panelSnapshot,["generation","visibilityRevision","projectionRevision"]);if(selected.length!==1||natural(snap.generation)!==generation)recallFail("MEMORY_RECALL_STALE");
+     const ref=selected[0],id=opaque("state",{actor,factId:ref.factId,revision:ref.revision}),old=this.read<RecallState>(scope,id,"state",actor);
+     if(!old||old.projectionRevision!==positiveRevision(snap.projectionRevision)||old.visibilityRevision!==natural(snap.visibilityRevision))recallFail("MEMORY_RECALL_STALE");
+    }
     for(const r of requiredFactRefs)if(!available.some(f=>f.factId===r.factId&&f.revision===r.revision))recallFail("MEMORY_RECALL_FACT_UNAVAILABLE");
     const states=selected.map(ref=>{const fact=available.find(f=>f.factId===ref.factId&&f.revision===ref.revision);if(!fact)recallFail("MEMORY_RECALL_FACT_UNAVAILABLE");const state=this.state(scope,actor,ref,policy,now);if(kind!=="maintenance")return state;
      const existing=this.protection(scope,actor,fact,state),protection={...existing,required:existing.required||requiredFactRefs.some(r=>r.factId===ref.factId&&r.revision===ref.revision)};return state.visibility==="normal"&&isArchiveCandidate(strength(state),now,policy,protection)?state:null;
@@ -149,6 +202,11 @@ export class RecallRepository {
      if(canonicalJson(next)!==canonicalJson(old)){next.projectionRevision++;this.save(scope,"state",next);changed++}
     }
     return {changed};
+   }
+   if(c.kind==="panelMetadata"){
+    const targets=refs(b.factRefs).flatMap(ref=>{if(!available.some(f=>f.factId===ref.factId&&f.revision===ref.revision))return [];
+     const id=opaque("state",{actor,factId:ref.factId,revision:ref.revision}),old=this.read<RecallState>(scope,id,"state",actor);
+     if(!old)return [this.state(scope,actor,ref,policy,now)];this.checkedState(old,now,policy);return [{...old,...calculateStrength(strength(old),now,policy)}];});return {generation,policy,targets};
    }
    if(c.kind==="metadata"){
     const targets=refs(b.factRefs).map(ref=>{if(!available.some(f=>f.factId===ref.factId&&f.revision===ref.revision))recallFail("MEMORY_RECALL_FACT_UNAVAILABLE");return this.state(scope,actor,ref,policy,now)});return {generation,policy,targets};

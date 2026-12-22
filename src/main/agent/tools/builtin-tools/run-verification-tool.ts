@@ -1,3 +1,4 @@
+import {observeVerification} from "../project-repair-observer";
 import * as path from "path";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
@@ -114,6 +115,7 @@ async function executeVerification(input: Record<string, unknown>, context?: Too
   const started = Date.now();
   const invocation = `${executable} ${argv.join(" ")}`;
   logger.info(LogTag.BuiltinTools, "run_verification:", kind, `executable=${path.basename(executable)} args=${argv.length}`, directory ? "cwd=" + path.basename(directory) : "");
+  const finishEvidence=observeVerification(context,input,kind,workingDirectory,[executable,argv,selected.trust,selected.source,selected.configPath??null]);
   const runner = new VerificationRunner();
   try {
     const outcome = await runner.runStep({
@@ -126,6 +128,7 @@ async function executeVerification(input: Record<string, unknown>, context?: Too
       signal: context?.signal,
       ...(exactGovernedAutoAllow ? { onApprovalRequest: async () => true } : {}),
     });
+    finishEvidence?.(outcome);
     const elapsed = Date.now() - started;
     const passed = outcome.passed;
     logger.info(LogTag.BuiltinTools, "run_verification 完成:", kind, "exitCode=" + outcome.exitCode, "passed=" + passed,

@@ -311,6 +311,19 @@ impl WorkspaceBackend for WindowsRoot {
         if snap.kind != Kind::File { return Ok(snap); }
         file_snapshot(&mut file, self.volume, self.drive, max_bytes, self.allow_hard_links)
     }
+    fn pin_lesson_source(&self, names: &[String], max_bytes: usize) -> Result<(Snapshot, Box<dyn std::any::Any>)> {
+        if max_bytes == 0 || max_bytes > 262_144 { return Err(WorkspaceError::Budget); }
+        components(names, false)?;
+        let (parents, leaf) = self.entry(names, FILE_READ_DATA)?;
+        let mut file = File::from(leaf);
+        let snapshot = file_snapshot(&mut file, self.volume, self.drive, max_bytes, false)?;
+        if snapshot.bytes.is_none() { return Err(WorkspaceError::Budget); }
+        Ok((snapshot, Box::new((parents, file))))
+    }
+    fn prepare_lesson_rules(&mut self) -> Result<Self::File> {
+        self.allow_hard_links = false;
+        self.prepare_write(&[".firefly".to_string(), "learned-rules.md".to_string()], true)
+    }
     fn stat(&self, names: &[String]) -> Result<Snapshot> {
         components(names, true)?;
         if names.is_empty() { return observation(self.parent(), self.volume, self.drive, self.allow_hard_links); }

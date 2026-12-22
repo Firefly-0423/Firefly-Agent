@@ -478,6 +478,37 @@ export function setDefaultModelProfile(id: string): ModelSettings {
   });
 }
 
+type DestinationMetadata = { projectLessonDestinationGenerations?: Record<string,unknown> };
+let destinationGenerations = new Map<string,string>();
+function destinationProfile(settings: ModelSettings,id:string): SavedModelProfile | undefined {
+  const matching=settings.modelProfiles?.filter(p=>p.id===id)??[];
+  return matching.length===1?matching[0]:undefined;
+}
+function sameDestination(a:SavedModelProfile|undefined,b:SavedModelProfile):boolean{
+  return !!a&&a.provider===b.provider&&a.baseUrl===b.baseUrl&&a.model===b.model
+    &&a.apiKey===b.apiKey&&a.explicitTransport===b.explicitTransport;
+}
+function saveWithDestinationGenerations(settings:ModelSettings,generations:Map<string,string>){
+  writeCredentials(getSettingsPath(),{...settings,projectLessonDestinationGenerations:Object.fromEntries(generations)},
+    MODEL_CREDENTIAL_FIELDS,{requireEncryption:true});
+  destinationGenerations=generations;
+}
+/** Main-only; this opaque value is loaded/saved with its owning profile, never part of renderer model settings. */
+export function getSavedModelDestinationGeneration(id:string):string|undefined {
+  const settings=loadModelSettings();
+  return !diagnosticReadOnly&&!modelSettingsReadFailed&&destinationProfile(settings,id)?destinationGenerations.get(id):undefined;
+}
+/** Called only for explicit project read consent; never creates a missing host/model. */
+export function ensureSavedModelDestinationGeneration(id:string):string|undefined {
+  assertModelSettingsReadable();
+  const settings=loadModelSettings();
+  if(!destinationProfile(settings,id))return undefined;
+  const existing=destinationGenerations.get(id);
+  if(existing)return existing;
+  const generation=randomUUID();
+  saveWithDestinationGenerations(settings,new Map([...destinationGenerations,[id,generation]]));
+  return generation;
+}
 let modelSettingsCache: ModelSettings | null = null;
 let modelSettingsReadFailed = false;
 let diagnosticReadOnly = false;
@@ -529,7 +560,18 @@ function loadModelSettings0(sourcePath?: string): ModelSettings {
       throw new Error("Invalid provider settings");
     }
     const normalized = normalizeModelSettings(parsed);
-    if (!diagnosticReadOnly) migrateCredentials(filePath, raw, parsed, MODEL_CREDENTIAL_FIELDS);
+    if (!diagnosticReadOnly) {
+      const metadata=(parsed as DestinationMetadata).projectLessonDestinationGenerations;
+      if(metadata&&typeof metadata==="object"&&!Array.isArray(metadata)){
+        for(const p of normalized.modelProfiles??[]){
+          const value=Object.hasOwn(metadata,p.id)?metadata[p.id]:null;
+          if(typeof value==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value)){
+            destinationGenerations.set(p.id,value);
+          }
+        }
+      }
+      migrateCredentials(filePath, raw, parsed, MODEL_CREDENTIAL_FIELDS);
+    }
     logger.warn(LogTag.Runtime, "startup model settings", {
       filePresent: true,
       profileCount: normalized.modelProfiles?.length ?? 0,
@@ -638,8 +680,12 @@ export function saveModelSettings(settings: Partial<ModelSettings>): ModelSettin
   merged.perProvider = perProvider;
 
   const next = normalizeModelSettings(merged);
-  const target = getSettingsPath();
-  writeCredentials(target, next, MODEL_CREDENTIAL_FIELDS, { requireEncryption: true });
+  const generations=new Map<string,string>();
+  for(const profile of next.modelProfiles??[]){
+    const previous=destinationGenerations.get(profile.id);
+    generations.set(profile.id,previous&&sameDestination(destinationProfile(existing,profile.id),profile)?previous:randomUUID());
+  }
+  saveWithDestinationGenerations(next,generations);
   Object.assign(existing, next);
   if (next.googleContextCaching === undefined) delete existing.googleContextCaching;
   retireChangedProfileLeases(next);

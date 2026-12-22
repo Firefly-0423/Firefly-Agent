@@ -361,17 +361,25 @@ export function setSessionHarnessTier(id: string, tier?: import("../../../shared
   });
 }
 
+const modelSelectionRevisions = new Map<string, number>();
+let modelSelectionRevision = 0;
+/** Main-only, monotonic even when selections change within the same clock tick. */
+export function getSessionModelSelectionRevision(id: string): number { return modelSelectionRevisions.get(id) ?? 0; }
+
 export function setSessionModelProfile(id: string, modelProfileId: string | undefined): ChatSession | null {
-  return change(id, (conversation) => {
+  const updated = change(id, (conversation) => {
     conversation.modelProfileId = modelProfileId;
     conversation.updatedAt = Date.now();
   });
+  if (updated) modelSelectionRevisions.set(id, ++modelSelectionRevision);
+  return updated;
 }
 export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapshot): ChatSession | null {
   return change(id, (conversation) => { conversation.currentContextUsage = snapshot; });
 }
 
 export function deleteSession(id: string): boolean {
+  modelSelectionRevisions.delete(id);
   for (const [runId, pending] of terminalRetryTimers) {
     if (pending.sessionId === id) { clearTimeout(pending.timer); terminalRetryTimers.delete(runId); pending.completed?.(false); }
   }
@@ -422,7 +430,8 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
 
 export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding): ChatSession | null {
   const updated = change(sessionId, (conversation) => {
-    conversation.workspaceBinding = binding;
+    // The store is the writer. Neither timestamps nor caller-supplied identities can revive an old binding.
+    conversation.workspaceBinding = {workspaceRoot:binding.workspaceRoot,displayName:binding.displayName,boundAt:binding.boundAt,bindingId:randomUUID()};
     conversation.updatedAt = Date.now();
   });
   if (updated) notifyWorkspaceBindingChanged(sessionId);

@@ -9,6 +9,7 @@ export interface MemoryGraphNode {
   label: string;
   /** factId or candidateId, so a click can open the same card as the list. */
   itemId?: string;
+  recall?:import("../../../shared/memory-panel-contracts").MemoryPanelFact["recall"];
   /** Category key ("language", …, "other") of a category, fact or candidate node, for its colour. */
   category?: string;
 }
@@ -47,7 +48,7 @@ export function buildMemoryGraph(state: MemoryPanelState, label: (key: string) =
     }
   };
   for (const fact of state.facts) {
-    const key = categoryOf(fact.attribute), parent = category(key), id = add({ id: `fact:${fact.factId}`, kind: "fact", label: fact.assertion, itemId: fact.factId, category: key });
+    const key = categoryOf(fact.attribute), parent = category(key), id = add({ id: `fact:${fact.factId}`, kind: "fact", label: fact.assertion, itemId: fact.factId, category: key, ...(fact.recall?{recall:{...fact.recall}}:{}) });
     links.push({ source: parent, target: id, kind: "item" });
     surroundings(id, fact);
   }

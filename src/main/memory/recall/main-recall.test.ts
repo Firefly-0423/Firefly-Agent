@@ -2,11 +2,30 @@ import {afterEach,it,expect} from "vitest";
 import {randomUUID} from "node:crypto";
 import {recallFixture} from "../../../../scripts/verify/memory-recall/recall-fixture";
 import {createMainRecall} from "./main-recall";
+import {projectKeyForWorkspaceRoot} from "../policy/project-scope";
 import {DEFAULT_RECALL_POLICY} from "./recall-decay";
 const fixtures:ReturnType<typeof recallFixture>[]=[];function fixture(){const f=recallFixture();fixtures.push(f);const recall=createMainRecall({actorAuthority:f.authority,transport:f.transport});return {...f,recall}}
 afterEach(()=>{for(const f of fixtures.splice(0))f.close()});
 const ref=(a:any)=>({factId:a.factId,revision:1});const DAY=86400000;
 async function action(f:ReturnType<typeof fixture>,a:any,kind:"archive"|"restore"|"pin"|"unpin"){const p=await f.recall.preview(f.actor,[ref(a)],kind);return f.recall.apply(f.actor,p)}
+it("checks the original grant scope from inside the actor queue before the Worker CAS", async () => {
+  const f = fixture(), project = projectKeyForWorkspaceRoot("D:\\synthetic-grant-fixture"), current = await f.recall.projectRead(f.actor, project);
+  const initialCalls = f.commands.length;
+  let release!: () => void, enter!: () => void, currentScope = true;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const prior = f.authority.coordinate(async () => { enter(); await held; });
+  await entered;
+  const attempted = f.recall.projectCas(f.actor, project, current.revision,
+    { ...current, revision: 1, write: true, epoch: 1, rootKey: "local-test-root" },
+    () => { if (!currentScope) throw Error("MEMORY_PROJECT_STALE"); });
+  const observed = expect(attempted).rejects.toThrow("MEMORY_PROJECT_STALE");
+  currentScope = false;
+  release(); await prior; await observed;
+  expect(f.commands).toHaveLength(initialCalls);
+  expect(await f.recall.projectRead(f.actor, project)).toEqual(current);
+});
+
 it("Main archive and restore change visibility without changing fact truth",async()=>{const f=fixture(),a=await f.active(),truth=await f.policy.recall(f.actor);await action(f,a,"archive");expect((await f.recall.rank(f.actor)).items).toEqual([]);expect(await f.policy.recall(f.actor)).toEqual(truth);f.advance(DAY);await action(f,a,"restore");const s=(await f.recall.metadata(f.actor,[ref(a)])).targets[0];expect(s).toMatchObject({visibility:"normal",visibilityRevision:2,lastAccessAt:null,strengthAtLastCalculation:1});expect(await f.policy.recall(f.actor)).toEqual(truth)});
 it("Main pin and unpin never claim confirmation or actual access",async()=>{const f=fixture(),a=await f.active();await action(f,a,"pin");const first=(await f.recall.rank(f.actor)).items[0];expect(first.protection).toEqual({pinned:true,explicitConfirmation:false,required:false});expect(first.state.lastAccessAt).toBeNull();await action(f,a,"unpin");expect((await f.recall.rank(f.actor)).items[0].state.pinned).toBe(false)});
 it("fake preview and another factory preview cannot mutate",async()=>{const f=fixture(),a=await f.active(),other=createMainRecall({actorAuthority:f.authority,transport:f.transport});await expect(f.recall.apply(f.actor,{})).rejects.toThrow("MEMORY_RECALL_PREVIEW_DENIED");await expect(f.recall.apply(f.actor,await other.preview(f.actor,[ref(a)],"archive"))).rejects.toThrow("MEMORY_RECALL_PREVIEW_DENIED")});

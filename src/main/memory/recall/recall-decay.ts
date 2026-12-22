@@ -29,7 +29,8 @@ export function transitionPolicy(value:StrengthState,now:number,oldPolicy:Recall
 export function isArchiveCandidate(value:StrengthState,now:number,policy:RecallPolicy,protection:RecallProtection):boolean{
  const s=calculateStrength(value,now,policy),p=validateRecallPolicy(policy),flags=objectFields(protection,["pinned","explicitConfirmation","required"]);
  if(Object.values(flags).some(v=>typeof v!=="boolean"))recallFail("MEMORY_RECALL_STATE_INVALID");
- const protectedFact=flags.pinned||flags.required||(p.protectExplicitConfirmation&&flags.explicitConfirmation);
+ // Older policies may contain a false flag; user confirmation is nevertheless a non-decaying protection.
+ const protectedFact=flags.pinned||flags.required||flags.explicitConfirmation;
  // A tiny comparison tolerance covers repeated IEEE754 multiplication, not a policy band.
  const tolerance=16*Number.EPSILON*Math.max(1,p.archiveThreshold,s.strengthAtLastCalculation);
  return !protectedFact&&now-s.decayAnchorAt>=p.minIdleMs&&s.strengthAtLastCalculation<=p.archiveThreshold+tolerance;

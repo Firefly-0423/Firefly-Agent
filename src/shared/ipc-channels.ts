@@ -147,6 +147,8 @@ export const IPC = {
   MEMORY_PANEL_AUDIT_SOURCE: "memory-panel:audit-source",
   MEMORY_PANEL_DELETE_IMPORTED_DOC: "memory-panel:delete-imported-doc",
   MEMORY_PANEL_GET_DATA: "memory-panel:get-data",
+  PROJECT_LESSON_GRANT: "project-lesson:grant",
+  MEMORY_PANEL_INVALIDATED: "memory-panel:invalidated",
   MEMORY_PANEL_GET_STATE: "memory-panel:get-state",
   // ---- MODEL ----
   MODEL_CONFIG_CHANGED: "model-config:changed",

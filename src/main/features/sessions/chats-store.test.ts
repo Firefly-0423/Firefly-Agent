@@ -170,6 +170,22 @@ describe("session metadata and content", () => {
         store.setWorkspaceBinding(sessions[1].id, { workspaceRoot, displayName: "design-workspace", boundAt: 61 });
         expect(store.listSessions({ mode: "work" })).toContainEqual(expect.objectContaining({ id: sessions[1].id, workspaceRoot, workspaceDisplayName: "design-workspace" }));
     });
+    it("allocates a new persistent host binding identity for normal same-tick workspace choices", async () => {
+        let store=await ready();
+        const id=store.createSession({mode:"work"}).id, sibling=store.createSession({mode:"work"}).id;
+        const root=join(profile.root,"first"),alternate=join(profile.root,"other");
+        fs.mkdirSync(root);fs.mkdirSync(alternate);
+        const first=store.setWorkspaceBinding(id,{workspaceRoot:root,displayName:"first",boundAt:61})?.workspaceBinding;
+        const otherSession=store.setWorkspaceBinding(sibling,{workspaceRoot:root,displayName:"first",boundAt:61})?.workspaceBinding;
+        expect(first?.bindingId).toMatch(/^[a-f0-9-]{36}$/);expect(otherSession?.bindingId).not.toBe(first?.bindingId);
+        store.setWorkspaceBinding(id,{workspaceRoot:alternate,displayName:"other",boundAt:61});
+        store.clearWorkspaceBinding(id);
+        const next=store.setWorkspaceBinding(id,{workspaceRoot:root,displayName:"first",boundAt:61,bindingId:first?.bindingId})?.workspaceBinding;
+        expect(next?.bindingId).not.toBe(first?.bindingId);
+        expect(store.getWorkspaceBinding(sibling)?.bindingId).toBe(otherSession?.bindingId);
+        vi.resetModules();store=await ready();
+        expect(store.getWorkspaceBinding(id)?.bindingId).toBe(next?.bindingId);
+    });
     it("persists purpose identity across restart and recreates a deleted singleton", async () => {
         let store = await ready();
         const first = store.createSession({ purpose: "proactive-chat", title: "Scheduled greetings" });

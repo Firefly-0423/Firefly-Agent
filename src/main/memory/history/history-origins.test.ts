@@ -21,13 +21,13 @@ async function origin(f:ReturnType<typeof fixture>,sessionId:string,text:string)
 function valid(f:ReturnType<typeof fixture>,o:Awaited<ReturnType<typeof origin>>,extra={}){return f.repo.historyCommand({kind:'originStatus',scopeKey:'scope-a',body:{...o.owner,event:o.event,...extra}})}
 it('creates the metadata-only origin table without exposing message bodies',async()=>{
  const f=fixture();await origin(f,'session-b','PRIVATE_ORIGIN_CANARY');const db=new DatabaseSync(f.databasePath,{readOnly:true});
- try{expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);const rows=db.prepare('SELECT payload FROM history_origins').all();expect(rows).toHaveLength(1);expect(Buffer.from(rows[0].payload as Uint8Array).toString()).not.toContain('PRIVATE_ORIGIN_CANARY')}finally{db.close()}
+ try{expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);const rows=db.prepare('SELECT payload FROM history_origins').all();expect(rows).toHaveLength(1);expect(Buffer.from(rows[0].payload as Uint8Array).toString()).not.toContain('PRIVATE_ORIGIN_CANARY')}finally{db.close()}
 });
 it('upgrades v11 atomically without rewriting old fact ciphertext and rolls back an interrupted migration',async()=>{
  const f=fixture();await f.active('I prefer English');f.repo.close();const db=new DatabaseSync(f.databasePath);
- try{const metadata=db.prepare('SELECT database_id FROM memory_metadata').get()!,before=db.prepare('SELECT payload FROM current_facts').all();db.exec('DROP TABLE history_origins; PRAGMA user_version=11');
+ try{const metadata=db.prepare('SELECT database_id FROM memory_metadata').get()!,before=db.prepare('SELECT payload FROM current_facts').all();db.exec('DROP TABLE dream_state; DROP TABLE dream_use_dependency; DROP TABLE dream_unindexed_use; DROP INDEX dream_policy_page; DROP TABLE history_origins; PRAGMA user_version=11');
   db.exec('CREATE VIEW history_origins AS SELECT id FROM current_facts');expect(()=>initializeSchema(db,metadata.database_id as string)).toThrow(/view history_origins already exists/);expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(11);expect(db.prepare('SELECT payload FROM current_facts').all()).toEqual(before);
-  db.exec('DROP VIEW history_origins');initializeSchema(db,metadata.database_id as string);expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);expect(db.prepare('SELECT payload FROM current_facts').all()).toEqual(before);
+  db.exec('DROP VIEW history_origins');initializeSchema(db,metadata.database_id as string);expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);expect(db.prepare('SELECT payload FROM current_facts').all()).toEqual(before);
  }finally{db.close()}f.reopen();expect(await f.policy.recall(f.actor)).toHaveLength(1);
 });
 it('retains two independent pre-correction session origins across correction, forget and reopen',async()=>{

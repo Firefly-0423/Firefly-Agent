@@ -494,11 +494,14 @@
           "scopeProject": "仅限某个项目",
           "scopeGlobal": "所有会话",
           "saved": {
+            "projection": "已更新召回状态。",
             "reject": "已拒绝这条待确认内容。",
             "forget": "已遗忘这条记忆。",
             "correct": "已保存修改。",
             "confirm": "已确认，之后会记住这件事。"
           },
+          "recallStrength": "召回强度：{{strength}}%",
+          "recall": {"pin":"固定","unpin":"取消固定","archive":"归档","restore":"恢复召回"},
           "saveEdit": "保存修改",
           "reject": "拒绝",
           "referenceTitle": "未提取出可确认内容",

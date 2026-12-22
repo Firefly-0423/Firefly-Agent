@@ -39,6 +39,27 @@ it("lists and reads only for the ChatWindow main frame, not for other windows, g
  // 被拒绝的调用方不应触发未保存草稿保护的挂接。
  expect(owner.listenerCount("will-prevent-unload")).toBe(1);
 });
+it("passes an exact project grant click only from the ChatWindow main frame with its scope nonce", async () => {
+ const snapshot = { write: false, read: false, revision: 1, scopeNonce: "e72b225e-cc30-47c3-b109-620e34717474",
+  target:{sessionId:"s",bindingId:"physical-binding",profileId:"offline-model"} };
+ const projectGrant = vi.fn(async () => snapshot);
+ registerWorkspaceFilesIpc({ handle: (channel, fn) => { handlers.set(channel, fn); } } as never,
+  { getChatContents: () => owner as never, projectGrant });
+ const handler = handlers.get(IPC.PROJECT_LESSON_GRANT)!;
+ const event = { sender: owner, senderFrame: owner.mainFrame };
+ const request = { sessionId: "s", op: "write", enabled: true, revision: 1, scopeNonce: snapshot.scopeNonce };
+ expect(await handler({ ...event, senderFrame: {} }, request)).toBeNull();
+ const { scopeNonce: _nonce, ...unscoped } = request;
+ expect(await handler(event, unscoped)).toBeNull();
+ expect(await handler(event, { ...request, scopeNonce: "unissued-format" })).toBeNull();
+ expect(await handler(event, { ...request, workspaceRoot: "synthetic-root" })).toBeNull();
+ expect(projectGrant).not.toHaveBeenCalled();
+ expect(await handler(event, { sessionId: "s" })).toEqual(snapshot);
+ expect(await handler(event, request)).toEqual(snapshot);
+ expect(projectGrant.mock.calls).toEqual([[event, "s"],[event,"s",{
+  op: "write", enabled: true, revision: 1, scopeNonce: snapshot.scopeNonce,
+ }]]);
+});
 it("navigation while the native save dialog is open invalidates approval", async () => {
  mocks.confirm.mockImplementation(async () => { owner.emit("did-start-navigation", { isMainFrame: true }); return { response: 1 }; });
  expect(await handlers.get(IPC.WORKSPACE_FILES_SAVE)!({ sender: owner, senderFrame: owner.mainFrame }, await request())).toEqual({ ok: false, code: "FORBIDDEN" });

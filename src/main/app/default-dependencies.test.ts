@@ -362,7 +362,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
 vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn(), broadcastChatsChanged: vi.fn() }));
-vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
+vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
@@ -441,6 +441,14 @@ beforeEach(() => {
     settingsHost: {},
     automationHost: {},
     channelHost: {},
+    projectLessons: {
+      prepare: vi.fn(async () => []),
+      resolveHost: vi.fn(() => null),
+      endRun: vi.fn(),
+    },
+    projectLessonGrant: vi.fn(async () => { throw new Error("MEMORY_RUN_READ_DENIED"); }),
+    onForegroundStarted: vi.fn(),
+    onForegroundEnded: vi.fn(),
   };
   m.controlledMemory = {
     refreshModels: vi.fn(),
@@ -452,6 +460,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  m.resources.get("project-repair-observer")?.dispose();
   vi.restoreAllMocks();
 });
 
@@ -534,11 +543,17 @@ describe("composition root", () => {
     expect(m.app.on).toHaveBeenCalledWith("will-quit", expect.any(Function));
   });
 
-  it("composes the default memory backend and registers its shutdown resources", () => {
+  it("composes the default memory backend and registers its shutdown resources", async () => {
     const deps = createDeps();
     expect(m.defaultMemoryOptions.getChatWindow()).toBe(m.chatWindow);
     expect(m.defaultMemoryOptions.getSettingsWindow()).toBe(m.settingsWindow);
     expect(m.defaultMemoryOptions.settings).toBeDefined();
+    const target = { sessionId: "no-project", projectKey: null };
+    const signal = new AbortController().signal;
+    await expect(m.defaultMemoryOptions.prepareRunEvidence(target, signal)).resolves.toEqual([]);
+    expect(m.defaultMemory.projectLessons.prepare).toHaveBeenCalledExactlyOnceWith(target, signal);
+    expect(m.defaultMemory.projectLessonGrant).not.toHaveBeenCalled();
+    expect(m.resources.get("project-repair-observer")).toMatchObject({ phase: "quiesce" });
     expect(m.controlledMemoryOptions).toBeUndefined();
     expect(m.resources.get("memory-model-refresh")).toBeDefined();
     expect(m.resources.get("desktop-memory-admission")).toMatchObject({ phase: "quiesce" });

@@ -84,6 +84,21 @@ describe("model settings normalization", () => {
 });
 
 describe("settings persistence and model profiles", () => {
+  it("persists opaque destination generations and retires them across same-profile credential changes and restores", async () => {
+    disk({schemaVersion:2,modelProfiles:[profile],defaultModelProfileId:"p1"});
+    expect(m.getSavedModelDestinationGeneration("p1")).toBeUndefined();
+    const a=m.ensureSavedModelDestinationGeneration("p1")!;
+    expect(a).toMatch(/^[a-f0-9-]{36}$/);
+    const savedFile=()=>JSON.parse(String(io.write.mock.calls.at(-1)?.[1]));
+    let packed=savedFile();expect(JSON.stringify(packed.projectLessonDestinationGenerations)).not.toContain(profile.apiKey);
+    m.saveModelSettings({stickerEnabled:true});expect(m.getSavedModelDestinationGeneration("p1")).toBe(a);
+    m.saveModelSettings({modelProfiles:[{...profile,apiKey:"fixture-other-account"}]});
+    const b=m.getSavedModelDestinationGeneration("p1")!;expect(b).toBeTruthy();expect(b).not.toBe(a);
+    packed=savedFile();vi.resetModules();m=await import("./model-settings");disk(packed);
+    expect(m.getSavedModelDestinationGeneration("p1")).toBe(b);
+    m.saveModelSettings({modelProfiles:[profile]});const returned=m.getSavedModelDestinationGeneration("p1");
+    expect(returned).toBeTruthy();expect(returned).not.toBe(a);expect(returned).not.toBe(b);
+  });
   it("retains a permanent revoked lease after editing/restoring or deleting/restoring one saved model", () => {
     const other = { ...profile, id: "other", model: "other" };
     disk({ schemaVersion: 2, modelProfiles: [profile, other], defaultModelProfileId: "p1" });
@@ -195,7 +210,9 @@ describe("settings persistence and model profiles", () => {
     const result = m.saveModelSettings({ model: " updated ", perProvider: { Other: { ...profile, model: "other" } } });
     expect(result).toMatchObject({ provider: "Custom", model: "updated", apiKey: "fake-key" });
     expect(result.perProvider.Other.model).toBe("other");
-    expect(saved()).toEqual(JSON.parse(JSON.stringify(result)));
+    const {projectLessonDestinationGenerations:privateMetadata,...publicSettings}=saved() as ModelSettings & {projectLessonDestinationGenerations?:Record<string,string>};
+    expect(publicSettings).toEqual(JSON.parse(JSON.stringify(result)));
+    expect(Object.values(privateMetadata??{}).every(value=>/^[a-f0-9-]{36}$/.test(value))).toBe(true);
     expect(cached.model).toBe("updated"); expect(m.loadModelSettings()).toBe(cached);
     // 内容先写入同目录的暂存文件，再原子改名到目标路径。
     expect(String(io.write.mock.calls.at(-1)?.[0])).toMatch(/^E:\/synthetic\/model-settings\.json\..+\.tmp$/);
