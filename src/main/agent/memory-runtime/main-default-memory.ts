@@ -1,5 +1,5 @@
 import {desktopEvidenceEpoch} from "./desktop-evidence-epoch";
-import {chatLocalReranker} from "./chat-local-reranker";
+import {chatLocalReranker,localChatEmbedding} from "./chat-local-reranker";
 import {combineRunEvidenceSources} from "./run-evidence-source";
 import { AutoCompactionFuse } from "../../model/context/working-context";
 import { HISTORY_PARTITION_SIZE, TITLE_CANDIDATE_LIMIT } from "../../memory/context/history-session-selection";
@@ -462,7 +462,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                     // The index status travels with the evidence: an exhausted budget is a gap in the result.
                     const stateForModel=()=>{assertCurrent();return {entry:run.identity.entry,mode:options.getSessionKind?.(id)?.mode,optIn:options.settings().chatSemanticRecallEnabled===true};};
                     const eligible=()=>{const s=stateForModel();return !signal?.aborted&&s.entry==="desktop"&&s.mode==="chat"&&s.optIn;};
-                    const optional=!timeIntent&&eligible()?{current:eligible,load:()=>loadChatReranker(stateForModel)}:undefined;
+                    const optional=!timeIntent&&eligible()?{current:eligible,load:()=>loadChatReranker(stateForModel),loadEmbedding:()=>localChatEmbedding(stateForModel)}:undefined;
                     const retrieved = await history.query(state.actor, { query: current.userText, scope: partition, signal, ...(timeIntent ? { temporal: timeIntent.query } : {}) },optional);
                     return { evidence: retrieved.evidence, status: retrieved.status, hitCount: retrieved.hits.length, excerpted: retrieved.hits.filter(hit => hit.document.excerpt !== undefined).length, ...(retrieved.temporal ? { temporal: retrieved.temporal } : {}) };
                   },
