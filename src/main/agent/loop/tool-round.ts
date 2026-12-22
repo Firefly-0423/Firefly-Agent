@@ -1,3 +1,4 @@
+import {afterDurableRepairPair} from "../tools/project-repair-observer";
 import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
@@ -466,6 +467,9 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
     ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
+  if(run.input.transcriptSink&&(call.name==="run_verification"||call.name==="write_file")){
+    await afterDurableRepairPair(run.toolDispatchContext.toolContext,call.id,call.name,commitResult.outcome==="success"&&paired.toolCallId===call.id,run.input.transcriptSink);
+  }
   if (commitResult.outcome === "success" && readHints) {
     const saved = run.messages.at(-1);
     if (saved?.toolCallId === call.id) bindSkillHintReceipt(saved, readHints);

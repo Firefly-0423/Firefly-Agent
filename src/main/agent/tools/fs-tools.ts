@@ -1,3 +1,4 @@
+import {observeRepairWrite} from "./project-repair-observer";
 import { beginWriteBatch } from "./file-write-evidence";
 import * as fs from "fs";
 import * as path from "path";
@@ -211,9 +212,11 @@ async function executeWriteFile(args: Record<string, unknown>, ctx?: ToolContext
   const location = resolveWritePath(supplied, effectiveRoot, strict);
   if (!location) throw new ToolExecutionError("E_PATH_NOT_ABSOLUTE", "path 必须是绝对路径，或不含 .. 的相对文件名（相对路径以工作区/桌面为根）", "invalid_arguments");
   const text = typeof args.content === "string" ? args.content : "";
-  return withWorkspaceWrite(location, ctx, args.createDirs !== false, lease => lease
+  const finishEvidence=await observeRepairWrite(ctx,args,location);
+  const result=await withWorkspaceWrite(location, ctx, args.createDirs !== false, lease => lease
     ? executeHandleWriteFile(args, ctx, location, text, lease)
     : executePathWriteFile(args, ctx, location, text));
+  await finishEvidence?.();return result;
 }
 async function executePathWriteFile(args: Record<string, unknown>, ctx: ToolContext | undefined, location: string, text: string): Promise<string> {
   const append = args.append === true, mkdir = args.createDirs !== false;
