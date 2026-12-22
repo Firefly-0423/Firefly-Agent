@@ -1,3 +1,4 @@
+import { maskContextSecrets } from "../../memory/core/source-secret-screen";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
 import type { ChatMessage } from "../../model/providers/types";
@@ -46,7 +47,7 @@ export function projectRetrievalMessages(messages: ChatMessage[], retainLive = t
   const projected=messages.map(message=>{
     if (message.role !== "tool" || !isLocalRetrievalId(message.name ?? "")) return message;
     const witness = liveMessages.get(message);
-    if (retainLive && witness?.()) { checks.push(witness); return message; }
+    if (retainLive && witness?.()) { checks.push(witness); return maskContextSecrets(message); }
     return { role:"tool" as const, toolCallId:message.toolCallId, name:message.name, content:RETRIEVAL_RESULT_UNAVAILABLE };
   });
   return {messages:projected,checks};

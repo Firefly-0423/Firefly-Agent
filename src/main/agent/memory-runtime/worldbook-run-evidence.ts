@@ -1,3 +1,4 @@
+import {maskContextSecrets} from "../../memory/core/source-secret-screen";
 import fs from "node:fs";import path from "node:path";import {createHash} from "node:crypto";
 import {createEvidenceProjector} from "../../../shared/evidence/untrusted-memory";
 import {WorldbookManager} from "../../knowledge/rag/worldbook";
@@ -29,7 +30,7 @@ export function worldbookRunEvidence(resolve:()=>string|null,query:string,previo
     if(!current())return null;const book=new WorldbookManager(root,{debug:false});await book.loadFromDirectory();if(!current())return null;
     book.updateActivation(trigger,previous.slice(0,4000),1);
     const text=[...book.getPermanentEntries(),...book.getActiveEntries(),...book.getCascadeEntries().map(s=>s.content)].join("\n\n").slice(0,12000);
-    return text?{ref,text}:null;
+    return text?{ref,text:maskContextSecrets(text)}:null;
   }});return [await projector.projectUntrustedMemory(ref,signal)];
  };
 }

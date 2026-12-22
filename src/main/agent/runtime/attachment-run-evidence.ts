@@ -1,3 +1,4 @@
+import {maskContextSecrets} from "../../memory/core/source-secret-screen";
 import {createEvidenceProjector,type PreparedEvidenceV1} from "../../../shared/evidence/untrusted-memory";
 import type {ConversationMode,PendingChatAttachment} from "../../../shared/chat-types";
 import type {PrepareRunEvidence} from "../memory-runtime/run-evidence-source";
@@ -25,7 +26,7 @@ export function attachmentRunEvidence(grant:MainAttachmentGrant,mode:Conversatio
        try{text=await materialize?.(d,initial.userText);}
        catch(error){if(error instanceof Error&&error.message==="MEMORY_ATTACHMENT_NEEDS_WORK_MODE")route=error.message;return null;}
      }else text=JSON.stringify({name:d.name,path:d.readScope?.path??d.filePath,...(d.readScope?{requiredEndLine:d.readScope.endLine,totalLines:d.readScope.totalLines,partialAccepted:d.readScope.partialAccepted}:{})});
-     return typeof text==="string"&&text&&owner()?{ref,text}:null;
+     return typeof text==="string"&&text&&owner()?{ref,text:maskContextSecrets(text)}:null;
    }});
    const prepared=await projector.projectUntrustedMemory(ref,signal);if(!prepared.atSend())throw Error(owner()?route:"MEMORY_ATTACHMENT_DENIED");output.push(prepared);
   }return output;
