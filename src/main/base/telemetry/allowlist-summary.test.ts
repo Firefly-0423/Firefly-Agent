@@ -8,6 +8,7 @@ import {
   sanitizeSpanAttributes,
   summarizeToolArgsForTelemetry,
 } from "./allowlist-summary";
+import { startSpan } from "./otel-tracer";
 
 describe("allowlist-summary", () => {
   it("projects tool args strictly onto allowlisted summary fields", () => {
@@ -28,7 +29,10 @@ describe("allowlist-summary", () => {
       unknownSecretKey: "TOP_SECRET_VALUE_SHOULD_VANISH",
     };
 
-    const summary = summarizeToolArgsForTelemetry("desktop_control", raw);
+    const summary = summarizeToolArgsForTelemetry("desktop_control", raw, {
+      routeTier: "L3_BACKGROUND_UIA",
+      errorCode: "EACCES",
+    });
     expect(summary).toEqual({
       argKeysCount: 14,
       sizeBucket: "<=1KB",
@@ -53,6 +57,25 @@ describe("allowlist-summary", () => {
     expect(json).not.toContain("TOP_SECRET_VALUE_SHOULD_VANISH");
     expect(json).not.toContain("password");
     expect(json).not.toContain("C:\\Users");
+  });
+
+  it("rejects model-supplied routeTier/errorCode and ignores protected structural setAttribute overrides", () => {
+    const spoofed = summarizeToolArgsForTelemetry("external_mcp_tool", {
+      mode: "read",
+      routeTier: "L1_STRUCTURED",
+      route_tier: "L2",
+      errorCode: "FAKE_OK",
+      error_code: "SPOOFED",
+    });
+    expect(spoofed.routeTier).toBeUndefined();
+    expect(spoofed.errorCode).toBeUndefined();
+
+    // Protected structural keys cannot be overridden via span.setAttribute
+    const handle = startSpan({ name: "host-span", kind: "turn", primitive: "orchestrator", sessionId: "s-host" });
+    handle.setAttribute(OTEL_GENAI_ATTRS.operationName, "spoofed_op");
+    handle.setAttribute(OTEL_GENAI_ATTRS.primitive, "coder");
+    handle.setAttribute(OTEL_GENAI_ATTRS.sessionId, "spoofed-sess");
+    handle.end();
   });
 
   it("rejects secret-like values even in enum/errorCode fields", () => {

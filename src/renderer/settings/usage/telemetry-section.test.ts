@@ -279,6 +279,17 @@ describe("telemetry debug section", () => {
     expect(host.querySelector<HTMLElement>('[role="alert"]')?.textContent).toContain("切换观测开关失败");
   });
 
+  it("shows a visible role=alert message when OTLP export is invalidated by clear", async () => {
+    await mountTelemetrySection(host, {
+      getDashboard: async () => makeDashboard(),
+      listTraces: async () => makeTraces(),
+      exportOtlp: vi.fn(async () => ({ exported: false, reason: "TELEMETRY_DATA_CLEARED" })),
+    });
+    host.querySelector<HTMLButtonElement>('[data-telemetry-action="export-otlp"]')!.click();
+    await flush();
+    expect(host.querySelector<HTMLElement>('[role="alert"]')?.textContent).toContain("数据已清空，导出已失效");
+  });
+
   it("cleans up DOM and listeners on disposeTelemetrySection", async () => {
     const setEnabled = vi.fn(async (enabled: boolean) => ({ enabled }));
     const dispose = await mountTelemetrySection(host, {

@@ -211,6 +211,23 @@ describe("telemetry IPC authorization and validation", () => {
     });
   });
 
+  it("invalidates an in-flight OTLP export when clear runs while the save dialog is open", async () => {
+    let epoch = 1;
+    const { handlers, host, event, showSaveDialog, writeFile } = setup();
+    host.getClearEpoch = () => epoch;
+    showSaveDialog.mockImplementationOnce(async () => {
+      // Simulate clearData running concurrently while user is picking a file path.
+      epoch += 1;
+      return { canceled: false, filePath: "C:/exports/stale.otlp.json" };
+    });
+
+    await expect(handlers.exportOtlp(event, { traceId: VALID_TRACE_ID })).resolves.toEqual({
+      exported: false,
+      reason: "TELEMETRY_DATA_CLEARED",
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
   it("requires explicit confirmed: true for clear and sanitizes unexpected host errors", async () => {
     const { handlers, host, event } = setup();
     await expect(handlers.clear(event, {})).rejects.toThrow("TELEMETRY_CONFIRMATION_REQUIRED");

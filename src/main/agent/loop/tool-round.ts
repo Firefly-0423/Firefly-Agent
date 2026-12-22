@@ -42,7 +42,9 @@ const SAFE_ROUTE_TIERS: ReadonlySet<string> = new Set([
 ]);
 
 function resolveTelemetryTarget(run: AgentLoopRun, call: ToolCall, parsed: Record<string, unknown> | undefined, output?: string): { realTarget: string; routeTier?: string } {
-  if (call.name === "computer_use_desktop") {
+  const definition = run.input.tools.find((entry) => entry.id === call.name);
+  const isBuiltinHostTool = Boolean(definition && !definition.mcpServerId && !isExternalDefinition(definition));
+  if (call.name === "computer_use_desktop" && isBuiltinHostTool) {
     const action = typeof parsed?.kind === "string" && SAFE_DESKTOP_ACTION_KINDS.has(parsed.kind) ? parsed.kind : "unknown";
     let mode = "unknown";
     let routeTier: string | undefined;
@@ -61,7 +63,6 @@ function resolveTelemetryTarget(run: AgentLoopRun, call: ToolCall, parsed: Recor
     }
     return { realTarget: `desktop_control:${mode}:${action}`, ...(routeTier ? { routeTier } : {}) };
   }
-  const definition = run.input.tools.find((entry) => entry.id === call.name);
   if (definition?.mcpServerId) {
     const serverId = definition.mcpServerId;
     const customPrefix = `mcp-custom-${serverId}-`;
@@ -76,9 +77,12 @@ function resolveTelemetryTarget(run: AgentLoopRun, call: ToolCall, parsed: Recor
   return { realTarget: call.name };
 }
 
-function safeToolErrorCode(result: ToolDispatchResult): string | undefined {
-  const code = result.rawResult?.errorCode;
-  if (typeof code === "string" && code.length > 0) return code;
+function safeToolErrorCode(result: ToolDispatchResult, isExternalOrMcp = false): string | undefined {
+  // Never persist arbitrary errorCode returned by external/MCP servers — trust only host category.
+  if (!isExternalOrMcp) {
+    const code = result.rawResult?.errorCode;
+    if (typeof code === "string" && code.length > 0) return code;
+  }
   return result.category;
 }
 
@@ -567,6 +571,8 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   if (rawResultMeta?.deduplicated !== true && rawResultMeta?.recoveryReplay !== true && call.name !== CALL) {
     const parsedArgs = tryParseToolCallArgs(call);
     const targetInfo = resolveTelemetryTarget(run, call, parsedArgs, commitResult.output);
+    const definition = run.input.tools.find((entry) => entry.id === call.name);
+    const isExternalOrMcp = Boolean(definition && (definition.mcpServerId || isExternalDefinition(definition)));
     const wasNotExecuted = commitResult.outcome === "not_executed"
       || commitResult.rawResult?.toolExecuted === false
       || (began === undefined && (commitResult.category === "permission_denied" || commitResult.category === "invalid_arguments" || commitResult.category === "not_found"));
@@ -579,7 +585,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
       durationMs: began !== undefined ? Math.max(0, Date.now() - began) : 0,
       rawArgs: parsedArgs,
       ...(targetInfo.routeTier ? { routeTier: targetInfo.routeTier } : {}),
-      errorCode: safeToolErrorCode(commitResult),
+      errorCode: safeToolErrorCode(commitResult, isExternalOrMcp),
       round: run.rounds,
       sessionId: host.toolContext?.conversationId ?? null,
       runId: host.runId ?? host.toolContext?.runId ?? null,

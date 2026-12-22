@@ -341,10 +341,10 @@ export function summarizeToolArgsForTelemetry(
     if (foundExt) summary.pathExt = foundExt;
   }
 
-  const routeTier = normalizeRouteTier(extras?.routeTier ?? record.routeTier ?? record.route_tier);
+  const routeTier = normalizeRouteTier(extras?.routeTier);
   if (routeTier) summary.routeTier = routeTier;
 
-  const errorCode = sanitizeErrorCode(extras?.errorCode ?? record.errorCode ?? record.error_code);
+  const errorCode = sanitizeErrorCode(extras?.errorCode);
   if (errorCode) summary.errorCode = errorCode;
 
   return summary;

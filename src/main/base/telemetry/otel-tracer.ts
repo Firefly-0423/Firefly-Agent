@@ -36,7 +36,7 @@ import { buildOtlpExportRequest } from "./otlp-exporter";
 import {
   enqueueTelemetrySpan,
   getTelemetryAccountScope,
-  getTelemetryClearEpoch,
+  getTelemetryCaptureEpoch,
   getTelemetryTraceSpans,
   isTelemetryEnabled,
   type StoredSpanPayload,
@@ -50,8 +50,17 @@ interface ActiveSpanContext {
   round: number | null;
   primitive: ExecutionPrimitive;
   accountScope: string;
-  clearEpoch: number;
+  captureEpoch: number;
 }
+
+const PROTECTED_SPAN_ATTR_KEYS = new Set<string>([
+  OTEL_GENAI_ATTRS.operationName,
+  OTEL_GENAI_ATTRS.primitive,
+  OTEL_GENAI_ATTRS.spanKind,
+  OTEL_GENAI_ATTRS.sessionId,
+  OTEL_GENAI_ATTRS.runId,
+  OTEL_GENAI_ATTRS.argSummary,
+]);
 
 const spanStorage = new AsyncLocalStorage<ActiveSpanContext>();
 
@@ -148,7 +157,7 @@ export function startSpan(input: StartSpanInput): TelemetrySpanHandle {
     const runId = input.runId !== undefined ? input.runId : (parent?.runId ?? null);
     const round = input.round !== undefined ? input.round : (parent?.round ?? null);
     const accountScope = input.accountScope?.trim() || parent?.accountScope || getTelemetryAccountScope();
-    const capturedClearEpoch = parent?.accountScope === accountScope ? parent.clearEpoch : getTelemetryClearEpoch(accountScope);
+    const capturedEpoch = parent?.accountScope === accountScope ? parent.captureEpoch : getTelemetryCaptureEpoch(accountScope);
     const started = nowEpochNano();
     const startPerf = performance.now();
     let ended = false;
@@ -175,7 +184,7 @@ export function startSpan(input: StartSpanInput): TelemetrySpanHandle {
       spanId,
       parentSpanId,
       setAttribute(key, value) {
-        if (ended || value === undefined) return;
+        if (ended || value === undefined || PROTECTED_SPAN_ATTR_KEYS.has(key)) return;
         attrs[key] = value;
       },
       recordError(error) {
@@ -232,7 +241,7 @@ export function startSpan(input: StartSpanInput): TelemetrySpanHandle {
             costComplete: true,
             ttftMs: null,
             deduplicated: false,
-            clearEpoch: capturedClearEpoch,
+            captureEpoch: capturedEpoch,
           };
           enqueueTelemetrySpan(payload);
         } catch {
@@ -270,7 +279,7 @@ export function withSpan<T>(
     round: input.round !== undefined ? input.round : (parent?.round ?? null),
     primitive: input.primitive ?? parent?.primitive ?? "orchestrator",
     accountScope,
-    clearEpoch: parent?.accountScope === accountScope ? parent.clearEpoch : getTelemetryClearEpoch(accountScope),
+    captureEpoch: parent?.accountScope === accountScope ? parent.captureEpoch : getTelemetryCaptureEpoch(accountScope),
   };
 
   let settled = false;
@@ -365,7 +374,7 @@ export function recordLlmSpan(input: RecordLlmSpanInput): TelemetrySpanHandle | 
     const runId = input.runId !== undefined ? input.runId : (parent?.runId ?? null);
     const round = input.round !== undefined ? input.round : (parent?.round ?? null);
     const accountScope = input.accountScope?.trim() || parent?.accountScope || getTelemetryAccountScope();
-    const capturedClearEpoch = parent?.accountScope === accountScope ? parent.clearEpoch : getTelemetryClearEpoch(accountScope);
+    const capturedEpoch = parent?.accountScope === accountScope ? parent.captureEpoch : getTelemetryCaptureEpoch(accountScope);
     const durationMs = Number.isFinite(input.durationMs) && input.durationMs >= 0 ? input.durationMs : 0;
     const startMs = input.startedAtMs !== undefined && Number.isFinite(input.startedAtMs)
       ? Math.floor(input.startedAtMs)
@@ -498,7 +507,7 @@ export function recordLlmSpan(input: RecordLlmSpanInput): TelemetrySpanHandle | 
       costComplete,
       ttftMs,
       deduplicated: false,
-      clearEpoch: capturedClearEpoch,
+      captureEpoch: capturedEpoch,
     };
 
     enqueueTelemetrySpan(payload);
@@ -642,7 +651,7 @@ export function recordToolSpan(input: RecordToolSpanInput): TelemetrySpanHandle 
       costComplete: true,
       ttftMs: null,
       deduplicated: false,
-      clearEpoch: parent?.accountScope === accountScope ? parent.clearEpoch : getTelemetryClearEpoch(accountScope),
+      captureEpoch: parent?.accountScope === accountScope ? parent.captureEpoch : getTelemetryCaptureEpoch(accountScope),
     };
 
     enqueueTelemetrySpan(payload);

@@ -16,6 +16,7 @@ export {
   clearTelemetryData,
   flushTelemetryQueue,
   getTelemetryAccountScope,
+  getTelemetryCaptureEpoch,
   getTelemetryClearedAtMs,
   getTelemetryClearEpoch,
   getTelemetryHealth,

@@ -344,4 +344,90 @@ describe("telemetry-store", () => {
     expect(await getTelemetryTraceTree(freshTraceId, "acct-race")).not.toBeNull();
     expect((await listTelemetryTraces({ accountScope: "acct-race" })).total).toBe(1);
   });
+
+  it("keeps disabled opt-out across SQLite corruption recovery and fails closed on corrupt prefs", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-corrupt-optout" });
+    await setTelemetryEnabled(false, "acct-corrupt-optout");
+    await shutdownTelemetry();
+
+    // Corrupt SQLite file (triggers quarantine & fresh DB recreation)
+    fs.writeFileSync(dbPath, "CORRUPT_DB_BYTES");
+    initializeTelemetry({ dbPath, accountScope: "acct-corrupt-optout" });
+    const dash = await queryTelemetryDashboard({ days: 7, accountScope: "acct-corrupt-optout" });
+    expect(dash.enabled).toBe(false);
+    recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 5 });
+    await flushTelemetryQueue();
+    expect((await listTelemetryTraces({ accountScope: "acct-corrupt-optout" })).total).toBe(0);
+    await shutdownTelemetry();
+
+    // Corrupt .prefs.json -> must fail-closed (enabled === false)
+    fs.writeFileSync(`${dbPath}.prefs.json`, "{NOT_VALID_JSON", "utf8");
+    initializeTelemetry({ dbPath, accountScope: "acct-corrupt-optout" });
+    const dashCorrupt = await queryTelemetryDashboard({ days: 7, accountScope: "acct-corrupt-optout" });
+    expect(dashCorrupt.enabled).toBe(false);
+    expect(getTelemetryHealth().lastError).toBe("TELEMETRY_PREFS_CORRUPT");
+  });
+
+  it("prevents in-flight spans started before disable from writing back after re-enable", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-disable-race", enabled: true });
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let staleTraceId = "";
+    const inFlight = withSpan({ name: "before-disable", kind: "session", accountScope: "acct-disable-race" }, async (sp) => {
+      staleTraceId = sp.traceId;
+      await gate;
+      recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 5 });
+    });
+
+    await setTelemetryEnabled(false, "acct-disable-race");
+    await setTelemetryEnabled(true, "acct-disable-race");
+    release();
+    await inFlight;
+    await flushTelemetryQueue();
+
+    expect(await getTelemetryTraceTree(staleTraceId, "acct-disable-race")).toBeNull();
+    expect((await listTelemetryTraces({ accountScope: "acct-disable-race" })).total).toBe(0);
+  });
+
+  it("automatically enforces retention and maxQueueSize caps with exact retained + dropped accounting", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({
+      dbPath,
+      accountScope: "acct-auto-prune",
+      enabled: true,
+      retentionDays: 7,
+      maxRetainedSpans: 12,
+      pruneEveryWrites: 5,
+    });
+
+    const now = Date.now();
+    // 5 expired + 20 fresh => automatic background prune should cap at <= 12
+    for (let i = 0; i < 5; i++) {
+      recordLlmSpan({ providerName: "openai", model: "gpt-5", durationMs: 5, startedAtMs: now - 10 * 86_400_000, usage: { input: 10, output: 2 } });
+    }
+    for (let i = 0; i < 20; i++) {
+      recordLlmSpan({ providerName: "openai", model: "gpt-5", durationMs: 5, startedAtMs: now - (25 - i) * 1000, usage: { input: 10, output: 2 } });
+    }
+    await flushTelemetryQueue();
+    const dashPruned = await queryTelemetryDashboard({ days: 30, accountScope: "acct-auto-prune" });
+    expect(dashPruned.retainedSpans).toBeLessThanOrEqual(12);
+    await shutdownTelemetry();
+
+    // Tight queue overflow accounting: retained + dropped === total
+    const dbPath2 = makeTempDb();
+    initializeTelemetry({ dbPath: dbPath2, accountScope: "acct-exact-drop", enabled: true, maxQueueSize: 5 });
+    const total = 60;
+    for (let i = 0; i < total; i++) {
+      recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 1 });
+    }
+    await flushTelemetryQueue();
+    const health = getTelemetryHealth();
+    const dashDrop = await queryTelemetryDashboard({ days: 7, accountScope: "acct-exact-drop" });
+    expect(health.droppedSpans).toBeGreaterThan(0);
+    expect(dashDrop.droppedSpans).toBe(health.droppedSpans);
+    expect(dashDrop.retainedSpans + dashDrop.droppedSpans).toBe(total);
+  });
 });

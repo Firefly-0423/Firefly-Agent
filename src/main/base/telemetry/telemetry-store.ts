@@ -51,7 +51,7 @@ export interface StoredSpanPayload {
   costComplete: boolean;
   ttftMs: number | null;
   deduplicated: boolean;
-  clearEpoch?: number;
+  captureEpoch?: number;
 }
 
 export interface TelemetryInitOptions {
@@ -84,6 +84,8 @@ let workerFailed = false;
 let initialized = false;
 let enabled = false;
 let explicitEnabledOverride: boolean | undefined;
+let prefsForcedState: boolean | undefined;
+let activeDbPath: string | null = null;
 let defaultAccountScope = "default";
 let maxQueueSize = DEFAULT_MAX_QUEUE_SIZE;
 let queue: StoredSpanPayload[] = [];
@@ -96,11 +98,73 @@ let shuttingDown = false;
 let requestSeq = 0;
 const pending = new Map<number, PendingRequest>();
 const clearEpochByScope = new Map<string, number>();
+const captureEpochByScope = new Map<string, number>();
 const clearedAtMsByScope = new Map<string, number>();
+
+interface PrefsFileShape {
+  scopes: Record<string, { enabled: boolean; updatedAtMs: number }>;
+}
+
+function prefsFilePath(dbPath: string): string {
+  return `${dbPath}.prefs.json`;
+}
+
+function readPrefsFile(
+  dbPath: string,
+): { status: "missing" } | { status: "corrupt" } | { status: "ok"; scopes: PrefsFileShape["scopes"] } {
+  const file = prefsFilePath(dbPath);
+  if (!fs.existsSync(file)) return { status: "missing" };
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { status: "corrupt" };
+    const scopesRaw = (parsed as { scopes?: unknown }).scopes;
+    if (!scopesRaw || typeof scopesRaw !== "object" || Array.isArray(scopesRaw)) return { status: "corrupt" };
+    const scopes: PrefsFileShape["scopes"] = {};
+    for (const [scopeKey, entry] of Object.entries(scopesRaw as Record<string, unknown>)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return { status: "corrupt" };
+      const e = entry as { enabled?: unknown; updatedAtMs?: unknown };
+      if (typeof e.enabled !== "boolean") return { status: "corrupt" };
+      scopes[scopeKey] = {
+        enabled: e.enabled,
+        updatedAtMs: typeof e.updatedAtMs === "number" && Number.isFinite(e.updatedAtMs) ? e.updatedAtMs : 0,
+      };
+    }
+    return { status: "ok", scopes };
+  } catch {
+    return { status: "corrupt" };
+  }
+}
+
+function writePrefsEnabledAtomic(dbPath: string, scope: string, nextEnabled: boolean): void {
+  const file = prefsFilePath(dbPath);
+  const existing = readPrefsFile(dbPath);
+  const scopes: PrefsFileShape["scopes"] = existing.status === "ok" ? { ...existing.scopes } : {};
+  scopes[scope] = { enabled: nextEnabled, updatedAtMs: Date.now() };
+  const tmpFile = `${file}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmpFile, JSON.stringify({ scopes }, null, 2), "utf8");
+    fs.renameSync(tmpFile, file);
+  } catch (error) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup error.
+    }
+    lastError = error instanceof Error ? error.message : "TELEMETRY_PREFS_WRITE_FAILED";
+    throw new Error("TELEMETRY_PREFS_WRITE_FAILED");
+  }
+}
 
 export function getTelemetryClearEpoch(accountScope?: string): number {
   const scope = accountScope?.trim() || defaultAccountScope;
   return clearEpochByScope.get(scope) ?? 0;
+}
+
+export function getTelemetryCaptureEpoch(accountScope?: string): number {
+  const scope = accountScope?.trim() || defaultAccountScope;
+  return captureEpochByScope.get(scope) ?? 0;
 }
 
 export function getTelemetryClearedAtMs(accountScope?: string): number {
@@ -196,6 +260,10 @@ async function drainQueue(allowDuringShutdown = false): Promise<void> {
   flushing = true;
   try {
     while (queue.length > 0 && worker && !workerFailed) {
+      if (!enabled) {
+        queue = [];
+        break;
+      }
       const batch = queue.splice(0, FLUSH_BATCH_SIZE);
       try {
         const res = await sendRequest<{ inserted: number; retainedSpans: number }>(
@@ -230,21 +298,40 @@ export async function setTelemetryEnabled(
   accountScope?: string,
 ): Promise<{ enabled: boolean }> {
   const value = Boolean(next);
+  const scope = accountScope?.trim() || defaultAccountScope;
+  if (activeDbPath) {
+    // Persist outside SQLite first (atomic write) so opt-out survives DB corruption/quarantine.
+    writePrefsEnabledAtomic(activeDbPath, scope, value);
+  }
   enabled = value;
   explicitEnabledOverride = value;
-  const scope = accountScope?.trim() || defaultAccountScope;
+  prefsForcedState = value;
   if (!value) {
+    // Advance capture epoch so in-flight spans started before disable cannot write back after re-enable.
+    captureEpochByScope.set(scope, (captureEpochByScope.get(scope) ?? 0) + 1);
     queue = queue.filter((span) => span.accountScope !== scope);
   }
   if (!worker || workerFailed) {
+    // Always allow turning telemetry OFF during worker failure once .prefs.json is durably written.
+    if (!value && activeDbPath) return { enabled: false };
     if (workerFailed) throw new Error("TELEMETRY_UNAVAILABLE");
     return { enabled: value };
   }
   if (readyPromise) {
-    await readyPromise;
+    try {
+      await readyPromise;
+    } catch {
+      if (!value && activeDbPath) return { enabled: false };
+      throw new Error("TELEMETRY_UNAVAILABLE");
+    }
   }
-  const res = await sendRequest<{ enabled: boolean }>("setEnabled", { accountScope: scope, enabled: value });
-  return { enabled: Boolean(res?.enabled ?? value) };
+  try {
+    const res = await sendRequest<{ enabled: boolean }>("setEnabled", { accountScope: scope, enabled: value });
+    return { enabled: Boolean(res?.enabled ?? value) };
+  } catch {
+    if (!value && activeDbPath) return { enabled: false };
+    throw new Error("TELEMETRY_UNAVAILABLE");
+  }
 }
 
 export function getTelemetryHealth(): TelemetryHealthSnapshot {
@@ -285,10 +372,12 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
   const dbPath = options?.dbPath;
   if (!dbPath) {
     // Allow in-memory/no-op mode when dbPath is not yet provided.
+    activeDbPath = null;
     lastError = null;
     initialized = false;
     return;
   }
+  activeDbPath = dbPath;
 
   const retentionDays = options?.retentionDays ?? DEFAULT_RETENTION_DAYS;
   const maxRetainedSpans = options?.maxRetainedSpans ?? DEFAULT_MAX_RETAINED_SPANS;
@@ -300,6 +389,21 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
   droppedSpans = 0;
   retainedSpans = 0;
   queue = [];
+  prefsForcedState = undefined;
+
+  if (explicitEnabledOverride === undefined) {
+    const prefs = readPrefsFile(dbPath);
+    if (prefs.status === "corrupt") {
+      // Fail-closed: corrupt prefs file must never silently re-enable collection.
+      enabled = false;
+      prefsForcedState = false;
+      lastError = "TELEMETRY_PREFS_CORRUPT";
+    } else if (prefs.status === "ok" && Object.prototype.hasOwnProperty.call(prefs.scopes, defaultAccountScope)) {
+      const saved = prefs.scopes[defaultAccountScope]!.enabled;
+      enabled = saved;
+      prefsForcedState = saved;
+    }
+  }
 
   try {
     const entry = resolveWorkerEntry();
@@ -322,7 +426,7 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
           w.off("message", onReady);
           const r = msg as { retainedSpans?: number; persistedEnabled?: boolean | null };
           if (typeof r.retainedSpans === "number") retainedSpans = r.retainedSpans;
-          if (explicitEnabledOverride === undefined) {
+          if (explicitEnabledOverride === undefined && prefsForcedState === undefined) {
             enabled = typeof r.persistedEnabled === "boolean" ? r.persistedEnabled : true;
           }
           resolve();
@@ -365,7 +469,7 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
 export function enqueueTelemetrySpan(span: StoredSpanPayload): boolean {
   try {
     if (!enabled || !initialized || !worker || workerFailed || shuttingDown) return false;
-    if (span.clearEpoch !== undefined && span.clearEpoch !== getTelemetryClearEpoch(span.accountScope)) {
+    if (span.captureEpoch !== undefined && span.captureEpoch !== getTelemetryCaptureEpoch(span.accountScope)) {
       return false;
     }
     const clearedAt = getTelemetryClearedAtMs(span.accountScope);
@@ -451,7 +555,10 @@ export async function shutdownTelemetry(): Promise<void> {
     queue = [];
     maxQueueSize = DEFAULT_MAX_QUEUE_SIZE;
     explicitEnabledOverride = undefined;
+    prefsForcedState = undefined;
+    activeDbPath = null;
     clearEpochByScope.clear();
+    captureEpochByScope.clear();
     clearedAtMsByScope.clear();
   }
 }
@@ -563,8 +670,9 @@ export async function clearTelemetryData(accountScope?: string): Promise<{ delet
     throw new Error("TELEMETRY_UNAVAILABLE");
   }
   const scope = accountScope?.trim() || defaultAccountScope;
-  // Advance epoch & watermark immediately so any in-flight spans started before clear cannot write back.
+  // Advance clear & capture epochs and watermark immediately so in-flight spans and pending exports are invalidated.
   clearEpochByScope.set(scope, (clearEpochByScope.get(scope) ?? 0) + 1);
+  captureEpochByScope.set(scope, (captureEpochByScope.get(scope) ?? 0) + 1);
   const prevWatermark = clearedAtMsByScope.get(scope) ?? 0;
   clearedAtMsByScope.set(scope, Math.max(Date.now(), prevWatermark + 1));
   queue = queue.filter((span) => span.accountScope !== scope);
@@ -581,7 +689,7 @@ export async function clearTelemetryData(accountScope?: string): Promise<{ delet
     await new Promise((r) => setTimeout(r, 5));
   }
   // Drop anything enqueued for this scope before clear finished (safety check).
-  queue = queue.filter((span) => span.accountScope !== scope || (span.startedAtMs >= getTelemetryClearedAtMs(scope) && (span.clearEpoch === undefined || span.clearEpoch === getTelemetryClearEpoch(scope))));
+  queue = queue.filter((span) => span.accountScope !== scope || (span.startedAtMs >= getTelemetryClearedAtMs(scope) && (span.captureEpoch === undefined || span.captureEpoch === getTelemetryCaptureEpoch(scope))));
   try {
     const res = await sendRequest<{ deletedSpans: number; retainedSpans: number }>("clear", { accountScope: scope });
     retainedSpans = res.retainedSpans;

@@ -1,9 +1,14 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Ajv from "ajv";
 import { describe, expect, it } from "vitest";
 import {
   OTEL_GENAI_ATTRS,
   OTEL_GENAI_SCHEMA_URL,
   type TelemetrySpanRecord,
 } from "../../../shared/otel-genai";
+import { exportTraceToOtlpJson, initializeTelemetry, recordLlmSpan, recordToolSpan, shutdownTelemetry, withSpan } from "./index";
 import {
   buildOtlpExportRequest,
   parseAndValidateOtlpExportRequest,
@@ -229,5 +234,126 @@ describe("otlp-exporter", () => {
     expect(decodedSpans[0]!.attrs["gen_ai.provider.name"]).toBe("openai");
     expect(decodedSpans[0]!.attrs["gen_ai.usage.input_tokens"]).toBe(1000);
     expect(decodedSpans[1]!.parentSpanId).toBe(decodedSpans[0]!.spanId);
+  });
+
+  it("validates end-to-end exportTraceToOtlpJson() output against an independent Ajv OTLP/JSON v1.37.0 schema", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-otlp-ajv-"));
+    const dbPath = path.join(dir, "telemetry.sqlite");
+    try {
+      initializeTelemetry({ dbPath, accountScope: "acct-ajv", enabled: true });
+      let traceId = "";
+      await withSpan({ name: "session", kind: "session", sessionId: "sess-ajv", runId: "run-ajv" }, async (sp) => {
+        traceId = sp.traceId;
+        recordLlmSpan({
+          providerName: "openai",
+          model: "gpt-5",
+          durationMs: 40,
+          usage: { input: 200, output: 50, cachedInput: 40 },
+          rates: { input: 2, output: 8, cacheRead: 0.5 },
+        });
+        recordToolSpan({
+          toolName: "read_file",
+          outcome: "success",
+          durationMs: 5,
+          rawArgs: { path: "C:\\secret\\file.ts", mode: "read" },
+        });
+      });
+
+      const exported = await exportTraceToOtlpJson(traceId, "acct-ajv");
+      expect(exported).not.toBeNull();
+      const doc = JSON.parse(exported!) as unknown;
+
+      const ajv = new Ajv({ allErrors: true, strict: false });
+      const keyValueSchema = {
+        type: "object",
+        required: ["key", "value"],
+        additionalProperties: false,
+        properties: {
+          key: { type: "string", minLength: 1, not: { const: "gen_ai.system" } },
+          value: {
+            oneOf: [
+              { type: "object", required: ["stringValue"], additionalProperties: false, properties: { stringValue: { type: "string" } } },
+              { type: "object", required: ["boolValue"], additionalProperties: false, properties: { boolValue: { type: "boolean" } } },
+              { type: "object", required: ["intValue"], additionalProperties: false, properties: { intValue: { type: "string", pattern: "^-?[0-9]+$" } } },
+              { type: "object", required: ["doubleValue"], additionalProperties: false, properties: { doubleValue: { type: "number" } } },
+            ],
+          },
+        },
+      };
+      const validate = ajv.compile({
+        type: "object",
+        required: ["resourceSpans"],
+        additionalProperties: false,
+        properties: {
+          resourceSpans: {
+            type: "array",
+            minItems: 1,
+            items: {
+              type: "object",
+              required: ["resource", "scopeSpans", "schemaUrl"],
+              additionalProperties: false,
+              properties: {
+                schemaUrl: { const: "https://opentelemetry.io/schemas/1.37.0" },
+                resource: {
+                  type: "object",
+                  required: ["attributes"],
+                  additionalProperties: false,
+                  properties: { attributes: { type: "array", items: keyValueSchema } },
+                },
+                scopeSpans: {
+                  type: "array",
+                  minItems: 1,
+                  items: {
+                    type: "object",
+                    required: ["scope", "spans"],
+                    additionalProperties: false,
+                    properties: {
+                      scope: {
+                        type: "object",
+                        required: ["name"],
+                        additionalProperties: false,
+                        properties: { name: { type: "string", minLength: 1 }, version: { type: "string" } },
+                      },
+                      schemaUrl: { type: "string" },
+                      spans: {
+                        type: "array",
+                        minItems: 1,
+                        items: {
+                          type: "object",
+                          required: ["traceId", "spanId", "name", "kind", "startTimeUnixNano", "endTimeUnixNano", "attributes", "status"],
+                          additionalProperties: false,
+                          properties: {
+                            traceId: { type: "string", pattern: "^[0-9a-f]{32}$", not: { const: "0".repeat(32) } },
+                            spanId: { type: "string", pattern: "^[0-9a-f]{16}$", not: { const: "0".repeat(16) } },
+                            parentSpanId: { type: "string", pattern: "^[0-9a-f]{16}$", not: { const: "0".repeat(16) } },
+                            name: { type: "string", minLength: 1 },
+                            kind: { type: "integer", minimum: 0, maximum: 5 },
+                            startTimeUnixNano: { type: "string", pattern: "^[0-9]+$" },
+                            endTimeUnixNano: { type: "string", pattern: "^[0-9]+$" },
+                            attributes: { type: "array", items: keyValueSchema },
+                            status: {
+                              type: "object",
+                              required: ["code"],
+                              additionalProperties: false,
+                              properties: { code: { enum: [0, 1, 2] }, message: { type: "string" } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      const ok = validate(doc);
+      expect(ok, JSON.stringify(validate.errors)).toBe(true);
+      expect(exported!).not.toContain("C:\\secret\\file.ts");
+    } finally {
+      await shutdownTelemetry();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

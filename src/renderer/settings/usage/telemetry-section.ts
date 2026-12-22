@@ -1190,8 +1190,13 @@ function bindEvents(root: HTMLElement, state: TelemetryState): void {
       if (!traceId || !state.bridge.exportOtlp) return;
       void state.bridge.exportOtlp(traceId).then((res) => {
         if (state.disposed || states.get(root) !== state) return;
-        state.statusTone = "info";
-        state.statusMessage = res.exported ? "已导出 OTLP JSON" : res.canceled ? "已取消导出" : "导出未完成";
+        if (res.reason === "TELEMETRY_DATA_CLEARED") {
+          state.statusTone = "error";
+          state.statusMessage = "数据已清空，导出已失效";
+        } else {
+          state.statusTone = "info";
+          state.statusMessage = res.exported ? "已导出 OTLP JSON" : res.canceled ? "已取消导出" : "导出未完成";
+        }
         render(root, state);
       }).catch(() => {
         if (state.disposed || states.get(root) !== state) return;

@@ -27,6 +27,7 @@ export interface TelemetryIpcHost {
   setEnabled(enabled: boolean): Promise<{ enabled: boolean }> | { enabled: boolean } | void;
   exportTraceToOtlpJson(traceId: string, accountScope: string): Promise<string | null>;
   clearData(accountScope: string): Promise<{ deletedSpans: number }>;
+  getClearEpoch?(accountScope: string): number;
 }
 
 export interface TelemetryIpcOptions {
@@ -248,8 +249,13 @@ export function createTelemetryIpc(options: TelemetryIpcOptions) {
       const win = authorize(event);
       const traceId = parseTraceIdPayload(value);
       const host = requireHost();
-      const otlpJson = await host.exportTraceToOtlpJson(traceId, options.getAccountScope());
+      const scope = options.getAccountScope();
+      const exportEpoch = host.getClearEpoch?.(scope) ?? 0;
+      const otlpJson = await host.exportTraceToOtlpJson(traceId, scope);
       authorize(event);
+      if ((host.getClearEpoch?.(scope) ?? 0) !== exportEpoch) {
+        return { exported: false, reason: "TELEMETRY_DATA_CLEARED" };
+      }
       if (otlpJson === null) {
         return { exported: false, reason: "TELEMETRY_TRACE_NOT_FOUND" };
       }
@@ -259,6 +265,9 @@ export function createTelemetryIpc(options: TelemetryIpcOptions) {
         filters: [{ name: "OTLP JSON", extensions: ["json"] }],
       });
       authorize(event);
+      if ((host.getClearEpoch?.(scope) ?? 0) !== exportEpoch) {
+        return { exported: false, reason: "TELEMETRY_DATA_CLEARED" };
+      }
       if (picked.canceled || !picked.filePath) {
         return { exported: false, canceled: true };
       }

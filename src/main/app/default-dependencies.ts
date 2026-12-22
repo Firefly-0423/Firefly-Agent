@@ -35,6 +35,7 @@ import { registerTelemetryIpc } from "../features/telemetry/telemetry-ipc";
 import {
   clearTelemetryData,
   exportTraceToOtlpJson,
+  getTelemetryClearEpoch,
   getTelemetryTraceTree,
   initializeTelemetry,
   listTelemetryTraces,
@@ -1182,6 +1183,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         setEnabled: (enabled) => setTelemetryEnabled(enabled, resolveTelemetryAccountScope()),
         exportTraceToOtlpJson: (traceId, accountScope) => exportTraceToOtlpJson(traceId, accountScope),
         clearData: (accountScope) => clearTelemetryData(accountScope),
+        getClearEpoch: (accountScope) => getTelemetryClearEpoch(accountScope),
       },
       showSaveDialog: (win, options) => dialog.showSaveDialog(win as BrowserWindow, options),
     });
