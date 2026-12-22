@@ -122,7 +122,8 @@ export function toUiMessages(session: ChatSession, statuses?: readonly RunStatus
       modelContext: stored.modelContext, channelSource: normalizeChannelSource(stored.channelSource),
       ...(session.mode !== "chat" ? { answersUserMessageId: stored.answersUserMessageId, runSnapshot: stored.runSnapshot } : {}),
       reasoning: stored.reasoning, reasoningBlocks: stored.reasoningBlocks, processMessages: stored.processMessages,
-      agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity: stored.runActivity?.observedCode ? {...stored.runActivity,observedCode:pastCodeStatus(stored.runActivity.observedCode)} : stored.runActivity,
+      agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity: stored.runActivity?.observedCode ? {...stored.runActivity,observedCode:session.mode==="code" && stored.role==="model" && stored.runSnapshot?.status==="terminal" && stored.runSnapshot.runId
+        ?pastCodeStatus(stored.runActivity.observedCode):undefined} : stored.runActivity,
       ttsCacheKey: stored.ttsCacheKey, ttsCacheVersion: stored.ttsCacheVersion,
       responseStarted: stored.role === "model" && Boolean(stored.content.trim() || stored.sticker),
       sticker: stored.sticker, toolExecutions: stored.toolExecutions, attachments: stored.attachments,

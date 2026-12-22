@@ -1,3 +1,4 @@
+import {decodeCodeStatus} from "../../../../../shared/code-turn-observation";
 import { FIREFLY_STICKERS } from "../../../../../shared/firefly-stickers";
 import { ScrollPill } from "./ScrollPill";
 import { isRetiredStickerId } from "../../../../../shared/retired-stickers";
@@ -860,7 +861,7 @@ function convertMessage(message: ChatMessageItem, enabledStickers: readonly Enab
   const hasProcess = (message.processMessages ?? []).some((entry) => entry.content.trim()) || tools.length > 0
     || (message.taskDelegations ?? []).length > 0 || blocks.some((entry) => entry.content.trim()) || Boolean(message.insertionBubbles?.length);
   const processing = message.runActivity?.completedAt === undefined;
-  const activityVisible = Boolean(message.runActivity) && (processing || hasProcess);
+  const activityVisible = Boolean(message.runActivity) && (processing || hasProcess || Boolean(decodeCodeStatus(message.runActivity?.observedCode)));
   if (message.runActivity) { appendMessageActivity(items, message, blocks, tools, activityVisible, enabledStickers); }
   else { appendMessageSteps(items, message, blocks, tools); }
   if (message.runStatusNotice && !message.runActivity) {
