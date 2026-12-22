@@ -228,16 +228,21 @@ function workspaceFor(context: Context) {
 const stringOption = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 const headingsOption = (value: unknown): string[] | undefined => Array.isArray(value) ? value.map(String) : undefined;
 
+function checkRead(context:Context,id:string,relative?:string){const lease=context?.localRetrieval;if(!lease)return;const root=context?.resolvedWorkspaceRoot;if(!root||lease.workspaceRoot(id)!==root||!lease.assertCandidate(id,path.resolve(root,relative||".")))throw Error("RETRIEVAL_SCOPE_UNAVAILABLE");}
 const listNotes: Executor = async (args, context) => {
   const workspace = workspaceFor(context);
-  const notes = await workspace.listFiles({ relativeDir: stringOption(args.relativeDir), recursive: args.recursive !== false });
+  checkRead(context,"obsidian_list_files",stringOption(args.relativeDir));
+  const listed = await workspace.listFiles({ relativeDir: stringOption(args.relativeDir), recursive: args.recursive !== false });
+  checkRead(context,"obsidian_list_files",stringOption(args.relativeDir));const notes=listed.filter(n=>{checkRead(context,"obsidian_list_files",n.path);return true;});
   if (!notes.length) return "（未找到 Markdown 笔记文件）";
   return notes.map((note) => `- ${note.path} (${(note.size / 1024).toFixed(1)} KB, ${new Date(note.modifiedAt).toLocaleString("zh-CN")})`).join("\n");
 };
 const searchNotes: Executor = async (args, context) => {
   const workspace = workspaceFor(context);
-  const matches = await workspace.search({ query: String(args.query), relativeDir: stringOption(args.relativeDir),
+  checkRead(context,"obsidian_search",stringOption(args.relativeDir));
+  const found = await workspace.search({ query: String(args.query), relativeDir: stringOption(args.relativeDir),
     limit: typeof args.limit === "number" ? args.limit : undefined });
+  checkRead(context,"obsidian_search",stringOption(args.relativeDir));const matches=found.filter(n=>{checkRead(context,"obsidian_search",n.path);return true;});
   if (!matches.length) return `（未找到匹配 "${args.query}" 的笔记）`;
   return matches.map((match) => {
     const label = match.matchType === "filename" ? "文件名匹配"
@@ -247,16 +252,16 @@ const searchNotes: Executor = async (args, context) => {
 };
 const readNote: Executor = async (args, context) => {
   const workspace = workspaceFor(context);
-  const note = await workspace.readFile({ path: String(args.path) });
+  checkRead(context,"obsidian_read_file",String(args.path));const note = await workspace.readFile({ path: String(args.path) });checkRead(context,"obsidian_read_file",String(args.path));
   const outline = note.headings.length > 0
     ? "\n\n---\n标题列表:\n" + note.headings.map((heading) => `${"  ".repeat(heading.depth - 1)}- ${heading.text}`).join("\n") : "";
   return note.content + outline + `\n\n---\ncontentHash: ${note.contentHash}`;
 };
 const readNoteSection: Executor = async (args, context) => {
   const workspace = workspaceFor(context);
-  const section = await workspace.readSection({ path: String(args.path), headingPath: headingsOption(args.headingPath) ?? [],
+  checkRead(context,"obsidian_read_section",String(args.path));const section = await workspace.readSection({ path: String(args.path), headingPath: headingsOption(args.headingPath) ?? [],
     includeChildren: args.includeChildren === true });
-  const label = section.headingPath.join(" > ");
+  checkRead(context,"obsidian_read_section",String(args.path));const label = section.headingPath.join(" > ");
   return `## ${label}\n\n${section.content}`;
 };
 const editNote: Executor = async (args, context) => {

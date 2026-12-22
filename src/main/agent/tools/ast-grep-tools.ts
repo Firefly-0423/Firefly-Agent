@@ -37,13 +37,13 @@ function displayName(value: string): string {
   if (slashes === "." || slashes === "./") return "";
   return slashes.startsWith("./") ? slashes.slice(2) : slashes;
 }
-function collectFiles(root: string, requested: string[], language?: string): { files: CollectedFile[]; skipped: string[] } {
+function collectFiles(root: string, requested: string[], language?: string,admitted?:(path:string)=>boolean): { files: CollectedFile[]; skipped: string[] } {
   assertUnprotectedFileTargets(requested.map(location => path.resolve(root, location)));
   const blocked = protectedFilePolicy();
   const extensions = language ? LANG_TO_EXTENSIONS[language] : undefined;
   const collected: CollectedFile[] = [], omitted: string[] = [];
   const descend = (absolute: string, relative: string): void => {
-    if (collected.length >= MAX_FILES) return;
+    if (collected.length >= MAX_FILES||admitted&&!admitted(absolute)) return;
     let children: fs.Dirent[];
     try { children = fs.readdirSync(absolute, { withFileTypes: true }); }
     catch { omitted.push(relative); return; }
@@ -60,7 +60,7 @@ function collectFiles(root: string, requested: string[], language?: string): { f
   };
   for (const requestedPath of requested) {
     const absolute = path.resolve(root, requestedPath);
-    if (!workspaceContains(absolute, root)) { omitted.push(requestedPath); continue; }
+    if (!workspaceContains(absolute, root)||admitted&&!admitted(absolute)) { omitted.push(requestedPath); continue; }
     let entry: fs.Stats;
     try { entry = fs.statSync(absolute); } catch { omitted.push(requestedPath); continue; }
     if (entry.isDirectory()) { descend(absolute, displayName(requestedPath)); continue; }
@@ -128,13 +128,15 @@ async function executeAstGrepSearch(args: Record<string, unknown>, ctx?: ToolCon
   try { request = parseCommonArgs(args); }
   catch (failure) { return JSON.stringify({ success: false, matches: [], errors: [String(failure instanceof Error ? failure.message : failure)] }); }
   const limit = Number.isInteger(args.maxMatches) && (args.maxMatches as number) >= 1 ? args.maxMatches as number : MAX_MATCHES_DEFAULT;
-  const { files, skipped } = collectFiles(root, request.paths ?? ["."], request.language);
+  const lease=ctx?.localRetrieval;if(lease&&lease.workspaceRoot("ast_grep_search")!==root)throw Error("RETRIEVAL_SCOPE_UNAVAILABLE");
+  const { files, skipped } = collectFiles(root, request.paths ?? ["."], request.language,lease?file=>lease.assertCandidate("ast_grep_search",file):undefined);
   const output: (SingleMatch & { file: string })[] = [], problems: string[] = [];
   let matchingFiles = 0, limited = false;
   try {
     for (const file of files) {
       if (output.length >= limit) { limited = true; break; }
       let source: string;
+      if(lease&&!lease.assertCandidate("ast_grep_search",file.absPath))continue;
       try { source = fs.readFileSync(file.absPath, "utf8"); } catch { skipped.push(file.relPath); continue; }
       try {
         const found = searchOneFile(source, file.lang, request.pattern);

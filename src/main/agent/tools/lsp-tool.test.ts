@@ -35,3 +35,13 @@ describe("Code semantic-query adapter", () => {
     expect(register.mock.calls.map(([entry]) => entry.id)).toEqual(["lsp"]);
   });
 });
+
+it("rechecks the bound Code scope after the LSP response and hides out-of-scope result locations",async()=>{
+ let live=true;const root=context.resolvedWorkspaceRoot;
+ const owner={current:()=>live,workspaceRoot:()=>live?root:undefined,assertCandidate:(_id:string,f:string)=>f===root||f===path.join(root,"ok.ts")};
+ const manager={execute:vi.fn(async()=>({operation:"workspaceSymbol" as const,workspaceRoot:root,serverId:"fixture",message:"offline",items:[{location:{uri:"file:///C:/outside.ts"}}]}))};
+ const tool=createLspTool(manager);
+ expect(JSON.parse(await tool.execute({operation:"workspaceSymbol",query:"find"},{...context,localRetrieval:owner} as never)).items).toEqual([]);
+ manager.execute.mockImplementationOnce(async()=>{live=false;return {operation:"workspaceSymbol",workspaceRoot:root,serverId:"fixture",message:"outside",items:[]};});
+ await expect(tool.execute({operation:"workspaceSymbol",query:"find"},{...context,localRetrieval:owner} as never)).rejects.toThrow();
+});

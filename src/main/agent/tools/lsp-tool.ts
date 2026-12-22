@@ -81,9 +81,11 @@ export function createLspTool(manager: LspManagerPort): ToolDefinition {
   }, async (args, ctx) => {
       const request = queryFrom(args);
       const workspace = trustedWorkspace(ctx);
-      assertUnprotectedFileTargets(lspTargets(args, ctx));
+      const targets=lspTargets(args,ctx);const lease=ctx?.localRetrieval;
+      const live=()=>{if(lease&&(lease.workspaceRoot("lsp")!==workspace.resolvedWorkspaceRoot||targets.some(file=>!lease.assertCandidate("lsp",file))))throw Error("RETRIEVAL_SCOPE_UNAVAILABLE");};
+      live();assertUnprotectedFileTargets(targets);
       const response = await manager.execute(request, workspace);
-      const blocked = protectedFilePolicy();
+      live();const protectedPath=protectedFilePolicy();const blocked=(file:string)=>protectedPath(file)||!!lease&&!lease.assertCandidate("lsp",file);
       const items = response.items.filter(item => !returnedProtectedLocation(item, blocked));
       return JSON.stringify(items.length === response.items.length ? response
         : { ...response, items, message: items.length ? response.message : "语言服务未返回可展示结果。" });

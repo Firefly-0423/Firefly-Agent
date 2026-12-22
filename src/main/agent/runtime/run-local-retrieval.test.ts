@@ -16,7 +16,17 @@ it("admits only the bound root and the exact selected document, then latches rev
  }finally{if(path.dirname(dir)===path.resolve(os.tmpdir())&&path.basename(dir).startsWith("p31-scope-"))fs.rmSync(dir,{recursive:true,force:true});}
 });
 it("only materializes the original entitled Chat sources and rechecks after awaiting",async()=>{
- let live=true;const doc={kind:"document" as const,filePath:"fixture",name:"fixture"},materialize=vi.fn(async()=>{live=false;return "old-evidence";});
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"p31-loop-"));try{const file=path.join(dir,"fixture.md");fs.writeFileSync(file,"synthetic");
+ let live=true;const doc={kind:"document" as const,filePath:file,name:"fixture"},materialize=vi.fn(async()=>{live=false;return "old-evidence";});
  const lease=createRunLocalRetrieval({session:"chat",mode:"chat",currentMode:()=>"chat",liveWorkspace:()=>undefined,documents:()=>live?[doc]:[],available:()=>true,materialize});
- await expect(lease.queryDocuments("where",2)).rejects.toThrow();expect(materialize).toHaveBeenCalledOnce();
+ await expect(lease.queryDocuments("where",2)).rejects.toThrow();expect(materialize).toHaveBeenCalledOnce();}finally{fs.rmSync(dir,{recursive:true,force:true})}
+});
+
+it("does not return replaced/dropped attachments while a second authorized document is still present",async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"p31-doc-"));try{
+  const docs=["A.md","B.md"].map(name=>({kind:"document" as const,name,filePath:path.join(dir,name)}));for(const d of docs)fs.writeFileSync(d.filePath,d.name);
+  let current=docs;const lease=createRunLocalRetrieval({session:"s",mode:"chat",currentMode:()=>"chat",liveWorkspace:()=>undefined,documents:()=>current,available:()=>true,materialize:async d=>{current=[docs[1]];return d.name}});
+  await expect(lease.queryDocuments("one",2)).rejects.toThrow();current=docs;fs.renameSync(docs[0].filePath,docs[0].filePath+".old");fs.writeFileSync(docs[0].filePath,"different");
+  expect(lease.assertCandidate("imported_docs",docs[0].filePath)).toBe(false);
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });

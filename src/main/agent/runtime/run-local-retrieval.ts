@@ -1,4 +1,5 @@
 import path from "node:path";
+import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
 import { protectedFilePolicy } from "../tools/protected-file-targets";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
@@ -27,20 +28,26 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    const g=generations.get(id as typeof governedIds[number]);return g===toolModeRevocation(mode,id,mode==="chat");
   }catch{return false}
  };
- const workspace=()=>{const now=input.liveWorkspace();return root&&now?.workspaceRoot===root&&now.boundAt===at?root:undefined;};
- const documents=()=>input.documents().filter(d=>d.kind==="document");
+ const workspace=()=>{const now=input.liveWorkspace();return root&&originalRootKey&&fileKey(root)===originalRootKey&&now?.workspaceRoot===root&&now.boundAt===at?root:undefined;};
+ const ownedDocuments=()=>input.documents().filter(d=>d.kind==="document");
  const protectedPath=protectedFilePolicy();
  const fileKey=(value:string)=>{try{const stat=fs.statSync(value,{bigint:true});return [stat.dev,stat.ino].join(":");}catch{return undefined}};
  const originalRootKey=root?fileKey(root):undefined;
+ const docKey=(d:PendingChatAttachment)=>JSON.stringify([d.filePath,d.name,d.readScope??null]);
+ const docVersion=(d:PendingChatAttachment)=>{const a=retrievalFileVersion(d.filePath,protectedPath),b=d.readScope?retrievalFileVersion(d.readScope.path,protectedPath):a;return a&&b?a+"|"+b:undefined;};
+ const originals=new Map<string,string>();try{for(const d of ownedDocuments()){const v=docVersion(d);if(v)originals.set(docKey(d),v);}}catch{/* No active source. */}
+ const documents=()=>ownedDocuments().filter(d=>{const k=docKey(d),v=originals.get(k);if(!v)return false;if(docVersion(d)===v)return true;originals.delete(k);return false;});
  const selectedFile=(filename:string)=>{const resolved=path.resolve(filename);return documents().find(d=>path.resolve(d.filePath)===resolved||d.readScope&&path.resolve(d.readScope.path)===resolved);};
  const nested=(base:string,candidate:string)=>{const rel=path.relative(base,candidate);return rel===""||(!path.isAbsolute(rel)&&rel!==".."&&!rel.startsWith(".."+path.sep));};
  const assertCandidate=(id:string,filename:string):boolean=>{try{
-   if(!valid(id)||!path.isAbsolute(filename)||protectedPath(filename))return false;
+   if(!valid(id)||!path.isAbsolute(filename)||/^(?:\\\\|\/\/)/.test(filename)||protectedPath(filename))return false;
    const actual=fs.realpathSync.native(filename);
    if(path.relative(actual,path.resolve(filename))!=="")return false;
    const selected=(id==="read_file"||id==="search_text"||id==="imported_docs")?selectedFile(filename):undefined;
-   if(selected)return fs.statSync(actual).isFile();
-   const active=workspace();return !!active&&!!originalRootKey&&fileKey(active)===originalRootKey&&nested(active,actual);
+   if(selected)return true;
+   if(ownedDocuments().some(d=>path.resolve(d.filePath)===actual||d.readScope&&path.resolve(d.readScope.path)===actual))return false;
+   const active=workspace();if(!active||!nested(active,actual))return false;
+   const observed=fs.lstatSync(actual,{bigint:true});return observed.isDirectory()||observed.isFile()&&observed.nlink===1n;
   }catch{return false}};
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
  return Object.freeze({
@@ -51,7 +58,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
   async queryDocuments(query:string,max:number){if(!current("imported_docs"))return deny();
    const out:string[]=[];for(const doc of documents().slice(0,max)){if(!current("imported_docs"))return deny();
     const value=await input.materialize!(doc,query);
-    if(!current("imported_docs"))return deny();if(value)out.push(value.slice(0,16000));}
+    if(!current("imported_docs")||!documents().some(d=>docKey(d)===docKey(doc)))return deny();if(value)out.push(value.slice(0,16000));}
    return out.join("\n\n");}
  });
 }
