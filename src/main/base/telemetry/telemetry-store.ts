@@ -469,12 +469,11 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
 export function enqueueTelemetrySpan(span: StoredSpanPayload): boolean {
   try {
     if (!enabled || !initialized || !worker || workerFailed || shuttingDown) return false;
-    if (span.captureEpoch !== undefined && span.captureEpoch !== getTelemetryCaptureEpoch(span.accountScope)) {
-      return false;
-    }
-    const clearedAt = getTelemetryClearedAtMs(span.accountScope);
-    if (clearedAt > 0 && span.startedAtMs < clearedAt) {
-      return false;
+    if (span.captureEpoch !== undefined) {
+      if (span.captureEpoch !== getTelemetryCaptureEpoch(span.accountScope)) return false;
+    } else {
+      const clearedAt = getTelemetryClearedAtMs(span.accountScope);
+      if (clearedAt > 0 && span.startedAtMs < clearedAt) return false;
     }
     if (queue.length >= maxQueueSize) {
       droppedSpans += 1;
@@ -689,7 +688,11 @@ export async function clearTelemetryData(accountScope?: string): Promise<{ delet
     await new Promise((r) => setTimeout(r, 5));
   }
   // Drop anything enqueued for this scope before clear finished (safety check).
-  queue = queue.filter((span) => span.accountScope !== scope || (span.startedAtMs >= getTelemetryClearedAtMs(scope) && (span.captureEpoch === undefined || span.captureEpoch === getTelemetryCaptureEpoch(scope))));
+  queue = queue.filter((span) => span.accountScope !== scope || (
+    span.captureEpoch !== undefined
+      ? span.captureEpoch === getTelemetryCaptureEpoch(scope)
+      : span.startedAtMs >= getTelemetryClearedAtMs(scope)
+  ));
   try {
     const res = await sendRequest<{ deletedSpans: number; retainedSpans: number }>("clear", { accountScope: scope });
     retainedSpans = res.retainedSpans;

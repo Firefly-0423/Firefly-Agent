@@ -472,26 +472,46 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   let failed=false;
   const start=()=>{onSend();host.onCompactionLifecycle?.({status:"started",messageCountBefore:messageCount});};
   const guard=async(send:()=>Promise<Response>)=>{signal?.throwIfAborted(); start();return send();};
-  const compactTelemetry = { sessionId: host.toolContext?.conversationId ?? null, runId: host.runId ?? null, round: run.rounds };
+  const compactTelemetry = {
+    sessionId: host.toolContext?.conversationId ?? null,
+    runId: host.runId ?? null,
+    round: run.rounds,
+    ...(host.meterRates ? { rates: host.meterRates } : {}),
+  };
   const replacement=mayUseNative?await (async()=>{
-    const compactBegan=performance.now();
+    let dispatched=false;
+    let compactStartedAtMs=Date.now();
+    let compactBegan=performance.now();
+    let compactUsage:ChatResponse["usage"]|undefined;
+    const trackedGuard=async(send:()=>Promise<Response>)=>guard(async()=>{
+      dispatched=true;
+      compactStartedAtMs=Date.now();
+      compactBegan=performance.now();
+      return send();
+    });
     try{
       const compacted=await compactResponsesHistory(officialAdapter,host.vendorConfig,{
         model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],
-      },signal,guard);
-      recordLlmSpan({
-        kind:"compaction",operationName:"compaction",primitive:"compaction",name:"compaction.responses_native",
-        providerName:host.vendorConfig.provider,model:host.vendorConfig.model,cacheAccounting:"included",
-        durationMs:Math.max(0,performance.now()-compactBegan),status:"ok",...compactTelemetry,
-      });
+      },signal,trackedGuard,undefined,usage=>{compactUsage=usage;});
+      if(dispatched){
+        recordLlmSpan({
+          kind:"compaction",operationName:"compaction",primitive:"compaction",name:"compaction.responses_native",
+          providerName:host.vendorConfig.provider,model:host.vendorConfig.model,cacheAccounting:"included",
+          usage:compactUsage,startedAtMs:compactStartedAtMs,
+          durationMs:Math.max(0,performance.now()-compactBegan),status:"ok",...compactTelemetry,
+        });
+      }
       return compacted;
     }catch(error){
-      const aborted=signal?.aborted===true||(error instanceof Error&&(error.name==="AbortError"));
-      recordLlmSpan({
-        kind:"compaction",operationName:"compaction",primitive:"compaction",name:"compaction.responses_native",
-        providerName:host.vendorConfig.provider,model:host.vendorConfig.model,cacheAccounting:"included",
-        durationMs:Math.max(0,performance.now()-compactBegan),status:aborted?"cancelled":"error",error,...compactTelemetry,
-      });
+      if(dispatched){
+        const aborted=signal?.aborted===true||(error instanceof Error&&(error.name==="AbortError"));
+        recordLlmSpan({
+          kind:"compaction",operationName:"compaction",primitive:"compaction",name:"compaction.responses_native",
+          providerName:host.vendorConfig.provider,model:host.vendorConfig.model,cacheAccounting:"included",
+          usage:compactUsage,startedAtMs:compactStartedAtMs,
+          durationMs:Math.max(0,performance.now()-compactBegan),status:aborted?"cancelled":"error",error,...compactTelemetry,
+        });
+      }
       throw error;
     }
   })():await compressForAgentLoop({messages:view,
@@ -550,6 +570,7 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
         sessionId: toolContext?.conversationId ?? null,
         runId: runId ?? null,
         round: run.rounds,
+        ...(run.input.meterRates ? { rates: run.input.meterRates } : {}),
       });
   } finally {
     const remainder = prefix.finish();

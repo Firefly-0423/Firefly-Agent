@@ -90,6 +90,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       let dispatched = false;
       let compactStartedAtMs = Date.now();
       let compactBegan = performance.now();
+      let compactUsage: ChatResponse["usage"] | undefined;
       const providerName = options.settings.provider || options.adapter.id;
       try {
         const compacted = await compactResponsesHistory(options.adapter, vendor,
@@ -100,11 +101,13 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
             compactStartedAtMs = Date.now();
             compactBegan = performance.now();
             return send();
-          });
+          }, undefined, usage => { compactUsage = usage; });
         if (dispatched) {
           recordLlmSpan({
             kind: "compaction", operationName: "compaction", primitive: "compaction", name: "compaction.responses_native",
             providerName, model: vendor.model, cacheAccounting: "included",
+            usage: compactUsage,
+            ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
             startedAtMs: compactStartedAtMs, durationMs: Math.max(0, performance.now() - compactBegan),
             status: "ok", ...(options.runId ? { runId: options.runId } : {}),
           });
@@ -116,6 +119,8 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
           recordLlmSpan({
             kind: "compaction", operationName: "compaction", primitive: "compaction", name: "compaction.responses_native",
             providerName, model: vendor.model, cacheAccounting: "included",
+            usage: compactUsage,
+            ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
             startedAtMs: compactStartedAtMs, durationMs: Math.max(0, performance.now() - compactBegan),
             status: aborted ? "cancelled" : "error", error, ...(options.runId ? { runId: options.runId } : {}),
           });
@@ -222,6 +227,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       model: options.settings.model,
       cacheAccounting,
       usage: detail?.usage,
+      ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
       startedAtMs: attemptStartedAtMs,
       durationMs: Math.max(0, ended - attemptBegan),
       ...(firstContentAt !== undefined ? { ttftMs: Math.max(0, firstContentAt - attemptBegan) } : {}),
@@ -270,7 +276,15 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       throw failure;
     }
   };
+  const isPreSendLocalError = (failure: unknown): boolean => {
+    const msg = failure instanceof Error ? failure.message : "";
+    return msg === "MEMORY_CONTEXT_STREAM_UNSUPPORTED"
+      || msg === "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"
+      || msg === "MEMORY_CONTEXT_TRANSCRIPT_STALE"
+      || msg === "MEMORY_CONTEXT_REQUEST_CHANGED";
+  };
   const requestWithFallback = async (history: ChatMessage[]) => {
+    options.signal?.throwIfAborted();
     attemptStartedAtMs = Date.now();
     attemptBegan = performance.now();
     firstContentAt = undefined;
@@ -284,9 +298,12 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       return completed;
     } catch (failure) {
       if (!(failure instanceof StreamUnavailableError) || partial) {
-        recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure });
+        if (!isPreSendLocalError(failure)) {
+          recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure });
+        }
         throw failure;
       }
+      options.signal?.throwIfAborted();
       attemptStartedAtMs = Date.now();
       attemptBegan = performance.now();
       firstContentAt = undefined;
@@ -299,7 +316,9 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         }
         return { response, needsReveal: true };
       } catch (fallbackFailure) {
-        recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: fallbackFailure });
+        if (!isPreSendLocalError(fallbackFailure)) {
+          recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: fallbackFailure });
+        }
         throw fallbackFailure;
       }
     }

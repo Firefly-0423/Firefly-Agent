@@ -99,10 +99,12 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
     admission?: { assert: () => void; wireLimit: number; nativeWindow?: number }) {
     const failure = role === "summarizer" ? "SECONDARY_SUMMARY_UNAVAILABLE" : "SECONDARY_CLASSIFICATION_UNAVAILABLE";
     let dispatched = false;
+    let recorded = false;
     let dispatchStartedAtMs = 0;
     let dispatchBegan = 0;
     let dispatchedConfig: VendorConfig | undefined;
     let dispatchedTransport: Transport | undefined;
+    let dispatchedRates: import("../../../shared/harness-tier").TurnMeterRates | undefined;
     try {
       const config = resolve(role);
       if (!config || signal?.aborted) throw new Error(failure);
@@ -124,6 +126,9 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
         Buffer.byteLength(prepared.serializedBody)>wireLimit)) throw new Error(failure);
       dispatchedConfig = config;
       dispatchedTransport = getAdapterForConfig(config).transport;
+      if (role === "summarizer" && selected.summarizerProfileId) {
+        dispatchedRates = catalog().modelProfiles?.find((item) => item.id === selected.summarizerProfileId)?.meterRates;
+      }
       const trackedSend = (send: () => Promise<Response>) => {
         dispatched = true;
         dispatchStartedAtMs = Date.now();
@@ -140,7 +145,8 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
           return trackedSend(send);
         },
       });
-      if (role === "summarizer" && dispatched && dispatchedConfig) {
+      if (role === "summarizer" && dispatched && dispatchedConfig && !recorded) {
+        recorded = true;
         const validReply = completedReply(dispatchedTransport, response) && !response.refusal && !response.toolCalls.length && Boolean(response.text.trim());
         recordLlmSpan({
           kind: "compaction",
@@ -151,6 +157,7 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
           model: dispatchedConfig.model,
           cacheAccounting: dispatchedTransport === "anthropic" ? "separate" : "included",
           usage: response.usage,
+          ...(dispatchedRates ? { rates: dispatchedRates } : {}),
           startedAtMs: dispatchStartedAtMs,
           durationMs: Math.max(0, performance.now() - dispatchBegan),
           status: validReply ? "ok" : "error",
@@ -161,7 +168,8 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
       if (!completedReply(dispatchedTransport, response) || response.refusal || response.toolCalls.length || !response.text.trim()) throw new Error(failure);
       return response.text.trim();
     } catch (error) {
-      if (role === "summarizer" && dispatched && dispatchedConfig && !(error instanceof Error && error.message === failure)) {
+      if (role === "summarizer" && dispatched && dispatchedConfig && !recorded) {
+        recorded = true;
         const aborted = signal?.aborted === true || (error instanceof Error && error.name === "AbortError");
         recordLlmSpan({
           kind: "compaction",
@@ -171,6 +179,7 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
           providerName: dispatchedConfig.provider,
           model: dispatchedConfig.model,
           cacheAccounting: dispatchedTransport === "anthropic" ? "separate" : "included",
+          ...(dispatchedRates ? { rates: dispatchedRates } : {}),
           startedAtMs: dispatchStartedAtMs,
           durationMs: Math.max(0, performance.now() - dispatchBegan),
           status: aborted ? "cancelled" : "error",

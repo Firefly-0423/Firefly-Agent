@@ -102,6 +102,7 @@ export type ModelSettingsLite = {
   targetCompactWindowTokens?: number;
   profileTargetCompactTokens?: number;
   harnessTier?: import("../../../shared/harness-tier").HarnessTier;
+  meterRates?: import("../../../shared/harness-tier").TurnMeterRates;
   googleContextCaching?: boolean;
   ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   responsesNativeCompaction?: boolean;
@@ -466,6 +467,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
         globalTargetCompactTokens: model.targetCompactWindowTokens,
         ...(model.multimodal === true ? { multimodal: true as const } : {}),
         ...(model.harnessTier ? { harnessTier: model.harnessTier } : {}),
+        ...(model.meterRates ? { meterRates: model.meterRates } : {}),
         ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
         responsesNativeCompaction: model.responsesNativeCompaction,
         googleContextCaching: model.googleContextCaching, ollamaNative: model.ollamaNative, anthropicNative: model.anthropicNative, profileId: model.profileId,

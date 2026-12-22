@@ -70,6 +70,7 @@ export type ModelSettings = {
   /** Default soft compaction target, independent of the active profile's value. */
   targetCompactWindowTokens?: number;
   harnessTier?: HarnessTier;
+  meterRates?: import("../../../shared/harness-tier").TurnMeterRates;
   responsesNativeCompaction?: boolean;
   googleContextCaching?: boolean;
   ollamaNative?: OllamaNativeOptions;
@@ -319,6 +320,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
   return {
     mode, schemaVersion: MODEL_SETTINGS_SCHEMA_VERSION, provider, displayName: profile.displayName,
     ...(profile.harnessTier ? { harnessTier: profile.harnessTier } : {}),
+    ...(profile.meterRates ? { meterRates: profile.meterRates } : {}),
     baseUrl: profile.baseUrl, model: profile.model, apiKey: profile.apiKey, explicitTransport: profile.explicitTransport,
     reasoning: profile.reasoning, // 顶层镜像，与 explicitTransport 同源（perProvider[currentProvider].reasoning）
     responsesNativeCompaction: profile.responsesNativeCompaction,
@@ -391,6 +393,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
     ...settings,
     provider: profile.provider, displayName: profile.displayName, baseUrl: profile.baseUrl, model: profile.model,
     harnessTier: profile.harnessTier,
+    ...(profile.meterRates ? { meterRates: profile.meterRates } : {}),
     apiKey: profile.apiKey, explicitTransport: profile.explicitTransport, reasoning: profile.reasoning, reasoningLevels: profile.reasoningLevels,
     summarizerProfileId: profile.summarizerProfileId, classifierProfileId: profile.classifierProfileId,
     responsesNativeCompaction: profile.responsesNativeCompaction,

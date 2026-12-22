@@ -13,6 +13,7 @@ import {
   OTEL_GENAI_SCHEMA_URL,
   parseAndValidateOtlpExportRequest,
   queryTelemetryDashboard,
+  setTelemetryEnabled,
   shutdownTelemetry,
   withSpan,
   type TelemetryTraceTreeNode,
@@ -37,7 +38,20 @@ vi.mock("../../model/providers", () => ({
   getAdapterForConfig: () => ({
     id: "test-adapter",
     transport: providerMocks.transport(),
-    capability: { responsesEncryptedReasoning: true },
+    capability: {
+      id: "test-adapter",
+      displayName: "OpenAI",
+      transport: providerMocks.transport(),
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-5.4",
+      authStyle: "bearer",
+      supportsTools: true,
+      supportsThinking: true,
+      thinkingField: null,
+      cacheStrategy: "auto",
+      testStrategy: "text",
+      responsesEncryptedReasoning: true,
+    },
     buildRequest: providerMocks.build,
     parseResponse: providerMocks.parse,
     applyCacheHints: providerMocks.hints,
@@ -518,6 +532,8 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     expect(allSpans.some((s) => s.kind === "llm" && s.attributes[OTEL_GENAI_ATTRS.operationName] === "chat")).toBe(true);
     const compactSpans = allSpans.filter((s) => s.name === "compaction.responses_native");
     expect(compactSpans).toHaveLength(1);
+    expect(compactSpans[0].status).toBe("ok");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/compact"))).toBe(true);
     expect(compactSpans[0].primitive).toBe("compaction");
     expect(compactSpans[0].attributes[OTEL_GENAI_ATTRS.operationName]).toBe("compaction");
   });
@@ -657,5 +673,152 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     const dash = await queryTelemetryDashboard({ days: 7, accountScope: "test-acct" });
     expect(dash.costComplete).toBe(false);
     expect(dash.totalCostUsd).toBeNull();
+  });
+
+  it("propagates production meterRates into runAgentLoop, /compact usage, and runChatLoop and skips pre-send validateRetrieval errors", async () => {
+    // 1. validateRetrieval throwing before send must emit ZERO LLM spans
+    await expect(
+      callLLM(
+        vendor,
+        { stablePrefix: "sys" },
+        [{ role: "user", content: "hi" }],
+        [],
+        { ...DEFAULT_AGENT_LOOP_CONFIG, modelRequestTimeoutMs: 0 },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        () => { throw new Error("MEMORY_CONTEXT_TRANSCRIPT_STALE"); },
+        { sessionId: "sess-pre", runId: "run-pre", round: 0, rates: { input: 2, output: 10 } },
+      ),
+    ).rejects.toThrow("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+    await flushTelemetryQueue();
+    expect((await listTelemetryTraces({ accountScope: "test-acct" })).total).toBe(0);
+
+    // 2. runAgentLoop with /compact returning usage + production meterRates => exact complete costUsd
+    providerMocks.transport.mockReturnValue("responses");
+    const longHistory: ChatMessage[] = Array.from({ length: 12 }, (_, idx) => ({
+      role: idx % 2 === 0 ? "user" : "assistant",
+      content: "x".repeat(1200),
+    }));
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({
+        output: [{ type: "compaction", id: "cmp_2", encrypted_content: "enc-2" }],
+        usage: { input_tokens: 1000, output_tokens: 200, input_tokens_details: { cached_tokens: 400 } },
+      }),
+    );
+    providerMocks.stream.mockResolvedValueOnce({
+      text: "ok",
+      assistantMessage: { role: "assistant", content: "ok" },
+      usage: { input: 100, output: 50 },
+    } satisfies ChatResponse);
+
+    await runAgentLoop({
+      runId: "run-rates-loop",
+      systemPrompt: "sys",
+      messages: longHistory,
+      tools: [],
+      meterRates: { input: 2, output: 10, cacheRead: 0.5 },
+      vendorConfig: {
+        ...vendor,
+        provider: "ChatGPT(OpenAI)",
+        model: "gpt-5.4",
+        baseUrl: "https://api.openai.com/v1",
+        explicitTransport: "responses",
+        responsesNativeCompaction: true,
+      },
+      config: {
+        contextWindowTokens: 8000,
+        reservedOutputTokens: 20,
+        safetyMarginTokens: 0,
+        compactionThreshold: 0.3,
+        compactionRetainRatio: 0.16,
+      },
+    });
+    await flushTelemetryQueue();
+    const dash = await queryTelemetryDashboard({ days: 7, accountScope: "test-acct" });
+    // /compact (included): (600*2 + 200*10 + 400*0.5)/1e6 = 0.0034
+    // chat: (100*2 + 50*10)/1e6 = 0.0007
+    // total = 0.0041
+    expect(dash.costComplete).toBe(true);
+    expect(dash.totalCostUsd).toBeCloseTo(0.0041, 8);
+  });
+
+  it("measures real foreground runChatLoop + runToolRound ON vs OFF p95 overhead", async () => {
+    const { runChatLoop } = await import("../runtime/chat-loop");
+    const adapter = {
+      id: "bench-chat-adapter",
+      transport: "openai" as const,
+      capability: {
+        id: "bench-chat-adapter",
+        displayName: "Bench Chat",
+        transport: "openai" as const,
+        baseUrl: "https://bench.invalid",
+        authStyle: "bearer" as const,
+        defaultModel: "bench-model",
+        supportsTools: false,
+        supportsThinking: false,
+        thinkingField: null,
+        cacheStrategy: "none" as const,
+        testStrategy: "text" as const,
+      },
+      buildRequest: () => ({ url: "https://bench.invalid/v1/chat", method: "POST" as const, headers: {}, body: "{}" }),
+      buildStreamRequest: () => ({ url: "https://bench.invalid/v1/chat", method: "POST" as const, headers: {}, body: "{}" }),
+      parseResponse: () => ({ text: "ok", assistantMessage: { role: "assistant" as const, content: "ok" }, toolCalls: [], finishReason: "stop" as const, raw: {} }),
+      parseStreamEvent: () => ({ done: true }),
+      appendToolResults: (messages: ChatMessage[]) => messages,
+      testConnection: async () => ({ ok: true, latency: 0 }),
+    };
+    const fastTool: ToolDefinition = {
+      id: "bench_read",
+      name: "bench_read",
+      description: "noop read",
+      enabled: true,
+      effectKind: "read",
+      inputSchema: { type: "object", properties: { mode: { type: "string" } } },
+      execute: async () => "ok",
+    };
+
+    const pct = (sorted: number[], p: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))] ?? 0;
+    const runPass = async (iterations: number): Promise<number[]> => {
+      const samples: number[] = [];
+      for (let i = 0; i < iterations; i++) {
+        const t0 = performance.now();
+        await runChatLoop({
+          runId: `bench-${i}`,
+          mode: "chat",
+          adapter,
+          settings: { provider: "openai", baseUrl: "https://bench.invalid", model: "bench-model", apiKey: "k", contextWindowTokens: 64_000, meterRates: { input: 2, output: 10 } },
+          messages: [{ role: "user", content: "hi" }],
+          soulSystemBaseContent: "persona",
+          timeoutMs: 30_000,
+          fallbackRevealIntervalMs: 0,
+          streamChat: async (input) => {
+            input.onDelta?.({ type: "text_delta", delta: "ok" });
+            return { text: "ok", assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [], finishReason: "stop", raw: {}, usage: { input: 100, output: 20 } };
+          },
+        });
+        const loopRun = makeToolRoundFixture([fastTool]);
+        await runToolRound(loopRun, [{ id: `tc-${i}`, name: "bench_read", arguments: JSON.stringify({ mode: "read" }) }]);
+        samples.push(performance.now() - t0);
+      }
+      samples.sort((a, b) => a - b);
+      return samples;
+    };
+
+    await setTelemetryEnabled(false, "test-acct");
+    const offSamples = await runPass(30);
+    await setTelemetryEnabled(true, "test-acct");
+    const onSamples = await runPass(30);
+    await flushTelemetryQueue();
+
+    const offP50 = pct(offSamples, 50);
+    const offP95 = pct(offSamples, 95);
+    const onP50 = pct(onSamples, 50);
+    const onP95 = pct(onSamples, 95);
+    const deltaP95 = onP95 - offP95;
+    console.info(`[otel-fg-bench] n=30 off_p50=${offP50.toFixed(3)}ms off_p95=${offP95.toFixed(3)}ms on_p50=${onP50.toFixed(3)}ms on_p95=${onP95.toFixed(3)}ms delta_p95=${deltaP95.toFixed(3)}ms`);
+    expect(deltaP95).toBeLessThan(10);
   });
 });

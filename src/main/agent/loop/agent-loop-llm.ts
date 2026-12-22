@@ -81,12 +81,34 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
     });
     return response;
   };
+  let guardedDispatched = false;
   const guardedCall: typeof streamChatWithSdk = input => {
     const identity={providerId:requestProviderIdentity(vendorConfig.baseUrl),model:vendorConfig.model,transport:adapter.transport,framingVersion:"scoped-retrieval-v1"};
     const prepared=prepareModelCall(adapter,input.request,vendorConfig,identity,{validateCurrent:validateRetrieval,persistDiagnostics:false});
-    return dispatchPreparedModelCall({prepared,config:vendorConfig,timeoutMs:input.timeoutMs,signal:input.signal,onDelta:input.onDelta});
+    return dispatchPreparedModelCall({
+      prepared,
+      config:vendorConfig,
+      timeoutMs:input.timeoutMs,
+      signal:input.signal,
+      onDelta:input.onDelta,
+      guardSend: (send) => {
+        guardedDispatched = true;
+        startedAtMs = Date.now();
+        began = performance.now();
+        return send();
+      },
+    });
+  };
+  const isPreSendLocalError = (cause: unknown): boolean => {
+    if (validateRetrieval && !guardedDispatched) return true;
+    const msg = cause instanceof Error ? cause.message : "";
+    return msg === "MEMORY_CONTEXT_REQUEST_CHANGED"
+      || msg === "MEMORY_CONTEXT_TRANSCRIPT_STALE"
+      || msg === "RETRIEVAL_EVIDENCE_REVOKED"
+      || msg === "MEMORY_CONTEXT_STREAM_UNSUPPORTED";
   };
   const recordFailure = (cause: unknown, activeSignal?: AbortSignal): void => {
+    if (isPreSendLocalError(cause)) return;
     recordLlmSpan({
       providerName: vendorConfig.provider,
       model: vendorConfig.model,
@@ -146,6 +168,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   const serialized = adapter.buildRequest(capTaskModelOutput(retry, adapter.transport), vendorConfig);
   const pending = config.modelRequestTimeoutMs > 0
     ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(config.modelRequestTimeoutMs)]) : signal;
+  pending?.throwIfAborted();
   const lease = reserveTaskSerializedBody(serialized.body, adapter.transport, pending);
   let response: Response;
   try {
