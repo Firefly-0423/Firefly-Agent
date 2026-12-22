@@ -191,7 +191,7 @@ export function createDesktopConversationCompaction(options: Options) {
         const opened = await options.open(id);
         assertBinding();
         const context = createContext(opened, binding), { actorToken, actorAuthority } = opened;
-        adapter = createConversationTranscriptAdapter({ enabled: true, checkpointCapture: true, context, actorAuthority, actorToken,
+        adapter = createConversationTranscriptAdapter({ enabled: true, checkpointCapture: true, scopedRetrieval:true, context, actorAuthority, actorToken,
           store: options.store, runReader: options.runReader, observedEventEpochs: opened.eventEpochs })!;
         const capture = await adapter.captureRun();
         const prefixSize = capture.summaryTurnCount(keep), prefix = capture.checkpointProofs.slice(0, prefixSize);

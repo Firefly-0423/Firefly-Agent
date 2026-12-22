@@ -1,3 +1,4 @@
+import { isLocalRetrievalId } from "../../../tooling/registry/local-retrieval-ids";
 import { assertContextSecretFree } from "../../../memory/core/source-secret-screen";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -167,7 +168,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     validateOwnerSessionId(input.ownerSessionId);
     validateRange(input.offset, input.length);
     const id = parseResultRef(input.resultRef);
-    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel);
+    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel, input.denyScopedRetrieval);
     if (!stored) return null;
     return { ...(input.forModel?{sourceBudgetClass:this.sourceBudgetClass(stored.meta.toolName)}:{}), content: sliceCodePoints(stored.output, input.offset, input.length), offset: input.offset,
       totalCodePoints: stored.meta.codePoints, resultRef: input.resultRef };
@@ -176,7 +177,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     validateOwnerSessionId(input.ownerSessionId);
     if (!input.query || Array.from(input.query).length > MAX_READ_CODE_POINTS) throw new ToolOutputInvalidInputError("query 必须是 1-8192 个 Unicode 码点");
     const id = parseResultRef(input.resultRef);
-    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel);
+    const stored = await this.readAndValidate(this.recordDir(input.conversationId, id), input.conversationId, id, input.ownerSessionId, input.forModel, input.denyScopedRetrieval);
     if (!stored) return null;
     const content = Array.from(stored.output);
     const needle = Array.from(input.query);
@@ -191,13 +192,13 @@ export class FileToolOutputStore implements ToolOutputStore {
   }
   /** Resolve only storage metadata so the compatibility tool can redirect a new
    * artifact without silently switching the caller's byte and code-point units. */
-  async findArtifactRef(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId">): Promise<string | null> {
+  async findArtifactRef(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId" | "denyScopedRetrieval">): Promise<string | null> {
     validateOwnerSessionId(input.ownerSessionId);
     const id = parseResultRef(input.resultRef);
     const meta = ephemeralConversations.has(input.conversationId) ? memoryResults.get(input.conversationId)?.get(id)?.meta
       : await this.readMetaIfPresent(this.recordDir(input.conversationId, id));
     return meta?.conversationId === input.conversationId && meta.recordId === id
-      && meta.ownerSessionId === input.ownerSessionId && meta.artifactBlocks ? artifactPrefix + id : null;
+      && meta.ownerSessionId === input.ownerSessionId && (!input.denyScopedRetrieval||!isLocalRetrievalId(meta.toolName)) && meta.artifactBlocks ? artifactPrefix + id : null;
   }
   /** Receipts may be retained, but tool resumption never receives this body unless requested.
    * Hash only the bounded set of blocks selected by the requested byte range. */
@@ -208,7 +209,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     const conversation = input.conversationId;
     const owned = (meta: RecordMeta | undefined | null) => meta?.recordId === recordId
       && meta.conversationId === conversation && meta.ownerSessionId === input.ownerSessionId
-      && Boolean(meta.artifactBlocks) && meta.artifactModelReadable === true;
+      && (!input.denyScopedRetrieval||!isLocalRetrievalId(meta.toolName)) && Boolean(meta.artifactBlocks) && meta.artifactModelReadable === true;
     if (ephemeralConversations.has(conversation)) {
       const stored = memoryResults.get(conversation)?.get(recordId);
       if (!stored || !owned(stored.meta)) return null;
@@ -295,18 +296,18 @@ export class FileToolOutputStore implements ToolOutputStore {
       return decoded;
     } catch (cause) { if (isNodeNotFound(cause)) return null; throw cause; }
   }
-  private async readAndValidate(directory: string, conversationId: string, recordId: string, ownerSessionId?: string, forModel = false): Promise<Stored | null> {
+  private async readAndValidate(directory: string, conversationId: string, recordId: string, ownerSessionId?: string, forModel = false, denyScopedRetrieval = false): Promise<Stored | null> {
     if (ephemeralConversations.has(conversationId)) {
       const stored = memoryResults.get(conversationId)?.get(recordId);
       if (!stored || stored.meta.recordId !== recordId || stored.meta.conversationId !== conversationId) return null;
       if ((forModel || ownerSessionId !== undefined) && stored.meta.ownerSessionId !== ownerSessionId) return null;
-      if (forModel && stored.meta.artifactBlocks) return null;
+      if (forModel && (stored.meta.artifactBlocks || denyScopedRetrieval && isLocalRetrievalId(stored.meta.toolName))) return null;
       return stored;
     }
     const meta = await this.readMetaIfPresent(directory);
     if (!meta || meta.recordId !== recordId || meta.conversationId !== conversationId) return null;
     if ((forModel || ownerSessionId !== undefined) && meta.ownerSessionId !== ownerSessionId) return null;
-    if (forModel && meta.artifactBlocks) return null;
+    if (forModel && (meta.artifactBlocks || denyScopedRetrieval && isLocalRetrievalId(meta.toolName))) return null;
     let content: string;
     try { content = await readFile(this.bodyPath(meta, directory), "utf8"); }
     catch (cause) { if (isNodeNotFound(cause)) throw new ToolOutputCorruptError("工具结果内容缺失"); throw cause; }

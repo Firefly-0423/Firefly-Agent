@@ -1,3 +1,5 @@
+import { dispatchPreparedModelCall, prepareModelCall } from "../../model/providers/prepared-model-call";
+import { requestProviderIdentity } from "../../model/providers/request-provider-identity";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
 import { getAdapterForConfig, streamChatWithSdk, resolveTransport } from "../../model/providers";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
@@ -17,7 +19,7 @@ function resolveRequestMaxTokens(vendorConfig: VendorConfig): number | undefined
 export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLayers,
   messages: ChatMessage[], tools: ToolSpec[], config: AgentLoopConfig, signal?: AbortSignal,
   onReasoningDelta?: (delta: string) => void, onTextDelta?: (delta: string) => void,
-  memoryRun?: MainMemoryRun, transientArtifact = false): Promise<ChatResponse> {
+  memoryRun?: MainMemoryRun, transientArtifact = false, validateRetrieval?:()=>void): Promise<ChatResponse> {
   const adapter = getAdapterForConfig(vendorConfig);
   const hasNativeWindow = hasResponsesCompaction(messages);
   if (hasNativeWindow && adapter.transport !== "responses") throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
@@ -41,8 +43,13 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
       response.usage.cachedInput, vendorConfig.model, response.usage.cacheCreation);
     return response;
   };
+  const guardedCall: typeof streamChatWithSdk = input => {
+    const identity={providerId:requestProviderIdentity(vendorConfig.baseUrl),model:vendorConfig.model,transport:adapter.transport,framingVersion:"scoped-retrieval-v1"};
+    const prepared=prepareModelCall(adapter,input.request,vendorConfig,identity,{validateCurrent:validateRetrieval,persistDiagnostics:false});
+    return dispatchPreparedModelCall({prepared,config:vendorConfig,timeoutMs:input.timeoutMs,signal:input.signal,onDelta:input.onDelta});
+  };
   try {
-    const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : streamChatWithSdk;
+    const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : validateRetrieval?guardedCall:streamChatWithSdk;
     return account(await dispatch({ ...(observation || hasNativeWindow || transientArtifact ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
       onDelta: (patch) => {
         if (patch.type !== "usage" && (!("delta" in patch) || patch.delta.length > 0)) {
@@ -62,6 +69,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   firstToken = undefined;
   const retry: ChatRequest = { ...outgoing, stream: false };
   if (memoryRun) return account(await memoryRun.call({ adapter, request: retry, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
+  if(validateRetrieval)return account(await guardedCall({adapter,request:retry,config:vendorConfig,timeoutMs:config.modelRequestTimeoutMs,signal}));
   observation?.assertCurrent();
   const serialized = adapter.buildRequest(capTaskModelOutput(retry, adapter.transport), vendorConfig);
   const pending = config.modelRequestTimeoutMs > 0

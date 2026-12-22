@@ -1,3 +1,4 @@
+import { observeRetrieval } from "./observe-retrieval";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import type { ToolCall } from "../../model/providers/types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
@@ -69,7 +70,8 @@ export type ToolDispatchContext = {
   tools: ToolDefinition[];
   state: AgentState;
 };
-export type ToolDispatchResult = ArtifactToolObservation & { rawResult?: ToolCallResult; artifactRef?: string };
+export type ToolDispatchResult = ArtifactToolObservation & { rawResult?: ToolCallResult; artifactRef?: string; retrievalCurrent?:()=>boolean };
+const retrievalLedgerProofs=new WeakMap<ExecutionLedger,Map<string,{owner:NonNullable<ToolContext["localRetrieval"]>;current:()=>boolean}>>();
 function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
   return { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: "aborted_before_dispatch" };
 }
@@ -263,12 +265,17 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const scope = owner ? { ...owner.scope, toolCallId: call.id } : undefined;
   const denied = (): ToolCallResult => ({ toolId: definition.id, args: parsed, status: "failed",
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
+  const localOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
+  const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal):undefined;
+  const logicalInvocationId=`${ctx.toolContext?.runId ?? "unknown"}:${call.id}`;
+  let retrievalCurrent=retrieval?.current;
   const invoke = async (permit?: LeafPermit): Promise<ToolExecutionOutcome> => {
     if (ctx.toolContext?.signal?.aborted) return { status: "failed", output: "aborted_before_dispatch", category: "runtime_safety", effectState: "not_applied" };
     const beforeExecution = protectedTargetDenial();
     if (beforeExecution) return beforeExecution;
     if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow)) return denied();
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
+      ...(retrieval ? {localRetrieval:retrieval.access} : {}),
       ...(ctx.recommendedPluginTools ? {recommendedPluginTools:ctx.recommendedPluginTools}:{}),
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
@@ -299,8 +306,14 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   if ((isExternalDefinition(definition) || (ctx.toolContext?.localRetrieval && isLocalRetrievalId(definition.id))) && !revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow))
     return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"External tool is no longer authorized.",retryDecision:"no_retry"};
   if (ctx.executionLedger) {
-    const cached = await ctx.executionLedger.execute({ logicalInvocationId: `${ctx.toolContext?.runId ?? "unknown"}:${call.id}`,
+    const cached = await ctx.executionLedger.execute({ logicalInvocationId,
       ...(isExternalDefinition(definition)?{ownerGeneration:externalOwnerGeneration(definition,ctx.toolContext?.mode)}:{}),capability: definition.id, targetRefs: targets, args: parsed }, coordinate);
+    if(localOwner){
+      const history=retrievalLedgerProofs.get(ctx.executionLedger)??new Map();
+      retrievalLedgerProofs.set(ctx.executionLedger,history);
+      if(cached.cached){const prior=history.get(logicalInvocationId);retrievalCurrent=prior?.owner===localOwner?prior.current:undefined;}
+      else if(retrievalCurrent&&history.size<2048)history.set(logicalInvocationId,{owner:localOwner,current:retrievalCurrent});
+    }
     executed = { toolId: definition.id, args: parsed, ...cached.outcome, ...(cached.cached ? { deduplicated: true } : {}) };
   } else executed = { toolId: definition.id, args: parsed, ...await coordinate() };
   const limits = ctx.truncation ?? DEFAULT_TRUNCATION;
@@ -309,6 +322,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const effect = strictNoReplay && baseEffect === "idempotent_mutation" ? "non_idempotent_side_effect" : baseEffect;
   if(ctx.toolContext?.localRetrieval && isLocalRetrievalId(definition.id) &&
       (!ctx.toolContext.localRetrieval.current(definition.id) || ((definition.id==="read_file"||definition.id==="list_dir")&&typeof parsed.path==="string"&&!ctx.toolContext.localRetrieval.assertCandidate(definition.id,parsed.path))))
+    return {outcome:"failure",category:"permission_denied",tool:call.name,message:"Retrieval authority changed; no result was disclosed.",retryDecision:"no_retry"};
+  if(localOwner&&executed.status==="succeeded"&&!retrievalCurrent?.())
     return {outcome:"failure",category:"permission_denied",tool:call.name,message:"Retrieval authority changed; no result was disclosed.",retryDecision:"no_retry"};
   const projected = truncateOutput(executed.output, limits, call.id);
   const outcome: ToolObservation["outcome"] = executed.status === "succeeded" ? "success"
@@ -324,6 +339,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     outcome, category: executed.category, toolSideEffect: effect, retryDecision: strictNoReplay ? "no_retry" : (executed.retryable ? "retry" : "no_retry"), tool: call.name,
     target: (parsed.path as string | undefined) ?? (parsed.command as string | undefined) ?? (parsed.query as string | undefined),
     message: projected.preview, output: executed.output, truncated: projected.truncated, preview: projected.preview, rawResult: executed,
+    ...(outcome==="success"&&retrievalCurrent?{retrievalCurrent}:{}),
   };
   const durable = ctx.deferOutputPersistence ? observed : await persistToolDispatchResult(call, observed, ctx);
   if (!ctx.deferOutputPersistence) ctx.onEvent?.({ type: "tool_end", toolCallId: call.id,
@@ -352,8 +368,8 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
   const saved = await ctx.toolOutputStore.put({ conversationId: conversation, ownerSessionId: ctx.toolContext?.ownerSessionId,
     runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
     truncatedForModel: projected.truncated, ...(artifactPaging ? {} : { artifactPaging:false }) });
-  const ref = artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
-  return { ...result, preview: projected.preview, truncated: projected.truncated, fullOutputRef: saved.resultRef,
+  const ref = !result.retrievalCurrent && artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
+  return { ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };
 }
 async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext, beginAction: BeginBuiltinAction): Promise<ToolDispatchResult> {

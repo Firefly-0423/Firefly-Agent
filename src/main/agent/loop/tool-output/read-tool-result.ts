@@ -47,15 +47,16 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
   if (needle === undefined && (typeof from !== "number" || typeof count !== "number")) return invalidArguments("offset 和 length 必须是数字");
   const blocked = beginAction?.();
   if (blocked) return blocked;
+  const scoped = toolContext?.localRetrieval ? { denyScopedRetrieval:true } : {};
   try {
     const ref = await store.findArtifactRef?.({ conversationId: toolContext!.conversationId!,
-      ownerSessionId: toolContext?.ownerSessionId, resultRef: reference.value });
+      ownerSessionId: toolContext?.ownerSessionId, resultRef: reference.value,...scoped });
     if (ref) return redirectArtifact ? { ...invalidArguments("这个结果是工件，请使用 load_artifact 的字节坐标，不要沿用旧码点偏移。"),
       retryDecision: "no_retry", output: JSON.stringify({ artifactRef: ref }) }
       : runtimeSafety("当前权限没有工件读取入口；旧结果读取不能绕过工件权限。");
     if (needle !== undefined) {
       const matches = await store.find({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
-        resultRef: reference.value, query: needle, forModel:true });
+        resultRef: reference.value, query: needle, forModel:true,...scoped });
       if (!matches) return notFound();
       const {sourceBudgetClass,...data}=matches;
       return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"skill"},
@@ -64,7 +65,7 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
     }
     if (typeof from !== "number" || typeof count !== "number") return invalidArguments("offset 和 length 必须是数字");
     const page = await store.read({ conversationId: toolContext!.conversationId!, ownerSessionId: toolContext?.ownerSessionId,
-      resultRef: reference.value, offset: from, length: count, forModel:true });
+      resultRef: reference.value, offset: from, length: count, forModel:true,...scoped });
     if (!page) return notFound();
     const {sourceBudgetClass,...data}=page;
     return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"skill"},

@@ -111,3 +111,15 @@ describe("Opaque durable tool output", () => {
     await expect(store.read(range(ref.resultRef, 0, 10))).rejects.toBeInstanceOf(ToolOutputCorruptError);
   });
 });
+it("does not serve an archived local source to desktop model paging; the user can still read saved output", async()=>{
+ const {store}=await openStore();
+ const body="saved locally scoped result ".repeat(950);
+ const saved=await store.put(invocation(body));
+ const page={...range(saved.resultRef,0,24),denyScopedRetrieval:true};
+ await expect(store.read({...page,forModel:true})).resolves.toBeNull();
+ await expect(store.find({...page,query:"scoped",forModel:true})).resolves.toBeNull();
+ await expect(store.read(page)).resolves.toMatchObject({content:body.slice(0,24)});
+ const archived=await store.put({...invocation(body),toolCallId:"artifact-search",artifactPaging:true});
+ expect(archived.artifactRef).toBeDefined();
+ await expect(store.readArtifact({artifactRef:archived.artifactRef!,byteOffset:0,length:24,conversationId:"dialog-silver",denyScopedRetrieval:true})).resolves.toBeNull();
+});

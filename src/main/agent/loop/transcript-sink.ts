@@ -12,6 +12,7 @@
  * 本文件只包含类型与逻辑，不依赖任何运行时对象（store 由调用方注入）。
  */
 
+import { bindStoredRetrievalMessage, retireStoredRetrievalMessages } from "./scoped-retrieval-evidence";
 import { TranscriptPersistenceError, type TranscriptAppendGuard } from "../../conversation/transcript/conversation-transcript-store";
 import {
   copySAssistantBinding, copySAssistantMessage, copySAssistantSettlementPayload,
@@ -83,6 +84,14 @@ export function requireTranscriptSinkBinding(sink:TranscriptSink,target:{convers
  const binding=bindings.get(sink);if(!binding||(store!==undefined&&binding.store!==store)||binding.conversationId!==target.conversationId||binding.runId!==target.runId||binding.assistantTurnId!==target.assistantTurnId)throw Error("MEMORY_CONTEXT_STREAM_SINK_DENIED");
 }
 
+export function bindScopedRetrievalReceipt(sink: TranscriptSink, message: ChatMessage, current: () => boolean): void {
+ const binding=bindings.get(sink);
+ if(binding)bindStoredRetrievalMessage(binding.store,binding.conversationId,binding.runId,message,current);
+}
+export function retireScopedRetrievalReceipts(sink: TranscriptSink | undefined):void {
+ const binding=sink&&bindings.get(sink);
+ if(binding)retireStoredRetrievalMessages(binding.store,binding.conversationId,binding.runId);
+}
 export type TranscriptSinkMethod = keyof TranscriptSink;
 export type GuardedTranscriptSinkMethod = "appendAssistant" | "appendToolResult" | "appendSAssistant" | "settleSAssistant";
 export type TranscriptSinkGuardInput = Parameters<TranscriptSink[GuardedTranscriptSinkMethod]>[0];
