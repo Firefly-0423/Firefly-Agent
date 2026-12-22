@@ -120,6 +120,14 @@ export function validateNaturalResponse(raw:unknown,text:string,messageId:string
   return [{attribute:attributes[c.attribute],value:c.value.trim(),polarity:c.polarity,quote:c.evidence.quote,span:{start,end}}];
  });
 }
+/** A tightly matched first-person possibility is only a review reference, never self-evidence. */
+export function tentativeLanguagePreference(text:string):NaturalProposal|null {
+ const m=/^Maybe I prefer (English|Chinese)\.?$/i.exec(text)
+   ?? /^我可能更喜欢(中文|英文)[。.]?$/u.exec(text);
+ if(!m)return null;
+ const value=/^(?:english|英文)$/iu.test(m[1])?"en":"zh";
+ return {attribute:"language",value,polarity:"positive",quote:text,span:{start:0,end:text.length}};
+}
 export function typedUserFact(actor:string,proposal:Pick<NaturalProposal,"attribute"|"value"|"polarity">):TypedUserFact {
  const attribute=proposal.attribute;let value=proposal.value.trim(),legacyAttribute:Attribute=attribute,cardinality:"one"|"many"=["tool","preference"].includes(attribute)?"many":"one";
  if(attribute==="language"||attribute==="response-style"){

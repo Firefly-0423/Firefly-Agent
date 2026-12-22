@@ -18,7 +18,7 @@ import {transactionNow,withTransactionClock} from "../core/transaction-clock";
 import {isFactEffectiveAt} from "./fact-validity";
 import {isProjectKey,projectForClaim} from "./project-scope";
 import {policySubjectKey as subject} from "./fact-identity";
-import {NATURAL_VERSION,assertTypedUserFact,factDigest,naturalAssertion,parseNaturalEdit,typedUserFact,validateNaturalResponse,type NaturalProposal} from "./natural-protocol";
+import {NATURAL_VERSION,assertTypedUserFact,factDigest,naturalAssertion,parseNaturalEdit,tentativeLanguagePreference,typedUserFact,validateNaturalResponse,type NaturalProposal} from "./natural-protocol";
 import {NaturalJobRepository} from "./natural-job-repository";
 import {automaticNaturalProposal} from "./natural-automation";
 
@@ -202,7 +202,7 @@ export class PolicyRepository {
    if(r.state==="invalidated" as Candidate["state"]||r.sourceRef.sourceId===o.sourceRef.sourceId)continue;
    const sameValue=r.typed!.assertionKey===o.typed.assertionKey;
    let strong:Candidate|undefined,weak:Candidate|undefined;
-   if(sameValue&&r.state==="candidate"&&o.state==="candidate"){[strong,weak]=r.id<o.id?[r,o]:[o,r]}
+   if(sameValue&&r.state==="candidate"&&o.state==="candidate"&&r.fact.assertionKind===o.fact.assertionKind){[strong,weak]=r.id<o.id?[r,o]:[o,r]}
    else for(const [winner,loser] of [[r,o],[o,r]]){
     if(loser.state!=="candidate"||!confirmed(winner))continue;
     // A later actual user statement is not an inference. Equal-priority or undated conflicts remain for review.
@@ -255,13 +255,13 @@ export class PolicyRepository {
   r.state="invalidated";r.revision++;r.resolvedBy=resolvedBy;this.save(scope,r);
   this.db.prepare("UPDATE candidates SET state='invalidated' WHERE scope_key=? AND id=?").run(scope,r.id);
  }
- private insertNatural(scope:string,actor:string,gen:number,ref:BoundSourceRef,proposal:NaturalProposal,at:number|null,old?:Candidate,batchCandidateId?:string):Candidate {
+ private insertNatural(scope:string,actor:string,gen:number,ref:BoundSourceRef,proposal:NaturalProposal,at:number|null,old?:Candidate,batchCandidateId?:string,inference=false):Candidate {
   const typed=typedUserFact(actor,proposal);
   if(this.suppression.subjectBlocked(scope,typed.slotKey)||this.suppression.sourceBlocked(scope,ref))throw Error("MEMORY_POLICY_SUPPRESSED");
-  const id=batchCandidateId??randomUUID(),evidenceId=randomUUID(),assertion=naturalAssertion(typed),fact:FactDraft={subjectKey:typed.slotKey,assertion,assertionKind:"user-statement",time:proposal.time??{validFrom:null,validTo:null,referenceTime:at}};
+  const id=batchCandidateId??randomUUID(),evidenceId=randomUUID(),assertion=naturalAssertion(typed),fact:FactDraft={subjectKey:typed.slotKey,assertion,assertionKind:inference?"inference":"user-statement",time:proposal.time??{validFrom:null,validTo:null,referenceTime:at}};
   this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId,sourceRef:ref,text:proposal.quote});
   this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:id,evidenceId,fact});
-  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:{kind:"direct",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:assertion,reason:NATURAL_VERSION},contextKey:"default",cardinality:typed.cardinality,fact,evidenceId,reason:"model-needs-confirmation",factId:null,typed,evidenceSpan:proposal.span,...(old?{replaces:{candidateId:old.id,revision:old.revision}}:{})};
+  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:inference?{kind:"candidate",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:"",reason:"tentative-language"}:{kind:"direct",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:assertion,reason:NATURAL_VERSION},contextKey:"default",cardinality:typed.cardinality,fact,evidenceId,reason:inference?"tentative-language":"model-needs-confirmation",factId:null,typed,evidenceSpan:proposal.span,...(old?{replaces:{candidateId:old.id,revision:old.revision}}:{})};
   this.save(scope,record);return record;
  }
  private naturalSnapshot(scope:string,actor:string,value:unknown):object {
@@ -285,6 +285,13 @@ export class PolicyRepository {
   let old:Candidate|undefined;
   if(b.predecessor!==null){const p=objectFields(b.predecessor,["candidateId","revision"]);old=this.candidate(scope,actor,p.candidateId,p.revision);if(canonicalJson(old.sourceRef)!==canonicalJson(ref))throw Error("MEMORY_SOURCE_STALE")}
   const proposals=validateNaturalResponse(b.raw,b.sourceText,ref.binding.messageId,head.published),created:Candidate[]=[],items:PolicyOutcome[]=[];
+  const tentative=!proposals.length&&at!==null?tentativeLanguagePreference(b.sourceText):null;
+  if(tentative){
+   if(this.suppression.subjectBlocked(scope,typedUserFact(actor,tentative).slotKey))return {items:[{status:"suppressed",reason:"forgotten"}]};
+   const review=this.insertNatural(scope,actor,gen,ref,tentative,at,old,undefined,true);
+   if(old)this.invalidateCandidate(scope,old,[review.id]);
+   return {items:[{status:"candidate",candidateId:review.id,candidateRevision:1,reason:review.reason}]};
+  }
   // This context is constructed only by the journal's local-application callback.
   // Public/model proposals cannot supply an authorization field.
   const automatic=automation&&automation.captured.revision===automation.current.revision?automaticNaturalProposal(b.sourceText,proposals):null;
@@ -354,7 +361,12 @@ export class PolicyRepository {
   if(parsed.kind==="rejected")return {items:[{status:"rejected",reason:"secret"}]};
   if(parsed.kind==="candidate"){
    if(this.suppression.sourceBlocked(scope,ref))return {items:[{status:"suppressed",reason:"forgotten"}]};
-   const record=this.insert(scope,actor,gen,ref,parsed,parsed.reason);return {items:[{status:"candidate",candidateId:record.id,candidateRevision:1,reason:parsed.reason}]};
+   const origin=this.ledger.assertCurrent(scope,ref)?.published,at=origin?.occurredAt??null;
+   const tentative=project===undefined&&origin?.role==="user"&&origin.trust==="direct-user-event"&&at!==null&&at<=transactionNow(this.db)
+    ?tentativeLanguagePreference(parsed.text):null;
+   if(tentative&&this.suppression.subjectBlocked(scope,typedUserFact(actor,tentative).slotKey))return {items:[{status:"suppressed",reason:"forgotten"}]};
+   const record=tentative?this.insertNatural(scope,actor,gen,ref,tentative,at,undefined,undefined,true):this.insert(scope,actor,gen,ref,parsed,parsed.reason);
+   return {items:[{status:"candidate",candidateId:record.id,candidateRevision:1,reason:record.reason}]};
   }
   const observed=this.ledger.assertCurrent(scope,ref)!.published!;
   return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project))};
