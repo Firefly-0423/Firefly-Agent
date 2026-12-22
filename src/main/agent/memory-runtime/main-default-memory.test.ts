@@ -2985,8 +2985,11 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
   fs.writeFileSync(path.join(root,"tsconfig.json"),'{"compilerOptions":{"noEmit":true,"skipLibCheck":true},"include":["proof.ts"]}');
   fs.mkdirSync(path.join(root,"node_modules"));
   fs.cpSync(path.dirname(require.resolve("typescript/package.json")),path.join(root,"node_modules","typescript"),{recursive:true});
-  const toggle=async(id:string,op:"read"|"write",enabled:boolean)=>f.memory.projectLessonGrant(f.event,id,{op,enabled,
-    revision:(await f.memory.projectLessonGrant(f.event,id)).revision});
+  const toggle=async(id:string,op:"read"|"write",enabled:boolean)=>{
+    const shown=await f.memory.projectLessonGrant(f.event,id);
+    expect(shown.target).toEqual({sessionId:id,bindingId:f.sessions.get(id).workspaceBinding.bindingId,profileId:"luna"});
+    return f.memory.projectLessonGrant(f.event,id,{op,enabled,revision:shown.revision,scopeNonce:shown.scopeNonce});
+  };
   const lessonTag='<untrusted_memory source="project-lesson">';
   type WireMessage={role:string;tool_call_id?:string;content?:string};
   const wire=(n:number)=>(JSON.parse(f.sent[n]).messages as WireMessage[]);
