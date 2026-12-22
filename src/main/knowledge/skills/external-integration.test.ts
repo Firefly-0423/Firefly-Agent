@@ -20,7 +20,7 @@ vi.mock("electron", () => ({ app: m.app, BrowserWindow: { getAllWindows: () => [
   contextBridge: { exposeInMainWorld: (name: string, value: any) => m.exposed.set(name, value) },
   ipcRenderer: { invoke: m.invoke, on: vi.fn(), off: vi.fn(), removeListener: vi.fn(), send: vi.fn() }, webUtils: { getPathForFile: vi.fn() } }));
 vi.mock("../../../preload/music", () => ({ exposeMusicApi: vi.fn() }));
-vi.mock("../../platform/permission/permission", () => ({ setCurrentLevel: m.dangerous.permissionSet }));
+vi.mock("../../platform/permission/permission", () => ({ getCurrentLevel: () => "read-only", setCurrentLevel: m.dangerous.permissionSet }));
 vi.mock("../../platform/browser/browser-authorization-domain", () => ({ createBrowserAuthorizationDomainRegistry: m.dangerous.browserGrant }));
 vi.mock("../../features/channels/manager", () => ({ channelManager: { register: m.dangerous.channelRegister } }));
 vi.mock("electron-updater", () => ({ autoUpdater: {} }));
