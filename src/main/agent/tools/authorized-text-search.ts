@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
-import type { ToolContext } from "../../tooling/registry/tool-context";
+import { localRetrievalCacheScope, type ToolContext } from "../../tooling/registry/tool-context";
 import { protectedFilePolicy } from "./protected-file-targets";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
@@ -88,8 +88,8 @@ interface Corpus {
   expires: number;
 }
 // One strictly bounded, volatile content view per run lease. Never shared across owners or persisted.
-const corpora = new WeakMap<LocalPort, Corpus>();
-const extractedCache = new WeakMap<LocalPort, Map<string, string>>();
+const corpora = new WeakMap<object, Corpus>();
+const extractedCache = new WeakMap<object, Map<string, string>>();
 const version = (s: { dev: bigint; ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint }) =>
   [s.dev, s.ino, s.mtimeNs, s.ctimeNs, s.size].join(":");
 function stamp(d: PendingChatAttachment | undefined): string | null {
@@ -135,12 +135,13 @@ export async function authorizedSearch(
   const provided = ctx?.localRetrieval;
   if (!provided?.current(id)) {
     if (provided) {
-      corpora.delete(provided);
-      extractedCache.delete(provided);
+      corpora.delete(localRetrievalCacheScope(provided));
+      extractedCache.delete(localRetrievalCacheScope(provided));
     }
     return JSON.stringify(fail("SEARCH_NOT_AUTHORIZED"));
   }
   const owner: LocalPort = provided;
+  const cacheScope=localRetrievalCacheScope(provided);
   const root = owner.workspaceRoot(id),
     selected = owner.listDocuments(id);
   if ((root && !path.isAbsolute(root)) || (!root && !selected.length))
@@ -169,8 +170,8 @@ export async function authorizedSearch(
     if (failure) throw failure;
     if (signal.aborted) throw Error(timedOut ? "SEARCH_TIMEOUT" : "SEARCH_CANCELLED");
     if (!owner.current(id)) {
-      corpora.delete(owner);
-      extractedCache.delete(owner);
+      corpora.delete(cacheScope);
+      extractedCache.delete(cacheScope);
       throw Error("SEARCH_NOT_AUTHORIZED");
     }
   };
@@ -466,7 +467,7 @@ export async function authorizedSearch(
     const extracted = isExtractedDocumentExt(ext),
       digest = extracted ? createHash("sha256").update(data).digest("hex") : "";
     const cacheKey = JSON.stringify([p, originalScope, ext, digest]);
-    let cache = extractedCache.get(owner);
+    let cache = extractedCache.get(cacheScope);
     const prior = extracted ? cache?.get(cacheKey) : undefined;
     if (prior !== undefined) {
       text = prior;
@@ -485,15 +486,15 @@ export async function authorizedSearch(
       if (scope) text = text.split(/\r?\n/, scope.endLine).join("\n");
       check();
       if (!allowed(p) || stamp(owner.document(id, p)) !== originalScope) {
-        extractedCache.delete(owner);
+        extractedCache.delete(cacheScope);
         return;
       }
       checkedBeforeCache = true;
       if (extracted && text.length <= 120_000) {
-        cache = extractedCache.get(owner);
+        cache = extractedCache.get(cacheScope);
         if (!cache) {
           cache = new Map();
-          extractedCache.set(owner, cache);
+          extractedCache.set(cacheScope, cache);
         }
         if (cache.size >= 8) cache.delete(cache.keys().next().value!);
         cache.set(cacheKey, text);
@@ -518,7 +519,7 @@ export async function authorizedSearch(
   try {
     check();
     const starts = paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)];
-    let reusable = corpora.get(owner);
+    let reusable = corpora.get(cacheScope);
     if (reusable && (reusable.expires < Date.now() || reusable.fingerprint !== fingerprint)) reusable = undefined;
     if (reusable) {
       // Directory capabilities are validated ancestor-first before examining previously admitted
@@ -568,7 +569,7 @@ export async function authorizedSearch(
       docs.push(...reusable.documents);
       for (const name of reusable.skipped) skippedDirs.add(name);
     } else {
-      corpora.delete(owner);
+      corpora.delete(cacheScope);
       for (const item of starts) {
         if (limited) break;
         const p = path.isAbsolute(item) ? path.normalize(item) : root ? path.resolve(root, item) : null;
@@ -651,7 +652,7 @@ export async function authorizedSearch(
       reusable.hitCache.set(hitKey, hits);
     }
     if (!reusable && cacheable && !limited && !oversized && !rejectedPaths.length && textBytes <= 2 * 1024 * 1024) {
-      corpora.set(owner, {
+      corpora.set(cacheScope, {
         fingerprint,
         documents: docs,
         hitCache: new Map([[hitKey, hits]]),

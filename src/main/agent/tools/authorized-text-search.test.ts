@@ -319,3 +319,27 @@ it("bounds overlapping cold document materialization, fully drains it and keeps 
     Array.from({ length: 5 }, (_, i) => "case" + i + ".docx"),
   );
 });
+
+it("reuses coordinates through the real dispatcher only under the same live workspace grant", async()=>{
+ const {dispatchToolCall}=await import("../loop/tool-dispatcher");
+ const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
+ await put("record.txt","local quarterly note");
+ let bound={workspaceRoot:dir,boundAt:1},mode:"work"|"chat"="work";
+ const owner=()=>createRunLocalRetrieval({mode:"work",session:"search-fixture",currentMode:()=>mode,workspace:bound,liveWorkspace:()=>bound,documents:()=>[],available:()=>true});
+ const events:string[]=[];
+ const host={...options("async-node",value=>events.push(value)),onHitCache:()=>events.push("coordinates")};
+ const context:ToolContext={mode:"work",userQuery:"quarterly",resolvedWorkspaceRoot:dir,localRetrieval:owner()};
+ const config={toolContext:context,tools:[{id:"search_text",name:"Search",enabled:true,description:"Search local text",inputSchema:{type:"object" as const,properties:{}},needsContext:true,execute:(args:Record<string,unknown>,current?:ToolContext)=>authorizedSearch("search_text",args,current,host)}],state:{uncertainEffects:[],todoItems:[]}};
+ const search=(id:string)=>dispatchToolCall({id,name:"search_text",arguments:JSON.stringify({query:"quarterly"})},config);
+ for(const id of ["first","warm"])expect(JSON.parse((await search(id)).output!).matches[0].path).toBe("record.txt");
+ expect(events).toEqual(["async-node","coordinates"]);
+ bound={workspaceRoot:dir,boundAt:2};
+ const stale=await search("old-scope");
+ expect(stale.category).toBe("permission_denied");expect(stale.output).toBeUndefined();expect(events).toHaveLength(2);
+ context.localRetrieval=owner();
+ expect((await search("new-scope")).outcome).toBe("success");
+ expect(events).toEqual(["async-node","coordinates","async-node"]);
+ mode="chat";
+ expect((await search("wrong-mode")).category).toBe("permission_denied");
+ expect(events).toHaveLength(3);
+});

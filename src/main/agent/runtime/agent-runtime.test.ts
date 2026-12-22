@@ -83,7 +83,9 @@ describe("Run-finish dependency assembly", () => {
     await createAgentRuntime(dependencies({ getEmbeddingProvider: () => provider, getStickerEmbeddingIndex: () => [] } as never)).onRunFinished(result, "Read my calendar", context);
     const supplied = effects.finish.mock.calls[0][2] as builders.OnRunFinishedDeps;
     expect(supplied.getEmbeddingProvider()).toBe(provider);
-    await expect(supplied.matchSticker("Tuesday is available", supplied.getEmbeddingProvider(), supplied.stickerEmbeddingIndex, 0.55)).resolves.toBeNull();
+    const loaded=await supplied.getStickerEmbeddingIndex?.();
+    expect(loaded).toEqual([]);
+    await expect(supplied.matchSticker("Tuesday is available", supplied.getEmbeddingProvider(), loaded, 0.55)).resolves.toBeNull();
     expect(embed).not.toHaveBeenCalled();
   });
 });

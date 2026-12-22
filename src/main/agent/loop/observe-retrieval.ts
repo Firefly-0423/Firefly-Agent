@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { LocalRetrievalAccess } from "../../tooling/registry/tool-context";
+import { observeLocalRetrievalAccess, type LocalRetrievalAccess } from "../../tooling/registry/tool-context";
 
 /** Observe the exact sources admitted during this invocation, not model-supplied result locators. */
 export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:AbortSignal){
@@ -20,15 +20,15 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
       files.set(absolute,now); return true;
     }catch{return false;}
   };
-  const access:LocalRetrievalAccess={
-    ...lease,assertCandidate:admit,
+  const access=observeLocalRetrievalAccess(lease,{
+    assertCandidate:admit,
     workspaceRoot(tool){const root=lease.workspaceRoot(tool);return root&&admit(tool,root)?root:undefined;},
     async queryDocuments(query,max){
       const docs=lease.listDocuments(id).slice(0,max);
       if(!docs.length||docs.some(doc=>!admit(id,doc.filePath)||doc.readScope&&!admit(id,doc.readScope.path)))throw Error("RETRIEVAL_SCOPE_UNAVAILABLE");
       return lease.queryDocuments(query,max);
     }
-  };
+  });
   return {access,current(){
     if(revoked||signal?.aborted)return false;
     try {

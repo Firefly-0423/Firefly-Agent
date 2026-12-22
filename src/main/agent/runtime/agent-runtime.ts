@@ -335,7 +335,6 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
       const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
         strict ? "" : scopedSkillSections(buildSkillCatalog(skills)),
-        ...(!rawDeps.defaultMemory ? [await buildAlwaysOnContext(task.prompt,history)] : []),
         pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {
