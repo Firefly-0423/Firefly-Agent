@@ -43,7 +43,12 @@ export interface VerificationSummary {
   status: VerificationSummaryStatus;
 }
 export interface VerificationPermissionDecision { reason?: string; requiresApproval: boolean; allowed: boolean }
+/** Private Main observations, not a command result and never part of model-facing JSON. */
+export type VerificationProcessObservation =
+  | {type:"started" | "failed_to_start" | "unconfirmed"}
+  | {type:"closed";exitCode:number|null;signalExit:boolean;timedOut:boolean;cancelled:boolean};
 export interface RunnerOptions {
+  onProcess?: (observation:VerificationProcessObservation) => void;
   defaultTimeoutMs?: number;
   signal?: AbortSignal;
   onApprovalRequest?: (step: VerificationStep) => Promise<boolean>;
@@ -160,16 +165,24 @@ export class VerificationRunner {
     return new Promise((complete) => {
       let output = "", errors = "", expired = false;
       let process_: ReturnType<typeof spawn> | null = null;
+      let started=false, terminal=false;
+      const observe=(event:VerificationProcessObservation) => {
+        if (!options.onProcess || terminal) return;
+        if (event.type==="started") { if (started) return; started=true; } else terminal=true;
+        try { options.onProcess(event); } catch { /* Recording facts cannot affect execution. */ }
+      };
       try {
         const environment = buildToolExecutionEnv();
         if (executable === process.execPath) environment.ELECTRON_RUN_AS_NODE = "1";
         process_ = spawn(executable, args, { cwd: step.cwd, env: environment, shell: false, stdio: ["ignore", "pipe", "pipe"] });
       } catch (failure) {
+        observe({type:"failed_to_start"});
         complete({ stepId: step.id, type: step.type, passed: false, skipped: false, trust: step.trust, executable: step.executable,
           args: step.args, cwd: step.cwd, exitCode: null, stdout: "", stderr: (failure as Error).message, timedOut: false,
           durationMs: Date.now() - began, errorCode: "VERIFICATION_EXECUTION_FAILED" });
         return;
       }
+      if (options.onProcess) process_.once("spawn",()=>observe({type:"started"}));
       const deadline = setTimeout(() => { expired = true; if (process_ && !process_.killed) process_.kill("SIGTERM"); }, timeout);
       if (options.signal) options.signal.addEventListener("abort", () => { if (process_ && !process_.killed) process_.kill("SIGTERM"); }, { once: true });
       process_.stdout?.on("data", (part) => {
@@ -184,12 +197,14 @@ export class VerificationRunner {
       });
       process_.on("error", (failure) => {
         clearTimeout(deadline);
+        observe({type:started?"unconfirmed":"failed_to_start"});
         complete({ stepId: step.id, type: step.type, passed: false, skipped: false, trust: step.trust, executable: step.executable,
           args: step.args, cwd: step.cwd, exitCode: null, stdout: truncateOutput(output), stderr: truncateOutput(errors) + `\n[spawn error] ${failure.message}`,
           timedOut: false, durationMs: Date.now() - began, errorCode: "VERIFICATION_EXECUTION_FAILED" });
       });
-      process_.on("close", (code) => {
+      process_.on("close", (code,signal) => {
         clearTimeout(deadline);
+        observe(started ? {type:"closed",exitCode:code,signalExit:signal!=null,timedOut:expired,cancelled:options.signal?.aborted===true} : {type:"unconfirmed"});
         const elapsed = Date.now() - began;
         const outcome: VerificationResult = { stepId: step.id, type: step.type, passed: code === 0, skipped: false, trust: step.trust,
           executable: step.executable, args: step.args, cwd: step.cwd, exitCode: code, stdout: truncateOutput(output), stderr: truncateOutput(errors), timedOut: expired, durationMs: elapsed };
