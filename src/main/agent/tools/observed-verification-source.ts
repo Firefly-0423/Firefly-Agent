@@ -23,7 +23,9 @@ export function codeProcessSubscription(call:ToolContext|undefined,input:Record<
       || !(kind==="test" && ["builtin:vitest","builtin:jest"].includes(recipe) || kind==="typecheck" && recipe==="builtin:tsc")
       || !call.resolvedWorkspaceRoot || realpathSync.native(cwd)!==realpathSync.native(call.resolvedWorkspaceRoot))return;
     const id=call.toolCallId,permit=op.permit;
-    const authorized=()=>{try{return registrations.get(key)===reg && reg.live() && key(auth.toolId,auth.args,auth.approvalRequired,auth.governedAutoAllow)}catch{return false}};
+    // The dispatcher already authorized these exact arguments. Re-running its callback can consume
+    // a one-shot governance receipt; the observer uses this closure only as a per-run identity.
+    const authorized=()=>{try{return registrations.get(key)===reg && reg.live()}catch{return false}};
     const permittedLeaf=()=>{try{
       const bound=op.coordinator.assertPermit(permit);
       return bound.agentId==="main" && bound.parentRunId===call.runId && bound.childRunId===call.runId && bound.toolCallId===id;

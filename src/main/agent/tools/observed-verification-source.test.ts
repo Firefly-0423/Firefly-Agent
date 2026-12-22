@@ -17,4 +17,6 @@ it("only a live genuine main leaf for the original authorized args and exact wor
    late=()=>source({type:"closed",exitCode:0,timedOut:false,cancelled:false,signalExit:false},"a".repeat(64));
  });
  late!();expect(events).toHaveBeenCalledTimes(1);dispose();
+ // This callback can consume a force-ask receipt; the display observer must only use its identity.
+ expect(check).not.toHaveBeenCalled();
 });
