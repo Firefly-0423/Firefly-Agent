@@ -321,3 +321,16 @@ it("carries the exact Main-resolved workspace scope through the real AGUI option
   expect(result.options.resolvedWorkspaceRoot).toBe("E:/calendar-workspace");
   expect(result.boundRunWorkspace).toEqual({ workspaceRoot: "E:/calendar-workspace", boundAt: 84 });
 });
+
+it("does not promote missing-owner history or attachments into an ordinary non-controlled run",async()=>{
+ const createPort=vi.fn(),selected=vi.fn(()=>false);
+ const runtime=createAgentRuntime(dependencies({sContext:{enabled:true,isControlledSession:selected,createPort}}));
+ const request={sessionId:"ordinary-other-profile",mode:"work" as const,executionMode:"work" as const,messages:[{role:"user" as const,content:"Find Tuesday appointments"}]};
+ const ordinary=await runtime.buildOptions(request);
+ expect(selected).toHaveBeenCalledWith(request.sessionId);
+ expect(JSON.stringify(ordinary.options)).not.toContain("[CALENDAR_LEGACY]");
+ expect(ordinary.options.cleanMessages).toContainEqual(expect.objectContaining({content:"Find Tuesday appointments"}));
+ expect(effects.legacy).not.toHaveBeenCalled();
+ await expect(runtime.buildOptions({...request,workDocuments:[{name:"quarterly data",path:"C:/synthetic/quarterly.txt"}]})).rejects.toThrow(exactly("MEMORY_ATTACHMENT_DENIED"));
+ expect(createPort).not.toHaveBeenCalled();
+});

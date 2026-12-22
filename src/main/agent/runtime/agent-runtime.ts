@@ -270,6 +270,14 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       dependencies.buildRelationshipContext = async () => "";
       dependencies.buildChatSocialContext = undefined;
     }
+    if(configuration?.enabled===true&&!controlled&&!rawDeps.defaultMemory){
+      // The controlled profile is not selected here. Its legacy conversation fallback
+      // has no evidence owner, so plain conversation can continue without private data.
+      dependencies.requireAttachmentGrant=true;
+      dependencies.buildAlwaysOnContext=async()=> "";
+      dependencies.buildRelationshipContext=async()=> "";
+      dependencies.buildChatSocialContext=undefined;
+    }
     if (controlled) {
       dependencies.buildAlwaysOnContext = async () => "";
       dependencies.buildRelationshipContext = async () => "";
