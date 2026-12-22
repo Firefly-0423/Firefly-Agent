@@ -1,6 +1,7 @@
 /** Offline acceptance against the built application, real preload/IPC, Worker and SQLite. */
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const crypto = require("node:crypto");
 const assert = require("node:assert/strict");
 const cp = require("node:child_process");
@@ -8,7 +9,8 @@ const { _electron: electron } = require("playwright");
 
 const repo = path.resolve(__dirname, "../..");
 const permissionsOnly = process.argv.includes("--project-permissions-only");
-const output = path.join(repo, ".verification", `electron-p3-2-dreaming-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`);
+const output = path.join(permissionsOnly ? os.tmpdir() : path.join(repo, ".verification"),
+  `electron-p3-${permissionsOnly ? "project-permissions" : "2-dreaming"}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`);
 const isolation = path.join(output, "isolated"), profile = path.join(isolation, "profile", "Firefly-test");
 for (const dir of [profile, "project-a", "synthetic-user", "appdata", "localappdata", "temp", "cache"].map(dir => path.isAbsolute(dir) ? dir : path.join(isolation, dir))) fs.mkdirSync(dir, { recursive: true });
 const fixtureRoot = path.join(isolation, "project-a"), fixtureFile = path.join(fixtureRoot, "proof.ts");
