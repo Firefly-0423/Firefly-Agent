@@ -36,6 +36,8 @@ export interface FireflyRunTerminalResult {
  * success=false 仅表示 run 没能开始（例如缺少 sessionId）。
  */
 export interface AguiRunAck {
+  /** Select neutral display for this registered ordinary desktop Code turn; grants no authority. */
+  observedCodeTurn?: true;
   /** Registered desktop runs commit their final display message in Main. */
   mainOwnsTerminal?: boolean;
   success: boolean;

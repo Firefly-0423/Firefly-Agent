@@ -73,6 +73,49 @@ function frames() {
 beforeEach(() => { vi.stubGlobal("window", { chat: undefined, setTimeout, clearTimeout }); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+describe("Main Code outcome presentation",()=>{
+  test.each(["false","string","non_owned","restore","cancel","early"] as const)("never inherits an old, untrusted or cancelled command: %s",async variant=>{
+    const ack={...successfulAck(),mainOwnsTerminal:variant!=="non_owned",observedCodeTurn:variant==="false"?false:variant==="string"?"true":true};
+    let release:(ack:Acknowledgement)=>void=()=>{};
+    const pending=new Promise<Acknowledgement>(resolve=>{release=resolve});
+    const s=runScenario({input:{targetMode:"code",...(variant==="restore"?{resumeFromRunId:"old"}:{})},ack:ack as Acknowledgement,
+      ...(variant==="early"?{acknowledge:()=>pending}:{})});
+    const packet={type:"RUN_FINISHED",runId:"run-1",threadId:"thread-not-session",result:terminalResult(variant==="cancel"?"cancelled":"success"),
+      observedCode:{sessionId:"session-1",assistantTurnId:"assistant-1",runId:"run-1",observation:{work:"changed",verification:{test:"exited_zero"}}}};
+    if(variant==="early"){await vi.waitFor(()=>expect(s.bridge.run).toHaveBeenCalledOnce());s.send({type:"RUN_STARTED",runId:"run-1"});s.send(packet);release(ack as Acknowledgement);}
+    else {await s.ready();s.send(packet);}
+    await s.completed;
+    const data=s.patches().filter(p=>p.runActivity?.completedAt!==undefined).at(-1)?.runActivity?.observedCode;
+    if(variant==="early")expect(data).toEqual(packet.observedCode.observation);
+    else if(variant==="cancel")expect(data).toEqual({work:"unknown",verification:"unavailable"});
+    else expect(data).toBeUndefined();
+  });
+  test("a missing start cannot hang an acknowledged Main Code turn, invent successful checks or settle a different owner",async()=>{
+    const s=runScenario({input:{targetMode:"code"},ack:{...successfulAck(),mainOwnsTerminal:true,observedCodeTurn:true} as Acknowledgement});
+    await vi.waitFor(()=>expect(s.refs.activeRuns.current["session-1"]?.runId).toBe("run-1"));
+    const record=s.refs.activeRuns.current["session-1"];
+    const end={type:"RUN_FINISHED",runId:"run-1",threadId:"thread-different",result:terminalResult("success"),
+      observedCode:{sessionId:"session-1",assistantTurnId:"assistant-1",runId:"run-1",observation:{work:"changed",verification:{test:"exited_zero"}}}};
+    s.refs.activeRuns.current["session-1"]={...record,assistantId:"replacement"};
+    s.send(end);s.send({...end,runId:"late-other"});expect(s.host.onRunFinished).not.toHaveBeenCalled();
+    s.refs.activeRuns.current["session-1"]=record;s.send(end);s.send({type:"RUN_STARTED",runId:"run-1"});s.send(end);
+    await s.completed;expect(s.host.onRunFinished).toHaveBeenCalledOnce();
+    expect(s.patches().filter(p=>p.runActivity?.completedAt!==undefined).at(-1)?.runActivity?.observedCode).toEqual({work:"unknown",verification:"unavailable"});
+    expect(s.saved().filter(row=>row.runSnapshot?.status==="terminal")).toHaveLength(0);
+  });
+  test.each(["match","missing","wrong","other_mode"] as const)("displays scoped neutral results without saving another terminal: %s",async variant=>{
+    const s=runScenario({input:{targetMode:variant==="other_mode"?"work":"code"},ack:{...successfulAck(),mainOwnsTerminal:true,observedCodeTurn:true} as Acknowledgement});
+    await s.ready();s.text("useful result");
+    const mark={sessionId:"session-1",assistantTurnId:variant==="wrong"?"other-reply":"assistant-1",runId:"run-1",observation:{work:"changed",verification:{typecheck:"exited_zero"}}};
+    s.send({type:"RUN_FINISHED",runId:"run-1",result:terminalResult("success"),...(variant==="missing"?{}:{observedCode:mark})});
+    await s.completed;
+    const end=s.patches().filter(p=>p.loading===false && p.streaming===false).at(-1);
+    if(variant==="match"){expect(end?.runActivity?.observedCode).toEqual(mark.observation);expect(end?.content).toBe("useful result");}
+    else if(variant==="other_mode"){expect(end?.runActivity?.observedCode).toBeUndefined();expect(end?.content).toBe("useful result");}
+    else{expect(end?.runActivity?.observedCode).toEqual({work:"unknown",verification:"unavailable"});expect(end?.content).toBe("");expect(end?.processMessages?.some(p=>p.content==="useful result")).toBe(true);}
+    expect(s.saved().filter(row=>row.runSnapshot?.status==="terminal")).toHaveLength(0);
+  });
+});
 describe("Dispatch acknowledgement and checkpoint ownership", () => {
   test.each(["work", "code"] as const)("a rejected %s edit never creates a checkpoint or offers to take over another run", async (targetMode) => {
     const disk = Object.assign(memory(), { get: vi.fn(async () => null) });
