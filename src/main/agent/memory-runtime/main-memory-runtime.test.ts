@@ -8,6 +8,13 @@ import { bindScopedRetrievalReceipt, createTranscriptSink, requireTranscriptSink
 import { observeRetrieval } from "../loop/observe-retrieval";
 import { currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
 import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
+import { runAgentLoop } from "../loop/agent-loop";
+import { FileToolOutputStore } from "../loop/tool-output/file-tool-output-store";
+import { getAdapterForConfig } from "../../model/providers";
+import { toolRegistry } from "../../tooling/registry/tool-registry";
+import { registerLifeTools } from "../tools/life-tools";
+import "../tools/fs-tools";
+import * as permissionSettings from "../../platform/permission/permission";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { OpenAICompatAdapter } from "../../model/providers/openai-adapter";
 import { AnthropicAdapter } from "../../model/providers/anthropic-adapter";
@@ -53,7 +60,7 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { await Promise.all(diagnosticIO.pending.splice(0)); for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setVendorRuntimeSettingsGetter(() => ({})); });
 const deferred = <T = void>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 
-async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; scopedSqliteTranscript?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
+async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; scopedSqliteTranscript?: boolean; offlineAgentLoopAdapter?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-runtime-"));
   const f = createSmhFixture(root); cleanup.push(() => { f.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const transcriptRoot = path.join(root, "conversation");
@@ -80,7 +87,9 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
     Object.assign(config, { model: "synthetic-model", explicitTransport: "anthropic" });
     Object.assign(capability, { transport: "anthropic", authStyle: "x-api-key", defaultModel: config.model, thinkingField: "thinking" });
   }
-  const adapter = options.anthropic ? new AnthropicAdapter(capability.id, capability) : new OpenAICompatAdapter("openrouter", capability);
+  if (options.offlineAgentLoopAdapter) Object.assign(config, { provider: "Offline Work receipt fixture", baseUrl: "https://work-receipt.fixture.invalid/v1", apiKey: "local-fixture-not-a-key" });
+  const adapter = options.offlineAgentLoopAdapter ? getAdapterForConfig(config)
+    : options.anthropic ? new AnthropicAdapter(capability.id, capability) : new OpenAICompatAdapter("openrouter", capability);
   const baseCounter = resolveMemoryCounter(config, revision), counted: string[] = [], sent: string[] = [];
   const counter = { capability: baseCounter.capability, count: async (...args: Parameters<typeof baseCounter.count>) => { counted.push(JSON.stringify(args[0].body)); await countHook?.(); return baseCounter.count(...args); } };
   const binding: MainMemoryModelBinding = { profileId: "saved-secondary", revision, config, adapter, counter,
@@ -721,6 +730,102 @@ it("does not send a counted SQLite Work search receipt if its workspace is revok
   expect(f.sent).toHaveLength(1);
   expect(f.sent[0]).not.toContain(body);
 });
+
+it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as const)(
+  "records the first provider boundary after a real Work read_file (%s)", async scenario => {
+    const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-read-file-diagnostics-"));
+    cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const workspace = { workspaceRoot: path.join(root, "workspace"), boundAt: 1 };
+    const profile = path.join(root, "synthetic-profile");
+    fs.mkdirSync(path.join(workspace.workspaceRoot, "quality"), { recursive: true });
+    fs.mkdirSync(profile);
+    const absolutePath = path.join(workspace.workspaceRoot, "quality", "proof.ts");
+    const before = 'const total: number = "7";', after = 'const total: number = 2024;';
+    const marker = "Synthetic Cedar receipt body";
+    const initialText = `// ${marker}\n${before}\n`;
+    const revisedText = `// ${marker}\n${after}\n`;
+    fs.writeFileSync(absolutePath, initialText);
+    const { app } = await import("electron");
+    vi.spyOn(app, "getPath").mockImplementation(name => {
+      if (name === "userData") return profile;
+      throw Error("PRODUCT_DATA_READ_FORBIDDEN");
+    });
+    // Simulate the user's per-action profile without accessing real settings or turning off policy evaluation.
+    vi.spyOn(permissionSettings, "getCurrentLevel").mockReturnValue("per-action");
+    registerLifeTools();
+    const tools = [toolRegistry.getById("read_file")!, toolRegistry.getById("str_replace")!];
+    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
+      liveWorkspace: () => workspace, available: id => id === "read_file", documents: () => [] });
+    const read = (id: string) => ({ id, name: "read_file", args: { path: absolutePath, startLine: 1, maxLines: 10, response_format: "detailed" } });
+    const replace = { id: "edit", name: "str_replace", args: { file_path: absolutePath, old_string: before, new_string: after } };
+    const rounds = scenario === "stable-read" ? [[read("old")], []]
+      : scenario === "same-tool-batch-write" ? [[read("old"), replace], [read("new")], []]
+        : [[read("old")], [replace], [read("new")], []];
+    const atFetch: string[] = [];
+    f.onFetch(async request => {
+      expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");
+      const modelRequest = await request.json();
+      const calls = rounds[atFetch.length];
+      if (!calls) throw Error("Unexpected additional model request");
+      atFetch.push(fs.readFileSync(absolutePath, "utf8"));
+      const tool_calls = calls.map((call, index) => ({ index, id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }));
+      const final = calls.length ? "tool_calls" : "stop";
+      const payload = calls.length ? { role: "assistant", tool_calls } : { role: "assistant", content: "diagnostic complete" };
+      if (!modelRequest.stream) return Response.json({ choices: [{ index: 0, message: payload, finish_reason: final }] });
+      const events = [{ choices: [{ index: 0, delta: payload, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: final }] }];
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } });
+    });
+    const memoryRun = await f.runtime.openRun(f.grant(), { compactTarget: { mode: "work" } });
+    const transcriptSink = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
+    try {
+      const done = await runAgentLoop({ conversationMode: "work", vendorConfig: f.config, memoryRun, transcriptSink, runId: "run-a",
+        systemPrompt: "Synthetic Work receipt test", messages: [{ role: "user", content: "Inspect the synthetic proof." }], tools,
+        config: { maxRounds: 7, maxParallelToolCalls: 1 }, allowedBuiltinToolIds: new Set(["read_tool_result"]),
+        toolOutputStore: new FileToolOutputStore(path.join(profile, "tool-outputs")),
+        toolContext: { mode: "work", conversationId: "session-a", runId: "run-a", userQuery: "Inspect the synthetic proof.",
+          resolvedWorkspaceRoot: workspace.workspaceRoot, localRetrieval, fileAccessLevel: "per-action" },
+        checkPermission: async (id, args) => id === "read_file" ? args.path === absolutePath
+          : id === "str_replace" && args.file_path === absolutePath && scenario !== "stable-read",
+      });
+      expect(done.failure).toBeUndefined();
+      expect(done.finalAnswer).toBe("diagnostic complete");
+      expect(f.sent).toHaveLength(rounds.length);
+      const paired = (await f.store.read("session-a")).entries.filter(entry => entry.kind === "tool_result");
+      const original = paired.find(entry => entry.payload.toolCallId === "old")!;
+      expect(original.payload).toMatchObject({ outcome: "success", fileRead: {
+        path: absolutePath, canonicalPath: fs.realpathSync.native(absolutePath), startLine: 1, endLine: 3, totalLines: 3,
+      } });
+      expect(original.payload.message.content).toContain(marker);
+      const wire = (index: number, callId: string) => (JSON.parse(f.sent[index]).messages as Array<{ role: string; content: string; tool_call_id?: string }>)
+        .find(message => message.role === "tool" && message.tool_call_id === callId)?.content;
+      if (scenario === "stable-read") {
+        expect(atFetch).toEqual([initialText, initialText]);
+        expect(wire(1, "old")).toContain(marker);
+        return;
+      }
+      const edited = paired.find(entry => entry.payload.toolCallId === "edit")!;
+      const updated = paired.find(entry => entry.payload.toolCallId === "new")!;
+      expect(edited.payload.outcome, String(edited.payload.message.content)).toBe("success");
+      expect(updated.payload).toMatchObject({ outcome: "success", fileRead: { canonicalPath: fs.realpathSync.native(absolutePath) } });
+      expect(updated.payload.fileRead?.sha256).not.toBe(original.payload.fileRead?.sha256);
+      if (scenario === "same-tool-batch-write") {
+        expect(edited.payload.assistantEntryId).toBe(original.payload.assistantEntryId);
+        expect(atFetch).toEqual([initialText, revisedText, revisedText]);
+        expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+      } else {
+        expect(edited.payload.assistantEntryId).not.toBe(original.payload.assistantEntryId);
+        expect(atFetch).toEqual([initialText, initialText, revisedText, revisedText]);
+        expect(wire(1, "old")).toContain(marker);
+        expect(wire(2, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+      }
+      expect(wire(f.sent.length - 1, "new")).toContain(marker);
+      expect(wire(f.sent.length - 1, "new")).toContain(after);
+    } finally { await memoryRun.close(); }
+  },
+);
 
 it.each(["usage", "tool"])("classifies %s stream progress before an explicit capability refusal", async kind => {
   const f = await fixture(), run = await f.runtime.openRun(f.grant()), input = f.input(), progressed = deferred();
