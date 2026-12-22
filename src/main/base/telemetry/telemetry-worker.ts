@@ -502,7 +502,9 @@ function queryDashboard(params: { days: number; accountScope: string; sinceMs: n
 
       const inputTokens = numOrNull(row.input_tokens);
       const outputTokens = numOrNull(row.output_tokens);
-      const cacheRead = numOrNull(row.cache_read_tokens);
+      const rawCacheRead = numOrNull(row.cache_read_tokens);
+      const cacheRead = rawCacheRead !== null && inputTokens !== null && rawCacheRead >= 0 && rawCacheRead <= inputTokens
+        ? rawCacheRead : null;
       const cacheCreation = numOrNull(row.cache_creation_tokens);
 
       if (inputTokens === null || outputTokens === null) bucket.usageComplete = false;

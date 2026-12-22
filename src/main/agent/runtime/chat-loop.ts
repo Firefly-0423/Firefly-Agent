@@ -1,3 +1,4 @@
+import { markSent, wasSent } from "../../model/providers/wire-attempt";
 import { STORED_FACT_POLICY } from "../../model/context/working-context";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
@@ -163,16 +164,18 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       stream,
     };
   };
+  let wireAttempt = {};
   const nonStreaming = async (history: ChatMessage[]): Promise<ChatResponse> => {
     const request: ChatRequest = { ...makeRequest(history, false) };
     const hinted = options.adapter.applyCacheHints?.(request, vendor) ?? request;
-    if (options.memoryRun) return options.memoryRun.call({ adapter: options.adapter, request: hinted, config: vendor, timeoutMs: remainingBudget(), signal: options.signal });
+    if (options.memoryRun) return options.memoryRun.call({ adapter: options.adapter, request: hinted, config: vendor, wireAttempt, timeoutMs: remainingBudget(), signal: options.signal });
     const transport = options.adapter.buildRequest(hinted, vendor);
     const cancellation = new AbortController();
     const cancel = () => cancellation.abort();
     options.signal?.addEventListener("abort", cancel, { once: true });
     const deadline = setTimeout(cancel, remainingBudget());
     try {
+      markSent(wireAttempt);
       const response = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
       if (!response.ok) {
         if (hasResponsesCompaction(hinted.messages) || options.adapter.transport === "google-genai" || vendor.anthropicNative)
@@ -259,7 +262,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       const response = await (options.memoryRun
         ? (input: Parameters<MainMemoryRun["call"]>[0]) => options.memoryRun!.call(input)
         : options.streamChat ?? streamChatWithSdk)({
-        adapter: options.adapter, request: hinted, config: vendor, timeoutMs: remainingBudget(), signal: options.signal, onDelta: handleDelta,
+        adapter: options.adapter, request: hinted, config: vendor, wireAttempt, timeoutMs: remainingBudget(), signal: options.signal, onDelta: handleDelta,
         ...(hasResponsesCompaction(hinted.messages) ? { persistDiagnostics: false } : {}),
       });
       if (response.safety?.blockReason) throw new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求");
@@ -276,15 +279,14 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       throw failure;
     }
   };
-  const isPreSendLocalError = (failure: unknown): boolean => {
-    const msg = failure instanceof Error ? failure.message : "";
-    return msg === "MEMORY_CONTEXT_STREAM_UNSUPPORTED"
-      || msg === "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"
-      || msg === "MEMORY_CONTEXT_TRANSCRIPT_STALE"
-      || msg === "MEMORY_CONTEXT_REQUEST_CHANGED";
+  const shouldRecordFailure = (failure: unknown): boolean => {
+    if (!wasSent(wireAttempt)) return false;
+    return !(options.memoryRun && failure instanceof Error &&
+      ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(failure.message));
   };
   const requestWithFallback = async (history: ChatMessage[]) => {
     options.signal?.throwIfAborted();
+    wireAttempt = {};
     attemptStartedAtMs = Date.now();
     attemptBegan = performance.now();
     firstContentAt = undefined;
@@ -298,15 +300,16 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       return completed;
     } catch (failure) {
       if (!(failure instanceof StreamUnavailableError) || partial) {
-        if (!isPreSendLocalError(failure)) {
+        if (shouldRecordFailure(failure)) {
           recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure });
         }
         throw failure;
       }
-      if (!isPreSendLocalError(failure.cause)) {
+      if (shouldRecordFailure(failure.cause)) {
         recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure.cause });
       }
       remainingBudget();
+      wireAttempt = {};
       attemptStartedAtMs = Date.now();
       attemptBegan = performance.now();
       firstContentAt = undefined;
@@ -319,7 +322,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         }
         return { response, needsReveal: true };
       } catch (fallbackFailure) {
-        if (!isPreSendLocalError(fallbackFailure)) {
+        if (shouldRecordFailure(fallbackFailure)) {
           recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: fallbackFailure });
         }
         throw fallbackFailure;

@@ -5,6 +5,7 @@
  * handed to authorized local save-dialog writers by higher layers.
  */
 
+import { projectSpanName, sanitizeSpanAttributes } from "./allowlist-summary";
 import {
   isValidSpanId,
   isValidTraceId,
@@ -73,7 +74,7 @@ function encodeAnyValue(value: string | number | boolean): OtlpAnyValue {
 
 function otlpSpanKindFor(kind: TelemetrySpanRecord["kind"]): number {
   // OTel SpanKind: INTERNAL = 1, CLIENT = 3
-  return kind === "llm" || kind === "tool" ? 3 : 1;
+  return kind === "llm" ? 3 : 1;
 }
 
 function otlpStatusFor(span: TelemetrySpanRecord): OtlpSpanStatus {
@@ -92,7 +93,7 @@ export function buildOtlpExportRequest(
 
   const otlpSpans: OtlpSpan[] = spans.map((span) => {
     const attributes: OtlpKeyValue[] = [];
-    for (const [key, value] of Object.entries(span.attributes)) {
+    for (const [key, value] of Object.entries(sanitizeSpanAttributes(span.attributes))) {
       // Strictly never emit deprecated gen_ai.system
       if (key === "gen_ai.system") continue;
       if (value === undefined || value === null) continue;
@@ -103,7 +104,7 @@ export function buildOtlpExportRequest(
       traceId: span.traceId,
       spanId: span.spanId,
       ...(span.parentSpanId ? { parentSpanId: span.parentSpanId } : {}),
-      name: span.name,
+      name: projectSpanName(span.name),
       kind: otlpSpanKindFor(span.kind),
       startTimeUnixNano: span.startTimeUnixNano,
       endTimeUnixNano: span.endTimeUnixNano,
@@ -128,6 +129,7 @@ export function buildOtlpExportRequest(
               name: OTEL_GENAI_SCOPE_NAME,
               version: OTEL_GENAI_SCOPE_VERSION,
             },
+            schemaUrl: OTEL_GENAI_SCHEMA_URL,
             spans: otlpSpans,
           },
         ],
@@ -245,6 +247,9 @@ export function parseAndValidateOtlpExportRequest(
       const scope = ss.scope as Record<string, unknown> | undefined;
       if (!scope || typeof scope !== "object" || typeof scope.name !== "string" || !scope.name) {
         errors.push(`${sLabel}.scope.name must be a non-empty string`);
+      }
+      if (ss.schemaUrl !== OTEL_GENAI_SCHEMA_URL || scope?.name !== OTEL_GENAI_SCOPE_NAME || scope?.version !== OTEL_GENAI_SCOPE_VERSION) {
+        errors.push(`${sLabel}: unexpected scope or schema`);
       }
       if (!Array.isArray(ss.spans)) {
         errors.push(`${sLabel}.spans must be an array`);

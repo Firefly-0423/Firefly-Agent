@@ -1,3 +1,4 @@
+import * as telemetry from "../../base/telemetry/otel-tracer";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -232,4 +233,13 @@ it.each([true, false])("Chat sends the matching history after default summarizat
   } else {
     expect(messages).toContainEqual({role:"user",content:early});
   }
+});
+
+it("does not count a local rejection before any model request leaves the host", async () => {
+  const spans = vi.spyOn(telemetry, "recordLlmSpan");
+  try {
+    const streamChat = vi.fn(async () => { throw new Error("LOCAL_VALIDATION_FAILED"); });
+    await expect(scenario({ streamChat }).run()).rejects.toThrow("LOCAL_VALIDATION_FAILED");
+    expect(spans).not.toHaveBeenCalled();
+  } finally { spans.mockRestore(); }
 });

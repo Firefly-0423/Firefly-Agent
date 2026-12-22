@@ -58,8 +58,6 @@ const SAFE_NONNEG_NUMBER_ATTR_KEYS = new Set<string>([
   OTEL_GENAI_ATTRS.ttftMs,
 ]);
 const SAFE_IDENTIFIER_ATTR_KEYS = new Set<string>([
-  OTEL_GENAI_ATTRS.providerName,
-  OTEL_GENAI_ATTRS.requestModel,
   OTEL_GENAI_ATTRS.agentName,
   OTEL_GENAI_ATTRS.sessionId,
   OTEL_GENAI_ATTRS.runId,
@@ -244,7 +242,20 @@ export function sanitizeSafeIdentifier(value: unknown, fallback = "unknown"): st
   return trimmed;
 }
 
+// Endpoints and aliases in user profiles may contain tenant names.
+const PROVIDERS = new Set(["openai", "anthropic", "google", "google-genai", "ollama", "deepseek", "openrouter"]);
+const MODELS = new Set(["gpt-5", "gpt-4o", "claude-opus-4", "claude-sonnet-4", "deepseek-chat", "deepseek-reasoner"]);
+
+export function telemetryProvider(value: unknown): string {
+  return typeof value === "string" && PROVIDERS.has(value.toLowerCase()) ? value.toLowerCase() : "unknown";
+}
+
+export function telemetryModel(value: unknown): string {
+  return typeof value === "string" && MODELS.has(value) ? value : "unknown";
+}
+
 const HOST_TOOLS = new Set([
+  "mcp_search_tools", "mcp_load_schema",
   "ask_user", "update_todo", "delegate_agent", "confirm_uncertain_effect",
   "load_artifact", "read_tool_result", "enter_plan_mode", "write_plan", "pop_quiz",
   "read_file", "write_file", "read_image", "list_dir", "search_code", "search_text", "run_shell",
@@ -366,6 +377,25 @@ export function formatArgSummaryJson(summary: TelemetryArgSummary): string {
   return json.slice(0, MAX_ARG_SUMMARY_LEN);
 }
 
+const HOST_SPANS = new Set([
+  "firefly.session", "firefly.turn.chat", "firefly.turn.work", "firefly.turn.code", "gen_ai.chat",
+  "compaction.summarizer", "compaction.responses_native", "compaction.summarize_history",
+  "compaction.desktop_conversation", "compaction.summarize_for_profile",
+  "subagent.researcher", "subagent.coder", "subagent.desktop_operator", "subagent.independent_reviewer",
+]);
+
+// Rebuild legacy display names instead of trusting the old, interpolated model/tool name.
+export function projectSpanName(name: string, fallback = "span"): string {
+  if (HOST_SPANS.has(name)) return name;
+  if (name.startsWith("execute_tool ")) {
+    const target = name.slice("execute_tool ".length);
+    const tool = target.startsWith("desktop_control:") ? "computer_use_desktop" : sanitizeToolName(target);
+    return "execute_tool " + sanitizeRealTarget(target, tool);
+  }
+  if (name.startsWith("chat ")) return "chat " + telemetryModel(name.slice(5));
+  return fallback;
+}
+
 export function sanitizeHostSpanName(value: unknown, fallback = "span"): string {
   if (typeof value !== "string") return fallback;
   const collapsed = value.replace(/\s+/g, " ").trim();
@@ -483,6 +513,14 @@ export function sanitizeSpanAttributes(
     if (key === OTEL_GENAI_ATTRS.errorType) {
       const code = sanitizeErrorCode(value);
       if (code) result[key] = code;
+      continue;
+    }
+    if (key === OTEL_GENAI_ATTRS.providerName) {
+      result[key] = telemetryProvider(value);
+      continue;
+    }
+    if (key === OTEL_GENAI_ATTRS.requestModel) {
+      result[key] = telemetryModel(value);
       continue;
     }
     if (key === OTEL_GENAI_ATTRS.toolName) {

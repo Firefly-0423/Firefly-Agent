@@ -1,3 +1,4 @@
+import { markSent } from "../../model/providers/wire-attempt";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -300,8 +301,8 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     const llmSpans = flat.filter((s) => s.kind === "llm");
     expect(llmSpans).toHaveLength(3);
 
-    const openaiSpan = llmSpans.find((s) => s.attributes[OTEL_GENAI_ATTRS.requestModel] === "gpt-test-1" && s.attributes[OTEL_GENAI_ATTRS.operationName] === "chat")!;
-    expect(openaiSpan.attributes[OTEL_GENAI_ATTRS.providerName]).toBe("openai-test");
+    const openaiSpan = llmSpans.find((s) => s.attributes[OTEL_GENAI_ATTRS.requestModel] === "unknown" && s.attributes[OTEL_GENAI_ATTRS.operationName] === "chat")!;
+    expect(openaiSpan.attributes[OTEL_GENAI_ATTRS.providerName]).toBe("unknown");
     expect("gen_ai.system" in openaiSpan.attributes).toBe(false);
     // included: totalInput=100, uncached=75, cacheRead=25, output=20 -> (75*2 + 20*10 + 25*0.5) / 1e6 = 0.0003625
     expect(openaiSpan.attributes[OTEL_GENAI_ATTRS.usageInputTokens]).toBe(100);
@@ -363,9 +364,10 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     }
   });
 
-  it("marks cancelled LLM spans on AbortSignal abort", async () => {
+  it.each([false, true])("counts cancellation only after transport dispatch (sent=%s)", async sent => {
     const controller = new AbortController();
-    providerMocks.stream.mockImplementationOnce(async () => {
+    providerMocks.stream.mockImplementationOnce(async ({ wireAttempt }: { wireAttempt: object }) => {
+      if (sent) markSent(wireAttempt);
       controller.abort();
       throw Object.assign(new Error("aborted"), { name: "AbortError" });
     });
@@ -376,8 +378,7 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
 
     await flushTelemetryQueue();
     const page = await listTelemetryTraces({ page: 1, pageSize: 10, accountScope: "test-acct" });
-    expect(page.items).toHaveLength(1);
-    expect(page.items[0].status).toBe("cancelled");
+    expect(page.items.map(item => item.status)).toEqual(sent ? ["cancelled"] : []);
   });
 
   it("wraps child sessions with mapped primitive and propagates usage attribution", async () => {
@@ -606,8 +607,8 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     const span = llmSpans[0];
     expect(span.primitive).toBe("orchestrator");
     expect(span.status).toBe("ok");
-    expect(span.attributes[OTEL_GENAI_ATTRS.providerName]).toBe("deepseek-chat");
-    expect(span.attributes[OTEL_GENAI_ATTRS.requestModel]).toBe("deepseek-chat-test");
+    expect(span.attributes[OTEL_GENAI_ATTRS.providerName]).toBe("unknown");
+    expect(span.attributes[OTEL_GENAI_ATTRS.requestModel]).toBe("unknown");
     expect(span.attributes[OTEL_GENAI_ATTRS.usageInputTokens]).toBe(320);
     expect(span.attributes[OTEL_GENAI_ATTRS.usageOutputTokens]).toBe(45);
     expect(span.attributes[OTEL_GENAI_ATTRS.usageCacheReadInputTokens]).toBe(120);

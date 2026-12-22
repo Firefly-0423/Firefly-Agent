@@ -1,3 +1,4 @@
+import { markSent, wasSent } from "../../model/providers/wire-attempt";
 import { dispatchPreparedModelCall, prepareModelCall } from "../../model/providers/prepared-model-call";
 import { requestProviderIdentity } from "../../model/providers/request-provider-identity";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
@@ -81,7 +82,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
     });
     return response;
   };
-  let guardedDispatched = false;
+  let wireAttempt = {};
   const guardedCall: typeof streamChatWithSdk = input => {
     const identity={providerId:requestProviderIdentity(vendorConfig.baseUrl),model:vendorConfig.model,transport:adapter.transport,framingVersion:"scoped-retrieval-v1"};
     const prepared=prepareModelCall(adapter,input.request,vendorConfig,identity,{validateCurrent:validateRetrieval,persistDiagnostics:false});
@@ -90,25 +91,18 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
       config:vendorConfig,
       timeoutMs:input.timeoutMs,
       signal:input.signal,
-      onDelta:input.onDelta,
+      onDelta:input.onDelta, wireAttempt,
       guardSend: (send) => {
-        guardedDispatched = true;
         startedAtMs = Date.now();
         began = performance.now();
         return send();
       },
     });
   };
-  const isPreSendLocalError = (cause: unknown): boolean => {
-    if (validateRetrieval && !guardedDispatched) return true;
-    const msg = cause instanceof Error ? cause.message : "";
-    return msg === "MEMORY_CONTEXT_REQUEST_CHANGED"
-      || msg === "MEMORY_CONTEXT_TRANSCRIPT_STALE"
-      || msg === "RETRIEVAL_EVIDENCE_REVOKED"
-      || msg === "MEMORY_CONTEXT_STREAM_UNSUPPORTED";
-  };
   const recordFailure = (cause: unknown, activeSignal?: AbortSignal): void => {
-    if (isPreSendLocalError(cause)) return;
+    if (!wasSent(wireAttempt)) return;
+    if (memoryRun && cause instanceof Error &&
+      ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(cause.message)) return;
     recordLlmSpan({
       providerName: vendorConfig.provider,
       model: vendorConfig.model,
@@ -126,7 +120,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   };
   try {
     const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : validateRetrieval?guardedCall:streamChatWithSdk;
-    return account(await dispatch({ ...(observation || hasNativeWindow || transientArtifact ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
+    return account(await dispatch({ ...(observation || hasNativeWindow || transientArtifact ? { persistDiagnostics: false } : {}), adapter, request: outgoing, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
       onDelta: (patch) => {
         if (patch.type !== "usage" && (!("delta" in patch) || patch.delta.length > 0)) {
           streamed = true;
@@ -144,7 +138,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
       throw cause;
     }
     recordFailure(cause, signal);
-    guardedDispatched = false;
+    wireAttempt = {};
   }
   began = performance.now();
   startedAtMs = Date.now();
@@ -152,7 +146,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   const retry: ChatRequest = { ...outgoing, stream: false };
   if (memoryRun) {
     try {
-      return account(await memoryRun.call({ adapter, request: retry, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
+      return account(await memoryRun.call({ adapter, request: retry, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
     } catch (cause) {
       recordFailure(cause, signal);
       throw cause;
@@ -160,7 +154,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   }
   if (validateRetrieval) {
     try {
-      return account(await guardedCall({ adapter, request: retry, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
+      return account(await guardedCall({ adapter, request: retry, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
     } catch (cause) {
       recordFailure(cause, signal);
       throw cause;
@@ -174,6 +168,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   const lease = reserveTaskSerializedBody(serialized.body, adapter.transport, pending);
   let response: Response;
   try {
+    markSent(wireAttempt);
     response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, redirect: "error", signal: pending });
   } catch (cause) {
     recordFailure(cause, pending);

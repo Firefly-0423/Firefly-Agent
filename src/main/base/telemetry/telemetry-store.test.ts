@@ -442,3 +442,53 @@ it("removes a single expired span before reading even below the write threshold"
   recordLlmSpan({ providerName: "openai", model: "fixture", durationMs: 1, startedAtMs: Date.now() - 172800000 });
   expect((await queryTelemetryDashboard({ days: 7 })).retainedSpans).toBe(0);
 });
+
+it("stops synchronously and discards queued work even if the opt-out file cannot be replaced", async () => {
+  const dbPath = makeTempDb();
+  initializeTelemetry({ dbPath, enabled: true });
+  await queryTelemetryDashboard();
+  fs.mkdirSync(dbPath + ".prefs.json");
+  recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 1 });
+  const stop = setTelemetryEnabled(false);
+  await expect(stop).rejects.toThrow("TELEMETRY_PREFS_WRITE_FAILED");
+  expect(getTelemetryHealth()).toMatchObject({ enabled: false, queueDepth: 0, lastError: "TELEMETRY_PREFS_WRITE_FAILED" });
+  expect(recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 1 })).toBeNull();
+  expect((await queryTelemetryDashboard()).toolHealth).toEqual([]);
+});
+
+it("projects legacy labels and attributes before exposing SQLite rows", async () => {
+  const dbPath = makeTempDb();
+  initializeTelemetry({ dbPath, enabled: true });
+  const span = recordLlmSpan({ model: "PrivateTenantModel", providerName: "PrivateTenantProvider", durationMs: 1 })!;
+  await shutdownTelemetry();
+  const db = new DatabaseSync(dbPath);
+  try {
+    expect(JSON.stringify(db.prepare("SELECT * FROM telemetry_spans").all())).not.toContain("PrivateTenant");
+    db.prepare("UPDATE telemetry_spans SET name=?, attributes_json=?").run("chat PrivateTenant", JSON.stringify({
+      "gen_ai.provider.name": "PrivateTenant", "gen_ai.request.model": "PrivateTenant",
+      "gen_ai.tool.call.id": "PrivateTenant", "other": "PrivateTenant",
+    }));
+  } finally { db.close(); }
+  initializeTelemetry({ dbPath, enabled: true });
+  const json = await exportTraceToOtlpJson(span.traceId);
+  expect(json).toContain("resourceSpans");
+  expect(JSON.stringify([json, await getTelemetryTraceTree(span.traceId), await listTelemetryTraces({})])).not.toContain("PrivateTenant");
+});
+
+it("separates MCP host actions and excludes impossible cache counts", async () => {
+  initializeTelemetry({ dbPath: makeTempDb(), enabled: true });
+  for (const toolName of ["mcp_search_tools", "mcp_load_schema"]) recordToolSpan({ toolName, outcome: "success", durationMs: 1 });
+  recordLlmSpan({ providerName: "openai", model: "gpt-5", usage: { input: 1, output: 1, cachedInput: 2 }, durationMs: 1 });
+  const dash = await queryTelemetryDashboard();
+  expect(dash.cacheHitRate).toBeNull();
+  expect(dash.toolHealth.map(r => r.toolName).sort()).toEqual(["mcp_load_schema", "mcp_search_tools"]);
+});
+
+it("does not report active capture when the worker cannot open its database", async () => {
+  const dbPath = makeTempDb();
+  fs.writeFileSync(dbPath, "not a directory");
+  initializeTelemetry({ dbPath: path.join(dbPath, "bad.sqlite"), enabled: true });
+  expect(await queryTelemetryDashboard()).toMatchObject({ enabled: false, unavailable: true });
+  expect(getTelemetryHealth()).toMatchObject({ enabled: false, initialized: false });
+  await expect(setTelemetryEnabled(true)).rejects.toThrow("TELEMETRY_UNAVAILABLE");
+});

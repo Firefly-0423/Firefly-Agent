@@ -1040,6 +1040,11 @@ function render(root: HTMLElement, state: TelemetryState): void {
   header.append(controls);
   container.append(header);
 
+  if (dash?.unavailable) {
+    const warning = el("p", "tel-status tel-status--error", "观测服务不可用，当前无法采集或读取统计。");
+    warning.setAttribute("role", "alert");
+    container.append(warning);
+  }
   if (state.statusMessage) {
     const statusClass = state.statusTone === "error" ? "tel-status tel-status--error" : "tel-status";
     const statusEl = el("p", statusClass, state.statusMessage);
@@ -1130,10 +1135,9 @@ function bindEvents(root: HTMLElement, state: TelemetryState): void {
           await refresh(root, state);
         } catch {
           if (state.disposed || states.get(root) !== state) return;
-          target.checked = !next;
-          state.statusMessage = "切换观测开关失败";
+          state.statusMessage = next ? "开启观测失败" : "切换观测开关失败，关闭偏好未保存，请检查当前状态并重试";
           state.statusTone = "error";
-          render(root, state);
+          await refresh(root, state);
         }
       })();
     } else if (target.dataset.telemetryAction === "toggle-failed") {

@@ -30,6 +30,9 @@ import {
   sanitizeRealTarget,
   sanitizeSafeIdentifier,
   sanitizeToolName,
+  telemetryProvider,
+  telemetryModel,
+  projectSpanName,
   sanitizeSpanAttributes,
   summarizeToolArgsForTelemetry,
 } from "./allowlist-summary";
@@ -384,8 +387,8 @@ export function recordLlmSpan(input: RecordLlmSpanInput): TelemetrySpanHandle | 
     const startNano = (BigInt(startMs) * NS_PER_MS).toString();
     const { endNano } = endNanoFrom(startNano, startMs, durationMs);
 
-    const safeProvider = sanitizeSafeIdentifier(input.providerName, "unknown");
-    const safeModel = sanitizeSafeIdentifier(input.model, "unknown");
+    const safeProvider = telemetryProvider(input.providerName);
+    const safeModel = telemetryModel(input.model);
     const operationName: GenAiOperationName = input.operationName ?? (input.kind === "compaction" ? "compaction" : "chat");
 
     const usage = input.usage;
@@ -395,7 +398,7 @@ export function recordLlmSpan(input: RecordLlmSpanInput): TelemetrySpanHandle | 
     const outputTokens = hasCoreUsage ? usage!.output! : null;
     const cacheReadRaw = usage?.cachedInput;
     const cacheWriteRaw = usage?.cacheCreation;
-    const cacheReadTokens = isSafeCount(cacheReadRaw) ? cacheReadRaw : null;
+    const cacheReadTokens = isSafeCount(cacheReadRaw) && rawInput !== null && (separate || cacheReadRaw <= rawInput) ? cacheReadRaw : null;
     const cacheCreationTokens = isSafeCount(cacheWriteRaw) ? cacheWriteRaw : null;
 
     let totalInputTokens: number | null = null;
@@ -474,7 +477,7 @@ export function recordLlmSpan(input: RecordLlmSpanInput): TelemetrySpanHandle | 
     if (tier) rawAttrs[OTEL_GENAI_ATTRS.routeTier] = tier;
 
     const cleanAttrs = sanitizeSpanAttributes(rawAttrs);
-    const name = sanitizeSpanName(input.name ?? `${operationName} ${safeModel}`);
+    const name = projectSpanName(input.name ?? "", `${operationName} ${safeModel}`);
 
     const payload: StoredSpanPayload = {
       traceId,

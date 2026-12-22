@@ -279,6 +279,26 @@ describe("telemetry debug section", () => {
     expect(host.querySelector<HTMLElement>('[role="alert"]')?.textContent).toContain("切换观测开关失败");
   });
 
+  it("shows capture as stopped when saving opt-out fails after the host disables it", async () => {
+    let enabled = true;
+    await mountTelemetrySection(host, {
+      getDashboard: async () => ({ ...makeDashboard(), enabled }),
+      listTraces: async () => makeTraces(),
+      setEnabled: async () => { enabled = false; throw Error("TELEMETRY_PREFS_WRITE_FAILED"); },
+    });
+    host.querySelector<HTMLInputElement>('[data-telemetry-action="toggle-enabled"]')!.click();
+    await flush();
+    expect(host.querySelector<HTMLInputElement>('[data-telemetry-action="toggle-enabled"]')!.checked).toBe(false);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("关闭偏好未保存");
+  });
+
+  it("reports an unavailable worker separately from an empty dashboard", async () => {
+    await mountTelemetrySection(host, {
+      getDashboard: async () => ({ ...makeDashboard(), enabled: false, unavailable: true }),
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("观测服务不可用");
+  });
+
   it("shows a visible role=alert message when OTLP export is invalidated by clear", async () => {
     await mountTelemetrySection(host, {
       getDashboard: async () => makeDashboard(),

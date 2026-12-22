@@ -1,3 +1,4 @@
+import { markSent } from "../wire-attempt";
 import Anthropic from "@anthropic-ai/sdk";
 export { getOllamaDirectDispatcher } from "../ollama-native-guard";
 import OpenAI from "openai";
@@ -38,6 +39,7 @@ export type SdkStreamRuntimeDeps = {
   openAI: (input: OpenAIStreamFactoryInput) => Promise<AsyncIterable<unknown>>;
 };
 export type SdkStreamRunInput = {
+  wireAttempt?: object;
   onDiagnostic?: (diagnostic: StreamDiagnostic) => void;
   onDelta?: (delta: UnifiedStreamDelta) => void;
   persistDiagnostics?: boolean;
@@ -115,6 +117,11 @@ export function streamPreparedChatWithSdk(input: SdkPreparedStreamRunInput, deps
 async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model: string },
   prepare: () => { endpoint: string; body: Record<string, unknown>; headers?: Record<string, string> },
   deps: SdkStreamRuntimeDeps, preparedFetch?: typeof fetch): Promise<ChatResponse> {
+  const attempt = input.wireAttempt;
+  const transportFetch = preparedFetch ?? (attempt ? ((url, init) => {
+    markSent(attempt);
+    return globalThis.fetch(url, init);
+  }) as typeof fetch : undefined);
   const cancellation = new AbortController();
   let deadlineExpired = false;
   const relay = () => cancellation.abort(input.signal?.reason);
@@ -212,7 +219,7 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
       return success("ollama-native", result);
     }
     if (input.adapter.transport === "google-genai") {
-      const response = await (preparedFetch ?? globalThis.fetch)(payload.endpoint, {
+      const response = await (transportFetch ?? globalThis.fetch)(payload.endpoint, {
         method: "POST", body: JSON.stringify(payload.body), headers: payload.headers,
         signal: cancellation.signal, redirect: "error",
       });
@@ -258,7 +265,7 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
       const factory = isResponses ? deps.responses : deps.openAI;
       const events = await factory.call(deps, {
         client: { ...(isResponses ? deriveResponsesClientConfig : deriveOpenAIClientConfig)(payload.endpoint, input.config.apiKey),
-          ...(preparedFetch ? { fetch: preparedFetch, logLevel: "off" as const } : {}) },
+          ...(transportFetch ? { fetch: transportFetch, logLevel: "off" as const } : {}) },
         body: payload.body, signal: cancellation.signal,
       });
       let lastChunk: unknown = null;
@@ -285,9 +292,9 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     if (beta && !beta.split(",").every(value => ["context-management-2025-06-27", "compact-2026-01-12", "extended-cache-ttl-2025-04-11"].includes(value.trim()))) {
       throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "无法验证 Anthropic beta 请求配置");
     }
-    const options = deriveAnthropicClientConfig(payload.endpoint, input.config.apiKey, style, preparedFetch);
+    const options = deriveAnthropicClientConfig(payload.endpoint, input.config.apiKey, style, transportFetch);
     const source = await deps.anthropic({
-      client: { ...options, ...(preparedFetch ? { fetch: options.fetch ?? preparedFetch, logLevel: "off" as const } : {}) },
+      client: { ...options, ...(transportFetch ? { fetch: options.fetch ?? transportFetch, logLevel: "off" as const } : {}) },
       body: payload.body, signal: cancellation.signal, ...(beta ? { beta } : {}),
     });
     const parser = new AnthropicEventNormalizer();

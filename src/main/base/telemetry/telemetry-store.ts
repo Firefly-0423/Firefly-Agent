@@ -5,6 +5,7 @@
  * are dropped and counted in `droppedSpans`. Failures never throw to callers.
  */
 
+import { projectSpanName, sanitizeSpanAttributes, sanitizeToolName, sanitizeRealTarget, sanitizeErrorType } from "./allowlist-summary";
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -146,13 +147,13 @@ function writePrefsEnabledAtomic(dbPath: string, scope: string, nextEnabled: boo
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(tmpFile, JSON.stringify({ scopes }, null, 2), "utf8");
     fs.renameSync(tmpFile, file);
-  } catch (error) {
+  } catch {
     try {
       if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
     } catch {
       // Ignore cleanup error.
     }
-    lastError = error instanceof Error ? error.message : "TELEMETRY_PREFS_WRITE_FAILED";
+    lastError = "TELEMETRY_PREFS_WRITE_FAILED";
     throw new Error("TELEMETRY_PREFS_WRITE_FAILED");
   }
 }
@@ -207,6 +208,16 @@ function handleWorkerMessage(message: unknown): void {
   }
 }
 
+function markWorkerFailed(code: string): void {
+  workerFailed = true;
+  enabled = false;
+  lastError = code;
+  clearFlushTimer();
+  droppedSpans += queue.length;
+  queue = [];
+  rejectAllPending(code);
+}
+
 function sendRequest<T>(type: string, body: unknown, allowDuringShutdown = false): Promise<T> {
   if (!worker || workerFailed) return Promise.reject(new Error("TELEMETRY_WORKER_UNAVAILABLE"));
   if (shuttingDown && !allowDuringShutdown) return Promise.reject(new Error("TELEMETRY_SHUTTING_DOWN"));
@@ -214,6 +225,7 @@ function sendRequest<T>(type: string, body: unknown, allowDuringShutdown = false
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
+      markWorkerFailed("TELEMETRY_WORKER_TIMEOUT");
       reject(new Error("TELEMETRY_WORKER_TIMEOUT"));
     }, REQUEST_TIMEOUT_MS);
     if (typeof timer.unref === "function") timer.unref();
@@ -224,10 +236,11 @@ function sendRequest<T>(type: string, body: unknown, allowDuringShutdown = false
     });
     try {
       worker!.postMessage({ id, type, body });
-    } catch (error) {
+    } catch {
       pending.delete(id);
       clearTimeout(timer);
-      reject(error instanceof Error ? error : new Error("TELEMETRY_POST_FAILED"));
+      markWorkerFailed("TELEMETRY_POST_FAILED");
+      reject(new Error("TELEMETRY_POST_FAILED"));
     }
   });
 }
@@ -290,7 +303,7 @@ export function getTelemetryAccountScope(): string {
 }
 
 export function isTelemetryEnabled(): boolean {
-  return enabled;
+  return enabled && !!worker && !workerFailed && !shuttingDown;
 }
 
 export async function setTelemetryEnabled(
@@ -299,17 +312,22 @@ export async function setTelemetryEnabled(
 ): Promise<{ enabled: boolean }> {
   const value = Boolean(next);
   const scope = accountScope?.trim() || defaultAccountScope;
-  if (activeDbPath) {
-    // Persist outside SQLite first (atomic write) so opt-out survives DB corruption/quarantine.
-    writePrefsEnabledAtomic(activeDbPath, scope, value);
-  }
-  enabled = value;
-  explicitEnabledOverride = value;
-  prefsForcedState = value;
+  // Stop before touching the filesystem. A failed preference write must
+  // never let an old task resume capture, even if the worker is still starting.
   if (!value) {
-    // Advance capture epoch so in-flight spans started before disable cannot write back after re-enable.
-    captureEpochByScope.set(scope, (captureEpochByScope.get(scope) ?? 0) + 1);
-    queue = queue.filter((span) => span.accountScope !== scope);
+    enabled = false;
+    explicitEnabledOverride = false;
+    prefsForcedState = false;
+    captureEpochByScope.set(scope, getTelemetryCaptureEpoch(scope) + 1);
+    queue = queue.filter(span => span.accountScope !== scope);
+  } else if (!worker || workerFailed || shuttingDown) {
+    throw new Error("TELEMETRY_UNAVAILABLE");
+  }
+  if (activeDbPath) writePrefsEnabledAtomic(activeDbPath, scope, value);
+  if (value) {
+    enabled = true;
+    explicitEnabledOverride = true;
+    prefsForcedState = true;
   }
   if (!worker || workerFailed) {
     // Always allow turning telemetry OFF during worker failure once .prefs.json is durably written.
@@ -336,8 +354,8 @@ export async function setTelemetryEnabled(
 
 export function getTelemetryHealth(): TelemetryHealthSnapshot {
   return {
-    enabled,
-    initialized,
+    enabled: isTelemetryEnabled(),
+    initialized: initialized && !workerFailed && !!worker,
     droppedSpans,
     queueDepth: queue.length,
     retainedSpans,
@@ -415,15 +433,15 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
     initialized = true;
     readyPromise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
-        workerFailed = true;
-        lastError = "TELEMETRY_WORKER_READY_TIMEOUT";
-        reject(new Error(lastError));
+        if (worker === w) markWorkerFailed("TELEMETRY_WORKER_READY_TIMEOUT");
+        reject(new Error("TELEMETRY_WORKER_READY_TIMEOUT"));
       }, REQUEST_TIMEOUT_MS);
       if (typeof timer.unref === "function") timer.unref();
       const onReady = (msg: unknown) => {
         if (msg && typeof msg === "object" && (msg as { type?: string }).type === "ready") {
           clearTimeout(timer);
           w.off("message", onReady);
+          if (worker !== w || workerFailed) return;
           const r = msg as { retainedSpans?: number; persistedEnabled?: boolean | null };
           if (typeof r.retainedSpans === "number") retainedSpans = r.retainedSpans;
           if (explicitEnabledOverride === undefined && prefsForcedState === undefined) {
@@ -433,28 +451,26 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
         }
       };
       w.on("message", onReady);
+      w.once("exit", () => {
+        clearTimeout(timer);
+        reject(new Error("TELEMETRY_WORKER_EXITED"));
+      });
       w.once("error", (err) => {
         clearTimeout(timer);
-        workerFailed = true;
-        lastError = err.message;
         reject(err);
       });
     });
     void readyPromise.catch(() => {});
 
-    w.on("message", handleWorkerMessage);
-    w.on("error", (err) => {
-      workerFailed = true;
-      lastError = err.message;
-      rejectAllPending("TELEMETRY_WORKER_ERROR");
+    w.on("message", msg => { if (worker === w) handleWorkerMessage(msg); });
+    w.on("error", () => {
+      if (worker === w) markWorkerFailed("TELEMETRY_WORKER_ERROR");
     });
-    w.on("exit", (code) => {
-      if (!shuttingDown && code !== 0) {
-        workerFailed = true;
-        lastError = `TELEMETRY_WORKER_EXIT_${code}`;
-      }
-      rejectAllPending("TELEMETRY_WORKER_EXITED");
-      if (worker === w) worker = null;
+    w.on("exit", code => {
+      if (worker !== w) return;
+      if (!shuttingDown) markWorkerFailed(`TELEMETRY_WORKER_EXIT_${code}`);
+      else rejectAllPending("TELEMETRY_WORKER_EXITED");
+      worker = null;
     });
     if (typeof w.unref === "function") w.unref();
   } catch (error) {
@@ -566,7 +582,8 @@ function emptyDashboard(days: number): TelemetryDashboardSnapshot {
   return {
     days,
     generatedAt: Date.now(),
-    enabled,
+    enabled: false,
+    unavailable: true,
     cacheHitRate: null,
     cacheReadTokens: 0,
     cacheTotalInputTokens: 0,
@@ -593,9 +610,13 @@ export async function queryTelemetryDashboard(input: { days?: number; accountSco
       { days, accountScope, sinceMs },
     );
     retainedSpans = raw.retainedSpans;
+    for (const item of raw.toolHealth) {
+      item.toolName = sanitizeToolName(item.toolName);
+      item.realTarget = sanitizeRealTarget(item.realTarget, item.toolName);
+    }
     return {
       ...raw,
-      enabled,
+      enabled: isTelemetryEnabled(),
       droppedSpans,
       queueDepth: queue.length,
     };
@@ -619,7 +640,7 @@ export async function listTelemetryTraces(input: {
   if (!worker || workerFailed) return { items: [], total: 0, page, pageSize };
   await flushTelemetryQueue();
   try {
-    return await sendRequest<TelemetryTracePage>("listTraces", {
+    const result = await sendRequest<TelemetryTracePage>("listTraces", {
       page,
       pageSize,
       failedOnly: input.failedOnly,
@@ -627,10 +648,18 @@ export async function listTelemetryTraces(input: {
       sessionId: input.sessionId,
       accountScope,
     });
+    for (const item of result.items) item.name = projectSpanName(item.name);
+    return result;
   } catch (error) {
     lastError = error instanceof Error ? error.message : "TELEMETRY_QUERY_FAILED";
     return { items: [], total: 0, page, pageSize };
   }
+}
+
+function projectStoredSpan(span: TelemetrySpanRecord): void {
+  span.attributes = sanitizeSpanAttributes(span.attributes);
+  span.name = projectSpanName(span.name);
+  if (span.errorType) span.errorType = sanitizeErrorType(span.errorType);
 }
 
 export async function getTelemetryTraceTree(
@@ -641,7 +670,14 @@ export async function getTelemetryTraceTree(
   await flushTelemetryQueue();
   const scope = accountScope?.trim() || defaultAccountScope;
   try {
-    return await sendRequest<TelemetryTraceTreeNode[] | null>("getTraceTree", { traceId, accountScope: scope });
+    const tree = await sendRequest<TelemetryTraceTreeNode[] | null>("getTraceTree", { traceId, accountScope: scope });
+    const pendingNodes = [...(tree ?? [])];
+    while (pendingNodes.length) {
+      const node = pendingNodes.pop()!;
+      projectStoredSpan(node);
+      pendingNodes.push(...node.children);
+    }
+    return tree;
   } catch (error) {
     lastError = error instanceof Error ? error.message : "TELEMETRY_QUERY_FAILED";
     return null;
@@ -656,7 +692,9 @@ export async function getTelemetryTraceSpans(
   await flushTelemetryQueue();
   const scope = accountScope?.trim() || defaultAccountScope;
   try {
-    return await sendRequest<TelemetrySpanRecord[]>("getTraceSpans", { traceId, accountScope: scope });
+    const spans = await sendRequest<TelemetrySpanRecord[]>("getTraceSpans", { traceId, accountScope: scope });
+    spans.forEach(projectStoredSpan);
+    return spans;
   } catch (error) {
     lastError = error instanceof Error ? error.message : "TELEMETRY_QUERY_FAILED";
     return [];

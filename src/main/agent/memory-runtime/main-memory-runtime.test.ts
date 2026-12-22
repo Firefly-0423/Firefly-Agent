@@ -942,7 +942,12 @@ it("recounts and claims an authorized caption frame after a definite direct-imag
  const f=await fixture("persistent",false,{defaultCapture:true,attachmentProjection:authority.token,attachments}),run=await f.runtime.openRun(f.grant()),input=f.input();
  const sink=run.bindSink(createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"})),raw=JSON.stringify(await f.store.read("session-a"));
  f.onFetch(async request=>{const body=await request.text();return body.includes("data:image")?Response.json({error:{message:"image_url is not supported by this model PRIVATE DETAIL"}},{status:400}):Response.json({choices:[{message:{role:"assistant",content:"caption answer"},finish_reason:"stop"}]})});
+ const spans = vi.spyOn(telemetry, "recordLlmSpan");
  await expect(run.call(input)).rejects.toThrow(/^MEMORY_CONTEXT_IMAGE_UNSUPPORTED$/);
+ expect(spans).toHaveBeenCalledTimes(1);
+ expect(spans.mock.calls[0][0]).toMatchObject({ status: "error", model: input.config.model });
+ expect(JSON.stringify(spans.mock.calls)).not.toContain("PRIVATE DETAIL");
+ spans.mockRestore();
  await reprepareMainAttachmentProjection(cap,async()=>[{type:"text",text:"authorized caption bytes"}]);
  expect(JSON.stringify(await f.store.read("session-a"))).toBe(raw);
  const response=await run.call(input);expect(response.text).toBe("caption answer");await sink.appendAssistant({message:response.assistantMessage});

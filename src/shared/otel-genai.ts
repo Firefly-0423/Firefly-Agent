@@ -106,6 +106,7 @@ export interface TelemetryDashboardSnapshot {
   days: number;
   generatedAt: number;
   enabled: boolean;
+  unavailable?: boolean;
   cacheHitRate: number | null;
   cacheReadTokens: number;
   cacheTotalInputTokens: number;

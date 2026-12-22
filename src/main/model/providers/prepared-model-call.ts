@@ -1,3 +1,4 @@
+import { markSent } from "./wire-attempt";
 import { recordLlmSpan } from "../../base/telemetry";
 import { createDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
@@ -26,6 +27,7 @@ export type PreparedModelCall = Readonly<{
   serializedBody: string;
 }>;
 export interface PreparedModelCallInput {
+  wireAttempt?: object;
   prepared: PreparedModelCall;
   config: VendorConfig;
   timeoutMs: number;
@@ -366,6 +368,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
   let wireLease: ReturnType<typeof reserveTaskWire>;
   let idleExpired = false;
   const limits = input.idle ?? resolveModelIdleDefaults(input.config);
+  const wireAttempt = input.wireAttempt;
   const delegate = globalThis.fetch;
   const observe = (phase: "start" | "end", result?: typeof terminal): void => {
     try {
@@ -438,6 +441,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
             status: "error",
           });
           previousAttempt = { startedAtMs: Date.now(), durationMs: 0 };
+          markSent(wireAttempt);
           dispatched=true;
           response = await delegate(watched, { dispatcher: call.adapter.transport === "ollama-native"
           ? getOllamaDirectDispatcher() : modelConnectionPool() } as unknown as RequestInit); }

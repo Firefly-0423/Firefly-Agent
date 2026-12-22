@@ -87,6 +87,8 @@ describe("otlp-exporter", () => {
     });
 
     const toolSpan = parsed.request.resourceSpans[0]!.scopeSpans[0]!.spans[1]!;
+    expect(toolSpan.kind).toBe(1);
+    expect(parsed.request.resourceSpans[0]!.scopeSpans[0]!.schemaUrl).toBe("https://opentelemetry.io/schemas/1.37.0");
     expect(toolSpan.parentSpanId).toBe("0123456789abcdef");
     expect(toolSpan.status).toEqual({ code: 2, message: "ENOENT" });
   });

@@ -298,6 +298,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       let artifacts: ReturnType<typeof artifactObservationsForRun>;
       let stableCacheProof: ReturnType<typeof captureStableSystemCacheProof>;
       let request: ChatRequest, trustedPromptContext: ChatMessage[], inputSignal: AbortSignal | undefined, timeoutMs: number;
+      let wireAttempt: object | undefined;
       let onDelta: SdkStreamRunInput["onDelta"];
       let onDiagnostic: SdkStreamRunInput["onDiagnostic"];
       try {
@@ -321,6 +322,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         if (input.adapter !== supplied.adapter || canonicalJson(copyResponseJson(input.config, true)) !== configJson || request.model !== config.model) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
         timeoutMs = input.timeoutMs; if (!Number.isFinite(timeoutMs) || timeoutMs < 0) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
         if (!Array.isArray(request.messages)) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+        wireAttempt = input.wireAttempt;
         inputSignal = input.signal; onDelta = input.onDelta; onDiagnostic = input.onDiagnostic;
         if (inputSignal?.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
       } catch (error) { return Promise.reject(error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error : new Error("MEMORY_CONTEXT_INPUT_INVALID")); }
@@ -337,7 +339,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           try { observer = createModelExecutionObserver?.(); } catch { /* Observation cannot alter send authorization. */ }
           const startedAtMs = Date.now();
           return track(() => dispatchPreparedModelCall({
-          prepared, config, timeoutMs, signal: callSignal,
+          prepared, config, timeoutMs, signal: callSignal, wireAttempt,
           onDelta: delta => { receivedDelta ||= delta.type !== "usage" && (!("delta" in delta) || delta.delta.length > 0);
             try { validate(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); }
             catch (error) { boundaryFailure = error; throw error; }
@@ -352,15 +354,17 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         }).then(result=>{recallTaint=mergeInboundTaint(recallTaint,probed.get(prepared));return result;}).catch(error => {
           if (boundaryFailure !== undefined) { providerFailure = boundaryFailure; throw boundaryFailure; }
           // Explicit capability refusal is the only safe retry signal; do not expose provider text.
-          if (!callSignal.aborted && request.stream !== false && !receivedDelta && explicitStreamRejection(error)) {
-            // Only this boundary can distinguish a provider refusal from a local capability check.
-            recordLlmSpan({ providerName: config.provider, model: config.model, startedAtMs,
-              durationMs: Math.max(0, Date.now() - startedAtMs), status: "error",
-              sessionId: run.identity.sessionId, runId: run.identity.runId });
-            providerFailure = new Error("MEMORY_CONTEXT_STREAM_UNSUPPORTED"); throw providerFailure;
-          }
-          if (!callSignal.aborted && !receivedDelta && prepared.request.inputTypes.includes("image") && explicitImageRejection(error)) {
-            providerFailure = new Error("MEMORY_CONTEXT_IMAGE_UNSUPPORTED"); throw providerFailure;
+          if (!callSignal.aborted && !receivedDelta) {
+            const refusal = request.stream !== false && explicitStreamRejection(error) ? "MEMORY_CONTEXT_STREAM_UNSUPPORTED"
+              : prepared.request.inputTypes.includes("image") && explicitImageRejection(error) ? "MEMORY_CONTEXT_IMAGE_UNSUPPORTED" : null;
+            if (refusal) {
+              // The caller also sees these codes for local capability checks.
+              recordLlmSpan({ providerName: config.provider, model: config.model, startedAtMs,
+                durationMs: Math.max(0, Date.now() - startedAtMs), status: "error",
+                sessionId: run.identity.sessionId, runId: run.identity.runId });
+              providerFailure = new Error(refusal);
+              throw providerFailure;
+            }
           }
           providerFailure = error; throw error;
         })); };
