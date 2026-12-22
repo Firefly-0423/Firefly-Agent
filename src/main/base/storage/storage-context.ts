@@ -10,7 +10,7 @@ export interface StorageContext {
   readonly logsRoot: string;
   readonly sessionRoot: string;
   readonly memory: Readonly<{ dataRoot: string; indexRoot: string; tempRoot: string }>;
-  readonly files: Readonly<{ mcp: string; credentialVault: string; tokenUsage: string; contentManifest: string; historyBudgetStats: string; chatWindowState: string; skillDescriptionsZh: string; pluginState: string; mainLog: string }>;
+  readonly files: Readonly<{ mcp: string; credentialVault: string; tokenUsage: string; contentManifest: string; historyBudgetStats: string; chatWindowState: string; skillDescriptionsZh: string; pluginState: string; mainLog: string; telemetryDb: string }>;
 }
 /** Logical ownership only: config/data/state retain the existing production layout. */
 export function createStorageContext(profile: RuntimeProfile): StorageContext {
@@ -49,6 +49,7 @@ export function createStorageContext(profile: RuntimeProfile): StorageContext {
       get skillDescriptionsZh() { return ownedFile(profile.userData, "skill-descriptions-zh.json"); },
       get pluginState() { return ownedFile(profile.userData, "plugin-state.json"); },
       get mainLog() { return ownedFile(profile.logs, "firefly.log"); },
+      get telemetryDb() { return ownedFile(profile.userData, "telemetry.sqlite"); },
     }),
   });
 }

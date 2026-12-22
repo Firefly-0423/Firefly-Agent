@@ -1,0 +1,347 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  clearTelemetryData,
+  exportTraceToOtlpJson,
+  flushTelemetryQueue,
+  getTelemetryHealth,
+  getTelemetryTraceTree,
+  initializeTelemetry,
+  listTelemetryTraces,
+  parseAndValidateOtlpExportRequest,
+  pruneTelemetryNow,
+  queryTelemetryDashboard,
+  recordLlmSpan,
+  recordToolSpan,
+  setTelemetryEnabled,
+  shutdownTelemetry,
+  withSpan,
+} from "./index";
+
+const tempDirs: string[] = [];
+
+function makeTempDb(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-tel-store-"));
+  tempDirs.push(dir);
+  return path.join(dir, "telemetry.sqlite");
+}
+
+afterEach(async () => {
+  await shutdownTelemetry();
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("telemetry-store", () => {
+  it("leaks zero secret sentinels into SQLite, WAL, or exported OTLP JSON", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-sec", enabled: true });
+
+    const sentinels = [
+      "SENTINEL_CMD_rm_rf_secret_folder",
+      "sk-proj-SENTINEL9876543210ABCDEF",
+      "ghp_SENTINEL1234567890ABCDEFGHIJ",
+      "SENTINEL_PASSWORD_Hunter2XYZ",
+      "C:\\Users\\SENTINEL_USER\\private\\notes.txt",
+      "/Users/SENTINEL_POSIX/secrets/id_rsa",
+      "SENTINEL_MODEL_OUTPUT_PROSE",
+      "SENTINEL_BASE64_" + "Z".repeat(96),
+    ];
+
+    let traceId = "";
+    withSpan(
+      {
+        name: `session ${sentinels[1]}`,
+        kind: "session",
+        sessionId: "sess-sec",
+        runId: "run-sec",
+        attributes: {
+          "gen_ai.prompt": sentinels[6],
+          "gen_ai.completion": sentinels[6],
+        },
+      },
+      (span) => {
+        traceId = span.traceId;
+        recordToolSpan({
+          toolName: "run_command",
+          toolCallId: "call-1",
+          outcome: "failure",
+          durationMs: 12,
+          rawArgs: {
+            command: sentinels[0],
+            path: sentinels[4],
+            secondaryPath: sentinels[5],
+            apiKey: sentinels[1],
+            ghToken: sentinels[2],
+            password: sentinels[3],
+            screenshot: `data:image/png;base64,${sentinels[7]}`,
+            body: sentinels[6],
+          },
+          error: new Error(`Failed with ${sentinels[3]} and ${sentinels[1]} at ${sentinels[4]}`),
+        });
+        recordLlmSpan({
+          providerName: "openai",
+          model: "gpt-5",
+          durationMs: 42,
+          usage: { input: 100, output: 50 },
+          error: new Error(`Bearer ${sentinels[1]} ${sentinels[6]}`),
+        });
+      },
+    );
+
+    await flushTelemetryQueue();
+
+    const otlpJson = await exportTraceToOtlpJson(traceId, "acct-sec");
+    expect(otlpJson).not.toBeNull();
+    const validated = parseAndValidateOtlpExportRequest(otlpJson!);
+    expect(validated.valid).toBe(true);
+    expect(otlpJson).not.toContain("gen_ai.system");
+
+    // Check DB + WAL bytes BEFORE shutdown (while WAL may contain recent frames)
+    for (const candidate of [dbPath, `${dbPath}-wal`]) {
+      if (!fs.existsSync(candidate)) continue;
+      const bytes = fs.readFileSync(candidate).toString("utf8");
+      for (const s of sentinels) {
+        expect(bytes).not.toContain(s);
+      }
+    }
+
+    // Check exported OTLP JSON
+    for (const s of sentinels) {
+      expect(otlpJson!).not.toContain(s);
+    }
+
+    // Re-check main DB after clean shutdown checkpoint
+    await shutdownTelemetry();
+    const finalBytes = fs.readFileSync(dbPath).toString("utf8");
+    for (const s of sentinels) {
+      expect(finalBytes).not.toContain(s);
+    }
+  });
+
+  it("drops new spans cleanly when bounded queue overflows and exposes droppedSpans", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-ovf", enabled: true, maxQueueSize: 5 });
+
+    for (let i = 0; i < 80; i++) {
+      recordToolSpan({
+        toolName: "read_file",
+        outcome: "success",
+        durationMs: 1,
+        rawArgs: { path: `file-${i}.ts` },
+      });
+    }
+
+    const health = getTelemetryHealth();
+    expect(health.droppedSpans).toBeGreaterThan(0);
+
+    const dashboard = await queryTelemetryDashboard({ days: 7, accountScope: "acct-ovf" });
+    expect(dashboard.droppedSpans).toBeGreaterThan(0);
+  });
+
+  it("enforces retentionDays and maxRetainedSpans pruning caps", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({
+      dbPath,
+      accountScope: "acct-ret",
+      enabled: true,
+      retentionDays: 7,
+      maxRetainedSpans: 15,
+      pruneEveryWrites: 1000,
+    });
+
+    const now = Date.now();
+    // 5 expired spans (10 days old)
+    for (let i = 0; i < 5; i++) {
+      recordLlmSpan({
+        providerName: "openai",
+        model: "gpt-5",
+        durationMs: 10,
+        startedAtMs: now - 10 * 86_400_000,
+        usage: { input: 10, output: 5 },
+      });
+    }
+    // 25 fresh spans
+    for (let i = 0; i < 25; i++) {
+      recordLlmSpan({
+        providerName: "openai",
+        model: "gpt-5",
+        durationMs: 10,
+        startedAtMs: now - (25 - i) * 1000,
+        usage: { input: 10, output: 5 },
+      });
+    }
+
+    const pruned = await pruneTelemetryNow({ nowMs: now, retentionDays: 7, maxRetainedSpans: 15 });
+    expect(pruned.deleted).toBe(15);
+    expect(pruned.retainedSpans).toBe(15);
+  });
+
+  it("strictly isolates dashboard, traces, export, and clear by accountScope", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-a", enabled: true });
+
+    let traceA = "";
+    withSpan({ name: "run-a", kind: "session", accountScope: "acct-a", sessionId: "s-a" }, (sp) => {
+      traceA = sp.traceId;
+      recordLlmSpan({
+        providerName: "openai",
+        model: "gpt-5",
+        durationMs: 20,
+        usage: { input: 500, output: 100 },
+        rates: { input: 2, output: 8 },
+      });
+    });
+
+    let traceB = "";
+    withSpan({ name: "run-b", kind: "session", accountScope: "acct-b", sessionId: "s-b" }, (sp) => {
+      traceB = sp.traceId;
+      recordLlmSpan({
+        providerName: "anthropic",
+        model: "claude-sonnet-4",
+        cacheAccounting: "separate",
+        durationMs: 30,
+        usage: { input: 1000, output: 200 },
+        rates: { input: 3, output: 15 },
+      });
+    });
+
+    await flushTelemetryQueue();
+
+    expect((await listTelemetryTraces({ accountScope: "acct-a" })).total).toBe(1);
+    expect((await listTelemetryTraces({ accountScope: "acct-b" })).total).toBe(1);
+    expect(await getTelemetryTraceTree(traceB, "acct-a")).toBeNull();
+    expect(await exportTraceToOtlpJson(traceB, "acct-a")).toBeNull();
+    expect(await getTelemetryTraceTree(traceA, "acct-a")).not.toBeNull();
+
+    const cleared = await clearTelemetryData("acct-a");
+    expect(cleared.deletedSpans).toBe(2);
+    expect((await listTelemetryTraces({ accountScope: "acct-a" })).total).toBe(0);
+    expect((await listTelemetryTraces({ accountScope: "acct-b" })).total).toBe(1);
+  });
+
+  it("persists across reopen and recovers safely from corrupt DB and malformed rows", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-rec", enabled: true });
+
+    let traceId = "";
+    withSpan({ name: "persist-me", kind: "session" }, (sp) => {
+      traceId = sp.traceId;
+      recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 5 });
+    });
+    await shutdownTelemetry();
+
+    // Inject one malformed row directly into SQLite
+    const rawDb = new DatabaseSync(dbPath);
+    rawDb.prepare(`
+      INSERT INTO telemetry_spans (
+        trace_id, span_id, parent_span_id, kind, primitive, name, status,
+        start_time_unix_nano, end_time_unix_nano, started_at_ms, duration_ms,
+        account_scope, attributes_json
+      ) VALUES (?, ?, NULL, 'tool', 'orchestrator', 'corrupt-row', 'ok', '1', '2', ?, 1, 'acct-rec', '{NOT_VALID_JSON')
+    `).run(traceId, "abcdef0123456789", Date.now());
+    rawDb.close();
+
+    initializeTelemetry({ dbPath, accountScope: "acct-rec", enabled: true });
+    const tree = await getTelemetryTraceTree(traceId, "acct-rec");
+    expect(tree).not.toBeNull();
+    // Only the 2 valid spans are returned; malformed row is safely ignored
+    expect(tree!.length).toBe(1);
+    expect(tree![0]!.children.length).toBe(1);
+    await shutdownTelemetry();
+
+    // Now simulate file-level corruption
+    fs.writeFileSync(dbPath, "THIS IS DEFINITELY NOT A SQLITE DATABASE");
+    initializeTelemetry({ dbPath, accountScope: "acct-rec", enabled: true });
+    recordToolSpan({ toolName: "post_recovery", outcome: "success", durationMs: 3 });
+    const dash = await queryTelemetryDashboard({ days: 7, accountScope: "acct-rec" });
+    expect(dash.toolHealth.some((r) => r.toolName === "post_recovery")).toBe(true);
+  });
+
+  it("persists disabled state across restart and ignores missing/invalid tool outcomes", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-optout" });
+    await setTelemetryEnabled(false, "acct-optout");
+    await shutdownTelemetry();
+
+    // Reopen without explicit enabled override -> must restore disabled=false from telemetry_meta
+    initializeTelemetry({ dbPath, accountScope: "acct-optout" });
+    const dash = await queryTelemetryDashboard({ days: 7, accountScope: "acct-optout" });
+    expect(dash.enabled).toBe(false);
+    recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 5 });
+    await flushTelemetryQueue();
+    expect((await listTelemetryTraces({ accountScope: "acct-optout" })).total).toBe(0);
+
+    // Re-enable and verify invalid tool_outcome row is excluded from executedCount denominator
+    await setTelemetryEnabled(true, "acct-optout");
+    await shutdownTelemetry();
+    const rawDb = new DatabaseSync(dbPath);
+    rawDb.prepare(`
+      INSERT INTO telemetry_spans (
+        trace_id, span_id, parent_span_id, kind, primitive, name, status,
+        start_time_unix_nano, end_time_unix_nano, started_at_ms, duration_ms,
+        account_scope, attributes_json, tool_name, real_target, tool_outcome, deduplicated
+      ) VALUES (?, ?, NULL, 'tool', 'orchestrator', 'bad-outcome', 'ok', '1', '2', ?, 1, 'acct-optout', '{}', 'weird_tool', 'weird_tool', 'BOGUS', 0)
+    `).run("11111111111111111111111111111111", "2222222222222222", Date.now());
+    rawDb.close();
+
+    initializeTelemetry({ dbPath, accountScope: "acct-optout" });
+    const dash2 = await queryTelemetryDashboard({ days: 7, accountScope: "acct-optout" });
+    expect(dash2.enabled).toBe(true);
+    expect(dash2.toolHealth.find((r) => r.toolName === "weird_tool")).toBeUndefined();
+  });
+
+  it("throws when clearTelemetryData is called while worker is unavailable", async () => {
+    await expect(clearTelemetryData("acct-down")).rejects.toThrow("TELEMETRY_UNAVAILABLE");
+  });
+
+  it("prevents in-flight spans started before clear from writing back afterwards", async () => {
+    const dbPath = makeTempDb();
+    initializeTelemetry({ dbPath, accountScope: "acct-race", enabled: true });
+
+    let releaseInFlight!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseInFlight = resolve; });
+    const preClearStarted = Date.now() - 500;
+
+    let staleTraceId = "";
+    const inFlight = withSpan({ name: "stale-session", kind: "session", accountScope: "acct-race" }, async (sp) => {
+      staleTraceId = sp.traceId;
+      await gate;
+      recordLlmSpan({
+        providerName: "openai",
+        model: "gpt-5",
+        durationMs: 10,
+        startedAtMs: preClearStarted,
+        usage: { input: 50, output: 10 },
+      });
+      recordToolSpan({
+        toolName: "read_file",
+        outcome: "success",
+        durationMs: 5,
+        startedAtMs: preClearStarted,
+      });
+    });
+
+    await clearTelemetryData("acct-race");
+    releaseInFlight();
+    await inFlight;
+    await flushTelemetryQueue();
+
+    expect(await getTelemetryTraceTree(staleTraceId, "acct-race")).toBeNull();
+    expect((await listTelemetryTraces({ accountScope: "acct-race" })).total).toBe(0);
+
+    // New span started AFTER clear persists normally.
+    let freshTraceId = "";
+    await withSpan({ name: "fresh-session", kind: "session", accountScope: "acct-race" }, async (sp) => {
+      freshTraceId = sp.traceId;
+      recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 5 });
+    });
+    await flushTelemetryQueue();
+    expect(await getTelemetryTraceTree(freshTraceId, "acct-race")).not.toBeNull();
+    expect((await listTelemetryTraces({ accountScope: "acct-race" })).total).toBe(1);
+  });
+});
