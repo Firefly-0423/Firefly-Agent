@@ -15,6 +15,9 @@ import { createTranscriptSink, readTranscriptSinkBinding, type TranscriptSink } 
 import { registerProjectRepairHost } from "../tools/project-repair-observer";
 import { runVerificationTool } from "../tools/builtin-tools/run-verification-tool";
 import { registerLifeTools } from "../tools/life-tools";
+import "../tools/fs-tools";
+import * as reviewSource from "../review/workspace-review-source";
+import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { type ToolContext } from "../../tooling/registry/tool-context";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execution-coordinator";
@@ -54,7 +57,7 @@ function setup(mode: "work" | "code") {
   });
   const closeOwner = registerProjectRepairHost(context => lessons.resolveHost(context));
   registerLifeTools();
-  const tools = [runVerificationTool, toolRegistry.getById("str_replace")!];
+  const tools = [runVerificationTool, toolRegistry.getById("str_replace")!, toolRegistry.getById("write_file")!];
   fs.writeFileSync(path.join(root, "package.json"), '{"name":"p32-isolated","private":true}');
   fs.writeFileSync(path.join(root, "tsconfig.json"), '{"compilerOptions":{"skipLibCheck":true,"noEmit":true},"include":["proof.ts"]}');
   fs.mkdirSync(path.join(root, "node_modules"));
@@ -84,27 +87,32 @@ function setup(mode: "work" | "code") {
       checkpoint: vi.fn(), toolDispatchContext: dispatch, askDispatchContext: dispatch,
       input: { systemPrompt: "offline", vendorConfig: {} as never, tools, messages: [], runId, toolContext: ctx,
         checkPermission, transcriptSink: sink } };
-    return async (id: string, name: "run_verification" | "str_replace", args: object) => {
+    type Name = "run_verification" | "str_replace" | "write_file";
+    const batch = async (...calls: readonly [id: string, name: Name, args: object][]) => {
       run.rounds++;
-      const call: ToolCall = { id, name, arguments: JSON.stringify(args) };
+      const inputs: ToolCall[] = calls.map(([id, name, args]) => ({ id, name, arguments: JSON.stringify(args) }));
+      const start = run.messages.length;
       run.currentAssistantEntryId = await sink.appendAssistant({ roundId: "round-" + run.rounds,
-        message: { role: "assistant", content: "", toolCalls: [call] } });
-      expect(await runToolRound(run, [call])).toBe("completed");
-      const paired = run.messages.at(-1)!;
-      expect(paired.toolCallId).toBe(id);
-      const reply = JSON.parse(String(paired.content));
-      const raw = reply.output ?? reply.message;
-      let body = raw;
-      if (typeof raw === "string") try { body = JSON.parse(raw); } catch { /* A blocked tool is not an execution receipt. */ }
-      return { outcome: reply.outcome, body };
+        message: { role: "assistant", content: "", toolCalls: inputs } });
+      expect(await runToolRound(run, inputs)).toBe("completed");
+      const paired = run.messages.slice(start);
+      expect(paired.map(message => message.toolCallId)).toEqual(inputs.map(call => call.id));
+      return paired.map(message => {
+        const reply = JSON.parse(String(message.content));
+        const raw = reply.output ?? reply.message;
+        let body = raw;
+        if (typeof raw === "string") try { body = JSON.parse(raw); } catch { /* A blocked tool is not an execution receipt. */ }
+        return { outcome: reply.outcome, body };
+      });
     };
+    return Object.assign(async (id: string, name: Name, args: object) => (await batch([id, name, args]))[0], { batch });
   }
   const close = async () => {
     closeOwner(); lessons.close(); fixture.close();
     for (const group of groups) await coordinator.closeGroup(group);
     fs.rmSync(root, { recursive: true, force: true });
   };
-  return { allow, close, file, lesson: () => read(project), lessons, loop, output, signal, target, producer, consumer,
+  return { allow, close, coordinator, file, lesson: () => read(project), lessons, loop, output, signal, target, producer, consumer,
     verify: { cwd: root, verificationType: "typecheck" } };
 }
 
@@ -168,3 +176,91 @@ it.runIf(process.platform === "win32")("keeps no stale exact-replace candidate a
     }
   } finally { await f.close(); }
 }, 30_000);
+it.runIf(process.platform === "win32").each([false, true])(
+  "settles one assistant batch with second mutation=%s without borrowing another repair", async secondMutation => {
+    const f = setup("work");
+    try {
+      await f.allow("write", true); await f.allow("read", true);
+      fs.writeFileSync(f.file, 'export const count: number = "wrong";\n');
+      const notes = path.join(path.dirname(f.file), "notes.ts");
+      fs.writeFileSync(notes, "export const note = 0;\n");
+      const call = f.loop("same-batch");
+      expect((await call("broken", "run_verification", f.verify)).body).toMatchObject({ exitCode: 2, passed: false });
+      const replacement = { file_path: f.file, old_string: '"wrong"', new_string: "1" };
+      const results = secondMutation
+        ? await call.batch(["fixed", "str_replace", replacement], ["second", "write_file", { path: notes, content: "export const note = 1;\n" }],
+          ["verified", "run_verification", f.verify])
+        : await call.batch(["fixed", "str_replace", replacement], ["verified", "run_verification", f.verify]);
+      expect(results[0].body).toMatchObject({ success: true });
+      if (secondMutation) {
+        expect(results[1].body).toMatchObject({ success: true });
+        expect(fs.readFileSync(notes, "utf8")).toBe("export const note = 1;\n");
+      }
+      expect(results.at(-1)?.body).toMatchObject({ exitCode: 0, passed: true });
+      const modelFetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("background must not call a model"));
+      try {
+        for (let step = 0; step < 6 && f.lessons.hasQueued(); step++) await f.lessons.drainOne(f.signal);
+        expect(modelFetch).not.toHaveBeenCalled();
+      } finally { modelFetch.mockRestore(); }
+      const journal = await f.lesson();
+      if (secondMutation) {
+        expect(journal).toMatchObject({ entries: [], fileRevision: 0 });
+        expect(fs.existsSync(f.output)).toBe(false);
+      } else {
+        expect(journal).toMatchObject({ fileRevision: 1, pendingDigest: null, entries: [
+          { repairCallId: "fixed", row: { paired: true, binding: { callId: "verified" } } },
+        ] });
+        expect(await f.lessons.prepare(f.target(f.producer, "same-batch"), f.signal)).toEqual([]);
+        const [permitted] = await f.lessons.prepare(f.target(f.consumer, "future-run"), f.signal);
+        expect(permitted?.atSend()).toMatchObject({ role: "user", content: expect.stringContaining("typecheck") });
+      }
+    } finally { await f.close(); }
+  }, 30_000,
+);
+
+it.runIf(process.platform === "win32").each(["missing-after", "unknown-outcome"] as const)(
+  "does not learn from a real replacement with %s", async scenario => {
+    const f = setup("code");
+    try {
+      await f.allow("write", true);
+      fs.writeFileSync(f.file, 'export const count: number = "wrong";\n');
+      const call = f.loop("source-unproven");
+      expect((await call("broken", "run_verification", f.verify)).body).toMatchObject({ exitCode: 2, passed: false });
+      const read = reviewSource.readWorkspaceReviewSource;
+      const publish = f.coordinator.recordWriteEvidence.bind(f.coordinator);
+      let missing = 0, unknown = 0;
+      const reads = vi.spyOn(reviewSource, "readWorkspaceReviewSource").mockImplementation((file, context, cap, access) => {
+        if (scenario === "missing-after" && file === f.file && access === "write" && fs.readFileSync(file, "utf8").includes("= 1;")) {
+          missing++;
+          throw Error("synthetic after image unavailable");
+        }
+        return read(file, context, cap, access);
+      });
+      const reports = vi.spyOn(f.coordinator, "recordWriteEvidence").mockImplementation((permit, evidence) => {
+        publish(permit, evidence);
+        if (scenario === "unknown-outcome" && evidence.path === f.file && evidence.state === "applied") {
+          unknown++;
+          throw new ToolExecutionError("E_FIXTURE_RESULT_UNKNOWN","Synthetic post-commit result unavailable","partial_failure",false,"unknown");
+        }
+      });
+      try {
+        const edit = await call("edit", "str_replace", { file_path: f.file, old_string: '"wrong"', new_string: "1" });
+        if (scenario === "missing-after") {
+          expect(missing).toBeGreaterThan(0);
+          expect(edit.body).toMatchObject({ success: true, appliedEdits: 1 });
+        } else {
+          expect(unknown).toBeGreaterThan(0);
+          // Full uses the ordinary idempotent-mutation failure view for an unknown
+          // post-commit tool result. The evidence recorder must not upgrade it.
+          expect(edit.outcome).toBe("failure");
+          expect(String(edit.body)).toContain("Synthetic post-commit result unavailable");
+        }
+      } finally { reports.mockRestore(); reads.mockRestore(); }
+      expect(fs.readFileSync(f.file, "utf8")).toBe("export const count: number = 1;\n");
+      expect((await call("verified", "run_verification", f.verify)).body).toMatchObject({ exitCode: 0, passed: true });
+      for (let step = 0; step < 6 && f.lessons.hasQueued(); step++) await f.lessons.drainOne(f.signal);
+      expect(await f.lesson()).toMatchObject({ entries: [], fileRevision: 0 });
+      expect(fs.existsSync(f.output)).toBe(false);
+    } finally { await f.close(); }
+  }, 30_000,
+);
