@@ -10,7 +10,7 @@ const keys=["v","id","kind","attempt","scope","recipe","declaration","assistantS
 const digest=(s:unknown)=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 const natural=(n:unknown)=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
 const uuid=(s:unknown)=>typeof s==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s);
-function markKey(m:CodeCommandMark|undefined):string|undefined {
+export function codeCommandMarkKey(m:CodeCommandMark|undefined):string|undefined {
   if(!m || Object.keys(m).length!==keys.length || m.v!==1 || !uuid(m.id) || !["typecheck","test","lint","build"].includes(m.kind)
     || !natural(m.attempt) || m.attempt===0 || !digest(m.scope) || !digest(m.recipe) || !digest(m.declaration) || !natural(m.assistantSeq) || m.assistantSeq===0
     || !(m.writeGeneration===null || natural(m.writeGeneration)) || !(m.exitCode===null || natural(m.exitCode))
@@ -38,7 +38,7 @@ export class CodeCommitWitnesses {
     if(entry.runId!==slot.run)return;
     if(entry.kind==="assistant"){slot.assistantSeq=entry.seq;return}
     if(entry.kind!=="tool_result" || !entry.payload.codeCommand)return;
-    const m=entry.payload.codeCommand,key=markKey(m);
+    const m=entry.payload.codeCommand,key=codeCommandMarkKey(m);
     if(!key)return;
     const a=prior[m.assistantSeq-1],p=entry.payload;
     if(a?.kind!=="assistant" || a.seq!==m.assistantSeq || a.id!==p.assistantEntryId || !a.runId || a.runId!==entry.runId
@@ -55,6 +55,6 @@ export class CodeCommitWitnesses {
   }
   get(session:string,entry:TranscriptEntry,m:CodeCommandMark):NewCodeCommandCommit|undefined {
     const found=this.fresh.get(entry);
-    return found && found.session===session && markKey(m)===found.key && found.fact.current()?found.fact:undefined;
+    return found && found.session===session && codeCommandMarkKey(m)===found.key && found.fact.current()?found.fact:undefined;
   }
 }

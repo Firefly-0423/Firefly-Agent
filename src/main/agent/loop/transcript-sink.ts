@@ -1,3 +1,5 @@
+import {codeCommandMarkKey,type CodeCommandMark} from "../../conversation/transcript/observed-command-commit";
+import type {TranscriptEntry} from "../../conversation/transcript/conversation-transcript-types";
 /**
  * 单次 run 的轨迹提交端（CTA 第一阶段，任务 4）。
  *
@@ -34,6 +36,7 @@ export class TranscriptWriteError extends Error {
 }
 
 type ToolResultAppendInput = {
+  codeCommand?: CodeCommandMark;
   assistantEntryId: string;
   message: ChatMessage;
   outcome: ToolCallOutcome;
@@ -74,6 +77,40 @@ export type TranscriptSink = {
 };
 
 const bindings=new WeakMap<object,{store:ConversationTranscriptStore;conversationId:string;runId:string;assistantTurnId?:string}>();
+type CodeSinkSidecar={
+  assistant?:{id:string;seq:number};
+  pending:Map<string,{assistant:string;call:string;key:string;mark:CodeCommandMark}>;
+  returned:Map<string,TranscriptEntry>;
+};
+const codeChannels=new WeakMap<object,CodeSinkSidecar>();
+export function openCodeReceiptChannel(sink:TranscriptSink,store:ConversationTranscriptStore,
+  target:{conversationId:string;runId:string;assistantTurnId:string}) {
+  requireTranscriptSinkBinding(sink,target,store);
+  const binding=bindings.get(sink)!;
+  if(codeChannels.has(binding))throw Error("CODE_OBSERVATION_ALREADY_BOUND");
+  const state:CodeSinkSidecar={pending:new Map(),returned:new Map()};
+  const retire=store.watchCodeCommandRun(target.conversationId,target.runId);
+  codeChannels.set(binding,state);
+  const owns=(source:TranscriptSink)=>bindings.get(source)===binding && codeChannels.get(binding)===state;
+  return Object.freeze({
+    owns,
+    assistantSeq:(source:TranscriptSink,id:string)=>owns(source)&&state.assistant?.id===id?state.assistant.seq:undefined,
+    stage(source:TranscriptSink,assistant:string,call:string,mark:CodeCommandMark) {
+      const key=codeCommandMarkKey(mark);
+      if(!owns(source)||!key||!call||state.assistant?.id!==assistant||state.assistant.seq!==mark.assistantSeq
+        ||state.pending.size>=64||state.returned.size>=64||state.pending.has(mark.id)||state.returned.has(mark.id))return false;
+      state.pending.set(mark.id,{assistant,call,key,mark:Object.freeze({...mark})});return true;
+    },
+    take(source:TranscriptSink,mark:CodeCommandMark){
+      if(!owns(source))return;
+      const row=state.returned.get(mark.id);
+      if(!row)return;
+      state.returned.delete(mark.id);
+      return store.readNewCodeCommandCommit(target.conversationId,row,mark);
+    },
+    close(){if(codeChannels.get(binding)===state)codeChannels.delete(binding);state.pending.clear();state.returned.clear();retire()},
+  });
+}
 /** Main-only identity read; a plain object or serialized facade has no authority. */
 export function readTranscriptSinkBinding(sink:TranscriptSink,store?:ConversationTranscriptStore):Readonly<{conversationId:string;runId:string;assistantTurnId:string}> {
  const binding=bindings.get(sink);
@@ -279,13 +316,19 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
         ...(roundId ? { roundId } : {}),
         payload: message,
       }, guard);
+      const channel=codeChannels.get(binding);
+      if(channel)channel.assistant={id:entry.id,seq:entry.seq};
       return entry.id;
     },
 
-    async appendToolResult({ assistantEntryId, message, outcome, fullRef, fileRead, roundId, guard }) {
+    async appendToolResult({ assistantEntryId, message, outcome, fullRef, fileRead, codeCommand, roundId, guard }) {
       const toolCallId = message.toolCallId ?? `unknown-${runId}-${assistantEntryId}`;
-      const payload = { assistantEntryId, toolCallId, outcome, message, ...(fullRef ? { fullRef } : {}), ...(fileRead ? { fileRead } : {}) };
-      await store.append(conversationId, { kind: "tool_result", id: `${runId}:tool:${toolCallId}`, at: Date.now(), runId, ...(roundId ? { roundId } : {}), payload }, guard);
+      const channel=codeChannels.get(binding),candidate=codeCommand&&channel?.pending.get(codeCommand.id);
+      const mark=candidate?.assistant===assistantEntryId && candidate.call===toolCallId && candidate.key===codeCommandMarkKey(codeCommand)?candidate.mark:undefined;
+      if(codeCommand)channel?.pending.delete(codeCommand.id);
+      const payload = { assistantEntryId, toolCallId, outcome, message, ...(mark?{codeCommand:mark}:{}), ...(fullRef ? { fullRef } : {}), ...(fileRead ? { fileRead } : {}) };
+      const row=await store.append(conversationId, { kind: "tool_result", id: `${runId}:tool:${toolCallId}`, at: Date.now(), runId, ...(roundId ? { roundId } : {}), payload }, guard);
+      if(mark && channel && channel===codeChannels.get(binding))channel.returned.set(mark.id,row);
     },
 
     async closeInterruption({ reason, runSession, createGuard, assertCurrent }) {
@@ -367,5 +410,6 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
       await store.checkpoint(conversationId);
     },
   };
-  bindings.set(sink,{store,conversationId,runId,assistantTurnId});return Object.freeze(sink);
+  const binding={store,conversationId,runId,assistantTurnId};
+  bindings.set(sink,binding);return Object.freeze(sink);
 }
