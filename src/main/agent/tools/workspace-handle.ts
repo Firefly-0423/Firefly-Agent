@@ -199,7 +199,7 @@ function batchItemReceipt(value: unknown, expectedIndex: number, expectedOp: Wor
 }
 
 interface Session {
-  request(command: object, type: "snapshot" | "entries" | "batch-prepared" | "batch-item-before" | "batch-item-receipt"): Promise<Record<string, unknown>>;
+  request(command: object, type: "snapshot" | "entries" | "batch-prepared" | "batch-item-before" | "batch-item-receipt" | "lesson-sources"): Promise<Record<string, unknown>>;
   release(): Promise<void>;
 }
 /** Main-only dependency injection, used by mock-process tests. Production exports use fixed defaults. */
@@ -330,6 +330,7 @@ export function createWorkspaceHandleBridge(options: {
           } else {
             const expectedFields = pending.type === "snapshot" ? ["type", "version", "snapshot"]
               : pending.type === "entries" ? ["type", "version", "entries"]
+              : pending.type === "lesson-sources" ? ["type", "version", "sources"]
               : pending.type === "batch-prepared" ? ["type", "version", "items"]
               : pending.type === "batch-item-before" ? ["type", "version", "index", "bytesHex"]
               : pending.type === "batch-item-receipt" ? ["type", "version", "index", "op", "status", "before", "after", "error"]
@@ -413,8 +414,49 @@ export function createWorkspaceHandleBridge(options: {
       }
     }
   }
+  async function withLessonPins<T>(
+    files: readonly string[], context: ToolContext, maxBytes: number,
+    consume: (pinned: readonly WorkspaceSnapshot[], s: Session, root: string) => Promise<T>,
+  ): Promise<T> {
+    const scoped = scopeStrictRoot("read", context);
+    if (!scoped || !files.length || files.length > 16 || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 262144) {
+      throw boundary(false, "budget");
+    }
+    assertUnprotectedFileTargets(files);
+    const sources = files.map(file => target(scoped.root, file).components);
+    return using(scoped.root, context, scoped.strict, async s => {
+      const frame = await s.request({ type: "pin-lesson-sources", version: 2, sources, maxBytes }, "lesson-sources");
+      if (!Array.isArray(frame.sources) || frame.sources.length !== sources.length) throw boundary();
+      const pinned = frame.sources.map(value => snapshot(value, maxBytes, true));
+      if (pinned.some(p => p.kind !== "file")) throw boundary();
+      return consume(pinned, s, scoped.root);
+    });
+  }
   return {
     support,
+    readLessonFile(file: string, context: ToolContext, maxBytes: number) {
+      return withLessonPins([file], context, maxBytes, async ([pinned]) => pinned);
+    },
+    async writeLessonRules(files: readonly string[], context: ToolContext, bytes: Buffer,
+      verify: (pinned: readonly WorkspaceSnapshot[]) => Promise<boolean>,
+      admit: (before: WorkspaceSnapshot) => Promise<"commit" | "unchanged" | "deny">,
+    ): Promise<boolean> {
+      if (bytes.length > 16384) throw boundary(false, "budget");
+      return withLessonPins(files, context, 262144, async (pinned, s, root) => {
+        const fixed = path.win32.join(root, ".firefly", "learned-rules.md");
+        scope(fixed, "write", context);
+        if (!await verify(pinned)) return false;
+        const before = snapshot((await s.request({ type: "prepare-lesson-rules", version: 2 }, "snapshot")).snapshot, 16384, true);
+        if (!before.canonicalPath || before.canonicalPath.toLowerCase() !== fixed.toLowerCase() || before.kind === "directory") throw boundary();
+        const decision = await admit(before);
+        if (decision !== "commit") return decision === "unchanged";
+        scope(fixed, "write", context);
+        const result = await s.request({ type: "commit", version: 2, mode: "replace", bytesHex: bytes.toString("hex") }, "snapshot");
+        const after = snapshot(result.snapshot, 16384, true);
+        if (after.kind !== "file" || !after.bytes?.equals(bytes)) throw boundary(true);
+        return true;
+      });
+    },
     async readFile(file: string, context?: ToolContext, maxBytes = MAX_BYTES, access: "read" | "write" = "read"): Promise<WorkspaceSnapshot | undefined> {
       const scoped = scope(file, access, context); if (!scoped) return undefined;
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BYTES) throw boundary();
@@ -563,6 +605,8 @@ export function createWorkspaceHandleBridge(options: {
 const bridge = createWorkspaceHandleBridge();
 export const workspaceHandleSupport = bridge.support;
 export const readWorkspaceFile = bridge.readFile;
+export const readLessonWorkspaceFile = bridge.readLessonFile;
+export const writeLessonWorkspaceRules = bridge.writeLessonRules;
 export const listWorkspaceDirectory = bridge.listDirectory;
 export const statWorkspaceEntry = bridge.statEntry;
 export const withWorkspaceWrite = bridge.withWrite;

@@ -44,6 +44,8 @@ const MAX_FRAME: usize = workspace_access::MAX_BYTES * 2 + 128 * 1024;
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum Command {
     Read { version: u8, components: Vec<String>, max_bytes: usize },
+    PinLessonSources { version: u8, sources: Vec<Vec<String>>, max_bytes: usize },
+    PrepareLessonRules { version: u8 },
     Stat { version: u8, components: Vec<String> },
     List { version: u8, components: Vec<String> },
     PrepareWrite { version: u8, components: Vec<String>, create_parents: bool },
@@ -55,7 +57,7 @@ enum Command {
 }
 impl Command {
     fn version(&self) -> u8 { match self {
-        Self::Read { version, .. } | Self::Stat { version, .. } | Self::List { version, .. } |
+        Self::PinLessonSources { version, .. } | Self::PrepareLessonRules { version, .. } | Self::Read { version, .. } | Self::Stat { version, .. } | Self::List { version, .. } |
         Self::PrepareWrite { version, .. } | Self::Commit { version, .. } |
         Self::PrepareBatch { version, .. } | Self::ReadBatchBefore { version, .. } | Self::CommitBatchItem { version, .. } |
         Self::Release { version } => *version,
@@ -142,7 +144,7 @@ fn parse_cli(args: &[OsString]) -> Result<CliConfig, (u8, Failure)> {
     Ok(CliConfig { root, parent, deadline, strict })
 }
 
-fn run_session(version: u8, root: WorkspaceRoot) -> Result<(), Failure> {
+fn run_session(version: u8, mut root: WorkspaceRoot) -> Result<(), Failure> {
     let mut reader = io::stdin().lock();
     match command(&mut reader, version)? {
         Command::PrepareBatch { items, .. } if version == 2 => {
@@ -210,6 +212,41 @@ fn run_session(version: u8, root: WorkspaceRoot) -> Result<(), Failure> {
                 }
             }
             drop(batch); drop(root);
+            emit(json!({"type":"released", "version":2})).map_err(Into::into)
+        }
+        Command::PinLessonSources { sources, max_bytes, .. } if version == 2 => {
+            if sources.is_empty() || sources.len() > 16 {
+                return Err("workspace-budget".into());
+            }
+            let mut pins = Vec::with_capacity(sources.len());
+            let mut observed = Vec::with_capacity(sources.len());
+            for names in &sources {
+                let (snapshot, pin) = root.pin_lesson_source(names, max_bytes)?;
+                observed.push(snapshot);
+                pins.push(pin);
+            }
+            emit(json!({"type":"lesson-sources", "version":2, "sources":observed}))?;
+            match command(&mut reader, 2)? {
+                Command::Release { .. } => {}
+                Command::PrepareLessonRules { .. } => {
+                    let mut lease = root.prepare_lesson_rules()?;
+                    snapshot(2, lease.before().clone())?;
+                    match command(&mut reader, 2)? {
+                        Command::Release { .. } => {}
+                        Command::Commit { mode: WriteMode::Replace, bytes_hex, .. } => {
+                            if bytes_hex.len() > 32_768 { return Err("workspace-budget".into()); }
+                            let bytes = workspace_access::decode_hex(&bytes_hex).map_err(|_| "workspace-protocol")?;
+                            snapshot(2, lease.commit(WriteMode::Replace, &bytes)?)?;
+                            if !matches!(command(&mut reader, 2)?, Command::Release { .. }) {
+                                return Err("workspace-protocol".into());
+                            }
+                        }
+                        _ => return Err("workspace-protocol".into()),
+                    }
+                }
+                _ => return Err("workspace-protocol".into()),
+            }
+            drop(pins); drop(root);
             emit(json!({"type":"released", "version":2})).map_err(Into::into)
         }
         first => {
