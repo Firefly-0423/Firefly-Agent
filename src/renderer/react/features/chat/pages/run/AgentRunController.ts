@@ -1,3 +1,4 @@
+import {holdCodeCandidate,scopedCodeStatus,unavailableCodeStatus,type CodeTurnStatus} from "../../../../../../shared/code-turn-observation";
 import type { WorkCodeTurnEdit } from "../../../../../../shared/work-code-turn-edit";
 import { publicRunFailure } from "../../../../../../shared/run-failure";
 import type {
@@ -122,6 +123,9 @@ export class AgentRunController {
     this.settlement = new Promise<Error | undefined>((complete) => { this.settle = complete; });
   }
 
+  private codeStatus?:CodeTurnStatus;
+  private observedCodeRun?:string;
+
   private patch(update: Partial<ChatMessageItem>): void {
     this.ports.host.patchMessage(this.request.sessionId, this.request.assistantId, update);
   }
@@ -191,6 +195,10 @@ export class AgentRunController {
           .map((file) => ({ name: file.name, filePath: file.filePath!, mime: file.mime })),
       });
       this.mainOwnsTerminal = acknowledgement.success && acknowledgement.mainOwnsTerminal === true;
+      if(this.mainOwnsTerminal && acknowledgement.observedCodeTurn===true && this.request.targetMode==="code"
+        && acknowledgement.runId && !this.request.resumeFromRunId && !this.request.takeoverFromRunId && !workCodeTurnEdit && !this.request.transcriptRewind){
+        this.observedCodeRun=acknowledgement.runId;this.codeStatus=unavailableCodeStatus();
+      }
       if (!acknowledgement.success) throw new Error(acknowledgement.error ?? t("chatPage.errorModelRequestStartFailed"));
       if (workCodeTurnEdit) {
         await publishTaskEdit();
@@ -234,9 +242,14 @@ export class AgentRunController {
       const terminalFailure = await this.settlement;
       if (terminalFailure) throw terminalFailure;
       await this.revealSteps;
-      const { committed, content: finalText } = finishDisplayAnswer(this.answer.text, this.finishStatus, this.answer.closed);
+      const { committed, content: finalText } = finishDisplayAnswer(this.answer.text, this.finishStatus, this.answer.closed && !holdCodeCandidate(this.codeStatus));
       if (!committed) this.moveCandidateToInterruptedProcess();
       else this.resetCandidateState();
+      if(holdCodeCandidate(this.codeStatus) && this.answer.text.trim() && !this.progressEntries.some(p=>p.content===this.answer.text)){
+        this.progressEntries=[...this.progressEntries,{id:"process-"+this.nextProcessNumber++,content:this.answer.text,
+          interrupted:true,afterToolCount:this.tools.length,roundId:this.roundKey,seq:this.nextSeq()}];
+      }
+      if(this.codeStatus)this.activity={...(this.activity??{startedAt:this.messageTime,reasoningMs:0}),observedCode:this.codeStatus};
       this.completeRunActivity(!committed);
       this.savedAnswer = finalText;
       this.patch({
@@ -694,7 +707,13 @@ export class AgentRunController {
       this.beginEventRun(event);
       return;
     }
-    if (!this.started) return;
+    if (!this.started) {
+      const current=this.ports.registries.activeRuns.current[this.request.sessionId];
+      if(event.type!=="RUN_FINISHED" || !this.observedCodeRun || !this.mainOwnsTerminal
+        || this.observedCodeRun!==event.runId || current?.runId!==event.runId
+        || current.mode!=="code" || current.assistantId!==this.request.assistantId)return;
+      // Missing RUN_STARTED: settle this registered run, never invent a start or validate the payload.
+    }
     const visibleEvents = [
       "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END",
       "TOOL_CALL_START", "TOOL_CALL_RESULT", "TOOL_CALL_END",
@@ -787,6 +806,14 @@ export class AgentRunController {
         this.ended = true;
         const terminal = displayTerminal({ ...event, type: event.type });
         this.finishStatus = terminal.status;
+        if(this.observedCodeRun){
+          const active=this.ports.registries.activeRuns.current[this.request.sessionId];
+          const attached=active?.mode==="code" && active.assistantId===this.request.assistantId
+            && active.runId===event.runId && event.runId===this.observedCodeRun && this.mainOwnsTerminal;
+          this.codeStatus=(this.started && terminal.status==="success" && attached
+            ?scopedCodeStatus(event.observedCode,{sessionId:this.request.sessionId,runId:this.observedCodeRun,assistantTurnId:this.request.assistantId},true)
+            :undefined)??unavailableCodeStatus();
+        }
         if (this.finishStatus !== "success") {
           this.failPlan(this.finishStatus === "cancelled" ? "cancelled" : "failed");
           this.cancelPublicReveal();

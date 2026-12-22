@@ -1,3 +1,4 @@
+import {pastCodeStatus} from "../../../../../shared/code-turn-observation";
 import type { ChatMessage, ChatMessageChannelSource, ChatSession, ConversationMode } from "../../../../../shared/chat-types";
 import { describePermissionRequest, type AgentRunStage, type ComposerInteraction } from "../components/run-presentation";
 import type { ChatMessageItem } from "../components/ChatMessageList";
@@ -121,7 +122,7 @@ export function toUiMessages(session: ChatSession, statuses?: readonly RunStatus
       modelContext: stored.modelContext, channelSource: normalizeChannelSource(stored.channelSource),
       ...(session.mode !== "chat" ? { answersUserMessageId: stored.answersUserMessageId, runSnapshot: stored.runSnapshot } : {}),
       reasoning: stored.reasoning, reasoningBlocks: stored.reasoningBlocks, processMessages: stored.processMessages,
-      agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity: stored.runActivity,
+      agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity: stored.runActivity?.observedCode ? {...stored.runActivity,observedCode:pastCodeStatus(stored.runActivity.observedCode)} : stored.runActivity,
       ttsCacheKey: stored.ttsCacheKey, ttsCacheVersion: stored.ttsCacheVersion,
       responseStarted: stored.role === "model" && Boolean(stored.content.trim() || stored.sticker),
       sticker: stored.sticker, toolExecutions: stored.toolExecutions, attachments: stored.attachments,

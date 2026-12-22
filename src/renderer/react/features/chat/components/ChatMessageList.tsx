@@ -18,7 +18,7 @@ import {
   resolveReasoningExpanded,
   updateReasoningExpanded,
 } from "./message-visibility";
-import { formatElapsed, resolveRunActivityExpanded, resolveRunActivitySnapshot, shouldAutoCollapseRunActivity } from "./run-activity";
+import { observedCodeCaption, formatElapsed, resolveRunActivityExpanded, resolveRunActivitySnapshot, shouldAutoCollapseRunActivity } from "./run-activity";
 import { RunStageIndicator } from "./RunStageIndicator";
 import { TaskPlanCard } from "./TaskPlanCard";
 import type { AgentRunStage, TaskPlanPresentation } from "./run-presentation";
@@ -467,7 +467,7 @@ export function RunActivityContent(props: ActivityContentProps) {
     previous.current = processing;
   }, [props.activity.keepExpanded, props.onExpand, processing]);
   const caption = props.runStatusNotice ?? (state.processing ? t("messageList.activityProcessingTitle", { elapsed: formatElapsed(state.processingMs) })
-    : [t("messageList.activityProcessedTitle", { elapsed: formatElapsed(state.processingMs) }), ...finishedRunFacts(props.tools)].join(" · "));
+    : observedCodeCaption(props.activity.observedCode) ?? [t("messageList.activityProcessedTitle", { elapsed: formatElapsed(state.processingMs) }), ...finishedRunFacts(props.tools)].join(" · "));
   return <section className={`ff-run-activity${processing ? " is-processing" : " is-complete"}`}>
     <div className="ff-run-activity__header">
       <span className="ff-run-activity__title">
