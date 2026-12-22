@@ -1021,6 +1021,30 @@ describe("run lifetime is independent of the visible page",()=>{
 });
 
 
+describe("ordinary Code Main display admission",()=>{
+  it.each(["code","work"] as const)("only real registered foreground Code owns a neutral report and ignores provider/request values: %s",async mode=>{
+    session("conversation",mode,[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);running();
+    const f=await bridge({taskRevisionMode:mode});
+    const ack=await f.run("conversation",{userTurnId:"input",assistantTurnId:"output",observedCodeTurn:true});
+    expect(ack.observedCodeTurn).toBe(mode==="code"?true:undefined);
+    const subscriber=wire.subscriptions.at(-1);
+    subscriber.next({type:"RUN_FINISHED",threadId:"thread-supplier",runId:ack.runId,result:{status:"success",externalEffectsMayContinue:false},
+      observedCode:{observation:{work:"changed",verification:{test:"exited_zero"}}}});
+    subscriber.complete();await f.idle();
+    const end=terminals(f.sent).at(-1);expect(end.result.status).toBe("success");
+    if(mode==="code")expect(end.observedCode).toEqual({sessionId:"conversation",assistantTurnId:"output",runId:ack.runId,observation:{work:"unknown",verification:"unavailable"}});
+    else expect(end.observedCode).toBeUndefined();
+  });
+  it("completing a real admitted IPC subscription without the terminal packet stays neutral and does not commit the candidate as successful work", async()=>{
+    session("conversation","code",[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);running();
+    const f=await bridge({taskRevisionMode:"code"}), ack=await f.run("conversation",{userTurnId:"input",assistantTurnId:"output"});
+    expect(ack.observedCodeTurn).toBe(true);
+    const sub=wire.subscriptions.at(-1);
+    sub.next({type:"TEXT_MESSAGE_START",runId:ack.runId,messageId:"m"});sub.next({type:"TEXT_MESSAGE_CONTENT",runId:ack.runId,messageId:"m",delta:"draft"});sub.next({type:"TEXT_MESSAGE_END",runId:ack.runId,messageId:"m"});sub.complete();await f.idle();
+    expect(terminals(f.sent).at(-1)?.observedCode?.observation).toEqual({work:"unknown",verification:"unavailable"});
+    expect(wire.terminalWrites.mock.calls.at(-1)?.[1]).toMatchObject({content:"",runSnapshot:{terminalStatus:"success"},runActivity:{observedCode:{work:"unknown",verification:"unavailable"}}});
+  });
+});
 describe("local Code review run binding", () => {
   it("exposes only the active Code binding and retires the review without stopping the Code run", async () => {
     session("conversation", "code");
