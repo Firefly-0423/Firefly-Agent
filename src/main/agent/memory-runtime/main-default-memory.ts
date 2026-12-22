@@ -38,7 +38,9 @@ import { projectKeyForWorkspaceRoot } from "../../memory/policy/project-scope";
 import { resolveProjectNames } from "../../memory/context/project-names";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import {readTranscriptSinkBinding as repairSinkBinding,type TranscriptSink as RepairSink} from "../loop/transcript-sink";
-import {createProjectLessons} from "./project-lessons";
+import {createProjectLessons, type LessonSession} from "./project-lessons";
+import {inspectRepairRoot} from "../tools/project-repair-files";
+import type {ProjectLessonChange, ProjectLessonGrant} from "../../../shared/open-in-app-types";
 import {createDreamingScheduler} from "./dreaming-scheduler";
 import type { FireflyRunOptions } from "../runtime/firefly-agent";
 import { createTranscriptSink, readTranscriptSinkBinding } from "../loop/transcript-sink";
@@ -96,11 +98,14 @@ export interface DefaultMemoryHistoryCoverage {
   /** Present only when some retrieved hits are fragments of a longer conversation: fully retrieved, but partial in content. */
   readonly excerpted?: number;
 }
-export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getChatWindow" | "targets"> {
+export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getChatWindow"> {
+  targets: AuthorityOptions["targets"] & { captureActiveSignal?(): AbortSignal | undefined };
   prepareRunEvidence?:import("./run-evidence-source").PrepareRunEvidence;
   systemIdleSeconds?(): number;
   getSettingsWindow?(): Pick<BrowserWindow, "webContents" | "isDestroyed"> | null;
   getSession(id: string): ChatSession | undefined | null;
+  /** Main session store's in-process choice revision, independent of model settings and the wall clock. */
+  getSessionModelSelectionRevision?(id: string): number;
   /** Mode and temporariness without reading the session file; owned() runs on every read check. */
   getSessionKind?(id: string): { mode: ChatSession["mode"]; temporary: boolean } | null;
   listSessionIds(): string[];
@@ -1102,8 +1107,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     },
   });
   function panelInvalidated(){try{const w=options.getSettingsWindow?.();if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send(IPC.MEMORY_PANEL_INVALIDATED)}catch{/* May close mid-event. */}}
-  const projectLessons=createProjectLessons({
-    session(id){const session=options.getSession(id);if(closing||!session||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return null;
+  function lessonSession(id:string):LessonSession|null {
+      const session=options.getSession(id);if(closing||!session||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return null;
       const workspace=session.workspaceBinding,root=workspace?.workspaceRoot,project=projectOf(id);
       if(!root||!project||!workspace||!Number.isSafeInteger(workspace.boundAt)||workspace.boundAt<0)return null;
       const bindingId=workspace.bindingId??"legacy-"+workspace.boundAt;
@@ -1113,10 +1118,26 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const generation=getSavedModelDestinationGeneration(profileId);
       const destination=generation?createHash("sha256").update(JSON.stringify([profileId,generation,wire.provider,wire.model,wire.baseUrl,wire.explicitTransport??null])).digest("hex"):null;
       return {sessionId:id,root,project,profileId,destination,bindingId,account:SCOPE,actor:ACTOR};
-    },
+  }
+  function projectGrantScope(id:string) {
+    const session=lessonSession(id),selection=options.getSessionModelSelectionRevision?.(id);
+    if(!session||selection===undefined||!Number.isSafeInteger(selection))return fail("MEMORY_PROJECT_STALE");
+    const root=inspectRepairRoot(session.root),model=models.profile(session.profileId);
+    if(!root||!model)return fail("MEMORY_PROJECT_STALE");
+    // The model registry revision already tracks the effective route and credential identity.
+    // Do not bind to the journal's destination enrollment generation: first read consent may create it.
+    return {
+      stamp:canonicalJson([id,session.project,session.bindingId,root.key,session.profileId,model.revision,selection]),
+      target:{sessionId:id,bindingId:session.bindingId,profileId:session.profileId},
+    };
+  }
+  const projectGrantOffers=new Map<string,{id:string;page:object;foreground:AbortSignal;scope:string;revision:number;expires:number;used?:boolean;revoked?:boolean}>();
+  const offerTTL=30_000;
+  const projectLessons=createProjectLessons({
+    session:lessonSession,
     async read(project){const core=await resources(false);return core.recall.projectRead(core.settingsActor,project)},
     async epoch(project,request){const core=await resources(false);return core.recall.projectEpoch(core.settingsActor,project,request)},
-    async cas(project,prev,j){const core=await resources(false);return core.recall.projectCas(core.settingsActor,project,prev,j)},
+    async cas(project,prev,j,check){const core=await resources(false);return core.recall.projectCas(core.settingsActor,project,prev,j,check)},
     hint:()=>dreaming.hint(),
     ownsSink(sink,id,run){try{const b=repairSinkBinding(sink as RepairSink,options.store);return b.conversationId===id&&b.runId===run}catch{return false}},
   });
@@ -1138,15 +1159,33 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   }
   const owner = {
     projectLessons,
-    async projectLessonGrant(event:Event,id:string,req?:{op:"write"|"read";enabled:boolean;revision:number}){
-      const page=bind(event,id),check=()=>{authority.require(page,id)};
+    async projectLessonGrant(event:Event,id:string,req?:ProjectLessonChange):Promise<ProjectLessonGrant>{
+      const page=bind(event,id),foreground=options.targets.captureActiveSignal?.(),{stamp:scope,target}=projectGrantScope(id);
+      if(!foreground||foreground.aborted)return fail("MEMORY_PROJECT_STALE");
+      const offer=req?projectGrantOffers.get(req.scopeNonce):undefined;
+      if(req){
+        if(!offer||offer.used||offer.revoked||offer.id!==id||offer.page!==page||offer.foreground!==foreground||offer.scope!==scope||offer.revision!==req.revision||offer.expires<=clock())return fail("MEMORY_PROJECT_STALE");
+        offer.used=true;
+      }
+      const check=()=>{
+        // Leaving and returning to the same chat never revives the original click.
+        if(foreground.aborted||options.targets.captureActiveSignal?.()!==foreground)return fail("MEMORY_PROJECT_STALE");
+        authority.require(page,id);
+        if(projectGrantScope(id).stamp!==scope||offer&&(offer.revoked||offer.expires<=clock()))return fail("MEMORY_PROJECT_STALE");
+      };
       if(req?.op==="read"&&req.enabled){
         check();
         const session=options.getSession(id);
         if(!session?.workspaceBinding?.workspaceRoot||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return fail();
         if(!ensureSavedModelDestinationGeneration(selectedProfile(id)))return fail();
       }
-      return req?projectLessons.setGrant(id,req.op,req.enabled,req.revision,check):projectLessons.getGrant(id,check)
+      const result=await (req?projectLessons.setGrant(id,req.op,req.enabled,req.revision,check):projectLessons.getGrant(id,check));
+      check();
+      for(const [nonce,saved] of projectGrantOffers)if(saved.foreground.aborted||saved.expires<=clock()||saved.page===page&&(saved.scope!==scope||saved.revision<result.revision))projectGrantOffers.delete(nonce);
+      if(projectGrantOffers.size>=64){const oldest=projectGrantOffers.keys().next().value;if(oldest)projectGrantOffers.delete(oldest);}
+      const scopeNonce=randomUUID();
+      projectGrantOffers.set(scopeNonce,{id,page,foreground,scope,revision:result.revision,expires:clock()+offerTTL});
+      return {...result,scopeNonce,target};
     },
     onForegroundStarted(){releaseForeground.push(dreaming.enterForeground())},
     onForegroundEnded(){releaseForeground.pop()?.()},
@@ -1221,6 +1260,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
      * require() revokes only drifted grants; unchanged/unrelated profiles stay live. */
     refreshModels(): void {
       if (closing) return;
+      // Observe committed settings changes even between renderer requests. An old
+      // click cannot be revived by saving a different destination and restoring it.
+      for (const offer of projectGrantOffers.values()) {
+        if (offer.revoked || offer.foreground.aborted || offer.expires <= clock()) continue;
+        try { if (projectGrantScope(offer.id).stamp !== offer.scope) offer.revoked = true; }
+        catch { offer.revoked = true; }
+      }
       compaction.cancelAll();
       if (!liveRunAuthority) return;
       for (const grant of grantsByContext.values()) {
@@ -1381,7 +1427,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();releaseForeground.length=0; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();projectGrantOffers.clear();releaseForeground.length=0; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();

@@ -826,9 +826,6 @@
     "switchTitle": "Switch model for this chat"
   },
   "openWorkspace": {
-    "lessonNeedsReview": "The learned-rules file changed or its write was interrupted. It will not be updated or shared automatically.",
-    "lessonWrite": "Allow verified fixes to update .firefly/learned-rules.md in this project",
-    "lessonRead": "Share verified lessons from this project with the current model",
     "appExplorer": "File Explorer",
     "detecting": "Detecting local apps…",
     "menuToggle": "Choose open target",
@@ -844,6 +841,14 @@
     "levelFull": "Full access",
     "levelPerAction": "Ask first",
     "levelReadOnly": "Read only",
+    "lessonTitle": "Experience permissions for this project",
+    "lessonTarget": "Project: {{project}} · Model: {{model}}",
+    "lessonBindFirst": "Bind a workspace to manage its experience permissions.",
+    "lessonLoading": "Reading current permissions…",
+    "lessonUnavailable": "Current permissions are unavailable. Reopen this panel.",
+    "lessonNeedsReview": "The project experience file changed or its write was interrupted. It will not be updated or shared automatically.",
+    "lessonWrite": "Save verified fixes to this project's experience",
+    "lessonRead": "Share verified lessons from this project with the current model",
     "panelQuestion": "How should Firefly's actions be approved?",
     "panelTitle": "Permission level"
   },

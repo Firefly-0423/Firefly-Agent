@@ -154,7 +154,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "startModelDownload",
   ],
   music: ["control", "getStatus"],
-  openInApp: ["listApps", "open", "projectLessonGrant"],
+  openInApp: ["listApps", "open"],
   plugins: [
     "getV2Borrowing",
     "getV2Confirms",
@@ -275,7 +275,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
   computerUseBanner: ["getState", "onStateChanged", "requestStop"],
   tokenUsage: ["clear", "get", "history", "sessionStats"],
   user: ["getAvatar", "getProfile", "onAvatarChanged", "onProfileChanged", "saveProfile", "uploadAvatar"],
-  workspaceFiles: ["list", "read", "save"],
+  workspaceFiles: ["list", "projectLessonGrant", "read", "save"],
 };
 
 const EXPECTED_NESTED_KEYS: Array<[namespace: string, nestedKey: string, keys: readonly string[]]> = [

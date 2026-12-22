@@ -31,7 +31,9 @@ export function createMainRecall(options:{actorAuthority:MainActorAuthority;tran
   async rank(token:object,factQuery?:FactQueryInput):Promise<RecallRank>{const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,"rank",factQuery?{factQuery:structuredClone(factQuery)}:{}))},
   projectEpoch(token:object,project:string,epochRequest:ProjectEpochRequest){const a=actor(token);return options.actorAuthority.coordinate(()=>command<ProjectEpochSnapshot|null>(a,"projectEpoch",{project,epochRequest}))},
   projectRead(token:object,project:string){const a=actor(token);return options.actorAuthority.coordinate(()=>command<import("./project-journal").ProjectJournal>(a,"projectRead",{project}))},
-  projectCas(token:object,project:string,previous:number,journal:import("./project-journal").ProjectJournal){const a=actor(token);return options.actorAuthority.coordinate(()=>command<import("./project-journal").ProjectJournal>(a,"projectCas",{project,previous,journal},randomUUID()))},
+  projectCas(token:object,project:string,previous:number,journal:import("./project-journal").ProjectJournal,check?:()=>void){const a=actor(token);return options.actorAuthority.coordinate(()=>{
+   check?.();return command<import("./project-journal").ProjectJournal>(a,"projectCas",{project,previous,journal},randomUUID());
+  })},
   async panelMetadata(token:object,factRefs:RecallFactRef[]):Promise<RecallMetadata>{const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,"panelMetadata",{factRefs:structuredClone(factRefs)}))},
   async metadata(token:object,factRefs:RecallFactRef[]):Promise<RecallMetadata>{const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,"metadata",{factRefs:structuredClone(factRefs)}))},
   async configure(token:object,policy:RecallPolicy):Promise<{policyVersion:string}>{const a=actor(token),validated=validateRecallPolicy(policy);return options.actorAuthority.coordinate(()=>command(a,"configure",{policy:validated},randomUUID()))}

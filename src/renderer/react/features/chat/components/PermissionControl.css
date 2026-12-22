@@ -1,6 +1,12 @@
 /* 权限弹窗：三档，一档一行，行高固定（说明文案只占一行，写不下就省略）。图标放进有色底的小方块，当前档用主色描边 + 勾，完全访问用暖色提醒。 */
 .ff-permission-panel { width: 296px; }
 
+.ff-permission-panel__project { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--ff-border); font-size: 12px; }
+.ff-permission-panel__project > strong { display: block; margin-bottom: 6px; color: var(--ff-text); }
+.ff-permission-panel__project p { margin: 6px 0 0; color: var(--ff-text-muted); }
+.ff-permission-panel__project-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.ff-permission-panel__project-row button { flex-shrink: 0; }
+
 .ff-permission-panel__title {
   display: block;
   margin: 0 6px 6px;

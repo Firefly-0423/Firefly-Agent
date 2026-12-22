@@ -51,7 +51,7 @@ const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean;
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
     projectWire?: {
       prepared(count:number):void|Promise<void>;
       committed(state:Readonly<{revision:number;pending:boolean;witnessed:boolean;finalized:boolean}>):void;
@@ -71,6 +71,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
   const settingsEvent = { sender: settingsSender, senderFrame: settingsSender.mainFrame } as any;
   const targets = createActiveChatTargetRegistry();
   const sessions = new Map<string, any>([["session-a", { id: "session-a", mode, messages: [], modelProfileId: "luna" }]]);
+  let modelSelectionRevision = 0, beforeProjectRead: (() => Promise<void>) | undefined;
   const select = (id = "session-a") => targets.setActive({ sender: sender as any, sessionId: id, mode: sessions.get(id).mode, rendererTargetId: "renderer-" + id });
   select();
   const config = options.nativeProvider === "responses" ? { provider: "ChatGPT（OpenAI）", model: "gpt-5.2", baseUrl: "https://api.openai.com/v1", apiKey: "synthetic-only", explicitTransport: "responses" as const }
@@ -102,10 +103,14 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
         await options.projectWire?.prepared(prepared.length);
         return prepared;
       }}:{}),
-      lifecycleHooks:options.lifecycleHooks,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}) as any,
-    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), lookupSessionTitles: ids => new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
+      clock:options.clock,lifecycleHooks:options.lifecycleHooks,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}) as any,
+    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), getSessionModelSelectionRevision: () => modelSelectionRevision,
+    lookupSessionTitles: ids => new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand:async (command:unknown)=>{
+        if((command as {kind?:string}).kind==="projectRead"&&beforeProjectRead){
+          const pause=beforeProjectRead;beforeProjectRead=undefined;await pause();
+        }
         const result=f.repo.recallCommand(command);
         if(options.projectWire&&(command as {kind?:string}).kind==="projectCas"){
           const row=result as import("../../memory/recall/project-journal").ProjectJournal;
@@ -148,10 +153,130 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
   }
   const call = () => ({ adapter: getAdapterForConfig(config), config, request: { model: config.model, stream: false, messages: [{ role: "user" as const, content: "caller history is not authority" }] }, timeoutMs: 5000 });
   return { ...f, get memory() { return memory; }, runStore, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, store, user, input, call, select, sent, sentSignals, probes, historyCommands,
+    chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
+    pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
     nativeFailure: (code: string) => { nativeError = code; }, unavailable: () => { unavailable = true; }, respond: (fn: typeof respond) => { respond = fn; },
     get opened() { return opened; }, get closed() { return closed; }, get nativeStarts() { return nativeStarts; } };
 }
+
+it("rejects a project grant without a fresh Main scope even when its numeric revision matches", async () => {
+  const f = await fixture("work");
+  f.sessions.get("session-a").workspaceBinding = { workspaceRoot: f.root, boundAt: 1, bindingId: "initial-root" };
+  const read = () => f.memory.projectLessonGrant(f.event, "session-a");
+  const original = await read();
+  await expect(f.memory.projectLessonGrant(f.event, "session-a", { op: "write", enabled: true, revision: original.revision } as never))
+    .rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  expect(await read()).toMatchObject({ write: false, read: false, revision: original.revision });
+});
+
+it("keeps a project permission click bound to its original workspace and saved model even across a selection round trip", async () => {
+  const f = await fixture("work"), session = f.sessions.get("session-a");
+  const read = () => f.memory.projectLessonGrant(f.event, "session-a");
+  const change = (snapshot: Awaited<ReturnType<typeof read>>, enabled = true) => f.memory.projectLessonGrant(f.event, "session-a", {
+    op: "write", enabled, revision: snapshot.revision, scopeNonce: snapshot.scopeNonce,
+  } as never);
+  function bind(name: string, bindingId: string) {
+    const workspaceRoot = path.join(f.root, name);
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+    session.workspaceBinding = { workspaceRoot, boundAt: 1, bindingId };
+  }
+  bind("project-a", "binding-a");
+  const a = await read();
+  bind("project-b", "binding-b");
+  expect((await read()).revision).toBe(a.revision);
+  await expect(change(a)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  expect((await read()).write).toBe(false);
+  bind("project-a", "binding-a-new-incarnation");
+  expect((await read()).revision).toBe(a.revision);
+  await expect(change(a)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  bind("project-b", "binding-b-new-incarnation");
+  const b = await read();
+  f.settings.modelProfiles!.push({ ...f.settings.modelProfiles![0], id: "second-model", model: "other-synthetic-model" });
+  f.chooseModel("second-model");
+  await expect(change(b)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  const roundTrip = await read();
+  f.chooseModel("luna"); f.chooseModel("second-model");
+  await expect(change(roundTrip)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  const sameId = await read();
+  f.settings.modelProfiles![1].apiKey = "unrelated-synthetic-test-key";
+  await expect(change(sameId)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  const reconfigured = await read();
+  f.settings.modelProfiles![1].apiKey = "one-different-synthetic-profile-save";
+  f.memory.refreshModels();
+  f.settings.modelProfiles![1].apiKey = "unrelated-synthetic-test-key";
+  f.memory.refreshModels();
+  await expect(change(reconfigured)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  const current = await read();
+  expect(current).toMatchObject({write:false, read:false, scopeNonce:expect.any(String)});
+  expect(current.target).toEqual({sessionId:"session-a",bindingId:"binding-b-new-incarnation",profileId:"second-model"});
+  expect(await change(current)).toMatchObject({ write: true, read: false, revision: current.revision+1 });
+  await expect(change(current, false)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  expect((await read()).write).toBe(true);
+});
+
+it("an expired project grant click cannot mutate its original project", async () => {
+  let now = Date.now();
+  const f = await fixture("work", { clock: () => now });
+  f.sessions.get("session-a").workspaceBinding = { workspaceRoot: f.root, boundAt: 1, bindingId: "initial-root" };
+  const read = () => f.memory.projectLessonGrant(f.event, "session-a");
+  const old = await read();
+  now += 30_000;
+  await expect(f.memory.projectLessonGrant(f.event, "session-a", {
+    op: "write", enabled: true, revision: old.revision, scopeNonce: old.scopeNonce,
+  })).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  expect(await read()).toMatchObject({ write: false, read: false, revision: old.revision });
+});
+
+it.each(["before submit", "while journal is pending"])("rejects a project permission click when the foreground returns to the same session (%s)", async timing => {
+  const f = await fixture("work");
+  const binding = { workspaceRoot: f.root, boundAt: 1, bindingId: "same-project" };
+  f.sessions.get("session-a").workspaceBinding = binding;
+  f.sessions.set("session-b", { id: "session-b", mode: "work", modelProfileId: "luna", workspaceBinding: binding, messages: [] });
+  const read = () => f.memory.projectLessonGrant(f.event, "session-a");
+  const old = await read();
+  const submit = () => f.memory.projectLessonGrant(f.event, "session-a", {
+    op: "write", enabled: true, revision: old.revision, scopeNonce: old.scopeNonce,
+  });
+  let attempted: Promise<unknown>;
+  if (timing === "while journal is pending") {
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+    f.pauseNextProjectRead(async () => { enter(); await held; });
+    attempted = submit().catch(error => String(error.message));
+    await entered;
+    f.select("session-b"); f.select("session-a");
+    release();
+  } else {
+    f.select("session-b"); f.select("session-a");
+    attempted = submit().catch(error => String(error.message));
+  }
+  expect(await attempted).toBe("MEMORY_PROJECT_STALE");
+  expect(await read()).toMatchObject({ write: false, read: false, revision: old.revision });
+});
+
+it("does not apply a project permission click if the scope changes while the journal read is pending", async () => {
+  const f = await fixture("code"), session = f.sessions.get("session-a");
+  for (const project of ["old-root", "new-root"]) fs.mkdirSync(path.join(f.root, project));
+  const old = { workspaceRoot: path.join(f.root,"old-root"), boundAt: 1, bindingId: "old-binding" };
+  const next = { workspaceRoot: path.join(f.root,"new-root"), boundAt: 1, bindingId: "new-binding" };
+  session.workspaceBinding = old;
+  const read = () => f.memory.projectLessonGrant(f.event, "session-a");
+  const original = await read();
+  let enter!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+  f.pauseNextProjectRead(async () => { enter(); await held; });
+  const attempted = f.memory.projectLessonGrant(f.event, "session-a", {
+    op: "write", enabled: true, revision: original.revision, scopeNonce: original.scopeNonce,
+  } as never).catch(error => String(error.message));
+  await entered;
+  session.workspaceBinding = next;
+  release();
+  expect(await attempted).toBe("MEMORY_PROJECT_STALE");
+  expect(await read()).toMatchObject({ write: false, revision: original.revision });
+  session.workspaceBinding = old;
+  expect(await read()).toMatchObject({ write: false, revision: original.revision });
+});
 
 it("rejects forged desktop authority before opening storage or writing metadata", async () => {
   const f = await fixture(); let writes = 0;
