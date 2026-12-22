@@ -19,7 +19,7 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
  const start=(id:string)=>sessions.set(id,{sessionId:id,root,project,actor,account,profileId,destination:dest});start(sid);start(newSid);
  const store=new ConversationTranscriptStore(path.join(f.root,"transcripts"));const sink=createTranscriptSink({store,conversationId:sid,runId:run,assistantTurnId:"assistant-1"});
  const port={epoch:(project:string,epochRequest:ProjectEpochRequest)=>f.command("projectEpoch",{project,epochRequest}) as Promise<ProjectEpochSnapshot|null>,read:(project:string)=>f.command("projectRead",{project}) as Promise<ProjectJournal>,cas:(project:string,previous:number,journal:ProjectJournal)=>f.command("projectCas",{project,previous,journal},crypto.randomUUID()) as Promise<ProjectJournal>};
- let lessons=createProjectLessons({...port,session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:(sink,id,r)=>{try{const v=readTranscriptSinkBinding(sink as TranscriptSink,store);return v.conversationId===id&&v.runId===r}catch{return false}}});
+ let lessons=createProjectLessons({...port,cas:(...args)=>port.cas(...args),session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:(sink,id,r)=>{try{const v=readTranscriptSinkBinding(sink as TranscriptSink,store);return v.conversationId===id&&v.runId===r}catch{return false}}});
  const unregister=registerProjectRepairHost(lessons.resolveHost),file=path.join(root,"lesson.ts"),output=path.join(root,".firefly","learned-rules.md");
  const base:ToolContext={mode:"work",conversationId:sid,runId:run,resolvedWorkspaceRoot:root,userQuery:"offline test",fileAccessLevel:"full"};
  const grants=()=>lessons.getGrant(sid,()=>{}),set=async(op:"write"|"read",enabled:boolean)=>lessons.setGrant(sid,op,enabled,(await grants()).revision,()=>{});
@@ -37,32 +37,80 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   const verify={cwd:root,verificationType:"typecheck"};
   const bad=await call("failed","run_verification",verify);expect(bad.passed).toBe(false);expect(bad.exitCode).toBeGreaterThan(0);
   expect((await call("changed","write_file",{path:file,content:"const count: number = 1;\n"})).success).toBe(true);
-  const ok=await call("passed","run_verification",verify);expect(ok).toMatchObject({passed:true,exitCode:0});
-  expect(fs.existsSync(output)).toBe(false);const before=await port.read(project);expect(before.entries).toHaveLength(1);expect(before.entries[0]).toMatchObject({failureCallId:"failed",repairCallId:"changed",row:{binding:{runId:run,callId:"passed",verificationType:"typecheck"},exitCode:0}});expect(JSON.stringify(before)).not.toContain("count:");
+  let releaseCommit!:()=>void,markParked!:()=>void;
+  const parked=new Promise<void>(resolve=>{releaseCommit=resolve;});
+  const parkedReached=new Promise<void>(resolve=>{markParked=resolve;});
+  const original=port.cas;
+  let blocked=false;port.cas=async(...args)=>{if(args[2].entries.length&&!blocked){blocked=true;markParked();await parked}return original(...args)};
   const signal=new AbortController().signal;
+  const passed=call("passed","run_verification",verify);
+  let admission:Promise<boolean>|undefined;
+  try{
+    expect(await Promise.race([passed,new Promise<"front-blocked">(resolve=>setTimeout(()=>resolve("front-blocked"),2500))]))
+      .toMatchObject({passed:true,exitCode:0});
+    expect((await port.read(project)).entries).toHaveLength(0);expect(lessons.hasQueued()).toBe(true);
+    admission=lessons.drainOne(signal);await parkedReached;
+    // Actual subsequent runner and transcript tail still complete while the optional SQLite CAS is held.
+    expect(await call("independent","run_verification",verify)).toMatchObject({passed:true,exitCode:0});
+    expect((await port.read(project)).entries).toHaveLength(0);
+  }finally{releaseCommit();await passed;await admission;port.cas=original;}
+  expect(fs.existsSync(output)).toBe(false);const before=await port.read(project);expect(before.entries).toHaveLength(1);expect(before.entries[0]).toMatchObject({failureCallId:"failed",repairCallId:"changed",row:{binding:{runId:run,callId:"passed",verificationType:"typecheck"},exitCode:0}});expect(JSON.stringify(before)).not.toContain("count:");expect(before.entries[0].lessonKind).toBe("typed-literal");
   // Simulate losing the durable acknowledgment after the native file write returned.
   f.setFault("projectCas");await expect(lessons.drainOne(signal)).rejects.toThrow("MEMORY_RECALL_INJECTED_FAULT");
   expect(fs.readFileSync(output,"utf8")).toContain("typecheck");
   expect((await port.read(project)).pendingDigest).not.toBeNull();
-  const written=fs.statSync(output,{bigint:true});
+  const unknown=fs.statSync(output,{bigint:true});
   lessons.close();f.reopen();f.setFault("");
   lessons=createProjectLessons({...port,session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:()=>false});
-  await grants();expect(lessons.hasQueued()).toBe(true);await lessons.drainOne(signal);
+  expect((await grants()).needsReview).toBe(true);
+  expect(lessons.hasQueued()).toBe(true);await lessons.drainOne(signal);
+  expect((await port.read(project)).fileRevision).toBe(0);
+  expect(fs.statSync(output,{bigint:true}).mtimeNs).toBe(unknown.mtimeNs);
+  // In our synthetic workspace the operator removes the ambiguous test file. The next
+  // actual write records its native witness, but this launch is closed before confirmation.
+  fs.unlinkSync(output);
+  await grants();await lessons.drainOne(signal);
+  expect((await port.read(project)).pendingStamp).toMatch(/^[a-f0-9]{64}$/);
+  const recorded=fs.statSync(output,{bigint:true});
+  lessons.close();f.reopen();
+  lessons=createProjectLessons({...port,session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:()=>false});
+  await grants();await lessons.drainOne(signal);
   const committed=await port.read(project);
   expect(committed.entries).toHaveLength(1);expect(committed.pendingDigest).toBeNull();expect(committed.fileRevision).toBe(1);
-  expect(fs.statSync(output,{bigint:true}).mtimeNs).toBe(written.mtimeNs);
+  expect(fs.statSync(output,{bigint:true}).mtimeNs).toBe(recorded.mtimeNs);
   const target={accountKey:account,actorKey:actor,sessionId:newSid,projectKey:project,runId:"next-run",modelProfileId:profileId,grantEpoch:1,
     evidenceEpoch:{kind:"new" as const,originRunId:"next-run"},assertCurrent(){}};
   const resume={...target,runId:"resumed-run",evidenceEpoch:{kind:"resume" as const,originRunId:"next-run"}};
   expect(await lessons.prepare({...target,evidenceEpoch:undefined},signal)).toEqual([]);
   expect(await lessons.prepare({...resume,runId:"premature-resume"},signal)).toEqual([]);
+  expect(await lessons.prepare({...target,sessionId:sid,runId:run,evidenceEpoch:{kind:"new",originRunId:run}},signal)).toEqual([]);
+  const sameSession={...target,sessionId:sid,runId:"same-session-new",evidenceEpoch:{kind:"new" as const,originRunId:"same-session-new"}};
+  expect((await lessons.prepare(sameSession,signal))[0]?.atSend()?.content).toContain("typecheck");
   const [p]=await lessons.prepare(target,signal);expect(p.atSend()?.role).toBe("user");expect(p.atSend()?.content).toContain("typecheck");expect(await lessons.prepare({...target,accountKey:"other"},signal)).toEqual([]);
   lessons.close();f.reopen();
   lessons=createProjectLessons({...port,session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:()=>false});
   const [restored]=await lessons.prepare(resume,signal);expect(restored.atSend()?.content).toContain("typecheck");
   expect(await lessons.prepare({...resume,evidenceEpoch:{kind:"resume",originRunId:"unrecorded-run"}},signal)).toEqual([]);
-  expect(await lessons.prepare({...resume,runId:"renewed-resume",grantEpoch:2},signal)).toEqual([]);
+  // A current live transport lease has its own process-local sequence. The persisted project
+  // consent and exact old evidence epoch (not that number) determine legitimate recovery.
+  let leaseActive=true;
+  const laterLease={...resume,runId:"renewed-resume",grantEpoch:2,assertCurrent(){if(!leaseActive)throw Error("expired current lease")}};
+  const [stillOriginal]=await lessons.prepare(laterLease,signal);expect(stillOriginal.atSend()?.content).toContain("typecheck");
+  leaseActive=false;expect(stillOriginal.atSend()).toBeNull();
   expect(await lessons.prepare({...resume,runId:"other-session",sessionId:sid},signal)).toEqual([]);
+  for(const entry of sessions.values())entry.destination="same-profile-different-account-generation";
+  expect(restored.atSend()).toBeNull();
+  expect(await grants()).toMatchObject({write:true,read:false});
+  expect(await lessons.prepare({...target,runId:"account-b",evidenceEpoch:{kind:"new",originRunId:"account-b"}},signal)).toEqual([]);
+  for(const entry of sessions.values())entry.destination="original-account-after-return-with-new-generation";
+  expect(await grants()).toMatchObject({write:true,read:false});
+  await set("read",true);
+  expect((await lessons.prepare({...target,runId:"explicitly-renewed",evidenceEpoch:{kind:"new",originRunId:"explicitly-renewed"}},signal))[0]?.atSend()?.role).toBe("user");
+  // The operator touches the same exact bytes; a fresh authorized session must not adopt them.
+  const manualSame=fs.readFileSync(output);fs.utimesSync(output,new Date(),new Date(Date.now()+30000));
+  expect(await lessons.prepare({...target,runId:"post-touch",evidenceEpoch:{kind:"new",originRunId:"post-touch"}},signal)).toEqual([]);
+  expect((await grants()).needsReview).toBe(true);
+  expect(fs.readFileSync(output).equals(manualSame)).toBe(true);
   fs.writeFileSync(output,"Manual notes; not Firefly input.\n");expect(p.atSend()).toBe(null);expect(restored.atSend()).toBe(null);
   await set("read",false);await set("read",true);expect(p.atSend()).toBe(null);expect(await lessons.prepare({...target,runId:"later",evidenceEpoch:{kind:"new",originRunId:"later"}},signal)).toEqual([]);
   expect(fs.readFileSync(output,"utf8")).toBe("Manual notes; not Firefly input.\n");expect(fs.existsSync(path.join(root,".gitignore"))).toBe(false);

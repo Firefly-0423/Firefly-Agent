@@ -440,6 +440,7 @@ export function createWorkspaceHandleBridge(options: {
     async writeLessonRules(files: readonly string[], context: ToolContext, bytes: Buffer,
       verify: (pinned: readonly WorkspaceSnapshot[]) => Promise<boolean>,
       admit: (before: WorkspaceSnapshot) => Promise<"commit" | "unchanged" | "deny">,
+      seal: (after: WorkspaceSnapshot) => Promise<boolean>,
     ): Promise<boolean> {
       if (bytes.length > 16384) throw boundary(false, "budget");
       return withLessonPins(files, context, 262144, async (pinned, s, root) => {
@@ -449,12 +450,13 @@ export function createWorkspaceHandleBridge(options: {
         const before = snapshot((await s.request({ type: "prepare-lesson-rules", version: 2 }, "snapshot")).snapshot, 16384, true);
         if (!before.canonicalPath || before.canonicalPath.toLowerCase() !== fixed.toLowerCase() || before.kind === "directory") throw boundary();
         const decision = await admit(before);
-        if (decision !== "commit") return decision === "unchanged";
+        if (decision !== "commit") return decision === "unchanged" ? seal(before) : false;
         scope(fixed, "write", context);
         const result = await s.request({ type: "commit", version: 2, mode: "replace", bytesHex: bytes.toString("hex") }, "snapshot");
         const after = snapshot(result.snapshot, 16384, true);
         if (after.kind !== "file" || !after.bytes?.equals(bytes)) throw boundary(true);
-        return true;
+        // Keep the actual output handle and all validated sources until the owner records the witness.
+        return seal(after);
       });
     },
     async readFile(file: string, context?: ToolContext, maxBytes = MAX_BYTES, access: "read" | "write" = "read"): Promise<WorkspaceSnapshot | undefined> {

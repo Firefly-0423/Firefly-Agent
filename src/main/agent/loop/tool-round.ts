@@ -468,7 +468,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
     ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
   if(run.input.transcriptSink&&(call.name==="run_verification"||call.name==="write_file")){
-    await afterDurableRepairPair(run.toolDispatchContext.toolContext,call.id,call.name,commitResult.outcome==="success"&&paired.toolCallId===call.id,run.input.transcriptSink);
+    afterDurableRepairPair(run.toolDispatchContext.toolContext,call.id,call.name,commitResult.outcome==="success"&&paired.toolCallId===call.id,run.input.transcriptSink);
   }
   if (commitResult.outcome === "success" && readHints) {
     const saved = run.messages.at(-1);

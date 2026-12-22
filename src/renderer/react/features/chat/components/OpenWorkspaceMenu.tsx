@@ -100,6 +100,7 @@ export function OpenWorkspaceMenu({ sessionId: session }: OpenWorkspaceMenuProps
         <path d="M20 6L9 17l-5-5" />
       </svg>}
     </button>)}
+    {learning?.needsReview&&<div className="ff-open-workspace__hint" role="status">{translate("openWorkspace.lessonNeedsReview")}</div>}
     {learning&&(["write","read"] as const).map(op=><button type="button" role="menuitemcheckbox" aria-checked={learning[op]} disabled={grantBusy} key={op}
       className="ff-open-workspace__item" onClick={()=>void toggleGrant(op)}>{learning[op]?"✓ ":""}{translate(op==="write"?"openWorkspace.lessonWrite":"openWorkspace.lessonRead")}</button>)}
   </div>;

@@ -3,56 +3,93 @@ import {createEvidenceProjector,type PreparedEvidenceV1,type EvidenceRefV1} from
 import {createVerificationResolver} from "../../../shared/evidence/verification-receipt";
 import type {ProjectJournal,JournalEntry,ProjectEpochRequest,ProjectEpochSnapshot} from "../../memory/recall/project-journal";
 import {inspectRepairRoot,makeScopedRepairFiles} from "../tools/project-repair-files";
-import type {RepairHost} from "../tools/project-repair-capture";
+import {repairGuidance,isRepairLessonKind} from "../../memory/recall/project-lesson-kinds";
+import type {RepairHost,RepairCandidate} from "../tools/project-repair-capture";
 import type {ToolContext} from "../../tooling/registry/tool-context";
 import type {ProjectRepairRegistration} from "../tools/project-repair-observer";
 const sha=(s:string)=>createHash("sha256").update(s).digest("hex");
-export interface LessonSession {sessionId:string;project:string;root:string;profileId:string;destination:string;account:string;actor:string}
+export interface LessonSession {sessionId:string;project:string;root:string;profileId:string;destination:string|null;account:string;actor:string}
 type Target={accountKey:string;actorKey:string;sessionId:string;projectKey:string|null;runId:string;modelProfileId:string;grantEpoch:number;
  evidenceEpoch?:{kind:"new"|"resume";originRunId:string};assertCurrent():void};
 type Options={session:(id:string)=>LessonSession|null;read:(project:string)=>Promise<ProjectJournal>;epoch:(project:string,request:ProjectEpochRequest)=>Promise<ProjectEpochSnapshot|null>;cas:(project:string,previous:number,j:ProjectJournal)=>Promise<ProjectJournal>;hint:()=>void;ownsSink:(sink:object,id:string,run:string)=>boolean};
-const section=(rows:JournalEntry[])=>[...new Set(rows.map(e=>e.row.binding.verificationType))].sort().map(type=>`- 修改同类源文件后，重新运行项目的 ${type} 验证；不要把工具已返回当作通过。`).join("\n");
+const section=(rows:JournalEntry[])=> {
+ const grouped=new Map<keyof typeof repairGuidance,Set<string>>();
+ for(const e of rows)if(isRepairLessonKind(e.lessonKind)){
+  const types=grouped.get(e.lessonKind)??new Set<string>();types.add(e.row.binding.verificationType);grouped.set(e.lessonKind,types);
+ }
+ return [...grouped.keys()].sort().map(kind=>"- "+repairGuidance[kind]+" ("+[...grouped.get(kind)!].sort().join(", ")+")").join("\n");
+};
 const content=(rows:JournalEntry[])=>"# Firefly 项目经验\n\n"+section(rows)+"\n";
 const same=(a:LessonSession|null,b:LessonSession)=>!!a&&a.project===b.project&&a.account===b.account&&a.actor===b.actor&&a.profileId===b.profileId&&a.destination===b.destination&&a.root===b.root;
 /** One installed desktop/account owner; all journal access uses its existing actor writer. */
 export function createProjectLessons(o:Options){
  let closed=false;const active=new Map<string,ProjectJournal>(),changing=new Set<string>(),queued=new Map<string,LessonSession>(),runs=new Map<string,{key:string;seal:Promise<ProjectEpochSnapshot|null>}>();
+ const staged=new Map<string,{candidate:RepairCandidate;s:LessonSession;epoch:number;rootKey:string}>();
  const get=(id:string)=>{try{return closed?null:o.session(id)}catch{return null}};
  const load=async(project:string)=>{const j=await o.read(project);const seen=active.get(project);if(!seen||j.revision>=seen.revision)active.set(project,j);return active.get(project)!};
  const save=async(s:LessonSession,j:ProjectJournal,n:ProjectJournal)=>{const next=await o.cas(s.project,j.revision,{...n,revision:j.revision+1});const seen=active.get(s.project);if(!seen||next.revision>=seen.revision)active.set(s.project,next);return next};
  function live(s:LessonSession,epoch:number,rootKey:string,willWrite:boolean){
-  const j=active.get(s.project);return !changing.has(s.project)&&same(get(s.sessionId),s)&&!!j&&j.epoch===epoch&&j.rootKey===rootKey&&(willWrite?j.write:j.readProfile===s.destination)&&inspectRepairRoot(s.root)?.key===rootKey;
+  const j=active.get(s.project);return !changing.has(s.project)&&same(get(s.sessionId),s)&&!!j&&j.epoch===epoch&&j.rootKey===rootKey&&(willWrite?j.write:s.destination!==null&&j.readProfile===s.destination)&&inspectRepairRoot(s.root)?.key===rootKey;
  }
  function queue(s:LessonSession){if(!closed){queued.set(s.project,s);o.hint()}}
- function grantDTO(j:ProjectJournal,s:LessonSession){const root=inspectRepairRoot(s.root);return {write:!!root&&j.rootKey===root.key&&j.write,read:!!root&&j.rootKey===root.key&&j.readProfile===s.destination,revision:j.revision}}
+ function grantDTO(j:ProjectJournal,s:LessonSession){
+  const root=inspectRepairRoot(s.root),bound=!!root&&j.rootKey===root.key;
+  const marker=bound?makeScopedRepairFiles(root,()=>same(get(s.sessionId),s),s.sessionId).ruleStamp():null;
+  const expected=j.pendingStamp??j.fileStamp??null;
+  return {write:bound&&j.write,read:bound&&s.destination!==null&&j.readProfile===s.destination,revision:j.revision,
+   needsReview:bound&&marker!==expected};
+ }
  async function getGrant(id:string,check:()=>void){check();const s=get(id);if(!s)throw Error("MEMORY_PROJECT_DENIED");const j=await load(s.project);check();if(!same(get(id),s))throw Error("MEMORY_PROJECT_DENIED");if(j.write&&j.pendingDigest)queue(s);return grantDTO(j,s)}
  async function setGrant(id:string,op:"write"|"read",on:boolean,revision:number,check:()=>void){
   check();const s=get(id);if(!s||changing.has(s.project))throw Error("MEMORY_PROJECT_DENIED");changing.add(s.project);
-  try{const j=await load(s.project);check();const root=inspectRepairRoot(s.root);if(!root||!same(get(id),s)||j.revision!==revision)throw Error("MEMORY_PROJECT_STALE");
+  try{const j=await load(s.project);check();const root=inspectRepairRoot(s.root);if(!root||!same(get(id),s)||j.revision!==revision||(op==="read"&&on&&s.destination===null))throw Error("MEMORY_PROJECT_STALE");
    // Distinct write and model-use grants. A root replacement never inherits either authorization.
    const unchangedRoot=j.rootKey===root.key;
    const next={...j,epoch:j.epoch+1,rootKey:root.key,write:op==="write"?on:unchangedRoot&&j.write,readProfile:op==="read"?(on?s.destination:null):(unchangedRoot?j.readProfile:null),
-    entries:unchangedRoot&&!(op==="write"&&!on)?j.entries:[],fileDigest:unchangedRoot?j.fileDigest:null,pendingDigest:null};
+    entries:unchangedRoot?j.entries:[],fileDigest:unchangedRoot?j.fileDigest:null,pendingDigest:unchangedRoot?j.pendingDigest:null,
+    fileStamp:unchangedRoot?j.fileStamp??null:null,pendingStamp:unchangedRoot?j.pendingStamp??null:null};
    const saved=await save(s,j,next);check();return grantDTO(saved,s);
   }finally{changing.delete(s.project)}
  }
- async function resolveHost(ctx:ToolContext):Promise<ProjectRepairRegistration|null>{
+ function resolveHost(ctx:ToolContext):ProjectRepairRegistration|null{
   const id=ctx.conversationId,run=ctx.runId;if(!id||!run||ctx.signal?.aborted)return null;const s=get(id);if(!s||!ctx.resolvedWorkspaceRoot)return null;
   const root=inspectRepairRoot(s.root);if(!root||inspectRepairRoot(ctx.resolvedWorkspaceRoot)?.key!==root.key)return null;
-  const j=await load(s.project),epoch=j.epoch,valid=()=>!ctx.signal?.aborted&&live(s,epoch,root.key,true);
-  if(!valid())return null;const files=makeScopedRepairFiles(root,valid,id);
-  const host:RepairHost={binding:{accountKey:s.account,actorKey:s.actor,projectKey:s.project,workspaceRootKey:root.key,sessionKey:id,runId:run},isCurrent:valid,acceptsDirectory:cwd=>inspectRepairRoot(cwd)?.key===root.key,stamp:files.sourceVersion,
-   async persist(e){const row=await load(s.project);if(!valid()||row.epoch!==epoch||await files.sourceVersion(e.file)!==e.row.binding.repairFingerprint||!valid()||row.entries.some(x=>x.row.receiptId===e.row.receiptId))return;
-    const entries=[...row.entries.filter(old=>old.file.toLowerCase()!==e.file.toLowerCase()
-     ||old.row.binding.repairFingerprint===e.row.binding.repairFingerprint),e].slice(-16);await save(s,row,{...row,entries,pendingDigest:sha(content(entries))});if(valid())queue(s);
+  const j=active.get(s.project);
+  if(!j){void load(s.project).catch(()=>undefined);return null}
+  const epoch=j.epoch,valid=()=>!ctx.signal?.aborted&&live(s,epoch,root.key,true);
+  if(!valid())return null;
+  const files=makeScopedRepairFiles(root,valid,id);
+  const host:RepairHost={binding:{accountKey:s.account,actorKey:s.actor,projectKey:s.project,workspaceRootKey:root.key,sessionKey:id,runId:run},
+   isCurrent:valid,acceptsDirectory:cwd=>inspectRepairRoot(cwd)?.key===root.key,sample:files.sampleSource,
+   enqueue(candidate){
+    if(!valid()||staged.size>=64)return;
+    staged.set(candidate.row.receiptId,{candidate,s,epoch,rootKey:root.key});o.hint();
    }};
   return {host,root:root.path,ownsSink:sink=>o.ownsSink(sink,id,run)};
  }
  async function drainOne(signal:AbortSignal){
+  const prior=queued.size?undefined:staged.entries().next().value;
+  if(prior&&!signal.aborted&&!closed){
+   const [id,value]=prior,{candidate:e,s,epoch,rootKey}=value;staged.delete(id);
+   const valid=()=>!signal.aborted&&live(s,epoch,rootKey,true);
+   try{
+    const row=await load(s.project),root=inspectRepairRoot(s.root);
+    if(!valid()||row.epoch!==epoch||!root||root.key!==rootKey||row.entries.some(x=>x.row.receiptId===id))return hasQueued();
+    const files=makeScopedRepairFiles(root,valid,s.sessionId);
+    if(files.sourceStamp(e.file)!==e.sourceStamp||await files.sourceVersion(e.file)!==e.row.binding.repairFingerprint||
+     files.sourceStamp(e.file)!==e.sourceStamp||!valid())return hasQueued();
+    const {sourceStamp:_temporary,...record}=e;
+    const entries=[...row.entries.filter(old=>old.lessonKind&&(old.file.toLowerCase()!==e.file.toLowerCase()
+     ||old.row.binding.repairFingerprint===e.row.binding.repairFingerprint)),record].slice(-16);
+    if(row.pendingStamp)return hasQueued();
+    await save(s,row,{...row,entries,pendingDigest:sha(content(entries)),pendingStamp:null});if(valid())queue(s);
+   }finally{if(signal.aborted&&!staged.has(id)&&staged.size<64)staged.set(id,value)}
+   return hasQueued();
+  }
   const next=queued.entries().next().value;if(!next||closed||signal.aborted)return false;const [key,s]=next;queued.delete(key);
   const j=await load(key),root=inspectRepairRoot(s.root);
   if(signal.aborted){queue(s);return true}
-  if(!root||!j.pendingDigest||!j.entries.length||!live(s,j.epoch,root.key,true))return queued.size>0;
+  if(!root||!j.pendingDigest||!j.entries.length||!live(s,j.epoch,root.key,true))return hasQueued();
   const target=j.pendingDigest,valid=()=>!signal.aborted&&live(s,j.epoch,root.key,true)&&active.get(key)?.revision===j.revision;
   const files=makeScopedRepairFiles(root,valid,s.sessionId);
   async function authorized(){
@@ -65,9 +102,24 @@ export function createProjectLessons(o:Options){
     if(!await resolver.resolveVerifiedRepair({v:1,receiptId:entry.row.receiptId},expected,signal))return false;
    }return valid();
   }
-  try{if(await authorized()&&await files.writeRules(content(j.entries),j.fileDigest,target,j.entries.map(e=>({file:e.file,version:e.row.binding.repairFingerprint})),authorized)&&await authorized())await save(s,j,{...j,fileDigest:target,pendingDigest:null,fileRevision:j.fileRevision+1});}
-  finally{if(signal.aborted)queue(s)}
-  return queued.size>0;
+  try{
+   if(!await authorized())return hasQueued();
+   const witnesses=j.entries.map(e=>({file:e.file,version:e.row.binding.repairFingerprint}));
+   if(j.pendingStamp){
+    const written=await files.rulesWitness();
+    if(!written||written.stamp!==j.pendingStamp||written.digest!==target)return hasQueued();
+    for(const witness of witnesses)if(await files.sourceVersion(witness.file)!==witness.version||!valid())return hasQueued();
+    if(await authorized())await save(s,j,{...j,fileDigest:target,fileStamp:j.pendingStamp,pendingDigest:null,pendingStamp:null,fileRevision:j.fileRevision+1});
+   }else if(j.entries.every(e=>isRepairLessonKind(e.lessonKind))){
+    await files.writeRules(content(j.entries),j.fileDigest,j.fileStamp??null,target,witnesses,authorized,async stamp=>{
+     if(!await authorized())return false;
+     const recorded=await save(s,j,{...j,pendingStamp:stamp});
+     if(recorded.pendingStamp===stamp&&live(s,j.epoch,root.key,true))queue(s);
+     return recorded.pendingStamp===stamp;
+    });
+   }
+  }finally{if(signal.aborted)queue(s)}
+  return hasQueued();
  }
  async function prepare(t:Readonly<Target>,signal:AbortSignal):Promise<readonly PreparedEvidenceV1[]>{
   try{t.assertCurrent();const s=get(t.sessionId);if(!s||t.accountKey!==s.account||t.actorKey!==s.actor||t.projectKey!==s.project||t.modelProfileId!==s.profileId||signal.aborted)return [];
@@ -82,7 +134,7 @@ export function createProjectLessons(o:Options){
     if(runs.size>=256)return [];
     // Seal missing permissions as empty in this live run as well; later grants cannot widen it.
     const readable=live(s,j.epoch,root.key,false);
-    const seal=readable?o.epoch(s.project,{...epoch,consumerSession:t.sessionId,destination:s.destination,transportEpoch:t.grantEpoch,
+    const seal=readable&&s.destination!==null?o.epoch(s.project,{...epoch,consumerSession:t.sessionId,destination:s.destination,
      lessonEpoch:j.epoch,rootKey:root.key}):Promise.resolve(null);
     run={key,seal};runs.set(t.runId,run);
    }
@@ -90,7 +142,9 @@ export function createProjectLessons(o:Options){
    const snapshot=await run.seal;
    if(!snapshot||snapshot.lessonEpoch!==j.epoch||snapshot.fileRevision!==j.fileRevision||!snapshot.fileDigest
     ||snapshot.fileDigest!==j.fileDigest||!snapshot.receiptIds.length||!valid())return [];
-   const files=makeScopedRepairFiles(root,valid,t.sessionId),stamp=files.ruleStamp();if(!stamp||await files.rulesDigest()!==j.fileDigest||files.ruleStamp()!==stamp)return [];
+   const files=makeScopedRepairFiles(root,valid,t.sessionId),witness=await files.rulesWitness();
+   if(!witness||witness.digest!==j.fileDigest||witness.stamp!==j.fileStamp)return [];
+   const stamp=witness.stamp;
    const ids=new Set(snapshot.receiptIds),rows=j.entries.filter(e=>ids.has(e.row.receiptId)),witnesses=new Map<string,string>();
    if(rows.length!==ids.size)return [];
    for(const e of rows){
@@ -102,5 +156,6 @@ export function createProjectLessons(o:Options){
    return [await projector.projectUntrustedMemory(ref,signal)];
   }catch{return []}
  }
- return {getGrant,setGrant,resolveHost,drainOne,prepare,hasQueued:()=>queued.size>0,endRun(id:string){runs.delete(id)},close(){closed=true;queued.clear();active.clear();runs.clear()}};
+ function hasQueued(){return staged.size>0||queued.size>0}
+ return {getGrant,setGrant,resolveHost,drainOne,prepare,hasQueued,endRun(id:string){runs.delete(id)},close(){closed=true;queued.clear();staged.clear();active.clear();runs.clear()}};
 }

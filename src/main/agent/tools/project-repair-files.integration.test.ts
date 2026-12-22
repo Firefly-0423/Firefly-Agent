@@ -8,10 +8,10 @@ it.runIf(process.platform==="win32")("a readonly witness excludes concurrent edi
  const rule=path.join(root,".firefly","learned-rules.md"), body="# Recorded verification\n", digest=createHash("sha256").update(body).digest("hex");
  const witnesses=[{file:"note.ts",version:stamp}];
  let reached=0;
- expect(await scoped.writeRules(body,null,digest,witnesses,async()=>{reached++;expect(()=>fs.writeFileSync(file,"const result=2;")).toThrow();return true})).toBe(true);
+ expect(await scoped.writeRules(body,null,null,digest,witnesses,async()=>{reached++;expect(()=>fs.writeFileSync(file,"const result=2;")).toThrow();return true},async stamp=>/^[a-f0-9]{64}$/.test(stamp))).toBe(true);
  expect(reached).toBe(2);expect(fs.readFileSync(rule,"utf8")).toBe(body);
  fs.writeFileSync(file,"const result=2;");
- expect(await scoped.writeRules(body,digest,digest,witnesses,async()=>{throw Error("stale source admitted")})).toBe(false);
+ expect(await scoped.writeRules(body,digest,scoped.ruleStamp(),digest,witnesses,async()=>{throw Error("stale source admitted")},async()=>false)).toBe(false);
  fs.linkSync(file,path.join(root,"user-backup.ts"));expect(await scoped.sourceVersion("note.ts")).toBe(null);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });

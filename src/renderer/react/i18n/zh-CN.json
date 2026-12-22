@@ -826,6 +826,7 @@
     "switchTitle": "切换当前对话模型"
   },
   "openWorkspace": {
+    "lessonNeedsReview": "项目学规已变更或上次写入未确认，不会自动覆盖或送给模型。",
     "lessonWrite": "允许已验证修复更新本项目 .firefly/learned-rules.md",
     "lessonRead": "允许将本项目已验证经验提供给当前模型",
     "appExplorer": "资源管理器",

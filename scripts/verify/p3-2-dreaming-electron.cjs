@@ -76,7 +76,9 @@ qa.target=()=>require(path.join(main,'platform','interaction','active-chat-targe
 const env = {};
 for (const name of ["PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "NUMBER_OF_PROCESSORS"]) if (process.env[name]) env[name] = process.env[name];
 Object.assign(env, { USERPROFILE: path.join(isolation, "synthetic-user"), APPDATA: path.join(isolation, "appdata"), LOCALAPPDATA: path.join(isolation, "localappdata"), TEMP: path.join(isolation, "temp"), TMP: path.join(isolation, "temp"), TMPDIR: path.join(isolation, "temp"), XDG_CACHE_HOME: path.join(isolation, "cache"), CI: "1" });
-const evidence = { head: cp.execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(), output, checks: [], launches: [], screenshots: [], failures: [] };
+const git=spec=>cp.execFileSync("git",["rev-parse",spec],{cwd:repo,encoding:"utf8"}).trim();
+assert.equal(cp.spawnSync("git",["diff","--quiet","HEAD","--"],{cwd:repo}).status,0,"The tested sources must match a local commit.");
+const evidence = { head: git("HEAD"), tree: git("HEAD^{tree}"), output, checks: [], launches: [], screenshots: [], failures: [] };
 let application, chat, settings;
 const record = (name, detail = {}) => { evidence.checks.push({ name, ...detail }); console.log("CHECK", name); };
 const eventually = async (read, check, label) => {
@@ -220,6 +222,6 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
   } finally {
     if (application) {try{await application.close()}catch{}}
     fs.writeFileSync(path.join(output,"result.json"),JSON.stringify(evidence,null,2));
-    console.log("RESULT",JSON.stringify({output,head:evidence.head,checks:evidence.checks.length,failures:evidence.failures.map(f=>f.message)}));
+    console.log("RESULT",JSON.stringify({output,head:evidence.head,tree:evidence.tree,checks:evidence.checks.length,failures:evidence.failures.map(f=>f.message)}));
   }
 })();

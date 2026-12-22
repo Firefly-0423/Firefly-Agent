@@ -27,18 +27,29 @@ export function makeScopedRepairFiles(root:RepairRoot,live:()=>boolean,sessionId
   for(const [i,p] of parts.entries()){at=path.join(at,p);const s=fs.lstatSync(at,{bigint:true});
    if(s.isSymbolicLink()||i<parts.length-1&&!s.isDirectory())return null;
    if(i===parts.length-1){if(!s.isFile()||s.nlink!==1n||s.size>262144n)return null;
-    return sha([s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].map(String).join(":"));}
+    const identity={deviceId:s.dev.toString(16).padStart(32,"0"),fileId:s.ino.toString(16).padStart(32,"0")};
+    return {identity:sha(JSON.stringify(identity)),stamp:sha([s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].map(String).join(":"))};}
   }return null;}catch{return null}};
  return {
   async sourceVersion(f:string){
    if(!valid()||!isRepairSource(f))return null;
    try{const s=await readLessonWorkspaceFile(filePath(f),ctx,262144);return valid()?versionOf(s):null}catch{return null}
   },
-  sourceStamp(f:string){return isRepairSource(f)?stamp(f):null},
-  ruleStamp(){return stamp(fixed)},
-  async rulesDigest(){if(!valid())return null;try{const s=await readLessonWorkspaceFile(filePath(fixed),ctx,16384);return valid()&&s.bytes?sha(s.bytes):null}catch{return null}},
-  async writeRules(body:string,prior:string|null,next:string,witnesses:readonly {file:string;version:string}[],authorized:()=>Promise<boolean>){
-   if(!valid()||Buffer.byteLength(body)>16384||sha(body)!==next||!witnesses.length||witnesses.length>16||!witnesses.every(w=>isRepairSource(w.file)))return false;
+  sampleSource(f:string){return isRepairSource(f)?stamp(f):null},
+  sourceStamp(f:string){return isRepairSource(f)?stamp(f)?.stamp??null:null},
+  ruleStamp(){return stamp(fixed)?.stamp??null},
+  async rulesWitness(){
+   if(!valid())return null;
+   try{
+    const first=stamp(fixed);if(!first)return null;
+    const s=await readLessonWorkspaceFile(filePath(fixed),ctx,8192),second=stamp(fixed);
+    return valid()&&s.bytes&&s.identity&&second?.stamp===first.stamp&&sha(JSON.stringify(s.identity))===first.identity?
+      {digest:sha(s.bytes),stamp:first.stamp}:null;
+   }catch{return null}
+  },
+  async writeRules(body:string,prior:string|null,priorStamp:string|null,next:string,
+   witnesses:readonly {file:string;version:string}[],authorized:()=>Promise<boolean>,seal:(stamp:string)=>Promise<boolean>){
+   if(!valid()||Buffer.byteLength(body)>8192||sha(body)!==next||!witnesses.length||witnesses.length>16||!witnesses.every(w=>isRepairSource(w.file)))return false;
    const unique = new Map<string,{file:string;version:string}>();
    for (const w of witnesses) {
     const key = w.file.toLowerCase(), previous = unique.get(key);
@@ -50,8 +61,15 @@ export function makeScopedRepairFiles(root:RepairRoot,live:()=>boolean,sessionId
     async observed=>valid()&&observed.every((s,i)=>versionOf(s)===pinned[i].version)&&await authorized()&&valid(),
     async before=>{
      if(!valid()||!await authorized()||!valid())return "deny";
-     const old=before.exists?(before.bytes?sha(before.bytes):"unreadable"):null;
-     return old===next?"unchanged":old===prior?"commit":"deny";
+     if(!before.exists)return prior===null&&priorStamp===null?"commit":"deny";
+     const old=before.bytes?sha(before.bytes):null,physical=stamp(fixed);
+     if(!old||!physical||!before.identity||physical.identity!==sha(JSON.stringify(before.identity))||old!==prior||physical.stamp!==priorStamp)return "deny";
+     return old===next?"unchanged":"commit";
+    },
+    async after=>{
+     const exact=stamp(fixed);
+     if(!valid()||!exact||!after.identity||!after.bytes||sha(after.bytes)!==next||sha(JSON.stringify(after.identity))!==exact.identity)return false;
+     return seal(exact.stamp);
     });
   },
  };

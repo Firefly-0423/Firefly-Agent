@@ -69,6 +69,7 @@ import { createMainBatchRecovery, type BatchSimulationModel } from "./main-batch
 import { createSecondaryModelTasks, MAX_BOUND_SUMMARY_REQUESTS } from "../../model/providers/secondary-model-tasks";
 import { getAdapterForConfig } from "../../model/providers";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { getSavedModelDestinationGeneration, ensureSavedModelDestinationGeneration } from "../../model/config/model-settings";
 import { compactResponsesHistory } from "../../model/providers/responses-adapter";
 import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
 import { currentTaskModelBudget } from "../../model/context/task-model-budget";
@@ -1099,7 +1100,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const profileId=selectedProfile(id),profile=options.settings().modelProfiles?.find(p=>p.id===profileId);
       if(!profile)return null;
       const wire=vendorConfigFromSettings(profile);
-      const destination=createHash("sha256").update(JSON.stringify([profileId,wire.provider,wire.model,wire.baseUrl,wire.explicitTransport??null])).digest("hex");
+      const generation=getSavedModelDestinationGeneration(profileId);
+      const destination=generation?createHash("sha256").update(JSON.stringify([profileId,generation,wire.provider,wire.model,wire.baseUrl,wire.explicitTransport??null])).digest("hex"):null;
       return {sessionId:id,root,project,profileId,destination,account:SCOPE,actor:ACTOR};
     },
     async read(project){const core=await resources(false);return core.recall.projectRead(core.settingsActor,project)},
@@ -1128,6 +1130,12 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     projectLessons,
     async projectLessonGrant(event:Event,id:string,req?:{op:"write"|"read";enabled:boolean;revision:number}){
       const page=bind(event,id),check=()=>{authority.require(page,id)};
+      if(req?.op==="read"&&req.enabled){
+        check();
+        const session=options.getSession(id);
+        if(!session?.workspaceBinding?.workspaceRoot||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return fail();
+        if(!ensureSavedModelDestinationGeneration(selectedProfile(id)))return fail();
+      }
       return req?projectLessons.setGrant(id,req.op,req.enabled,req.revision,check):projectLessons.getGrant(id,check)
     },
     onForegroundStarted(){releaseForeground.push(dreaming.enterForeground())},

@@ -1,4 +1,4 @@
-import {observeRepairWrite} from "./project-repair-observer";
+import {observeRepairWrite,type RepairWriteObservation} from "./project-repair-observer";
 import { beginWriteBatch } from "./file-write-evidence";
 import * as fs from "fs";
 import * as path from "path";
@@ -212,19 +212,23 @@ async function executeWriteFile(args: Record<string, unknown>, ctx?: ToolContext
   const location = resolveWritePath(supplied, effectiveRoot, strict);
   if (!location) throw new ToolExecutionError("E_PATH_NOT_ABSOLUTE", "path 必须是绝对路径，或不含 .. 的相对文件名（相对路径以工作区/桌面为根）", "invalid_arguments");
   const text = typeof args.content === "string" ? args.content : "";
-  const finishEvidence=await observeRepairWrite(ctx,args,location);
-  const result=await withWorkspaceWrite(location, ctx, args.createDirs !== false, lease => lease
-    ? executeHandleWriteFile(args, ctx, location, text, lease)
-    : executePathWriteFile(args, ctx, location, text));
-  await finishEvidence?.();return result;
+  const observation=observeRepairWrite(ctx,args,location);
+  return withWorkspaceWrite(location, ctx, args.createDirs !== false, lease => lease
+    ? executeHandleWriteFile(args, ctx, location, text, lease, observation)
+    : executePathWriteFile(args, ctx, location, text, observation));
 }
-async function executePathWriteFile(args: Record<string, unknown>, ctx: ToolContext | undefined, location: string, text: string): Promise<string> {
+async function executePathWriteFile(args: Record<string, unknown>, ctx: ToolContext | undefined, location: string, text: string, observation?: RepairWriteObservation): Promise<string> {
   const append = args.append === true, mkdir = args.createDirs !== false;
   assertWorkspacePathFallback(location, "write", ctx);
   const existed = fs.existsSync(location);
   let previous: string | null = null;
+  let observedBefore: Buffer | null = null;
   if (existed) {
-    try { previous = fs.readFileSync(location, "utf8"); }
+    try {
+      if (observation) {
+        const data=fs.readFileSync(location);previous=data.toString("utf8");if(data.length<=262144)observedBefore=data;
+      } else previous = fs.readFileSync(location, "utf8");
+    }
     catch (failure) { throw new ToolExecutionError("E_READ_BEFORE_OVERWRITE_FAILED", "写前读取原文件失败，已拒绝覆盖写: " + errorText(failure), "permission_denied"); }
     if (!append) {
       const decision = checkOverwriteDrop(previous, text);
@@ -248,7 +252,10 @@ async function executePathWriteFile(args: Record<string, unknown>, ctx: ToolCont
       if (append) {
         const separator = previous !== null && previous.length > 0 && !previous.endsWith("\n");
         fs.appendFileSync(location, (separator ? "\n" : "") + text, "utf8");
-      } else fs.writeFileSync(location, text, "utf8");
+      } else {
+        observation?.beforeCommit();
+        fs.writeFileSync(location, text, "utf8");
+      }
     } catch (failure) { throw new ToolExecutionError("E_WRITE_FILE_FAILED", "写入失败: " + errorText(failure), "semantic_failure", false, "unknown"); }
   });
   let written: fs.Stats;
@@ -257,9 +264,10 @@ async function executePathWriteFile(args: Record<string, unknown>, ctx: ToolCont
     if (failure instanceof ToolExecutionError) throw failure;
     throw new ToolExecutionError("E_WRITE_EVIDENCE_FAILED", "写入完成但无法确认文件状态: " + errorText(failure), "partial_failure", false, "unknown");
   }
+  if (observation && written.isFile()) observation.finished(observedBefore, Buffer.from(text,"utf8"));
   return writeFileResult(location, text, append, existed, previous, written);
 }
-async function executeHandleWriteFile(args: Record<string, unknown>, ctx: ToolContext | undefined, location: string, text: string, lease: WorkspaceWriteLease): Promise<string> {
+async function executeHandleWriteFile(args: Record<string, unknown>, ctx: ToolContext | undefined, location: string, text: string, lease: WorkspaceWriteLease, observation?: RepairWriteObservation): Promise<string> {
   const append = args.append === true;
   const previous = lease.before.exists ? lease.before.bytes!.toString("utf8") : null;
   if (previous !== null && !append) {
@@ -277,6 +285,7 @@ async function executeHandleWriteFile(args: Record<string, unknown>, ctx: ToolCo
       // Once commit starts, a missing native after-image stays unknown.
       after = undefined;
       review?.recordHandleAfter(ctx!.runId!, location);
+      observation?.beforeCommit();
       after = await lease.commit(Buffer.from((separator ? "\n" : "") + text, "utf8"), append ? "append" : "replace");
       nativeCommitted = true;
     });
@@ -284,6 +293,7 @@ async function executeHandleWriteFile(args: Record<string, unknown>, ctx: ToolCo
     if (!nativeCommitted) throw failure;
     throw new ToolExecutionError("E_WRITE_EVIDENCE_FAILED", "写入已完成但发布写入证据失败: " + errorText(failure), "partial_failure", false, "unknown");
   }
+  if (observation && after?.bytes) observation.finished(lease.before.bytes,after.bytes);
   return writeFileResult(location, text, append, lease.before.exists, previous, { size: after!.size, isFile: () => after!.kind === "file" });
 }
 function writeFileResult(location: string, text: string, append: boolean, existed: boolean, previous: string | null, written: { size: number; isFile(): boolean }): string {
