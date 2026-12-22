@@ -17,7 +17,7 @@ function classify(rows:readonly TaskWriteEvidence[],call:string,run:string) {
   let changed=false,ambiguous=false,denied=false,noOp=false,partial=false;
   for(const x of rows) {
     if(x.toolCallId!==call||x.childRunId!==run||x.agentId!=="main"||!x.eventIds.length){ambiguous=true;continue}
-    if(x.state==="partially_applied"){partial=true;continue}
+    if(x.state==="partially_applied"){partial=true;ambiguous=true;continue}
     if(x.state==="not_applied"){denied=true;continue}
     if(x.state!=="applied"||!x.before||!x.after){ambiguous=true;continue}
     const proof=(v:typeof x.before)=>hash(v.sha256)?v.sha256:v.version==="absent"?"absent":undefined;
@@ -25,7 +25,8 @@ function classify(rows:readonly TaskWriteEvidence[],call:string,run:string) {
     if(!a||!b){ambiguous=true;continue}
     if(a!==b)changed=true;else noOp=true;
   }
-  return partial||changed&&(ambiguous||denied)?"partially_applied":ambiguous?"unknown":changed?"applied":denied?"not_applied":noOp?"no_op":"unknown";
+  const outcome=partial||changed&&(ambiguous||denied)?"partially_applied":ambiguous?"unknown":changed?"applied":denied?"not_applied":noOp?"no_op":"unknown";
+  return {outcome,ambiguous} as const;
 }
 
 export function createObservedCodeOwner(scope:Readonly<CheckScope>,authority:{live:()=>boolean;visible:()=>boolean}) {
@@ -45,9 +46,14 @@ export function createObservedCodeOwner(scope:Readonly<CheckScope>,authority:{li
   function settleWrite(id:string,status:"committed"|"unknown"|"not_executed",rows:readonly TaskWriteEvidence[]) {
     const n=writes.get(id);if(n===undefined)return;
     writes.delete(id);frozen=undefined;
-    const settled=classify(rows,id,scope.run);
-    const result=status==="unknown" ? settled==="applied"||settled==="partially_applied"?"partially_applied":"unknown" : status==="not_executed"&&!rows.length?"not_applied":settled;
+    const {outcome,ambiguous}=classify(rows,id,scope.run);
+    const inconsistent=status==="not_executed" && (outcome==="applied" || outcome==="partially_applied");
+    const unresolved=status==="unknown" || ambiguous || inconsistent;
+    const result=unresolved && (outcome==="applied" || outcome==="partially_applied") ? "partially_applied"
+      : status==="unknown" ? "unknown" : status==="not_executed"&&!rows.length ? "not_applied" : outcome;
     frame=settleObservedMutation(frame,n,result);
+    // Keep known partial work *and* the still-unsettled write. A public summary must not erase the latter's watermark.
+    if(unresolved)frame={...frame,work:{...frame.work,unknown:true}};
   }
   function retireChecks(){for(const a of Object.values(attempts))if(a)a.state="missing"}
   function declare(assistant:string,calls:readonly Call[]) {
