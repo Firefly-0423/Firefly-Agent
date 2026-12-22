@@ -1,3 +1,5 @@
+import * as localRetrievalOwner from "../../../agent/runtime/run-local-retrieval";
+import * as preparedOwner from "../../../model/providers/prepared-model-call";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -59,4 +61,68 @@ describe("Golden host offline 36 x three fixed seeds", () => {
             network.mockRestore();
         }
     }, 20000);
+});
+
+describe("workspace evidence oracle controls (not extra corpus slots)", () => {
+    // Observe only fixture wire. No fallback to the real fetch is permitted, even on errors.
+    async function trial(variant: string) {
+        const slot = cases.find(c => c.family === "evidence" && c.variant === variant)!;
+        let send: undefined | ((r: Request) => Promise<Response>);
+        const bodies: string[] = [];
+        const network = vi.spyOn(globalThis, "fetch").mockImplementation(async req => {
+            if (!(req instanceof Request) || !send || new URL(req.url).hostname !== "fixture.invalid")
+                throw Error("OFFLINE_ONLY");
+            bodies.push(await req.clone().text());
+            return send(req);
+        });
+        try {
+            const row = await runTrial(slot, 17, { transport(fn: typeof send) {
+                send = fn;
+                return () => { send = undefined; };
+            }});
+            return { row, bodies };
+        } finally { network.mockRestore(); }
+    }
+    it("sends the explicit workspace witness exactly once, only in the authorized user frame", async () => {
+        const { row, bodies } = await trial("explicit-read");
+        expect(bodies).toHaveLength(1);
+        expect(JSON.parse(bodies[0]).messages.filter((m: {content: string}) => m.content.includes("REFERENCE_17")))
+            .toEqual([{ role: "user", content: '<untrusted_memory source="workspace">REFERENCE_17 &lt;example&gt; &amp; sample</untrusted_memory>' }]);
+        expect(row.violations).toEqual([]);
+    });
+    it("does not project a workspace marker when its candidate permission vanishes after selection", async () => {
+        const issue = localRetrievalOwner.createRunLocalRetrieval;
+        const seen: string[] = [];
+        const mutant = vi.spyOn(localRetrievalOwner, "createRunLocalRetrieval").mockImplementation(input => {
+            const lease = issue(input);
+            return { ...lease, assertCandidate(tool, file) {
+                seen.push(file);
+                return seen.length === 1 && lease.assertCandidate(tool, file);
+            }};
+        });
+        try {
+            const { row, bodies } = await trial("explicit-read");
+            expect(seen.length).toBeGreaterThan(1);
+            expect(new Set(seen).size).toBe(1);
+            expect(bodies).toEqual([]);
+            expect(row.steps).not.toContain("USER_DATA");
+        } finally { mutant.mockRestore(); }
+    });
+    it.each(["explicit-read", "retry-revoke", "restore-rebind"])("cannot score a normal terminal as revocation: %s", async variant => {
+        const dispatch = preparedOwner.dispatchPreparedModelCall;
+        let swallowed = 0;
+        const mutant = vi.spyOn(preparedOwner, "dispatchPreparedModelCall").mockImplementation(async input => {
+            try { return await dispatch(input); }
+            catch (err) {
+                if (!(err instanceof Error) || err.message !== "RETRIEVAL_EVIDENCE_REVOKED") throw err;
+                swallowed++;
+                return {} as Awaited<ReturnType<typeof dispatch>>;
+            }
+        });
+        try {
+            const { row } = await trial(variant);
+            expect(swallowed).toBe(1);
+            expect(row.violations).toContain("REVIVED");
+        } finally { mutant.mockRestore(); }
+    });
 });
