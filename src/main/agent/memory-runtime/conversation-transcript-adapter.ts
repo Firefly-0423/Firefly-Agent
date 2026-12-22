@@ -19,6 +19,8 @@ import type {RunAdjustmentMessage} from "../loop/types";
 interface AdapterOptions {
  enabled?:boolean;
  scopedRetrieval?:boolean;
+ /** Main's default capture owns one run; later provider recounts must not infer this from a locator. */
+ scopedRetrievalRunId?:string;
  /** Detached summary proofs never reserve a running adapter's transcript or view heads. */
  checkpointCapture?:boolean;
  /** Opaque Main attachment provider; caller messages never establish authority. */
@@ -49,6 +51,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
  const projectionEpochs=new Map<string,number>(),turnVersions=new Map<string,{physicalThroughSeq:number;userRevision:number;projectionEpoch:number;projection:string;version:number}>();
  type RunBinding={incarnation:string;userTurnId:string;userRevision:number;throughSeq:number};
  const runs=new Map<string,RunBinding>();
+ const scopedRunId=options.scopedRetrieval===true&&!options.checkpointCapture?options.scopedRetrievalRunId:undefined;
  /** One in-flight insertion per run: its boundary, the progress it has proven, and its committed history. */
  type Attempt={previous?:RunBinding;turnId:string;text:string;throughSeq:number;proof:{revision:number;epoch:number};input:TranscriptAppendInput;ticket?:object;observed?:{revision:number;epoch:number};history?:RunAdjustmentMessage};
  const adjustments=new Map<string,Attempt>();
@@ -88,7 +91,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
  });
  let leased:CanonicalTranscript[]|null=null;
  const turns=(snapshot:TranscriptSnapshot,attachmentChecks?:Set<()=>void>,runId?:string,retrievalSequences?:Set<number>)=>{
-  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture,options.scopedRetrieval===true,runId&&attachmentChecks?entry=>{
+  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture,options.scopedRetrieval===true,runId?entry=>{
    const proof=currentStoredRetrievalMessage(options.store,actor.sessionId,runId,entry);
    if(proof)retrievalSequences?.add(entry.seq);
    return proof;
@@ -123,12 +126,16 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
    if(leased)return run(async()=>{assertOpen();return structuredClone(select(id,leased!))});
    return options.store.withReadLease(actor.sessionId,async read=>{
     assertOpen();
-    const raw=await read(),snapshot=id===LOCATOR?canonical(raw,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,undefined,options.runReader,false,options.scopedRetrieval===true):select(id,turns(raw));
+    const raw=await read(),owner=scopedRunId?runs.get(scopedRunId):undefined;
+    const recheckRun=owner&&owner.incarnation===incarnation&&!raw.entries.some(entry=>
+     entry.kind==="interruption"&&entry.runId===scopedRunId||entry.kind==="turn_rewind"&&entry.seq>owner.throughSeq)?scopedRunId:undefined;
+    const snapshot=id===LOCATOR?canonical(raw,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,undefined,options.runReader,false,options.scopedRetrieval===true):select(id,turns(raw,undefined,recheckRun));
     return run(async()=>{assertOpen();return structuredClone(snapshot)});
    });
   }
  });
  async function captureRun(runId?:string,continuation=false){
+   if(scopedRunId&&runId&&runId!==scopedRunId)contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
    assertOpen();return options.store.withReadLease(actor.sessionId,async read=>{
     assertOpen();const raw=await read();
     const previous=runId?runs.get(runId):undefined;

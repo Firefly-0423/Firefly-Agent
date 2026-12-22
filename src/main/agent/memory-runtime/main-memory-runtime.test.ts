@@ -4,7 +4,10 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { desktopWindowObservation } from "../../model/prompt/desktop-observation";
 import { composePromptLayers, readTrustedPromptContext } from "../../model/prompt/prompt-layers";
-import { createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
+import { bindScopedRetrievalReceipt, createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
+import { observeRetrieval } from "../loop/observe-retrieval";
+import { currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { OpenAICompatAdapter } from "../../model/providers/openai-adapter";
 import { AnthropicAdapter } from "../../model/providers/anthropic-adapter";
@@ -50,10 +53,16 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { await Promise.all(diagnosticIO.pending.splice(0)); for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setVendorRuntimeSettingsGetter(() => ({})); });
 const deferred = <T = void>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 
-async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
+async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; scopedSqliteTranscript?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-runtime-"));
   const f = createSmhFixture(root); cleanup.push(() => { f.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const store = new ConversationTranscriptStore(path.join(root, "conversation"));
+  const transcriptRoot = path.join(root, "conversation");
+  const store = new ConversationTranscriptStore(transcriptRoot);
+  if (options.scopedSqliteTranscript) {
+    fs.mkdirSync(transcriptRoot);
+    const owner = store.startSqliteOwner({ assertPrimary: () => true, legacyDataRoot: transcriptRoot });
+    cleanup.push(() => owner.close());
+  }
   const modes = createMemorySessionModes(); modes.bind("session-a", mode); modes.bind("session-b", mode);
   let revision = 1, captured = 0, closed = 0, temporaryRevision = 1, temporaryText = "trusted ephemeral question";
   let countHook: (() => Promise<void>) | undefined, captureHook: (() => Promise<void>) | undefined;
@@ -90,7 +99,8 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
     } }) } : {}),
     createCapture: ({ context, run }) => {
       if (options.defaultCapture) return createDefaultRunCapture({ context, actorAuthority: f.actorAuthority, actorToken: run.actorToken,
-        registry: f.registry, store, conversationId: run.identity.sessionId, runId: run.identity.runId, assistantTurnId: "assistant-turn", attachmentProjection: options.attachmentProjection });
+        registry: f.registry, store, conversationId: run.identity.sessionId, runId: run.identity.runId, assistantTurnId: "assistant-turn", attachmentProjection: options.attachmentProjection,
+        scopedRetrieval: options.scopedSqliteTranscript });
       const transcript = createConversationTranscriptAdapter({ enabled: true, store, context, actorAuthority: f.actorAuthority, actorToken: run.actorToken, attachmentProjection: options.attachmentProjection })!;
       runtimeContext = context; runtimeTranscript = transcript;
       const capture: MainMemoryCapture = { capture: async () => { captured++; await captureHook?.(); const current = await transcript.captureRun();
@@ -632,6 +642,84 @@ it("keeps the real default capture response frame through consecutive tool commi
   expect(f.commands.filter((command: any) => command.kind === "claim")).toHaveLength(2);
   for (const body of f.sent) expect(f.counted).toContain(body);
   expect(fs.readFileSync(f.databasePath).includes(Buffer.from("canonical question 中文"))).toBe(false);
+});
+
+async function scopedWorkAtNextRound() {
+  const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-scoped-wire-"));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "notes.md"), body = "Synthetic receipt for Cedar-417";
+  fs.writeFileSync(source, body);
+  const workspace = { workspaceRoot: root, boundAt: 1 };
+  let authorized = true;
+  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
+    liveWorkspace: () => authorized ? workspace : undefined, available: id => id === "search_text", documents: () => [] });
+  const observed = observeRetrieval(lease, "search_text");
+  const compactTarget = { mode: "work" as const };
+  const run = await f.runtime.openRun(f.grant(), { compactTarget });
+  const sink = run.bindSink(createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" }));
+  const callId = "cedar-search";
+  f.onFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: "checking", tool_calls: [
+    { id: callId, type: "function", function: { name: "search_text", arguments: '{"query":"Cedar-417"}' } },
+  ] }, finish_reason: "tool_calls" }] }));
+  const first = await run.call(f.input());
+  const assistantEntryId = await sink.appendAssistant({ message: first.assistantMessage, roundId: "r1" });
+  // Same original field order as the real paired result, before the genuine sink canonicalizes it.
+  expect(observed.access.assertCandidate("search_text", source)).toBe(true);
+  const message = { role: "tool" as const, toolCallId: callId, name: "search_text", content: fs.readFileSync(source, "utf8") };
+  await sink.appendToolResult({ assistantEntryId, message, outcome: "success", roundId: "r1" });
+  bindScopedRetrievalReceipt(sink, message, observed.current);
+  const entry = (await f.store.read("session-a")).entries.at(-1)!;
+  expect(entry.kind).toBe("tool_result");
+  if (entry.kind !== "tool_result") throw Error("Expected the stored tool receipt");
+  expect(Object.keys(message)).toEqual(["role", "toolCallId", "name", "content"]);
+  expect(Object.keys(entry.payload.message)).toEqual(["content", "name", "role", "toolCallId"]);
+  expect(entry.payload.message.content).toBe(body);
+  f.onFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }] }));
+  const outboundTool = (index: number) => (JSON.parse(f.sent[index]).messages as Array<{ role: string; content: string; tool_call_id?: string }>)
+    .find(m => m.role === "tool" && m.tool_call_id === callId)?.content;
+  return { f, run, sink, entry, body, compactTarget, outboundTool, revoke: () => { authorized = false; }, restore: () => { authorized = true; } };
+}
+
+it("delivers a guarded SQLite Work search receipt on the next real provider request despite canonical key ordering", async () => {
+  const { f, run, entry, body, outboundTool } = await scopedWorkAtNextRound();
+  await run.call(f.input());
+  expect(f.sent).toHaveLength(2);
+  expect(f.counted).toContain(f.sent[1]);
+  expect(outboundTool(1)).toBe(body);
+  expect(currentStoredRetrievalMessage(f.store, "session-a", "run-a", entry)).toBeTypeOf("function");
+  expect(currentStoredRetrievalMessage(f.store, "session-a", "run-a", { ...entry, payload: { ...entry.payload,
+    message: { ...entry.payload.message, content: "Different synthetic receipt" },
+  } })).toBeUndefined();
+});
+
+it("withholds a SQLite Work search receipt after normal workspace revocation and on later runs", async () => {
+  const { f, run, sink, body, compactTarget, outboundTool, revoke, restore } = await scopedWorkAtNextRound();
+  revoke();
+  const completion = await run.call(f.input());
+  expect(outboundTool(1)).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+  expect(f.sent[1]).not.toContain(body);
+  await sink.appendAssistant({ message: completion.assistantMessage, roundId: "r2" });
+  await run.close();
+  restore();
+  await f.store.append("session-a", { id: "later-turn", at: Date.now(), kind: "user", turnId: "later-turn", revision: 1, payload: { text: "another ordinary Work question" } });
+  const later = await f.runtime.openRun(f.grant("session-a", "new-work-run"), { compactTarget });
+  try {
+    await later.call(f.input());
+    expect(f.sent).toHaveLength(3);
+    expect(outboundTool(2)).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+    expect(f.sent[2]).not.toContain(body);
+  } finally { await later.close(); }
+});
+
+it("does not send a counted SQLite Work search receipt if its workspace is revoked before egress", async () => {
+  const { f, run, body, revoke } = await scopedWorkAtNextRound();
+  let countedLiveResult = false;
+  f.onCount(async () => { if (f.counted.at(-1)?.includes(body)) { countedLiveResult = true; revoke(); } });
+  await expect(run.call(f.input())).rejects.toThrow(exactly("MEMORY_CONTEXT_TRANSCRIPT_STALE"));
+  expect(countedLiveResult).toBe(true);
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).not.toContain(body);
 });
 
 it.each(["usage", "tool"])("classifies %s stream progress before an explicit capability refusal", async kind => {
