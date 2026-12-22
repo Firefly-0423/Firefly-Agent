@@ -1,5 +1,16 @@
 import fs from "node:fs";import os from "node:os";import path from "node:path";
 import {expect,it,vi} from "vitest";
+const projectionPause=vi.hoisted(()=>({afterRead:undefined as (()=>Promise<void>)|undefined}));
+vi.mock("../../../shared/evidence/untrusted-memory",async original=>{
+ const shared=await original<typeof import("../../../shared/evidence/untrusted-memory")>();
+ return {...shared,createEvidenceProjector(owner:Parameters<typeof shared.createEvidenceProjector>[0]){
+  return shared.createEvidenceProjector({...owner,readCurrent(ref,signal){
+   const result=owner.readCurrent(ref,signal),pause=projectionPause.afterRead;
+   if(!pause)return result;
+   return Promise.resolve(result).then(async found=>{if(found)await pause();return found;});
+  }});
+ }};
+});
 vi.mock("electron",()=>({app:{isPackaged:false,getAppPath:()=>process.cwd(),getPath:()=>os.tmpdir()}}));
 vi.mock("../../platform/permission/permission",()=>({getCurrentLevel:()=>"full"}));
 import {recallFixture} from "../../../../scripts/verify/memory-recall/recall-fixture";
@@ -166,6 +177,27 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   expect(await grants()).toMatchObject({write:true,read:false});
   await set("read",true);
   expect((await lessons.prepare({...target,runId:"explicitly-renewed",evidenceEpoch:{kind:"new",originRunId:"explicitly-renewed"}},signal))[0]?.atSend()?.role).toBe("user");
+  // Two real read consents are withdrawn between the evidence read and its final live check.
+  // Nothing is disclosed, and unrelated runs must not inherit the same empty handle.
+  const lost:import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[]=[];let actualRevocations=0;
+  for(const runId of ["consent-ended-during-read-first","consent-ended-during-read-second"]){
+   const next={...target,runId,evidenceEpoch:{kind:"new" as const,originRunId:runId}};
+   projectionPause.afterRead=async()=>{await set("read",false);actualRevocations++};
+   try{
+    const [prepared]=await lessons.prepare(next,signal);
+    expect(prepared?.atSend()).toBeNull();lost.push(prepared);
+   }finally{projectionPause.afterRead=undefined}
+   expect(await grants()).toMatchObject({write:true,read:false});
+   await set("read",true);
+  }
+  expect(actualRevocations).toBe(2);
+  expect(lost[0]).not.toBe(lost[1]);
+  expect(lost.every(p=>p.atSend()===null)).toBe(true);
+  const nextAfterConsent={...target,runId:"new-consent-later-run",evidenceEpoch:{kind:"new" as const,originRunId:"new-consent-later-run"}};
+  const [newConsent]=await lessons.prepare(nextAfterConsent,signal);
+  expect(newConsent?.atSend()).toMatchObject({role:"user",content:expect.stringContaining("typecheck")});
+  await set("read",false);expect(newConsent.atSend()).toBeNull();
+  await set("read",true);expect(newConsent.atSend()).toBeNull();
   // The operator touches the same exact bytes; a fresh authorized session must not adopt them.
   const manualSame=fs.readFileSync(output);fs.utimesSync(output,new Date(),new Date(Date.now()+30000));
   expect(await lessons.prepare({...target,runId:"post-touch",evidenceEpoch:{kind:"new",originRunId:"post-touch"}},signal)).toEqual([]);

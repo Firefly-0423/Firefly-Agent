@@ -164,7 +164,10 @@ export function createProjectLessons(o:Options){
    const remains=()=>valid()&&files.ruleStamp()===stamp&&[...witnesses].every(([f,v])=>files.sourceStamp(f)===v);
    const ref:EvidenceRefV1={v:1,source:"project-lesson",sourceId:s.project,revision:String(j.fileRevision),sourceGeneration:j.fileRevision,grantEpoch:j.epoch,scope:{kind:"project",accountKey:s.account,actorKey:s.actor,projectKey:s.project,sessionKey:null}};
    const projector=createEvidenceProjector({audience:()=>remains()?{accountKey:s.account,actorKey:s.actor,projectKey:s.project,sessionKey:t.sessionId}:null,readCurrent:()=>remains()?{ref,text:section(rows)}:null,isCurrent:()=>remains()});
-   return [await projector.projectUntrustedMemory(ref,signal)];
+   const prepared=await projector.projectUntrustedMemory(ref,signal);
+   // The shared projector can return the same empty sentinel for unrelated runs.
+   // Give this newly minted result its own lease identity; defer all checks to send.
+   return [Object.freeze({atSend:()=>prepared.atSend()})];
   }catch{return []}
  }
  function hasQueued(){return staged.size>0||queued.size>0}
