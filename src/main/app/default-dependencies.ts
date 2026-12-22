@@ -31,6 +31,17 @@ import { createMainDefaultMemory } from "../agent/memory-runtime/main-default-me
 import { openProductionMemoryBackend } from "../memory/context/production-memory-backend";
 import { registerMemorySettingsIpc } from "../memory/policy/memory-settings-ipc";
 import { registerMemoryAutomationSettingsIpc } from "../memory/policy/memory-automation-settings-ipc";
+import { registerTelemetryIpc } from "../features/telemetry/telemetry-ipc";
+import {
+  clearTelemetryData,
+  exportTraceToOtlpJson,
+  getTelemetryTraceTree,
+  initializeTelemetry,
+  listTelemetryTraces,
+  queryTelemetryDashboard,
+  setTelemetryEnabled,
+  shutdownTelemetry,
+} from "../base/telemetry";
 import { createBrowserWorkspaceExecutor } from "../agent/tools/browser-workspace-executor";
 import { createMainDesktopMemory } from "../agent/memory-runtime/main-desktop-memory";
 import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/memory-runtime/desktop-memory-backend";
@@ -42,7 +53,7 @@ import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { autoUpdater } from "electron-updater";
 import { ensureGpuSandboxAcl } from "../base/identity/gpu-sandbox-acl";
 import { getExternalContentPaths } from "../base/storage/external-content-paths";
@@ -1155,6 +1166,25 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       windowManager: shell.windowManager,
       embeddingIndexService: services.embedding,
     });
+    const resolveTelemetryAccountScope = (): string => {
+      const { profile } = getStorageContext();
+      const hash = createHash("sha256").update(profile.userData ?? "").digest("hex").slice(0, 16);
+      return `profile:${profile.kind}:${hash}`;
+    };
+    registerTelemetryIpc({
+      ipc,
+      getSettingsWindow: () => settingsWindow,
+      getAccountScope: resolveTelemetryAccountScope,
+      host: {
+        queryDashboard: (query) => queryTelemetryDashboard(query),
+        listTraces: (query) => listTelemetryTraces(query),
+        getTraceTree: (traceId, accountScope) => getTelemetryTraceTree(traceId, accountScope),
+        setEnabled: (enabled) => setTelemetryEnabled(enabled, resolveTelemetryAccountScope()),
+        exportTraceToOtlpJson: (traceId, accountScope) => exportTraceToOtlpJson(traceId, accountScope),
+        clearData: (accountScope) => clearTelemetryData(accountScope),
+      },
+      showSaveDialog: (win, options) => dialog.showSaveDialog(win as BrowserWindow, options),
+    });
   };
 
   const registerWorkspaceAndRunIpc = (input: RegisterCoreIpcInput): void => {
@@ -1310,13 +1340,20 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
     // SQLite is the only writer after the primary lock; do not fall back to the import source.
     startPersistence: () => {
-      const { dataRoot, profile } = getStorageContext();
+      const storage = getStorageContext();
+      const { dataRoot, profile } = storage;
       startTranscriptPersistence({
         dataRoot, shutdown,
         assertPrimary: () => primaryProcess && app.hasSingleInstanceLock(),
         legacyDataRoot: profile.kind === "production" ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
         onWillQuit: close => { app.once("will-quit", close); },
       });
+      const telemetryDb = storage.files?.telemetryDb;
+      if (telemetryDb) {
+        const hash = createHash("sha256").update(profile.userData ?? "").digest("hex").slice(0, 16);
+        initializeTelemetry({ dbPath: telemetryDb, accountScope: `profile:${profile.kind}:${hash}` });
+        shutdown.register({ id: "telemetry", phase: "flushPersistence", dispose: () => shutdownTelemetry() });
+      }
     },
     startShell: () =>
       startShell({

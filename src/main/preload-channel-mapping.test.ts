@@ -348,6 +348,13 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "tokenUsage.clear", op: "invoke", channel: IPC.TOKEN_USAGE_CLEAR, callArgs: [], expectedArgs: [] },
   { path: "tokenUsage.history", op: "invoke", channel: IPC.TOKEN_USAGE_HISTORY, callArgs: [30], expectedArgs: [30] },
   { path: "tokenUsage.sessionStats", op: "invoke", channel: IPC.TOKEN_USAGE_SESSION_STATS, callArgs: ["s-1"], expectedArgs: ["s-1"] },
+  // telemetry (6)
+  { path: "telemetry.getDashboard", op: "invoke", channel: IPC.TELEMETRY_GET_DASHBOARD, callArgs: [7], expectedArgs: [{ days: 7 }] },
+  { path: "telemetry.listTraces", op: "invoke", channel: IPC.TELEMETRY_LIST_TRACES, callArgs: [{ page: 2, pageSize: 20, failedOnly: true }], expectedArgs: [{ page: 2, pageSize: 20, failedOnly: true }] },
+  { path: "telemetry.getTraceTree", op: "invoke", channel: IPC.TELEMETRY_GET_TRACE_TREE, callArgs: ["0123456789abcdef0123456789abcdef"], expectedArgs: [{ traceId: "0123456789abcdef0123456789abcdef" }] },
+  { path: "telemetry.setEnabled", op: "invoke", channel: IPC.TELEMETRY_SET_ENABLED, callArgs: [false], expectedArgs: [{ enabled: false }] },
+  { path: "telemetry.exportOtlp", op: "invoke", channel: IPC.TELEMETRY_EXPORT_OTLP, callArgs: ["0123456789abcdef0123456789abcdef"], expectedArgs: [{ traceId: "0123456789abcdef0123456789abcdef" }] },
+  { path: "telemetry.clear", op: "invoke", channel: IPC.TELEMETRY_CLEAR, callArgs: [true], expectedArgs: [{ confirmed: true }] },
   { path: "music.getStatus", op: "invoke", channel: IPC.MUSIC_QQ_GET_STATUS, callArgs: [], expectedArgs: [] },
   { path: "music.control", op: "invoke", channel: IPC.MUSIC_QQ_CONTROL, callArgs: [{ action: "pause" }], expectedArgs: [{ action: "pause" }] },
 ];
@@ -401,10 +408,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(249); // Combines P1-3, P1-4, P2-1, and P2-2 methods.
+    expect(mapped).toHaveLength(255); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(294);
+    expect(allExposedFunctions).toHaveLength(300);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

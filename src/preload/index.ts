@@ -7,6 +7,7 @@ import { createLive2dWorkApi } from "./live2d-work-api";
 import { createSettingsApi } from "./settings";
 import { createMemoryAutomationApi, createMemoryPanelApi, createUserApi } from "./memory-user";
 import { createModelConfigApi, createTokenUsageApi } from "./model-config";
+import { createTelemetryApi } from "./telemetry";
 import { exposeMusicApi } from "./music";
 import { createFireflyApi } from "./pet";
 import { createPluginsApi } from "./plugins";
@@ -45,4 +46,5 @@ contextBridge.exposeInMainWorld("workspaceFiles", createWorkspaceFilesApi(ipcRen
 contextBridge.exposeInMainWorld("openInApp", createOpenInAppApi(ipcRenderer));
 contextBridge.exposeInMainWorld("codeGit", createCodeGitApi(ipcRenderer));
 contextBridge.exposeInMainWorld("tokenUsage", createTokenUsageApi(ipcRenderer));
+contextBridge.exposeInMainWorld("telemetry", createTelemetryApi(ipcRenderer));
 exposeMusicApi();

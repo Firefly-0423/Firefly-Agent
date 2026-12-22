@@ -287,6 +287,13 @@ export const IPC = {
   STICKERS_MINIMIZE: "stickers:minimize",
   STICKERS_PICK_FILE: "stickers:pick-file",
   STICKERS_SET_ENABLED: "stickers:set-enabled",
+  // ---- TELEMETRY ----
+  TELEMETRY_CLEAR: "telemetry:clear",
+  TELEMETRY_EXPORT_OTLP: "telemetry:export-otlp",
+  TELEMETRY_GET_DASHBOARD: "telemetry:get-dashboard",
+  TELEMETRY_GET_TRACE_TREE: "telemetry:get-trace-tree",
+  TELEMETRY_LIST_TRACES: "telemetry:list-traces",
+  TELEMETRY_SET_ENABLED: "telemetry:set-enabled",
   // ---- TOAST ----
   TOAST_APPROVAL_ANSWER: "toast:approval-answer",
   TOAST_APPROVAL_INSPECT: "toast:approval-inspect",
