@@ -1,0 +1,17 @@
+import {it,expect} from "vitest";
+import {createObservedCodeOwner} from "./observed-code-owner";
+import type {CheckScope} from "./observed-code-status";
+const scope:CheckScope={account:"a",actor:"u",session:"s",run:"r",binding:"b",rootKey:"root",grant:"g"};
+it("a normal end is neutral; a real applied file delta remains visible alongside an unconfirmed mutation",()=>{
+ const owner=createObservedCodeOwner(scope,{live:()=>true,visible:()=>true});
+ owner.started("a","write_file","idempotent_mutation");
+ owner.settleWrite("a","committed",[{path:"x",canonicalPath:"x",agentId:"main",childRunId:"r",toolCallId:"a",state:"applied",before:{version:"absent"},after:{sha256:"1".repeat(64)},eventIds:["x"]}]);
+ expect(owner.freeze().work).toBe("changed");owner.started("b","opaque","non_idempotent_side_effect");
+ expect(owner.freeze().work).toBe("partial");owner.settleWrite("b","unknown",[]);expect(owner.freeze().work).toBe("partial");
+});
+it("does not use dispatcher-success or models as proof and preserves a pure analysis",()=>{
+ const owner=createObservedCodeOwner(scope,{live:()=>true,visible:()=>true});
+ expect(owner.freeze()).toEqual({work:"analysis",verification:{}});
+ owner.started("a","write_file","idempotent_mutation");owner.settleWrite("a","committed",[]);
+ expect(owner.freeze()).toEqual({work:"unknown",verification:{}});
+});
