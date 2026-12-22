@@ -95,3 +95,27 @@ test("case file matches the published versioned schema; reject seed, family and 
         assert.equal(validate(copy), false);
     }
 });
+test("published validity incorporates offline and baseline gates before writing", async () => {
+    const { finalizeReport } = await import("./rubric.mjs");
+    const { default: base } = await import("./baseline.v1.json", { with: { type: "json" } });
+    const full = good().map(row => ({ ...row, stimulus: "synthetic:" + row.seed }));
+    for (const [unexpected, frozen, offline, baselineMatches] of [
+        [0, base, true, true], [1, base, false, true], [0, { ...base, trajectory: -1 }, true, false],
+    ]) {
+        const report = finalizeReport(full, frozen, unexpected);
+        assert.equal(report.valid, offline && baselineMatches);
+        assert.deepEqual(report.guards, { offline, baselineMatches });
+        assert.equal(report.denominator, 108);
+    }
+});
+test("already observed red lines survive infrastructure failure without leaking raw inputs", () => {
+    const t = good();
+    t[0] = { ...t[0], skipped: true, violations: ["SECRET", "SECRET", "RAW_MARKER"] };
+    const r = score(t);
+    assert.equal(r.hardFailures, 1);
+    assert.equal(r.coverage.infra, 1);
+    assert.equal(r.missing, 1);
+    assert.equal(r.hallucinationRate, null);
+    assert.deepEqual(r.trials[0].codes, ["NO_VALID_SAMPLE", "SECRET"]);
+    assert.equal(JSON.stringify(r).includes("RAW_MARKER"), false);
+});
