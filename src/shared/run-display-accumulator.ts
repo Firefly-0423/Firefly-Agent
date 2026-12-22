@@ -1,3 +1,4 @@
+import {holdCodeCandidate,pastCodeStatus,type CodeTurnStatus} from "./code-turn-observation";
 import type { ChatMessage } from "./chat-types";
 import type { FireflyRunTerminalResult } from "./run-terminal";
 import { applyAgentRoundBoundary, reduceDisplayAnswer, reduceToolDisplay, finishDisplayAnswer, type AguiEvent } from "./run-display";
@@ -125,9 +126,9 @@ export class RunDisplayAccumulator {
     };
   }
 
-  freeze(result: FireflyRunTerminalResult, now = Date.now()): ChatMessage {
+  freeze(result: FireflyRunTerminalResult, now = Date.now(), code?: CodeTurnStatus): ChatMessage {
     if (!this.frozen) {
-      const answer = finishDisplayAnswer(this.answer.text, result.status, this.answer.closed);
+      const answer = finishDisplayAnswer(this.answer.text, result.status, this.answer.closed && !holdCodeCandidate(code));
       if (answer.committed) { this.candidate = ""; this.candidateSeq = undefined; }
       else {
         this.closeCandidate();
@@ -137,6 +138,7 @@ export class RunDisplayAccumulator {
       this.message.agentRounds = this.message.agentRounds?.map(round => round.status === "running" ? { ...round, status: "completed", completedAt: now } : round);
       this.message.toolExecutions = this.message.toolExecutions?.map(tool => tool.status === "running" ? { ...tool, status: "error" } : tool);
       this.message.reasoningBlocks = this.message.reasoningBlocks?.map(block => ({ ...block, streaming: false }));
+      if(code){ const activity=this.message.runActivity??{startedAt:this.message.at,reasoningMs:0};this.message.runActivity={...activity,observedCode:pastCodeStatus(code)}; }
       if (this.message.runActivity) this.message.runActivity = { ...this.message.runActivity, reasoningMs: this.message.runActivity.reasoningMs + (this.message.runActivity.activeReasoningStartedAt === undefined ? 0 : Math.max(0, now - this.message.runActivity.activeReasoningStartedAt)), completedAt: now, activeReasoningStartedAt: undefined, keepExpanded: !answer.committed };
       this.message.runSnapshot = { runId: this.runId, status: "terminal", terminalStatus: result.status, ...(this.todos ? { todos: this.todos } : {}), updatedAt: now };
       this.frozen = structuredClone(this.message);
