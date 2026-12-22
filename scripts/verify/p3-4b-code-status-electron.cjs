@@ -134,7 +134,7 @@ async function tier(name){
   const pure=await send("P34_FIXTURE_READ");assert.deepEqual(pure,{work:"analysis",verification:{}});
   const fail=await send("P34_FIXTURE_FAIL");assert.equal(fail?.verification?.typecheck,"failed");
   const good=await send("P34_FIXTURE_REPAIR");assert.equal(good?.verification?.typecheck,"exited_zero");assert.equal(good?.work,"changed");
-  await chat.locator(".ff-run-activity__title").filter({hasText:"å½“è½®å‘½ä»¤é€€å‡º 0"}).last().waitFor();
+  await chat.locator(".ff-run-activity__title").filter({hasText:"当轮命令退出 0"}).last().waitFor();
   const stale=await send("P34_FIXTURE_STALE");assert.equal(stale?.work,"changed");assert.equal(stale?.verification?.typecheck,"stale_or_unconfirmed");
   const revoked=await send("P34_FIXTURE_ABA",async()=>{
    await eventually(()=>application.evaluate(()=>!!global.__codeStatusQa.paused),Boolean,"after command before final answer");
@@ -142,7 +142,7 @@ async function tier(name){
   });
   assert.deepEqual(revoked,{work:"unknown",verification:"unavailable"});
   await chat.reload();await chat.waitForFunction(()=>!!window.chatStore);
-  assert.equal(await chat.locator(".ff-run-activity__title").filter({hasText:"å½“è½®å‘½ä»¤é€€å‡º 0"}).count(),0);
+  assert.equal(await chat.locator(".ff-run-activity__title").filter({hasText:"当轮命令退出 0"}).count(),0);
   record("restored-history-does-not-claim-current-command");
   const reqs=await application.evaluate(()=>global.__codeStatusQa.requests);
   const acks=await application.evaluate(()=>global.__codeStatusQa.acks);
