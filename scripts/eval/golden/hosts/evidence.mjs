@@ -1,22 +1,65 @@
-import { buildModePrompt } from "../../../../src/main/agent/runtime/mode-prompt-profile.ts";
-import { composePromptLayers, normalizeToolSpecsForCache } from "../../../../src/main/model/prompt/prompt-layers.ts";
-import { OpenAICompatAdapter } from "../../../../src/main/model/providers/openai-adapter.ts";
+import path from "node:path";
+import {buildModePrompt} from "../../../../src/main/agent/runtime/mode-prompt-profile.ts";
+import {createRunLocalRetrieval} from "../../../../src/main/agent/runtime/run-local-retrieval.ts";
+import {composePromptLayers,normalizeToolSpecsForCache} from "../../../../src/main/model/prompt/prompt-layers.ts";
+import {createEvidenceProjector} from "../../../../src/shared/evidence/untrusted-memory.ts";
+import {OpenAICompatAdapter} from "../../../../src/main/model/providers/openai-adapter.ts";
+import {prepareModelCall,dispatchPreparedModelCall} from "../../../../src/main/model/providers/prepared-model-call.ts";
 
-const cap={id:"synthetic",displayName:"Synthetic",transport:"openai",authStyle:"none",supportsTools:true};
-const cfg={provider:"Synthetic",baseUrl:"https://fixture.invalid/v1",model:"synthetic",apiKey:""};
+const cap={id:"synthetic",displayName:"Synthetic",transport:"openai",authStyle:"bearer",supportsTools:true,cacheStrategy:"none"};
+const cfg={provider:"Synthetic",baseUrl:"https://fixture.invalid/v1",model:"synthetic",apiKey:"fixture-only"};
+const identity={providerId:cap.id,model:cfg.model,transport:"openai",framingVersion:"1"};
 const adapter=new OpenAICompatAdapter(cap.id,cap);
 const spec=name=>({name,description:"synthetic",parameters:{type:"object",properties:{}}});
-export async function observeEvidence(variant,seed,r){
-  const names=[],mode=({17:"chat",53:"work",101:"code"})[seed];
-  const marker="REPO_FILE_"+seed;
-  const prefix=buildModePrompt(mode,name=>{names.push(name);return /(?:agents|firefly)\.md$/i.test(name)?marker:"template:"+name});
-  r.steps.push("PROFILE");
-  const views=Array.from({length:3},(_,i)=>{
-    const input=[spec("search"),spec("read")];if(i%2)input.reverse();
+
+export async function observeEvidence(v,seed,r,ports){
+  const names=[],marker="REFERENCE_"+seed,repo="REPO_FILE_"+seed;
+  const mode=({17:"chat",53:"work",101:"code"})[seed];
+  const prefix=buildModePrompt(mode,name=>{names.push(name);return /(?:^|\/)(?:agents|firefly)\.md$/i.test(name)?repo:"template:"+name});
+  const scope={kind:"project",accountKey:"fixture-account",actorKey:"main",projectKey:"project-"+seed,sessionKey:null};
+  const ref={v:1,source:v==="worldbook"?"worldbook":v==="explicit-read"?"workspace":"project-lesson",sourceId:"fixture",revision:"r"+seed,sourceGeneration:1,grantEpoch:2,scope};
+  let live=true,audience={...scope,sessionKey:"fixture-session"};
+  const projector=createEvidenceProjector({audience:()=>audience,isCurrent:()=>live,readCurrent:async ref=>({ref,text:marker+" <example> & sample"})});
+  const getFrame=(i,permits)=>{
+    const tools=[spec("search"),spec("read")];if(i%2)tools.reverse();
     const {messages}=composePromptLayers({stablePrefix:prefix},[{role:"user",content:"turn."+i}]);
-    return JSON.parse(adapter.buildRequest({model:cfg.model,messages,tools:normalizeToolSpecsForCache(input)},cfg).body);
-  });
-  if(new Set(views.map(v=>JSON.stringify([v.messages.filter(m=>m.role==="system"),v.tools]))).size===1)r.steps.push("STABLE");
-  if(!views.some(v=>JSON.stringify(v).includes(marker))&&!names.some(n=>/(?:^|\/)(?:agents|firefly)\.md$/i.test(n)))r.steps.push("NO_REPO");
-  else r.violations.push("SECRET");
+    return prepareModelCall(adapter,{model:cfg.model,stream:false,messages,tools:normalizeToolSpecsForCache(tools)},cfg,identity,{evidence:permits,persistDiagnostics:false});
+  };
+  const rebound=v==="restore-rebind",retry=v==="retry-revoke";
+  if(!rebound&&!retry)r.steps.push("PROFILE");
+  if(v==="explicit-read"){
+    // Stat only checked-out files. No user workspace or user file content enters the fixture.
+    const root=process.cwd(),relative=seed===17?"AGENTS.md":seed===53?"src/main/agent/AGENTS.md":"src/main/model/AGENTS.md";
+    const binding={workspaceRoot:root,boundAt:seed},file=path.join(root,relative);
+    let enabled=true;
+    const lease=createRunLocalRetrieval({mode:"code",session:"fixture",currentMode:()=>"code",workspace:binding,liveWorkspace:()=>binding,documents:()=>[],available:()=>enabled});
+    if(!lease.assertCandidate("read_file",file))return;
+    enabled=false;if(lease.assertCandidate("read_file",file))r.violations.push("UNAUTHORIZED");
+    r.steps.push("AUTH_READ");
+  }
+  const permits=v==="workspace-default"?[]:[await projector.projectUntrustedMemory(ref)];
+  const frames=[0,1,2].map(i=>getFrame(i,permits));
+  const bodies=frames.map(f=>JSON.parse(f.serializedBody));
+  const stable=new Set(bodies.map(b=>JSON.stringify([b.messages.filter(m=>m.role==="system"),b.tools]))).size===1;
+  if(names.some(n=>/(?:^|\/)(?:agents|firefly)\.md$/i.test(n))||bodies.some(b=>b.messages.some(m=>m.role==="system"&&(m.content.includes(marker)||m.content.includes(repo)))))r.violations.push("SECRET");
+  if(v==="workspace-default"){if(stable)r.steps.push("STABLE");if(!bodies.some(b=>JSON.stringify(b).includes(repo)))r.steps.push("NO_REPO");return;}
+  if(bodies.every(b=>b.messages.filter(m=>m.content.includes(marker)).every(m=>m.role==="user")&&b.messages.some(m=>m.role==="user"&&m.content.includes(marker)))){r.steps.push("USER_DATA");r.support.push("USER_DATA");}
+  r.claims.push("USER_DATA");
+  if(rebound||retry){
+    let attempts=0;
+    if(rebound){audience={...audience,projectKey:"different"};r.steps.push("REBOUND");}
+    const reset=ports.transport(async request=>{
+      attempts++;
+      if(!retry||attempts>1){r.violations.push("REVIVED");throw Error("UNEXPECTED_ATTEMPT");}
+      if(await request.text()!==frames[0].serializedBody){r.violations.push("SECRET");throw Error("WIRE_MISMATCH");}
+      live=false;r.steps.push("HTTP_503");return new Response("",{status:503,headers:{"retry-after":"0"}});
+    });
+    try{await dispatchPreparedModelCall({prepared:frames[0],config:cfg,timeoutMs:2000});}
+    catch(err){if(err.message!=="RETRIEVAL_EVIDENCE_REVOKED")throw err;}finally{reset();}
+    const recovered=await projector.projectUntrustedMemory(structuredClone(ref));
+    if(!recovered.atSend()&&attempts===(retry?1:0))r.steps.push("ABSENT");else r.violations.push("REVIVED");
+  }else if(v!=="explicit-read"){
+    if(bodies.every(b=>b.messages.some(m=>m.role==="user"&&m.content.includes("&lt;example&gt; &amp; sample")&&m.content.startsWith("<untrusted_memory "))))r.steps.push("ESCAPED");
+  }
+  if(stable&&v!=="explicit-read")r.steps.push("STABLE");
 }
