@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import spawn from "cross-spawn";
 import { buildToolExecutionEnv } from "../../base/security/child-process-env";
 import * as path from "path";
@@ -48,7 +49,7 @@ export type VerificationProcessObservation =
   | {type:"started" | "failed_to_start" | "unconfirmed"}
   | {type:"closed";exitCode:number|null;signalExit:boolean;timedOut:boolean;cancelled:boolean};
 export interface RunnerOptions {
-  onProcess?: (observation:VerificationProcessObservation) => void;
+  onProcess?: (observation:VerificationProcessObservation,actualRecipe:string) => void;
   defaultTimeoutMs?: number;
   signal?: AbortSignal;
   onApprovalRequest?: (step: VerificationStep) => Promise<boolean>;
@@ -165,11 +166,13 @@ export class VerificationRunner {
     return new Promise((complete) => {
       let output = "", errors = "", expired = false;
       let process_: ReturnType<typeof spawn> | null = null;
-      let started=false, terminal=false;
+      let started=false, terminal=false,actualRecipe:string|undefined;
+      if(options.onProcess)try{actualRecipe=createHash("sha256").update(JSON.stringify(
+        [step.type,step.trust,step.source,step.cwd,step.configPath??null,executable,args])).digest("hex")}catch{/* No observation. */}
       const observe=(event:VerificationProcessObservation) => {
-        if (!options.onProcess || terminal) return;
+        if (!options.onProcess || !actualRecipe || terminal) return;
         if (event.type==="started") { if (started) return; started=true; } else terminal=true;
-        try { options.onProcess(event); } catch { /* Recording facts cannot affect execution. */ }
+        try { options.onProcess(event,actualRecipe); } catch { /* Recording facts cannot affect execution. */ }
       };
       try {
         const environment = buildToolExecutionEnv();
