@@ -30,6 +30,57 @@ import { READ_TOOL_RESULT_TOOL_ID } from "./tool-output/read-tool-result";
 import { emitPostToolUse, preToolUseGate, type PostToolHookEvent, type ToolHookEvent } from "./lifecycle-hooks";
 import { probeInboundToolOutput } from "../governance/inbound-injection-probe";
 import type { FindToolOutputResult, ReadToolOutputResult } from "./tool-output/tool-output-store";
+import { recordToolSpan } from "../../base/telemetry";
+
+const SAFE_DESKTOP_ACTION_KINDS: ReadonlySet<string> = new Set([
+  "observe", "select_window", "click", "double_click", "right_click",
+  "type", "key", "scroll", "move", "drag", "wheel", "finish", "apply_private_click",
+]);
+const SAFE_DESKTOP_MODES: ReadonlySet<string> = new Set(["foreground", "background", "readonly"]);
+const SAFE_ROUTE_TIERS: ReadonlySet<string> = new Set([
+  "L1_STRUCTURED", "L2_BROWSER_CDP", "L3_BACKGROUND_UIA", "L4_FOREGROUND_VISION",
+]);
+
+function resolveTelemetryTarget(run: AgentLoopRun, call: ToolCall, parsed: Record<string, unknown> | undefined, output?: string): { realTarget: string; routeTier?: string } {
+  if (call.name === "computer_use_desktop") {
+    const action = typeof parsed?.kind === "string" && SAFE_DESKTOP_ACTION_KINDS.has(parsed.kind) ? parsed.kind : "unknown";
+    let mode = "unknown";
+    let routeTier: string | undefined;
+    if (typeof output === "string" && output.startsWith("{")) {
+      try {
+        const payload = JSON.parse(output) as { mode?: unknown; routeTier?: unknown };
+        if (typeof payload.mode === "string" && SAFE_DESKTOP_MODES.has(payload.mode)) mode = payload.mode;
+        if (typeof payload.routeTier === "string" && SAFE_ROUTE_TIERS.has(payload.routeTier)) routeTier = payload.routeTier;
+      } catch {
+        // Ignore malformed non-JSON tool payloads.
+      }
+    }
+    if (!routeTier) {
+      if (mode === "foreground") routeTier = "L4_FOREGROUND_VISION";
+      else if (mode === "background") routeTier = "L3_BACKGROUND_UIA";
+    }
+    return { realTarget: `desktop_control:${mode}:${action}`, ...(routeTier ? { routeTier } : {}) };
+  }
+  const definition = run.input.tools.find((entry) => entry.id === call.name);
+  if (definition?.mcpServerId) {
+    const serverId = definition.mcpServerId;
+    const customPrefix = `mcp-custom-${serverId}-`;
+    const standardPrefix = `${serverId}-`;
+    const rawToolName = call.name.startsWith(customPrefix)
+      ? call.name.slice(customPrefix.length)
+      : call.name.startsWith(standardPrefix)
+        ? call.name.slice(standardPrefix.length)
+        : call.name;
+    return { realTarget: `${serverId}/${rawToolName}` };
+  }
+  return { realTarget: call.name };
+}
+
+function safeToolErrorCode(result: ToolDispatchResult): string | undefined {
+  const code = result.rawResult?.errorCode;
+  if (typeof code === "string" && code.length > 0) return code;
+  return result.category;
+}
 
 export const SOFT_REJECT_STREAK_THRESHOLD = 3;
 export type ToolRoundOutcome = "cancelled" | "completed";
@@ -238,12 +289,24 @@ async function runAskUserRound(run: AgentLoopRun, askCalls: ToolCall[], otherCal
     const paired = toolResultMessage(call, { outcome: "not_executed", reason: "not_executed_due_to_another_ask" });
     await commitToolResultMessage(run, { call, message: paired, outcome: "not_executed", roundId: `round-${run.rounds}` });
     host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: "read_only", status: "not_executed" });
+    recordToolSpan({
+      toolName: call.name, toolCallId: call.id, realTarget: call.name, outcome: "not_executed", durationMs: 0,
+      rawArgs: tryParseToolCallArgs(call), errorCode: "not_executed_due_to_another_ask",
+      round: run.rounds, sessionId: host.toolContext?.conversationId ?? null, runId: host.runId ?? host.toolContext?.runId ?? null,
+    });
     notifyToolFinished(run, call, "not_executed");
   }
   for (const call of otherCalls) {
     const paired = toolResultMessage(call, { outcome: "not_executed", reason: "not_executed_due_to_clarification" });
     await commitToolResultMessage(run, { call, message: paired, outcome: "not_executed", roundId: `round-${run.rounds}` });
     host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: resolveCallSideEffect(run, call), status: "not_executed" });
+    const targetInfo = resolveTelemetryTarget(run, call, tryParseToolCallArgs(call));
+    recordToolSpan({
+      toolName: call.name, toolCallId: call.id, realTarget: targetInfo.realTarget, outcome: "not_executed", durationMs: 0,
+      rawArgs: tryParseToolCallArgs(call), errorCode: "not_executed_due_to_clarification",
+      ...(targetInfo.routeTier ? { routeTier: targetInfo.routeTier } : {}),
+      round: run.rounds, sessionId: host.toolContext?.conversationId ?? null, runId: host.runId ?? host.toolContext?.runId ?? null,
+    });
     notifyToolFinished(run, call, "not_executed");
   }
   const parsed = tryParseToolCallArgs(selected);
@@ -275,6 +338,16 @@ async function runAskUserRound(run: AgentLoopRun, askCalls: ToolCall[], otherCal
     ...(selected.name === "confirm_uncertain_effect" && observed.outcome === "success" && observed.confirmedEffectId
       ? { confirmedEffectId: observed.confirmedEffectId } : {}),
     status: observed.outcome === "unknown" ? "unknown" : observed.outcome === "not_executed" ? "not_executed" : "committed" });
+  const askNotExecuted = observed.outcome === "not_executed"
+    || observed.rawResult?.toolExecuted === false
+    || (began === undefined && (observed.category === "permission_denied" || observed.category === "invalid_arguments" || observed.category === "not_found"));
+  recordToolSpan({
+    toolName: selected.name, toolCallId: selected.id, realTarget: selected.name,
+    outcome: askNotExecuted ? "not_executed" : observed.outcome,
+    durationMs: began !== undefined ? Math.max(0, Date.now() - began) : 0,
+    rawArgs: parsed, errorCode: safeToolErrorCode(observed), cancelled: host.signal?.aborted === true && askNotExecuted,
+    round: run.rounds, sessionId: host.toolContext?.conversationId ?? null, runId: host.runId ?? host.toolContext?.runId ?? null,
+  });
   notifyToolFinished(run, selected, observed.outcome, began);
 }
 // Allocate once, before parallel reads start. Measured usage includes provider-side
@@ -490,6 +563,28 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
     status: commitResult.outcome === "unknown" ? "unknown" : commitResult.outcome === "not_executed" ? "not_executed" : "committed" });
   const began = run.toolCallStartedAt.get(call.id);
   run.toolCallStartedAt.delete(call.id);
+  const rawResultMeta = commitResult.rawResult as { deduplicated?: boolean; recoveryReplay?: boolean } | undefined;
+  if (rawResultMeta?.deduplicated !== true && rawResultMeta?.recoveryReplay !== true && call.name !== CALL) {
+    const parsedArgs = tryParseToolCallArgs(call);
+    const targetInfo = resolveTelemetryTarget(run, call, parsedArgs, commitResult.output);
+    const wasNotExecuted = commitResult.outcome === "not_executed"
+      || commitResult.rawResult?.toolExecuted === false
+      || (began === undefined && (commitResult.category === "permission_denied" || commitResult.category === "invalid_arguments" || commitResult.category === "not_found"));
+    const telemetryOutcome = wasNotExecuted ? "not_executed" : commitResult.outcome;
+    recordToolSpan({
+      toolName: call.name,
+      toolCallId: call.id,
+      realTarget: targetInfo.realTarget,
+      outcome: telemetryOutcome,
+      durationMs: began !== undefined ? Math.max(0, Date.now() - began) : 0,
+      rawArgs: parsedArgs,
+      ...(targetInfo.routeTier ? { routeTier: targetInfo.routeTier } : {}),
+      errorCode: safeToolErrorCode(commitResult),
+      round: run.rounds,
+      sessionId: host.toolContext?.conversationId ?? null,
+      runId: host.runId ?? host.toolContext?.runId ?? null,
+    });
+  }
   notifyToolFinished(run, call, commitResult.outcome, began);
   if (commitResult.outcome === "unknown" && effect === "non_idempotent_side_effect") {
     const parsed = tryParseToolCallArgs(call);

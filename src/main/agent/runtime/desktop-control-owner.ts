@@ -5,6 +5,7 @@ import { getStableBackgroundNodeKey } from "../../platform/computer-use/backgrou
 import { DesktopWindowSelectionChanged, type DesktopAction, type DesktopFrame, type DesktopOutcome, type DesktopTarget, type DesktopWindow, type DesktopDisplay, type ScreenAction, type ScreenTarget } from "../../platform/computer-use/desktop-action";
 import { ForegroundCaptureFailure } from "../../platform/computer-use/foreground-executor";
 import { logger, LogTag } from "../../base/logging/logger";
+import { OTEL_GENAI_ATTRS, withSpan } from "../../base/telemetry";
 import { samePrivateFramePixels } from "./desktop-private-frame";
 import { createDesktopStallDetector, type DesktopStallDetector } from "./desktop-stall-detector";
 import { createDesktopTrailLedger, type DesktopTrailLedger, type DesktopTrailSummary, type TrailActionKind, type TrailCoords, type TrailOutcomeState } from "./desktop-trail-ledger";
@@ -78,9 +79,18 @@ type Run = {
   privateStage?: PrivateStage;
   stallDetector?: DesktopStallDetector;
   trailLedger?: DesktopTrailLedger;
+  routeTier?: string;
   steps: number;
   closing?: Promise<void>;
 };
+
+const SAFE_DESKTOP_ACTION_KINDS: ReadonlySet<string> = new Set([
+  "observe", "select_window", "click", "double_click", "right_click",
+  "type", "key", "scroll", "move", "drag", "wheel", "finish", "apply_private_click",
+]);
+function safeDesktopActionKind(value: unknown): string {
+  return typeof value === "string" && SAFE_DESKTOP_ACTION_KINDS.has(value) ? value : "unknown";
+}
 
 function extractTrailCoords(action: DesktopAction | ScreenAction): TrailCoords | undefined {
   if (!("x" in action) || !("y" in action)) return undefined;
@@ -256,6 +266,22 @@ export function createDesktopControlOwner(deps: Dependencies) {
     let foregroundWritePending = false;
     let diagnosticRun = active;
     let backgroundFirstStep: "approval" | "window_list" | "observation" | undefined;
+    const safeAction = safeDesktopActionKind(args.kind);
+    const initialMode = active?.grant.mode ?? selectedMode(access.lane);
+    return withSpan({
+      kind: "subagent",
+      primitive: "desktop_operator",
+      name: `desktop_operator.${safeAction}`,
+      sessionId: access.scope ?? null,
+      runId: access.runId,
+      agentName: access.lane === "march7" ? "march7" : "desktop_operator",
+      ...(active?.routeTier ? { routeTier: active.routeTier } : {}),
+      signal: access.signal,
+      attributes: {
+        [OTEL_GENAI_ATTRS.toolRealTarget]: `desktop_control:${initialMode}:${safeAction}`,
+      },
+    }, async (span) => {
+    const outcome = await (async () => {
     try {
       if (!active) {
         const mode = selectedMode(access.lane);
@@ -305,11 +331,15 @@ export function createDesktopControlOwner(deps: Dependencies) {
         const abort = new AbortController();
         const timeout = AbortSignal.timeout(DESKTOP_TASK_TIMEOUT_MS);
         const signal = AbortSignal.any([abort.signal, access.signal, deps.grantSignal(), timeout]);
+        const normalizedRouteTier = routeDecision.selectedTier.slice(0, 2);
         const r: Run = {
           access, grant, abort, signal, steps: 0,
+          routeTier: normalizedRouteTier,
           stallDetector: createDesktopStallDetector(),
           trailLedger: createDesktopTrailLedger({ runId: access.runId, mode: grant.mode, routeTier: routeDecision.selectedTier }),
         };
+        span.setAttribute(OTEL_GENAI_ATTRS.routeTier, normalizedRouteTier);
+        span.setAttribute(OTEL_GENAI_ATTRS.toolRealTarget, `desktop_control:${grant.mode}:${safeAction}`);
         runGeneration++;
         active = r;
         diagnosticRun = r;
@@ -520,6 +550,14 @@ export function createDesktopControlOwner(deps: Dependencies) {
         ? "image_unavailable" : "window_or_observation_unavailable",
         hint: selectedMode(access.lane) === "foreground" ? "未取得可用的整屏截图，停止操作，不要改用窗口或 Shell。" : "不要要求重新授权。仅在目标关闭或明确要换窗时重新选择窗口。" };
     } finally { busy = false; }
+    })();
+    if (outcome && typeof outcome === "object" && "state" in outcome) {
+      const state = (outcome as { state?: unknown }).state;
+      if (state === "cancelled") span.end({ status: "cancelled", errorType: "cancelled" });
+      else if (state === "unknown") span.end({ status: "error", errorType: "effect_unknown" });
+    }
+    return outcome;
+    });
   } };
 }
 export type DesktopControlOwner = ReturnType<typeof createDesktopControlOwner>;

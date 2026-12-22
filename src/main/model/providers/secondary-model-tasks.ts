@@ -5,6 +5,7 @@ import { isOllamaContextLimitCode } from "../../../shared/run-failure";
 import { ContextError } from "../context/context-contracts";
 import { resolveRunContextWindow } from "../config/ollama-show";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
+import { recordLlmSpan } from "../../base/telemetry";
 import { getAdapterForConfig } from "./index";
 import { dispatchPreparedModelCall, prepareModelCall, type PreparedModelCallInput } from "./prepared-model-call";
 import type { ChatMessage, ChatResponse, Transport, VendorConfig } from "./types";
@@ -97,6 +98,11 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
   async function request(role: SecondaryModelRole, system: string, data: string, tokens: number, signal?: AbortSignal, guardSend?: GuardSend,
     admission?: { assert: () => void; wireLimit: number; nativeWindow?: number }) {
     const failure = role === "summarizer" ? "SECONDARY_SUMMARY_UNAVAILABLE" : "SECONDARY_CLASSIFICATION_UNAVAILABLE";
+    let dispatched = false;
+    let dispatchStartedAtMs = 0;
+    let dispatchBegan = 0;
+    let dispatchedConfig: VendorConfig | undefined;
+    let dispatchedTransport: Transport | undefined;
     try {
       const config = resolve(role);
       if (!config || signal?.aborted) throw new Error(failure);
@@ -116,15 +122,61 @@ export function createSecondaryModelTasks(bindings: Bindings, catalog: Catalog) 
       const wireLimit = admission?.wireLimit ?? (nativeWindow === undefined ? undefined : nativeWindow - tokens - Math.max(128, Math.floor(nativeWindow / 20)));
       if (wireLimit !== undefined && (prepared.request.maxOutputTokens !== tokens ||
         Buffer.byteLength(prepared.serializedBody)>wireLimit)) throw new Error(failure);
+      dispatchedConfig = config;
+      dispatchedTransport = getAdapterForConfig(config).transport;
+      const trackedSend = (send: () => Promise<Response>) => {
+        dispatched = true;
+        dispatchStartedAtMs = Date.now();
+        dispatchBegan = performance.now();
+        return send();
+      };
       const response = await dispatchPreparedModelCall({
         prepared, config, timeoutMs: role === "classifier" ? 10_000 : 60_000, signal, allowRetries: false,
-        ...(guardSend ? { guardSend: (send: () => Promise<Response>, attempt: number) =>
-          attempt === 0 ? guardSend(send, attempt) : Promise.reject(new Error(failure)) } : {}),
+        guardSend: (send: () => Promise<Response>, attempt: number) => {
+          if (attempt !== 0) return Promise.reject(new Error(failure));
+          if (guardSend) {
+            return guardSend(() => trackedSend(send), attempt);
+          }
+          return trackedSend(send);
+        },
       });
+      if (role === "summarizer" && dispatched && dispatchedConfig) {
+        const validReply = completedReply(dispatchedTransport, response) && !response.refusal && !response.toolCalls.length && Boolean(response.text.trim());
+        recordLlmSpan({
+          kind: "compaction",
+          operationName: "compaction",
+          primitive: "compaction",
+          name: "compaction.summarizer",
+          providerName: dispatchedConfig.provider,
+          model: dispatchedConfig.model,
+          cacheAccounting: dispatchedTransport === "anthropic" ? "separate" : "included",
+          usage: response.usage,
+          startedAtMs: dispatchStartedAtMs,
+          durationMs: Math.max(0, performance.now() - dispatchBegan),
+          status: validReply ? "ok" : "error",
+          ...(validReply ? {} : { errorType: "INCOMPLETE_SUMMARY" }),
+        });
+      }
       assert();
-      if (!completedReply(getAdapterForConfig(config).transport, response) || response.refusal || response.toolCalls.length || !response.text.trim()) throw new Error(failure);
+      if (!completedReply(dispatchedTransport, response) || response.refusal || response.toolCalls.length || !response.text.trim()) throw new Error(failure);
       return response.text.trim();
     } catch (error) {
+      if (role === "summarizer" && dispatched && dispatchedConfig && !(error instanceof Error && error.message === failure)) {
+        const aborted = signal?.aborted === true || (error instanceof Error && error.name === "AbortError");
+        recordLlmSpan({
+          kind: "compaction",
+          operationName: "compaction",
+          primitive: "compaction",
+          name: "compaction.summarizer",
+          providerName: dispatchedConfig.provider,
+          model: dispatchedConfig.model,
+          cacheAccounting: dispatchedTransport === "anthropic" ? "separate" : "included",
+          startedAtMs: dispatchStartedAtMs,
+          durationMs: Math.max(0, performance.now() - dispatchBegan),
+          status: aborted ? "cancelled" : "error",
+          error,
+        });
+      }
       if (role === "summarizer" && error instanceof ContextError && isOllamaContextLimitCode(error.code)) throw error;
       throw new Error(failure);
     }
