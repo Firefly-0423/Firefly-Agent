@@ -143,6 +143,8 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
       recordFailure(cause, signal);
       throw cause;
     }
+    recordFailure(cause, signal);
+    guardedDispatched = false;
   }
   began = performance.now();
   startedAtMs = Date.now();

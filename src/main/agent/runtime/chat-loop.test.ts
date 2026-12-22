@@ -211,19 +211,25 @@ describe("Main-authorized image fallback", () => {
   });
 });
 
-it("keeps the original Chat history after a 367K soft compaction misses, then sends normal reply bytes", async () => {
+it.each([true, false])("Chat sends the matching history after default summarization succeeds=%s", async success => {
   const early="ORIGINAL_CHAT_TURN_"+String.fromCharCode(0x53F2).repeat(96_000);
   const turns:ChatMessage[]=Array.from({length:7},(_,i)=>[
     {role:"user" as const,content:i===0?early:String.fromCharCode(0x53F2).repeat(85_000)},
     {role:"assistant" as const,content:"previous answer"},
   ]).flat();
   let sent=0;
-  const fetch=vi.fn(async()=>{sent++;return sent===1?new Response("synthetic summary failure",{status:503}):
+  const fetch=vi.fn(async()=>{sent++;return sent===1?(success ? Response.json({answer:"short recap"}) : new Response("synthetic summary failure",{status:503})):
     Response.json({answer:"ordinary continuation"});});
   vi.stubGlobal("fetch",fetch);
   const f=scenario({mode:"chat",settings:{provider:"Calendar",baseUrl:"https://calendar.invalid",model:"calendar-model",
     apiKey:"synthetic",contextWindowTokens:1_000_000},messages:[...turns,{role:"user",content:"active question"}]});
   await expect(f.run()).resolves.toMatchObject({reply:"ordinary continuation"});
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(f.requests.at(-1)!.messages).toContainEqual({role:"user",content:early});
+  const messages = f.requests.at(-1)!.messages;
+  if (success) {
+    expect(messages).toContainEqual({role:"assistant",content:"[earlier dialogue summary] short recap"});
+    expect(messages).not.toContainEqual({role:"user",content:early});
+  } else {
+    expect(messages).toContainEqual({role:"user",content:early});
+  }
 });

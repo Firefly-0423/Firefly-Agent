@@ -257,9 +257,9 @@ describe("telemetry-store", () => {
     // Now simulate file-level corruption
     fs.writeFileSync(dbPath, "THIS IS DEFINITELY NOT A SQLITE DATABASE");
     initializeTelemetry({ dbPath, accountScope: "acct-rec", enabled: true });
-    recordToolSpan({ toolName: "post_recovery", outcome: "success", durationMs: 3 });
+    recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 3 });
     const dash = await queryTelemetryDashboard({ days: 7, accountScope: "acct-rec" });
-    expect(dash.toolHealth.some((r) => r.toolName === "post_recovery")).toBe(true);
+    expect(dash.toolHealth.some((r) => r.toolName === "read_file")).toBe(true);
   });
 
   it("persists disabled state across restart and ignores missing/invalid tool outcomes", async () => {
@@ -285,14 +285,14 @@ describe("telemetry-store", () => {
         trace_id, span_id, parent_span_id, kind, primitive, name, status,
         start_time_unix_nano, end_time_unix_nano, started_at_ms, duration_ms,
         account_scope, attributes_json, tool_name, real_target, tool_outcome, deduplicated
-      ) VALUES (?, ?, NULL, 'tool', 'orchestrator', 'bad-outcome', 'ok', '1', '2', ?, 1, 'acct-optout', '{}', 'weird_tool', 'weird_tool', 'BOGUS', 0)
+      ) VALUES (?, ?, NULL, 'tool', 'orchestrator', 'bad-outcome', 'ok', '1', '2', ?, 1, 'acct-optout', '{}', 'write_file', 'write_file', 'BOGUS', 0)
     `).run("11111111111111111111111111111111", "2222222222222222", Date.now());
     rawDb.close();
 
     initializeTelemetry({ dbPath, accountScope: "acct-optout" });
     const dash2 = await queryTelemetryDashboard({ days: 7, accountScope: "acct-optout" });
     expect(dash2.enabled).toBe(true);
-    expect(dash2.toolHealth.find((r) => r.toolName === "weird_tool")).toBeUndefined();
+    expect(dash2.toolHealth.find((r) => r.toolName === "write_file")).toBeUndefined();
   });
 
   it("throws when clearTelemetryData is called while worker is unavailable", async () => {
@@ -343,6 +343,11 @@ describe("telemetry-store", () => {
     await flushTelemetryQueue();
     expect(await getTelemetryTraceTree(freshTraceId, "acct-race")).not.toBeNull();
     expect((await listTelemetryTraces({ accountScope: "acct-race" })).total).toBe(1);
+  });
+
+  it("keeps collection off when both preference sources are absent", async () => {
+    initializeTelemetry({ dbPath: makeTempDb(), accountScope: "unknown" });
+    expect((await queryTelemetryDashboard()).enabled).toBe(false);
   });
 
   it("keeps disabled opt-out across SQLite corruption recovery and fails closed on corrupt prefs", async () => {
@@ -430,4 +435,10 @@ describe("telemetry-store", () => {
     expect(dashDrop.droppedSpans).toBe(health.droppedSpans);
     expect(dashDrop.retainedSpans + dashDrop.droppedSpans).toBe(total);
   });
+});
+
+it("removes a single expired span before reading even below the write threshold", async () => {
+  initializeTelemetry({ dbPath: makeTempDb(), enabled: true, retentionDays: 1, pruneEveryWrites: 100 });
+  recordLlmSpan({ providerName: "openai", model: "fixture", durationMs: 1, startedAtMs: Date.now() - 172800000 });
+  expect((await queryTelemetryDashboard({ days: 7 })).retainedSpans).toBe(0);
 });

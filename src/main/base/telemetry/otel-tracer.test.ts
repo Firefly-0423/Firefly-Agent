@@ -165,42 +165,42 @@ describe("otel-tracer", () => {
     initializeTelemetry({ dbPath, accountScope: "acct-tool", enabled: true });
 
     // Only not_executed -> executedCount=0, successRate=null, lowSample=false, alert=false
-    recordToolSpan({ toolName: "blocked_tool", outcome: "not_executed", durationMs: 0 });
-    recordToolSpan({ toolName: "blocked_tool", outcome: "not_executed", durationMs: 0 });
+    recordToolSpan({ toolName: "read_file", outcome: "not_executed", durationMs: 0 });
+    recordToolSpan({ toolName: "read_file", outcome: "not_executed", durationMs: 0 });
 
     // Low sample (3 executed, 3 success)
     for (let i = 0; i < 3; i++) {
-      recordToolSpan({ toolName: "few_tool", outcome: "success", durationMs: 5 });
+      recordToolSpan({ toolName: "write_file", outcome: "success", durationMs: 5 });
     }
 
     // Alert tool: 4 success + 1 failure + 1 unknown = 6 executed => 4/6 < 0.95
     for (let i = 0; i < 4; i++) {
-      recordToolSpan({ toolName: "flaky_tool", realTarget: "desktop_control:foreground:click", outcome: "success", durationMs: 10 });
+      recordToolSpan({ toolName: "desktop_control", realTarget: "desktop_control:foreground:click", outcome: "success", durationMs: 10 });
     }
-    recordToolSpan({ toolName: "flaky_tool", realTarget: "desktop_control:foreground:click", outcome: "failure", durationMs: 10 });
-    recordToolSpan({ toolName: "flaky_tool", realTarget: "desktop_control:foreground:click", outcome: "unknown", durationMs: 10 });
+    recordToolSpan({ toolName: "desktop_control", realTarget: "desktop_control:foreground:click", outcome: "failure", durationMs: 10 });
+    recordToolSpan({ toolName: "desktop_control", realTarget: "desktop_control:foreground:click", outcome: "unknown", durationMs: 10 });
     // Separate not_executed must NOT change denominator!
-    recordToolSpan({ toolName: "flaky_tool", realTarget: "desktop_control:foreground:click", outcome: "not_executed", durationMs: 0 });
+    recordToolSpan({ toolName: "desktop_control", realTarget: "desktop_control:foreground:click", outcome: "not_executed", durationMs: 0 });
     // Deduplicated and recoveryReplay MUST be skipped!
-    recordToolSpan({ toolName: "flaky_tool", realTarget: "desktop_control:foreground:click", outcome: "failure", durationMs: 0, deduplicated: true });
-    recordToolSpan({ toolName: "flaky_tool", realTarget: "desktop_control:foreground:click", outcome: "failure", durationMs: 0, recoveryReplay: true });
+    recordToolSpan({ toolName: "desktop_control", realTarget: "desktop_control:foreground:click", outcome: "failure", durationMs: 0, deduplicated: true });
+    recordToolSpan({ toolName: "desktop_control", realTarget: "desktop_control:foreground:click", outcome: "failure", durationMs: 0, recoveryReplay: true });
 
     const dash = await queryTelemetryDashboard({ days: 7, accountScope: "acct-tool" });
 
-    const blocked = dash.toolHealth.find((r) => r.toolName === "blocked_tool")!;
+    const blocked = dash.toolHealth.find((r) => r.toolName === "read_file")!;
     expect(blocked.executedCount).toBe(0);
     expect(blocked.notExecutedCount).toBe(2);
     expect(blocked.successRate).toBeNull();
     expect(blocked.lowSample).toBe(false);
     expect(blocked.alert).toBe(false);
 
-    const few = dash.toolHealth.find((r) => r.toolName === "few_tool")!;
+    const few = dash.toolHealth.find((r) => r.toolName === "write_file")!;
     expect(few.executedCount).toBe(3);
     expect(few.successRate).toBe(1);
     expect(few.lowSample).toBe(true);
     expect(few.alert).toBe(false);
 
-    const flaky = dash.toolHealth.find((r) => r.toolName === "flaky_tool")!;
+    const flaky = dash.toolHealth.find((r) => r.toolName === "desktop_control")!;
     expect(flaky.executedCount).toBe(6);
     expect(flaky.notExecutedCount).toBe(1);
     expect(flaky.successCount).toBe(4);
@@ -243,4 +243,30 @@ describe("otel-tracer", () => {
     console.info(`[otel-bench] iterations=${iterations} off_p95=${offP95.toFixed(4)}ms on_p95=${onP95.toFixed(4)}ms delta_p95=${deltaP95.toFixed(4)}ms`);
     expect(deltaP95).toBeLessThan(2.0);
   });
+});
+
+it("keeps disabled tasks suppressed after re-enable", async () => {
+  initializeTelemetry({ dbPath: makeTempDb(), enabled: false });
+  await withSpan({ name: "turn", kind: "turn" }, async () => {
+    await setTelemetryEnabled(true);
+    recordToolSpan({ toolName: "read_file", outcome: "success", durationMs: 1 });
+  });
+  expect((await queryTelemetryDashboard()).toolHealth).toEqual([]);
+});
+
+it("omits provider identifiers from exported tool spans", async () => {
+  initializeTelemetry({ dbPath: makeTempDb(), enabled: true });
+  const span = recordToolSpan({ toolName: "TenantPrivate", toolCallId: "TenantCall",
+    realTarget: "TenantServer/read", outcome: "success", durationMs: 1 });
+  const json = await exportTraceToOtlpJson(span!.traceId);
+  expect(json).toContain("unknown_tool");
+  expect(json).not.toContain("Tenant");
+});
+
+it("marks trace and primitive totals incomplete when a request has no usage", async () => {
+  initializeTelemetry({ dbPath: makeTempDb(), enabled: true });
+  recordLlmSpan({ providerName: "openai", model: "fixture", durationMs: 1 });
+  const row = (await queryTelemetryDashboard()).primitiveUsage.find(r => r.spanCount);
+  expect(row?.usageComplete).toBe(false);
+  expect(row?.costUsd).toBeNull();
 });

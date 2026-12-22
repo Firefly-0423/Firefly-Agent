@@ -326,8 +326,8 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     // Tool spans: MCP real target (only ONCE — deduplicated replay skipped!) + desktop_control real target
     const toolSpans = flat.filter((s) => s.kind === "tool");
     expect(toolSpans).toHaveLength(2);
-    const mcpSpan = toolSpans.find((s) => s.attributes[OTEL_GENAI_ATTRS.toolName] === "github-list_issues")!;
-    expect(mcpSpan.attributes[OTEL_GENAI_ATTRS.toolRealTarget]).toBe("github/list_issues");
+    const mcpSpan = toolSpans.find((s) => s.attributes[OTEL_GENAI_ATTRS.toolName] === "mcp_call")!;
+    expect(mcpSpan.attributes[OTEL_GENAI_ATTRS.toolRealTarget]).toBe("mcp_call");
 
     const cuaSpan = toolSpans.find((s) => s.attributes[OTEL_GENAI_ATTRS.toolName] === "computer_use_desktop")!;
     expect(cuaSpan.attributes[OTEL_GENAI_ATTRS.toolRealTarget]).toBe("desktop_control:foreground:click");
@@ -337,7 +337,7 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     const dashboard = await queryTelemetryDashboard({ days: 7, accountScope: "test-acct" });
     expect(dashboard.costComplete).toBe(false);
     expect(dashboard.totalCostUsd).toBeNull();
-    const githubRow = dashboard.toolHealth.find((r) => r.realTarget === "github/list_issues")!;
+    const githubRow = dashboard.toolHealth.find((r) => r.realTarget === "mcp_call")!;
     expect(githubRow.executedCount).toBe(1);
     expect(githubRow.successCount).toBe(1);
     expect(githubRow.lowSample).toBe(true);
@@ -350,6 +350,7 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     if (!validated.valid) throw new Error(validated.errors.join("; "));
     expect(validated.request.resourceSpans[0].schemaUrl).toBe(OTEL_GENAI_SCHEMA_URL);
     expect(otlpJson).not.toContain("gen_ai.system");
+    expect(otlpJson).not.toContain("github");
 
     // Sentinel leak check across exported OTLP JSON and SQLite files
     for (const sentinel of [SECRET_SENTINEL, RAW_CMD_SENTINEL, RAW_PATH_SENTINEL]) {
@@ -637,7 +638,7 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
 
     await flushTelemetryQueue();
     const dash = await queryTelemetryDashboard({ days: 7, accountScope: "test-acct" });
-    const blockedRow = dash.toolHealth.find((r) => r.toolName === "blocked_write")!;
+    const blockedRow = dash.toolHealth.find((r) => r.toolName === "unknown_tool")!;
     expect(blockedRow.executedCount).toBe(0);
     expect(blockedRow.notExecutedCount).toBe(1);
     expect(blockedRow.successRate).toBeNull();

@@ -171,6 +171,7 @@ function parseClearPayload(value: unknown): true {
 }
 
 export function createTelemetryIpc(options: TelemetryIpcOptions) {
+  const pendingClears = new Map<string, number>();
   const writeFile = options.writeFile ?? ((filePath: string, content: string) => fs.promises.writeFile(filePath, content, "utf8"));
 
   function authorize(event: IpcMainInvokeEvent): TelemetrySettingsWindow {
@@ -250,6 +251,7 @@ export function createTelemetryIpc(options: TelemetryIpcOptions) {
       const traceId = parseTraceIdPayload(value);
       const host = requireHost();
       const scope = options.getAccountScope();
+      if (pendingClears.has(scope)) return { exported: false, reason: "TELEMETRY_DATA_CLEARED" };
       const exportEpoch = host.getClearEpoch?.(scope) ?? 0;
       const otlpJson = await host.exportTraceToOtlpJson(traceId, scope);
       authorize(event);
@@ -287,9 +289,17 @@ export function createTelemetryIpc(options: TelemetryIpcOptions) {
       authorize(event);
       parseClearPayload(value);
       const host = requireHost();
-      const result = await host.clearData(options.getAccountScope());
-      authorize(event);
-      return { deletedSpans: result.deletedSpans };
+      const scope = options.getAccountScope();
+      pendingClears.set(scope, (pendingClears.get(scope) ?? 0) + 1);
+      try {
+        const result = await host.clearData(scope);
+        authorize(event);
+        return { deletedSpans: result.deletedSpans };
+      } finally {
+        const remaining = pendingClears.get(scope)! - 1;
+        if (remaining) pendingClears.set(scope, remaining);
+        else pendingClears.delete(scope);
+      }
     } catch (error) {
       throw new Error(safeErrorCode(error));
     }

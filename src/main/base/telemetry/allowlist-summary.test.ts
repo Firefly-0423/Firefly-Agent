@@ -157,9 +157,9 @@ describe("allowlist-summary", () => {
     const err = Object.assign(new Error("secret path C:\\Users\\bob"), { code: "ENOENT" });
     expect(sanitizeErrorType(err)).toBe("ENOENT");
     expect(sanitizeErrorType(Object.assign(new Error("boom"), { name: "AbortError" }))).toBe("AbortError");
-    expect(sanitizeRealTarget("github/search_code", "mcp_call")).toBe("github/search_code");
+    expect(sanitizeRealTarget("github/search_code", "mcp_call")).toBe("mcp_call");
     expect(sanitizeRealTarget("desktop_control:background:click", "desktop_control")).toBe("desktop_control:background:click");
-    expect(sanitizeRealTarget("C:\\Users\\alice\\evil.exe", "fallback")).toBe("fallback");
-    expect(sanitizeRealTarget("/Users/alice/evil", "fallback")).toBe("fallback");
+    expect(sanitizeRealTarget("C:\\Users\\alice\\evil.exe", "fallback")).toBe("unknown_tool");
+    expect(sanitizeRealTarget("/Users/alice/evil", "fallback")).toBe("unknown_tool");
   });
 });

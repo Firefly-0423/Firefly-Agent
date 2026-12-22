@@ -61,8 +61,6 @@ const SAFE_IDENTIFIER_ATTR_KEYS = new Set<string>([
   OTEL_GENAI_ATTRS.providerName,
   OTEL_GENAI_ATTRS.requestModel,
   OTEL_GENAI_ATTRS.agentName,
-  OTEL_GENAI_ATTRS.toolName,
-  OTEL_GENAI_ATTRS.toolCallId,
   OTEL_GENAI_ATTRS.sessionId,
   OTEL_GENAI_ATTRS.runId,
 ]);
@@ -246,15 +244,27 @@ export function sanitizeSafeIdentifier(value: unknown, fallback = "unknown"): st
   return trimmed;
 }
 
+const HOST_TOOLS = new Set([
+  "ask_user", "update_todo", "delegate_agent", "confirm_uncertain_effect",
+  "load_artifact", "read_tool_result", "enter_plan_mode", "write_plan", "pop_quiz",
+  "read_file", "write_file", "read_image", "list_dir", "search_code", "search_text", "run_shell",
+  "apply_patch", "str_replace", "ast_grep_replace", "ast_grep_search", "browser_workspace", "lsp",
+  "git_commit", "git_diff", "git_init", "git_log", "git_push", "git_revert", "git_status", "git_switch_branch",
+  "music_control", "music_get_playback_status",
+  "web_search", "fetch_url", "download_file", "read_image_url", "run_verification",
+  "computer_use_desktop", "desktop_control", "mcp_call", "install_mcp", "weather", "shell_job",
+]);
+
+export function sanitizeToolName(value: unknown): string {
+  return typeof value === "string" && HOST_TOOLS.has(value) ? value : "unknown_tool";
+}
+
 export function sanitizeRealTarget(value: unknown, fallbackToolName: string): string {
-  const safeFallback = sanitizeSafeIdentifier(fallbackToolName, "unknown");
-  if (typeof value !== "string") return safeFallback;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 96) return safeFallback;
-  if (!SAFE_IDENTIFIER_RE.test(trimmed)) return safeFallback;
-  if (hasSecretSentinel(trimmed)) return safeFallback;
-  if (/^[A-Za-z]:/.test(trimmed) || trimmed.startsWith("/")) return safeFallback;
-  return trimmed;
+  if ((fallbackToolName === "desktop_control" || fallbackToolName === "computer_use_desktop") && typeof value === "string" &&
+      /^desktop_control:(foreground|background):(observe|click|double_click|scroll|type|key|drag|move|screenshot)$/.test(value)) {
+    return value;
+  }
+  return sanitizeToolName(fallbackToolName);
 }
 
 function safePathExt(value: unknown): string | undefined {
@@ -475,9 +485,13 @@ export function sanitizeSpanAttributes(
       if (code) result[key] = code;
       continue;
     }
+    if (key === OTEL_GENAI_ATTRS.toolName) {
+      if (value === sanitizeToolName(value)) result[key] = value;
+      continue;
+    }
     if (key === OTEL_GENAI_ATTRS.toolRealTarget) {
-      const safe = sanitizeStrictIdentifierValue(value);
-      if (safe) result[key] = safe;
+      const tool = raw[OTEL_GENAI_ATTRS.primitive] === "desktop_operator" ? "desktop_control" : sanitizeToolName(raw[OTEL_GENAI_ATTRS.toolName]);
+      if (value === sanitizeRealTarget(value, tool)) result[key] = value;
       continue;
     }
     if (key === OTEL_GENAI_ATTRS.argSummary) {

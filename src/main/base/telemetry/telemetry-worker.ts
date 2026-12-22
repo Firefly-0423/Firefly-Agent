@@ -459,6 +459,7 @@ function queryDashboard(params: { days: number; accountScope: string; sinceMs: n
     outputTokens: number;
     cacheReadTokens: number;
     cacheCreationTokens: number;
+    usageComplete: boolean;
     costSum: number;
     costComplete: boolean;
     hasLlm: boolean;
@@ -471,6 +472,7 @@ function queryDashboard(params: { days: number; accountScope: string; sinceMs: n
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
+      usageComplete: true,
       costSum: 0,
       costComplete: true,
       hasLlm: false,
@@ -503,6 +505,7 @@ function queryDashboard(params: { days: number; accountScope: string; sinceMs: n
       const cacheRead = numOrNull(row.cache_read_tokens);
       const cacheCreation = numOrNull(row.cache_creation_tokens);
 
+      if (inputTokens === null || outputTokens === null) bucket.usageComplete = false;
       if (inputTokens !== null && inputTokens >= 0) bucket.inputTokens += inputTokens;
       if (outputTokens !== null && outputTokens >= 0) bucket.outputTokens += outputTokens;
       if (cacheRead !== null && cacheRead >= 0) bucket.cacheReadTokens += cacheRead;
@@ -586,6 +589,7 @@ function queryDashboard(params: { days: number; accountScope: string; sinceMs: n
       outputTokens: b.outputTokens,
       cacheReadTokens: b.cacheReadTokens,
       cacheCreationTokens: b.cacheCreationTokens,
+      usageComplete: b.usageComplete,
       totalTokens: b.inputTokens + b.outputTokens,
       costUsd,
       costComplete: b.hasLlm ? b.costComplete : true,
@@ -666,6 +670,7 @@ function listTraces(params: {
     spanCount: number;
     failedSpanCount: number;
     totalTokens: number;
+    usageComplete: boolean;
     costSum: number;
     costComplete: boolean;
     hasLlm: boolean;
@@ -701,6 +706,7 @@ function listTraces(params: {
         spanCount: 0,
         failedSpanCount: 0,
         totalTokens: 0,
+        usageComplete: true,
         costSum: 0,
         costComplete: true,
         hasLlm: false,
@@ -728,6 +734,7 @@ function listTraces(params: {
 
     if (kind === "llm") {
       g.hasLlm = true;
+      if (numOrNull(row.input_tokens) === null || numOrNull(row.output_tokens) === null) g.usageComplete = false;
       g.totalTokens += (numOrNull(row.input_tokens) ?? 0) + (numOrNull(row.output_tokens) ?? 0);
       const costUsd = numOrNull(row.cost_usd);
       if (Number(row.cost_complete) === 1 && costUsd !== null) {
@@ -752,6 +759,7 @@ function listTraces(params: {
       durationMs: g.durationMs,
       spanCount: g.spanCount,
       failedSpanCount: g.failedSpanCount,
+      usageComplete: g.usageComplete,
       totalTokens: g.totalTokens,
       costUsd: g.hasLlm && g.costComplete ? Number(g.costSum.toPrecision(10)) : null,
       primitive: g.primitive,
@@ -822,6 +830,9 @@ port.on("message", (message: unknown) => {
   }
   try {
     let result: unknown = null;
+    if (["queryDashboard", "listTraces", "getTraceTree", "getTraceSpans"].includes(input.type ?? "")) {
+      pruneRetention();
+    }
     switch (input.type) {
       case "insertBatch":
         result = insertBatch((input.body as { spans: StoredSpanInput[] }).spans);
@@ -886,6 +897,13 @@ port.on("message", (message: unknown) => {
     });
   }
 });
+
+pruneRetention();
+const retentionTimer = setInterval(() => {
+  try { pruneRetention(); } catch { /* Retry on the next read or scheduled sweep. */ }
+}, 60 * 60_000);
+retentionTimer.unref();
+port.once("close", () => clearInterval(retentionTimer));
 
 const initialScope = typeof init.accountScope === "string" && init.accountScope.trim() ? init.accountScope.trim() : "default";
 port.postMessage({

@@ -63,17 +63,8 @@ function resolveTelemetryTarget(run: AgentLoopRun, call: ToolCall, parsed: Recor
     }
     return { realTarget: `desktop_control:${mode}:${action}`, ...(routeTier ? { routeTier } : {}) };
   }
-  if (definition?.mcpServerId) {
-    const serverId = definition.mcpServerId;
-    const customPrefix = `mcp-custom-${serverId}-`;
-    const standardPrefix = `${serverId}-`;
-    const rawToolName = call.name.startsWith(customPrefix)
-      ? call.name.slice(customPrefix.length)
-      : call.name.startsWith(standardPrefix)
-        ? call.name.slice(standardPrefix.length)
-        : call.name;
-    return { realTarget: `${serverId}/${rawToolName}` };
-  }
+  if (definition?.mcpServerId) return { realTarget: "mcp_call" };
+  if (definition && isExternalDefinition(definition)) return { realTarget: "unknown_tool" };
   return { realTarget: call.name };
 }
 
@@ -306,7 +297,7 @@ async function runAskUserRound(run: AgentLoopRun, askCalls: ToolCall[], otherCal
     host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: resolveCallSideEffect(run, call), status: "not_executed" });
     const targetInfo = resolveTelemetryTarget(run, call, tryParseToolCallArgs(call));
     recordToolSpan({
-      toolName: call.name, toolCallId: call.id, realTarget: targetInfo.realTarget, outcome: "not_executed", durationMs: 0,
+      toolName: targetInfo.realTarget, realTarget: targetInfo.realTarget, outcome: "not_executed", durationMs: 0,
       rawArgs: tryParseToolCallArgs(call), errorCode: "not_executed_due_to_clarification",
       ...(targetInfo.routeTier ? { routeTier: targetInfo.routeTier } : {}),
       round: run.rounds, sessionId: host.toolContext?.conversationId ?? null, runId: host.runId ?? host.toolContext?.runId ?? null,
@@ -578,8 +569,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
       || (began === undefined && (commitResult.category === "permission_denied" || commitResult.category === "invalid_arguments" || commitResult.category === "not_found"));
     const telemetryOutcome = wasNotExecuted ? "not_executed" : commitResult.outcome;
     recordToolSpan({
-      toolName: call.name,
-      toolCallId: call.id,
+      toolName: isExternalOrMcp ? targetInfo.realTarget : call.name,
       realTarget: targetInfo.realTarget,
       outcome: telemetryOutcome,
       durationMs: began !== undefined ? Math.max(0, Date.now() - began) : 0,

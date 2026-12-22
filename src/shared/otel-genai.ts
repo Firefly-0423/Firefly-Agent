@@ -90,6 +90,7 @@ export interface PrimitiveUsageRow {
   cacheReadTokens: number;
   cacheCreationTokens: number;
   totalTokens: number;
+  usageComplete?: boolean;
   costUsd: number | null;
   costComplete: boolean;
 }
@@ -130,6 +131,7 @@ export interface TelemetryTraceSummary {
   spanCount: number;
   failedSpanCount: number;
   totalTokens: number;
+  usageComplete?: boolean;
   costUsd: number | null;
   primitive: ExecutionPrimitive;
 }

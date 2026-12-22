@@ -1,3 +1,4 @@
+import { recordLlmSpan } from "../../base/telemetry";
 import {probeInboundEvidence,mergeInboundTaint,type InboundProbeResult} from "../governance/inbound-injection-probe";
 import {prepareRecallWireEvidence,factSelectionKey,type RecallWireSet,type RecallSelection} from "./recall-wire-evidence";
 import { clearOldToolPayloads, protectedToolUnitIds, STORED_FACT_POLICY } from "../../model/context/working-context";
@@ -334,6 +335,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           const validate = active!.validateCurrent ?? assertCurrent;
           let observer: PreparedModelCallInput["onModelExecution"];
           try { observer = createModelExecutionObserver?.(); } catch { /* Observation cannot alter send authorization. */ }
+          const startedAtMs = Date.now();
           return track(() => dispatchPreparedModelCall({
           prepared, config, timeoutMs, signal: callSignal,
           onDelta: delta => { receivedDelta ||= delta.type !== "usage" && (!("delta" in delta) || delta.delta.length > 0);
@@ -351,6 +353,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (boundaryFailure !== undefined) { providerFailure = boundaryFailure; throw boundaryFailure; }
           // Explicit capability refusal is the only safe retry signal; do not expose provider text.
           if (!callSignal.aborted && request.stream !== false && !receivedDelta && explicitStreamRejection(error)) {
+            // Only this boundary can distinguish a provider refusal from a local capability check.
+            recordLlmSpan({ providerName: config.provider, model: config.model, startedAtMs,
+              durationMs: Math.max(0, Date.now() - startedAtMs), status: "error",
+              sessionId: run.identity.sessionId, runId: run.identity.runId });
             providerFailure = new Error("MEMORY_CONTEXT_STREAM_UNSUPPORTED"); throw providerFailure;
           }
           if (!callSignal.aborted && !receivedDelta && prepared.request.inputTypes.includes("image") && explicitImageRejection(error)) {

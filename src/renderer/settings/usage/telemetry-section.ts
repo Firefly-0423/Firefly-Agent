@@ -805,9 +805,9 @@ function renderPrimitiveTable(rows: readonly PrimitiveUsageRow[]): HTMLElement {
     tr.append(
       el("td", "is-name is-mono", primitive),
       el("td", "is-num", String(count)),
-      el("td", "is-num", formatTokens(row?.inputTokens ?? 0)),
-      el("td", "is-num", formatTokens(row?.outputTokens ?? 0)),
-      el("td", "is-num", `${formatTokens(row?.cacheReadTokens ?? 0)} / ${formatTokens(row?.cacheCreationTokens ?? 0)}`),
+      el("td", "is-num", row?.usageComplete === false ? "未知" : formatTokens(row?.inputTokens ?? 0)),
+      el("td", "is-num", row?.usageComplete === false ? "未知" : formatTokens(row?.outputTokens ?? 0)),
+      el("td", "is-num", row?.usageComplete === false ? "未知" : `${formatTokens(row?.cacheReadTokens ?? 0)} / ${formatTokens(row?.cacheCreationTokens ?? 0)}`),
       el("td", "is-num", formatCost(row?.costUsd ?? null)),
     );
     tbody.append(tr);
@@ -924,7 +924,7 @@ function renderTraceItem(trace: TelemetryTraceSummary, state: TelemetryState): H
   const right = el("div", "tel-trace-right");
   right.append(
     el("span", "tel-metric tel-metric--strong", formatMs(trace.durationMs)),
-    el("span", "tel-metric", `${formatTokens(trace.totalTokens)} tok`),
+    el("span", "tel-metric", trace.usageComplete === false ? "用量未知" : `${formatTokens(trace.totalTokens)} tok`),
     el("span", "tel-metric", formatTime(trace.startedAtMs)),
   );
   if (state.bridge.exportOtlp) {

@@ -427,7 +427,7 @@ export function initializeTelemetry(options?: TelemetryInitOptions): void {
           const r = msg as { retainedSpans?: number; persistedEnabled?: boolean | null };
           if (typeof r.retainedSpans === "number") retainedSpans = r.retainedSpans;
           if (explicitEnabledOverride === undefined && prefsForcedState === undefined) {
-            enabled = typeof r.persistedEnabled === "boolean" ? r.persistedEnabled : true;
+            enabled = r.persistedEnabled === true;
           }
           resolve();
         }

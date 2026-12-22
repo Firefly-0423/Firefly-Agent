@@ -79,11 +79,11 @@ function addToolCalls(items: unknown[], calls: ToolCall[], indexes: Map<number, 
 }
 function response(raw: Record<string,unknown>, text: string, thinking: string, calls: ToolCall[]): ChatResponse {
   if (calls.length && raw.done_reason !== "stop" && raw.done_reason !== "tool_calls") invalid("OLLAMA_INCOMPLETE_TOOL_RESPONSE");
-  const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
   return { raw, text, ...(thinking ? {thinking}:{}), toolCalls:calls,
     finishReason:raw.done_reason === "length" ? "length" : calls.length ? "tool_calls"
       : raw.done_reason === "stop" || raw.done_reason === undefined ? "stop" : "unknown",
-    usage:{input:count(raw.prompt_eval_count),output:count(raw.eval_count)},
+    ...(count(raw.prompt_eval_count) && count(raw.eval_count) ? { usage: { input: raw.prompt_eval_count, output: raw.eval_count } } : {}),
     assistantMessage:{role:"assistant",content:text,...(thinking?{thinking}:{}),...(calls.length?{toolCalls:calls}:{})} };
 }
 export async function parseOllamaChatStream(body: ReadableStream<Uint8Array>, signal?: AbortSignal,

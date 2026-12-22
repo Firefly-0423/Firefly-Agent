@@ -303,7 +303,10 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         }
         throw failure;
       }
-      options.signal?.throwIfAborted();
+      if (!isPreSendLocalError(failure.cause)) {
+        recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure.cause });
+      }
+      remainingBudget();
       attemptStartedAtMs = Date.now();
       attemptBegan = performance.now();
       firstContentAt = undefined;
@@ -326,7 +329,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   options.onEvent?.({ type: "step_started", stepName: "chat" });
   try {
     let completed;
-    try { completed = await requestWithFallback(native || explicitSummary ? measuredMessages : options.messages); }
+    try { completed = await requestWithFallback(measuredMessages); }
     catch (failure) {
       const memoryRefusal = options.memoryRun && !(failure instanceof Error && failure.message === "MEMORY_CONTEXT_IMAGE_UNSUPPORTED");
       if (hasResponsesCompaction(measuredMessages) || memoryRefusal || partial || options.signal?.aborted || !options.imageCaptionFallback || captionAttempted) throw failure;

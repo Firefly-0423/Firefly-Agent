@@ -284,7 +284,7 @@ export class ResponsesAdapter implements ChatVendorAdapter {
     const assistant: ChatMessage = { role: "assistant", content: visible, ...(calls.length > 0 ? { toolCalls: calls } : {}),
       ...(reasoning ? { thinking: reasoning } : {}), rawAssistant: outputs };
     const ending = response.status === "incomplete" ? (response.incomplete_details?.reason === "max_output_tokens" ? "length" : "stop") : "stop";
-    const counts = response.usage ? wireUsageToUnified(response.usage) : undefined;
+    const counts = response.usage?.input_tokens !== undefined && response.usage.output_tokens !== undefined ? wireUsageToUnified(response.usage) : undefined;
     return { assistantMessage: assistant, text: visible, thinking: reasoning, refusal: refused, toolCalls: calls, finishReason: ending, raw, usage: counts };
   }
   parseStreamEvent(event: StreamEvent): StreamChunk | null {

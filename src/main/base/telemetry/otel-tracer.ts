@@ -29,6 +29,7 @@ import {
   sanitizeHostSpanName,
   sanitizeRealTarget,
   sanitizeSafeIdentifier,
+  sanitizeToolName,
   sanitizeSpanAttributes,
   summarizeToolArgsForTelemetry,
 } from "./allowlist-summary";
@@ -62,6 +63,7 @@ const PROTECTED_SPAN_ATTR_KEYS = new Set<string>([
   OTEL_GENAI_ATTRS.argSummary,
 ]);
 
+const suppressed = new AsyncLocalStorage<boolean>();
 const spanStorage = new AsyncLocalStorage<ActiveSpanContext>();
 
 const NS_PER_MS = 1_000_000n;
@@ -147,7 +149,7 @@ export function currentTelemetryContext(): ActiveSpanContext | undefined {
 
 export function startSpan(input: StartSpanInput): TelemetrySpanHandle {
   try {
-    if (!isTelemetryEnabled()) return NOOP_HANDLE;
+    if (suppressed.getStore() || !isTelemetryEnabled()) return NOOP_HANDLE;
     const parent = spanStorage.getStore();
     const traceId = input.traceId ?? parent?.traceId ?? generateHexId(16);
     const parentSpanId = input.parentSpanId !== undefined ? input.parentSpanId : (parent?.spanId ?? null);
@@ -262,12 +264,12 @@ export function withSpan<T>(
   input: WithSpanInput,
   fn: (span: TelemetrySpanHandle) => T,
 ): T {
-  if (!isTelemetryEnabled()) {
-    return fn(NOOP_HANDLE);
+  if (suppressed.getStore() || !isTelemetryEnabled()) {
+    return suppressed.run(true, () => fn(NOOP_HANDLE));
   }
   const span = startSpan(input);
   if (span === NOOP_HANDLE) {
-    return fn(NOOP_HANDLE);
+    return suppressed.run(true, () => fn(NOOP_HANDLE));
   }
   const parent = spanStorage.getStore();
   const accountScope = input.accountScope?.trim() || parent?.accountScope || getTelemetryAccountScope();
@@ -364,7 +366,7 @@ export interface RecordLlmSpanInput {
  */
 export function recordLlmSpan(input: RecordLlmSpanInput): TelemetrySpanHandle | null {
   try {
-    if (!isTelemetryEnabled()) return null;
+    if (suppressed.getStore() || !isTelemetryEnabled()) return null;
     const parent = spanStorage.getStore();
     const traceId = input.traceId ?? parent?.traceId ?? generateHexId(16);
     const parentSpanId = input.parentSpanId !== undefined ? input.parentSpanId : (parent?.spanId ?? null);
@@ -553,7 +555,7 @@ export interface RecordToolSpanInput {
  */
 export function recordToolSpan(input: RecordToolSpanInput): TelemetrySpanHandle | null {
   try {
-    if (!isTelemetryEnabled()) return null;
+    if (suppressed.getStore() || !isTelemetryEnabled()) return null;
     if (input.deduplicated === true || input.recoveryReplay === true) return null;
 
     const parent = spanStorage.getStore();
@@ -572,10 +574,9 @@ export function recordToolSpan(input: RecordToolSpanInput): TelemetrySpanHandle 
     const startNano = (BigInt(startMs) * NS_PER_MS).toString();
     const { endNano } = endNanoFrom(startNano, startMs, durationMs);
 
-    const safeToolName = sanitizeSafeIdentifier(input.toolName, "unknown_tool");
+    const safeToolName = sanitizeToolName(input.toolName);
     const safeRealTarget = sanitizeRealTarget(input.realTarget, safeToolName);
     const safeOutcome: ToolExecutionOutcome = isToolExecutionOutcome(input.outcome) ? input.outcome : "unknown";
-    const safeCallId = input.toolCallId ? sanitizeSafeIdentifier(input.toolCallId, "") : "";
     const safeErrorCode = input.errorCode
       ? sanitizeErrorCode(input.errorCode) ?? sanitizeErrorType(input.errorCode)
       : (input.error !== undefined ? sanitizeErrorType(input.error) : undefined);
@@ -604,7 +605,6 @@ export function recordToolSpan(input: RecordToolSpanInput): TelemetrySpanHandle 
     const rawAttrs: Record<string, unknown> = {
       [OTEL_GENAI_ATTRS.operationName]: "execute_tool",
       [OTEL_GENAI_ATTRS.toolName]: safeToolName,
-      ...(safeCallId ? { [OTEL_GENAI_ATTRS.toolCallId]: safeCallId } : {}),
       [OTEL_GENAI_ATTRS.primitive]: primitive,
       [OTEL_GENAI_ATTRS.spanKind]: "tool",
       [OTEL_GENAI_ATTRS.toolOutcome]: safeOutcome,

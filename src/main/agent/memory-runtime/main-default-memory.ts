@@ -448,6 +448,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                       runId: run.identity.runId,
                     });
                   }
+                  // Local profile validation cannot turn a completed wire response into another request.
+                  dispatched = false;
                   assertProfile();
                   return messages;
                 } catch (error) {

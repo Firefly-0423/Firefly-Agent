@@ -250,3 +250,13 @@ describe("telemetry IPC authorization and validation", () => {
     await expect(handlers.getDashboard(event, { days: 7 })).rejects.toThrow("TELEMETRY_UNAVAILABLE");
   });
 });
+
+it("rejects export before reading a snapshot while clear is pending", async () => {
+  const { handlers, host, event, writeFile } = setup();
+  const clearing = handlers.clear(event, { confirmed: true });
+  const exporting = handlers.exportOtlp(event, { traceId: VALID_TRACE_ID });
+  await clearing;
+  expect(await exporting).toEqual({ exported: false, reason: "TELEMETRY_DATA_CLEARED" });
+  expect(host.exportTraceToOtlpJson).not.toHaveBeenCalled();
+  expect(writeFile).not.toHaveBeenCalled();
+});
