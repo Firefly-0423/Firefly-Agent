@@ -1,4 +1,4 @@
-import {afterDurableRepairPair} from "../tools/project-repair-observer";
+import {afterDurableRepairPair,noteOtherRepairMutation} from "../tools/project-repair-observer";
 import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
@@ -359,6 +359,9 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
     checkPermission: run.toolDispatchContext.checkPermission ? (toolId: string, args: Record<string, unknown>) => raceWithSignal(
       run.toolDispatchContext.checkPermission!(toolId, args, host.signal, { toolCallId: invocation.id }), host.signal) : undefined,
     onExecutionStarted: () => {
+      if(effect!=="read_only"&&invocation.name!=="write_file"&&invocation.name!=="run_verification"){
+        noteOtherRepairMutation(run.toolDispatchContext.toolContext);
+      }
       if (!run.toolCallStartedAt.has(invocation.id)) {
         host.onToolLifecycle?.({ toolCallId: invocation.id, toolName: invocation.name, toolSideEffect: effect, ...externalReceipt(run, invocation), status: "started" });
         run.toolCallStartedAt.set(invocation.id, Date.now());

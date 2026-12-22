@@ -8,7 +8,7 @@ import type {RepairHost,RepairCandidate} from "../tools/project-repair-capture";
 import type {ToolContext} from "../../tooling/registry/tool-context";
 import type {ProjectRepairRegistration} from "../tools/project-repair-observer";
 const sha=(s:string)=>createHash("sha256").update(s).digest("hex");
-export interface LessonSession {sessionId:string;project:string;root:string;profileId:string;destination:string|null;account:string;actor:string}
+export interface LessonSession {sessionId:string;project:string;root:string;profileId:string;destination:string|null;bindingId:string;account:string;actor:string}
 type Target={accountKey:string;actorKey:string;sessionId:string;projectKey:string|null;runId:string;modelProfileId:string;grantEpoch:number;
  evidenceEpoch?:{kind:"new"|"resume";originRunId:string};assertCurrent():void};
 type Options={session:(id:string)=>LessonSession|null;read:(project:string)=>Promise<ProjectJournal>;epoch:(project:string,request:ProjectEpochRequest)=>Promise<ProjectEpochSnapshot|null>;cas:(project:string,previous:number,j:ProjectJournal)=>Promise<ProjectJournal>;hint:()=>void;ownsSink:(sink:object,id:string,run:string)=>boolean};
@@ -20,12 +20,14 @@ const section=(rows:JournalEntry[])=> {
  return [...grouped.keys()].sort().map(kind=>"- "+repairGuidance[kind]+" ("+[...grouped.get(kind)!].sort().join(", ")+")").join("\n");
 };
 const content=(rows:JournalEntry[])=>"# Firefly 项目经验\n\n"+section(rows)+"\n";
-const same=(a:LessonSession|null,b:LessonSession)=>!!a&&a.project===b.project&&a.account===b.account&&a.actor===b.actor&&a.profileId===b.profileId&&a.destination===b.destination&&a.root===b.root;
+const same=(a:LessonSession|null,b:LessonSession)=>!!a&&a.project===b.project&&a.account===b.account&&a.actor===b.actor&&a.profileId===b.profileId&&a.destination===b.destination&&a.bindingId===b.bindingId&&a.root===b.root;
 /** One installed desktop/account owner; all journal access uses its existing actor writer. */
 export function createProjectLessons(o:Options){
  let closed=false;const active=new Map<string,ProjectJournal>(),changing=new Set<string>(),queued=new Map<string,LessonSession>(),runs=new Map<string,{key:string;seal:Promise<ProjectEpochSnapshot|null>}>();
+ // Volatile staging cannot be reconstructed from tool JSON after a process loss.
+ // Recovery starts only after the real SQLite owner records one admitted candidate.
  const staged=new Map<string,{candidate:RepairCandidate;s:LessonSession;epoch:number;rootKey:string}>();
- const get=(id:string)=>{try{return closed?null:o.session(id)}catch{return null}};
+ const get=(id:string)=>{try{const session=closed?null:o.session(id);return session?{...session}:null}catch{return null}};
  const load=async(project:string)=>{const j=await o.read(project);const seen=active.get(project);if(!seen||j.revision>=seen.revision)active.set(project,j);return active.get(project)!};
  const save=async(s:LessonSession,j:ProjectJournal,n:ProjectJournal)=>{const next=await o.cas(s.project,j.revision,{...n,revision:j.revision+1});const seen=active.get(s.project);if(!seen||next.revision>=seen.revision)active.set(s.project,next);return next};
  function live(s:LessonSession,epoch:number,rootKey:string,willWrite:boolean){
@@ -126,7 +128,7 @@ export function createProjectLessons(o:Options){
    const j=await load(s.project),root=inspectRepairRoot(s.root);if(j.pendingDigest)queue(s);
    const epoch=t.evidenceEpoch;
    if(!root||!epoch||(epoch.kind==="new"&&epoch.originRunId!==t.runId))return [];
-   const key=JSON.stringify([s.account,s.actor,s.project,t.sessionId,t.runId,s.destination,t.grantEpoch,epoch.kind,epoch.originRunId]);
+   const key=JSON.stringify([s.account,s.actor,s.project,t.sessionId,t.runId,s.destination,s.bindingId,t.grantEpoch,epoch.kind,epoch.originRunId]);
    const valid=()=>{try{t.assertCurrent();return !signal.aborted&&live(s,j.epoch,root.key,false)
     &&active.get(s.project)?.fileRevision===j.fileRevision&&!active.get(s.project)?.pendingDigest}catch{return false}};
    let run=runs.get(t.runId);
@@ -134,7 +136,7 @@ export function createProjectLessons(o:Options){
     if(runs.size>=256)return [];
     // Seal missing permissions as empty in this live run as well; later grants cannot widen it.
     const readable=live(s,j.epoch,root.key,false);
-    const seal=readable&&s.destination!==null?o.epoch(s.project,{...epoch,consumerSession:t.sessionId,destination:s.destination,
+    const seal=readable&&s.destination!==null?o.epoch(s.project,{...epoch,consumerSession:t.sessionId,destination:s.destination,workspaceBindingId:s.bindingId,
      lessonEpoch:j.epoch,rootKey:root.key}):Promise.resolve(null);
     run={key,seal};runs.set(t.runId,run);
    }

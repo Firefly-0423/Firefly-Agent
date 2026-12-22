@@ -22,15 +22,24 @@ interface Step {stepId:string;type:Kind;cwd:string;exitCode:number|null;passed:b
 type Pending = {tool:"write_file"|"run_verification";apply:()=>boolean};
 export function createRepairCapture(owner: RepairHost) {
   let seq=0;
+  let writeId:string|undefined;
   let failed:{id:string;kind:Kind;recipe:string;seq:number}|undefined;
   let fix:{id:string;file:string;version:string;sourceStamp:string;lessonKind:RepairLessonKind;incident:number}|undefined;
   const pending = new Map<string,Pending>();
+  function invalidateEpisode(){
+    pending.clear();failed=undefined;fix=undefined;writeId=undefined;seq++;
+  }
   function stage(id:string,p:Pending){
-    if(!id||pending.has(id)||pending.size>=24){pending.clear();failed=undefined;fix=undefined;seq++;return}
+    if(!id||pending.has(id)||pending.size>=24){invalidateEpisode();return}
     pending.set(id,p);
   }
   return {
-    armed:()=>!!failed&&owner.isCurrent(),
+    beginWrite(id:string){
+      if(!failed||!owner.isCurrent())return false;
+      if(writeId!==undefined){invalidateEpisode();return false}
+      writeId=id;return true;
+    },
+    invalidateEpisode,
     sample(file:string){return failed&&owner.isCurrent()?owner.sample(file):null},
     beginVerification(id:string,kind:Kind,cwd:string,recipe:string){
       if(!owner.isCurrent()||!owner.acceptsDirectory(cwd)||!recipe)return;
@@ -42,7 +51,7 @@ export function createRepairCapture(owner: RepairHost) {
           ||!Number.isSafeInteger(step.exitCode)||step.exitCode===null||step.exitCode<0)return;
         if(!step.passed&&step.exitCode!==0){
           stage(id,{tool:"run_verification",apply:()=>{
-            if(owner.isCurrent()){failed={id,kind,recipe,seq:++seq};fix=undefined}return false;
+            if(owner.isCurrent()){invalidateEpisode();failed={id,kind,recipe,seq}}return false;
           }});
           return;
         }
@@ -56,13 +65,13 @@ export function createRepairCapture(owner: RepairHost) {
             startRootKey:workspaceRootKey,endRootKey:workspaceRootKey,startFingerprint:repair.version,endFingerprint:repair.version,
             passed:true,exitCode:0,timedOut:false,skipped:false,cancelled:false};
           owner.enqueue({row,file:repair.file,failureCallId:incident.id,repairCallId:repair.id,lessonKind:repair.lessonKind,sourceStamp:repair.sourceStamp});
-          failed=undefined;fix=undefined;return true;
+          invalidateEpisode();return true;
         }});
       };
     },
     changedFile(id:string,file:string,version:string,sourceStamp:string,lessonKind:RepairLessonKind){
       const incident=failed;
-      if(!incident||!owner.isCurrent()||owner.sample(file)?.stamp!==sourceStamp)return;
+      if(!incident||writeId!==id||!owner.isCurrent()||owner.sample(file)?.stamp!==sourceStamp)return;
       stage(id,{tool:"write_file",apply:()=>{
         if(failed===incident&&owner.isCurrent()&&owner.sample(file)?.stamp===sourceStamp){
           fix={id,file,version,sourceStamp,lessonKind,incident:incident.seq};

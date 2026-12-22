@@ -16,12 +16,15 @@ import type {ProjectJournal,ProjectEpochRequest,ProjectEpochSnapshot} from "../.
 it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 + exact committed transcript write fixed project file; evidence revokes synchronously",async()=>{
  const f=recallFixture(),root=fs.mkdtempSync(path.join(os.tmpdir(),"p32-lesson-real-")),sessions=new Map<string,LessonSession>();
  const run="run-proof",sid="producer",newSid="consumer",project=projectKeyForWorkspaceRoot(root),account=f.repo?"scope-a":"",actor="actor-a",profileId="local",dest="local-model";
- const start=(id:string)=>sessions.set(id,{sessionId:id,root,project,actor,account,profileId,destination:dest});start(sid);start(newSid);
- const store=new ConversationTranscriptStore(path.join(f.root,"transcripts"));const sink=createTranscriptSink({store,conversationId:sid,runId:run,assistantTurnId:"assistant-1"});
+ const start=(id:string)=>sessions.set(id,{sessionId:id,root,project,actor,account,profileId,destination:dest,bindingId:"initial-"+id});start(sid);start(newSid);
+ const store=new ConversationTranscriptStore(path.join(f.root,"transcripts"));let sink=createTranscriptSink({store,conversationId:sid,runId:run,assistantTurnId:"assistant-1"});
  const port={epoch:(project:string,epochRequest:ProjectEpochRequest)=>f.command("projectEpoch",{project,epochRequest}) as Promise<ProjectEpochSnapshot|null>,read:(project:string)=>f.command("projectRead",{project}) as Promise<ProjectJournal>,cas:(project:string,previous:number,journal:ProjectJournal)=>f.command("projectCas",{project,previous,journal},crypto.randomUUID()) as Promise<ProjectJournal>};
  let lessons=createProjectLessons({...port,cas:(...args)=>port.cas(...args),session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:(sink,id,r)=>{try{const v=readTranscriptSinkBinding(sink as TranscriptSink,store);return v.conversationId===id&&v.runId===r}catch{return false}}});
- const unregister=registerProjectRepairHost(lessons.resolveHost),file=path.join(root,"lesson.ts"),output=path.join(root,".firefly","learned-rules.md");
- const base:ToolContext={mode:"work",conversationId:sid,runId:run,resolvedWorkspaceRoot:root,userQuery:"offline test",fileAccessLevel:"full"};
+ const unregister=registerProjectRepairHost(ctx=>lessons.resolveHost(ctx)),file=path.join(root,"lesson.ts"),output=path.join(root,".firefly","learned-rules.md");
+ let base:ToolContext={mode:"work",conversationId:sid,runId:run,resolvedWorkspaceRoot:root,userQuery:"offline test",fileAccessLevel:"full"};
+ const selectRun=(id:string)=>{
+  base={...base,runId:id};sink=createTranscriptSink({store,conversationId:sid,runId:id,assistantTurnId:"assistant-"+id});
+ };
  const grants=()=>lessons.getGrant(sid,()=>{}),set=async(op:"write"|"read",enabled:boolean)=>lessons.setGrant(sid,op,enabled,(await grants()).revision,()=>{});
  const call=async(id:string,name:"run_verification"|"write_file",args:Record<string,unknown>)=>{
   const ctx=createToolInvocationContext(base,{toolCallId:id,authorizedToolCall:{toolId:name,args,approvalRequired:false}});
@@ -31,10 +34,33 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   await afterDurableRepairPair(base,id,name,true,sink);return JSON.parse(result);
  };
  try{
-  fs.writeFileSync(path.join(root,"package.json"),'{"name":"p32-fixture","private":true}');fs.writeFileSync(path.join(root,"tsconfig.json"),'{"compilerOptions":{"skipLibCheck":true,"noEmit":true},"include":["lesson.ts"]}');fs.writeFileSync(file,'const count: number = "bad";\n');
+  fs.writeFileSync(path.join(root,"package.json"),'{"name":"p32-fixture","private":true}');fs.writeFileSync(path.join(root,"tsconfig.json"),'{"compilerOptions":{"skipLibCheck":true,"noEmit":true},"include":["lesson.ts","other.ts"]}');fs.writeFileSync(file,'const count: number = "bad";\n');
   fs.mkdirSync(path.join(root,"node_modules"));fs.cpSync(path.dirname(require.resolve("typescript/package.json")),path.join(root,"node_modules","typescript"),{recursive:true});
   expect(await grants()).toMatchObject({write:false,read:false});await set("write",true);await set("read",true);
   const verify={cwd:root,verificationType:"typecheck"};
+  const other=path.join(root,"other.ts");fs.writeFileSync(other,"export const other = 1;\n");
+  selectRun("ordinary-multiple-write");
+  expect((await call("multi-failure","run_verification",verify)).passed).toBe(false);
+  expect((await call("multi-classified","write_file",{path:file,content:"const count: number = 1;\n"})).success).toBe(true);
+  expect((await call("multi-unclassified","write_file",{path:other,content:"export const other = 2;\n"})).success).toBe(true);
+  expect((await call("multi-pass","run_verification",verify)).passed).toBe(true);
+  expect(lessons.hasQueued()).toBe(false);
+
+  fs.writeFileSync(file,'const count: number = "bad";\n');
+  selectRun("paired-before-idle-crash");
+  expect((await call("crash-failure","run_verification",verify)).passed).toBe(false);
+  expect((await call("crash-fix","write_file",{path:file,content:"const count: number = 1;\n"})).success).toBe(true);
+  expect((await call("crash-pass","run_verification",verify)).passed).toBe(true);
+  expect(lessons.hasQueued()).toBe(true);expect((await port.read(project)).entries).toHaveLength(0);
+  lessons.close();f.reopen();
+  lessons=createProjectLessons({...port,cas:(...args)=>port.cas(...args),session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:(sink,id,r)=>{
+   try{const v=readTranscriptSinkBinding(sink as TranscriptSink,store);return v.conversationId===id&&v.runId===r}catch{return false}
+  }});
+  await grants();
+  expect(lessons.hasQueued()).toBe(false);expect((await port.read(project)).entries).toHaveLength(0);
+  expect(fs.existsSync(output)).toBe(false);
+  fs.writeFileSync(file,'const count: number = "bad";\n');
+  selectRun(run);
   const bad=await call("failed","run_verification",verify);expect(bad.passed).toBe(false);expect(bad.exitCode).toBeGreaterThan(0);
   expect((await call("changed","write_file",{path:file,content:"const count: number = 1;\n"})).success).toBe(true);
   let releaseCommit!:()=>void,markParked!:()=>void;
@@ -97,6 +123,14 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   const laterLease={...resume,runId:"renewed-resume",grantEpoch:2,assertCurrent(){if(!leaseActive)throw Error("expired current lease")}};
   const [stillOriginal]=await lessons.prepare(laterLease,signal);expect(stillOriginal.atSend()?.content).toContain("typecheck");
   leaseActive=false;expect(stillOriginal.atSend()).toBeNull();
+
+  const scope=sessions.get(newSid)!;
+  sessions.set(newSid,{...scope,root:path.join(root,"normal-other-folder"),bindingId:"other-binding"});
+  expect(restored.atSend()).toBeNull();
+  sessions.set(newSid,{...scope,bindingId:"fresh-binding-same-root"});
+  expect(restored.atSend()).toBeNull();
+  expect(await lessons.prepare({...resume,runId:"attempt-after-rebinding"},signal)).toEqual([]);
+  expect((await lessons.prepare({...target,runId:"fresh-binding-fresh-run",evidenceEpoch:{kind:"new",originRunId:"fresh-binding-fresh-run"}},signal))[0]?.atSend()?.role).toBe("user");
   expect(await lessons.prepare({...resume,runId:"other-session",sessionId:sid},signal)).toEqual([]);
   for(const entry of sessions.values())entry.destination="same-profile-different-account-generation";
   expect(restored.atSend()).toBeNull();

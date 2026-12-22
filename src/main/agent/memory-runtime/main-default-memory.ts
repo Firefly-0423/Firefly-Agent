@@ -1096,13 +1096,15 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   function panelInvalidated(){try{const w=options.getSettingsWindow?.();if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send(IPC.MEMORY_PANEL_INVALIDATED)}catch{/* May close mid-event. */}}
   const projectLessons=createProjectLessons({
     session(id){const session=options.getSession(id);if(closing||!session||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return null;
-      const root=session.workspaceBinding?.workspaceRoot,project=projectOf(id);if(!root||!project)return null;
+      const workspace=session.workspaceBinding,root=workspace?.workspaceRoot,project=projectOf(id);
+      if(!root||!project||!workspace||!Number.isSafeInteger(workspace.boundAt)||workspace.boundAt<0)return null;
+      const bindingId=workspace.bindingId??"legacy-"+workspace.boundAt;
       const profileId=selectedProfile(id),profile=options.settings().modelProfiles?.find(p=>p.id===profileId);
       if(!profile)return null;
       const wire=vendorConfigFromSettings(profile);
       const generation=getSavedModelDestinationGeneration(profileId);
       const destination=generation?createHash("sha256").update(JSON.stringify([profileId,generation,wire.provider,wire.model,wire.baseUrl,wire.explicitTransport??null])).digest("hex"):null;
-      return {sessionId:id,root,project,profileId,destination,account:SCOPE,actor:ACTOR};
+      return {sessionId:id,root,project,profileId,destination,bindingId,account:SCOPE,actor:ACTOR};
     },
     async read(project){const core=await resources(false);return core.recall.projectRead(core.settingsActor,project)},
     async epoch(project,request){const core=await resources(false);return core.recall.projectEpoch(core.settingsActor,project,request)},

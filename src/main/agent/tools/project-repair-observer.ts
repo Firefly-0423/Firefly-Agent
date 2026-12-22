@@ -35,9 +35,11 @@ export interface RepairWriteObservation {
   finished(before:Buffer|null,after:Buffer):void;
 }
 export function observeRepairWrite(ctx:ToolContext|undefined,input:Record<string,unknown>,file:string):RepairWriteObservation|undefined{
-  if(!usable(ctx,"write_file",input)||input.append===true||typeof input.content!=="string"||Buffer.byteLength(input.content)>262144)return;
+  if(!usable(ctx,"write_file",input))return;
   try{
-    const r=runs.get(getToolRunScope(ctx));if(!r?.capture.armed())return;
+    const r=runs.get(getToolRunScope(ctx));
+    // Count every authorized attempt, including writes the finite classifier cannot interpret.
+    if(!r?.capture.beginWrite(ctx.toolCallId)||input.append===true||typeof input.content!=="string"||Buffer.byteLength(input.content)>262144)return;
     const relative=path.relative(r.root,file).replaceAll("\\","/");
     if(!relative||relative.startsWith("../")||path.isAbsolute(relative)||
       relative.split("/").some(p=>!p||p.startsWith(".")||/^(node_modules|target|dist|build)$/i.test(p))||
@@ -59,6 +61,10 @@ export function observeRepairWrite(ctx:ToolContext|undefined,input:Record<string
       },
     };
   }catch{/* No evidence. */}
+}
+/** A separate mutator cannot silently piggyback on earlier single-edit evidence. */
+export function noteOtherRepairMutation(ctx:ToolContext|undefined){
+  if(ctx)runs.get(getToolRunScope(ctx))?.capture.invalidateEpisode();
 }
 /** Runs only after the actual transcript write and checkpoint. Enqueues metadata without awaiting storage. */
 export function afterDurableRepairPair(ctx:ToolContext|undefined,id:string,tool:string,ok:boolean,sink:object){

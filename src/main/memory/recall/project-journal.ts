@@ -2,10 +2,10 @@ import type {CommittedVerificationV1} from "../../../shared/evidence/verificatio
 import {isRepairLessonKind,type RepairLessonKind} from "./project-lesson-kinds";
 import {objectFields} from "../core/command-validation";
 export interface ProjectEpochRequest {
- kind:"new"|"resume";originRunId:string;consumerSession:string;destination:string;lessonEpoch:number;rootKey:string;
+ kind:"new"|"resume";originRunId:string;consumerSession:string;destination:string;workspaceBindingId:string;lessonEpoch:number;rootKey:string;
 }
 export interface ProjectEpochSnapshot {
- originRunId:string;consumerSession:string;destination:string;lessonEpoch:number;rootKey:string;
+ originRunId:string;consumerSession:string;destination:string;workspaceBindingId:string;lessonEpoch:number;rootKey:string;
  fileDigest:string|null;fileRevision:number;receiptIds:string[];
 }
 export interface JournalEntry {row:CommittedVerificationV1;file:string;failureCallId:string;repairCallId:string;lessonKind?:RepairLessonKind}
@@ -15,15 +15,15 @@ const nat=(n:unknown)=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
 const text=(s:unknown):s is string=>typeof s==="string"&&s.length>0&&s.length<=512&&!/[\u0000-\u001f\u007f]/.test(s);
 function invalid():never{throw Error("MEMORY_PROJECT_INVALID")}
 export function parseProjectEpoch(value:unknown):ProjectEpochRequest{
- const r=objectFields(value,["kind","originRunId","consumerSession","destination","lessonEpoch","rootKey"]);
- if((r.kind!=="new"&&r.kind!=="resume")||![r.originRunId,r.consumerSession,r.destination,r.rootKey].every(text)
+ const r=objectFields(value,["kind","originRunId","consumerSession","destination","workspaceBindingId","lessonEpoch","rootKey"]);
+ if((r.kind!=="new"&&r.kind!=="resume")||![r.originRunId,r.consumerSession,r.destination,r.workspaceBindingId,r.rootKey].every(text)
   ||!nat(r.lessonEpoch))invalid();
  return r as unknown as ProjectEpochRequest;
 }
 export function snapshotProjectEpoch(req:ProjectEpochRequest,current:ProjectJournal,previous:readonly ProjectEpochSnapshot[]){
  if(current.rootKey!==req.rootKey||current.readProfile!==req.destination||current.epoch!==req.lessonEpoch)return {snapshot:null};
  const original=previous.find(s=>s.originRunId===req.originRunId);
- if(original)return {snapshot:original.consumerSession===req.consumerSession&&original.destination===req.destination
+ if(original)return {snapshot:original.consumerSession===req.consumerSession&&original.workspaceBindingId===req.workspaceBindingId&&original.destination===req.destination
   &&original.lessonEpoch===current.epoch&&original.rootKey===req.rootKey?original:null};
  if(req.kind==="resume")return {snapshot:null};
  const {kind:_kind,...binding}=req;

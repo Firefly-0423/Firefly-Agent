@@ -8,7 +8,7 @@ function fixture(){
     sample:()=>({stamp:current,identity:"id"}),enqueue:row=>{saved.push(row)}});
   return { cap,saved,set(v:string){current=v},revoke(){active=false},
     fail(id:string){cap.beginVerification(id,"test","root","exact-plan")?.(failed)},
-    fix(id:string){cap.changedFile(id,"src/a.ts","id:after","after","typed-literal")},
+    fix(id:string){cap.beginWrite(id);cap.changedFile(id,"src/a.ts","id:after","after","typed-literal")},
     ok(id:string,recipe="exact-plan"){return cap.beginVerification(id,"test","root",recipe)}};
 }
 it("binds a genuine same-plan pass to exactly three durable host pairs before queueing",()=>{
