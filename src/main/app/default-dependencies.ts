@@ -71,7 +71,7 @@ import { createLlmClient } from "../agent/services/llm/llm-client";
 import { createEmbeddingIndexService } from "../agent/services/embedding/embedding-index-service";
 import "../memory/legacy/rag-recall-source";
 import { addL2MemoryVector, deleteUserMemoryVectors, flushRAGStore, flushRAGStoreSync, getEntriesBySource, initRAG, isUserMemoryVectorStoreReady, } from "../knowledge/rag";
-import { getEmbeddingProvider } from "../knowledge/rag/embedding";
+import { createLocalEmbeddingProvider } from "../knowledge/rag/embedding";
 import { toolRegistry } from "../tooling/registry/tool-registry";
 import { setLive2dWorkSignalSender } from "../agent/runtime/live2d-work-signal";
 import { registerAllTools } from "../agent/tools/tool-registration";
@@ -402,20 +402,9 @@ function buildBackgroundDeps(
         throw err;
       }
     },
-    scheduleEmbeddingRefresh: async () => {
-      services.embedding.scheduleStartupRefreshes();
-    },
-    // initReranker 会自行检测模型是否已安装，没装就降级为 none
-    initializeReranker: async () => {
-      try {
-        const { initReranker } = await import("../knowledge/rag/reranker");
-        const { rerankerMode } = loadModelSettings();
-        await initReranker(rerankerMode);
-        logger.info(LogTag.Reranker, "initialized with mode:", rerankerMode);
-      } catch (err) {
-        logger.warn(LogTag.Reranker, "startup init failed:", err);
-      }
-    },
+    // Work/Code and application start do not initialize retrieval models. Chat loads opted-in local models on demand.
+    scheduleEmbeddingRefresh: async () => {},
+    initializeReranker: async () => {},
     prewarmScreenshot: async () => {
       await services.screenshot.prewarm();
     },
@@ -1470,8 +1459,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
             socialAtomStore: services.social.store,
             chatsStore,
             socialContextScheduler: services.social.scheduler,
-            getEmbeddingProvider,
-            getStickerEmbeddingIndex: () => services.embedding.getStickerEmbeddingIndex(),
+            getEmbeddingProvider:()=>createLocalEmbeddingProvider("bgem3"),
+            getStickerEmbeddingIndex: () => services.embedding.ensureChatStickerIndex(),
             skillRegistry,
             toolRegistry,
             loadUserProfile,

@@ -101,6 +101,8 @@ export type ModelSettings = {
   embeddingDimensions?: number;
   embeddingModel: "bgem3";
   rerankerMode: "standard" | "none";
+  /** Explicit existing Settings reranker selection; missing in old profiles means off for personal recall. */
+  chatSemanticRecallEnabled?:boolean;
   /** 整个聊天请求的总超时（秒），范围 30–1800，默认 300。 */
   chatRequestTimeoutSec: number;
   stickerSimilarityThreshold: number;
@@ -339,6 +341,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
       ? clampTo(Math.round(input.chatRequestTimeoutSec), 30, 1800)
       : 300,
     rerankerMode: input?.rerankerMode === "none" ? "none" : "standard",
+    chatSemanticRecallEnabled:input?.chatSemanticRecallEnabled===true&&input.rerankerMode!=="none",
     embeddingModel: "bgem3",
     embeddingDimensions: typeof input?.embeddingDimensions === "number" && Number.isFinite(input.embeddingDimensions) && input.embeddingDimensions > 0 ? Math.round(input.embeddingDimensions) : undefined,
     multimodal,

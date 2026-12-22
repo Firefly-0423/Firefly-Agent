@@ -543,9 +543,10 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     return applyEmbeddingModel(modelKey);
   });
 
-  ipc.handle(IPC.RERANKER_SET_MODE, async (_event, mode: "standard" | "none") => {
-    saveModelSettings({ ...getModelSettings(), rerankerMode: mode });
-    await initReranker(mode);
+  ipc.handle(IPC.RERANKER_SET_MODE, async (event, mode: "standard" | "none") => {
+    assertSettingsSender(event);if(mode!=="standard"&&mode!=="none")throw Error("INVALID_RERANKER_MODE");
+    saveModelSettings({ ...getModelSettings(), rerankerMode: mode,chatSemanticRecallEnabled:mode==="standard" });
+    if(mode==="none")await initReranker("none");
     logger.info(LogTag.Firefly, "reranker mode switched to", mode);
     return true;
   });

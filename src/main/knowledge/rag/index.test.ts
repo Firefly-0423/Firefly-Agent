@@ -5,17 +5,17 @@ import { tmpdir } from "node:os";
 import type { EmbeddingProvider } from "./embedding";
 const profile = vi.hoisted(() => ({ root: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => profile.root, getAppPath: () => profile.root } }));
-const target = vi.hoisted(() => ({ next: null as EmbeddingProvider | null }));
+const target = vi.hoisted(() => ({ next: null as EmbeddingProvider | null,withoutModel:false }));
 const provider: EmbeddingProvider = { name: "garden-vectors", dims: 2,
   embed: async text => text.includes("shade") ? [0, 1] : [1, 0],
   embedBatch: async texts => texts.map(text => text.includes("shade") ? [0, 1] : [1, 0]) };
-vi.mock("./embedding", async original => ({ ...await original<typeof import("./embedding")>(), getEmbeddingProvider: () => target.next ?? provider }));
+vi.mock("./embedding", async original => ({ ...await original<typeof import("./embedding")>(), getEmbeddingProvider: () => target.withoutModel?null:target.next ?? provider }));
 import * as rag from "./index";
 beforeEach(async () => {
   profile.root = mkdtempSync(join(tmpdir(), "ff-rag-api-"));
   await rag.initRAG();
 });
-afterEach(async () => { target.next = null; await rag.flushRAGStore(); rag.resetRAG(); rmSync(profile.root, { recursive: true, force: true }); });
+afterEach(async () => { target.next = null;target.withoutModel=false; await rag.flushRAGStore(); rag.resetRAG(); rmSync(profile.root, { recursive: true, force: true }); });
 it("makes user vectors writable once initialized", () => {
   expect(rag.isUserMemoryVectorStoreReady()).toBe(true);
 });
@@ -68,4 +68,12 @@ it.each([
   target.next = { ...provider, name: "next-vectors", dims };
   expect(await rag.switchEmbeddingModel("bgem3")).toEqual({ ok: true, clearedEntries: cleared });
   expect(rag.getEntriesBySource("garden-fixture")).toHaveLength(remaining);
+});
+
+it("retains scoped lexical search of existing imported documents after restart without any provider",async()=>{
+ const doc=await rag.importDocumentForTurn("quartz stone", "geology.md");
+ await rag.importDocumentForTurn("quartz outside selection","elsewhere.md");await rag.flushRAGStore();rag.resetRAG();target.withoutModel=true;
+ await rag.initRAG("local",undefined,undefined,undefined,undefined,{personalMemoryMode:"smh"});
+ const hits=await rag.searchImportedDocumentChunksForImportIds("quartz",[doc.importId],3);
+ expect(hits.length).toBeGreaterThan(0);expect(hits.every(hit=>hit.importId===doc.importId)).toBe(true);
 });
