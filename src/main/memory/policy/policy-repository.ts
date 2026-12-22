@@ -21,6 +21,7 @@ import {policySubjectKey as subject} from "./fact-identity";
 import {NATURAL_VERSION,assertTypedUserFact,factDigest,naturalAssertion,parseNaturalEdit,tentativeLanguagePreference,typedUserFact,validateNaturalResponse,type NaturalProposal} from "./natural-protocol";
 import {NaturalJobRepository} from "./natural-job-repository";
 import {automaticNaturalProposal} from "./natural-automation";
+import {canCoalesceTypedPeers,canReplaceEarlierInference} from "./typed-consolidation";
 
 const POLICY_VERSION="main-preferences-v1";
 const NATURAL_ADD_VERSION="natural-add-v1";
@@ -202,12 +203,12 @@ export class PolicyRepository {
    if(r.state==="invalidated" as Candidate["state"]||r.sourceRef.sourceId===o.sourceRef.sourceId)continue;
    const sameValue=r.typed!.assertionKey===o.typed.assertionKey;
    let strong:Candidate|undefined,weak:Candidate|undefined;
-   if(sameValue&&r.state==="candidate"&&o.state==="candidate"&&r.fact.assertionKind===o.fact.assertionKind){[strong,weak]=r.id<o.id?[r,o]:[o,r]}
+   const observation=(c:Candidate)=>({assertionKind:c.fact.assertionKind,referenceTime:c.fact.time.referenceTime});
+   if(sameValue&&r.state==="candidate"&&o.state==="candidate"&&canCoalesceTypedPeers(observation(r),observation(o))){[strong,weak]=r.id<o.id?[r,o]:[o,r]}
    else for(const [winner,loser] of [[r,o],[o,r]]){
     if(loser.state!=="candidate"||!confirmed(winner))continue;
     // A later actual user statement is not an inference. Equal-priority or undated conflicts remain for review.
-    const earlier=loser.fact.time.referenceTime,newer=winner.fact.time.referenceTime;
-    if(sameValue||(loser.fact.assertionKind==="inference"&&earlier!==null&&newer!==null&&earlier<newer)){strong=winner;weak=loser;break}
+    if(sameValue||canReplaceEarlierInference(observation(winner),observation(loser))){strong=winner;weak=loser;break}
    }
    if(!strong||!weak)continue;const origins=[...new Set([...(strong.mergedFrom??[]),weak.id,...(weak.mergedFrom??[])])];if(origins.length>16)continue;
    // A merged source retains its own row/evidence; it does not become independent confirmation or active fact support.
@@ -219,8 +220,11 @@ export class PolicyRepository {
  /** Indexed owner page; bound the authenticated support/review fanout too. Ambiguous or oversized facts stay unchanged. */
  dreamingPage(scope:string,actor:string,after:string,limit:number,now:number){
   if(now!==transactionNow(this.db)||!Number.isInteger(limit)||limit<1||limit>16)throw Error("MEMORY_INPUT_INVALID");
-  const rows=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id>? ORDER BY id LIMIT ?").all(scope,after,limit);
-  let consolidated=0;const ids=new Set<string>();const items=rows.flatMap(row=>{
+  const rows=this.db.prepare("SELECT id FROM policy_records WHERE scope_key=? AND id>? ORDER BY id LIMIT ?").all(scope,after,limit);
+  const latest=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id=?");
+  let consolidated=0;const ids=new Set<string>();const items=rows.flatMap(({id})=>{
+   // The earlier item in this bounded page may have already consolidated this row.
+   const row=latest.get(scope,id);if(!row)return [];
    const r=this.decodeRow(scope,row);if(r.actorKey!==actor)return [];consolidated+=this.consolidateTyped(scope,r,now);if(!r.factId||r.state!=="active"||ids.has(r.factId))return [];
    const f=this.facts.currentById(scope,r.factId);if(!f||f.subjectKey!==r.fact.subjectKey||!isFactEffectiveAt(f.time,now))return [];
    for(const table of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+table+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,f.factId))return [];
