@@ -52,6 +52,7 @@ export interface MainMemoryRun {
   getAcceptedCompactionGeneration?(): number | undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics | undefined;
   getTurnMeter?(): import("../../../shared/harness-tier").TurnMeterSnapshot | undefined;
+  getEvidenceTaint?():import("../governance/inbound-injection-probe").InboundProbeResult|undefined;
   getMemoryUse?(): import("../../../shared/context-usage").MemoryUseReceipt | undefined;
   close(): Promise<void>;
 }

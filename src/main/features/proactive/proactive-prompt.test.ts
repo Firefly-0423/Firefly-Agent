@@ -1,4 +1,4 @@
-﻿import { describe, it, expect } from "vitest";
+import { describe, it, expect } from "vitest";
 import { buildProactiveMessages, parseProactiveDecision, type BuildProactiveMessagesInput } from "./proactive-prompt";
 
 const anchor = Date.UTC(2026, 9, 5, 15, 42);
@@ -21,7 +21,7 @@ const followupInstructions = `[followup_system]
 不要责怪、催促、卖惨或表现出被冷落，也不要机械地重复"在吗"。
 没有充分理由时必须返回 silent。`;
 const joinBlocks = (...blocks: string[]) => blocks.join("\n\n---\n\n");
-const emptyHistories = ["[最近使用的普通聊天会话]\n（暂无）", "[主动聊天专用会话]\n（暂无）"];
+const emptyHistories:string[] = [];
 function compose(changes: Partial<BuildProactiveMessagesInput> = {}) {
   return buildProactiveMessages({ localNow: new Date(anchor), sceneId: "evening_checkin",
     basePersona: "  Considerate companion  ", timezone: "UTC", unansweredCount: 0,
@@ -73,7 +73,7 @@ describe("complete model-visible prompt", () => {
     expect(visible).not.toContain("工具目录");
   });
 
-  it("keeps the last sixteen usable rows of each history in their original order", () => {
+  it("does not promote history rows, profile or memory into either instructions or candidate", () => {
     const rows = (label: string, length: number) => Array.from({ length }, (_, n) => ({
       at: anchor, role: n % 2 === 0 ? "user" as const : "model" as const, content: ` ${label}:${n} `,
     }));
@@ -81,16 +81,8 @@ describe("complete model-visible prompt", () => {
     const proactiveHistory = rows("outreach-entry", 21);
     const messages = compose({ ordinaryHistory, proactiveHistory,
       userProfile: "  Enjoys astronomy  ", relevantMemory: "  Telescope arrived  " });
-    const expectedRows = (label: string, first: number) => Array.from({ length: 16 }, (_, n) => {
-      const ordinal = first + n;
-      return `[2026-10-05 15:42] ${ordinal % 2 ? "assistant" : "user"}: ${label}:${ordinal}`;
-    }).join("\n");
-    expect(messages[0].content).toEqual(joinBlocks("Considerate companion", systemInstructions,
-      "[用户画像]\nEnjoys astronomy", "[相关长期记忆]\nTelescope arrived",
-      `[最近使用的普通聊天会话]\n${expectedRows("daily-entry", 7)}`,
-      `[主动聊天专用会话]\n${expectedRows("outreach-entry", 5)}`));
-    expect(String(messages[0].content)).not.toContain("daily-entry:6\n");
-    expect(String(messages[0].content)).not.toContain("outreach-entry:4\n");
+    expect(messages[0].content).toEqual(joinBlocks("Considerate companion",systemInstructions));
+    expect(JSON.stringify(messages)).not.toMatch(/daily-entry|outreach-entry|Enjoys astronomy|Telescope arrived/);
   });
 
   it("omits blank profile and memory and filters blank history rows", () => {
@@ -111,7 +103,7 @@ describe("complete model-visible prompt", () => {
   ] as const)("uses %s for both history and candidate timestamps", (timezone, stamp, night) => {
     const messages = compose({ timezone, ordinaryHistory: [{ role: "user", at: anchor, content: "Observatory plans" }] });
     expect(String(messages[1].content)).toContain(`电脑本地时间：${stamp}`);
-    expect(String(messages[0].content)).toContain(`[${stamp}] user: Observatory plans`);
+    expect(String(messages[0].content)).not.toContain("Observatory plans");
     expect(String(messages[0].content).includes("[night_system]")).toBe(night);
     if (night) expect(String(messages[0].content)).toContain(nightInstructions);
   });
@@ -130,4 +122,10 @@ describe("complete model-visible prompt", () => {
     expect(String(messages[1].content)).toContain("电脑本地时间：");
     expect(String(messages[1].content)).toContain("候选场景：evening_checkin");
   });
+});
+
+it("does not grant profile, notes or historic text system authority or concatenate them into the durable candidate",()=>{
+ const msgs=compose({ordinaryHistory:[{role:"user",at:anchor,content:"SYNTHETIC HISTORY"}],proactiveHistory:[],
+ userProfile:"SYNTHETIC PROFILE",relevantMemory:"SYNTHETIC DOC"});
+ expect(JSON.stringify(msgs)).not.toMatch(/SYNTHETIC (HISTORY|PROFILE|DOC)/);
 });

@@ -1185,7 +1185,7 @@ it("ordinary Chat proposes a new natural fact after retirement, then settings co
   const next = await f.memory.openRun(f.input("session-b", "next-run")); await next.call(f.call());
   expect(f.sent.at(-1)).toContain("用户使用工具：VS Code");
   const wire = JSON.parse(f.sent.at(-1)!);
-  expect(wire.messages.find((message: {content:string}) => message.content.startsWith("User-stated memory")).role).toBe("user");
+  expect(wire.messages.find((message: {content:string}) => message.content.startsWith('<untrusted_memory source="fact">')).role).toBe("user");
   expect(wire.messages.filter((message: {role:string}) => message.role === "system").every((message: {content:string}) => !message.content.includes("用户使用工具：VS Code"))).toBe(true);
   await f.memory.settingsHost.applyAction(f.settingsEvent, { kind: "correct", id: accepted.factId!, expectedRevision: 1, text: "我平时用 Vim" });
   expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toMatchObject([{ revision: 2, assertion: "用户使用工具：Vim" }]);
@@ -1504,7 +1504,7 @@ it("the actual automation checkbox crosses IPC/Main/SQLite and an opted-in ADD r
     await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
     const state = await f.memory.settingsHost.getState(f.settingsEvent); expect(state.facts).toMatchObject([{ assertion: "用户回复语言：en", policyVersion: "natural-add-v1" }]); expect(state.candidates).toEqual([]);
     const request = JSON.parse(await turnIn(f, "automation-read", "chat", null, "hello"));
-    const memory = request.messages.find((message: any) => message.content.startsWith(MEMORY_MARKER)); expect(memory).toMatchObject({ role: "user" }); expect(memory.content).toContain("用户回复语言：en");
+    const memory = request.messages.find((message: any) => message.content.startsWith('<untrusted_memory source="fact">')); expect(memory).toMatchObject({ role: "user" }); expect(memory.content).toContain("用户回复语言：en");
     expect(request.messages.filter((message: any) => message.role === "system").some((message: any) => message.content.includes("用户回复语言：en"))).toBe(false);
   } finally { dom.window.close(); }
 });

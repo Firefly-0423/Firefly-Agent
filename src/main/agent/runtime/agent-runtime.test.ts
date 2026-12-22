@@ -122,8 +122,8 @@ describe("Options dependency assembly", () => {
     expect(effects.legacy).toHaveBeenCalledWith("Tuesday?", history); expect(effects.worldbook).not.toHaveBeenCalled();
     effects.legacy.mockClear();
     const worldbook = await capture(dependencies({ defaultMemory: true } as never));
-    await expect(worldbook.observed.buildAlwaysOnContext("Tuesday?", history)).resolves.toBe("[CALENDAR_WORLDBOOK]");
-    expect(effects.worldbook).toHaveBeenCalledWith("Tuesday?", history); expect(effects.legacy).not.toHaveBeenCalled();
+    await expect(worldbook.observed.buildAlwaysOnContext("Tuesday?", history)).resolves.toBe("");
+    expect(effects.worldbook).not.toHaveBeenCalled();expect(effects.legacy).not.toHaveBeenCalled();
   });
   it("normalizes history and resolves slash activation through the real helpers", async () => {
     const { observed } = await capture(dependencies());
@@ -172,7 +172,8 @@ describe("Scheduled run assembly", () => {
     expect(options.settings).toMatchObject({ provider: "Calendar provider", baseUrl: "https://calendar-profile.invalid/v1", model: "calendar-model", apiKey: "calendar-profile-key", explicitTransport: "anthropic" });
     expect(deps.skillRegistry.getEnabledForMode).toHaveBeenCalledWith("work", { chat: ["calendar-skill"] });
     expect(options.messages[0].role).toEqual("system");
-    for (const fragment of ["[CALENDAR_LEGACY]", "[CALENDAR_PLUGIN]", "---"]) expect(options.messages[0].content).toContain(fragment);
+    expect(options.messages[0].content).not.toContain("[CALENDAR_LEGACY]");
+    for (const fragment of ["[CALENDAR_PLUGIN]", "---"]) expect(options.messages[0].content).toContain(fragment);
     expect(deps.buildPluginPromptContext).toHaveBeenCalledWith({ source: "scheduler", mode: "work", userText: "Find Tuesday appointments" });
     expect(options.messages[1]).toEqual({ role: "user", content: "Find Tuesday appointments" });
     expect(options.timeoutMs).toEqual(0); expect(options.onToolFinished).toBeUndefined();
@@ -276,8 +277,8 @@ describe("Ordinary Main memory and attachment authority", () => {
     effects.root = temporary(); const openRun = vi.fn(), runtime = createAgentRuntime(dependencies({ defaultMemory: { openRun } }));
     const built = await runtime.buildOptions({ sessionId: "calendar-session", messages: [{ role: "user", content: "Read the calendar" }], mode: "chat", modelProfileId: "calendar-profile" } as never);
     expect(openRun).not.toHaveBeenCalled(); expect(built.options.openMemoryRun).toBeTypeOf("function");
-    expect(effects.legacy).not.toHaveBeenCalled(); expect(effects.worldbook).toHaveBeenCalled();
-    expect(built.options.soulRuntimeContext).toContain("[CALENDAR_WORLDBOOK]");
+    expect(effects.legacy).not.toHaveBeenCalled();expect(effects.worldbook).not.toHaveBeenCalled();
+    expect(built.options.prepareRunEvidence).toBeTypeOf("function");expect(built.options.soulRuntimeContext).not.toContain("[CALENDAR_WORLDBOOK]");
     const current = { ...built.options, runId: "calendar-run" }; await built.options.openMemoryRun!(current);
     expect(openRun).toHaveBeenCalledWith(current);
     effects.finish.mockResolvedValueOnce({ sticker: "calendar-sticker" });

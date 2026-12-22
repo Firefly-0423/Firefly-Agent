@@ -25,6 +25,7 @@ export interface BackgroundMemoryPreparedRun {
 export interface BackgroundMemoryHost {
   prepareBackgroundRun(input: {
     ingress: BackgroundMemoryIngress;
+    prepareRunEvidence?:import("./run-evidence-source").PrepareRunEvidence;
     modelProfileId: string;
     runId: string;
     userTurnId: string;

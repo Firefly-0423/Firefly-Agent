@@ -197,7 +197,7 @@ export function createSchedulerRunner(deps: RunnerDeps) {
         if (!legacyOptions.modelProfileId) throw Error("MEMORY_RUN_PROFILE_DENIED");
         const key = createHash("sha256").update(task.id).digest("hex");
         const ingress = issuer.capture({ source, sessionId: `scheduler-${key}`, sourceKey: `scheduler-task-${key}`, instructionText: task.prompt, signal });
-        prepared = await deps.memoryHost.prepareBackgroundRun({ ingress, modelProfileId: legacyOptions.modelProfileId,
+        prepared = await deps.memoryHost.prepareBackgroundRun({ ingress, prepareRunEvidence:legacyOptions.prepareRunEvidence,modelProfileId: legacyOptions.modelProfileId,
           runId: historyId, userTurnId: `${historyId}-instruction`, assistantTurnId: `${historyId}-assistant`, instructionText: task.prompt, signal });
       }
       const runSignal = prepared?.signal ?? signal;

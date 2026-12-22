@@ -23,7 +23,10 @@ import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext } from "./environment";
 import { buildToneInjection } from "./tone-injector";
-import { buildAlwaysOnContext, buildWorldbookContext, scheduleMemoryWrite } from "./index";
+import {createHash as evidenceHash} from "node:crypto";
+const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
+import {configuredWorldbookEvidence} from "../memory-runtime/worldbook-run-evidence";
+import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
 import { buildRelationshipContext, recordRelationshipTurn } from "../../knowledge/relationship/relationship-log";
 import { compileSocialContextBlock } from "../../knowledge/social/context";
@@ -184,7 +187,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       },
       resolveSlashActivation: ((history, mode, overrides) => resolveSlashActivation(history as Parameters<typeof resolveSlashActivation>[0], mode, overrides)) as BuildOptionsDeps["resolveSlashActivation"],
       buildToneInjection: (() => buildToneInjection()) as BuildOptionsDeps["buildToneInjection"],
-      buildAlwaysOnContext: ((query, history) => (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(query, history as Parameters<typeof buildAlwaysOnContext>[1])) as BuildOptionsDeps["buildAlwaysOnContext"],
+      buildAlwaysOnContext: ((query, history) => rawDeps.defaultMemory?Promise.resolve(""):buildAlwaysOnContext(query, history as Parameters<typeof buildAlwaysOnContext>[1])) as BuildOptionsDeps["buildAlwaysOnContext"],
       buildRelationshipContext,
       buildModePrompt,
       buildToolSystemPrompt: ((mode, definitions) => buildToolSystemPrompt(mode, definitions as ToolDefinition[])) as BuildOptionsDeps["buildToolSystemPrompt"],
@@ -225,7 +228,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       scheduleMemoryWrite,
       ...(rawDeps.defaultMemory ? { personalMemoryMode: "smh" as const } : {}),
       scheduleSocialAtomExtraction: (request) => rawDeps.socialContextScheduler.schedule(request),
-      stickerEmbeddingIndex: rawDeps.getStickerEmbeddingIndex(),
+      stickerEmbeddingIndex:null,getStickerEmbeddingIndex:rawDeps.getStickerEmbeddingIndex,
       getEmbeddingProvider: (() => rawDeps.getEmbeddingProvider() as unknown) as OnRunFinishedDeps["getEmbeddingProvider"],
       matchSticker: ((text, provider, index, threshold) => matchSticker(text, provider as Parameters<typeof matchSticker>[1], index as Parameters<typeof matchSticker>[2], threshold) as Promise<{ id: string } | null | undefined>) as OnRunFinishedDeps["matchSticker"],
       loadStickerSettings,
@@ -261,6 +264,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
     }
     if (rawDeps.defaultMemory) {
       dependencies.requireAttachmentGrant = true;
+      if(!controlled&&!mainContext?.codeWritePilot&&!input.channel&&input.promptSource!=="plugin-agent"&&input.sessionId)dependencies.worldbookEvidence=(query,previous)=>configuredWorldbookEvidence(query,previous,id=>id===input.sessionId);
       dependencies.attachmentGrant = mainContext?.attachmentGrant;
       dependencies.materializeAttachmentDocument = createAttachmentDocumentMaterializer();
       dependencies.buildRelationshipContext = async () => "";
@@ -330,11 +334,13 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         ? ""
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
       const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
-        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)), await (rawDeps.defaultMemory ? buildWorldbookContext : buildAlwaysOnContext)(task.prompt, history),
+        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)),
+        ...(!rawDeps.defaultMemory ? [await buildAlwaysOnContext(task.prompt,history)] : []),
         pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
+        ...(!strict&&background?{prepareRunEvidence:configuredWorldbookEvidence(task.prompt,"",id=>id===scheduledEvidenceSession(task.id))}:{}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
           summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
           responsesNativeCompaction: configuration.responsesNativeCompaction,

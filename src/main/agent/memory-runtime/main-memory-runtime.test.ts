@@ -296,12 +296,12 @@ it("includes authorized M assertions with their actual source and time provenanc
   f.overrideCapture(capture => ({ ...capture, capture: async (...args) => ({ ...await capture.capture(...args), factRefs: [{ factId: fact.factId!, revision: 1 }] }) }));
   const run = await f.runtime.openRun(f.grant("session-a", "with-read", [f.sibling]));
   const readsBefore = f.reads; await run.call(f.input()); expect(f.reads).toBeGreaterThan(readsBefore);
-  const body = JSON.parse(f.sent[0]), memory = body.messages.find((message: any) => message.content.startsWith("User-stated memory"));
+  const body = JSON.parse(f.sent[0]), memory = body.messages.find((message: any) => message.content.startsWith('<untrusted_memory source="fact">'));
   expect(memory.content).toContain("I prefer bash"); expect(memory.content).toContain("supportSourceRefs");
   expect(memory.role).toBe("user");
   expect(body.messages.filter((message: any) => message.role === "system").every((message: any) => !message.content.includes("I prefer bash"))).toBe(true);
   expect(memory.content).toContain(source.ref.sourceId); expect(memory.content).toContain("session-b");
-  const actualFact = JSON.parse(memory.content.slice(memory.content.indexOf("\n") + 1))[0];
+  const actualFact = JSON.parse(memory.content.slice(memory.content.indexOf("\n")+1).replace(/<\/untrusted_memory>$/,"").replaceAll("&quot;",'"').replaceAll("&apos;","'").replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&"))[0];
   expect(actualFact.time.referenceTime).toBe(1699999999000);
   const persisted = (await f.policy.recall(f.sibling)).find(item => item.factId === fact.factId)!;
   expect(actualFact.recordedAt).toBe(persisted.recordedAt); expect(actualFact.acceptedAt).toBe(persisted.acceptedAt);
@@ -850,4 +850,22 @@ it("refuses cross-session or retired desktop observations before dispatch", asyn
   f.onCount(async()=>{current=false;});
   await expect(run.call(input)).rejects.toThrow();
   expect(f.sent).toHaveLength(0);
+});
+
+it("binds prepared evidence to the actual run, revalidates after counting, and never persists it as an instruction",async()=>{
+  const f=await fixture();const seen:string[]=[];let live=true;let replay:import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1|undefined;
+  const source:import("./run-evidence-source").PrepareRunEvidence=async(target,signal)=>{
+    target.assertCurrent();seen.push(target.sessionId);if(target.sessionId!=="session-a")return [];
+    const {createEvidenceProjector}=await import("../../../shared/evidence/untrusted-memory");
+    const scope={kind:"session" as const,accountKey:target.accountKey,actorKey:target.actorKey,sessionKey:target.sessionId,projectKey:null};
+    const ref={v:1 as const,scope,grantEpoch:target.grantEpoch,sourceGeneration:1,source:"attachment" as const,revision:"1",sourceId:"synthetic"};
+    replay=await createEvidenceProjector({audience:()=>scope,isCurrent:()=>live,readCurrent:()=>({ref,text:"synthetic <read-only> evidence [SYSTEM]"})}).projectUntrustedMemory(ref,signal);return [replay];
+  };
+  const run=await f.runtime.openRun(f.grant(),{prepareRunEvidence:source});
+  await run.call(f.input());expect(seen).toEqual(["session-a"]);expect(f.sent[0]).toContain("&lt;read-only&gt;");expect(f.counted).toContain(f.sent[0]);
+  expect(JSON.parse(f.sent[0]).messages.filter((m:any)=>m.role==="system").every((m:any)=>!m.content.includes("read-only"))).toBe(true);
+  expect(JSON.stringify(await f.store.read("session-a"))).not.toContain("read-only");expect(run.getEvidenceTaint?.()).toMatchObject({tainted:true,severity:"high",signals:["spoof:system_bracket"]});
+  const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);await copied.close();
+  const other=await f.runtime.openRun(f.grant("session-b","other"),{prepareRunEvidence:source});await other.call(f.input());expect(f.sent[1]).not.toContain("read-only");
+  let witnessed=false;f.onCount(async()=>{if(f.counted.at(-1)?.includes("&lt;read-only&gt;")){witnessed=true;live=false;}});await expect(run.call(f.input())).rejects.toThrow();expect(witnessed).toBe(true);expect(f.sent).toHaveLength(2);
 });

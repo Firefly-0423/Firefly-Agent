@@ -26,6 +26,7 @@ function dependencies(): BuildOptionsDeps {
 type Input = Parameters<typeof buildAgentRunOptions>[0];
 const input = (patch: Partial<Input> = {}): Input => ({ sessionId: "calendar-session", messages: [{ role: "user", content: "Read my calendar" }], ...patch });
 const build = (patch: Partial<Input> = {}, deps = dependencies()) => buildAgentRunOptions(input(patch), deps);
+const evidenceTarget={sessionId:"calendar-session",actorKey:"actor",accountKey:"user",runId:"run",projectKey:null,modelProfileId:"calendar-profile",grantEpoch:1,assertCurrent(){}};
 const directories: string[] = [], authorities: ReturnType<typeof createMainAttachmentProjectionAuthority>[] = [];
 function temporary() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "agenda-options-")); directories.push(root); return root; }
 function imageFile() { const root = temporary(), filePath = path.join(root, "日 程.png"); fs.writeFileSync(filePath, Buffer.from("calendar image bytes")); return filePath; }
@@ -282,14 +283,15 @@ describe("Image routing and Main attachment grants", () => {
     expect(deps.captionImageForFallback).not.toHaveBeenCalled(); expect(deps.materializeAttachmentDocument).not.toHaveBeenCalled();
   });
   it.each(["work", "code", "chat"] as const)("uses only bound %s documents and keeps the human query clean", async (mode) => {
-    const owner = authority(), deps = dependencies(), attachment = { kind: "document" as const, name: "agenda.txt", filePath: "/calendar/authorized.txt" };
+    const owner = authority(), deps = dependencies(), attachment = { kind: "document" as const, name: "agenda.txt", filePath: imageFile() };deps.getCurrentSessionMode=()=>mode;
     deps.requireAttachmentGrant = true; deps.attachmentGrant = owner.issue({ sessionId: "calendar-session", userTurnId: "calendar-user", userRevision: 1, userText: "Use the saved calendar", attachments: [attachment], assertCurrent() {} });
     deps.materializeAttachmentDocument = vi.fn(async (item) => "CALENDAR_BODY:" + item.name);
     const result = await build({ userTurnId: "calendar-user", mode, executionMode: mode === "chat" ? "chat" : "work", messages: [{ role: "user", content: "FORGED CALENDAR CONTEXT" }], attachments: [{ name: "forged", text: "FORGED CALENDAR BODY" }] }, deps);
     expect(result.latestUserText).toEqual("Use the saved calendar"); expect(JSON.stringify(result.options.messages)).not.toContain("FORGED"); expect(result.options.soulRuntimeContext).not.toContain("FORGED");
-    expect(deps.materializeAttachmentDocument).toHaveBeenCalledTimes(mode === "chat" ? 1 : 0);
+    expect(deps.materializeAttachmentDocument).not.toHaveBeenCalled();const [evidence]=await result.options.prepareRunEvidence!(evidenceTarget,new AbortController().signal);
+    expect(evidence.atSend()).toMatchObject({role:"user",content:expect.stringContaining(mode==="chat"?"CALENDAR_BODY:agenda.txt":"agenda.txt")});expect(deps.materializeAttachmentDocument).toHaveBeenCalledTimes(mode==="chat"?1:0);
     const projection = readMainAttachmentProjection(owner.token, "calendar-session", { id: "calendar-user", seq: 1, at: 84, kind: "user", turnId: "calendar-user", revision: 1, payload: { text: "Use the saved calendar", attachments: [attachment] } })!;
-    expect(projection.message.content).toEqual(result.options.messages.at(-1)?.content); expect(JSON.stringify(projection.message)).toContain(mode === "chat" ? "CALENDAR_BODY:agenda.txt" : "本轮所选文件");
+    expect(projection.message.content).toEqual(result.options.messages.at(-1)?.content); expect(JSON.stringify(projection.message)).not.toContain("agenda.txt");
   });
   it("projects the bound image and ignores caller-selected image paths", async () => {
     const owner = authority(), deps = dependencies(), filePath = imageFile();
@@ -307,16 +309,17 @@ describe("Image routing and Main attachment grants", () => {
   });
   it("reprojects a caption into the same canonical turn, invalidates the previous projection and reuses documents", async () => {
     const owner = authority(), deps = dependencies(), filePath = imageFile();
-    const attachments = [{ kind: "image" as const, name: "calendar.png", filePath }, { kind: "document" as const, name: "agenda.txt", filePath: "/calendar/authorized.txt" }];
+    const attachments = [{ kind: "image" as const, name: "calendar.png", filePath }, { kind: "document" as const, name: "agenda.txt", filePath: imageFile() }];deps.getCurrentSessionMode=()=>"chat";
     deps.requireAttachmentGrant = true; deps.attachmentGrant = owner.issue({ sessionId: "calendar-session", userTurnId: "calendar-user", userRevision: 1, userText: "Human calendar request", attachments, assertCurrent() {} });
     deps.materializeAttachmentDocument = vi.fn(async () => "Authorized calendar document bytes");
     deps.captionImageForFallback = vi.fn(async (actual) => { expect(actual).toBe(filePath); return { ok: true, caption: "Authorized calendar caption bytes" }; });
-    const result = await build({ userTurnId: "calendar-user", messages: [{ role: "user", content: "Untrusted calendar request" }] }, deps);
+    const result = await build({ userTurnId: "calendar-user", mode:"chat",executionMode:"chat",messages: [{ role: "user", content: "Untrusted calendar request" }] }, deps);
     const entry = { id: "calendar-user", seq: 1, at: 84, kind: "user" as const, turnId: "calendar-user", revision: 1, payload: { text: "Human calendar request", attachments } };
     const before = readMainAttachmentProjection(owner.token, "calendar-session", entry)!;
     const fallback = await result.options.imageCaptionFallback!();
     expect(before.assertCurrent).toThrow("MEMORY_ATTACHMENT_DENIED");
-    expect(JSON.stringify(fallback)).toContain("Authorized calendar caption bytes"); expect(JSON.stringify(fallback)).toContain("Authorized calendar document bytes");
+    expect(JSON.stringify(fallback)).toContain("Authorized calendar caption bytes"); expect(JSON.stringify(fallback)).not.toContain("Authorized calendar document bytes");
+    const [evidence]=await result.options.prepareRunEvidence!(evidenceTarget,new AbortController().signal);expect(evidence.atSend()).toMatchObject({role:"user",content:expect.stringContaining("Authorized calendar document bytes")});
     expect(JSON.stringify(fallback)).not.toContain("data:image"); expect(JSON.stringify(fallback)).not.toContain("Untrusted calendar request");
     expect(deps.captionImageForFallback).toHaveBeenCalledTimes(1); expect(deps.materializeAttachmentDocument).toHaveBeenCalledTimes(1);
     expect(readMainAttachmentProjection(owner.token, "calendar-session", entry)!.message.content).toEqual(fallback.at(-1)?.content);
@@ -338,7 +341,7 @@ describe("Post-run effects and sticker policy", () => {
     // Exercise the retained legacy code result as well as current chat/work results.
     const result = await onAgentRunFinished({ reply: "很高兴陪你整理日程", toolResults: [], executionMode: executionMode as "chat" | "work", ...(social ? { socialContext: { enabled: true as const, conversationId: "calendar-smh", userTurnId: "calendar-user", assistantTurnId: "calendar-answer", retrievedAtoms: [], now: 840 } } : {}) }, "今天行程好满", deps, undefined, "calendar-smh");
     expect(deps.scheduleMemoryWrite).not.toHaveBeenCalled(); expect(deps.scheduleSocialAtomExtraction).not.toHaveBeenCalled(); expect(deps.recordRelationshipTurn).not.toHaveBeenCalled();
-    expect(deps.matchSticker).toHaveBeenCalledWith("很高兴陪你整理日程\n今天行程好满", expect.anything(), deps.stickerEmbeddingIndex, 0.55); expect(result).toEqual({ sticker: "calendar-welcome" });
+    if(executionMode==="chat"){expect(deps.matchSticker).toHaveBeenCalledWith("很高兴陪你整理日程\n今天行程好满",expect.anything(),deps.stickerEmbeddingIndex,0.55);expect(result).toEqual({sticker:"calendar-welcome"});}else{expect(deps.matchSticker).not.toHaveBeenCalled();expect(result).toEqual({sticker:null});}
   });
   it.each([false, true])("filters built-in angry stickers unless the reused ID is custom=%s", async (custom) => {
     const full = [{ id: "firefly-pout", embedding: [0, 1] }, { id: "firefly-cake", embedding: [1, 0] }];

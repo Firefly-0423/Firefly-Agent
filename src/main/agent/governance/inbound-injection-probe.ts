@@ -150,3 +150,17 @@ export function probeInboundToolOutput(
     signals,
   };
 }
+
+/** Evidence is data even though providers frame its display message as role:user. */
+export function probeInboundEvidence(blocks:readonly string[]):InboundProbeResult|undefined{
+ let result:InboundProbeResult|undefined;
+ for(const block of blocks){
+   const text=block.replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&quot;",'"').replaceAll("&apos;","'").replaceAll("&amp;","&");
+   result=mergeInboundTaint(result,probeInboundToolOutput(text,"untrusted_tool_result"));
+ }
+ return result;
+}
+export function mergeInboundTaint(previous:InboundProbeResult|undefined,next:InboundProbeResult|undefined):InboundProbeResult|undefined{
+ if(!next?.tainted)return previous;
+ return {tainted:true,severity:previous?.severity==="high"||next.severity==="high"?"high":"low",signals:[...new Set([...(previous?.signals??[]),...next.signals])]};
+}

@@ -1,3 +1,5 @@
+import {probeInboundEvidence,mergeInboundTaint,type InboundProbeResult} from "../governance/inbound-injection-probe";
+import {prepareRecallWireEvidence,factSelectionKey,type RecallWireSet,type RecallSelection} from "./recall-wire-evidence";
 import { clearOldToolPayloads, protectedToolUnitIds, STORED_FACT_POLICY } from "../../model/context/working-context";
 import { estimateMessageTokens, estimateTokens } from "../loop/context-manager";
 import { createTurnMeter, createTurnMeterState, resolveHarnessTier, type TurnMeterState } from "../loop/turn-meter";
@@ -44,6 +46,8 @@ export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof create
   assertCurrent(): void;
   /** Main-owned coverage description, included in the same counted system frame. */
   contextNotice?: string;
+  /** Do not retain diagnostic prompts or model replies with transient authorized retrieval. */
+  transientRetrieval?:boolean;
   /** Optional Main-only projection tied to the exact authorized historical transcript prefix. */
   summaryProjection?: { id: string; token: object; messages: ChatMessage[] };
   historyCoverage?: import("../../../shared/context-usage").MemoryUseReceipt["historyCoverage"];
@@ -85,6 +89,8 @@ export interface MainMemoryRuntimeOptions {
 }
 /** Trusted Main observer allocation. No IDs or callbacks are accepted from model/IPC call DTOs. */
 export interface MainMemoryRunOptions {
+  evidenceEpoch?:import("./desktop-evidence-epoch").DesktopEvidenceEpoch;
+  prepareRunEvidence?:import("./run-evidence-source").PrepareRunEvidence;
   /** Resolved by Main, never accepted from IPC/model calls. */
   localRunWindow?: number;
   compactTarget?: import("./production-model-registry").RunCompactTarget;
@@ -141,6 +147,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
   let closing = false, closePromise: Promise<void> | undefined;
   const runs = new Set<{ quiesce(): void; close(): Promise<void> }>();
   const usedRuns = new Set<string>();
+  const evidenceAuthority=new WeakMap<object,MemoryRunGrant>();
   const sessionMeters = new WeakMap<object, TurnMeterState>();
   const assertOpen = () => { if (closing) contextFail("MEMORY_CONTEXT_RUNTIME_CLOSED"); };
 
@@ -173,8 +180,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     }
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
-      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string;
+      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string; transientRetrieval?:boolean;
       summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
+      recallWire?:RecallWireSet;
+      extra?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
       meterToolTokens?: number;
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
@@ -207,7 +216,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const cached = frame.cache.get(cacheKey); if (cached) return cached.request;
       // A response commit can only reuse an already counted frame, never serialize a new one.
       if (!active) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-      const contextWithProjection = units.flatMap(unit => frame.summaryProjection?.id === unit.id
+      const recall=frame.recallWire;
+      const selectedEvidence=recall?[...(sOnly?[]:facts.map(f=>{const p=recall.facts.get(factSelectionKey(f));if(!p)throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");return p})),
+        ...units.flatMap(u=>recall.history.has(u.id)?[recall.history.get(u.id)!]:[])]:[];
+      const contextWithProjection = units.filter(u=>!recall?.history.has(u.id)).flatMap(unit => frame.summaryProjection?.id === unit.id
         ? frame.summaryProjection.messages : contextMessages([unit]));
       const compiled = clearOldToolPayloads(contextWithProjection, estimateTokens);
       const systems = frame.request.messages.filter(message => message.role === "system");
@@ -222,7 +234,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         : { ...frame.request,
           ...(maxTokens!==undefined ? { maxTokens } : supplied.adapter.transport === "google-genai"
             ? { maxTokens: budget.reservedOutputTokens } : {}),
-          messages: [...systems, ...memoryMessages(facts,!includesFactPolicy),
+          messages: [...systems, ...(recall?(facts.length&&!includesFactPolicy?[{role:"system" as const,content:STORED_FACT_POLICY}]:[]):memoryMessages(facts,!includesFactPolicy)),
           ...replayArtifactPagesOnReceipts(compiled, frame.artifacts ?? [], maskContextSecrets),
           ...(frame.contextNotice ? [{ role: "user" as const, content: `<runtime_context>\n${frame.contextNotice}\n</runtime_context>` }] : []),
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
@@ -231,13 +243,25 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           request.tools?.length ? estimateTokens(JSON.stringify(request.tools)) : 0),
         budget.maxContextTokens,
       ) : undefined;
-      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length,
+      const included=[...selectedEvidence,...(sOnly?[]:frame.extra??[])];
+      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
         ...(dynamicTail ? { dynamicTail } : {}),
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
+      const probe=probeInboundEvidence(included.flatMap(p=>p.atSend()?.content??[]));if(probe)probed.set(call,probe);
       frame.cache.set(cacheKey, call);
       if (!sOnly) frame.calls.set(requestDigest(call.request), call);
       return call.request;
+    }
+    async function readExtra(validate:()=>void){
+      const frame=active;if(!frame||!runOptions.prepareRunEvidence)return;
+            const hostActor=options.actorAuthority.requireActor(run.actorToken),projectKey=hostActor.project?.()??null;
+            const target=Object.freeze({evidenceEpoch:runOptions.evidenceEpoch,accountKey:run.accountKey??hostActor.scopeKey,actorKey:hostActor.actorKey,sessionId:run.identity.sessionId,projectKey,runId:run.identity.runId,modelProfileId:run.identity.modelProfileId,grantEpoch:run.grantGeneration,assertCurrent(){validate();if((options.actorAuthority.requireActor(run.actorToken).project?.()??null)!==projectKey)contextFail("MEMORY_RUN_READ_DENIED");}});
+            frame.extra=await runOptions.prepareRunEvidence(target,frame.signal);target.assertCurrent();
+            for(const prepared of frame.extra){const original=evidenceAuthority.get(prepared);if(original&&original!==grant)contextFail("MEMORY_RUN_READ_DENIED");evidenceAuthority.set(prepared,grant);}
+            const before=frame.extra.filter(p=>p.atSend()!==null);
+            frame.validateCurrent=()=>{target.assertCurrent();if(before.some(p=>!p.atSend()))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");};
+
     }
     function authorizeRead(target: { providerId: string; sessionId: string }) {
       assertCurrent();
@@ -248,7 +272,12 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       });
       if (!allowed) contextFail("MEMORY_RUN_READ_DENIED");
     }
-    const contextOptions = { actorAuthority: options.actorAuthority, registry: options.registry, transport: options.transport,
+    const contextOptions = { onInspectedRecall:async (selection:RecallSelection)=>{
+      const frame=active;if(!frame)throw Error("MEMORY_CONTEXT_RUNTIME_INACTIVE");
+      const guard=frame.validateCurrent??assertCurrent;
+      const audience=()=>{guard();const actual=options.actorAuthority.requireActor(run.actorToken);return {accountKey:run.accountKey??actual.scopeKey,actorKey:actual.actorKey,sessionKey:run.identity.sessionId,projectKey:actual.project?.()??null};};
+      frame.recallWire=await prepareRecallWireEvidence(selection,audience,run.grantGeneration,guard,frame.signal);
+    }, actorAuthority: options.actorAuthority, registry: options.registry, transport: options.transport,
       clock: options.clock, includeFactSupportMetadata: true, protectWorkingToolHistory:true, preserveAuthorizedTurns:!!supplied.policy && run.identity.entry === "desktop", counter, budget,
       authorizeSourceRead: (_actor: unknown, ref: import("../../../shared/memory-contracts").BoundSourceRef) => authorizeRead(ref.binding),
       prepare: (units: ContextUnit[], facts: ContextFact[]) => prepare(units, facts), prepareS: (units: ContextUnit[]) => prepare(units, [], true) };
@@ -259,6 +288,8 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_UNSUPPORTED", signal); }
     usedRuns.add(key);
 
+    let recallTaint:InboundProbeResult|undefined;
+    const probed=new WeakMap<PreparedModelCall,InboundProbeResult>();
     let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
     let explicitGoogleCacheAttempted = false;
     function call(input: SdkStreamRunInput): Promise<ChatResponse> {
@@ -316,7 +347,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           },
           onDiagnostic,
           guardSend,
-        }).catch(error => {
+        }).then(result=>{recallTaint=mergeInboundTaint(recallTaint,probed.get(prepared));return result;}).catch(error => {
           if (boundaryFailure !== undefined) { providerFailure = boundaryFailure; throw boundaryFailure; }
           // Explicit capability refusal is the only safe retry signal; do not expose provider text.
           if (!callSignal.aborted && request.stream !== false && !receivedDelta && explicitStreamRejection(error)) {
@@ -335,6 +366,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             if (!captured || !Array.isArray(captured.units) || !captured.units.length || typeof captured.assertCurrent !== "function") contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
             const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
             validate(); active.validateCurrent = validate;
+            await readExtra(validate);
             const units = maskContextSecrets(copyResponseJson(captured.units, true));
             const selected = await selectBudget({ counter, budget, units, requiredUnitIds: supplied.policy ? units.map(unit=>unit.id) : protectedToolUnitIds(units), prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
             const prepared = active.calls.get(selected.requestDigest); if (!prepared || !selected.selectedIds.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
@@ -355,11 +387,13 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           if (sources.contextNotice !== undefined && typeof sources.contextNotice !== "string") contextFail("MEMORY_CONTEXT_INPUT_INVALID");
           active.contextNotice = sources.contextNotice;
+          active.transientRetrieval = sources.transientRetrieval;
           if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson({
             id: sources.summaryProjection.id, messages: sources.summaryProjection.messages,
           }, true));
           const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
           validate(); active.validateCurrent = validate;
+          await readExtra(validate);
           // History capabilities are genuine Main objects, but their selected sessions still need this run's scope.
           let availableHistoryMatches = 0;
           for (const token of sources.historyTokens ?? []) {
@@ -369,7 +403,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               authorizeRead(dependency); for (const target of dependency.partition.sessions) authorizeRead(target);
             }
           }
-          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, historyCoverage, ...evidence } = sources;
+          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, transientRetrieval:_transientRetrieval, historyCoverage, ...evidence } = sources;
           const assemble = () => context!.assemble(run.actorToken, { ...evidence,
             ...(sources.summaryProjection ? { summaryProjectionToken: sources.summaryProjection.token } : {}),
             sessionId: run.identity.sessionId, signal: callSignal });
@@ -463,6 +497,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       getAcceptedCompactionGeneration:()=>stopped?undefined:("getAcceptedCompactionGeneration" in capture?capture.getAcceptedCompactionGeneration?.():undefined),
       getCompactionDiagnostics: () => stopped ? undefined : ("getCompactionDiagnostics" in capture ? capture.getCompactionDiagnostics?.() : undefined),
       getTurnMeter: () => stopped ? undefined : meter?.snapshot(),
+      getEvidenceTaint:()=>stopped?undefined:recallTaint,
       getMemoryUse: () => stopped ? undefined : memoryUse, bindSink(sink: TranscriptSink) {
       assertCurrent();
       if (!sink || typeof sink !== "object") contextFail("MEMORY_CONTEXT_STREAM_SINK_DENIED");

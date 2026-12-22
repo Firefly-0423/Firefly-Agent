@@ -1,3 +1,4 @@
+import {mergeInboundTaint} from "../governance/inbound-injection-probe";
 import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
 import { fitLocalContextReserves } from "../../../shared/context-window";
@@ -33,6 +34,8 @@ import { buildStableSystemPrefix, type PromptLayers } from "../../model/prompt/p
 import { logger, LogTag } from "../../base/logging/logger";
 import { frameRunInsertion } from "./run-insertion-framing";
 
+import { projectRetrievalMessages } from "./scoped-retrieval-evidence";
+import { retireScopedRetrievalReceipts } from "./transcript-sink";
 import { createDisclosureCatalog, isExternalDefinition, type DisclosureCatalog, type DisclosureEpoch } from "../../tooling/registry/disclosure-catalog";
 import { resolveHarnessTier } from "./turn-meter";
 const sessionCatalogs = new Map<string, {number:number;snapshot:DisclosureEpoch}>();
@@ -92,7 +95,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   } finally {
     current.clock.setDeadlineHandler(null);
     try { if (!returned) input.quiesceExecution?.(); }
-    finally { await drainRunExecution(current); }
+    finally { try { await drainRunExecution(current); } finally { retireScopedRetrievalReceipts(input.transcriptSink); } }
   }
 }
 function failedStage(run: AgentLoopRun, cause: unknown, source: RunFailureSource, prefix = ""): Promise<AgentLoopResult> {
@@ -210,6 +213,8 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       if (host.signal?.aborted) return abortedResult(run);
       return failedStage(run, cause, cause instanceof ContextError ? "context" : "model");
     }
+    const memoryTaint=run.input.memoryRun?.getEvidenceTaint?.();
+    if(memoryTaint?.tainted){run.state.inboundTaint=mergeInboundTaint(run.state.inboundTaint,memoryTaint);if(run.toolDispatchContext.toolContext)run.toolDispatchContext.toolContext.inboundTaint=run.state.inboundTaint;}
     syncMemoryDisclosureEpoch(run,"returned_response");
     if (generated.safety?.blockReason) return failedStage(run,
       new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求，未执行工具"), "model");
@@ -460,6 +465,7 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   // Only an explicitly opted-in opaque window can be compacted natively. Never send live tool groups to it.
   const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length&&canUseOpaqueSkillCompaction({model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],tools:run.allToolSpecs});
   if(!mayUseNative&&hasResponsesCompaction(run.messages))return {after:budget,failed:false};
+  if(host.toolContext?.localRetrieval)view=projectRetrievalMessages(view,false).messages;
   const messageCount=run.messages.length;
   const signal=limits.modelRequestTimeoutMs>0?AbortSignal.any([...(host.signal?[host.signal]:[]),AbortSignal.timeout(limits.modelRequestTimeoutMs)]):host.signal;
   let failed=false;
@@ -502,7 +508,12 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
     const { runId, toolContext } = run.input;
     const scope = runId && toolContext?.conversationId ? { runId, sessionId: toolContext.conversationId } : undefined;
     const expanded = window?.take(view, scope) ?? view;
-    const modelMessages = observation ? [...expanded, observation] : expanded;
+    const scoped = !run.input.memoryRun&&run.input.toolContext?.localRetrieval ? projectRetrievalMessages(expanded):undefined;
+    const projected=scoped?.messages??expanded;
+    const modelMessages = observation ? [...projected, observation] : projected;
+    const validateRetrieval=scoped?.checks.length?()=>{
+      if(scoped.checks.some(check=>!check()))throw new ContextError("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+    }:undefined;
     return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
       (delta) => {
         if (!thinking) { thinking = true; run.input.onEvent?.({ type: "reasoning_start", messageId: reasoningId }); }
@@ -511,7 +522,7 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
       (delta) => {
         const shown = prefix.push(delta);
         if (shown) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: shown });
-      }, run.input.memoryRun, ephemeral);
+      }, run.input.memoryRun, ephemeral,validateRetrieval);
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });
