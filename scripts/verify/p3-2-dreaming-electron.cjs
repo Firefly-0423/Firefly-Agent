@@ -213,8 +213,10 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
     assert.equal(await chat.evaluate(() => typeof window.openInApp.projectLessonGrant), "undefined");
     await arrow.click();
     record("open-method-menu-only-lists-apps");
-    const beforeTier = await shield.getAttribute("class");
     await shield.click();
+    const globalTier = chat.locator('.ff-permission-panel__options [role="radio"][aria-checked="true"]:visible');
+    const auto = chat.locator('.ff-permission-panel__footer [role="switch"]:visible');
+    const beforeTier = await globalTier.innerText(), beforeAuto = await auto.getAttribute("aria-checked");
     const writer = region.getByRole("switch", { name: "允许将已验证的修复写入项目经验" });
     const reader = region.getByRole("switch", { name: "允许将本项目已验证经验提供给当前模型" });
     await writer.waitFor(); await reader.waitFor();
@@ -223,7 +225,8 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
     await writer.click(); await eventually(() => writer.getAttribute("aria-checked"), v => v === "true", "project write permission stored");
     assert.equal(await reader.getAttribute("aria-checked"), "false");
     await reader.click(); await eventually(() => reader.getAttribute("aria-checked"), v => v === "true", "separate read permission stored");
-    assert.equal(await shield.getAttribute("class"), beforeTier);
+    assert.equal(await globalTier.innerText(), beforeTier);
+    assert.equal(await auto.getAttribute("aria-checked"), beforeAuto);
     record("work-shield-grants-read-and-write-independently-without-changing-global-tier");
     if (!permissionsOnly) {
       await chat.locator(".ff-permission-panel__option.is-full:visible").click();
