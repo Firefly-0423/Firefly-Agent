@@ -9,6 +9,12 @@ it("a normal end is neutral; a real applied file delta remains visible alongside
  expect(owner.freeze().work).toBe("changed");owner.started("b","opaque","non_idempotent_side_effect");
  expect(owner.freeze().work).toBe("partial");owner.settleWrite("b","unknown",[]);expect(owner.freeze().work).toBe("partial");
 });
+it("never reuses a write call ID to attribute older change evidence to a new attempt",()=>{
+ const owner=createObservedCodeOwner(scope,{live:()=>true,visible:()=>true});
+ owner.started("x","write_file","idempotent_mutation");owner.settleWrite("x","committed",[{path:"x",canonicalPath:"x",agentId:"main",childRunId:"r",toolCallId:"x",state:"applied",before:{sha256:"1".repeat(64)},after:{sha256:"1".repeat(64)},eventIds:["first"]}]);
+ owner.started("x","write_file","idempotent_mutation");owner.settleWrite("x","committed",[{path:"x",canonicalPath:"x",agentId:"main",childRunId:"r",toolCallId:"x",state:"applied",before:{version:"absent"},after:{sha256:"1".repeat(64)},eventIds:["stored-earlier"]}]);
+ expect(owner.freeze().work).not.toBe("changed");
+});
 it("does not use dispatcher-success or models as proof and preserves a pure analysis",()=>{
  const owner=createObservedCodeOwner(scope,{live:()=>true,visible:()=>true});
  expect(owner.freeze()).toEqual({work:"analysis",verification:{}});

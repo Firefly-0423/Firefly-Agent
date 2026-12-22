@@ -1,3 +1,4 @@
+import {activateObservedCodeRuntime} from "../loop/observed-code-runtime";
 import type { BaseEvent } from "@ag-ui/core";
 import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
 import { loadModelSettings } from "../../model/config/model-settings";
@@ -221,8 +222,11 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       const budget = openTaskModelBudget(journal, run, thread, options.settings.contextWindowTokens);
       const releaseReviewBudget = !march7 && options.conversationMode === "code" && !pilot && !options.controlledResponses
         ? options.publishLocalCodeReviewBudget?.(budget) : undefined;
+      const observations=options.conversationMode==="code" && !pilot && !strict && !march7 && !options.resumeFromRunId
+        && !options.controlledResponses && !options.usagePluginId && !options.channelToolsOnly
+        ?activateObservedCodeRuntime(invocation,signal,()=>!!writer && !runtime.signal.aborted):undefined;
       try { return await runInTaskModelBudget(budget, runLoop); }
-      finally { releaseReviewBudget?.(); }
+      finally { observations?.end();releaseReviewBudget?.(); }
     } finally {
       // Releasing a lease before the existing owner drain would let later tasks
       // enter while this one's retained work/desktop operation may still be active.

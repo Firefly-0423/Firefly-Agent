@@ -31,14 +31,15 @@ function classify(rows:readonly TaskWriteEvidence[],call:string,run:string) {
 export function createObservedCodeOwner(scope:Readonly<CheckScope>,authority:{live:()=>boolean;visible:()=>boolean}) {
   let frame:Pick<Admitted,"writeGeneration"|"work">={writeGeneration:0,work:{tracked:true,attempted:false,applied:false,partial:false,unknown:false,rejected:false,pendingMutations:new Set()}};
   const attempts:Admitted["attempts"]={},receipts:Admitted["receipts"]={};
-  const writes=new Map<string,number>(), declarations=new Map<string,Token>(), witnesses=new Map<CheckKind,NewCodeCommandCommit>();
+  const seenWrites=new Set<string>(), writes=new Map<string,number>(), declarations=new Map<string,Token>(), witnesses=new Map<CheckKind,NewCodeCommandCommit>();
   const scopeHash=createHash("sha256").update(JSON.stringify(scope)).digest("hex");
   let serial=0,frozen:ObservedCodeStatus|undefined;
   function started(id:string,name:string,effect:Effect) {
     frozen=undefined;
     // A verified supported command is a command fact, not a workspace-read or file-version certificate.
     if(name==="run_verification" || effect==="read_only" && readTools.has(name))return;
-    if(writes.has(id)){frame.work={...frame.work,tracked:false};return}
+    if(seenWrites.has(id)||seenWrites.size>=128){frame.work={...frame.work,tracked:false};return}
+    seenWrites.add(id);
     frame=startObservedMutation(frame);writes.set(id,frame.writeGeneration);
   }
   function settleWrite(id:string,status:"committed"|"unknown"|"not_executed",rows:readonly TaskWriteEvidence[]) {
