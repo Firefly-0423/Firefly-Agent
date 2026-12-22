@@ -701,7 +701,8 @@ export function registerAgUiIpc(
           // Bind the original native frame, installed permission owner, project identity and registered assistant turn.
           const visible=()=>{
             const current=activeChatTargetRegistry.getActive(),window=resolveChatWindow();
-            return !reviewEpoch.aborted && !origin.isDestroyed() && !!frame && frame===origin.mainFrame
+            return !abortSource.signal.aborted && !reviewEpoch.aborted && runsByConversation.get(conversationId)===owner
+              && !origin.isDestroyed() && !!frame && frame===origin.mainFrame
               && !!window&&!window.isDestroyed()&&window.webContents===origin&&current?.sessionId===conversationId
               && current.rendererTargetId===target.rendererTargetId && current.mode==="code" && current.webContentsId===origin.id;
           };
