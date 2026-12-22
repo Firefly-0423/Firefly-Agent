@@ -28,8 +28,8 @@
 
 1. **上下文与协议。** 原始事件、制品与每轮编译出的模型视图分开；保留协议回传材料和可追溯宿主回执，不改写历史来省 token。工具清单和稳定 system 按确定性顺序冻结；新检索、时间、工具结果进入动态后缀。权限撤销优先于缓存。窗口和压缩上限分开，详见[对话记录架构](docs/design/conversation-transcript-architecture.md)与[制品/上下文方案](docs/superpowers/plans/2026-12-18-p1-2-artifact-context.md)。声明缓存或费用改善须有相应观测，字符串字节数不是供应商计费 token。
 2. **安全与治理。** 权限由宿主判定，拒绝优先于询问，询问优先于允许。模型计划、库内文件、插件清单或历史审批不能代替当前授权。凭据只经宿主托管与受控代理，绝不透传给 shell、MCP、插件，也不入日志和提交。进程分开不等于 OS 隔离；遵守现有[沙箱边界](docs/design/command-sandbox.md)、网络出站和取消回收策略，证据不足则停止，不能从软提示降级放行。
-3. **MCP、Skills 与工具。** 工具较少或弱模型保持直调；渐进模式按需披露完整 schema，绝不在当前 epoch 中途原地增删或重排顶层 tools。命名有命名空间、参数指明语义和路径；大输出支持 concise/detailed，错误说明原因并给合法示例。Skill 元数据、正文、参考资料分步加载；单正文 ≤5K tokens，送模总计 ≤25K，稳定保留核心红线。依用户手动安装、启用和授权决定可用性，推荐不是许可。此处不开放真实 Code-Mode 脚本执行。见[工具契约](docs/superpowers/plans/p2-3-progressive-tools.md)、[Skills 治理](docs/superpowers/plans/2026-12-21-p2-4-local.md)。
-4. **记忆与评测。** Work/Code 检索先用授权目录、词法/符号索引，向量是可选增强；F0 会话上下文、F1 个人长期事实、F2 跨会话历史不能混同。世界书和项目经验是低信任证据，不是 system，也不会增加权限。项目经验的读和写分别授权；后台不能阻塞前台，撤权、换项目和新版本须重验。普通模式 F1 门禁与 legacy 不因本规范而改变。用宿主回执区分执行、未执行和未知；轨迹、稳定性和幻觉分别验收，不把合成用例当生产成功率。参见[检索计划](docs/superpowers/plans/2026-12-21-p3-1-local-retrieval.md)和[记忆架构](docs/superpowers/specs/memory-graph.md)。
+3. **MCP、Skills 与工具。** 工具较少或弱模型保持直调；渐进模式按需披露完整 schema，绝不在当前 epoch 中途原地增删或重排顶层 tools。命名空间区分服务；成对冗余动词合并成一个带枚举或布尔参数的操作。路径参数使用绝对路径，标识参数须有业务语义（禁裸 `id`）；大输出支持 concise/detailed，错误说明原因并给合法示例。Skill 元数据、正文、参考资料分步加载；单正文 ≤5K tokens，送模总计 ≤25K，稳定保留核心红线。依用户手动安装、启用和授权决定可用性，推荐不是许可。此处不开放真实 Code-Mode 脚本执行。见[工具契约](docs/superpowers/plans/p2-3-progressive-tools.md)、[Skills 治理](docs/superpowers/plans/2026-12-21-p2-4-local.md)。
+4. **记忆与评测。** Work/Code 默认走无模型的授权目录导航、词法/符号检索，不自动下载模型或回退到向量检索；仅 Chat 可按授权和配置启用可选向量增强。F0 会话上下文、F1 个人长期事实、F2 跨会话历史不能混同。世界书和项目经验是低信任证据，不是 system，也不会增加权限。项目经验的读和写分别授权；后台不能阻塞前台，撤权、换项目和新版本须重验。普通模式 F1 门禁与 legacy 不因本规范而改变。用宿主回执区分执行、未执行和未知；轨迹、稳定性和幻觉分别验收，不把合成用例当生产成功率。参见[检索计划](docs/superpowers/plans/2026-12-21-p3-1-local-retrieval.md)和[记忆架构](docs/superpowers/specs/memory-graph.md)。
 
 ### 批准与完成
 

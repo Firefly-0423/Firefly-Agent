@@ -25,19 +25,28 @@ it.each([false, true])("does not read repository guidance in default mode assemb
   install.packaged = packaged;
   const marker = "FIXTURE_ENGINEERING_POLICY_NOT_A_PERSONA";
   const prompts = join(install.root, "prompts");
+  const profile = join(install.root, "profile"); // Synthetic location supplied by the Electron mock.
+  const profilePrompts = join(profile, "prompts");
   mkdirSync(prompts);
-  const forbidden = [install.root, prompts].flatMap(root =>
+  mkdirSync(profilePrompts, { recursive: true });
+  const forbidden = [install.root, prompts, profile, profilePrompts].flatMap(root =>
     ["AGENTS.md", "FIREFLY.md"].map(name => join(root, name)));
   for (const file of forbidden) writeFileSync(file, marker);
   for (const mode of ["chat", "work", "code"] as const) {
     const system = join(prompts, mode + "_system.md");
-    writeFileSync(system, "Synthetic " + mode);
+    const override = join(profilePrompts, mode + "_system.md");
+    writeFileSync(system, "Installation " + mode);
+    writeFileSync(override, "Profile " + mode);
     vi.mocked(readFileSync).mockClear();
     const prompt = buildModePrompt(mode);
-    expect(prompt).toContain("Synthetic " + mode);
+    // A packaged app prefers a configured user template; a dev build reads only its own installation.
+    const expectedFile = packaged ? override : system;
+    expect(prompt).toContain((packaged ? "Profile " : "Installation ") + mode);
+    expect(prompt).not.toContain((packaged ? "Installation " : "Profile ") + mode);
     expect(prompt).not.toContain(marker);
     const reads = vi.mocked(readFileSync).mock.calls.map(([path]) => path);
-    expect(reads).toContain(system);
+    expect(reads).toContain(expectedFile);
+    expect(reads).not.toContain(packaged ? system : override);
     for (const file of forbidden) expect(reads).not.toContain(file);
   }
 });
