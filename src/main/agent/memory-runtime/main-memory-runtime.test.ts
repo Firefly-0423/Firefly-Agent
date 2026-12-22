@@ -821,8 +821,11 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
         expect(wire(1, "old")).toContain(marker);
         expect(wire(2, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
       }
-      expect(wire(f.sent.length - 1, "new")).toContain(marker);
-      expect(wire(f.sent.length - 1, "new")).toContain(after);
+      const last = f.sent.length - 1;
+      expect(wire(last, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+      expect(wire(last, "new")).toContain(marker);
+      expect(wire(last, "new")).toContain(after);
+      expect(wire(last, "new")).not.toContain(before);
     } finally { await memoryRun.close(); }
   },
 );
