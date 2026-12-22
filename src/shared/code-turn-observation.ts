@@ -29,6 +29,6 @@ export function scopedCodeStatus(value:unknown,target:Target,mainOwned:boolean) 
 }
 /** Old snapshots never publish command checks as current (even if their original process exited zero). */
 export function pastCodeStatus(value:unknown):CodeTurnStatus|undefined {
-  const status=decodeCodeStatus(value);return status && {work:status.work,verification:"unavailable"};
+  return decodeCodeStatus(value) && unavailableCodeStatus();
 }
 export const holdCodeCandidate=(v:CodeTurnStatus|undefined)=>v?.work==="unknown"||v?.work==="partial";
