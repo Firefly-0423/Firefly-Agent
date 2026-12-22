@@ -31,6 +31,15 @@ it("pairs only the exact real sink closure (or its registered facade), assistant
    const entries=(await store.read("s")).entries;
    expect(entries[1].payload).toMatchObject({message,codeCommand});
    expect(message).not.toHaveProperty("codeCommand");
+   for(const [ix,channelSink] of [facade,sink].entries()){
+     const other="c"+ix,a=await facade.appendAssistant({message:{role:"assistant",content:"",toolCalls:[{id:other,name:"run_verification",arguments:args}]},roundId:"r"+ix});
+     const mark={...codeCommand,id:randomUUID(),assistantSeq:port.assistantSeq(facade,a)!};
+     expect(port.stage(channelSink,a,other,mark)).toBe(true);
+     const tainted={...tuple,assistantEntryId:a,message:{...message,toolCallId:other},codeCommand:{...mark}};
+     await channelSink.appendToolResult(tainted);
+     const saved=(await store.read("s")).entries.at(-1)!;
+     expect(saved.payload).not.toHaveProperty("codeCommand");expect(port.take(channelSink,mark)).toBeUndefined();
+   }
    port.close();expect(witness?.current()).toBe(false);
  } finally {owner.close();rmSync(dir,{recursive:true,force:true})}
 });

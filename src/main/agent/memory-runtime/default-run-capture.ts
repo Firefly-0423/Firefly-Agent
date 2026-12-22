@@ -13,7 +13,7 @@ import type { createMainFactSelector } from "../../memory/recall/main-fact-selec
 import type { createMainSourceRegistry } from "../../memory/sources/source-registry";
 import type { ConversationTranscriptStore, TranscriptAppendGuard } from "../../conversation/transcript/conversation-transcript-store";
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
-import { requireTranscriptSinkBinding, wrapTranscriptSink, type GuardedTranscriptSinkMethod, type TranscriptSink, type TranscriptSinkGuardInput } from "../loop/transcript-sink";
+import { canonicalToolResultPayload, requireTranscriptSinkBinding, wrapTranscriptSink, type GuardedTranscriptSinkMethod, type TranscriptSink, type TranscriptSinkGuardInput } from "../loop/transcript-sink";
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
 import { contextFail, type FactDependency } from "../../model/context/context-contracts";
 import { createConversationTranscriptAdapter } from "./conversation-transcript-adapter";
@@ -123,8 +123,9 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
     } else {
       if (!current.assistantEntryId || data.assistantEntryId !== current.assistantEntryId || data.message.role !== "tool"
         || !data.message.toolCallId || !current.pendingTools.has(data.message.toolCallId)) contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
-      expected = { assistantEntryId: data.assistantEntryId, toolCallId: data.message.toolCallId, outcome: data.outcome, message: data.message,
-        ...(data.fullRef ? { fullRef: data.fullRef } : {}), ...(data.fileRead ? { fileRead: data.fileRead } : {}) };
+      // The real sink already removed unsealed data before copying; preserve the private frozen value in the original equality check.
+      const sealed=(input as Parameters<TranscriptSink["appendToolResult"]>[0]).codeCommand;
+      expected = canonicalToolResultPayload(data,data.message.toolCallId,sealed);
     }
     const expectedPayload = canonicalJson(expected);
     const prove = () => {
