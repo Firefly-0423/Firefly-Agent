@@ -212,6 +212,14 @@ pub trait WorkspaceBackend: Sized {
     fn root_identity(&self) -> Identity;
     fn canonical_root(&self) -> Result<String>;
     fn read(&self, components: &[String], max_bytes: usize) -> Result<Snapshot>;
+    /// A read-only, single-link witness retained until the caller releases the protocol session.
+    fn pin_lesson_source(&self, _components: &[String], _max_bytes: usize) -> Result<(Snapshot, Box<dyn std::any::Any>)> {
+        Err(WorkspaceError::UnsupportedPlatform)
+    }
+    /// Never accepts a caller-specified output location. Other write paths keep their existing contract.
+    fn prepare_lesson_rules(&mut self) -> Result<Self::File> {
+        Err(WorkspaceError::UnsupportedPlatform)
+    }
     fn stat(&self, components: &[String]) -> Result<Snapshot>;
     fn list(&self, components: &[String]) -> Result<Vec<Entry>>;
     fn prepare_write(&self, components: &[String], create_parents: bool) -> Result<Self::File>;

@@ -1,3 +1,5 @@
+export interface ProjectLessonGrant {write:boolean;read:boolean;revision:number;needsReview?:boolean}
+export interface ProjectLessonChange {op:"write"|"read";enabled:boolean;revision:number;needsReview?:boolean}
 export type OpenInAppEntry = { icon?: string; name: string; id: string };
 export type OpenInAppListResult =
   | { preferred: string; apps: OpenInAppEntry[]; ok: true }

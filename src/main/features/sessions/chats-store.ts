@@ -422,7 +422,8 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
 
 export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding): ChatSession | null {
   const updated = change(sessionId, (conversation) => {
-    conversation.workspaceBinding = binding;
+    // The store is the writer. Neither timestamps nor caller-supplied identities can revive an old binding.
+    conversation.workspaceBinding = {workspaceRoot:binding.workspaceRoot,displayName:binding.displayName,boundAt:binding.boundAt,bindingId:randomUUID()};
     conversation.updatedAt = Date.now();
   });
   if (updated) notifyWorkspaceBindingChanged(sessionId);

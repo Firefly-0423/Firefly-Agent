@@ -316,7 +316,7 @@ it.each(["after-record","before-receipt"] as const)("interrupted resolution at %
  armed=true;await expect(extract(f,s.ref,model(response(text,{attribute:"tool",value:"Vim"})))).rejects.toThrow(exactly("INJECTED_INTERRUPTION"));armed=false;
  expect(f.repo.readRows("evidence","scope-a")).toEqual(before);expect((await f.policy.candidates(f.actor,{limit:100})).items.map(c=>c.candidateId)).toEqual([old.candidateId]);
  expect((await f.policy.recall(f.actor)).map(f=>f.assertion)).toEqual(["我默认用中文"]);
- const db=new DatabaseSync(f.databasePath,{readOnly:true});try{expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(12)}finally{db.close()}
+ const db=new DatabaseSync(f.databasePath,{readOnly:true});try{expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(13)}finally{db.close()}
  expect((await extract(f,s.ref,model(response(text,{attribute:"tool",value:"Vim"})))).items[0].status).toBe("candidate");
 });
 

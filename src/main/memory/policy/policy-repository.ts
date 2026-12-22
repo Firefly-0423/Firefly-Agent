@@ -18,9 +18,10 @@ import {transactionNow,withTransactionClock} from "../core/transaction-clock";
 import {isFactEffectiveAt} from "./fact-validity";
 import {isProjectKey,projectForClaim} from "./project-scope";
 import {policySubjectKey as subject} from "./fact-identity";
-import {NATURAL_VERSION,assertTypedUserFact,factDigest,naturalAssertion,parseNaturalEdit,typedUserFact,validateNaturalResponse,type NaturalProposal} from "./natural-protocol";
+import {NATURAL_VERSION,assertTypedUserFact,factDigest,naturalAssertion,parseNaturalEdit,tentativeLanguagePreference,typedUserFact,validateNaturalResponse,type NaturalProposal} from "./natural-protocol";
 import {NaturalJobRepository} from "./natural-job-repository";
 import {automaticNaturalProposal} from "./natural-automation";
+import {canCoalesceTypedPeers,canReplaceEarlierInference} from "./typed-consolidation";
 
 const POLICY_VERSION="main-preferences-v1";
 const NATURAL_ADD_VERSION="natural-add-v1";
@@ -30,7 +31,7 @@ interface Candidate {
  sourceRef:BoundSourceRef;extraction:Exclude<Extraction,{kind:"rejected"}>;
  contextKey?:ContextKey;cardinality?:"one"|"many";projectKey?:string;
  fact:FactDraft;evidenceId:string|null;reason:string;factId:string|null;
- typed?:TypedUserFact;evidenceSpan?:{start:number;end:number};replaces?:{candidateId:string;revision:number};resolvedBy?:string[];
+ mergedFrom?:string[];typed?:TypedUserFact;evidenceSpan?:{start:number;end:number};replaces?:{candidateId:string;revision:number};resolvedBy?:string[];
 }
 interface BatchPendingRecord {
  actor:string;origin:{batchId:string;epoch:number;sessionId:string};ref:BoundSourceRef;
@@ -174,12 +175,63 @@ export class PolicyRepository {
  }
 
  private records(scope:string):Candidate[] {
-  return this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? ORDER BY id").all(scope).map(row=>{
+  return this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? ORDER BY id").all(scope).map(row=>this.decodeRow(scope,row));
+ }
+ private decodeRow(scope:string,row:Record<string,unknown>):Candidate{
    const record=this.codec.open<Candidate>("policy-record",scope,row.id as string,row.payload);
    if(record.id!==row.id||record.revision!==row.revision||record.fact.subjectKey!==subject(record.actorKey,record.extraction.attribute,record.contextKey,record.cardinality,record.extraction.value,record.projectKey))throw new Error("MEMORY_DATA_INVALID");
    if(record.typed){assertTypedUserFact(record.actorKey,record.typed);if(record.projectKey!==undefined||record.typed.slotKey!==record.fact.subjectKey||record.typed.legacyAttribute!==record.extraction.attribute||record.typed.canonicalValue!==record.extraction.value)throw Error("MEMORY_DATA_INVALID")}
    return record;
-  });
+ }
+ private consolidateTyped(scope:string,r:Candidate,now:number):number {
+  const typed=r.typed;
+  if(!typed||(r.state!=="active"&&r.state!=="candidate")||r.generation!==this.suppression.generation(scope)
+    ||this.suppression.subjectBlocked(scope,r.fact.subjectKey)||this.suppression.sourceBlocked(scope,r.sourceRef))return 0;
+  const slot=(c:Candidate)=>canonicalJson([c.actorKey,c.projectKey??null,c.fact.subjectKey,c.typed?.entityKey,c.typed?.attribute,c.typed?.polarity,c.typed?.cardinality,c.fact.time.validFrom,c.fact.time.validTo]);
+  const current=(c:Candidate)=>{try{const h=this.ledger.assertCurrent(scope,c.sourceRef),p=h?.published;return (c.state==="active"||c.state==="candidate")&&c.generation===r.generation&&!!p&&p.role==="user"&&p.trust==="direct-user-event"&&(p.occurredAt===undefined||p.occurredAt<=now)&&!this.suppression.sourceBlocked(scope,c.sourceRef)}catch{return false}};
+  if(!current(r))return 0;
+  const confirmed=(c:Candidate)=>{if(c.state!=="active"||!c.factId)return false;
+    for(const t of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+t+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,c.factId))return false;
+    const fact=this.facts.currentById(scope,c.factId);if(!fact)return false;const a=this.supports.audit(scope,c.actorKey,c.factId,fact);return a.status==="eligible"&&a.supports.some(s=>s.factRevision===fact.revision&&s.kind==="explicitUserConfirmed"&&s.proof&&s.validity==="valid");
+  };
+  const id="dream-typed-"+factDigest(slot(r)),old=this.db.prepare("SELECT payload FROM dream_state WHERE scope_key=? AND id=?").get(scope,id);
+  const ids=old?this.codec.open<string[]>("dream-typed",scope,id,old.payload):[];
+  if(!Array.isArray(ids)||ids.length>8||ids.some(x=>typeof x!=="string"))throw Error("MEMORY_DATA_INVALID");
+  let changes=0;const kept:string[]=[];
+  for(const otherId of ids){if(otherId===r.id)continue;const row=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id=?").get(scope,otherId);if(!row)continue;
+   const o=this.decodeRow(scope,row);if(!o.typed||slot(r)!==slot(o)||!current(o))continue;kept.push(o.id);
+   if(r.state==="invalidated" as Candidate["state"]||r.sourceRef.sourceId===o.sourceRef.sourceId)continue;
+   const sameValue=r.typed!.assertionKey===o.typed.assertionKey;
+   let strong:Candidate|undefined,weak:Candidate|undefined;
+   const observation=(c:Candidate)=>({assertionKind:c.fact.assertionKind,referenceTime:c.fact.time.referenceTime});
+   if(sameValue&&r.state==="candidate"&&o.state==="candidate"&&canCoalesceTypedPeers(observation(r),observation(o))){[strong,weak]=r.id<o.id?[r,o]:[o,r]}
+   else for(const [winner,loser] of [[r,o],[o,r]]){
+    if(loser.state!=="candidate"||!confirmed(winner))continue;
+    // A later actual user statement is not an inference. Equal-priority or undated conflicts remain for review.
+    if(sameValue||canReplaceEarlierInference(observation(winner),observation(loser))){strong=winner;weak=loser;break}
+   }
+   if(!strong||!weak)continue;const origins=[...new Set([...(strong.mergedFrom??[]),weak.id,...(weak.mergedFrom??[])])];if(origins.length>16)continue;
+   // A merged source retains its own row/evidence; it does not become independent confirmation or active fact support.
+   strong.mergedFrom=origins;strong.revision++;this.save(scope,strong);this.invalidateCandidate(scope,weak,[strong.id]);changes++;
+  }
+  const referenced=[...new Set([...(r.state==="active"||r.state==="candidate"?[r.id]:[]),...kept])].slice(0,8);
+  this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload").run(scope,id,this.codec.seal("dream-typed",scope,id,referenced));return changes;
+ }
+ /** Indexed owner page; bound the authenticated support/review fanout too. Ambiguous or oversized facts stay unchanged. */
+ dreamingPage(scope:string,actor:string,after:string,limit:number,now:number){
+  if(now!==transactionNow(this.db)||!Number.isInteger(limit)||limit<1||limit>16)throw Error("MEMORY_INPUT_INVALID");
+  const rows=this.db.prepare("SELECT id FROM policy_records WHERE scope_key=? AND id>? ORDER BY id LIMIT ?").all(scope,after,limit);
+  const latest=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id=?");
+  let consolidated=0;const ids=new Set<string>();const items=rows.flatMap(({id})=>{
+   // The earlier item in this bounded page may have already consolidated this row.
+   const row=latest.get(scope,id);if(!row)return [];
+   const r=this.decodeRow(scope,row);if(r.actorKey!==actor)return [];consolidated+=this.consolidateTyped(scope,r,now);if(!r.factId||r.state!=="active"||ids.has(r.factId))return [];
+   const f=this.facts.currentById(scope,r.factId);if(!f||f.subjectKey!==r.fact.subjectKey||!isFactEffectiveAt(f.time,now))return [];
+   for(const table of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+table+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,f.factId))return [];
+   if(r.typed){try{this.source(scope,r.sourceRef)}catch{return []}}
+   const audit=this.supports.audit(scope,actor,f.factId,f);if(audit.status!=="eligible")return [];
+   ids.add(f.factId);return [{fact:f,confirmed:audit.supports.some(s=>s.factRevision===f.revision&&s.validity==="valid"&&s.kind==="explicitUserConfirmed"&&s.proof!==null)}];
+  });return {items,consolidated,scanned:rows.length,next:rows.length===limit?String(rows.at(-1)!.id):""};
  }
  private save(scope:string,record:Candidate):void {
   this.db.prepare("INSERT INTO policy_records(id,scope_key,revision,payload) VALUES(?,?,?,?) ON CONFLICT(id,scope_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload")
@@ -207,13 +259,13 @@ export class PolicyRepository {
   r.state="invalidated";r.revision++;r.resolvedBy=resolvedBy;this.save(scope,r);
   this.db.prepare("UPDATE candidates SET state='invalidated' WHERE scope_key=? AND id=?").run(scope,r.id);
  }
- private insertNatural(scope:string,actor:string,gen:number,ref:BoundSourceRef,proposal:NaturalProposal,at:number|null,old?:Candidate,batchCandidateId?:string):Candidate {
+ private insertNatural(scope:string,actor:string,gen:number,ref:BoundSourceRef,proposal:NaturalProposal,at:number|null,old?:Candidate,batchCandidateId?:string,inference=false):Candidate {
   const typed=typedUserFact(actor,proposal);
   if(this.suppression.subjectBlocked(scope,typed.slotKey)||this.suppression.sourceBlocked(scope,ref))throw Error("MEMORY_POLICY_SUPPRESSED");
-  const id=batchCandidateId??randomUUID(),evidenceId=randomUUID(),assertion=naturalAssertion(typed),fact:FactDraft={subjectKey:typed.slotKey,assertion,assertionKind:"user-statement",time:proposal.time??{validFrom:null,validTo:null,referenceTime:at}};
+  const id=batchCandidateId??randomUUID(),evidenceId=randomUUID(),assertion=naturalAssertion(typed),fact:FactDraft={subjectKey:typed.slotKey,assertion,assertionKind:inference?"inference":"user-statement",time:proposal.time??{validFrom:null,validTo:null,referenceTime:at}};
   this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId,sourceRef:ref,text:proposal.quote});
   this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:id,evidenceId,fact});
-  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:{kind:"direct",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:assertion,reason:NATURAL_VERSION},contextKey:"default",cardinality:typed.cardinality,fact,evidenceId,reason:"model-needs-confirmation",factId:null,typed,evidenceSpan:proposal.span,...(old?{replaces:{candidateId:old.id,revision:old.revision}}:{})};
+  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:inference?{kind:"candidate",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:"",reason:"tentative-language"}:{kind:"direct",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:assertion,reason:NATURAL_VERSION},contextKey:"default",cardinality:typed.cardinality,fact,evidenceId,reason:inference?"tentative-language":"model-needs-confirmation",factId:null,typed,evidenceSpan:proposal.span,...(old?{replaces:{candidateId:old.id,revision:old.revision}}:{})};
   this.save(scope,record);return record;
  }
  private naturalSnapshot(scope:string,actor:string,value:unknown):object {
@@ -237,6 +289,13 @@ export class PolicyRepository {
   let old:Candidate|undefined;
   if(b.predecessor!==null){const p=objectFields(b.predecessor,["candidateId","revision"]);old=this.candidate(scope,actor,p.candidateId,p.revision);if(canonicalJson(old.sourceRef)!==canonicalJson(ref))throw Error("MEMORY_SOURCE_STALE")}
   const proposals=validateNaturalResponse(b.raw,b.sourceText,ref.binding.messageId,head.published),created:Candidate[]=[],items:PolicyOutcome[]=[];
+  const tentative=!proposals.length&&at!==null?tentativeLanguagePreference(b.sourceText):null;
+  if(tentative){
+   if(this.suppression.subjectBlocked(scope,typedUserFact(actor,tentative).slotKey))return {items:[{status:"suppressed",reason:"forgotten"}]};
+   const review=this.insertNatural(scope,actor,gen,ref,tentative,at,old,undefined,true);
+   if(old)this.invalidateCandidate(scope,old,[review.id]);
+   return {items:[{status:"candidate",candidateId:review.id,candidateRevision:1,reason:review.reason}]};
+  }
   // This context is constructed only by the journal's local-application callback.
   // Public/model proposals cannot supply an authorization field.
   const automatic=automation&&automation.captured.revision===automation.current.revision?automaticNaturalProposal(b.sourceText,proposals):null;
@@ -306,7 +365,12 @@ export class PolicyRepository {
   if(parsed.kind==="rejected")return {items:[{status:"rejected",reason:"secret"}]};
   if(parsed.kind==="candidate"){
    if(this.suppression.sourceBlocked(scope,ref))return {items:[{status:"suppressed",reason:"forgotten"}]};
-   const record=this.insert(scope,actor,gen,ref,parsed,parsed.reason);return {items:[{status:"candidate",candidateId:record.id,candidateRevision:1,reason:parsed.reason}]};
+   const origin=this.ledger.assertCurrent(scope,ref)?.published,at=origin?.occurredAt??null;
+   const tentative=project===undefined&&origin?.role==="user"&&origin.trust==="direct-user-event"&&at!==null&&at<=transactionNow(this.db)
+    ?tentativeLanguagePreference(parsed.text):null;
+   if(tentative&&this.suppression.subjectBlocked(scope,typedUserFact(actor,tentative).slotKey))return {items:[{status:"suppressed",reason:"forgotten"}]};
+   const record=tentative?this.insertNatural(scope,actor,gen,ref,tentative,at,undefined,undefined,true):this.insert(scope,actor,gen,ref,parsed,parsed.reason);
+   return {items:[{status:"candidate",candidateId:record.id,candidateRevision:1,reason:record.reason}]};
   }
   const observed=this.ledger.assertCurrent(scope,ref)!.published!;
   return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project))};

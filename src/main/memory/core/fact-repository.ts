@@ -160,6 +160,11 @@ export class FactRepository {
    }
    throw new Error("MEMORY_INPUT_INVALID");
  }
+ /** One authenticated projection. A missing/forgotten row is not a reason to scan current_facts. */
+ currentById(scope:string,id:string):FactView|undefined {
+  const state=this.db.prepare("SELECT state FROM current_facts WHERE scope_key=? AND id=?").get(scope,id)?.state;
+  return state==="active"?this.projection(scope,id).view:undefined;
+ }
  current(scope:string):FactView[]{
   parseInternalId(scope);
   return this.db.prepare("SELECT id FROM current_facts WHERE scope_key=? AND state='active' ORDER BY id").all(scope).map(row=>this.projection(scope,row.id as string).view);

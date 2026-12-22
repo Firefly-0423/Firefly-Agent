@@ -385,6 +385,8 @@
           "confirm": "Confirm",
           "reject": "Reject",
           "editLabel": "Write the correct version",
+          "recallStrength": "Recall strength: {{strength}}%",
+          "recall": {"pin":"Pin","unpin":"Unpin","archive":"Archive","restore":"Restore"},
           "saveEdit": "Save changes",
           "cancel": "Cancel",
           "emptyAll": "Nothing has been remembered yet. Firefly picks out long-term details from your chats.",
@@ -397,6 +399,7 @@
           "busy": "Working…",
           "emptyCorrection": "Enter the correct version.",
           "saved": {
+            "projection": "Recall state updated.",
             "confirm": "Confirmed. Firefly will remember this.",
             "reject": "Rejected this pending item.",
             "correct": "Changes saved.",

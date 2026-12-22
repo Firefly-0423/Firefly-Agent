@@ -21,6 +21,7 @@ interface WorkspaceFilesApi {
   list: (sessionId: string, relPath: string) => Promise<WorkspaceListResult>;
 }
 interface OpenInAppApi {
+  projectLessonGrant?(sessionId:string,change?:import("../shared/open-in-app-types").ProjectLessonChange):Promise<import("../shared/open-in-app-types").ProjectLessonGrant|null>;
   open: (sessionId: string, appId: string) => Promise<OpenInAppOpenResult>;
   listApps: (sessionId: string) => Promise<OpenInAppListResult>;
 }

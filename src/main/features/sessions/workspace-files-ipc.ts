@@ -135,8 +135,19 @@ export async function readFile(root: string, relPath: string): Promise<Workspace
 
 export function registerWorkspaceFilesIpc(ipcOption?: IpcScope, options?: {
   getChatContents: () => WebContents | null | undefined;
+  projectGrant?:(event:IpcMainInvokeEvent,id:string,req?:{op:"write"|"read";enabled:boolean;revision:number})=>Promise<{write:boolean;read:boolean;revision:number}>;
 }): { confirmBeforeShutdown(): Promise<boolean> } {
   const ipc = ipcOption ?? createIpcScope();
+  ipc.handle(IPC.PROJECT_LESSON_GRANT,async(event,input:unknown)=>{
+    const w=options?.getChatContents();
+    if(!options?.projectGrant||!w||w.isDestroyed()||event.sender!==w||!event.senderFrame||event.senderFrame!==w.mainFrame)return null;
+    if(!input||typeof input!=="object")return null;const d=input as Record<string,unknown>,keys=Object.keys(d);
+    if(typeof d.sessionId!=="string"||d.sessionId.length>256)return null;
+    try{if(keys.length===1)return await options.projectGrant(event,d.sessionId);
+     if(keys.length!==4||!["write","read"].includes(String(d.op))||typeof d.enabled!=="boolean"||!Number.isSafeInteger(d.revision)||Number(d.revision)<0)return null;
+     return await options.projectGrant(event,d.sessionId,{op:d.op as "write"|"read",enabled:d.enabled,revision:Number(d.revision)});
+    }catch{return null}
+  });
   const saving = new Set<WebContents>();
   const unloadGuarded = new WeakSet<WebContents>();
   const closeChecks = new Map<WebContents, (approved: boolean) => void>();

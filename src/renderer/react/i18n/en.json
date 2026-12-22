@@ -826,6 +826,9 @@
     "switchTitle": "Switch model for this chat"
   },
   "openWorkspace": {
+    "lessonNeedsReview": "The learned-rules file changed or its write was interrupted. It will not be updated or shared automatically.",
+    "lessonWrite": "Allow verified fixes to update .firefly/learned-rules.md in this project",
+    "lessonRead": "Share verified lessons from this project with the current model",
     "appExplorer": "File Explorer",
     "detecting": "Detecting local apps…",
     "menuToggle": "Choose open target",

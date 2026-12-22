@@ -170,7 +170,7 @@ export function createMemoryEntriesPanel(
     } finally { busy = false; setDisabled(); }
   }
 
-  function renderFact(item: FactView) {
+  function renderFact(item: MemoryPanelState["facts"][number]) {
     const kind = item.assertionKind === "inference" ? t("settings.panel.memory.entries.kindInference") : t("settings.panel.memory.entries.kindUser");
     const activation = item.activationReason === "explicitUserConfirmed"
       ? t("settings.panel.memory.entries.activationConfirmed")
@@ -180,6 +180,13 @@ export function createMemoryEntriesPanel(
       item.time.validTo != null ? t("settings.panel.memory.entries.effectiveUntil", { time: time(item.time.validTo) }) : "",
     ].filter(Boolean).map((part) => ` · ${part}`).join("");
     const entry = row(item.assertion, `${kind} · ${activation}${scopeText(item)} · ${t("settings.panel.memory.entries.recordedAt", { time: time(item.recordedAt) })}${effective}`);
+    if(item.recall){
+      const s=item.recall;
+      entry.main.append(element("div","memory-field",t("settings.panel.memory.entries.recallStrength",{strength:Math.round(s.strength*100)})));
+      for(const action of [s.pinned?"unpin":"pin",s.visibility==="archived"?"restore":"archive"] as const){
+        button(entry.actions,t(`settings.panel.memory.entries.recall.${action}`),action,()=>{void submit({kind:"projection",id:item.factId,expectedRevision:item.revision,action,generation:s.generation,projectionRevision:s.projectionRevision,visibilityRevision:s.visibilityRevision})});
+      }
+    }
     button(entry.actions, t("settings.panel.memory.entries.edit"), "correct", () => {
       if (entry.main.querySelector("textarea")) return;
       const editor = element("div", "memory-field memory-field--full");
@@ -305,6 +312,8 @@ export function createMemoryEntriesPanel(
     }
   }
 
+  let releaseInvalidation:(()=>void)|undefined;
+  releaseInvalidation=api?.onInvalidated?.(()=>{if(!root.isConnected){releaseInvalidation?.();return}if(!busy)void load()});
   renderList();
   if (requestedView) setView(requestedView);
   return { load };

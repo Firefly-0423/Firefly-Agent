@@ -21,6 +21,15 @@ export function OpenWorkspaceMenu({ sessionId: session }: OpenWorkspaceMenuProps
   const [available, updateAvailable] = useState<OpenInAppEntry[] | null>(null);
   const [favorite, updateFavorite] = useState("explorer");
   const [appearance, updateAppearance] = useState<"idle" | "busy" | "error">("idle");
+  const [learning,setLearning]=useState<import("../../../../../shared/open-in-app-types").ProjectLessonGrant|null>(null);
+  const [grantBusy,setGrantBusy]=useState(false);
+  const currentSession=useRef(session);currentSession.current=session;
+  useEffect(()=>{setLearning(null);let live=true;if(expanded)window.openInApp?.projectLessonGrant?.(session).then(s=>{if(live)setLearning(s)}).catch(()=>{});
+    return ()=>{live=false}},[session,expanded]);
+  const toggleGrant=async(op:"write"|"read")=>{if(!learning||grantBusy)return;setGrantBusy(true);
+    try{const s=await window.openInApp?.projectLessonGrant?.(session,{op,enabled:!learning[op],revision:learning.revision});
+      if(currentSession.current===session)setLearning(s??await window.openInApp?.projectLessonGrant?.(session)??null);}
+    catch{if(currentSession.current===session)setLearning(null)}finally{setGrantBusy(false)}};
   const launching = useRef(false);
   const busyDelay = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const errorDelay = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -91,6 +100,9 @@ export function OpenWorkspaceMenu({ sessionId: session }: OpenWorkspaceMenuProps
         <path d="M20 6L9 17l-5-5" />
       </svg>}
     </button>)}
+    {learning?.needsReview&&<div className="ff-open-workspace__hint" role="status">{translate("openWorkspace.lessonNeedsReview")}</div>}
+    {learning&&(["write","read"] as const).map(op=><button type="button" role="menuitemcheckbox" aria-checked={learning[op]} disabled={grantBusy} key={op}
+      className="ff-open-workspace__item" onClick={()=>void toggleGrant(op)}>{learning[op]?"✓ ":""}{translate(op==="write"?"openWorkspace.lessonWrite":"openWorkspace.lessonRead")}</button>)}
   </div>;
   return <div className="ff-open-workspace" ref={container} data-phase={appearance}>
     <button type="button" className="ff-open-workspace__main" onClick={() => launch(selected.id)}

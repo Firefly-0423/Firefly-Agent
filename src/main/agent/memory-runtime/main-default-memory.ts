@@ -1,6 +1,8 @@
 import {desktopEvidenceEpoch} from "./desktop-evidence-epoch";
 import {chatLocalReranker,localChatEmbedding} from "./chat-local-reranker";
 import {combineRunEvidenceSources} from "./run-evidence-source";
+import {IPC} from "../../../shared/ipc-channels";
+import {parsePanelAction as parseSettingsAction} from "../../memory/policy/panel-action";
 import { AutoCompactionFuse } from "../../model/context/working-context";
 import { HISTORY_PARTITION_SIZE, TITLE_CANDIDATE_LIMIT } from "../../memory/context/history-session-selection";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
@@ -35,6 +37,9 @@ import { createMainFactSelector } from "../../memory/recall/main-fact-selector";
 import { projectKeyForWorkspaceRoot } from "../../memory/policy/project-scope";
 import { resolveProjectNames } from "../../memory/context/project-names";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
+import {readTranscriptSinkBinding as repairSinkBinding,type TranscriptSink as RepairSink} from "../loop/transcript-sink";
+import {createProjectLessons} from "./project-lessons";
+import {createDreamingScheduler} from "./dreaming-scheduler";
 import type { FireflyRunOptions } from "../runtime/firefly-agent";
 import { createTranscriptSink, readTranscriptSinkBinding } from "../loop/transcript-sink";
 import type { ModelSettings } from "../../model/config/model-settings";
@@ -67,6 +72,7 @@ import { createMainBatchRecovery, type BatchSimulationModel } from "./main-batch
 import { createSecondaryModelTasks, MAX_BOUND_SUMMARY_REQUESTS } from "../../model/providers/secondary-model-tasks";
 import { getAdapterForConfig } from "../../model/providers";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { getSavedModelDestinationGeneration, ensureSavedModelDestinationGeneration } from "../../model/config/model-settings";
 import { compactResponsesHistory } from "../../model/providers/responses-adapter";
 import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
 import { currentTaskModelBudget } from "../../model/context/task-model-budget";
@@ -92,6 +98,7 @@ export interface DefaultMemoryHistoryCoverage {
 }
 export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getChatWindow" | "targets"> {
   prepareRunEvidence?:import("./run-evidence-source").PrepareRunEvidence;
+  systemIdleSeconds?(): number;
   getSettingsWindow?(): Pick<BrowserWindow, "webContents" | "isDestroyed"> | null;
   getSession(id: string): ChatSession | undefined | null;
   /** Mode and temporariness without reading the session file; owned() runs on every read check. */
@@ -499,7 +506,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           return eligible;
         },
       });
-      const core={ backend, actorAuthority, registry, router, access, policy, history, coordinator, selector, runAuthority, runtime, models, sessionModes, settingsActor, natural, batchIntake };
+      const core={ backend, recall, actorAuthority, registry, router, access, policy, history, coordinator, selector, runAuthority, runtime, models, sessionModes, settingsActor, natural, batchIntake };
       const batchRecovery: ReturnType<typeof createMainBatchRecovery> | undefined = backend.batchSimulation && backend.batchJournal && batchIntake && (options.batchSimulationModel || options.batchPreviewUseModel)
         ? createMainBatchRecovery({
             owner: {scopeKey:SCOPE,actorKey:ACTOR}, listSessionIds: options.listSessionIds,
@@ -927,20 +934,6 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
     },
   });
-  function parseSettingsAction(value: unknown): MemoryPanelAction {
-    const input = objectFields(value, ["kind", "id", "expectedRevision"], ["text", "contentHash"]);
-    if (!["confirm", "reject", "correct", "forget"].includes(input.kind as string)) return fail("MEMORY_INPUT_INVALID");
-    const result: MemoryPanelAction = { kind: input.kind as MemoryPanelAction["kind"], id: parseInternalId(input.id), expectedRevision: positiveRevision(input.expectedRevision) };
-    if (input.contentHash !== undefined) {
-      if (result.kind !== "confirm" || typeof input.contentHash !== "string" || !/^[a-f0-9]{64}$/.test(input.contentHash)) return fail("MEMORY_INPUT_INVALID");
-      result.contentHash = input.contentHash;
-    }
-    if (result.kind === "correct" || input.text !== undefined) {
-      if (result.kind !== "correct" && result.kind !== "confirm") return fail("MEMORY_INPUT_INVALID");
-      result.text = textField(input.text);
-    }
-    return result;
-  }
   async function allCandidates(core: Awaited<ReturnType<typeof initialize>>) {
     const items: Awaited<ReturnType<typeof core.policy.candidates>>["items"] = [];
     let cursor: object | null = null;
@@ -1006,7 +999,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const projectName = projectKey === undefined ? undefined : names.get(projectKey), sourceTitle = titleOf(item.sourceRef);
           return { ...rest, ...(projectKey === undefined ? {} : { projectRef: projectRefOf(projectKey) }), ...(projectName ? { projectName } : {}), ...(sourceTitle ? { sourceTitle } : {}) };
         };
-        const facts = recalled.map(place);
+        const facts = recalled.map(place) as MemoryPanelState["facts"];
+        // The graph shares the actual RecallState. Historical/out-of-period facts remain available for source review only.
+        const live=facts;
+        for(let i=0;i<live.length;i+=100){
+          settingsSource.require(grant);const part=live.slice(i,i+100),meta=await core.recall.panelMetadata(core.settingsActor,part.map(({factId,revision})=>({factId,revision})));
+          for(const s of meta.targets){const matching=part.find(f=>f.factId===s.factId&&f.revision===s.factRevision);if(matching)matching.recall={generation:meta.generation,projectionRevision:s.projectionRevision,visibilityRevision:s.visibilityRevision,visibility:s.visibility,pinned:s.pinned,strength:s.strengthAtLastCalculation};}
+        }
+        settingsSource.require(grant);
         const candidates = pending.map(item => ({ ...place(item), scope: item.projectKey === undefined ? "global" as const : "project" as const }));
         return { facts, candidates, backendStatus: { available: true }, coverage: { status: "not-measured", reason: "MEMORY_HISTORY_COVERAGE_NOT_MEASURED", population: null, present: null, missing: null, unknownDenied: null, exactRatio: null, lowerRatio: null, upperRatio: null, reasons: {}, evidence: { status: "not-evaluated", eligible: null, ineligible: null, unknown: null, ratio: null } } };
       }); } finally { settingsSource.release(grant); }
@@ -1019,6 +1019,12 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       if (existing) { settingsSource.release(grant); return existing; }
       const pending = serialized(async () => {
         settingsSource.require(grant); const core = await resources(); settingsSource.require(grant);
+        if(action.kind==="projection"){
+          const {id,expectedRevision,action:op,generation,projectionRevision,visibilityRevision}=action;
+          const cap=await core.recall.preview(core.settingsActor,[{factId:id,revision:expectedRevision}],op,{generation,projectionRevision,visibilityRevision});
+          settingsSource.require(grant);await core.recall.apply(core.settingsActor,cap);
+          panelInvalidated();return {status:"active" as const,factId:id,factRevision:expectedRevision};
+        }
         let assertion = "",batchSession:string|undefined;
         if (action.kind === "confirm" || action.kind === "reject") {
           const selected = (await allCandidates(core)).find(candidate => candidate.candidateId === action.id);
@@ -1095,6 +1101,35 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         actorToken: state.actor, eventEpochs: state.eventEpochs };
     },
   });
+  function panelInvalidated(){try{const w=options.getSettingsWindow?.();if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send(IPC.MEMORY_PANEL_INVALIDATED)}catch{/* May close mid-event. */}}
+  const projectLessons=createProjectLessons({
+    session(id){const session=options.getSession(id);if(closing||!session||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return null;
+      const workspace=session.workspaceBinding,root=workspace?.workspaceRoot,project=projectOf(id);
+      if(!root||!project||!workspace||!Number.isSafeInteger(workspace.boundAt)||workspace.boundAt<0)return null;
+      const bindingId=workspace.bindingId??"legacy-"+workspace.boundAt;
+      const profileId=selectedProfile(id),profile=options.settings().modelProfiles?.find(p=>p.id===profileId);
+      if(!profile)return null;
+      const wire=vendorConfigFromSettings(profile);
+      const generation=getSavedModelDestinationGeneration(profileId);
+      const destination=generation?createHash("sha256").update(JSON.stringify([profileId,generation,wire.provider,wire.model,wire.baseUrl,wire.explicitTransport??null])).digest("hex"):null;
+      return {sessionId:id,root,project,profileId,destination,bindingId,account:SCOPE,actor:ACTOR};
+    },
+    async read(project){const core=await resources(false);return core.recall.projectRead(core.settingsActor,project)},
+    async epoch(project,request){const core=await resources(false);return core.recall.projectEpoch(core.settingsActor,project,request)},
+    async cas(project,prev,j){const core=await resources(false);return core.recall.projectCas(core.settingsActor,project,prev,j)},
+    hint:()=>dreaming.hint(),
+    ownsSink(sink,id,run){try{const b=repairSinkBinding(sink as RepairSink,options.store);return b.conversationId===id&&b.runId===run}catch{return false}},
+  });
+  const dreaming=createDreamingScheduler({step:async signal=>{
+    // Never initialize an opt-out/unused store for a background hint.
+    if(!boot||closing||signal.aborted)return false;
+    const core=await boot;if(closing||signal.aborted)return false;
+    if(projectLessons.hasQueued()){await projectLessons.drainOne(signal);return !signal.aborted}
+    const page=await core.recall.dreamPage(core.settingsActor,signal);if(page.archived||page.consolidated)panelInvalidated();return page.more;
+  }});
+  const releaseForeground:(()=>void)[]=[];
+  const idleTimer=options.systemIdleSeconds?setInterval(()=>{try{if(boot&&!closing&&options.systemIdleSeconds!()>=60)dreaming.hint()}catch{/* unavailable while the OS is shutting down */}},60000):null;
+  idleTimer?.unref();
   const pendingUserWrites = new Map<string, number>();
   function compactionPage(event: Event, id: string) {
     if (closing || !owned(id) || isTemporary(id)) return fail();
@@ -1102,6 +1137,19 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     return () => authority.require(grant, id).signal;
   }
   const owner = {
+    projectLessons,
+    async projectLessonGrant(event:Event,id:string,req?:{op:"write"|"read";enabled:boolean;revision:number}){
+      const page=bind(event,id),check=()=>{authority.require(page,id)};
+      if(req?.op==="read"&&req.enabled){
+        check();
+        const session=options.getSession(id);
+        if(!session?.workspaceBinding?.workspaceRoot||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return fail();
+        if(!ensureSavedModelDestinationGeneration(selectedProfile(id)))return fail();
+      }
+      return req?projectLessons.setGrant(id,req.op,req.enabled,req.revision,check):projectLessons.getGrant(id,check)
+    },
+    onForegroundStarted(){releaseForeground.push(dreaming.enterForeground())},
+    onForegroundEnded(){releaseForeground.pop()?.()},
     async checkIdleConversation(event: Event, id: string): Promise<void> {
       try { await compaction.checkIdle(id, compactionPage(event, id)); }
       catch { /* Optional idle work never prevents navigation or reveals provider errors. */ }
@@ -1333,7 +1381,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();releaseForeground.length=0; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();
@@ -1343,7 +1391,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       if (closePromise) return closePromise;
       // Publish before aborting: a synchronous abort listener may reenter close().
       closePromise = Promise.resolve().then(async () => {
-        await Promise.allSettled([mutations, compaction.drain(), ...opening, ...naturalTasks, ...(naturalRecovery?[naturalRecovery]:[])]);
+        await Promise.allSettled([mutations, dreaming.drain(), compaction.drain(), ...opening, ...naturalTasks, ...(naturalRecovery?[naturalRecovery]:[])]);
         const core = await boot?.catch(() => undefined);
         if (!core) { await attachments.close(); await settingsSource.close(); await channelSource.close(); await taskSource.close(); models.close(); return; }
         const failures: unknown[] = [];
