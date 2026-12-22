@@ -33,13 +33,19 @@ export function createProjectLessons(o:Options){
  function live(s:LessonSession,epoch:number,rootKey:string,willWrite:boolean){
   const j=active.get(s.project);return !changing.has(s.project)&&same(get(s.sessionId),s)&&!!j&&j.epoch===epoch&&j.rootKey===rootKey&&(willWrite?j.write:s.destination!==null&&j.readProfile===s.destination)&&inspectRepairRoot(s.root)?.key===rootKey;
  }
+ function pendingWriterCurrent(j:ProjectJournal,s:LessonSession,rootKey:string):boolean{
+  const w=j.pendingWriter;if(!w||!j.write||w.rootKey!==rootKey||w.writeEpoch!==j.writeEpoch)return false;
+  const producer=get(w.sessionId);
+  return !!producer&&producer.bindingId===w.bindingId&&producer.actor===s.actor&&producer.account===s.account&&
+   producer.project===s.project&&inspectRepairRoot(producer.root)?.key===w.rootKey;
+ }
  function queue(s:LessonSession){if(!closed){queued.set(s.project,s);o.hint()}}
  function grantDTO(j:ProjectJournal,s:LessonSession){
   const root=inspectRepairRoot(s.root),bound=!!root&&j.rootKey===root.key;
   const marker=bound?makeScopedRepairFiles(root,()=>same(get(s.sessionId),s),s.sessionId).ruleStamp():null;
   const expected=j.pendingStamp??j.fileStamp??null;
   return {write:bound&&j.write,read:bound&&s.destination!==null&&j.readProfile===s.destination,revision:j.revision,
-   needsReview:bound&&marker!==expected};
+   needsReview:bound&&(marker!==expected||!!j.pendingDigest&&!pendingWriterCurrent(j,s,root.key))};
  }
  async function getGrant(id:string,check:()=>void){check();const s=get(id);if(!s)throw Error("MEMORY_PROJECT_DENIED");const j=await load(s.project);check();if(!same(get(id),s))throw Error("MEMORY_PROJECT_DENIED");if(j.write&&j.pendingDigest)queue(s);return grantDTO(j,s)}
  async function setGrant(id:string,op:"write"|"read",on:boolean,revision:number,check:()=>void){
@@ -47,9 +53,11 @@ export function createProjectLessons(o:Options){
   try{const j=await load(s.project);check();const root=inspectRepairRoot(s.root);if(!root||!same(get(id),s)||j.revision!==revision||(op==="read"&&on&&s.destination===null))throw Error("MEMORY_PROJECT_STALE");
    // Distinct write and model-use grants. A root replacement never inherits either authorization.
    const unchangedRoot=j.rootKey===root.key;
-   const next={...j,epoch:j.epoch+1,rootKey:root.key,write:op==="write"?on:unchangedRoot&&j.write,readProfile:op==="read"?(on?s.destination:null):(unchangedRoot?j.readProfile:null),
+   const writeEpoch=(j.writeEpoch??0)+(!unchangedRoot||op==="write"&&j.write!==on?1:0);
+   const next={...j,epoch:j.epoch+1,rootKey:root.key,writeEpoch,write:op==="write"?on:unchangedRoot&&j.write,readProfile:op==="read"?(on?s.destination:null):(unchangedRoot?j.readProfile:null),
     entries:unchangedRoot?j.entries:[],fileDigest:unchangedRoot?j.fileDigest:null,pendingDigest:unchangedRoot?j.pendingDigest:null,
-    fileStamp:unchangedRoot?j.fileStamp??null:null,pendingStamp:unchangedRoot?j.pendingStamp??null:null};
+    fileStamp:unchangedRoot?j.fileStamp??null:null,pendingStamp:unchangedRoot?j.pendingStamp??null:null,
+    pendingWriter:unchangedRoot?j.pendingWriter??null:null};
    const saved=await save(s,j,next);check();return grantDTO(saved,s);
   }finally{changing.delete(s.project)}
  }
@@ -80,19 +88,20 @@ export function createProjectLessons(o:Options){
     const files=makeScopedRepairFiles(root,valid,s.sessionId);
     if(files.sourceStamp(e.file)!==e.sourceStamp||await files.sourceVersion(e.file)!==e.row.binding.repairFingerprint||
      files.sourceStamp(e.file)!==e.sourceStamp||!valid())return hasQueued();
+    if(row.pendingStamp||row.pendingDigest&&!row.pendingWriter)return hasQueued();
     const {sourceStamp:_temporary,...record}=e;
-    const entries=[...row.entries.filter(old=>old.lessonKind&&(old.file.toLowerCase()!==e.file.toLowerCase()
+    const entries=[...row.entries.filter(old=>old.lessonKind&&old.row.receiptId!==row.pendingWriter?.receiptId&&(old.file.toLowerCase()!==e.file.toLowerCase()
      ||old.row.binding.repairFingerprint===e.row.binding.repairFingerprint)),record].slice(-16);
-    if(row.pendingStamp)return hasQueued();
-    await save(s,row,{...row,entries,pendingDigest:sha(content(entries)),pendingStamp:null});if(valid())queue(s);
+    const writeEpoch=row.writeEpoch??0,pendingWriter={sessionId:s.sessionId,bindingId:s.bindingId,rootKey,writeEpoch,receiptId:id};
+    await save(s,row,{...row,entries,writeEpoch,pendingWriter,pendingDigest:sha(content(entries)),pendingStamp:null});if(valid())queue(s);
    }finally{if(signal.aborted&&!staged.has(id)&&staged.size<64)staged.set(id,value)}
    return hasQueued();
   }
   const next=queued.entries().next().value;if(!next||closed||signal.aborted)return false;const [key,s]=next;queued.delete(key);
   const j=await load(key),root=inspectRepairRoot(s.root);
   if(signal.aborted){queue(s);return true}
-  if(!root||!j.pendingDigest||!j.entries.length||!live(s,j.epoch,root.key,true))return hasQueued();
-  const target=j.pendingDigest,valid=()=>!signal.aborted&&live(s,j.epoch,root.key,true)&&active.get(key)?.revision===j.revision;
+  if(!root||!j.pendingDigest||!j.entries.length||!live(s,j.epoch,root.key,true)||!pendingWriterCurrent(j,s,root.key))return hasQueued();
+  const target=j.pendingDigest,valid=()=>!signal.aborted&&live(s,j.epoch,root.key,true)&&active.get(key)?.revision===j.revision&&pendingWriterCurrent(j,s,root.key);
   const files=makeScopedRepairFiles(root,valid,s.sessionId);
   async function authorized(){
    if(!valid()||!root)return false;
@@ -111,7 +120,7 @@ export function createProjectLessons(o:Options){
     const written=await files.rulesWitness();
     if(!written||written.stamp!==j.pendingStamp||written.digest!==target)return hasQueued();
     for(const witness of witnesses)if(await files.sourceVersion(witness.file)!==witness.version||!valid())return hasQueued();
-    if(await authorized())await save(s,j,{...j,fileDigest:target,fileStamp:j.pendingStamp,pendingDigest:null,pendingStamp:null,fileRevision:j.fileRevision+1});
+    if(await authorized())await save(s,j,{...j,fileDigest:target,fileStamp:j.pendingStamp,pendingDigest:null,pendingStamp:null,pendingWriter:null,fileRevision:j.fileRevision+1});
    }else if(j.entries.every(e=>isRepairLessonKind(e.lessonKind))){
     await files.writeRules(content(j.entries),j.fileDigest,j.fileStamp??null,target,witnesses,authorized,async stamp=>{
      if(!await authorized())return false;
@@ -130,7 +139,7 @@ export function createProjectLessons(o:Options){
    if(!root||!epoch||(epoch.kind==="new"&&epoch.originRunId!==t.runId))return [];
    const key=JSON.stringify([s.account,s.actor,s.project,t.sessionId,t.runId,s.destination,s.bindingId,t.grantEpoch,epoch.kind,epoch.originRunId]);
    const valid=()=>{try{t.assertCurrent();return !signal.aborted&&live(s,j.epoch,root.key,false)
-    &&active.get(s.project)?.fileRevision===j.fileRevision&&!active.get(s.project)?.pendingDigest}catch{return false}};
+    &&active.get(s.project)?.fileRevision===j.fileRevision&&!active.get(s.project)?.pendingStamp}catch{return false}};
    let run=runs.get(t.runId);
    if(!run){
     if(runs.size>=256)return [];

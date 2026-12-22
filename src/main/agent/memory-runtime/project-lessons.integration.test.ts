@@ -59,6 +59,31 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   await grants();
   expect(lessons.hasQueued()).toBe(false);expect((await port.read(project)).entries).toHaveLength(0);
   expect(fs.existsSync(output)).toBe(false);
+
+  const background=new AbortController().signal;
+  for(const reason of ["revoked","rebound"]){
+   fs.writeFileSync(file,'const count: number = "bad";\n');selectRun("pending-"+reason);
+   expect((await call(reason+"-bad","run_verification",verify)).passed).toBe(false);
+   expect((await call(reason+"-repair","write_file",{path:file,content:"const count: number = 1;\n"})).success).toBe(true);
+   expect((await call(reason+"-good","run_verification",verify)).passed).toBe(true);
+   await lessons.drainOne(background);
+   const beforeAwaitingFilesystem=await port.read(project);expect(beforeAwaitingFilesystem.pendingDigest).toBeTruthy();
+   expect(beforeAwaitingFilesystem.entries).toHaveLength(1);
+   if(reason==="revoked"){await set("write",false);await set("write",true)}
+   else{
+    const previous=sessions.get(sid)!;
+    const other=path.join(root,"other-workspace");fs.mkdirSync(other);
+    sessions.set(sid,{...previous,root:other,project:projectKeyForWorkspaceRoot(other),bindingId:"other"});
+    sessions.set(sid,{...previous,bindingId:"returned-with-new-binding"});
+   }
+   await lessons.getGrant(newSid,()=>{});
+   await lessons.drainOne(background);
+   await grants();
+   await lessons.drainOne(background);
+   expect(fs.existsSync(output)).toBe(false);
+   expect((await port.read(project)).pendingWriter).toMatchObject({sessionId:sid,bindingId:"initial-"+sid});
+  }
+
   fs.writeFileSync(file,'const count: number = "bad";\n');
   selectRun(run);
   const bad=await call("failed","run_verification",verify);expect(bad.passed).toBe(false);expect(bad.exitCode).toBeGreaterThan(0);
@@ -69,16 +94,17 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   const original=port.cas;
   let blocked=false;port.cas=async(...args)=>{if(args[2].entries.length&&!blocked){blocked=true;markParked();await parked}return original(...args)};
   const signal=new AbortController().signal;
+  const pendingBeforeForeground=(await port.read(project)).entries;
   const passed=call("passed","run_verification",verify);
   let admission:Promise<boolean>|undefined;
   try{
     expect(await Promise.race([passed,new Promise<"front-blocked">(resolve=>setTimeout(()=>resolve("front-blocked"),2500))]))
       .toMatchObject({passed:true,exitCode:0});
-    expect((await port.read(project)).entries).toHaveLength(0);expect(lessons.hasQueued()).toBe(true);
+    expect((await port.read(project)).entries).toEqual(pendingBeforeForeground);expect(lessons.hasQueued()).toBe(true);
     admission=lessons.drainOne(signal);await parkedReached;
     // Actual subsequent runner and transcript tail still complete while the optional SQLite CAS is held.
     expect(await call("independent","run_verification",verify)).toMatchObject({passed:true,exitCode:0});
-    expect((await port.read(project)).entries).toHaveLength(0);
+    expect((await port.read(project)).entries).toEqual(pendingBeforeForeground);
   }finally{releaseCommit();await passed;await admission;port.cas=original;}
   expect(fs.existsSync(output)).toBe(false);const before=await port.read(project);expect(before.entries).toHaveLength(1);expect(before.entries[0]).toMatchObject({failureCallId:"failed",repairCallId:"changed",row:{binding:{runId:run,callId:"passed",verificationType:"typecheck"},exitCode:0}});expect(JSON.stringify(before)).not.toContain("count:");expect(before.entries[0].lessonKind).toBe("typed-literal");
   // Simulate losing the durable acknowledgment after the native file write returned.

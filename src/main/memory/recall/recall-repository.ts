@@ -153,7 +153,9 @@ export class RecallRepository {
      return snapshot;
     }
     if(natural(b.previous)!==current.revision)throw Error("MEMORY_PROJECT_STALE");
-    const next=parseProjectJournal(b.journal,actor,scope,b.project);if(next.revision!==current.revision+1||next.epoch<current.epoch||next.fileRevision<current.fileRevision)throw Error("MEMORY_PROJECT_STALE");
+    const next=parseProjectJournal(b.journal,actor,scope,b.project);if(next.revision!==current.revision+1||next.epoch<current.epoch||next.fileRevision<current.fileRevision||
+     (next.writeEpoch??0)<(current.writeEpoch??0)||next.pendingWriter&&current.pendingWriter?.receiptId===next.pendingWriter.receiptId&&
+     canonicalJson(next.pendingWriter)!==canonicalJson(current.pendingWriter))throw Error("MEMORY_PROJECT_STALE");
     this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload").run(scope,id,this.codec.seal("dream-project",scope,id,next));return next;
    }
    const now=this.now(),stored=this.policy(scope,actor,now),policy=stored.policy;
