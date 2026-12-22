@@ -222,6 +222,7 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
     const writer = region.getByRole("switch", { name: "允许将已验证的修复写入项目经验" });
     const reader = region.getByRole("switch", { name: "允许将本项目已验证经验提供给当前模型" });
     await writer.waitFor(); await reader.waitFor();
+    await region.getByText("项目：project-a · 模型：openai/gpt-6.1-sol").waitFor();
     assert.equal(await writer.getAttribute("aria-checked"), "false");
     assert.equal(await reader.getAttribute("aria-checked"), "false");
     await writer.click(); await eventually(() => writer.getAttribute("aria-checked"), v => v === "true", "project write permission stored");
@@ -256,14 +257,13 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
     record("revoking-work-write-does-not-revoke-read");
     if (permissionsOnly) {
       await shield.click();
+      const oldWork = await application.evaluate(() => global.__memoryQa.target()?.sessionId);
       const code = chat.locator('.ff-mode-switch [data-mode="code"]:visible').first();
       await code.click();
       await eventually(() => code.getAttribute("aria-checked"), v => v === "true", "explicit Code mode selection");
-      await chat.getByRole("button", { name: "新对话", exact: true }).click();
       await chat.locator(".ff-composer__workspace:visible").first().click();
       await eventually(() => chat.locator(".ff-composer__workspace:visible").first().innerText(),
         label => label.includes("project-a"), "same workspace selected in Code");
-      const oldWork = await application.evaluate(() => global.__memoryQa.target()?.sessionId);
       await chat.evaluate(() => { window.__phase3Events = []; });
       await input.fill("Please acknowledge the isolated Code workspace."); await input.press("Enter");
       const codeEvents = await eventually(() => chat.evaluate(() => window.__phase3Events),
@@ -273,6 +273,7 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
         value => value?.mode === "code" && value.sessionId !== oldWork, "real Code Main target");
       await shield.click();
       await writer.waitFor(); await reader.waitFor();
+      await region.getByText("项目：project-a · 模型：openai/gpt-6.1-sol").waitFor();
       assert.equal(await writer.getAttribute("aria-checked"), "false");
       assert.equal(await reader.getAttribute("aria-checked"), "true");
       await reader.click(); await eventually(() => reader.getAttribute("aria-checked"), v => v === "false", "same project read permission can be revoked from Code");
