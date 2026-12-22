@@ -439,6 +439,10 @@ export function ChatPage() {
   }
   const sessions = sessionsByMode[mode] ?? EMPTY_SESSIONS;
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
+  const modelSelectionRequest = useRef(0);
+  const [pendingModelTarget, setPendingModelTarget] = useState<{ sessionId: string; request: number; page: number }>();
+  const workspaceSelectionRequest = useRef(0);
+  const [pendingWorkspaceTarget, setPendingWorkspaceTarget] = useState<{ sessionId: string; request: number }>();
   // 会话级最新上下文快照（环形图优先读取点）：run 事件实时写入；
   // 手动压缩后随会话重载从 session.currentContextUsage 初始化（known-issues 问题 3）。
   const [sessionContextUsageBySession, setSessionContextUsageBySession] = useState<Record<string, ContextUsageSnapshot>>({});
@@ -1087,17 +1091,32 @@ export function ChatPage() {
 
     const activeId = activeSessionIdsRef.current[targetMode];
     if (activeId) {
-      const result = await store.setWorkspace(activeId, workspace.path);
-      if (!result.ok) {
-        // 长操作失败：错误详情需阅读，用单按钮错误弹窗
-        await feedback.alert({
-          tone: "error",
-          title: t("chatPage.setWorkspaceFailedTitle"),
-          message: t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
-        });
-        return;
+      const request = ++workspaceSelectionRequest.current, page = sessionSelectionGeneration.current;
+      setPendingWorkspaceTarget({ sessionId: activeId, request });
+      try {
+        const result = await store.setWorkspace(activeId, workspace.path);
+        if (!result.ok) {
+          // 长操作失败：错误详情需阅读，用单按钮错误弹窗
+          await feedback.alert({
+            tone: "error",
+            title: t("chatPage.setWorkspaceFailedTitle"),
+            message: t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
+          });
+          return;
+        }
+        // The folder picker reply is not a binding proof; use the persisted
+        // Main session (which has the authoritative binding generation).
+        const confirmed = await store.get(activeId).catch(() => null);
+        const isCurrent = () => workspaceSelectionRequest.current === request && sessionSelectionGeneration.current === page
+          && activeModeRef.current === targetMode && activeSessionIdsRef.current[targetMode] === activeId;
+        if (confirmed?.id === activeId && confirmed.workspaceBinding && isCurrent()) {
+          setActiveSession(current => isCurrent() && current?.id === activeId
+            ? { ...current, workspaceBinding: confirmed.workspaceBinding } : current);
+        }
+        await refreshSessions(targetMode, false);
+      } finally {
+        setPendingWorkspaceTarget(current => current?.request === request ? undefined : current);
       }
-      await refreshSessions(targetMode, false);
     } else {
       // 还没有发送第一条消息、未创建 session，先暂存工作区，发消息时一起绑定。
       setPendingWorkspaceByMode((current) => ({ ...current, [targetMode]: workspace }));
@@ -1798,7 +1817,10 @@ export function ChatPage() {
             workspaceName={workspaceNames[mode]}
             workspaceRoot={activeSession?.id === activeSessionId ? activeSession?.workspaceBinding?.workspaceRoot : undefined}
             workspaceBindingKey={activeSession?.id === activeSessionId && activeSession?.workspaceBinding ?
-              activeSession.workspaceBinding.bindingId ?? String(activeSession.workspaceBinding.boundAt) : undefined}
+              activeSession.workspaceBinding.bindingId ?? `legacy-${activeSession.workspaceBinding.boundAt}` : undefined}
+            permissionWorkspaceLabel={activeSession?.id === activeSessionId ? activeSession?.workspaceBinding?.displayName : undefined}
+            projectTargetPending={(pendingModelTarget?.sessionId === activeSessionId && pendingModelTarget?.page === sessionSelectionGeneration.current)
+              || (pendingWorkspaceTarget !== undefined && pendingWorkspaceTarget.sessionId === activeSessionId)}
             attachments={attachments}
             requireDocumentRead={requiredReadsByScope[scopeKey] === true}
             onRequireDocumentReadChange={(value) => setRequiredReadsByScope((current) => ({ ...current, [scopeKey]: value }))}
@@ -1843,7 +1865,20 @@ export function ChatPage() {
               }
               const store = chatStore();
               if (!store) return;
-              void store.setModelProfile(activeSessionId, modelProfileId).then((session) => setActiveSession(session));
+              const sessionId = activeSessionId, page = sessionSelectionGeneration.current;
+              const request = ++modelSelectionRequest.current;
+              setPendingModelTarget({ sessionId, request, page });
+              const isCurrent = () => modelSelectionRequest.current === request && sessionSelectionGeneration.current === page
+                && activeModeRef.current === mode && activeSessionIdsRef.current[mode] === sessionId;
+              void store.setModelProfile(sessionId, modelProfileId).then(confirmed => {
+                if (!isCurrent() || confirmed?.id !== sessionId || confirmed.modelProfileId !== modelProfileId) return;
+                // Only the model selection was written; a late full session payload
+                // must not resurrect an earlier workspace or overwrite new messages.
+                setActiveSession(current => isCurrent() && current?.id === sessionId
+                  ? { ...current, modelProfileId: confirmed.modelProfileId } : current);
+              }).catch(() => { /* Keep the last confirmed selection. */ }).finally(() => {
+                setPendingModelTarget(current => current?.request === request ? undefined : current);
+              });
             }}
             />}
             interaction={composerInteraction}

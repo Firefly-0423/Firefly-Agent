@@ -842,6 +842,7 @@
     "levelPerAction": "Ask first",
     "levelReadOnly": "Read only",
     "lessonTitle": "Experience permissions for this project",
+    "lessonTarget": "Project: {{project}} · Model: {{model}}",
     "lessonBindFirst": "Bind a workspace to manage its experience permissions.",
     "lessonLoading": "Reading current permissions…",
     "lessonUnavailable": "Current permissions are unavailable. Reopen this panel.",

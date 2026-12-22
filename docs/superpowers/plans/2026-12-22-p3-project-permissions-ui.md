@@ -13,6 +13,8 @@
 - 用真实 React 组件验证打开方式不查询/显示/更改权限；盾牌 Work/Code 渲染两项，Chat 隐藏，无绑定只提示。打开和当前绑定、模型变化时读取实际 snapshot；Async 旧结果被丢弃，等 Main 成功才显示变化。拒绝时重读，不自动重放旧同意。全局/Auto 切换不影响项目开关。
 - 修改 `OpenWorkspaceMenu`、`PermissionControl`、`ChatComposer` 和 `ChatPage` 窄装配、必要样式/i18n。桥方法从 `openInApp` 移到 `workspaceFiles`，原 IPC 契约收紧；更新 preload channel 等真断言。
 
+- 复审收口：Main 已有前台依赖用于最终投递，对同屏切换再加项目权限专用的 active signal（不变更共用 page owner）。旧模型回包不能覆盖当前会话的工作区、消息或新模型。工作区只从宿主当前已保存的绑定取真实 generation，切换等待期间关闭项目权限控件。权限结果只带公开 session/binding/profile 标识，与显示候选和公开模型名单严格比较；匹配才显示项目、模型及开关。这份握手不授予权限，Main nonce、物理根、目的端与 journal CAS 仍为裁决点。
+
 ## 3. 冻结后离线实机
 
 - 单 worker 定向跑 Main owner/IPC、preload、渲染、分层，主进程类型及实际开发版构建。使用新测试 profile、合成项目和本地 stub，通过真正 Electron renderer/IPC 看箭头和盾牌，独立验证 Work/Code/Chat 及两项开关。旧可见实例、真实活动配置、日志、凭据、项目均不接触。

@@ -842,6 +842,7 @@
     "levelPerAction": "请求审批",
     "levelReadOnly": "只读",
     "lessonTitle": "当前项目的经验权限",
+    "lessonTarget": "项目：{{project}} · 模型：{{model}}",
     "lessonBindFirst": "绑定工作区后才能管理项目经验权限。",
     "lessonLoading": "正在读取当前授权…",
     "lessonUnavailable": "当前授权不可用，请重新打开面板。",

@@ -174,7 +174,8 @@ it("keeps a project permission click bound to its original workspace and saved m
   f.memory.refreshModels();
   await expect(change(reconfigured)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
   const current = await read();
-  expect(current).toMatchObject({ write: false, read: false, scopeNonce: expect.any(String) });
+  expect(current).toMatchObject({write:false, read:false, scopeNonce:expect.any(String)});
+  expect(current.target).toEqual({sessionId:"session-a",bindingId:"binding-b-new-incarnation",profileId:"second-model"});
   expect(await change(current)).toMatchObject({ write: true, read: false, revision: current.revision+1 });
   await expect(change(current, false)).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
   expect((await read()).write).toBe(true);
@@ -190,6 +191,33 @@ it("an expired project grant click cannot mutate its original project", async ()
   await expect(f.memory.projectLessonGrant(f.event, "session-a", {
     op: "write", enabled: true, revision: old.revision, scopeNonce: old.scopeNonce,
   })).rejects.toThrow(exactly("MEMORY_PROJECT_STALE"));
+  expect(await read()).toMatchObject({ write: false, read: false, revision: old.revision });
+});
+
+it.each(["before submit", "while journal is pending"])("rejects a project permission click when the foreground returns to the same session (%s)", async timing => {
+  const f = await fixture("work");
+  const binding = { workspaceRoot: f.root, boundAt: 1, bindingId: "same-project" };
+  f.sessions.get("session-a").workspaceBinding = binding;
+  f.sessions.set("session-b", { id: "session-b", mode: "work", modelProfileId: "luna", workspaceBinding: binding, messages: [] });
+  const read = () => f.memory.projectLessonGrant(f.event, "session-a");
+  const old = await read();
+  const submit = () => f.memory.projectLessonGrant(f.event, "session-a", {
+    op: "write", enabled: true, revision: old.revision, scopeNonce: old.scopeNonce,
+  });
+  let attempted: Promise<unknown>;
+  if (timing === "while journal is pending") {
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+    f.pauseNextProjectRead(async () => { enter(); await held; });
+    attempted = submit().catch(error => String(error.message));
+    await entered;
+    f.select("session-b"); f.select("session-a");
+    release();
+  } else {
+    f.select("session-b"); f.select("session-a");
+    attempted = submit().catch(error => String(error.message));
+  }
+  expect(await attempted).toBe("MEMORY_PROJECT_STALE");
   expect(await read()).toMatchObject({ write: false, read: false, revision: old.revision });
 });
 

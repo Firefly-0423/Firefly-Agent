@@ -23,7 +23,8 @@ const legacyLessonGrant = vi.fn();
 const saveGovernanceSettings = vi.fn();
 const setPermissionLevel = vi.fn();
 const bind = (root: string, profileId = "model-a") => ({ sessionId: "same-session", workspaceRoot: root, bindingKey: root, profileId });
-const off = { write: false, read: false, revision: 1, scopeNonce: "main-scope-a" };
+const target = (bindingId: string, profileId = "model-a") => ({sessionId:"same-session", bindingId, profileId});
+const off = { write: false, read: false, revision: 1, scopeNonce: "main-scope-a", target: target("root-a") };
 let host: HTMLElement, root: Root, modelChanged: (() => void) | undefined;
 beforeEach(() => {
   vi.stubGlobal("React", React);
@@ -32,7 +33,9 @@ beforeEach(() => {
   vi.stubGlobal("openInApp", { projectLessonGrant: legacyLessonGrant, listApps: vi.fn(async () => ({
     ok: true, preferred: "explorer", apps: [{ id: "explorer", name: "Explorer" }],
   })) });
-  vi.stubGlobal("settings", { saveGovernanceSettings, setPermissionLevel });
+  vi.stubGlobal("settings", { saveGovernanceSettings, setPermissionLevel,
+    listModelProfiles: async () => ({ profiles: [{ id:"model-a", model:"Model A" }, { id:"model-b", model:"Model B" }], defaultModelProfileId:"model-a" }),
+  });
   vi.stubGlobal("modelConfig", { onChanged: (listener: () => void) => { modelChanged = listener; return () => { modelChanged = undefined; }; } });
   projectLessonGrant.mockReset().mockResolvedValue(off);
   legacyLessonGrant.mockReset().mockResolvedValue(off);
@@ -93,8 +96,8 @@ it("sets neither project permission optimistically and keeps the two operations 
 
 it("drops late approvals after same-session workspace and model changes and refreshes a rejected click without reapplying it", async () => {
   let finish!: (value: unknown) => void;
-  const fromB = { ...off, revision: 2, scopeNonce: "main-scope-b" };
-  const fromModel = { ...off, revision: 2, scopeNonce: "main-scope-model", needsReview: true };
+  const fromB = { ...off, revision: 2, scopeNonce: "main-scope-b", target: target("root-b") };
+  const fromModel = { ...off, revision: 2, scopeNonce: "main-scope-model", target: target("root-b", "model-b"), needsReview: true };
   projectLessonGrant.mockResolvedValueOnce(off).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
     .mockResolvedValueOnce(fromB).mockResolvedValueOnce(fromModel);
   await render(bind("root-a"));
@@ -114,4 +117,18 @@ it("drops late approvals after same-session workspace and model changes and refr
   projectLessonGrant.mockResolvedValueOnce({ ...fromModel, scopeNonce: "renewed-config" });
   await React.act(async () => modelChanged?.());
   expect(projectLessonGrant).toHaveBeenLastCalledWith("same-session");
+});
+
+it.each([
+  { sessionId: "another-session", bindingId: "root-a", profileId: "model-a" },
+  { sessionId: "same-session", bindingId: "another-project", profileId: "model-a" },
+  { sessionId: "same-session", bindingId: "root-a", profileId: "another-model" },
+])("does not show actionable permissions for a Main response outside the visible target: %j", async target => {
+  projectLessonGrant.mockResolvedValueOnce({ ...off, target });
+  await render(bind("root-a"));
+  await click(button(".ff-permission-control"));
+  expect(toggle("Read")).toBeNull();
+  expect(toggle("Write")).toBeNull();
+  expect(host.textContent).toContain("permission.lessonUnavailable");
+  expect(projectLessonGrant).toHaveBeenCalledExactlyOnceWith("same-session");
 });

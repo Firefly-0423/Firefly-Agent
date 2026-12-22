@@ -40,7 +40,8 @@ it("lists and reads only for the ChatWindow main frame, not for other windows, g
  expect(owner.listenerCount("will-prevent-unload")).toBe(1);
 });
 it("passes an exact project grant click only from the ChatWindow main frame with its scope nonce", async () => {
- const snapshot = { write: false, read: false, revision: 1, scopeNonce: "e72b225e-cc30-47c3-b109-620e34717474" };
+ const snapshot = { write: false, read: false, revision: 1, scopeNonce: "e72b225e-cc30-47c3-b109-620e34717474",
+  target:{sessionId:"s",bindingId:"physical-binding",profileId:"offline-model"} };
  const projectGrant = vi.fn(async () => snapshot);
  registerWorkspaceFilesIpc({ handle: (channel, fn) => { handlers.set(channel, fn); } } as never,
   { getChatContents: () => owner as never, projectGrant });

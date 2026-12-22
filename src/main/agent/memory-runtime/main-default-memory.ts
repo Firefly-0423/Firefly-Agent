@@ -95,7 +95,8 @@ export interface DefaultMemoryHistoryCoverage {
   /** Present only when some retrieved hits are fragments of a longer conversation: fully retrieved, but partial in content. */
   readonly excerpted?: number;
 }
-export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getChatWindow" | "targets"> {
+export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getChatWindow"> {
+  targets: AuthorityOptions["targets"] & { captureActiveSignal?(): AbortSignal | undefined };
   systemIdleSeconds?(): number;
   getSettingsWindow?(): Pick<BrowserWindow, "webContents" | "isDestroyed"> | null;
   getSession(id: string): ChatSession | undefined | null;
@@ -1110,16 +1111,19 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const destination=generation?createHash("sha256").update(JSON.stringify([profileId,generation,wire.provider,wire.model,wire.baseUrl,wire.explicitTransport??null])).digest("hex"):null;
       return {sessionId:id,root,project,profileId,destination,bindingId,account:SCOPE,actor:ACTOR};
   }
-  function projectGrantScope(id:string):string {
+  function projectGrantScope(id:string) {
     const session=lessonSession(id),selection=options.getSessionModelSelectionRevision?.(id);
     if(!session||selection===undefined||!Number.isSafeInteger(selection))return fail("MEMORY_PROJECT_STALE");
     const root=inspectRepairRoot(session.root),model=models.profile(session.profileId);
     if(!root||!model)return fail("MEMORY_PROJECT_STALE");
     // The model registry revision already tracks the effective route and credential identity.
     // Do not bind to the journal's destination enrollment generation: first read consent may create it.
-    return canonicalJson([id,session.project,session.bindingId,root.key,session.profileId,model.revision,selection]);
+    return {
+      stamp:canonicalJson([id,session.project,session.bindingId,root.key,session.profileId,model.revision,selection]),
+      target:{sessionId:id,bindingId:session.bindingId,profileId:session.profileId},
+    };
   }
-  const projectGrantOffers=new Map<string,{id:string;page:object;scope:string;revision:number;expires:number;used?:boolean;revoked?:boolean}>();
+  const projectGrantOffers=new Map<string,{id:string;page:object;foreground:AbortSignal;scope:string;revision:number;expires:number;used?:boolean;revoked?:boolean}>();
   const offerTTL=30_000;
   const projectLessons=createProjectLessons({
     session:lessonSession,
@@ -1148,15 +1152,18 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   const owner = {
     projectLessons,
     async projectLessonGrant(event:Event,id:string,req?:ProjectLessonChange):Promise<ProjectLessonGrant>{
-      const page=bind(event,id),scope=projectGrantScope(id);
+      const page=bind(event,id),foreground=options.targets.captureActiveSignal?.(),{stamp:scope,target}=projectGrantScope(id);
+      if(!foreground||foreground.aborted)return fail("MEMORY_PROJECT_STALE");
       const offer=req?projectGrantOffers.get(req.scopeNonce):undefined;
       if(req){
-        if(!offer||offer.used||offer.revoked||offer.id!==id||offer.page!==page||offer.scope!==scope||offer.revision!==req.revision||offer.expires<=clock())return fail("MEMORY_PROJECT_STALE");
+        if(!offer||offer.used||offer.revoked||offer.id!==id||offer.page!==page||offer.foreground!==foreground||offer.scope!==scope||offer.revision!==req.revision||offer.expires<=clock())return fail("MEMORY_PROJECT_STALE");
         offer.used=true;
       }
       const check=()=>{
+        // Leaving and returning to the same chat never revives the original click.
+        if(foreground.aborted||options.targets.captureActiveSignal?.()!==foreground)return fail("MEMORY_PROJECT_STALE");
         authority.require(page,id);
-        if(projectGrantScope(id)!==scope||offer&&(offer.revoked||offer.expires<=clock()))return fail("MEMORY_PROJECT_STALE");
+        if(projectGrantScope(id).stamp!==scope||offer&&(offer.revoked||offer.expires<=clock()))return fail("MEMORY_PROJECT_STALE");
       };
       if(req?.op==="read"&&req.enabled){
         check();
@@ -1166,11 +1173,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       }
       const result=await (req?projectLessons.setGrant(id,req.op,req.enabled,req.revision,check):projectLessons.getGrant(id,check));
       check();
-      for(const [nonce,saved] of projectGrantOffers)if(saved.expires<=clock()||saved.page===page&&(saved.scope!==scope||saved.revision<result.revision))projectGrantOffers.delete(nonce);
+      for(const [nonce,saved] of projectGrantOffers)if(saved.foreground.aborted||saved.expires<=clock()||saved.page===page&&(saved.scope!==scope||saved.revision<result.revision))projectGrantOffers.delete(nonce);
       if(projectGrantOffers.size>=64){const oldest=projectGrantOffers.keys().next().value;if(oldest)projectGrantOffers.delete(oldest);}
       const scopeNonce=randomUUID();
-      projectGrantOffers.set(scopeNonce,{id,page,scope,revision:result.revision,expires:clock()+offerTTL});
-      return {...result,scopeNonce};
+      projectGrantOffers.set(scopeNonce,{id,page,foreground,scope,revision:result.revision,expires:clock()+offerTTL});
+      return {...result,scopeNonce,target};
     },
     onForegroundStarted(){releaseForeground.push(dreaming.enterForeground())},
     onForegroundEnded(){releaseForeground.pop()?.()},
@@ -1248,8 +1255,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       // Observe committed settings changes even between renderer requests. An old
       // click cannot be revived by saving a different destination and restoring it.
       for (const offer of projectGrantOffers.values()) {
-        if (offer.revoked || offer.expires <= clock()) continue;
-        try { if (projectGrantScope(offer.id) !== offer.scope) offer.revoked = true; }
+        if (offer.revoked || offer.foreground.aborted || offer.expires <= clock()) continue;
+        try { if (projectGrantScope(offer.id).stamp !== offer.scope) offer.revoked = true; }
         catch { offer.revoked = true; }
       }
       compaction.cancelAll();

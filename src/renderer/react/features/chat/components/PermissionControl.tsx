@@ -1,7 +1,7 @@
 import { Popover, Switch } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
-import type { ProjectLessonGrant } from "../../../../../shared/open-in-app-types";
+import type { ProjectLessonDisplayTarget, ProjectLessonGrant } from "../../../../../shared/open-in-app-types";
 
 type PermissionLevel = "read-only" | "per-action" | "full";
 interface GovernanceSettingsSnapshot {
@@ -12,6 +12,7 @@ interface PermissionSettingsApi {
   getPermissionLevel?: () => Promise<{ level: PermissionLevel }>;
   getGovernanceSettings?: () => Promise<GovernanceSettingsSnapshot>;
   saveGovernanceSettings?: (partial: Partial<GovernanceSettingsSnapshot>) => Promise<GovernanceSettingsSnapshot>;
+  listModelProfiles?: () => Promise<{ profiles: { id: string; model: string; displayName?: string }[]; defaultModelProfileId?: string }>;
 }
 const PERMISSION_OPTIONS: ReadonlyArray<{ level: PermissionLevel; labelKey: string; descKey: string }> = [
   ["read-only", "permission.levelReadOnly", "permission.descReadOnly"],
@@ -41,64 +42,82 @@ function labelFor(choice: PermissionLevel, translate: (key: string) => string): 
   return translate(match?.labelKey ?? "permission.levelReadOnly");
 }
 
-type ProjectLessonScope = { sessionId: string; workspaceRoot: string; bindingKey: string; profileId?: string };
+type ProjectLessonScope = { sessionId: string; workspaceRoot: string; workspaceLabel?: string; bindingKey: string; profileId?: string };
 
-function ProjectLessonPermissions({ sessionId }: { sessionId?: string }) {
+function sameLessonTarget(actual: ProjectLessonDisplayTarget | undefined, expected: ProjectLessonDisplayTarget): boolean {
+  return actual?.sessionId === expected.sessionId && actual.bindingId === expected.bindingId && actual.profileId === expected.profileId;
+}
+
+function ProjectLessonPermissions({ scope, targetPending }: { scope?: ProjectLessonScope; targetPending: boolean }) {
   const { t: translate } = useTranslation();
-  const [snapshot, setSnapshot] = useState<ProjectLessonGrant | null>(null);
-  const [pending, setPending] = useState<"load" | "write" | "read" | undefined>(sessionId ? "load" : undefined);
+  const [snapshot, setSnapshot] = useState<{ grant: ProjectLessonGrant; model: string } | null>(null);
+  const [pending, setPending] = useState<"load" | "write" | "read" | undefined>(scope ? "load" : undefined);
   const sequence = useRef(0);
   const changing = useRef(false);
 
   const refresh = async () => {
-    if (!sessionId) return;
+    if (!scope || targetPending) return;
     const request = ++sequence.current;
     changing.current = true;
     setSnapshot(null); setPending("load");
     try {
-      const next = await window.workspaceFiles?.projectLessonGrant?.(sessionId);
-      if (sequence.current === request) setSnapshot(next ?? null);
+      const [grant, catalog] = await Promise.all([
+        window.workspaceFiles?.projectLessonGrant?.(scope.sessionId),
+        permissionApi()?.listModelProfiles?.(),
+      ]);
+      // Use the same public model selection order as the composer. A fresh ticket
+      // under a different target than the one on screen is not consent.
+      const profile = scope.profileId
+        ? catalog?.profiles.find(profile => profile.id === scope.profileId)
+        : catalog?.profiles.find(profile => profile.id === catalog.defaultModelProfileId) ?? catalog?.profiles[0];
+      if (sequence.current === request && grant && profile && sameLessonTarget(grant.target, {
+        sessionId: scope.sessionId, bindingId: scope.bindingKey, profileId: profile.id,
+      })) setSnapshot({ grant, model: profile.displayName || profile.model });
     } catch { /* Main denied or a navigation retired this view. */ }
     finally { if (sequence.current === request) { changing.current = false; setPending(undefined); } }
   };
   useEffect(() => {
-    if (!sessionId) return;
+    if (!scope || targetPending) return;
     void refresh();
     const dispose = window.modelConfig?.onChanged?.(() => { void refresh(); });
     return () => { sequence.current++; dispose?.(); };
-  }, [sessionId]);
+  }, [scope?.sessionId, scope?.bindingKey, scope?.profileId, targetPending]);
 
   const toggle = async (op: "write" | "read", enabled: boolean) => {
-    if (!sessionId || !snapshot || changing.current) return;
+    if (!scope || targetPending || !snapshot || changing.current) return;
     const request = ++sequence.current;
     changing.current = true; setPending(op);
     let next: ProjectLessonGrant | null | undefined;
-    try { next = await window.workspaceFiles?.projectLessonGrant?.(sessionId, {
-      op, enabled, revision: snapshot.revision, scopeNonce: snapshot.scopeNonce,
+    try { next = await window.workspaceFiles?.projectLessonGrant?.(scope.sessionId, {
+      op, enabled, revision: snapshot.grant.revision, scopeNonce: snapshot.grant.scopeNonce,
     }); } catch { /* Reload the confirmed state; never retry the consent. */ }
     if (sequence.current !== request) return;
-    if (!next) { await refresh(); return; }
-    setSnapshot(next); changing.current = false; setPending(undefined);
+    if (!next || !sameLessonTarget(next.target, snapshot.grant.target)) { await refresh(); return; }
+    setSnapshot({ grant: next, model: snapshot.model }); changing.current = false; setPending(undefined);
   };
 
   return <section className="ff-permission-panel__project" aria-label={translate("permission.lessonTitle")}>
     <strong>{translate("permission.lessonTitle")}</strong>
-    {!sessionId ? <p>{translate("permission.lessonBindFirst")}</p> : !snapshot
-      ? <p role="status">{translate(pending === "load" ? "permission.lessonLoading" : "permission.lessonUnavailable")}</p>
+    {!scope ? <p>{translate("permission.lessonBindFirst")}</p> : !snapshot || targetPending
+      ? <p role="status">{translate(targetPending || pending === "load" ? "permission.lessonLoading" : "permission.lessonUnavailable")}</p>
       : <>
+        <p>{translate("permission.lessonTarget", {
+          project: scope.workspaceLabel || scope.workspaceRoot.split(/[\\/]/).filter(Boolean).at(-1) || scope.workspaceRoot,
+          model: snapshot.model,
+        })}</p>
         {(["write", "read"] as const).map(op => {
           const label = translate(op === "write" ? "permission.lessonWrite" : "permission.lessonRead");
           return <div className="ff-permission-panel__project-row" key={op}>
-            <span>{label}</span><Switch size="small" checked={snapshot[op]} loading={pending === op}
+            <span>{label}</span><Switch size="small" checked={snapshot.grant[op]} loading={pending === op}
               disabled={pending !== undefined} aria-label={label} onChange={enabled => void toggle(op, enabled)} />
           </div>;
         })}
-        {snapshot.needsReview && <p role="status">{translate("permission.lessonNeedsReview")}</p>}
+        {snapshot.grant.needsReview && <p role="status">{translate("permission.lessonNeedsReview")}</p>}
       </>}
   </section>;
 }
 
-export function PermissionControl({ projectScope }: { projectScope?: ProjectLessonScope }) {
+export function PermissionControl({ projectScope, projectTargetPending = false }: { projectScope?: ProjectLessonScope; projectTargetPending?: boolean }) {
   const { t: translate } = useTranslation();
   const [selected, updateSelection] = useState<PermissionLevel>("read-only");
   const [autoModeEnabled, setAutoModeEnabled] = useState(false);
@@ -158,7 +177,7 @@ export function PermissionControl({ projectScope }: { projectScope?: ProjectLess
       </div>
     </div>
     {expanded && <ProjectLessonPermissions key={projectScope ? JSON.stringify([projectScope.sessionId, projectScope.workspaceRoot,
-      projectScope.bindingKey, projectScope.profileId]) : "unbound"} sessionId={projectScope?.sessionId} />}
+      projectScope.bindingKey, projectScope.profileId, projectTargetPending]) : "unbound"} scope={projectScope} targetPending={projectTargetPending} />}
   </div>;
   return <Popover trigger="click" placement="topLeft" open={expanded}
     onOpenChange={(shown) => { expand(shown); if (shown) void reload(); }}
