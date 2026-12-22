@@ -92,6 +92,7 @@ export function createMemoryGraph(root: HTMLElement, options: { onSelect(node: M
       if (node.kind === "category") return [pill, text];
       // A coloured dot leads a memory's text: filled when confirmed, a ring while it waits for confirmation.
       const dot = doc.createElementNS(SVG, "circle"); dot.classList.add("memory-graph__dot"); dot.setAttribute("r", "3.5");
+      if(node.recall){dot.setAttribute("r",node.recall.pinned?"5":"3.5");pill.setAttribute("opacity",String(node.recall.visibility==="archived"?0.45:0.65+0.35*node.recall.strength));if(node.recall.visibility==="archived")pill.setAttribute("stroke-dasharray","3 2");}
       dot.setAttribute("cx", String(-width / 2 + 13));
       text.classList.add("is-lead"); text.setAttribute("x", String(-width / 2 + 23));
       return [pill, dot, text];

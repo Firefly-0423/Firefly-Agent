@@ -1,3 +1,4 @@
+import {registerProjectRepairHost} from "../agent/tools/project-repair-observer";
 import { availableDesktopControlModes } from "../platform/computer-use/desktop-control-availability";
 import { DesktopControlGrant } from "../platform/computer-use/desktop-control-grant";
 import { createDesktopControlOwner, type DesktopControlOwner } from "../agent/runtime/desktop-control-owner";
@@ -823,9 +824,11 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       })
     : null;
   const batchPreview = getStorageContext().profile.kind === "smoke" && hasSwitch("firefly-f1-preview");
+  let lessonEvidence:ReturnType<typeof createMainDefaultMemory>["projectLessons"]["prepare"]|undefined;
   const defaultMemory = memoryEnabled
     ? null
     : createMainDefaultMemory({
+        ...{prepareRunEvidence: (...args:Parameters<NonNullable<typeof lessonEvidence>>)=>lessonEvidence?.(...args)??Promise.resolve([])},
         systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
         getChatWindow: () => reactChatWindow,
         getSettingsWindow: () => settingsWindow,
@@ -845,6 +848,9 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         ...(batchPreview?{batchPreviewUseModel:true,batchPreviewRestrictLoopback:true,openBackend:()=>openProductionMemoryBackend({enableBatchJournal:true})}:{}),
         runReader:(runs=>({get:(runId:string)=>runs.evidence(runId),session:(runId:string)=>runs.session(runId)}))(getAgentRunStore(getStorageContext().dataRoot)),
       });
+  lessonEvidence=defaultMemory?.projectLessons.prepare;
+  const releaseRepairObserver=defaultMemory?registerProjectRepairHost(defaultMemory.projectLessons.resolveHost):()=>{};
+  shutdown.register({id:"project-repair-observer",phase:"quiesce",dispose:releaseRepairObserver});
   const desktopMemory: DesktopMemory | null = defaultMemory ?? controlledMemory;
 
   const releaseMemoryModelRefresh = onModelConnectionChanged(() => defaultMemory?.refreshModels());
@@ -1239,7 +1245,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       },
     });
     // 会话工作区的只读文件（右侧文件树与预览）
-    workspaceFiles = registerWorkspaceFilesIpc(ipc, { getChatContents: () => reactChatWindow?.webContents });
+    workspaceFiles = registerWorkspaceFilesIpc(ipc, { getChatContents: () => reactChatWindow?.webContents,projectGrant:defaultMemory?.projectLessonGrant });
     // 工作区右上角“打开”菜单：探测本机应用并执行打开
     registerOpenInAppIpc(ipc);
 
@@ -1253,6 +1259,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         onConversationStarted(){defaultMemory?.onForegroundStarted();services.proactive.proactiveConversationLifecycle.onConversationStarted()},
         onConversationEnded(){try{services.proactive.proactiveConversationLifecycle.onConversationEnded()}finally{defaultMemory?.onForegroundEnded()}},
         onConversationRunEnded: (conversationId, runId) => {
+          defaultMemory?.projectLessons.endRun(runId);
           for (const host of liveBrowserHosts()) {
             host.binding.releaseRunLease(conversationId, runId);
           }

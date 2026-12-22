@@ -44,6 +44,8 @@ export function createWorkspaceFilesApi(ipcRenderer: WorkspaceIpcRenderer) {
 
 export function createOpenInAppApi(ipcRenderer: WorkspaceIpcRenderer) {
     return {
+        projectLessonGrant:(sessionId:string,change?:import("../shared/open-in-app-types").ProjectLessonChange)=>
+          ipcRenderer.invoke(IPC.PROJECT_LESSON_GRANT,{sessionId,...change}) as Promise<import("../shared/open-in-app-types").ProjectLessonGrant|null>,
         listApps: (conversationKey: string) => {
             return ipcRenderer.invoke(IPC.WORKSPACE_OPEN_IN_LIST_APPS, { sessionId: conversationKey }) as Promise<OpenInAppListResult>;
         },

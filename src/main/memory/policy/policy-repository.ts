@@ -30,7 +30,7 @@ interface Candidate {
  sourceRef:BoundSourceRef;extraction:Exclude<Extraction,{kind:"rejected"}>;
  contextKey?:ContextKey;cardinality?:"one"|"many";projectKey?:string;
  fact:FactDraft;evidenceId:string|null;reason:string;factId:string|null;
- typed?:TypedUserFact;evidenceSpan?:{start:number;end:number};replaces?:{candidateId:string;revision:number};resolvedBy?:string[];
+ mergedFrom?:string[];typed?:TypedUserFact;evidenceSpan?:{start:number;end:number};replaces?:{candidateId:string;revision:number};resolvedBy?:string[];
 }
 interface BatchPendingRecord {
  actor:string;origin:{batchId:string;epoch:number;sessionId:string};ref:BoundSourceRef;
@@ -182,18 +182,52 @@ export class PolicyRepository {
    if(record.typed){assertTypedUserFact(record.actorKey,record.typed);if(record.projectKey!==undefined||record.typed.slotKey!==record.fact.subjectKey||record.typed.legacyAttribute!==record.extraction.attribute||record.typed.canonicalValue!==record.extraction.value)throw Error("MEMORY_DATA_INVALID")}
    return record;
  }
+ private consolidateTyped(scope:string,r:Candidate,now:number):number {
+  const typed=r.typed;
+  if(!typed||(r.state!=="active"&&r.state!=="candidate")||r.generation!==this.suppression.generation(scope)
+    ||this.suppression.subjectBlocked(scope,r.fact.subjectKey)||this.suppression.sourceBlocked(scope,r.sourceRef))return 0;
+  const slot=(c:Candidate)=>canonicalJson([c.actorKey,c.projectKey??null,c.fact.subjectKey,c.typed?.entityKey,c.typed?.attribute,c.typed?.polarity,c.typed?.cardinality,c.fact.time.validFrom,c.fact.time.validTo]);
+  const current=(c:Candidate)=>{try{const h=this.ledger.assertCurrent(scope,c.sourceRef),p=h?.published;return (c.state==="active"||c.state==="candidate")&&c.generation===r.generation&&!!p&&p.role==="user"&&p.trust==="direct-user-event"&&(p.occurredAt===undefined||p.occurredAt<=now)&&!this.suppression.sourceBlocked(scope,c.sourceRef)}catch{return false}};
+  if(!current(r))return 0;
+  const confirmed=(c:Candidate)=>{if(c.state!=="active"||!c.factId)return false;
+    for(const t of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+t+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,c.factId))return false;
+    const fact=this.facts.currentById(scope,c.factId);if(!fact)return false;const a=this.supports.audit(scope,c.actorKey,c.factId,fact);return a.status==="eligible"&&a.supports.some(s=>s.factRevision===fact.revision&&s.kind==="explicitUserConfirmed"&&s.proof&&s.validity==="valid");
+  };
+  const id="dream-typed-"+factDigest(slot(r)),old=this.db.prepare("SELECT payload FROM dream_state WHERE scope_key=? AND id=?").get(scope,id);
+  const ids=old?this.codec.open<string[]>("dream-typed",scope,id,old.payload):[];
+  if(!Array.isArray(ids)||ids.length>8||ids.some(x=>typeof x!=="string"))throw Error("MEMORY_DATA_INVALID");
+  let changes=0;const kept:string[]=[];
+  for(const otherId of ids){if(otherId===r.id)continue;const row=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id=?").get(scope,otherId);if(!row)continue;
+   const o=this.decodeRow(scope,row);if(!o.typed||slot(r)!==slot(o)||!current(o))continue;kept.push(o.id);
+   if(r.state==="invalidated" as Candidate["state"]||r.sourceRef.sourceId===o.sourceRef.sourceId)continue;
+   const sameValue=r.typed!.assertionKey===o.typed.assertionKey;
+   let strong:Candidate|undefined,weak:Candidate|undefined;
+   if(sameValue&&r.state==="candidate"&&o.state==="candidate"){[strong,weak]=r.id<o.id?[r,o]:[o,r]}
+   else for(const [winner,loser] of [[r,o],[o,r]]){
+    if(loser.state!=="candidate"||!confirmed(winner))continue;
+    // A later actual user statement is not an inference. Equal-priority or undated conflicts remain for review.
+    const earlier=loser.fact.time.referenceTime,newer=winner.fact.time.referenceTime;
+    if(sameValue||(loser.fact.assertionKind==="inference"&&earlier!==null&&newer!==null&&earlier<newer)){strong=winner;weak=loser;break}
+   }
+   if(!strong||!weak)continue;const origins=[...new Set([...(strong.mergedFrom??[]),weak.id,...(weak.mergedFrom??[])])];if(origins.length>16)continue;
+   // A merged source retains its own row/evidence; it does not become independent confirmation or active fact support.
+   strong.mergedFrom=origins;strong.revision++;this.save(scope,strong);this.invalidateCandidate(scope,weak,[strong.id]);changes++;
+  }
+  const referenced=[...new Set([...(r.state==="active"||r.state==="candidate"?[r.id]:[]),...kept])].slice(0,8);
+  this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload").run(scope,id,this.codec.seal("dream-typed",scope,id,referenced));return changes;
+ }
  /** Indexed owner page; bound the authenticated support/review fanout too. Ambiguous or oversized facts stay unchanged. */
  dreamingPage(scope:string,actor:string,after:string,limit:number,now:number){
   if(now!==transactionNow(this.db)||!Number.isInteger(limit)||limit<1||limit>16)throw Error("MEMORY_INPUT_INVALID");
   const rows=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id>? ORDER BY id LIMIT ?").all(scope,after,limit);
-  const ids=new Set<string>();const items=rows.flatMap(row=>{
-   const r=this.decodeRow(scope,row);if(r.actorKey!==actor||!r.factId||r.state!=="active"||ids.has(r.factId))return [];
+  let consolidated=0;const ids=new Set<string>();const items=rows.flatMap(row=>{
+   const r=this.decodeRow(scope,row);if(r.actorKey!==actor)return [];consolidated+=this.consolidateTyped(scope,r,now);if(!r.factId||r.state!=="active"||ids.has(r.factId))return [];
    const f=this.facts.currentById(scope,r.factId);if(!f||f.subjectKey!==r.fact.subjectKey||!isFactEffectiveAt(f.time,now))return [];
    for(const table of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+table+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,f.factId))return [];
    if(r.typed){try{this.source(scope,r.sourceRef)}catch{return []}}
    const audit=this.supports.audit(scope,actor,f.factId,f);if(audit.status!=="eligible")return [];
    ids.add(f.factId);return [{fact:f,confirmed:audit.supports.some(s=>s.factRevision===f.revision&&s.validity==="valid"&&s.kind==="explicitUserConfirmed"&&s.proof!==null)}];
-  });return {items,scanned:rows.length,next:rows.length===limit?String(rows.at(-1)!.id):""};
+  });return {items,consolidated,scanned:rows.length,next:rows.length===limit?String(rows.at(-1)!.id):""};
  }
  private save(scope:string,record:Candidate):void {
   this.db.prepare("INSERT INTO policy_records(id,scope_key,revision,payload) VALUES(?,?,?,?) ON CONFLICT(id,scope_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload")

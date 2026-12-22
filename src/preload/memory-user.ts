@@ -46,6 +46,7 @@ export function createUserApi(ipcRenderer: MemoryUserIpcRenderer) {
 
 export function createMemoryPanelApi(ipcRenderer: MemoryUserIpcRenderer) {
     return {
+        onInvalidated:(receive:()=>void)=>{const listener=()=>receive();ipcRenderer.on(IPC.MEMORY_PANEL_INVALIDATED,listener);return ()=>{ipcRenderer.removeListener(IPC.MEMORY_PANEL_INVALIDATED,listener)}},
         getState: (): Promise<MemoryPanelState> => {
             return ipcRenderer.invoke(IPC.MEMORY_PANEL_GET_STATE);
         },

@@ -140,6 +140,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "deleteImportedDoc",
     "getData",
     "getState",
+    "onInvalidated",
   ],
   modelConfig: [
     "cancelModelDownload",
@@ -153,7 +154,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "startModelDownload",
   ],
   music: ["control", "getStatus"],
-  openInApp: ["listApps", "open"],
+  openInApp: ["listApps", "open", "projectLessonGrant"],
   plugins: [
     "getV2Borrowing",
     "getV2Confirms",

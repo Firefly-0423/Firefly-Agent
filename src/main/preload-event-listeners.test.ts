@@ -107,6 +107,7 @@ const LISTENER_CASES: readonly ListenerCase[] = [
   { path: "manualBrowser.onChanged", channel: IPC.BROWSER_CHANGED, firstPayload: { requestId: 1 }, secondPayload: { requestId: 2 }, thirdPayload: { requestId: 3 } },
   { path: "manualBrowserWorkspace.onChanged", channel: MANUAL_BROWSER_WORKSPACE_IPC.changed, firstPayload: { tabId: "t-1" }, secondPayload: { tabId: "t-2" }, thirdPayload: { tabId: "t-3" } },
   { path: "manualBrowserWorkspace.onToolsChanged", channel: MANUAL_BROWSER_WORKSPACE_IPC.toolsChanged, firstPayload: { kind: "downloads" }, secondPayload: { kind: "zoom" }, thirdPayload: { kind: "find" } },
+  { path:"memoryPanel.onInvalidated",channel:IPC.MEMORY_PANEL_INVALIDATED,firstPayload:"discard1",secondPayload:"discard2",thirdPayload:"discard3",expectDelivered:()=>[] },
   { path: "user.onProfileChanged", channel: IPC.USER_PROFILE_CHANGED, firstPayload: { name: "A" }, secondPayload: { name: "B" }, thirdPayload: { name: "C" } },
   { path: "user.onAvatarChanged", channel: IPC.USER_AVATAR_CHANGED, firstPayload: { leaked: true }, secondPayload: { leaked: true }, thirdPayload: { leaked: true }, expectDelivered: expectNoArgs },
   { path: "chatTts.onEvent", channel: IPC.CHAT_TTS_EVENT, firstPayload: { type: "started", messageId: "m-1" }, secondPayload: { type: "ended", messageId: "m-1" }, thirdPayload: { type: "error", messageId: "m-2" } },
@@ -161,7 +162,7 @@ describe("preload event listeners, payload unwrapping, and unsubscribe isolation
   it("covers all 43 exposed on* event listener subscriptions", () => {
     const listed = LISTENER_CASES.map((entry) => entry.path);
     expect(new Set(listed).size).toBe(listed.length);
-    expect(listed).toHaveLength(43);
+    expect(listed).toHaveLength(44);
     expect(listed.slice().sort()).toEqual(collectListenerPaths(harness.exposed));
   });
 

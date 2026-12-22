@@ -826,6 +826,8 @@
     "switchTitle": "切换当前对话模型"
   },
   "openWorkspace": {
+    "lessonWrite": "允许已验证修复更新本项目 .firefly/learned-rules.md",
+    "lessonRead": "允许将本项目已验证经验提供给当前模型",
     "appExplorer": "资源管理器",
     "detecting": "正在检测本机应用…",
     "menuToggle": "选择打开方式",

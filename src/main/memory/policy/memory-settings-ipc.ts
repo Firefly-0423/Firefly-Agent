@@ -1,3 +1,4 @@
+import {parsePanelAction as parseAction} from "./panel-action";
 import { MEMORY_GRAPH_CATEGORIES } from "../../../shared/memory-graph-categories";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
@@ -26,7 +27,7 @@ const safeReasons = new Set([
   "MEMORY_CANDIDATE_NOT_FOUND", "MEMORY_FACT_NOT_FOUND", "MEMORY_BACKEND_UNAVAILABLE",
   "MEMORY_SETTINGS_FAILED", "MEMORY_POLICY_UNRESOLVED", "MEMORY_POLICY_SECRET",
   "MEMORY_CONFIRMATION_NOT_INDEPENDENT", "MEMORY_POLICY_SUPPRESSED", "MEMORY_POLICY_FUTURE",
-  "MEMORY_CONFIRMATION_STALE", "MEMORY_FACT_CONFLICT",
+  "MEMORY_CONFIRMATION_STALE", "MEMORY_FACT_CONFLICT", "MEMORY_RECALL_STALE", "MEMORY_RECALL_FACT_UNAVAILABLE",
   "MEMORY_SOURCE_INVALID", "MEMORY_SOURCE_STALE", "MEMORY_SOURCE_PENDING", "MEMORY_SOURCE_DELETED",
   "MEMORY_ACTOR_DENIED", "MEMORY_EVENT_DENIED", "MEMORY_USER_SOURCE_DENIED",
   "MEMORY_POLICY_TEMPORARY_UNSUPPORTED", "MEMORY_POLICY_CANCELLED", "MEMORY_CLOSED",
@@ -45,20 +46,6 @@ function unavailable(reason = "MEMORY_BACKEND_UNAVAILABLE"): MemoryPanelState {
     evidence: { status: "not-evaluated", eligible: null, ineligible: null, unknown: null, ratio: null },
   } };
 }
-function parseAction(value: unknown): MemoryPanelAction {
-  const input = objectFields(value, ["kind", "id", "expectedRevision"], ["text", "contentHash"]);
-  if (!["confirm", "reject", "correct", "forget"].includes(input.kind as string)) throw new Error("MEMORY_INPUT_INVALID");
-  const action: MemoryPanelAction = { kind: input.kind as MemoryPanelAction["kind"], id: parseInternalId(input.id), expectedRevision: positiveRevision(input.expectedRevision) };
-  if (input.contentHash !== undefined) {
-    if (action.kind !== "confirm" || typeof input.contentHash !== "string" || !/^[a-f0-9]{64}$/.test(input.contentHash)) throw Error("MEMORY_INPUT_INVALID");
-    action.contentHash = input.contentHash;
-  }
-  if (action.kind === "correct" || input.text !== undefined) {
-    if (!["correct", "confirm"].includes(action.kind)) throw new Error("MEMORY_INPUT_INVALID");
-    action.text = textField(input.text);
-  }
-  return action;
-}
 /** Whitelist output properties, including nested provenance: never serialize host objects. */
 function source(ref: SourceRef): SourceRef {
   return { sourceId: ref.sourceId, revision: ref.revision, ...(ref.span ? { span: { start: ref.span.start, end: ref.span.end } } : {}),
@@ -70,7 +57,7 @@ function categoryOf(item: FactView): string | undefined {
   const value = item.typed?.legacyAttribute ?? item.attribute;
   return typeof value === "string" && CATEGORIES.has(value) ? value : undefined;
 }
-function fact(item: FactView): FactView {
+function fact(item: MemoryPanelState["facts"][number]): MemoryPanelState["facts"][number] {
   return { factId: item.factId, revision: item.revision, subjectKey: item.subjectKey, assertion: item.assertion, assertionKind: item.assertionKind,
     time: { validFrom: item.time.validFrom, validTo: item.time.validTo, referenceTime: item.time.referenceTime }, sourceRef: source(item.sourceRef),
     recordedAt: item.recordedAt, acceptedAt: item.acceptedAt, supersededAt: item.supersededAt, activationReason: item.activationReason, policyVersion: item.policyVersion,
@@ -79,6 +66,7 @@ function fact(item: FactView): FactView {
     ...(typeof item.projectRef === "string" && /^[a-f0-9]{16}$/.test(item.projectRef) ? { projectRef: item.projectRef } : {}),
     ...(typeof item.projectName === "string" && item.projectName ? { projectName: item.projectName.slice(0, 200) } : {}),
     ...(categoryOf(item) ? { attribute: categoryOf(item) } : {}),
+    ...(item.recall ? {recall:{generation:item.recall.generation,projectionRevision:item.recall.projectionRevision,visibilityRevision:item.recall.visibilityRevision,pinned:item.recall.pinned,visibility:item.recall.visibility,strength:item.recall.strength}} : {}),
     ...(typeof item.sourceTitle === "string" && item.sourceTitle ? { sourceTitle: item.sourceTitle.slice(0, 200) } : {}) };
 }
 function stateDto(state: MemoryPanelState): MemoryPanelState {

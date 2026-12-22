@@ -1,7 +1,10 @@
 import type { FactView, SourceRef } from "./memory-contracts";
 
 /** Renderer DTOs only. No actor tokens, provider handles, keys or filesystem paths. */
-export interface MemoryPanelAction {
+export interface PanelRecallSnapshot {generation:number;projectionRevision:number;visibilityRevision:number}
+export interface MemoryPanelFact extends FactView {recall?:PanelRecallSnapshot & {visibility:"normal"|"archived";pinned:boolean;strength:number}}
+export type MemoryPanelAction=LegacyPanelAction | (PanelRecallSnapshot & {kind:"projection";id:string;expectedRevision:number;action:"pin"|"unpin"|"archive"|"restore"});
+interface LegacyPanelAction {
   kind: "confirm" | "reject" | "correct" | "forget";
   id: string;
   expectedRevision: number;
@@ -54,7 +57,7 @@ export interface MemoryPanelCoverage {
   evidence: { status: "not-evaluated"; eligible: null; ineligible: null; unknown: number | null; ratio: null };
 }
 export interface MemoryPanelState {
-  facts: FactView[];
+  facts: MemoryPanelFact[];
   candidates: MemoryPanelCandidate[];
   coverage: MemoryPanelCoverage;
   backendStatus: { available: boolean; reason?: string };
@@ -74,6 +77,7 @@ export interface MemoryPanelSourceAudit {
 }
 export interface MemoryPolicyPanelApi {
   getState(): Promise<MemoryPanelState>;
+  onInvalidated?(receive:()=>void):()=>void;
   applyAction(action: MemoryPanelAction): Promise<MemoryPanelOutcome>;
   auditSource(factId: string): Promise<MemoryPanelSourceAudit>;
 }
