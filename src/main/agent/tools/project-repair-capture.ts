@@ -19,25 +19,36 @@ export interface RepairHost {
   enqueue(candidate: RepairCandidate): void;
 }
 interface Step {stepId:string;type:Kind;cwd:string;exitCode:number|null;passed:boolean;skipped:boolean;timedOut:boolean}
-type Pending = {tool:"write_file"|"run_verification";apply:()=>boolean};
+export type RepairEditTool = "write_file" | "str_replace";
+type Pending = {tool:RepairEditTool|"run_verification";apply:()=>boolean};
 export function createRepairCapture(owner: RepairHost) {
   let seq=0;
-  let writeId:string|undefined;
+  let edit:{id:string;tool:RepairEditTool;claimed:boolean}|undefined;
   let failed:{id:string;kind:Kind;recipe:string;seq:number}|undefined;
   let fix:{id:string;file:string;version:string;sourceStamp:string;lessonKind:RepairLessonKind;incident:number}|undefined;
   const pending = new Map<string,Pending>();
   function invalidateEpisode(){
-    pending.clear();failed=undefined;fix=undefined;writeId=undefined;seq++;
+    pending.clear();failed=undefined;fix=undefined;edit=undefined;seq++;
   }
   function stage(id:string,p:Pending){
     if(!id||pending.has(id)||pending.size>=24){invalidateEpisode();return}
     pending.set(id,p);
   }
+  function reserveWrite(id:string,tool:RepairEditTool){
+    if(!failed||!owner.isCurrent())return false;
+    if(edit){invalidateEpisode();return false}
+    edit={id,tool,claimed:false};return true;
+  }
   return {
-    beginWrite(id:string){
-      if(!failed||!owner.isCurrent())return false;
-      if(writeId!==undefined){invalidateEpisode();return false}
-      writeId=id;return true;
+    reserveWrite,
+    beginWrite(id:string,tool:RepairEditTool="write_file"){
+      // Compatibility for existing trusted write_file callers outside the round wrapper.
+      // Exact replacement must have the real dispatch reservation.
+      if(!edit&&(tool!=="write_file"||!reserveWrite(id,tool)))return false;
+      if(!edit||edit.id!==id||edit.tool!==tool||edit.claimed||!owner.isCurrent()){
+        invalidateEpisode();return false;
+      }
+      edit.claimed=true;return true;
     },
     invalidateEpisode,
     sample(file:string){return failed&&owner.isCurrent()?owner.sample(file):null},
@@ -69,10 +80,10 @@ export function createRepairCapture(owner: RepairHost) {
         }});
       };
     },
-    changedFile(id:string,file:string,version:string,sourceStamp:string,lessonKind:RepairLessonKind){
+    changedFile(id:string,file:string,version:string,sourceStamp:string,lessonKind:RepairLessonKind,tool:RepairEditTool="write_file"){
       const incident=failed;
-      if(!incident||writeId!==id||!owner.isCurrent()||owner.sample(file)?.stamp!==sourceStamp)return;
-      stage(id,{tool:"write_file",apply:()=>{
+      if(!incident||edit?.id!==id||edit.tool!==tool||!edit.claimed||!owner.isCurrent()||owner.sample(file)?.stamp!==sourceStamp)return;
+      stage(id,{tool,apply:()=>{
         if(failed===incident&&owner.isCurrent()&&owner.sample(file)?.stamp===sourceStamp){
           fix={id,file,version,sourceStamp,lessonKind,incident:incident.seq};
         }

@@ -1,10 +1,11 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {getToolRunScope,type ToolContext} from "../../tooling/registry/tool-context";
-import {createRepairCapture,type RepairHost} from "./project-repair-capture";
+import {createRepairCapture,type RepairHost,type RepairEditTool} from "./project-repair-capture";
 import {classifyVerifiedRepair} from "./project-repair-taxonomy";
 import type {VerificationBindingV1} from "../../../shared/evidence/verification-receipt";
 import type {VerificationResult} from "./verification-runner";
+import type {WorkspaceSnapshot} from "./workspace-handle";
 
 type Capture=ReturnType<typeof createRepairCapture>;
 export interface ProjectRepairRegistration {host:RepairHost;root:string;ownsSink:(sink:object)=>boolean}
@@ -30,37 +31,88 @@ export function observeVerification(ctx:ToolContext|undefined,input:Record<strin
     return finish&&( (result:VerificationResult)=>{if(!ctx.signal?.aborted)try{finish(result)}catch{/* Learning is not tool authority. */}} );
   }catch{/* Unavailable narrow owner: no learning. */}
 }
+export const MAX_REPAIR_SOURCE_BYTES=262144;
+export function isRepairEditTool(name:string):name is RepairEditTool {
+  return name==="write_file"||name==="str_replace";
+}
+/** Called only after the ordinary dispatcher authorizes and starts this exact call. */
+export function reserveRepairEdit(ctx:ToolContext|undefined,id:string,tool:RepairEditTool){
+  if(ctx)try{runs.get(getToolRunScope(ctx))?.capture.reserveWrite(id,tool)}catch{/* No learning. */}
+}
 export interface RepairWriteObservation {
   beforeCommit():void;
   finished(before:Buffer|null,after:Buffer):void;
 }
-export function observeRepairWrite(ctx:ToolContext|undefined,input:Record<string,unknown>,file:string):RepairWriteObservation|undefined{
-  if(!usable(ctx,"write_file",input))return;
+function observeEditableFile(ctx:ToolContext|undefined,tool:RepairEditTool,input:Record<string,unknown>,file:string){
+  if(!usable(ctx,tool,input))return;
   try{
     const r=runs.get(getToolRunScope(ctx));
-    // Count every authorized attempt, including writes the finite classifier cannot interpret.
-    if(!r?.capture.beginWrite(ctx.toolCallId)||input.append===true||typeof input.content!=="string"||Buffer.byteLength(input.content)>262144)return;
+    // Every authorized attempt counts, even if these bytes cannot prove a repair.
+    if(!r?.capture.beginWrite(ctx.toolCallId,tool))return;
+    if(tool==="write_file"&&(input.append===true||typeof input.content!=="string"||
+       Buffer.byteLength(input.content)>MAX_REPAIR_SOURCE_BYTES))return;
     const relative=path.relative(r.root,file).replaceAll("\\","/");
     if(!relative||relative.startsWith("../")||path.isAbsolute(relative)||
       relative.split("/").some(p=>!p||p.startsWith(".")||/^(node_modules|target|dist|build)$/i.test(p))||
       !/\.(?:[cm]?[jt]sx?|rs)$/i.test(relative))return;
-    const initial=r.capture.sample(relative);if(!initial)return;
+    const sample=()=>ctx.signal?.aborted?null:r.capture.sample(relative);
+    const initial=sample();if(!initial)return;
     let current=false;
     return {
-      beforeCommit(){try{current=r.capture.sample(relative)?.stamp===initial.stamp}catch{current=false}},
-      finished(before,after){
-        if(!current||ctx.signal?.aborted||!before)return;
-        try{
-          const final=r.capture.sample(relative);
-          if(!final||final.identity!==initial.identity||final.stamp===initial.stamp)return;
-          const lessonKind=classifyVerifiedRepair(relative,before,after);
-          if(!lessonKind)return;
-          const version=final.identity+":"+createHash("sha256").update(after).digest("hex");
-          r.capture.changedFile(ctx.toolCallId,relative,version,final.stamp,lessonKind);
-        }catch{/* Do not modify the legitimate tool result. */}
+      initial,sample,
+      beforeCommit(){try{current=sample()?.stamp===initial.stamp}catch{current=false}},
+      applied(){
+        const final=current?sample():null;
+        return final&&final.identity===initial.identity&&final.stamp!==initial.stamp?final:null;
+      },
+      record(before:Buffer,after:Buffer,stamp:{identity:string;stamp:string}){
+        const lessonKind=classifyVerifiedRepair(relative,before,after);
+        if(!lessonKind)return;
+        const version=stamp.identity+":"+createHash("sha256").update(after).digest("hex");
+        r.capture.changedFile(ctx.toolCallId,relative,version,stamp.stamp,lessonKind,tool);
       },
     };
   }catch{/* No evidence. */}
+}
+export function observeRepairWrite(ctx:ToolContext|undefined,input:Record<string,unknown>,file:string):RepairWriteObservation|undefined{
+  const observed=observeEditableFile(ctx,"write_file",input,file);if(!observed)return;
+  return {beforeCommit:observed.beforeCommit,finished(before,after){
+    if(!before)return;
+    try{const final=observed.applied();if(final)observed.record(before,after,final)}catch{/* Preserve the tool result. */}
+  }};
+}
+export function observeStrReplace(ctx:ToolContext|undefined,input:Record<string,unknown>,file:string){
+  const observed=observeEditableFile(ctx,"str_replace",input,file);if(!observed)return;
+  let before:Buffer|null=null;
+  let after:{bytes:Buffer;stamp:string}|null=null;
+  const bytes=(snapshot:WorkspaceSnapshot)=>{
+    return snapshot.kind==="file"&&snapshot.identity&&snapshot.bytes&&snapshot.bytes.length<=MAX_REPAIR_SOURCE_BYTES&&
+      createHash("sha256").update(JSON.stringify(snapshot.identity)).digest("hex")===observed.initial.identity?snapshot.bytes:null;
+  };
+  const readAfter=(snapshot:WorkspaceSnapshot,atStart?:string)=>{
+    try{
+      const final=observed.applied(),actual=bytes(snapshot);
+      if(final&&actual&&(atStart===undefined||atStart===final.stamp))after={bytes:actual,stamp:final.stamp};
+    }catch{/* An unavailable after-image is not a receipt. */}
+  };
+  return {
+    actualBefore(snapshot:WorkspaceSnapshot){
+      try{if(observed.sample()?.stamp===observed.initial.stamp)before=bytes(snapshot)}catch{/* No evidence. */}
+      return before!==null;
+    },
+    beforeCommit:observed.beforeCommit,
+    actualNativeAfter:readAfter,
+    beginActualPathAfterRead(){
+      const start=observed.applied()?.stamp;
+      return start===undefined?undefined:(snapshot:WorkspaceSnapshot)=>readAfter(snapshot,start);
+    },
+    finished(expected:Buffer){
+      try{
+        const latest=observed.applied();
+        if(before&&after&&latest?.stamp===after.stamp&&after.bytes.equals(expected))observed.record(before,after.bytes,latest);
+      }catch{/* Learning does not affect an already authorized edit. */}
+    },
+  };
 }
 /** A separate mutator cannot silently piggyback on earlier single-edit evidence. */
 export function noteOtherRepairMutation(ctx:ToolContext|undefined){

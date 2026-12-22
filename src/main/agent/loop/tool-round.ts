@@ -1,4 +1,4 @@
-import {afterDurableRepairPair,noteOtherRepairMutation} from "../tools/project-repair-observer";
+import {afterDurableRepairPair,isRepairEditTool,noteOtherRepairMutation,reserveRepairEdit} from "../tools/project-repair-observer";
 import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
@@ -359,7 +359,9 @@ async function executeToolCallWithRetry(run: AgentLoopRun, execution: ToolCallEx
     checkPermission: run.toolDispatchContext.checkPermission ? (toolId: string, args: Record<string, unknown>) => raceWithSignal(
       run.toolDispatchContext.checkPermission!(toolId, args, host.signal, { toolCallId: invocation.id }), host.signal) : undefined,
     onExecutionStarted: () => {
-      if(effect!=="read_only"&&invocation.name!=="write_file"&&invocation.name!=="run_verification"){
+      if(isRepairEditTool(invocation.name)){
+        reserveRepairEdit(run.toolDispatchContext.toolContext,invocation.id,invocation.name);
+      }else if(effect!=="read_only"&&invocation.name!=="run_verification"){
         noteOtherRepairMutation(run.toolDispatchContext.toolContext);
       }
       if (!run.toolCallStartedAt.has(invocation.id)) {
@@ -470,8 +472,10 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
     ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect });
-  if(run.input.transcriptSink&&(call.name==="run_verification"||call.name==="write_file")){
-    afterDurableRepairPair(run.toolDispatchContext.toolContext,call.id,call.name,commitResult.outcome==="success"&&paired.toolCallId===call.id,run.input.transcriptSink);
+  if(run.input.transcriptSink&&(call.name==="run_verification"||isRepairEditTool(call.name))){
+    const settled=commitResult.outcome==="success"&&paired.toolCallId===call.id&&
+      commitResult.rawResult?.toolExecuted!==false&&!commitResult.rawResult?.deduplicated;
+    afterDurableRepairPair(run.toolDispatchContext.toolContext,call.id,call.name,settled,run.input.transcriptSink);
   }
   if (commitResult.outcome === "success" && readHints) {
     const saved = run.messages.at(-1);

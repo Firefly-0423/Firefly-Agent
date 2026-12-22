@@ -31,3 +31,24 @@ it("does not queue on changed after-image, a skipped exit or revoked project gra
   f.ok("7")?.({...failed,passed:true,exitCode:0});f.revoke();cap.committed("7","run_verification");
   expect(saved).toEqual([]);
 });
+
+
+it("does not accept an unclaimed edit or a mismatched durable receipt",()=>{
+  const f=fixture(),{cap,saved}=f;
+  f.fail("failed-a");cap.committed("failed-a","run_verification");
+  expect(cap.reserveWrite("opaque","str_replace")).toBe(true);
+  f.set("after");
+  expect(cap.committed("opaque","str_replace")).toBe(false);
+  f.ok("passed-a")?.({...failed,passed:true,exitCode:0});
+  expect(cap.committed("passed-a","run_verification")).toBe(false);
+
+  f.set("before");f.fail("failed-b");cap.committed("failed-b","run_verification");
+  expect(cap.reserveWrite("real","str_replace")).toBe(true);
+  expect(cap.beginWrite("real","str_replace")).toBe(true);f.set("after");
+  cap.changedFile("real","src/a.ts","id:after","after","typed-literal","str_replace");
+  expect(cap.committed("real","write_file")).toBe(false);
+  expect(cap.committed("real","str_replace")).toBe(false);
+  f.ok("passed-b")?.({...failed,passed:true,exitCode:0});
+  expect(cap.committed("passed-b","run_verification")).toBe(false);
+  expect(saved).toEqual([]);
+});
