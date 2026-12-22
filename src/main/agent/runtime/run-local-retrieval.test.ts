@@ -1,6 +1,11 @@
 import {it,expect,vi} from "vitest";
 import fs from "node:fs";import path from "node:path";import os from "node:os";
-import {createRunLocalRetrieval} from "./run-local-retrieval";
+import {createRunLocalRetrieval,workspaceBindingEpochReader} from "./run-local-retrieval";
+
+it("does not issue a workspace epoch reader for a runtime without a desktop binding owner",()=>{
+ expect(workspaceBindingEpochReader()).toBeUndefined();
+ expect(workspaceBindingEpochReader({})).toBeUndefined();
+});
 it("admits only the bound root and the exact selected document, then latches revocation",()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"p31-scope-")), root=path.join(dir,"root");
  try {fs.mkdirSync(root);const doc=path.join(dir,"chosen.md"),other=path.join(dir,"other.md");

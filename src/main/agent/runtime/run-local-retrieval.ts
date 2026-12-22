@@ -11,8 +11,8 @@ export interface BoundWorkspace {workspaceRoot:string; boundAt:number; bindingId
 type WorkspaceBindingEventOwner={onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void};
 const workspaceEpochReaders=new WeakMap<WorkspaceBindingEventOwner,(sessionId:string)=>object>();
 /** The desktop store emits this on successful bind/clear; it is not a wall-clock or a renderer claim. */
-export function workspaceBindingEpochReader(owner:WorkspaceBindingEventOwner):((sessionId:string)=>object)|undefined{
-  if(!owner.onWorkspaceBindingChanged)return undefined;
+export function workspaceBindingEpochReader(owner?:WorkspaceBindingEventOwner):((sessionId:string)=>object)|undefined{
+  if(!owner?.onWorkspaceBindingChanged)return undefined;
   const existing=workspaceEpochReaders.get(owner);if(existing)return existing;
   const live=new Map<string,object>();
   owner.onWorkspaceBindingChanged(id=>{live.delete(id);});

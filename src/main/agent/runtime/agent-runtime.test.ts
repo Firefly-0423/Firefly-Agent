@@ -322,6 +322,17 @@ it("carries the exact Main-resolved workspace scope through the real AGUI option
   expect(result.boundRunWorkspace).toEqual({ workspaceRoot: "E:/calendar-workspace", boundAt: 84 });
 });
 
+it("builds an ordinary run without granting local retrieval when the desktop owner is absent", async () => {
+  const { chatsStore: _desktopOwner, ...withoutOwner } = dependencies();
+  const runtime = createAgentRuntime(withoutOwner as AgentRuntimeDeps);
+  const result = await runtime.buildOptions({ sessionId: "no-desktop-owner", mode: "work", executionMode: "work",
+    messages: [{ role: "user", content: "Find Tuesday appointments" }] });
+  expect(result.options.cleanMessages).toContainEqual(expect.objectContaining({ content: "Find Tuesday appointments" }));
+  expect(result.options.localRetrieval).toBeUndefined();
+  expect(result.options.resolvedWorkspaceRoot).toBeUndefined();
+  expect(result.boundRunWorkspace).toBeUndefined();
+});
+
 it("does not promote missing-owner history or attachments into an ordinary non-controlled run",async()=>{
  const createPort=vi.fn(),selected=vi.fn(()=>false);
  const runtime=createAgentRuntime(dependencies({sContext:{enabled:true,isControlledSession:selected,createPort}}));

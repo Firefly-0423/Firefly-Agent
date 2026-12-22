@@ -114,7 +114,8 @@ export type AgentRuntime = {
 type SchedulerRunOptions = Omit<FireflyRunOptions, "toolSystemContent" | "soulSystemBaseContent">;
 
 export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
-  const workspaceEpoch=workspaceBindingEpochReader(rawDeps.chatsStore);
+  const chatsStore = rawDeps.chatsStore;
+  const workspaceEpoch=workspaceBindingEpochReader(chatsStore);
   const background: BackgroundMemoryHost | undefined = rawDeps.defaultMemory?.prepareBackgroundRun
     ? { prepareBackgroundRun: (request) => rawDeps.defaultMemory!.prepareBackgroundRun!(request) } : undefined;
   const retiredTools = RETIRED_MEMORY_TOOL_IDS;
@@ -215,9 +216,11 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         const retrieved = rankSocialAtoms(query, active, { now: timestamp, limit: 5 });
         return { contextBlock: compileSocialContextBlock(retrieved), retrievedAtoms: retrieved };
       },
-      getCurrentSessionMode: rawDeps.chatsStore.getSessionKind ? id => rawDeps.chatsStore.getSessionKind!(id)?.mode : undefined,
-      getWorkspaceBinding: (conversation: string) => rawDeps.chatsStore.getWorkspaceBinding(conversation),
-      getWorkspaceBindingEpoch:workspaceEpoch,
+      ...(chatsStore ? {
+        getCurrentSessionMode: chatsStore.getSessionKind ? (id: string) => chatsStore.getSessionKind?.(id)?.mode : undefined,
+        getWorkspaceBinding: (conversation: string) => chatsStore.getWorkspaceBinding(conversation),
+        getWorkspaceBindingEpoch: workspaceEpoch,
+      } : {}),
       buildPluginPromptContext: (request) => rawDeps.buildPluginPromptContext(request),
       ...(rawDeps.collectTurnPluginContext ? { collectTurnPluginContext: rawDeps.collectTurnPluginContext } : {}),
       buildModelContext: (conversationId, retainTokens) => buildModelContext({
