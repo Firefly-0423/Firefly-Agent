@@ -10,6 +10,7 @@ export interface SearchHostOptions {
   limits?: { files?: number; entries?: number; bytes?: number; timeoutMs?: number }; // may only lower built-in limits
   /** Composition/test harness only. No executable, command line or paths from tool arguments. */
   application?: { isPackaged: boolean; getAppPath(): string; resources: string };
+  onScanWork?(active: number): void; // host-only bounded materialization telemetry
   onHitCache?(): void; // coordinates reused; onBackend fires only for real matching work
   onCorpus?(stage: "materialized" | "revalidated"): void; // host-only telemetry
   onBackend?(backend: "native" | "async-node"): void;

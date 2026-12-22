@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { extractSearchDocument } from "./text-search-document";
@@ -163,7 +164,9 @@ export async function authorizedSearch(
     timedOut = true;
     cancel();
   }, deadline);
+  let failure: Error | undefined;
   const check = () => {
+    if (failure) throw failure;
     if (signal.aborted) throw Error(timedOut ? "SEARCH_TIMEOUT" : "SEARCH_CANCELLED");
     if (!owner.current(id)) {
       corpora.delete(owner);
@@ -206,10 +209,10 @@ export async function authorizedSearch(
       return false;
     }
   }
-  async function readBytes(p: string, cap: number) {
+  async function readBytes(p: string, cap: number, admitted?: BigIntStats) {
     check();
-    if (!allowed(p) || !(await samePhysical(p))) return null;
-    const before = await fs.lstat(p, { bigint: true });
+    if (!admitted && (!allowed(p) || !(await samePhysical(p)))) return null;
+    const before = admitted ?? (await fs.lstat(p, { bigint: true }));
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) return null;
     if (before.size > BigInt(cap)) {
       oversized = true;
@@ -332,6 +335,31 @@ export async function authorizedSearch(
     }
     return rules;
   }
+  // Bounded cold work: independent handles may read while a document worker is decoding.
+  // Only the parent assigns visit order and aggregate budget; every result is joined, never partial-by-default.
+  const pending = new Set<Promise<void>>(),
+    heavy = new Set<Promise<void>>(),
+    loadedDocs: { ordinal: number; doc: Doc }[] = [];
+  async function schedule(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats) {
+    const office = isExtractedDocumentExt(ext);
+    while (pending.size >= 3 || (office && heavy.size >= 2)) {
+      await Promise.race(office && heavy.size >= 2 ? heavy : pending);
+      check();
+    }
+    check();
+    const task = materialize(ordinal, p, rel, ext, stat)
+      .catch((e) => {
+        failure = e instanceof Error ? e : Error("SEARCH_FAILED");
+      })
+      .finally(() => {
+        pending.delete(task);
+        heavy.delete(task);
+        host.onScanWork?.(pending.size);
+      });
+    pending.add(task);
+    if (office) heavy.add(task);
+    host.onScanWork?.(pending.size);
+  }
   async function visit(p: string, rules: Rule[], depth: number): Promise<void> {
     check();
     if (limited) return;
@@ -405,6 +433,10 @@ export async function authorizedSearch(
       limited = true;
       return;
     }
+    await schedule(files, p, rel, ext, stat);
+  }
+  async function materialize(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats) {
+    check();
     const selected = owner.document(id, p);
     const scope = selected?.readScope;
     const originalScope = stamp(selected);
@@ -413,7 +445,7 @@ export async function authorizedSearch(
     }
     let loaded: { bytes: Buffer; version: string } | null;
     try {
-      loaded = await readBytes(p, isExtractedDocumentExt(ext) ? DOC_FILE : MAX_FILE);
+      loaded = await readBytes(p, isExtractedDocumentExt(ext) ? DOC_FILE : MAX_FILE, stat);
     } catch {
       check();
       return;
@@ -429,7 +461,8 @@ export async function authorizedSearch(
         scope.endLine > scope.totalLines)
     )
       return;
-    let text: string;
+    let text: string,
+      checkedBeforeCache = false;
     const extracted = isExtractedDocumentExt(ext),
       digest = extracted ? createHash("sha256").update(data).digest("hex") : "";
     const cacheKey = JSON.stringify([p, originalScope, ext, digest]);
@@ -455,7 +488,9 @@ export async function authorizedSearch(
         extractedCache.delete(owner);
         return;
       }
+      checkedBeforeCache = true;
       if (extracted && text.length <= 120_000) {
+        cache = extractedCache.get(owner);
         if (!cache) {
           cache = new Map();
           extractedCache.set(owner, cache);
@@ -465,7 +500,7 @@ export async function authorizedSearch(
       }
     }
     check();
-    if (!allowed(p) || stamp(owner.document(id, p)) !== originalScope) return;
+    if (!checkedBeforeCache && (!allowed(p) || stamp(owner.document(id, p)) !== originalScope)) return;
     textBytes += Buffer.byteLength(text);
     if (textBytes > byteLimit) {
       limited = true;
@@ -478,7 +513,7 @@ export async function authorizedSearch(
         limited = true;
         break;
       }
-    docs.push({ file: p, label: rel, text, scope: originalScope, version: loaded.version });
+    loadedDocs.push({ ordinal, doc: { file: p, label: rel, text, scope: originalScope, version: loaded.version } });
   }
   try {
     check();
@@ -544,6 +579,11 @@ export async function authorizedSearch(
         const rules = paths ? await inherited(p) : [];
         if (rules) await visit(p, rules, 0);
       }
+    }
+    if (!reusable) {
+      await Promise.all([...pending]);
+      check();
+      docs.push(...loadedDocs.sort((a, b) => a.ordinal - b.ordinal).map((x) => x.doc));
     }
     host.onCorpus?.(reusable ? "revalidated" : "materialized");
     const hitKey = createHash("sha256")
@@ -652,6 +692,8 @@ export async function authorizedSearch(
         : "SEARCH_FAILED";
     return JSON.stringify(fail(code));
   } finally {
+    controller.abort();
+    await Promise.allSettled([...pending]);
     clearTimeout(timer);
     ctx?.signal?.removeEventListener("abort", cancel);
   }

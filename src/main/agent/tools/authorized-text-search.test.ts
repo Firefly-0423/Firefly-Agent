@@ -307,3 +307,15 @@ it("explicit workspace starts cannot jump over ancestor exclusions or mirrored d
   const out = await run({ query: "needle", paths: ["docs/hidden.md", "node_modules/file.md"] }, options("async-node"));
   expect(out.matches).toEqual([]);
 });
+it("bounds overlapping cold document materialization, fully drains it and keeps every admitted result", async () => {
+  const sample = await office();
+  for (let i = 0; i < 5; i++) await put("case" + i + ".docx", sample);
+  const events: number[] = [];
+  const out = await run({ query: "visible" }, { ...options("async-node"), onScanWork: (n) => events.push(n) });
+  expect(Math.max(...events)).toBeGreaterThan(1);
+  expect(Math.max(...events)).toBeLessThanOrEqual(3);
+  expect(events.at(-1)).toBe(0);
+  expect(out.matches.map((m: { path: string }) => m.path).sort()).toEqual(
+    Array.from({ length: 5 }, (_, i) => "case" + i + ".docx"),
+  );
+});
