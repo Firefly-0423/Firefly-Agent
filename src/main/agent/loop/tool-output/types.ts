@@ -9,6 +9,8 @@ export type ToolOutputRef = {
 export type PutToolOutputInput = {
   truncatedForModel: boolean; output: string; outcome: ToolOutputOutcome; toolName: string;
   toolCallId: string; runId: string; ownerSessionId?: string; conversationId: string; artifactPaging?: boolean;
+  /** Trusted dispatch receipt: user may inspect, but old source authority cannot be used for model paging. */
+  requiresSourceLease?:boolean;
 };
 export type ReadToolOutputInput = { length: number; offset: number; resultRef: string; ownerSessionId?: string; conversationId: string; forModel?: boolean; denyScopedRetrieval?:boolean };
 export type ReadToolOutputResult = { sourceBudgetClass?: "skill"|"other"; resultRef: string; totalCodePoints: number; offset: number; content: string };

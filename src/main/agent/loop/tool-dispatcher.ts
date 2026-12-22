@@ -367,7 +367,7 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
     && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)));
   const saved = await ctx.toolOutputStore.put({ conversationId: conversation, ownerSessionId: ctx.toolContext?.ownerSessionId,
     runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
-    truncatedForModel: projected.truncated, ...(artifactPaging ? {} : { artifactPaging:false }) });
+    truncatedForModel: projected.truncated, ...(ctx.toolContext?.localRetrieval&&isLocalRetrievalId(call.name)?{requiresSourceLease:true}:{}), ...(artifactPaging ? {} : { artifactPaging:false }) });
   const ref = !result.retrievalCurrent && artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
   return { ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };
