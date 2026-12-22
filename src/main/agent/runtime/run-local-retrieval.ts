@@ -7,10 +7,22 @@ import type { LocalRetrievalAccess } from "../../tooling/registry/tool-context";
 import { toolModeRevocation } from "../../platform/settings/tool-mode-revocations";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
-interface BoundWorkspace {workspaceRoot:string; boundAt:number}
+export interface BoundWorkspace {workspaceRoot:string; boundAt:number; bindingId?:string}
+type WorkspaceBindingEventOwner={onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void};
+const workspaceEpochReaders=new WeakMap<WorkspaceBindingEventOwner,(sessionId:string)=>object>();
+/** The desktop store emits this on successful bind/clear; it is not a wall-clock or a renderer claim. */
+export function workspaceBindingEpochReader(owner:WorkspaceBindingEventOwner):((sessionId:string)=>object)|undefined{
+  if(!owner.onWorkspaceBindingChanged)return undefined;
+  const existing=workspaceEpochReaders.get(owner);if(existing)return existing;
+  const live=new Map<string,object>();
+  owner.onWorkspaceBindingChanged(id=>{live.delete(id);});
+  const read=(id:string)=>{const current=live.get(id)??Object.freeze({});live.set(id,current);return current;};
+  workspaceEpochReaders.set(owner,read);
+  return read;
+}
 interface Inputs {
  mode:ConversationMode; session:string; currentMode(): ConversationMode | undefined;
- workspace?: BoundWorkspace; liveWorkspace():BoundWorkspace|undefined;
+ workspace?: BoundWorkspace; liveWorkspace():BoundWorkspace|undefined; workspaceCurrent?:()=>boolean;
  documents(): readonly PendingChatAttachment[];
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
@@ -28,7 +40,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    const g=generations.get(id as typeof governedIds[number]);return g===toolModeRevocation(mode,id,mode==="chat");
   }catch{return false}
  };
- const workspace=()=>{const now=input.liveWorkspace();return root&&originalRootKey&&fileKey(root)===originalRootKey&&now?.workspaceRoot===root&&now.boundAt===at?root:undefined;};
+ const workspace=()=>{if(input.workspaceCurrent?.()===false)return undefined;const now=input.liveWorkspace();return root&&originalRootKey&&fileKey(root)===originalRootKey&&now?.workspaceRoot===root&&now.boundAt===at&&now.bindingId===input.workspace?.bindingId?root:undefined;};
  const ownedDocuments=()=>input.documents().filter(d=>d.kind==="document");
  const protectedPath=protectedFilePolicy();
  const fileKey=(value:string)=>{try{const stat=fs.statSync(value,{bigint:true});return [stat.dev,stat.ino].join(":");}catch{return undefined}};

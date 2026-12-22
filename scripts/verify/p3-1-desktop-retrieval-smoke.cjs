@@ -47,9 +47,10 @@ fs.writeFileSync(path.join(next,"different.md"),"Windows compiled offline source
   },allowed);
   const test=async(mode,epoch,toolName="search_text")=>app.evaluate(async({app},{repo,id,mode,epoch,toolName})=>{
    const require=process.mainModule.require.bind(process.mainModule), base=repo+"\\dist\\main\\main\\";
-   const {getWorkspaceBinding,getSessionKind}=require(base+"features\\sessions\\chats-store.js");
+   const sessionsStore=require(base+"features\\sessions\\chats-store.js");
+   const {getWorkspaceBinding,getSessionKind}=sessionsStore;
    const {toolRegistry}=require(base+"tooling\\registry\\tool-registry.js");
-   const {createRunLocalRetrieval}=require(base+"agent\\runtime\\run-local-retrieval.js");
+   const {createRunLocalRetrieval,workspaceBindingEpochReader}=require(base+"agent\\runtime\\run-local-retrieval.js");
    const {dispatchToolCall}=require(base+"agent\\loop\\tool-dispatcher.js");
    const {ExecutionLedger}=require(base+"agent\\loop\\execution-ledger.js");
    const tool=toolRegistry.getById(toolName);if(!tool||!tool.enabled)throw Error("Registered tool unavailable");
@@ -58,7 +59,8 @@ fs.writeFileSync(path.join(next,"different.md"),"Windows compiled offline source
    let data=save.get(scopeKey);
    if(!data){
     const binding=getWorkspaceBinding(id);if(!binding)throw Error("No persisted workspace binding");
-    const access=createRunLocalRetrieval({mode,session:id,workspace:binding,liveWorkspace:()=>getWorkspaceBinding(id),
+    const epoch=workspaceBindingEpochReader(sessionsStore),stamp=epoch(id);
+    const access=createRunLocalRetrieval({mode,session:id,workspace:binding,liveWorkspace:()=>getWorkspaceBinding(id),workspaceCurrent:()=>epoch(id)===stamp,
      currentMode:()=>getSessionKind(id)?.mode,available:key=>toolRegistry.getById(key)?.enabled===true,documents:()=>[]});
     data={ctx:{state:{uncertainEffects:[],todoItems:[]},tools:[tool],executionLedger:new ExecutionLedger(),
       toolContext:{mode,runId:"isolated-smoke-"+mode,conversationId:id,resolvedWorkspaceRoot:binding.workspaceRoot,

@@ -334,3 +334,23 @@ it("does not promote missing-owner history or attachments into an ordinary non-c
  await expect(runtime.buildOptions({...request,workDocuments:[{name:"quarterly data",path:"C:/synthetic/quarterly.txt"}]})).rejects.toThrow(exactly("MEMORY_ATTACHMENT_DENIED"));
  expect(createPort).not.toHaveBeenCalled();
 });
+
+it("retires the old desktop workspace grant after same-tick clear and rebind, without asking the old lease to observe the gap",async()=>{
+ const folder=temporary(),file=path.join(folder,"notes.md");fs.writeFileSync(file,"current workspace data");
+ const fixed={workspaceRoot:folder,displayName:"Bound",boundAt:10};
+ let live:typeof fixed|undefined=fixed;
+ let changed:(session:string)=>void=()=>{};
+ const runtime=createAgentRuntime(dependencies({chatsStore:{getSessionKind:()=>({mode:"work"}),getWorkspaceBinding:()=>live,
+   onWorkspaceBindingChanged(listener:(session:string)=>void){changed=listener;return ()=>{};},
+ } as unknown as AgentRuntimeDeps["chatsStore"]}));
+ const request={sessionId:"same-tick",mode:"work" as const,executionMode:"work" as const,messages:[{role:"user" as const,content:"Find notes"}]};
+ const old=(await runtime.buildOptions(request)).options.localRetrieval!;
+ expect(old.assertCandidate("search_text",file)).toBe(true);
+ changed("another-session");
+ expect(old.assertCandidate("search_text",file)).toBe(true);
+ live=undefined;changed(request.sessionId);
+ live={...fixed};changed(request.sessionId);
+ live={...fixed};changed(request.sessionId);
+ expect(old.assertCandidate("search_text",file)).toBe(false);
+ expect((await runtime.buildOptions(request)).options.localRetrieval!.assertCandidate("search_text",file)).toBe(true);
+});

@@ -25,6 +25,7 @@ import { buildEnvironmentContext } from "./environment";
 import { buildToneInjection } from "./tone-injector";
 import {createHash as evidenceHash} from "node:crypto";
 const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
+import {workspaceBindingEpochReader,type BoundWorkspace} from "./run-local-retrieval";
 import {configuredWorldbookEvidence} from "../memory-runtime/worldbook-run-evidence";
 import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
@@ -76,7 +77,7 @@ export type AgentRuntimeDeps = {
   buildPluginPromptContext: (input: PluginPromptBuildInput) => Promise<string>;
   collectTurnPluginContext?: (input: { source: PluginRunSource; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
   socialAtomStore: { listActive: (conversationId: string, now: number) => SocialAtom[] };
-  chatsStore: { getSessionKind?: (sessionId:string)=>{mode:ConversationMode}|null; getWorkspaceBinding: (conversationId: string) => { workspaceRoot: string; displayName: string; boundAt: number } | undefined };
+  chatsStore: { getSessionKind?: (sessionId:string)=>{mode:ConversationMode}|null; getWorkspaceBinding: (conversationId: string) => (BoundWorkspace & { displayName:string }) | undefined; onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void };
   socialContextScheduler: { schedule: (input: SocialExtractionInput) => void };
   getEmbeddingProvider: () => unknown;
   getStickerEmbeddingIndex: () => unknown;
@@ -113,6 +114,7 @@ export type AgentRuntime = {
 type SchedulerRunOptions = Omit<FireflyRunOptions, "toolSystemContent" | "soulSystemBaseContent">;
 
 export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
+  const workspaceEpoch=workspaceBindingEpochReader(rawDeps.chatsStore);
   const background: BackgroundMemoryHost | undefined = rawDeps.defaultMemory?.prepareBackgroundRun
     ? { prepareBackgroundRun: (request) => rawDeps.defaultMemory!.prepareBackgroundRun!(request) } : undefined;
   const retiredTools = RETIRED_MEMORY_TOOL_IDS;
@@ -215,6 +217,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       },
       getCurrentSessionMode: rawDeps.chatsStore.getSessionKind ? id => rawDeps.chatsStore.getSessionKind!(id)?.mode : undefined,
       getWorkspaceBinding: (conversation: string) => rawDeps.chatsStore.getWorkspaceBinding(conversation),
+      getWorkspaceBindingEpoch:workspaceEpoch,
       buildPluginPromptContext: (request) => rawDeps.buildPluginPromptContext(request),
       ...(rawDeps.collectTurnPluginContext ? { collectTurnPluginContext: rawDeps.collectTurnPluginContext } : {}),
       buildModelContext: (conversationId, retainTokens) => buildModelContext({

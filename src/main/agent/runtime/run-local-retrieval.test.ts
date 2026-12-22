@@ -30,3 +30,15 @@ it("does not return replaced/dropped attachments while a second authorized docum
   expect(lease.assertCandidate("imported_docs",docs[0].filePath)).toBe(false);
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
+
+it("consumes a persisted workspace binding ID when the host provides it",()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"p31-binding-id-"));
+ try{
+  const initial={workspaceRoot:root,boundAt:1,bindingId:"binding-one"};
+  let live={...initial};
+  const lease=createRunLocalRetrieval({session:"one",mode:"work",currentMode:()=>"work",workspace:initial,liveWorkspace:()=>live,documents:()=>[],available:()=>true});
+  expect(lease.assertCandidate("list_dir",root)).toBe(true);
+  live={...initial,bindingId:"binding-two"};
+  expect(lease.assertCandidate("list_dir",root)).toBe(false);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

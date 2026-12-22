@@ -1,7 +1,7 @@
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import {attachmentRunEvidence} from "./attachment-run-evidence";
 import {combineRunEvidenceSources} from "../memory-runtime/run-evidence-source";
-import { createRunLocalRetrieval } from "./run-local-retrieval";
+import { createRunLocalRetrieval, type BoundWorkspace } from "./run-local-retrieval";
 import { frameSkillText } from "../../model/prompt/skill-budget";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { isCodePilotLocalModel } from "./code-write-pilot-run";
@@ -53,7 +53,8 @@ export type BuildOptionsDeps = {
   buildPluginPromptContext?: (input: { source: "conversation" | "plugin-agent"; mode: ConversationMode; userText: string; conversationId?: string; channel?: string; }) => Promise<string>;
   collectTurnPluginContext?: (input: { source: "user" | "schedule" | "plugin" | "channel"; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
   getCurrentSessionMode?: (sessionId:string)=>ConversationMode|undefined;
-  getWorkspaceBinding?: (conversationId: string) => { workspaceRoot: string; displayName: string; boundAt: number } | undefined;
+  getWorkspaceBinding?: (conversationId: string) => (BoundWorkspace & { displayName:string }) | undefined;
+  getWorkspaceBindingEpoch?: (conversationId:string)=>object;
   buildChatSocialContext?: (input: { conversationId: string; query: string; }) => Promise<{ contextBlock: string; retrievedAtoms: SocialAtom[]; }>;
   captionImageForFallback?: (filePath: string) => Promise<{ ok: boolean; caption?: string; error?: string }>;
   chatRequestTimeoutMs: number;
@@ -286,6 +287,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const chatting = execution === "chat";
   const conversation = input.sessionId || "default";
   const bindingId = input.workspaceBindingSessionId === null ? undefined : (input.workspaceBindingSessionId ?? conversation);
+  const observedWorkspaceEpoch=bindingId?deps.getWorkspaceBindingEpoch?.(bindingId):undefined;
   const binding = bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined;
   const workspace = binding?.workspaceRoot;
   const metadata = workspace ? readWorkspaceMeta(workspace) : undefined;
@@ -381,6 +383,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const localRetrieval = input.sessionId && deps.getCurrentSessionMode ? createRunLocalRetrieval({
     mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation), workspace:binding,
     liveWorkspace:()=>bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined,
+    ...(bindingId&&observedWorkspaceEpoch?{workspaceCurrent:()=>deps.getWorkspaceBindingEpoch?.(bindingId)===observedWorkspaceEpoch}:{}),
     documents:()=>grant ? readMainAttachmentGrant(grant).attachments : [],
     materialize:deps.materializeAttachmentDocument,
     available:id=>{ const live=deps.loadGeneralSettings();return (mode!=="chat"||live.chatToolsEnabled===true)
