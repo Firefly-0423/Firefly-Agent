@@ -1,0 +1,21 @@
+{
+  "version": "golden.v1",
+  "measuredOn": "2026-12-22",
+  "sourceBaseline": "441c939050d2ae2362c2e0fca95c677b96954832",
+  "firstMeasuredImplementation": "21ca3bce2a32b27a34fc36d2c1eea9aa915611ce",
+  "manifestDigest": "cba3da1ab9d90af9d2255b9b125ff4a5741681ad15dd38715985b93a265e7cee",
+  "seeds": [
+    17,
+    53,
+    101
+  ],
+  "cases": 36,
+  "denominator": 108,
+  "any3": 36,
+  "pass3": 36,
+  "trajectory": 1,
+  "hallucinations": 0,
+  "hardFailures": 0,
+  "missing": 0,
+  "invalid": 0
+}
