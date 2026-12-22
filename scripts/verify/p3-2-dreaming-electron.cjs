@@ -7,6 +7,7 @@ const cp = require("node:child_process");
 const { _electron: electron } = require("playwright");
 
 const repo = path.resolve(__dirname, "../..");
+const permissionsOnly = process.argv.includes("--project-permissions-only");
 const output = path.join(repo, ".verification", `electron-p3-2-dreaming-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`);
 const isolation = path.join(output, "isolated"), profile = path.join(isolation, "profile", "Firefly-test");
 for (const dir of [profile, "project-a", "synthetic-user", "appdata", "localappdata", "temp", "cache"].map(dir => path.isAbsolute(dir) ? dir : path.join(isolation, dir))) fs.mkdirSync(dir, { recursive: true });
@@ -26,7 +27,10 @@ const {app,session,dialog,shell,BrowserWindow}=require('electron');
 const repo=${JSON.stringify(repo)},output=${JSON.stringify(output)},isolation=${JSON.stringify(isolation)},fixtureRoot=${JSON.stringify(fixtureRoot)},fixtureFile=${JSON.stringify(fixtureFile)};
 app.setAppPath(repo);app.setPath('home',path.join(isolation,'synthetic-user'));app.setPath('appData',path.join(isolation,'appdata'));
 // These are only the newly launched synthetic process's windows.
-app.on('browser-window-created',(_event,win)=>win.webContents.setBackgroundThrottling(false));
+app.on('browser-window-created',(_event,win)=>{
+ win.webContents.setBackgroundThrottling(false);
+ if(${permissionsOnly}){win.setFocusable(false);for(const m of ['show','showInactive','focus','moveTop'])win[m]=()=>{};}
+});
 const qa=global.__memoryQa={requests:[],actions:[],blocked:[],dialogs:[],suppressed:[]};
 const ipc=require('electron').ipcMain,handle=ipc.handle.bind(ipc);ipc.handle=(channel,handler)=>handle(channel,(event,...args)=>{if(channel==='memory-panel:apply-action')qa.actions.push(args[0]);return handler(event,...args)});
 dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path.join(isolation,'project-a')]});dialog.showErrorBox=(title,content)=>qa.dialogs.push({title,content});shell.openExternal=async()=>{throw Error('QA_EXTERNAL_BLOCKED')};
@@ -97,10 +101,16 @@ async function open() {
   chat = await eventually(async () => application.windows().find(page => page.url().includes("/react/")), Boolean, "chat window");
   chat.setDefaultTimeout(15000);
   await chat.waitForFunction(() => !!window.chatStore && !!window.agui);
-  await application.evaluate(() => global.__memoryQa.showSettings());
-  settings = await eventually(async () => application.windows().find(page => page.url().includes("/settings/")), Boolean, "settings window");
-  settings.setDefaultTimeout(15000);
-  await settings.locator("#memory-automation-language").waitFor();
+  if (!permissionsOnly) {
+    await application.evaluate(() => global.__memoryQa.showSettings());
+    settings = await eventually(async () => application.windows().find(page => page.url().includes("/settings/")), Boolean, "settings window");
+    settings.setDefaultTimeout(15000);
+    await settings.locator("#memory-automation-language").waitFor();
+  } else {
+    const shown = await application.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().map(w => w.isVisible() || w.isFocused()));
+    assert.ok(shown.length > 0 && !shown.some(Boolean), "synthetic GUI remains hidden and unfocused");
+    record("only-private-hidden-and-unfocused-windows");
+  }
   const identity = await application.evaluate(({ app }) => ({ pid: process.pid, version: process.versions.electron, userData: app.getPath("userData"), sessionData: app.getPath("sessionData"), home: app.getPath("home"), appPath: app.getAppPath() }));
   for (const key of ["userData", "sessionData", "home"]) assert.ok(identity[key].startsWith(isolation + path.sep), key);
   assert.equal(identity.appPath, repo); record("real-electron-private-profile", identity);
@@ -151,28 +161,40 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
   console.log("OUTPUT", output);
   try {
     await open();
-    await turn(seeds[0][0]);
-    const candidate = (await eventually(memoryState, s => s.candidates.some(c => c.reviewState === "ready"),
-      "synthetic direct fact")).candidates.find(c => c.reviewState === "ready");
-    await refreshEntries();
-    const row = card(candidate.assertion);
-    await row.locator('[data-memory-action="confirm"]').click();
-    const fact = (await eventually(memoryState, s => s.facts.some(f => f.factId && f.assertion === candidate.assertion),
-      "confirmed fact on the real settings IPC")).facts.find(f => f.assertion === candidate.assertion);
-    await refreshEntries();
-    await card(candidate.assertion).locator('[data-memory-action="pin"]').click();
-    const pinned = await eventually(memoryState, s => s.facts.some(f => f.factId === fact.factId && f.recall?.pinned),
-      "pinned from the settings button");
-    assert.equal(pinned.facts.find(f => f.factId === fact.factId).recall.visibility, "normal");
-    await settings.locator('[data-memory-view="graph"]').click();
-    await settings.locator('.memory-graph__node .memory-graph__dot[r="5"]').first().waitFor();
-    await screenshot("01-star-map-pinned.png"); record("actual-star-map-uses-the-pinned-recall-projection");
-    await close(); await open();
-    assert.equal((await memoryState()).facts.find(f => f.factId === fact.factId)?.recall?.pinned, true);
-    record("pin-survives-Electron-and-SQLite-reopen");
+    if (!permissionsOnly) {
+      await turn(seeds[0][0]);
+      const candidate = (await eventually(memoryState, s => s.candidates.some(c => c.reviewState === "ready"),
+        "synthetic direct fact")).candidates.find(c => c.reviewState === "ready");
+      await refreshEntries();
+      const row = card(candidate.assertion);
+      await row.locator('[data-memory-action="confirm"]').click();
+      const fact = (await eventually(memoryState, s => s.facts.some(f => f.factId && f.assertion === candidate.assertion),
+        "confirmed fact on the real settings IPC")).facts.find(f => f.assertion === candidate.assertion);
+      await refreshEntries();
+      await card(candidate.assertion).locator('[data-memory-action="pin"]').click();
+      const pinned = await eventually(memoryState, s => s.facts.some(f => f.factId === fact.factId && f.recall?.pinned),
+        "pinned from the settings button");
+      assert.equal(pinned.facts.find(f => f.factId === fact.factId).recall.visibility, "normal");
+      await settings.locator('[data-memory-view="graph"]').click();
+      await settings.locator('.memory-graph__node .memory-graph__dot[r="5"]').first().waitFor();
+      await screenshot("01-star-map-pinned.png"); record("actual-star-map-uses-the-pinned-recall-projection");
+      await close(); await open();
+      assert.equal((await memoryState()).facts.find(f => f.factId === fact.factId)?.recall?.pinned, true);
+      record("pin-survives-Electron-and-SQLite-reopen");
+    } else {
+      assert.equal(await chat.locator(".ff-permission-control:visible").count(), 0);
+      record("chat-does-not-expose-project-permissions");
+    }
 
     const mode = chat.locator('.ff-mode-switch [data-mode="work"]:visible').first();
     await mode.click(); await eventually(() => mode.getAttribute("aria-checked"),value=>value==="true","explicit Work mode selection");
+    const shield = chat.locator(".ff-permission-control:visible").first();
+    const region = chat.locator(".ff-permission-panel__project:visible");
+    await shield.click();
+    await region.getByText("绑定工作区后才能管理项目经验权限。").waitFor();
+    assert.equal(await region.getByRole("switch").count(), 0);
+    await shield.click();
+    record("work-welcome-without-binding-only-shows-help");
     await chat.locator(".ff-composer__workspace:visible").first().click();
     await eventually(() => chat.locator(".ff-composer__workspace:visible").first().innerText(),
       label => label.includes("project-a"), "real workspace binding selected");
@@ -181,40 +203,84 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
     const events = await eventually(() => chat.evaluate(() => window.__phase3Events),
       events => events.some(e => ["RUN_FINISHED", "RUN_ERROR"].includes(e.type)), "real Work session committed");
     assert.equal(events.find(e => ["RUN_FINISHED","RUN_ERROR"].includes(e.type)).type, "RUN_FINISHED");
-    await chat.locator(".ff-open-workspace__chevron:visible").first().click();
-    const writer = chat.getByRole("menuitemcheckbox", { name: /learned-rules|learned rules/ }).first();
-    const reader = chat.getByRole("menuitemcheckbox").filter({ hasNotText: /learned-rules|learned rules/ }).first();
+    const arrow = chat.locator(".ff-open-workspace__chevron:visible").first();
+    await arrow.click();
+    const opener = chat.locator(".ff-open-workspace__menu:visible");
+    await opener.getByRole("menuitem").first().waitFor();
+    assert.equal(await opener.getByRole("switch").count(), 0);
+    assert.equal(await opener.getByRole("menuitemcheckbox").count(), 0);
+    assert.ok(!(await opener.innerText()).includes("经验权限"));
+    assert.equal(await chat.evaluate(() => typeof window.openInApp.projectLessonGrant), "undefined");
+    await arrow.click();
+    record("open-method-menu-only-lists-apps");
+    const beforeTier = await shield.getAttribute("class");
+    await shield.click();
+    const writer = region.getByRole("switch", { name: "允许将已验证的修复写入项目经验" });
+    const reader = region.getByRole("switch", { name: "允许将本项目已验证经验提供给当前模型" });
     await writer.waitFor(); await reader.waitFor();
     assert.equal(await writer.getAttribute("aria-checked"), "false");
     assert.equal(await reader.getAttribute("aria-checked"), "false");
     await writer.click(); await eventually(() => writer.getAttribute("aria-checked"), v => v === "true", "project write permission stored");
     assert.equal(await reader.getAttribute("aria-checked"), "false");
     await reader.click(); await eventually(() => reader.getAttribute("aria-checked"), v => v === "true", "separate read permission stored");
-    await chat.locator(".ff-open-workspace__chevron:visible").first().click();
-    await chat.locator(".ff-permission-control:visible").first().click();
-    await chat.locator(".ff-permission-panel__option.is-full:visible").click();
-    await chat.locator(".ff-permission-control.is-full:visible").first().waitFor();
-    await chat.evaluate(() => { window.__phase3Events = []; });
-    await input.fill("P3-2 offline verification fixture"); await input.press("Enter");
-    const verified = await eventually(() => chat.evaluate(() => window.__phase3Events),
-      events => events.some(e => ["RUN_FINISHED", "RUN_ERROR"].includes(e.type)), "real governed Work fixture completed");
-    assert.equal(verified.find(e => ["RUN_FINISHED", "RUN_ERROR"].includes(e.type)).type, "RUN_FINISHED");
-    const verification = await application.evaluate(() => global.__memoryQa.verification);
-    assert.equal(verification?.[0]?.passed,false);
-    assert.ok(verification?.[0]?.exitCode>0);
-    assert.equal(verification?.[1]?.success,true);
-    assert.equal(verification?.[2]?.passed,true);
-    assert.equal(verification?.[2]?.exitCode,0);
-    const written = path.join(fixtureRoot,".firefly","learned-rules.md");
-    await eventually(() => fs.existsSync(written)&&fs.readFileSync(written,"utf8"), body => typeof body==="string"&&body.includes("typecheck"), "actual Main idle post-run write");
-    assert.equal(fs.existsSync(path.join(fixtureRoot,".gitignore")),false);
-    record("actual-Work-dispatch-fails-repairs-verifies-and-commits-rules", {verification});
-    await chat.locator(".ff-open-workspace__chevron:visible").first().click();
+    assert.equal(await shield.getAttribute("class"), beforeTier);
+    record("work-shield-grants-read-and-write-independently-without-changing-global-tier");
+    if (!permissionsOnly) {
+      await chat.locator(".ff-permission-panel__option.is-full:visible").click();
+      await chat.locator(".ff-permission-control.is-full:visible").first().waitFor();
+      await chat.evaluate(() => { window.__phase3Events = []; });
+      await input.fill("P3-2 offline verification fixture"); await input.press("Enter");
+      const verified = await eventually(() => chat.evaluate(() => window.__phase3Events),
+        events => events.some(e => ["RUN_FINISHED", "RUN_ERROR"].includes(e.type)), "real governed Work fixture completed");
+      assert.equal(verified.find(e => ["RUN_FINISHED", "RUN_ERROR"].includes(e.type)).type, "RUN_FINISHED");
+      const verification = await application.evaluate(() => global.__memoryQa.verification);
+      assert.equal(verification?.[0]?.passed,false);
+      assert.ok(verification?.[0]?.exitCode>0);
+      assert.equal(verification?.[1]?.success,true);
+      assert.equal(verification?.[2]?.passed,true);
+      assert.equal(verification?.[2]?.exitCode,0);
+      const written = path.join(fixtureRoot,".firefly","learned-rules.md");
+      await eventually(() => fs.existsSync(written)&&fs.readFileSync(written,"utf8"), body => typeof body==="string"&&body.includes("typecheck"), "actual Main idle post-run write");
+      assert.equal(fs.existsSync(path.join(fixtureRoot,".gitignore")),false);
+      record("actual-Work-dispatch-fails-repairs-verifies-and-commits-rules", {verification});
+      await shield.click();
+    }
     await writer.click(); await eventually(() => writer.getAttribute("aria-checked"), v => v === "false", "project write permission revoked");
     assert.equal(await reader.getAttribute("aria-checked"), "true");
-    assert.ok(fs.readFileSync(written,"utf8").includes("typecheck"));
-    await chat.screenshot({ path: path.join(output, "02-independent-project-permissions.png") });
-    record("actual-work-menu-grants-and-revokes-two-independent-project-permissions");
+    if (!permissionsOnly) assert.ok(fs.readFileSync(path.join(fixtureRoot, ".firefly", "learned-rules.md"), "utf8").includes("typecheck"));
+    record("revoking-work-write-does-not-revoke-read");
+    if (permissionsOnly) {
+      await shield.click();
+      const code = chat.locator('.ff-mode-switch [data-mode="code"]:visible').first();
+      await code.click();
+      await eventually(() => code.getAttribute("aria-checked"), v => v === "true", "explicit Code mode selection");
+      await chat.getByRole("button", { name: "新对话", exact: true }).click();
+      await chat.locator(".ff-composer__workspace:visible").first().click();
+      await eventually(() => chat.locator(".ff-composer__workspace:visible").first().innerText(),
+        label => label.includes("project-a"), "same workspace selected in Code");
+      const oldWork = await application.evaluate(() => global.__memoryQa.target()?.sessionId);
+      await chat.evaluate(() => { window.__phase3Events = []; });
+      await input.fill("Please acknowledge the isolated Code workspace."); await input.press("Enter");
+      const codeEvents = await eventually(() => chat.evaluate(() => window.__phase3Events),
+        list => list.some(e => ["RUN_FINISHED", "RUN_ERROR"].includes(e.type)), "real Code session committed");
+      assert.equal(codeEvents.find(e => ["RUN_FINISHED","RUN_ERROR"].includes(e.type)).type, "RUN_FINISHED");
+      await eventually(() => application.evaluate(() => global.__memoryQa.target()),
+        value => value?.mode === "code" && value.sessionId !== oldWork, "real Code Main target");
+      await shield.click();
+      await writer.waitFor(); await reader.waitFor();
+      assert.equal(await writer.getAttribute("aria-checked"), "false");
+      assert.equal(await reader.getAttribute("aria-checked"), "true");
+      await reader.click(); await eventually(() => reader.getAttribute("aria-checked"), v => v === "false", "same project read permission can be revoked from Code");
+      assert.equal(await writer.getAttribute("aria-checked"), "false");
+      record("code-shield-reads-the-same-project-and-independently-revokes-read");
+      const requests = await application.evaluate(() => global.__memoryQa.requests.map(x=>x.kind));
+      assert.deepEqual(requests, ["chat", "chat"]);
+      const shown = await application.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().map(w => w.isVisible() || w.isFocused()));
+      assert.ok(shown.length > 0 && !shown.some(Boolean), "synthetic GUI stays hidden and unfocused");
+      record("only-two-local-model-stub-requests");
+    } else {
+      await chat.screenshot({ path: path.join(output, "02-independent-project-permissions.png") });
+    }
     await close(); record("p3-2-dreaming-electron-closure");
   } catch (error) {
     evidence.failures.push({message:error.message,stack:error.stack}); process.exitCode=1;
