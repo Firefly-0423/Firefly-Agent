@@ -162,20 +162,29 @@ describe("selection and session-owner boundaries before wiring",()=>{
   });
   it.each(["other-window","other-frame","another-session","different-mode","navigated"] as const)(
     "an outstanding ordinary choice stays confined to its actual desktop origin: %s",async(kind)=>{
-      const h=await setup(),id=h.create(),other=h.create(kind==="different-mode"?"code":"work");
-      await h.bind(other,kind==="different-mode"?"code":"work");await h.bind(id);
+      const h=await setup(),id=h.create(),other=h.create();
+      await h.bind(other);await h.bind(id);
       const first=h.store.getWorkspaceBinding(id)!,second=h.store.getWorkspaceBinding(other)!;
       const choice=await h.pick(id);
       // Only real, newly issued capabilities enter this check; don't exercise a legacy endpoint without one.
       expect(choice.selectionRef).toEqual(expect.any(String));
       let destination=id,argEvent=h.event;
-      if(kind==="other-window")argEvent={sender:Object.assign(new EventEmitter(),{id:72,isDestroyed:()=>false,mainFrame:{}}),senderFrame:{}};
+      if(kind==="other-window"){const w=Object.assign(new EventEmitter(),{id:72,isDestroyed:()=>false,mainFrame:{}});argEvent={sender:w,senderFrame:w.mainFrame};}
       if(kind==="other-frame")argEvent={sender:h.event.sender,senderFrame:{}};
-      if(kind==="another-session"||kind==="different-mode"){destination=other;h.active(other,kind==="different-mode"?"code":"work");}
+      if(kind==="another-session"){destination=other;h.active(other);}
+      if(kind==="different-mode")h.active(id,"code");
       if(kind==="navigated")h.event.sender.emit("did-start-navigation",{}, "about:blank",false,true);
       const r=await edge.handles.get(IPC.CHATS_SET_WORKSPACE)!(argEvent,{sessionId:destination,workspaceRoot:choice.path,selectionRef:choice.selectionRef});
       expect(r).toMatchObject({ok:false});expect(h.store.getWorkspaceBinding(id)).toEqual(first);expect(h.store.getWorkspaceBinding(other)).toEqual(second);
     });
+  it("a confirmed directory cannot be replaced with a different display path; the previous binding is untouched",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);const before=h.store.getWorkspaceBinding(id)!;
+    const choice=await h.pick(id);expect(choice.selectionRef).toEqual(expect.any(String));
+    const other=path.join(edge.base,"another-display");fs.mkdirSync(other);
+    const r=await h.invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:other,displayName:"other",selectionRef:choice.selectionRef});
+    expect(r.ok).toBe(false);expect(h.store.getWorkspaceBinding(id)).toEqual(before);
+    await h.bind(id);expect(h.store.getWorkspaceBinding(id)?.workspaceRoot).toBe(before.workspaceRoot);
+  });
   it("an actual allowed dialog returning after switching the foreground session cannot issue a late choice",async()=>{
     const h=await setup(),id=h.create(),next=h.create();await h.bind(id);
     const original=h.store.getWorkspaceBinding(id),other=h.store.getWorkspaceBinding(next);h.active(id);
