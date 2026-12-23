@@ -1,3 +1,7 @@
+import { openDesktopCodeReport } from "../../agent/loop/observed-code-runtime";
+import { captureCodeBinding } from "../../base/status/observed-code-binding";
+import { readPermissionGeneration } from "../../base/status/observed-permission-generation";
+import { unavailableCodeStatus, type CodeTurnStatus } from "../../../shared/code-turn-observation";
 import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
 import { parseDesktopOperatorRequest } from "../../agent/runtime/desktop-operator-request";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
@@ -346,12 +350,24 @@ export function registerAgUiIpc(
       return recipients;
     };
     let display: RunDisplayAccumulator | undefined;
+    let selectCodeReport: (()=>ReturnType<typeof openDesktopCodeReport>|undefined)|undefined;
+    let codeReport:ReturnType<typeof openDesktopCodeReport>|undefined, codeTurn=false, realCodeEnd=false;
+    const codeFacts = ():CodeTurnStatus|undefined => codeTurn
+      ? (realCodeEnd ? codeReport?.display() : undefined) ?? unavailableCodeStatus() : undefined;
     let recordDisplayProgress: ((event: unknown) => void) | undefined;
     const emit = (packet: unknown): void => {
       const stamped = packet && typeof packet === "object"
         ? { ...(packet as Record<string, unknown>), runId: (packet as { runId?: unknown }).runId ?? executionId }
         : packet;
       if (stamped && typeof stamped === "object") {
+        // Only Main may add host status, and only to its registered terminal. Never forward a supplier-provided field.
+        const frame=stamped as Record<string,unknown>;
+        if(Object.hasOwn(frame,"observedCode"))delete frame.observedCode;
+        // In particular, loss of observation must never fall back to publishing a plan-success event.
+        if(codeTurn && frame.type==="CUSTOM" && frame.name==="firefly.plan.completed")return;
+        if(frame.type==="RUN_FINISHED" && frame.runId===executionId && codeTurn){
+          frame.observedCode={runId:executionId,sessionId:conversationId,assistantTurnId:request.assistantTurnId,observation:codeFacts()};
+        }
         display?.accept(stamped);
         recordDisplayProgress?.(stamped);
       }
@@ -383,6 +399,23 @@ export function registerAgUiIpc(
     let mustUseTranscript = false;
     const conversationMode = storedSession.mode ?? (storedSession.purpose === "proactive-chat" ? "chat" : "work");
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
+    // Sample the original native Code selection before *any* asynchronous preparation. A new
+    // binding at the same path must never supply proof for the already-started turn.
+    const initialCode=(()=>{
+      const saved=storedSession.workspaceBinding,frame=invocation.senderFrame;
+      if(conversationMode!=="code" || pilotToken || !saved?.bindingId || !request.assistantTurnId || !request.userTurnId
+        || request.resumeFromRunId || request.takeoverFromRunId || request.workCodeTurnEdit || request.transcriptRewind
+        || request.workspaceBindingSessionId!==undefined || origin.isDestroyed() || !frame || frame!==origin.mainFrame)return;
+      const target=activeChatTargetRegistry.getActive(),window=resolveChatWindow(),grant=readPermissionGeneration();
+      if(!window || window.isDestroyed() || window.webContents!==origin || target?.mode!=="code"
+        || target.sessionId!==conversationId || target.webContentsId!==origin.id || !grant)return;
+      const epoch=activeChatTargetRegistry.captureActiveSignal();
+      if(!epoch || epoch.aborted)return;
+      const unchanged=()=>!epoch.aborted && !origin.isDestroyed() && origin.mainFrame===frame;
+      const proof=captureCodeBinding({root:saved.workspaceRoot,readBinding:()=>chatsStore.getWorkspaceBinding(conversationId),
+        readGrant:readPermissionGeneration,active:unchanged,visible:unchanged});
+      return proof && proof.bindingId===saved.bindingId ? {proof,root:saved.workspaceRoot,grant} : undefined;
+    })();
     const taskEdit = request.workCodeTurnEdit;
     const selectedTarget = taskEdit ? activeChatTargetRegistry.getActive() : null;
     let editProjection: ReturnType<typeof prepareTaskTurnEdit> | undefined;
@@ -679,6 +712,27 @@ export function registerAgUiIpc(
         isCurrent() && binding && binding.workspaceRoot === runOptions.resolvedWorkspaceRoot &&
         !runOptions.codeWritePilot && !runOptions.workspaceAutoPermit && !runOptions.channelToolsOnly && !runOptions.usagePluginId &&
         request.workspaceBindingSessionId === undefined) {
+        if(!request.resumeFromRunId && !request.takeoverFromRunId && !request.workCodeTurnEdit && !request.transcriptRewind
+          && request.userTurnId && request.assistantTurnId && target.mode==="code") {
+          const sink=runOptions.transcriptSink, assistantTurnId=request.assistantTurnId, frame=invocation.senderFrame;
+          // Bind the original native frame, installed permission owner, project identity and registered assistant turn.
+          const visible=()=>{
+            const current=activeChatTargetRegistry.getActive(),window=resolveChatWindow();
+            return !abortSource.signal.aborted && !reviewEpoch.aborted && runsByConversation.get(conversationId)===owner
+              && !origin.isDestroyed() && !!frame && frame===origin.mainFrame
+              && !!window&&!window.isDestroyed()&&window.webContents===origin&&current?.sessionId===conversationId
+              && current.rendererTargetId===target.rendererTargetId && current.mode==="code" && current.webContentsId===origin.id;
+          };
+          selectCodeReport=()=>{
+            if(!sink)return;
+            const bound=initialCode?.root===binding.workspaceRoot && initialCode.proof.live()?initialCode.proof:undefined;
+            const stillVisible=()=>Boolean(bound?.visible()) && visible();
+            return openDesktopCodeReport(sink,transcriptStore,{runId:executionId,conversationId,assistantTurnId},
+              {account:chatsStore.RUN_PRESENTATION_PROFILE_ID,actor:"desktop-local-user-v1",session:conversationId,run:executionId,
+                rootKey:bound?.rootKey??"",binding:bound?.bindingId??"",grant:initialCode?.grant.id??""},
+              {live:()=>isCurrent() && stillVisible(),visible:stillVisible});
+          };
+        }
         const ended = new AbortController();
         const budgetLifetime = new AbortController();
         let liveBudget: import("../../model/context/task-model-budget").TaskModelBudget | undefined;
@@ -759,6 +813,10 @@ export function registerAgUiIpc(
     } : undefined;
     if (identity) {
       mainOwnedRuns.add(executionId);
+      if(selectCodeReport){
+        codeTurn=true;
+        try{codeReport=selectCodeReport()}catch{/* Missing observation never changes the existing run. */}
+      }
       const seed = chatsStore.getSession(conversationId)?.messages.find(row => row.id === identity.assistantTurnId);
       display = new RunDisplayAccumulator(seed ?? { id: identity.assistantTurnId, role: "model", content: "", at: beganAt }, executionId);
     }
@@ -827,6 +885,7 @@ export function registerAgUiIpc(
       if (ended) return;
       ended = true;
       mainOwnedRuns.delete(executionId);
+      codeReport?.close();
       try {
         chatsStore.resetPendingAdjustByRun(conversationId, executionId);
       } catch (failure) {
@@ -846,7 +905,7 @@ export function registerAgUiIpc(
         endLifecycle();
         return;
       }
-      const frozen = display.freeze(outcome);
+      const frozen = display.freeze(outcome,Date.now(),codeFacts());
       chatsStore.retryRunTerminal(identity, frozen, (saved) => {
         if (saved) {
           pendingTurns?.confirmPersistence(executionId, { finalMessageId: identity.assistantTurnId });
@@ -948,6 +1007,8 @@ export function registerAgUiIpc(
               deferredTerminal = null;
               return;
             }
+            const terminal=(packet as {result?:{status?:unknown;externalEffectsMayContinue?:unknown}}).result;
+            realCodeEnd=outcome.status==="success" && terminal?.status==="success" && terminal.externalEffectsMayContinue===false;
             deferredTerminal = runOptions.controlledResponses ? { ...(packet as object), result: outcome } : packet;
             return;
           }
@@ -1161,7 +1222,7 @@ export function registerAgUiIpc(
         subscription: streamSubscription, endLifecycle, abortController: abortSource, cancel: cancelRun,
       });
     }
-    return { success: true, runId: executionId, ...(identity ? { mainOwnsTerminal: true } : {}) };
+    return { success: true, runId: executionId, ...(identity ? { mainOwnsTerminal: true } : {}), ...(codeTurn ? {observedCodeTurn:true as const} : {}) };
   }));
 
   routes.handle(IPC.AGUI_CANCEL, (_notice, runId?: string) => {

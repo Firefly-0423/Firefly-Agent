@@ -1,3 +1,4 @@
+import {neutralCodePlan} from "../../loop/observed-code-runtime";
 import * as fs from "fs";
 import { basename } from "path";
 import { type BaseEvent, EventType } from "@ag-ui/core";
@@ -59,7 +60,7 @@ export function completePlanRun(completion: {
   if (!archivedPath) return;
   logger.info(LogTag.Runtime, `plan: execution finished, back to NORMAL, plan=${basename(archivedPath)}`);
   // 先释放执行态，再决定是否通知界面。
-  if (completion.signal.aborted || completion.runStatus !== "completed") return;
+  if (completion.signal.aborted || completion.runStatus !== "completed" || neutralCodePlan(completion.signal,completion.runId,completion.threadId)) return;
   completion.send({
     type: EventType.CUSTOM, name: "firefly.plan.completed",
     value: { planPath: archivedPath, runStatus: completion.runStatus },

@@ -1036,6 +1036,27 @@
     "restore": "Restore",
     "toggle": "Toggle right panel"
   },
+  "codeObservation": {
+    "ended": "Turn ended",
+    "analysis": "Analysis only",
+    "no_confirmed_change": "No confirmed change",
+    "changed": "Changes recorded this turn",
+    "partial": "Partial changes need checking",
+    "unknown": "Changes need checking",
+    "unavailable": "Verification unavailable",
+    "command": "{{kind}}: {{result}}",
+    "typecheck": "Typecheck",
+    "test": "Tests",
+    "lint": "Lint",
+    "build": "Build",
+    "exited_zero": "command exited 0 this turn",
+    "failed": "command failed this turn",
+    "timed_out": "command timed out this turn",
+    "cancelled": "command was cancelled this turn",
+    "failed_to_start": "command did not start",
+    "stale_or_unconfirmed": "stale or unconfirmed",
+    "not_run": "not run"
+  },
   "runActivity": {
     "elapsedMinutes": "{{minutes}}m {{seconds}}s",
     "elapsedSeconds": "{{seconds}}s"

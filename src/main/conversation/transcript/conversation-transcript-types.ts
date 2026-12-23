@@ -113,6 +113,7 @@ export type TranscriptUserPayload = {
 };
 
 type ToolResultPayload = {
+  codeCommand?: import("./observed-command-commit").CodeCommandMark;
   message: ChatMessage;
   outcome: ToolCallOutcome;
   toolCallId: string;
