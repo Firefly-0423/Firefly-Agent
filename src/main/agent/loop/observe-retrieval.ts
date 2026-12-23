@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import {recordSearchSource,searchTool} from "./search-observation";
 import path from "node:path";
 import { observeLocalRetrievalAccess, type LocalRetrievalAccess } from "../../tooling/registry/tool-context";
 
@@ -22,6 +23,7 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
   };
   const access=observeLocalRetrievalAccess(lease,{
     assertCandidate:admit,
+    recordSearchObservation(at,policy){if(searchTool(id))recordSearchSource(current,at,policy);},
     workspaceRoot(tool){const root=lease.workspaceRoot(tool);return root&&admit(tool,root)?root:undefined;},
     async queryDocuments(query,max){
       const docs=lease.listDocuments(id).slice(0,max);
@@ -29,11 +31,12 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
       return lease.queryDocuments(query,max);
     }
   });
-  return {access,current(){
+  function current(){
     if(revoked||signal?.aborted)return false;
     try {
       if(lease.current(id)&&files.size>0&&[...files].every(([file,original])=>lease.assertCandidate(id,file)&&version(file)===original))return true;
     }catch{/* Lost or changed sources are never re-admitted by this receipt. */}
     revoked=true; return false;
-  }};
+  }
+  return {access,current};
 }

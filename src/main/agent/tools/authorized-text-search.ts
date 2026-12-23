@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
+import { searchPolicyFence } from "./search-observation-policy";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
@@ -10,6 +11,7 @@ import { protectedFilePolicy } from "./protected-file-targets";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
+  recordSearchObservation?(observedAt: number, policyCurrent: () => boolean): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -700,6 +702,11 @@ export async function authorizedSearch(
     check();
     if (contributing.some((d) => !allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope))
       throw Error("SEARCH_NOT_AUTHORIZED");
+    if (owner.recordSearchObservation) {
+      const rules = Array.from(ruleFacts.values());
+      const sources = contributing.map(({file,scope})=>({file,scope}));
+      owner.recordSearchObservation(Date.now(), searchPolicyFence(owner,id,rules,sources,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal));
+    }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);
       reusable.hitCache.set(hitKey, hits);

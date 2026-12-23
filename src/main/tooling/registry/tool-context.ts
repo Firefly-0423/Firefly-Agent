@@ -43,6 +43,8 @@ export interface WorkspaceAutoRunPermit {
 }
 
 export interface LocalRetrievalAccess {
+  /** Only the governed host reader supplies this; never taken from a tool result string. */
+  recordSearchObservation?(observedAt: number, policyCurrent: () => boolean): void;
   current(id:string):boolean;
   workspaceRoot(id:string):string|undefined;
   assertCandidate(id:string,file:string):boolean;
