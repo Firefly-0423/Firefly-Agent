@@ -187,11 +187,11 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       tail = result.then(() => undefined, () => undefined);
       return lifecycle.track(() => result);
     },
-    async capture(_request, signal) {
+    async capture(_request, signal, logical) {
       await tail; check(signal);
       if (round?.pendingTools.size) contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
       round = undefined;
-      const current = captured ? await transcript.captureRunRound(runId) : await transcript.captureRun(runId);
+      const current = captured ? await transcript.captureRunRound(runId,logical) : await transcript.captureRun(runId,logical);
       captured = true; check(signal);
       if (current.store !== store || !current.transcriptTokens.length || current.userTurnId === assistantTurnId) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
       let currentUserSourceRef: BoundSourceRef | undefined, factRefs: FactDependency[] | undefined;

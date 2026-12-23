@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import {recordSearchSource,searchTool} from "./search-observation";
 import path from "node:path";
-import { observeLocalRetrievalAccess, type LocalRetrievalAccess } from "../../tooling/registry/tool-context";
+import { observeLocalRetrievalAccess, type LocalRetrievalAccess, type SearchDisclosureBudget } from "../../tooling/registry/tool-context";
 
 /** Observe the exact sources admitted during this invocation, not model-supplied result locators. */
 export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:AbortSignal){
@@ -31,10 +31,19 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
       return lease.queryDocuments(query,max);
     }
   });
-  function current(){
+  function current(budget?:SearchDisclosureBudget){
     if(revoked||signal?.aborted)return false;
     try {
-      if(lease.current(id)&&files.size>0&&[...files].every(([file,original])=>lease.assertCandidate(id,file)&&version(file)===original))return true;
+      if(budget && !budget.debit())return false;
+      if(lease.current(id)&&files.size>0){
+        for(const [file,original] of files){
+          if(budget && !budget.debit())return false;
+          if(!lease.assertCandidate(id,file)){revoked=true;return false;}
+          if(budget && !budget.debit())return false;
+          if(version(file)!==original){revoked=true;return false;}
+        }
+        return !budget||budget.debit(0);
+      }
     }catch{/* Lost or changed sources are never re-admitted by this receipt. */}
     revoked=true; return false;
   }

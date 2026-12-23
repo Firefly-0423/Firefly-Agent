@@ -42,9 +42,12 @@ export interface WorkspaceAutoRunPermit {
   readonly isGrantActive: () => boolean;
 }
 
+/** Cooperative accounting for a single real transport's synchronous disclosure checks. A kernel call is not preemptible. */
+export interface SearchDisclosureBudget { debit(units?:number,bytes?:number):boolean; readonly exhausted:boolean }
+export type SearchPolicyState = "allowed"|"invalid"|"unavailable";
 export interface LocalRetrievalAccess {
   /** Only the governed host reader supplies this; never taken from a tool result string. */
-  recordSearchObservation?(observedAt: number, policyCurrent: () => boolean): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState): void;
   current(id:string):boolean;
   workspaceRoot(id:string):string|undefined;
   assertCandidate(id:string,file:string):boolean;

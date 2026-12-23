@@ -1,5 +1,5 @@
 import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
-import { projectStoredSearch, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import { type StoredRetrievalCheck, projectStoredSearch, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
@@ -136,14 +136,14 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
    });
   }
  });
- async function captureRun(runId?:string,continuation=false){
+ async function captureRun(runId?:string,continuation=false,logical?:object){
    if(scopedRunId&&runId&&runId!==scopedRunId)contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
    assertOpen();return options.store.withReadLease(actor.sessionId,async read=>{
     assertOpen();const raw=await read();
     const previous=runId?runs.get(runId):undefined;
     if(continuation&&(!previous||previous.incarnation!==incarnation||raw.entries.some(entry=>entry.kind==="interruption"&&entry.runId===runId||entry.seq>previous.throughSeq&&entry.kind==="turn_rewind")))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
     if(!continuation&&runId&&raw.entries.some(entry=>(entry.kind==="assistant"||entry.kind==="interruption")&&entry.runId===runId))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
-    if(!raw.entries.length)contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");searchFrame=createSearchSendFrame();const attachmentChecks=new Set<()=>void>(),retrievalSequences=new Set<number>(),snapshots=turns(raw,attachmentChecks,runId,retrievalSequences),caps:object[]=[];if(!snapshots.length||snapshots.length>1000)contextFail("MEMORY_CONTEXT_INPUT_INVALID");leased=snapshots;
+    if(!raw.entries.length)contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");searchFrame=createSearchSendFrame(logical);const attachmentChecks=new Set<()=>void>(),retrievalSequences=new Set<number>(),snapshots=turns(raw,attachmentChecks,runId,retrievalSequences),caps:object[]=[];if(!snapshots.length||snapshots.length>1000)contextFail("MEMORY_CONTEXT_INPUT_INVALID");leased=snapshots;
     try{
      const current=snapshots.at(-1)!,user=current.provenance![0];
      if(continuation&&(user.turnId!==previous!.userTurnId||user.revision!==previous!.userRevision))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
@@ -250,9 +250,9 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
   commitRunAdjustment,
   capture:async()=>{assertOpen();return options.context.captureTranscript(options.actorToken,provider,LOCATOR)},
   captureTurns:async()=>{return (await captureRun()).transcriptTokens},
-  captureRun:(runId?:string)=>captureRun(runId),
+  captureRun:(runId?:string,logical?:object)=>captureRun(runId,false,logical),
   /** Explicit continuation of a run opened by this adapter; never revives an interrupted/replaced turn. */
-  captureRunRound:(runId:string)=>captureRun(runId,true),
+  captureRunRound:(runId:string,logical?:object)=>captureRun(runId,true,logical),
   mutationState:()=>({...mutation,...(mutation.entry?{entry:structuredClone(mutation.entry)}:{})}),
   close:async()=>{
    if(closed)return;
@@ -292,7 +292,7 @@ function canonicalUserText(entry:TranscriptEntry):string {
  const payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
  if(!payload||typeof payload.text!=="string")contextFail("MEMORY_CONTEXT_TRANSCRIPT_FORMAT_UNSUPPORTED");return payload.text;
 }
-function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry)=> (()=>void)|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
+function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
  let sequence=0;
  const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry, "live"|"withheld">();
  for(const entry of snapshot.entries){
@@ -336,7 +336,7 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
     if(observedText===undefined)proof=undefined;
    }
    scopedProofs.set(entry,proof?"live":"withheld");
-   if(proof)attachmentChecks?.add(proof);
+   if(proof){const check=proof;attachmentChecks?.add(searchFrame?()=>check(searchFrame.budget):check);}
    else return {role:"tool",text:RETRIEVAL_RESULT_UNAVAILABLE,toolCallId:message.toolCallId,name:message.name??priorName};
   }
   const text=observedText!==undefined?observedText:typeof message.content==="string"?message.content:Array.isArray(message.content)?message.content.filter(block=>block?.type==="text"&&typeof block.text==="string").map(block=>block.type==="text"?block.text:"").join("\n"):"";

@@ -6,12 +6,12 @@ import { searchPolicyFence } from "./search-observation-policy";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
-import { localRetrievalCacheScope, type ToolContext } from "../../tooling/registry/tool-context";
+import { localRetrievalCacheScope, type ToolContext, type SearchDisclosureBudget, type SearchPolicyState } from "../../tooling/registry/tool-context";
 import { protectedFilePolicy } from "./protected-file-targets";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
-  recordSearchObservation?(observedAt: number, policyCurrent: () => boolean): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -703,7 +703,11 @@ export async function authorizedSearch(
     if (contributing.some((d) => !allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope))
       throw Error("SEARCH_NOT_AUTHORIZED");
     if (owner.recordSearchObservation) {
-      const rules = Array.from(ruleFacts.values());
+      // Positive historical counts depend on every matching contributor, including the non-returned lookahead;
+      // no claim is made about current membership of unrelated directories. Without a small proof for a
+      // zero/partial result or diagnostic path list, do not silently project that aggregate.
+      const needsCoverage = !contributing.length || !!rejectedPaths.length || !!skippedDirs.size || limited || oversized || incomplete;
+      const rules = needsCoverage ? Array.from(ruleFacts.values()) : [...proofDirs.keys()].map(k=>ruleFacts.get(k)!);
       const sources = contributing.map(({file,scope})=>({file,scope}));
       owner.recordSearchObservation(Date.now(), searchPolicyFence(owner,id,rules,sources,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal));
     }

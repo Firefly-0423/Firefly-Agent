@@ -1,3 +1,4 @@
+import type {SearchDisclosureBudget} from "../../tooling/registry/tool-context";
 import { searchSource, type SearchSendFrame } from "./search-observation";
 import { canonicalJson } from "../../base/utils/canonical-json";
 import { maskContextSecrets } from "../../memory/core/source-secret-screen";
@@ -9,24 +10,26 @@ import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 
 export const RETRIEVAL_RESULT_UNAVAILABLE = "[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
 
-type Witness = { current: () => boolean; original:()=>boolean; parent?:string; expected: string };
-const searchOwners=new WeakMap<()=>void,()=>boolean>();
-export function projectStoredSearch(check:()=>void,frame:SearchSendFrame|undefined,call:string,text:string):string|undefined {
+type Current=(budget?:SearchDisclosureBudget)=>boolean;
+export type StoredRetrievalCheck=(budget?:SearchDisclosureBudget)=>void;
+type Witness = { current: Current; original:Current; parent?:string; expected: string };
+const searchOwners=new WeakMap<StoredRetrievalCheck,Current>();
+export function projectStoredSearch(check:StoredRetrievalCheck,frame:SearchSendFrame|undefined,call:string,text:string):string|undefined {
   const owner=searchOwners.get(check),source=owner&&searchSource(owner);
   if(!source || !frame)return undefined;
-  return frame.project(call,maskContextSecrets(text),()=>{try{check();return true;}catch{return false;}},source);
+  return frame.project(call,maskContextSecrets(text),(b)=>{try{check(b);return true;}catch{return false;}},source);
 }
 const liveMessages = new WeakMap<ChatMessage, () => boolean>();
 const byStore = new WeakMap<ConversationTranscriptStore, Map<string, Map<string, Map<string, Witness>>>>();
 
-function live(check: () => boolean): boolean { try { return check() === true; } catch { return false; } }
+function live(check:Current,b?:SearchDisclosureBudget): boolean { try { return check(b) === true; } catch { return false; } }
 // The guarded sink canonicalizes object keys. Compare all message fields without relying on their insertion order.
 function receiptBody(message: ChatMessage): string | undefined {
   try { return canonicalJson(message); } catch { return undefined; }
 }
-function bind(current: () => boolean): () => boolean {
+function bind(current: Current): Current {
   let revoked = false;
-  return () => { if (!revoked) revoked = !live(current); return !revoked; };
+  return b => { if(revoked)return false;const ok=live(current,b);if(!ok&&!b?.exhausted)revoked=true;return ok; };
 }
 export function bindLiveRetrievalMessage(message: ChatMessage, current: () => boolean): void {
   liveMessages.set(message, bind(current));
@@ -50,11 +53,11 @@ export function retireStoredRetrievalMessages(store: ConversationTranscriptStore
   runs?.delete(run);
   if(runs && !runs.size)conversations?.delete(conversation);
 }
-export function currentStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, entry: TranscriptEntry): (() => void) | undefined {
+export function currentStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, entry: TranscriptEntry): StoredRetrievalCheck | undefined {
   if (entry.kind !== "tool_result" || entry.runId !== run || entry.payload.outcome !== "success") return undefined;
   const witness = byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId);
   if (!witness || (witness.parent!==undefined && witness.parent!==entry.payload.assistantEntryId) || !witness.current() || witness.expected !== receiptBody(entry.payload.message)) return undefined;
-  const check = () => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!witness.current()) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
+  const check:StoredRetrievalCheck = b => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!witness.current(b)) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
   if(witness.parent===entry.payload.assistantEntryId)searchOwners.set(check,witness.original);return check;
 }
 export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true): { messages: ChatMessage[]; checks: (()=>boolean)[] } {

@@ -474,7 +474,7 @@ export function createMainContext(options:ContextOptions){
  const networkAttempts=new WeakSet<object>();
  /** Final network invocation, after SDK serialization. Never hold the queue for I/O settlement. */
  /** retry: the same claimed request again after its connection dropped; it is admitted under the same checks as the first send. */
- async function invokeClaimedRequest<T>(token:object,value:object,send:()=>Promise<T>,signal:AbortSignal|undefined,check:()=>void,retry=false):Promise<T>{
+ async function invokeClaimedRequest<T>(token:object,value:object,send:()=>Promise<T>,signal:AbortSignal|undefined,check:()=>void,retry=false,atFinal?:<R>(section:()=>R)=>R):Promise<T>{
   const state=snapshotState(token,value);
   // A synchronous SDK callback may enter before dispatch records claimed=true.
   // Wait for that admission operation and its durable confirmation to settle.
@@ -485,9 +485,12 @@ export function createMainContext(options:ContextOptions){
   await validateResponse(token,value,signal);
   const admitted=await options.actorAuthority.coordinate(async()=>{
    await command(state.actor,"validateResponse",responseBody(state));
-   if(configuration()!==state.configuration||requestDigest(freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts))))!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-   check();if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
-   const pending=Promise.resolve(send());void pending.catch(()=>{});return {pending};
+   const section=()=>{
+    if(configuration()!==state.configuration||requestDigest(freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts))))!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+    check();if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
+    const pending=Promise.resolve(send());void pending.catch(()=>{});return {pending};
+   };
+   return atFinal?atFinal(section):section();
   });
   return admitted.pending;
  }

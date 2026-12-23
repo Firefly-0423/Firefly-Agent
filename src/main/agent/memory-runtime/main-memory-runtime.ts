@@ -65,7 +65,7 @@ export interface MainMemoryRunLifecycle {
 export interface MainMemoryCapture {
   getAcceptedCompactionGeneration?():number|undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics;
-  capture(request: Readonly<ChatRequest>, signal: AbortSignal): Promise<MainMemoryCapturedContext>;
+  capture(request: Readonly<ChatRequest>, signal: AbortSignal, logical?:object): Promise<MainMemoryCapturedContext>;
   /** Receives the opaque successful snapshot only inside trusted Main composition. */
   onResponse?(response: { snapshot: object; signal: AbortSignal }): void | Promise<void>;
   /** Must preserve the genuine sink binding and canonical mutation/commit proof. */
@@ -396,7 +396,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             return response;
           }
           let sources: MainMemoryCapturedContext;
-          try { sources = await (capture as MainMemoryCapture).capture(request, callSignal); }
+          try { sources = await (capture as MainMemoryCapture).capture(request, callSignal,Object.freeze({})); }
           catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_FAILED", callSignal); }
           assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
@@ -473,7 +473,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           const sent = await context!.dispatch(run.actorToken, permit, approved => {
             assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
             if (requestDigest(approved) !== snapshot.requestDigest || JSON.stringify(approved.body) !== prepared.serializedBody) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-            return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0));
+            return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0,observationGates.has(prepared)?active?.searchFrame?.atFinal:undefined));
           }, callSignal);
           if (sent.status !== "sent") {
             if (isTaskModelBudgetError(providerFailure)) throw providerFailure;
