@@ -20,7 +20,17 @@ vi.mock("node:fs/promises", async importOriginal => {
     return pinned && typeof stat.ino === "bigint" ? Object.assign(Object.create(stat), pinned) : stat;
   }
   const open: typeof real.open = async (p,...a) => {
-    state.opened.push(String(p)); if (state.unreadable === String(p)) throw Object.assign(Error("synthetic read error"), { code: "EIO" }); return real.open(p,...a);
+    state.opened.push(String(p));
+    if (state.unreadable === String(p)) throw Object.assign(Error("synthetic read error"), { code: "EIO" });
+    const handle = await real.open(p, ...a);
+    const original = handle.stat.bind(handle);
+    // Use the same synthetic clock view for the real open handle and the path.
+    vi.spyOn(handle, "stat").mockImplementation((async (opt?: fs.StatOptions) => {
+      const current = await original(opt);
+      const pin = state.times.get(String(p));
+      return pin && typeof current.ino === "bigint" ? Object.assign(Object.create(current), pin) : current;
+    }) as typeof handle.stat);
+    return handle;
   };
   return { ...real, lstat, open };
 });
@@ -30,6 +40,11 @@ describe("governed read search: real host permission and current content", () =>
   beforeEach(async () => {
     root = await af.mkdtemp(path.join(os.tmpdir(),"ff-governed-read-"));
     state.unreadable=""; current=true; callId=0; state.times.clear(); state.opened.length=0;
+    const original = fs.lstatSync.bind(fs);
+    vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, opt?: fs.StatSyncOptions) => {
+      const current = original(p, opt), pin = state.times.get(String(p));
+      return pin && current && typeof current.ino === "bigint" ? Object.assign(Object.create(current), pin) : current;
+    }) as typeof fs.lstatSync);
     registerSearchTextTool({ native:"off" }); // real governed Node matcher, no external process
   });
   afterEach(async () => {
@@ -111,6 +126,46 @@ describe("governed read search: real host permission and current content", () =>
     const ctx = own(), out = await query(ctx, "absent");
     expect(state.opened).toContain(ordinary);
     expect(out).toMatchObject({ matches: [], scanLimited: true, truncated: true });
+  });
+
+
+  it("withholds counts for a changed ordinary source contributing only the lookahead", async () => {
+    const a = path.join(root, "a.md"), b = path.join(root, "b.md");
+    await af.writeFile(a, "amber"); await af.writeFile(b, "amber"); pin(a, b, root);
+    registerSearchTextTool({ native: "off", onBackend: () => fs.writeFileSync(b, "cedar") });
+    const ctx = own();
+    const changed = await dispatchToolCall({ id: "lookahead-updated", name: "search_text",
+      arguments: JSON.stringify({ query: "amber", paths: ["a.md", "b.md"], maxMatches: 1 }) }, ctx);
+    if (changed.outcome === "failure") {
+      expect(changed.message + changed.output).toMatch(/SEARCH_NOT_AUTHORIZED|RETRIEVAL_SCOPE_UNAVAILABLE/);
+      return;
+    }
+    const corpus = JSON.parse(changed.output!);
+    expect(corpus.matches ?? []).toEqual([]);
+    expect(corpus.totalMatches ?? 0).toBe(0);
+    expect(changed.outcome === "failure" || corpus.scanLimited === true).toBe(true);
+  });
+
+  it("observes rules created after collecting an ordinarily authorized workspace file", async () => {
+    await af.writeFile(path.join(root, "note.md"), "amber"); pin(root);
+    registerSearchTextTool({ native: "off", onBackend: () => fs.writeFileSync(path.join(root, ".gitignore"), "note.md") });
+    const ctx = own();
+    const result = await dispatchToolCall({ id: "new-rule", name: "search_text",
+      arguments: JSON.stringify({ query: "amber" }) }, ctx);
+    if (result.outcome === "failure") {
+      expect(result.message + result.output).toMatch(/SEARCH_NOT_AUTHORIZED|RETRIEVAL_SCOPE_UNAVAILABLE/);
+      return;
+    }
+    const corpus = JSON.parse(result.output!);
+    expect(corpus.matches ?? []).toEqual([]); expect(corpus.totalMatches ?? 0).toBe(0);
+    expect(result.outcome === "failure" || corpus.scanLimited === true).toBe(true);
+  });
+
+  it("includes publication re-reads in the shared byte budget", async () => {
+    await af.writeFile(path.join(root, "n.md"), "amber");
+    registerSearchTextTool({ native: "off", limits: { bytes: 5 } });
+    const ctx = own(), out = await query(ctx, "amber");
+    expect(out).toMatchObject({ truncated: true, scanLimited: true, matches: [], totalMatches: 0 });
   });
 
 });
