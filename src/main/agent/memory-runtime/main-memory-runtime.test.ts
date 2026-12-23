@@ -27,6 +27,8 @@ import { createMemorySessionModes } from "../../memory/context/memory-session-mo
 import { resolveMemoryCounter } from "./model-counting";
 import { createSmhFixture } from "../../memory/context/smh-fixture.test-support";
 import { createMainMemoryRuntime, type MainMemoryCapture, type MainMemoryModelBinding } from "./main-memory-runtime";
+import {createTemporaryRunCapture} from "./temporary-run-capture";
+import {resolveRunCapabilities} from "../runtime/run-capabilities";
 import { createDefaultRunCapture } from "./default-run-capture";
 import { worldbookRunEvidence } from "./worldbook-run-evidence";
 import type { PreparedEvidenceV1 } from "../../../shared/evidence/untrusted-memory";
@@ -61,11 +63,15 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { await Promise.all(diagnosticIO.pending.splice(0)); for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setVendorRuntimeSettingsGetter(() => ({})); });
 const deferred = <T = void>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 
-async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; scopedSqliteTranscript?: boolean; offlineAgentLoopAdapter?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
+async function fixture(mode: "persistent" | "temporary" = "persistent", temporaryCaptureSupported = false, options: { meter?: boolean; defaultCapture?: boolean; canonicalTemporarySearch?:boolean; scopedSqliteTranscript?: boolean; offlineAgentLoopAdapter?: boolean; anthropic?: boolean; attachmentProjection?: object; attachments?: import("../../../shared/chat-types").PendingChatAttachment[] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-runtime-"));
   const f = createSmhFixture(root); cleanup.push(() => { f.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const transcriptRoot = path.join(root, "conversation");
   const store = new ConversationTranscriptStore(transcriptRoot);
+  if(options.canonicalTemporarySearch){
+    const {ephemeralConversations}=await import("../../base/storage/ephemeral-conversations");
+    for(const id of ["session-a","session-b"]){ephemeralConversations.mark(id);cleanup.push(()=>ephemeralConversations.release(id));}
+  }
   if (options.scopedSqliteTranscript) {
     fs.mkdirSync(transcriptRoot);
     const owner = store.startSqliteOwner({ assertPrimary: () => true, legacyDataRoot: transcriptRoot });
@@ -107,6 +113,7 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
       const revision = temporaryRevision; return { units: [{ id: "ephemeral-turn", kind: "recent" as const, messages: [{ role: "user" as const, text: temporaryText }] }],
         assertCurrent: () => { if (revision !== temporaryRevision) throw Error("MEMORY_CONTEXT_TRANSCRIPT_STALE"); } };
     } }) } : {}),
+    ...(options.canonicalTemporarySearch ? {createTemporaryCapture:({run}:Parameters<NonNullable<Parameters<typeof createMainMemoryRuntime>[0]["createTemporaryCapture"]>>[0])=>createTemporaryRunCapture({store,conversationId:run.identity.sessionId,runId:run.identity.runId,assistantTurnId:"assistant-turn",scopedRetrieval:true})}:{}),
     createCapture: ({ context, run }) => {
       if (options.defaultCapture) return createDefaultRunCapture({ context, actorAuthority: f.actorAuthority, actorToken: run.actorToken,
         registry: f.registry, store, conversationId: run.identity.sessionId, runId: run.identity.runId, assistantTurnId: "assistant-turn", attachmentProjection: options.attachmentProjection,
@@ -122,7 +129,7 @@ async function fixture(mode: "persistent" | "temporary" = "persistent", temporar
   const input = () => ({ adapter, config, timeoutMs: 1200, request: { model: config.model, stream: false, messages: [{ role: "system" as const, content: "fixed persona and document" }, { role: "user" as const, content: "caller history must be replaced" }], tools: [{ name: "lookup", description: "synthetic tool", parameters: { type: "object", properties: { query: { type: "string" } } } }] } });
   await store.append("session-a", { id: "u1", at: 1000, kind: "user", turnId: "u1", revision: 1, payload: { text: "canonical question 中文", ...(options.attachments ? { attachments: options.attachments } : {}) } });
   await store.append("session-b", { id: "u2", at: 1000, kind: "user", turnId: "u2", revision: 1, payload: { text: "independent second question" } });
-  return { ...f, get reads() { return f.reads; }, store, runtime, runAuthority, binding, config, actor, sibling, grant, input, counted, sent,
+  return { ...f, transcriptRoot, get reads() { return f.reads; }, store, runtime, runAuthority, binding, config, actor, sibling, grant, input, counted, sent,
     runtimeContext: () => runtimeContext!, runtimeTranscript: () => runtimeTranscript!, captures: () => captured, closes: () => closed, drift: () => { revision++; }, mutateTemporary: () => { temporaryRevision++; }, setTemporaryText: (text: string) => { temporaryText = text; temporaryRevision++; },
     onCount: (hook?: typeof countHook) => { countHook = hook; }, onCapture: (hook?: typeof captureHook) => { captureHook = hook; },
     overrideCapture: (hook: NonNullable<typeof captureOverride>) => { captureOverride = hook; }, onFetch: (hook: NonNullable<typeof fetchHook>) => { fetchHook = hook; } };
@@ -748,7 +755,8 @@ it("does not send a counted SQLite Work search receipt if its workspace is revok
 
 it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as const)(
   "records the first provider boundary after a real Work read_file (%s)", async scenario => {
-    const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
+    const temp=scenario.startsWith("temp-"), mode=temp?"chat":"work";
+  const f = await fixture(temp?"temporary":"persistent", false, { defaultCapture:!temp,canonicalTemporarySearch:temp,scopedSqliteTranscript:!temp, offlineAgentLoopAdapter: true });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-read-file-diagnostics-"));
     cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
     const workspace = { workspaceRoot: path.join(root, "workspace"), boundAt: 1 };
@@ -770,7 +778,9 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
     vi.spyOn(permissionSettings, "getCurrentLevel").mockReturnValue("per-action");
     registerLifeTools();
     const tools = [toolRegistry.getById("read_file")!, toolRegistry.getById("str_replace")!];
-    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
+    const lookup=(enabled:boolean,opt:boolean)=>resolveRunCapabilities({mode,chatToolsEnabled:enabled,toolModeOverrides:{search_text:{chat:opt}},toolRegistry,skillRegistry:{getEnabledForMode:()=>[]},activeSearchBackend:"off"}).toolIds.has("search_text");
+  if(temp){expect(lookup(false,true)).toBe(false);expect(lookup(true,false)).toBe(false);expect(lookup(true,true)).toBe(true);}
+  const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode, currentMode: () => mode, workspace,
       liveWorkspace: () => workspace, available: id => id === "read_file", documents: () => [] });
     const read = (id: string) => ({ id, name: "read_file", args: { path: absolutePath, startLine: 1, maxLines: 10, response_format: "detailed" } });
     const replace = { id: "edit", name: "str_replace", args: { file_path: absolutePath, old_string: before, new_string: after } };
@@ -796,7 +806,7 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
     const memoryRun = await f.runtime.openRun(f.grant(), { compactTarget: { mode: "work" } });
     const transcriptSink = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
     try {
-      const done = await runAgentLoop({ conversationMode: "work", vendorConfig: f.config, memoryRun, transcriptSink, runId: "run-a",
+      const done = await runAgentLoop({ conversationMode: mode, vendorConfig: f.config, memoryRun, transcriptSink, runId: "run-a",
         systemPrompt: "Synthetic Work receipt test", messages: [{ role: "user", content: "Inspect the synthetic proof." }], tools,
         config: { maxRounds: 7, maxParallelToolCalls: 1 }, allowedBuiltinToolIds: new Set(["read_tool_result"]),
         toolOutputStore: new FileToolOutputStore(path.join(profile, "tool-outputs")),
@@ -1195,7 +1205,7 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 
 // S3-A is intentionally separate from the strict, archived current-at-every-send
 // experiment above. Only local, ordinary, explicitly authorized synthetic data.
-type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules";
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules" | "temp-first" | "temp-next" | "temp-503" | "temp-selected-revoked";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
   let beforeFinal:(()=>void)|undefined, lateChanged=false, innerFailure="";
@@ -1212,7 +1222,8 @@ async function observeSearchFrames(scenario: ObservationScenario) {
       });return frame;
     });
   }
-  const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
+  const temp=scenario.startsWith("temp-"), mode=temp?"chat":"work";
+  const f = await fixture(temp?"temporary":"persistent", false, { defaultCapture:!temp,canonicalTemporarySearch:temp,scopedSqliteTranscript:!temp, offlineAgentLoopAdapter: true });
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ff-once-wire-"));
   cleanup.push(() => { if (path.dirname(home) !== path.resolve(os.tmpdir()) || !path.basename(home).startsWith("ff-once-wire-")) throw Error("fixture scope"); fs.rmSync(home, { recursive: true, force: true }); });
   const root = path.join(home, "workspace"), profile = path.join(home, "profile");
@@ -1221,7 +1232,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const rule = path.join(root, ".gitignore");
   if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
   const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
-  const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected"; let selectedNow=lineOnly;
+  const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected" || scenario==="temp-selected-revoked"; let selectedNow=lineOnly;
   const ruleSize=scenario==="narrow-large-rules"?18*1024:scenario==="narrow-small-rules"?64:0;
   if(ruleSize){
     for(const name of ["books","paper"]){const dir=path.join(root,name);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,".gitignore"),"#".padEnd(ruleSize,"x"));}
@@ -1250,8 +1261,10 @@ async function observeSearchFrames(scenario: ObservationScenario) {
     path: source, name: path.basename(source), endLine: 1, totalLines: 2, partialAccepted: true,
     sha256: createHash("sha256").update(bytes).digest("hex"),
   } };
-  const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work",
-    workspace: binding, liveWorkspace: () => binding, available: id => id === "search_text", documents: () => selectedNow ? [selected] : [] });
+  const lookup=(enabled:boolean,opt:boolean)=>resolveRunCapabilities({mode,chatToolsEnabled:enabled,toolModeOverrides:{search_text:{chat:opt}},toolRegistry,skillRegistry:{getEnabledForMode:()=>[]},activeSearchBackend:"off"}).toolIds.has("search_text");
+  if(temp){expect(lookup(false,true)).toBe(false);expect(lookup(true,false)).toBe(false);expect(lookup(true,true)).toBe(true);}
+  const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode, currentMode: () => mode,
+    workspace: binding, liveWorkspace: () => binding, available: id => id === "search_text" && (!temp||lookup(true,true)), documents: () => selectedNow ? [selected] : [] });
   const group = (second: boolean) => {
     const calls = second ? [["second-call", "canvas"]] : scenario === "siblings" ? [["first-call", "pigment"], ["second-call", "canvas"]] : [["first-call", scenario==="broad-none"?"unmatched-regular-paint":"pigment"]];
     return calls.map(([id, query], index) => ({ index, id, type: "function", function: { name: "search_text", arguments: JSON.stringify({ query, response_format: "concise" }) } }));
@@ -1260,38 +1273,38 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   f.onFetch(async request => {
     expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");
     const n = statuses.length, req = await request.json();
-    if ((scenario === "service-unavailable"||scenario === "broad-503") && n === 1 || scenario === "ordinary-retry" && n === 0) {
+    if ((scenario === "service-unavailable"||scenario === "broad-503" || scenario==="temp-503") && n === 1 || scenario === "ordinary-retry" && n === 0) {
       statuses.push(503);
       return new Response("temporary synthetic outage", { status: 503, headers: { "Retry-After": "0" } });
     }
     statuses.push(200);
     if (n > 3) throw Error("UNEXPECTED_SYNTHETIC_REQUEST");
-    const calls = n === (scenario === "ordinary-retry" ? 1 : 0) ? group(false) : n === 1 && (scenario === "next-tool-round"||scenario === "broad-next") ? group(true) : [];
+    const calls = n === (scenario === "ordinary-retry" ? 1 : 0) ? group(false) : n === 1 && (scenario === "next-tool-round"||scenario === "broad-next" || scenario === "temp-next") ? group(true) : [];
     const payload = calls.length ? { role: "assistant", tool_calls: calls } : { role: "assistant", content: "fixture complete" };
     const end = calls.length ? "tool_calls" : "stop";
     if (!req.stream) return Response.json({ choices: [{ index: 0, message: payload, finish_reason: end }] });
     const events = [{ choices: [{ index: 0, delta: payload, finish_reason: null }] }, { choices: [{ index: 0, delta: {}, finish_reason: end }] }];
     return new Response(events.map(e => "data: " + JSON.stringify(e) + "\n\n").join("") + "data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } });
   });
-  const run = await f.runtime.openRun(f.grant(), { compactTarget: { mode: "work" } });
+  const run = await f.runtime.openRun(f.grant(), { compactTarget: { mode } });
   let written = 0;
   const original = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
-  const sink = wrapTranscriptSink(original, { run: async (method, operation) => {
+  const sink = wrapTranscriptSink(temp?run.bindSink(original):original, { run: async (method, operation) => {
     const result = await operation();
     if (method === "appendToolResult" && ++written === 1) {
       if (scenario === "ordinary-edit") fs.writeFileSync(source, edited);
       if (scenario === "observed-rule-change" || scenario==="broad-rule") fs.writeFileSync(rule, "# rule bravo\n");
-      if(scenario==="broad-unselected")selectedNow=false;
+      if(scenario==="broad-unselected"||scenario==="temp-selected-revoked")selectedNow=false;
       if(scenario==="broad-late-rule")beforeFinal=()=>{lateChanged=true;fs.writeFileSync(rule,"# rule bravo\n");};
     }
     return result;
   } });
   const started = Date.now();
   try {
-    const done = await runAgentLoop({ conversationMode: "work", vendorConfig: f.config, memoryRun: run, transcriptSink: sink, runId: "run-a",
+    const done = await runAgentLoop({ conversationMode: mode, vendorConfig: f.config, memoryRun: run, transcriptSink: sink, runId: "run-a",
       systemPrompt: "Offline observations", messages: [{ role: "user", content: "Look up my sample colors." }],
       tools: [toolRegistry.getById("search_text")!], config: { maxRounds: 5, maxParallelToolCalls: 1 },
-      toolOutputStore: new FileToolOutputStore(path.join(profile, "tool-outputs")), toolContext: { mode: "work", conversationId: "session-a",
+      toolOutputStore: new FileToolOutputStore(path.join(profile, "tool-outputs")), toolContext: { mode, conversationId: "session-a",
         runId: "run-a", userQuery: "Look up my sample colors.", resolvedWorkspaceRoot: root, localRetrieval, fileAccessLevel: "per-action" },
       checkPermission: async id => id === "search_text" });
     const receipts = (await f.store.read("session-a")).entries.filter(e => e.kind === "tool_result");
@@ -1307,6 +1320,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
     expect(receipts[0].payload.outcome).toBe("success"); const rawBody=String(receipts[0].payload.message.content);
     if(scenario==="broad-none")expect(rawBody).not.toContain(old);else expect(rawBody).toContain(old);
     expect(fs.readFileSync(source, "utf8")).toBe(scenario === "ordinary-edit" ? edited : bytes);
+    if(temp)expect(fs.existsSync(f.transcriptRoot),"the actual temporary transcript stays in process memory").toBe(false);
     return { frames, statuses, done, at, old, later, rawBody, lateChanged, innerFailure, started, finished: Date.now() };
   } finally { await run.close(); }
 }
@@ -1340,6 +1354,13 @@ it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read 
   const r=await observeSearchFrames(scenario);expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
   expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(scenario==="broad-none"?0:1);
   expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
+},20000);
+it.each(["temp-first","temp-next","temp-503","temp-selected-revoked"] as const)("governed read S3-A: real temporary Chat opt-in search observes once and writes no transcript (%s)",async scenario=>{
+  const r=await observeSearchFrames(scenario);
+  if(scenario==="temp-selected-revoked"){expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);return;}
+  expect(r.statuses).toEqual(scenario==="temp-503"?[200,503]:scenario==="temp-next"?[200,200,200]:[200,200]);
+  assertDatedObservation(r.at(1,"first-call"),r.started,r.finished);expect(r.at(1,"first-call")).toContain(r.old);
+  if(scenario==="temp-next"){expect(r.at(2,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(r.at(2,"second-call")).toContain(r.later);expect(JSON.stringify(r.frames[2])).not.toContain(r.old);}
 },20000);
 it.each(["narrow-small-rules","narrow-large-rules"] as const)("governed read S3-A: select the packet from known rule bytes before signing (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);
