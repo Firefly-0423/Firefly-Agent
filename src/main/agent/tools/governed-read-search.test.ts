@@ -393,4 +393,48 @@ describe("governed read search: real host permission and current content", () =>
     expect(state.opened.filter(p=>p===file)).toHaveLength(2);
     if(present)expect(state.opened.filter(p=>p===rule)).toHaveLength(2);
   });
+
+  if (process.platform === "win32") {
+    it.each(["stable-allowed", "stable-exclusion", "changed-after-exclusion"] as const)(
+      "uses one rule observation for actual Windows directory aliases: %s", async scenario => {
+        const original = path.join(root, "Books"), alias = path.join(root, "BOOKS");
+        await af.mkdir(original); const st = await af.lstat(original, {bigint:true});
+        const alternate = await af.lstat(alias, {bigint:true}).catch(() => undefined);
+        if (!alternate) {
+          // Filesystem already distinguishes case here: two real folders must not be
+          // combined simply because Windows normalizes their names. Do not change OS settings.
+          await af.mkdir(alias); await af.writeFile(path.join(original,"one.md"),"amber"); await af.writeFile(path.join(alias,"two.md"),"amber");
+          const distinct=await af.lstat(alias,{bigint:true});expect([distinct.dev, distinct.ino]).not.toEqual([st.dev,st.ino]);
+          const r=await dispatchToolCall({id:"distinct-folded-names",name:"search_text",arguments:JSON.stringify({query:"amber",paths:["Books/one.md","BOOKS/two.md"]})},own());
+          expect(r.outcome).not.toBe("success"); return;
+        }
+        expect([alternate.dev, alternate.ino]).toEqual([st.dev, st.ino]); expect(st.ino).not.toBe(0n);
+        expect(await af.realpath(alias)).toBe(await af.realpath(original));
+        const rule=path.join(original,".gitignore"), alternateRule=path.join(alias,".gitignore");
+        const first=path.join(original,"first.md"), second=path.join(alias,"other.md");
+        await af.writeFile(first,"amber");await af.writeFile(second,"amber");
+        await af.writeFile(rule,scenario==="stable-allowed"?"ghost.md":"first.md");
+        pin(root,original,alias,rule,alternateRule);
+        let firstRuleObserved = false;
+        state.afterRead = (file: string) => {
+          if (file === rule && !firstRuleObserved) {
+            firstRuleObserved=true;
+            if (scenario==="changed-after-exclusion") fs.writeFileSync(rule,"ghost.md");
+          }
+        };
+        const got=await dispatchToolCall({id:"cased-starts",name:"search_text",arguments:JSON.stringify({query:"amber",paths:["Books/first.md","BOOKS/other.md"]})},own());
+        expect(firstRuleObserved).toBe(true);
+        if(scenario==="changed-after-exclusion"){
+          expect(got.output ?? "").not.toContain("other.md");
+          if(got.outcome==="success")expect(JSON.parse(got.output!)).toMatchObject({matches:[],totalMatches:0,scanLimited:true});
+          else expect(got.output+got.message).toMatch(/SEARCH_NOT_AUTHORIZED|RETRIEVAL_SCOPE_UNAVAILABLE/);
+        } else {
+          expect(got.outcome,got.message).toBe("success");
+          const out=JSON.parse(got.output!); expect(out.matches.map((m:{path:string})=>path.posix.basename(m.path)).sort()).toEqual(
+            scenario==="stable-allowed"?["first.md","other.md"]:["other.md"]);
+          expect(out.truncated).toBe(false);
+        }
+      });
+  }
+
 });
