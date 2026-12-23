@@ -8,7 +8,7 @@
 
 **Tech Stack:** Windows、TypeScript、Node 24、Vitest、Electron Main、SQLite、现有 FFS1/Node 和协议适配器；零新依赖。
 
-**Spec:** [冻结产品口径](../specs/2026-12-23-workspace-search-authority.md)；起点 0be675c2/tree f1bf4690，dev c08e27b8。规格与计划三审前不写红测/生产。
+**Spec:** [冻结产品口径](../specs/2026-12-23-workspace-search-authority.md)；起点 0be675c2/tree f1bf4690，dev c08e27b8。规格与计划三审前不写红测/生产。 16:02 再确认：方向对齐 Codex/Claude 的权限分工，不冒称实现相同。星期日旁路风控沿用现有可选设置，只能收紧：不开启也必须执行基础授权，开启也不能代替主体、工作区、安全政策与一次性末门；不得强制开启或增加一档权限。
 
 ## Global Constraints
 
