@@ -17,6 +17,7 @@ import type { ContextUsageSnapshot } from "../../../shared/context-usage";
 let ready = false;
 // Explicit store construction only; absent in the shipped desktop composition until durable migration.
 let processWorkspace: WorkspaceBindingOwner | undefined;
+const storeInstance=Object.freeze({});
 let unreadable = false;
 let directory = "";
 let sessionsDirectory = "";
@@ -159,6 +160,7 @@ function change(id: string, apply: (conversation: ChatSession) => void): ChatSes
 
 export function initialize(owner?: WorkspaceBindingOwner): void {
   if (ready) { if(owner && owner!==processWorkspace) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED"); return; }
+  if(owner && !owner.attach(storeInstance))throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
   processWorkspace=owner;
   directory = fireflyDataDirectory(app.getPath("userData"), "chats");
   sessionsDirectory = path.join(directory, "sessions");
@@ -246,7 +248,7 @@ export function getSessionPage(id: string, before: number | null, limit: number)
 export function createSession(opts?: {
   title?: string; identityId?: string | null; initialMessages?: ChatMessage[];
   purpose?: ChatSessionPurpose; mode?: ConversationMode; modelProfileId?: string; temporary?: boolean;
-}): ChatSession {
+}, requestedOwner?: WorkspaceBindingOwner): ChatSession {
   const timestamp = Date.now();
   const history = opts?.initialMessages ?? [];
   const selectedMode = opts?.mode ?? (opts?.purpose === "proactive-chat" ? "chat" : "work");
@@ -267,7 +269,7 @@ export function createSession(opts?: {
     return created;
   }
   save(created);
-  processWorkspace?.created(created.id,created.mode,false);
+  if(processWorkspace && requestedOwner===processWorkspace)processWorkspace.created(created.id,created.mode,false);
   return created;
 }
 

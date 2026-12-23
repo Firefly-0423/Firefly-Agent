@@ -13,11 +13,13 @@ export interface WorkspaceScope {
 export function createWorkspaceBindingOwner() {
   const slots = new Map<string, Cell>();
   let live = true;
+  let attached: object | undefined;
   const scope = (id: string): WorkspaceScope | undefined => {
     const cell = slots.get(id);
     return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,current:()=>live && slots.get(id) === cell}) : undefined;
   };
   return Object.freeze({
+    attach(store:object){if(!live || (attached && attached!==store))return false;attached=store;return true;},
     created(id:string, mode:ConversationMode, temporary:boolean) {
       slots.delete(id);
       if (live && !temporary && (mode==="work" || mode==="code")) slots.set(id,Object.freeze({mode}));

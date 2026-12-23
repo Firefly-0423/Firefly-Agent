@@ -348,7 +348,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
         mode: payload?.mode,
         modelProfileId: getDefaultModelProfile()?.id,
         ...(temporary ? { temporary: true } : {}),
-      });
+      },choices?.trusted(event) ? options.workspaceBindingOwner : undefined);
       if(choices && !temporary && choices.trusted(event)){
         if(payload?.workspaceSelectionRef)choices.reserveNew(event,payload.workspaceSelectionRef,created.id,created.mode);
         else if(source?.current() && source.binding){
