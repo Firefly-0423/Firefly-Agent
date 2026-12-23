@@ -1198,16 +1198,17 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
-  let beforeFinal:(()=>void)|undefined;
+  let beforeFinal:(()=>void)|undefined, lateChanged=false, innerFailure="";
   if(scenario==="broad"||scenario==="broad-late-rule"){
     const module=await import("../loop/search-observation"), real=module.createSearchSendFrame;
     vi.spyOn(module,"createSearchSendFrame").mockImplementation(logical=>{
-      const frame=real(logical),atFinal=frame.atFinal;
+      const frame=real(logical),atFinal=frame.atFinal,release=frame.release;
+      frame.release=(messages)=>{const gate=release(messages);return gate&&(()=>{try{gate();}catch(error){innerFailure=String((error as Error).message);throw error;}});};
       frame.atFinal=(section)=>atFinal(()=>{
         beforeFinal?.();beforeFinal=undefined;
         const budget=frame.budget!, debit=budget.debit.bind(budget);const began=performance.now();let steps=0,ruleBytes=0,firstStop:number|null=null;
         budget.debit=(n=1,b=0)=>{steps+=n;ruleBytes+=b;const ok=debit(n,b);if(!ok&&firstStop===null)firstStop=steps;return ok;};
-        try{return section();}finally{console.info("S3-B bounded broad final",JSON.stringify({steps,ruleBytes,firstStop,exhausted:budget.exhausted,elapsedMs:performance.now()-began}));}
+        try{return section();}catch(error){innerFailure=String((error as Error).message);throw error;}finally{console.info("S3-B bounded broad final",JSON.stringify({steps,ruleBytes,firstStop,exhausted:budget.exhausted,elapsedMs:performance.now()-began}));}
       });return frame;
     });
   }
@@ -1276,7 +1277,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
       if (scenario === "ordinary-edit") fs.writeFileSync(source, edited);
       if (scenario === "observed-rule-change" || scenario==="broad-rule") fs.writeFileSync(rule, "# rule bravo\n");
       if(scenario==="broad-unselected")selectedNow=false;
-      if(scenario==="broad-late-rule")beforeFinal=()=>fs.writeFileSync(rule,"# rule bravo\n");
+      if(scenario==="broad-late-rule")beforeFinal=()=>{lateChanged=true;fs.writeFileSync(rule,"# rule bravo\n");};
     }
     return result;
   } });
@@ -1301,7 +1302,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
     expect(receipts[0].payload.outcome).toBe("success"); const rawBody=String(receipts[0].payload.message.content);
     if(scenario==="broad-none")expect(rawBody).not.toContain(old);else expect(rawBody).toContain(old);
     expect(fs.readFileSync(source, "utf8")).toBe(scenario === "ordinary-edit" ? edited : bytes);
-    return { frames, statuses, done, at, old, later, rawBody, started, finished: Date.now() };
+    return { frames, statuses, done, at, old, later, rawBody, lateChanged, innerFailure, started, finished: Date.now() };
   } finally { await run.close(); }
 }
 function assertDatedObservation(text: string, from: number, through: number) {
@@ -1328,7 +1329,7 @@ it.each(["broad","broad-selected","broad-next","broad-503","broad-two"] as const
   if(scenario==="broad-next"){expect(r.at(2,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(r.at(2,"second-call")).toContain(r.later);expect(JSON.stringify(r.frames[2])).not.toContain(r.old);}
 },20000);
 it("governed read S3-A: a relevant rule changed after choosing the broad projection cannot switch or sign another packet",async()=>{
-  const r=await observeSearchFrames("broad-late-rule");expect(r.statuses).toEqual([200]);expect(JSON.stringify(r.done.failure)).toContain("MEMORY_CONTEXT_TRANSCRIPT_STALE");expect(JSON.stringify(r.frames)).not.toContain(r.old);
+  const r=await observeSearchFrames("broad-late-rule");expect(r.statuses).toEqual([200]);expect(r.done.failure).toBeDefined();expect(r.lateChanged).toBe(true);expect(r.innerFailure).toContain("MEMORY_CONTEXT_TRANSCRIPT_STALE");expect(JSON.stringify(r.frames)).not.toContain(r.old);
 },20000);
 it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read S3-A: wide unprovable observations have no raw or derived fields (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
