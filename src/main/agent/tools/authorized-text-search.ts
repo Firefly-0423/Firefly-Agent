@@ -71,7 +71,9 @@ interface Rule {
   pattern: string;
   dirOnly: boolean;
 }
+type ReadSource = "workspace" | "selected-file";
 interface Doc {
+  source: ReadSource;
   file: string;
   label: string;
   text: string;
@@ -191,7 +193,7 @@ export async function authorizedSearch(
     oversized = false;
   const observed = new Map<string, string>();
   const ruleFacts = new Map<string, string | null>();
-  let incomplete = false;
+  let incomplete = false, rejectedReadBudgets = 0;
   const previous = corpora.get(cacheScope);
   let lostAdmission = false;
   let cacheable = true;
@@ -223,6 +225,7 @@ export async function authorizedSearch(
     }
     const length = Number(before.size);
     if (inputBytes + length > byteLimit) {
+      rejectedReadBudgets++;
       limited = true;
       return null;
     }
@@ -245,7 +248,7 @@ export async function authorizedSearch(
       const hash = createHash("sha256");
       let done = 0;
       while (done < length) {
-        check();
+        if (!allowed(p)) throw Error("SEARCH_NOT_AUTHORIZED");
         const { bytesRead } = await fh.read(b, done, Math.min(64 * 1024, length - done), done);
         if (!bytesRead) return null;
         hash.update(b.subarray(done, done + bytesRead));
@@ -269,28 +272,32 @@ export async function authorizedSearch(
       await fh.close();
     }
   }
-  async function directoryRules(dir: string, rules: Rule[]): Promise<Rule[] | null> {
-    if (!allowed(dir)) return null;
-    const ig = path.join(dir, ".gitignore");
+  // What was the rule content? Missing is evidence, unreadable is not missing.
+  // The parent directory is governed before inspecting even the name's absence.
+  async function readRuleInput(dir: string) {
+    if (!allowed(dir) || !(await samePhysical(dir)) || !allowed(dir)) return undefined;
+    const file = path.join(dir, ".gitignore");
     try {
-      const data = await readBytes(ig, 32 * 1024);
-      if (!data) {
-        // A missing file is fine. An existing but unreadable/oversize rules file must not
-        // turn into permission to traverse a subtree with unknown exclusions.
-        if (!allowed(dir)) return null;
-        try {
-          await fs.lstat(ig);
-          oversized = true;
-          return null;
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-            ruleFacts.set(dir, null);
-            return rules;
-          }
-          throw e;
-        }
+      const captured = await readBytes(file, 32 * 1024);
+      if (captured) return captured;
+      if (!allowed(dir)) return undefined;
+      try {
+        await fs.lstat(file);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT" && allowed(dir)) return null;
       }
-      ruleFacts.set(dir, data.digest);
+    } catch { check(); }
+    return undefined;
+  }
+  async function directoryRules(dir: string, rules: Rule[]): Promise<Rule[] | null> {
+    try {
+      const data = await readRuleInput(dir);
+      if (data === undefined) {
+        incomplete = true;
+        return null;
+      }
+      ruleFacts.set(dir, data ? data.digest : null);
+      if (!data) return rules;
       const lines = data.bytes.toString("utf8").split(/\r?\n/);
       if (lines.length > 256) {
         oversized = true;
@@ -349,14 +356,14 @@ export async function authorizedSearch(
   const pending = new Set<Promise<void>>(),
     heavy = new Set<Promise<void>>(),
     loadedDocs: { ordinal: number; doc: Doc }[] = [];
-  async function schedule(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats) {
+  async function schedule(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats, source: ReadSource) {
     const office = isExtractedDocumentExt(ext);
     while (pending.size >= 3 || (office && heavy.size >= 2)) {
       await Promise.race(office && heavy.size >= 2 ? heavy : pending);
       check();
     }
     check();
-    const task = materialize(ordinal, p, rel, ext, stat)
+    const task = materialize(ordinal, p, rel, ext, stat, source)
       .catch((e) => {
         failure = e instanceof Error ? e : Error("SEARCH_FAILED");
       })
@@ -369,7 +376,7 @@ export async function authorizedSearch(
     if (office) heavy.add(task);
     host.onScanWork?.(pending.size);
   }
-  async function visit(p: string, rules: Rule[], depth: number): Promise<void> {
+  async function visit(p: string, rules: Rule[], depth: number, source: ReadSource): Promise<void> {
     check();
     if (limited) return;
     if (++entries > entryLimit || depth > 48) {
@@ -432,7 +439,7 @@ export async function authorizedSearch(
           if (++entries > entryLimit) limited = true;
           continue;
         }
-        await visit(path.join(p, child.name), localRules, depth + 1);
+        await visit(path.join(p, child.name), localRules, depth + 1, source);
       }
       return;
     }
@@ -448,14 +455,14 @@ export async function authorizedSearch(
       limited = true;
       return;
     }
-    await schedule(files, p, rel, ext, stat);
+    await schedule(files, p, rel, ext, stat, source);
   }
-  async function materialize(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats) {
+  async function materialize(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats, source: ReadSource) {
     check();
     const selected = owner.document(id, p);
     const scope = selected?.readScope;
     const originalScope = stamp(selected);
-    if (!root || !nested(p, root)) {
+    if (source === "selected-file" || !root || !nested(p, root)) {
       if (!selected || key(path.resolve(selected.filePath)) !== key(p)) return;
     }
     let loaded: Awaited<ReturnType<typeof readBytes>>;
@@ -533,12 +540,15 @@ export async function authorizedSearch(
         limited = true;
         break;
       }
-    loadedDocs.push({ ordinal, doc: { file: p, label: rel, text, scope: originalScope, version: loaded.version, contentDigest: loaded.digest } });
+    loadedDocs.push({ ordinal, doc: { source, file: p, label: rel, text, scope: originalScope, version: loaded.version, contentDigest: loaded.digest } });
   }
   try {
     check();
-    const starts = paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)];
-    for (const item of starts) {
+    const starts = paths ? paths.map(item => ({ item, independent: false })) : [
+      ...(root ? [{ item: ".", independent: false }] : []),
+      ...selected.map(d => ({ item: d.filePath, independent: true })),
+    ];
+    for (const { item, independent } of starts) {
       if (limited) break;
       const p = path.isAbsolute(item) ? path.normalize(item) : root ? path.resolve(root, item) : null;
       if (!p || ((!root || !nested(p, root)) && !selected.some((d) => key(d.filePath) === key(p))) || !allowed(p)) {
@@ -546,7 +556,8 @@ export async function authorizedSearch(
         continue;
       }
       const rules = paths ? await inherited(p) : [];
-      if (rules) await visit(p, rules, 0);
+      const source = independent || !root || !nested(p, root) ? "selected-file" : "workspace";
+      if (rules) await visit(p, rules, 0, source);
     }
     await Promise.all([...pending]);
     check();
@@ -561,7 +572,7 @@ export async function authorizedSearch(
     const complete = cacheable && !incomplete && !limited && !oversized && !rejectedPaths.length && textBytes <= 2 * 1024 * 1024;
     const manifest = complete ? createHash("sha256").update(JSON.stringify([
       [...observed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
-      [...ruleFacts], docs.map(d => [d.file, d.scope, d.version, d.contentDigest]),
+      [...ruleFacts], docs.map(d => [d.source, d.file, d.scope, d.version, d.contentDigest]),
     ])).digest("hex") : undefined;
     const reusable = manifest && previous && previous.expires >= Date.now() &&
       previous.fingerprint === fingerprint && previous.manifest === manifest ? previous : undefined;
@@ -616,13 +627,34 @@ export async function authorizedSearch(
     // The other sources were scoped/versioned before matching and send no evidence or count.
     check();
     const contributing = [...new Set(hits.map(([i]) => docs[i]))];
+    const proofDirs = new Set<string>();
     for (const d of contributing) {
-      if (
-        !allowed(d.file) ||
-        stamp(owner.document(id, d.file)) !== d.scope ||
-        version(await fs.lstat(d.file, { bigint: true })) !== d.version
-      )
+      if (d.source !== "workspace" || !root) continue;
+      for (let dir = path.dirname(d.file); nested(dir, root); dir = path.dirname(dir)) {
+        proofDirs.add(dir);
+        if (key(dir) === key(root)) break;
+      }
+    }
+    // Verification cannot silently buy more bytes or entries than the original call.
+    // When proof does not fit, an explicit partial with no unverified coordinates is truthful.
+    const unverified = () => JSON.stringify({
+      matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content",
+    });
+    for (const dir of proofDirs) {
+      if (++entries > entryLimit) return unverified();
+      const budgetBefore = rejectedReadBudgets;
+      const now = await readRuleInput(dir);
+      if (rejectedReadBudgets > budgetBefore) return unverified();
+      if (!ruleFacts.has(dir) || now === undefined || (now ? now.digest : null) !== ruleFacts.get(dir))
         throw Error("SEARCH_NOT_AUTHORIZED");
+    }
+    for (const d of contributing) {
+      if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope) throw Error("SEARCH_NOT_AUTHORIZED");
+      if (++entries > entryLimit) return unverified();
+      const budgetBefore = rejectedReadBudgets;
+      const again = await readBytes(d.file, isExtractedDocumentExt(path.extname(d.file).toLowerCase()) ? DOC_FILE : MAX_FILE);
+      if (rejectedReadBudgets > budgetBefore) return unverified();
+      if (!again || again.version !== d.version || again.digest !== d.contentDigest) throw Error("SEARCH_NOT_AUTHORIZED");
     }
     check();
     if (contributing.some((d) => !allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope))
