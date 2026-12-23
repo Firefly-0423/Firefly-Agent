@@ -8,7 +8,7 @@ type Mode = "work" | "code";
 type Destination = {purpose:"bind-session";sessionId:string;mode:Mode} | {purpose:"new-task";mode:Mode};
 type Choice = {
   mode:Mode; dest?:string; origin:WebContents; frame:Event["senderFrame"]; requestedNew:boolean; ready:boolean;
-  scope?:WorkspaceScope; ref?:string; root?:string; key?:string; expires:number; dispose:()=>void;
+  scope?:WorkspaceScope; ref?:string; root?:string; key?:string; expires:number; mayEnterWelcome:boolean; dispose:()=>void;
 };
 const mode=(v:unknown):v is Mode=>v==="work"||v==="code";
 const directoryKey=(root:string):string|undefined=>{
@@ -33,13 +33,16 @@ export function createWorkspaceFolderChoices(
     drop();
     let stop=()=>{};
     const c:Choice={mode:d.mode,dest:d.purpose==="bind-session"?d.sessionId:undefined,scope,origin:e.sender,frame:e.senderFrame,
-      requestedNew:d.purpose==="new-task",ready:false,expires:performance.now()+15*60_000,dispose:()=>{
+      requestedNew:d.purpose==="new-task",ready:false,mayEnterWelcome:!!target && d.purpose==="new-task",expires:performance.now()+15*60_000,dispose:()=>{
         stop();e.sender.removeListener("destroyed",died);e.sender.removeListener("did-start-navigation",navigated);
       }};
     const died=()=>drop(c);
     const navigated=(_ev:unknown,_url:string,inPlace:boolean,main:boolean)=>{if(!inPlace&&main)drop(c);};
     current=c; e.sender.once("destroyed",died);e.sender.on("did-start-navigation",navigated);
     stop=active.onForegroundChange(next=>{
+      // The normal project action may clear its source session after a completed pick. A new
+      // unrelated foreground or a change before the dialog finishes still voids this intent.
+      if(!next && c.ref && !c.dest && c.mayEnterWelcome){c.mayEnterWelcome=false;return;}
       if(!c.requestedNew||!c.dest){drop(c);return;}
       if(next?.sessionId===c.dest && next.mode===c.mode && next.webContentsId===c.origin.id && !c.ready){c.ready=true;return;}
       drop(c);

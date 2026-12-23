@@ -208,6 +208,16 @@ describe("selection and session-owner boundaries before wiring",()=>{
     // A rejected transfer never creates a grant. A fresh ordinary choice by the intended session remains usable.
     await h.bind(intended.id);expect(h.store.getWorkspaceBinding(intended.id)?.workspaceRoot).toBe(fs.realpathSync(edge.folder));
   });
+  it("a chosen new project can pass through its intended welcome screen before the new session exists",async()=>{
+    const h=await setup(),old=h.create();await h.bind(old);
+    const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const chosen=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"new-task",mode:"work"});
+    expect(chosen.selectionRef).toEqual(expect.any(String));targets.clearActive(h.event.sender as unknown as WebContents);
+    const next=await h.invoke(IPC.CHATS_CREATE,{mode:"work",workspaceSelectionRef:chosen.selectionRef});
+    h.active(next.id);expect(await h.set(next.id,chosen)).toMatchObject({ok:true});
+    expect(h.store.getWorkspaceBinding(next.id)?.workspaceRoot).toBe(chosen.path);
+  });
   it("a deliberately created same-owner sibling inherits only the live source binding, not a display path",async()=>{
     const h=await setup();const source=h.create();await h.bind(source);const b=h.store.getWorkspaceBinding(source)!;
     const fresh=await h.invoke(IPC.CHATS_CREATE,{mode:"work",inheritWorkspaceFrom:{sessionId:source,bindingId:b.bindingId}});
