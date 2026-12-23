@@ -1316,7 +1316,7 @@ it.each(["first", "ordinary-edit", "selected-line", "siblings", "stable-rule","b
 it.each(["broad","broad-selected","broad-next","broad-503"] as const)("governed read S3-A: wide observation is a real authorized excerpt, never its aggregate (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario), wire=r.at(1,"first-call");
   expect(r.statuses).toEqual(scenario==="broad-503"?[200,503]:scenario==="broad-next"?[200,200,200]:[200,200]);
-  expect(r.rawBody).toContain('"totalMatches":1');expect(r.rawBody).not.toContain("本次核实命中节选");
+  expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(1);expect(r.rawBody).not.toContain("本次核实命中节选");
   expect(wire).toContain("本次核实命中节选，不说明其他位置");assertDatedObservation(wire,r.started,r.finished);
   const row=JSON.parse(wire.slice(wire.indexOf("\n")+1));
   expect(Object.keys(row).sort()).toEqual(["line","path","preview"]);expect(row.line).toBe(1);expect(row.path).toContain("colors.md");expect(row.preview).toBe(r.old);
@@ -1325,7 +1325,7 @@ it.each(["broad","broad-selected","broad-next","broad-503"] as const)("governed 
 },20000);
 it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read S3-A: wide unprovable observations have no raw or derived fields (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
-  expect(r.rawBody).toContain('"totalMatches":'+(scenario==="broad-none"?"0":"1"));
+  expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(scenario==="broad-none"?0:1);
   expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
 },20000);
 it("governed read S3-A: small verified observation retains the whole original aggregate",async()=>{
