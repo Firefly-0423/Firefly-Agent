@@ -299,4 +299,15 @@ describe("governed read search: real host permission and current content", () =>
     expect(out.matches.map((m: {path: string}) => m.path).sort()).toEqual(["manual.docx", "manual.pdf", "note.md", "source.ts"]);
   });
 
+
+  it("a workspace-only alias cannot retire the independent exact selection of search_text", async () => {
+    const file = path.join(root, "paper.md"), bytes = "amber front\ncopper back";
+    await af.writeFile(file, bytes); const doc = selectedDoc(file, bytes);
+    const binding = {workspaceRoot: root, boundAt: 1, bindingId: "separate-read-ids"};
+    const lease = createRunLocalRetrieval({session:"code-ids", mode:"code", workspace:binding,
+      currentMode:()=>"code", liveWorkspace:()=>binding, available:()=>true, documents:()=>[doc]});
+    expect(lease.assertCandidate("search_code", file)).toBe(false);
+    expect(lease.assertCandidate("search_text", file)).toBe(true);
+  });
+
 });
