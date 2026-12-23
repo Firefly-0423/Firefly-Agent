@@ -1,0 +1,134 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import type { WebContents } from "electron";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IPC } from "../../../shared/ipc-channels";
+
+const edge = vi.hoisted(() => ({
+  base: "", profile: "", folder: "", owner: undefined as unknown, ownerWindow: undefined as unknown,
+  handles: new Map<string,(event:unknown,payload?:unknown)=>any>(),
+  dialog: vi.fn(), shellOpen: vi.fn(), storeReads: [] as string[], faultIndex: "", faultCount: 0,
+}));
+// Only instrument the named "fs" imports the production store actually uses. Every normal call delegates to Node.
+vi.mock("fs", async()=>{
+  const std=await vi.importActual<typeof import("node:fs")>("node:fs");
+  return {...std, readFileSync:(...args:Parameters<typeof std.readFileSync>)=>{
+    if(typeof args[0]==="string")edge.storeReads.push(path.resolve(args[0]));
+    return std.readFileSync(...args);
+  },renameSync:(from:fs.PathLike,to:fs.PathLike)=>{
+    if(edge.faultIndex&&typeof to==="string"&&path.resolve(to)===edge.faultIndex){edge.faultCount++;throw new Error("fixture projection write failed");}
+    return std.renameSync(from,to);
+  }};
+});
+vi.mock("electron", () => ({
+  app: {getPath:()=>edge.profile},
+  ipcMain: {handle:(key:string, fn:(event:unknown,payload?:unknown)=>any)=>edge.handles.set(key,fn)},
+  BrowserWindow: {getAllWindows:()=>[],fromWebContents:(w:unknown)=>w===edge.owner?edge.ownerWindow:null},
+  dialog: {showOpenDialog:edge.dialog}, shell:{openPath:edge.shellOpen},
+}));
+beforeEach(async () => {
+  vi.resetModules(); edge.storeReads.length=0;edge.faultIndex="";edge.faultCount=0;edge.handles.clear(); edge.dialog.mockReset(); edge.shellOpen.mockReset();
+  edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-binding-"));
+  edge.folder=path.join(edge.base,"chosen-project"); fs.mkdirSync(edge.folder);
+  const isolate=path.join(edge.base,"profile"), standard=path.join(edge.base,"production-fixture");
+  fs.mkdirSync(isolate); fs.mkdirSync(standard);
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  edge.profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+isolate],env:{},isPackaged:false,productionAppData:standard})).dataRoot;
+});
+afterEach(()=>{vi.restoreAllMocks();fs.rmSync(edge.base,{recursive:true,force:true});});
+
+async function setup() {
+  // Electron window, IPC transport and dialog are controlled boundaries, not an OS picker attestation.
+  const win=Object.assign(new EventEmitter(),{id:71,isDestroyed:()=>false,mainFrame:{}});
+  const event={sender:win,senderFrame:win.mainFrame}; edge.owner=win; edge.ownerWindow={webContents:win};
+  const store=await import("./chats-store");
+  const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
+  const {registerChatsIpc}=await import("./chats-ipc");
+  const options={isPrimaryModelBusy:()=>false,getChatContents:()=>win as unknown as WebContents};
+  registerChatsIpc(undefined,options);
+  const invoke=(channel:string, input?:unknown)=>edge.handles.get(channel)!(event,input);
+  const create=(mode:"work"|"code"="work")=>invoke(IPC.CHATS_CREATE,{mode}).id as string;
+  const active=(sessionId:string,mode:"work"|"code"="work")=>targets.setActive({sender:win as unknown as WebContents,mode,sessionId,rendererTargetId:"fixture-page-71"});
+  const pick=async(id:string,mode:"work"|"code"="work")=>{
+    active(id,mode);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const picked=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode});
+    expect(edge.dialog).toHaveBeenCalledWith(edge.ownerWindow,expect.objectContaining({properties:["openDirectory"]}));
+    expect(picked).toMatchObject({ok:true,path:fs.realpathSync(edge.folder)});
+    return picked as {ok:boolean;path:string;selectionRef?:string};
+  };
+  const set=(id:string,picked:Awaited<ReturnType<typeof pick>>)=>invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef});
+  const bind=async(id:string,mode:"work"|"code"="work")=>{const picked=await pick(id,mode);expect(await set(id,picked)).toMatchObject({ok:true});return picked;};
+  return {store,invoke,create,active,pick,set,bind};
+}
+describe("host workspace binding owner: real session IPC and store",()=>{
+  it("normal Work and Code selections bind the chosen directory; a cancelled dialog leaves the current root and revision alone",async()=>{
+    const h=await setup();const w=h.create(),c=h.create("code");
+    await h.bind(w); await h.bind(c,"code"); const before=h.store.getWorkspaceBinding(c);
+    expect(before?.workspaceRoot).toBe(fs.realpathSync(edge.folder));
+    edge.dialog.mockResolvedValueOnce({canceled:true,filePaths:[]});
+    expect(await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:c,mode:"code"})).toMatchObject({ok:false,canceled:true});
+    expect(h.store.getWorkspaceBinding(c)).toEqual(before);
+    expect(h.store.getWorkspaceBinding(w)?.bindingId).not.toEqual(before?.bindingId);
+  });
+  it("welcome-page selection can precede creation of the actual Work session and is then committed through the host",async()=>{
+    const h=await setup();edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const pending=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"new-task",mode:"work"});
+    expect(pending).toMatchObject({ok:true,path:fs.realpathSync(edge.folder)});
+    const session=await h.invoke(IPC.CHATS_CREATE,{mode:"work",workspaceSelectionRef:pending.selectionRef});
+    h.active(session.id);expect(await h.set(session.id,pending)).toMatchObject({ok:true});
+    expect(h.store.getWorkspaceBinding(session.id)?.workspaceRoot).toBe(pending.path);
+  });
+  it("ordinary selection errors before a new folder is admitted leave the previous host binding intact",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);const before=h.store.getWorkspaceBinding(id);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[path.join(edge.base,"removed-before-dialog-returned")]});
+    expect(await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode:"work"})).toMatchObject({ok:false});
+    expect(h.store.getWorkspaceBinding(id)).toEqual(before);
+  });
+  it("the registered host returns a distinct nonpath choice reference for each ordinary explicit choice",async()=>{
+    const h=await setup();const id=h.create();const a=await h.pick(id),b=await h.pick(id);
+    for(const item of [a,b]){expect(item.selectionRef).toEqual(expect.any(String));expect(item.selectionRef).not.toBe("");expect(item.selectionRef).not.toBe(item.path);}
+    expect(b.selectionRef).not.toBe(a.selectionRef);
+  });
+  it("same-directory explicit rebind retires the previous host generation; another session bound to that directory remains available",async()=>{
+    const h=await setup();const first=h.create(),second=h.create();await h.bind(first);await h.bind(second);
+    const epoch=(await import("../../agent/runtime/run-local-retrieval")).workspaceBindingEpochReader(h.store)!;
+    const previous=epoch(first),sibling=epoch(second);await h.bind(first);
+    expect(epoch(first)).not.toBe(previous);expect(epoch(second)).toBe(sibling);
+    expect(h.store.clearWorkspaceBinding(first)).toBeTruthy();expect(h.store.getWorkspaceBinding(first)).toBeUndefined();
+    h.active(second);edge.shellOpen.mockResolvedValue("");expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:true});
+    expect(edge.shellOpen).toHaveBeenCalledWith(fs.realpathSync(edge.folder));
+  });
+  it("looking up an already granted root reads no long chat body (the read observer sees ordinary history reads)",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);
+    h.store.appendMessage(id,{id:"long-note",role:"user",content:"x".repeat(98304),at:11});
+    const filename=path.resolve(h.store.getRootDir(),"sessions",id+".json");expect(fs.statSync(filename).size).toBeGreaterThan(98304);
+    edge.storeReads.length=0;
+    const bodyReads=()=>edge.storeReads.filter(f=>f===filename).length;
+    expect(h.store.getSession(id)?.messages.at(-1)?.id).toBe("long-note");expect(bodyReads()).toBeGreaterThan(0);
+    edge.storeReads.length=0;expect(h.store.getWorkspaceBinding(id)?.workspaceRoot).toBe(fs.realpathSync(edge.folder));expect(bodyReads()).toBe(0);
+  });
+  it("removing the legacy binding display from an otherwise valid history does not revoke an explicitly selected folder",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);const before=h.store.getWorkspaceBinding(id)!;
+    const f=path.join(h.store.getRootDir(),"sessions",id+".json");const chat=JSON.parse(fs.readFileSync(f,"utf8"));
+    delete chat.workspaceBinding;fs.writeFileSync(f,JSON.stringify(chat));
+    expect(h.store.getWorkspaceBinding(id)).toEqual(before);
+  });
+  it("an explicit permission change that hits a catalog write error cannot leave the pre-change live epoch valid",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);
+    const epoch=(await import("../../agent/runtime/run-local-retrieval")).workspaceBindingEpochReader(h.store)!;const before=epoch(id);
+    edge.faultIndex=path.resolve(h.store.getRootDir(),"index.json");
+    try{h.store.clearWorkspaceBinding(id);}catch(e){expect(String(e)).toContain("fixture projection write failed");}
+    expect(edge.faultCount).toBe(1);expect(epoch(id)).not.toBe(before);
+  });
+  it("deleting the actual session retires the real binding listener generation independently of a later fresh session",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);
+    const epoch=(await import("../../agent/runtime/run-local-retrieval")).workspaceBindingEpochReader(h.store)!;const before=epoch(id);
+    expect(h.store.deleteSession(id)).toBe(true);expect(h.store.getWorkspaceBinding(id)).toBeUndefined();
+    const next=h.create();expect(next).not.toBe(id);await h.bind(next);expect(h.store.getWorkspaceBinding(next)?.workspaceRoot).toBe(fs.realpathSync(edge.folder));
+    expect(epoch(id)).not.toBe(before);
+  });
+});
