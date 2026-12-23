@@ -62,7 +62,7 @@ async function setup() {
   };
   const set=(id:string,picked:Awaited<ReturnType<typeof pick>>)=>invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef});
   const bind=async(id:string,mode:"work"|"code"="work")=>{const picked=await pick(id,mode);expect(await set(id,picked)).toMatchObject({ok:true});return picked;};
-  return {store,invoke,create,active,pick,set,bind};
+  return {store,invoke,create,active,pick,set,bind,event};
 }
 describe("host workspace binding owner: real session IPC and store",()=>{
   it("normal Work and Code selections bind the chosen directory; a cancelled dialog leaves the current root and revision alone",async()=>{
@@ -130,5 +130,105 @@ describe("host workspace binding owner: real session IPC and store",()=>{
     expect(h.store.deleteSession(id)).toBe(true);expect(h.store.getWorkspaceBinding(id)).toBeUndefined();
     const next=h.create();expect(next).not.toBe(id);await h.bind(next);expect(h.store.getWorkspaceBinding(next)?.workspaceRoot).toBe(fs.realpathSync(edge.folder));
     expect(epoch(id)).not.toBe(before);
+  });
+});
+
+type ScopeFixture = Awaited<ReturnType<typeof setup>>;
+async function reader(h:ScopeFixture,sessionId:string) {
+  const {workspaceBindingEpochReader,createRunLocalRetrieval}=await import("../../agent/runtime/run-local-retrieval");
+  const epoch=workspaceBindingEpochReader(h.store)!,capture=epoch(sessionId);
+  const {toolRegistry}=await import("../../tooling/registry/tool-registry");
+  const {registerSearchTextTool}=await import("../../agent/tools/search-code-tools");
+  if(!toolRegistry.getById("search_text"))registerSearchTextTool({native:"off"});
+  return createRunLocalRetrieval({mode:"work",session:sessionId,workspace:h.store.getWorkspaceBinding(sessionId),
+    currentMode:()=>h.store.getSessionKind(sessionId)?.mode,liveWorkspace:()=>h.store.getWorkspaceBinding(sessionId),
+    workspaceCurrent:()=>epoch(sessionId)===capture,documents:()=>[],available:id=>Boolean(toolRegistry.getById(id))});
+}
+
+describe("selection and session-owner boundaries before wiring",()=>{
+  it("resubmitting the existing permitted root without a new choice does not rotate or revoke an existing grant",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);const previous=h.store.getWorkspaceBinding(id)!;
+    const owner=await reader(h,id);expect(owner.workspaceRoot("search_text")).toBe(previous.workspaceRoot);
+    const result=await h.invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:previous.workspaceRoot});
+    expect(result.ok).toBe(false);expect(h.store.getWorkspaceBinding(id)).toEqual(previous);
+    expect(owner.workspaceRoot("search_text")).toBe(previous.workspaceRoot);
+  });
+  it("a second user confirmation to the same root works, whereas a consumed choice cannot perform another transition",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);const old=await reader(h,id);const choice=await h.pick(id);
+    expect(choice.selectionRef).toEqual(expect.any(String));expect(await h.set(id,choice)).toMatchObject({ok:true});
+    const current=h.store.getWorkspaceBinding(id)!;expect(old.workspaceRoot("search_text")).toBeUndefined();
+    expect(await h.set(id,choice)).toMatchObject({ok:false});expect(h.store.getWorkspaceBinding(id)).toEqual(current);
+    await h.bind(id);expect(h.store.getWorkspaceBinding(id)?.bindingId).not.toBe(current.bindingId);
+  });
+  it.each(["other-window","other-frame","another-session","different-mode","navigated"] as const)(
+    "an outstanding ordinary choice stays confined to its actual desktop origin: %s",async(kind)=>{
+      const h=await setup(),id=h.create(),other=h.create(kind==="different-mode"?"code":"work");
+      await h.bind(other,kind==="different-mode"?"code":"work");await h.bind(id);
+      const first=h.store.getWorkspaceBinding(id)!,second=h.store.getWorkspaceBinding(other)!;
+      const choice=await h.pick(id);
+      // Only real, newly issued capabilities enter this check; don't exercise a legacy endpoint without one.
+      expect(choice.selectionRef).toEqual(expect.any(String));
+      let destination=id,argEvent=h.event;
+      if(kind==="other-window")argEvent={sender:Object.assign(new EventEmitter(),{id:72,isDestroyed:()=>false,mainFrame:{}}),senderFrame:{}};
+      if(kind==="other-frame")argEvent={sender:h.event.sender,senderFrame:{}};
+      if(kind==="another-session"||kind==="different-mode"){destination=other;h.active(other,kind==="different-mode"?"code":"work");}
+      if(kind==="navigated")h.event.sender.emit("did-start-navigation",{}, "about:blank",false,true);
+      const r=await edge.handles.get(IPC.CHATS_SET_WORKSPACE)!(argEvent,{sessionId:destination,workspaceRoot:choice.path,selectionRef:choice.selectionRef});
+      expect(r).toMatchObject({ok:false});expect(h.store.getWorkspaceBinding(id)).toEqual(first);expect(h.store.getWorkspaceBinding(other)).toEqual(second);
+    });
+  it("an actual allowed dialog returning after switching the foreground session cannot issue a late choice",async()=>{
+    const h=await setup(),id=h.create(),next=h.create();await h.bind(id);
+    const original=h.store.getWorkspaceBinding(id),other=h.store.getWorkspaceBinding(next);h.active(id);
+    let finish!:(x:{canceled:boolean;filePaths:string[]})=>void;
+    const reply=new Promise<{canceled:boolean;filePaths:string[]}>(resolve=>{finish=resolve;});edge.dialog.mockReturnValueOnce(reply);
+    const pending=h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode:"work"});
+    expect(edge.dialog).toHaveBeenLastCalledWith(edge.ownerWindow,expect.objectContaining({properties:["openDirectory"]}));
+    h.active(next);finish({canceled:false,filePaths:[edge.folder]});const done=await pending;
+    expect(done.ok).toBe(false);expect(done.selectionRef).toBeUndefined();
+    expect(h.store.getWorkspaceBinding(id)).toEqual(original);expect(h.store.getWorkspaceBinding(next)).toEqual(other);
+  });
+  it("welcome intent is reserved for the fresh same-owner session created with that selection (not another contemporaneous session)",async()=>{
+    const h=await setup();edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const pick=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"new-task",mode:"work"});
+    expect(pick.selectionRef).toEqual(expect.any(String));
+    const intended=await h.invoke(IPC.CHATS_CREATE,{mode:"work",workspaceSelectionRef:pick.selectionRef});
+    const unrelated=h.create();h.active(unrelated);
+    expect(await h.set(unrelated,pick)).toMatchObject({ok:false});expect(h.store.getWorkspaceBinding(unrelated)).toBeUndefined();
+    // A rejected transfer never creates a grant. A fresh ordinary choice by the intended session remains usable.
+    await h.bind(intended.id);expect(h.store.getWorkspaceBinding(intended.id)?.workspaceRoot).toBe(fs.realpathSync(edge.folder));
+  });
+  it("a deliberately created same-owner sibling inherits only the live source binding, not a display path",async()=>{
+    const h=await setup();const source=h.create();await h.bind(source);const b=h.store.getWorkspaceBinding(source)!;
+    const fresh=await h.invoke(IPC.CHATS_CREATE,{mode:"work",inheritWorkspaceFrom:{sessionId:source,bindingId:b.bindingId}});
+    expect(h.store.getWorkspaceBinding(fresh.id)?.workspaceRoot).toBe(b.workspaceRoot);
+    expect(h.store.getWorkspaceBinding(fresh.id)?.bindingId).not.toBe(b.bindingId);
+  });
+  it("closed source authority cannot seed the next task; a new explicit selection still works",async()=>{
+    const h=await setup();const source=h.create();await h.bind(source);const b=h.store.getWorkspaceBinding(source)!;
+    h.store.clearWorkspaceBinding(source);const next=await h.invoke(IPC.CHATS_CREATE,{mode:"work",inheritWorkspaceFrom:{sessionId:source,bindingId:b.bindingId}});
+    // Creating an unbound task is permitted, but never infer current ownership from the stale hint.
+    if(next.id){expect(h.store.getWorkspaceBinding(next.id)).toBeUndefined();await h.bind(next.id);expect(h.store.getWorkspaceBinding(next.id)?.workspaceRoot).toBe(b.workspaceRoot);}
+    else expect(next.ok).toBe(false);
+  });
+  it("restoring an ordinary legacy conversation backup after a successful clear cannot bring back its retired authority",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);
+    const file=path.join(h.store.getRootDir(),"sessions",id+".json");const originalBody=fs.readFileSync(file);
+    const old=await reader(h,id);expect(old.workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));
+    h.store.clearWorkspaceBinding(id);expect(old.workspaceRoot("search_text")).toBeUndefined();fs.writeFileSync(file,originalBody);
+    expect(h.store.getWorkspaceBinding(id)).toBeUndefined();expect(old.workspaceRoot("search_text")).toBeUndefined();
+    await h.bind(id);const next=await reader(h,id);expect(next.workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));
+    expect(old.workspaceRoot("search_text")).toBeUndefined();
+  });
+  it.each(["clear-projection-error","delete"] as const)("search consumer loses the old root at %s, new legitimate selection works",async(operation)=>{
+    const h=await setup();const id=h.create();await h.bind(id);const old=await reader(h,id);
+    expect(old.workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));
+    if(operation==="clear-projection-error"){
+      edge.faultIndex=path.resolve(h.store.getRootDir(),"index.json");
+      try{h.store.clearWorkspaceBinding(id);}catch(e){expect(String(e)).toContain("fixture projection write failed");}
+      expect(edge.faultCount).toBe(1);edge.faultIndex="";
+    }else expect(h.store.deleteSession(id)).toBe(true);
+    expect(old.workspaceRoot("search_text")).toBeUndefined();
+    const fresh=operation==="delete"?h.create():id;await h.bind(fresh);
+    expect((await reader(h,fresh)).workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));expect(old.workspaceRoot("search_text")).toBeUndefined();
   });
 });
