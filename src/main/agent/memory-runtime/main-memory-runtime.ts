@@ -74,7 +74,7 @@ export interface MainMemoryCapture {
 }
 export interface MainMemoryTemporaryCapture extends Pick<MainMemoryCapture, "bindSink" | "close"> {
   /** Main-owned in-memory transcript view; never reconstructed from caller history. */
-  captureTemporary(request: Readonly<ChatRequest>, signal: AbortSignal): Promise<{ units: ContextUnit[]; assertCurrent(): void }>;
+  captureTemporary(request: Readonly<ChatRequest>, signal: AbortSignal,logical?:object): Promise<{ units: ContextUnit[]; searchFrame?:SearchSendFrame; assertCurrent(): void }>;
 }
 export interface MainMemoryRuntimeOptions {
   actorAuthority: MainActorAuthority;
@@ -376,11 +376,11 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         try {
           if (temporary) {
             let captured: Awaited<ReturnType<MainMemoryTemporaryCapture["captureTemporary"]>>;
-            try { captured = await (capture as MainMemoryTemporaryCapture).captureTemporary(request, callSignal); }
+            try { captured = await (capture as MainMemoryTemporaryCapture).captureTemporary(request, callSignal,Object.freeze({})); }
             catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_FAILED", callSignal); }
             if (!captured || !Array.isArray(captured.units) || !captured.units.length || typeof captured.assertCurrent !== "function") contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
             const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
-            validate(); active.validateCurrent = validate;
+            validate(); active.validateCurrent = validate;active.searchFrame=captured.searchFrame;
             await readExtra(validate);
             const units = maskContextSecrets(copyResponseJson(captured.units, true));
             const selected = await selectBudget({ counter, budget, units, requiredUnitIds: supplied.policy ? units.map(unit=>unit.id) : protectedToolUnitIds(units), prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
@@ -389,7 +389,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             // Return a wrapper so the shared queue does not await the model operation.
             const sent = await options.actorAuthority.coordinate(() => {
               validate(); active!.calls.delete(selected.requestDigest);
-              return { result: sendPrepared(prepared) };
+              // Actual transport can be later than this ephemeral admission. Keep the same grant and
+              // batch fence until the prepared sender reaches its real first byte, without durable state.
+              const search=observationGates.has(prepared)?captured.searchFrame:undefined;
+              return { result: sendPrepared(prepared,search?send=>search.atFinal(()=>{validate();return send();}):undefined) };
             });
             const response = await sent.result; validate();
             meter?.record(response.usage, performance.now() - meterStarted);

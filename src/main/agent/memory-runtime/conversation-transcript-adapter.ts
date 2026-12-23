@@ -274,8 +274,8 @@ export function checkpointTurnProof(sources: readonly { entryDigest?: string }[]
  * Pure per-turn view of a canonical transcript for a temporary run. It carries no source,
  * suppression or ledger state: a temporary conversation has none, and nothing here is persisted.
  */
-export function canonicalTurnUnits(snapshot:TranscriptSnapshot,sessionId:string,runReader?:TranscriptRunReader,policy?:{scopedRetrieval:boolean;proof?:(entry:TranscriptEntry)=> (()=>void)|undefined;checks?:Set<()=>void>}):ContextUnit[] {
- const whole=canonical(snapshot,sessionId,"temporary",1,new Map(),undefined,policy?.checks,runReader,false,policy?.scopedRetrieval,policy?.proof),units:ContextUnit[]=[];
+export function canonicalTurnUnits(snapshot:TranscriptSnapshot,sessionId:string,runReader?:TranscriptRunReader,policy?:{scopedRetrieval:boolean;proof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=>StoredRetrievalCheck|undefined;checks?:Set<()=>void>;frame?:SearchSendFrame}):ContextUnit[] {
+ const whole=canonical(snapshot,sessionId,"temporary",1,new Map(),undefined,policy?.checks,runReader,false,policy?.scopedRetrieval,policy?.proof,policy?.frame),units:ContextUnit[]=[];
  for(let i=0;i<whole.unit.messages.length;i++){
   const message=whole.unit.messages[i],source=whole.provenance![i];
   if(message.role==="user"){
