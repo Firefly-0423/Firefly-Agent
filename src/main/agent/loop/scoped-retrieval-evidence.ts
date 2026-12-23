@@ -1,5 +1,5 @@
 import type {SearchDisclosureBudget} from "../../tooling/registry/tool-context";
-import { searchSource, type SearchSendFrame } from "./search-observation";
+import { searchSource, searchTool, type SearchSendFrame } from "./search-observation";
 import { canonicalJson } from "../../base/utils/canonical-json";
 import { maskContextSecrets } from "../../memory/core/source-secret-screen";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -16,8 +16,20 @@ type Witness = { current: Current; original:Current; parent?:string; expected: s
 const searchOwners=new WeakMap<StoredRetrievalCheck,Current>();
 export function projectStoredSearch(check:StoredRetrievalCheck,frame:SearchSendFrame|undefined,call:string,text:string):string|undefined {
   const owner=searchOwners.get(check),source=owner&&searchSource(owner);
-  if(!source || !frame)return undefined;
-  return frame.project(call,maskContextSecrets(text),(b)=>{try{check(b);return true;}catch{return false;}},source);
+  if(!source || !frame || source.excerpt==="unavailable")return undefined;
+  let body=maskContextSecrets(text);
+  if(source.excerpt){
+    // A truncated, redacted or differently paired tool receipt cannot manufacture a new row.
+    // Parse only for equality; disclosure data and its authority come from the reader, not JSON.
+    const row=source.excerpt.row;
+    try{
+      const wrap=JSON.parse(body);
+      const raw=wrap.outcome==="success" && searchTool(wrap.tool) && typeof wrap.output==="string" ? JSON.parse(wrap.output) : undefined;
+      if(!raw || !Array.isArray(raw.matches) || !raw.matches.some((m:typeof row)=>m?.path===row.path && m.line===row.line && m.preview===row.preview))return undefined;
+      body=JSON.stringify(maskContextSecrets({path:row.path,line:row.line,preview:row.preview}));
+    }catch{return undefined;}
+  }
+  return frame.project(call,body,(b)=>{try{check(b);return true;}catch{return false;}},source);
 }
 const liveMessages = new WeakMap<ChatMessage, () => boolean>();
 const byStore = new WeakMap<ConversationTranscriptStore, Map<string, Map<string, Map<string, Witness>>>>();
@@ -53,11 +65,17 @@ export function retireStoredRetrievalMessages(store: ConversationTranscriptStore
   runs?.delete(run);
   if(runs && !runs.size)conversations?.delete(conversation);
 }
-export function currentStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, entry: TranscriptEntry): StoredRetrievalCheck | undefined {
+export function currentStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, entry: TranscriptEntry, modelSearchProjection=false): StoredRetrievalCheck | undefined {
   if (entry.kind !== "tool_result" || entry.runId !== run || entry.payload.outcome !== "success") return undefined;
   const witness = byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId);
-  if (!witness || (witness.parent!==undefined && witness.parent!==entry.payload.assistantEntryId) || !witness.current() || witness.expected !== receiptBody(entry.payload.message)) return undefined;
-  const check:StoredRetrievalCheck = b => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!witness.current(b)) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
+  if (!witness || (witness.parent!==undefined && witness.parent!==entry.payload.assistantEntryId) || witness.expected !== receiptBody(entry.payload.message)) return undefined;
+  // Only the explicitly typed persistent sender can use a row proof. Audit/whole-result callers
+  // retain the original all-admitted-object predicate; neither is a failure fallback for the other.
+  const part=modelSearchProjection && witness.parent===entry.payload.assistantEntryId ? searchSource(witness.original)?.excerpt : undefined;
+  if(part==="unavailable")return undefined;
+  const current=part?part.current:witness.current;
+  if(!live(current))return undefined;
+  const check:StoredRetrievalCheck = b => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!live(current,b)) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
   if(witness.parent===entry.payload.assistantEntryId)searchOwners.set(check,witness.original);return check;
 }
 export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true): { messages: ChatMessage[]; checks: (()=>boolean)[] } {

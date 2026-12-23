@@ -6,12 +6,12 @@ import { searchPolicyFence } from "./search-observation-policy";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
-import { localRetrievalCacheScope, type ToolContext, type SearchDisclosureBudget, type SearchPolicyState } from "../../tooling/registry/tool-context";
+import { localRetrievalCacheScope, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState } from "../../tooling/registry/tool-context";
 import { protectedFilePolicy } from "./protected-file-targets";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -709,7 +709,24 @@ export async function authorizedSearch(
       const needsCoverage = !contributing.length || !!rejectedPaths.length || !!skippedDirs.size || limited || oversized || incomplete;
       const rules = needsCoverage ? Array.from(ruleFacts.values()) : [...proofDirs.keys()].map(k=>ruleFacts.get(k)!);
       const sources = contributing.map(({file,scope})=>({file,scope}));
-      owner.recordSearchObservation(Date.now(), searchPolicyFence(owner,id,rules,sources,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal));
+      const fence=(facts:typeof rules,inputs:typeof sources)=>searchPolicyFence(owner,id,facts,inputs,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal);
+      const first=all.length?docs[all[0][0]]:undefined, row=matches[0];
+      let excerpt:SearchHitExcerpt|undefined;
+      if(first && row){
+        const applicable:RuleFact[]=[];
+        let proved=true;
+        if(first.source==="workspace" && root){
+          for(let dir=path.dirname(first.file);nested(dir,root);dir=path.dirname(dir)){
+            const fact=ruleFacts.get(key(dir));
+            if(!fact){proved=false;break;}
+            applicable.push(fact);if(key(dir)===key(root))break;
+          }
+        }
+        if(proved)excerpt={row:{path:row.path,line:row.line,preview:row.preview},
+          witnessPaths:[first.file,...applicable.flatMap(r=>r.digest===null?[r.canonicalDir]:[r.canonicalDir,path.join(r.canonicalDir,".gitignore")])],
+          policy:fence(applicable,[{file:first.file,scope:first.scope}])};
+      }
+      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt);
     }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);

@@ -93,8 +93,8 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
  let leased:CanonicalTranscript[]|null=null;
  let searchFrame:SearchSendFrame|undefined;
  const turns=(snapshot:TranscriptSnapshot,attachmentChecks?:Set<()=>void>,runId?:string,retrievalSequences?:Set<number>)=>{
-  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture,options.scopedRetrieval===true,runId?entry=>{
-   const proof=currentStoredRetrievalMessage(options.store,actor.sessionId,runId,entry);
+  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture,options.scopedRetrieval===true,runId?(entry,modelSearchProjection)=>{
+   const proof=currentStoredRetrievalMessage(options.store,actor.sessionId,runId,entry,modelSearchProjection);
    if(proof)retrievalSequences?.add(entry.seq);
    return proof;
   }:undefined,searchFrame),result:CanonicalTranscript[]=[];
@@ -292,7 +292,7 @@ function canonicalUserText(entry:TranscriptEntry):string {
  const payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
  if(!payload||typeof payload.text!=="string")contextFail("MEMORY_CONTEXT_TRANSCRIPT_FORMAT_UNSUPPORTED");return payload.text;
 }
-function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
+function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
  let sequence=0;
  const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry, "live"|"withheld">();
  for(const entry of snapshot.entries){
@@ -330,9 +330,10 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   const priorName=priorCall?.kind==="assistant"?priorCall.payload.toolCalls?.find(call=>call.id===message.toolCallId)?.name:undefined;
   let observedText:string|undefined;
   if(message.role==="tool"&&entry.kind==="tool_result"&&scopedRetrieval&&isLocalRetrievalId(priorName??message.name??"")){
-   let proof=retrievalProof?.(entry);
+   const adjacentSearch=!!searchFrame && priorName===message.name && searchTool(priorName) && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
+   let proof=retrievalProof?.(entry,adjacentSearch);
    if(searchFrame && searchTool(priorName??message.name)){
-    observedText=proof&&entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string" ? projectStoredSearch(proof,searchFrame,entry.payload.toolCallId,message.content):undefined;
+    observedText=proof&&adjacentSearch && typeof message.content==="string" ? projectStoredSearch(proof,searchFrame,entry.payload.toolCallId,message.content):undefined;
     if(observedText===undefined)proof=undefined;
    }
    scopedProofs.set(entry,proof?"live":"withheld");

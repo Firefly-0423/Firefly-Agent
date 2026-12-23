@@ -1,13 +1,14 @@
 import type { ChatMessage } from "../../model/providers/types";
 import { contextFail } from "../../model/context/context-contracts";
-import type { SearchDisclosureBudget, SearchPolicyState } from "../../tooling/registry/tool-context";
+import type { SearchDisclosureBudget, SearchPolicyState, SearchHitExcerpt } from "../../tooling/registry/tool-context";
 
 type Current=(budget?:SearchDisclosureBudget)=>boolean;
 export const searchTool=(id:string|undefined)=>id==="search_text"||id==="search_code";
-type Source={at:string;policy:(budget?:SearchDisclosureBudget)=>SearchPolicyState;logical?:object;spent:boolean;retired:boolean};
+type Excerpt="unavailable"|{row:SearchHitExcerpt["row"];current:Current};
+type Source={at:string;excerpt?:Excerpt;policy:(budget?:SearchDisclosureBudget)=>SearchPolicyState;logical?:object;spent:boolean;retired:boolean};
 const sources=new WeakMap<Current,Source>();
-export function recordSearchSource(owner:Current,at:number,policy:Source["policy"]):void {
-  if(!sources.has(owner))sources.set(owner,{at:new Date(at).toISOString(),policy,spent:false,retired:false});
+export function recordSearchSource(owner:Current,at:number,policy:Source["policy"],excerpt?:Excerpt):void {
+  if(!sources.has(owner))sources.set(owner,{at:new Date(at).toISOString(),excerpt,policy,spent:false,retired:false});
 }
 export const searchSource=(owner:Current)=>sources.get(owner);
 export interface SearchSendFrame {
@@ -42,12 +43,12 @@ export function createSearchSendFrame(logical?:object):SearchSendFrame{
       try{return boundary();}finally{final=undefined;}
     },
     project(call,body,current,source){
-      if(source.retired || source.logical && source.logical!==logical || !current())return undefined;
+      if(source.excerpt==="unavailable" || source.retired || source.logical && source.logical!==logical || !current())return undefined;
       if(logical)source.logical=logical;
       const old=rows.get(call);
       if(old)return old.source===source?old.text:undefined;
       if(source.spent||!policy(source))return undefined;
-      const text="Observed during this search; not a live filesystem assertion. "+source.at+"\n"+body;
+      const text="Observed during this search; not a live filesystem assertion. "+source.at+(source.excerpt?" | 本次核实命中节选，不说明其他位置":"")+"\n"+body;
       rows.set(call,{text,source,current});return text;
     },
     release(messages){

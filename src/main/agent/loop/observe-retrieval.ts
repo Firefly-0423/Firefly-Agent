@@ -7,6 +7,7 @@ import { observeLocalRetrievalAccess, type LocalRetrievalAccess, type SearchDisc
 export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:AbortSignal){
   const files=new Map<string,string>();
   let revoked=false;
+  let originalRoot:string|undefined;
   const version=(file:string)=>{
     const info=fs.lstatSync(file,{bigint:true});
     if(info.isSymbolicLink()||(!info.isDirectory()&&(!info.isFile()||info.nlink!==1n)))throw Error("RETRIEVAL_SCOPE_UNAVAILABLE");
@@ -23,20 +24,40 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
   };
   const access=observeLocalRetrievalAccess(lease,{
     assertCandidate:admit,
-    recordSearchObservation(at,policy){if(searchTool(id))recordSearchSource(current,at,policy);},
-    workspaceRoot(tool){const root=lease.workspaceRoot(tool);return root&&admit(tool,root)?root:undefined;},
+    recordSearchObservation(at,policy,part){
+      if(!searchTool(id))return;
+      // Fixed pre-projection work class, not a query limit or an authority. Never try an
+      // excerpt because a complete proof has failed. No second redemption is created.
+      if(files.size<=16){recordSearchSource(current,at,policy);return;}
+      if(part){
+        const evidence=new Map<string,string>();
+        for(const p of part.witnessPaths){
+          const file=path.resolve(p),v=files.get(file);
+          if(v===undefined){recordSearchSource(current,at,policy,"unavailable");return;}
+          evidence.set(file,v);
+        }
+        const currentRow=(b?:SearchDisclosureBudget)=>{
+          if(b&&!b.debit())return false;
+          if(originalRoot && lease.workspaceRoot(id)!==originalRoot){revoked=true;return false;}
+          return validate(evidence,b);
+        };
+        recordSearchSource(current,at,part.policy,{row:part.row,current:currentRow});
+      }else recordSearchSource(current,at,policy,"unavailable");
+    },
+    workspaceRoot(tool){const root=lease.workspaceRoot(tool);if(!root||!admit(tool,root))return undefined;originalRoot=root;return root;},
     async queryDocuments(query,max){
       const docs=lease.listDocuments(id).slice(0,max);
       if(!docs.length||docs.some(doc=>!admit(id,doc.filePath)||doc.readScope&&!admit(id,doc.readScope.path)))throw Error("RETRIEVAL_SCOPE_UNAVAILABLE");
       return lease.queryDocuments(query,max);
     }
   });
-  function current(budget?:SearchDisclosureBudget){
+  function current(budget?:SearchDisclosureBudget){return validate(files,budget);}
+  function validate(admitted:ReadonlyMap<string,string>,budget?:SearchDisclosureBudget){
     if(revoked||signal?.aborted)return false;
     try {
       if(budget && !budget.debit())return false;
-      if(lease.current(id)&&files.size>0){
-        for(const [file,original] of files){
+      if(lease.current(id)&&admitted.size>0){
+        for(const [file,original] of admitted){
           if(budget && !budget.debit())return false;
           if(!lease.assertCandidate(id,file)){revoked=true;return false;}
           if(budget && !budget.debit())return false;
