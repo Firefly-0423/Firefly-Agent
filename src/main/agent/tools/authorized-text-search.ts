@@ -194,7 +194,7 @@ export async function authorizedSearch(
   const observed = new Map<string, string>();
   const ruleFacts = new Map<string, string | null>();
   let incomplete = false, rejectedReadBudgets = 0;
-  const previous = corpora.get(cacheScope);
+
   let lostAdmission = false;
   let cacheable = true;
   const observe = (p: string, v: string) => {
@@ -203,6 +203,10 @@ export async function authorizedSearch(
     if (cacheable) observed.set(p, v);
   };
   const fingerprint = JSON.stringify([id, root, selected.map(stamp), paths, globs, fileLimit, entryLimit, byteLimit]);
+  // A previous read set is meaningful only inside the very same live tool/scope.
+  // A workspace-only alias rejecting an attachment is not loss of another tool's grant.
+  const candidateMemo = corpora.get(cacheScope);
+  const previous = candidateMemo?.fingerprint === fingerprint && candidateMemo.expires >= Date.now() ? candidateMemo : undefined;
   const tick = async () => {
     if ((entries & 31) === 0) await new Promise<void>((r) => setImmediate(r));
     check();
@@ -296,7 +300,14 @@ export async function authorizedSearch(
         incomplete = true;
         return null;
       }
-      ruleFacts.set(dir, data ? data.digest : null);
+      const fact = data ? data.digest : null;
+      if (ruleFacts.has(dir) && ruleFacts.get(dir) !== fact) {
+        // Earlier documents were captured under another rule from this directory.
+        // The later observation cannot overwrite their provenance.
+        failure = Error("SEARCH_NOT_AUTHORIZED");
+        throw failure;
+      }
+      ruleFacts.set(dir, fact);
       if (!data) return rules;
       const lines = data.bytes.toString("utf8").split(/\r?\n/);
       if (lines.length > 256) {
