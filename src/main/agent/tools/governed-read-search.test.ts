@@ -319,24 +319,31 @@ describe("governed read search: real host permission and current content", () =>
   });
 
 
-  it("checks the real selected-source grant at matcher dispatch, without ever submitting a withdrawn projection", async () => {
+  it.each(process.platform === "win32" ? ["node", "native", "regex"] : ["node", "regex"])(
+    "checks the real selected-source grant at matcher dispatch without submitting a withdrawn projection: %s", async backend => {
     const attachment = path.join(root, "selected.md"), sibling = path.join(root, "sibling.md");
     const body = "ordinary permitted fixture\nsecond line";
     await af.writeFile(attachment, body); await af.writeFile(sibling, "amber");
     let docs = [selectedDoc(attachment, body)];
     const ctx = own(() => docs);
     state.requireDeferred = true;
-    registerSearchTextTool({ native: "off", onBackend: () => { docs = []; } });
+    const chosen: string[] = [], appRoot = path.resolve(__dirname, "../../../..");
+    registerSearchTextTool({ native: backend === "native" ? "auto" : "off",
+      application: {isPackaged: false, getAppPath: () => appRoot, resources: appRoot},
+      onBackend: value => { chosen.push(value); docs = []; } });
     ctx.tools = [toolRegistry.getById("search_text")!];
-    const interrupted = await dispatchToolCall({ id: "selection-change", name:"search_text", arguments:'{"query":"amber"}' }, ctx);
+    const argumentsJson = JSON.stringify({query: "amber", ...(backend === "regex" ? {mode:"regex"} : {})});
+    const interrupted = await dispatchToolCall({ id: "selection-change", name:"search_text", arguments:argumentsJson }, ctx);
     // On a pre-fix eager API the test stops before handing any body to the backend.
     expect(state.eagerBoundary).toBe(false);
     expect(state.reads.some(e => e.file === attachment)).toBe(true);
     expect(state.payloads.flat()).not.toContain("ordinary permitted fixture");
     expect(interrupted.outcome).not.toBe("success");
     expect(ctx.toolContext.localRetrieval.current("search_text")).toBe(true);
-    const again = await query(ctx, "amber");
-    expect(again.matches.map((m: {path: string})=>m.path)).toEqual(["sibling.md"]);
+    const again = await dispatchToolCall({id:"remaining-workspace",name:"search_text",arguments:argumentsJson},ctx);
+    expect(again.outcome,again.message).toBe("success");
+    expect(JSON.parse(again.output!).matches.map((m: {path: string})=>m.path)).toEqual(["sibling.md"]);
+    expect(chosen).toEqual([backend === "native" ? "native" : "async-node", backend === "native" ? "native" : "async-node"]);
   });
 
   it.each([false, true])("never combines conflicting observations of a shared rule: changed=%s", async changed => {
