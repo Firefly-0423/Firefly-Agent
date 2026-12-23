@@ -192,7 +192,12 @@ export async function authorizedSearch(
     limited = false,
     oversized = false;
   const observed = new Map<string, string>();
-  const ruleFacts = new Map<string, string | null>();
+  // The host key groups equivalent spellings; the exact filesystem-resolved
+  // spelling also has to agree. Never infer an alias from case-folding alone.
+  type RuleFact = { canonicalDir: string; digest: string | null };
+  const ruleFacts = new Map<string, RuleFact>();
+  const sameRule = (left: RuleFact | undefined, right: RuleFact) =>
+    left?.canonicalDir === right.canonicalDir && left.digest === right.digest;
   let incomplete = false, rejectedReadBudgets = 0;
 
   let lostAdmission = false;
@@ -216,16 +221,17 @@ export async function authorizedSearch(
     if ((entries & 31) === 0) await new Promise<void>((r) => setImmediate(r));
     check();
   };
-  async function samePhysical(p: string) {
+  async function physicalName(p: string) {
     try {
-      return key(await fs.realpath(p)) === key(p);
+      const resolved = path.normalize(await fs.realpath(p));
+      return key(resolved) === key(p) ? resolved : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
   async function readBytes(p: string, cap: number, admitted?: BigIntStats) {
     check();
-    if (!admitted && (!allowed(p) || !(await samePhysical(p)))) return null;
+    if (!admitted && (!allowed(p) || !(await physicalName(p)))) return null;
     const before = admitted ?? (await fs.lstat(p, { bigint: true }));
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) return null;
     if (before.size > BigInt(cap)) {
@@ -249,7 +255,7 @@ export async function authorizedSearch(
         st.ino !== before.ino ||
         st.nlink !== 1n ||
         st.size !== before.size ||
-        !(await samePhysical(p)) ||
+        !(await physicalName(p)) ||
         !allowed(p)
       )
         return null;
@@ -272,7 +278,7 @@ export async function authorizedSearch(
         closedName.dev !== st.dev ||
         closedName.ino !== st.ino ||
         !allowed(p) ||
-        !(await samePhysical(p))
+        !(await physicalName(p))
       )
         return null;
       observe(p, version(after));
@@ -284,35 +290,39 @@ export async function authorizedSearch(
   // What was the rule content? Missing is evidence, unreadable is not missing.
   // The parent directory is governed before inspecting even the name's absence.
   async function readRuleInput(dir: string) {
-    if (!debitWork() || !allowed(dir) || !(await samePhysical(dir)) || !allowed(dir)) return undefined;
+    if (!debitWork() || !allowed(dir)) return undefined;
+    const canonicalDir = await physicalName(dir);
+    if (!canonicalDir || !allowed(dir)) return undefined;
     const file = path.join(dir, ".gitignore");
     try {
       const captured = await readBytes(file, 32 * 1024);
-      if (captured) return captured;
+      if (captured) return { canonicalDir, data: captured };
       if (!allowed(dir) || !debitWork()) return undefined;
       try {
         await fs.lstat(file);
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT" && allowed(dir)) return null;
+        if ((e as NodeJS.ErrnoException).code === "ENOENT" && allowed(dir)) return { canonicalDir, data: null };
       }
     } catch { check(); }
     return undefined;
   }
   async function directoryRules(dir: string, rules: Rule[]): Promise<Rule[] | null> {
     try {
-      const data = await readRuleInput(dir);
-      if (data === undefined) {
+      const input = await readRuleInput(dir);
+      if (input === undefined) {
         incomplete = true;
         return null;
       }
-      const fact = data ? data.digest : null;
-      if (ruleFacts.has(dir) && ruleFacts.get(dir) !== fact) {
+      const { canonicalDir, data } = input;
+      const fact = { canonicalDir, digest: data?.digest ?? null }, ruleKey = key(dir);
+      const prior = ruleFacts.get(ruleKey);
+      if (prior && !sameRule(prior, fact)) {
         // Earlier documents were captured under another rule from this directory.
         // The later observation cannot overwrite their provenance.
         failure = Error("SEARCH_NOT_AUTHORIZED");
         throw failure;
       }
-      ruleFacts.set(dir, fact);
+      ruleFacts.set(ruleKey, fact);
       if (!data) return rules;
       const lines = data.bytes.toString("utf8").split(/\r?\n/);
       if (lines.length > 256) {
@@ -351,7 +361,7 @@ export async function authorizedSearch(
         skippedDirs.add(part);
         return null;
       }
-      if (!allowed(dir) || !(await samePhysical(dir))) return null;
+      if (!allowed(dir) || !(await physicalName(dir))) return null;
       const next = await directoryRules(dir, rules);
       if (!next) return null;
       rules = next;
@@ -406,7 +416,7 @@ export async function authorizedSearch(
       cacheable = false;
       return;
     }
-    if (!(await samePhysical(p))) {
+    if (!(await physicalName(p))) {
       incomplete = true;
       return;
     }
@@ -657,11 +667,11 @@ export async function authorizedSearch(
     // The other sources were scoped/versioned before matching and send no evidence or count.
     check();
     const contributing = [...new Set(hits.map(([i]) => docs[i]))];
-    const proofDirs = new Set<string>();
+    const proofDirs = new Map<string, string>();
     for (const d of contributing) {
       if (d.source !== "workspace" || !root) continue;
       for (let dir = path.dirname(d.file); nested(dir, root); dir = path.dirname(dir)) {
-        proofDirs.add(dir);
+        proofDirs.set(key(dir), dir);
         if (key(dir) === key(root)) break;
       }
     }
@@ -671,12 +681,12 @@ export async function authorizedSearch(
       check();
       return JSON.stringify({ matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content" });
     };
-    for (const dir of proofDirs) {
+    for (const [ruleKey, dir] of proofDirs) {
       if (!debitWork()) return unverified();
       const budgetBefore = rejectedReadBudgets;
       const now = await readRuleInput(dir);
       if (rejectedReadBudgets > budgetBefore) return unverified();
-      if (!ruleFacts.has(dir) || now === undefined || (now ? now.digest : null) !== ruleFacts.get(dir))
+      if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null }))
         throw Error("SEARCH_NOT_AUTHORIZED");
     }
     for (const d of contributing) {

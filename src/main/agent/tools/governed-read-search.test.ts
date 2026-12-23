@@ -410,6 +410,10 @@ describe("governed read search: real host permission and current content", () =>
         }
         expect([alternate.dev, alternate.ino]).toEqual([st.dev, st.ino]); expect(st.ino).not.toBe(0n);
         expect(await af.realpath(alias)).toBe(await af.realpath(original));
+        if (process.env.FIREFLY_RUNTIME_PROFILE === "smoke") {
+          console.info("[synthetic-rule-alias]", scenario, "same existing directory",
+            String(st.dev) + ":" + String(st.ino), String(alternate.dev) + ":" + String(alternate.ino));
+        }
         const rule=path.join(original,".gitignore"), alternateRule=path.join(alias,".gitignore");
         const first=path.join(original,"first.md"), second=path.join(alias,"other.md");
         await af.writeFile(first,"amber");await af.writeFile(second,"amber");
