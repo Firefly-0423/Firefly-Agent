@@ -23,6 +23,7 @@ import { IPC } from "../../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import type { ChatMessage, ChatSession, ConversationMode, ConversationWorkspaceBinding, PendingChatMessage } from "../../../shared/chat-types";
 import * as chatsStore from "./chats-store";
+import type { WorkspaceBindingOwner } from "./workspace-binding-owner";
 import { isRunAdjustmentInFlight } from "../../agent/runtime/pending-adjustment";
 import * as fs from "fs";
 import * as path from "path";
@@ -123,6 +124,8 @@ function pendingUserMessage(head: PendingChatMessage): ChatMessage {
 }
 
 type ChatsIpcOptions = {
+  workspaceBindingOwner?: WorkspaceBindingOwner;
+  getChatContents?: () => WebContents | undefined;
   titleService?: ConversationTitleService;
   llmClient?: LlmClient;
   isPrimaryModelBusy?: () => boolean;
@@ -286,7 +289,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   const mutate = <T>(event: any, id: string, ids: string[], commit: () => T): T | Promise<T> =>
     memory ? memory.mutate(event, id, ids, commit) : commit();
 
-  chatsStore.initialize();
+  chatsStore.initialize(options.workspaceBindingOwner);
   // 进程刚启动时没有任何存活的运行，磁盘上遗留的插话标记都已过期，清回普通队列
   chatsStore.clearStalePendingAdjustMarks();
 

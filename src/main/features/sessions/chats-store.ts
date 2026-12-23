@@ -2,6 +2,7 @@ import type { RunPresentationIdentity, RunPresentationRecord, RunStatusItem } fr
 import * as path from "path";
 import * as fs from "fs";
 import { randomUUID } from "crypto";
+import type { WorkspaceBindingOwner } from "./workspace-binding-owner";
 import { app, shell } from "electron";
 import { LogTag, logger } from "../../base/logging/logger";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
@@ -14,6 +15,8 @@ import {
 import type { ContextUsageSnapshot } from "../../../shared/context-usage";
 
 let ready = false;
+// Explicit store construction only; absent in the shipped desktop composition until durable migration.
+let processWorkspace: WorkspaceBindingOwner | undefined;
 let unreadable = false;
 let directory = "";
 let sessionsDirectory = "";
@@ -97,6 +100,7 @@ function read(id: string): ChatSession | null {
       throw new Error("Invalid session data");
     }
     if (!validMode(decoded.mode)) throw new Error("Invalid session mode");
+    if (processWorkspace) decoded.workspaceBinding=processWorkspace.peek(id);
     return decoded;
   } catch {
     logger.warn(LogTag.Runtime, "chat session read failed; original file preserved");
@@ -153,8 +157,9 @@ function change(id: string, apply: (conversation: ChatSession) => void): ChatSes
   return conversation;
 }
 
-export function initialize(): void {
-  if (ready) return;
+export function initialize(owner?: WorkspaceBindingOwner): void {
+  if (ready) { if(owner && owner!==processWorkspace) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED"); return; }
+  processWorkspace=owner;
   directory = fireflyDataDirectory(app.getPath("userData"), "chats");
   sessionsDirectory = path.join(directory, "sessions");
   indexFilename = path.join(directory, "index.json");
@@ -217,7 +222,10 @@ export function listSessions(options?: { mode?: ConversationMode }): ChatSession
     if (!left.pinned && right.pinned) return 1;
     return newest(left, right);
   });
-  return ordered.map((row) => ({ ...row }));
+  return ordered.map((row) => {
+    if(!processWorkspace)return {...row};
+    const live=processWorkspace.peek(row.id);return {...row,workspaceRoot:live?.workspaceRoot,workspaceDisplayName:live?.displayName};
+  });
 }
 
 export function getSessionPage(id: string, before: number | null, limit: number): {
@@ -259,6 +267,7 @@ export function createSession(opts?: {
     return created;
   }
   save(created);
+  processWorkspace?.created(created.id,created.mode,false);
   return created;
 }
 
@@ -379,6 +388,7 @@ export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapsho
 }
 
 export function deleteSession(id: string): boolean {
+  if(processWorkspace){processWorkspace.forget(id);notifyWorkspaceBindingChanged(id);}
   modelSelectionRevisions.delete(id);
   for (const [runId, pending] of terminalRetryTimers) {
     if (pending.sessionId === id) { clearTimeout(pending.timer); terminalRetryTimers.delete(runId); pending.completed?.(false); }
@@ -429,6 +439,13 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
 }
 
 export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding): ChatSession | null {
+  if(processWorkspace){
+    const changeOwner=processWorkspace.begin(sessionId);if(!changeOwner)return null;
+    notifyWorkspaceBindingChanged(sessionId);
+    const next=changeOwner.newBinding(binding);
+    const saved=change(sessionId,session=>{session.workspaceBinding=next;session.updatedAt=Date.now();});
+    return saved && changeOwner.publish(next) ? saved : null;
+  }
   const updated = change(sessionId, (conversation) => {
     // The store is the writer. Neither timestamps nor caller-supplied identities can revive an old binding.
     conversation.workspaceBinding = {workspaceRoot:binding.workspaceRoot,displayName:binding.displayName,boundAt:binding.boundAt,bindingId:randomUUID()};
@@ -438,9 +455,14 @@ export function setWorkspaceBinding(sessionId: string, binding: ConversationWork
   return updated;
 }
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
-  return read(sessionId)?.workspaceBinding;
+  return processWorkspace ? processWorkspace.peek(sessionId) : read(sessionId)?.workspaceBinding;
 }
 export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
+  if(processWorkspace){
+    if(!processWorkspace.begin(sessionId))return null;
+    notifyWorkspaceBindingChanged(sessionId);
+    return change(sessionId,session=>{session.workspaceBinding=undefined;session.updatedAt=Date.now();});
+  }
   const updated = change(sessionId, (conversation) => {
     conversation.workspaceBinding = undefined;
     conversation.updatedAt = Date.now();

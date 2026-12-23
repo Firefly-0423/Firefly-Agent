@@ -47,7 +47,9 @@ async function setup() {
   const store=await import("./chats-store");
   const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
   const {registerChatsIpc}=await import("./chats-ipc");
-  const options={isPrimaryModelBusy:()=>false,getChatContents:()=>win as unknown as WebContents};
+  const {createWorkspaceBindingOwner}=await import("./workspace-binding-owner");
+  // Opt-in store composition; the shipped desktop retains its existing durable contract.
+  const options={workspaceBindingOwner:createWorkspaceBindingOwner(),isPrimaryModelBusy:()=>false,getChatContents:()=>win as unknown as WebContents};
   registerChatsIpc(undefined,options);
   const invoke=(channel:string, input?:unknown)=>edge.handles.get(channel)!(event,input);
   const create=(mode:"work"|"code"="work")=>invoke(IPC.CHATS_CREATE,{mode}).id as string;
