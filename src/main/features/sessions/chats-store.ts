@@ -159,7 +159,7 @@ function change(id: string, apply: (conversation: ChatSession) => void): ChatSes
 }
 
 export function initialize(owner?: WorkspaceBindingOwner): void {
-  if (ready) { if(owner && owner!==processWorkspace) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED"); return; }
+  if (ready) { if(owner!==processWorkspace) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED"); return; }
   if(owner && !owner.attach(storeInstance))throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
   processWorkspace=owner;
   directory = fireflyDataDirectory(app.getPath("userData"), "chats");

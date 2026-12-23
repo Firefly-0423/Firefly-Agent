@@ -266,6 +266,11 @@ describe("binding-owner lifecycle in the isolated host composition",()=>{
     h.owner.created(id,"work",false);expect(previous.current()).toBe(false);expect(h.owner.peek(id)).toBeUndefined();
     await h.bind(id);expect(previous.current()).toBe(false);expect(h.owner.peek(id)?.bindingId).not.toBe(previous.binding?.bindingId);
   });
+  it("re-registering a scoped store without its actual owner cannot silently switch its IPC to legacy mode",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);const grant=h.owner.scope(id)!;
+    const {registerChatsIpc}=await import("./chats-ipc");expect(()=>registerChatsIpc()).toThrow("WORKSPACE_OWNER_ALREADY_SELECTED");
+    expect(grant.current()).toBe(true);
+  });
   it("a constructed process owner cannot be silently installed into another fresh store instance",async()=>{
     const h=await setup();const id=h.create();await h.bind(id);const original=h.owner.scope(id)!;
     vi.resetModules();
