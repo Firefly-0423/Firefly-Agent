@@ -681,27 +681,32 @@ async function scopedWorkAtNextRound() {
   const assistantEntryId = await sink.appendAssistant({ message: first.assistantMessage, roundId: "r1" });
   // Same original field order as the real paired result, before the genuine sink canonicalizes it.
   expect(observed.access.assertCandidate("search_text", source)).toBe(true);
-  const message = { role: "tool" as const, toolCallId: callId, name: "search_text", content: fs.readFileSync(source, "utf8") };
+  const { authorizedSearch } = await import("../tools/authorized-text-search");
+  const raw=await authorizedSearch("search_text",{query:"Cedar-417",response_format:"concise"}, {userQuery:"Cedar-417",localRetrieval:observed.access},{native:"off"});
+  expect(JSON.parse(raw).matches[0].preview).toBe(body);
+  const message = { role: "tool" as const, toolCallId: callId, name: "search_text", content: raw };
   await sink.appendToolResult({ assistantEntryId, message, outcome: "success", roundId: "r1" });
-  bindScopedRetrievalReceipt(sink, message, observed.current);
+  bindScopedRetrievalReceipt(sink, message, observed.current, assistantEntryId);
   const entry = (await f.store.read("session-a")).entries.at(-1)!;
   expect(entry.kind).toBe("tool_result");
   if (entry.kind !== "tool_result") throw Error("Expected the stored tool receipt");
   expect(Object.keys(message)).toEqual(["role", "toolCallId", "name", "content"]);
   expect(Object.keys(entry.payload.message)).toEqual(["content", "name", "role", "toolCallId"]);
-  expect(entry.payload.message.content).toBe(body);
+  expect(entry.payload.message.content).toBe(raw);
   f.onFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }] }));
   const outboundTool = (index: number) => (JSON.parse(f.sent[index]).messages as Array<{ role: string; content: string; tool_call_id?: string }>)
     .find(m => m.role === "tool" && m.tool_call_id === callId)?.content;
-  return { f, run, sink, entry, body, compactTarget, outboundTool, revoke: () => { authorized = false; }, restore: () => { authorized = true; } };
+  return { f, run, sink, entry, body, raw, compactTarget, outboundTool, revoke: () => { authorized = false; }, restore: () => { authorized = true; } };
 }
 
 it("delivers a guarded SQLite Work search receipt on the next real provider request despite canonical key ordering", async () => {
-  const { f, run, entry, body, outboundTool } = await scopedWorkAtNextRound();
+  const { f, run, entry, body, raw, outboundTool } = await scopedWorkAtNextRound();
   await run.call(f.input());
+  expect(currentStoredRetrievalMessage(f.store,"session-a","run-a",{...entry,payload:{...entry.payload,assistantEntryId:"not-the-original-parent"}})).toBeUndefined();
   expect(f.sent).toHaveLength(2);
   expect(f.counted).toContain(f.sent[1]);
-  expect(outboundTool(1)).toBe(body);
+  const output=outboundTool(1)!;expect(output).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-/);
+  expect(output.slice(output.indexOf("\n")+1)).toBe(raw);expect(output).toContain(body);
   expect(currentStoredRetrievalMessage(f.store, "session-a", "run-a", entry)).toBeTypeOf("function");
   expect(currentStoredRetrievalMessage(f.store, "session-a", "run-a", { ...entry, payload: { ...entry.payload,
     message: { ...entry.payload.message, content: "Different synthetic receipt" },
