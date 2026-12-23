@@ -1205,11 +1205,11 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 
 // S3-A is intentionally separate from the strict, archived current-at-every-send
 // experiment above. Only local, ordinary, explicitly authorized synthetic data.
-type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules" | "temp-first" | "temp-next" | "temp-503" | "temp-workspace-revoked";
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules" | "temp-first" | "temp-next" | "temp-503" | "temp-workspace-revoked" | "temp-wide" | "temp-late-rule" | "temp-ordinary503";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
   let beforeFinal:(()=>void)|undefined, lateChanged=false, innerFailure="";
-  if(scenario==="broad"||scenario==="broad-late-rule"){
+  if(scenario==="broad"||scenario==="broad-late-rule"||scenario==="temp-late-rule"){
     const module=await import("../loop/search-observation"), real=module.createSearchSendFrame;
     vi.spyOn(module,"createSearchSendFrame").mockImplementation(logical=>{
       const frame=real(logical),atFinal=frame.atFinal,release=frame.release;
@@ -1228,9 +1228,9 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   cleanup.push(() => { if (path.dirname(home) !== path.resolve(os.tmpdir()) || !path.basename(home).startsWith("ff-once-wire-")) throw Error("fixture scope"); fs.rmSync(home, { recursive: true, force: true }); });
   const root = path.join(home, "workspace"), profile = path.join(home, "profile");
   fs.mkdirSync(root); fs.mkdirSync(profile);
-  if(scenario.startsWith("broad")) for(let i=0;i<19;i++){const dir=path.join(root,"letters-"+i);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,"other.md"),"independent sample words");}
+  if(scenario.startsWith("broad")||scenario==="temp-wide") for(let i=0;i<19;i++){const dir=path.join(root,"letters-"+i);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,"other.md"),"independent sample words");}
   const rule = path.join(root, ".gitignore");
-  if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
+  if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule" || scenario==="temp-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
   const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
   const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected"; let selectedNow=lineOnly,workspaceActive=true;
   const ruleSize=scenario==="narrow-large-rules"?18*1024:scenario==="narrow-small-rules"?64:0;
@@ -1273,13 +1273,13 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   f.onFetch(async request => {
     expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");
     const n = statuses.length, req = await request.json();
-    if ((scenario === "service-unavailable"||scenario === "broad-503" || scenario==="temp-503") && n === 1 || scenario === "ordinary-retry" && n === 0) {
+    if ((scenario === "service-unavailable"||scenario === "broad-503" || scenario==="temp-503") && n === 1 || (scenario === "ordinary-retry"||scenario==="temp-ordinary503") && n === 0) {
       statuses.push(503);
       return new Response("temporary synthetic outage", { status: 503, headers: { "Retry-After": "0" } });
     }
     statuses.push(200);
     if (n > 3) throw Error("UNEXPECTED_SYNTHETIC_REQUEST");
-    const calls = n === (scenario === "ordinary-retry" ? 1 : 0) ? group(false) : n === 1 && (scenario === "next-tool-round"||scenario === "broad-next" || scenario === "temp-next") ? group(true) : [];
+    const calls = n === ((scenario === "ordinary-retry"||scenario==="temp-ordinary503") ? 1 : 0) ? group(false) : n === 1 && (scenario === "next-tool-round"||scenario === "broad-next" || scenario === "temp-next") ? group(true) : [];
     const payload = calls.length ? { role: "assistant", tool_calls: calls } : { role: "assistant", content: "fixture complete" };
     const end = calls.length ? "tool_calls" : "stop";
     if (!req.stream) return Response.json({ choices: [{ index: 0, message: payload, finish_reason: end }] });
@@ -1296,7 +1296,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
       if (scenario === "observed-rule-change" || scenario==="broad-rule") fs.writeFileSync(rule, "# rule bravo\n");
       if(scenario==="broad-unselected")selectedNow=false;
       if(scenario==="temp-workspace-revoked")workspaceActive=false;
-      if(scenario==="broad-late-rule")beforeFinal=()=>{lateChanged=true;fs.writeFileSync(rule,"# rule bravo\n");};
+      if(scenario==="broad-late-rule"||scenario==="temp-late-rule")beforeFinal=()=>{lateChanged=true;fs.writeFileSync(rule,"# rule bravo\n");};
     }
     return result;
   } });
@@ -1356,8 +1356,11 @@ it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read 
   expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(scenario==="broad-none"?0:1);
   expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
 },20000);
-it.each(["temp-first","temp-next","temp-503","temp-workspace-revoked"] as const)("governed read S3-A: real temporary Chat opt-in search observes once and writes no transcript (%s)",async scenario=>{
+it.each(["temp-first","temp-next","temp-503","temp-workspace-revoked","temp-wide","temp-late-rule","temp-ordinary503"] as const)("governed read S3-A: real temporary Chat opt-in search observes once and writes no transcript (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);
+  if(scenario==="temp-late-rule"){expect(r.statuses).toEqual([200]);expect(r.lateChanged).toBe(true);expect(r.innerFailure).toContain("MEMORY_CONTEXT_TRANSCRIPT_STALE");expect(JSON.stringify(r.frames)).not.toContain(r.old);return;}
+  if(scenario==="temp-ordinary503"){expect(r.statuses).toEqual([503,200,200]);assertDatedObservation(r.at(2,"first-call"),r.started,r.finished);return;}
+  if(scenario==="temp-wide"){const t=r.at(1,"first-call");expect(t).toContain("本次核实命中节选，不说明其他位置");const row=JSON.parse(t.slice(t.indexOf("\n")+1));expect(row).toEqual({path:"colors.md",line:1,preview:r.old});}
   if(scenario==="temp-workspace-revoked"){expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);return;}
   expect(r.statuses).toEqual(scenario==="temp-503"?[200,503]:scenario==="temp-next"?[200,200,200]:[200,200]);
   assertDatedObservation(r.at(1,"first-call"),r.started,r.finished);expect(r.at(1,"first-call")).toContain(r.old);
