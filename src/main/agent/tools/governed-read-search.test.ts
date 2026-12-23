@@ -11,7 +11,7 @@ import { registerSearchTextTool } from "./search-code-tools";
 
 // Public test documents only. The clock projection emulates equal timestamps. It
 // never alters actual file bytes, realpath, owner authority, sizes, nlink or inode.
-const state = vi.hoisted(() => ({ times: new Map<string,{ctimeNs:bigint;mtimeNs:bigint}>(), opened: [] as string[] }));
+const state = vi.hoisted(() => ({ times: new Map<string,{ctimeNs:bigint;mtimeNs:bigint}>(), unreadable: "", opened: [] as string[] }));
 vi.mock("node:fs/promises", async importOriginal => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   async function lstat(p: Parameters<typeof real.lstat>[0], options?: Parameters<typeof real.lstat>[1]) {
@@ -20,7 +20,7 @@ vi.mock("node:fs/promises", async importOriginal => {
     return pinned && typeof stat.ino === "bigint" ? Object.assign(Object.create(stat), pinned) : stat;
   }
   const open: typeof real.open = async (p,...a) => {
-    state.opened.push(String(p)); return real.open(p,...a);
+    state.opened.push(String(p)); if (state.unreadable === String(p)) throw Object.assign(Error("synthetic read error"), { code: "EIO" }); return real.open(p,...a);
   };
   return { ...real, lstat, open };
 });
@@ -29,7 +29,7 @@ describe("governed read search: real host permission and current content", () =>
   let root: string, current: boolean, callId = 0;
   beforeEach(async () => {
     root = await af.mkdtemp(path.join(os.tmpdir(),"ff-governed-read-"));
-    current=true; callId=0; state.times.clear(); state.opened.length=0;
+    state.unreadable=""; current=true; callId=0; state.times.clear(); state.opened.length=0;
     registerSearchTextTool({ native:"off" }); // real governed Node matcher, no external process
   });
   afterEach(async () => {
@@ -72,4 +72,45 @@ describe("governed read search: real host permission and current content", () =>
     expect((await query(ctx,"amber-flower")).matches).toHaveLength(1);await af.writeFile(path.join(root,".gitignore"),"daisy.md\n");
     const out=await query(ctx,"amber-flower");expect(out.matches).toEqual([]);expect(out.totalMatches).toBe(0);
   });
+
+  it("rechecks a prior ordinary miss and includes a changed result in lookahead counts", async () => {
+    const first = path.join(root, "a.md"), second = path.join(root, "b.md");
+    await af.writeFile(first, "amber"); await af.writeFile(second, "cedar");
+    pin(root, first, second);
+    const ctx = own();
+    async function limited() {
+      const result = await dispatchToolCall({ id: "count-" + (++callId), name: "search_text",
+        arguments: JSON.stringify({ query: "amber", maxMatches: 1 }) }, ctx);
+      expect(result.outcome, result.message).toBe("success");
+      return JSON.parse(result.output!);
+    }
+    expect(await limited()).toMatchObject({ totalMatches: 1, returnedMatches: 1, truncated: false });
+    await af.writeFile(second, "amber");
+    expect(await limited()).toMatchObject({ totalMatches: 2, returnedMatches: 1, truncated: true });
+    await af.unlink(first);
+    expect((await limited()).matches.map((m: {path: string}) => m.path)).toEqual(["b.md"]);
+  });
+
+  it("rescans an empty prior match after removing or changing a normal exclusion rule", async () => {
+    const rule = path.join(root, ".gitignore"), doc = path.join(root, "daisy.md");
+    await af.writeFile(doc, "amber"); await af.writeFile(rule, "daisy.md");
+    const ctx = own(); pin(root, rule, doc);
+    expect((await query(ctx, "amber")).matches).toEqual([]);
+    await af.writeFile(rule, "other.md");
+    expect((await query(ctx, "amber")).matches.map((m: {path: string}) => m.path)).toEqual(["daisy.md"]);
+    await af.writeFile(rule, "daisy.md");
+    expect((await query(ctx, "amber")).matches).toEqual([]);
+    await af.unlink(rule);
+    expect((await query(ctx, "amber")).matches.map((m: {path: string}) => m.path)).toEqual(["daisy.md"]);
+  });
+
+  it("marks a read failure on eligible ordinary material as incomplete, not an exhaustive miss", async () => {
+    const ordinary = path.join(root, "notes.md");
+    await af.writeFile(ordinary, "notes");
+    state.unreadable = ordinary;
+    const ctx = own(), out = await query(ctx, "absent");
+    expect(state.opened).toContain(ordinary);
+    expect(out).toMatchObject({ matches: [], scanLimited: true, truncated: true });
+  });
+
 });
