@@ -412,8 +412,13 @@ export async function authorizedSearch(
           (!rule.dirOnly || stat.isDirectory()) &&
           maybeGlob(path.relative(rule.base, p).split(path.sep).join("/"), rule.pattern),
       )
-    )
+    ) {
+      // A workspace exclusion is not a veto on a separately selected exact
+      // document. Only this exclusion can release dedup, never failure or revocation.
+      if (!paths && source === "workspace" && stat.isFile() && stat.nlink === 1n &&
+          selected.some(d => key(d.filePath) === key(p))) seen.delete(key(p));
       return;
+    }
     if (stat.isDirectory()) {
       if (!root || !nested(p, root)) return;
       if (key(p) !== key(root) && ignoreDirs.has(name)) {
@@ -587,7 +592,7 @@ export async function authorizedSearch(
     const hits =
       savedHits ??
       (await matchAuthorizedText(
-        docs,
+        docs.map(({ text }) => ({ text })),
         query,
         args.mode === "regex",
         args.caseSensitive === true,
@@ -637,9 +642,10 @@ export async function authorizedSearch(
     }
     // Verification cannot silently buy more bytes or entries than the original call.
     // When proof does not fit, an explicit partial with no unverified coordinates is truthful.
-    const unverified = () => JSON.stringify({
-      matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content",
-    });
+    const unverified = () => {
+      check();
+      return JSON.stringify({ matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content" });
+    };
     for (const dir of proofDirs) {
       if (++entries > entryLimit) return unverified();
       const budgetBefore = rejectedReadBudgets;

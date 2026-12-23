@@ -47,7 +47,14 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  const originalRootKey=root?fileKey(root):undefined;
  const docKey=(d:PendingChatAttachment)=>JSON.stringify([d.filePath,d.name,d.readScope??null]);
  const docVersion=(d:PendingChatAttachment)=>{const a=retrievalFileVersion(d.filePath,protectedPath),b=d.readScope?retrievalFileVersion(d.readScope.path,protectedPath):a;return a&&b?a+"|"+b:undefined;};
- const originals=new Map<string,string>();try{for(const d of ownedDocuments()){const v=docVersion(d);if(v)originals.set(docKey(d),v);}}catch{/* No active source. */}
+ // A run's exact selection is a narrower source than its workspace. These
+ // names may only constrain the two search tools; they can never grant a read.
+ const searchPathKey=(file:string)=>{const p=path.resolve(file);return process.platform==="win32"?p.toLowerCase():p;};
+ const selectedSearchPaths=new Set<string>(),retiredSearchPaths=new Set<string>();
+ const originals=new Map<string,string>();try{for(const d of ownedDocuments()){
+  selectedSearchPaths.add(searchPathKey(d.filePath));if(d.readScope)selectedSearchPaths.add(searchPathKey(d.readScope.path));
+  const v=docVersion(d);if(v)originals.set(docKey(d),v);
+ }}catch{/* No active source. */}
  const documents=()=>ownedDocuments().filter(d=>{const k=docKey(d),v=originals.get(k);if(!v)return false;if(docVersion(d)===v)return true;originals.delete(k);return false;});
  const selectedFile=(filename:string)=>{const resolved=path.resolve(filename);return documents().find(d=>path.resolve(d.filePath)===resolved||d.readScope&&path.resolve(d.readScope.path)===resolved);};
  const nested=(base:string,candidate:string)=>{const rel=path.relative(base,candidate);return rel===""||(!path.isAbsolute(rel)&&rel!==".."&&!rel.startsWith(".."+path.sep));};
@@ -56,6 +63,16 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    const actual=fs.realpathSync.native(filename);
    if(path.relative(actual,path.resolve(filename))!=="")return false;
    const selected=(id==="read_file"||id==="search_text"||id==="imported_docs")?selectedFile(filename):undefined;
+   if(id==="search_text"||id==="search_code"){
+    const key=searchPathKey(filename);
+    if(selectedSearchPaths.has(key)){
+     // The compatibility alias has no exact-attachment grant of its own.
+     // Its normal rejection must never retire another tool's live selection.
+     if(id==="search_code")return false;
+     if(!selected)retiredSearchPaths.add(key);
+     if(retiredSearchPaths.has(key))return false;
+    }
+   }
    if(selected)return true;
    if(ownedDocuments().some(d=>path.resolve(d.filePath)===actual||d.readScope&&path.resolve(d.readScope.path)===actual))return false;
    const active=workspace();if(!active||!nested(active,actual))return false;
