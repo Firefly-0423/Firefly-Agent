@@ -1195,7 +1195,7 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 
 // S3-A is intentionally separate from the strict, archived current-at-every-send
 // experiment above. Only local, ordinary, explicitly authorized synthetic data.
-type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule";
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
   let beforeFinal:(()=>void)|undefined, lateChanged=false, innerFailure="";
@@ -1222,7 +1222,12 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
   const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
   const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected"; let selectedNow=lineOnly;
-  const source = path.join(lineOnly ? home : root, "colors.md");
+  const ruleSize=scenario==="narrow-large-rules"?18*1024:scenario==="narrow-small-rules"?64:0;
+  if(ruleSize){
+    for(const name of ["books","paper"]){const dir=path.join(root,name);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,".gitignore"),"#".padEnd(ruleSize,"x"));}
+    fs.writeFileSync(path.join(root,"paper","pencil.md"),"SECOND-RULE-BOOK pigment");
+  }
+  const source = path.join(lineOnly ? home : ruleSize ? path.join(root,"books") : root, "colors.md");
   const bytes = lineOnly ? old + "\n" + "OUTSIDE-SELECTED-ROW pigment" : scenario==="broad-two" ? old+"\nANOTHER-LAWFUL-ROW pigment" : old;
   fs.writeFileSync(source, bytes); fs.writeFileSync(path.join(root, "next.md"), later);
   if (scenario === "ordinary-edit" || scenario === "observed-rule-change") {
@@ -1335,6 +1340,15 @@ it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read 
   const r=await observeSearchFrames(scenario);expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
   expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(scenario==="broad-none"?0:1);
   expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
+},20000);
+it.each(["narrow-small-rules","narrow-large-rules"] as const)("governed read S3-A: select the packet from known rule bytes before signing (%s)",async scenario=>{
+  const r=await observeSearchFrames(scenario);
+  const original=JSON.parse(JSON.parse(r.rawBody).output);expect(original.totalMatches).toBe(2);
+  expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
+  const wire=r.at(1,"first-call"), payload=JSON.parse(wire.slice(wire.indexOf("\n")+1));
+  if(scenario==="narrow-small-rules"){expect(payload).toEqual(JSON.parse(r.rawBody));return;}
+  expect(wire.split("\n")[0]).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \| 本次核实命中节选，不说明其他位置$/u);
+  const {path,line,preview}=original.matches[0];expect(payload).toEqual({path,line,preview});expect(JSON.stringify(r.frames)).not.toContain(original.matches[1].preview);
 },20000);
 it("governed read S3-A: small verified observation retains the whole original aggregate",async()=>{
   const r=await observeSearchFrames("first"); const msg=r.at(1,"first-call");expect(msg).not.toContain("本次核实命中节选");
