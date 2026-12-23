@@ -7,6 +7,9 @@ export type SearchDocument = { text: string };
 export type SearchHit = readonly [number, number, number]; // document ordinal, line, UTF-16 column
 export interface SearchHostOptions {
   native?: "auto" | "off";
+  // files counts candidate documents, not open() calls. entries is a shared bound
+  // on enumerated entries, directory opens, rule probes, content opens and final
+  // verification work; bytes and time cover both capture and verification.
   limits?: { files?: number; entries?: number; bytes?: number; timeoutMs?: number }; // may only lower built-in limits
   /** Composition/test harness only. No executable, command line or paths from tool arguments. */
   application?: { isPackaged: boolean; getAppPath(): string; resources: string };

@@ -206,6 +206,11 @@ export async function authorizedSearch(
   // A previous read set is meaningful only inside the very same live tool/scope.
   // A workspace-only alias rejecting an attachment is not loss of another tool's grant.
   const candidateMemo = corpora.get(cacheScope);
+  const debitWork = () => {
+    if (entries >= entryLimit) { limited = true; rejectedReadBudgets++; return false; }
+    entries++;
+    return true;
+  };
   const previous = candidateMemo?.fingerprint === fingerprint && candidateMemo.expires >= Date.now() ? candidateMemo : undefined;
   const tick = async () => {
     if ((entries & 31) === 0) await new Promise<void>((r) => setImmediate(r));
@@ -233,8 +238,8 @@ export async function authorizedSearch(
       limited = true;
       return null;
     }
+    if (!allowed(p) || !debitWork()) return null;
     inputBytes += length;
-    if (!allowed(p)) return null;
     const fh = await fs.open(p, "r");
     try {
       const st = await fh.stat({ bigint: true });
@@ -279,12 +284,12 @@ export async function authorizedSearch(
   // What was the rule content? Missing is evidence, unreadable is not missing.
   // The parent directory is governed before inspecting even the name's absence.
   async function readRuleInput(dir: string) {
-    if (!allowed(dir) || !(await samePhysical(dir)) || !allowed(dir)) return undefined;
+    if (!debitWork() || !allowed(dir) || !(await samePhysical(dir)) || !allowed(dir)) return undefined;
     const file = path.join(dir, ".gitignore");
     try {
       const captured = await readBytes(file, 32 * 1024);
       if (captured) return captured;
-      if (!allowed(dir)) return undefined;
+      if (!allowed(dir) || !debitWork()) return undefined;
       try {
         await fs.lstat(file);
       } catch (e) {
@@ -390,7 +395,7 @@ export async function authorizedSearch(
   async function visit(p: string, rules: Rule[], depth: number, source: ReadSource): Promise<void> {
     check();
     if (limited) return;
-    if (++entries > entryLimit || depth > 48) {
+    if (!debitWork() || depth > 48) {
       limited = true;
       return;
     }
@@ -438,7 +443,7 @@ export async function authorizedSearch(
       }
       const localRules = await directoryRules(p, rules);
       if (!localRules) return;
-      if (!allowed(p)) return;
+      if (!allowed(p) || !debitWork()) return;
       let dir;
       try {
         dir = await fs.opendir(p);
@@ -449,10 +454,10 @@ export async function authorizedSearch(
       for await (const child of dir) {
         if (limited) break;
         check();
-        if (child.isSymbolicLink()) continue;
+        if (child.isSymbolicLink()) { if (!debitWork()) break; continue; }
         if (child.isDirectory() && ignoreDirs.has(child.name)) {
           skippedDirs.add(child.name);
-          if (++entries > entryLimit) limited = true;
+          if (!debitWork()) break;
           continue;
         }
         await visit(path.join(p, child.name), localRules, depth + 1, source);
@@ -658,7 +663,7 @@ export async function authorizedSearch(
       return JSON.stringify({ matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content" });
     };
     for (const dir of proofDirs) {
-      if (++entries > entryLimit) return unverified();
+      if (!debitWork()) return unverified();
       const budgetBefore = rejectedReadBudgets;
       const now = await readRuleInput(dir);
       if (rejectedReadBudgets > budgetBefore) return unverified();
@@ -667,7 +672,7 @@ export async function authorizedSearch(
     }
     for (const d of contributing) {
       if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope) throw Error("SEARCH_NOT_AUTHORIZED");
-      if (++entries > entryLimit) return unverified();
+      if (!debitWork()) return unverified();
       const budgetBefore = rejectedReadBudgets;
       const again = await readBytes(d.file, isExtractedDocumentExt(path.extname(d.file).toLowerCase()) ? DOC_FILE : MAX_FILE);
       if (rejectedReadBudgets > budgetBefore) return unverified();
