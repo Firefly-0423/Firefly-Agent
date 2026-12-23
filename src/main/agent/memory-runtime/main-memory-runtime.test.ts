@@ -1194,6 +1194,17 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
+  if(scenario==="broad"){
+    const module=await import("../loop/search-observation"), real=module.createSearchSendFrame;
+    vi.spyOn(module,"createSearchSendFrame").mockImplementation(logical=>{
+      const frame=real(logical),atFinal=frame.atFinal;
+      frame.atFinal=(section)=>atFinal(()=>{
+        const budget=frame.budget!, debit=budget.debit.bind(budget);const began=performance.now();let steps=0,ruleBytes=0,firstStop:number|null=null;
+        budget.debit=(n=1,b=0)=>{steps+=n;ruleBytes+=b;const ok=debit(n,b);if(!ok&&firstStop===null)firstStop=steps;return ok;};
+        try{return section();}finally{console.info("S3-B bounded broad final",JSON.stringify({steps,ruleBytes,firstStop,exhausted:budget.exhausted,elapsedMs:performance.now()-began}));}
+      });return frame;
+    });
+  }
   const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ff-once-wire-"));
   cleanup.push(() => { if (path.dirname(home) !== path.resolve(os.tmpdir()) || !path.basename(home).startsWith("ff-once-wire-")) throw Error("fixture scope"); fs.rmSync(home, { recursive: true, force: true }); });
@@ -1347,7 +1358,7 @@ it("governed read S3-A: siblings share one cooperative deadline including each r
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"scope-batch-clock-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
   const ws={workspaceRoot:root,boundAt:1};fs.writeFileSync(path.join(root,"note.md"),"paper cotton");
   const grant=createRunLocalRetrieval({session:"session-a",mode:"work",currentMode:()=>"work",workspace:ws,liveWorkspace:()=>ws,available:id=>id==="search_text",documents:()=>[]});
-  const frame=createSearchSendFrame(),messages=[];let tick=0,charge=false;
+  const frame=createSearchSendFrame(Object.freeze({})),messages=[];let tick=0,charge=false;
   vi.spyOn(performance,"now").mockImplementation(()=>tick);
   for(const [id,query] of [["p","paper"],["c","cotton"]]){
     const o=observeRetrieval(grant,"search_text");
