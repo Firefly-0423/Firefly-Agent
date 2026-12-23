@@ -1182,7 +1182,7 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 
 // S3-A is intentionally separate from the strict, archived current-at-every-send
 // experiment above. Only local, ordinary, explicitly authorized synthetic data.
-type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings";
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
   const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
@@ -1190,6 +1190,8 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   cleanup.push(() => { if (path.dirname(home) !== path.resolve(os.tmpdir()) || !path.basename(home).startsWith("ff-once-wire-")) throw Error("fixture scope"); fs.rmSync(home, { recursive: true, force: true }); });
   const root = path.join(home, "workspace"), profile = path.join(home, "profile");
   fs.mkdirSync(root); fs.mkdirSync(profile);
+  const rule = path.join(root, ".gitignore");
+  if (scenario === "stable-rule" || scenario === "observed-rule-change") fs.writeFileSync(rule, "# rule alpha\n");
   const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
   const source = path.join(scenario === "selected-line" ? home : root, "colors.md");
   const bytes = scenario === "selected-line" ? old + "\n" + "OUTSIDE-SELECTED-ROW pigment" : old;
@@ -1223,13 +1225,13 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   f.onFetch(async request => {
     expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");
     const n = statuses.length, req = await request.json();
-    if (scenario === "service-unavailable" && n === 1) {
+    if (scenario === "service-unavailable" && n === 1 || scenario === "ordinary-retry" && n === 0) {
       statuses.push(503);
       return new Response("temporary synthetic outage", { status: 503, headers: { "Retry-After": "0" } });
     }
     statuses.push(200);
     if (n > 3) throw Error("UNEXPECTED_SYNTHETIC_REQUEST");
-    const calls = n === 0 ? group(false) : n === 1 && scenario === "next-tool-round" ? group(true) : [];
+    const calls = n === (scenario === "ordinary-retry" ? 1 : 0) ? group(false) : n === 1 && scenario === "next-tool-round" ? group(true) : [];
     const payload = calls.length ? { role: "assistant", tool_calls: calls } : { role: "assistant", content: "fixture complete" };
     const end = calls.length ? "tool_calls" : "stop";
     if (!req.stream) return Response.json({ choices: [{ index: 0, message: payload, finish_reason: end }] });
@@ -1241,7 +1243,10 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const original = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
   const sink = wrapTranscriptSink(original, { run: async (method, operation) => {
     const result = await operation();
-    if (method === "appendToolResult" && ++written === 1 && scenario === "ordinary-edit") fs.writeFileSync(source, edited);
+    if (method === "appendToolResult" && ++written === 1) {
+      if (scenario === "ordinary-edit") fs.writeFileSync(source, edited);
+      if (scenario === "observed-rule-change") fs.writeFileSync(rule, "# rule bravo\n");
+    }
     return result;
   } });
   const started = Date.now();
@@ -1272,7 +1277,7 @@ function assertDatedObservation(text: string, from: number, through: number) {
   const iso = text.match(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/)?.[0] ?? "";
   expect(Date.parse(iso)).toBeGreaterThanOrEqual(from); expect(Date.parse(iso)).toBeLessThanOrEqual(through);
 }
-it.each(["first", "ordinary-edit", "selected-line", "siblings"] as const)("governed read S3-A: first labeled observation reaches real prepared wire (%s)", async scenario => {
+it.each(["first", "ordinary-edit", "selected-line", "siblings", "stable-rule"] as const)("governed read S3-A: first labeled observation reaches real prepared wire (%s)", async scenario => {
   const r = await observeSearchFrames(scenario);
   expect(r.done.failure).toBeUndefined(); expect(r.statuses).toEqual([200, 200]);
   expect(r.at(1, "first-call")).toContain(r.old); expect(JSON.stringify(r.frames[1].filter(m => m.role === "system"))).not.toContain(r.old);
@@ -1291,4 +1296,17 @@ it("governed read S3-A: an actual 503 may not resend an observation or schedule 
   expect(r.at(1, "first-call")).toContain(r.old);
   expect(r.statuses, "first ordinary call, first accepted observation yielding 503; no further fetch").toEqual([200, 503]);
   expect(r.done.failure, "the controlled outage must not be reported as success").toBeDefined();
+}, 20000);
+
+it("governed read S3-A: changed policy observation does not authorize the former record; raw audit is retained", async () => {
+  const r = await observeSearchFrames("observed-rule-change");
+  expect(r.done.failure).toBeUndefined(); expect(r.statuses).toEqual([200,200]);
+  expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+  expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
+}, 20000);
+it("governed read S3-A: ordinary 503 before any observation still retries, then the actual search is usable", async () => {
+  const r = await observeSearchFrames("ordinary-retry");
+  expect(r.done.failure).toBeUndefined(); expect(r.statuses).toEqual([503,200,200]);
+  expect(r.at(0,"first-call")).toBe(""); expect(r.at(1,"first-call")).toBe("");
+  expect(r.at(2,"first-call")).toContain(r.old);
 }, 20000);
