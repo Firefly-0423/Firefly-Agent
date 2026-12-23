@@ -260,3 +260,19 @@ it("preserves billed Gemini usage once on a streaming safety refusal without rev
     expect(JSON.stringify([spans.mock.calls, f.emit.mock.calls])).not.toContain("blocked fixture");
   } finally { spans.mockRestore(); }
 });
+
+it("records MAX_TOKENS usage when the stream returns only thinking and rejects the empty answer", async () => {
+  const spans = vi.spyOn(telemetry, "recordLlmSpan");
+  const usage = { input: 73, output: 5 };
+  try {
+    const f = scenario({ adapter: { ...gateway().adapter, transport: "google-genai" },
+      streamChat: async input => {
+        markSent(input.wireAttempt);
+        input.onDelta?.({ type: "reasoning_delta", delta: "thinking" });
+        return { ...completed(""), thinking: "thinking", usage, finishReason: "length" };
+      } });
+    await expect(f.run()).rejects.toMatchObject({ code: "E_MODEL_RESPONSE_PARSE_FAILED" });
+    expect(spans).toHaveBeenCalledTimes(1);
+    expect(spans.mock.calls[0][0]).toMatchObject({ status: "error", usage });
+  } finally { spans.mockRestore(); }
+});

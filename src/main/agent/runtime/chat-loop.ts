@@ -242,6 +242,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       round: 1,
     });
   };
+  let emptyResponseUsage: ChatResponse["usage"];
   const streaming = async (history: ChatMessage[]): Promise<{ response: ChatResponse; needsReveal: boolean }> => {
     const request = makeRequest(history, true);
     const hinted = options.adapter.applyCacheHints?.(request, vendor) ?? request;
@@ -272,6 +273,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       publishText(timeFilter.finish());
       if (!visible.trim()) {
         if (response.text.trim()) return { response, needsReveal: true };
+        emptyResponseUsage = response.usage;
         throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "模型流式响应没有返回可见文本");
       }
       return { response: { ...response, text: visible, assistantMessage: { ...response.assistantMessage, content: visible } }, needsReveal: false };
@@ -288,6 +290,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(failure.message));
   };
   const requestWithFallback = async (history: ChatMessage[]) => {
+    emptyResponseUsage = undefined;
     options.signal?.throwIfAborted();
     wireAttempt = {};
     attemptStartedAtMs = Date.now();
@@ -304,7 +307,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     } catch (failure) {
       if (!(failure instanceof StreamUnavailableError) || partial) {
         if (shouldRecordFailure(failure)) {
-          recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure });
+          recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure, usage: emptyResponseUsage });
         }
         throw failure;
       }

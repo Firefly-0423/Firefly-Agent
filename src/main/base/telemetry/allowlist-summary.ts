@@ -272,7 +272,7 @@ export function sanitizeToolName(value: unknown): string {
 
 export function sanitizeRealTarget(value: unknown, fallbackToolName: string): string {
   if ((fallbackToolName === "desktop_control" || fallbackToolName === "computer_use_desktop") && typeof value === "string" &&
-      /^desktop_control:(foreground|background):(observe|click|double_click|scroll|type|key|drag|move|screenshot)$/.test(value)) {
+      /^desktop_control:(foreground|background|readonly|unknown):(observe|select_window|click|double_click|right_click|type|key|scroll|move|drag|wheel|finish|apply_private_click|screenshot|unknown)$/.test(value)) {
     return value;
   }
   return sanitizeToolName(fallbackToolName);
@@ -387,6 +387,10 @@ const HOST_SPANS = new Set([
 // Rebuild legacy display names instead of trusting the old, interpolated model/tool name.
 export function projectSpanName(name: string, fallback = "span"): string {
   if (HOST_SPANS.has(name)) return name;
+  if (name.startsWith("desktop_operator.")) {
+    const target = "desktop_control:unknown:" + name.slice("desktop_operator.".length);
+    if (sanitizeRealTarget(target, "computer_use_desktop") === target) return name;
+  }
   if (name.startsWith("execute_tool ")) {
     const target = name.slice("execute_tool ".length);
     const tool = target.startsWith("desktop_control:") ? "computer_use_desktop" : sanitizeToolName(target);

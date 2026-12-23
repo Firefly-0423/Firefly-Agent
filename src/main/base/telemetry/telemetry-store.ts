@@ -9,7 +9,9 @@ import { projectSpanName, sanitizeSpanAttributes, sanitizeToolName, sanitizeReal
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { computeToolHealthMetrics } from "../../../shared/otel-genai";
 import type {
+  ToolHealthRow,
   ExecutionPrimitive,
   TelemetryAttributeValue,
   TelemetryDashboardSnapshot,
@@ -610,12 +612,31 @@ export async function queryTelemetryDashboard(input: { days?: number; accountSco
       { days, accountScope, sinceMs },
     );
     retainedSpans = raw.retainedSpans;
+    const buckets = new Map<string, Omit<ToolHealthRow, keyof ReturnType<typeof computeToolHealthMetrics>>>();
     for (const item of raw.toolHealth) {
-      item.toolName = sanitizeToolName(item.toolName);
-      item.realTarget = sanitizeRealTarget(item.realTarget, item.toolName);
+      const toolName = sanitizeToolName(item.toolName);
+      const realTarget = sanitizeRealTarget(item.realTarget, toolName);
+      const key = JSON.stringify([toolName, realTarget]);
+      const bucket = buckets.get(key);
+      if (bucket) {
+        bucket.successCount += item.successCount;
+        bucket.failureCount += item.failureCount;
+        bucket.unknownCount += item.unknownCount;
+        bucket.notExecutedCount += item.notExecutedCount;
+      } else {
+        const { successCount, failureCount, unknownCount, notExecutedCount } = item;
+        buckets.set(key, { toolName, realTarget, successCount, failureCount, unknownCount, notExecutedCount });
+      }
     }
+    const toolHealth = [...buckets.values()].map(counts => ({ ...counts, ...computeToolHealthMetrics(counts) }));
+    toolHealth.sort((a, b) => Number(b.alert) - Number(a.alert)
+      || Number(b.executedCount > 0) - Number(a.executedCount > 0)
+      || (a.successRate ?? 1) - (b.successRate ?? 1)
+      || b.executedCount - a.executedCount
+      || b.notExecutedCount - a.notExecutedCount);
     return {
       ...raw,
+      toolHealth,
       enabled: isTelemetryEnabled(),
       droppedSpans,
       queueDepth: queue.length,

@@ -163,3 +163,9 @@ describe("allowlist-summary", () => {
     expect(sanitizeRealTarget("/Users/alice/evil", "fallback")).toBe("unknown_tool");
   });
 });
+
+it.each(["select_window", "right_click", "wheel", "finish", "apply_private_click"])("keeps the host desktop action %s", action => {
+  const target = "desktop_control:readonly:" + action;
+  expect(sanitizeRealTarget(target, "computer_use_desktop")).toBe(target);
+  expect(sanitizeRealTarget(target + ":secret", "computer_use_desktop")).toBe("computer_use_desktop");
+});

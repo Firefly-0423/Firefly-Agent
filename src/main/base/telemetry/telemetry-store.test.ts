@@ -512,3 +512,21 @@ it("pages complete traces with stable ties, failed children and scoped totals ev
   }
   expect(await listTelemetryTraces({ ...options, page: 3 })).toEqual({ page: 3, pageSize: 1, total: 2, items: [] });
 });
+
+it("combines legacy tool buckets after projection and derives health from the combined counts", async () => {
+  const dbPath = makeTempDb();
+  initializeTelemetry({ dbPath, enabled: true });
+  const recorded = (["success", "failure", "unknown", "not_executed"] as const).map(outcome =>
+    recordToolSpan({ toolName: "read_file", outcome, durationMs: 1 })!);
+  await shutdownTelemetry();
+  const db = new DatabaseSync(dbPath);
+  try {
+    const update = db.prepare("UPDATE telemetry_spans SET tool_name=?, real_target=? WHERE span_id=?");
+    recorded.forEach((span, i) => update.run("legacy_" + i, "legacy_" + i, span.spanId));
+  } finally { db.close(); }
+  initializeTelemetry({ dbPath, enabled: true });
+  expect((await queryTelemetryDashboard()).toolHealth).toEqual([{
+    toolName: "unknown_tool", realTarget: "unknown_tool", successCount: 1, failureCount: 1,
+    unknownCount: 1, notExecutedCount: 1, executedCount: 3, successRate: 1 / 3, lowSample: true, alert: true,
+  }]);
+});
