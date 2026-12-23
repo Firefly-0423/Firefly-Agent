@@ -24,6 +24,7 @@ import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import type { ChatMessage, ChatSession, ConversationMode, ConversationWorkspaceBinding, PendingChatMessage } from "../../../shared/chat-types";
 import * as chatsStore from "./chats-store";
 import type { WorkspaceBindingOwner } from "./workspace-binding-owner";
+import { createWorkspaceFolderChoices } from "./workspace-folder-choices";
 import { isRunAdjustmentInFlight } from "../../agent/runtime/pending-adjustment";
 import * as fs from "fs";
 import * as path from "path";
@@ -290,6 +291,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     memory ? memory.mutate(event, id, ids, commit) : commit();
 
   chatsStore.initialize(options.workspaceBindingOwner);
+  const choices=options.workspaceBindingOwner ? createWorkspaceFolderChoices(options.workspaceBindingOwner,()=>options.getChatContents?.(),activeChatTargetRegistry,validateAndNormalizeWorkspace) : undefined;
   // 进程刚启动时没有任何存活的运行，磁盘上遗留的插话标记都已过期，清回普通队列
   chatsStore.clearStalePendingAdjustMarks();
 
@@ -334,11 +336,12 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
 
   ipc.handle(
     IPC.CHATS_CREATE,
-    (event, payload?: { title?: string; identityId?: string | null; mode?: ConversationMode; temporary?: boolean }) => {
+    (event, payload?: { title?: string; identityId?: string | null; mode?: ConversationMode; temporary?: boolean; workspaceSelectionRef?:string; inheritWorkspaceFrom?:{sessionId:string;bindingId:string} }) => {
       const temporary = payload?.temporary === true;
       if (temporary && memory && memory.supportsTemporarySessions !== true) {
         throw new Error("TEMPORARY_CHAT_UNAVAILABLE");
       }
+      const source = !temporary && !payload?.workspaceSelectionRef ? choices?.inherit(event,payload?.mode,payload?.inheritWorkspaceFrom) : undefined;
       const created = chatsStore.createSession({
         title: payload?.title,
         identityId: payload?.identityId ?? null,
@@ -346,6 +349,13 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
         modelProfileId: getDefaultModelProfile()?.id,
         ...(temporary ? { temporary: true } : {}),
       });
+      if(choices && !temporary && choices.trusted(event)){
+        if(payload?.workspaceSelectionRef)choices.reserveNew(event,payload.workspaceSelectionRef,created.id,created.mode);
+        else if(source?.current() && source.binding){
+          const committed=chatsStore.setWorkspaceBinding(created.id,{...source.binding,boundAt:Date.now()});
+          if(committed)created.workspaceBinding=committed.workspaceBinding;
+        }
+      }
       broadcastChanged(event.sender);
       return publicSession(created);
     },
@@ -686,11 +696,13 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
 
   // ── 会话的工作区绑定 ──
 
-  ipc.handle(IPC.CHATS_SET_WORKSPACE, async (event, payload: { sessionId: string; workspaceRoot: string }) => {
+  ipc.handle(IPC.CHATS_SET_WORKSPACE, async (event, payload: { sessionId: string; workspaceRoot: string; selectionRef?:string }) => {
     if (!(payload?.sessionId && payload?.workspaceRoot)) {
       return { ok: false, error: "missing sessionId or workspaceRoot" };
     }
-    const existing = chatsStore.getSession(payload.sessionId);
+    const admitted=choices?.consume(event,payload.sessionId,payload.workspaceRoot,payload.selectionRef);
+    if(choices && !admitted)return {ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};
+    const existing = choices ? options.workspaceBindingOwner!.scope(payload.sessionId) : chatsStore.getSession(payload.sessionId);
     if (!existing) return { ok: false, error: "session not found" };
     const mode = existing.mode;
     if (mode !== "work" && mode !== "code") {
@@ -698,7 +710,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     }
     // 校验路径：目录要存在，并解析 realpath
     try {
-      const resolved = validateAndNormalizeWorkspace(payload.workspaceRoot);
+      const resolved = admitted ?? validateAndNormalizeWorkspace(payload.workspaceRoot);
       const binding: ConversationWorkspaceBinding = { workspaceRoot: resolved, displayName: path.basename(resolved), boundAt: Date.now() };
       if (!chatsStore.setWorkspaceBinding(payload.sessionId, binding)) {
         return { ok: false, error: "session not found" };
@@ -710,19 +722,19 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     }
   });
 
-  ipc.handle(IPC.CHATS_PICK_WORKSPACE_FOLDER, async (event) => {
+  ipc.handle(IPC.CHATS_PICK_WORKSPACE_FOLDER, async (event, request?: Parameters<ReturnType<typeof createWorkspaceFolderChoices>["start"]>[1]) => {
+    const attempt=choices?.start(event,request);
+    if(choices && !attempt)return {ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};
     const owner = BrowserWindow.fromWebContents(event.sender);
-    if (!owner) return { ok: false, error: "no window" };
-    const picked = await dialog.showOpenDialog(owner, {
-      properties: ["openDirectory"],
-      title: "选择工作区目录",
-    });
-    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true };
+    if (!owner) {attempt?.cancel();return { ok: false, error: "no window" };}
     try {
+      const picked = await dialog.showOpenDialog(owner, {properties:["openDirectory"],title:"选择工作区目录"});
+      if(picked.canceled||!picked.filePaths.length){attempt?.cancel();return {ok:false,canceled:true};}
+      if(attempt){const choice=attempt.finish(picked.filePaths[0]);return choice?{ok:true,...choice,displayName:path.basename(choice.path)}:{ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};}
       const resolved = validateAndNormalizeWorkspace(picked.filePaths[0]);
       return { ok: true, path: resolved, displayName: path.basename(resolved) };
     } catch (err) {
-      return { ok: false, error: errorText(err) };
+      attempt?.cancel();return { ok: false, error: errorText(err) };
     }
   });
 

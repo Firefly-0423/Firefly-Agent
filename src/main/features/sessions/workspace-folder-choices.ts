@@ -1,0 +1,79 @@
+import type { IpcMainInvokeEvent, WebContents } from "electron";
+import fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import type { ActiveChatTargetRegistry } from "../../platform/interaction/active-chat-target";
+import type { WorkspaceBindingOwner, WorkspaceScope } from "./workspace-binding-owner";
+type Event = Pick<IpcMainInvokeEvent,"sender"|"senderFrame">;
+type Mode = "work" | "code";
+type Destination = {purpose:"bind-session";sessionId:string;mode:Mode} | {purpose:"new-task";mode:Mode};
+type Choice = {
+  mode:Mode; dest?:string; origin:WebContents; frame:Event["senderFrame"]; requestedNew:boolean; ready:boolean;
+  scope?:WorkspaceScope; ref?:string; root?:string; key?:string; expires:number; dispose:()=>void;
+};
+const mode=(v:unknown):v is Mode=>v==="work"||v==="code";
+const directoryKey=(root:string):string|undefined=>{
+  try{const stat=fs.statSync(root,{bigint:true});return stat.isDirectory()&&stat.ino!==0n ? [stat.dev,stat.ino].join(":"):undefined;}catch{return undefined;}
+};
+export function createWorkspaceFolderChoices(
+  owner:WorkspaceBindingOwner, getChat:()=>WebContents|undefined, active:ActiveChatTargetRegistry,
+  normalize:(p:string)=>string,
+) {
+  // One outstanding choice per store, no collection of claims and no durable grants here.
+  let current:Choice|undefined;
+  const drop=(c=current)=>{if(c && current===c){current=undefined;c.dispose();}};
+  const trusted=(e:Event)=>{const host=getChat();return Boolean(host&&!host.isDestroyed()&&e.sender===host&&e.senderFrame&&host.mainFrame===e.senderFrame);};
+  const live=(c:Choice,e:Event)=>current===c && trusted(e) && e.sender===c.origin && e.senderFrame===c.frame
+    && performance.now()<c.expires && (!c.scope||c.scope.current());
+  function start(e:Event,d:Destination|undefined){
+    if(!trusted(e)||!d||!mode(d.mode)||(d.purpose!=="new-task"&&d.purpose!=="bind-session"))return undefined;
+    const target=active.getActive(), scope=d.purpose==="bind-session"?owner.scope(d.sessionId):undefined;
+    if(d.purpose==="bind-session" && (!scope||scope.mode!==d.mode||target?.sessionId!==d.sessionId||
+      target.mode!==d.mode||target.webContentsId!==e.sender.id))return undefined;
+    if(d.purpose==="new-task" && target && (target.mode!==d.mode||target.webContentsId!==e.sender.id))return undefined;
+    drop();
+    let stop=()=>{};
+    const c:Choice={mode:d.mode,dest:d.purpose==="bind-session"?d.sessionId:undefined,scope,origin:e.sender,frame:e.senderFrame,
+      requestedNew:d.purpose==="new-task",ready:false,expires:performance.now()+15*60_000,dispose:()=>{
+        stop();e.sender.removeListener("destroyed",died);e.sender.removeListener("did-start-navigation",navigated);
+      }};
+    const died=()=>drop(c);
+    const navigated=(_ev:unknown,_url:string,inPlace:boolean,main:boolean)=>{if(!inPlace&&main)drop(c);};
+    current=c; e.sender.once("destroyed",died);e.sender.on("did-start-navigation",navigated);
+    stop=active.onForegroundChange(next=>{
+      if(!c.requestedNew||!c.dest){drop(c);return;}
+      if(next?.sessionId===c.dest && next.mode===c.mode && next.webContentsId===c.origin.id && !c.ready){c.ready=true;return;}
+      drop(c);
+    });
+    return {
+      cancel:()=>drop(c),
+      finish(picked:string){
+        if(!live(c,e)) {drop(c);return undefined;}
+        try {
+          const root=normalize(picked),key=directoryKey(root);if(!key){drop(c);return undefined;}
+          c.root=root;c.key=key;c.ref=randomUUID();return {path:root,selectionRef:c.ref};
+        }catch{drop(c);return undefined;}
+      },
+    };
+  }
+  return {
+    start, trusted,
+    reserveNew(e:Event,ref:unknown,id:string,m:unknown){
+      const c=current;
+      if(!c||!live(c,e)||!c.requestedNew||c.dest||!c.ref||ref!==c.ref||m!==c.mode)return false;
+      const scope=owner.scope(id);if(!scope||scope.mode!==m)return false;
+      c.dest=id;c.scope=scope;return true;
+    },
+    consume(e:Event,id:string,claimed:unknown,ref:unknown){
+      const c=current,target=active.getActive();
+      if(!c||!live(c,e)||!c.root||!c.ref||ref!==c.ref||id!==c.dest||claimed!==c.root||!c.scope?.current()||
+        target?.sessionId!==id||target.mode!==c.mode||target.webContentsId!==e.sender.id)return undefined;
+      drop(c); // Spend before any subsequent store transition; a failed handoff cannot replay.
+      try{return normalize(c.root)===c.root && directoryKey(c.root)===c.key ? c.root:undefined;}catch{return undefined;}
+    },
+    inherit(e:Event,m:unknown,source:{sessionId?:unknown;bindingId?:unknown}|undefined){
+      if(!trusted(e)||!mode(m)||!source||typeof source.sessionId!=="string"||typeof source.bindingId!=="string")return undefined;
+      const currentSource=owner.scope(source.sessionId);
+      return currentSource?.mode===m && currentSource.binding?.bindingId===source.bindingId ? currentSource:undefined;
+    },
+  };
+}
