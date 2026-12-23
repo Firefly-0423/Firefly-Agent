@@ -1195,14 +1195,16 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 
 // S3-A is intentionally separate from the strict, archived current-at-every-send
 // experiment above. Only local, ordinary, explicitly authorized synthetic data.
-type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503";
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
-  if(scenario==="broad"){
+  let beforeFinal:(()=>void)|undefined;
+  if(scenario==="broad"||scenario==="broad-late-rule"){
     const module=await import("../loop/search-observation"), real=module.createSearchSendFrame;
     vi.spyOn(module,"createSearchSendFrame").mockImplementation(logical=>{
       const frame=real(logical),atFinal=frame.atFinal;
       frame.atFinal=(section)=>atFinal(()=>{
+        beforeFinal?.();beforeFinal=undefined;
         const budget=frame.budget!, debit=budget.debit.bind(budget);const began=performance.now();let steps=0,ruleBytes=0,firstStop:number|null=null;
         budget.debit=(n=1,b=0)=>{steps+=n;ruleBytes+=b;const ok=debit(n,b);if(!ok&&firstStop===null)firstStop=steps;return ok;};
         try{return section();}finally{console.info("S3-B bounded broad final",JSON.stringify({steps,ruleBytes,firstStop,exhausted:budget.exhausted,elapsedMs:performance.now()-began}));}
@@ -1216,11 +1218,11 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   fs.mkdirSync(root); fs.mkdirSync(profile);
   if(scenario.startsWith("broad")) for(let i=0;i<19;i++){const dir=path.join(root,"letters-"+i);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,"other.md"),"independent sample words");}
   const rule = path.join(root, ".gitignore");
-  if (scenario === "stable-rule" || scenario === "observed-rule-change") fs.writeFileSync(rule, "# rule alpha\n");
+  if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
   const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
   const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected"; let selectedNow=lineOnly;
   const source = path.join(lineOnly ? home : root, "colors.md");
-  const bytes = lineOnly ? old + "\n" + "OUTSIDE-SELECTED-ROW pigment" : old;
+  const bytes = lineOnly ? old + "\n" + "OUTSIDE-SELECTED-ROW pigment" : scenario==="broad-two" ? old+"\nANOTHER-LAWFUL-ROW pigment" : old;
   fs.writeFileSync(source, bytes); fs.writeFileSync(path.join(root, "next.md"), later);
   if (scenario === "ordinary-edit" || scenario === "observed-rule-change") {
     const observed = scenario === "ordinary-edit" ? source : rule;
@@ -1274,6 +1276,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
       if (scenario === "ordinary-edit") fs.writeFileSync(source, edited);
       if (scenario === "observed-rule-change" || scenario==="broad-rule") fs.writeFileSync(rule, "# rule bravo\n");
       if(scenario==="broad-unselected")selectedNow=false;
+      if(scenario==="broad-late-rule")beforeFinal=()=>fs.writeFileSync(rule,"# rule bravo\n");
     }
     return result;
   } });
@@ -1313,15 +1316,19 @@ it.each(["first", "ordinary-edit", "selected-line", "siblings", "stable-rule","b
   expect(JSON.stringify(r.frames)).not.toContain("OUTSIDE-SELECTED-ROW"); assertDatedObservation(r.at(1, "first-call"), r.started, r.finished);
   if (scenario === "siblings") { expect(r.at(1, "second-call")).toContain(r.later); assertDatedObservation(r.at(1, "second-call"), r.started, r.finished); }
 }, 20000);
-it.each(["broad","broad-selected","broad-next","broad-503"] as const)("governed read S3-A: wide observation is a real authorized excerpt, never its aggregate (%s)",async scenario=>{
+it.each(["broad","broad-selected","broad-next","broad-503","broad-two"] as const)("governed read S3-A: wide observation is a real authorized excerpt, never its aggregate (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario), wire=r.at(1,"first-call");
   expect(r.statuses).toEqual(scenario==="broad-503"?[200,503]:scenario==="broad-next"?[200,200,200]:[200,200]);
-  expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(1);expect(r.rawBody).not.toContain("本次核实命中节选");
-  expect(wire).toContain("本次核实命中节选，不说明其他位置");assertDatedObservation(wire,r.started,r.finished);
+  const original=JSON.parse(JSON.parse(r.rawBody).output);expect(original.totalMatches).toBe(scenario==="broad-two"?2:1);expect(r.rawBody).not.toContain("本次核实命中节选");
+  expect(wire.split("\n")[0]).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \| 本次核实命中节选，不说明其他位置$/u);assertDatedObservation(wire,r.started,r.finished);
   const row=JSON.parse(wire.slice(wire.indexOf("\n")+1));
-  expect(Object.keys(row).sort()).toEqual(["line","path","preview"]);expect(row.line).toBe(1);expect(row.path).toContain("colors.md");expect(row.preview).toBe(r.old);
+  expect(Object.keys(row).sort()).toEqual(["line","path","preview"]);expect(row.line).toBe(1);expect(row.path).toBe(original.matches[0].path);expect(row.preview).toBe(r.old);
+  if(scenario==="broad-two"){expect(r.rawBody).toContain("ANOTHER-LAWFUL-ROW");expect(JSON.stringify(r.frames)).not.toContain("ANOTHER-LAWFUL-ROW");}
   expect(JSON.stringify(r.frames[1])).not.toContain("OUTSIDE-SELECTED-ROW");expect(JSON.stringify(r.frames[1].filter(m=>m.role==="system"))).not.toContain(r.old);
   if(scenario==="broad-next"){expect(r.at(2,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(r.at(2,"second-call")).toContain(r.later);expect(JSON.stringify(r.frames[2])).not.toContain(r.old);}
+},20000);
+it("governed read S3-A: a relevant rule changed after choosing the broad projection cannot switch or sign another packet",async()=>{
+  const r=await observeSearchFrames("broad-late-rule");expect(r.statuses).toEqual([200]);expect(JSON.stringify(r.done.failure)).toContain("MEMORY_CONTEXT_TRANSCRIPT_STALE");expect(JSON.stringify(r.frames)).not.toContain(r.old);
 },20000);
 it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read S3-A: wide unprovable observations have no raw or derived fields (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
