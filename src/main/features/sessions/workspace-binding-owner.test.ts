@@ -64,7 +64,7 @@ async function setup() {
   };
   const set=(id:string,picked:Awaited<ReturnType<typeof pick>>)=>invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef});
   const bind=async(id:string,mode:"work"|"code"="work")=>{const picked=await pick(id,mode);expect(await set(id,picked)).toMatchObject({ok:true});return picked;};
-  return {store,invoke,create,active,pick,set,bind,event};
+  return {store,invoke,create,active,pick,set,bind,event,owner:options.workspaceBindingOwner};
 }
 describe("host workspace binding owner: real session IPC and store",()=>{
   it("normal Work and Code selections bind the chosen directory; a cancelled dialog leaves the current root and revision alone",async()=>{
@@ -241,5 +241,27 @@ describe("selection and session-owner boundaries before wiring",()=>{
     expect(old.workspaceRoot("search_text")).toBeUndefined();
     const fresh=operation==="delete"?h.create():id;await h.bind(fresh);
     expect((await reader(h,fresh)).workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));expect(old.workspaceRoot("search_text")).toBeUndefined();
+  });
+});
+
+describe("binding-owner lifecycle in the isolated host composition",()=>{
+  it("only a session created under the actual UI owner is enrolled; creating background history is not a workspace capability",async()=>{
+    const h=await setup();const background=h.store.createSession({mode:"work"}),interactive=h.create();
+    expect(h.owner.scope(interactive)?.mode).toBe("work");
+    expect(h.owner.scope(background.id)).toBeUndefined();
+  });
+  it("same logical id under a new incarnation never validates an earlier owner's captured binding",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);const previous=h.owner.scope(id)!;
+    expect(previous.binding?.workspaceRoot).toBe(fs.realpathSync(edge.folder));expect(previous.current()).toBe(true);
+    h.owner.created(id,"work",false);expect(previous.current()).toBe(false);expect(h.owner.peek(id)).toBeUndefined();
+    await h.bind(id);expect(previous.current()).toBe(false);expect(h.owner.peek(id)?.bindingId).not.toBe(previous.binding?.bindingId);
+  });
+  it("a constructed process owner cannot be silently installed into another fresh store instance",async()=>{
+    const h=await setup();const id=h.create();await h.bind(id);const original=h.owner.scope(id)!;
+    vi.resetModules();
+    const next=await import("./chats-store");
+    expect(()=>next.initialize(h.owner)).toThrow("WORKSPACE_OWNER_ALREADY_SELECTED");
+    expect(original.current()).toBe(true); // a rejected installation cannot revoke a valid sibling owner
+    h.owner.dispose();expect(original.current()).toBe(false);
   });
 });
