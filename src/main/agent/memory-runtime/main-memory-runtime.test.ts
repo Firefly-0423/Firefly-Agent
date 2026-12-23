@@ -1178,3 +1178,117 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
     }
   }finally{await memoryRun.close()}
 },20000);
+
+
+// S3-A is intentionally separate from the strict, archived current-at-every-send
+// experiment above. Only local, ordinary, explicitly authorized synthetic data.
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings";
+async function observeSearchFrames(scenario: ObservationScenario) {
+  const { createHash } = await import("node:crypto");
+  const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ff-once-wire-"));
+  cleanup.push(() => { if (path.dirname(home) !== path.resolve(os.tmpdir()) || !path.basename(home).startsWith("ff-once-wire-")) throw Error("fixture scope"); fs.rmSync(home, { recursive: true, force: true }); });
+  const root = path.join(home, "workspace"), profile = path.join(home, "profile");
+  fs.mkdirSync(root); fs.mkdirSync(profile);
+  const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
+  const source = path.join(scenario === "selected-line" ? home : root, "colors.md");
+  const bytes = scenario === "selected-line" ? old + "\n" + "OUTSIDE-SELECTED-ROW pigment" : old;
+  fs.writeFileSync(source, bytes); fs.writeFileSync(path.join(root, "next.md"), later);
+  if (scenario === "ordinary-edit") {
+    const stat = fs.lstatSync(source, { bigint: true }), real = fs.lstatSync.bind(fs);
+    vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const s = real(p, options);
+      return String(p) === source && s && typeof s.ino === "bigint"
+        ? Object.assign(Object.create(s), { ctimeNs: stat.ctimeNs, mtimeNs: stat.mtimeNs }) : s;
+    }) as typeof fs.lstatSync);
+  }
+  const { app } = await import("electron");
+  vi.spyOn(app, "getPath").mockImplementation(k => { if (k === "userData") return profile; throw Error("PRODUCT_DATA_READ_FORBIDDEN"); });
+  vi.spyOn(permissionSettings, "getCurrentLevel").mockReturnValue("per-action");
+  const { registerSearchTextTool } = await import("../tools/search-code-tools");
+  const prior = toolRegistry.getById("search_text"); registerSearchTextTool({ native: "off" });
+  cleanup.push(() => { toolRegistry.unregister("search_text"); if (prior) toolRegistry.register(prior); });
+  const binding = { workspaceRoot: root, boundAt: 1, bindingId: "s3-fixture" };
+  const selected = { kind: "document" as const, filePath: source, name: path.basename(source), readScope: {
+    path: source, name: path.basename(source), endLine: 1, totalLines: 2, partialAccepted: true,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  } };
+  const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work",
+    workspace: binding, liveWorkspace: () => binding, available: id => id === "search_text", documents: () => scenario === "selected-line" ? [selected] : [] });
+  const group = (second: boolean) => {
+    const calls = second ? [["second-call", "canvas"]] : scenario === "siblings" ? [["first-call", "pigment"], ["second-call", "canvas"]] : [["first-call", "pigment"]];
+    return calls.map(([id, query], index) => ({ index, id, type: "function", function: { name: "search_text", arguments: JSON.stringify({ query, response_format: "concise" }) } }));
+  };
+  const statuses: number[] = [];
+  f.onFetch(async request => {
+    expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");
+    const n = statuses.length, req = await request.json();
+    if (scenario === "service-unavailable" && n === 1) {
+      statuses.push(503);
+      return new Response("temporary synthetic outage", { status: 503, headers: { "Retry-After": "0" } });
+    }
+    statuses.push(200);
+    if (n > 3) throw Error("UNEXPECTED_SYNTHETIC_REQUEST");
+    const calls = n === 0 ? group(false) : n === 1 && scenario === "next-tool-round" ? group(true) : [];
+    const payload = calls.length ? { role: "assistant", tool_calls: calls } : { role: "assistant", content: "fixture complete" };
+    const end = calls.length ? "tool_calls" : "stop";
+    if (!req.stream) return Response.json({ choices: [{ index: 0, message: payload, finish_reason: end }] });
+    const events = [{ choices: [{ index: 0, delta: payload, finish_reason: null }] }, { choices: [{ index: 0, delta: {}, finish_reason: end }] }];
+    return new Response(events.map(e => "data: " + JSON.stringify(e) + "\n\n").join("") + "data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } });
+  });
+  const run = await f.runtime.openRun(f.grant(), { compactTarget: { mode: "work" } });
+  let written = 0;
+  const original = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
+  const sink = wrapTranscriptSink(original, { run: async (method, operation) => {
+    const result = await operation();
+    if (method === "appendToolResult" && ++written === 1 && scenario === "ordinary-edit") fs.writeFileSync(source, edited);
+    return result;
+  } });
+  const started = Date.now();
+  try {
+    const done = await runAgentLoop({ conversationMode: "work", vendorConfig: f.config, memoryRun: run, transcriptSink: sink, runId: "run-a",
+      systemPrompt: "Offline observations", messages: [{ role: "user", content: "Look up my sample colors." }],
+      tools: [toolRegistry.getById("search_text")!], config: { maxRounds: 5, maxParallelToolCalls: 1 },
+      toolOutputStore: new FileToolOutputStore(path.join(profile, "tool-outputs")), toolContext: { mode: "work", conversationId: "session-a",
+        runId: "run-a", userQuery: "Look up my sample colors.", resolvedWorkspaceRoot: root, localRetrieval, fileAccessLevel: "per-action" },
+      checkPermission: async id => id === "search_text" });
+    const receipts = (await f.store.read("session-a")).entries.filter(e => e.kind === "tool_result");
+    type M = { role: string; content: string; tool_call_id?: string };
+    const frames = f.sent.map(body => (JSON.parse(body).messages as M[]));
+    const at = (idx: number, id: string) => frames[idx]?.find(m => m.role === "tool" && m.tool_call_id === id)?.content ?? "";
+    const markers = frames.map((_, i) => ({ i, status: statuses[i], first: at(i, "first-call").includes(old), second: at(i, "second-call").includes(later),
+      firstUnavailable: at(i, "first-call") === RETRIEVAL_RESULT_UNAVAILABLE, marked: /Observed during this search/i.test(at(i, "first-call")),
+      wireSha256: createHash("sha256").update(f.sent[i]).digest("hex") }));
+    console.info("S3-A synthetic attempt ledger", JSON.stringify({ scenario, receipts: receipts.length, markers }));
+    expect(receipts[0]?.kind).toBe("tool_result");
+    if (receipts[0]?.kind !== "tool_result") throw Error("No paired synthetic receipt");
+    expect(receipts[0].payload.outcome).toBe("success"); expect(receipts[0].payload.message.content).toContain(old);
+    expect(fs.readFileSync(source, "utf8")).toBe(scenario === "ordinary-edit" ? edited : bytes);
+    return { frames, statuses, done, at, old, later, started, finished: Date.now() };
+  } finally { await run.close(); }
+}
+function assertDatedObservation(text: string, from: number, through: number) {
+  expect(text).toMatch(/Observed during this search; not a live filesystem assertion/i);
+  const iso = text.match(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/)?.[0] ?? "";
+  expect(Date.parse(iso)).toBeGreaterThanOrEqual(from); expect(Date.parse(iso)).toBeLessThanOrEqual(through);
+}
+it.each(["first", "ordinary-edit", "selected-line", "siblings"] as const)("governed read S3-A: first labeled observation reaches real prepared wire (%s)", async scenario => {
+  const r = await observeSearchFrames(scenario);
+  expect(r.done.failure).toBeUndefined(); expect(r.statuses).toEqual([200, 200]);
+  expect(r.at(1, "first-call")).toContain(r.old); expect(JSON.stringify(r.frames[1].filter(m => m.role === "system"))).not.toContain(r.old);
+  expect(JSON.stringify(r.frames)).not.toContain("OUTSIDE-SELECTED-ROW"); assertDatedObservation(r.at(1, "first-call"), r.started, r.finished);
+  if (scenario === "siblings") { expect(r.at(1, "second-call")).toContain(r.later); assertDatedObservation(r.at(1, "second-call"), r.started, r.finished); }
+}, 20000);
+it("governed read S3-A: later independent search reaches wire; preceding observation becomes only a re-search prompt", async () => {
+  const r = await observeSearchFrames("next-tool-round");
+  expect(r.done.failure).toBeUndefined(); expect(r.statuses).toEqual([200, 200, 200]);
+  expect(r.at(1, "first-call")).toContain(r.old); expect(r.at(2, "second-call")).toContain(r.later);
+  expect(r.at(2, "first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE); expect(JSON.stringify(r.frames[2])).not.toContain(r.old);
+  assertDatedObservation(r.at(2, "second-call"), r.started, r.finished);
+}, 20000);
+it("governed read S3-A: an actual 503 may not resend an observation or schedule a new model call", async () => {
+  const r = await observeSearchFrames("service-unavailable");
+  expect(r.at(1, "first-call")).toContain(r.old);
+  expect(r.statuses, "first ordinary call, first accepted observation yielding 503; no further fetch").toEqual([200, 503]);
+  expect(r.done.failure, "the controlled outage must not be reported as success").toBeDefined();
+}, 20000);
