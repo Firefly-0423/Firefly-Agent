@@ -13,10 +13,11 @@ import { registerSearchCodeTool, registerSearchTextTool } from "./search-code-to
 
 // Public test documents only. The clock projection emulates equal timestamps. It
 // never alters actual file bytes, realpath, owner authority, sizes, nlink or inode.
-const state = vi.hoisted(() => ({ times: new Map<string,{ctimeNs:bigint;mtimeNs:bigint}>(), unreadable: "", opened: [] as string[], reads: [] as {file: string; bytes: number}[], payloads: [] as string[][], matcherKeys: [] as string[][], afterRead: undefined as undefined | ((file: string) => void) }));
+const state = vi.hoisted(() => ({ times: new Map<string,{ctimeNs:bigint;mtimeNs:bigint}>(), requireDeferred: false, eagerBoundary: false, lstats: [] as string[], unreadable: "", opened: [] as string[], reads: [] as {file: string; bytes: number}[], payloads: [] as string[][], matcherKeys: [] as string[][], afterRead: undefined as undefined | ((file: string) => void) }));
 vi.mock("node:fs/promises", async importOriginal => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   async function lstat(p: Parameters<typeof real.lstat>[0], options?: Parameters<typeof real.lstat>[1]) {
+    state.lstats.push(String(p));
     const stat = await real.lstat(p, options);
     const pinned = state.times.get(String(p));
     return pinned && typeof stat.ino === "bigint" ? Object.assign(Object.create(stat), pinned) : stat;
@@ -47,7 +48,14 @@ vi.mock("node:fs/promises", async importOriginal => {
 vi.mock("./text-search-backend", async importOriginal => {
   const real = await importOriginal<typeof import("./text-search-backend")>();
   const matchAuthorizedText: typeof real.matchAuthorizedText = (...args) => {
-    state.payloads.push(args[0].map(d => d.text)); state.matcherKeys.push(...args[0].map(d => Object.keys(d).sort()));
+    const source = args[0] as unknown as Array<{text: string}> | (() => Array<{text: string}>);
+    const record = (docs: Array<{text: string}>) => {
+      state.payloads.push(docs.map(d => d.text)); state.matcherKeys.push(...docs.map(d => Object.keys(d).sort()));
+      return docs;
+    };
+    if (typeof source === "function") args[0] = (() => record(source())) as typeof args[0];
+    else if (state.requireDeferred) { state.eagerBoundary = true; throw Error("Fixture stopped before any matcher handoff."); }
+    else record(source);
     return real.matchAuthorizedText(...args);
   };
   return { ...real, matchAuthorizedText };
@@ -57,7 +65,7 @@ describe("governed read search: real host permission and current content", () =>
   let root: string, current: boolean, callId = 0;
   beforeEach(async () => {
     root = await af.mkdtemp(path.join(os.tmpdir(),"ff-governed-read-"));
-    state.afterRead=undefined; state.reads.length=0; state.payloads.length=0; state.matcherKeys.length=0; state.unreadable=""; current=true; callId=0; state.times.clear(); state.opened.length=0;
+    state.requireDeferred=false; state.eagerBoundary=false; state.lstats.length=0; state.afterRead=undefined; state.reads.length=0; state.payloads.length=0; state.matcherKeys.length=0; state.unreadable=""; current=true; callId=0; state.times.clear(); state.opened.length=0;
     const original = fs.lstatSync.bind(fs);
     vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, opt?: fs.StatSyncOptions) => {
       const current = original(p, opt), pin = state.times.get(String(p));
@@ -310,4 +318,72 @@ describe("governed read search: real host permission and current content", () =>
     expect(lease.assertCandidate("search_text", file)).toBe(true);
   });
 
+
+  it("checks the real selected-source grant at matcher dispatch, without ever submitting a withdrawn projection", async () => {
+    const attachment = path.join(root, "selected.md"), sibling = path.join(root, "sibling.md");
+    const body = "ordinary permitted fixture\nsecond line";
+    await af.writeFile(attachment, body); await af.writeFile(sibling, "amber");
+    let docs = [selectedDoc(attachment, body)];
+    const ctx = own(() => docs);
+    state.requireDeferred = true;
+    registerSearchTextTool({ native: "off", onBackend: () => { docs = []; } });
+    ctx.tools = [toolRegistry.getById("search_text")!];
+    const interrupted = await dispatchToolCall({ id: "selection-change", name:"search_text", arguments:'{"query":"amber"}' }, ctx);
+    // On a pre-fix eager API the test stops before handing any body to the backend.
+    expect(state.eagerBoundary).toBe(false);
+    expect(state.reads.some(e => e.file === attachment)).toBe(true);
+    expect(state.payloads.flat()).not.toContain("ordinary permitted fixture");
+    expect(interrupted.outcome).not.toBe("success");
+    expect(ctx.toolContext.localRetrieval.current("search_text")).toBe(true);
+    const again = await query(ctx, "amber");
+    expect(again.matches.map((m: {path: string})=>m.path)).toEqual(["sibling.md"]);
+  });
+
+  it.each([false, true])("never combines conflicting observations of a shared rule: changed=%s", async changed => {
+    const rule = path.join(root, ".gitignore");
+    await af.writeFile(rule, "ghost.md");
+    for (const name of ["first.md","other.md"]) await af.writeFile(path.join(root,name), "amber");
+    pin(root,rule);
+    let seen = false;
+    registerSearchTextTool({native:"off",onScanWork(n){if(n && !seen){seen=true;if(changed)fs.writeFileSync(rule,"first.md")}}});
+    const ctx=own();
+    const result=await dispatchToolCall({id:"shared-rules",name:"search_text",arguments:JSON.stringify({query:"amber",paths:["first.md","other.md"]})},ctx);
+    expect(seen).toBe(true);
+    if(!changed){expect(result.outcome).toBe("success");expect(JSON.parse(result.output!).matches).toHaveLength(2);return;}
+    expect(result.output??"").not.toContain("first.md");
+    if(result.outcome==="success")expect(JSON.parse(result.output!)).toMatchObject({scanLimited:true, matches:[],totalMatches:0});
+    else expect(result.output+result.message).toMatch(/SEARCH_NOT_AUTHORIZED|RETRIEVAL_SCOPE_UNAVAILABLE/);
+  });
+
+  it("reuses no admitted-file state across two real dispatcher tool IDs in one Code owner",async()=>{
+    const exact=path.join(root,"selected.md"),raw="amber excerpt\nanother line";await af.writeFile(exact,raw);
+    await af.writeFile(path.join(root,"common.ts"),"// amber");
+    const binding={workspaceRoot:root,boundAt:1,bindingId:"two-dispatches"},doc=selectedDoc(exact,raw);
+    const lease=createRunLocalRetrieval({session:"two-ids",mode:"code",currentMode:()=>"code",workspace:binding,
+      liveWorkspace:()=>binding,available:()=>true,documents:()=>[doc]});
+    registerSearchCodeTool({native:"off"});const base=own(()=>[doc],"code");
+    const ctx={...base,tools:[toolRegistry.getById("search_text")!,toolRegistry.getById("search_code")!],
+      toolContext:{...base.toolContext,localRetrieval:lease}};
+    try {
+      for(const [name,want] of [["search_text",["common.ts","selected.md"]],["search_code",["common.ts"]]] as const) {
+        const r=await dispatchToolCall({id:"pair-"+name,name,arguments:'{"query":"amber"}'},ctx);
+        expect(r.outcome,r.message).toBe("success");expect(JSON.parse(r.output!).matches.map((m:{path:string})=>m.path).sort()).toEqual(want);
+      }
+    } finally {toolRegistry.unregister("search_code");}
+  });
+
+  it.each([false,true])("counts rule opens and missing-rule probes against the same work cap: present=%s",async present=>{
+    const file=path.join(root,"only.md"),rule=path.join(root,".gitignore");
+    await af.writeFile(file,"amber");if(present)await af.writeFile(rule,"#");
+    registerSearchTextTool({native:"off",limits:{files:1,entries:present?2:1,bytes:256}});
+    const ctx=own(),r=await dispatchToolCall({id:"tight-work",name:"search_text",arguments:'{"query":"amber","paths":["only.md"]}'},ctx);
+    expect(r.outcome).toBe("success");expect(JSON.parse(r.output!)).toMatchObject({scanLimited:true,matches:[],totalMatches:0});
+    if(present)expect(state.opened.length).toBeLessThanOrEqual(2);
+    else {expect(state.lstats).not.toContain(rule);expect(state.opened).toEqual([]);}
+    state.opened.length=0;
+    registerSearchTextTool({native:"off",limits:{files:1,entries:128,bytes:256}});
+    const allowed=await query(own(),"amber");expect(allowed.matches).toHaveLength(1);
+    expect(state.opened.filter(p=>p===file)).toHaveLength(2);
+    if(present)expect(state.opened.filter(p=>p===rule)).toHaveLength(2);
+  });
 });
