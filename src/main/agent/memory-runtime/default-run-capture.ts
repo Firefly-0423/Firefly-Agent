@@ -336,7 +336,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       if(acceptedNewSummary && (projection || summaryIds.length))acceptedCompactionGeneration++;
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
-        ...(current.transientRetrieval ? {transientRetrieval:true} : {}),
+        ...(current.transientRetrieval ? {transientRetrieval:true,searchFrame:current.searchFrame} : {}),
         ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
         ...(projection ? { summaryProjection: projection } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },

@@ -1,3 +1,4 @@
+import { searchSource, type SearchSendFrame } from "./search-observation";
 import { canonicalJson } from "../../base/utils/canonical-json";
 import { maskContextSecrets } from "../../memory/core/source-secret-screen";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -8,7 +9,13 @@ import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 
 export const RETRIEVAL_RESULT_UNAVAILABLE = "[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
 
-type Witness = { current: () => boolean; expected: string };
+type Witness = { current: () => boolean; original:()=>boolean; parent?:string; expected: string };
+const searchOwners=new WeakMap<()=>void,()=>boolean>();
+export function projectStoredSearch(check:()=>void,frame:SearchSendFrame|undefined,call:string,text:string):string|undefined {
+  const owner=searchOwners.get(check),source=owner&&searchSource(owner);
+  if(!source || !frame)return undefined;
+  return frame.project(call,maskContextSecrets(text),()=>{try{check();return true;}catch{return false;}},source);
+}
 const liveMessages = new WeakMap<ChatMessage, () => boolean>();
 const byStore = new WeakMap<ConversationTranscriptStore, Map<string, Map<string, Map<string, Witness>>>>();
 
@@ -24,7 +31,7 @@ function bind(current: () => boolean): () => boolean {
 export function bindLiveRetrievalMessage(message: ChatMessage, current: () => boolean): void {
   liveMessages.set(message, bind(current));
 }
-export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, message: ChatMessage, current: () => boolean): void {
+export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, message: ChatMessage, current: () => boolean, parent?:string): void {
   if (!message.toolCallId || !isLocalRetrievalId(message.name ?? "")) return;
   const expected = receiptBody(message);
   if (expected === undefined) return;
@@ -36,7 +43,7 @@ export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, c
   runs.set(run, calls);
   // A repeated call ID must never exchange the original result for another authorization.
   if (!calls.has(message.toolCallId) && calls.size < 2048)
-    calls.set(message.toolCallId, { expected, current: bind(current) });
+    calls.set(message.toolCallId, { expected, current: bind(current), original: current, parent });
 }
 export function retireStoredRetrievalMessages(store: ConversationTranscriptStore, conversation: string, run: string): void {
   const conversations=byStore.get(store), runs=conversations?.get(conversation);
@@ -46,8 +53,9 @@ export function retireStoredRetrievalMessages(store: ConversationTranscriptStore
 export function currentStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, entry: TranscriptEntry): (() => void) | undefined {
   if (entry.kind !== "tool_result" || entry.runId !== run || entry.payload.outcome !== "success") return undefined;
   const witness = byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId);
-  if (!witness || !witness.current() || witness.expected !== receiptBody(entry.payload.message)) return undefined;
-  return () => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!witness.current()) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
+  if (!witness || (witness.parent!==undefined && witness.parent!==entry.payload.assistantEntryId) || !witness.current() || witness.expected !== receiptBody(entry.payload.message)) return undefined;
+  const check = () => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!witness.current()) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
+  if(witness.parent===entry.payload.assistantEntryId)searchOwners.set(check,witness.original);return check;
 }
 export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true): { messages: ChatMessage[]; checks: (()=>boolean)[] } {
   const checks: (()=>boolean)[] = [];

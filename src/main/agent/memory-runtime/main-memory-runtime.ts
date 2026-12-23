@@ -42,6 +42,7 @@ export interface MainMemoryModelBinding {
   /** Revalidates the saved profile/configuration revision without mutating settings. */
   assertCurrent(): void;
 }
+type SearchSendFrame=import("../loop/search-observation").SearchSendFrame;
 export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof createMainContext>["assemble"]>[1], "sessionId" | "signal"> & {
   /** Synchronous Main capture fence, rechecked at the SDK's final wire-send boundary. */
   assertCurrent(): void;
@@ -49,6 +50,7 @@ export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof create
   contextNotice?: string;
   /** Do not retain diagnostic prompts or model replies with transient authorized retrieval. */
   transientRetrieval?:boolean;
+  searchFrame?: SearchSendFrame;
   /** Optional Main-only projection tied to the exact authorized historical transcript prefix. */
   summaryProjection?: { id: string; token: object; messages: ChatMessage[] };
   historyCoverage?: import("../../../shared/context-usage").MemoryUseReceipt["historyCoverage"];
@@ -181,7 +183,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     }
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
-      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string; transientRetrieval?:boolean;
+      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string; transientRetrieval?:boolean; searchFrame?:SearchSendFrame;
       summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
       recallWire?:RecallWireSet;
       extra?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
@@ -210,6 +212,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const counter: TokenCounter = { capability, count: async (request, countOptions) => {
       assertCurrent(); const value = await supplied.counter.count(request, countOptions); assertCurrent(); return value;
     } };
+    const observationGates=new WeakMap<PreparedModelCall,()=>void>();
     function prepare(units: ContextUnit[], facts: ContextFact[], sOnly = false): PreparedRequest {
       assertCurrent(); const frame = active ?? responsePreparation;
       if (!frame) contextFail("MEMORY_CONTEXT_RUNTIME_INACTIVE");
@@ -248,6 +251,8 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
         ...(dynamicTail ? { dynamicTail } : {}),
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
+      const observationGate=!sOnly && frame.searchFrame?.release(request.messages);
+      if(observationGate)observationGates.set(call,observationGate);
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
       const probe=probeInboundEvidence(included.flatMap(p=>p.atSend()?.content??[]));if(probe)probed.set(call,probe);
       frame.cache.set(cacheKey, call);
@@ -350,7 +355,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             }
           },
           onDiagnostic,
-          guardSend,
+          guardSend, ...(observationGates.has(prepared)?{beforeActualDelivery:observationGates.get(prepared),allowRetries:false}:{}),
         }).then(result=>{recallTaint=mergeInboundTaint(recallTaint,probed.get(prepared));return result;}).catch(error => {
           if (boundaryFailure !== undefined) { providerFailure = boundaryFailure; throw boundaryFailure; }
           // Explicit capability refusal is the only safe retry signal; do not expose provider text.
@@ -397,7 +402,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           if (sources.contextNotice !== undefined && typeof sources.contextNotice !== "string") contextFail("MEMORY_CONTEXT_INPUT_INVALID");
           active.contextNotice = sources.contextNotice;
-          active.transientRetrieval = sources.transientRetrieval;
+          active.transientRetrieval = sources.transientRetrieval;active.searchFrame=sources.searchFrame;
           if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson({
             id: sources.summaryProjection.id, messages: sources.summaryProjection.messages,
           }, true));
@@ -413,7 +418,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               authorizeRead(dependency); for (const target of dependency.partition.sessions) authorizeRead(target);
             }
           }
-          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, transientRetrieval:_transientRetrieval, historyCoverage, ...evidence } = sources;
+          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, transientRetrieval:_transientRetrieval, searchFrame:_searchFrame, historyCoverage, ...evidence } = sources;
           const assemble = () => context!.assemble(run.actorToken, { ...evidence,
             ...(sources.summaryProjection ? { summaryProjectionToken: sources.summaryProjection.token } : {}),
             sessionId: run.identity.sessionId, signal: callSignal });

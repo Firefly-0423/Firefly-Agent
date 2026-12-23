@@ -39,6 +39,8 @@ export interface PreparedModelCallInput {
   guardSend?: (send:()=>Promise<Response>, attempt:number)=>Promise<Response>;
   /** Secondary leased operations issue at most one wire request. */
   allowRetries?: boolean;
+  /** Main-issued one-use observation batch: called only for an actual transport, after all prior checks. */
+  beforeActualDelivery?:()=>void;
   onDelta?: (delta: UnifiedStreamDelta) => void;
   onDiagnostic?: SdkStreamRunInput["onDiagnostic"];
   onModelExecution?: (phase: "start" | "end", terminal?: "completed" | "failed" | "cancelled") => void;
@@ -441,6 +443,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
             status: "error",
           });
           previousAttempt = { startedAtMs: Date.now(), durationMs: 0 };
+          input.beforeActualDelivery?.();
           markSent(wireAttempt);
           dispatched=true;
           response = await delegate(watched, { dispatcher: call.adapter.transport === "ollama-native"

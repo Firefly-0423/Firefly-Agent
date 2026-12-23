@@ -264,11 +264,12 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
   const message = advertised ? { ...input.message, name: advertised } : input.message;
   run.messages.push(message);
   try {
-    await run.input.transcriptSink?.appendToolResult({ assistantEntryId: requireAssistantEntryId(run), message,
+    const parent=run.input.transcriptSink ? requireAssistantEntryId(run):undefined;
+    await run.input.transcriptSink?.appendToolResult({ assistantEntryId: parent!, message,
       outcome: input.outcome, ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
     if(input.retrievalCurrent){
       bindLiveRetrievalMessage(message,input.retrievalCurrent);
-      if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent);
+      if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent,parent);
     }
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);

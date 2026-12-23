@@ -1,4 +1,5 @@
-import { currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
+import { projectStoredSearch, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
@@ -90,12 +91,13 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
   if(ticket)for(const attempt of adjustments.values())if(attempt.ticket===ticket)attempt.observed={revision,epoch:mutationEpoch};
  });
  let leased:CanonicalTranscript[]|null=null;
+ let searchFrame:SearchSendFrame|undefined;
  const turns=(snapshot:TranscriptSnapshot,attachmentChecks?:Set<()=>void>,runId?:string,retrievalSequences?:Set<number>)=>{
   const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture,options.scopedRetrieval===true,runId?entry=>{
    const proof=currentStoredRetrievalMessage(options.store,actor.sessionId,runId,entry);
    if(proof)retrievalSequences?.add(entry.seq);
    return proof;
-  }:undefined),result:CanonicalTranscript[]=[];
+  }:undefined,searchFrame),result:CanonicalTranscript[]=[];
   for(let i=0;i<whole.unit.messages.length;i++){
    const message=whole.unit.messages[i],source=whole.provenance![i];
    if(message.role==="user"){
@@ -141,14 +143,14 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
     const previous=runId?runs.get(runId):undefined;
     if(continuation&&(!previous||previous.incarnation!==incarnation||raw.entries.some(entry=>entry.kind==="interruption"&&entry.runId===runId||entry.seq>previous.throughSeq&&entry.kind==="turn_rewind")))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
     if(!continuation&&runId&&raw.entries.some(entry=>(entry.kind==="assistant"||entry.kind==="interruption")&&entry.runId===runId))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
-    if(!raw.entries.length)contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");const attachmentChecks=new Set<()=>void>(),retrievalSequences=new Set<number>(),snapshots=turns(raw,attachmentChecks,runId,retrievalSequences),caps:object[]=[];if(!snapshots.length||snapshots.length>1000)contextFail("MEMORY_CONTEXT_INPUT_INVALID");leased=snapshots;
+    if(!raw.entries.length)contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");searchFrame=createSearchSendFrame();const attachmentChecks=new Set<()=>void>(),retrievalSequences=new Set<number>(),snapshots=turns(raw,attachmentChecks,runId,retrievalSequences),caps:object[]=[];if(!snapshots.length||snapshots.length>1000)contextFail("MEMORY_CONTEXT_INPUT_INVALID");leased=snapshots;
     try{
      const current=snapshots.at(-1)!,user=current.provenance![0];
      if(continuation&&(user.turnId!==previous!.userTurnId||user.revision!==previous!.userRevision))contextFail("MEMORY_CONTEXT_STREAM_RUN_REUSED");
      for(const snapshot of snapshots)caps.push(await options.context.captureTranscript(options.actorToken,provider,snapshot.unit.id));
      const firstLiveRetrieval=snapshots.findIndex(row=>row.provenance!.some(source=>retrievalSequences.has(source.seq)));
      if(runId&&!continuation)runs.set(runId,{incarnation,userTurnId:user.turnId!,userRevision:user.revision!,throughSeq:raw.throughSeq});
-     return {store:options.store,transcriptTokens:caps,checkpointProofs:snapshots.map(snapshot=>checkpointTurnProof(snapshot.provenance!)),transientRetrieval:firstLiveRetrieval>=0,summaryTurnCount:(minRecent:number)=>Math.min(firstLiveRetrieval<0?snapshots.length:firstLiveRetrieval,historicalSummaryTurnCount(snapshots.map(snapshot=>snapshot.unit.messages),minRecent)),throughSeq:raw.throughSeq,userTurnId:user.turnId!,userRevision:user.revision!,userText:canonicalUserText(raw.entries.find(entry=>entry.id===user.entryId)!),mutationRevision:revision,assertCurrent:(()=>{const epoch=mutationEpoch;return ()=>{assertOpen();if(mutationEpoch!==epoch)contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");for(const check of attachmentChecks)check()}})()};
+     return {store:options.store,searchFrame,transcriptTokens:caps,checkpointProofs:snapshots.map(snapshot=>checkpointTurnProof(snapshot.provenance!)),transientRetrieval:firstLiveRetrieval>=0,summaryTurnCount:(minRecent:number)=>Math.min(firstLiveRetrieval<0?snapshots.length:firstLiveRetrieval,historicalSummaryTurnCount(snapshots.map(snapshot=>snapshot.unit.messages),minRecent)),throughSeq:raw.throughSeq,userTurnId:user.turnId!,userRevision:user.revision!,userText:canonicalUserText(raw.entries.find(entry=>entry.id===user.entryId)!),mutationRevision:revision,assertCurrent:(()=>{const epoch=mutationEpoch;return ()=>{assertOpen();if(mutationEpoch!==epoch)contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");for(const check of attachmentChecks)check()}})()};
     }finally{leased=null}
    });
   }
@@ -290,7 +292,7 @@ function canonicalUserText(entry:TranscriptEntry):string {
  const payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
  if(!payload||typeof payload.text!=="string")contextFail("MEMORY_CONTEXT_TRANSCRIPT_FORMAT_UNSUPPORTED");return payload.text;
 }
-function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry)=> (()=>void)|undefined):CanonicalTranscript {
+function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry)=> (()=>void)|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
  let sequence=0;
  const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry, "live"|"withheld">();
  for(const entry of snapshot.entries){
@@ -305,6 +307,9 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   }
  }
  const active=materializeTranscript(snapshot.entries,runReader??{get:()=>null},{missingRunEvidence:"unknown"});
+ let latestNonTool=active.messages.length-1;
+ while(latestNonTool>=0 && active.messages[latestNonTool].role==="tool")latestNonTool--;
+ const lastCallParent=active.messages[latestNonTool]?.role==="assistant"?active.messageSources![latestNonTool].id:undefined;
  const latestUser=active.messages.map(message=>message.role).lastIndexOf("user");
  const messages:ContextMessage[]=maskContextSecrets(active.messages.map((message,index)=>{
   const entry=active.messageSources![index],payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
@@ -323,13 +328,18 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   if(Object.keys(message).some(key=>!["role","content","toolCalls","toolCallId","name","thinking","rawAssistant","visibility","internal"].includes(key)))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   const priorCall=entry.kind==="tool_result"?snapshot.entries.find(e=>e.kind==="assistant"&&e.id===entry.payload.assistantEntryId):undefined;
   const priorName=priorCall?.kind==="assistant"?priorCall.payload.toolCalls?.find(call=>call.id===message.toolCallId)?.name:undefined;
+  let observedText:string|undefined;
   if(message.role==="tool"&&entry.kind==="tool_result"&&scopedRetrieval&&isLocalRetrievalId(priorName??message.name??"")){
-   const proof=retrievalProof?.(entry);
+   let proof=retrievalProof?.(entry);
+   if(searchFrame && searchTool(priorName??message.name)){
+    observedText=proof&&entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string" ? projectStoredSearch(proof,searchFrame,entry.payload.toolCallId,message.content):undefined;
+    if(observedText===undefined)proof=undefined;
+   }
    scopedProofs.set(entry,proof?"live":"withheld");
    if(proof)attachmentChecks?.add(proof);
    else return {role:"tool",text:RETRIEVAL_RESULT_UNAVAILABLE,toolCallId:message.toolCallId,name:message.name??priorName};
   }
-  const text=typeof message.content==="string"?message.content:Array.isArray(message.content)?message.content.filter(block=>block?.type==="text"&&typeof block.text==="string").map(block=>block.type==="text"?block.text:"").join("\n"):"";
+  const text=observedText!==undefined?observedText:typeof message.content==="string"?message.content:Array.isArray(message.content)?message.content.filter(block=>block?.type==="text"&&typeof block.text==="string").map(block=>block.type==="text"?block.text:"").join("\n"):"";
   const result:ContextMessage={role:message.role,text};
   if(message.content!==undefined&&typeof message.content!=="string")result.content=structuredClone(message.content);
   if(message.thinking!==undefined)result.thinking=message.thinking;
