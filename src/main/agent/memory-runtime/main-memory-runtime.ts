@@ -392,7 +392,12 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               // Actual transport can be later than this ephemeral admission. Keep the same grant and
               // batch fence until the prepared sender reaches its real first byte, without durable state.
               const search=observationGates.has(prepared)?captured.searchFrame:undefined;
-              return { result: sendPrepared(prepared,search?send=>search.atFinal(()=>{validate();return send();}):undefined) };
+              return { result: sendPrepared(prepared,search?async send=>{
+                const claimed=await options.actorAuthority.coordinate(()=>search.atFinal(()=>{
+                  validate();return {pending:send()};
+                }));
+                return claimed.pending;
+              }:undefined) };
             });
             const response = await sent.result; validate();
             meter?.record(response.usage, performance.now() - meterStarted);
