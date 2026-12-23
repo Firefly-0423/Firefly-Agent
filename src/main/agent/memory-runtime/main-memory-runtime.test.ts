@@ -1125,3 +1125,56 @@ it("cannot borrow a nonempty Worldbook handle issued to another Work run in that
     expect(f.sent).toHaveLength(1);
   } finally { await first.close(); }
 });
+
+
+// The existing SQLite fixture supplies only the controlled provider response.
+// Runner, registered search tool, read owner, persisted receipt, replay compiler
+// and provider serializer all execute their product implementations.
+it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work search receipt at the next provider request, %s",async scenario=>{
+  const f=await fixture("persistent",false,{defaultCapture:true,scopedSqliteTranscript:true,offlineAgentLoopAdapter:true});
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),"ff-search-next-wire-"));
+  cleanup.push(()=>{if(path.dirname(home)!==path.resolve(os.tmpdir())||!path.basename(home).startsWith("ff-search-next-wire-"))throw Error("fixture scope");fs.rmSync(home,{recursive:true,force:true})});
+  const root=path.join(home,"workspace"),profile=path.join(home,"synthetic-profile");fs.mkdirSync(root);fs.mkdirSync(profile);
+  const source=path.join(root,"shade.md"),before="FIRST-CEDAR paint",after="FRESH-CEDAR paint";fs.writeFileSync(source,before);
+  const stamp=fs.lstatSync(source,{bigint:true}),lstat=fs.lstatSync.bind(fs);
+  // Only timestamps of this one already-authorized public file are projected.
+  // All ownership, inode, size, nlink, actual reads, SQLite commits and bytes are real.
+  vi.spyOn(fs,"lstatSync").mockImplementation(((p:fs.PathLike,options?:fs.StatSyncOptions)=>{
+    const st=lstat(p,options);
+    if(String(p)===source&&st&&typeof st.ino==="bigint")return Object.assign(Object.create(st),{mtimeNs:stamp.mtimeNs,ctimeNs:stamp.ctimeNs});
+    return st;
+  }) as typeof fs.lstatSync);
+  const {app}=await import("electron");vi.spyOn(app,"getPath").mockImplementation(k=>{if(k==="userData")return profile;throw Error("PRODUCT_DATA_READ_FORBIDDEN")});
+  vi.spyOn(permissionSettings,"getCurrentLevel").mockReturnValue("per-action");
+  const {registerSearchTextTool}=await import("../tools/search-code-tools");const prev=toolRegistry.getById("search_text");
+  registerSearchTextTool({native:"off"});cleanup.push(()=>{toolRegistry.unregister("search_text");if(prev)toolRegistry.register(prev)});
+  const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-1"};
+  const localRetrieval=createRunLocalRetrieval({session:"session-a",mode:"work",workspace:binding,currentMode:()=>"work",liveWorkspace:()=>binding,available:id=>id==="search_text",documents:()=>[]});
+  let n=0,committed=false;
+  f.onFetch(async request=>{expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");const rq=await request.json();
+    const first=n++===0,payload=first?{role:"assistant",tool_calls:[{index:0,id:"actual-search",type:"function",function:{name:"search_text",arguments:JSON.stringify({query:"paint",response_format:"concise"})}}]}:{role:"assistant",content:"done"},
+      end=first?"tool_calls":"stop";if(!rq.stream)return Response.json({choices:[{index:0,message:payload,finish_reason:end}]});
+    return new Response([{choices:[{index:0,delta:payload,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:end}]}].map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}});
+  });
+  const memoryRun=await f.runtime.openRun(f.grant(),{compactTarget:{mode:"work"}});
+  const original=createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"});
+  const transcriptSink=wrapTranscriptSink(original,{run:async(method,operation)=>{const result=await operation();if(method==="appendToolResult"&&!committed){committed=true;if(scenario==="ordinary-edit")fs.writeFileSync(source,after)}return result}});
+  try{
+    const result=await runAgentLoop({conversationMode:"work",vendorConfig:f.config,memoryRun,transcriptSink,runId:"run-a",systemPrompt:"Synthetic search receipt test",
+      messages:[{role:"user",content:"Find paint."}],tools:[toolRegistry.getById("search_text")!],config:{maxRounds:3,maxParallelToolCalls:1},
+      toolOutputStore:new FileToolOutputStore(path.join(profile,"tool-outputs")),toolContext:{mode:"work",conversationId:"session-a",runId:"run-a",userQuery:"Find paint.",resolvedWorkspaceRoot:root,localRetrieval,fileAccessLevel:"per-action"},
+      checkPermission:async(id)=>id==="search_text"});
+    expect(committed).toBe(true);const pair=(await f.store.read("session-a")).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId==="actual-search");
+    expect(pair?.kind).toBe("tool_result");if(pair?.kind!=="tool_result")throw Error("missing actual paired receipt");expect(pair.payload.outcome).toBe("success");
+    expect(pair.payload.message.content).toContain(before);expect(fs.readFileSync(source,"utf8")).toBe(scenario==="unchanged"?before:after);
+    const frames=f.sent.slice(1).map(body=>JSON.parse(body).messages as Array<{role:string;content:string;tool_call_id?:string}>);
+    if(scenario==="unchanged"){
+      expect(result.failure).toBeUndefined();expect(frames).toHaveLength(1);expect(frames[0].find(m=>m.role==="tool"&&m.tool_call_id==="actual-search")?.content).toContain(before);
+      expect(JSON.stringify(frames[0].filter(m=>m.role==="system"))).not.toContain(before);
+    }else{
+      // No new request, a rebuilt current answer, or an unavailable projection
+      // are acceptable. Reusing the stale original body in a new request is not.
+      expect(JSON.stringify(frames),"a new SDK request replayed the old paint label as current").not.toContain(before);
+    }
+  }finally{await memoryRun.close()}
+},20000);
