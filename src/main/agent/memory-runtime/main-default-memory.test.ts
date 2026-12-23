@@ -51,7 +51,7 @@ const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { reopenedSqlite?:boolean; lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
     projectWire?: {
       prepared(count:number):void|Promise<void>;
       committed(state:Readonly<{revision:number;pending:boolean;witnessed:boolean;finalized:boolean}>):void;
@@ -59,7 +59,8 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
   const { createMainDefaultMemory } = await import("./main-default-memory");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
   const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
-  const repo = openMemoryRepository({ databasePath, key, clock: Date.now, enableBatchJournal: options.batchJournal });
+  const openRepo=()=>openMemoryRepository({ databasePath, key, clock: Date.now, enableBatchJournal: options.batchJournal });
+  let repo=openRepo();
   const commands: any[] = []; let pauseNaturalOperation: string | undefined;
   const transport = { sourceCommand: async (command: unknown) => { commands.push(command); return repo.sourceCommand(command); },
     contextCommand: async (command: unknown) => { commands.push(command); return repo.contextCommand(command); },
@@ -82,7 +83,11 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
     ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
     : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
-  const store = new ConversationTranscriptStore(storage.dataRoot), runStore = new AgentRunStore(root);
+  const transcriptData=options.reopenedSqlite?path.join(root,"transcript-fixture"):storage.dataRoot;
+  if(options.reopenedSqlite)fs.mkdirSync(transcriptData);
+  let store=new ConversationTranscriptStore(transcriptData), runStore=new AgentRunStore(root);
+  const openOwner=()=>store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:transcriptData});
+  let sqlite=options.reopenedSqlite?openOwner():undefined;
   let opened = 0, closed = 0, nativeStarts = 0;
   let unavailable = false, nativeError: string | undefined;
   const sent: string[] = [], sentSignals: AbortSignal[] = [], probes: string[] = [];
@@ -139,7 +144,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
     return instance;
   };
   let memory = makeMemory();
-  cleanups.push(async () => { try { await memory.close(); } finally { repo.close(); fs.rmSync(root, { recursive: true, force: true }); } });
+  cleanups.push(async () => { try { await memory.close(); } finally { sqlite?.close();repo.close(); fs.rmSync(root, { recursive: true, force: true }); } });
   const event = { sender, senderFrame: sender.mainFrame } as any;
   async function user(id = "session-a", content = "I prefer PowerShell", messageId = "u1", at = 1000) {
     const message = { id: messageId, role: "user" as const, content };
@@ -152,7 +157,13 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
       messages: [{ role: "user", content: "caller history is not authority" }], timeoutMs: 5000, toolSystemContent: "", soulSystemBaseContent: "" };
   }
   const call = () => ({ adapter: getAdapterForConfig(config), config, request: { model: config.model, stream: false, messages: [{ role: "user" as const, content: "caller history is not authority" }] }, timeoutMs: 5000 });
-  return { ...f, get memory() { return memory; }, runStore, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, store, user, input, call, select, sent, sentSignals, probes, historyCommands,
+  async function reopenPhysicalOwners(){
+    if(!sqlite)throw Error("isolated SQLite owner required");
+    await memory.close();sqlite.close();repo.close();
+    store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
+    memory=makeMemory();
+  }
+  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
@@ -3085,3 +3096,129 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
     isolatedAgentApp.credentialFixture=false;isolatedAgentApp.values.clear();isolatedAgentApp.userData=previousData;
   }
 },45_000);
+/** Offline application owners: actual desktop admission/lease/SQLite, synthetic windows and model. */
+async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId:string,runId:string,workspace:string,query:string,afterReceipt?:()=>void){
+ const {wrapTranscriptSink}=await import("../loop/transcript-sink");
+ const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
+ const {runAgentLoop}=await import("../loop/agent-loop");
+ const {toolRegistry}=await import("../../tooling/registry/tool-registry");
+ const {registerSearchTextTool}=await import("../tools/search-code-tools");
+ const previous=toolRegistry.getById("search_text");registerSearchTextTool({native:"off"});
+ const binding={workspaceRoot:workspace,displayName:"Calendar",boundAt:1,bindingId:"library-"+sessionId};
+ const session=f.sessions.get(sessionId);session.workspaceBinding=binding;f.select(sessionId);
+ await f.user(sessionId,"Find the entry in this project's calendar.",runId+"-question",Date.now());
+ const admission=f.memory.authorizeRun(f.event,sessionId);
+ const opts=f.input(sessionId,runId),run=await f.memory.openRun(opts);
+ const lease=createRunLocalRetrieval({session:sessionId,mode:"work",currentMode:()=>f.sessions.get(sessionId)?.mode,
+   workspace:binding,liveWorkspace:()=>f.sessions.get(sessionId)?.workspaceBinding,available:id=>id==="search_text",documents:()=>[]});
+ const begin=f.sent.length; let n=0;
+ f.respond(async request=>{
+   expect(request && new URL(request.url).hostname).toBe("synthetic.invalid");n++;
+   const delta=n===1?{role:"assistant",tool_calls:[{index:0,id:"source-"+runId,type:"function",function:{name:"search_text",arguments:JSON.stringify({query,response_format:"concise"})}}]}:{role:"assistant",content:"Lookup complete."};
+   const end=n===1?"tool_calls":"stop";
+   return new Response([{choices:[{index:0,delta,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:end}]}].map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}});
+ });
+ try{
+   const sink=afterReceipt?wrapTranscriptSink(opts.transcriptSink!,{run:async(method,operation)=>{
+     const value=await operation();if(method==="appendToolResult")afterReceipt();return value;
+   }}):opts.transcriptSink;
+   const outcome=await runAgentLoop({conversationMode:"work",vendorConfig:f.config,memoryRun:run,transcriptSink:sink,
+     runId,systemPrompt:"Offline calendar.",messages:opts.messages,tools:[toolRegistry.getById("search_text")!],
+     config:{maxRounds:3,maxParallelToolCalls:1},toolContext:{mode:"work",conversationId:sessionId,runId,
+       resolvedWorkspaceRoot:workspace,localRetrieval:lease,fileAccessLevel:"read-only"},checkPermission:async id=>id==="search_text"});
+   expect(outcome.failure).toBeUndefined();
+   expect(n).toBe(2);
+   const wires=f.sent.slice(begin),{createHash}=await import("node:crypto");
+   console.info("[governed-owner-wire]",JSON.stringify({session:sessionId,run:runId,attempts:wires.map(s=>({
+     sha:createHash("sha256").update(s).digest("hex"),tools:(JSON.parse(s).messages as {role:string;content:string;tool_call_id?:string}[])
+       .filter(m=>m.role==="tool").map(m=>({id:m.tool_call_id,projection:m.content===libraryUnavailable?"unavailable":m.content.includes(libraryBadge)?"observation":"other"}))}))}));
+   return wires.map(s=>JSON.parse(s) as {messages:{role:string;content:string;tool_call_id?:string}[]});
+ }finally{await run.close();admission.release();toolRegistry.unregister("search_text");if(previous)toolRegistry.register(previous);}
+}
+const libraryBadge="Observed during this search; not a live filesystem assertion.";
+const libraryUnavailable="[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
+it("governed lifecycle rebuilds the runtime and both SQLite owners without renewing an old search",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),workspace=path.join(f.root,"books");fs.mkdirSync(workspace);
+ const file=path.join(workspace,"index.md"),old="Maple calendar blue",fresh="Violet calendar blue";fs.writeFileSync(file,old);
+ const before=await lawfulLibraryTurn(f,"session-a","library-initial",workspace,"blue");
+ expect(before[1].messages.find(m=>m.tool_call_id==="source-library-initial")?.content).toContain(libraryBadge);
+ expect(JSON.stringify(before[1].messages)).toContain(old);
+ const original=f.store, owner=f.memory;
+ const oldEntries=(await original.read("session-a")).entries;
+ const oldReceipt=oldEntries.find(e=>e.kind==="tool_result" && e.runId==="library-initial");
+ expect(oldReceipt?.kind).toBe("tool_result");expect(JSON.stringify(oldReceipt)).toContain(old);
+ await f.reopenPhysicalOwners();expect(f.store).not.toBe(original);expect(f.memory).not.toBe(owner);expect(f.closed).toBe(1);
+ expect((await f.store.read("session-a")).entries.find(e=>e.id===oldReceipt!.id)).toEqual(oldReceipt);
+ fs.writeFileSync(file,fresh);
+ const after=await lawfulLibraryTurn(f,"session-a","library-resumed",workspace,"blue");
+ for(const frame of after){
+   expect(JSON.stringify(frame.messages)).not.toContain(old);
+   const prior=frame.messages.find(m=>m.tool_call_id==="source-library-initial");
+   expect(prior?.content).toBe(libraryUnavailable);
+ }
+ const m=after[1].messages.find(m=>m.tool_call_id==="source-library-resumed");
+ expect(m?.content).toContain(libraryBadge);expect(m?.content).toContain(fresh);
+ console.info("[governed-owners]",JSON.stringify({reopened:true,oldRawRetained:true,oldModelBody:false,freshModelBody:true,requests:[before.length,after.length]}));
+});
+it("governed lifecycle does not attach a result after its desktop workspace binding changes",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),a=path.join(f.root,"first"),b=path.join(f.root,"second");
+ fs.mkdirSync(a);fs.mkdirSync(b);const old="raw blue reference",fresh="new blue reference";
+ fs.writeFileSync(path.join(a,"calendar.md"),old);fs.writeFileSync(path.join(b,"calendar.md"),fresh);
+ let changed=false;
+ const previous=await lawfulLibraryTurn(f,"session-a","rebind-before-send",a,"blue",()=>{
+   changed=true;f.sessions.get("session-a").workspaceBinding={workspaceRoot:b,displayName:"Other library",boundAt:2,bindingId:"new-library"};
+ });
+ expect(changed).toBe(true);expect(JSON.stringify(previous)).not.toContain(old);
+ expect(previous[1].messages.find(m=>m.tool_call_id==="source-rebind-before-send")?.content).toBe(libraryUnavailable);
+ const actual=await lawfulLibraryTurn(f,"session-a","new-binding",b,"blue");
+ expect(actual[1].messages.find(m=>m.tool_call_id==="source-new-binding")?.content).toContain(fresh);expect(JSON.stringify(actual)).not.toContain(old);
+});
+it("governed lifecycle isolates selected desktop sessions and authentic channel accounts without importing a workspace grant",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),workspace=path.join(f.root,"alpha"),other=path.join(f.root,"bravo");
+ fs.mkdirSync(workspace);fs.mkdirSync(other);
+ const old="Maple private calendar",fresh="Acorn local calendar";
+ fs.writeFileSync(path.join(workspace,"index.md"),old);fs.writeFileSync(path.join(other,"index.md"),fresh);
+ const one=await lawfulLibraryTurn(f,"session-a","first-desk",workspace,"calendar");
+ expect(JSON.stringify(one[1].messages)).toContain(old);
+ f.sessions.set("session-b",{id:"session-b",mode:"work",messages:[],modelProfileId:"luna"});
+ const two=await lawfulLibraryTurn(f,"session-b","second-desk",other,"calendar");
+ expect(JSON.stringify(two)).not.toContain(old);expect(JSON.stringify(two[1].messages)).toContain(fresh);
+ const {enforceChannelAgentPolicy,resolveChannelAgentPolicy}=await import("../../features/channels/agent-policy");
+ const accounts=await channelAccount("qq:synthetic-calendar-one");
+ let firstSession="",secondSession="";
+ for(const [index,word] of ["saffron account question","ochre account question"].entries()){
+   // Authentication of the next owner happens while its predecessor still exists below.
+   const ev=await accounts.receive({text:word}),p=await preparedChannel(f,ev,"channel-calendar-"+index);
+   try {
+     if(index)secondSession=p.prepared.sessionId;else firstSession=p.prepared.sessionId;
+     // Reach the same application policy as channel bootstrap. Its tool-enabled mode has
+     // no desktop file grant, even when a local desktop has an active working folder.
+     enforceChannelAgentPolicy(p.input,resolveChannelAgentPolicy("all",{channel:"qq",chatType:"private"}),
+       p.prepared.attachmentGrant?{grant:p.prepared.attachmentGrant,sessionId:p.prepared.sessionId,userTurnId:"user-channel-calendar-"+index}:undefined);
+     expect(p.input.tools?.map(t=>t.id)).toEqual([]);expect(p.input.resolvedWorkspaceRoot).toBeUndefined();
+     const offset=f.sent.length;
+     const {runAgentLoop}=await import("../loop/agent-loop");
+     f.respond(async()=>new Response('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Channel calendar acknowledged."},"finish_reason":null}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',{headers:{"content-type":"text/event-stream"}}));
+     const answer=await runAgentLoop({conversationMode:"work",vendorConfig:f.config,memoryRun:p.run,runId:p.input.runId,
+       transcriptSink:p.prepared.transcriptSink,signal:p.prepared.signal,systemPrompt:"Offline channel.",messages:p.input.messages,
+       tools:p.input.tools!,allowedBuiltinToolIds:p.input.allowedBuiltinToolIds,includeInteractiveTools:p.input.interactiveTools,
+       config:{maxRounds:1,maxParallelToolCalls:1}});
+     expect(answer.failure).toBeUndefined();expect(answer.finalAnswer).toBe("Channel calendar acknowledged.");
+     const wire=f.sent.slice(offset);expect(wire).toHaveLength(1);const body=JSON.parse(wire[0]);
+     expect(JSON.stringify(body.messages)).toContain(word);expect(JSON.stringify(body.messages)).not.toContain(old);
+     expect(JSON.stringify(body.messages)).not.toContain(fresh);expect(JSON.stringify(body.tools??[])).not.toContain("search_text");
+     console.info("[governed-channel-wire]",JSON.stringify({account:index,requests:wire.length,distinct:!index||firstSession!==secondSession,
+       hasOwnText:JSON.stringify(body.messages).includes(word),hasDesktopData:wire.some(s=>s.includes(old)||s.includes(fresh)),disclosedTools:(body.tools??[]).map((t:{function?:{name?:string}})=>t.function?.name)}));
+     if(index)expect(JSON.stringify(body.messages)).not.toContain("saffron account question");
+     else{
+       accounts.identity.authenticate("qq:synthetic-calendar-two");
+       expect(p.prepared.signal.aborted).toBe(true);
+       const previousCount=f.sent.length;
+       await expect(p.run.call(f.call())).rejects.toThrow(/MEMORY_.*(CANCELLED|DENIED|REVOKED|CLOSED)/);
+       expect(f.sent).toHaveLength(previousCount);
+     }
+   }finally{await p.prepared.close();}
+ }
+ expect(firstSession).not.toBe(secondSession);expect(firstSession).not.toBe("session-a");expect(secondSession).not.toBe("session-b");
+ console.info("[governed-owners]",JSON.stringify({desktopSearches:2,distinctChannelAccounts:2,desktopSearchInChannel:false}));
+});
