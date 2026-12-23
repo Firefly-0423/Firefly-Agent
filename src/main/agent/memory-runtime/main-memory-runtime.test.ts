@@ -1205,7 +1205,7 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 
 // S3-A is intentionally separate from the strict, archived current-at-every-send
 // experiment above. Only local, ordinary, explicitly authorized synthetic data.
-type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules" | "temp-first" | "temp-next" | "temp-503" | "temp-selected-revoked";
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules" | "temp-first" | "temp-next" | "temp-503" | "temp-workspace-revoked";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
   let beforeFinal:(()=>void)|undefined, lateChanged=false, innerFailure="";
@@ -1232,7 +1232,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const rule = path.join(root, ".gitignore");
   if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
   const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
-  const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected" || scenario==="temp-selected-revoked"; let selectedNow=lineOnly;
+  const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected"; let selectedNow=lineOnly,workspaceActive=true;
   const ruleSize=scenario==="narrow-large-rules"?18*1024:scenario==="narrow-small-rules"?64:0;
   if(ruleSize){
     for(const name of ["books","paper"]){const dir=path.join(root,name);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,".gitignore"),"#".padEnd(ruleSize,"x"));}
@@ -1264,7 +1264,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const lookup=(enabled:boolean,opt:boolean)=>resolveRunCapabilities({mode,chatToolsEnabled:enabled,toolModeOverrides:{search_text:{chat:opt}},toolRegistry,skillRegistry:{getEnabledForMode:()=>[]},activeSearchBackend:"off"}).toolIds.has("search_text");
   if(temp){expect(lookup(false,true)).toBe(false);expect(lookup(true,false)).toBe(false);expect(lookup(true,true)).toBe(true);}
   const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode, currentMode: () => mode,
-    workspace: binding, liveWorkspace: () => binding, available: id => id === "search_text" && (!temp||lookup(true,true)), documents: () => selectedNow ? [selected] : [] });
+    workspace: binding, liveWorkspace: () => workspaceActive?binding:undefined, available: id => id === "search_text" && (!temp||lookup(true,true)), documents: () => selectedNow ? [selected] : [] });
   const group = (second: boolean) => {
     const calls = second ? [["second-call", "canvas"]] : scenario === "siblings" ? [["first-call", "pigment"], ["second-call", "canvas"]] : [["first-call", scenario==="broad-none"?"unmatched-regular-paint":"pigment"]];
     return calls.map(([id, query], index) => ({ index, id, type: "function", function: { name: "search_text", arguments: JSON.stringify({ query, response_format: "concise" }) } }));
@@ -1289,12 +1289,13 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const run = await f.runtime.openRun(f.grant(), { compactTarget: { mode } });
   let written = 0;
   const original = createTranscriptSink({ store: f.store, conversationId: "session-a", runId: "run-a", assistantTurnId: "assistant-turn" });
-  const sink = wrapTranscriptSink(temp?run.bindSink(original):original, { run: async (method, operation) => {
+  const sink = wrapTranscriptSink(original, { run: async (method, operation) => {
     const result = await operation();
     if (method === "appendToolResult" && ++written === 1) {
       if (scenario === "ordinary-edit") fs.writeFileSync(source, edited);
       if (scenario === "observed-rule-change" || scenario==="broad-rule") fs.writeFileSync(rule, "# rule bravo\n");
-      if(scenario==="broad-unselected"||scenario==="temp-selected-revoked")selectedNow=false;
+      if(scenario==="broad-unselected")selectedNow=false;
+      if(scenario==="temp-workspace-revoked")workspaceActive=false;
       if(scenario==="broad-late-rule")beforeFinal=()=>{lateChanged=true;fs.writeFileSync(rule,"# rule bravo\n");};
     }
     return result;
@@ -1355,9 +1356,9 @@ it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read 
   expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(scenario==="broad-none"?0:1);
   expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
 },20000);
-it.each(["temp-first","temp-next","temp-503","temp-selected-revoked"] as const)("governed read S3-A: real temporary Chat opt-in search observes once and writes no transcript (%s)",async scenario=>{
+it.each(["temp-first","temp-next","temp-503","temp-workspace-revoked"] as const)("governed read S3-A: real temporary Chat opt-in search observes once and writes no transcript (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);
-  if(scenario==="temp-selected-revoked"){expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);return;}
+  if(scenario==="temp-workspace-revoked"){expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);return;}
   expect(r.statuses).toEqual(scenario==="temp-503"?[200,503]:scenario==="temp-next"?[200,200,200]:[200,200]);
   assertDatedObservation(r.at(1,"first-call"),r.started,r.finished);expect(r.at(1,"first-call")).toContain(r.old);
   if(scenario==="temp-next"){expect(r.at(2,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(r.at(2,"second-call")).toContain(r.later);expect(JSON.stringify(r.frames[2])).not.toContain(r.old);}
