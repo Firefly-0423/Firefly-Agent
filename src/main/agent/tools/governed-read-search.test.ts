@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import { promises as af } from "node:fs";
+import { createHash } from "node:crypto";
+import type { PendingChatAttachment } from "../../../shared/chat-types";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,11 +9,11 @@ import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
 import { dispatchToolCall } from "../loop/tool-dispatcher";
 import { ExecutionLedger } from "../loop/execution-ledger";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
-import { registerSearchTextTool } from "./search-code-tools";
+import { registerSearchCodeTool, registerSearchTextTool } from "./search-code-tools";
 
 // Public test documents only. The clock projection emulates equal timestamps. It
 // never alters actual file bytes, realpath, owner authority, sizes, nlink or inode.
-const state = vi.hoisted(() => ({ times: new Map<string,{ctimeNs:bigint;mtimeNs:bigint}>(), unreadable: "", opened: [] as string[] }));
+const state = vi.hoisted(() => ({ times: new Map<string,{ctimeNs:bigint;mtimeNs:bigint}>(), unreadable: "", opened: [] as string[], reads: [] as {file: string; bytes: number}[], payloads: [] as string[][], matcherKeys: [] as string[][], afterRead: undefined as undefined | ((file: string) => void) }));
 vi.mock("node:fs/promises", async importOriginal => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   async function lstat(p: Parameters<typeof real.lstat>[0], options?: Parameters<typeof real.lstat>[1]) {
@@ -30,16 +32,32 @@ vi.mock("node:fs/promises", async importOriginal => {
       const pin = state.times.get(String(p));
       return pin && typeof current.ino === "bigint" ? Object.assign(Object.create(current), pin) : current;
     }) as typeof handle.stat);
+    const read = handle.read.bind(handle);
+    vi.spyOn(handle, "read").mockImplementation((async (...args: unknown[]) => {
+      const result = await Reflect.apply(read, handle, args);
+      state.reads.push({ file: String(p), bytes: result.bytesRead });
+      state.afterRead?.(String(p));
+      return result;
+    }) as typeof handle.read);
     return handle;
   };
   return { ...real, lstat, open };
+});
+
+vi.mock("./text-search-backend", async importOriginal => {
+  const real = await importOriginal<typeof import("./text-search-backend")>();
+  const matchAuthorizedText: typeof real.matchAuthorizedText = (...args) => {
+    state.payloads.push(args[0].map(d => d.text)); state.matcherKeys.push(...args[0].map(d => Object.keys(d).sort()));
+    return real.matchAuthorizedText(...args);
+  };
+  return { ...real, matchAuthorizedText };
 });
 
 describe("governed read search: real host permission and current content", () => {
   let root: string, current: boolean, callId = 0;
   beforeEach(async () => {
     root = await af.mkdtemp(path.join(os.tmpdir(),"ff-governed-read-"));
-    state.unreadable=""; current=true; callId=0; state.times.clear(); state.opened.length=0;
+    state.afterRead=undefined; state.reads.length=0; state.payloads.length=0; state.matcherKeys.length=0; state.unreadable=""; current=true; callId=0; state.times.clear(); state.opened.length=0;
     const original = fs.lstatSync.bind(fs);
     vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, opt?: fs.StatSyncOptions) => {
       const current = original(p, opt), pin = state.times.get(String(p));
@@ -52,12 +70,12 @@ describe("governed read search: real host permission and current content", () =>
     if(path.dirname(root)!==path.resolve(os.tmpdir())||!path.basename(root).startsWith("ff-governed-read-"))throw Error("fixture guard");
     await af.rm(root,{recursive:true,force:true});
   });
-  function own() {
+  function own(documents: () => PendingChatAttachment[] = () => [], mode: "work" | "code" = "work", id = "search_text") {
     const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-grant-1"};
-    const access=createRunLocalRetrieval({session:"fixture-work",mode:"work",workspace:binding,
-      liveWorkspace:()=>current?binding:undefined,currentMode:()=>"work",available:id=>id==="search_text",documents:()=>[]});
-    return {tools:[toolRegistry.getById("search_text")!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
-      toolContext:{mode:"work" as const,userQuery:"Search the test material",resolvedWorkspaceRoot:root,runId:"fixture-run",conversationId:"fixture-work",localRetrieval:access}};
+    const access=createRunLocalRetrieval({session:"fixture-work",mode,workspace:binding,
+      liveWorkspace:()=>current?binding:undefined,currentMode:()=>mode,available:tool=>tool===id,documents});
+    return {tools:[toolRegistry.getById(id)!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
+      toolContext:{mode,userQuery:"Search the test material",resolvedWorkspaceRoot:root,runId:"fixture-run",conversationId:"fixture-work",localRetrieval:access}};
   }
   async function query(ctx:ReturnType<typeof own>,needle:string) {
     const r=await dispatchToolCall({id:"q"+(++callId),name:"search_text",arguments:JSON.stringify({query:needle,response_format:"concise",maxMatches:5})},ctx);
@@ -166,6 +184,119 @@ describe("governed read search: real host permission and current content", () =>
     registerSearchTextTool({ native: "off", limits: { bytes: 5 } });
     const ctx = own(), out = await query(ctx, "amber");
     expect(out).toMatchObject({ truncated: true, scanLimited: true, matches: [], totalMatches: 0 });
+  });
+
+
+  function selectedDoc(file: string, bytes: string): PendingChatAttachment {
+    return { kind: "document", filePath: file, name: path.basename(file), readScope: {
+      path: file, name: path.basename(file), endLine: 1, totalLines: 2, partialAccepted: true,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    } };
+  }
+
+  it.each(["note.md", "*.md", "nested/"])("keeps an explicitly selected document projection distinct from workspace exclusion: %s", async rule => {
+    const file = path.join(root, "nested", "note.md"), bytes = "amber front\ncopper back";
+    await af.mkdir(path.dirname(file));
+    await af.writeFile(file, bytes); await af.writeFile(path.join(root, ".gitignore"), rule);
+    let documents = [selectedDoc(file, bytes)];
+    const ctx = own(() => documents);
+    expect((await query(ctx, "amber")).matches).toHaveLength(1);
+    expect(state.reads.some(e => e.file === file && e.bytes > 0)).toBe(true);
+    expect(state.payloads.flat()).toContain("amber front");
+    expect(state.payloads.flat().join(" ")).not.toContain("copper back");
+    const scopeOnly = await dispatchToolCall({ id: "explicit-path", name: "search_text",
+      arguments: JSON.stringify({ query: "amber", paths: ["nested/note.md"] }) }, ctx);
+    expect(scopeOnly.outcome).toBe("success");
+    expect(JSON.parse(scopeOnly.output!).matches).toEqual([]);
+    documents = [];
+    // Inspect the genuine owner's verdict directly. Do not attempt a read after withdrawal.
+    expect(ctx.toolContext.localRetrieval.assertCandidate("search_text", file)).toBe(false);
+    await af.unlink(path.join(root, ".gitignore"));
+    // Only after the real original issuer has denied that path: an ordinary broad
+    // search under the same lease must still make no content attempt for it.
+    state.opened.length = 0; state.reads.length = 0;
+    const fromOld = await dispatchToolCall({ id: "original-scope", name: "search_text",
+      arguments: '{"query":"amber"}' }, ctx);
+    expect(fromOld.output ?? "").not.toContain("amber front");
+    expect(state.opened).not.toContain(file); expect(state.reads.some(e => e.file === file)).toBe(false);
+    const fresh = own();
+    expect(fresh.toolContext.localRetrieval.assertCandidate("search_text", file)).toBe(true);
+    expect((await query(fresh, "amber")).matches).toHaveLength(1);
+    expect(state.opened).toContain(file);
+  });
+
+  it("applies a true external selection to that one document, without loading the external parent's rules", async () => {
+    const ext = await af.mkdtemp(path.join(os.tmpdir(), "ff-selected-only-"));
+    try {
+      const file = path.join(ext, "public.md"), rule = path.join(ext, ".gitignore"), bytes = "amber front\ncopper back";
+      await af.writeFile(file, bytes); await af.writeFile(rule, "public.md");
+      const ctx = own(() => [selectedDoc(file, bytes)]);
+      const out = await query(ctx, "amber");
+      expect(out.matches.map((m: {path: string}) => m.path)).toEqual(["public.md"]);
+      expect(state.opened).not.toContain(rule); expect(state.reads.some(e => e.file === file)).toBe(true);
+      expect(state.payloads.flat().join(" ")).not.toContain("copper back");
+    } finally {
+      if (path.dirname(ext) !== path.resolve(os.tmpdir()) || !path.basename(ext).startsWith("ff-selected-only-")) throw Error("fixture scope");
+      await af.rm(ext, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["cancel", "withdraw"] as const)("stops after a legitimate in-flight read on %s", async reason => {
+    const file = path.join(root, "long.md"); await af.writeFile(file, "amber" + ".".repeat(130000));
+    const signal = new AbortController(), ctx = own();
+    state.afterRead = (p: string) => { if (p === file) {
+      if (reason === "cancel") signal.abort(); else current = false;
+    }};
+    const result = await dispatchToolCall({ id: "interrupted", name: "search_text", arguments: '{"query":"amber"}' },
+      { ...ctx, toolContext: { ...ctx.toolContext, signal: signal.signal } });
+    expect(state.reads.filter(e => e.file === file)).toHaveLength(1);
+    expect(state.payloads.flat()).toEqual([]);
+    expect(result.outcome).not.toBe("success");
+    expect(result.output ?? "").not.toContain("amber");
+  });
+
+  it("uses the real code-mode owner and distinct ID for the legacy workspace-only search", async () => {
+    await af.writeFile(path.join(root, "entry.ts"), "const amber = 3");
+    registerSearchCodeTool({ native: "off" });
+    const ctx = own(() => [], "code", "search_code");
+    try {
+      const result = await dispatchToolCall({ id: "code-query", name: "search_code", arguments: '{"query":"amber"}' }, ctx);
+      expect(result.outcome, result.message).toBe("success");
+      expect(JSON.parse(result.output!).matches[0].path).toBe("entry.ts");
+      expect(ctx.toolContext.localRetrieval.current("search_text")).toBe(false);
+    } finally { toolRegistry.unregister("search_code"); }
+  });
+
+  it("distinguishes unreadable rules from a missing rule and keeps unaffected sibling evidence", async () => {
+    await af.mkdir(path.join(root, "nested"));
+    const rule = path.join(root, "nested", ".gitignore"), candidate = path.join(root, "nested", "chapter.md");
+    await af.writeFile(rule, "missing.md"); await af.writeFile(candidate, "amber");
+    await af.writeFile(path.join(root, "index.md"), "amber"); state.unreadable = rule;
+    const out = await query(own(), "amber");
+    expect(out).toMatchObject({ truncated: true, scanLimited: true });
+    expect(out.matches.map((m: {path: string}) => m.path)).toEqual(["index.md"]);
+    expect(state.opened).not.toContain(candidate);
+  });
+
+  it("passes only approved text, not host path or receipt fields, into the matcher", async () => {
+    await af.writeFile(path.join(root, "note.md"), "amber front");
+    expect((await query(own(), "amber")).matches).toHaveLength(1);
+    expect(state.matcherKeys).toEqual([["text"]]);
+  });
+
+  it("makes a normal Code search over real DOCX, PDF, notes and source without a model", async () => {
+    const zip = new (require("jszip"))();
+    zip.file("word/document.xml", '<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>amber doc</w:t></w:r></w:p></w:body></w:document>');
+    await af.writeFile(path.join(root, "manual.docx"), await zip.generateAsync({ type: "nodebuffer" }));
+    const Pdf = require("pdfkit"), pdf = new Pdf(), chunks: Buffer[] = [];
+    const done = new Promise<Buffer>((resolve, reject) => {
+      pdf.on("data", (chunk: Buffer) => chunks.push(chunk));
+      pdf.on("end", () => resolve(Buffer.concat(chunks))); pdf.on("error", reject);
+    });
+    pdf.text("amber pdf"); pdf.end(); await af.writeFile(path.join(root, "manual.pdf"), await done);
+    await af.writeFile(path.join(root, "note.md"), "amber note"); await af.writeFile(path.join(root, "source.ts"), "// amber note");
+    const out = await query(own(() => [], "code"), "amber");
+    expect(out.matches.map((m: {path: string}) => m.path).sort()).toEqual(["manual.docx", "manual.pdf", "note.md", "source.ts"]);
   });
 
 });
