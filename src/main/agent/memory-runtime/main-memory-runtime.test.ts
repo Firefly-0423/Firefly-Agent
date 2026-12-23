@@ -700,7 +700,7 @@ async function scopedWorkAtNextRound(withRule=false) {
   f.onFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }] }));
   const outboundTool = (index: number) => (JSON.parse(f.sent[index]).messages as Array<{ role: string; content: string; tool_call_id?: string }>)
     .find(m => m.role === "tool" && m.tool_call_id === callId)?.content;
-  return { f, run, sink, entry, body, raw, rule, compactTarget, outboundTool, revoke: () => { authorized = false; }, restore: () => { authorized = true; } };
+  return { f, run, sink, entry, body, raw, rule, lease, compactTarget, outboundTool, revoke: () => { authorized = false; }, restore: () => { authorized = true; } };
 }
 
 it("delivers a guarded SQLite Work search receipt on the next real provider request despite canonical key ordering", async () => {
@@ -1181,9 +1181,13 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
       expect(result.failure).toBeUndefined();expect(frames).toHaveLength(1);expect(frames[0].find(m=>m.role==="tool"&&m.tool_call_id==="actual-search")?.content).toContain(before);
       expect(JSON.stringify(frames[0].filter(m=>m.role==="system"))).not.toContain(before);
     }else{
-      // No new request, a rebuilt current answer, or an unavailable projection
-      // are acceptable. Reusing the stale original body in a new request is not.
-      expect(JSON.stringify(frames),"a new SDK request replayed the old paint label as current").not.toContain(before);
+      // Owner's S3-A decision replaces the stronger strict assertion retained at 2183baaa.
+      // The receipt may describe the observation, but not a new read or a present-tense claim.
+      expect(result.failure).toBeUndefined();expect(frames).toHaveLength(1);
+      const observation=frames[0].find(m=>m.role==="tool"&&m.tool_call_id==="actual-search")!.content;
+      expect(observation).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\n/);
+      expect(observation).toContain(before);expect(observation).not.toContain(after);
+      expect(JSON.stringify(frames[0].filter(m=>m.role==="system"))).not.toContain(before);
     }
   }finally{await memoryRun.close()}
 },20000);
@@ -1337,8 +1341,18 @@ it("governed read S3-A: confirmed rule conflict retires this observation even af
   const x=await scopedWorkAtNextRound(true);
   try{
     fs.writeFileSync(x.rule,"# bravo\n");await x.run.call(x.f.input());expect(x.outboundTool(1)).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
-    fs.writeFileSync(x.rule,"# alpha\n");await x.run.call(x.f.input());expect(x.f.sent).toHaveLength(3);
+    fs.writeFileSync(x.rule,"# alpha\n");
+    x.f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"",tool_calls:[{id:"new-legal-search",type:"function",function:{name:"search_text",arguments:'{"query":"Cedar-417"}'}}]},finish_reason:"tool_calls"}]}));
+    const next=await x.run.call(x.f.input());expect(x.f.sent).toHaveLength(3);
     expect(x.outboundTool(2),"a previously identified policy conflict cannot be undone by restoring a comment").toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+    const parent=await x.sink.appendAssistant({message:next.assistantMessage,roundId:"fresh-round"});
+    const owner=observeRetrieval(x.lease,"search_text"),{authorizedSearch}=await import("../tools/authorized-text-search");
+    const fresh=await authorizedSearch("search_text",{query:"Cedar-417"},{userQuery:"Cedar-417",localRetrieval:owner.access},{native:"off"});
+    const message={role:"tool" as const,name:"search_text",toolCallId:"new-legal-search",content:fresh};await x.sink.appendToolResult({assistantEntryId:parent,message,outcome:"success",roundId:"fresh-round"});
+    bindScopedRetrievalReceipt(x.sink,message,owner.current,parent);
+    x.f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"done"},finish_reason:"stop"}]}));
+    await x.run.call(x.f.input());expect(x.f.sent).toHaveLength(4);const body=JSON.parse(x.f.sent[3]).messages as {role:string;tool_call_id?:string;content:string}[];
+    expect(body.find(m=>m.tool_call_id==="new-legal-search")?.content).toContain(x.body);expect(x.outboundTool(3)).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
   }finally{await x.run.close();}
 });
 it("governed read S3-A: an unsent observation cannot move between two real logical calls",async()=>{
