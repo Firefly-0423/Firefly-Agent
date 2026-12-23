@@ -268,7 +268,7 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
     await run.input.transcriptSink?.appendToolResult({ assistantEntryId: parent!, message,
       outcome: input.outcome, ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
     if(input.retrievalCurrent){
-      bindLiveRetrievalMessage(message,input.retrievalCurrent);
+      bindLiveRetrievalMessage(message,input.retrievalCurrent,input.outcome==="success"&&!run.input.memoryRun?run:undefined);
       if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent,parent);
     }
     run.checkpoint();

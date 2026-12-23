@@ -35,6 +35,7 @@ import { logger, LogTag } from "../../base/logging/logger";
 import { frameRunInsertion } from "./run-insertion-framing";
 
 import { projectRetrievalMessages } from "./scoped-retrieval-evidence";
+import { createSearchSendFrame } from "./search-observation";
 import { retireScopedRetrievalReceipts } from "./transcript-sink";
 import { createDisclosureCatalog, isExternalDefinition, type DisclosureCatalog, type DisclosureEpoch } from "../../tooling/registry/disclosure-catalog";
 import { resolveHarnessTier } from "./turn-meter";
@@ -553,11 +554,12 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
     const { runId, toolContext } = run.input;
     const scope = runId && toolContext?.conversationId ? { runId, sessionId: toolContext.conversationId } : undefined;
     const expanded = window?.take(view, scope) ?? view;
-    const scoped = !run.input.memoryRun&&run.input.toolContext?.localRetrieval ? projectRetrievalMessages(expanded):undefined;
+    const frame=!run.input.memoryRun && run.input.toolContext?.localRetrieval ? createSearchSendFrame(Object.freeze({})) : undefined;
+    const scoped = frame ? projectRetrievalMessages(expanded,true,{run,frame}):undefined;
     const projected=scoped?.messages??expanded;
     const modelMessages = observation ? [...projected, observation] : projected;
     const validateRetrieval=scoped?.checks.length?()=>{
-      if(scoped.checks.some(check=>!check()))throw new ContextError("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+      if(scoped.checks.some(check=>!check(frame?.budget)))throw new ContextError("MEMORY_CONTEXT_TRANSCRIPT_STALE");
     }:undefined;
     return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
       (delta) => {
@@ -572,7 +574,7 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
         runId: runId ?? null,
         round: run.rounds,
         ...(run.input.meterRates ? { rates: run.input.meterRates } : {}),
-      });
+      },frame);
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });

@@ -10,6 +10,7 @@ import { capTaskModelOutput, reserveTaskSerializedBody, settleTaskWire } from ".
 import type { AgentLoopConfig } from "./types";
 import type { MainMemoryRun } from "./run-ports";
 import { AGENT_COMPACTION_PROMPT } from "./compaction";
+import type { SearchSendFrame } from "./search-observation";
 import { isExplicitStreamUnsupported } from "../../model/providers/stream-support";
 import { composePromptLayers, normalizeToolSpecsForCache, type PromptLayers } from "../../model/prompt/prompt-layers";
 import type { TurnMeterRates } from "../../../shared/harness-tier";
@@ -40,7 +41,7 @@ function resolveRequestMaxTokens(vendorConfig: VendorConfig): number | undefined
 export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLayers,
   messages: ChatMessage[], tools: ToolSpec[], config: AgentLoopConfig, signal?: AbortSignal,
   onReasoningDelta?: (delta: string) => void, onTextDelta?: (delta: string) => void,
-  memoryRun?: MainMemoryRun, transientArtifact = false, validateRetrieval?: () => void, telemetry?: CallLLMTelemetryContext): Promise<ChatResponse> {
+  memoryRun?: MainMemoryRun, transientArtifact = false, validateRetrieval?: () => void, telemetry?: CallLLMTelemetryContext, searchFrame?: SearchSendFrame): Promise<ChatResponse> {
   const adapter = getAdapterForConfig(vendorConfig);
   const cacheAccounting = cacheAccountingFor(adapter?.transport);
   const hasNativeWindow = hasResponsesCompaction(messages);
@@ -83,20 +84,22 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
     });
     return response;
   };
-  let wireAttempt = {};
+  let wireAttempt = {}, observedDelivery=false;
   const guardedCall: typeof streamChatWithSdk = input => {
     const identity={providerId:requestProviderIdentity(vendorConfig.baseUrl),model:vendorConfig.model,transport:adapter.transport,framingVersion:"scoped-retrieval-v1"};
     const prepared=prepareModelCall(adapter,input.request,vendorConfig,identity,{validateCurrent:validateRetrieval,persistDiagnostics:false});
+    const release=searchFrame?.release(input.request.messages);
     return dispatchPreparedModelCall({
       prepared,
       config:vendorConfig,
       timeoutMs:input.timeoutMs,
       signal:input.signal,
       onDelta:input.onDelta, wireAttempt,
+      ...(release?{allowRetries:false,beforeActualDelivery:()=>{release();observedDelivery=true;}}:{}),
       guardSend: (send) => {
         startedAtMs = Date.now();
         began = performance.now();
-        return send();
+        return release && searchFrame ? searchFrame.atFinal(send) : send();
       },
     });
   };
@@ -134,7 +137,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   } catch (cause) {
     const unsupported = () => isExplicitStreamUnsupported(cause)
       || memoryRun && cause instanceof Error && cause.message === "MEMORY_CONTEXT_STREAM_UNSUPPORTED";
-    if (streamed || !unsupported()) {
+    if (streamed || observedDelivery || !unsupported()) {
       recordFailure(cause, signal);
       throw cause;
     }
