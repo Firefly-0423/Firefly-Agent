@@ -127,7 +127,7 @@ export class GoogleStreamState {
       if (blocked) this.blocked ||= "SAFETY";
     }
     const usage = record(value.usageMetadata);
-    if (usage) {
+    if (typeof usage?.promptTokenCount === "number" && typeof usage.candidatesTokenCount === "number") {
       const count = (key: string): number => typeof usage[key] === "number" ? usage[key] as number : 0;
       this.usage = { input: count("promptTokenCount"), output: count("candidatesTokenCount") + count("thoughtsTokenCount"),
         ...(typeof usage.cachedContentTokenCount === "number" ? { cachedInput: count("cachedContentTokenCount") } : {}) };

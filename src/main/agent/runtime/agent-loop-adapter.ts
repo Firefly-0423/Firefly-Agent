@@ -108,6 +108,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     }:{}),
     currentScopedExternalTools:options.currentScopedExternalTools,
     externalToolTier: options.settings.harnessTier,
+    ...(options.settings.meterRates ? { meterRates: options.settings.meterRates } : {}),
     disableExternalDisclosure: Boolean(strict || march7 || pilot || options.usagePluginId || options.channelToolsOnly || options.allowedBuiltinToolIds),
     ...(!strict && !march7 && !pilot && !options.usagePluginId && !options.channelToolsOnly && !options.allowedBuiltinToolIds && options.conversationId ? {
       disclosureSessionKey: JSON.stringify([options.conversationId, options.conversationMode, options.resolvedWorkspaceRoot ?? '', options.permissionMode, plan ?? '', vendor.provider, vendor.baseUrl, vendor.model]),

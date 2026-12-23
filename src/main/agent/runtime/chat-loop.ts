@@ -1,3 +1,4 @@
+import { httpFailure, markSent, noteHttpStatus, wasSent } from "../../model/providers/wire-attempt";
 import { STORED_FACT_POLICY } from "../../model/context/working-context";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
@@ -19,6 +20,7 @@ import { composePromptLayers } from "../../model/prompt/prompt-layers";
 import type { TranscriptSink } from "../loop/transcript-sink";
 import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
 import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
+import { recordLlmSpan } from "../../base/telemetry";
 
 export interface ChatLoopOptions {
   runId?: string;
@@ -85,8 +87,49 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   const compactSignal = options.signal && budget ? AbortSignal.any([options.signal, budget]) : options.signal ?? budget;
   const measuredMessages = options.memoryRun || hasResponsesCompaction(options.messages) ? options.messages : await compressConversation({
     ...(explicitSummary ? { summarize: (history: ChatMessage[], onSend: () => void) => explicitSummary(history, compactSignal, async send => { compactSignal?.throwIfAborted(); onSend(); return send(); }) } : {}),
-    ...(native ? { compactNative: (history: ChatMessage[],onSend: () => void) => compactResponsesHistory(options.adapter, vendor,
-      { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal, async send => { compactSignal?.throwIfAborted(); onSend(); return send(); }) } : {}),
+    ...(native ? { compactNative: async (history: ChatMessage[], onSend: () => void) => {
+      let dispatched = false;
+      let compactStartedAtMs = Date.now();
+      let compactBegan = performance.now();
+      let compactUsage: ChatResponse["usage"] | undefined;
+      const providerName = options.settings.provider || options.adapter.id;
+      try {
+        const compacted = await compactResponsesHistory(options.adapter, vendor,
+          { model: vendor.model, messages: [{role:"system", content:options.soulSystemBaseContent}, ...history] }, compactSignal, async send => {
+            compactSignal?.throwIfAborted();
+            onSend();
+            const pending = send();
+            dispatched = true;
+            compactStartedAtMs = Date.now();
+            compactBegan = performance.now();
+            return pending;
+          }, undefined, usage => { compactUsage = usage; });
+        if (dispatched) {
+          recordLlmSpan({
+            kind: "compaction", operationName: "compaction", primitive: "compaction", name: "compaction.responses_native",
+            providerName, model: vendor.model, cacheAccounting: "included",
+            usage: compactUsage,
+            ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
+            startedAtMs: compactStartedAtMs, durationMs: Math.max(0, performance.now() - compactBegan),
+            status: "ok", ...(options.runId ? { runId: options.runId } : {}),
+          });
+        }
+        return compacted;
+      } catch (error) {
+        if (dispatched) {
+          const aborted = compactSignal?.aborted === true || (error instanceof Error && error.name === "AbortError");
+          recordLlmSpan({
+            kind: "compaction", operationName: "compaction", primitive: "compaction", name: "compaction.responses_native",
+            providerName, model: vendor.model, cacheAccounting: "included",
+            usage: compactUsage,
+            ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
+            startedAtMs: compactStartedAtMs, durationMs: Math.max(0, performance.now() - compactBegan),
+            status: aborted ? "cancelled" : "error", error, ...(options.runId ? { runId: options.runId } : {}),
+          });
+        }
+        throw error;
+      }
+    } } : {}),
     messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: [options.soulSystemBaseContent,options.runtimeContext].filter(Boolean).join("\n\n"),
     runId: options.runId, lifecycleHooks: options.lifecycleHooks, targetCompactWindowTokens: options.targetCompactWindowTokens,
     mode: options.mode, onEvent: options.onEvent, signal: options.signal,
@@ -122,17 +165,20 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       stream,
     };
   };
+  let wireAttempt = {};
   const nonStreaming = async (history: ChatMessage[]): Promise<ChatResponse> => {
     const request: ChatRequest = { ...makeRequest(history, false) };
     const hinted = options.adapter.applyCacheHints?.(request, vendor) ?? request;
-    if (options.memoryRun) return options.memoryRun.call({ adapter: options.adapter, request: hinted, config: vendor, timeoutMs: remainingBudget(), signal: options.signal });
+    if (options.memoryRun) return options.memoryRun.call({ adapter: options.adapter, request: hinted, config: vendor, wireAttempt, timeoutMs: remainingBudget(), signal: options.signal });
     const transport = options.adapter.buildRequest(hinted, vendor);
     const cancellation = new AbortController();
     const cancel = () => cancellation.abort();
     options.signal?.addEventListener("abort", cancel, { once: true });
     const deadline = setTimeout(cancel, remainingBudget());
     try {
+      markSent(wireAttempt);
       const response = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
+      noteHttpStatus(wireAttempt, response.status);
       if (!response.ok) {
         if (hasResponsesCompaction(hinted.messages) || options.adapter.transport === "google-genai" || vendor.anthropicNative)
           throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "HTTP " + response.status);
@@ -168,8 +214,35 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     display.textClosed = true;
     options.onEvent?.({ type: "text_message_end", messageId: textId });
   };
+  let attemptStartedAtMs = Date.now();
   let attemptBegan = performance.now();
   let firstContentAt: number | undefined;
+  const cacheAccounting: "separate" | "included" = options.adapter.transport === "anthropic" ? "separate" : "included";
+  const llmProviderName = options.settings.provider || options.adapter.id;
+  const recordChatLlmOutcome = (
+    status: "ok" | "error" | "cancelled",
+    detail?: { usage?: ChatResponse["usage"]; error?: unknown },
+  ): void => {
+    const ended = performance.now();
+    recordLlmSpan({
+      name: "gen_ai.chat",
+      operationName: "chat",
+      primitive: "orchestrator",
+      providerName: llmProviderName,
+      model: options.settings.model,
+      cacheAccounting,
+      usage: detail?.usage,
+      ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
+      startedAtMs: attemptStartedAtMs,
+      durationMs: Math.max(0, ended - attemptBegan),
+      ...(firstContentAt !== undefined ? { ttftMs: Math.max(0, firstContentAt - attemptBegan) } : {}),
+      status,
+      ...(detail?.error !== undefined ? { error: status === "error" ? httpFailure(wireAttempt) ?? detail.error : detail.error } : {}),
+      ...(options.runId ? { runId: options.runId } : {}),
+      round: 1,
+    });
+  };
+  let emptyResponseUsage: ChatResponse["usage"];
   const streaming = async (history: ChatMessage[]): Promise<{ response: ChatResponse; needsReveal: boolean }> => {
     const request = makeRequest(history, true);
     const hinted = options.adapter.applyCacheHints?.(request, vendor) ?? request;
@@ -192,13 +265,15 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       const response = await (options.memoryRun
         ? (input: Parameters<MainMemoryRun["call"]>[0]) => options.memoryRun!.call(input)
         : options.streamChat ?? streamChatWithSdk)({
-        adapter: options.adapter, request: hinted, config: vendor, timeoutMs: remainingBudget(), signal: options.signal, onDelta: handleDelta,
+        adapter: options.adapter, request: hinted, config: vendor, wireAttempt, timeoutMs: remainingBudget(), signal: options.signal, onDelta: handleDelta,
         ...(hasResponsesCompaction(hinted.messages) ? { persistDiagnostics: false } : {}),
       });
-      if (response.safety?.blockReason) throw new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求");
+      // Preserve the provider's usage for accounting, without publishing blocked text.
+      if (response.safety?.blockReason) return { response, needsReveal: false };
       publishText(timeFilter.finish());
       if (!visible.trim()) {
         if (response.text.trim()) return { response, needsReveal: true };
+        emptyResponseUsage = response.usage;
         throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "模型流式响应没有返回可见文本");
       }
       return { response: { ...response, text: visible, assistantMessage: { ...response.assistantMessage, content: visible } }, needsReveal: false };
@@ -209,19 +284,61 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       throw failure;
     }
   };
+  const shouldRecordFailure = (failure: unknown): boolean => {
+    if (!wasSent(wireAttempt)) return false;
+    return !(options.memoryRun && failure instanceof Error &&
+      ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(failure.message));
+  };
   const requestWithFallback = async (history: ChatMessage[]) => {
+    emptyResponseUsage = undefined;
+    options.signal?.throwIfAborted();
+    wireAttempt = {};
+    attemptStartedAtMs = Date.now();
     attemptBegan = performance.now();
     firstContentAt = undefined;
-    try { return await streaming(history); }
-    catch (failure) {
-      if (!(failure instanceof StreamUnavailableError) || partial) throw failure;
-      return { response: await nonStreaming(history), needsReveal: true };
+    try {
+      const completed = await streaming(history);
+      if (completed.response.safety?.blockReason) {
+        recordChatLlmOutcome("error", { usage: completed.response.usage, error: new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "safety_blocked") });
+      } else {
+        recordChatLlmOutcome("ok", { usage: completed.response.usage });
+      }
+      return completed;
+    } catch (failure) {
+      if (!(failure instanceof StreamUnavailableError) || partial) {
+        if (shouldRecordFailure(failure)) {
+          recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure, usage: emptyResponseUsage });
+        }
+        throw failure;
+      }
+      if (shouldRecordFailure(failure.cause)) {
+        recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: failure.cause });
+      }
+      remainingBudget();
+      wireAttempt = {};
+      attemptStartedAtMs = Date.now();
+      attemptBegan = performance.now();
+      firstContentAt = undefined;
+      try {
+        const response = await nonStreaming(history);
+        if (response.safety?.blockReason) {
+          recordChatLlmOutcome("error", { usage: response.usage, error: new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "safety_blocked") });
+        } else {
+          recordChatLlmOutcome("ok", { usage: response.usage });
+        }
+        return { response, needsReveal: true };
+      } catch (fallbackFailure) {
+        if (shouldRecordFailure(fallbackFailure)) {
+          recordChatLlmOutcome(options.signal?.aborted ? "cancelled" : "error", { error: fallbackFailure });
+        }
+        throw fallbackFailure;
+      }
     }
   };
   options.onEvent?.({ type: "step_started", stepName: "chat" });
   try {
     let completed;
-    try { completed = await requestWithFallback(native || explicitSummary ? measuredMessages : options.messages); }
+    try { completed = await requestWithFallback(measuredMessages); }
     catch (failure) {
       const memoryRefusal = options.memoryRun && !(failure instanceof Error && failure.message === "MEMORY_CONTEXT_IMAGE_UNSUPPORTED");
       if (hasResponsesCompaction(measuredMessages) || memoryRefusal || partial || options.signal?.aborted || !options.imageCaptionFallback || captionAttempted) throw failure;

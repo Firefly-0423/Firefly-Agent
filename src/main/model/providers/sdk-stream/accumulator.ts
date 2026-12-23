@@ -32,9 +32,9 @@ export class FireflyStreamAccumulator {
     }
   }
   private usageFields(): { usage?: NonNullable<ChatResponse["usage"]> } {
-    if (this.tokensIn === undefined && this.tokensOut === undefined && this.cacheHits === undefined && this.cacheWrites === undefined) return {};
+    if (this.tokensIn === undefined || this.tokensOut === undefined) return {};
     return { usage: {
-      input: this.tokensIn ?? 0, output: this.tokensOut ?? 0,
+      input: this.tokensIn, output: this.tokensOut,
       ...(this.cacheHits !== undefined ? { cachedInput: this.cacheHits } : {}),
       ...(this.cacheWrites !== undefined ? { cacheCreation: this.cacheWrites } : {}),
     } };

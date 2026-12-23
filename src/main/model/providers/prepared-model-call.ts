@@ -1,3 +1,5 @@
+import { markSent, noteHttpStatus } from "./wire-attempt";
+import { recordLlmSpan } from "../../base/telemetry";
 import { createDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
 import { resolveGoogleGenAiEndpoint, resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
@@ -25,6 +27,7 @@ export type PreparedModelCall = Readonly<{
   serializedBody: string;
 }>;
 export interface PreparedModelCallInput {
+  wireAttempt?: object;
   prepared: PreparedModelCall;
   config: VendorConfig;
   timeoutMs: number;
@@ -359,11 +362,13 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
   call.consumed = true;
   let started = false;
   let dispatched = false;
+  let previousAttempt: { startedAtMs: number; durationMs: number; errorType?: string } | undefined;
   let terminal: "completed" | "failed" | "cancelled" = "failed";
   let boundaryError: unknown;
   let wireLease: ReturnType<typeof reserveTaskWire>;
   let idleExpired = false;
   const limits = input.idle ?? resolveModelIdleDefaults(input.config);
+  const wireAttempt = input.wireAttempt;
   const delegate = globalThis.fetch;
   const observe = (phase: "start" | "end", result?: typeof terminal): void => {
     try {
@@ -429,10 +434,23 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
             check(call,input.config,input.signal);
             if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
           }
+          // The caller records the terminal attempt. Only close a prior attempt
+          // when a new send actually passes all permission and budget checks.
+          if (previousAttempt) recordLlmSpan({
+            ...previousAttempt, providerName: input.config.provider, model: input.prepared.request.model,
+            status: "error",
+          });
+          previousAttempt = { startedAtMs: Date.now(), durationMs: 0 };
+          markSent(wireAttempt);
           dispatched=true;
           response = await delegate(watched, { dispatcher: call.adapter.transport === "ollama-native"
-          ? getOllamaDirectDispatcher() : modelConnectionPool() } as unknown as RequestInit); }
+          ? getOllamaDirectDispatcher() : modelConnectionPool() } as unknown as RequestInit);
+          previousAttempt.errorType = noteHttpStatus(wireAttempt, response.status);
+        }
         catch(error){ clearTimeout(timer); throw error; }
+        finally {
+          if (previousAttempt) previousAttempt.durationMs = Math.max(0, Date.now() - previousAttempt.startedAtMs);
+        }
         idleExpired=false;
         if(!response.body){ clearTimeout(timer); return response; }
         arm(limits.bodyMs);

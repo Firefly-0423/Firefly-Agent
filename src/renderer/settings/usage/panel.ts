@@ -5,10 +5,12 @@ import type { UsageHistoryView } from "../../../shared/usage-history";
 import { t } from "../i18n";
 import { showConfirm } from "../shared/modal";
 import { formatTokens, legendRows, niceMax, stackSegments, type LegendRow } from "./format";
+import { disposeTelemetrySection, mountTelemetrySection, type TelemetryBridge } from "./telemetry-section";
 
 export interface UsageBridge {
   history?: (days: number) => Promise<UsageHistoryView>;
   clear?: () => Promise<void>;
+  telemetry?: TelemetryBridge;
 }
 
 type RangeDays = 7 | 30;
@@ -268,14 +270,22 @@ interface PanelState {
   dimension: Dimension;
   loaded: UsageHistoryView | null;
   generation: number;
+  telemetryHost: HTMLElement | null;
 }
 
 /** One state per panel root, so the single click listener always sees the latest bridge and choices. */
 const states = new WeakMap<HTMLElement, PanelState>();
 
+function resolveTelemetryBridge(bridge: UsageBridge): TelemetryBridge | undefined {
+  if (bridge.telemetry) return bridge.telemetry;
+  if (typeof window === "undefined") return undefined;
+  return (window as typeof window & { telemetry?: TelemetryBridge }).telemetry;
+}
+
 function draw(root: HTMLElement, state: PanelState, focus?: string): void {
   if (!state.loaded) return;
   render(root, state.loaded, state.range, state.dimension, Boolean(state.bridge.clear));
+  if (state.telemetryHost) root.append(state.telemetryHost);
   if (focus) root.querySelector<HTMLElement>(focus)?.focus();
 }
 
@@ -324,12 +334,27 @@ function bind(root: HTMLElement): void {
 
 /** 打开用量页：每次进入都重新读取，不显示过期数据；切换时间范围或维度只重画。 */
 export async function loadUsagePanel(root: HTMLElement, bridge: UsageBridge): Promise<void> {
+  const prev = states.get(root);
+  if (prev?.telemetryHost) disposeTelemetrySection(prev.telemetryHost);
   if (!bridge.history) {
     root.replaceChildren(el("p", "usage-empty", t("settings.usage.unavailable")));
     return;
   }
   if (!states.has(root)) bind(root);
-  const state: PanelState = { bridge, range: 7, dimension: "model", loaded: null, generation: (states.get(root)?.generation ?? 0) + 1 };
+  const telemetryBridge = resolveTelemetryBridge(bridge);
+  const telemetryHost = telemetryBridge?.getDashboard ? el("div", "telemetry-mount") : null;
+  const state: PanelState = {
+    bridge,
+    range: 7,
+    dimension: "model",
+    loaded: null,
+    generation: (prev?.generation ?? 0) + 1,
+    telemetryHost,
+  };
   states.set(root, state);
   await load(root, state);
+  if (telemetryHost && telemetryBridge && states.get(root) === state) {
+    root.append(telemetryHost);
+    void mountTelemetrySection(telemetryHost, telemetryBridge);
+  }
 }

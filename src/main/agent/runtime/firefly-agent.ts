@@ -25,6 +25,7 @@ import { emitStop, type RunLifecycleHooks } from "../loop/lifecycle-hooks";
 import { createLive2dWorkRunTracker } from "./live2d-work-signal";
 import { recordMessage, recordPluginCall } from "../../base/storage/token-usage-store";
 import { runWithUsageAttribution, usageFeatureForMode } from "../../base/storage/usage-attribution";
+import { withSpan } from "../../base/telemetry";
 
 export type SkillRouteInfo = {
   defaultExecutionMode?: "direct" | "plan";
@@ -209,8 +210,24 @@ export class FireflyAgent extends AbstractAgent {
       const plugin = current.usagePluginId
         ?? (conversation.startsWith("plugin:") ? conversation.slice("plugin:".length) : undefined);
       if (plugin) recordPluginCall(plugin);
+      const mode = resolveExecutionMode(options.executionMode);
       void runWithUsageAttribution(plugin ? { feature: "plugin", pluginId: plugin }
-        : { feature: usageFeatureForMode(current.conversationMode ?? options.executionMode), sessionId: current.conversationId }, async () => {
+        : { feature: usageFeatureForMode(current.conversationMode ?? options.executionMode), sessionId: current.conversationId, primitive: "orchestrator" }, () =>
+        withSpan({
+          kind: "session",
+          primitive: "orchestrator",
+          name: "firefly.session",
+          sessionId: current.conversationId ?? null,
+          runId: run,
+          signal: cancellation.signal,
+        }, (sessionSpan) => withSpan({
+          kind: "turn",
+          primitive: "orchestrator",
+          name: `firefly.turn.${mode}`,
+          sessionId: current.conversationId ?? null,
+          runId: run,
+          signal: cancellation.signal,
+        }, async (turnSpan) => {
         if (!plugin) recordMessage();
         let owned: MainMemoryRun | undefined;
         let finishEvent: BaseEvent | undefined;
@@ -233,7 +250,6 @@ export class FireflyAgent extends AbstractAgent {
             if (unsubscribed) return;
             observer.next(toAguiEvent(event));
           };
-          const mode = resolveExecutionMode(options.executionMode);
           const chatTools = (options.tools ?? []).length;
           const toolChat = mode === "chat" && chatTools > 0;
           debugLog(`[FireflyAgent] executionMode=${mode} loop=${mode === "chat" && !toolChat ? "chat" : "agent"} provider=${options.settings.provider} model=${options.settings.model}`);
@@ -303,13 +319,21 @@ export class FireflyAgent extends AbstractAgent {
           work.finish();
           settled = true;
           detach();
-          emitStop(current.lifecycleHooks, { runId: run, status: unsubscribed && cancellation.signal.aborted && !finishError ? "cancelled" : stopStatus });
+          const terminalStatus = unsubscribed && cancellation.signal.aborted && !finishError ? "cancelled" : stopStatus;
+          emitStop(current.lifecycleHooks, { runId: run, status: terminalStatus });
+          const spanEnd = terminalStatus === "success"
+            ? { status: "ok" as const }
+            : terminalStatus === "cancelled"
+              ? { status: "cancelled" as const, errorType: "cancelled" }
+              : { status: "error" as const, errorType: terminalStatus };
+          turnSpan.end(spanEnd);
+          sessionSpan.end(spanEnd);
           if (!unsubscribed) {
             if (finishError) observer.error(finishError);
             else { if (finishEvent) observer.next(finishEvent); observer.complete(); }
           }
         }
-      });
+      })));
       return () => { unsubscribed = true; detach(); if (!settled && !cancellation.signal.aborted) markAbort("upstream_cleanup"); };
     });
   }

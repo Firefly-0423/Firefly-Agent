@@ -128,6 +128,7 @@ export type AgentLoopInput = {
   currentScopedExternalTools?:()=>readonly ToolDefinition[];
   refreshScopedExternalTools?:()=>readonly ToolDefinition[];
   externalToolTier?: import("../../../shared/harness-tier").HarnessTier;
+  meterRates?: import("../../../shared/harness-tier").TurnMeterRates;
   /** Ordinary desktop scope only; restricted/worker runs never share a catalog. */
   disclosureSessionKey?: string;
   conversationMode?: "chat" | "work" | "code";

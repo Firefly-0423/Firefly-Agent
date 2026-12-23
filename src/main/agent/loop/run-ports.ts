@@ -26,6 +26,7 @@ export type RunModelSettings = {
   /** Satellite vision is admitted only when the Main model profile supports images. */
   multimodal?: boolean;
   harnessTier?: import("../../../shared/harness-tier").HarnessTier;
+  meterRates?: import("../../../shared/harness-tier").TurnMeterRates;
   googleContextCaching?: boolean;
   ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity;

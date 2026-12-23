@@ -369,3 +369,9 @@ it("switches the default profile without replacing the independent global soft t
  expect(m.resolveModelSettingsProfile(switched)).toMatchObject({profileTargetCompactTokens:300_000,targetCompactWindowTokens:480_000});
  expect(saved().targetCompactWindowTokens).toBe(480_000);
 });
+
+it("does not carry the priced default into an unpriced profile", () => {
+  const settings = m.normalizeModelSettings({ modelProfiles: [profile] });
+  const priced = { ...settings, meterRates: { input: 1, output: 2 } };
+  expect(m.resolveModelSettingsProfile(priced, "p1").meterRates).toBeUndefined();
+});

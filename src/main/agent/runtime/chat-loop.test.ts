@@ -1,3 +1,5 @@
+import { markSent } from "../../model/providers/wire-attempt";
+import * as telemetry from "../../base/telemetry/otel-tracer";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -211,19 +213,66 @@ describe("Main-authorized image fallback", () => {
   });
 });
 
-it("keeps the original Chat history after a 367K soft compaction misses, then sends normal reply bytes", async () => {
+it.each([true, false])("Chat sends the matching history after default summarization succeeds=%s", async success => {
   const early="ORIGINAL_CHAT_TURN_"+String.fromCharCode(0x53F2).repeat(96_000);
   const turns:ChatMessage[]=Array.from({length:7},(_,i)=>[
     {role:"user" as const,content:i===0?early:String.fromCharCode(0x53F2).repeat(85_000)},
     {role:"assistant" as const,content:"previous answer"},
   ]).flat();
   let sent=0;
-  const fetch=vi.fn(async()=>{sent++;return sent===1?new Response("synthetic summary failure",{status:503}):
+  const fetch=vi.fn(async()=>{sent++;return sent===1?(success ? Response.json({answer:"short recap"}) : new Response("synthetic summary failure",{status:503})):
     Response.json({answer:"ordinary continuation"});});
   vi.stubGlobal("fetch",fetch);
   const f=scenario({mode:"chat",settings:{provider:"Calendar",baseUrl:"https://calendar.invalid",model:"calendar-model",
     apiKey:"synthetic",contextWindowTokens:1_000_000},messages:[...turns,{role:"user",content:"active question"}]});
   await expect(f.run()).resolves.toMatchObject({reply:"ordinary continuation"});
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(f.requests.at(-1)!.messages).toContainEqual({role:"user",content:early});
+  const messages = f.requests.at(-1)!.messages;
+  if (success) {
+    expect(messages).toContainEqual({role:"assistant",content:"[earlier dialogue summary] short recap"});
+    expect(messages).not.toContainEqual({role:"user",content:early});
+  } else {
+    expect(messages).toContainEqual({role:"user",content:early});
+  }
+});
+
+it("does not count a local rejection before any model request leaves the host", async () => {
+  const spans = vi.spyOn(telemetry, "recordLlmSpan");
+  try {
+    const streamChat = vi.fn(async () => { throw new Error("LOCAL_VALIDATION_FAILED"); });
+    await expect(scenario({ streamChat }).run()).rejects.toThrow("LOCAL_VALIDATION_FAILED");
+    expect(spans).not.toHaveBeenCalled();
+  } finally { spans.mockRestore(); }
+});
+
+it("preserves billed Gemini usage once on a streaming safety refusal without revealing blocked content", async () => {
+  const spans = vi.spyOn(telemetry, "recordLlmSpan");
+  const usage = { input: 73, output: 5, cachedInput: 10 };
+  try {
+    const f = scenario({ adapter: { ...gateway().adapter, transport: "google-genai" },
+      streamChat: async input => {
+        markSent(input.wireAttempt);
+        return { ...completed("blocked fixture"), usage, safety: { blockReason: "SAFETY", ratings: [] } };
+      } });
+    await expect(f.run()).rejects.toMatchObject({ code: "E_MODEL_SAFETY_BLOCKED" });
+    expect(spans).toHaveBeenCalledTimes(1);
+    expect(spans.mock.calls[0][0]).toMatchObject({ status: "error", usage });
+    expect(JSON.stringify([spans.mock.calls, f.emit.mock.calls])).not.toContain("blocked fixture");
+  } finally { spans.mockRestore(); }
+});
+
+it("records MAX_TOKENS usage when the stream returns only thinking and rejects the empty answer", async () => {
+  const spans = vi.spyOn(telemetry, "recordLlmSpan");
+  const usage = { input: 73, output: 5 };
+  try {
+    const f = scenario({ adapter: { ...gateway().adapter, transport: "google-genai" },
+      streamChat: async input => {
+        markSent(input.wireAttempt);
+        input.onDelta?.({ type: "reasoning_delta", delta: "thinking" });
+        return { ...completed(""), thinking: "thinking", usage, finishReason: "length" };
+      } });
+    await expect(f.run()).rejects.toMatchObject({ code: "E_MODEL_RESPONSE_PARSE_FAILED" });
+    expect(spans).toHaveBeenCalledTimes(1);
+    expect(spans.mock.calls[0][0]).toMatchObject({ status: "error", usage });
+  } finally { spans.mockRestore(); }
 });

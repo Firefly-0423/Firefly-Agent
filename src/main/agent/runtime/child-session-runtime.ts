@@ -22,6 +22,7 @@ import { settleChildExecution } from "./child-run-lifecycle";
 import type { TaskWriteEvidence, ModelExecutionEvent } from "../../../shared/agent-execution-evidence";
 import type { PromptLayers } from "../../model/prompt/prompt-layers";
 import { runAsSubagent } from "../../base/storage/usage-attribution";
+import { withSpan, type ExecutionPrimitive } from "../../base/telemetry";
 
 export function buildChildPromptLayers(parent: ChildSessionParent, profilePrompt: string): PromptLayers {
   const workspace = parent.resolvedWorkspaceRoot
@@ -34,9 +35,35 @@ export function buildChildPromptLayers(parent: ChildSessionParent, profilePrompt
   };
 }
 
+function resolveChildPrimitive(agentId: string): ExecutionPrimitive {
+  const normalized = agentId.toLowerCase();
+  if (normalized.includes("research")) return "researcher";
+  if (normalized.includes("review")) return "independent_reviewer";
+  if (normalized.includes("desktop") || normalized.includes("march7")) return "desktop_operator";
+  if (normalized.includes("compact")) return "compaction";
+  return "coder";
+}
+
 /** Runs a child session; its model requests count under the sub-agent feature of the parent conversation. */
 export function runChildSession(input: Parameters<typeof runChildSessionInner>[0]): Promise<ChildSessionResult> {
-  return runAsSubagent(() => runChildSessionInner(input));
+  const primitive = resolveChildPrimitive(input.session.agent.id);
+  return runAsSubagent(() => withSpan({
+    kind: "subagent",
+    primitive,
+    name: `subagent.${primitive}`,
+    sessionId: input.parent.parentConversationId,
+    runId: input.session.childRunId,
+    agentName: input.session.agent.id,
+    signal: input.parent.signal,
+  }, async (span) => {
+    const result = await runChildSessionInner(input);
+    if (result.status === "cancelled") {
+      span.end({ status: "cancelled", errorType: "cancelled" });
+    } else if (result.status === "failed") {
+      span.end({ status: "error", errorType: result.error?.code ?? "child_failed" });
+    }
+    return result;
+  }), { primitive, agentId: input.session.agent.id });
 }
 
 async function runChildSessionInner(input: {

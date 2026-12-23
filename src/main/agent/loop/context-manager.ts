@@ -1,3 +1,4 @@
+import { recordLlmSpan } from "../../base/telemetry";
 import type { ChatVendorAdapter, ChatMessage, ChatRequest, OpenAIContentBlock } from "../../model/providers/types";
 import type { RunModelSettings, RunEvent } from "./run-ports";
 import { recordRequest, recordUsage } from "../../base/storage/token-usage-store";
@@ -140,21 +141,38 @@ export async function callSummarizeModel(messages: ChatMessage[], adapter: ChatV
   const cancellation = new AbortController();
   const cancel = () => cancellation.abort();
   signal?.addEventListener("abort", cancel, { once: true });
+  let startedAtMs: number | undefined;
+  let usage: ReturnType<ChatVendorAdapter["parseResponse"]>["usage"];
+  let status: "error" | "ok" | "cancelled" = "error";
   try {
     signal?.throwIfAborted();
     onSend?.();
+    signal?.throwIfAborted();
+    startedAtMs = Date.now();
     const reply = await fetch(transport.url, { method: "POST", headers: transport.headers, body: transport.body, signal: cancellation.signal, redirect: "error" });
     if (!reply.ok) {
       const detail = await reply.text().catch(() => "");
       throw new Error(`压缩请求失败：HTTP ${reply.status}${detail ? ` - ${detail.slice(0, 200)}` : ""}`);
     }
     const completion = adapter.parseResponse(await reply.json(), vendor);
+    usage = completion.usage;
     if (completion.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
     recordRequest(settings.model);
     if (completion.usage) {
       const usage = completion.usage;
       recordUsage(usage.input, usage.output, 1, usage.cachedInput, settings.model, usage.cacheCreation);
     }
-    return completion.text.trim();
-  } finally { signal?.removeEventListener("abort", cancel); }
+    const text = completion.text.trim();
+    if (text) status = "ok";
+    return text;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    if (startedAtMs !== undefined) recordLlmSpan({
+      kind: "compaction", operationName: "compaction", primitive: "compaction", name: "compaction.summarizer",
+      model: settings.model, providerName: settings.provider, rates: settings.meterRates, usage,
+      cacheAccounting: adapter.transport === "anthropic" ? "separate" : "included",
+      startedAtMs, durationMs: Math.max(0, Date.now() - startedAtMs),
+      status: cancellation.signal.aborted ? "cancelled" : status,
+    });
+  }
 }

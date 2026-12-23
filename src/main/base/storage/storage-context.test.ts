@@ -45,6 +45,7 @@ describe("createStorageContext",()=>{
   expect(context.files.skillDescriptionsZh).toBe(path.join(p.userData,"skill-descriptions-zh.json"));
   expect(context.files.pluginState).toBe(path.join(p.userData,"plugin-state.json"));
   expect(context.files.mainLog).toBe(path.join(p.logs,"firefly.log"));
+  expect(context.files.telemetryDb).toBe(path.join(p.userData,"telemetry.sqlite"));
   expect(Object.isFrozen(context)).toBe(true);
   expect(Object.isFrozen(context.memory)).toBe(true);
   expect(Object.isFrozen(context.files)).toBe(true);

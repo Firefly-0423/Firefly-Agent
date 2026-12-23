@@ -1,3 +1,4 @@
+import { httpFailure, markSent, wasSent } from "../../model/providers/wire-attempt";
 import { dispatchPreparedModelCall, prepareModelCall } from "../../model/providers/prepared-model-call";
 import { requestProviderIdentity } from "../../model/providers/request-provider-identity";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
@@ -11,6 +12,26 @@ import type { MainMemoryRun } from "./run-ports";
 import { AGENT_COMPACTION_PROMPT } from "./compaction";
 import { isExplicitStreamUnsupported } from "../../model/providers/stream-support";
 import { composePromptLayers, normalizeToolSpecsForCache, type PromptLayers } from "../../model/prompt/prompt-layers";
+import type { TurnMeterRates } from "../../../shared/harness-tier";
+import { recordLlmSpan } from "../../base/telemetry";
+
+export interface CallLLMTelemetryContext {
+  sessionId?: string | null;
+  runId?: string | null;
+  round?: number | null;
+  rates?: TurnMeterRates;
+}
+
+function cacheAccountingFor(transport: string | undefined): "separate" | "included" {
+  return transport === "anthropic" ? "separate" : "included";
+}
+
+function isAbortLike(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { name?: unknown; code?: unknown };
+  return candidate.name === "AbortError" || candidate.code === "ABORT_ERR";
+}
 
 function resolveRequestMaxTokens(vendorConfig: VendorConfig): number | undefined {
   if (resolveTransport(vendorConfig) === "anthropic") return 32_768;
@@ -19,8 +40,9 @@ function resolveRequestMaxTokens(vendorConfig: VendorConfig): number | undefined
 export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLayers,
   messages: ChatMessage[], tools: ToolSpec[], config: AgentLoopConfig, signal?: AbortSignal,
   onReasoningDelta?: (delta: string) => void, onTextDelta?: (delta: string) => void,
-  memoryRun?: MainMemoryRun, transientArtifact = false, validateRetrieval?:()=>void): Promise<ChatResponse> {
+  memoryRun?: MainMemoryRun, transientArtifact = false, validateRetrieval?: () => void, telemetry?: CallLLMTelemetryContext): Promise<ChatResponse> {
   const adapter = getAdapterForConfig(vendorConfig);
+  const cacheAccounting = cacheAccountingFor(adapter?.transport);
   const hasNativeWindow = hasResponsesCompaction(messages);
   if (hasNativeWindow && adapter.transport !== "responses") throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
   const composed = composePromptLayers(promptLayers, messages);
@@ -31,26 +53,75 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
     ...(maximum !== undefined ? { maxTokens: maximum } : {}), promptLayers: composed.metadata };
   const outgoing = adapter.applyCacheHints?.(initial, vendorConfig) ?? initial;
   let streamed = false;
+  let startedAtMs = Date.now();
   let began = performance.now();
   let firstToken: number | undefined;
   const account = (response: ChatResponse): ChatResponse => {
     const ended = performance.now();
-    recordModelCall({ durationMs: ended - began,
-      ...(firstToken !== undefined ? { ttftMs: firstToken - began, generationMs: ended - firstToken } : {}),
+    const durationMs = ended - began;
+    const ttftMs = firstToken !== undefined ? firstToken - began : undefined;
+    recordModelCall({ durationMs,
+      ...(ttftMs !== undefined ? { ttftMs, generationMs: ended - firstToken! } : {}),
       outputTokens: response.usage?.output });
     recordRequest(vendorConfig.model);
     if (response.usage) recordUsage(response.usage.input, response.usage.output, 1,
       response.usage.cachedInput, vendorConfig.model, response.usage.cacheCreation);
+    recordLlmSpan({
+      providerName: vendorConfig.provider,
+      model: vendorConfig.model,
+      cacheAccounting,
+      usage: response.usage,
+      rates: telemetry?.rates,
+      startedAtMs,
+      durationMs,
+      ...(ttftMs !== undefined ? { ttftMs } : {}),
+      status: response.safety?.blockReason ? "error" : "ok",
+      ...(response.safety?.blockReason ? { errorType: "E_MODEL_SAFETY_BLOCKED" } : {}),
+      sessionId: telemetry?.sessionId,
+      runId: telemetry?.runId,
+      round: telemetry?.round,
+    });
     return response;
   };
+  let wireAttempt = {};
   const guardedCall: typeof streamChatWithSdk = input => {
     const identity={providerId:requestProviderIdentity(vendorConfig.baseUrl),model:vendorConfig.model,transport:adapter.transport,framingVersion:"scoped-retrieval-v1"};
     const prepared=prepareModelCall(adapter,input.request,vendorConfig,identity,{validateCurrent:validateRetrieval,persistDiagnostics:false});
-    return dispatchPreparedModelCall({prepared,config:vendorConfig,timeoutMs:input.timeoutMs,signal:input.signal,onDelta:input.onDelta});
+    return dispatchPreparedModelCall({
+      prepared,
+      config:vendorConfig,
+      timeoutMs:input.timeoutMs,
+      signal:input.signal,
+      onDelta:input.onDelta, wireAttempt,
+      guardSend: (send) => {
+        startedAtMs = Date.now();
+        began = performance.now();
+        return send();
+      },
+    });
+  };
+  const recordFailure = (cause: unknown, activeSignal?: AbortSignal): void => {
+    if (!wasSent(wireAttempt)) return;
+    if (memoryRun && cause instanceof Error &&
+      ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(cause.message)) return;
+    recordLlmSpan({
+      providerName: vendorConfig.provider,
+      model: vendorConfig.model,
+      cacheAccounting,
+      rates: telemetry?.rates,
+      startedAtMs,
+      durationMs: Math.max(0, performance.now() - began),
+      ...(firstToken !== undefined ? { ttftMs: firstToken - began } : {}),
+      status: isAbortLike(cause, activeSignal) ? "cancelled" : "error",
+      error: isAbortLike(cause, activeSignal) ? cause : httpFailure(wireAttempt) ?? cause,
+      sessionId: telemetry?.sessionId,
+      runId: telemetry?.runId,
+      round: telemetry?.round,
+    });
   };
   try {
     const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : validateRetrieval?guardedCall:streamChatWithSdk;
-    return account(await dispatch({ ...(observation || hasNativeWindow || transientArtifact ? { persistDiagnostics: false } : {}), adapter, request: outgoing, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
+    return account(await dispatch({ ...(observation || hasNativeWindow || transientArtifact ? { persistDiagnostics: false } : {}), adapter, request: outgoing, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
       onDelta: (patch) => {
         if (patch.type !== "usage" && (!("delta" in patch) || patch.delta.length > 0)) {
           streamed = true;
@@ -63,24 +134,69 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   } catch (cause) {
     const unsupported = () => isExplicitStreamUnsupported(cause)
       || memoryRun && cause instanceof Error && cause.message === "MEMORY_CONTEXT_STREAM_UNSUPPORTED";
-    if (streamed || !unsupported()) throw cause;
+    if (streamed || !unsupported()) {
+      recordFailure(cause, signal);
+      throw cause;
+    }
+    recordFailure(cause, signal);
+    wireAttempt = {};
   }
   began = performance.now();
+  startedAtMs = Date.now();
   firstToken = undefined;
   const retry: ChatRequest = { ...outgoing, stream: false };
-  if (memoryRun) return account(await memoryRun.call({ adapter, request: retry, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
-  if(validateRetrieval)return account(await guardedCall({adapter,request:retry,config:vendorConfig,timeoutMs:config.modelRequestTimeoutMs,signal}));
+  if (memoryRun) {
+    try {
+      return account(await memoryRun.call({ adapter, request: retry, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
+    } catch (cause) {
+      recordFailure(cause, signal);
+      throw cause;
+    }
+  }
+  if (validateRetrieval) {
+    try {
+      return account(await guardedCall({ adapter, request: retry, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
+    } catch (cause) {
+      recordFailure(cause, signal);
+      throw cause;
+    }
+  }
   observation?.assertCurrent();
   const serialized = adapter.buildRequest(capTaskModelOutput(retry, adapter.transport), vendorConfig);
   const pending = config.modelRequestTimeoutMs > 0
     ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(config.modelRequestTimeoutMs)]) : signal;
+  pending?.throwIfAborted();
   const lease = reserveTaskSerializedBody(serialized.body, adapter.transport, pending);
-  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, redirect: "error", signal: pending });
-  if (response.ok) {
-    const result = adapter.parseResponse(await response.json(), vendorConfig);
-    if (!pending?.aborted) settleTaskWire(lease, result.usage, adapter.transport);
-    return account(result);
+  let response: Response;
+  try {
+    markSent(wireAttempt);
+    response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, redirect: "error", signal: pending });
+  } catch (cause) {
+    recordFailure(cause, pending);
+    throw cause;
   }
+  if (response.ok) {
+    try {
+      const result = adapter.parseResponse(await response.json(), vendorConfig);
+      if (!pending?.aborted) settleTaskWire(lease, result.usage, adapter.transport);
+      return account(result);
+    } catch (cause) {
+      recordFailure(cause, pending);
+      throw cause;
+    }
+  }
+  recordLlmSpan({
+    providerName: vendorConfig.provider,
+    model: vendorConfig.model,
+    cacheAccounting,
+    rates: telemetry?.rates,
+    durationMs: Math.max(0, performance.now() - began),
+    status: pending?.aborted ? "cancelled" : "error",
+    errorType: `HTTP_${response.status}`,
+    sessionId: telemetry?.sessionId,
+    runId: telemetry?.runId,
+    round: telemetry?.round,
+  });
   if (hasNativeWindow || transientArtifact || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`模型请求失败：HTTP ${response.status}`);
   if (hasNativeWindow) throw new Error("RESPONSES_COMPACTED_REQUEST_HTTP_" + response.status);
   const detail = await response.text().catch(() => "");
@@ -96,8 +212,9 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   throw new Error(failure);
 }
 export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt: string, history: ChatMessage[],
-  tools: ToolSpec[], signal?: AbortSignal, onSend?: () => void): Promise<string> {
+  tools: ToolSpec[], signal?: AbortSignal, onSend?: () => void, telemetry?: CallLLMTelemetryContext): Promise<string> {
   const adapter = getAdapterForConfig(vendorConfig);
+  const cacheAccounting = cacheAccountingFor(adapter?.transport);
   const hasNativeWindow = hasResponsesCompaction(history);
   if (hasNativeWindow && adapter.transport !== "responses") throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
   const request: ChatRequest = { model: vendorConfig.model,
@@ -108,16 +225,99 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
   signal?.throwIfAborted();
   const lease = reserveTaskSerializedBody(serialized.body, adapter.transport, signal);
   onSend?.();
-  const response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, signal, redirect: "error" });
+  signal?.throwIfAborted();
+  const startedAtMs = Date.now();
+  const began = performance.now();
+  let response: Response;
+  try {
+    response = await fetch(serialized.url, { method: "POST", headers: serialized.headers, body: serialized.body, signal, redirect: "error" });
+  } catch (cause) {
+    recordLlmSpan({
+      kind: "compaction",
+      operationName: "compaction",
+      primitive: "compaction",
+      name: "compaction.summarize_history",
+      providerName: vendorConfig.provider,
+      model: vendorConfig.model,
+      cacheAccounting,
+      rates: telemetry?.rates,
+      startedAtMs,
+      durationMs: Math.max(0, performance.now() - began),
+      status: isAbortLike(cause, signal) ? "cancelled" : "error",
+      error: cause,
+      sessionId: telemetry?.sessionId,
+      runId: telemetry?.runId,
+      round: telemetry?.round,
+    });
+    throw cause;
+  }
   if (!response.ok) {
+    recordLlmSpan({
+      kind: "compaction",
+      operationName: "compaction",
+      primitive: "compaction",
+      name: "compaction.summarize_history",
+      providerName: vendorConfig.provider,
+      model: vendorConfig.model,
+      cacheAccounting,
+      rates: telemetry?.rates,
+      startedAtMs,
+      durationMs: Math.max(0, performance.now() - began),
+      status: signal?.aborted ? "cancelled" : "error",
+      errorType: `HTTP_${response.status}`,
+      sessionId: telemetry?.sessionId,
+      runId: telemetry?.runId,
+      round: telemetry?.round,
+    });
     if (hasNativeWindow || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`摘要请求失败：HTTP ${response.status}`);
     const detail = await response.text().catch(() => "");
     console.error("[image-send] 摘要请求被拒:", `\n  model id: ${vendorConfig.model}`, `\n  baseUrl: ${serialized.url}`,
       `\n  error: HTTP ${response.status} ${detail.slice(0, 500) || "(无响应体)"}`);
     throw new Error(`摘要请求失败：HTTP ${response.status}`);
   }
-  const parsed = adapter.parseResponse(await response.json(), vendorConfig);
-  if (!signal?.aborted) settleTaskWire(lease, parsed.usage, adapter.transport);
-  if (parsed.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
-  return parsed.text;
+  let summaryUsage: ChatResponse["usage"];
+  try {
+    const parsed = adapter.parseResponse(await response.json(), vendorConfig);
+    summaryUsage = parsed.usage;
+    if (!signal?.aborted) settleTaskWire(lease, parsed.usage, adapter.transport);
+    if (parsed.safety?.blockReason) throw new Error("E_MODEL_SAFETY_BLOCKED");
+    recordLlmSpan({
+      kind: "compaction",
+      operationName: "compaction",
+      primitive: "compaction",
+      name: "compaction.summarize_history",
+      providerName: vendorConfig.provider,
+      model: vendorConfig.model,
+      cacheAccounting,
+      usage: parsed.usage,
+      rates: telemetry?.rates,
+      startedAtMs,
+      durationMs: Math.max(0, performance.now() - began),
+      status: "ok",
+      sessionId: telemetry?.sessionId,
+      runId: telemetry?.runId,
+      round: telemetry?.round,
+    });
+    return parsed.text;
+  } catch (cause) {
+    recordLlmSpan({
+      usage: summaryUsage,
+      kind: "compaction",
+      operationName: "compaction",
+      primitive: "compaction",
+      name: "compaction.summarize_history",
+      providerName: vendorConfig.provider,
+      model: vendorConfig.model,
+      cacheAccounting,
+      rates: telemetry?.rates,
+      startedAtMs,
+      durationMs: Math.max(0, performance.now() - began),
+      status: isAbortLike(cause, signal) ? "cancelled" : "error",
+      error: cause,
+      sessionId: telemetry?.sessionId,
+      runId: telemetry?.runId,
+      round: telemetry?.round,
+    });
+    throw cause;
+  }
 }

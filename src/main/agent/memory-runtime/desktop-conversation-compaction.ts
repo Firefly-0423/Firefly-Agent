@@ -21,6 +21,7 @@ import { emitPreCompact, emitPostCompact, type PreCompactEvent, type PostCompact
 import { canCompactIdle } from "./conversation-compaction";
 import { checkpointTurnProof, createConversationTranscriptAdapter } from "./conversation-transcript-adapter";
 import type { MainMemoryModelBinding } from "./main-memory-runtime";
+import { withSpan } from "../../base/telemetry";
 
 type Version = {
   checkpoint: ConversationCheckpoint;
@@ -226,7 +227,14 @@ export function createDesktopConversationCompaction(options: Options) {
         emitPreCompact(options.lifecycleHooks, event);
         const task = createSecondaryModelTasks({ profileId: binding.profileId, summarizerProfileId: initial.id }, options.settings);
         let sent = 0, inFlight = false;
-        const response = await task.summarizeBatch(messages, signal, async (send, attempt) => {
+        const response = await withSpan({
+          kind: "compaction",
+          primitive: "compaction",
+          name: "compaction.desktop_conversation",
+          sessionId: id,
+          runId: event.runId,
+          signal,
+        }, () => task.summarizeBatch(messages, signal, async (send, attempt) => {
           const claim = await options.store.withReadLease(id, async read => {
             await assertSnapshot(read);
             return actorAuthority.coordinate(async () => {
@@ -239,7 +247,7 @@ export function createDesktopConversationCompaction(options: Options) {
             });
           });
           try { return await claim.response; } finally { inFlight = false; }
-        }, clean);
+        }, clean));
         assertCurrent();
         if (!sent || inFlight) stale();
         const text = clean(response), after = tokens([frame(text), ...original.messages.slice(original.cuts[prefixSize])]);

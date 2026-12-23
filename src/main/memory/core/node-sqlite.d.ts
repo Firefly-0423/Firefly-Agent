@@ -8,6 +8,7 @@ declare module "node:sqlite" {
  export type SQLOutputValue=null|number|bigint|string|Uint8Array;
  export interface StatementSync {
   get(...values:SQLInputValue[]):Record<string,SQLOutputValue>|undefined;
+  iterate(...values:SQLInputValue[]):IterableIterator<Record<string,SQLOutputValue>>;
   all(...values:SQLInputValue[]):Record<string,SQLOutputValue>[];
   run(...values:SQLInputValue[]):{changes:number|bigint;lastInsertRowid:number|bigint};
  }

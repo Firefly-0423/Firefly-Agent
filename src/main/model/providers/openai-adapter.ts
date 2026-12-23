@@ -139,7 +139,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     }));
     const assistant: ChatMessage = { role: "assistant", content: visible,
       ...(calls.length > 0 ? { toolCalls: calls } : {}), ...(thought ? { thinking: thought } : {}) };
-    const counts = response.usage ? usageValue(response.usage) : undefined;
+    const counts = response.usage?.prompt_tokens !== undefined && response.usage.completion_tokens !== undefined ? usageValue(response.usage) : undefined;
     return { assistantMessage: assistant, text: visible, thinking: thought, refusal, toolCalls: calls,
       finishReason: alternative?.finish_reason ?? "stop", raw, usage: counts };
   }

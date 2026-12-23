@@ -32,6 +32,7 @@ import { createMainRecall } from "../../memory/recall/main-recall";
 import { createMainHistory } from "../../memory/history/main-history";
 import { createHistoryBudgetStatsRecorder } from "../../memory/history/history-budget-stats";
 import { getStorageContext } from "../../base/storage/storage-context";
+import { recordLlmSpan } from "../../base/telemetry";
 import { createMainUserFactCoordinator } from "../../memory/policy/main-user-fact-coordinator";
 import { createMainFactSelector } from "../../memory/recall/main-fact-selector";
 import { projectKeyForWorkspaceRoot } from "../../memory/policy/project-scope";
@@ -408,16 +409,73 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               project = { maxRequests: 1, availableForCall: () => !currentTaskModelBudget(), run: async (history, signal, guard) => {
                 assertProfile();
                 const limit = AbortSignal.timeout(60_000);
-                const messages = await compactResponsesHistory(adapter, config, { model: config.model, messages: history },
-                  signal ? AbortSignal.any([signal, limit]) : limit, guard, body => {
-                    // Unlike the text summarizer, standalone compact must accept and return the whole
-                    // native window unchanged. Admit its actual wire, never trim opaque returned items.
-                    const ceiling = Math.min(modelBudget.maxContextTokens ?? 0, 1_000_000);
-                    if (Buffer.byteLength(body) > 6 * 1024 * 1024 || estimateTokens(body) + 512 > ceiling)
-                      fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
-                  });
-                assertProfile();
-                return messages;
+                const compactSignal = signal ? AbortSignal.any([signal, limit]) : limit;
+                let dispatched = false;
+                let compactStartedAtMs = Date.now();
+                let compactBegan = performance.now();
+                let compactUsage: import("../../model/providers/types").ChatResponse["usage"] | undefined;
+                const trackedGuard = async (send: () => Promise<Response>, attempt: number) =>
+                  guard(async () => {
+                    const pending = send();
+                    dispatched = true;
+                    compactStartedAtMs = Date.now();
+                    compactBegan = performance.now();
+                    return pending;
+                  }, attempt);
+                try {
+                  const messages = await compactResponsesHistory(adapter, config, { model: config.model, messages: history },
+                    compactSignal, trackedGuard, body => {
+                      // Unlike the text summarizer, standalone compact must accept and return the whole
+                      // native window unchanged. Admit its actual wire, never trim opaque returned items.
+                      const ceiling = Math.min(modelBudget.maxContextTokens ?? 0, 1_000_000);
+                      if (Buffer.byteLength(body) > 6 * 1024 * 1024 || estimateTokens(body) + 512 > ceiling)
+                        fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
+                    }, usage => { compactUsage = usage; });
+                  if (dispatched) {
+                    recordLlmSpan({
+                      kind: "compaction",
+                      operationName: "compaction",
+                      primitive: "compaction",
+                      name: "compaction.responses_native",
+                      providerName: config.provider,
+                      model: config.model,
+                      cacheAccounting: "included",
+                      usage: compactUsage,
+                      ...(profile.meterRates ? { rates: profile.meterRates } : {}),
+                      startedAtMs: compactStartedAtMs,
+                      durationMs: Math.max(0, performance.now() - compactBegan),
+                      status: "ok",
+                      sessionId: id,
+                      runId: run.identity.runId,
+                    });
+                  }
+                  // Local profile validation cannot turn a completed wire response into another request.
+                  dispatched = false;
+                  assertProfile();
+                  return messages;
+                } catch (error) {
+                  if (dispatched) {
+                    const aborted = compactSignal.aborted || (error instanceof Error && error.name === "AbortError");
+                    recordLlmSpan({
+                      kind: "compaction",
+                      operationName: "compaction",
+                      primitive: "compaction",
+                      name: "compaction.responses_native",
+                      providerName: config.provider,
+                      model: config.model,
+                      cacheAccounting: "included",
+                      usage: compactUsage,
+                      ...(profile.meterRates ? { rates: profile.meterRates } : {}),
+                      startedAtMs: compactStartedAtMs,
+                      durationMs: Math.max(0, performance.now() - compactBegan),
+                      status: aborted ? "cancelled" : "error",
+                      error,
+                      sessionId: id,
+                      runId: run.identity.runId,
+                    });
+                  }
+                  throw error;
+                }
               }};
             }
           }

@@ -148,7 +148,8 @@ export function supportsNativeResponsesCompaction(adapter: ChatVendorAdapter, cf
 }
 export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: VendorConfig, request: ChatRequest,
   signal?: AbortSignal, guardSend?: (send: () => Promise<Response>, attempt: number) => Promise<Response>,
-  admit?: (body: string) => void): Promise<ChatMessage[]> {
+  admit?: (body: string) => void,
+  onUsage?: (usage?: ChatResponse["usage"]) => void): Promise<ChatMessage[]> {
   // /compact cannot enforce a provider output cap. Do not silently spend
   // from an admitted Work/Code task or use a different provider for it.
   if (currentTaskModelBudget()) contextFail(TASK_TOKEN_OUTPUT_UNVERIFIED);
@@ -178,6 +179,16 @@ export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: V
   const decoded: unknown = await response.json().catch(() => undefined);
   signal?.throwIfAborted();
   if (!record(decoded) || !validCompactionItems(decoded.output)) throw new Error("RESPONSES_COMPACTION_INVALID_WINDOW");
+  const rawUsage = record(decoded.usage) ? decoded.usage : undefined;
+  const inputTokens = rawUsage && typeof rawUsage.input_tokens === "number" && Number.isSafeInteger(rawUsage.input_tokens) && rawUsage.input_tokens >= 0 ? rawUsage.input_tokens : undefined;
+  const outputTokens = rawUsage && typeof rawUsage.output_tokens === "number" && Number.isSafeInteger(rawUsage.output_tokens) && rawUsage.output_tokens >= 0 ? rawUsage.output_tokens : undefined;
+  if (inputTokens !== undefined && outputTokens !== undefined) {
+    const details = rawUsage && record(rawUsage.input_tokens_details) ? rawUsage.input_tokens_details : undefined;
+    const cachedInput = details && typeof details.cached_tokens === "number" && Number.isSafeInteger(details.cached_tokens) && details.cached_tokens >= 0 ? details.cached_tokens : undefined;
+    onUsage?.({ input: inputTokens, output: outputTokens, ...(cachedInput !== undefined ? { cachedInput } : {}) });
+  } else {
+    onUsage?.(undefined);
+  }
   const window: NativeCompactionWindow = { kind: "responses-compaction-v1", scope: scopeFor(cfg), items: decoded.output };
   return [{ role: "assistant", content: "", rawAssistant: skillSource==="proved-empty"?sealEmptySkillWindow(window):window }];
 }
@@ -273,7 +284,7 @@ export class ResponsesAdapter implements ChatVendorAdapter {
     const assistant: ChatMessage = { role: "assistant", content: visible, ...(calls.length > 0 ? { toolCalls: calls } : {}),
       ...(reasoning ? { thinking: reasoning } : {}), rawAssistant: outputs };
     const ending = response.status === "incomplete" ? (response.incomplete_details?.reason === "max_output_tokens" ? "length" : "stop") : "stop";
-    const counts = response.usage ? wireUsageToUnified(response.usage) : undefined;
+    const counts = response.usage?.input_tokens !== undefined && response.usage.output_tokens !== undefined ? wireUsageToUnified(response.usage) : undefined;
     return { assistantMessage: assistant, text: visible, thinking: reasoning, refusal: refused, toolCalls: calls, finishReason: ending, raw, usage: counts };
   }
   parseStreamEvent(event: StreamEvent): StreamChunk | null {

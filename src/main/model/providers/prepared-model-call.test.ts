@@ -1,3 +1,4 @@
+import * as telemetry from "../../base/telemetry/otel-tracer";
 import OpenAI from "openai";
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -422,12 +423,17 @@ describe("prepared dispatch boundary", () => {
   });
 
   it.each([[401, 1], [500, 1], [429, 3]])("retains HTTP %s cause after %s request(s)", async (status, requests) => {
+    const spans = vi.spyOn(telemetry, "recordLlmSpan");
     // 429 is retried twice (Retry-After 0 keeps the test fast); 401 and 500 are reported at once.
     const f = fixture("openai"), fetch = vi.fn(async () => Response.json({ error: { message: "synthetic failure" } }, { status, headers: { "Retry-After": "0" } }));
     vi.stubGlobal("fetch", fetch);
     const observer = vi.fn();
     const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
     await expect(dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 1000, onModelExecution: observer })).rejects.toMatchObject({ code: "E_MODEL_REQUEST_FAILED", cause: { status } });
+    expect(spans).toHaveBeenCalledTimes(requests - 1);
+    for (const [span] of spans.mock.calls) expect(span.errorType).toBe(`HTTP_${status}`);
+    expect(JSON.stringify(spans.mock.calls)).not.toContain("synthetic failure");
+    spans.mockRestore();
     expect(fetch).toHaveBeenCalledTimes(requests); expect(observer.mock.calls.at(-1)).toEqual(["end", "failed"]);
   });
 

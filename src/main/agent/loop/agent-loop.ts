@@ -38,6 +38,7 @@ import { projectRetrievalMessages } from "./scoped-retrieval-evidence";
 import { retireScopedRetrievalReceipts } from "./transcript-sink";
 import { createDisclosureCatalog, isExternalDefinition, type DisclosureCatalog, type DisclosureEpoch } from "../../tooling/registry/disclosure-catalog";
 import { resolveHarnessTier } from "./turn-meter";
+import { recordLlmSpan, withSpan } from "../../base/telemetry";
 const sessionCatalogs = new Map<string, {number:number;snapshot:DisclosureEpoch}>();
 const logTag = "[AgentLoop]";
 export type AgentLoopRun = {
@@ -471,15 +472,59 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   let failed=false;
   const start=()=>{onSend();host.onCompactionLifecycle?.({status:"started",messageCountBefore:messageCount});};
   const guard=async(send:()=>Promise<Response>)=>{signal?.throwIfAborted(); start();return send();};
-  const replacement=mayUseNative?await compactResponsesHistory(officialAdapter,host.vendorConfig,{
-    model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],
-  },signal,guard):await compressForAgentLoop({messages:view,
+  const compactTelemetry = {
+    sessionId: host.toolContext?.conversationId ?? null,
+    runId: host.runId ?? null,
+    round: run.rounds,
+    ...(host.meterRates ? { rates: host.meterRates } : {}),
+  };
+  const replacement=mayUseNative?await (async()=>{
+    let dispatched=false;
+    let compactStartedAtMs=Date.now();
+    let compactBegan=performance.now();
+    let compactUsage:ChatResponse["usage"]|undefined;
+    const trackedGuard=async(send:()=>Promise<Response>)=>guard(async()=>{
+      const pending=send();
+      dispatched=true;
+      compactStartedAtMs=Date.now();
+      compactBegan=performance.now();
+      return pending;
+    });
+    try{
+      const compacted=await compactResponsesHistory(officialAdapter,host.vendorConfig,{
+        model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],
+      },signal,trackedGuard,undefined,usage=>{compactUsage=usage;});
+      if(dispatched){
+        recordLlmSpan({
+          kind:"compaction",operationName:"compaction",primitive:"compaction",name:"compaction.responses_native",
+          providerName:host.vendorConfig.provider,model:host.vendorConfig.model,cacheAccounting:"included",
+          usage:compactUsage,startedAtMs:compactStartedAtMs,
+          durationMs:Math.max(0,performance.now()-compactBegan),status:"ok",...compactTelemetry,
+        });
+      }
+      return compacted;
+    }catch(error){
+      if(dispatched){
+        const aborted=signal?.aborted===true||(error instanceof Error&&(error.name==="AbortError"));
+        recordLlmSpan({
+          kind:"compaction",operationName:"compaction",primitive:"compaction",name:"compaction.responses_native",
+          providerName:host.vendorConfig.provider,model:host.vendorConfig.model,cacheAccounting:"included",
+          usage:compactUsage,startedAtMs:compactStartedAtMs,
+          durationMs:Math.max(0,performance.now()-compactBegan),status:aborted?"cancelled":"error",error,...compactTelemetry,
+        });
+      }
+      throw error;
+    }
+  })():await compressForAgentLoop({messages:view,
     retainTokens:Math.floor(limits.contextWindowTokens*limits.compactionRetainRatio),protectToolHistory:true,mode:host.conversationMode??"work",
     summarize:async history=>{
       try{
-        if(!host.summarizeForProfile)return await summarizeHistory(host.vendorConfig,roundSystemPrompt,history,run.allToolSpecs,signal,start);
+        if(!host.summarizeForProfile)return await summarizeHistory(host.vendorConfig,roundSystemPrompt,history,run.allToolSpecs,signal,start,compactTelemetry);
         if(hasResponsesCompaction(history))throw new Error("RESPONSES_COMPACTION_WINDOW_MISMATCH");
-        return await host.summarizeForProfile(history,signal,guard);
+        return await withSpan({
+          kind:"compaction",primitive:"compaction",name:"compaction.summarize_for_profile",
+          signal,...compactTelemetry,
+        },()=>host.summarizeForProfile!(history,signal,guard));
       }catch(error){failed=true;throw error;}
     }});
   host.signal?.throwIfAborted();
@@ -522,7 +567,12 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
       (delta) => {
         const shown = prefix.push(delta);
         if (shown) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: shown });
-      }, run.input.memoryRun, ephemeral,validateRetrieval);
+      }, run.input.memoryRun, ephemeral, validateRetrieval, {
+        sessionId: toolContext?.conversationId ?? null,
+        runId: runId ?? null,
+        round: run.rounds,
+        ...(run.input.meterRates ? { rates: run.input.meterRates } : {}),
+      });
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });

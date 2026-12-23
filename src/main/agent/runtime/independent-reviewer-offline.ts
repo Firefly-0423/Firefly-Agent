@@ -5,6 +5,7 @@ import { CODE_REVIEW_MAX_FILES, CODE_REVIEW_REASON_TEXT, type CodeReviewFileRang
 import { canonicalPath, within } from "../../base/identity/runtime-profile";
 import { installedStorageContext } from "../../base/storage/storage-context";
 import { runAsSubagent } from "../../base/storage/usage-attribution";
+import { withSpan } from "../../base/telemetry";
 import { currentTaskModelBudget, isTaskModelBudgetError, type TaskModelAttempt, type TaskModelReportedUsage } from "../../model/context/task-model-budget";
 import type { GitService } from "../../platform/git/git-service";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
@@ -187,6 +188,7 @@ function createIndependentReviewer(deps: ReviewDependencies, driver: ReviewDrive
   type Pending = {
     read: () => Promise<Read>; assertCurrent: () => void; signal: AbortSignal;
     budget?: ReturnType<typeof currentTaskModelBudget>; first: Read;
+    runId: string; conversationId: string;
   };
   const snapshots = new WeakMap<OfflineReviewerSnapshot, Pending>();
   return {
@@ -263,15 +265,30 @@ function createIndependentReviewer(deps: ReviewDependencies, driver: ReviewDrive
       const first = await read();
       const fileRanges = Object.freeze(first.files.map(file => Object.freeze({ path: file.path, hunks: hunkRanges(file.patch) })));
       const snapshot = Object.freeze({ coverage: first.coverage, fileRanges });
-      snapshots.set(snapshot, { read, assertCurrent, signal, budget, first });
+      snapshots.set(snapshot, { read, assertCurrent, signal, budget, first, runId, conversationId });
       return snapshot;
     },
     async run(snapshot: OfflineReviewerSnapshot): Promise<Outcome> {
       const pending = snapshots.get(snapshot);
       if (!pending) return { status: "stale" };
       snapshots.delete(snapshot);
-      const { signal, first, budget, read, assertCurrent } = pending;
-      const withStatus = (status: Exclude<Outcome["status"], "reviewed">): Outcome => ({ status, coverage: first.coverage });
+      const { signal, first, budget, read, assertCurrent, runId, conversationId } = pending;
+      return withSpan({
+        kind: "subagent",
+        primitive: "independent_reviewer",
+        name: "subagent.independent_reviewer",
+        sessionId: conversationId,
+        runId,
+        agentName: "independent_reviewer",
+        signal,
+      }, async (span): Promise<Outcome> => {
+      const finish = (outcome: Outcome): Outcome => {
+        if (outcome.status === "cancelled") span.end({ status: "cancelled", errorType: "cancelled" });
+        else if (outcome.status === "reviewed" || outcome.status === "empty") span.end({ status: "ok" });
+        else span.end({ status: "error", errorType: outcome.status });
+        return outcome;
+      };
+      const withStatus = (status: Exclude<Outcome["status"], "reviewed">): Outcome => finish({ status, coverage: first.coverage });
       let lease: TaskModelAttempt | undefined;
       try {
         if (signal.aborted) return withStatus("cancelled");
@@ -282,20 +299,20 @@ function createIndependentReviewer(deps: ReviewDependencies, driver: ReviewDrive
         if (driver.kind === "local") {
           const findings = checkAddedConflictMarkers(first.files);
           assertCurrent();
-          return { status: "reviewed", coverage: first.coverage, findings };
+          return finish({ status: "reviewed", coverage: first.coverage, findings });
         }
         if (!budget) return withStatus("budget");
         const maxOutputTokens = Math.min(MAX_OUTPUT, budget.maxOutput);
         const request = Object.freeze({ instruction, files: first.files, maxOutputTokens });
         if (driver.kind === "local-model") {
           if (!driver.runModel) return withStatus("failed");
-          const answer = await runAsSubagent(() => driver.runModel!(request, signal, assertCurrent));
+          const answer = await runAsSubagent(() => driver.runModel!(request, signal, assertCurrent), { primitive: "independent_reviewer", agentId: "independent_reviewer" });
           const final = await read();
           if (final.digest !== first.digest) return withStatus("stale");
           const findings = readFindings(answer, first.files);
           if (!findings) return withStatus("invalid-reply");
           assertCurrent();
-          return { status: "reviewed", coverage: first.coverage, findings };
+          return finish({ status: "reviewed", coverage: first.coverage, findings });
         }
         if (driver.kind !== "fixture") return withStatus("failed");
         const limited = AbortSignal.any([signal, AbortSignal.timeout(FIXTURE_TIMEOUT_MS)]);
@@ -304,7 +321,7 @@ function createIndependentReviewer(deps: ReviewDependencies, driver: ReviewDrive
           lease = budget.reserve({ estimatedInput: Buffer.byteLength(JSON.stringify(request), "utf8") + 256,
             maxOutput: maxOutputTokens, signal: limited });
           return driver.send(request, limited);
-        }, limited));
+        }, limited), { primitive: "independent_reviewer", agentId: "independent_reviewer" });
         const usage = usageFrom(answer);
         lease?.settle(usage);
         const final = await read();
@@ -312,7 +329,7 @@ function createIndependentReviewer(deps: ReviewDependencies, driver: ReviewDrive
         const findings = readFindings(answer, first.files);
         if (!findings || usage && usage.output > maxOutputTokens) return withStatus("invalid-reply");
         assertCurrent();
-        return { status: "reviewed", coverage: first.coverage, findings };
+        return finish({ status: "reviewed", coverage: first.coverage, findings });
       } catch (error) {
         if (signal.aborted) return withStatus("cancelled");
         if (isTaskModelBudgetError(error)) return withStatus("budget");
@@ -320,6 +337,7 @@ function createIndependentReviewer(deps: ReviewDependencies, driver: ReviewDrive
         if (error instanceof Error && ["OFFLINE_REVIEW_STALE", "OFFLINE_REVIEW_SCOPE"].includes(error.message)) return withStatus("stale");
         return withStatus("failed");
       } finally { lease?.settle(); }
+      });
     },
   };
 }

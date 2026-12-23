@@ -45,10 +45,11 @@ describe("Normalized streaming response assembly", () => {
     expect(() => response.finalize(null)).toThrowError(expect.objectContaining({ code: "E_TOOL_CALL_INCOMPLETE", name: "ProviderProtocolError" }));
   });
 
-  it("fills absent usage channels with zero and preserves cached input in the final result", () => {
+  it("waits for both usage channels and preserves cached input in the final result", () => {
     const response = new FireflyStreamAccumulator();
     response.apply({ type: "usage", inputTokens: 28 });
-    expect(response.snapshot().usage).toEqual({ input: 28, output: 0 });
+    expect(response.snapshot().usage).toBeUndefined();
+    expect(response.finalize(null).usage).toBeUndefined();
     response.apply({ type: "usage", outputTokens: 9 });
     expect(response.snapshot().usage).toEqual({ input: 28, output: 9 });
     response.apply({ type: "usage", inputTokens: 36, cachedInputTokens: 24 });
