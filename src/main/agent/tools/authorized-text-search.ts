@@ -608,7 +608,16 @@ export async function authorizedSearch(
     const hits =
       savedHits ??
       (await matchAuthorizedText(
-        docs.map(({ text }) => ({ text })),
+        () => {
+          // This is an invocation-local supplier, not an issued/cached grant. The
+          // selected backend calls it only when it is ready to accept the payload.
+          check();
+          return docs.map(d => {
+            if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope)
+              throw Error("SEARCH_NOT_AUTHORIZED");
+            return { text: d.text };
+          });
+        },
         query,
         args.mode === "regex",
         args.caseSensitive === true,
