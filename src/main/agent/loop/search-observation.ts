@@ -1,5 +1,6 @@
 import type { ChatMessage } from "../../model/providers/types";
 import { contextFail } from "../../model/context/context-contracts";
+import { SEARCH_DISCLOSURE_RULE_BYTES } from "../../tooling/registry/tool-context";
 import type { SearchDisclosureBudget, SearchPolicyState, SearchHitExcerpt } from "../../tooling/registry/tool-context";
 
 type Current=(budget?:SearchDisclosureBudget)=>boolean;
@@ -20,7 +21,7 @@ export interface SearchSendFrame {
 function finalBudget():SearchDisclosureBudget{
   const until=performance.now()+20;
   // Per real request, not per sibling. Charging a host predicate/metadata check is not timing a syscall.
-  let work=2048,bytes=32*1024,exhausted=false;
+  let work=2048,bytes=SEARCH_DISCLOSURE_RULE_BYTES,exhausted=false;
   return { get exhausted(){return exhausted;},debit(n=1,b=0){work-=n;bytes-=b;
     exhausted ||= work<0 || bytes<0 || performance.now()>until;
     return !exhausted;

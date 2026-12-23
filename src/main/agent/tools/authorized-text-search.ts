@@ -11,7 +11,7 @@ import { protectedFilePolicy } from "./protected-file-targets";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -196,7 +196,7 @@ export async function authorizedSearch(
   const observed = new Map<string, string>();
   // The host key groups equivalent spellings; the exact filesystem-resolved
   // spelling also has to agree. Never infer an alias from case-folding alone.
-  type RuleFact = { canonicalDir: string; digest: string | null };
+  type RuleFact = { canonicalDir: string; digest: string | null; bytes:number };
   const ruleFacts = new Map<string, RuleFact>();
   const sameRule = (left: RuleFact | undefined, right: RuleFact) =>
     left?.canonicalDir === right.canonicalDir && left.digest === right.digest;
@@ -316,7 +316,7 @@ export async function authorizedSearch(
         return null;
       }
       const { canonicalDir, data } = input;
-      const fact = { canonicalDir, digest: data?.digest ?? null }, ruleKey = key(dir);
+      const fact = { canonicalDir, digest: data?.digest ?? null, bytes:data?.bytes.length??0 }, ruleKey = key(dir);
       const prior = ruleFacts.get(ruleKey);
       if (prior && !sameRule(prior, fact)) {
         // Earlier documents were captured under another rule from this directory.
@@ -688,7 +688,7 @@ export async function authorizedSearch(
       const budgetBefore = rejectedReadBudgets;
       const now = await readRuleInput(dir);
       if (rejectedReadBudgets > budgetBefore) return unverified();
-      if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null }))
+      if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null, bytes:now.data?.bytes.length??0 }))
         throw Error("SEARCH_NOT_AUTHORIZED");
     }
     for (const d of contributing) {
@@ -726,7 +726,8 @@ export async function authorizedSearch(
           witnessPaths:[first.file,...applicable.flatMap(r=>r.digest===null?[r.canonicalDir]:[r.canonicalDir,path.join(r.canonicalDir,".gitignore")])],
           policy:fence(applicable,[{file:first.file,scope:first.scope}])};
       }
-      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt);
+      // A lower bound from the same actual reads, not a permission decision or another I/O.
+      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0));
     }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);

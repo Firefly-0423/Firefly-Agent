@@ -43,6 +43,7 @@ export interface WorkspaceAutoRunPermit {
 }
 
 /** Cooperative accounting for a single real transport's synchronous disclosure checks. A kernel call is not preemptible. */
+export const SEARCH_DISCLOSURE_RULE_BYTES=32*1024;
 export interface SearchDisclosureBudget { debit(units?:number,bytes?:number):boolean; readonly exhausted:boolean }
 export type SearchPolicyState = "allowed"|"invalid"|"unavailable";
 /** A single actual returned row. The grant, absolute paths and policy are never wire data. */
@@ -53,7 +54,7 @@ export interface SearchHitExcerpt {
 }
 export interface LocalRetrievalAccess {
   /** Only the governed host reader supplies this; never taken from a tool result string. */
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number): void;
   current(id:string):boolean;
   workspaceRoot(id:string):string|undefined;
   assertCandidate(id:string,file:string):boolean;

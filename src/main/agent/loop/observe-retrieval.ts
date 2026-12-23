@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import {recordSearchSource,searchTool} from "./search-observation";
 import path from "node:path";
-import { observeLocalRetrievalAccess, type LocalRetrievalAccess, type SearchDisclosureBudget } from "../../tooling/registry/tool-context";
+import { SEARCH_DISCLOSURE_RULE_BYTES, observeLocalRetrievalAccess, type LocalRetrievalAccess, type SearchDisclosureBudget } from "../../tooling/registry/tool-context";
 
 /** Observe the exact sources admitted during this invocation, not model-supplied result locators. */
 export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:AbortSignal){
@@ -24,11 +24,11 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
   };
   const access=observeLocalRetrievalAccess(lease,{
     assertCandidate:admit,
-    recordSearchObservation(at,policy,part){
+    recordSearchObservation(at,policy,part,fullRuleBytes=0){
       if(!searchTool(id))return;
       // Fixed pre-projection work class, not a query limit or an authority. Never try an
       // excerpt because a complete proof has failed. No second redemption is created.
-      if(files.size<=16){recordSearchSource(current,at,policy);return;}
+      if(files.size<=16 && fullRuleBytes<=SEARCH_DISCLOSURE_RULE_BYTES){recordSearchSource(current,at,policy);return;}
       if(part){
         const evidence=new Map<string,string>();
         for(const p of part.witnessPaths){
