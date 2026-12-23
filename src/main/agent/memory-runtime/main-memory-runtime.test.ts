@@ -1196,11 +1196,12 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const source = path.join(scenario === "selected-line" ? home : root, "colors.md");
   const bytes = scenario === "selected-line" ? old + "\n" + "OUTSIDE-SELECTED-ROW pigment" : old;
   fs.writeFileSync(source, bytes); fs.writeFileSync(path.join(root, "next.md"), later);
-  if (scenario === "ordinary-edit") {
-    const stat = fs.lstatSync(source, { bigint: true }), real = fs.lstatSync.bind(fs);
+  if (scenario === "ordinary-edit" || scenario === "observed-rule-change") {
+    const observed = scenario === "ordinary-edit" ? source : rule;
+    const stat = fs.lstatSync(observed, { bigint: true }), real = fs.lstatSync.bind(fs);
     vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, options?: fs.StatSyncOptions) => {
       const s = real(p, options);
-      return String(p) === source && s && typeof s.ino === "bigint"
+      return String(p) === observed && s && typeof s.ino === "bigint"
         ? Object.assign(Object.create(s), { ctimeNs: stat.ctimeNs, mtimeNs: stat.mtimeNs }) : s;
     }) as typeof fs.lstatSync);
   }
