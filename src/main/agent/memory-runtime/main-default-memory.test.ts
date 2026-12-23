@@ -45,11 +45,25 @@ vi.mock("electron", () => ({ app: { isPackaged:false, getAppPath:()=>process.cwd
   },
 } }));
 
-const isolation = fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
+// Optional two-process acceptance. The caller supplies only a fresh random run id and
+// synthetic fixture key. No caller-controlled path or existing desktop profile is accepted.
+function separateOwnerFixture(){
+  const phase=process.env.FIREFLY_TEST_SEARCH_OWNER_PHASE,tag=process.env.FIREFLY_TEST_SEARCH_OWNER_ID,key=process.env.FIREFLY_TEST_SEARCH_OWNER_KEY;
+  if(!phase&&!tag&&!key)return undefined;
+  if((phase!=="seed"&&phase!=="resume")||!tag||!/^[a-f0-9]{32}$/.test(tag)||!key||!/^[a-f0-9]{64}$/.test(key)
+    ||process.env.FIREFLY_RUNTIME_PROFILE!=="smoke")throw Error("invalid isolated test phase");
+  const root=path.join(path.resolve(os.tmpdir()),"ff-lifecycle-owner-"+tag),ticket=path.join(root,"run-id");
+  if(phase==="seed"){fs.mkdirSync(root);fs.writeFileSync(ticket,tag,{flag:"wx"});}
+  else if(fs.realpathSync.native(root)!==root||fs.readFileSync(ticket,"utf8")!==tag)throw Error("isolated fixture identity changed");
+  return {phase,root,key:Buffer.from(key,"hex")};
+}
+const separateOwner=separateOwnerFixture();
+const isolation = separateOwner?path.join(separateOwner.root,"application"):fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
+if(separateOwner?.phase==="seed")fs.mkdirSync(isolation);
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
 const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); if(!separateOwner)fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
 async function fixture(mode: "chat" | "work" | "code" = "chat", options: { reopenedSqlite?:boolean; lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
     projectWire?: {
@@ -57,8 +71,10 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { reope
       committed(state:Readonly<{revision:number;pending:boolean;witnessed:boolean;finalized:boolean}>):void;
     } } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
-  const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
+  const paired=options.reopenedSqlite?separateOwner:undefined;
+  const root=paired?path.join(paired.root,"test-owner"):fs.mkdtempSync(path.join(os.tmpdir(),"owner-sqlite-"));
+  if(paired?.phase==="seed")fs.mkdirSync(root);
+  const databasePath=path.join(root,"memory.sqlite"),key=paired?Buffer.from(paired.key):randomBytes(32);
   const openRepo=()=>openMemoryRepository({ databasePath, key, clock: Date.now, enableBatchJournal: options.batchJournal });
   let repo=openRepo();
   const commands: any[] = []; let pauseNaturalOperation: string | undefined;
@@ -83,8 +99,8 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { reope
     ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
     : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
-  const transcriptData=options.reopenedSqlite?path.join(root,"transcript-fixture"):storage.dataRoot;
-  if(options.reopenedSqlite)fs.mkdirSync(transcriptData);
+  const transcriptData=options.reopenedSqlite&&!paired?path.join(root,"transcript-fixture"):storage.dataRoot;
+  if(options.reopenedSqlite)fs.mkdirSync(transcriptData,{recursive:true});
   let store=new ConversationTranscriptStore(transcriptData), runStore=new AgentRunStore(root);
   const openOwner=()=>store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:transcriptData});
   let sqlite=options.reopenedSqlite?openOwner():undefined;
@@ -144,7 +160,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { reope
     return instance;
   };
   let memory = makeMemory();
-  cleanups.push(async () => { try { await memory.close(); } finally { sqlite?.close();repo.close(); fs.rmSync(root, { recursive: true, force: true }); } });
+  cleanups.push(async () => { try { await memory.close(); } finally { sqlite?.close();repo.close(); if(!paired)fs.rmSync(root, { recursive: true, force: true }); } });
   const event = { sender, senderFrame: sender.mainFrame } as any;
   async function user(id = "session-a", content = "I prefer PowerShell", messageId = "u1", at = 1000) {
     const message = { id: messageId, role: "user" as const, content };
@@ -3138,8 +3154,24 @@ async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId
 const libraryBadge="Observed during this search; not a live filesystem assertion.";
 const libraryUnavailable="[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
 it("governed lifecycle rebuilds the runtime and both SQLite owners without renewing an old search",async()=>{
- const f=await fixture("work",{reopenedSqlite:true}),workspace=path.join(f.root,"books");fs.mkdirSync(workspace);
- const file=path.join(workspace,"index.md"),old="Maple calendar blue",fresh="Violet calendar blue";fs.writeFileSync(file,old);
+ const f=await fixture("work",{reopenedSqlite:true}),workspace=path.join(f.root,"books");
+ const file=path.join(workspace,"index.md"),old="Maple calendar blue",fresh="Violet calendar blue";
+ const {createHash}=await import("node:crypto");const digest=(receipt:unknown)=>createHash("sha256").update(canonicalJson(receipt)).digest("hex");
+ const proof=separateOwner?path.join(separateOwner.root,"closed-owner-receipt.json"):undefined;
+ if(separateOwner?.phase==="resume"){
+   const saved=JSON.parse(fs.readFileSync(proof!,"utf8"));expect(saved.pid).not.toBe(process.pid);
+   // New module graph, new store and authority; pair membership comes from the dedicated
+   // profile, whereas the original record itself must be retrieved from SQLite.
+   const prior=(await f.store.read("session-a")).entries.find(e=>e.id===saved.receiptId);
+   expect(prior?.kind).toBe("tool_result");expect(digest(prior)).toBe(saved.digest);expect(JSON.stringify(prior)).toContain(old);
+   fs.writeFileSync(file,fresh);
+   const after=await lawfulLibraryTurn(f,"session-a","library-other-process",workspace,"blue");
+   for(const frame of after){expect(JSON.stringify(frame.messages)).not.toContain(old);expect(frame.messages.find(m=>m.tool_call_id==="source-library-initial")?.content).toBe(libraryUnavailable);}
+   const now=after[1].messages.find(m=>m.tool_call_id==="source-library-other-process");expect(now?.content).toContain(libraryBadge);expect(now?.content).toContain(fresh);
+   console.info("[governed-process-owner]",JSON.stringify({phase:"resume",pid:process.pid,originalPid:saved.pid,receipt:saved.digest,rawRetained:true,oldModelBody:false,freshModelBody:true,requests:after.length}));
+   return;
+ }
+ fs.mkdirSync(workspace);fs.writeFileSync(file,old);
  const before=await lawfulLibraryTurn(f,"session-a","library-initial",workspace,"blue");
  expect(before[1].messages.find(m=>m.tool_call_id==="source-library-initial")?.content).toContain(libraryBadge);
  expect(JSON.stringify(before[1].messages)).toContain(old);
@@ -3147,6 +3179,12 @@ it("governed lifecycle rebuilds the runtime and both SQLite owners without renew
  const oldEntries=(await original.read("session-a")).entries;
  const oldReceipt=oldEntries.find(e=>e.kind==="tool_result" && e.runId==="library-initial");
  expect(oldReceipt?.kind).toBe("tool_result");expect(JSON.stringify(oldReceipt)).toContain(old);
+ if(separateOwner?.phase==="seed"){
+   const evidence={pid:process.pid,receiptId:oldReceipt!.id,digest:digest(oldReceipt)};
+   fs.writeFileSync(proof!,JSON.stringify(evidence),{flag:"wx"});
+   console.info("[governed-process-owner]",JSON.stringify({phase:"seed",pid:process.pid,receipt:evidence.digest,requests:before.length}));
+   return; // fixture cleanup closes Main, transcript SQLite and memory SQLite before this process exits.
+ }
  await f.reopenPhysicalOwners();expect(f.store).not.toBe(original);expect(f.memory).not.toBe(owner);expect(f.closed).toBe(1);
  expect((await f.store.read("session-a")).entries.find(e=>e.id===oldReceipt!.id)).toEqual(oldReceipt);
  fs.writeFileSync(file,fresh);
