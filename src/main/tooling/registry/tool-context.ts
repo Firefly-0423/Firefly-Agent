@@ -6,6 +6,9 @@ import type { WorkspaceRootIdentity } from "../../platform/schedule/schedule-typ
 import type { ExecutionScope, LeafPermit, RunExecutionCoordinator } from "../execution/execution-coordinator";
 import type { ToolDefinition } from "./tool-registry";
 
+/** Host-owned original cell captured at admission: undefined is legacy, null a denied isolated scope. */
+export type WorkspaceRunAuthority = Readonly<{binding:{workspaceRoot:string;boundAt:number;bindingId?:string;displayName:string};observedDirectoryKey:(key:string|undefined)=>boolean;directoryCurrent:()=>boolean}>;
+
 export const contextRefRegistry = new ContextRefRegistry();
 
 /** Exact host-reviewed file tool IDs permitted in strict workspace-auto runs. */
@@ -89,6 +92,7 @@ export interface ToolContext {
   caller?: "firefly" | { partnerId: string; partnerName: string };
   mode?: ConversationMode;
   resolvedWorkspaceRoot?: string;
+  workspaceAuthority?: WorkspaceRunAuthority|null;
   contextRefs?: ContextRefRegistry;
   allowedSkillIds?: ReadonlySet<string>;
   workReadScopes?: readonly WorkReadScope[];

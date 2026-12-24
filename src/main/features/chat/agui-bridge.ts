@@ -50,7 +50,7 @@ import {
 import { cancelPendingApprovalsForRun, getCurrentLevel } from "../../platform/permission/permission";
 import { policyFor } from "../../platform/permission/permission-policy";
 import { cancelPendingQuizzesForRun, takeQuizEvidenceForRun } from "../../agent/runtime/pop-quiz";
-import { approvePlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
+import { assertPlanTarget, approvePlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
 import { buildPlanReviewCard, buildPlanSupplementCard } from "../../agent/loop/plan-tools";
 import type { AskUserAnswer } from "../../../shared/ask-clarification";
 import type { PluginPromptMode, PluginTurnCompletedEvent } from "../../../shared/plugin-host-events";
@@ -207,7 +207,9 @@ function startPlanReviewFlow(params: {
   void (async () => {
     logger.info(LogTag.AgUiBridge, "plan: run finished with write_plan, entering PLAN_REVIEW");
     for (let revision = 1; getPlanReview(conversation) === review; revision++) {
+      assertPlanTarget(conversation,documentPath);
       const documentText = await fs.promises.readFile(documentPath, "utf8");
+      assertPlanTarget(conversation,documentPath);
       const preview = recordPlanPreview(conversation, review, documentText);
       if (!preview) return;
       deliver({
@@ -222,7 +224,9 @@ function startPlanReviewFlow(params: {
       const selected = reviewReply.answers.find((field) => field.field === "plan_decision");
       if (selected?.selectedValues?.includes("approve")) {
         if (getPlanReview(conversation) !== review) return;
+        assertPlanTarget(conversation,documentPath);
         const latest = await fs.promises.readFile(documentPath, "utf8");
+        assertPlanTarget(conversation,documentPath);
         if (!approvePlan(conversation, preview, latest)) continue;
         logger.info(LogTag.AgUiBridge, "plan: reviewed version approved, entering EXECUTING");
         deliver({

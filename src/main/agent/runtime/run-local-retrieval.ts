@@ -3,12 +3,12 @@ import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
 import { protectedFilePolicy } from "../tools/protected-file-targets";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
-import type { LocalRetrievalAccess } from "../../tooling/registry/tool-context";
+import type { WorkspaceRunAuthority, LocalRetrievalAccess } from "../../tooling/registry/tool-context";
 import { toolModeRevocation } from "../../platform/settings/tool-mode-revocations";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
 export interface BoundWorkspace {workspaceRoot:string; boundAt:number; bindingId?:string}
-export type WorkspaceRunAuthority = Readonly<{binding:BoundWorkspace & {displayName:string}; observedDirectoryKey:(key:string|undefined)=>boolean;directoryCurrent:()=>boolean}>;
+export type { WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
 type WorkspaceBindingEventOwner={onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void};
 const workspaceEpochReaders=new WeakMap<WorkspaceBindingEventOwner,(sessionId:string)=>object>();
 /** The desktop store emits this on successful bind/clear; it is not a wall-clock or a renderer claim. */

@@ -3,12 +3,13 @@ import { basename } from "path";
 import { type BaseEvent, EventType } from "@ag-ui/core";
 import type { ReviewRunStatus } from "../../../../shared/review-types";
 import type { ConversationMode } from "../../../../shared/chat-types";
-import { getPlanState, supplementPlan, getApprovedPlan, reopenChangedPlan, completeExecution } from "../../tools/plan-mode";
+import { assertPlanForRun, assertPlanTarget, getPlanState, supplementPlan, getApprovedPlan, reopenChangedPlan, completeExecution } from "../../tools/plan-mode";
 import { logger, LogTag } from "../../../base/logging/logger";
 
 export async function preparePlanRunContext(request: {
   threadId: string;
   mode?: ConversationMode;
+  authority?: import("../../../tooling/registry/tool-context").WorkspaceRunAuthority|null;
 }): Promise<{
   planFact?: string;
   planContextBlock?: string;
@@ -16,15 +17,19 @@ export async function preparePlanRunContext(request: {
 }> {
   const eligible = request.mode === "code";
   if (!eligible) return { planState: undefined };
+  assertPlanForRun(request.threadId,request.authority);
   const supplemented = getPlanState(request.threadId) === "PLAN_REVIEW" && supplementPlan(request.threadId);
   if (supplemented) logger.info(LogTag.Runtime, "plan: new message during PLAN_REVIEW, back to PLAN_DISCUSSING");
   let snapshot = getPlanState(request.threadId);
   let changed = false;
   while (snapshot === "EXECUTING") {
     const approved = getApprovedPlan(request.threadId);
+    if(approved)assertPlanTarget(request.threadId,approved.review.planPath);
     const currentContent = approved
       ? await fs.promises.readFile(approved.review.planPath, "utf8").catch(() => undefined)
       : undefined;
+    assertPlanForRun(request.threadId,request.authority);
+    if(approved)assertPlanTarget(request.threadId,approved.review.planPath);
     snapshot = getPlanState(request.threadId);
     if (snapshot !== "EXECUTING") break;
     if (getApprovedPlan(request.threadId) !== approved) continue;

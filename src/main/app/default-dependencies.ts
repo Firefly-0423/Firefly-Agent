@@ -52,7 +52,7 @@ import { startTranscriptPersistence } from "./transcript-startup";
 import { createWorkspaceBindingOwner, type WorkspaceBindingOwner } from "../features/sessions/workspace-binding-owner";
 import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
-import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell, type IpcMainInvokeEvent } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -246,17 +246,27 @@ async function reconcileUserMemoryIndex(): Promise<void> {
 
 type PlanSetModePayload = { conversationId?: string; target?: "on" | "off"; workspaceRoot?: string };
 
-function handlePlanSetMode(payload: PlanSetModePayload) {
+function handlePlanSetMode(event:IpcMainInvokeEvent,payload: PlanSetModePayload) {
   const conversationId = payload?.conversationId;
   const target = payload?.target;
   if (!conversationId) return { ok: false, reason: "缺少 conversationId" };
   if (target !== "on" && target !== "off") return { ok: false, reason: "target 必须是 on/off" };
 
+  const host=reactChatWindow?.webContents;
+  const trusted=()=>Boolean(host&&!host.isDestroyed()&&host===reactChatWindow?.webContents&&event.sender===host&&event.senderFrame===host.mainFrame);
+  const authority=chatsStore.captureWorkspaceBindingForAccess(conversationId, trusted);
+  if(authority!==undefined){
+    if(!trusted()||!authority||!authority.directoryCurrent())return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+    const active=activeChatTargetRegistry.getActive();
+    if(active?.sessionId!==conversationId||active.mode!=="code"||active.webContentsId!==host?.id||
+      chatsStore.getSessionKind(conversationId)?.mode!=="code")return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+    if(payload.workspaceRoot!==undefined&&path.resolve(payload.workspaceRoot)!==authority.binding.workspaceRoot)return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+  }
   const current = getPlanState(conversationId);
   if (target === "on") {
     // 已经处于计划模式时不做任何事
     if (current !== "NORMAL") return { ok: true, state: current };
-    const entered = enterPlanDiscussing(conversationId, payload.workspaceRoot);
+    const entered = enterPlanDiscussing(conversationId,authority===undefined?payload.workspaceRoot:authority?.binding.workspaceRoot,authority);
     return entered.ok
       ? { ok: true, state: getPlanState(conversationId) }
       : { ok: false, reason: entered.reason, state: current };
@@ -1314,7 +1324,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       finalAction: () => services.update.install(),
     });
 
-    ipc.handle(IPC.PLAN_SET_MODE, (_event, payload: PlanSetModePayload) => handlePlanSetMode(payload));
+    ipc.handle(IPC.PLAN_SET_MODE, (event, payload: PlanSetModePayload) => handlePlanSetMode(event,payload));
     ipc.handle(IPC.PLAN_GET_STATE, (_event, payload: { conversationId?: string }) => handlePlanGetState(payload));
 
     // 权限模块：从磁盘加载并注册权限/选择卡片 IPC（要在 createWindow 之后、任何工具调用之前）

@@ -498,7 +498,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       ...(deps.collectTurnPluginContext && usesAgentLoop ? {
         collectTurnPluginContext: ({ signal }) => deps.collectTurnPluginContext!({ source: contextSourceKind, mode, sessionId: conversation, signal }),
       } : {}),
-      ...(routes.length > 0 ? { availableSkills: routes } : {}), resolvedWorkspaceRoot: workspace,
+      ...(routes.length > 0 ? { availableSkills: routes } : {}), resolvedWorkspaceRoot: workspace, workspaceAuthority,
     },
     latestUserText: query,
     ...(binding ? { boundRunWorkspace: { workspaceRoot: binding.workspaceRoot, boundAt: binding.boundAt } } : {}),
