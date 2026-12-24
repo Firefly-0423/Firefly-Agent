@@ -47,6 +47,21 @@ function isInternalFolder(name: string): boolean {
   return comparable === ".obsidian" || comparable === ".firefly";
 }
 
+function requireCurrentWrite(current?:()=>boolean):void {
+  if(current&&!current())throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+}
+function physicalDirectory(location:string):string|undefined {
+  try{
+    const canonical=fsSync.realpathSync(location),stat=fsSync.statSync(canonical,{bigint:true});
+    return stat.isDirectory()&&stat.ino!==0n?JSON.stringify([canonical,String(stat.dev),String(stat.ino)]):undefined;
+  }catch{return undefined;}
+}
+function regularFileIdentity(stat:fsSync.BigIntStats):string|undefined {
+  return stat.isFile()&&stat.ino!==0n&&stat.nlink===1n?JSON.stringify([String(stat.dev),String(stat.ino)]):undefined;
+}
+function scratchIdentity(location:string):string|undefined {
+  try{return regularFileIdentity(fsSync.lstatSync(location,{bigint:true}));}catch{return undefined;}
+}
 export class ObsidianWorkspaceService {
   private configuration: LearnObsidianSettings | null = null;
   configure(settings: LearnObsidianSettings): void { this.configuration = settings; }
@@ -214,7 +229,8 @@ export class ObsidianWorkspaceService {
     return { path: input.path, headingPath: input.headingPath, headingDepth: target?.depth ?? input.headingPath.length,
       content: section as string, contentHash: contentHash(section as string) };
   }
-  async edit(input: ObsidianEditRequest): Promise<ObsidianWriteResult> {
+  async edit(input: ObsidianEditRequest,current?:()=>boolean): Promise<ObsidianWriteResult> {
+    requireCurrentWrite(current);
     if (input.operation !== "create" && !input.expectedContentHash) {
       throw new ObsidianError("CONTENT_HASH_REQUIRED", `修改已有文件必须携带 expectedContentHash（先 read_file 获取），操作: ${input.operation}，文件: ${input.path}`);
     }
@@ -225,14 +241,16 @@ export class ObsidianWorkspaceService {
         if (fsSync.existsSync(absolute)) {
           throw new ObsidianError("PATH_ALREADY_EXISTS", `文件已存在，create 不覆盖: ${input.path}。如需修改请先 read_file 再用对应编辑操作。`);
         }
-        await this.replaceContents(absolute, input.content);
+        await this.replaceContents(absolute, input.content,current);
         return writtenResult(input.path, "create", input.content);
       }
       case "replace_file": case "append": case "replace_section": case "append_to_section": {
         const absolute = this.notePath(input.path);
         await this.requireHash(absolute, input.expectedContentHash, input.path);
+        requireCurrentWrite(current);
         const next = await this.editedContents(absolute, input);
-        await this.replaceContents(absolute, next);
+        requireCurrentWrite(current);
+        await this.replaceContents(absolute, next,current);
         return writtenResult(input.path, input.operation, next);
       }
     }
@@ -249,15 +267,49 @@ export class ObsidianWorkspaceService {
     }
     return section as string;
   }
-  private async replaceContents(destination: string, contents: string): Promise<void> {
+  private async replaceContents(destination: string, contents: string,current?:()=>boolean): Promise<void> {
     const scratch = destination + ".firefly-tmp-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+    if(!current){
+      // Existing ordinary tool writes keep their original contract.
+      try {
+        await fs.mkdir(path.dirname(destination), { recursive: true });
+        await fs.writeFile(scratch, contents, "utf8");
+        await fs.rename(scratch, destination);
+      } catch (cause) {
+        try { await fs.unlink(scratch); } catch { /* Best effort cleanup. */ }
+        throw new ObsidianError("WRITE_FAILED", `写入文件失败: ${destination}`, cause);
+      }
+      return;
+    }
+    const parent=path.dirname(destination);
+    let parentProof:string|undefined,scratchProof:string|undefined;
+    let handle:Awaited<ReturnType<typeof fs.open>>|undefined;
     try {
-      await fs.mkdir(path.dirname(destination), { recursive: true });
-      await fs.writeFile(scratch, contents, "utf8");
-      await fs.rename(scratch, destination);
-    } catch (cause) {
-      try { await fs.unlink(scratch); } catch { /* Best effort cleanup. */ }
-      throw new ObsidianError("WRITE_FAILED", `写入文件失败: ${destination}`, cause);
+      requireCurrentWrite(current);
+      await fs.mkdir(parent,{recursive:true});
+      requireCurrentWrite(current);
+      parentProof=physicalDirectory(parent);
+      if(!parentProof)throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+      requireCurrentWrite(current);
+      // Capture the actual exclusively-created file object, not the path after an await.
+      handle=await fs.open(scratch,"wx");
+      scratchProof=regularFileIdentity(await handle.stat({bigint:true}));
+      if(!scratchProof||physicalDirectory(parent)!==parentProof)throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+      requireCurrentWrite(current);
+      await handle.writeFile(contents,"utf8");
+      requireCurrentWrite(current);
+      await handle.close();handle=undefined;
+      if(!scratchProof||physicalDirectory(parent)!==parentProof||scratchIdentity(scratch)!==scratchProof)
+        throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+      requireCurrentWrite(current);
+      await fs.rename(scratch,destination);
+    }catch(cause){
+      if(handle){try{await handle.close();}catch{/* Best effort close. */}}
+      // Cleanup is limited to this operation's identified scratch at its original physical parent.
+      // If the address changed or ownership is uncertain, do not delete a new root's file.
+      try{if(scratchProof&&parentProof&&physicalDirectory(parent)===parentProof&&scratchIdentity(scratch)===scratchProof)fsSync.unlinkSync(scratch);}
+      catch{/* Best effort cleanup of this operation's own scratch only. */}
+      throw new ObsidianError("WRITE_FAILED",`写入文件失败: ${destination}`,cause);
     }
   }
   private async requireHash(absolute: string, expected: string, display: string): Promise<void> {
