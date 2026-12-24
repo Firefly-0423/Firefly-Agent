@@ -32,7 +32,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
  for(const p of [home,profileRoot,project,production])fs.mkdirSync(p);
  vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
  const evidence=path.join(base,"wire-evidence");fs.mkdirSync(evidence);
- const preserve=process.env.FIREFLY_F2_VERIFY_ARCHIVE==="1";
+ const preserve=process.env.FIREFLY_F2_VERIFY_ARCHIVE==="1"; const projectB=path.join(base,"project-b");fs.mkdirSync(projectB);
  const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);
  const real=globalThis.fetch;
  const server=http.createServer((req,res)=>{
@@ -97,8 +97,8 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const invoke=(channel:string,value?:unknown)=>edge.handlers.get(channel)!(event,value);
   function active(id:string,mode:Mode){targets.setActive({sender:contents as unknown as WebContents,sessionId:id,mode,rendererTargetId:"f2-actual-main"});}
   const create=(mode:Mode)=>invoke(IPC.CHATS_CREATE,{mode}).id as string;
-  async function bind(id:string,mode:"work"|"code"){
-   active(id,mode);edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+  async function bind(id:string,mode:"work"|"code",root=project){
+   active(id,mode);edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[root]});
    const pick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode,sessionId:id});
    expect(pick).toMatchObject({ok:true,selectionRef:expect.any(String)});
    expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:pick.path,selectionRef:pick.selectionRef})).toMatchObject({ok:true});
@@ -149,6 +149,20 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   expect.soft(JSON.stringify(quoted)).not.toContain(work);
   // Real newly created Chat global control must still work after change and cold restart.
   expect(JSON.stringify(quoted)).toContain(globalMarker);
+  // Unknown from cold Work, even when the target is itself Work or Code.
+  const unbound=phase.create("work");
+  const unboundWire=await phase.turn(unbound,"work","quartz");
+  expect(unboundWire).not.toContain(marker);expect(unboundWire).toContain(globalMarker);
+  // Genuine new Main picks are required on both source and receiver. Stored data
+  // affiliation survives cold boot without resurrecting the original grants.
+  await phase.bind(work,"work");await phase.bind(code,"code");
+  const regained=await phase.turn(code,"code","quartz");
+  expect(regained).toContain(marker);expect(regained).toContain(globalMarker);
+  // Rebinding the original source to B cannot reclassify historical A bytes.
+  phase.store.clearWorkspaceBinding(work);await phase.bind(work,"work",projectB);
+  const foreign=phase.create("code");await phase.bind(foreign,"code",projectB);
+  const foreignWire=await phase.turn(foreign,"code","quartz");
+  expect(foreignWire).not.toContain(marker);expect(foreignWire).toContain(globalMarker);
  }finally{
   await phase?.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));
   vi.unstubAllGlobals();vi.unstubAllEnvs();
