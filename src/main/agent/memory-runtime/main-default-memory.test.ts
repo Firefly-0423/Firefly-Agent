@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
+import { execFileSync } from "node:child_process";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 // Real SQLite / filesystem integration cases: the 5 s default is too tight on CI runners, so this file allows 30 s. Other files keep the default.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -72,6 +73,41 @@ let trustedHistoryOwner: WorkspaceBindingOwner | undefined;
 afterAll(()=>trustedHistoryOwner?.dispose());
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); if(!separateOwner)fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
+// Only an owned, newly created test SQLite leaf may leave the shared synthetic
+// profile, after its real owner closes. Each fixture therefore starts with an
+// independent physical database; legacy cases never need a test-order trick.
+function assertFixturePathAbsent(entry:string){
+  try{fs.lstatSync(entry);}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return;throw error;}
+  throw Error("F2_FIXTURE_PATH_ALREADY_EXISTS");
+}
+function moveOwnedHistoryFixture(leaf:string,fixtureRoot:string){
+  const target=path.join(fixtureRoot,"owned-session-events");
+  const assertPlain=(entry:string)=>{
+    const item=fs.lstatSync(entry);
+    expect(item.isSymbolicLink()).toBe(false);expect(item.isFile()||item.isDirectory()).toBe(true);
+    expect(path.relative(entry,fs.realpathSync.native(entry))).toBe("");return item;
+  };
+  for(const dir of [isolation,storage.dataRoot,fixtureRoot,leaf]){
+    expect(path.isAbsolute(dir)).toBe(true);expect(assertPlain(dir).isDirectory()).toBe(true);
+  }
+  const within=(root:string,entry:string)=>{const relative=path.relative(root,entry);return !!relative&&!relative.startsWith("..")&&!path.isAbsolute(relative);};
+  expect(within(isolation,storage.dataRoot)).toBe(true);
+  expect(within(os.tmpdir(),fixtureRoot)).toBe(true);
+  expect(leaf).toBe(path.join(storage.dataRoot,"session-events"));
+  expect(within(fixtureRoot,target)).toBe(true);assertFixturePathAbsent(target);
+  expect(fs.statSync(leaf).dev).toBe(fs.statSync(fixtureRoot).dev);
+  if(process.platform==="win32"){
+    // Node's lstat/realpath reject symbolic links and junctions, but do not
+    // expose every Windows reparse attribute. Inspect each entry before
+    // descending; no file body is read and no user-controlled command string.
+    const powershell=path.join(process.env.SystemRoot??"C:\\Windows","System32","WindowsPowerShell","v1.0","powershell.exe");
+    const verify=" $ErrorActionPreference='Stop'; $q=New-Object 'System.Collections.Generic.Stack[object]'; $q.Push((Get-Item -LiteralPath $env:FF_TEST_OWN_SQLITE_LEAF -Force)); while($q.Count){$x=$q.Pop(); if($x.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'F2_FIXTURE_REPARSE_POINT'}; if($x.PSIsContainer){foreach($child in (Get-ChildItem -LiteralPath $x.FullName -Force)){$q.Push($child)}}} ";
+    execFileSync(powershell,["-NoProfile","-NonInteractive","-Command",verify],{windowsHide:true,env:{...process.env,FF_TEST_OWN_SQLITE_LEAF:leaf},stdio:"pipe"});
+  }
+  function walk(dir:string){for(const name of fs.readdirSync(dir)){const entry=path.join(dir,name);expect(within(leaf,entry)).toBe(true);const stat=assertPlain(entry);if(stat.isDirectory())walk(entry);}}
+  walk(leaf);fs.renameSync(leaf,target);assertFixturePathAbsent(leaf);
+}
+
 async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trustedHistory?:boolean; reopenedSqlite?:boolean; lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
     projectWire?: {
       prepared(count:number):void|Promise<void>;
@@ -100,9 +136,11 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   let trustedHistoryOrder:string[]|undefined;
   const originalUserData=isolatedAgentApp.userData;
   const homeEnvironment=process.platform==="win32"?"USERPROFILE":"HOME",originalHome=process.env[homeEnvironment];
+  const ownHistoryLeaf=path.join(storage.dataRoot,"session-events");
   if(trustedStore){
     sessions.clear();
     fs.mkdirSync(storage.dataRoot,{recursive:true});
+    assertFixturePathAbsent(ownHistoryLeaf);
     isolatedAgentApp.userData=storage.dataRoot;
     isolatedAgentApp.f2Home=path.join(root,"isolated-home");
     for(const key of ["desktop","documents","downloads"])fs.mkdirSync(path.join(isolatedAgentApp.f2Home,key),{recursive:true});
@@ -240,10 +278,20 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:pick.path,selectionRef:pick.selectionRef})).toMatchObject({ok:true});
     expect(trustedStore.captureWorkspaceBindingForRun(id,mode)?.directoryCurrent()).toBe(true);
   };
-  cleanups.push(async () => { try { await memory.close(); } finally {
-    try{if(trustedStore){try{ipcScope?.dispose();for(const id of trustedIds){await store.deleteConversation(id);trustedStore.deleteSession(id);}}finally{isolatedAgentApp.userData=originalUserData;isolatedAgentApp.f2Home="";isolatedAgentApp.f2Contents=undefined;isolatedAgentApp.f2Window=undefined;if(originalHome===undefined)delete process.env[homeEnvironment];else process.env[homeEnvironment]=originalHome;}}}
-    finally{sqlite?.close();repo.close(); if(!paired)fs.rmSync(root, { recursive: true, force: true });}
-  } });
+  cleanups.push(async () => {
+    if(!trustedStore){try{await memory.close();}finally{sqlite?.close();repo.close();if(!paired)fs.rmSync(root,{recursive:true,force:true});}return;}
+    let completed=false;
+    try{
+      await memory.close();ipcScope?.dispose();
+      for(const id of trustedIds){await store.deleteConversation(id);trustedStore.deleteSession(id);}
+      completed=true;
+    }finally{
+      isolatedAgentApp.userData=originalUserData;isolatedAgentApp.f2Home="";isolatedAgentApp.f2Contents=undefined;isolatedAgentApp.f2Window=undefined;
+      if(originalHome===undefined)delete process.env[homeEnvironment];else process.env[homeEnvironment]=originalHome;
+      sqlite?.close();repo.close();
+    }
+    if(completed){moveOwnedHistoryFixture(ownHistoryLeaf,root);fs.rmSync(root,{recursive:true,force:true});}
+  });
   await registerTrusted();
   async function user(id = "session-a", content = "I prefer PowerShell", messageId = "u1", at = 1000) {
     const message = { id: messageId, role: "user" as const, content };
