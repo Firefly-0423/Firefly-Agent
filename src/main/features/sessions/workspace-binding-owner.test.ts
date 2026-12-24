@@ -630,3 +630,68 @@ describe("B2 real preload and renderer workspace intent handoff",()=>{
     expect(await h.set(id,picked)).toMatchObject({ok:false});expect(h.store.getWorkspaceBinding(id)).toEqual(old);
   });
 });
+
+// B3 R2-B first behavioral RED only. Existing terminal dispose, not proposed freeze API.
+describe("R2-B existing terminal dispose actual sink behavior",()=>{
+  it("records every terminal mutation and picker outcome before one aggregate assertion",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);h.active(id);
+    const file=path.join(h.store.getRootDir(),"sessions",id+".json");
+    const initial=fs.readFileSync(file);
+    const initialIndex=fs.readFileSync(path.join(h.store.getRootDir(),"index.json"));
+    const scope=h.owner.scope(id)!;
+    let events=0;const off=h.store.onWorkspaceBindingChanged(()=>{events++;});
+    const exists=()=>fs.existsSync(file);
+    const sameBody=()=>exists()&&fs.readFileSync(file).equals(initial);
+    const sameIndex=()=>fs.readFileSync(path.join(h.store.getRootDir(),"index.json")).equals(initialIndex);
+    const count=()=>h.store.listSessions().length;
+    const observe=async(work:()=>unknown)=>{
+      try {const value=await work();return {value,threw:false,closedError:false};}
+      catch(error){return {value:undefined,threw:true,closedError:/WORKSPACE_OWNER_(FROZEN|CLOSED)/.test(String(error))};}
+    };
+    const denied=(x:Awaited<ReturnType<typeof observe>>)=>{
+      const v=x.value;return x.threw?x.closedError:v===false||v===null||v===undefined||(typeof v==="object"&&v!==null&&"ok" in v&&v.ok===false);
+    };
+    const choice=(v:unknown)=>typeof v==="object"&&v!==null&&"ok" in v&&v.ok===true;
+    const hasRef=(v:unknown)=>typeof v==="object"&&v!==null&&"selectionRef" in v&&typeof v.selectionRef==="string";
+    const normal={actualBinding:scope.binding?.workspaceRoot===fs.realpathSync(edge.folder),scopeCurrent:scope.current(),fileExists:exists(),sessionCount:count(),dialogCalls:edge.dialog.mock.calls.length};
+    let release!:(v:{canceled:boolean;filePaths:string[]})=>void;
+    const pendingReply=new Promise<{canceled:boolean;filePaths:string[]}>(resolve=>{release=resolve;});
+    edge.dialog.mockReturnValueOnce(pendingReply);
+    const pending=h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"new-task",mode:"work"});
+    const callsAtPending=edge.dialog.mock.calls.length;
+    let released=false;
+    try{
+      h.owner.dispose();
+      const terminal={oldScopeCurrent:scope.current(),directoryCurrent:scope.directoryCurrent(),observedDirectoryCurrent:scope.observedDirectoryKey(scope.directory!.key),visibleBinding:h.store.getWorkspaceBinding(id)!==undefined};
+      const lateBeforeEvents=events,lateBeforeCalls=edge.dialog.mock.calls.length;
+      release({canceled:false,filePaths:[edge.folder]});released=true;
+      const late=await observe(()=>pending);
+      const latePicker={accepted:choice(late.value),selectionRef:hasRef(late.value),rejected:denied(late),dialogCalls:edge.dialog.mock.calls.length-lateBeforeCalls,notifications:events-lateBeforeEvents,fileExists:exists(),bodySame:sameBody(),indexSame:sameIndex()};
+      const postBeforeEvents=events,postBeforeCalls=edge.dialog.mock.calls.length;
+      edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+      const post=await observe(()=>h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"new-task",mode:"work"}));
+      const postPicker={accepted:choice(post.value),selectionRef:hasRef(post.value),rejected:denied(post),dialogCalls:edge.dialog.mock.calls.length-postBeforeCalls,notifications:events-postBeforeEvents,fileExists:exists(),bodySame:sameBody(),indexSame:sameIndex()};
+      const deleteBeforeEvents=events,deleteBeforeCount=count();
+      const removed=await observe(()=>h.store.deleteSession(id));
+      const deletion={accepted:removed.value===true,rejected:denied(removed),fileExists:exists(),bodySame:sameBody(),indexSame:sameIndex(),notifications:events-deleteBeforeEvents,sessionDelta:count()-deleteBeforeCount};
+      const createBeforeEvents=events,createBeforeCount=count();
+      const createBeforeIndex=fs.readFileSync(path.join(h.store.getRootDir(),"index.json"));
+      const created=await observe(()=>h.invoke(IPC.CHATS_CREATE,{mode:"work"}));
+      const createdId=typeof created.value==="object"&&created.value!==null&&"id" in created.value&&typeof created.value.id==="string"?created.value.id:undefined;
+      const creation={accepted:!!createdId,rejected:denied(created),newBodyExists:!!createdId&&fs.existsSync(path.join(h.store.getRootDir(),"sessions",createdId+".json")),indexSame:fs.readFileSync(path.join(h.store.getRootDir(),"index.json")).equals(createBeforeIndex),notifications:events-createBeforeEvents,sessionDelta:count()-createBeforeCount};
+      const evidence={normal,callsAtPending,terminal,latePicker,postPicker,deletion,creation};
+      console.log("B3_R2B_DISPOSE_EVIDENCE "+JSON.stringify(evidence));
+      expect(evidence).toMatchObject({
+        normal:{actualBinding:true,scopeCurrent:true,fileExists:true,sessionCount:1,dialogCalls:1},callsAtPending:2,
+        terminal:{oldScopeCurrent:false,directoryCurrent:false,observedDirectoryCurrent:false,visibleBinding:false},
+        latePicker:{accepted:false,selectionRef:false,rejected:true,dialogCalls:0,notifications:0,fileExists:true,bodySame:true,indexSame:true},
+        postPicker:{accepted:false,selectionRef:false,rejected:true,dialogCalls:0,notifications:0,fileExists:true,bodySame:true,indexSame:true},
+        deletion:{accepted:false,rejected:true,fileExists:true,bodySame:true,indexSame:true,notifications:0,sessionDelta:0},
+        creation:{accepted:false,rejected:true,newBodyExists:false,indexSame:true,notifications:0,sessionDelta:0},
+      });
+    }finally{
+      if(!released)release({canceled:true,filePaths:[]});
+      await Promise.resolve(pending).catch(()=>{});off();
+    }
+  });
+});
