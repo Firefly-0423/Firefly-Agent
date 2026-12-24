@@ -13,12 +13,27 @@ const edge=vi.hoisted(()=>({
   base:"",profile:"",root:"",window:undefined as any,contents:undefined as any,
   handlers:new Map<string,(event:any,payload?:any)=>any>(),listeners:new Map<string,(event:any,payload?:any)=>any>(),
   dialog:vi.fn(),subscriber:undefined as any,runOptions:undefined as any,hooks:[] as Promise<void>[],
+  scratchAfterWrite:undefined as undefined|((absolute:string)=>Promise<void>),scratchRenames:[] as Array<{from:string;to:string}>,
 }));
 vi.mock("electron",()=>({
   app:{getPath:()=>edge.profile},BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===edge.contents?edge.window:null},
   dialog:{showOpenDialog:edge.dialog},
   ipcMain:{handle:(key:string,handler:(event:any,input?:any)=>any)=>edge.handlers.set(key,handler),on:(key:string,handler:(event:any,input?:any)=>any)=>edge.listeners.set(key,handler),removeListener:vi.fn()},
 }));
+vi.mock("fs/promises",async original=>{
+  const std=await original<typeof import("fs/promises")>();
+  return {...std,
+    writeFile:async (...args:Parameters<typeof std.writeFile>)=>{
+      const result=await std.writeFile(...args),absolute=String(args[0]);
+      if(absolute.includes("progress.md.firefly-tmp-"))await edge.scratchAfterWrite?.(absolute);
+      return result;
+    },
+    rename:async(from:Parameters<typeof std.rename>[0],to:Parameters<typeof std.rename>[1])=>{
+      if(String(from).includes("progress.md.firefly-tmp-"))edge.scratchRenames.push({from:String(from),to:String(to)});
+      return std.rename(from,to);
+    },
+  };
+});
 vi.mock("../../platform/permission/permission",async original=>({
   ...(await original<typeof import("../../platform/permission/permission")>()),
   getCurrentLevel:()=>"full",cancelPendingApprovalsForRun:vi.fn(),
@@ -46,7 +61,7 @@ let server:http.Server|undefined;
 let baseUrl:string,requests:string[],holdResponse:ReturnType<typeof gate>|undefined;
 let blockedExternal:string[];
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.listeners.clear();edge.dialog.mockReset();edge.subscriber=undefined;edge.runOptions=undefined;edge.hooks.length=0;
+  vi.resetModules();edge.handlers.clear();edge.listeners.clear();edge.dialog.mockReset();edge.subscriber=undefined;edge.runOptions=undefined;edge.hooks.length=0;edge.scratchAfterWrite=undefined;edge.scratchRenames.length=0;
   edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-learn-authority-"));edge.root=path.join(edge.base,"selected-vault");
   fs.mkdirSync(path.join(edge.root,"learn"),{recursive:true});
   const {defaultProgressContent}=await import("../../knowledge/workspace/progress/learn-progress-types");
@@ -174,6 +189,28 @@ describe("actual AGUI Learn post-turn hook uses the original workspace authority
         await f.fresh();expect(stale).toEqual({alreadySent:1,lateReads:0,writes:0,unchanged:true});
       }finally{g.release();}
     }finally{time.mockRestore();}
+  });
+  it("revocation after actual scratch write but before atomic rename cannot overwrite progress under a new same-root grant",async()=>{
+    const f=await setup(),clock=vi.spyOn(Date,"now").mockReturnValue(1900000000000);
+    const unrelated=path.join(edge.root,"learn","unrelated-synthetic-scratch");fs.writeFileSync(unrelated,"do not delete");
+    try{
+      const old=await f.bind(),oldScope=f.owner.scope(f.id)!;await f.start();const before=f.bytes(),g=gate();
+      let scratch:string|undefined;
+      edge.scratchAfterWrite=async absolute=>{edge.scratchAfterWrite=undefined;scratch=absolute;await g.pause();};
+      try{
+        f.finish();await g.arrived;
+        expect(scratch).toBeTypeOf("string");expect(path.dirname(scratch!)).toBe(path.join(edge.root,"learn"));
+        expect(fs.readFileSync(scratch!,"utf8")).toContain("synthetic-topic-1");
+        expect(edge.scratchRenames).toEqual([]);expect(f.bytes()).toBe(before);
+        const fresh=await f.bind();expect(fresh.bindingId).not.toBe(old.bindingId);expect(fresh.boundAt).toBe(old.boundAt);expect(oldScope.current()).toBe(false);
+        g.release();
+        const editResult=f.edit.mock.results.at(-1);expect(editResult?.type).toBe("return");
+        await Promise.resolve(editResult?.value).catch(()=>undefined);await tick();
+        const stale={renames:edge.scratchRenames.length,unchanged:f.bytes()===before,scratchExists:fs.existsSync(scratch!),unrelated:fs.readFileSync(unrelated,"utf8")};
+        await f.fresh();expect(fs.readFileSync(unrelated,"utf8")).toBe("do not delete");
+        expect(stale).toEqual({renames:0,unchanged:true,scratchExists:false,unrelated:"do not delete"});
+      }finally{g.release();edge.scratchAfterWrite=undefined;}
+    }finally{clock.mockRestore();}
   });
   it("revocation after the actual final progress read but before edit denies the stale delayed write",async()=>{
     const f=await setup();await f.start();const before=f.bytes(),g=gate(),actual=f.actualRead;let count=0;
