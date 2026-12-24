@@ -35,11 +35,11 @@ import * as chatsStore from "../sessions/chats-store";
 import { createRunAdjustmentPoller } from "../../agent/runtime/pending-adjustment";
 import { broadcastChatsChanged } from "../sessions/chats-ipc";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
-import { prepareTranscriptDispatch, type TranscriptRewindRequest } from "../../conversation/transcript/conversation-transcript-coordinator";
+import { canonicalTurnProof, prepareTranscriptDispatch, type TranscriptRewindRequest } from "../../conversation/transcript/conversation-transcript-coordinator";
 import { isWorkReadScopeCurrent } from "../sessions/work-read-scope";
 import { evaluateWorkFileEvidence } from "../sessions/work-file-evidence";
 import { getConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
-import { createTranscriptSink, type TranscriptSink } from "../../agent/loop/transcript-sink";
+import { createTranscriptSink, readTranscriptSinkBinding, type TranscriptSink } from "../../agent/loop/transcript-sink";
 import { controlledSettlement } from "../../agent/runtime/controlled-responses";
 import {
   requestUserClarification,
@@ -59,6 +59,8 @@ import { runWithUsageAttribution } from "../../base/storage/usage-attribution";
 import type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext } from "../../agent/runtime/run-input-types";
 import { matchesEditWorkspace, prepareTaskTurnEdit, recoverTaskTurnEditBeforeRun, WORK_CODE_TURN_EDIT_DENIED } from "./work-code-turn-edit";
 import { sessionRunOwners as runsByConversation } from "./session-run-owners";
+import { WORK_CODE_TURN_EDIT_NO_PROOF } from "../../../shared/work-code-turn-edit";
+import type { WorkspaceTurnAttempt } from "../sessions/workspace-binding-owner";
 import type { CodeWritePilot } from "../sessions/code-write-pilot";
 import { isCodePilotLocalModel } from "../../agent/runtime/code-write-pilot-run";
 export type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext };
@@ -398,6 +400,9 @@ export function registerAgUiIpc(
     const selectedTarget = taskEdit ? activeChatTargetRegistry.getActive() : null;
     let editProjection: ReturnType<typeof prepareTaskTurnEdit> | undefined;
     let editProjected = false;
+    const originalEditProof=taskEdit?originScope?.latestTurn():undefined;
+    let turnAttempt:WorkspaceTurnAttempt|undefined;
+    let canonicalUserEntryId:string|undefined,canonicalAssistantEntryId:string|undefined;
     const assertEditTarget = () => {
       const target = activeChatTargetRegistry.getActive();
       const window = resolveChatWindow();
@@ -413,7 +418,12 @@ export function registerAgUiIpc(
       return latest;
     };
     try {
-      if (taskEdit) editProjection = prepareTaskTurnEdit(assertEditTarget(), request, beganAt);
+      if (taskEdit) {
+        editProjection = prepareTaskTurnEdit(assertEditTarget(), request, beganAt);
+        if(originScope!==undefined&&(!originalEditProof||originalEditProof.runId!==editProjection.previousRunId
+          ||originalEditProof.userTurnId!==request.userTurnId||originalEditProof.assistantTurnId!==taskEdit.previousAssistantTurnId))
+          throw Error(WORK_CODE_TURN_EDIT_NO_PROOF);
+      }
       else if (conversationMode !== "chat" && request.transcriptRewind) throw Error(WORK_CODE_TURN_EDIT_DENIED);
     } catch (failure) {
       lifecycle?.onConversationEnded();
@@ -425,7 +435,7 @@ export function registerAgUiIpc(
     let documents: PendingChatAttachment[] = (conversationMode === "work" || conversationMode === "code")
       ? (userRecord?.attachments ?? []).filter((entry) => entry.kind === "document") : [];
     let readScopes = documents.flatMap((entry) => entry.kind === "document" && entry.readScope ? [entry.readScope] : []);
-    if ((conversationMode === "work" || conversationMode === "code") && !storedSession.workspaceBinding?.workspaceRoot) {
+    if ((conversationMode === "work" || conversationMode === "code") && !(originScope!==undefined?originScope.binding.workspaceRoot:storedSession.workspaceBinding?.workspaceRoot)) {
       lifecycle?.onConversationEnded();
       throw new Error(`${conversationMode} 模式需要先绑定项目工作区`);
     }
@@ -468,6 +478,10 @@ export function registerAgUiIpc(
     }
 
     try {
+      if(originScope!==undefined){
+        turnAttempt=originScope.beginTurn();
+        if(!turnAttempt||taskEdit&&turnAttempt.previous!==originalEditProof)throw Error(WORK_CODE_TURN_EDIT_DENIED);
+      }
       if (conversationMode !== "chat") {
         const recovered = await recoverTaskTurnEditBeforeRun(transcriptStore, storedSession, executionId);
         if (!recovered.session) throw Error(WORK_CODE_TURN_EDIT_DENIED);
@@ -522,7 +536,8 @@ export function registerAgUiIpc(
       lifecycle?.onConversationEnded();
     };
     const assertCurrentEdit = () => {
-      if (abortSource.signal.aborted || runsByConversation.get(conversationId)?.runId !== executionId)
+      if (abortSource.signal.aborted || runsByConversation.get(conversationId)?.runId !== executionId
+        ||originScope!==undefined&&(!turnAttempt?.current()||turnAttempt.previous!==originalEditProof))
         throw Error(WORK_CODE_TURN_EDIT_DENIED);
       const current = prepareTaskTurnEdit(assertEditTarget(), request, beganAt);
       if (!editProjection || current.previousRunId !== editProjection.previousRunId || current.index !== editProjection.index
@@ -535,7 +550,7 @@ export function registerAgUiIpc(
         await optionBuilder.prepareTranscript?.({
           ...request, mode: conversationMode, executionMode: conversationMode, modelProfileId: storedSession.modelProfileId,
         });
-        await prepareTranscriptDispatch({
+        const canonicalUser=await prepareTranscriptDispatch({
           store: transcriptStore,
           session: editProjection?.session ?? storedSession,
           userTurnId: request.userTurnId,
@@ -545,9 +560,11 @@ export function registerAgUiIpc(
           ...(editProjection && taskEdit ? { taskEdit: {
             previousRunId: editProjection.previousRunId, previousAssistantTurnId: taskEdit.previousAssistantTurnId,
             oldText: editProjection.oldText, oldModelText: editProjection.oldModelText, assertCurrent: assertCurrentEdit,
+            ...(originalEditProof?{proof:originalEditProof}:{}),
           } } : {}),
           ...(memory?.usesCanonicalUserContent === true ? { forceUserContent: true } : {}),
         });
+        canonicalUserEntryId=canonicalUser?.id;
         if (editProjection) {
           assertCurrentEdit();
           const saved = chatsStore.replaceMessagesTail(conversationId, editProjection.index, [editProjection.user, editProjection.answer]);
@@ -647,6 +664,7 @@ export function registerAgUiIpc(
       conversationId,
       runId: executionId,
       ...(request.assistantTurnId ? { assistantTurnId: request.assistantTurnId } : {}),
+      ...(turnAttempt?{onAssistantCommitted:(id:string)=>{canonicalAssistantEntryId=id;}}:{}),
     }) : undefined;
     if (runOptions.controlledResponses && runOptions.transcriptSink) settlementPort = runOptions.transcriptSink;
     runOptions.signal = abortSource.signal;
@@ -861,6 +879,24 @@ export function registerAgUiIpc(
       lifecycle?.onConversationEnded();
     };
 
+    let explicitSuccessfulTerminal=false,ordinaryCompleted=false;
+    async function publishCurrentTurnProof():Promise<void>{
+      if(!turnAttempt?.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult
+        ||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId
+        ||!identity||!request.userTurnId||!request.assistantTurnId||!canonicalUserEntryId||!canonicalAssistantEntryId||!runOptions.transcriptSink
+        ||request.resumeFromRunId||request.takeoverFromRunId||request.workspaceBindingSessionId!==undefined||request.channel||request.promptSource||request.promptChannel
+        ||runOptions.controlledResponses||runOptions.codeWritePilot||runOptions.desktopOperatorRequest!==undefined
+        ||runOptions.workspaceAutoPermit||runOptions.channelToolsOnly||runOptions.usagePluginId||storedSession.temporary||storedSession.purpose)return;
+      const sink=readTranscriptSinkBinding(runOptions.transcriptSink,transcriptStore);
+      if(sink.conversationId!==conversationId||sink.runId!==executionId||sink.assistantTurnId!==identity.assistantTurnId)return;
+      await transcriptStore.withReadLease(conversationId,async read=>{
+        const snapshot=await read();
+        if(!turnAttempt?.current()||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId)return;
+        const proof=canonicalTurnProof(snapshot,{runId:executionId,userTurnId:request.userTurnId!,assistantTurnId:identity.assistantTurnId,
+          userEntryId:canonicalUserEntryId!,assistantEntryId:canonicalAssistantEntryId!});
+        if(proof)turnAttempt.publish(proof);
+      });
+    }
     const persistMainTerminal = (): void => {
       if (!identity || !display) { endLifecycle(); return; }
       const outcome = gate.get();
@@ -873,6 +909,11 @@ export function registerAgUiIpc(
       chatsStore.retryRunTerminal(identity, frozen, (saved) => {
         if (saved) {
           pendingTurns?.confirmPersistence(executionId, { finalMessageId: identity.assistantTurnId });
+          if(turnAttempt&&outcome.status==="success"){
+            // Retain the existing session owner until the Main-only canonical proof is published.
+            void publishCurrentTurnProof().catch(()=>undefined).finally(()=>{broadcastChatsChanged();endLifecycle();});
+            return;
+          }
           broadcastChatsChanged();
         } else {
           pendingTurns?.disposeEntry(executionId);
@@ -958,6 +999,7 @@ export function registerAgUiIpc(
               }
             }
             if (!gate.trySettle(outcome)) return;
+            explicitSuccessfulTerminal=outcome.status==="success"&&(packet as {result?:{status?:string}})?.result?.status==="success";
             beginMainSettlement();
             if (outcome.status !== "success") {
               abortTtsAutoRead();
@@ -1075,6 +1117,7 @@ export function registerAgUiIpc(
         persistMainTerminal();
       },
       complete: async () => {
+        ordinaryCompleted=true;
         telemetry.mark("agent_run_complete");
         cleanupRunState();
         if (!gate.isSettled()) {

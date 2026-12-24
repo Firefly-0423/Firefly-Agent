@@ -1,7 +1,29 @@
+import { WORK_CODE_TURN_EDIT_NO_PROOF } from "../../../shared/work-code-turn-edit";
+import { createHash } from "node:crypto";
+import { projectTranscriptRewindAnchor } from "./conversation-transcript-settlement";
 import type { ChatMessage as UiChatMessage, ChatSession, PendingChatAttachment } from "../../../shared/chat-types";
 import type { ConversationTranscriptStore } from "./conversation-transcript-store";
-import { workCodeEditRewindPrefix, type TranscriptAppendInput, type TranscriptEntry } from "./conversation-transcript-types";
+import { workCodeEditRewindPrefix, type TranscriptAppendInput, type TranscriptEntry, type TranscriptSnapshot } from "./conversation-transcript-types";
 
+/** Process-local proof of the actual canonical ordinary turn, not a persisted permission. */
+export type CanonicalTurnProof = Readonly<{
+  runId:string;userTurnId:string;assistantTurnId:string;userEntryId:string;assistantEntryId:string;
+  revision:number;throughSeq:number;digest:string;
+}>;
+export function canonicalTurnProof(snapshot:TranscriptSnapshot,identity:Pick<CanonicalTurnProof,"runId"|"userTurnId"|"assistantTurnId"|"userEntryId"|"assistantEntryId">):CanonicalTurnProof|undefined {
+  try {
+    const anchor=projectTranscriptRewindAnchor(snapshot.entries);
+    const user=snapshot.entries.find(entry=>entry.seq===anchor?.seq);
+    const answer=[...snapshot.entries].reverse().find(entry=>entry.kind==="assistant"&&entry.seq>(anchor?.seq??Infinity));
+    if(!anchor||anchor.turnId!==identity.userTurnId||!user||user.id!==identity.userEntryId
+      ||!answer||answer.kind!=="assistant"||answer.id!==identity.assistantEntryId||answer.runId!==identity.runId||answer.turnId!==identity.assistantTurnId
+      ||answer.payload.role!=="assistant"||answer.sSettlement||answer.roundId==="s-response")return undefined;
+    const prior=user.kind==="user"?user.payload:user.kind==="turn_rewind"?user.payload.replacementUser:undefined;
+    if(!prior||prior.attachments?.length)return undefined;
+    return Object.freeze({runId:identity.runId,userTurnId:identity.userTurnId,assistantTurnId:identity.assistantTurnId,userEntryId:identity.userEntryId,assistantEntryId:identity.assistantEntryId,revision:anchor.revision,throughSeq:snapshot.throughSeq,
+      digest:createHash("sha256").update(JSON.stringify([user,answer])).digest("hex")});
+  }catch{return undefined;}
+}
 export interface TranscriptRewindRequest { disposition: "keep_user" | "replace_user"; anchorUserTurnId: string }
 function modelText(message: UiChatMessage, forceUserContent = false): string {
   if (forceUserContent) return message.content;
@@ -20,8 +42,8 @@ function stableAttachments(message: UiChatMessage): PendingChatAttachment[] | un
 export async function prepareTranscriptDispatch(input: {
   store: ConversationTranscriptStore; session: ChatSession; userTurnId: string; assistantTurnId?: string; runId: string;
   rewind?: TranscriptRewindRequest; forceUserContent?: boolean;
-  taskEdit?: { previousRunId: string; previousAssistantTurnId: string; oldText: string; oldModelText?: string; assertCurrent: () => void };
-}): Promise<void> {
+  taskEdit?: { previousRunId: string; previousAssistantTurnId: string; oldText: string; oldModelText?: string; assertCurrent: () => void; proof?:CanonicalTurnProof };
+}): Promise<TranscriptEntry|undefined> {
   const { store: transcript, session: conversation, userTurnId: userId, runId: run, rewind: revisionRequest } = input;
   const user = conversation.messages.find((entry) => entry.id === userId && entry.role === "user");
   if (!user) throw new Error("TRANSCRIPT_USER_TURN_NOT_FOUND");
@@ -38,14 +60,17 @@ export async function prepareTranscriptDispatch(input: {
   }
   const persisted = await transcript.read(conversation.id);
   if (input.taskEdit) {
-    const { previousRunId, previousAssistantTurnId, oldText, oldModelText, assertCurrent } = input.taskEdit;
+    const { previousRunId, previousAssistantTurnId, oldText, oldModelText, assertCurrent,proof } = input.taskEdit;
+    const currentProof=proof&&canonicalTurnProof(persisted,proof);
+    if(proof&&(!currentProof||currentProof.revision!==proof.revision||currentProof.throughSeq!==proof.throughSeq||currentProof.digest!==proof.digest))
+      throw Error(WORK_CODE_TURN_EDIT_NO_PROOF);
     const previous = [...persisted.entries].reverse().find(entry => entry.kind === "user" || entry.kind === "turn_rewind");
     const priorUser = previous?.kind === "user" ? previous.payload : previous?.payload.replacementUser;
     if (!input.assistantTurnId || revisionRequest?.disposition !== "replace_user" || !previous || previous.turnId !== userId || !previous.revision
         || !priorUser || priorUser.attachments?.length || priorUser.text !== oldText && priorUser.text !== oldModelText
         || !persisted.entries.some(entry => entry.kind === "assistant" && entry.seq > previous.seq
           && entry.turnId === previousAssistantTurnId && entry.runId === previousRunId)) throw Error("WORK_CODE_TURN_EDIT_DENIED");
-    await transcript.append(conversation.id, {
+    return await transcript.append(conversation.id, {
       id: `${workCodeEditRewindPrefix(run)}${input.assistantTurnId}`, at: user.at, kind: "turn_rewind", runId: run, turnId: userId,
       revision: previous.revision + 1,
       payload: { anchorUserTurnId: userId, disposition: "replace_user", reason: "edit", replacementUser: { text: user.content } },
@@ -55,7 +80,6 @@ export async function prepareTranscriptDispatch(input: {
       commit: async write => { assertCurrent(); return await write(); },
       checkCurrent: assertCurrent,
     });
-    return;
   }
   const known: TranscriptEntry[] = [...persisted.entries];
   const identities = new Set(persisted.entries.map((entry) => entry.id));
@@ -112,6 +136,6 @@ export async function prepareTranscriptDispatch(input: {
     }
     return;
   }
-  await transcript.append(conversation.id, { id: `user:v1:${userId}:r1`, at: user.at, kind: "user", turnId: userId, revision: 1,
+  return await transcript.append(conversation.id, { id: `user:v1:${userId}:r1`, at: user.at, kind: "user", turnId: userId, revision: 1,
     payload: { text: modelText(user, input.forceUserContent), attachments: stableAttachments(user) } });
 }

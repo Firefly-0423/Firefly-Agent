@@ -223,8 +223,8 @@ export function wrapTranscriptSink(sink: TranscriptSink, hooks: TranscriptSinkHo
   return Object.freeze(facade);
 }
 
-export function createTranscriptSink(input: { store: ConversationTranscriptStore; conversationId: string; runId: string; assistantTurnId?: string }): TranscriptSink {
-  const { store, conversationId, runId, assistantTurnId } = input;
+export function createTranscriptSink(input: { store: ConversationTranscriptStore; conversationId: string; runId: string; assistantTurnId?: string; onAssistantCommitted?:(entryId:string)=>void }): TranscriptSink {
+  const { store, conversationId, runId, assistantTurnId,onAssistantCommitted } = input;
   // 记录每个 toolCallId 是由哪条 assistant 条目声明的，合成闭合时需要这个锚点
   const assistantEntryOfCall = new Map<string, string>();
   // ChatLoop 单轮路径没有 roundId，用递增序号代替
@@ -279,6 +279,7 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
         ...(roundId ? { roundId } : {}),
         payload: message,
       }, guard);
+      onAssistantCommitted?.(entry.id);
       return entry.id;
     },
 

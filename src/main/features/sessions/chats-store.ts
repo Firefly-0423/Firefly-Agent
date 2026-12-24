@@ -480,7 +480,7 @@ export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>
   if(!processWorkspace)return undefined;
   if(admitted&&!admitted())return null; // Reject a foreign isolated caller before any directory probe.
   const scope=processWorkspace.scope(sessionId);
-  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey}) : null;
+  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
 }
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
   if(!processWorkspace)return read(sessionId)?.workspaceBinding;

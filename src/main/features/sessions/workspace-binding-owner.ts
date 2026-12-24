@@ -3,8 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ConversationMode, ConversationWorkspaceBinding } from "../../../shared/chat-types";
 
+import type { CanonicalTurnProof } from "../../conversation/transcript/conversation-transcript-coordinator";
+
 type Mode = Extract<ConversationMode, "work" | "code">;
-type Cell = Readonly<{ mode: Mode; binding?: Readonly<ConversationWorkspaceBinding>; directory?: WorkspaceDirectoryProof }>;
+type Cell = Readonly<{ mode: Mode; binding?: Readonly<ConversationWorkspaceBinding>; directory?: WorkspaceDirectoryProof;
+  turn?:{latest?:CanonicalTurnProof;attempt?:object} }>;
+export type WorkspaceTurnAttempt=Readonly<{previous?:CanonicalTurnProof;current:()=>boolean;publish:(proof:CanonicalTurnProof)=>boolean}>;
 /** Internal host proof taken at the admitted folder selection; never a renderer field. */
 export type WorkspaceDirectoryProof = Readonly<{ root: string; key: string }>;
 export function directoryKey(root:string):string|undefined {
@@ -21,6 +25,8 @@ export interface WorkspaceScope {
   readonly directoryCurrent: () => boolean;
   /** Internal run gate: consumes the existing root stat observation, never signs it. */
   readonly observedDirectoryKey: (key:string|undefined) => boolean;
+  readonly latestTurn:()=>CanonicalTurnProof|undefined;
+  readonly beginTurn:()=>WorkspaceTurnAttempt|undefined;
 }
 /** Single-process owner. The constructing chatsStore owns this instance for its lifetime;
  * neither an old session JSON nor a backup can populate it. No filename/file-read grants. */
@@ -46,7 +52,18 @@ export function createWorkspaceBindingOwner() {
   };
   const scope = (id: string): WorkspaceScope | undefined => {
     const cell = slots.get(id);
-    return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,directory:cell.directory,current:()=>live && slots.get(id) === cell,directoryCurrent:()=>directoryCurrent(id,cell),observedDirectoryKey:(key:string|undefined)=>observedDirectoryKey(id,cell,key)}) : undefined;
+    return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,directory:cell.directory,current:()=>live && slots.get(id) === cell,directoryCurrent:()=>directoryCurrent(id,cell),observedDirectoryKey:(key:string|undefined)=>observedDirectoryKey(id,cell,key),
+      latestTurn:()=>directoryCurrent(id,cell)?cell.turn?.latest:undefined,
+      beginTurn:()=>{
+        if(!cell.turn||!directoryCurrent(id,cell))return undefined;
+        const turn=cell.turn,previous=turn.latest,token=Object.freeze({});
+        turn.latest=undefined;turn.attempt=token;
+        const current=()=>turn.attempt===token&&directoryCurrent(id,cell);
+        return Object.freeze({previous,current,publish:(proof:CanonicalTurnProof)=>{
+          if(!current())return false;
+          turn.latest=Object.freeze({...proof});turn.attempt=undefined;return true;
+        }});
+      }}) : undefined;
   };
   return Object.freeze({
     attach(store:object,retired:(id:string)=>void){if(!live || (attached && attached!==store))return false;attached=store;onRetired=retired;return true;},
@@ -74,7 +91,7 @@ export function createWorkspaceBindingOwner() {
         },
         publish(binding:Readonly<ConversationWorkspaceBinding>,directory:WorkspaceDirectoryProof){
           if(!live || slots.get(id)!==pending || binding.workspaceRoot!==directory.root || !matchesWorkspaceDirectory(directory))return false;
-          slots.set(id,Object.freeze({mode:pending.mode,binding,directory:Object.freeze({...directory})}));return true;
+          slots.set(id,Object.freeze({mode:pending.mode,binding,directory:Object.freeze({...directory}),turn:{}}));return true;
         },
       });
     },
