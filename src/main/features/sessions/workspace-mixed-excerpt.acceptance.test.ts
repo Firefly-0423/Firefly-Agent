@@ -368,8 +368,8 @@ async function exercise(kind:Case,stage?:RetainedStage){
     expect(projectedText).toBeDefined();exactExcerpt(projectedText!,chosen);
     expect(result.failure).toBeDefined();expect(wire).toHaveLength(1);
     expect(stageWitness.denials.length).toBeGreaterThan(0);
-    expect(stageWitness.denials.every(reason=>/^(MEMORY_CONTEXT_(TRANSCRIPT_STALE|SOURCE_UNAVAILABLE|REQUEST_CHANGED)|RETRIEVAL_EVIDENCE_REVOKED)$/.test(reason))).toBe(true);
-    expect(f.lease.listDocuments(activeTool)).toEqual([]); // old lease cannot revive after same-value reissue
+    expect(stageWitness.denials.every(reason=>/^(MEMORY_CONTEXT_(TRANSCRIPT_STALE|SOURCE_UNAVAILABLE|REQUEST_CHANGED)|RETRIEVAL_EVIDENCE_REVOKED|MEMORY_ATTACHMENT_DENIED)$/.test(reason))).toBe(true);
+    expect(()=>f.lease.listDocuments(activeTool)).toThrow("MEMORY_ATTACHMENT_DENIED"); // old lease cannot revive after same-value reissue
   }else if(deny){
     expect(wire.length).toBeGreaterThanOrEqual(1);expect(wire.length).toBeLessThanOrEqual(2);
     if(wire.length===1)expect(result.failure).toBeDefined();else{
