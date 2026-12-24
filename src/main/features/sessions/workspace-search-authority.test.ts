@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import type { AgentRuntimeDeps } from "../../agent/runtime/agent-runtime";
-import type { LocalRetrievalAccess,SearchDisclosureBudget,SearchPolicyState } from "../../tooling/registry/tool-context";
+import type { LocalRetrievalAccess } from "../../tooling/registry/tool-context";
 
 // Only the Electron host location and ancillary providers are fixtures. The store writes
 // an actual binding ID, notifies real listeners, and the real runtime issues the reader.
@@ -25,8 +25,6 @@ afterEach(()=>{
  if(path.dirname(base)!==path.resolve(os.tmpdir())||!path.basename(base).startsWith("ff-just-read-"))throw Error("not a test root");
  fs.rmSync(base,{recursive:true,force:true});
 });
-type Ticket={current(b:SearchDisclosureBudget):SearchPolicyState};
-type Planned=LocalRetrievalAccess&{captureWorkspaceReadAuthority?(id:"search_text"):Ticket|undefined};
 async function prepare(){
  const {initializeStorageContext}=await import("../../base/storage/storage-context");
  const logs=path.join(shellHost.profile,"logs"),sessions=path.join(shellHost.profile,"session");
@@ -51,22 +49,17 @@ async function prepare(){
  const open=async(selection?:ReturnType<typeof grant>)=>{
   const {options}=await runtime.buildOptions({sessionId:session.id,mode:"work",executionMode:"work",userTurnId:"user-w1",messages:[{role:"user",content:"Find cobalt"}]},selection?{attachmentGrant:selection}:undefined);
   expect(options.localRetrieval).toBeDefined();
-  return options.localRetrieval! as Planned;
+  return options.localRetrieval! as LocalRetrievalAccess;
  };
  const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");
  const {ExecutionLedger}=await import("../../agent/loop/execution-ledger");
- const query=async(lease:Planned)=>{
+ const query=async(lease:LocalRetrievalAccess)=>{
   const r=await dispatchToolCall({id:"call-w1",name:"search_text",arguments:JSON.stringify({query:"cobalt",response_format:"concise"})},{
     tools:[toolRegistry.getById("search_text")!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
     toolContext:{mode:"work",userQuery:"Find cobalt",resolvedWorkspaceRoot:workspace,conversationId:session.id,runId:"run-w1",localRetrieval:lease}});
   expect(r.outcome,r.message).toBe("success");return JSON.parse(r.output!) as {matches:{path:string}[]};
  };
- const {createSearchSendFrame}=await import("../../agent/loop/search-observation");
- const status=(t:Ticket|undefined)=>{
-  const frame=createSearchSendFrame({});
-  return frame.atFinal(()=>t?t.current(frame.budget!):"not-issued");
- };
- return {open,bind,grant,store,session,query,status};
+ return {open,bind,grant,store,session,query};
 }
 it("existing production reader returns an actual ordinary hit and the store rejects a cleared root",async()=>{
  const f=await prepare(),lease=await f.open();
@@ -81,38 +74,43 @@ it("an independently selected document can outlive the root, without becoming a 
  expect(lease.current("search_text")).toBe(true);expect(lease.assertCandidate("search_text",file)).toBe(true);
  expect(lease.workspaceRoot("search_text")).toBeUndefined();expect(lease.captureWorkspaceReadAuthority?.("search_text")).toBeUndefined();
 });
-it("a genuine workspace observation stays usable only for the original desktop binding",async()=>{
+// The historical 039156ca synthetic ticket assertions remain in that exact
+// commit and its RED archive. The equivalent actual first-wire contracts now
+// live in workspace-observation-wire.test.ts (real registered PICK/SET,
+// dispatcher, paired SQLite receipt, SDK requests, and new Owner admission).
+// These four companion tests retain the lower-level legacy lease controls;
+// they must not issue or redeem the Main-only ordinary Source capability.
+it("legacy reader retires on clear/rebind and a new read requires the new binding",async()=>{
  const f=await prepare(),lease=await f.open();expect((await f.query(lease)).matches.map(m=>m.path)).toEqual(["notes.md"]);
- const ticket=lease.captureWorkspaceReadAuthority?.("search_text");const first=f.status(ticket);
  const oldId=f.store.getWorkspaceBinding(f.session.id)!.bindingId;f.store.clearWorkspaceBinding(f.session.id);f.bind();
  expect(f.store.getWorkspaceBinding(f.session.id)!.bindingId).not.toEqual(oldId);
  expect(lease.workspaceRoot("search_text")).toBeUndefined();
+ expect(lease.assertCandidate("search_text",path.join(workspace,"notes.md"))).toBe(false);
  const newer=await f.open();expect((await f.query(newer)).matches.map(m=>m.path)).toEqual(["notes.md"]);
- expect([first,f.status(ticket),f.status(newer.captureWorkspaceReadAuthority?.("search_text"))]).toEqual(["allowed","invalid","allowed"]);
 });
-it("observation of a newly present protected root permanently retires siblings; new lawful searches work",async()=>{
- const f=await prepare();const a=await f.open(),b=await f.open();
- const t=a.captureWorkspaceReadAuthority?.("search_text"),sibling=b.captureWorkspaceReadAuthority?.("search_text");
- const before=f.status(t);fs.mkdirSync(ruleRoot);
- const changed=f.status(t);fs.rmdirSync(ruleRoot);
- const after=f.status(t),siblingAfter=f.status(sibling);
+it("legacy read and current protected root policy cannot authorize synthetic protected data",async()=>{
+ const f=await prepare(),a=await f.open(),b=await f.open();
+ expect((await f.query(a)).matches.map(m=>m.path)).toEqual(["notes.md"]);
+ expect((await f.query(b)).matches.map(m=>m.path)).toEqual(["notes.md"]);
+ fs.mkdirSync(ruleRoot);const protectedFile=path.join(ruleRoot,"private.md");fs.writeFileSync(protectedFile,"ordinary cobalt booking");
+ const {protectedFilePolicy}=await import("../../agent/tools/protected-file-targets");
+ expect(protectedFilePolicy()(protectedFile)).toBe(true);
+ expect(a.assertCandidate("search_text",protectedFile)).toBe(false);expect(b.assertCandidate("search_text",protectedFile)).toBe(false);
+ fs.unlinkSync(protectedFile);fs.rmdirSync(ruleRoot);
  const fresh=await f.open();expect((await f.query(fresh)).matches.map(m=>m.path)).toEqual(["notes.md"]);
- expect([before,changed,after,siblingAfter,f.status(fresh.captureWorkspaceReadAuthority?.("search_text"))]).toEqual(["allowed","invalid","invalid","invalid","allowed"]);
 });
-it("an unobserved external round trip of a synthetic protected root is not a host revocation",async()=>{
+it("legacy workspace reader retains ordinary scope after an unobserved synthetic root round trip",async()=>{
  const f=await prepare(),lease=await f.open();expect((await f.query(lease)).matches.map(m=>m.path)).toEqual(["notes.md"]);
- const ticket=lease.captureWorkspaceReadAuthority?.("search_text");fs.mkdirSync(ruleRoot);fs.rmdirSync(ruleRoot);
- expect(f.status(ticket)).toBe("allowed");
+ fs.mkdirSync(ruleRoot);fs.rmdirSync(ruleRoot);
+ expect((await f.query(lease)).matches.map(m=>m.path)).toEqual(["notes.md"]);
 });
-
-it("a committed tool disable and re-enable cannot revive the old workspace grant",async()=>{
+it("a committed tool disable and re-enable cannot revive the old legacy workspace reader",async()=>{
  const f=await prepare(),lease=await f.open();expect((await f.query(lease)).matches.map(m=>m.path)).toEqual(["notes.md"]);
- const ticket=lease.captureWorkspaceReadAuthority?.("search_text");const initial=f.status(ticket);
  const {loadGeneralSettings,saveGeneralSettings}=await import("../../platform/settings/settings-facade");
  const original=loadGeneralSettings().toolModeOverrides??{};
  saveGeneralSettings({toolModeOverrides:{...original,search_text:{...original.search_text,work:false}}});
  expect(lease.current("search_text")).toBe(false);
  saveGeneralSettings({toolModeOverrides:original});expect(lease.current("search_text")).toBe(false);
+ expect(lease.assertCandidate("search_text",path.join(workspace,"notes.md"))).toBe(false);
  const fresh=await f.open();expect((await f.query(fresh)).matches.map(m=>m.path)).toEqual(["notes.md"]);
- expect([initial,f.status(ticket),f.status(fresh.captureWorkspaceReadAuthority?.("search_text"))]).toEqual(["allowed","invalid","allowed"]);
 });

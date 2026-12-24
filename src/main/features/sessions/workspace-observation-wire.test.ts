@@ -35,10 +35,11 @@ let home="",root="",base="",protectedRoot="";
 let server:http.Server|undefined;
 let baseUrl="",wire:string[],blocked:string[],serverFailures:string[];
 let scenario:Scenario="stable";
+let freshWireStart=-1;
 let activeMode:"work"|"code"="work",activeTool:"search_text"|"search_code"="search_text";
 const cleanup:Array<()=>void|Promise<void>>=[];
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();activeMode="work";activeTool="search_text";
+  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();activeMode="work";activeTool="search_text";freshWireStart=-1;
   base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-w1-real-owner-"));
   home=path.join(base,"test-home");root=path.join(base,"workspace");
   const isolate=path.join(base,"profile"),production=path.join(base,"unused-production");
@@ -69,11 +70,11 @@ beforeEach(async()=>{
       try{
         const request=JSON.parse(body) as Wire;
         if(!Array.isArray(request.messages))throw Error("missing actual wire messages");
-        const index=wire.push(body)-1;
-        if(index>2)throw Error("unexpected request; no retries authorized by fixture");
-        const id=index===0?"search-first":"search-next";
-        const search=index===0||(index===1&&scenario==="changed-ignore");
-        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:activeTool,arguments:toolArgs}},...(index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
+        const physical=wire.push(body)-1,index=freshWireStart<0?physical:physical-freshWireStart;
+        if(index>2||freshWireStart>=0&&index>1)throw Error("unexpected request; no retries authorized by fixture");
+        const id=freshWireStart>=0?"search-fresh":index===0?"search-first":"search-next";
+        const search=index===0||(freshWireStart<0&&index===1&&scenario==="changed-ignore");
+        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:activeTool,arguments:toolArgs}},...(freshWireStart<0&&index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
         const finish=search?"tool_calls":"stop";
         res.writeHead(200,{"content-type":request.stream?"text/event-stream":"application/json"});
         if(!request.stream){res.end(JSON.stringify({id:"fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{index:0,message,finish_reason:finish}]}));return;}
@@ -124,15 +125,16 @@ async function setup(){
   registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as unknown as WebContents,isPrimaryModelBusy:()=>false});
   const invoke=(channel:string,input?:unknown)=>edge.handlers.get(channel)!(event,input);
   const id=invoke(IPC.CHATS_CREATE,{mode:activeMode}).id as string;
-  const select=async()=>{
-    targets.setActive({sender:contents as unknown as WebContents,mode:activeMode,sessionId:id,rendererTargetId:"w1-real-fixture"});
+  const freshId=invoke(IPC.CHATS_CREATE,{mode:activeMode}).id as string;
+  const select=async(target=id)=>{
+    targets.setActive({sender:contents as unknown as WebContents,mode:activeMode,sessionId:target,rendererTargetId:"w1-real-fixture"});
     edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[root]});
-    const picked=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:activeMode,sessionId:id});
+    const picked=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:activeMode,sessionId:target});
     expect(picked).toMatchObject({ok:true,selectionRef:expect.any(String)});
     const time=vi.spyOn(Date,"now").mockReturnValue(overrideDate);
-    try{expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef})).toMatchObject({ok:true});}
+    try{expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:target,workspaceRoot:picked.path,selectionRef:picked.selectionRef})).toMatchObject({ok:true});}
     finally{time.mockRestore();}
-    return store.getWorkspaceBinding(id)!;
+    return store.getWorkspaceBinding(target)!;
   };
   const firstBinding=await select();
   const {toolRegistry}=await import("../../tooling/registry/tool-registry");
@@ -146,7 +148,7 @@ async function setup(){
   const {createSmhFixture}=await import("../../memory/context/smh-fixture.test-support");
   // The actor/SMH fixture uses the *actual* UUID returned by Main CREATE. No UUID
   // mocking or fake workspace grant is needed to get a genuine synthetic actor.
-  const memory=createSmhFixture(path.join(base,"memory-fixture"),{sessionIds:[id,randomUUID()]});
+  const memory=createSmhFixture(path.join(base,"memory-fixture"),{sessionIds:[id,freshId]});
   cleanup.push(()=>memory.close());
   const {createMemorySessionModes}=await import("../../memory/context/memory-session-modes");
   const {createMemoryRunAuthority}=await import("../../memory/context/main-memory-contracts");
@@ -163,7 +165,7 @@ async function setup(){
   const attachmentOwner=createMainAttachmentProjectionAuthority();cleanup.push(()=>attachmentOwner.close());
   const memoryRuntime=createMainMemoryRuntime({actorAuthority:memory.actorAuthority,registry:memory.registry,transport:memory.transport,runAuthority:authority,
     clock:()=>1700000000000,resolveModel:()=>binding,createCapture:({context,run})=>createDefaultRunCapture({context,actorAuthority:memory.actorAuthority,actorToken:run.actorToken,registry:memory.registry,store:transcript,
-      conversationId:run.identity.sessionId,runId:run.identity.runId,assistantTurnId:"assistant-w1",scopedRetrieval:true,attachmentProjection:attachmentOwner.token})});
+      conversationId:run.identity.sessionId,runId:run.identity.runId,assistantTurnId:run.identity.sessionId===id?"assistant-w1":"assistant-fresh",scopedRetrieval:true,attachmentProjection:attachmentOwner.token})});
   cleanup.push(()=>memoryRuntime.close());
   const signal=new AbortController(),runId=randomUUID();
 
@@ -183,15 +185,27 @@ async function setup(){
     socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,
     publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:{openRun:async()=>memoryRun}
   } as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
-  const build=async()=>{
-    const original=store.captureWorkspaceBindingForRun(id,activeMode);if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
-    const {options}=await runtime.buildOptions({sessionId:id,mode:activeMode,executionMode:activeMode,userTurnId:"user-w1",messages:[{role:"user",content:"Find pigment."}]},
-      {workspaceAuthority:original,...(attachmentGrant?{attachmentGrant}:{})});
+  const build=async(target=id,userTurnId="user-w1")=>{
+    const original=store.captureWorkspaceBindingForRun(target,activeMode);if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
+    const {options}=await runtime.buildOptions({sessionId:target,mode:activeMode,executionMode:activeMode,userTurnId,messages:[{role:"user",content:"Find pigment."}]},
+      {workspaceAuthority:original,...(target===id&&attachmentGrant?{attachmentGrant}:{})});
     expect(options.localRetrieval).toBeDefined();return options.localRetrieval!;
   };
   const lease=await build();
   expect(lease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
-  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings};
+  async function freshAdmission(){
+    await memoryRun.close();
+    const newBinding=await select(freshId);expect(newBinding.bindingId).not.toBe(firstBinding.bindingId);
+    await transcript.append(freshId,{id:"user-fresh",at:2000,kind:"user",turnId:"user-fresh",revision:1,payload:{text:"Find pigment."}});
+    const freshSignal=new AbortController(),freshRunId=randomUUID();
+    modes.bind(freshId,"persistent");
+    const freshMemory=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:freshId,runId:freshRunId,modelProfileId:profile.id,sessionMode:"persistent"},
+      actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:freshSignal.signal}),{compactTarget:{mode:activeMode}});
+    cleanup.push(()=>freshMemory.close());
+    const freshLease=await build(freshId,"user-fresh");expect(freshLease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
+    return {id:freshId,runId:freshRunId,memoryRun:freshMemory,signal:freshSignal,lease:freshLease};
+  }
+  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings,freshAdmission};
 }
 
 async function exercise(kind:Scenario){
@@ -296,13 +310,32 @@ async function exercise(kind:Scenario){
   expect(JSON.stringify(messages[0])).toContain("Find pigment.");
   for(const frame of messages)for(const row of expected)expect(JSON.stringify(frame.filter(item=>item.role==="system"))).not.toContain(row.preview);
   const at=(index:number,call="search-first")=>messages[index]?.find(item=>item.role==="tool"&&item.tool_call_id===call)?.content??"";
+  let freshEvidence:undefined|{raw:string;wire:number;runId:string};
+  if(kind==="same-ms-rebind"||kind==="disable-enable"||kind==="protected-siblings"){
+    const marker="FRESH-OWNER pigment",otherMarker="FRESH-OTHER pigment";
+    fs.writeFileSync(path.join(root,"old.md"),marker);fs.writeFileSync(path.join(root,"other.md"),otherMarker);
+    const fresh=await f.freshAdmission();freshWireStart=wire.length;
+    const freshSink=createTranscriptSink({store:f.transcript,conversationId:fresh.id,runId:fresh.runId,assistantTurnId:"assistant-fresh"});
+    const freshDone=await runAgentLoop({conversationMode:activeMode,vendorConfig:f.profile,memoryRun:fresh.memoryRun,transcriptSink:freshSink,runId:fresh.runId,
+      systemPrompt:"W1 synthetic offline retrieval",messages:[{role:"user",content:"Find pigment."}],tools:[f.toolRegistry.getById(activeTool)!],
+      config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),
+      toolContext:{mode:activeMode,conversationId:fresh.id,runId:fresh.runId,userQuery:"Find pigment.",resolvedWorkspaceRoot:root,localRetrieval:fresh.lease,fileAccessLevel:"per-action"},
+      signal:fresh.signal.signal,checkPermission:async tool=>tool===activeTool});
+    expect(freshDone.failure).toBeUndefined();
+    const freshFrames=wire.slice(freshWireStart).map(body=>(JSON.parse(body) as Wire).messages);
+    expect(freshFrames).toHaveLength(2);assertNoOldEvidence(freshFrames[0],expected);
+    const freshRaw=pairedReceipt((await f.transcript.read(fresh.id)).entries,fresh.runId,"search-fresh",[hit("old.md",marker),hit("other.md",otherMarker)]);
+    const freshSent=freshFrames[1].find(item=>item.role==="tool"&&item.tool_call_id==="search-fresh")?.content??"";
+    assertWholeObservation(freshSent,freshRaw);expect(freshSent).not.toContain(before);expect(freshSent).not.toContain(other);
+    freshEvidence={raw:freshRaw,wire:freshFrames.length,runId:fresh.runId};
+  }
   // Preserve only synthetic tool rows/result bodies and exact wire SHA/length,
   // not full system/profile/HTTP headers. These are actual gate samples, not p95
   // or a statement about full application performance.
-  console.info("W1_ACTUAL_WIRE_EVIDENCE "+JSON.stringify({kind,committed,lateHits,raw,siblingRaw,finalSamples,
+  console.info("W1_ACTUAL_WIRE_EVIDENCE "+JSON.stringify({kind,committed,lateHits,raw,siblingRaw,freshEvidence,finalSamples,
     failure:result.failure??null,wire:wire.map((body,index)=>({index,bytes:Buffer.byteLength(body),sha256:createHash("sha256").update(body).digest("hex"),
-      tools:messages[index].filter(item=>item.role==="tool").map(item=>({call:item.tool_call_id,content:item.content}))}))}));
-  return {result,raw,siblingRaw,messages,at,entries,committed,runId:f.runId,expected,lateHits,finalSamples};
+      tools:(JSON.parse(body) as Wire).messages.filter(item=>item.role==="tool").map(item=>({call:item.tool_call_id,content:item.content}))}))}));
+  return {result,raw,siblingRaw,freshEvidence,messages,at,entries,committed,runId:f.runId,expected,lateHits,finalSamples};
 }
 function pairedReceipt(entries:readonly TranscriptEntry[],runId:string,callId:string,expected:readonly ExpectedHit[]){
   const receipts=entries.filter(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId===callId);
@@ -375,6 +408,7 @@ it.each(["same-ms-rebind","clear","disable-enable","protected-observed","exact-s
     assertNoOldEvidence(frame,r.expected);
   }
   if(kind==="exact-selected")expect(r.raw).not.toContain("OUTSIDE-EXACT-LINE");
+  if(kind==="same-ms-rebind"||kind==="disable-enable")expect(r.freshEvidence?.wire).toBe(2);
 },30000);
 
 it.each(["late-clear","late-protected"] as const)("W1 actual final gate: observed change after receipt binding is not sent (%s)",async kind=>{
@@ -400,7 +434,7 @@ it.each(["code-rebind","code-alias-rebind"] as const)("W1 actual Code old Owner 
 },30000);
 it("W1 actual two pending siblings retire on observed protected-root change and restore",async()=>{
   const r=await exercise("protected-siblings");
-  expect(r.committed).toBe(2);expect(r.siblingRaw).toContain(before);
+  expect(r.committed).toBe(2);expect(r.siblingRaw).toContain(before);expect(r.freshEvidence?.wire).toBe(2);
   if(r.messages.length===1)expect(r.result.failure).toBeDefined();
   for(const frame of r.messages.slice(1)){
     for(const call of ["search-first","search-sibling"]){
