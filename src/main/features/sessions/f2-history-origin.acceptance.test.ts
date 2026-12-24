@@ -220,6 +220,19 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
      // Parent actual receipt is now checked at the normal append boundary.
      const append=await run.bindSink(sink).appendAssistant({message:{role:"assistant",content:"Synthetic F2 completed."}}).then(value=>({value}),e=>({error:String(e)}));
      expect.soft(append).toMatchObject({value:expect.any(String)});
+     // A real original scope may acquire anew after voluntary epoch retirement.
+     // Two children join the same acquisition; one detaches without aborting it.
+     await native.provider.invalidate("grant-change");
+     const cancel=new AbortController(),detached=native.provider.captureShared(cancel.signal,original),sibling=native.provider.captureShared(undefined,original);
+     const settle=Promise.allSettled([detached,sibling]);const intruder=native.provider.captureShared(undefined,foreign);
+     cancel.abort();
+     const [first,second]=await settle;
+     expect.soft(first).toMatchObject({status:"rejected",reason:expect.objectContaining({message:"MEMORY_HISTORY_CANCELLED"})});
+     expect.soft(second).toMatchObject({status:"fulfilled",value:{status:"captured"}});
+     expect.soft(await intruder).toMatchObject({status:"coverage-insufficient"});
+     const joined=await native.provider.query({query:"quartz"});expect(joined.status).toBe("queried");if(joined.status!=="queried")throw Error("actual shared acquisition absent");
+     expect(readHistoryEvidence(native.authority,native.actorToken,joined.result.evidence).unit.messages[0].text).toContain(marker);
+     fs.writeFileSync(path.join(evidence,"shared-inflight-"+id+".json"),JSON.stringify({first:first.status,second:second.status,intruder:(await intruder).status,joined:joined.status},null,2),{flag:"wx"});
      const oldSource=store.captureWorkspaceBindingForRun(sharedSource,"work")!;expect(store.clearWorkspaceBinding(sharedSource)).toBeTruthy();const rebound=await bind(sharedSource,"work");expect(rebound.binding.bindingId).not.toBe(oldSource.binding.bindingId);expect(oldSource.directoryCurrent()).toBe(false);expect(original.check()).toBe(false);
      const stale=await native.provider.captureShared(undefined,original);expect(stale).toMatchObject({status:"coverage-insufficient"});active(id,mode);
      const actual=wire.filter(w=>w.status===200);expect(actual.length-prior).toBe(1);return actual.at(-1)!.raw.toString("utf8");
