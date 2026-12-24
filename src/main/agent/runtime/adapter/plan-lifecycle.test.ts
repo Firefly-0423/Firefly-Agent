@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const services = vi.hoisted(() => ({
-  state: vi.fn(), supplement: vi.fn(), approved: vi.fn(), reopen: vi.fn(), release: vi.fn(), read: vi.fn(),
+  assertRun:vi.fn(),assertTarget:vi.fn(),state: vi.fn(), supplement: vi.fn(), approved: vi.fn(), reopen: vi.fn(), release: vi.fn(), read: vi.fn(),
 }));
 vi.mock("fs", () => ({ promises: { readFile: services.read } }));
 vi.mock("../../tools/plan-mode", () => ({
+  assertPlanForRun:services.assertRun,assertPlanTarget:services.assertTarget,
   getPlanState: services.state, supplementPlan: services.supplement, getApprovedPlan: services.approved,
   reopenChangedPlan: services.reopen, completeExecution: services.release,
 }));
@@ -76,8 +77,11 @@ describe("Plan state at run boundaries", () => {
   it("awaits and trims the approved plan when preparing an executing run", async () => {
     services.state.mockReturnValue("EXECUTING");
     services.read.mockResolvedValue(" \n- Verify cancellation\n ");
-    expect(await preparePlanRunContext({ mode: "code", threadId: "planning-thread" })).toEqual({
-      planState: "EXECUTING", planContextBlock: "[PLAN_CONTEXT]\n用户已批准以下实施计划。请严格按计划清单顺序执行，用 update_todo 维护任务进度：\n\n- Verify cancellation",
+    const approved=services.approved();
+    const prepared=await preparePlanRunContext({ mode: "code", threadId: "planning-thread" });
+    expect(prepared.approvedPlan).toBe(approved);
+    expect(prepared).toEqual({
+      planState: "EXECUTING", approvedPlan:approved,planContextBlock: "[PLAN_CONTEXT]\n用户已批准以下实施计划。请严格按计划清单顺序执行，用 update_todo 维护任务进度：\n\n- Verify cancellation",
       planFact: "[PLAN_STATE]\nEXECUTING\n按已批准计划推进，原有文件权限和逐项审批仍然生效。\n[PLAN_CONTEXT]\n用户已批准以下实施计划。请严格按计划清单顺序执行，用 update_todo 维护任务进度：\n\n- Verify cancellation",
     });
     expect(services.read).toHaveBeenCalledExactlyOnceWith("D:\\workspace\\approved.md", "utf8");
