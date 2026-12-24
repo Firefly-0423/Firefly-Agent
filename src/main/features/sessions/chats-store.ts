@@ -221,8 +221,9 @@ function workspaceSessionIdentity(id:string,mode:ConversationMode) {
     const current=()=>processWorkspace?.isLive()===true && !unreadable && !volatile.has(id) &&
       catalog.filter(entry=>entry.id===id).length===1 && catalog.includes(row[0]) &&
       version()===before;
+    const temporary:unknown=session?.temporary; // Runtime history is not trusted to match the TypeScript shape.
     if(!session || session.id!==id || session.mode!==mode || session.purpose!==undefined ||
-      (session.temporary!==undefined && session.temporary!==false) || !current())return undefined;
+      (temporary!==undefined && temporary!==false) || !current())return undefined;
     return {session,current:()=>{try{return current();}catch{return false;}}};
   }catch{return undefined;}
 }
