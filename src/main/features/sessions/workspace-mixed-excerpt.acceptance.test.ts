@@ -329,14 +329,19 @@ async function exercise(kind:Case){
     if(reissued)expect(()=>readMainAttachmentGrant(reissued!)).toThrow("MEMORY_ATTACHMENT_DENIED");
     expect(readMainAttachmentGrant(restored).attachments).toEqual(f.attachments);
     await f.memoryRun.close();
+    // The previous raw segment was saved before assertions. Never clear unexpected errors.
+    expect(blocked).toEqual([]);expect(serverFailures).toEqual([]);
+    wire=[];edgeRecords=[];metadataRecords=[];projected.length=0;
     const lease=await f.build(f.id,"user-w1",restored);expect(lease.listDocuments(activeTool).map(d=>d.filePath)).toEqual(selected);
     // Fresh original Main lease, same selected grant identity with new host record, actual direct SDK call.
-    wire=[];edgeRecords=[];metadataRecords=[];projected.length=0;
     const runId=randomUUID();let captured:Message|undefined;
-    const fresh=await runAgentLoop({...input,runId,toolContext:{...input.toolContext,runId,localRetrieval:lease},signal:new AbortController().signal,onCheckpoint(cp){
+    const freshSink=createTranscriptSink({store:f.transcript,conversationId:f.id,runId,assistantTurnId:"assistant-fresh-"+runId});
+    const fresh=await runAgentLoop({...input,runId,transcriptSink:freshSink,toolContext:{...input.toolContext,runId,localRetrieval:lease},signal:new AbortController().signal,onCheckpoint(cp){
       const m=cp.messages.find(m=>m.role==="tool"&&m.toolCallId==="search-first");if(m&&!captured)captured=structuredClone(m);
     }});
-    saveEvidence(kind+"-fresh",{kind,runId,captured,wire,edgeRecords,metadataRecords,projected,failure:fresh.failure??null});
+    const freshEntries=(await f.transcript.read(f.id)).entries.filter(entry=>entry.runId===runId);
+    saveEvidence(kind+"-fresh",{kind,runId,captured,freshEntries,wire,edgeRecords,metadataRecords,projected,blocked,serverFailures,failure:fresh.failure??null});
+    const freshRaw=exactReceipt(freshEntries,runId,"search-first",expected);expect(captured?.content).toBe(freshRaw);
     expect(captured?.name).toBe(activeTool);const data=JSON.parse(JSON.parse(String(captured?.content)).output);
     expect(data.matches).toEqual(expect.arrayContaining([expect.objectContaining(chosen)]));expect(data.totalMatches).toBe(expected.length);
     for(const body of wire)noForbiddenLine(body);assertLocalTransport();
