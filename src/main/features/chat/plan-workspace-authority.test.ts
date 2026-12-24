@@ -10,7 +10,7 @@ import type { BuildOptionsDeps } from "../../agent/runtime/build-options";
 import type { FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 
 const edge=vi.hoisted(()=>({base:"",profile:"",a:"",b:"",contents:undefined as any,window:undefined as any,
-  handlers:new Map<string,(event:any,input?:any)=>any>(),pick:vi.fn(),subscriber:undefined as any,runOptions:undefined as any,level:"full" as "full"|"read-only"|"per-action"}));
+  handlers:new Map<string,(event:any,input?:any)=>any>(),pick:vi.fn(),subscriber:undefined as any,runOptions:undefined as any,level:"full" as "full"|"read-only"|"per-action",wire:false}));
 vi.mock("electron",()=>({app:{isPackaged:false,getPath:()=>edge.profile},BrowserWindow:{getAllWindows:()=>[],fromWebContents:(w:unknown)=>w===edge.contents?edge.window:null},
   ipcMain:{handle:(id:string,handler:(event:any,input?:any)=>any)=>edge.handlers.set(id,handler)},dialog:{showOpenDialog:edge.pick},shell:{}}));
 vi.mock("../../platform/permission/permission",async original=>({...await original<typeof import("../../platform/permission/permission")>(),getCurrentLevel:()=>edge.level,cancelPendingApprovalsForRun:vi.fn()}));
@@ -20,7 +20,7 @@ vi.mock("../../agent/runtime/firefly-agent",async original=>({...await original<
   runWithEvents(options:any){edge.runOptions=options;return new Observable(subscriber=>{edge.subscriber=subscriber;subscriber.next({type:"RUN_STARTED",runId:options.runId});});}
 }}));
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.pick.mockReset();edge.level="full";edge.subscriber=undefined;edge.runOptions=undefined;
+  vi.resetModules();edge.handlers.clear();edge.pick.mockReset();edge.level="full";edge.wire=false;edge.subscriber=undefined;edge.runOptions=undefined;
   edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-plan-owner-"));
   edge.a=path.join(edge.base,"project-a");edge.b=path.join(edge.base,"project-b");
   fs.mkdirSync(edge.a);fs.mkdirSync(edge.b);
@@ -31,7 +31,7 @@ beforeEach(async()=>{
   vi.stubGlobal("fetch",vi.fn(async()=>{throw Error("Offline plan workspace fixture");}));
 });
 afterEach(()=>{
-  edge.subscriber?.unsubscribe();expect(fetch).not.toHaveBeenCalled();vi.unstubAllGlobals();vi.restoreAllMocks();
+  edge.subscriber?.unsubscribe();if(!edge.wire)expect(fetch).not.toHaveBeenCalled();vi.unstubAllGlobals();vi.restoreAllMocks();
   fs.rmSync(edge.base,{recursive:true,force:true});
 });
 
@@ -184,5 +184,72 @@ describe("registered AGUI plan review uses the original plan grant",()=>{
       const reads=actualRead.mock.calls.filter(([file])=>typeof file==="string"&&path.resolve(file)===path.resolve(a)).length;
       expect({reads,approved:review.events().some(x=>x.name==="firefly.plan.approved"),executing:f.plan.getPlanState(f.id)==="EXECUTING"}).toEqual({reads:0,approved:false,executing:false});
     }finally{await review.close();}
+  });
+});
+
+function pause(){let release!:()=>void,reached!:()=>void;return (()=>{const arrived=new Promise<void>(resolve=>{reached=resolve;});const held=new Promise<void>(resolve=>{release=resolve;});return {arrived,release,wait:()=>{reached();return held;}};})();}
+function installSyntheticWire(respond?:()=>Promise<void>){
+  edge.wire=true;const requests:string[]=[];
+  vi.mocked(fetch).mockImplementation(async(input,init)=>{
+    const request=new Request(input,init);
+    expect(new URL(request.url).hostname).toBe("unused-fixture.invalid");
+    const body=await request.json();requests.push(JSON.stringify(body));await respond?.();
+    const message={role:"assistant",content:"Synthetic offline adapter reply"};
+    const usage={prompt_tokens:80,completion_tokens:8,total_tokens:88};
+    if(!body.stream)return Response.json({choices:[{index:0,message,finish_reason:"stop"}],usage});
+    return new Response([{choices:[{index:0,delta:message,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:"stop"}]},{choices:[],usage}]
+      .map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}});
+  });
+  return requests;
+}
+describe("ordinary adapter terminal and queued synthetic provider wire",()=>{
+  it.each([false,true])("actual adapter terminal after regrant never rereads old files; captured after=%s",async captured=>{
+    const f=await setup();const original=await f.bind(edge.a);
+    const config=await f.build(),runId=config.runId!,note=path.join(edge.a,"review.txt");
+    fs.writeFileSync(note,"Synthetic baseline\n");
+    const {getRunReviewTracker}=await import("../../agent/review/run-review-tracker");
+    const tracker=getRunReviewTracker(edge.profile);
+    const snapshot=(bytes:Buffer)=>({exists:true,kind:"file" as const,canonicalPath:note,size:bytes.length,bytes,identity:{deviceId:"00000000000000000000000000000007",fileId:"00000000000000000000000000000042"}});
+    tracker.captureBefore(runId,note,"review.txt",captured?snapshot(fs.readFileSync(note)):undefined,{userQuery:"Synthetic terminal review",conversationId:f.id,runId,mode:"code",resolvedWorkspaceRoot:edge.a,fileAccessLevel:"full"});
+    const observed="Synthetic observed change\n";
+    if(captured)tracker.recordHandleAfter(runId,note,snapshot(Buffer.from(observed)));
+    fs.writeFileSync(note,"Unrelated live current-only content\n");
+    const g=pause(),wire=installSyntheticWire(()=>g.wait());
+    const {runAgentLoopWithAdapter}=await import("../../agent/runtime/agent-loop-adapter");
+    const run=runAgentLoopWithAdapter(config,new AbortController().signal,()=>{});
+    try{
+      expect(await Promise.race([g.arrived.then(()=>true),run.then(()=>false)])).toBe(true);
+      const fresh=await f.bind(edge.a);expect(fresh.bindingId).not.toBe(original.bindingId);
+      const read=vi.spyOn(fs,"readFileSync");
+      g.release();
+      try{
+        const outcome=await run;expect(outcome.terminal?.status).toBe("success");
+        const reads=read.mock.calls.filter(([file])=>typeof file==="string"&&path.resolve(file)===path.resolve(note)).length;
+        const review=tracker.loadReview(runId);
+        expect(reads).toBe(0);
+        if(captured){expect(review?.files).toHaveLength(1);expect(JSON.stringify(review)).toContain(observed.trim());}
+        else expect(review).toBeNull();
+        expect(JSON.stringify(review)).not.toContain("Unrelated live current-only");
+        expect(wire).toHaveLength(1);
+      }finally{read.mockRestore();}
+    }finally{g.release();await run.catch(()=>undefined);}
+  });
+  it.each([false,true])("actual queued adapter only sends approved plan under original cell; regrant=%s",async regrant=>{
+    const f=await setup(),clock=vi.spyOn(Date,"now").mockReturnValue(1900000000000),original=await f.bind(edge.a);
+    const file=await draft(f);approve(f,file);
+    const config=await f.build();clock.mockRestore();
+    const wire=installSyntheticWire(),g=pause();
+    const {repositoryTaskWriteLeases}=await import("../../platform/git/task-write-leases");
+    const acquire=repositoryTaskWriteLeases.acquire.bind(repositoryTaskWriteLeases);
+    const watch=vi.spyOn(repositoryTaskWriteLeases,"acquire").mockImplementationOnce(async(...args)=>{const lease=await acquire(...args);await g.wait();return lease;});
+    const {runAgentLoopWithAdapter}=await import("../../agent/runtime/agent-loop-adapter");
+    const run=runAgentLoopWithAdapter(config,new AbortController().signal,()=>{});
+    try{
+      expect(await Promise.race([g.arrived.then(()=>true),run.then(()=>false)])).toBe(true);
+      if(regrant){const newClock=vi.spyOn(Date,"now").mockReturnValue(1900000000000);try{const fresh=await f.bind(edge.a);expect(fresh.boundAt).toBe(original.boundAt);expect(fresh.bindingId).not.toBe(original.bindingId);}finally{newClock.mockRestore();}}
+      g.release();const result=await run;
+      if(regrant){expect(wire).toEqual([]);expect(result.terminal?.status).not.toBe("success");}
+      else{expect(result.terminal?.status).toBe("success");expect(wire).toHaveLength(1);expect(wire[0]).toContain("PLAN_SECRET_FROM_A");}
+    }finally{g.release();await run.catch(()=>undefined);watch.mockRestore();}
   });
 });
