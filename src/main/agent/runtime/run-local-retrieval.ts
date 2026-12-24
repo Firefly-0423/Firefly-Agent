@@ -60,7 +60,13 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  const fileKey=(value:string)=>{try{const stat=input.workspaceAuthority?fs.lstatSync(value,{bigint:true}):fs.statSync(value,{bigint:true});if(input.workspaceAuthority&&(!stat.isDirectory()||stat.ino===0n))return undefined;return [stat.dev,stat.ino].join(":");}catch{return undefined}};
  const originalRootKey=root&&!input.workspaceAuthority?fileKey(root):undefined;
  const docKey=(d:PendingChatAttachment)=>JSON.stringify([d.filePath,d.name,d.readScope??null]);
- const docVersion=(d:PendingChatAttachment)=>{const a=retrievalFileVersion(d.filePath,protectedPath),b=d.readScope?retrievalFileVersion(d.readScope.path,protectedPath):a;return a&&b?a+"|"+b:undefined;};
+ const docVersion=(d:PendingChatAttachment)=>{
+  const a=retrievalFileVersion(d.filePath,protectedPath);
+  // One complete fresh observation for the identical absolute lexical input.
+  // Different spellings still require independent checks; nothing is cached.
+  const b=d.readScope&&!(path.isAbsolute(d.filePath)&&d.filePath===d.readScope.path)?retrievalFileVersion(d.readScope.path,protectedPath):a;
+  return a&&b?a+"|"+b:undefined;
+ };
  // A run's exact selection is a narrower source than its workspace. These
  // names may only constrain the two search tools; they can never grant a read.
  const searchPathKey=(file:string)=>{const p=path.resolve(file);return process.platform==="win32"?p.toLowerCase():p;};
