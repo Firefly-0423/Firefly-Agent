@@ -351,8 +351,8 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
       },choices?.trusted(event) ? options.workspaceBindingOwner : undefined);
       if(choices && !temporary && choices.trusted(event)){
         if(payload?.workspaceSelectionRef)choices.reserveNew(event,payload.workspaceSelectionRef,created.id,created.mode);
-        else if(source?.current() && source.binding){
-          const committed=chatsStore.setWorkspaceBinding(created.id,{...source.binding,boundAt:Date.now()});
+        else if(source?.current() && source.binding && source.directory && source.directoryCurrent()){
+          const committed=chatsStore.setWorkspaceBinding(created.id,{...source.binding,boundAt:Date.now()},source.directory);
           if(committed)created.workspaceBinding=committed.workspaceBinding;
         }
       }
@@ -681,11 +681,14 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     return publicSession(updated);
   });
 
-  ipc.handle(IPC.CHATS_OPEN_WORKSPACE, async (_event, root: unknown) => {
+  ipc.handle(IPC.CHATS_OPEN_WORKSPACE, async (event, root: unknown) => {
     if (typeof root !== "string" || !root.trim()) return { ok: false, error: "missing workspaceRoot" };
     try {
-      const resolved = validateAndNormalizeWorkspace(root);
-      const bound = chatsStore.listSessions().some((s) => s.workspaceRoot === resolved);
+      if(choices && !choices.trusted(event))return {ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};
+      // Only inspect a matching live grant in the isolated path, never probe a foreign caller path.
+      const resolved = choices ? path.resolve(root) : validateAndNormalizeWorkspace(root);
+      const bound = choices ? options.workspaceBindingOwner!.hasLiveDirectory(resolved)
+        : chatsStore.listSessions().some((s) => s.workspaceRoot === resolved);
       if (!bound) return { ok: false, error: "workspace is not bound to a conversation" };
       const failure = await shell.openPath(resolved);
       return failure ? { ok: false, error: failure } : { ok: true };
@@ -710,13 +713,14 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     }
     // 校验路径：目录要存在，并解析 realpath
     try {
-      const resolved = admitted ?? validateAndNormalizeWorkspace(payload.workspaceRoot);
+      const resolved = admitted?.root ?? validateAndNormalizeWorkspace(payload.workspaceRoot);
       const binding: ConversationWorkspaceBinding = { workspaceRoot: resolved, displayName: path.basename(resolved), boundAt: Date.now() };
-      if (!chatsStore.setWorkspaceBinding(payload.sessionId, binding)) {
+      const committed=chatsStore.setWorkspaceBinding(payload.sessionId, binding,admitted);
+      if (!committed?.workspaceBinding) {
         return { ok: false, error: "session not found" };
       }
       logger.info(LogTag.Firefly, "workspace 绑定成功:", "sessionId=" + payload.sessionId.slice(0, 8) + "...", "workspace=" + path.basename(resolved));
-      return { ok: true, binding };
+      return { ok: true, binding:choices ? committed.workspaceBinding : binding };
     } catch (err) {
       return { ok: false, error: errorText(err) };
     }

@@ -2,7 +2,7 @@ import type { RunPresentationIdentity, RunPresentationRecord, RunStatusItem } fr
 import * as path from "path";
 import * as fs from "fs";
 import { randomUUID } from "crypto";
-import type { WorkspaceBindingOwner } from "./workspace-binding-owner";
+import { matchesWorkspaceDirectory, type WorkspaceBindingOwner, type WorkspaceDirectoryProof } from "./workspace-binding-owner";
 import { app, shell } from "electron";
 import { LogTag, logger } from "../../base/logging/logger";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
@@ -440,13 +440,14 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
   }
 }
 
-export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding): ChatSession | null {
+export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding, directory?:WorkspaceDirectoryProof): ChatSession | null {
   if(processWorkspace){
+    if(!directory || directory.root!==binding.workspaceRoot || !matchesWorkspaceDirectory(directory))return null;
     const changeOwner=processWorkspace.begin(sessionId);if(!changeOwner)return null;
     notifyWorkspaceBindingChanged(sessionId);
     const next=changeOwner.newBinding(binding);
     const saved=change(sessionId,session=>{session.workspaceBinding=next;session.updatedAt=Date.now();});
-    return saved && changeOwner.publish(next) ? saved : null;
+    return saved && changeOwner.publish(next,directory) ? saved : null;
   }
   const updated = change(sessionId, (conversation) => {
     // The store is the writer. Neither timestamps nor caller-supplied identities can revive an old binding.

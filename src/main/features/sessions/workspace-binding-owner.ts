@@ -1,12 +1,24 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { ConversationMode, ConversationWorkspaceBinding } from "../../../shared/chat-types";
 
 type Mode = Extract<ConversationMode, "work" | "code">;
-type Cell = Readonly<{ mode: Mode; binding?: Readonly<ConversationWorkspaceBinding> }>;
+type Cell = Readonly<{ mode: Mode; binding?: Readonly<ConversationWorkspaceBinding>; directory?: WorkspaceDirectoryProof }>;
+/** Internal host proof taken at the admitted folder selection; never a renderer field. */
+export type WorkspaceDirectoryProof = Readonly<{ root: string; key: string }>;
+export function directoryKey(root:string):string|undefined {
+  try { const stat=fs.statSync(root,{bigint:true});return stat.isDirectory() && stat.ino!==0n ? [stat.dev,stat.ino].join(":") : undefined; } catch { return undefined; }
+}
+export function matchesWorkspaceDirectory(proof:WorkspaceDirectoryProof):boolean {
+  try { return path.resolve(fs.realpathSync(proof.root))===proof.root && directoryKey(proof.root)===proof.key; } catch { return false; }
+}
 export interface WorkspaceScope {
   readonly mode: Mode;
   readonly binding?: Readonly<ConversationWorkspaceBinding>;
   readonly current: () => boolean;
+  readonly directory?: WorkspaceDirectoryProof;
+  readonly directoryCurrent: () => boolean;
 }
 /** Single-process owner. The constructing chatsStore owns this instance for its lifetime;
  * neither an old session JSON nor a backup can populate it. No filename/file-read grants. */
@@ -14,9 +26,15 @@ export function createWorkspaceBindingOwner() {
   const slots = new Map<string, Cell>();
   let live = true;
   let attached: object | undefined;
+  const directoryCurrent=(id:string,cell:Cell):boolean=>{
+    if(!live || slots.get(id)!==cell || !cell.directory || !cell.binding)return false;
+    if(matchesWorkspaceDirectory(cell.directory))return true;
+    // An observed replacement cannot revive this incarnation, even if the path is restored.
+    slots.set(id,Object.freeze({mode:cell.mode}));return false;
+  };
   const scope = (id: string): WorkspaceScope | undefined => {
     const cell = slots.get(id);
-    return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,current:()=>live && slots.get(id) === cell}) : undefined;
+    return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,directory:cell.directory,current:()=>live && slots.get(id) === cell,directoryCurrent:()=>directoryCurrent(id,cell)}) : undefined;
   };
   return Object.freeze({
     attach(store:object){if(!live || (attached && attached!==store))return false;attached=store;return true;},
@@ -28,6 +46,11 @@ export function createWorkspaceBindingOwner() {
     dispose(){live=false;slots.clear();},
     scope,
     peek(id:string){return live ? slots.get(id)?.binding : undefined;},
+    hasLiveDirectory(root:string){
+      if(!live)return false;
+      for(const [id,cell] of slots)if(cell.binding?.workspaceRoot===root && directoryCurrent(id,cell))return true;
+      return false;
+    },
     begin(id:string){
       const old = live ? slots.get(id) : undefined;
       if (!old) return undefined;
@@ -37,9 +60,9 @@ export function createWorkspaceBindingOwner() {
         newBinding(input:ConversationWorkspaceBinding):Readonly<ConversationWorkspaceBinding>{
           return Object.freeze({workspaceRoot:input.workspaceRoot,displayName:input.displayName,boundAt:input.boundAt,bindingId:randomUUID()});
         },
-        publish(binding:Readonly<ConversationWorkspaceBinding>){
-          if(!live || slots.get(id)!==pending)return false;
-          slots.set(id,Object.freeze({mode:pending.mode,binding}));return true;
+        publish(binding:Readonly<ConversationWorkspaceBinding>,directory:WorkspaceDirectoryProof){
+          if(!live || slots.get(id)!==pending || binding.workspaceRoot!==directory.root || !matchesWorkspaceDirectory(directory))return false;
+          slots.set(id,Object.freeze({mode:pending.mode,binding,directory:Object.freeze({...directory})}));return true;
         },
       });
     },

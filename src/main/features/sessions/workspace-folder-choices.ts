@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron";
-import fs from "node:fs";
+import { directoryKey } from "./workspace-binding-owner";
 import { randomUUID } from "node:crypto";
 import type { ActiveChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import type { WorkspaceBindingOwner, WorkspaceScope } from "./workspace-binding-owner";
@@ -11,9 +11,6 @@ type Choice = {
   scope?:WorkspaceScope; ref?:string; root?:string; key?:string; expires:number; mayEnterWelcome:boolean; dispose:()=>void;
 };
 const mode=(v:unknown):v is Mode=>v==="work"||v==="code";
-const directoryKey=(root:string):string|undefined=>{
-  try{const stat=fs.statSync(root,{bigint:true});return stat.isDirectory()&&stat.ino!==0n ? [stat.dev,stat.ino].join(":"):undefined;}catch{return undefined;}
-};
 export function createWorkspaceFolderChoices(
   owner:WorkspaceBindingOwner, getChat:()=>WebContents|undefined, active:ActiveChatTargetRegistry,
   normalize:(p:string)=>string,
@@ -71,12 +68,12 @@ export function createWorkspaceFolderChoices(
       if(!c||!live(c,e)||!c.root||!c.ref||ref!==c.ref||id!==c.dest||claimed!==c.root||!c.scope?.current()||
         target?.sessionId!==id||target.mode!==c.mode||target.webContentsId!==e.sender.id)return undefined;
       drop(c); // Spend before any subsequent store transition; a failed handoff cannot replay.
-      try{return normalize(c.root)===c.root && directoryKey(c.root)===c.key ? c.root:undefined;}catch{return undefined;}
+      try{return c.key && normalize(c.root)===c.root && directoryKey(c.root)===c.key ? Object.freeze({root:c.root,key:c.key}):undefined;}catch{return undefined;}
     },
     inherit(e:Event,m:unknown,source:{sessionId?:unknown;bindingId?:unknown}|undefined){
       if(!trusted(e)||!mode(m)||!source||typeof source.sessionId!=="string"||typeof source.bindingId!=="string")return undefined;
       const currentSource=owner.scope(source.sessionId);
-      return currentSource?.mode===m && currentSource.binding?.bindingId===source.bindingId ? currentSource:undefined;
+      return currentSource?.mode===m && currentSource.binding?.bindingId===source.bindingId && currentSource.directoryCurrent() ? currentSource:undefined;
     },
   };
 }
