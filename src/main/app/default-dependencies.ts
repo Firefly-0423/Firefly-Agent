@@ -49,6 +49,7 @@ import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/me
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { startTranscriptPersistence } from "./transcript-startup";
+import { createWorkspaceBindingOwner, type WorkspaceBindingOwner } from "../features/sessions/workspace-binding-owner";
 import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell } from "electron";
@@ -453,6 +454,7 @@ function readSkillModeOverrides() {
 export function createDefaultApplicationDependencies(): ApplicationDependencies {
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
+  let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
   const externalHost: ExternalHostSession = { runId: randomUUID(), isPrimaryProcess: () => primaryProcess };
   let externalSkillsIpc: ReturnType<typeof registerExternalSkillsIpc> | undefined;
   let workspaceFiles: ReturnType<typeof registerWorkspaceFilesIpc> | undefined;
@@ -501,6 +503,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     timeoutMs: SHUTDOWN_TIMEOUT_MS,
     beforeShutdown: () => workspaceFiles?.confirmBeforeShutdown() ?? Promise.resolve(true),
   });
+  // Confirmed quit closes grants before any later quiesce resource can run.
+  shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => workspaceBindingOwner?.dispose() });
 
   // ---- 电脑操作安全门与急停（C1：总开关默认关闭，输入保持禁用） ----
   let computerUseDriver: ComputerUseDriver | null = null;
@@ -1193,7 +1197,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   const registerWorkspaceAndRunIpc = (input: RegisterCoreIpcInput): void => {
     const { ipc, runtime, services } = input;
     // 会话存储 IPC（chats-store.initialize 会建好 firefly-chats 目录并载入索引）
+    if (!workspaceBindingOwner?.isLive()) throw new Error("WORKSPACE_OWNER_UNAVAILABLE");
     registerChatsIpc(ipc, {
+      workspaceBindingOwner,
+      getChatContents: () => reactChatWindow?.webContents,
       ...(desktopMemory ? { memory: desktopMemory } : {}),
       llmClient: services.llm,
       isPrimaryModelBusy: hasActiveConversationRun,
@@ -1351,6 +1358,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         legacyDataRoot: profile.kind === "production" ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
         onWillQuit: close => { app.once("will-quit", close); },
       });
+      if (workspaceBindingOwner) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
+      workspaceBindingOwner = createWorkspaceBindingOwner();
+      try { chatsStore.initialize(workspaceBindingOwner); }
+      catch (error) { workspaceBindingOwner.dispose(); throw error; }
       const telemetryDb = storage.files?.telemetryDb;
       if (telemetryDb) {
         const hash = createHash("sha256").update(profile.userData ?? "").digest("hex").slice(0, 16);
