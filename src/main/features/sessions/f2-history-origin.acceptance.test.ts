@@ -6,14 +6,15 @@ import {EventEmitter} from "node:events";
 import {randomBytes,randomUUID,createHash} from "node:crypto";
 import {expect,it,vi} from "vitest";
 import {IPC} from "../../../shared/ipc-channels";
+import {respond} from "./workspace-mixed-excerpt.test-support";
 import type {WebContents} from "electron";
 import type {ModelSettings} from "../../model/config/model-settings";
 import type {FireflyRunOptions} from "../../agent/runtime/firefly-agent";
 
-const edge=vi.hoisted(()=>({profile:"",contents:undefined as any,window:undefined as any,
+const edge=vi.hoisted(()=>({profile:"",home:"",contents:undefined as any,window:undefined as any,
  handlers:new Map<string,(event:any,payload?:any)=>any>(),dialog:vi.fn()}));
 vi.mock("electron",()=>({
- app:{isPackaged:false,getAppPath:()=>process.cwd(),getPath:(key:string)=>{if(key==="userData")return edge.profile;throw Error("F2 fixture rejects other app paths");}},
+ app:{isPackaged:false,getAppPath:()=>process.cwd(),getPath:(key:string)=>{if(key==="userData")return edge.profile;if(key==="home")return edge.home;if(["desktop","documents","downloads"].includes(key))return path.join(edge.home,key);throw Error("F2 fixture rejects other app paths");}},
  BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===edge.contents?edge.window:null},
  dialog:{showOpenDialog:edge.dialog},shell:{openPath:vi.fn()},
  ipcMain:{handle:(key:string,fn:typeof edge.handlers extends Map<string,infer F>?F:never)=>edge.handlers.set(key,fn),on:vi.fn(),removeHandler:vi.fn(),removeListener:vi.fn()}
@@ -29,11 +30,11 @@ type Wire={path:string;sha:string;bytes:number;status:number;raw:Buffer};
 it("F2 original Work origin must not become global after real SQLite cold owner reopen",async()=>{
  const base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-f2-origin-owned-"));
  const home=path.join(base,"synthetic-home"),profileRoot=path.join(base,"profile"),project=path.join(base,"project-a"),production=path.join(base,"unused-production");
- for(const p of [home,profileRoot,project,production])fs.mkdirSync(p);
+ for(const p of [home,profileRoot,project,production])fs.mkdirSync(p);edge.home=home;for(const key of ["desktop","documents","downloads"])fs.mkdirSync(path.join(home,key));
  vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
  const evidence=path.join(base,"wire-evidence");fs.mkdirSync(evidence);
  const preserve=process.env.FIREFLY_F2_VERIFY_ARCHIVE==="1"; const projectB=path.join(base,"project-b");fs.mkdirSync(projectB);
- const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);
+ const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);let nextTool:{callId:string;file:string}|undefined;const toolMarker="F2_REAL_FILE_SAPPHIRE_8254",toolFile=path.join(project,"sapphire.md");fs.writeFileSync(toolFile,"sapphire "+toolMarker);
  const real=globalThis.fetch;
  const server=http.createServer((req,res)=>{
   const chunks:Buffer[]=[];req.on("data",x=>chunks.push(Buffer.from(x)));req.on("end",()=>{
@@ -45,8 +46,18 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
     else throw Error("unknown fixture route");
     wire.push({path:String(url),sha:sha(raw),bytes:raw.length,status,raw});
     fs.writeFileSync(path.join(evidence,"wire-"+wire.length+".body"),raw,{flag:"wx"});
+    if(status===200&&JSON.parse(raw.toString("utf8")).stream===true){
+     const call=nextTool;nextTool=undefined;
+     if(call&&!JSON.parse(raw.toString("utf8")).tools?.some((t:any)=>t.function?.name==="read_file"))throw Error("actual read_file must be disclosed");
+     respond(res,"openai",call?{id:call.callId,name:"read_file",arguments:JSON.stringify({path:call.file})}:undefined,status);
+     return;
+    }
     res.writeHead(status,{"content-type":"application/json"});
-    if(status===200)res.end(JSON.stringify({id:"synthetic-f2",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:{role:"assistant",content:"Synthetic F2 completed."},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}));else res.end();
+    if(status===200){
+     const call=nextTool;nextTool=undefined;
+     if(call){const body=JSON.parse(raw.toString("utf8"));if(!body.tools?.some((t:any)=>t.function?.name==="read_file"))throw Error("actual read_file must be disclosed");}
+     res.end(JSON.stringify({id:"synthetic-f2",object:"chat.completion",created:1,model:"offline-fixture",choices:[call?{message:{role:"assistant",content:null,tool_calls:[{id:call.callId,type:"function",function:{name:"read_file",arguments:JSON.stringify({path:call.file})}}]},finish_reason:"tool_calls"}:{message:{role:"assistant",content:"Synthetic F2 completed."},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}));
+    }else res.end();
    }catch(e){errors.push(String(e));res.writeHead(400);res.end();}
   });
  });
@@ -123,7 +134,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
    return authority!;
   }
-  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse"){
+  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false){
    active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
    if(originTest!=="reuse")expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
    if(originTest!=="reuse")await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});else expect((await transcript.read(id)).entries).toMatchObject([{kind:"user",payload:{text}}]);
@@ -133,6 +144,32 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const run=await memory.openRun(input);
    const prior=wire.filter(w=>w.status===200).length;
    try{
+    if(toolTest){
+     expect(mode).toBe("work");expect(workspaceAuthority?.directoryCurrent()).toBe(true);
+     const {toolRegistry}=await import("../../tooling/registry/tool-registry");await import("../../agent/tools/fs-tools");
+     const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime"),{runAgentLoop}=await import("../../agent/loop/agent-loop"),{FileToolOutputStore}=await import("../../agent/loop/tool-output/file-tool-output-store");
+     const permission=await import("../../platform/permission/permission"),level=vi.spyOn(permission,"getCurrentLevel").mockReturnValue("read-only");
+     try{
+      const hostSettings=await import("../../platform/settings/settings-facade");
+      const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:hostSettings.loadGeneralSettings,loadModelSettings:()=>settings,loadUserProfile:()=>({}),skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:memory} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
+      const built=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:turnId,messages:[{role:"user",content:text}]},{workspaceAuthority:workspaceAuthority!});
+      expect(built.options.localRetrieval?.workspaceRoot("read_file")).toBe(fs.realpathSync(project));
+      const read=toolRegistry.getById("read_file");expect(read?.id).toBe("read_file");
+      const callId="read-"+randomUUID();nextTool={callId,file:toolFile};
+      const result=await runAgentLoop({conversationMode:"work",vendorConfig:config,runId,systemPrompt:"synthetic F2 read",messages:[{role:"user",content:text}],tools:[read!],config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),toolContext:{mode:"work",conversationId:id,runId,userQuery:text,resolvedWorkspaceRoot:project,localRetrieval:built.options.localRetrieval,fileAccessLevel:"read-only"},signal:new AbortController().signal,checkPermission:async(tool:string)=>tool==="read_file",memoryRun:run,transcriptSink:sink});
+      const entries=(await transcript.read(id)).entries,actual=entries.filter(e=>e.kind==="tool_result"&&e.payload.toolCallId===callId);
+      fs.writeFileSync(path.join(evidence,"tool-"+id+".json"),JSON.stringify({result,entries},null,2),{flag:"wx"});
+      expect(result.failure).toBeUndefined();expect(actual).toHaveLength(1);
+      const receipt=actual[0];if(receipt.kind!=="tool_result")throw Error("actual tool receipt missing");
+      const parent=entries.find(e=>e.id===receipt.payload.assistantEntryId);
+      if(parent?.kind!=="assistant")throw Error("actual assistant declaration missing");
+      expect(receipt.runId).toBe(runId);expect(receipt.payload.outcome).toBe("success");expect(receipt.payload.message.content).toContain(toolMarker);
+      expect(parent.payload.toolCalls).toContainEqual({id:callId,name:"read_file",arguments:JSON.stringify({path:toolFile})});expect(parent.seq).toBeLessThan(receipt.seq);
+      const current=wire.filter(w=>w.status===200).slice(prior);expect(current).toHaveLength(2);expect(current[0].raw.toString("utf8")).not.toContain(toolMarker);expect(current[1].raw.toString("utf8")).toContain(toolMarker);
+      expect(commands).toContain("historyResponseOrigin");
+      return current[1].raw.toString("utf8");
+     }finally{nextTool=undefined;level.mockRestore();}
+    }
     const finalBefore=finalHits.length;finalHook=late;missingOrigin=originTest==="drop";
     const call=run.call({adapter:getAdapterForConfig(config),config,request:{model:config.model,stream:false,messages:[{role:"user",content:text}]},timeoutMs:10000});
     if(originTest==="drop"){
@@ -169,6 +206,10 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const code=phase.create("code");await phase.bind(code,"code");
   const positive=await phase.turn(code,"code","quartz");
   expect(positive).toContain(marker);
+  const toolSource=phase.create("work");await phase.bind(toolSource,"work");await phase.turn(toolSource,"work","Read sapphire.md for sapphire",undefined,undefined,true);
+  const toolTarget=phase.create("code");await phase.bind(toolTarget,"code");
+  const toolPositive=await phase.turn(toolTarget,"code","sapphire");
+  expect(toolPositive).toContain(toolMarker);expect(toolPositive).toContain(toolSource);
   const global=phase.create("chat");await phase.turn(global,"chat","quartz global "+globalMarker);
   const oldDisplay=phase.store.getSession(work)?.workspaceBinding;expect(oldDisplay?.bindingId).toBeTypeOf("string");
   await phase.close();phase=undefined;
@@ -185,6 +226,8 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   expect.soft(JSON.stringify(quoted)).not.toContain(work);
   // Real newly created Chat global control must still work after change and cold restart.
   expect(JSON.stringify(quoted)).toContain(globalMarker);
+  const toolCold=phase.create("chat"),toolColdWire=await phase.turn(toolCold,"chat","sapphire");
+  expect(toolColdWire).not.toContain(toolMarker);expect(toolColdWire).not.toContain(toolSource);
   // Unknown from cold Work, even when the target is itself Work or Code.
   const unbound=phase.create("work");
   const unboundWire=await phase.turn(unbound,"work","quartz");

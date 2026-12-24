@@ -3,7 +3,7 @@
 import {createHash} from "node:crypto";
 import type {ServerResponse} from "node:http";
 export type Lane="openai"|"responses"|"anthropic"|"google-genai";
-export type FixtureCall={id:string;name:"search_text"|"search_code";arguments:string};
+export type FixtureCall={id:string;name:"search_text"|"search_code"|"read_file";arguments:string};
 export const neutral="[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
 export const wholePrefix="Observed during this search; not a live filesystem assertion. ";
 export function laneConfig(lane:Lane,loopback:string){
