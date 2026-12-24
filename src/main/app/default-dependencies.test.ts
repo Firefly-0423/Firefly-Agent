@@ -464,25 +464,28 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function preparedTranscriptStartup() {
+async function preparedTranscriptStartup(development=false) {
   const root = mkdtempSync(path.join(tmpdir(), "ff-installed-transcript-"));
   const originalStorage = m.storage;
   const realStore = await vi.importActual<typeof import("../conversation/transcript/conversation-transcript-store")>(
     "../conversation/transcript/conversation-transcript-store",
   );
-  const profile = resolveRuntimeProfile({ argv: [], env: {}, isPackaged: true, applicationVersion: "1.2.2", productionAppData: root });
+  if(development)mkdirSync(path.join(root,"isolated"));
+  const profile = resolveRuntimeProfile({ argv: development ? ["--firefly-profile=development","--firefly-isolation-root="+path.join(root,"isolated")] : [], env: {}, isPackaged: !development, applicationVersion: "1.2.2", productionAppData: development ? path.join(root,"production-fixture") : root });
   m.storage = { ...originalStorage, profile, dataRoot: profile.userData };
   vi.mocked(getConversationTranscriptStore).mockImplementation(realStore.getConversationTranscriptStore);
-  m.app.isPackaged = true;
+  m.app.isPackaged = !development;
   const deps = createDeps();
   await deps.prepare();
   m.prepareDeps.installSingleInstance(vi.fn());
-  const dataRoot = path.join(root, "Firefly-1.2.0");
+  const dataRoot = profile.userData;
+  mkdirSync(dataRoot,{recursive:true});
   return {
     deps, dataRoot,
     legacy: new realStore.ConversationTranscriptStore(dataRoot),
     active: realStore.getConversationTranscriptStore(dataRoot),
     close() {
+      m.resources.get("workspace-binding-owner")?.dispose();
       m.resources.get("transcript-owner")?.dispose();
       m.app.isPackaged = false;
       m.storage = originalStorage;
@@ -642,24 +645,24 @@ describe("prepare phase", () => {
     const windows = vi.spyOn(native, "listDesktopWindowChoices").mockResolvedValue([]);
     const dialogs = await import("../platform/windows/desktop-control-dialog");
     const show = vi.spyOn(dialogs, "openDesktopControlDialog").mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce({ kind: "allow" });
-    m.storage.profile = { kind: "development", isolationRoot: "C:/isolation" };
     m.chatWindow = { ...device(), isVisible: () => true };
-    const deps = createDeps();
-    await deps.prepare();
-    await deps.startShell();
-    await deps.startCore(m.shellResult);
-    m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, runtime: m.agentRuntime, services: m.coreResult.services });
-    const ctl = vi.mocked(registerSettingsIpc).mock.calls.at(-1)?.[0].desktopControl;
-    const tool = vi.mocked(toolRegistry.register).mock.calls.map(args => args[0]).find(entry => entry.id === "computer_use_desktop")!;
-    const owner = registeredDesktopControl(tool)!.owner;
-    const access = (runId: string, lane: "firefly" | "march7") => ({
-      runId, lane, signal: new AbortController().signal, valid: () => true, receiveImage: vi.fn(), reportBackgroundFailure: vi.fn(),
-    });
-    const focusGuard = {
-      onFocusLost: expect.any(Function),
-      verifyOsForeground: expect.any(Function),
-    };
+    const fixture=await preparedTranscriptStartup(true);
+    const deps=fixture.deps;
     try {
+      deps.startPersistence?.();
+      await deps.startShell();
+      await deps.startCore(m.shellResult);
+      m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, runtime: m.agentRuntime, services: m.coreResult.services });
+      const ctl = vi.mocked(registerSettingsIpc).mock.calls.at(-1)?.[0].desktopControl;
+      const tool = vi.mocked(toolRegistry.register).mock.calls.map(args => args[0]).find(entry => entry.id === "computer_use_desktop")!;
+      const owner = registeredDesktopControl(tool)!.owner;
+      const access = (runId: string, lane: "firefly" | "march7") => ({
+        runId, lane, signal: new AbortController().signal, valid: () => true, receiveImage: vi.fn(), reportBackgroundFailure: vi.fn(),
+      });
+      const focusGuard = {
+        onFocusLost: expect.any(Function),
+        verifyOsForeground: expect.any(Function),
+      };
       expect(ctl?.status()).toMatchObject({ mode: "foreground", grantStatus: "pending" });
       expect(await owner.execute(access("regular-denied", "firefly"), { kind: "observe" })).toMatchObject({ reason: "desktop_grant_not_approved" });
       expect(show).toHaveBeenLastCalledWith(
@@ -690,7 +693,8 @@ describe("prepare phase", () => {
     } finally {
       show.mockRestore();
       windows.mockRestore();
-      await m.resources.get("computer-use-emergency-stop").dispose();
+      try { await m.resources.get("computer-use-emergency-stop").dispose(); }
+      finally { fixture.close(); }
     }
   });
 
@@ -971,6 +975,30 @@ describe("background phase", () => {
     expect(m.proactive.initializeProactiveTrigger).toHaveBeenCalled();
     proactive.dispose();
     expect(m.proactive.close).toHaveBeenCalled();
+  });
+  it("actual shutdown coordinator leaves the installed Owner live on editor veto then quiesces before confirmed exit",async()=>{
+    const f=await preparedTranscriptStartup();
+    try{
+      const {initialize}=await import("../features/sessions/chats-store");
+      const {createShutdownCoordinator}=await vi.importActual<typeof import("../base/lifecycle/shutdown")>("../base/lifecycle/shutdown");
+      const {createStartupReadiness}=await vi.importActual<typeof import("../base/lifecycle/readiness")>("../base/lifecycle/readiness");
+      f.deps.startPersistence?.();
+      const owner=vi.mocked(initialize).mock.calls.at(-1)?.[0];
+      expect(owner?.isLive()).toBe(true);
+      await f.deps.startShell();await f.deps.startCore(m.shellResult);
+      m.coreDeps.registerCoreIpc({ipc:m.ipcScope,runtime:m.agentRuntime,services:m.coreResult.services});
+      // Use the exact production preflight closure and registered Owner disposer, not a fabricated close.
+      const coordinator=createShutdownCoordinator({readiness:createStartupReadiness(),beforeShutdown:m.shutdownOptions.beforeShutdown});
+      coordinator.register(m.resources.get("workspace-binding-owner"));
+      const later=vi.fn(()=>{expect(owner?.isLive()).toBe(false);});
+      coordinator.register({id:"later-controlled-quiesce",phase:"quiesce",dispose:later});
+      const finalAction=vi.fn(()=>{expect(owner?.isLive()).toBe(false);});
+      m.workspaceFiles.confirmBeforeShutdown.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      expect(await coordinator.requestControlledShutdown({reason:"editor-veto",finalAction})).toBe(false);
+      expect(owner?.isLive()).toBe(true);expect(later).not.toHaveBeenCalled();expect(finalAction).not.toHaveBeenCalled();
+      expect(await coordinator.requestControlledShutdown({reason:"editor-confirmed",finalAction})).toBe(true);
+      expect(owner?.isLive()).toBe(false);expect(later).toHaveBeenCalledTimes(1);expect(finalAction).toHaveBeenCalledTimes(1);
+    }finally{f.close();}
   });
 });
 

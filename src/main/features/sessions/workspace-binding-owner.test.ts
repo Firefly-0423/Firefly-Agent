@@ -890,6 +890,22 @@ describe("R2-B reselect cutover existing session after process-owner restart",()
     console.log("B3_RESELECT_BOUND_BODY_EVIDENCE "+JSON.stringify(evidence));
     expect(evidence).toEqual({kind,rejected:true,priorRetained:true,scopeCurrent:true,bodySame:true,indexSame:true});
   });
+  it("a synchronous observer replacing the valid session body blocks the original pending SET sink",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);
+    const previous=h.owner.scope(id)!,picked=await h.pick(id);
+    const file=path.join(h.store.getRootDir(),"sessions",id+".json"),index=path.join(h.store.getRootDir(),"index.json");
+    const catalog=fs.readFileSync(index),raw=JSON.parse(fs.readFileSync(file,"utf8"));
+    raw.mode="code";
+    const edited=JSON.stringify(raw);let notices=0;
+    const off=h.store.onWorkspaceBindingChanged(changed=>{
+      if(changed!==id)return;notices++;
+      const stage=file+".fixture-edit";fs.writeFileSync(stage,edited);fs.renameSync(stage,file);
+    });
+    try{
+      const result=await h.set(id,picked);
+      expect({rejected:result.ok===false,oldRetired:!previous.current(),grant:!!h.store.getWorkspaceBinding(id),notices,bodyPreserved:fs.readFileSync(file,"utf8")===edited,catalogSame:fs.readFileSync(index).equals(catalog)}).toEqual({rejected:true,oldRetired:true,grant:false,notices:1,bodyPreserved:true,catalogSame:true});
+    }finally{off();}
+  });
   it("cancelled reselect preserves actual current grant and chat history remains non-workspace",async()=>{
     const h=await setup(),id=h.create();await h.bind(id);const before=h.store.getWorkspaceBinding(id)!;
     edge.dialog.mockResolvedValueOnce({canceled:true,filePaths:[]});
