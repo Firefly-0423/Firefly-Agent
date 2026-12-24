@@ -1,4 +1,4 @@
-import { observeRetrieval } from "./observe-retrieval";
+import { observeRetrieval, bindHistoricalReadProof, carryHistoricalReadProof, historicalReadOutputDigest } from "./observe-retrieval";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import type { ToolCall } from "../../model/providers/types";
 import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
@@ -356,6 +356,15 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     message: projected.preview, output: executed.output, truncated: projected.truncated, preview: projected.preview, rawResult: executed,
     ...(outcome==="success"&&retrievalCurrent?{retrievalCurrent}:{}),
   };
+  // History metadata from the actual producer, never a cached replay or
+  // a replacement tool definition. The strict result gate already ran above.
+  if(outcome==="success"&&definition.id==="read_file"&&registered&&registered.execute===execute&&registered.risk==="fs-read"&&registered.effectKind==="read"&&
+    callContext?.conversationId&&callContext.runId&&(callContext.mode==="work"||callContext.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&
+    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&!callContext.workReadScopes?.length&&!!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow&&!executed.deduplicated&&!projected.truncated){
+    const historical=retrieval?.historicalRead();
+    if(historical&&historical.current===retrievalCurrent&&parsed.path===historical.file&&historicalReadOutputDigest(executed.output)===historical.outputSha)
+      bindHistoricalReadProof(observed,historical,{sessionId:callContext.conversationId,runId:callContext.runId,callId:call.id,args:call.arguments});
+  }
   const durable = ctx.deferOutputPersistence ? observed : await persistToolDispatchResult(call, observed, ctx);
   if (!ctx.deferOutputPersistence) ctx.onEvent?.({ type: "tool_end", toolCallId: call.id,
     outcome: executed.status === "succeeded" ? "success" : "failure", preview: projected.preview.slice(0, 200), changes: extractFileChangesFromOutput(executed.output) });
@@ -384,8 +393,9 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
     runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
     truncatedForModel: projected.truncated, ...(ctx.toolContext?.localRetrieval&&isLocalRetrievalId(call.name)?{requiresSourceLease:true}:{}), ...(artifactPaging ? {} : { artifactPaging:false }) });
   const ref = !result.retrievalCurrent && artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
-  return { ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
+  const persisted={ ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };
+  carryHistoricalReadProof(result,persisted);return persisted;
 }
 async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext, beginAction: BeginBuiltinAction): Promise<ToolDispatchResult> {
   if (call.name === "update_todo") return executeUpdateTodo(call, ctx.state, ctx.onEvent, beginAction);

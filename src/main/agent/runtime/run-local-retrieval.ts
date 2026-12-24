@@ -3,7 +3,7 @@ import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
 import { captureProtectedRootObservation, protectedFilePolicy } from "../tools/protected-file-targets";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
-import { installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
+import { installHistoricalReadObserver, installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
 import { toolModeRevocation } from "../../platform/settings/tool-mode-revocations";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
@@ -78,7 +78,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  const documents=()=>ownedDocuments().filter(d=>{const k=docKey(d),v=originals.get(k);if(!v)return false;if(docVersion(d)===v)return true;originals.delete(k);return false;});
  const selectedFile=(filename:string)=>{const resolved=path.resolve(filename);return documents().find(d=>path.resolve(d.filePath)===resolved||d.readScope&&path.resolve(d.readScope.path)===resolved);};
  const nested=(base:string,candidate:string)=>{const rel=path.relative(base,candidate);return rel===""||(!path.isAbsolute(rel)&&rel!==".."&&!rel.startsWith(".."+path.sep));};
- const assertCandidate=(id:string,filename:string):boolean=>{try{
+ const candidateKind=(id:string,filename:string):false|"selected"|"workspace-file"|"workspace-directory"=>{try{
    if(!valid(id)||!path.isAbsolute(filename)||/^(?:\\\\|\/\/)/.test(filename)||protectedPath(filename))return false;
    const actual=fs.realpathSync.native(filename);
    if(path.relative(actual,path.resolve(filename))!==""){
@@ -98,11 +98,12 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
      if(retiredSearchPaths.has(key))return false;
     }
    }
-   if(selected)return true;
+   if(selected)return "selected";
    if(ownedDocuments().some(d=>path.resolve(d.filePath)===actual||d.readScope&&path.resolve(d.readScope.path)===actual))return false;
    const active=workspace();if(!active||!nested(active,actual))return false;
-   const observed=fs.lstatSync(actual,{bigint:true});return observed.isDirectory()||observed.isFile()&&observed.nlink===1n;
+   const observed=fs.lstatSync(actual,{bigint:true});return observed.isDirectory()?"workspace-directory":observed.isFile()&&observed.nlink===1n?"workspace-file":false;
   }catch{return false}};
+ const assertCandidate=(id:string,filename:string):boolean=>candidateKind(id,filename)!==false;
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
  function captureWorkspaceReadAuthority(id:string):WorkspaceReadAuthority|undefined {
   // The explicit Main-only admission marker is set only from the original
@@ -141,6 +142,21 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     if(!current("imported_docs")||!documents().some(d=>docKey(d)===docKey(doc)))return deny();if(value)out.push(value.slice(0,16000));}
    return out.join("\n\n");}
  });
- if(input.ordinaryWorkspace&&input.workspaceAuthority&&initiallyUnselected)installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority);
+ if(input.ordinaryWorkspace&&input.workspaceAuthority&&initiallyUnselected){
+  installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority);
+  installHistoricalReadObserver(access,(id,file)=>{
+   const kind=candidateKind(id,file);
+   let retired=false;
+   // This classification is the same already-admitted candidate branch,
+   // not an independent permission decision or an assertion from a result.
+   const stillOrdinary=()=>{
+    if(retired)return false;
+    try{const selected=input.documents();return (retired=!(Array.isArray(selected)&&selected.length===0&&input.workspaceCurrent?.()!==false))===false;}
+    catch{retired=true;return false;}
+   };
+   const ordinary=id==="read_file"&&kind==="workspace-file"&&stillOrdinary();
+   return {allowed:kind!==false,ordinary,...(ordinary?{stillOrdinary}:{})};
+  });
+ }
  return access;
 }

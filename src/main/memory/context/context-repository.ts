@@ -167,7 +167,7 @@ export class ContextRepository {
    const head=this.responseHead(scope,owner,ref,progress);
    if(head.sourceRefs.length){for(const ref of head.sourceRefs){const dep=deps.find(d=>canonicalJson(d.sourceRef)===canonicalJson(ref));if(dep)addSource(dep,deps);else closure.complete=false}return}
    if(!head.provenance?.length){closure.complete=false;return}
-   for(const p of head.provenance){if(!p.entryDigest||!['user','assistant','tool'].includes(p.role)){closure.complete=false;continue}addEvent(owner,{originalId:p.entryId,seq:p.seq,turnId:p.turnId??null,revision:p.revision??null,originalRole:p.role as HistoryOriginEvent['originalRole'],digest:p.entryDigest})}
+   for(const p of head.provenance){if(!p.entryDigest||!['user','assistant','tool'].includes(p.role)){closure.complete=false;continue}addEvent(owner,{originalId:p.entryId,seq:p.seq,turnId:p.turnId??null,revision:p.revision??null,originalRole:p.role as HistoryOriginEvent['originalRole'],digest:p.originDigest??p.entryDigest})}
   };
   for(const id of snapshot.requiredSources){const dep=snapshot.sourceDeps.find(d=>d.sourceRef.sourceId===id);if(dep)addSource(dep,snapshot.sourceDeps);else closure.complete=false}
   for(const fact of this.checkedFacts(scope,owner,snapshot.factRefs,snapshot.recallDeps,snapshot.factQuery).facts){

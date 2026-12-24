@@ -2,7 +2,7 @@ import {objectFields,parseInternalId,parseSourceRef,positiveRevision} from "../c
 import type {BoundSourceRef} from "../../../shared/memory-contracts";
 import {contextFail,type ContextUnit} from "../../model/context/context-contracts";
 import {CONTEXT_MESSAGE_FIELDS,validateUnit} from "../core/token-budget";
-export interface TranscriptEventSource {entryDigest?:string;entryId:string;turnId?:string;revision?:number;seq:number;occurredAt:number;suppressionGeneration?:number;role:ContextUnit["messages"][number]["role"]}
+export interface TranscriptEventSource {entryDigest?:string;originDigest?:string;entryId:string;turnId?:string;revision?:number;seq:number;occurredAt:number;suppressionGeneration?:number;role:ContextUnit["messages"][number]["role"]}
 export interface TranscriptView {id:string;incarnation:string;revision:number;throughSeq:number;digest:string}
 export interface CanonicalTranscript {incarnation:string;revision:number;throughSeq:number;sourceRefs:BoundSourceRef[];unit:ContextUnit;provenance?:TranscriptEventSource[];view?:TranscriptView}
 // Real transcript event IDs are metadata, not memory-record IDs or filesystem keys.
@@ -12,11 +12,12 @@ function eventId(value:unknown):string {
 }
 export function parseTranscriptProvenance(value:unknown):TranscriptEventSource[] {
  if(!Array.isArray(value)||!value.length||value.length>10000)contextFail("MEMORY_CONTEXT_INPUT_INVALID");
- return value.map(raw=>{const e=objectFields(raw,["entryId","seq","occurredAt","role"],["turnId","revision","suppressionGeneration","entryDigest"]);
+ return value.map(raw=>{const e=objectFields(raw,["entryId","seq","occurredAt","role"],["turnId","revision","suppressionGeneration","entryDigest","originDigest"]);
   if(!Number.isSafeInteger(e.seq)||(e.seq as number)<1||!Number.isSafeInteger(e.occurredAt)||(e.occurredAt as number)<0||!["user","assistant","system","tool"].includes(e.role as string))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   if(e.suppressionGeneration!==undefined&&(!Number.isSafeInteger(e.suppressionGeneration)||(e.suppressionGeneration as number)<0))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   if(e.entryDigest!==undefined&&(typeof e.entryDigest!=="string"||! /^[a-f0-9]{64}$/.test(e.entryDigest)))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
-  return {...(e.entryDigest?{entryDigest:e.entryDigest as string}:{}),...(e.suppressionGeneration===undefined?{}:{suppressionGeneration:e.suppressionGeneration as number}),entryId:eventId(e.entryId),seq:e.seq as number,occurredAt:e.occurredAt as number,role:e.role as TranscriptEventSource["role"],...(e.turnId===undefined?{}:{turnId:eventId(e.turnId)}),...(e.revision===undefined?{}:{revision:positiveRevision(e.revision)})};
+  if(e.originDigest!==undefined&&(e.role!=="tool"||typeof e.originDigest!=="string"||! /^[a-f0-9]{64}$/.test(e.originDigest)||!e.entryDigest))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+  return {...(e.originDigest?{originDigest:e.originDigest as string}:{}),...(e.entryDigest?{entryDigest:e.entryDigest as string}:{}),...(e.suppressionGeneration===undefined?{}:{suppressionGeneration:e.suppressionGeneration as number}),entryId:eventId(e.entryId),seq:e.seq as number,occurredAt:e.occurredAt as number,role:e.role as TranscriptEventSource["role"],...(e.turnId===undefined?{}:{turnId:eventId(e.turnId)}),...(e.revision===undefined?{}:{revision:positiveRevision(e.revision)})};
  });
 }
 interface TranscriptProvider {

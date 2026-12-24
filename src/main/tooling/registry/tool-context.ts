@@ -63,6 +63,8 @@ export interface WorkspaceReadAuthority {
   readonly policyCurrent:(budget?:SearchDisclosureBudget)=>SearchPolicyState;
 }
 export interface LocalRetrievalAccess {
+  /** Metadata only: actual whole read_file producer completion, never an access grant. */
+  recordHistoricalFileRead?(file:string,output:string):void;
   captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
   /** Only the governed host reader supplies this; never taken from a tool result string. */
   recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
@@ -74,7 +76,7 @@ export interface LocalRetrievalAccess {
   queryDocuments(query:string,max:number):Promise<string>;
 }
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
-type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined};
+type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined;observeHistoricalCandidate?:(id:string,file:string)=>{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean}};
 const retrievalCacheScopes=new WeakMap<LocalRetrievalAccess,RetrievalScope>();
 function retrievalScope(access:LocalRetrievalAccess):RetrievalScope{
  let scope=retrievalCacheScopes.get(access);
@@ -91,6 +93,14 @@ export function installWorkspaceReadIssuer(access:LocalRetrievalAccess,issue:Non
 }
 export function captureIssuedWorkspaceReadAuthority(access:LocalRetrievalAccess,id:string):WorkspaceReadAuthority|undefined{
  return retrievalCacheScopes.get(access)?.issueWorkspaceRead?.(id);
+}
+/** Historical read classification reuses the exact original candidate check.
+ * Only the private Main lease has this issuer; overlays never inherit it. */
+export function installHistoricalReadObserver(access:LocalRetrievalAccess,observe:NonNullable<RetrievalScope["observeHistoricalCandidate"]>):void{
+ const scope=retrievalScope(access);if(!scope.observeHistoricalCandidate)scope.observeHistoricalCandidate=observe;
+}
+export function observeIssuedHistoricalCandidate(access:LocalRetrievalAccess,id:string,file:string):{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean}|undefined{
+ return retrievalCacheScopes.get(access)?.observeHistoricalCandidate?.(id,file);
 }
 export function observeLocalRetrievalAccess(owner:LocalRetrievalAccess,overlay:Partial<LocalRetrievalAccess>):LocalRetrievalAccess {
  const observed=Object.freeze({...owner,...overlay});

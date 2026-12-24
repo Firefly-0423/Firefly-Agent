@@ -12,6 +12,7 @@
  * 本文件只包含类型与逻辑，不依赖任何运行时对象（store 由调用方注入）。
  */
 
+import type {HistoricalReadProof} from "./observe-retrieval";
 import { bindStoredRetrievalMessage, retireStoredRetrievalMessages } from "./scoped-retrieval-evidence";
 import { TranscriptPersistenceError, type TranscriptAppendGuard } from "../../conversation/transcript/conversation-transcript-store";
 import {
@@ -84,9 +85,9 @@ export function requireTranscriptSinkBinding(sink:TranscriptSink,target:{convers
  const binding=bindings.get(sink);if(!binding||(store!==undefined&&binding.store!==store)||binding.conversationId!==target.conversationId||binding.runId!==target.runId||binding.assistantTurnId!==target.assistantTurnId)throw Error("MEMORY_CONTEXT_STREAM_SINK_DENIED");
 }
 
-export function bindScopedRetrievalReceipt(sink: TranscriptSink, message: ChatMessage, current: () => boolean, parent?:string): void {
+export function bindScopedRetrievalReceipt(sink: TranscriptSink, message: ChatMessage, current: () => boolean, parent?:string,historicalRead?:HistoricalReadProof): void {
  const binding=bindings.get(sink);
- if(binding)bindStoredRetrievalMessage(binding.store,binding.conversationId,binding.runId,message,current,parent);
+ if(binding)bindStoredRetrievalMessage(binding.store,binding.conversationId,binding.runId,message,current,parent,historicalRead);
 }
 export function retireScopedRetrievalReceipts(sink: TranscriptSink | undefined):void {
  const binding=sink&&bindings.get(sink);

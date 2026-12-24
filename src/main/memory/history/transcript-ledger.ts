@@ -47,7 +47,7 @@ export class TranscriptLedger {
   let provenance:TranscriptHead["provenance"];
   if(data.provenance!==undefined){
    if(!Array.isArray(data.provenance))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
-   provenance=data.provenance.map(raw=>{const e=objectFields(raw,["entryId","seq","occurredAt","role","subjectKeys"],["turnId","revision","suppressionGeneration","entryDigest"]),{subjectKeys,...envelope}=e,source=parseTranscriptProvenance([envelope])[0];
+   provenance=data.provenance.map(raw=>{const e=objectFields(raw,["entryId","seq","occurredAt","role","subjectKeys"],["turnId","revision","suppressionGeneration","entryDigest","originDigest"]),{subjectKeys,...envelope}=e,source=parseTranscriptProvenance([envelope])[0];
     if(subjectKeys!==null&&(!Array.isArray(subjectKeys)||subjectKeys.length>64||subjectKeys.some(v=>typeof v!=="string"||!/^actor-attribute-[a-f0-9]{64}$/.test(v))))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
     if((source.suppressionGeneration??0)>new Suppression(this.db,this.key).generation(scope))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
     const previous=head.provenance?.find(e=>source.role==="user"&&source.turnId?e.role==="user"&&e.turnId===source.turnId:e.entryId===source.entryId&&e.seq===source.seq&&e.role===source.role);

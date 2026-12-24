@@ -1,5 +1,5 @@
 import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
-import { type StoredRetrievalCheck, projectStoredSearch, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import { type StoredRetrievalCheck, projectStoredSearch, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
@@ -294,7 +294,7 @@ function canonicalUserText(entry:TranscriptEntry):string {
 }
 function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
  let sequence=0;
- const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry, "live"|"withheld">();
+ const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry,{state:"live"|"withheld";historical?:{check:StoredRetrievalCheck;parent:TranscriptEntry}}>();
  for(const entry of snapshot.entries){
   if(!Number.isSafeInteger(entry.seq)||entry.seq<=sequence)contextFail("MEMORY_CONTEXT_TRANSCRIPT_CHANGED");
   sequence=entry.seq;
@@ -336,7 +336,7 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
     observedText=proof&&adjacentSearch && typeof message.content==="string" ? projectStoredSearch(proof,searchFrame,entry.payload.toolCallId,message.content):undefined;
     if(observedText===undefined)proof=undefined;
    }
-   scopedProofs.set(entry,proof?"live":"withheld");
+   scopedProofs.set(entry,{state:proof?"live":"withheld",...(proof&&priorName==="read_file"&&priorCall?{historical:{check:proof,parent:priorCall}}:{})});
    if(proof){const check=proof;attachmentChecks?.add(searchFrame?()=>check(searchFrame.budget):check);}
    else return {role:"tool",text:RETRIEVAL_RESULT_UNAVAILABLE,toolCallId:message.toolCallId,name:message.name??priorName};
   }
@@ -360,7 +360,8 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
  // Canonical history is context only; it does not mint direct-user M sources.
  const provenance=active.messageSources!.map((entry,i)=>{
   const original=messages[i].role==="user"?snapshot.entries.find(e=>e.kind==="user"&&e.turnId===entry.turnId):entry;
-  return {entryDigest:createHash("sha256").update(canonicalJson(entry)).update(scopedProofs.has(entry)?"|scoped-retrieval-v1|"+scopedProofs.get(entry):"").digest("hex"),entryId:entry.id,seq:entry.seq,occurredAt:entry.at,role:messages[i].role,suppressionGeneration:original?(eventEpochs.get(original.id)??0):0,...(entry.turnId?{turnId:entry.turnId}:{}),...(entry.revision?{revision:entry.revision}:{})};
+  const scope=scopedProofs.get(entry),originDigest=scope?.historical&&historicalReadOriginDigest(scope.historical.check,entry,scope.historical.parent,messages[i]);
+  return {entryDigest:createHash("sha256").update(canonicalJson(entry)).update(scope?"|scoped-retrieval-v1|"+scope.state:"").digest("hex"),...(originDigest?{originDigest}:{}),entryId:entry.id,seq:entry.seq,occurredAt:entry.at,role:messages[i].role,suppressionGeneration:original?(eventEpochs.get(original.id)??0):0,...(entry.turnId?{turnId:entry.turnId}:{}),...(entry.revision?{revision:entry.revision}:{})};
  });
  return {incarnation,revision,throughSeq:snapshot.throughSeq,sourceRefs:[],unit,provenance};
 }

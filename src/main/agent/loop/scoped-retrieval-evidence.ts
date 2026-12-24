@@ -1,3 +1,6 @@
+import {createHash} from "node:crypto";
+import {historicalReadOutputDigest,isHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
+import type {ContextMessage} from "../../model/context/context-contracts";
 import type { AgentLoopRun } from "./agent-loop";
 import type {SearchDisclosureBudget} from "../../tooling/registry/tool-context";
 import { searchSource, searchTool, type SearchSendFrame } from "./search-observation";
@@ -13,8 +16,9 @@ export const RETRIEVAL_RESULT_UNAVAILABLE = "[RETRIEVAL_RESULT_UNAVAILABLE: Re-r
 
 type Current=(budget?:SearchDisclosureBudget)=>boolean;
 export type StoredRetrievalCheck=(budget?:SearchDisclosureBudget)=>void;
-type Witness = { current: Current; original:Current; parent?:string; expected: string };
+type Witness = { current: Current; original:Current; parent?:string; expected: string;historicalRead?:HistoricalReadProof };
 const searchOwners=new WeakMap<StoredRetrievalCheck,Current>();
+const historyReadKey=Symbol("historical read receipt");
 export function projectStoredSearch(check:StoredRetrievalCheck,frame:SearchSendFrame|undefined,call:string,text:string):string|undefined {
   return projectSearch(searchOwners.get(check),frame,call,text,b=>{try{check(b);return true;}catch{return false;}});
 }
@@ -63,7 +67,7 @@ export function bindLiveRetrievalMessage(message: ChatMessage, current: Current,
   }
   liveMessages.set(message,{current:bind(current),original:current,binding});
 }
-export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, message: ChatMessage, current: () => boolean, parent?:string): void {
+export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, message: ChatMessage, current: () => boolean, parent?:string,historicalRead?:HistoricalReadProof): void {
   if (!message.toolCallId || !isLocalRetrievalId(message.name ?? "")) return;
   const expected = receiptBody(message);
   if (expected === undefined) return;
@@ -75,7 +79,7 @@ export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, c
   runs.set(run, calls);
   // A repeated call ID must never exchange the original result for another authorization.
   if (!calls.has(message.toolCallId) && calls.size < 2048)
-    calls.set(message.toolCallId, { expected, current: bind(current), original: current, parent });
+    calls.set(message.toolCallId, { expected, current: bind(current), original: current, parent,...(parent&&isHistoricalReadProof(historicalRead,current)&&historicalRead?.sessionId===conversation&&historicalRead.runId===run&&historicalRead.callId===message.toolCallId&&message.name==="read_file"?{historicalRead}:{}) });
 }
 export function retireStoredRetrievalMessages(store: ConversationTranscriptStore, conversation: string, run: string): void {
   const conversations=byStore.get(store), runs=conversations?.get(conversation);
@@ -94,8 +98,29 @@ export function currentStoredRetrievalMessage(store: ConversationTranscriptStore
   const current=source?.ordinary?.current??(part?part.current:witness.current);
   if(!live(current))return undefined;
   const check:StoredRetrievalCheck = b => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!live(current,b)) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
-  if(witness.parent===entry.payload.assistantEntryId)searchOwners.set(check,witness.original);return check;
+  if(witness.parent===entry.payload.assistantEntryId){
+   searchOwners.set(check,witness.original);
+   if(witness.historicalRead)Object.defineProperty(check,historyReadKey,{value:Object.freeze({entry,witness,conversation,run})});
+  }
+  return check;
 }
+/** The salted projection digest remains the prompt proof. Only an original
+ * complete ordinary read, whose exact canonical body survives projection and
+ * masking, may additionally identify its already committed physical event. */
+export function historicalReadOriginDigest(check:StoredRetrievalCheck,entry:TranscriptEntry,parent:TranscriptEntry|undefined,message:ContextMessage):string|undefined{
+ const bound=(check as {[historyReadKey]?:{entry:TranscriptEntry;witness:Witness;conversation:string;run:string}})[historyReadKey];
+ if(!bound||bound.entry!==entry||entry.kind!=="tool_result"||entry.payload.outcome!=="success"||entry.payload.fullRef||parent?.kind!=="assistant")return undefined;
+ const proof=bound.witness.historicalRead,declared=parent.payload.toolCalls?.filter(c=>c.id===entry.payload.toolCallId);
+ if(!proof||!isHistoricalReadProof(proof,bound.witness.original)||!proof.read.stillOrdinary()||proof.sessionId!==bound.conversation||proof.runId!==bound.run||entry.runId!==bound.run||parent.runId!==bound.run||parent.id!==entry.payload.assistantEntryId||parent.seq>=entry.seq||declared?.length!==1||declared[0].name!=="read_file"||declared[0].arguments!==proof.args)return undefined;
+ const raw=entry.payload.message;
+ if(raw.role!=="tool"||raw.name!=="read_file"||raw.toolCallId!==proof.callId||typeof raw.content!=="string"||canonicalJson(raw)!==canonicalJson({role:message.role,name:message.name,toolCallId:message.toolCallId,content:message.text})||Object.keys(message).some(k=>!["role","name","toolCallId","text"].includes(k)))return undefined;
+ try{
+  const body=JSON.parse(raw.content),output=typeof body.output==="string"?JSON.parse(body.output):undefined,fileRead=entry.payload.fileRead;
+  if(body.tool!=="read_file"||body.outcome!=="success"||body.truncated!==false||!output||!fileRead||historicalReadOutputDigest(body.output)!==proof.read.outputSha||output.path!==proof.read.file||output.canonicalPath!==proof.read.file||fileRead.path!==proof.read.file||fileRead.canonicalPath!==proof.read.file||fileRead.sha256!==output.sha256||fileRead.startLine!==1||fileRead.endLine!==fileRead.totalLines||output.startLine!==1||output.endLine!==output.totalLines||output.totalLines!==fileRead.totalLines||output.truncated!==false||output.extractedText||output.scopeLimited)return undefined;
+  return createHash("sha256").update(canonicalJson(entry)).digest("hex");
+ }catch{return undefined;}
+}
+
 export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true, direct?:{run:AgentLoopRun;frame:SearchSendFrame}): { messages: ChatMessage[]; checks: Current[] } {
   const checks: Current[] = [];
   const parent=direct ? lastNonTool(messages) : undefined;
