@@ -832,6 +832,64 @@ describe("R2-B reselect cutover existing session after process-owner restart",()
     console.log("B3_RESELECT_BODY_EVIDENCE "+JSON.stringify(evidence));
     expect(evidence).toEqual({kind,rejected:true,noGrant:true,bodySame:true,indexSame:true,noWrongFile:true});
   });
+  it("foreign frame, nonactive session and mismatched mode cannot enroll old sessions",async()=>{
+    const old=await setup(),id=old.create(),other=old.create();const h=await reopenSameSyntheticProfile(old);
+    const payload={purpose:"bind-session",sessionId:id,mode:"work"};
+    h.active(id);
+    const foreign=await edge.handles.get(IPC.CHATS_PICK_WORKSPACE_FOLDER)!({...h.event,senderFrame:{}},payload);
+    h.active(other);
+    const nonactive=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,payload);
+    h.active(id,"code");
+    const wrongMode=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,payload);
+    expect({foreign:foreign.ok,nonactive:nonactive.ok,wrongMode:wrongMode.ok,dialogs:edge.dialog.mock.calls.length,scope:!!h.owner.scope(id),grant:!!h.store.getWorkspaceBinding(id)}).toEqual({foreign:false,nonactive:false,wrongMode:false,dialogs:0,scope:false,grant:false});
+  });
+  it("cold first cancel grants nothing; fresh reselect then same-process reopen retains the cell",async()=>{
+    const old=await setup(),id=old.create();await old.bind(id);const prior=old.store.getWorkspaceBinding(id)!;
+    const h=await reopenSameSyntheticProfile(old);
+    h.active(id);edge.dialog.mockResolvedValueOnce({canceled:true,filePaths:[]});
+    const canceled=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:id});
+    const noGrantAfterCancel=h.store.getWorkspaceBinding(id)===undefined;
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const picked=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:id});
+    const committed=picked.ok?await h.set(id,picked):null;
+    const live=h.store.getWorkspaceBinding(id);
+    h.active(h.create());h.active(id);
+    const evidence={canceled:canceled.canceled===true,noGrantAfterCancel,dialogs:edge.dialog.mock.calls.length,committed:committed?.ok===true,newId:!!live?.bindingId&&live.bindingId!==prior.bindingId,sameCell:!!live&&h.store.getWorkspaceBinding(id)?.bindingId===live.bindingId};
+    console.log("B3_RESELECT_CANCEL_EVIDENCE "+JSON.stringify(evidence));
+    expect(evidence).toEqual({canceled:true,noGrantAfterCancel:true,dialogs:2,committed:true,newId:true,sameCell:true});
+  });
+  it("hand-edited old body and backup binding root/id never become authority",async()=>{
+    const old=await setup(),id=old.create();await old.bind(id);const prior=old.store.getWorkspaceBinding(id)!;
+    const file=path.join(old.store.getRootDir(),"sessions",id+".json"),index=path.join(old.store.getRootDir(),"index.json");
+    const raw=JSON.parse(fs.readFileSync(file,"utf8")),rows=JSON.parse(fs.readFileSync(index,"utf8"));
+    const fakeRoot=path.join(edge.base,"unselected");fs.mkdirSync(fakeRoot);
+    raw.workspaceBinding={...prior,workspaceRoot:fakeRoot,bindingId:prior.bindingId};raw.workspaceRoot=fakeRoot;
+    const row=rows.find((x:{id:string})=>x.id===id);Object.assign(row,{workspaceRoot:fakeRoot,workspaceBinding:raw.workspaceBinding});
+    fs.writeFileSync(file,JSON.stringify(raw));fs.writeFileSync(index,JSON.stringify(rows));
+    const h=await reopenSameSyntheticProfile(old);h.active(id);
+    const direct=await h.invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:fakeRoot,selectionRef:prior.bindingId});
+    expect({direct:direct.ok,grant:!!h.store.getWorkspaceBinding(id),capture:!!h.store.captureWorkspaceBindingForAccess(id),display:h.store.listSessions().find(x=>x.id===id)?.workspaceRoot}).toEqual({direct:false,grant:false,capture:false,display:undefined});
+  });
+  it("missing catalog and dangerous id never enroll or open dialog",async()=>{
+    const old=await setup(),id=old.create();await old.bind(id);
+    const index=path.join(old.store.getRootDir(),"index.json");fs.writeFileSync(index,"[]");
+    const h=await reopenSameSyntheticProfile(old);h.active(id);
+    const missing=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:id});
+    const dangerous="../outside-fixture";h.active(dangerous);
+    const traversal=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:dangerous});
+    expect({missing:missing.ok,traversal:traversal.ok,dialogs:edge.dialog.mock.calls.length,scope:!!h.owner.scope(id),dangerousScope:!!h.owner.scope(dangerous)}).toEqual({missing:false,traversal:false,dialogs:0,scope:false,dangerousScope:false});
+  });
+  it.each(["mode","id","temporary"] as const)("invalid changed %s before SET does not retire previously admitted binding",async(kind)=>{
+    const h=await setup(),id=h.create();await h.bind(id);const prior=h.store.getWorkspaceBinding(id)!,scope=h.owner.scope(id)!;
+    const picked=await h.pick(id),file=path.join(h.store.getRootDir(),"sessions",id+".json"),index=path.join(h.store.getRootDir(),"index.json");
+    const raw=JSON.parse(fs.readFileSync(file,"utf8"));
+    if(kind==="mode")raw.mode="code";if(kind==="id")raw.id=(await import("node:crypto")).randomUUID();if(kind==="temporary")raw.temporary=true;
+    fs.writeFileSync(file,JSON.stringify(raw));const body=fs.readFileSync(file),catalog=fs.readFileSync(index);
+    const result=await h.set(id,picked);
+    const evidence={kind,rejected:result.ok===false,priorRetained:h.store.getWorkspaceBinding(id)?.bindingId===prior.bindingId,scopeCurrent:scope.current(),bodySame:fs.readFileSync(file).equals(body),indexSame:fs.readFileSync(index).equals(catalog)};
+    console.log("B3_RESELECT_BOUND_BODY_EVIDENCE "+JSON.stringify(evidence));
+    expect(evidence).toEqual({kind,rejected:true,priorRetained:true,scopeCurrent:true,bodySame:true,indexSame:true});
+  });
   it("cancelled reselect preserves actual current grant and chat history remains non-workspace",async()=>{
     const h=await setup(),id=h.create();await h.bind(id);const before=h.store.getWorkspaceBinding(id)!;
     edge.dialog.mockResolvedValueOnce({canceled:true,filePaths:[]});
