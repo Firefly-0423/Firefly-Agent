@@ -87,6 +87,14 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const {registerChatsIpc}=await import("./chats-ipc");
   const {createWorkspaceBindingOwner}=await import("./workspace-binding-owner");
   const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
+  const providerModule=await import("../../memory/history/native-history-provider");
+  const realProvider=providerModule.createNativeHistoryProvider;
+  const nativeCaptures=new Map<string,{provider:ReturnType<typeof realProvider>;authority:any;actorToken:object;origin?:import("../../memory/history/native-history-provider").HistoryCaptureAuthority}>();
+  const providerSpy=vi.spyOn(providerModule,"createNativeHistoryProvider").mockImplementation(options=>{
+   const provider=realProvider(options),sessionId=options.actorAuthority.requireActor(options.actorToken).sessionId,record={provider,authority:options.actorAuthority,actorToken:options.actorToken,origin:undefined as import("../../memory/history/native-history-provider").HistoryCaptureAuthority|undefined};
+   nativeCaptures.set(sessionId,record);
+   return {...provider,capture(signal,origin){record.origin=origin;return provider.capture(signal,origin)}};
+  });
   const {createMainDefaultMemory}=await import("../../agent/memory-runtime/main-default-memory");
   const {AgentRunStore}=await import("../../agent/loop/run-store");
   const runStore=new AgentRunStore(edge.profile);
@@ -134,7 +142,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
    return authority!;
   }
-  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false){
+  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false,sharedSource?:string){
    active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
    if(originTest!=="reuse")expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
    if(originTest!=="reuse")await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});else expect((await transcript.read(id)).entries).toMatchObject([{kind:"user",payload:{text}}]);
@@ -189,12 +197,39 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
      return current.map(w=>w.raw.toString("utf8")).join("\n");
     }
     await expect(call).resolves.toMatchObject({text:"Synthetic F2 completed."});
+    if(sharedSource){
+     const native=nativeCaptures.get(sharedSource)!;expect(native?.origin?.check()).toBe(true);
+     const {readHistoryEvidence}=await import("../../memory/history/main-history");
+     const original=native.origin!,parent=await native.provider.query({query:"quartz"});
+     expect(parent.status).toBe("queried");if(parent.status!=="queried")throw Error("actual source capture absent");
+     const priorEvidence=()=>readHistoryEvidence(native.authority,native.actorToken,parent.result.evidence);
+     expect(priorEvidence().unit.messages[0].text).toContain(marker);
+     const shared=await native.provider.captureShared(undefined,original);
+     expect(shared).toMatchObject({status:"captured"});
+     const samePreserved=(()=>{try{return priorEvidence().unit.messages[0].text.includes(marker)}catch{return false}})();
+     expect.soft(samePreserved).toBe(true);
+     const current=await native.provider.query({query:"quartz"});expect(current.status).toBe("queried");if(current.status!=="queried")throw Error("shared capture unavailable");
+     const afterEvidence=()=>readHistoryEvidence(native.authority,native.actorToken,current.result.evidence);
+     expect(afterEvidence().unit.messages[0].text).toContain(marker);
+     // A copied same-value object is not the original parent-issued authority.
+     const foreign=Object.freeze({...original}),foreignOutcome=await native.provider.captureShared(undefined,foreign).then(value=>({value}),e=>({error:String(e)}));
+     const foreignDenied=("error" in foreignOutcome&&foreignOutcome.error.includes("MEMORY_HISTORY_STALE"))||("value" in foreignOutcome&&foreignOutcome.value.status==="coverage-insufficient");
+     const foreignPreserved=(()=>{try{return afterEvidence().unit.messages[0].text.includes(marker)}catch{return false}})();
+     expect.soft(foreignDenied).toBe(true);expect.soft(foreignPreserved).toBe(true);
+     fs.writeFileSync(path.join(evidence,"shared-"+id+".json"),JSON.stringify({samePreserved,foreignDenied,foreignPreserved,sharedStatus:shared.status,foreignOutcome},null,2),{flag:"wx"});
+     // Parent actual receipt is now checked at the normal append boundary.
+     const append=await run.bindSink(sink).appendAssistant({message:{role:"assistant",content:"Synthetic F2 completed."}}).then(value=>({value}),e=>({error:String(e)}));
+     expect.soft(append).toMatchObject({value:expect.any(String)});
+     const oldSource=store.captureWorkspaceBindingForRun(sharedSource,"work")!;expect(store.clearWorkspaceBinding(sharedSource)).toBeTruthy();const rebound=await bind(sharedSource,"work");expect(rebound.binding.bindingId).not.toBe(oldSource.binding.bindingId);expect(oldSource.directoryCurrent()).toBe(false);expect(original.check()).toBe(false);
+     const stale=await native.provider.captureShared(undefined,original);expect(stale).toMatchObject({status:"coverage-insufficient"});active(id,mode);
+     const actual=wire.filter(w=>w.status===200);expect(actual.length-prior).toBe(1);return actual.at(-1)!.raw.toString("utf8");
+    }
     await run.bindSink(sink).appendAssistant({message:{role:"assistant",content:"Synthetic F2 completed."}});
     const current=wire.filter(w=>w.status===200);expect(current.length-prior).toBe(1);
     return current.at(-1)!.raw.toString("utf8");
    }finally{finalHook=undefined;await run.close();admission.release();}
   }
-  return {store,repo,memory,transcript,owner,commands,create,bind,turn,active,close:async()=>{await memory.close();owner.dispose();transcriptOwner.close();repo.close()}};
+  return {store,repo,memory,transcript,owner,commands,create,bind,turn,active,close:async()=>{await memory.close();providerSpy.mockRestore();owner.dispose();transcriptOwner.close();repo.close()}};
  }
  try{
   phase=await boot();
@@ -206,6 +241,8 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const code=phase.create("code");await phase.bind(code,"code");
   const positive=await phase.turn(code,"code","quartz");
   expect(positive).toContain(marker);
+  const shareReceiver=phase.create("code");await phase.bind(shareReceiver,"code");
+  const sharedWire=await phase.turn(shareReceiver,"code","quartz",undefined,undefined,false,work);expect(sharedWire).toContain(marker);
   const toolSource=phase.create("work");await phase.bind(toolSource,"work");await phase.turn(toolSource,"work","Read sapphire.md for sapphire",undefined,undefined,true);
   const toolTarget=phase.create("code");await phase.bind(toolTarget,"code");
   const toolPositive=await phase.turn(toolTarget,"code","sapphire");
