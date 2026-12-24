@@ -13,7 +13,7 @@ const edge=vi.hoisted(()=>({
   base:"",profile:"",root:"",window:undefined as any,contents:undefined as any,
   handlers:new Map<string,(event:any,payload?:any)=>any>(),listeners:new Map<string,(event:any,payload?:any)=>any>(),
   dialog:vi.fn(),subscriber:undefined as any,runOptions:undefined as any,hooks:[] as Promise<void>[],
-  scratchAfterWrite:undefined as undefined|((absolute:string)=>Promise<void>),scratchRenames:[] as Array<{from:string;to:string}>,
+  progressRead:undefined as undefined|((absolute:string)=>Promise<void>),scratchBeforeAsyncRename:undefined as undefined|(()=>Promise<void>),scratchPhysicalOpens:[] as string[],scratchAfterWrite:undefined as undefined|((absolute:string)=>Promise<void>),scratchRenames:[] as Array<{from:string;to:string}>,
   scratchWrites:[] as Array<{absolute:string;method:string}>,scratchCleanups:[] as string[],permission:"full" as "full"|"read-only"|"per-action",
 }));
 vi.mock("electron",()=>({
@@ -24,6 +24,11 @@ vi.mock("electron",()=>({
 vi.mock("fs/promises",async original=>{
   const std=await original<typeof import("fs/promises")>();
   return {...std,
+    readFile:async (...args:Parameters<typeof std.readFile>)=>{
+      const result=await std.readFile(...args),absolute=String(args[0]);
+      if(absolute.endsWith("progress.md"))await edge.progressRead?.(absolute);
+      return result;
+    },
     writeFile:async (...args:Parameters<typeof std.writeFile>)=>{
       const result=await std.writeFile(...args),absolute=String(args[0]);
       if(absolute.includes("progress.md.firefly-tmp-")){edge.scratchWrites.push({absolute,method:"writeFile"});await edge.scratchAfterWrite?.(absolute);}
@@ -32,6 +37,7 @@ vi.mock("fs/promises",async original=>{
     open:async(...args:Parameters<typeof std.open>)=>{
       const handle=await std.open(...args),absolute=String(args[0]);
       if(absolute.includes("progress.md.firefly-tmp-")){
+        edge.scratchPhysicalOpens.push(fs.realpathSync(absolute));
         const write=handle.writeFile.bind(handle);
         handle.writeFile=async(...writeArgs:Parameters<typeof handle.writeFile>)=>{
           const result=await write(...writeArgs);
@@ -42,14 +48,17 @@ vi.mock("fs/promises",async original=>{
       return handle;
     },
     rename:async(from:Parameters<typeof std.rename>[0],to:Parameters<typeof std.rename>[1])=>{
-      if(String(from).includes("progress.md.firefly-tmp-"))edge.scratchRenames.push({from:String(from),to:String(to)});
+      if(String(from).includes("progress.md.firefly-tmp-")){edge.scratchRenames.push({from:String(from),to:String(to)});await edge.scratchBeforeAsyncRename?.();}
       return std.rename(from,to);
     },
   };
 });
 vi.mock("fs",async original=>{
   const std=await original<typeof import("fs")>();
-  return {...std,unlinkSync:(location:fs.PathLike)=>{
+  return {...std,renameSync:(from:fs.PathLike,to:fs.PathLike)=>{
+    if(String(from).includes("progress.md.firefly-tmp-"))edge.scratchRenames.push({from:String(from),to:String(to)});
+    return std.renameSync(from,to);
+  },unlinkSync:(location:fs.PathLike)=>{
     if(String(location).includes("progress.md.firefly-tmp-"))edge.scratchCleanups.push(String(location));
     return std.unlinkSync(location);
   }};
@@ -81,7 +90,7 @@ let server:http.Server|undefined;
 let baseUrl:string,requests:string[],holdResponse:ReturnType<typeof gate>|undefined;
 let blockedExternal:string[];
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.listeners.clear();edge.dialog.mockReset();edge.subscriber=undefined;edge.runOptions=undefined;edge.hooks.length=0;edge.scratchAfterWrite=undefined;edge.scratchRenames.length=0;edge.scratchWrites.length=0;edge.scratchCleanups.length=0;edge.permission="full";
+  vi.resetModules();edge.handlers.clear();edge.listeners.clear();edge.dialog.mockReset();edge.subscriber=undefined;edge.runOptions=undefined;edge.hooks.length=0;edge.scratchAfterWrite=undefined;edge.progressRead=undefined;edge.scratchBeforeAsyncRename=undefined;edge.scratchPhysicalOpens.length=0;edge.scratchRenames.length=0;edge.scratchWrites.length=0;edge.scratchCleanups.length=0;edge.permission="full";
   edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-learn-authority-"));edge.root=path.join(edge.base,"selected-vault");
   fs.mkdirSync(path.join(edge.root,"learn"),{recursive:true});
   const {defaultProgressContent}=await import("../../knowledge/workspace/progress/learn-progress-types");
@@ -153,7 +162,7 @@ async function setup(){
   const {getAdapterForConfig}=await import("../../model/providers");const adapter=getAdapterForConfig(profile);
   const buildRequest=vi.spyOn(adapter,"buildRequest");const parseResponse=vi.spyOn(adapter,"parseResponse");
   const {ObsidianWorkspaceService}=await import("../../knowledge/workspace/obsidian/obsidian-workspace-service");
-  const actualRead=ObsidianWorkspaceService.prototype.readFile;
+  const actualRead=ObsidianWorkspaceService.prototype.readFile,actualEdit=ObsidianWorkspaceService.prototype.edit;
   const read=vi.spyOn(ObsidianWorkspaceService.prototype,"readFile"),edit=vi.spyOn(ObsidianWorkspaceService.prototype,"edit");
   const bytes=()=>fs.readFileSync(path.join(edge.root,"learn/progress.md"),"utf8");
   const begin=()=>invoke(IPC.AGUI_RUN,{sessionId:id,executionMode:"work",messages:[{role:"user",content:"Synthetic study topic"}]});
@@ -171,7 +180,7 @@ async function setup(){
     const expected="synthetic-topic-"+(requests.length+1);finish();await waitWrite(expected);
     expect(buildRequest).toHaveBeenCalledTimes(1);expect(edit).toHaveBeenCalledTimes(1);
   };
-  return {id,store,owner,bind,begin,start,finish,hookStarted,waitHook,waitWrite,fresh,bytes,read,edit,actualRead,buildRequest,parseResponse,controls};
+  return {id,store,owner,bind,begin,start,finish,hookStarted,waitHook,waitWrite,fresh,bytes,read,edit,actualRead,actualEdit,buildRequest,parseResponse,controls};
 }
 describe("actual AGUI Learn post-turn hook uses the original workspace authority",()=>{
   it("an authorized synthetic Work turn actually reads, sends to local fixture and updates its own existing progress",async()=>{
@@ -292,5 +301,60 @@ describe("isolated Learn additional actual boundary controls",()=>{
       expect(fs.readFileSync(moved,"utf8")).toContain("synthetic-topic-1");
       await f.fresh();expect(fs.readFileSync(scratch!,"utf8")).toBe("unrelated replacement at same name");
     }finally{g.release();edge.scratchAfterWrite=undefined;}
+  });
+});
+describe("original admission and note parent are never re-signed",()=>{
+  it("actual AGUI admission cannot use a new same-root same-millisecond binding after the real transcript await",async()=>{
+    const f=await setup(),clock=vi.spyOn(Date,"now").mockReturnValue(1900000000000),g=gate();
+    const {getConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+    const transcript=getConversationTranscriptStore(edge.profile),readLease=transcript.withReadLease.bind(transcript);
+    const lease=vi.spyOn(transcript,"withReadLease").mockImplementationOnce(async (...args:any[])=>{
+      const result=await Reflect.apply(readLease,transcript,args);await g.pause();return result;
+    });
+    try{
+      const old=await f.bind(),scope=f.owner.scope(f.id)!;
+      const pending=f.begin().then(ack=>({ack}),error=>({error}));
+      await g.arrived;
+      const fresh=await f.bind();expect(fresh.boundAt).toBe(old.boundAt);expect(fresh.bindingId).not.toBe(old.bindingId);expect(scope.current()).toBe(false);
+      const probe=vi.spyOn(fs,"existsSync");f.read.mockClear();
+      g.release();const result=await pending;
+      const didStart=Boolean(edge.subscriber);
+      if(didStart){f.finish();await f.waitHook();}
+      const vaultProbes=probe.mock.calls.filter(([input])=>typeof input==="string"&&(input===path.join(edge.root,".obsidian")||input===path.join(edge.root,"learn/progress.md"))).map(([input])=>input);
+      const stale={didStart,vaultProbes:vaultProbes.length,reads:f.read.mock.calls.length,requests:requests.length,newRoot:edge.runOptions?.resolvedWorkspaceRoot};
+      probe.mockRestore();lease.mockRestore();
+      await f.fresh();
+      expect(stale).toEqual({didStart:false,vaultProbes:0,reads:0,requests:0,newRoot:undefined});
+      expect("error" in result || ("ack" in result&&!result.ack.success)).toBe(true);
+    }finally{g.release();lease.mockRestore();clock.mockRestore();}
+  });
+  it("a real junction substituted after the authorized note hash read cannot create or commit scratch outside the root",async()=>{
+    const f=await setup();await f.start();
+    const parent=path.join(edge.root,"learn"),moved=path.join(edge.base,"original-note-parent"),outside=path.join(edge.base,"outside-note-parent");
+    fs.mkdirSync(outside);const before=f.bytes(),external=path.join(outside,"progress.md");fs.writeFileSync(external,before);fs.writeFileSync(path.join(outside,"sentinel"),"outside untouched");
+    const oldParent=fs.statSync(parent,{bigint:true}),oldScope=f.owner.scope(f.id)!;
+    let swapped=false;
+    // The original method is already spied; intercept only the actual requireHash read
+    // after entering edit and delegate every operation to the real filesystem.
+    const g=gate();
+    f.edit.mockImplementationOnce(async function(this:unknown,...args:any[]){
+      edge.progressRead=async absolute=>{
+        edge.progressRead=undefined;expect(absolute).toBe(path.join(parent,"progress.md"));
+        fs.renameSync(parent,moved);fs.symlinkSync(outside,parent,"junction");swapped=true;
+        expect(fs.realpathSync(parent)).toBe(fs.realpathSync(outside));
+        expect(fs.statSync(parent,{bigint:true}).ino).not.toBe(oldParent.ino);
+        await g.pause();
+      };
+      // use the actual prototype implementation saved by setup before spying
+      return Reflect.apply(f.actualEdit,this,args);
+    });
+    try{
+      f.finish();await g.arrived;expect(oldScope.current()).toBe(true);expect(requests).toHaveLength(1);
+      g.release();await Promise.resolve(f.edit.mock.results.at(-1)?.value).catch(()=>undefined);await tick();
+      const stale={outsideScratch:edge.scratchPhysicalOpens.filter(x=>path.dirname(x)===outside).length,renames:edge.scratchRenames.length,unchanged:fs.readFileSync(external,"utf8")===before,sentinel:fs.readFileSync(path.join(outside,"sentinel"),"utf8")};
+      fs.unlinkSync(parent);fs.renameSync(moved,parent);swapped=false;
+      expect(f.bytes()).toBe(before);await f.fresh();
+      expect(stale).toEqual({outsideScratch:0,renames:0,unchanged:true,sentinel:"outside untouched"});
+    }finally{g.release();edge.progressRead=undefined;if(swapped){fs.unlinkSync(parent);fs.renameSync(moved,parent);}}
   });
 });
