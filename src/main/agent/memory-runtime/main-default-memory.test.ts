@@ -276,8 +276,9 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     const pick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode,sessionId:id});
     expect(pick).toMatchObject({ok:true,selectionRef:expect.any(String)});
     expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:pick.path,selectionRef:pick.selectionRef})).toMatchObject({ok:true});
-    expect(trustedStore.captureWorkspaceBindingForRun(id,mode)?.directoryCurrent()).toBe(true);
+    const scope=trustedStore.captureWorkspaceBindingForRun(id,mode);expect(scope?.directoryCurrent()).toBe(true);return scope!;
   };
+  const clearTrusted=(id:string)=>{if(!trustedStore)throw Error("trusted history fixture required");return trustedStore.clearWorkspaceBinding(id);};
   cleanups.push(async () => {
     if(!trustedStore){try{await memory.close();}finally{sqlite?.close();repo.close();if(!paired)fs.rmSync(root,{recursive:true,force:true});}return;}
     let completed=false;
@@ -313,7 +314,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
     memory=makeMemory();await registerTrusted();
   }
-  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
+  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
@@ -1250,9 +1251,9 @@ async function backgroundIngress(entry:'scheduler'|'proactive'|'child',sessionId
  const ingress=issuer.capture({source,sessionId,sourceKey:'source-'+sessionId,instructionText,signal:controller.signal});
  return {ingress,instructionText,sessionId,controller,retire(){current=false}};
 }
-async function preparedBackground(f:Awaited<ReturnType<typeof fixture>>,event:Awaited<ReturnType<typeof backgroundIngress>>,suffix='background-run',readParentGrant?:import('./main-memory-runtime').MainMemoryRun,inputId?:string){
+async function preparedBackground(f:Awaited<ReturnType<typeof fixture>>,event:Awaited<ReturnType<typeof backgroundIngress>>,suffix='background-run',readParentGrant?:import('./main-memory-runtime').MainMemoryRun,inputId?:string,withoutWorkspaceGrant=false){
  const prepared=await f.memory.prepareBackgroundRun({ingress:event.ingress,instructionText:event.instructionText,modelProfileId:'luna',runId:suffix,userTurnId:'user-'+suffix,assistantTurnId:'assistant-'+suffix,...(readParentGrant?{readParentGrant}:{})});
- const input={...f.input(inputId),conversationId:prepared.sessionId,runId:suffix,transcriptSink:prepared.transcriptSink,signal:prepared.signal};
+ const input={...f.input(inputId),...(withoutWorkspaceGrant?{workspaceAuthority:undefined}:{}),conversationId:prepared.sessionId,runId:suffix,transcriptSink:prepared.transcriptSink,signal:prepared.signal};
  const run=await prepared.openMemoryRun(input);return {prepared,input,run,sink:run.bindSink(prepared.transcriptSink)};
 }
 it.each(['scheduler','proactive','child'] as const)('background %s uses the shared backend and system/model provenance without minting user memory',async entry=>{
@@ -1290,6 +1291,77 @@ it('children of one parent share one history capture, so siblings running togeth
  await Promise.all([one.run.call(f.call()),two.run.call(f.call())]);
  expect(f.sent.filter(sent=>sent.includes('parent authorized historical note'))).toHaveLength(2);
  await one.prepared.close();await two.prepared.close();await parent.close();
+});
+it('one original Work parent grants its proved history to siblings but cannot renew it after actual same-root rebind',async()=>{
+ const f=await fixture("work",{trustedHistory:true}),a=f.createTrusted("work"),root=path.join(f.root,"child-project"),marker="F2_WORK_PARENT_CALENDAR_CANARY";
+ const original=await f.bindTrusted(a,"work",root);f.select(a);await f.user(a,"calendar project parent note "+marker);await primeHistory(f,a);
+ const admitted=f.memory.authorizeRun(f.event,a),parent=await f.memory.openRun(f.input(a,"work-parent"));
+ const children:Awaited<ReturnType<typeof preparedBackground>>[]=[];
+ const child=async(suffix:string)=>{const prepared=await preparedBackground(f,await backgroundIngress('child',suffix,'Read the authorized calendar project parent note'),suffix,parent,a,true);children.push(prepared);return prepared;};
+ const assertRevoked=async(action:()=>Promise<unknown>)=>{
+   const before=f.sent.length;let error:unknown;
+   try{await action();}catch(e){error=e;}
+   if(error){expect(error).toBeInstanceOf(Error);expect((error as Error).message).toMatch(/^(MEMORY_RUN_READ_DENIED|MEMORY_CONTEXT_CANCELLED|MEMORY_HISTORY_STALE)$/);expect(f.sent).toHaveLength(before);}
+   else {expect(f.sent).toHaveLength(before+1);expect(f.sent.at(-1)).toContain('Read the authorized calendar project parent note');expect(f.sent.at(-1)).not.toContain(marker);}
+ };
+ try{
+   const one=await child('work-parent-child-one'),two=await child('work-parent-child-two');
+   const before=f.sent.length;await Promise.all([one.run.call(f.call()),two.run.call(f.call())]);
+   expect(f.sent.slice(before)).toHaveLength(2);for(const request of f.sent.slice(before))expect(request).toContain(marker);
+   const pending=await child('work-parent-child-pending');
+   expect(f.clearTrusted(a)).toBeTruthy();const replacement=await f.bindTrusted(a,"work",root);
+   expect(replacement.binding.bindingId).not.toBe(original.binding.bindingId);
+   expect(replacement.directoryCurrent()).toBe(true);expect(original.directoryCurrent()).toBe(false);
+   await assertRevoked(()=>pending.run.call(f.call()));
+   // A later real sibling of the same original admission must not acquire the
+   // new cell, even though the selected path is now the same again.
+   await assertRevoked(async()=>{const late=await child('work-parent-child-after-rebind');return late.run.call(f.call());});
+ }finally{for(const c of children)await c.prepared.close();await parent.close();admitted.release();}
+});
+it('a genuine child cannot read unknown parent origin, and a pending sibling cannot send after parent cancellation',async()=>{
+ const f=await fixture("chat",{trustedHistory:true}),marker="F2_UNPROVED_PARENT_CALENDAR_CANARY";
+ const a=await f.createUnprovenHistory("old unknown parent","calendar parent history "+marker);f.select(a);
+ expect((await f.store.read(a)).entries).toMatchObject([{kind:"user",payload:{text:"calendar parent history "+marker}}]);
+ const admission=f.memory.authorizeRun(f.event,a),parent=await f.memory.openRun(f.input(a,"unknown-parent"));
+ const children:Awaited<ReturnType<typeof preparedBackground>>[]=[];
+ const child=async(suffix:string)=>{const prepared=await preparedBackground(f,await backgroundIngress('child',suffix,'Read calendar parent history'),suffix,parent,a);children.push(prepared);return prepared;};
+ try{
+   const first=await child('unknown-parent-child-one'),prior=f.sent.length;await first.run.call(f.call());
+   expect(f.sent).toHaveLength(prior+1);expect(f.sent.at(-1)).toContain('Read calendar parent history');expect(f.sent.at(-1)).not.toContain(marker);
+   expect(f.memory.getHistoryCoverage(first.prepared.sessionId)).toMatchObject({status:"insufficient",selected:1,covered:0});
+   expect(f.memory.getHistoryCoverage(first.prepared.sessionId).diagnostics).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN");
+   const pending=await child('unknown-parent-child-pending'),beforeCancel=f.sent.length;
+   await parent.close();expect(pending.prepared.signal.aborted).toBe(true);
+   await expect(pending.run.call(f.call())).rejects.toThrow(exactly("MEMORY_CONTEXT_CANCELLED"));expect(f.sent).toHaveLength(beforeCancel);
+ }finally{await parent.close();for(const c of children)await c.prepared.close();admission.release();}
+});
+it('a pending canonical parent tool declaration invalidates the original child-family history without allowing reacquisition',async()=>{
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat"),marker="F2_PARENT_PENDING_CALENDAR_CANARY";
+ f.select(a);await f.user(a,"calendar parent note "+marker);await primeHistory(f,a);
+ const admission=f.memory.authorizeRun(f.event,a),input=f.input(a,"pending-parent"),parent=await f.memory.openRun(input),children:Awaited<ReturnType<typeof preparedBackground>>[]=[];
+ const child=async(suffix:string)=>{const c=await preparedBackground(f,await backgroundIngress('child',suffix,'Read the authorized calendar parent note'),suffix,parent,a);children.push(c);return c;};
+ const assertRevoked=async(action:()=>Promise<unknown>)=>{
+   const before=f.sent.length;let error:unknown;try{await action();}catch(e){error=e;}
+   if(error){expect(error).toBeInstanceOf(Error);expect((error as Error).message).toMatch(/^(MEMORY_RUN_READ_DENIED|MEMORY_CONTEXT_CANCELLED|MEMORY_HISTORY_STALE)$/);expect(f.sent).toHaveLength(before);}
+   else{expect(f.sent).toHaveLength(before+1);expect(f.sent.at(-1)).toContain('Read the authorized calendar parent note');expect(f.sent.at(-1)).not.toContain(marker);}
+ };
+ try{
+   const first=await child('pending-parent-child-actual');await first.run.call(f.call());expect(f.sent.at(-1)).toContain(marker);
+   const pending=await child('pending-parent-child-existing'),original=f.store.captureHistoryOriginLifecycle(a);expect(original?.current()).toBe(true);
+   const callId="unresolved-parent-lookup";
+   f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"Checking the pending lookup.",tool_calls:[{id:callId,type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]}));
+   const call=f.call(),response=await parent.call({...call,request:{...call.request,tools:[{name:"lookup",description:"Synthetic lookup",parameters:{type:"object"}}]}});
+   expect(response.finishReason).toBe("tool_calls");expect(response.toolCalls).toMatchObject([{id:callId,name:"lookup",arguments:"{}"}]);
+   const entryId=await parent.bindSink(input.transcriptSink!).appendAssistant({roundId:"parent-pending",message:response.assistantMessage});
+   const entries=(await f.store.read(a)).entries;
+   expect(entries.at(-1)).toMatchObject({id:entryId,kind:"assistant",payload:{toolCalls:[{id:callId,name:"lookup"}]}});
+   expect(entries.some(e=>e.kind==="tool_result")).toBe(false);expect(original?.current()).toBe(false);
+   // Deliberately leave this genuine declaration pending; no synthetic paired
+   // result or origin receipt is inserted, and the original family is stale.
+   f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+   await assertRevoked(()=>pending.run.call(f.call()));
+   await assertRevoked(async()=>{const late=await child('pending-parent-child-late');return late.run.call(f.call());});
+ }finally{for(const c of children)await c.prepared.close();await parent.close();admission.release();}
 });
 it('background producer cancellation prevents late dispatch and preserves its canonical instruction',async()=>{
  const f=await fixture(),event=await backgroundIngress('proactive'),p=await preparedBackground(f,event);event.controller.abort();
