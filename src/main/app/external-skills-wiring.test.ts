@@ -10,7 +10,7 @@ import type { ExternalHostSession, ExternalSkillReview } from "../knowledge/skil
 const m = vi.hoisted(() => ({ storage: null as any, chat: null as any, core: null as CoreDependencies | null, shell: null as ShellDependencies | null, windowOptions: null as any,
   events: [] as string[], reviews: [] as ExternalSkillReview[], hosts: [] as ExternalHostSession[], resources: new Map<string, { phase: string; dispose: () => Promise<void> | void }>(),
   app: { once: vi.fn(), on: vi.fn(), removeListener: vi.fn(), quit: vi.fn(), commandLine: { hasSwitch: () => false, appendSwitch: vi.fn() }, isPackaged: false,
-    requestSingleInstanceLock: vi.fn(() => true), getPath: vi.fn((name: string): string => name === "exe" ? "/tmp/firefly-test/app.exe" : "/tmp/firefly-test"), setPath: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), setAppLogsPath: vi.fn(), getAppPath: () => "/tmp/firefly-test", getVersion: () => "0.0.0-test" },
+    requestSingleInstanceLock: vi.fn(() => true), hasSingleInstanceLock:vi.fn(():boolean=>m.app.requestSingleInstanceLock.mock.results.at(-1)?.value===true), getPath: vi.fn((name: string): string => name === "exe" ? "/tmp/firefly-test/app.exe" : "/tmp/firefly-test"), setPath: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), setAppLogsPath: vi.fn(), getAppPath: () => "/tmp/firefly-test", getVersion: () => "0.0.0-test" },
 }));
 vi.mock("electron", () => ({ app: m.app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, screen: {}, globalShortcut: { register: vi.fn(() => true), unregister: vi.fn() }, powerMonitor: { on: vi.fn(), removeListener: vi.fn() } }));
 vi.mock("electron-updater", () => ({ autoUpdater: {} }));
@@ -36,7 +36,7 @@ vi.mock("../memory/policy/memory-settings-ipc", () => ({ registerMemorySettingsI
 vi.mock("../agent/tools/browser-workspace-executor", () => ({ createBrowserWorkspaceExecutor: vi.fn() }));
 vi.mock("../agent/memory-runtime/main-desktop-memory", () => ({ createMainDesktopMemory: vi.fn() }));
 vi.mock("../agent/memory-runtime/desktop-memory-backend", () => ({ openDesktopMemoryBackend: vi.fn(), desktopMemoryAdmissionMode: vi.fn() }));
-vi.mock("../conversation/transcript/conversation-transcript-store", () => ({ getConversationTranscriptStore: vi.fn() }));
+// Primary startup uses the actual SQLite transcript owner in this fixture isolation root.
 vi.mock("../agent/loop/run-store", () => ({ getAgentRunStore: vi.fn() }));
 vi.mock("../base/identity/gpu-sandbox-acl", () => ({ ensureGpuSandboxAcl: vi.fn() }));
 vi.mock("../base/storage/external-content-migration", () => ({ migrateStagedExternalContent: vi.fn() }));
@@ -116,10 +116,12 @@ vi.mock("../memory/legacy/memory-store", () => ({ memoryStore: vi.fn() }));
 vi.mock("../memory/legacy/obsidian-exporter", () => ({ exportMemoryToObsidianVault: vi.fn(), syncToBoundVault: vi.fn() }));
 vi.mock("../memory/legacy/obsidian-vault-config", () => ({ loadObsidianVaultConfig: () => ({}), saveObsidianVaultConfig: vi.fn(), unbindVault: vi.fn() }));
 vi.mock("../features/sessions/chats-store", () => ({
-  getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()),
+  initialize:vi.fn(),getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()),
   listSessions: () => [], onWorkspaceBindingChanged: () => () => undefined,
 }));
 vi.mock("../tooling/registry/tool-registry", () => ({ toolRegistry: { getAll: () => [], register: vi.fn() } }));
+import { initialize as initializeChatsStore } from "../features/sessions/chats-store";
+import { registerChatsIpc } from "../features/sessions/chats-ipc";
 import { createDefaultApplicationDependencies } from "./default-dependencies";
 import { IPC } from "../../shared/ipc-channels";
 import { isolatedStorageContext, createExternalFixture, rawFile } from "../knowledge/skills/testing/external-fixtures.test-support";
@@ -150,16 +152,37 @@ function fixture() {
 }
 async function wiring(primary = true, prepare = true) {
   const f = fixture(); m.events.push("profile-paths"); m.app.getPath.mockImplementation((name: string) => name === "exe" ? path.join(f.root, "app.exe") : f.storage.profile[name as "userData"]); applyElectronPaths(m.app as any, f.storage.profile);
+  m.app.requestSingleInstanceLock.mockClear();
   m.app.requestSingleInstanceLock.mockImplementation(() => { m.events.push("single-instance"); return primary; });
   const recovery = install.recoverExternalSkills; vi.spyOn(install, "recoverExternalSkills").mockImplementation((storage, state) => { m.events.push("recovery"); recovery(storage, state); });
   const create = serviceModule.createExternalSkillService; let serviceDeps!: Parameters<typeof create>[0]; let service!: ReturnType<typeof create>;
   vi.spyOn(serviceModule, "createExternalSkillService").mockImplementation(deps => { serviceDeps = deps; service = create(deps); cleanup.push(() => service.dispose()); return service; });
-  const deps = createDefaultApplicationDependencies(); if (prepare) deps.prepare(); await deps.startShell(); m.shell!.createWindowManager();
+  const deps = createDefaultApplicationDependencies();
+  const admission=prepare?deps.prepare():undefined;
+  let owner:Parameters<typeof initializeChatsStore>[0]=undefined;
+  if(admission?.isPrimaryProcess){
+    cleanup.push(async()=>{
+    const installed=vi.mocked(initializeChatsStore).mock.calls.at(-1)?.[0];
+    await m.resources.get("workspace-binding-owner")?.dispose();
+    if(installed)expect(installed.isLive()).toBe(false);
+    await m.resources.get("transcript-owner")?.dispose();
+    await m.resources.get("telemetry")?.dispose();
+  });
+    const initialized=vi.mocked(initializeChatsStore).mock.calls.length;
+    deps.startPersistence!();
+    expect(vi.mocked(initializeChatsStore).mock.calls.length).toBe(initialized+1);
+    owner=vi.mocked(initializeChatsStore).mock.calls.at(-1)?.[0];
+    expect(owner?.isLive()).toBe(true);expect(m.resources.get("transcript-owner")?.phase).toBe("flushPersistence");
+  }
+  await deps.startShell(); m.shell!.createWindowManager();
   const handlers = new Map<string, any>(), ipc = { handle: (channel: string, handler: any) => handlers.set(channel, handler), on: vi.fn(), removeHandler: vi.fn(), dispose: vi.fn() };
   const chat = contents(); m.chat = { webContents: chat, isDestroyed: () => false }; await deps.startCore({ ipc, windowManager: {}, tray: {} } as any);
-  return { ...f, deps, handlers, ipc, chat, service: () => service, serviceDeps: () => serviceDeps, event: () => ({ sender: m.chat.webContents, senderFrame: m.chat.webContents.mainFrame }), invoke: async (channel: string, payload: any) => handlers.get(channel)({ sender: m.chat.webContents, senderFrame: m.chat.webContents.mainFrame }, payload) };
+  return { ...f, deps, owner, handlers, ipc, chat, service: () => service, serviceDeps: () => serviceDeps, event: () => ({ sender: m.chat.webContents, senderFrame: m.chat.webContents.mainFrame }), invoke: async (channel: string, payload: any) => handlers.get(channel)({ sender: m.chat.webContents, senderFrame: m.chat.webContents.mainFrame }, payload) };
 }
-function register(f: Awaited<ReturnType<typeof wiring>>) { m.core!.registerCoreIpc({ ipc: f.ipc, runtime: { buildOptions: vi.fn(), onRunFinished: vi.fn() }, services: { screenshot: {}, proactive: {}, embedding: {}, update: {} } } as any); }
+function register(f: Awaited<ReturnType<typeof wiring>>) {
+  m.core!.registerCoreIpc({ ipc: f.ipc, runtime: { buildOptions: vi.fn(), onRunFinished: vi.fn() }, services: { screenshot: {}, proactive: {}, embedding: {}, update: {} } } as any);
+  expect(f.owner?.isLive()).toBe(true);expect(vi.mocked(registerChatsIpc).mock.calls.at(-1)?.[1]?.workspaceBindingOwner).toBe(f.owner);
+}
 it("actual_application_wiring injects initialized profile and same guarded Main host through recovery scan and service", async () => {
   const f = await wiring(); await m.core!.initSkills(); register(f);
   expect([IPC.EXTERNAL_SKILLS_LIST, IPC.EXTERNAL_SKILLS_DETAIL, IPC.EXTERNAL_SKILLS_PREPARE, IPC.EXTERNAL_SKILLS_COMMIT, IPC.EXTERNAL_SKILLS_CANCEL].every(channel => f.handlers.has(channel)), "Actual default-dependencies registerCoreIpc must register external-Skills handlers").toBe(true);
@@ -178,7 +201,12 @@ it("actual_application_wiring injects initialized profile and same guarded Main 
   expect(m.resources.get("external-skills")?.phase).toBe("quiesce"); await m.resources.get("external-skills")!.dispose(); expect(replacement.eventNames()).toEqual([]); expect(fs.readdirSync(f.productionSentinelRoot)).toEqual([]);
 });
 it.each(["secondary", "no-guard"])("actual_application_wiring %s performs no recovery scan or writable service", async mode => {
-  const f = await wiring(false, mode !== "no-guard"); await expect(m.core!.initSkills()).rejects.toThrow(); expect(m.events).not.toContain("recovery"); expect(m.events).not.toContain("scan"); register(f); expect(f.serviceDeps().host.isPrimaryProcess()).toBe(false);
+  const f = await wiring(false, mode !== "no-guard"); await expect(m.core!.initSkills()).rejects.toThrow(); expect(m.events).not.toContain("recovery"); expect(m.events).not.toContain("scan");
+  expect(f.owner).toBeUndefined();expect(m.resources.has("transcript-owner")).toBe(false);
+  const before=vi.mocked(registerChatsIpc).mock.calls.length;
+  expect(()=>register(f)).toThrow("WORKSPACE_OWNER_UNAVAILABLE");
+  expect(vi.mocked(registerChatsIpc).mock.calls.length).toBe(before);
+  expect(f.serviceDeps().host.isPrimaryProcess()).toBe(false);
   expect(await f.invoke(IPC.EXTERNAL_SKILLS_PREPARE, { sourceId: "openai", id: f.id })).toMatchObject({ ok: false, code: "STATE_INVALID" }); expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 it("lifecycle_invalidation real IPC refresh aborts old approval and replacement aborts pre-token download immediately", async () => {
