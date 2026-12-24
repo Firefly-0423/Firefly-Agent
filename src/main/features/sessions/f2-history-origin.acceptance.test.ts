@@ -302,15 +302,25 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   expect((await phase.transcript.read(derivative)).entries.some(e=>e.kind==="assistant"&&e.payload.content===derivedMarker+" "+ancestorMarker)).toBe(true);
   const beforeRevocation=phase.create("code");await phase.bind(beforeRevocation,"code");
   const beforeAncestorWire=await phase.turn(beforeRevocation,"code","topaz");expect(beforeAncestorWire).toContain(derivedMarker);
+  // Revoke the actual ancestor at the last Worker await, even while the
+  // derivative B and target C retain their original live grants.
+  const lateAncestor=phase.create("work");await phase.bind(lateAncestor,"work");
+  const oldAncestorLease=phase.store.captureWorkspaceBindingForRun(ancestorSource,"work")!;
+  const lateAncestorWire=await phase.turn(lateAncestor,"work","topaz",async()=>{
+   expect(phase!.store.clearWorkspaceBinding(ancestorSource)).toBeTruthy();
+   const next=await phase!.bind(ancestorSource,"work");expect(next.binding.bindingId).not.toBe(oldAncestorLease.binding.bindingId);
+   expect(oldAncestorLease.directoryCurrent()).toBe(false);phase!.active(lateAncestor,"work");
+  });
+  expect.soft(lateAncestorWire).not.toContain(derivedMarker);expect.soft(lateAncestorWire).not.toContain(ancestorMarker);
   const ancestorOld=phase.store.captureWorkspaceBindingForRun(ancestorSource,"work")!;
   expect(phase.store.clearWorkspaceBinding(ancestorSource)).toBeTruthy();expect(ancestorOld.directoryCurrent()).toBe(false);
   const afterRevocation=phase.create("work");await phase.bind(afterRevocation,"work");
   const afterAncestorWire=await phase.turn(afterRevocation,"work","topaz");
   expect.soft(afterAncestorWire).not.toContain(derivedMarker);expect.soft(afterAncestorWire).not.toContain(ancestorMarker);
   // Fresh ordinary original evidence from the same root still works.
-  const independent=phase.create("work");await phase.bind(independent,"work");await phase.turn(independent,"work","topaz F2_INDEPENDENT_TOPAZ_8254");
+  const independent=phase.create("work");await phase.bind(independent,"work");const independentSeed=await phase.turn(independent,"work","topaz F2_INDEPENDENT_TOPAZ_8254");expect.soft(independentSeed).not.toContain(derivedMarker);expect.soft(independentSeed).not.toContain(ancestorMarker);
   const independentTarget=phase.create("code");await phase.bind(independentTarget,"code");
-  const independentWire=await phase.turn(independentTarget,"code","topaz");expect(independentWire).toContain("F2_INDEPENDENT_TOPAZ_8254");
+  const independentWire=await phase.turn(independentTarget,"code","topaz");expect(independentWire).toContain("F2_INDEPENDENT_TOPAZ_8254");expect.soft(independentWire).not.toContain(derivedMarker);expect.soft(independentWire).not.toContain(ancestorMarker);
   const toolSource=phase.create("work");await phase.bind(toolSource,"work");await phase.turn(toolSource,"work","Read sapphire.md for sapphire",undefined,undefined,true);
   const toolTarget=phase.create("code");await phase.bind(toolTarget,"code");
   const toolPositive=await phase.turn(toolTarget,"code","sapphire");
