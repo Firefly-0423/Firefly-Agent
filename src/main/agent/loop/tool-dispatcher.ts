@@ -1,7 +1,7 @@
 import { observeRetrieval } from "./observe-retrieval";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import type { ToolCall } from "../../model/providers/types";
-import type { ToolDefinition } from "../../tooling/registry/tool-registry";
+import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
 import type { ToolCallResult, ToolExecutionOutcome } from "../../tooling/registry/tool-call-types";
 import type { ToolObservation, ToolPermissionDecision, AgentLoopEvent, AgentState } from "./types";
@@ -266,7 +266,22 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const denied = (): ToolCallResult => ({ toolId: definition.id, args: parsed, status: "failed",
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
   const localOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
-  const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal):undefined;
+  // W1 only: a real ordinary desktop safe/read builtin with an allow verdict,
+  // not a special per-call approval or a borrowed workspace permit. Its
+  // current risk policy is the frozen policyForTool allow intersection. Do
+  // not repeat fileTargets/approval consumption to disclose a prior read.
+  const registered=toolRegistry.getById(definition.id),execute=definition.execute,callContext=ctx.toolContext;
+  const ordinaryPermission=localOwner&&definition.id==="search_text"&&registered&&registered.execute===execute&&!registered.isAvailable&&
+    definition.risk==="safe"&&!definition.risks?.length&&definition.effectKind==="read"&&
+    callContext?.mode==="work"&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
+    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&!callContext.workReadScopes?.length&&
+    parsed.paths===undefined&&!!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow
+    ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk==="safe"&&
+      !registered.risks?.length&&registered.effectKind==="read"&&
+      policyForTool(getCurrentLevel(),toolPolicyTarget(registered))==="allow"&&
+      policyForTool(callContext.fileAccessLevel??getCurrentLevel(),toolPolicyTarget(registered))==="allow"
+    :undefined;
+  const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal,ordinaryPermission):undefined;
   const logicalInvocationId=`${ctx.toolContext?.runId ?? "unknown"}:${call.id}`;
   let retrievalCurrent=retrieval?.current;
   const invoke = async (permit?: LeafPermit): Promise<ToolExecutionOutcome> => {

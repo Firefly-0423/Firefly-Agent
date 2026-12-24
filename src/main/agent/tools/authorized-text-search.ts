@@ -6,12 +6,13 @@ import { searchPolicyFence } from "./search-observation-policy";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
-import { localRetrievalCacheScope, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState } from "../../tooling/registry/tool-context";
+import { localRetrievalCacheScope, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState, type WorkspaceReadAuthority } from "../../tooling/registry/tool-context";
 import { protectedFilePolicy } from "./protected-file-targets";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number): void;
+  captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -178,6 +179,10 @@ export async function authorizedSearch(
       throw Error("SEARCH_NOT_AUTHORIZED");
     }
   };
+  // Capture only the original whole-root invocation. The real Main lease
+  // independently rejects originally selected/unknown attachments; an empty
+  // filtered list alone is not a proof.
+  const ordinary=root&&!paths&&!selected.length?owner.captureWorkspaceReadAuthority?.(id):undefined;
   const blocked = protectedFilePolicy();
   const allowed = (p: string) => {
     check();
@@ -727,7 +732,13 @@ export async function authorizedSearch(
           policy:fence(applicable,[{file:first.file,scope:first.scope}])};
       }
       // A lower bound from the same actual reads, not a permission decision or another I/O.
-      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0));
+      // Only the positive, complete ordinary-root result is relaxed. The
+      // exact row/count/diagnostic proof is still required at read time.
+      // Zero, partial, mixed, rejected, or lookahead bodies stay strict until
+      // independently proved; no discarding rows to qualify a result.
+      const pure=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum&&
+        docs.every(d=>d.source==="workspace"&&d.scope===null);
+      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),pure?ordinary:undefined);
     }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);

@@ -6,10 +6,13 @@ import type { SearchDisclosureBudget, SearchPolicyState, SearchHitExcerpt } from
 type Current=(budget?:SearchDisclosureBudget)=>boolean;
 export const searchTool=(id:string|undefined)=>id==="search_text"||id==="search_code";
 type Excerpt="unavailable"|{row:SearchHitExcerpt["row"];current:Current};
-type Source={at:string;excerpt?:Excerpt;policy:(budget?:SearchDisclosureBudget)=>SearchPolicyState;logical?:object;spent:boolean;retired:boolean};
+/** The ordinary variant carries the exact invocation-owned workspace proof.
+ * Its policy is bounded by finite host roots, not by returned file/rule count. */
+type OrdinaryWorkspace={current:Current;policyCurrent:(budget?:SearchDisclosureBudget)=>SearchPolicyState};
+type Source={at:string;excerpt?:Excerpt;ordinary?:OrdinaryWorkspace;policy:(budget?:SearchDisclosureBudget)=>SearchPolicyState;logical?:object;spent:boolean;retired:boolean};
 const sources=new WeakMap<Current,Source>();
-export function recordSearchSource(owner:Current,at:number,policy:Source["policy"],excerpt?:Excerpt):void {
-  if(!sources.has(owner))sources.set(owner,{at:new Date(at).toISOString(),excerpt,policy,spent:false,retired:false});
+export function recordSearchSource(owner:Current,at:number,policy:Source["policy"],excerpt?:Excerpt,ordinary?:OrdinaryWorkspace):void {
+  if(!sources.has(owner))sources.set(owner,{at:new Date(at).toISOString(),excerpt,ordinary,policy,spent:false,retired:false});
 }
 export const searchSource=(owner:Current)=>sources.get(owner);
 export interface SearchSendFrame {
@@ -32,7 +35,7 @@ export function createSearchSendFrame(logical?:object):SearchSendFrame{
   const rows=new Map<string,{text:string;source:Source;current:Current}>();
   let final:SearchDisclosureBudget|undefined;
   const policy=(s:Source,b?:SearchDisclosureBudget)=>{
-    const state=s.policy(b);
+    const state=s.ordinary?s.ordinary.policyCurrent(b):s.policy(b);
     if(state==="invalid")s.retired=true;
     return state==="allowed";
   };

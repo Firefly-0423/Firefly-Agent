@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import {recordSearchSource,searchTool} from "./search-observation";
 import path from "node:path";
-import { SEARCH_DISCLOSURE_RULE_BYTES, observeLocalRetrievalAccess, type LocalRetrievalAccess, type SearchDisclosureBudget } from "../../tooling/registry/tool-context";
+import { SEARCH_DISCLOSURE_RULE_BYTES, captureIssuedWorkspaceReadAuthority, observeLocalRetrievalAccess, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority } from "../../tooling/registry/tool-context";
 
 /** Observe the exact sources admitted during this invocation, not model-supplied result locators. */
-export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:AbortSignal){
+export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:AbortSignal,ordinaryPermission?:()=>boolean){
   const files=new Map<string,string>();
   let revoked=false;
   let originalRoot:string|undefined;
+  let issued:WorkspaceReadAuthority|undefined;
   const version=(file:string)=>{
     const info=fs.lstatSync(file,{bigint:true});
     if(info.isSymbolicLink()||(!info.isDirectory()&&(!info.isFile()||info.nlink!==1n)))throw Error("RETRIEVAL_SCOPE_UNAVAILABLE");
@@ -24,8 +25,27 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
   };
   const access=observeLocalRetrievalAccess(lease,{
     assertCandidate:admit,
-    recordSearchObservation(at,policy,part,fullRuleBytes=0){
+    captureWorkspaceReadAuthority(tool){
+      if(tool!==id||issued||signal?.aborted||!ordinaryPermission?.())return undefined;
+      return issued=captureIssuedWorkspaceReadAuthority(lease,tool);
+    },
+    recordSearchObservation(at,policy,part,fullRuleBytes=0,ordinary){
       if(!searchTool(id))return;
+      // The producer returns the exact authority captured from this invocation
+      // only after proving the full read-time body. No JSON tags/locators can
+      // authorize it. Once selected, loss of this proof means unavailable;
+      // never fall back to a row or the old strict policy.
+      if(ordinary&&ordinary===issued&&ordinary.root===originalRoot){
+        let retired=revoked||!!signal?.aborted||!ordinaryPermission?.()||!ordinary.current()||ordinary.policyCurrent()!=="allowed";
+        const currentWorkspace=(b?:SearchDisclosureBudget)=>{
+          if(retired||signal?.aborted||!ordinaryPermission?.()){retired=true;return false;}
+          const ok=ordinary.current(b);
+          if(!ok&&!b?.exhausted)retired=true;
+          return ok;
+        };
+        recordSearchSource(current,at,policy,undefined,{current:currentWorkspace,policyCurrent:ordinary.policyCurrent});
+        return;
+      }
       // Fixed pre-projection work class, not a query limit or an authority. Never try an
       // excerpt because a complete proof has failed. No second redemption is created.
       if(files.size<=16 && fullRuleBytes<=SEARCH_DISCLOSURE_RULE_BYTES){recordSearchSource(current,at,policy);return;}

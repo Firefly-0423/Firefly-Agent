@@ -88,9 +88,10 @@ export function currentStoredRetrievalMessage(store: ConversationTranscriptStore
   if (!witness || (witness.parent!==undefined && witness.parent!==entry.payload.assistantEntryId) || witness.expected !== receiptBody(entry.payload.message)) return undefined;
   // Only the explicitly typed persistent sender can use a row proof. Audit/whole-result callers
   // retain the original all-admitted-object predicate; neither is a failure fallback for the other.
-  const part=modelSearchProjection && witness.parent===entry.payload.assistantEntryId ? searchSource(witness.original)?.excerpt : undefined;
+  const source=modelSearchProjection && witness.parent===entry.payload.assistantEntryId ? searchSource(witness.original) : undefined;
+  const part=source?.excerpt;
   if(part==="unavailable")return undefined;
-  const current=part?part.current:witness.current;
+  const current=source?.ordinary?.current??(part?part.current:witness.current);
   if(!live(current))return undefined;
   const check:StoredRetrievalCheck = b => { if (byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId)!==witness||!live(current,b)) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); };
   if(witness.parent===entry.payload.assistantEntryId)searchOwners.set(check,witness.original);return check;
@@ -107,7 +108,7 @@ export function projectRetrievalMessages(messages: ChatMessage[], retainLive = t
       // original adjacent declaration/result objects may originate the first continuation.
       if(retainLive && direct && bound && bound.parent===parent && bound.run===direct.run){
         const source=searchSource(witness.original), row=source?.excerpt;
-        const selected=row && row!=="unavailable" ? row.current : witness.current;
+        const selected=source?.ordinary?.current??(row && row!=="unavailable" ? row.current : witness.current);
         const current:Current=b=>{
           const {input,rounds}=direct.run,declared=bound.parent.toolCalls?.filter(c=>c.id===bound.call);
           return !input.signal?.aborted && input.runId===bound.runId && rounds===bound.round+1 &&
