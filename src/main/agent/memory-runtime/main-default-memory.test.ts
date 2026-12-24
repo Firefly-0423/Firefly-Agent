@@ -587,9 +587,31 @@ it("reports an exhausted history excerpt budget as an incomplete result, not as 
 
 it("returns a labelled excerpt of an oversized earlier conversation instead of dropping it, and tells the model it is partial", async () => {
   const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
-  // Each response now has a distinct actual user APPEND; replaying the same
-  // user's original claim across 19 runs would correctly leave unknown origin.
-  for (let i = 1; i < 20; i++) { await f.user(a,i===1?"start of an old discussion":"continue the discussion "+i,"ua-"+i); const admission=f.memory.authorizeRun(f.event,a),input=f.input(a,"old-run-"+i),run=await f.memory.openRun(input); await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:"assistant",content:(i===9?"zebra passport ":"filler "+i+" ")+"y".repeat(700)}}); await run.close();admission.release(); } f.sent.length=0;
+  // One real user APPEND and one admitted run with complete paired rounds.
+  // Separate user turns yield separate small docs; separate runs on the old
+  // event cannot re-sign it. Preserve one true oversized canonical document.
+  await f.user(a,"start of an old discussion","ua");
+  const admission=f.memory.authorizeRun(f.event,a),input=f.input(a,"old-long-run"),sourceRun=await f.memory.openRun(input),sink=sourceRun.bindSink(input.transcriptSink!);
+  try{
+    for(let i=1;i<20;i++){
+      const content=(i===9?"zebra passport ":"filler "+i+" ")+"y".repeat(700),callId="excerpt-lookup-"+i,roundId="excerpt-round-"+i;
+      f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content,...(i<19?{tool_calls:[{id:callId,type:"function",function:{name:"lookup",arguments:"{}"}}]}:{})},finish_reason:i<19?"tool_calls":"stop"}]}));
+      const call=f.call(),result=await sourceRun.call({...call,request:{...call.request,tools:[{name:"lookup",description:"Synthetic lookup",parameters:{type:"object"}}]}});
+      expect(result.text).toBe(content);
+      expect(result.finishReason).toBe(i<19?"tool_calls":"stop");
+      expect(result.toolCalls).toHaveLength(i<19?1:0);
+      const assistantEntryId=await sink.appendAssistant({roundId,message:result.assistantMessage});
+      if(i<19){expect(result.toolCalls[0]).toMatchObject({id:callId,name:"lookup",arguments:"{}"});await sink.appendToolResult({assistantEntryId,roundId,message:{role:"tool",name:"lookup",toolCallId:callId,content:"Synthetic lookup completed."},outcome:"success"});}
+    }
+  }finally{await sourceRun.close();admission.release();}
+  const entries=(await f.store.read(a)).entries;
+  expect(entries.filter(e=>e.kind==="user")).toHaveLength(1);
+  expect(entries.filter(e=>e.kind==="assistant")).toHaveLength(19);
+  expect(entries.filter(e=>e.kind==="tool_result")).toHaveLength(18);
+  expect(entries).toHaveLength(38);
+  expect(entries.map(e=>e.seq)).toEqual(Array.from({length:38},(_,i)=>i+1));
+  f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+  f.sent.length=0;
   await f.store.checkpoint(a);
   const b=f.createTrusted("code");f.select(b);
   await f.user(b, "zebra passport question", "ub"); f.memory.authorizeRun(f.event, b);
