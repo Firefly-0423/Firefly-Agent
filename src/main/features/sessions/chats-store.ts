@@ -399,10 +399,16 @@ export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapsho
 
 export function deleteSession(id: string): boolean {
   if(processWorkspace && !processWorkspace.isLive())return false;
-  if(processWorkspace){processWorkspace.forget(id);notifyWorkspaceBindingChanged(id);}
+  if(processWorkspace){
+    processWorkspace.forget(id);notifyWorkspaceBindingChanged(id);
+    if(!processWorkspace.isLive())return false;
+  }
   modelSelectionRevisions.delete(id);
   for (const [runId, pending] of terminalRetryTimers) {
-    if (pending.sessionId === id) { clearTimeout(pending.timer); terminalRetryTimers.delete(runId); pending.completed?.(false); }
+    if (pending.sessionId === id) {
+      clearTimeout(pending.timer);terminalRetryTimers.delete(runId);pending.completed?.(false);
+      if(processWorkspace && !processWorkspace.isLive())return false;
+    }
   }
   for (const [runId, record] of liveRunPresentations) {
     if (record.sessionId === id) liveRunPresentations.delete(runId);
@@ -451,9 +457,10 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
 
 export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding, directory?:WorkspaceDirectoryProof): ChatSession | null {
   if(processWorkspace){
-    if(!directory || directory.root!==binding.workspaceRoot || !matchesWorkspaceDirectory(directory))return null;
+    if(!processWorkspace.isLive() || !directory || directory.root!==binding.workspaceRoot || !matchesWorkspaceDirectory(directory))return null;
     const changeOwner=processWorkspace.begin(sessionId);if(!changeOwner)return null;
     notifyWorkspaceBindingChanged(sessionId);
+    if(!processWorkspace.isLive())return null;
     const next=changeOwner.newBinding(binding);
     const saved=change(sessionId,session=>{session.workspaceBinding=next;session.updatedAt=Date.now();});
     return saved && changeOwner.publish(next,directory) ? saved : null;
@@ -498,6 +505,7 @@ export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
   if(processWorkspace){
     if(!processWorkspace.begin(sessionId))return null;
     notifyWorkspaceBindingChanged(sessionId);
+    if(!processWorkspace.isLive())return null;
     return change(sessionId,session=>{session.workspaceBinding=undefined;session.updatedAt=Date.now();});
   }
   const updated = change(sessionId, (conversation) => {
