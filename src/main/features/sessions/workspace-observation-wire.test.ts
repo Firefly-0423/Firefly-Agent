@@ -48,6 +48,12 @@ beforeEach(async()=>{
   const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
   const {initializeStorageContext}=await import("../../base/storage/storage-context");
   edge.profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+isolate],env:{},isPackaged:false,productionAppData:production})).dataRoot;
+  const profileRelative=path.relative(isolate,edge.profile);
+  if(path.isAbsolute(profileRelative)||profileRelative===".."||profileRelative.startsWith(".."+path.sep))throw Error("profile outside synthetic isolate");
+  // The runtime-profile resolver declares paths, but unlike the usual startup
+  // sequence this fixture starts the real transcript owner before Chats IPC.
+  fs.mkdirSync(edge.profile,{recursive:true});
+  expect(fs.realpathSync(edge.profile)).toBe(edge.profile);
   fs.writeFileSync(path.join(root,"old.md"),before);
   fs.writeFileSync(path.join(root,"other.md"),other);
   fs.writeFileSync(path.join(root,".gitignore"),"# original ordinary rule\n");
