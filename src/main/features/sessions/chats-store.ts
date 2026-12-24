@@ -250,6 +250,7 @@ export function createSession(opts?: {
   title?: string; identityId?: string | null; initialMessages?: ChatMessage[];
   purpose?: ChatSessionPurpose; mode?: ConversationMode; modelProfileId?: string; temporary?: boolean;
 }, requestedOwner?: WorkspaceBindingOwner): ChatSession {
+  if(processWorkspace && !processWorkspace.isLive())throw new Error("WORKSPACE_OWNER_FROZEN");
   const timestamp = Date.now();
   const history = opts?.initialMessages ?? [];
   const selectedMode = opts?.mode ?? (opts?.purpose === "proactive-chat" ? "chat" : "work");
@@ -391,6 +392,7 @@ export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapsho
 }
 
 export function deleteSession(id: string): boolean {
+  if(processWorkspace && !processWorkspace.isLive())return false;
   if(processWorkspace){processWorkspace.forget(id);notifyWorkspaceBindingChanged(id);}
   modelSelectionRevisions.delete(id);
   for (const [runId, pending] of terminalRetryTimers) {

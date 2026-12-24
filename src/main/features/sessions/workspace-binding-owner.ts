@@ -35,6 +35,7 @@ export function createWorkspaceBindingOwner() {
   let live = true;
   let attached: object | undefined;
   let onRetired: ((id:string)=>void)|undefined;
+  const terminalListeners = new Set<() => void>();
   const retire=(id:string,cell:Cell):false=>{
     if(live && slots.get(id)===cell){
       // Retire before notifying; a listener cannot re-admit this cell.
@@ -72,7 +73,18 @@ export function createWorkspaceBindingOwner() {
       if (live && !temporary && (mode==="work" || mode==="code")) slots.set(id,Object.freeze({mode}));
     },
     forget(id:string){slots.delete(id);},
-    dispose(){live=false;slots.clear();},
+    isLive:()=>live,
+    onTerminal(listener:()=>void){
+      if(!live){listener();return ()=>{};}
+      terminalListeners.add(listener);return ()=>{terminalListeners.delete(listener);};
+    },
+    dispose(){
+      if(!live)return;
+      live=false; // Irreversible before dropping cells or invoking any listener.
+      slots.clear();
+      const listeners=[...terminalListeners];terminalListeners.clear();
+      for(const listener of listeners){try{listener();}catch{/* Terminal state remains authoritative. */}}
+    },
     scope,
     peek(id:string){return live ? slots.get(id)?.binding : undefined;},
     hasLiveDirectory(root:string){
