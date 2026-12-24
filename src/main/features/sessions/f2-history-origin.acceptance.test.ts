@@ -241,6 +241,44 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const code=phase.create("code");await phase.bind(code,"code");
   const positive=await phase.turn(code,"code","quartz");
   expect(positive).toContain(marker);
+  // Worker-side integrity fault injection into a separate SQLite backup of the
+  // actually recorded Main source+receiver receipts. This is NOT an attack
+  // through the production interface, and never edits the original database.
+  {
+   const {DatabaseSync,backup}=await import("node:sqlite"),{RecordCodec}=await import("../../memory/core/record-codec"),{HistoryOrigins}=await import("../../memory/history/history-origins"),{canonicalJson}=await import("../../memory/core/repository-types");
+   const backupPath=path.join(base,"ancestor-integrity-copy.sqlite"),sourceDb=new DatabaseSync(database,{readOnly:true});
+   try{await backup(sourceDb,backupPath)}finally{sourceDb.close()}
+   const db=new DatabaseSync(backupPath),codec=new RecordCodec(key);
+   try{
+    const rows=db.prepare("SELECT id,scope_key,payload FROM history_origins").all().map(row=>({id:String(row.id),scope:String(row.scope_key),receipt:codec.open<any>("history-origin",String(row.scope_key),String(row.id),row.payload)}));
+    const owned=rows.filter(row=>row.receipt.sessionId===code).sort((a,b)=>a.receipt.event.seq-b.receipt.event.seq),workRows=rows.filter(row=>row.receipt.sessionId===work);
+    expect(owned).toHaveLength(2);expect(workRows).toHaveLength(2);
+    const response=owned.find(row=>row.receipt.event.originalRole==="assistant")!,dep=response.receipt.closure.documents.find((d:any)=>d.sessionId===work);
+    expect(dep).toBeDefined();
+    const documentRow=db.prepare("SELECT payload FROM history_records WHERE scope_key=? AND id=? AND kind='document'").get(response.scope,dep.recordId)!;
+    const document=codec.open<any>("history-document",response.scope,dep.recordId,documentRow.payload),originalIncarnation=workRows[0].receipt.affiliation.incarnation,affiliation=owned[0].receipt.affiliation;
+    expect(document.incarnation).toBe("native-"+sha(Buffer.from(canonicalJson({source:"sqlite-events-v1",session:originalIncarnation}))));
+    const own={actorKey:response.receipt.actorKey,providerId:response.receipt.providerId,sessionId:code},audience={kind:"project" as const,projectKey:affiliation.projectKey,directoryKey:affiliation.directoryKey};
+    const classify=()=>new HistoryOrigins(db,key,{snapshot:true}).sessionAffiliation(response.scope,own,owned.map(row=>row.receipt.event),affiliation.incarnation,audience);
+    expect(classify()).toBe(true);
+    const removed=document.provenance.find((p:any)=>p.originalRole==="assistant");expect(removed).toBeDefined();
+    const changed=structuredClone(response.receipt);changed.closure.events=changed.closure.events.filter((e:any)=>!(e.sessionId===work&&e.event.originalId===removed.originalId&&e.event.digest===removed.digest));
+    expect(changed.closure.events.length).toBe(response.receipt.closure.events.length-1);
+    expect(changed.closure.events.some((e:any)=>e.sessionId===work)).toBe(true);
+    function writeReceipt(receipt:any){db.prepare("UPDATE history_origins SET payload=? WHERE scope_key=? AND id=?").run(codec.seal("history-origin",response.scope,response.id,receipt),response.scope,response.id);}
+    let missingSelected:boolean,wrongIncarnation:boolean;
+    db.exec("BEGIN IMMEDIATE");try{writeReceipt(changed);missingSelected=classify();expect.soft(missingSelected).toBe(false)}finally{db.exec("ROLLBACK")}
+    expect(classify()).toBe(true);
+    const changedInc=structuredClone(response.receipt),wrong="native-"+sha(Buffer.from("separate-incarnation-integrity-fixture"));
+    changedInc.closure.documents.find((d:any)=>d.sessionId===work).incarnation=wrong;
+    db.exec("BEGIN IMMEDIATE");try{
+     writeReceipt(changedInc);db.prepare("UPDATE history_records SET payload=? WHERE scope_key=? AND id=?").run(codec.seal("history-document",response.scope,dep.recordId,{...document,incarnation:wrong}),response.scope,dep.recordId);
+     wrongIncarnation=classify();expect.soft(wrongIncarnation).toBe(false);
+    }finally{db.exec("ROLLBACK")}
+    expect(classify()).toBe(true);
+    fs.writeFileSync(path.join(evidence,"ancestor-integrity.json"),JSON.stringify({sourceSession:work,receiverSession:code,documentRecordId:dep.recordId,actualPhysicalIncarnation:originalIncarnation,actualDocumentIncarnation:document.incarnation,omitted:{id:removed.originalId,digest:removed.digest,seq:removed.seq},missingSelected,wrongIncarnation,originalStillAllowed:true},null,2),{flag:"wx"});
+   }finally{db.close()}
+  }
   const shareReceiver=phase.create("code");await phase.bind(shareReceiver,"code");
   const sharedWire=await phase.turn(shareReceiver,"code","quartz",undefined,undefined,false,work);expect(sharedWire).toContain(marker);
   const toolSource=phase.create("work");await phase.bind(toolSource,"work");await phase.turn(toolSource,"work","Read sapphire.md for sapphire",undefined,undefined,true);
