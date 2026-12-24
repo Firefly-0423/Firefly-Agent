@@ -381,7 +381,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   injectedSkills = deps.buildAutoInjectedSkillContext(skills);
   injectedSoul = deps.buildAutoInjectedSoulContext?.(skills) ?? "";
   routes = skillRoutes(skills);
-  const knowledge = openKnowledgeWorkspace(mode, workspace);
+  const knowledgeCurrent=workspaceAuthority===undefined?undefined:()=>Boolean(workspaceAuthority?.directoryCurrent());
+  const knowledge=knowledgeCurrent&&!knowledgeCurrent()?undefined:openKnowledgeWorkspace(mode,workspace);
   const knowledgeIds = new Set(["obsidian_list_files", "obsidian_search", "obsidian_read_file", "obsidian_read_section", "obsidian_edit", "obsidian_open_note"]);
   const localRetrieval = input.sessionId && deps.getCurrentSessionMode ? createRunLocalRetrieval({
     mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation), workspace:binding,
@@ -397,7 +398,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const searches = searchFiltered.filter((definition) => definition.id === "web_search" || definition.id.startsWith("minimax-web-search-")).map((definition) => definition.id);
   logger.info(LogTag.Runtime, `搜索后端=${backend} 暴露搜索工具=[${searches.join(", ") || "无"}]`);
   const persona = deps.buildModePrompt?.(mode) ?? deps.buildSoulSystemBasePrompt(mode);
-  const soulBase = knowledge && await canUpdateLearningProgress(knowledge) ? [persona, loadPromptFile("knowledge_workflow.md")].filter(Boolean).join("\n\n") : persona;
+  const soulBase = knowledge && await canUpdateLearningProgress(knowledge,knowledgeCurrent) && (!knowledgeCurrent||knowledgeCurrent()) ? [persona, loadPromptFile("knowledge_workflow.md")].filter(Boolean).join("\n\n") : persona;
   const toolBase = mode === "chat" ? (tools.length > 0 ? deps.buildToolSystemPrompt(mode, tools) : "") : deps.buildToolSystemPrompt(mode, tools);
   catalog = frameSkillText("catalog",catalog);
   injectedSkills = frameSkillText("body",injectedSkills);

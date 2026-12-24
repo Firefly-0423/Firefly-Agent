@@ -48,6 +48,7 @@ import {
   type ChoiceSettlement,
 } from "../../platform/interaction/user-choice";
 import { cancelPendingApprovalsForRun, getCurrentLevel } from "../../platform/permission/permission";
+import { policyFor } from "../../platform/permission/permission-policy";
 import { cancelPendingQuizzesForRun, takeQuizEvidenceForRun } from "../../agent/runtime/pop-quiz";
 import { approvePlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
 import { buildPlanReviewCard, buildPlanSupplementCard } from "../../agent/loop/plan-tools";
@@ -382,6 +383,15 @@ export function registerAgUiIpc(
     const transcriptStore = getConversationTranscriptStore(app.getPath("userData"));
     let mustUseTranscript = false;
     const conversationMode = storedSession.mode ?? (storedSession.purpose === "proactive-chat" ? "chat" : "work");
+    // Post-turn Learn owns only the original Work cell captured at admission.
+    // The legacy owner contract is undefined; isolated denial must never use the history projection.
+    const learnScope=conversationMode==="work"?chatsStore.captureWorkspaceBindingForAccess(conversationId,()=>{
+      const window=resolveChatWindow();
+      return !!window&&!window.isDestroyed()&&!origin.isDestroyed()&&window.webContents===origin
+        &&!!invocation.senderFrame&&invocation.senderFrame===origin.mainFrame
+        &&chatsStore.getSessionKind(conversationId)?.mode==="work"
+        &&(request.workspaceBindingSessionId===undefined||request.workspaceBindingSessionId===conversationId);
+    }):undefined;
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
     const taskEdit = request.workCodeTurnEdit;
     const selectedTarget = taskEdit ? activeChatTargetRegistry.getActive() : null;
@@ -762,7 +772,14 @@ export function registerAgUiIpc(
       const seed = chatsStore.getSession(conversationId)?.messages.find(row => row.id === identity.assistantTurnId);
       display = new RunDisplayAccumulator(seed ?? { id: identity.assistantTurnId, role: "model", content: "", at: beganAt }, executionId);
     }
-    const learningSpace = openKnowledgeWorkspace(conversationMode, storedSession.workspaceBinding?.workspaceRoot);
+    const learnWorkspaceCurrent=learnScope===undefined?undefined:()=>{
+      try{return !!learnScope&&learnScope.directoryCurrent()&&runOptions.resolvedWorkspaceRoot===learnScope.binding.workspaceRoot
+        &&policyFor(runOptions.permissionMode==="allow_all"?"full":getCurrentLevel(),"fs-write")==="allow";}
+      catch{return false;}
+    };
+    const learningSpace=learnWorkspaceCurrent
+      ?learnWorkspaceCurrent()?openKnowledgeWorkspace(conversationMode,learnScope?.binding.workspaceRoot):undefined
+      :openKnowledgeWorkspace(conversationMode,storedSession.workspaceBinding?.workspaceRoot);
     const threadKey = `thread-${Date.now()}`;
     const runner = new FireflyAgent({ threadId: threadKey, description: "流萤主聊天" });
 
@@ -1104,7 +1121,7 @@ export function registerAgUiIpc(
             if (!isControlled && !runOptions.codeWritePilot && memory?.retiresLegacyHistoryIndex !== true) {
               void indexConversationTurn(request.sessionId || "default", userText, response.reply);
             }
-            if (learningSpace) {
+            if (learningSpace && (!learnWorkspaceCurrent||learnWorkspaceCurrent())) {
               const learningAdapter = getAdapterForConfig({
                 provider: runOptions.settings.provider,
                 baseUrl: runOptions.settings.baseUrl,
@@ -1114,6 +1131,7 @@ export function registerAgUiIpc(
               const answers = takeQuizEvidenceForRun(executionId);
               void runLearnPostTurnHook({
                 workspace: learningSpace,
+                ...(learnWorkspaceCurrent?{currentWorkspace:learnWorkspaceCurrent}:{}),
                 accessLevel: runOptions.permissionMode === "allow_all" ? "full" : getCurrentLevel(),
                 adapter: learningAdapter,
                 cfg: {
