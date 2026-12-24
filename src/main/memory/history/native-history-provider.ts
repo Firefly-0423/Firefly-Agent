@@ -38,7 +38,7 @@ export function createNativeHistoryProvider(options:Options){
  let partialCoverage=false;
  let coverage:NativeHistoryCoverageInsufficient=insufficient('not-acquired');
  // The last committed capture and the one in flight, shared by the runs of one delegation family (captureShared).
- let shared:{epoch:number;outcome:NativeHistoryCaptureOutcome}|undefined,sharing:Promise<NativeHistoryCaptureOutcome>|undefined;
+ let shared:{epoch:number;outcome:NativeHistoryCaptureOutcome}|undefined,sharing:{epoch:number;work:Promise<NativeHistoryCaptureOutcome>}|undefined;
  const responseClaims=new WeakMap<HistoryResponseBinding,{witness:HistoryResponseWitness;add:(selection:HistoryResponseSelection[])=>void}>();
  const witnesses=new Set<HistoryResponseWitness>(),handledTickets=new WeakMap<object,string>();
  const captures=new Map<string,{transcriptToken:object;ref:TranscriptDependency}>();
@@ -215,17 +215,27 @@ export function createNativeHistoryProvider(options:Options){
   * capture() in progress is still refused, as before. */
  async function captureShared(signal?:AbortSignal,origin?:HistoryCaptureAuthority):Promise<NativeHistoryCaptureOutcome>{
   authorize();if(signal?.aborted)fail('MEMORY_HISTORY_CANCELLED');
-  if(options.requireAffiliation){if(!origin?.check())return insufficient('partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);return capture(signal,origin)}
+  const denied=()=>insufficient('partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
+  if(options.requireAffiliation){
+   if(!origin?.check())return denied();
+   // Only the parent's original authority object can join or reuse its
+   // capture; an equal-looking replacement may not retire that evidence.
+   if((publishing||committed||sharing)&&affiliation!==origin)return denied();
+   if(sharing&&sharing.epoch!==epoch)return denied();
+  }
   if(!sharing){
    if(!publishing&&committed&&shared?.epoch===epoch)return structuredClone(shared.outcome);
    if(publishing)fail('MEMORY_HISTORY_STALE');
-   sharing=capture().finally(()=>{sharing=undefined});
+   const work=capture(undefined,origin).finally(()=>{if(sharing?.work===work)sharing=undefined});
+   sharing={epoch,work};
   }
-  const work=sharing;if(!signal)return structuredClone(await work);
-  return structuredClone(await new Promise<NativeHistoryCaptureOutcome>((resolve,reject)=>{
+  const {work,epoch:sharedEpoch}=sharing;
+  const result=signal?await new Promise<NativeHistoryCaptureOutcome>((resolve,reject)=>{
    const detach=()=>reject(Error('MEMORY_HISTORY_CANCELLED'));signal.addEventListener('abort',detach,{once:true});
    work.then(resolve,reject).finally(()=>signal.removeEventListener('abort',detach));
-  }));
+  }):await work;
+  if(options.requireAffiliation&&(sharedEpoch!==epoch||affiliation!==origin||!origin?.check()))return denied();
+  return structuredClone(result);
  }
  async function query(input:Omit<Parameters<ReturnType<typeof createMainHistory>['query']>[1],'scope'>):Promise<NativeHistoryQueryOutcome>{
   authorize();if(publishing)fail('MEMORY_HISTORY_STALE');if(!committed)return structuredClone(coverage);
