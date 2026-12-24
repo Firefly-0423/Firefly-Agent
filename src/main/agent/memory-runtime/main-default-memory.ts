@@ -259,7 +259,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   }
   type OriginClaim={mode:ChatSession["mode"];audience:HistoryAudience;bindingId?:string;check:()=>boolean};
   const freshHistoryModes=new Map<string,ChatSession["mode"]>();
-  const originalHistoryUsers=new Map<string,{turnId:string;origin:OriginClaim}>();
+  const originalHistoryUsers=new Map<string,{turnId:string;textDigest:string;origin:OriginClaim}>();
   const historyRunScopes=new WeakMap<object,Map<string,HistoryCaptureAuthority>>();
   function historyClaim(id:string,mode:ChatSession["mode"],original:WorkspaceRunAuthority|null|undefined):OriginClaim|undefined {
     let valid=true;
@@ -735,10 +735,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const id = input.conversationId; if (!id) return fail();
     const admission = requireAdmission(id);
     const runMode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
-    const receiver=runMode?historyClaim(id,runMode,input.workspaceAuthority):undefined,originalUser=originalHistoryUsers.get(id);
+    const receiver=runMode?historyClaim(id,runMode,input.workspaceAuthority):undefined;
     if (!input.runId || !input.transcriptSink) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
     const target = readTranscriptSinkBinding(input.transcriptSink, options.store);
     if (target.conversationId !== id || target.runId !== input.runId) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
+    const originalUser=originalHistoryUsers.get(id),freshMode=freshHistoryModes.get(id);
+    // Consume the original committed APPEND at one admitted run only.
+    // Failure, cancellation, concurrent run or restart cannot return this claim.
+    originalHistoryUsers.delete(id);freshHistoryModes.delete(id);
     const profileId = selectedProfile(id), core = await resources(!isTemporary(id)); requireAdmission(id);
     if (sessionModes.require(id) === "temporary") return openTemporary(input, id, admission, profileId, core, target);
     const state = await record(id); if (state.active) return fail("MEMORY_CONTEXT_RUN_ACTIVE");
@@ -759,29 +763,31 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         if(origin.audience.kind==="project"&&(!receiver||receiver.audience.kind!=="project"||canonicalJson(receiver.audience)!==canonicalJson(origin.audience)))continue;
         historicalScopes.set(other,{audience:origin.audience,check:()=>origin.check()&&(!receiver||receiver.check())});
       }
-      // Only the current actually committed user event can get a new affiliation.
-      // A cold older session may continue only after its prior complete original receipt set proves the same origin.
+      // Bind the original APPEND to the actual complete canonical event of this
+      // admitted run; neither a display row nor the current root can re-sign old history.
       const incarnation=options.store.historyOriginIncarnation(id);
-      let stampAllowed=false;
+      let originalEvent:ReturnType<typeof historyOriginEvent>|undefined,userOriginIssued=false;
       if(incarnation&&receiver?.check()&&originalUser?.origin.check()&&sameHistoryClaim(receiver,originalUser.origin)){
-        if(freshHistoryModes.get(id)===receiver.mode)stampAllowed=true;
-        else{
-          try{stampAllowed=await options.store.withDurableBatchReadLease(id,async(snapshot,originalIncarnation)=>{
-            if(originalIncarnation!==incarnation||snapshot.entries.length>10000)return false;
-            const last=snapshot.entries.at(-1);
-            if(last?.kind!=="user"||last.turnId!==originalUser.turnId||!state.eventEpochs.has(last.id))return false;
-            const prior:ReturnType<typeof historyOriginEvent>[]=[];
-            let bytes=0;for(const entry of snapshot.entries.slice(0,-1)){
-              bytes+=Buffer.byteLength(JSON.stringify(entry));if(bytes>4*1024*1024||entry.kind==="backfill_boundary")return false;
-              if(entry.kind==="user"||entry.kind==="assistant"||entry.kind==="tool_result"||entry.kind==="turn_rewind"&&entry.payload.disposition==="replace_user")prior.push(historyOriginEvent(entry));
-            }
-            return core.history.sessionAffiliation(state.actor,prior,incarnation,receiver.audience);
-          });}catch{stampAllowed=false;}
-        }
+        try{originalEvent=await options.store.withDurableBatchReadLease(id,async(snapshot,originalIncarnation)=>{
+          if(originalIncarnation!==incarnation||snapshot.entries.length>10000)return undefined;
+          const last=snapshot.entries.at(-1);
+          if(last?.kind!=="user"||last.turnId!==originalUser.turnId||last.revision!==1||last.runId&&last.runId!==input.runId||!state.eventEpochs.has(last.id)||last.payload.attachments?.length||createHash("sha256").update(last.payload.text).digest("hex")!==originalUser.textDigest)return undefined;
+          const prior:ReturnType<typeof historyOriginEvent>[]=[];
+          let bytes=0;for(const entry of snapshot.entries.slice(0,-1)){
+            bytes+=Buffer.byteLength(JSON.stringify(entry));if(bytes>4*1024*1024||entry.kind==="backfill_boundary")return undefined;
+            if(entry.kind==="user"||entry.kind==="assistant"||entry.kind==="tool_result"||entry.kind==="turn_rewind"&&entry.payload.disposition==="replace_user")prior.push(historyOriginEvent(entry));
+          }
+          if(!prior.length){if(freshMode!==receiver.mode)return undefined;}
+          else if(!await core.history.sessionAffiliation(state.actor,prior,incarnation,receiver.audience))return undefined;
+          return historyOriginEvent(last);
+        });}catch{originalEvent=undefined;}
       }
       const historyAffiliation=(entry:TranscriptEntry):HistoryAffiliation|undefined=>{
-        if(!stampAllowed||!receiver?.check()||!originalUser?.origin.check()||!incarnation||options.store.historyOriginIncarnation(id)!==incarnation||!state.eventEpochs.has(entry.id)||admissions.get(id)!==admission||admission.signal.aborted)return undefined;
-        if(entry.kind==="user"&&entry.turnId!==originalUser.turnId||entry.kind==="turn_rewind")return undefined;
+        if(!originalEvent||!receiver?.check()||!originalUser?.origin.check()||!incarnation||options.store.historyOriginIncarnation(id)!==incarnation||!state.eventEpochs.has(entry.id)||admissions.get(id)!==admission||admission.signal.aborted)return undefined;
+        if(entry.kind==="user"){
+          if(userOriginIssued||canonicalJson(historyOriginEvent(entry))!==canonicalJson(originalEvent))return undefined;
+          userOriginIssued=true;
+        }else if(!userOriginIssued||entry.kind==="turn_rewind"||entry.runId!==input.runId||(entry.kind!=="assistant"&&entry.kind!=="tool_result"))return undefined;
         return receiver.audience.kind==="global"?{kind:"global",mode:"chat",incarnation}:{...receiver.audience,mode:receiver.mode as "work"|"code",incarnation};
       };
       if (core.batchIntake && options.getSession(id)?.mode==="chat" && project===undefined) {
@@ -1483,7 +1489,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           }
           return value;
         });
-        if (result !== false) {await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,origin:originalHistory});else originalHistoryUsers.delete(id);}
+        if (result !== false) {await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,textDigest:createHash("sha256").update(message.content).digest("hex"),origin:originalHistory});else originalHistoryUsers.delete(id);}
         return result;
       }).finally(() => {
         const remaining = (pendingUserWrites.get(id) ?? 1) - 1;
