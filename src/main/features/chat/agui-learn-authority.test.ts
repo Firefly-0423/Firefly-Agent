@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import https from "node:https";
@@ -13,13 +14,13 @@ const edge=vi.hoisted(()=>({
   base:"",profile:"",root:"",window:undefined as any,contents:undefined as any,
   handlers:new Map<string,(event:any,payload?:any)=>any>(),listeners:new Map<string,(event:any,payload?:any)=>any>(),
   dialog:vi.fn(),subscriber:undefined as any,runOptions:undefined as any,hooks:[] as Promise<void>[],
-  progressRead:undefined as undefined|((absolute:string)=>Promise<void>),scratchBeforeAsyncRename:undefined as undefined|(()=>Promise<void>),scratchPhysicalOpens:[] as string[],scratchAfterWrite:undefined as undefined|((absolute:string)=>Promise<void>),scratchRenames:[] as Array<{from:string;to:string}>,
+  progressRead:undefined as undefined|((absolute:string)=>Promise<void>),scratchDuringOpen:undefined as undefined|((absolute:string,open:()=>Promise<any>)=>Promise<any>),scratchBeforeAsyncRename:undefined as undefined|(()=>Promise<void>),scratchPhysicalOpens:[] as string[],scratchAfterWrite:undefined as undefined|((absolute:string)=>Promise<void>),scratchRenames:[] as Array<{from:string;to:string}>,
   scratchWrites:[] as Array<{absolute:string;method:string}>,scratchCleanups:[] as string[],permission:"full" as "full"|"read-only"|"per-action",
 }));
 vi.mock("electron",()=>({
   app:{getPath:()=>edge.profile},BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===edge.contents?edge.window:null},
   dialog:{showOpenDialog:edge.dialog},
-  ipcMain:{handle:(key:string,handler:(event:any,input?:any)=>any)=>edge.handlers.set(key,handler),on:(key:string,handler:(event:any,input?:any)=>any)=>edge.listeners.set(key,handler),removeListener:vi.fn()},
+  ipcMain:{handle:(key:string,handler:(event:any,input?:any)=>any)=>edge.handlers.set(key,handler),on:(key:string,handler:(event:any,input?:any)=>any)=>edge.listeners.set(key,handler),removeListener:vi.fn(),removeHandler:(key:string)=>edge.handlers.delete(key)},
 }));
 vi.mock("fs/promises",async original=>{
   const std=await original<typeof import("fs/promises")>();
@@ -35,9 +36,10 @@ vi.mock("fs/promises",async original=>{
       return result;
     },
     open:async(...args:Parameters<typeof std.open>)=>{
-      const handle=await std.open(...args),absolute=String(args[0]);
+      const absolute=String(args[0]);
+      const handle=absolute.includes("progress.md.firefly-tmp-")&&edge.scratchDuringOpen?await edge.scratchDuringOpen(absolute,()=>std.open(...args)):await std.open(...args);
       if(absolute.includes("progress.md.firefly-tmp-")){
-        edge.scratchPhysicalOpens.push(fs.realpathSync(absolute));
+        try{edge.scratchPhysicalOpens.push(fs.realpathSync(absolute));}catch{/* An admitted open may have returned after address restoration. */}
         const write=handle.writeFile.bind(handle);
         handle.writeFile=async(...writeArgs:Parameters<typeof handle.writeFile>)=>{
           const result=await write(...writeArgs);
@@ -90,7 +92,7 @@ let server:http.Server|undefined;
 let baseUrl:string,requests:string[],holdResponse:ReturnType<typeof gate>|undefined;
 let blockedExternal:string[];
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.listeners.clear();edge.dialog.mockReset();edge.subscriber=undefined;edge.runOptions=undefined;edge.hooks.length=0;edge.scratchAfterWrite=undefined;edge.progressRead=undefined;edge.scratchBeforeAsyncRename=undefined;edge.scratchPhysicalOpens.length=0;edge.scratchRenames.length=0;edge.scratchWrites.length=0;edge.scratchCleanups.length=0;edge.permission="full";
+  vi.resetModules();edge.handlers.clear();edge.listeners.clear();edge.dialog.mockReset();edge.subscriber=undefined;edge.runOptions=undefined;edge.hooks.length=0;edge.scratchAfterWrite=undefined;edge.scratchDuringOpen=undefined;edge.progressRead=undefined;edge.scratchBeforeAsyncRename=undefined;edge.scratchPhysicalOpens.length=0;edge.scratchRenames.length=0;edge.scratchWrites.length=0;edge.scratchCleanups.length=0;edge.permission="full";
   edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-learn-authority-"));edge.root=path.join(edge.base,"selected-vault");
   fs.mkdirSync(path.join(edge.root,"learn"),{recursive:true});
   const {defaultProgressContent}=await import("../../knowledge/workspace/progress/learn-progress-types");
@@ -131,7 +133,11 @@ afterEach(async()=>{
   await Promise.allSettled(edge.hooks);await tick();server?.closeAllConnections();await new Promise<void>(resolve=>server?.close(()=>resolve())??resolve());
   vi.restoreAllMocks();fs.rmSync(edge.base,{recursive:true,force:true});expect(blockedExternal).toEqual([]);
 });
-async function setup(){
+async function setup(mode:"work"|"code"="work",localReview=false){
+  if(localReview){
+    const inside=path.join(edge.base,"profile","selected-vault");
+    fs.renameSync(edge.root,inside);edge.root=inside;
+  }
   const contents=Object.assign(new EventEmitter(),{id:111,mainFrame:{},isDestroyed:()=>false,send:vi.fn()});edge.contents=contents;
   const event={sender:contents,senderFrame:contents.mainFrame};edge.window={webContents:contents,isDestroyed:()=>false};
   const store=await import("../sessions/chats-store");const {registerChatsIpc}=await import("../sessions/chats-ipc");
@@ -139,11 +145,11 @@ async function setup(){
   const owner=createWorkspaceBindingOwner();
   registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as unknown as WebContents,isPrimaryModelBusy:()=>false});
   const invoke=(channel:string,input?:any)=>edge.handlers.get(channel)!(event,input);
-  const id=invoke(IPC.CHATS_CREATE,{mode:"work"}).id as string;
+  const id=invoke(IPC.CHATS_CREATE,{mode}).id as string;
   const bind=async()=>{
-    targets.setActive({sender:contents as unknown as WebContents,mode:"work",sessionId:id,rendererTargetId:"learn-fixture"});
+    targets.setActive({sender:contents as unknown as WebContents,mode,sessionId:id,rendererTargetId:"learn-fixture"});
     edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.root]});
-    const selected=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:id});
+    const selected=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode,sessionId:id});
     expect(selected).toMatchObject({ok:true,selectionRef:expect.any(String)});
     expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:selected.path,selectionRef:selected.selectionRef})).toMatchObject({ok:true});
     return store.getWorkspaceBinding(id)!;
@@ -165,7 +171,7 @@ async function setup(){
   const actualRead=ObsidianWorkspaceService.prototype.readFile,actualEdit=ObsidianWorkspaceService.prototype.edit;
   const read=vi.spyOn(ObsidianWorkspaceService.prototype,"readFile"),edit=vi.spyOn(ObsidianWorkspaceService.prototype,"edit");
   const bytes=()=>fs.readFileSync(path.join(edge.root,"learn/progress.md"),"utf8");
-  const begin=()=>invoke(IPC.AGUI_RUN,{sessionId:id,executionMode:"work",messages:[{role:"user",content:"Synthetic study topic"}]});
+  const begin=(patch:any={})=>invoke(IPC.AGUI_RUN,{sessionId:id,executionMode:mode,messages:[{role:"user",content:"Synthetic study topic"}],...patch});
   const start=async()=>{
     const ack=await begin();
     expect(ack.success).toBe(true);expect(edge.subscriber).toBeDefined();expect(edge.runOptions.resolvedWorkspaceRoot).toBe(fs.realpathSync(edge.root));
@@ -180,7 +186,7 @@ async function setup(){
     const expected="synthetic-topic-"+(requests.length+1);finish();await waitWrite(expected);
     expect(buildRequest).toHaveBeenCalledTimes(1);expect(edit).toHaveBeenCalledTimes(1);
   };
-  return {id,store,owner,bind,begin,start,finish,hookStarted,waitHook,waitWrite,fresh,bytes,read,edit,actualRead,actualEdit,buildRequest,parseResponse,controls};
+  return {id,store,owner,bind,begin,start,finish,hookStarted,waitHook,waitWrite,fresh,bytes,read,edit,actualRead,actualEdit,buildRequest,parseResponse,controls,invoke,contents,targets};
 }
 describe("actual AGUI Learn post-turn hook uses the original workspace authority",()=>{
   it("an authorized synthetic Work turn actually reads, sends to local fixture and updates its own existing progress",async()=>{
@@ -356,5 +362,107 @@ describe("original admission and note parent are never re-signed",()=>{
       expect(f.bytes()).toBe(before);await f.fresh();
       expect(stale).toEqual({outsideScratch:0,renames:0,unchanged:true,sentinel:"outside untouched"});
     }finally{g.release();edge.progressRead=undefined;if(swapped){fs.unlinkSync(parent);fs.renameSync(moved,parent);}}
+  });
+});
+
+describe("the original Main scope is required for editing, review and actual scratch payload",()=>{
+  function taskInput(binding:any,user:string,answer:string,replacement:string){
+    return {userTurnId:user,assistantTurnId:replacement,transcriptRewind:{disposition:"replace_user",anchorUserTurnId:user},
+      workCodeTurnEdit:{previousAssistantTurnId:answer,workspaceRoot:binding.workspaceRoot,boundAt:binding.boundAt,text:"Revised synthetic question"}};
+  }
+  async function completedTurn(f:Awaited<ReturnType<typeof setup>>,user:string,answer:string){
+    f.store.upsertMessage(f.id,{id:user,role:"user",content:"Original synthetic question",at:Date.now()});
+    f.store.upsertMessage(f.id,{id:answer,role:"model",content:"",at:Date.now(),answersUserMessageId:user});
+    const ack=await f.begin({userTurnId:user,assistantTurnId:answer,messages:[{role:"user",content:"Original synthetic question"}]});
+    expect(ack.success).toBe(true);await settleTurn(f);
+    expect(f.store.getRunStatus(f.id,answer)).toMatchObject({phase:"finished",runId:ack.runId});
+    return ack;
+  }
+  async function settleTurn(f:Awaited<ReturnType<typeof setup>>){
+    const reply="Synthetic answer with canonical evidence.";
+    // Foreground network is controlled; the actual supplied Main transcript sink writes the real event.
+    await edge.runOptions.transcriptSink.appendAssistant({message:{role:"assistant",content:reply}});
+    edge.subscriber.next({type:"TEXT_MESSAGE_START",messageId:"synthetic-message",role:"assistant"});
+    edge.subscriber.next({type:"TEXT_MESSAGE_CONTENT",delta:reply});
+    edge.subscriber.next({type:"TEXT_MESSAGE_END"});
+    edge.subscriber.next({type:"RUN_FINISHED",runId:edge.runOptions.runId,result:{status:"success",externalEffectsMayContinue:false}});
+    edge.subscriber.complete();await f.waitHook();
+  }
+  it("a completed ordinary Code run on the same actual binding can still edit its last turn",async()=>{
+    const f=await setup("code");const binding=f.store.getWorkspaceBinding(f.id)!;
+    await completedTurn(f,"first-user","first-answer");
+    const ack=await f.begin(taskInput(binding,"first-user","first-answer","edited-answer"));
+    expect(ack.success).toBe(true);await settleTurn(f);
+    expect(f.store.getSession(f.id)?.messages.at(-2)?.content).toBe("Revised synthetic question");
+  });
+  it.each(["replace","revoke","recreate"] as const)("an actual completed turn cannot be edited after %s of its original grant, but a fresh completed turn can",async(kind)=>{
+    const f=await setup("code"),clock=vi.spyOn(Date,"now").mockReturnValue(1900000000000);
+    try{
+      const binding=await f.bind(),scope=f.owner.scope(f.id)!;
+      await completedTurn(f,"first-user","first-answer");
+      const {getConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+      const transcript=getConversationTranscriptStore(edge.profile),before=(await transcript.read(f.id)).entries;
+      if(kind==="revoke")f.store.clearWorkspaceBinding(f.id);
+      if(kind==="recreate"){f.owner.forget(f.id);f.owner.created(f.id,"code",false);}
+      const fresh=await f.bind();expect(fresh.boundAt).toBe(binding.boundAt);expect(fresh.bindingId).not.toBe(binding.bindingId);expect(scope.current()).toBe(false);
+      edge.subscriber=undefined;edge.runOptions=undefined;
+      const old=await f.begin(taskInput(binding,"first-user","first-answer","edited-answer")).then(ack=>({ack}),error=>({error}));
+      const invoked=Boolean(edge.subscriber);
+      if(invoked)await settleTurn(f);
+      const stale={invoked,unchanged:JSON.stringify((await transcript.read(f.id)).entries)===JSON.stringify(before),user:f.store.getSession(f.id)?.messages.at(-2)?.content};
+      await completedTurn(f,"fresh-user","fresh-answer");
+      const edited=await f.begin(taskInput(fresh,"fresh-user","fresh-answer","fresh-edited"));
+      expect(edited.success).toBe(true);await settleTurn(f);
+      expect(stale).toEqual({invoked:false,unchanged:true,user:"Original synthetic question"});
+      expect("error" in old||("ack" in old&&!old.ack.success)).toBe(true);
+    }finally{clock.mockRestore();}
+  });
+  it("a local review opened by the actual AGUI parent cannot consume its preview after same-ms regrant",async()=>{
+    const f=await setup("code",true),clock=vi.spyOn(Date,"now").mockReturnValue(1900000000000);
+    const git=(...args:string[])=>execFileSync("git",["-c","core.autocrlf=false","-c","user.name=Fixture","-c","user.email=fixture@example.invalid",...args],{cwd:edge.root,windowsHide:true,encoding:"utf8",env:{...Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.toUpperCase().startsWith("GIT_"))),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null"}});
+    git("init","--initial-branch=main","--template=");
+    fs.writeFileSync(path.join(edge.root,"fixture.txt"),"before\n");git("add","--","fixture.txt");git("commit","--no-gpg-sign","-m","Synthetic base");
+    fs.writeFileSync(path.join(edge.root,"fixture.txt"),"after\n<<<<<<< conflict\n");git("add","--","fixture.txt");
+    const {createGitService}=await import("../../platform/git/git-service");
+    const gitService=createGitService({getSession:f.store.getSessionForWorkspaceAccess,resolveExecutable:async()=>({command:"git",source:"system",version:"fixture"})});
+    const {sessionRunOwners}=await import("./session-run-owners");
+    const {createLocalCodeReviewConfirmation}=await import("../sessions/code-review-confirmation");
+    const {registerCodeReviewConfirmationIpc}=await import("../sessions/code-review-confirmation-ipc");
+    const {createIpcScope}=await import("../../base/ipc/ipc-scope");
+    // Same current production composition currently used in default-dependencies.
+    const controller=createLocalCodeReviewConfirmation({git:gitService,currentRun:id=>sessionRunOwners.get(id)?.localCodeReview,binding:id=>{const session=f.store.getSession(id);return session?.mode==="code"?session.workspaceBinding:undefined;}});
+    const ipc=createIpcScope();const registration=registerCodeReviewConfirmationIpc({ipc,controller,getChatContents:()=>f.contents,getActiveTarget:()=>f.targets.getActive(),captureTargetSignal:()=>f.targets.captureActiveSignal()});
+    const preview=()=>f.invoke(IPC.CODE_REVIEW_PREVIEW,{sessionId:f.id,view:"staged",paths:["fixture.txt"]});
+    try{
+      const original=await f.bind();await f.start();const parent=sessionRunOwners.get(f.id)?.localCodeReview;expect(parent).toBeDefined();
+      const first=await preview();expect(first.status).toBe("preview");
+      const newer=await f.bind();expect(newer.boundAt).toBe(original.boundAt);expect(newer.bindingId).not.toBe(original.bindingId);expect(sessionRunOwners.get(f.id)?.localCodeReview).toBe(parent);
+      const diff=vi.spyOn(gitService,"localReviewDiff");const before=git("diff","--cached");
+      const result=await f.invoke(IPC.CODE_REVIEW_CONFIRM,{sessionId:f.id,previewId:first.previewId});
+      const stale={status:result.status,reads:diff.mock.calls.length,unchanged:git("diff","--cached")===before};
+      f.finish();await f.waitHook();await f.start();
+      const next=await preview();expect(next.status).toBe("preview");
+      expect((await f.invoke(IPC.CODE_REVIEW_CONFIRM,{sessionId:f.id,previewId:next.previewId})).status).toBe("reviewed");
+      f.finish();await f.waitHook();expect(stale).toEqual({status:"stale",reads:0,unchanged:true});expect(requests).toEqual([]);
+    }finally{registration.dispose();ipc.dispose();await gitService.dispose();clock.mockRestore();}
+  });
+  it("an actual empty scratch opened outside during a parent ABA never receives payload",async()=>{
+    const f=await setup();await f.start();
+    const parent=path.join(edge.root,"learn"),moved=path.join(edge.base,"old-parent"),outside=path.join(edge.base,"outside-parent");
+    fs.mkdirSync(outside);const before=f.bytes();fs.writeFileSync(path.join(outside,"sentinel"),"untouched");
+    let externalScratch:string|undefined,handleId:bigint|undefined;
+    edge.scratchDuringOpen=async(absolute,open)=>{
+      edge.scratchDuringOpen=undefined;
+      fs.renameSync(parent,moved);fs.symlinkSync(outside,parent,"junction");
+      try{const actual=await open();externalScratch=fs.realpathSync(absolute);handleId=(await actual.stat({bigint:true})).ino;expect(path.dirname(externalScratch!)).toBe(outside);expect(fs.statSync(externalScratch!,{bigint:true}).size).toBe(0n);return actual;}
+      finally{fs.unlinkSync(parent);fs.renameSync(moved,parent);}
+    };
+    try{
+      f.finish();await vi.waitFor(()=>expect(externalScratch).toBeDefined());
+      await Promise.resolve(f.edit.mock.results.at(-1)?.value).catch(()=>undefined);await tick();
+      expect(fs.statSync(externalScratch!,{bigint:true}).ino).toBe(handleId);
+      const stale={bytes:fs.statSync(externalScratch!).size,writes:edge.scratchWrites.length,renames:edge.scratchRenames.length,unchanged:f.bytes()===before,sentinel:fs.readFileSync(path.join(outside,"sentinel"),"utf8")};
+      await f.fresh();expect(stale).toEqual({bytes:0,writes:0,renames:0,unchanged:true,sentinel:"untouched"});
+    }finally{edge.scratchDuringOpen=undefined;}
   });
 });
