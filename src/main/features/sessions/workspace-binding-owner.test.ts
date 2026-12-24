@@ -280,3 +280,35 @@ describe("binding-owner lifecycle in the isolated host composition",()=>{
     h.owner.dispose();expect(original.current()).toBe(false);
   });
 });
+
+ describe("B2 actual consumer handoffs (isolated owner)",()=>{
+  it("returns the committed host binding ID for the renderer's next-task intent",async()=>{
+    const h=await setup(),id=h.create();const chosen=await h.pick(id);const result=await h.set(id,chosen);
+    expect(result.ok).toBe(true);const actual=h.store.getWorkspaceBinding(id)!;
+    expect(actual.bindingId).toEqual(expect.any(String));expect(result.binding).toEqual(actual);
+  });
+  it("does not inherit a grant when the directory at the originally selected path was physically replaced",async()=>{
+    const h=await setup(),source=h.create();await h.bind(source);const binding=h.store.getWorkspaceBinding(source)!;
+    const before=fs.statSync(edge.folder,{bigint:true});fs.renameSync(edge.folder,path.join(edge.base,"moved-project"));fs.mkdirSync(edge.folder);
+    const now=fs.statSync(edge.folder,{bigint:true});expect(now.ino!==before.ino||now.dev!==before.dev).toBe(true);
+    const created=await h.invoke(IPC.CHATS_CREATE,{mode:"work",inheritWorkspaceFrom:{sessionId:source,bindingId:binding.bindingId}});
+    if(created.id) expect(h.store.getWorkspaceBinding(created.id)).toBeUndefined();else expect(created.ok).toBe(false);
+  });
+  it("opens a genuinely live sibling grant only for the admitted desktop window, not a foreign frame",async()=>{
+    const h=await setup(),a=h.create(),b=h.create();await h.bind(a);await h.bind(b);h.store.clearWorkspaceBinding(a);h.active(b);
+    edge.shellOpen.mockResolvedValue("");expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:true});expect(edge.shellOpen).toHaveBeenCalledTimes(1);
+    const other=Object.assign(new EventEmitter(),{id:999,isDestroyed:()=>false,mainFrame:{}});
+    const result=await edge.handles.get(IPC.CHATS_OPEN_WORKSPACE)!({sender:other,senderFrame:other.mainFrame},edge.folder);
+    expect(result.ok).toBe(false);expect(edge.shellOpen).toHaveBeenCalledTimes(1);
+  });
+  it("Git uses current owner projection rather than a restored old chat binding",async()=>{
+    const h=await setup(),id=h.create("code");await h.bind(id,"code");const file=path.join(h.store.getRootDir(),"sessions",id+".json");const old=fs.readFileSync(file);
+    const {execFileSync}=await import("node:child_process");const template=path.join(edge.base,"empty-templates");fs.mkdirSync(template);
+    execFileSync("git",["init","--initial-branch=main",`--template=${template}`],{cwd:edge.folder,windowsHide:true,env:{...process.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"NUL"}});
+    const {createGitService}=await import("../../platform/git/git-service");
+    const svc=createGitService({getSession:h.store.getSession,resolveExecutable:async()=>({command:"git",source:"system",version:"isolated-fixture"})});
+    try{expect((await svc.getStatusForSession(id)).state).toBe("ready");h.store.clearWorkspaceBinding(id);fs.writeFileSync(file,old);
+      expect((await svc.getStatusForSession(id)).state).toBe("no_workspace");await h.bind(id,"code");expect((await svc.getStatusForSession(id)).state).toBe("ready");}
+    finally{await svc.dispose();}
+  });
+});
