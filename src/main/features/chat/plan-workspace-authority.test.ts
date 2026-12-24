@@ -185,6 +185,23 @@ describe("registered AGUI plan review uses the original plan grant",()=>{
       expect({reads,approved:review.events().some(x=>x.name==="firefly.plan.approved"),executing:f.plan.getPlanState(f.id)==="EXECUTING"}).toEqual({reads:0,approved:false,executing:false});
     }finally{await review.close();}
   });
+  it("actual preview awaiting the old path does not publish its bytes after same-root retirement",async()=>{
+    const f=await setup();const original=await f.bind(edge.a);const a=await draft(f);
+    const g=pause(),actualRead=fs.promises.readFile.bind(fs.promises);
+    let intercepted=0;
+    const read=vi.spyOn(fs.promises,"readFile").mockImplementation((async(...args:any[])=>{
+      const value=await (actualRead as any)(...args);
+      if(typeof args[0]==="string"&&path.resolve(args[0])===path.resolve(a)&&intercepted++===0)await g.wait();
+      return value;
+    }) as typeof fs.promises.readFile);
+    const review=await openReview(f);
+    try{
+      await g.arrived;const fresh=await f.bind(edge.a);expect(fresh.bindingId).not.toBe(original.bindingId);
+      g.release();await new Promise(resolve=>setTimeout(resolve,50));
+      const events=review.events();
+      expect({reads:intercepted,published:events.some(x=>x.name==="firefly.plan.review"&&x.value.planContent===payload),choice:events.some(x=>x.name==="firefly.choice")}).toEqual({reads:1,published:false,choice:false});
+    }finally{g.release();read.mockRestore();await review.close();}
+  });
 });
 
 function pause(){let release!:()=>void,reached!:()=>void;return (()=>{const arrived=new Promise<void>(resolve=>{reached=resolve;});const held=new Promise<void>(resolve=>{release=resolve;});return {arrived,release,wait:()=>{reached();return held;}};})();}
