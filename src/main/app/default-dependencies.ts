@@ -1215,7 +1215,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getLocalModelProfiles: () => loadModelSettings().modelProfiles ?? [],
       acquireLocalModelLease: id => acquireSavedModelProfileLease(id),
       binding: id => {
-        const session = chatsStore.getSession(id);
+        const session = chatsStore.getSessionForWorkspaceAccess(id);
         return session?.mode === "code" ? session.workspaceBinding ?? undefined : undefined;
       },
     });

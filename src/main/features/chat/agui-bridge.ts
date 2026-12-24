@@ -709,6 +709,7 @@ export function registerAgUiIpc(
             boundRunWorkspace: Object.freeze({ workspaceRoot: binding.workspaceRoot, boundAt: binding.boundAt }),
           }),
           signal: AbortSignal.any([reviewEpoch, abortSource.signal, ended.signal]),
+          ...(originScope?{workspaceCurrent:originScope.directoryCurrent}:{}),
           budgetSignal: budgetLifetime.signal,
           getBudget: () => liveBudget,
         });
