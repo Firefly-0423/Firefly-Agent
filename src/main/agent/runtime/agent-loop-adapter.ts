@@ -16,7 +16,7 @@ import { runInTaskModelBudget } from "../../model/context/task-model-budget";
 import { ContextError } from "../../model/context/context-contracts";
 import { publicRunFailure } from "../../../shared/run-failure";
 import { openTaskModelBudget } from "./task-model-budget-owner";
-import { getRunReviewTracker } from "../review/run-review-tracker";
+import { reviewTargetVersion, getRunReviewTracker } from "../review/run-review-tracker";
 import type { ReviewRunStatus } from "../../../shared/review-types";
 import { sendAgentLoopEventAsAgui } from "./adapter/event-mapper";
 import { completePlanRun } from "./adapter/plan-lifecycle";
@@ -286,7 +286,11 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   try {
     const review = getRunReviewTracker(app.getPath("userData"));
     const reviewStatus: ReviewRunStatus = status;
-    review.finalizeReview(run, session.createdAt, reviewStatus);
+    review.finalizeReview(run, session.createdAt, reviewStatus,options.workspaceAuthority===undefined?undefined:file=>{
+      const authority=options.workspaceAuthority;
+      if(!authority?.directoryCurrent())return false;
+      try{reviewTargetVersion(authority.binding.workspaceRoot,file,false);return true;}catch{return false;}
+    });
   } catch (failure) { console.error("[AgentLoopAdapter] finalizeReview failed:", failure); }
   // This run must not complete a different plan approval that arrived while it was queued.
   const completedPlan = march7 || (pilot && !enteredLoop)

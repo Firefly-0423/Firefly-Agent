@@ -7,6 +7,7 @@ import { structuredPatch } from "diff";
 import type { WorkspaceSnapshot } from "../tools/workspace-handle";
 import type { WorkspaceIdentity } from "../tools/workspace-handle";
 import type { ToolContext } from "../../tooling/registry/tool-context";
+import { protectedFilePolicy } from "../tools/protected-file-targets";
 import { readWorkspaceReviewSource, reviewIdentityKey } from "./workspace-review-source";
 import type {
   ReviewSnapshot,
@@ -59,6 +60,39 @@ function capturedObservation(bytes: Buffer, identity?: WorkspaceIdentity | null)
   return { exists: true, content: detected.content?.toString("utf8") ?? null, meta: { size: bytes.length, hash: sha256(bytes) }, identity };
 }
 
+/** Strict path proof for an explicit historical review operation. No journal path is authority. */
+export function reviewTargetVersion(root:string,file:string,content:boolean):string {
+  const absolute=path.resolve(file),relative=path.relative(root,absolute);
+  if(!path.isAbsolute(file)||!relative||relative===".."||relative.startsWith(".."+path.sep)||path.isAbsolute(relative)||protectedFilePolicy()(absolute))throw Error("REVIEW_TARGET_DENIED");
+  const proof:unknown[]=[];let current=root;
+  const rootStat=fs.lstatSync(root,{bigint:true});
+  if(!rootStat.isDirectory()||rootStat.isSymbolicLink()||path.resolve(fs.realpathSync(root))!==path.resolve(root))throw Error("REVIEW_TARGET_DENIED");
+  proof.push([String(rootStat.dev),String(rootStat.ino)]);
+  const segments=relative.split(path.sep);
+  for(const [index,segment] of segments.entries()){
+    current=path.join(current,segment);
+    const last=index===segments.length-1;
+    let stat:fs.BigIntStats;
+    try{stat=fs.lstatSync(current,{bigint:true});}
+    catch(error){if(last&&(error as NodeJS.ErrnoException).code==="ENOENT"){proof.push("missing");break;}throw error;}
+    if(stat.isSymbolicLink()||path.resolve(fs.realpathSync(current))!==path.resolve(current))throw Error("REVIEW_TARGET_DENIED");
+    if(!last){if(!stat.isDirectory())throw Error("REVIEW_TARGET_DENIED");proof.push([String(stat.dev),String(stat.ino)]);continue;}
+    if(!stat.isFile()||stat.nlink!==1n||stat.ino===0n||(content&&(stat.mode&0o222n)===0n))throw Error("REVIEW_TARGET_DENIED");
+    const fileIdentity=(value:fs.BigIntStats)=>[value.dev,value.ino,value.size,value.mtimeNs,value.ctimeNs,value.mode,value.nlink].map(String);
+    proof.push(fileIdentity(stat));
+    if(content){
+      if(stat.size>5n*1024n*1024n)throw Error("REVIEW_TARGET_DENIED");
+      const fd=fs.openSync(current,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+      try{
+        if(JSON.stringify(fileIdentity(fs.fstatSync(fd,{bigint:true})))!==JSON.stringify(fileIdentity(stat)))throw Error("REVIEW_TARGET_CHANGED");
+        const bytes=fs.readFileSync(fd);
+        if(JSON.stringify(fileIdentity(fs.fstatSync(fd,{bigint:true})))!==JSON.stringify(fileIdentity(stat)))throw Error("REVIEW_TARGET_CHANGED");
+        proof.push(sha256(bytes));
+      }finally{fs.closeSync(fd);}
+    }
+  }
+  return sha256(JSON.stringify(proof));
+}
 export class RunReviewTracker {
   private readonly root: string;
   constructor(userDataRoot: string) {
@@ -205,11 +239,21 @@ export class RunReviewTracker {
     return fs.existsSync(baseline) ? fs.readFileSync(baseline, "utf8") : null;
   }
   hasReviewData(runId: string): boolean { return this.readJournal(runId).length > 0; }
-  finalizeReview(runId: string, startedAt: number, status: ReviewRunStatus): ReviewSnapshot | null {
+  finalizeReview(runId: string, startedAt: number, status: ReviewRunStatus, allowLiveRead?: (file:string)=>boolean): ReviewSnapshot | null {
     const journal = this.readJournal(runId);
     if (journal.length === 0) return null;
     const { captures, renames } = groupJournal(journal);
     const capturedAfter = this.usesCapturedAfter(runId);
+    const observe=(file:string):FileObservation|undefined=>{
+      if(capturedAfter)return this.readHandleAfter(runId,file);
+      if(allowLiveRead&&!allowLiveRead(file))return undefined;
+      const observation=this.readFileSafe(file);
+      if(allowLiveRead&&observation.exists){
+        if(!allowLiveRead(file))return undefined;
+        observation.meta=this.computeFileMeta(file);
+      }
+      return observation;
+    };
     for (const [identity, capture] of captures) if (this.aliasTarget(runId, capture.absPath) !== capture.absPath) captures.delete(identity);
     const changes: ReviewFileChange[] = [];
     const handled = new Set<string>();
@@ -218,12 +262,12 @@ export class RunReviewTracker {
       const identity = sha256(source);
       const capture = captures.get(identity);
       const before = capture ? this.readBeforeContent(runId, identity) : null;
-      const after = capturedAfter ? this.readHandleAfter(runId, destination) : this.readFileSafe(rename.toAbsPath);
+      const after = observe(rename.toAbsPath);
       if (!after) continue;
       const change = this.buildFileChange(capture ?? null, before, after, rename.fromDisplayPath, rename.toDisplayPath, rename.toAbsPath, "renamed");
       if (change) {
         changes.push(change);
-        const sourceAfter = capturedAfter ? this.readHandleAfter(runId, source) : this.readFileSafe(rename.fromAbsPath);
+        const sourceAfter = observe(rename.fromAbsPath);
         if (!sourceAfter?.exists) handled.add(source);
         handled.add(destination);
       }
@@ -231,7 +275,7 @@ export class RunReviewTracker {
     for (const [identity, capture] of captures) {
       if (handled.has(capture.absPath)) continue;
       const before = this.readBeforeContent(runId, identity);
-      const after = capturedAfter ? this.readHandleAfter(runId, capture.absPath) : this.readFileSafe(capture.absPath);
+      const after = observe(capture.absPath);
       if (!after) continue;
       let operation: ReviewFileChange["kind"];
       if (!capture.exists && after.exists) operation = "created";
@@ -256,11 +300,52 @@ export class RunReviewTracker {
     if (!fs.existsSync(location)) return null;
     try { return JSON.parse(fs.readFileSync(location, "utf8")) as ReviewSnapshot; } catch { return null; }
   }
-  finalizeIfPending(runId: string, startedAt: number, status: ReviewRunStatus): ReviewSnapshot | null {
+  finalizeIfPending(runId: string, startedAt: number, status: ReviewRunStatus,allowLiveRead?: (file:string)=>boolean): ReviewSnapshot | null {
     const snapshot = this.loadReview(runId);
     if (snapshot) return snapshot;
     if (!this.hasReviewData(runId)) return null;
-    return this.finalizeReview(runId, startedAt, status);
+    return this.finalizeReview(runId, startedAt, status,allowLiveRead);
+  }
+  /** One local confirmation transaction: all journal endpoints and baseline bytes are bound before any write. */
+  prepareRestore(runId:string,root:string,current:()=>boolean):{targets:readonly string[];commit:()=>Omit<ReviewRestoreOutcome,"ok">}{
+    const inspect=()=>{
+      if(!current())throw Error("REVIEW_WORKSPACE_CHANGED");
+      const raw=fs.readFileSync(this.getJournalPath(runId),"utf8");
+      const events=raw.split("\n").filter(row=>row.trim()).map(row=>JSON.parse(row) as JournalEvent);
+      const targets=new Set<string>(),baseline:string[]=[];
+      for(const event of events){
+        if(event.type==="capture"){
+          if(typeof event.absPath!=="string"||event.hash!==sha256(event.absPath))throw Error("REVIEW_JOURNAL_INVALID");
+          targets.add(event.absPath);
+          const filename=this.getBeforePath(runId,event.hash);
+          const present=[filename,filename+".absent",filename+".binary"].filter(file=>fs.existsSync(file));
+          if(present.length!==1)throw Error("REVIEW_JOURNAL_INVALID");
+          const stat=fs.lstatSync(present[0]);
+          if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>5*1024*1024)throw Error("REVIEW_JOURNAL_INVALID");
+          const bytes=fs.readFileSync(present[0]);
+          if(present[0]===filename&&sha256(bytes)!==event.contentHash)throw Error("REVIEW_JOURNAL_INVALID");
+          baseline.push(event.hash+":"+path.basename(present[0])+":"+sha256(bytes));
+        }else if(event.type==="rename"){
+          if(typeof event.fromAbsPath!=="string"||typeof event.toAbsPath!=="string")throw Error("REVIEW_JOURNAL_INVALID");
+          targets.add(event.fromAbsPath);targets.add(event.toAbsPath);
+        }else if(event.type==="handle-after"){
+          if(typeof event.absPath!=="string")throw Error("REVIEW_JOURNAL_INVALID");targets.add(event.absPath);
+        }else if(event.type==="handle-alias"){
+          if(typeof event.absPath!=="string"||typeof event.capturePath!=="string")throw Error("REVIEW_JOURNAL_INVALID");
+          targets.add(event.absPath);targets.add(event.capturePath);
+        }else throw Error("REVIEW_JOURNAL_INVALID");
+      }
+      if(!targets.size||targets.size>200)throw Error("REVIEW_JOURNAL_INVALID");
+      const paths=[...targets].sort(),versions=paths.map(file=>reviewTargetVersion(root,file,true));
+      if(!current())throw Error("REVIEW_WORKSPACE_CHANGED");
+      return {paths,digest:sha256(JSON.stringify([raw,baseline,versions]))};
+    };
+    const expected=inspect();
+    return Object.freeze({targets:Object.freeze(expected.paths),commit:()=>{
+      if(inspect().digest!==expected.digest||!current())throw Error("REVIEW_TARGET_CHANGED");
+      // Synchronous local mutation. No JavaScript await separates final preflight and dispatch.
+      return this.restoreRun(runId);
+    }});
   }
   restoreRun(runId: string): Omit<ReviewRestoreOutcome, "ok"> {
     const accounting: RestoreAccounting = { restored: 0, skipped: [], failed: [] };

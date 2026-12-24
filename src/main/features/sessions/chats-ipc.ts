@@ -40,7 +40,9 @@ import type { TranscriptEntry } from "../../conversation/transcript/conversation
 import { reconcileTaskTurnEditDisplay } from "../chat/work-code-turn-edit";
 import { projectSSettlementMessages } from "../../agent/loop/conversation-transcript-context";
 import { getStorageContext } from "../../base/storage/storage-context";
-import { getRunReviewTracker } from "../../agent/review/run-review-tracker";
+import { getCurrentLevel } from "../../platform/permission/permission";
+import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execution-coordinator";
+import { getRunReviewTracker, reviewTargetVersion } from "../../agent/review/run-review-tracker";
 import { getAdapterForConfig } from "../../model/providers";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint } from "../../../shared/context-window";
@@ -749,9 +751,22 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   // 正常结束的 Run 已在 harness-adapter 里主动 finalize；
   // 崩溃恢复（interrupted）的 Run 在这里按 "halted" 补生成；
   // 仍在运行（status=running）的 Run 不生成快照，避免拿到不完整的 diff。
-  ipc.handle(IPC.REVIEW_GET, (_event, runId: string) => {
+  ipc.handle(IPC.REVIEW_GET, (event, runId: string) => {
     if (!runId || typeof runId !== "string") return null;
     const reviews = getRunReviewTracker(app.getPath("userData"));
+    if(choices){
+      if(!choices.trusted(event)||!/^[a-zA-Z0-9_-]{1,128}$/.test(runId))return null;
+      const run=getAgentRunStore(app.getPath("userData")).get(runId),active=activeChatTargetRegistry.getActive();
+      if(!run||active?.sessionId!==run.conversationId||active.webContentsId!==event.sender.id||
+        (active.mode!=="code"&&active.mode!=="work")||chatsStore.getSessionKind(run.conversationId)?.mode!==active.mode)return null;
+      const saved=reviews.loadReview(runId);if(saved)return saved;
+      if(run.status==="running")return null;
+      const captured=chatsStore.captureWorkspaceBindingForAccess(run.conversationId);
+      return reviews.finalizeIfPending(runId,run.createdAt,"halted",file=>{
+        if(!captured?.directoryCurrent()||run.request.workspaceRoot!==captured.binding.workspaceRoot)return false;
+        try{reviewTargetVersion(captured.binding.workspaceRoot,file,false);return true;}catch{return false;}
+      });
+    }
     const saved = reviews.loadReview(runId);
     if (saved) return saved;
     const run = getAgentRunStore(app.getPath("userData")).get(runId);
@@ -762,11 +777,29 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   // ── Review 恢复：把本次 Run 改过的文件回滚到运行前 ──
   // 以 journal 和 before/ 基线为准；二进制文件只存元数据，无法恢复，计入 skipped。
   // 单个文件恢复失败不影响其他文件，failed 非空时 ok=false。
-  ipc.handle(IPC.REVIEW_RESTORE, (_event, runId: string) => {
+  ipc.handle(IPC.REVIEW_RESTORE, async (event, runId: string) => {
     const nothingRestored = (error: string) => ({ ok: false, restored: 0, skipped: [], failed: [], error });
     if (!runId || typeof runId !== "string") return nothingRestored("invalid runId");
     const reviews = getRunReviewTracker(app.getPath("userData"));
     try {
+      if(choices){
+        if(!choices.trusted(event)||!/^[a-zA-Z0-9_-]{1,128}$/.test(runId)||getCurrentLevel()==="read-only")return nothingRestored("REVIEW_WORKSPACE_DENIED");
+        const run=getAgentRunStore(app.getPath("userData")).get(runId),active=activeChatTargetRegistry.getActive();
+        const isActive=()=>{const now=activeChatTargetRegistry.getActive();return choices.trusted(event)&&now?.sessionId===run?.conversationId&&now?.webContentsId===event.sender.id&&now?.mode===active?.mode&&chatsStore.getSessionKind(run!.conversationId)?.mode===now?.mode;};
+        if(!run||run.status==="running"||!active||!isActive()||(active.mode!=="code"&&active.mode!=="work"))return nothingRestored("REVIEW_WORKSPACE_DENIED");
+        const captured=chatsStore.captureWorkspaceBindingForAccess(run.conversationId),root=captured?.binding.workspaceRoot;
+        if(!captured||!root||run.request.workspaceRoot!==root)return nothingRestored("REVIEW_WORKSPACE_DENIED");
+        const window=BrowserWindow.fromWebContents(event.sender),activeSignal=activeChatTargetRegistry.captureActiveSignal();
+        if(!window||window.isDestroyed()||!activeSignal)return nothingRestored("REVIEW_WORKSPACE_DENIED");
+        const current=()=>!activeSignal.aborted&&!window.isDestroyed()&&isActive()&&getCurrentLevel()!=="read-only"&&captured.directoryCurrent();
+        const prepared=reviews.prepareRestore(runId,root,current);
+        const answer=await dialog.showMessageBox(window,{type:"question",title:"Restore reviewed files",message:"Restore these exact files to their recorded pre-run contents?",detail:prepared.targets.join("\n"),buttons:["Cancel","Restore"],defaultId:0,cancelId:0,noLink:true});
+        if(answer.response!==1||!current())return nothingRestored("REVIEW_RESTORE_CANCELLED");
+        const coordinator=getWorkspaceExecutionCoordinator(root),operationId="manual-review:"+randomUUID();
+        const outcome=await coordinator.runLeaf({workspaceId:coordinator.workspaceId,parentRunId:operationId,groupId:operationId,agentId:"manual-workspace-editor",childRunId:operationId,toolCallId:operationId},"exclusive",activeSignal,async()=>prepared.commit())
+          .finally(()=>coordinator.closeGroup(operationId));
+        return {ok:outcome.failed.length===0,...outcome};
+      }
       const outcome = reviews.restoreRun(runId);
       return { ok: outcome.failed.length === 0, ...outcome };
     } catch (err) {
