@@ -493,6 +493,33 @@ describe("B2 actual workspace file IPC authority",()=>{
     await h.bind(id);expect(await call()).toMatchObject({ok:true});
     expect({ok:stale.ok,content:stale.content??null,entries:stale.entries??null}).toEqual({ok:false,content:null,entries:null});
   });
+  it.each(["read","list"] as const)("the final %s disclosure gate denies a real native result whose grant was revoked during I/O",async(op)=>{
+    const {h,id,read,list}=await filesFixture();const call=op==="read"?read:list;
+    expect(await call()).toMatchObject({ok:true});
+    let release!:()=>void;const held=new Promise<void>(done=>{release=done;});
+    let reached!:()=>void;const ioComplete=new Promise<void>(done=>{reached=done;});
+    const method=op==="read"?"readFile":"readdir";
+    const original=fs.promises[method];
+    const wrapped=async (...args:unknown[])=>{
+      const result=await Reflect.apply(original,fs.promises,args);
+      reached();await held;return result;
+    };
+    // Delegate to real native I/O. Suspend only its continuation before returning the bytes/entries.
+    const spy=vi.spyOn(fs.promises,method).mockImplementation(wrapped as never);
+    try{
+      const pending=call();await ioComplete;expect(h.store.clearWorkspaceBinding(id)).toBeTruthy();release();
+      const stale=await pending;
+      expect({ok:stale.ok,content:stale.content??null,entries:stale.entries??null}).toEqual({ok:false,content:null,entries:null});
+    }finally{release();spy.mockRestore();}
+    await h.bind(id);expect(await call()).toMatchObject({ok:true});
+  });
+  it("main-frame navigation retires an already started preview without changing an independently live grant",async()=>{
+    const {h,id,read}=await filesFixture();expect(await read()).toMatchObject({ok:true});
+    const pending=read();h.event.sender.emit("did-start-navigation",{isMainFrame:true});
+    expect(await pending).toEqual({ok:false,code:"FORBIDDEN"});
+    expect(h.owner.scope(id)?.current()).toBe(true);
+    expect(await read()).toMatchObject({ok:true});
+  });
   it("a native save approval cannot cross into a different genuine same-root same-millisecond binding",async()=>{
     const {h,id,file,read}=await filesFixture();
     const fixed=vi.spyOn(Date,"now").mockReturnValue(1890000000000);

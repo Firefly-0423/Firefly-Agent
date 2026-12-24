@@ -474,6 +474,13 @@ export function captureWorkspaceBindingForRun(sessionId:string,mode:Conversation
   const scope=processWorkspace.scope(sessionId);
   return scope?.binding && scope.mode===mode && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,observedDirectoryKey:scope.observedDirectoryKey,directoryCurrent:scope.directoryCurrent}) : null;
 }
+/** A consumer captures the actual live cell once, never a replacement grant at the same path.
+ * undefined preserves the legacy composition; null is an isolated owner denial. */
+export function captureWorkspaceBindingForAccess(sessionId:string) {
+  if(!processWorkspace)return undefined;
+  const scope=processWorkspace.scope(sessionId);
+  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent}) : null;
+}
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
   if(!processWorkspace)return read(sessionId)?.workspaceBinding;
   const scope=processWorkspace.scope(sessionId);return scope?.binding && scope.directoryCurrent()?scope.binding:undefined;
