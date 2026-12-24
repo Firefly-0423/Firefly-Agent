@@ -109,30 +109,30 @@ describe("actual ordinary Code plan dispatcher and both runtime preparation path
     expect(path.relative(edge.b,path.resolve(b)).startsWith("..")).toBe(false);
     expect(a).not.toBe(b);expect(fs.readFileSync(a,"utf8")).toBe(payload);
   });
-  it("an actual ordinary plan cannot write the old plan path after a new same-session grant",async()=>{
-    const f=await setup();await f.bind(edge.a);const a=await draft(f),before=fs.readFileSync(a,"utf8");
-    await f.bind(edge.b);
+  it.each(["different-root","same-root-same-ms"] as const)("an actual ordinary plan cannot write the old path after %s same-session grant",async kind=>{
+    const f=await setup();vi.spyOn(Date,"now").mockReturnValue(1900000000000);const original=await f.bind(edge.a);const a=await draft(f),before=fs.readFileSync(a,"utf8");
+    const selected=kind==="same-root-same-ms"?edge.a:edge.b;const fresh=await f.bind(selected);expect(fresh.boundAt).toBe(original.boundAt);expect(fresh.bindingId).not.toBe(original.bindingId);
     let written=false;
     try{const run=await f.open();try{written=(await run.dispatch("write_plan",{content:"UNAUTHORIZED_OLD_PLAN_REWRITE"})).outcome==="success";}finally{await run.close();}}catch{/* A revoked plan may deny run preparation itself. */}
     const stale={written,unchanged:fs.readFileSync(a,"utf8")===before};
     f.plan.exitPlanMode(f.id);const b=await draft(f);
-    expect(path.relative(edge.b,path.resolve(b)).startsWith("..")).toBe(false);
+    expect(path.relative(selected,path.resolve(b)).startsWith("..")).toBe(false);
     expect(stale).toEqual({written:false,unchanged:true});
   });
-  it("an approved old plan cannot enter the ordinary fresh run context after rebinding",async()=>{
-    const f=await setup();await f.bind(edge.a);const a=await draft(f);approve(f,a);
-    await f.bind(edge.b);
+  it.each(["different-root","same-root-same-ms"] as const)("an approved old plan cannot enter the ordinary fresh run context after %s rebinding",async kind=>{
+    const f=await setup();vi.spyOn(Date,"now").mockReturnValue(1900000000000);const original=await f.bind(edge.a);const a=await draft(f);approve(f,a);
+    const next=await f.bind(kind==="same-root-same-ms"?edge.a:edge.b);expect(next.boundAt).toBe(original.boundAt);expect(next.bindingId).not.toBe(original.bindingId);
     let leaked=false,unrestricted=false;
     try{const run=await f.open();try{leaked=JSON.stringify(run.prepared.runMessages).includes("PLAN_SECRET_FROM_A");unrestricted=run.prepared.planState==="NORMAL";}finally{await run.close();}}catch{/* Explicit abort is acceptable. */}
     expect({leaked,unrestricted}).toEqual({leaked:false,unrestricted:false});
   });
-  it("actual queued approved-plan dispatch cannot send an older plan after its original grant is retired",async()=>{
-    const f=await setup();await f.bind(edge.a);const a=await draft(f);approve(f,a);
+  it.each(["different-root","same-root-same-ms"] as const)("actual queued plan dispatch rejects %s retirement",async kind=>{
+    const f=await setup();vi.spyOn(Date,"now").mockReturnValue(1900000000000);const original=await f.bind(edge.a);const a=await draft(f);approve(f,a);
     const queued=await f.open(true);
     expect(queued.prepared.queuedApprovedPlan).toBeDefined();
     expect(JSON.stringify(queued.prepared.runMessages)).not.toContain("PLAN_SECRET_FROM_A");
     try{
-      await f.bind(edge.b);
+      const fresh=await f.bind(kind==="same-root-same-ms"?edge.a:edge.b);expect(fresh.boundAt).toBe(original.boundAt);expect(fresh.bindingId).not.toBe(original.bindingId);
       const late=await f.admitQueuedPlanAtDispatch(queued.config,queued.prepared,queued.signal).then(value=>({value}),error=>({error}));
       expect("error" in late).toBe(true);
       const stored=queued.prepared.runStore.get(queued.prepared.runId);
@@ -169,15 +169,15 @@ describe("registered AGUI plan review uses the original plan grant",()=>{
     const events=()=>f.contents.send.mock.calls.filter(([channel])=>channel===IPC.AGUI_EVENT).map(([,packet])=>packet);
     return {ack,events,close:async()=>{cancelPendingChoicesForRun(ack.runId);await vi.waitFor(()=>expect(hasActiveConversationRun()).toBe(false));}};
   }
-  it("actual plan review sends the selected plan, but confirmation after rebind cannot read or approve again",async()=>{
-    const f=await setup();await f.bind(edge.a);const a=await draft(f);
+  it.each(["different-root","same-root-same-ms"] as const)("actual plan review rejects confirmation after %s rebind",async kind=>{
+    const f=await setup();vi.spyOn(Date,"now").mockReturnValue(1900000000000);const original=await f.bind(edge.a);const a=await draft(f);
     const review=await openReview(f);
     try{
       await vi.waitFor(()=>expect(review.events().some(x=>x.name==="firefly.choice")).toBe(true));
       expect(review.events().find(x=>x.name==="firefly.plan.review")?.value.planContent).toBe(payload);
       const card=review.events().find(x=>x.name==="firefly.choice").value;
       const interactionId=card.interactionId??card.id;expect(interactionId).toBeTypeOf("string");
-      await f.bind(edge.b);
+      const fresh=await f.bind(kind==="same-root-same-ms"?edge.a:edge.b);expect(fresh.boundAt).toBe(original.boundAt);expect(fresh.bindingId).not.toBe(original.bindingId);
       const actualRead=vi.spyOn(fs.promises,"readFile");
       await f.invoke(IPC.CHOICE_RESOLVE,{id:interactionId,answer:{requestId:interactionId,answers:[{field:"plan_decision",selectedValues:["approve"]}]}});
       await review.close();await new Promise(resolve=>setTimeout(resolve,30));
