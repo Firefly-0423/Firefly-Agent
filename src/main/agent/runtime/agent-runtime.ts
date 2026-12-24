@@ -262,6 +262,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       }
     }
     const dependencies = optionDependencies();
+    if(mainContext?.workspaceAuthority!==undefined)dependencies.originalWorkspaceAuthority=mainContext.workspaceAuthority;
     if (mainContext?.codeWritePilot) {
       dependencies.codeWritePilot = true;
       dependencies.buildPluginPromptContext = undefined;

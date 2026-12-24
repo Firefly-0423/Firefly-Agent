@@ -261,7 +261,7 @@ describe("isolated Learn additional actual boundary controls",()=>{
   it("revocation during actual runtime preparation prevents subsequent vault eligibility probes and Learn I/O",async()=>{
     const f=await setup(),g=gate();f.controls.beforePluginContext=g.pause;
     try{
-      const pending=f.begin();await g.arrived;
+      const pending=f.begin().catch(error=>({success:false,error}));await g.arrived;
       f.store.clearWorkspaceBinding(f.id);
       f.read.mockClear();f.buildRequest.mockClear();
       const probe=vi.spyOn(fs,"existsSync");

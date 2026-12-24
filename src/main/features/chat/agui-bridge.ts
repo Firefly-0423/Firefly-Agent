@@ -383,15 +383,16 @@ export function registerAgUiIpc(
     const transcriptStore = getConversationTranscriptStore(app.getPath("userData"));
     let mustUseTranscript = false;
     const conversationMode = storedSession.mode ?? (storedSession.purpose === "proactive-chat" ? "chat" : "work");
-    // Post-turn Learn owns only the original Work cell captured at admission.
-    // The legacy owner contract is undefined; isolated denial must never use the history projection.
-    const learnScope=conversationMode==="work"?chatsStore.captureWorkspaceBindingForAccess(conversationId,()=>{
+    // One original Main cell owns desktop Work/Code preparation and post-turn Learn.
+    // Legacy is undefined; isolated denial must never re-sign a newer grant or a history projection.
+    const originScope=conversationMode!=="chat"?chatsStore.captureWorkspaceBindingForAccess(conversationId,()=>{
       const window=resolveChatWindow();
       return !!window&&!window.isDestroyed()&&!origin.isDestroyed()&&window.webContents===origin
         &&!!invocation.senderFrame&&invocation.senderFrame===origin.mainFrame
-        &&chatsStore.getSessionKind(conversationId)?.mode==="work"
+        &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode
         &&(request.workspaceBindingSessionId===undefined||request.workspaceBindingSessionId===conversationId);
     }):undefined;
+    if(originScope===null){lifecycle?.onConversationEnded();throw Error("WORKSPACE_AUTHORITY_REVOKED");}
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
     const taskEdit = request.workCodeTurnEdit;
     const selectedTarget = taskEdit ? activeChatTargetRegistry.getActive() : null;
@@ -569,7 +570,9 @@ export function registerAgUiIpc(
       const attachmentContext: MainBuildOptionsContext | undefined = memory?.prepareAttachmentGrant && request.userTurnId
         ? { attachmentGrant: await memory.prepareAttachmentGrant(invocation, conversationId, { userTurnId: request.userTurnId, ...(memoryAuthorization ? { authorization: memoryAuthorization } : {}) }) }
         : undefined;
-      const mainContext = pilotToken ? { ...attachmentContext, codeWritePilot: true as const } : attachmentContext;
+      const mainContext = originScope!==undefined
+        ? { ...attachmentContext, ...(pilotToken?{codeWritePilot:true as const}:{}), workspaceAuthority:originScope }
+        : pilotToken ? { ...attachmentContext, codeWritePilot: true as const } : attachmentContext;
       if (memory?.prepareAttachmentGrant) {
         if (readScopes.length && !attachmentContext?.attachmentGrant) throw Error("MEMORY_ATTACHMENT_DENIED");
         if (attachmentContext?.attachmentGrant) {
@@ -601,6 +604,8 @@ export function registerAgUiIpc(
         modelProfileId: storedSession.modelProfileId,
         executionMode,
       }));
+      if(originScope!==undefined&&(!originScope.directoryCurrent()||preparation.options.resolvedWorkspaceRoot!==originScope.binding.workspaceRoot))
+        throw Error("WORKSPACE_AUTHORITY_REVOKED");
       if (taskEdit) {
         assertEditTarget();
         if (!preparation.boundRunWorkspace || preparation.boundRunWorkspace.workspaceRoot !== taskEdit.workspaceRoot
@@ -772,13 +777,13 @@ export function registerAgUiIpc(
       const seed = chatsStore.getSession(conversationId)?.messages.find(row => row.id === identity.assistantTurnId);
       display = new RunDisplayAccumulator(seed ?? { id: identity.assistantTurnId, role: "model", content: "", at: beganAt }, executionId);
     }
-    const learnWorkspaceCurrent=learnScope===undefined?undefined:()=>{
-      try{return !!learnScope&&learnScope.directoryCurrent()&&runOptions.resolvedWorkspaceRoot===learnScope.binding.workspaceRoot
+    const learnWorkspaceCurrent=conversationMode!=="work"||originScope===undefined?undefined:()=>{
+      try{return !!originScope&&originScope.directoryCurrent()&&runOptions.resolvedWorkspaceRoot===originScope.binding.workspaceRoot
         &&policyFor(runOptions.permissionMode==="allow_all"?"full":getCurrentLevel(),"fs-write")==="allow";}
       catch{return false;}
     };
     const learningSpace=learnWorkspaceCurrent
-      ?learnWorkspaceCurrent()?openKnowledgeWorkspace(conversationMode,learnScope?.binding.workspaceRoot):undefined
+      ?learnWorkspaceCurrent()?openKnowledgeWorkspace(conversationMode,originScope?.binding.workspaceRoot):undefined
       :openKnowledgeWorkspace(conversationMode,storedSession.workspaceBinding?.workspaceRoot);
     const threadKey = `thread-${Date.now()}`;
     const runner = new FireflyAgent({ threadId: threadKey, description: "流萤主聊天" });
