@@ -82,13 +82,29 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const {createTranscriptSink}=await import("../../agent/loop/transcript-sink");
   const {getAdapterForConfig}=await import("../../model/providers");
   const commands:string[]=[];
+  // Derive the exact real Worker boundary from the checked-out implementation,
+  // not an arbitrary ordinal from an incidental additional validation.
+  const contextSource=fs.readFileSync(path.join(process.cwd(),"src/main/memory/context/main-context.ts"),"utf8");
+  const invocation=contextSource.indexOf("async function invokeClaimedRequest");
+  const finalBlock=contextSource.indexOf("const admitted=await options.actorAuthority.coordinate",invocation);
+  const finalCommand=contextSource.indexOf('await command(state.actor,"validateResponse",responseBody(state));',finalBlock);
+  expect(invocation).toBeGreaterThan(0);expect(finalBlock).toBeGreaterThan(invocation);expect(finalCommand).toBeGreaterThan(finalBlock);
+  const finalLine=1+contextSource.slice(0,finalCommand).split("\n").length-1;
+  let finalHook:(()=>Promise<void>)|undefined;const finalHits:{sessionId:string;stack:string}[]=[];
   const memory=createMainDefaultMemory({
    getChatWindow:()=>edge.window,targets,getSession:store.getSession,getSessionKind:store.getSessionKind,
    getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,getSessionModelSelectionRevision:store.getSessionModelSelectionRevision,
    listSessionIds:()=>store.listSessions().map(x=>x.id),lookupSessionTitles:store.lookupSessionTitles,
    store:transcript,runReader:{get:id=>runStore.evidence(id),session:id=>runStore.session(id)},settings:()=>settings,
    openBackend:async()=>({transport:{
-    sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>{commands.push(String((c as any).kind));return repo.contextCommand(c)},
+    sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>{
+     const command=c as any;commands.push(String(command.kind));
+     const stack=new Error().stack??"",result=repo.contextCommand(c);
+     if(finalHook&&command.kind==="validateResponse"&&stack.includes("main-context.ts:"+finalLine+":")){
+      finalHits.push({sessionId:command.body.sessionId,stack});const hook=finalHook;finalHook=undefined;await hook();
+     }
+     return result;
+    },
     policyCommand:async c=>repo.policyCommand(c),recallCommand:async c=>repo.recallCommand(c),historyCommand:async c=>repo.historyCommand(c)
    },endpointFactory:async()=>{throw Error("F2 needs actual SQLite owner, not legacy native fallback")},close:async()=>{}})
   });
@@ -105,7 +121,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
    return authority!;
   }
-  async function turn(id:string,mode:Mode,text:string){
+  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>){
    active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
    expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
    await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});
@@ -115,13 +131,24 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const run=await memory.openRun(input);
    const prior=wire.filter(w=>w.status===200).length;
    try{
-    await expect(run.call({adapter:getAdapterForConfig(config),config,request:{model:config.model,stream:false,messages:[{role:"user",content:text}]},timeoutMs:10000})).resolves.toMatchObject({text:"Synthetic F2 completed."});
+    const finalBefore=finalHits.length;finalHook=late;
+    const call=run.call({adapter:getAdapterForConfig(config),config,request:{model:config.model,stream:false,messages:[{role:"user",content:text}]},timeoutMs:10000});
+    if(late){
+     const result=await call.then(value=>({value}),e=>({error:String(e)}));
+     expect(finalHits.slice(finalBefore).map(x=>x.sessionId)).toEqual([id]);
+     fs.writeFileSync(path.join(evidence,"final-boundary-"+id+".json"),JSON.stringify({hits:finalHits.slice(finalBefore),result},null,2),{flag:"wx"});
+     const current=wire.filter(w=>w.status===200).slice(prior);
+     expect.soft(current).toHaveLength(0);
+     if(!current.length)expect(result).toMatchObject({error:expect.stringMatching(/MEMORY_CONTEXT_SEND_UNKNOWN|MEMORY_.*REVOKED|MEMORY_.*DENIED/)});
+     return current.map(w=>w.raw.toString("utf8")).join("\n");
+    }
+    await expect(call).resolves.toMatchObject({text:"Synthetic F2 completed."});
     await run.bindSink(sink).appendAssistant({message:{role:"assistant",content:"Synthetic F2 completed."}});
     const current=wire.filter(w=>w.status===200);expect(current.length-prior).toBe(1);
     return current.at(-1)!.raw.toString("utf8");
-   }finally{await run.close();admission.release();}
+   }finally{finalHook=undefined;await run.close();admission.release();}
   }
-  return {store,repo,memory,transcript,owner,commands,create,bind,turn,close:async()=>{await memory.close();owner.dispose();transcriptOwner.close();repo.close()}};
+  return {store,repo,memory,transcript,owner,commands,create,bind,turn,active,close:async()=>{await memory.close();owner.dispose();transcriptOwner.close();repo.close()}};
  }
  try{
   phase=await boot();
@@ -158,6 +185,23 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   await phase.bind(work,"work");await phase.bind(code,"code");
   const regained=await phase.turn(code,"code","quartz");
   expect(regained).toContain(marker);expect(regained).toContain(globalMarker);
+  // Real final Worker-await revocation; UUID and Main owner evidence prove that
+  // same-root regrant is a new cell, not merely a changed display string.
+  const lateSource=phase.create("code");await phase.bind(lateSource,"code");
+  const sourceOld=phase.store.captureWorkspaceBindingForRun(work,"work")!;
+  const lateSourceWire=await phase.turn(lateSource,"code","quartz source final boundary",async()=>{
+   expect(phase!.store.clearWorkspaceBinding(work)).toBeTruthy();
+   const next=await phase!.bind(work,"work");expect(next.binding.bindingId).not.toBe(sourceOld.binding.bindingId);
+   expect(sourceOld.directoryCurrent()).toBe(false);phase!.active(lateSource,"code");
+  });
+  expect.soft(lateSourceWire).not.toContain(marker);
+  const lateReceiver=phase.create("code");const receiverOld=await phase.bind(lateReceiver,"code");
+  const lateReceiverWire=await phase.turn(lateReceiver,"code","quartz receiver final boundary",async()=>{
+   expect(phase!.store.clearWorkspaceBinding(lateReceiver)).toBeTruthy();
+   const next=await phase!.bind(lateReceiver,"code");expect(next.binding.bindingId).not.toBe(receiverOld.binding.bindingId);
+   expect(receiverOld.directoryCurrent()).toBe(false);
+  });
+  expect.soft(lateReceiverWire).not.toContain(marker);
   // Rebinding the original source to B cannot reclassify historical A bytes.
   phase.store.clearWorkspaceBinding(work);await phase.bind(work,"work",projectB);
   const foreign=phase.create("code");await phase.bind(foreign,"code",projectB);
