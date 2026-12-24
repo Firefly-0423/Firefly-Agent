@@ -539,3 +539,79 @@ describe("B2 actual workspace file IPC authority",()=>{
     }finally{fixed.mockRestore();}
   });
 });
+// B2 client handoff: production preload and renderer state helpers over the actual
+// isolated Main IPC registrations; controlled transport is not a GUI or OS picker claim.
+describe("B2 real preload and renderer workspace intent handoff",()=>{
+  async function clientFixture(){
+    const h=await setup();
+    const {createChatStoreApi}=await import("../../../preload/agui");
+    const invoke=vi.fn(async(channel:string,...args:unknown[])=>h.invoke(channel,args[0]));
+    const bridge=createChatStoreApi({invoke,send:vi.fn(),on:vi.fn(),removeListener:vi.fn()},"fixture-page-71");
+    return {h,bridge,invoke};
+  }
+  it("actual preload PICK sends the intended active session/mode and returns a host-issued reference",async()=>{
+    const {h,bridge,invoke}=await clientFixture();const id=h.create("code");h.active(id,"code");
+    const intent={purpose:"bind-session",sessionId:id,mode:"code"} as const;
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    // Exercise the intended client contract even while the current preload has no parameter.
+    const picked=await (bridge.pickWorkspaceFolder as (request:typeof intent)=>Promise<any>)(intent);
+    const sent=invoke.mock.calls[0];const dialogCalls=edge.dialog.mock.calls.length;
+    if(!picked.ok){
+      edge.dialog.mockReset();const control=await h.pick(id,"code");expect(control.selectionRef).toEqual(expect.any(String));
+    }
+    expect({sent,dialogCalls,picked}).toMatchObject({sent:[IPC.CHATS_PICK_WORKSPACE_FOLDER,intent],dialogCalls:1,picked:{ok:true,path:fs.realpathSync(edge.folder),selectionRef:expect.any(String)}});
+  });
+  it("actual preload SET forwards the original opaque reference and returns the committed host bindingId",async()=>{
+    const {h,bridge,invoke}=await clientFixture();const id=h.create(),picked=await h.pick(id);
+    expect(picked.selectionRef).toEqual(expect.any(String));
+    const set=bridge.setWorkspace as (id:string,root:string,selectionRef?:string)=>Promise<any>;
+    const result=await set(id,picked.path,picked.selectionRef);
+    const sent=invoke.mock.calls[0];const committed=h.store.getWorkspaceBinding(id);
+    if(!result.ok)expect(await h.set(id,picked)).toMatchObject({ok:true,binding:{bindingId:expect.any(String)}});
+    expect({sent,result,actual:committed?.bindingId}).toMatchObject({
+      sent:[IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef}],
+      result:{ok:true,binding:{bindingId:expect.any(String)}},actual:expect.any(String),
+    });
+    expect(result.binding.bindingId).toBe(committed?.bindingId);
+    expect(await set(id,picked.path,picked.selectionRef)).toMatchObject({ok:false});
+  });
+  it("renderer pending workspace helper passes the reserved welcome reference into the real new-session SET",async()=>{
+    const {h,bridge}=await clientFixture();
+    const {bindPendingWorkspace}=await import("../../../renderer/react/features/chat/pages/pending-workspace");
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const picked=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"new-task",mode:"work"});
+    expect(picked).toMatchObject({ok:true,selectionRef:expect.any(String)});
+    const created=await bridge.create({mode:"work",workspaceSelectionRef:picked.selectionRef} as Parameters<typeof bridge.create>[0]);
+    h.active(created.id);
+    // Isolate the renderer helper from the already demonstrated preload parameter loss.
+    // The adapter forwards whatever the real helper gave it to the actual host.
+    const set=vi.fn(async(id:string,root:string,selectionRef?:string)=>h.invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:root,selectionRef}));
+    const bound=vi.fn(),clear=vi.fn();await bindPendingWorkspace(created.id,picked,{store:()=>({setWorkspace:set}),bound,clear});
+    const committed=h.store.getWorkspaceBinding(created.id);
+    if(!committed)expect(await h.set(created.id,picked)).toMatchObject({ok:true});
+    expect({calls:set.mock.calls,actual:committed?.bindingId,bound:bound.mock.calls,clear:clear.mock.calls.length}).toMatchObject({
+      calls:[[created.id,picked.path,picked.selectionRef]],actual:expect.any(String),bound:[[picked.displayName]],clear:1,
+    });
+  });
+  it("renderer inheritance state preserves a genuine source reference rather than a display-only path",async()=>{
+    const {h,bridge}=await clientFixture();const {inheritedTaskWorkspace}=await import("../../../renderer/react/features/chat/pages/new-task-state");
+    const source=h.create();await h.bind(source);const binding=h.store.getWorkspaceBinding(source)!;
+    const sourceProjection={...binding,sessionId:source};
+    const pending=inheritedTaskWorkspace(undefined,sourceProjection,undefined) as {path:string;inheritWorkspaceFrom?:{sessionId:string;bindingId:string}};
+    const fresh=await bridge.create({mode:"work",inheritWorkspaceFrom:pending.inheritWorkspaceFrom} as Parameters<typeof bridge.create>[0]);
+    const actual=h.store.getWorkspaceBinding(fresh.id);
+    if(!actual){const control=await h.invoke(IPC.CHATS_CREATE,{mode:"work",inheritWorkspaceFrom:{sessionId:source,bindingId:binding.bindingId}});expect(h.store.getWorkspaceBinding(control.id)?.bindingId).not.toBe(binding.bindingId);}
+    expect({pending,actual}).toMatchObject({pending:{path:binding.workspaceRoot,inheritWorkspaceFrom:{sessionId:source,bindingId:binding.bindingId}},actual:{workspaceRoot:binding.workspaceRoot,bindingId:expect.any(String)}});
+    expect(actual?.bindingId).not.toBe(binding.bindingId);
+  });
+  it("client path alone, wrong reference and a cancelled native picker do not grant or revoke a valid existing scope",async()=>{
+    const {h,bridge}=await clientFixture();const id=h.create();await h.bind(id);const old=h.store.getWorkspaceBinding(id)!;
+    const other=h.create();h.active(other);expect(await bridge.setWorkspace(other,old.workspaceRoot)).toMatchObject({ok:false});
+    expect(h.store.getWorkspaceBinding(other)).toBeUndefined();h.active(id);
+    const picked=await h.pick(id);
+    expect(await (bridge.setWorkspace as (id:string,root:string,ref:string)=>Promise<any>)(id,picked.path,"wrong-ticket")).toMatchObject({ok:false});
+    edge.dialog.mockResolvedValueOnce({canceled:true,filePaths:[]});
+    expect(await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode:"work"})).toMatchObject({ok:false,canceled:true});
+    expect(await h.set(id,picked)).toMatchObject({ok:false});expect(h.store.getWorkspaceBinding(id)).toEqual(old);
+  });
+});
