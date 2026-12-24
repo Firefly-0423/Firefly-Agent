@@ -432,3 +432,15 @@ describe("B2 physical retirement propagates to actual workspace epochs",()=>{
     }finally{stop();}
   });
 });
+
+it("observed retirement in the existing OPEN path invalidates the real workspace epoch even when the old reader's binding check already denies",async()=>{
+  const h=await setup(),id=h.create();await h.bind(id);h.active(id);const oldReader=await reader(h,id);
+  const {workspaceBindingEpochReader}=await import("../../agent/runtime/run-local-retrieval");const epoch=workspaceBindingEpochReader(h.store)!;const original=epoch(id);const events:string[]=[];
+  const unsub=h.store.onWorkspaceBindingChanged(k=>events.push(k));
+  try{expect(oldReader.workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));const restore=exchangeBoundDirectory();
+    expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:false});expect(h.store.getWorkspaceBinding(id)).toBeUndefined();
+    const retired=epoch(id)!==original,observed=[...events];restore();expect(oldReader.workspaceRoot("search_text")).toBeUndefined();
+    await h.bind(id);expect((await reader(h,id)).workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));
+    expect({retired,observed}).toEqual({retired:true,observed:[id]});
+  }finally{unsub();}
+});
