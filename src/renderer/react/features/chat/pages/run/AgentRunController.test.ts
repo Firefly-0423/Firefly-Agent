@@ -23,6 +23,7 @@ function memory() {
 function observer() {
   let todos: TodoStateBySession = {};
   return {
+    onWorkCodeTurnUnavailable:vi.fn(),
     patchMessage: vi.fn<AgentRunHost["patchMessage"]>(), clearInteraction: vi.fn(), setInteraction: vi.fn(), dismissAskIfMatched: vi.fn(),
     setModeBusy: vi.fn(), clearTakeover: vi.fn(), requestTakeover: vi.fn<AgentRunHost["requestTakeover"]>(), onRunFinished: vi.fn(),
     updateContextUsage: vi.fn(), setCompressingContext: vi.fn(),
@@ -88,6 +89,16 @@ describe("Dispatch acknowledgement and checkpoint ownership", () => {
     expect(disk.append).not.toHaveBeenCalled();
     expect(s.host.requestTakeover).not.toHaveBeenCalled();
     expect(s.restart).not.toHaveBeenCalled();
+    expect(s.host.onWorkCodeTurnUnavailable).not.toHaveBeenCalled();
+  });
+  test.each(["WORK_CODE_TURN_EDIT_NO_PROOF","Error invoking remote method 'agui:run': Error: WORK_CODE_TURN_EDIT_NO_PROOF"])("only the fixed proof denial shows the copy/resend notice and preserves the existing edit",async code=>{
+    const disk=Object.assign(memory(),{get:vi.fn(async()=>null)}),onWorkCodeTurnAdmission=vi.fn();
+    const s=runScenario({disk,acknowledge:async()=>{throw Error(code);},input:{targetMode:"code",workCodeTurnEdit:{previousAssistantTurnId:"old-reply",workspaceRoot:"/fixture",boundAt:1,text:"new"},onWorkCodeTurnAdmission}});
+    await s.completed;
+    expect(s.host.onWorkCodeTurnUnavailable).toHaveBeenCalledExactlyOnceWith("session-1");
+    expect(onWorkCodeTurnAdmission.mock.calls).toEqual([[false]]);
+    expect(disk.upsert).not.toHaveBeenCalled();expect(disk.append).not.toHaveBeenCalled();
+    expect(s.host.requestTakeover).not.toHaveBeenCalled();
   });
   test("an unavailable bridge persists the error without entering busy state", async () => {
     const s = runScenario({ unavailable: true }); await s.completed;

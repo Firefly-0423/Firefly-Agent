@@ -263,6 +263,7 @@
     "errorDesktopWindowReadUnavailable": "March 7 could not read the selected window and did not click or type. ({{code}})",
     "errorDesktopActionObservationFailed": "March 7 confirmed the desktop write, but re-observing the window failed. Check the target window directly and do not repeat the action. ({{code}})",
     "errorDesktopActionUnknown": "The effect of March 7's desktop action is unknown. Check the target window directly and do not retry. ({{code}})",
+    "errorWorkCodeTurnNoProof": "The previous turn has no trusted workspace record. Copy and resend it. Your draft is kept.",
     "errorEnqueueFailed": "Failed to queue message: {{error}} (draft kept, you can retry)",
     "errorModelRequestFailed": "Model request failed",
     "errorModelRequestFailedWith": "Model request failed: {{message}}",

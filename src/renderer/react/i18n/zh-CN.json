@@ -263,6 +263,7 @@
     "errorDesktopWindowReadUnavailable": "三月七没能读取已选窗口，未执行点击或输入（{{code}}）",
     "errorDesktopActionObservationFailed": "三月七已确认桌面写入，但复看窗口失败；请直接核对目标窗口，不要重复操作（{{code}}）",
     "errorDesktopActionUnknown": "三月七的桌面动作效果未知；请直接核对目标窗口，不要重试（{{code}}）",
+    "errorWorkCodeTurnNoProof": "旧轮缺少可信工作区记录，请复制重发。草稿已保留。",
     "errorEnqueueFailed": "消息暂存失败：{{error}}（草稿已保留，可重试）",
     "errorModelRequestFailed": "模型请求失败",
     "errorModelRequestFailedWith": "模型请求失败：{{message}}",

@@ -994,6 +994,10 @@ export function ChatPage() {
         },
         requestTakeover: (sessionId, activeRunId, retry) => updateTakeover(sessionId, { activeRunId, retry, mode: input.targetMode, phase: "offered" }),
         publishWorkCodeTurn: replaceSessionMessages,
+        onWorkCodeTurnUnavailable: sessionId => {
+          if(activeModeRef.current===input.targetMode&&activeSessionIdsRef.current[input.targetMode]===sessionId)
+            feedback.notice({tone:"error",message:t("chatPage.errorWorkCodeTurnNoProof")});
+        },
         clearTakeover: (sessionId) => { if (takeoverBySession.current[sessionId]) updateTakeover(sessionId); },
         onTakeoverStuck: (sessionId, activeRunId) => {
           const takeover = takeoverBySession.current[sessionId];
