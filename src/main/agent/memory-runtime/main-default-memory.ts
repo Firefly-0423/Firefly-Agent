@@ -53,7 +53,7 @@ import type { ModelSettings } from "../../model/config/model-settings";
 import { resolveDefaultModelProfile } from "../../model/config/model-catalog";
 import { createMainDesktopSessionAuthority } from "../../memory/sources/main-desktop-session-authority";
 import { createMemorySessionModes } from "../../memory/context/memory-session-modes";
-import { createMemoryRunAuthority, type MemoryRunGrant } from "../../memory/context/main-memory-contracts";
+import { createMemoryRunAuthority, type MemoryRunGrant, type MemoryRunContext } from "../../memory/context/main-memory-contracts";
 import { createMainAttachmentProjectionAuthority, mainAttachmentReferences, type MainAttachmentGrant } from "../../memory/context/main-attachment-projection";
 import { materializeTranscript, type TranscriptRunReader } from "../loop/conversation-transcript-context";
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
@@ -210,7 +210,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   const settingsSource = createSettingsUserSourceProvider({ scopeKey: SCOPE, providerId: PROVIDER, sessionId: SETTINGS_SESSION, store: options.store, clock, signal: ownerLifetime.signal, getSettingsWindow: options.getSettingsWindow ?? (() => null) });
   const taskSource = createTaskSourceProvider({ providerId: PROVIDER, store: options.store, clock, signal: ownerLifetime.signal });
   const backgroundSessions = new Map<string, { ingress: BackgroundMemoryIngress; context: Readonly<BackgroundMemoryIngressContext>; scopeKey: string; actorKey: string; readContexts: Set<object> }>();
-  const backgroundRunEntries = new Map<string, { context: Readonly<BackgroundMemoryIngressContext>; scopeKey: string; actorKey: string; profileId: string; signal: AbortSignal; revision: number; parentGrant?: MemoryRunGrant }>();
+  type ParentOwnHistory={actorToken:object;authority:HistoryCaptureAuthority};
+  const backgroundRunEntries = new Map<string, { context: Readonly<BackgroundMemoryIngressContext>; scopeKey: string; actorKey: string; profileId: string; signal: AbortSignal; revision: number; parentGrant?: MemoryRunGrant;parentOwnHistory?:ParentOwnHistory }>();
   const backgroundPrepared = new Set<{ quiesce(): void; close(): Promise<void> }>();
   const usedBackgroundRuns = new Set<string>();
   const liveRuns = new WeakMap<MainMemoryRun, { grant: MemoryRunGrant }>();
@@ -260,7 +261,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   type OriginClaim={mode:ChatSession["mode"];audience:HistoryAudience;bindingId?:string;check:()=>boolean};
   const freshHistoryModes=new Map<string,ChatSession["mode"]>();
   const originalHistoryUsers=new Map<string,{turnId:string;textDigest:string;origin:OriginClaim}>();
-  const historyRunScopes=new WeakMap<object,Map<string,HistoryCaptureAuthority>>();
+  const historyRunScopes=new WeakMap<object,{others:Map<string,HistoryCaptureAuthority>;claimParentOwn:(grant:MemoryRunGrant,parent:Readonly<MemoryRunContext>)=>ParentOwnHistory|undefined}>();
   function historyClaim(id:string,mode:ChatSession["mode"],original:WorkspaceRunAuthority|null|undefined):OriginClaim|undefined {
     let valid=true;
     const current=()=>valid&&(valid=owned(id)&&!isTemporary(id)&&(options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode)===mode);
@@ -540,7 +541,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                   return { tokens: [], ...(!useFacts ? { notice: "MEMORY_CHANNEL_SOURCE_LIMITED: 当前输入包含转写、引用或附件；本轮仅使用本会话上下文，不读取或维护长期记忆。" } : {}) };
                 }
                 const scoped=historyRunScopes.get(run)??(backgroundEntry?.parentGrant?historyRunScopes.get(runAuthority.require(backgroundEntry.parentGrant)):undefined);
-                const actors = run.readActorTokens.filter(token => scoped?.has(actorAuthority.requireActor(token).sessionId));
+                const sourceFor=(token:object)=>backgroundEntry?.parentOwnHistory?.actorToken===token?backgroundEntry.parentOwnHistory.authority:scoped?.others.get(actorAuthority.requireActor(token).sessionId);
+                const actors = run.readActorTokens.filter(token => !!sourceFor(token));
                 status(id, { status: "not-checked", selected: actors.length, covered: 0, diagnostics: [] });
                 // Only the verified current user question can carry a time intent; history text never does.
                 const timeIntent = parseHistoryTimeIntent(current.userText, clock(), options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -557,7 +559,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                     if (!historical || historical.actor !== token || other.sessionId === id) return fail("MEMORY_ACTOR_DENIED");
                     // A delegated child shares what its family already acquired, so it does not revoke the parent's or a
                     // sibling's evidence (docs/superpowers/specs/delegated-history-sharing.md).
-                    const original=scoped?.get(other.sessionId);if(!original?.check())return Promise.resolve({status:"coverage-insufficient" as const,diagnostics:["MEMORY_HISTORY_ORIGIN_UNPROVEN"]});
+                    const original=sourceFor(token);if(!original?.check())return Promise.resolve({status:"coverage-insufficient" as const,diagnostics:["MEMORY_HISTORY_ORIGIN_UNPROVEN"]});
                     return backgroundEntry?.parentGrant ? historical.native.captureShared(signal,original) : historical.native.capture(signal,original);
                   },
                   query: async covered => {
@@ -819,7 +821,31 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
 
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens, signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
-      run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);historyRunScopes.set(run,historicalScopes);
+      run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
+      // The parent receiver is already bound to the original admission and
+      // physical incarnation. Its own H is never a desktop read actor. Only
+      // the first genuine delegated child may pin its physical lifecycle.
+      const originalGrant=grant,originalRun=run,originalActor=core.actorAuthority.requireActor(state.actor);
+      let ownAttempted=false,parentOwn:ParentOwnHistory|undefined;
+      const claimParentOwn=(candidate:MemoryRunGrant,parent:Readonly<MemoryRunContext>):ParentOwnHistory|undefined=>{
+        if(candidate!==originalGrant||parent!==originalRun||parent.identity.entry!=="desktop"||parent.identity.sessionMode!=="persistent")return undefined;
+        if(ownAttempted)return parentOwn;
+        ownAttempted=true;
+        if(!receiver||!incarnation)return undefined;
+        let current=true;
+        const originalCurrent=()=>{
+          if(!current)return false;
+          try{return current=core.runAuthority.require(originalGrant)===originalRun&&!originalRun.signal.aborted&&admissions.get(id)===admission&&records.get(id)===state&&state.active&&state.actor===originalRun.actorToken&&core.actorAuthority.requireActor(state.actor)===originalActor&&receiver.check();}
+          catch{return current=false;}
+        };
+        if(!originalCurrent())return undefined;
+        let lifecycle:ReturnType<typeof options.store.captureHistoryOriginLifecycle>;
+        try{lifecycle=options.store.captureHistoryOriginLifecycle(id)}catch{return undefined;}
+        if(!lifecycle||lifecycle.incarnation!==incarnation||!lifecycle.current()||!originalCurrent())return undefined;
+        const authority=Object.freeze({audience:receiver.audience,check:()=>current&&(current=lifecycle.current()&&originalCurrent()),checkProjectAncestors});
+        return parentOwn=Object.freeze({actorToken:originalRun.actorToken,authority});
+      };
+      historyRunScopes.set(run,{others:historicalScopes,claimParentOwn});
       const memoryRun = await core.runtime.openRun(grant, { historyAffiliation,evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence),localRunWindow: input.settings.contextWindowTokens,
         ollamaRunCapacity: input.settings.ollamaRunCapacity, lifecycleHooks: input.lifecycleHooks, compactTarget: {
           mode: options.getSession(id)?.mode, runOverrideTokens: input.targetCompactWindowTokens,
@@ -1021,6 +1047,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         if (state && !["scheduler", "proactive", "child"].includes(state.entry)) return fail("MEMORY_ACTOR_DENIED");
         if (input.recoverRunId !== undefined) await recoverInterruptedChild(context, parseInternalId(input.recoverRunId), runId, input.signal);
         context.assertCurrent(); if (closing || ownerLifetime.signal.aborted) return fail("MEMORY_CONTEXT_RUNTIME_CLOSED");
+        const parentOwnHistory=parent&&parentGrant&&context.entry==="child"?historyRunScopes.get(parent)?.claimParentOwn(parentGrant,parent):undefined;
         taskSource.attach(input.ingress, scopeKey);
         backgroundSessions.set(context.sessionId, { ingress: input.ingress, context, scopeKey, actorKey, readContexts: new Set(readActorTokens.map(token => core.actorAuthority.requireActor(token))) });
         sessionModes.bind(context.sessionId, "persistent");
@@ -1043,7 +1070,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         } catch (error) { backgroundState.active = false; throw error; }
         usedBackgroundRuns.add(key);
         const transcriptSink = createTranscriptSink({ store: options.store, conversationId: context.sessionId, runId, assistantTurnId });
-        backgroundRunEntries.set(key, { context, scopeKey, actorKey, profileId, signal, revision: ++backgroundRevision, ...(parentGrant ? { parentGrant } : {}) });
+        backgroundRunEntries.set(key, { context, scopeKey, actorKey, profileId, signal, revision: ++backgroundRevision, ...(parentGrant ? { parentGrant } : {}),...(parentOwnHistory?{parentOwnHistory}:{}) });
         let stopped = false, openAttempted = false, run: MainMemoryRun | undefined, openingRun: Promise<MainMemoryRun> | undefined, closed: Promise<void> | undefined;
         const lifecycle = {
           quiesce() { if (stopped) return; stopped = true; controller.abort(); },
