@@ -55,9 +55,17 @@ export interface SearchHitExcerpt {
  readonly witnessPaths: readonly string[];
  readonly policy: (budget?:SearchDisclosureBudget)=>SearchPolicyState;
 }
+/** Opaque to the model; only the original Main lease may issue this per search.
+ * The producer must prove the entire returned body is ordinary workspace material. */
+export interface WorkspaceReadAuthority {
+  readonly root:string;
+  readonly current:(budget?:SearchDisclosureBudget)=>boolean;
+  readonly policyCurrent:(budget?:SearchDisclosureBudget)=>SearchPolicyState;
+}
 export interface LocalRetrievalAccess {
+  captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
   /** Only the governed host reader supplies this; never taken from a tool result string. */
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority): void;
   current(id:string):boolean;
   workspaceRoot(id:string):string|undefined;
   assertCandidate(id:string,file:string):boolean;
@@ -66,16 +74,28 @@ export interface LocalRetrievalAccess {
   queryDocuments(query:string,max:number):Promise<string>;
 }
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
-const retrievalCacheScopes=new WeakMap<LocalRetrievalAccess,object>();
+type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined};
+const retrievalCacheScopes=new WeakMap<LocalRetrievalAccess,RetrievalScope>();
+function retrievalScope(access:LocalRetrievalAccess):RetrievalScope{
+ let scope=retrievalCacheScopes.get(access);
+ if(!scope){scope={partition:Object.freeze({})};retrievalCacheScopes.set(access,scope);}
+ return scope;
+}
 /** An opaque cache partition, never a reader or a proof of current access. */
-export function localRetrievalCacheScope(access:LocalRetrievalAccess):object{
- let partition=retrievalCacheScopes.get(access);
- if(!partition){partition=Object.freeze({});retrievalCacheScopes.set(access,partition);}
- return partition;
+export function localRetrievalCacheScope(access:LocalRetrievalAccess):object{return retrievalScope(access).partition;}
+/** Main runtime's original lease only. No structural callback, persisted body
+ * or observed overlay may act as its issuer. This stores no permission result. */
+export function installWorkspaceReadIssuer(access:LocalRetrievalAccess,issue:NonNullable<RetrievalScope["issueWorkspaceRead"]>):void{
+ const scope=retrievalScope(access);
+ if(!scope.issueWorkspaceRead)scope.issueWorkspaceRead=issue;
+}
+export function captureIssuedWorkspaceReadAuthority(access:LocalRetrievalAccess,id:string):WorkspaceReadAuthority|undefined{
+ return retrievalCacheScopes.get(access)?.issueWorkspaceRead?.(id);
 }
 export function observeLocalRetrievalAccess(owner:LocalRetrievalAccess,overlay:Partial<LocalRetrievalAccess>):LocalRetrievalAccess {
  const observed=Object.freeze({...owner,...overlay});
- retrievalCacheScopes.set(observed,localRetrievalCacheScope(owner));
+ // Reuse only the existing coordinate cache partition, never the issuer.
+ retrievalCacheScopes.set(observed,{partition:localRetrievalCacheScope(owner)});
  return observed;
 }
 

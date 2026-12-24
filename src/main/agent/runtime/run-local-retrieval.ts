@@ -1,9 +1,9 @@
 import path from "node:path";
 import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
-import { protectedFilePolicy } from "../tools/protected-file-targets";
+import { captureProtectedRootObservation, protectedFilePolicy } from "../tools/protected-file-targets";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
-import type { WorkspaceRunAuthority, LocalRetrievalAccess } from "../../tooling/registry/tool-context";
+import { installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
 import { toolModeRevocation } from "../../platform/settings/tool-mode-revocations";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
@@ -25,6 +25,8 @@ interface Inputs {
  mode:ConversationMode; session:string; currentMode(): ConversationMode | undefined;
  workspace?: BoundWorkspace; liveWorkspace():BoundWorkspace|undefined; workspaceCurrent?:()=>boolean;
  workspaceAuthority?:WorkspaceRunAuthority;
+ /** Only true for the original admitted ordinary desktop Work input, not a recovered or selected-file source. */
+ ordinaryWorkspace?:boolean;
  documents(): readonly PendingChatAttachment[];
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
@@ -50,6 +52,10 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
   const now=input.liveWorkspace();return originalRootKey&&fileKey(root)===originalRootKey&&now?.workspaceRoot===root&&now.boundAt===at&&now.bindingId===input.workspace?.bindingId?root:undefined;
  };
  const ownedDocuments=()=>input.documents().filter(d=>d.kind==="document");
+ // Never promote a run that started with any explicit attachment (including a
+ // selection that becomes invalid and vanishes from listDocuments).
+ let initiallyUnselected=false;
+ try{const selected=input.documents();initiallyUnselected=Array.isArray(selected)&&selected.length===0;}catch{/* Unknown source stays strict. */}
  const protectedPath=protectedFilePolicy();
  const fileKey=(value:string)=>{try{const stat=input.workspaceAuthority?fs.lstatSync(value,{bigint:true}):fs.statSync(value,{bigint:true});if(input.workspaceAuthority&&(!stat.isDirectory()||stat.ino===0n))return undefined;return [stat.dev,stat.ino].join(":");}catch{return undefined}};
  const originalRootKey=root&&!input.workspaceAuthority?fileKey(root):undefined;
@@ -92,7 +98,33 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    const observed=fs.lstatSync(actual,{bigint:true});return observed.isDirectory()||observed.isFile()&&observed.nlink===1n;
   }catch{return false}};
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
- return Object.freeze({
+ function captureWorkspaceReadAuthority(id:string):WorkspaceReadAuthority|undefined {
+  // The explicit Main-only admission marker is set only from the original
+  // scope in build-options, not from a reconstructed stored binding.
+  const original=input.workspaceAuthority;
+  if(id!=="search_text"||mode!=="work"||!input.ordinaryWorkspace||!initiallyUnselected||!root||!original?.binding.bindingId)return undefined;
+  try{
+    const selections=input.documents();
+    if(!Array.isArray(selections)||selections.length!==0||!valid(id)||!original.directoryCurrent())return undefined;
+  }catch{return undefined;}
+  const policyCurrent=captureProtectedRootObservation();
+  let retired=false;
+  const current=(budget?:SearchDisclosureBudget)=>{
+    if(retired||budget&&!budget.debit())return false;
+    // Directory authorization performs the original realpath/stat check; it
+    // never adopts today's unrelated cell or falls back to an attachment.
+    if(budget&&!budget.debit(2))return false;
+    try{
+      const selections=input.documents();
+      if(!valid(id)||input.workspaceCurrent?.()===false||!Array.isArray(selections)||selections.length!==0||!original.directoryCurrent()){
+        retired=true;return false;
+      }
+      return !budget||budget.debit(0);
+    }catch{retired=true;return false;}
+  };
+  return Object.freeze({root,current,policyCurrent});
+ }
+ const access=Object.freeze<LocalRetrievalAccess>({
   current, assertCandidate,
   listDocuments(id:string){return valid(id)?documents().filter(d=>assertCandidate(id,d.filePath)):[];},
   workspaceRoot(id:string){return current(id)?workspace():undefined;},
@@ -103,4 +135,6 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     if(!current("imported_docs")||!documents().some(d=>docKey(d)===docKey(doc)))return deny();if(value)out.push(value.slice(0,16000));}
    return out.join("\n\n");}
  });
+ if(input.ordinaryWorkspace&&input.workspaceAuthority&&initiallyUnselected)installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority);
+ return access;
 }
