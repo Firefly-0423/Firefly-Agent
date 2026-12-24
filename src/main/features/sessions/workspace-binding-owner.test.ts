@@ -306,7 +306,7 @@ describe("binding-owner lifecycle in the isolated host composition",()=>{
     const {execFileSync}=await import("node:child_process");const template=path.join(edge.base,"empty-templates");fs.mkdirSync(template);
     execFileSync("git",["init","--initial-branch=main",`--template=${template}`],{cwd:edge.folder,windowsHide:true,env:{...process.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"NUL"}});
     const {createGitService}=await import("../../platform/git/git-service");
-    const svc=createGitService({getSession:h.store.getSession,resolveExecutable:async()=>({command:"git",source:"system",version:"isolated-fixture"})});
+    const svc=createGitService({getSession:h.store.getSessionForWorkspaceAccess,resolveExecutable:async()=>({command:"git",source:"system",version:"isolated-fixture"})});
     try{expect((await svc.getStatusForSession(id)).state).toBe("ready");h.store.clearWorkspaceBinding(id);fs.writeFileSync(file,old);
       expect((await svc.getStatusForSession(id)).state).toBe("no_workspace");await h.bind(id,"code");expect((await svc.getStatusForSession(id)).state).toBe("ready");}
     finally{await svc.dispose();}
@@ -353,7 +353,7 @@ describe("B2 actual first consumer authority after physical exchange",()=>{
     const {execFileSync}=await import("node:child_process");const template=path.join(edge.base,"git-empty");fs.mkdirSync(template);
     const init=()=>execFileSync("git",["init","--initial-branch=main",`--template=${template}`],{cwd:edge.folder,windowsHide:true,env:{...process.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"NUL"}});
     init();const {createGitService}=await import("../../platform/git/git-service");
-    const svc=createGitService({getSession:h.store.getSession,resolveExecutable:async()=>({command:"git",source:"system",version:"isolated-fixture"})});
+    const svc=createGitService({getSession:h.store.getSessionForWorkspaceAccess,resolveExecutable:async()=>({command:"git",source:"system",version:"isolated-fixture"})});
     try {
       expect((await svc.getStatusForSession(id)).state).toBe("ready");const old=h.owner.scope(id)!;const restore=exchangeBoundDirectory();init();
       const replaced=(await svc.getStatusForSession(id)).state;restore();const returned=(await svc.getStatusForSession(id)).state;
@@ -386,7 +386,7 @@ describe("B2 actual first consumer authority after physical exchange",()=>{
     const controller=createPluginV2HostController({dataRoot:root,stateFile:path.join(root,"plugins.json"),scheduleStateFile:path.join(root,"schedules.json"),
       schedulerStore:{list:()=>[],get:()=>undefined,add:vi.fn(),update:vi.fn(),remove:vi.fn(),listHistory:()=>[]} as never,llmClient:{chatNonStream:vi.fn()},
       buildRunOptions:async()=>{throw Error("no plugin model request");},loadModelSettings:consumerSettings,loadGeneralSettings:()=>({}),
-      listSessions:h.store.listSessions,getSession:h.store.getSession,getActiveChatTarget:()=>({sessionId:id,mode:"work"}),onWorkspaceBindingChanged:h.store.onWorkspaceBindingChanged,
+      listSessions:h.store.listSessions,getSession:h.store.getSession,getSessionForWorkspaceAccess:h.store.getSessionForWorkspaceAccess,getActiveChatTarget:()=>({sessionId:id,mode:"work"}),onWorkspaceBindingChanged:h.store.onWorkspaceBindingChanged,
       confirmFirstUse:async()=>true,createHostManager:()=>({start:vi.fn(),stop:vi.fn(),status:()=>"stopped",call:vi.fn(),onStatusChange:()=>()=>{}}) as never});
     controller.installPlugin({schemaVersion:1,id:pluginId,name:"B2 fixture",version:"1.0.0",main:"index.js",permissions:["workspace.read"]});controller.stateStore.enable(pluginId,{grantedPermissions:["workspace.read"]});
     let hostReceive=(_v:unknown)=>{},peerReceive=(_v:unknown)=>{};const host=createRpcEndpoint({post:v=>peerReceive(v),onFrame:f=>{hostReceive=f;return()=>{};}});const peer=createRpcEndpoint({post:v=>hostReceive(v),onFrame:f=>{peerReceive=f;return()=>{};}});const unbind=controller.hostServices.configureRpc(pluginId,host);
@@ -401,7 +401,7 @@ describe("B2 actual first consumer authority after physical exchange",()=>{
     const {createMainDefaultMemory}=await import("../../agent/memory-runtime/main-default-memory");const {ConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
     const {openMemoryRepository}=await import("../../memory/database/repository");const {randomBytes}=await import("node:crypto");const {activeChatTargetRegistry}=await import("../../platform/interaction/active-chat-target");
     const repo=openMemoryRepository({databasePath:path.join(edge.base,"memory.sqlite"),key:randomBytes(32),clock:Date.now});
-    const memory=createMainDefaultMemory({getChatWindow:()=>({webContents:h.event.sender,isDestroyed:()=>false}) as never,targets:activeChatTargetRegistry,getSession:h.store.getSession,getSessionKind:h.store.getSessionKind,
+    const memory=createMainDefaultMemory({getChatWindow:()=>({webContents:h.event.sender,isDestroyed:()=>false}) as never,targets:activeChatTargetRegistry,getSession:h.store.getSession,getSessionForWorkspaceAccess:h.store.getSessionForWorkspaceAccess,getSessionKind:h.store.getSessionKind,
       getSessionModelSelectionRevision:()=>0,listSessionIds:()=>h.store.listSessions().map(x=>x.id),store:new ConversationTranscriptStore(edge.profile),settings:()=>settings,
       openBackend:async()=>({transport:{sourceCommand:async(c:unknown)=>repo.sourceCommand(c),contextCommand:async(c:unknown)=>repo.contextCommand(c),policyCommand:async(c:unknown)=>repo.policyCommand(c),recallCommand:async(c:unknown)=>repo.recallCommand(c),historyCommand:async(c:unknown)=>repo.historyCommand(c)} as never,
         close:async()=>{},endpointFactory:async()=>{throw Error("no native transcript requested for project-grant fixture");}})});
@@ -443,4 +443,13 @@ it("observed retirement in the existing OPEN path invalidates the real workspace
     await h.bind(id);expect((await reader(h,id)).workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));
     expect({retired,observed}).toEqual({retired:true,observed:[id]});
   }finally{unsub();}
+});
+
+it("a Work owner is not converted to Code authority by changing a history mode field",async()=>{
+  const h=await setup(),id=h.create("work");await h.bind(id);const before=h.owner.scope(id)!;
+  const file=path.join(h.store.getRootDir(),"sessions",id+".json"),raw=JSON.parse(fs.readFileSync(file,"utf8"));raw.mode="code";fs.writeFileSync(file,JSON.stringify(raw));
+  const access=h.store.getSessionForWorkspaceAccess(id);
+  // A raw display mode cannot authorize Code Git, nor revoke the real Work grant.
+  expect(access?.mode==="code" && !!access.workspaceBinding).toBe(false);expect(before.current()).toBe(true);
+  raw.mode="work";fs.writeFileSync(file,JSON.stringify(raw));expect(h.store.getSessionForWorkspaceAccess(id)?.workspaceBinding?.bindingId).toBe(before.binding?.bindingId);
 });

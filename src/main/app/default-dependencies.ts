@@ -308,7 +308,7 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
     gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
     return gitExecutable;
   };
-  const git = createGitService({ getSession: chatsStore.getSession, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
+  const git = createGitService({ getSession: chatsStore.getSessionForWorkspaceAccess, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
 
   const lsp = new LspManager({ getServerOverrides: () => loadGeneralSettings().lspServerOverrides });
 
@@ -836,6 +836,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         targets: activeChatTargetRegistry,
         getSession: chatsStore.getSession,
         getSessionModelSelectionRevision: chatsStore.getSessionModelSelectionRevision,
+        getSessionForWorkspaceAccess: chatsStore.getSessionForWorkspaceAccess,
         getSessionKind: chatsStore.getSessionKind,
         lookupSessionTitles: chatsStore.lookupSessionTitles,
         listSessionIds: () => chatsStore.listSessions().map((session) => session.id),

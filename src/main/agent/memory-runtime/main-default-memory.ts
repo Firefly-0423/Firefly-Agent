@@ -105,6 +105,7 @@ export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getCha
   systemIdleSeconds?(): number;
   getSettingsWindow?(): Pick<BrowserWindow, "webContents" | "isDestroyed"> | null;
   getSession(id: string): ChatSession | undefined | null;
+  getSessionForWorkspaceAccess?(id:string):ChatSession|undefined|null;
   /** Main session store's in-process choice revision, independent of model settings and the wall clock. */
   getSessionModelSelectionRevision?(id: string): number;
   /** Mode and temporariness without reading the session file; owned() runs on every read check. */
@@ -246,8 +247,9 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     try { options.onHistoryCoverage?.(id, safe); } catch { /* UI observers do not alter authority or cleanup. */ }
   }
   /** Project key of a Work/Code session's bound workspace; Chat sessions and unbound sessions only see global facts. */
+  const workspaceSession=(id:string)=>(options.getSessionForWorkspaceAccess ?? options.getSession)(id);
   function projectOf(id: string): string | undefined {
-    const root = options.getSession(id)?.workspaceBinding?.workspaceRoot;
+    const root = workspaceSession(id)?.workspaceBinding?.workspaceRoot;
     return root ? projectKeyForWorkspaceRoot(root) : undefined;
   }
   function selectedProfile(id: string): string {
@@ -1166,8 +1168,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   });
   function panelInvalidated(){try{const w=options.getSettingsWindow?.();if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send(IPC.MEMORY_PANEL_INVALIDATED)}catch{/* May close mid-event. */}}
   function lessonSession(id:string):LessonSession|null {
-      const session=options.getSession(id);if(closing||!session||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return null;
-      const workspace=session.workspaceBinding,root=workspace?.workspaceRoot,project=projectOf(id);
+      const session=workspaceSession(id);if(closing||!session||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return null;
+      const workspace=session.workspaceBinding,root=workspace?.workspaceRoot,project=root?projectKeyForWorkspaceRoot(root):undefined;
       if(!root||!project||!workspace||!Number.isSafeInteger(workspace.boundAt)||workspace.boundAt<0)return null;
       const bindingId=workspace.bindingId??"legacy-"+workspace.boundAt;
       const profileId=selectedProfile(id),profile=options.settings().modelProfiles?.find(p=>p.id===profileId);
@@ -1233,7 +1235,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       };
       if(req?.op==="read"&&req.enabled){
         check();
-        const session=options.getSession(id);
+        const session=workspaceSession(id);
         if(!session?.workspaceBinding?.workspaceRoot||isTemporary(id)||!owned(id)||!["work","code"].includes(session.mode))return fail();
         if(!ensureSavedModelDestinationGeneration(selectedProfile(id)))return fail();
       }
