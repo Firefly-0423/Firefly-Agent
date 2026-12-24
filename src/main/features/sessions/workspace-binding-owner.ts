@@ -69,10 +69,11 @@ export function createWorkspaceBindingOwner() {
   return Object.freeze({
     attach(store:object,retired:(id:string)=>void){if(!live || (attached && attached!==store))return false;attached=store;onRetired=retired;return true;},
     created(id:string, mode:ConversationMode, temporary:boolean) {
+      if(!live)return;
       slots.delete(id);
-      if (live && !temporary && (mode==="work" || mode==="code")) slots.set(id,Object.freeze({mode}));
+      if (!temporary && (mode==="work" || mode==="code")) slots.set(id,Object.freeze({mode}));
     },
-    forget(id:string){slots.delete(id);},
+    forget(id:string){if(live)slots.delete(id);},
     isLive:()=>live,
     onTerminal(listener:()=>void){
       if(!live){listener();return ()=>{};}
@@ -99,10 +100,12 @@ export function createWorkspaceBindingOwner() {
       const pending=Object.freeze({mode:old.mode}); slots.set(id,pending);
       return Object.freeze({
         newBinding(input:ConversationWorkspaceBinding):Readonly<ConversationWorkspaceBinding>{
+          if(!live)throw new Error("WORKSPACE_OWNER_FROZEN");
           return Object.freeze({workspaceRoot:input.workspaceRoot,displayName:input.displayName,boundAt:input.boundAt,bindingId:randomUUID()});
         },
         publish(binding:Readonly<ConversationWorkspaceBinding>,directory:WorkspaceDirectoryProof){
-          if(!live || slots.get(id)!==pending || binding.workspaceRoot!==directory.root || !matchesWorkspaceDirectory(directory))return false;
+          const current=()=>live && slots.get(id)===pending;
+          if(!current() || binding.workspaceRoot!==directory.root || !matchesWorkspaceDirectory(directory) || !current())return false;
           slots.set(id,Object.freeze({mode:pending.mode,binding,directory:Object.freeze({...directory}),turn:{}}));return true;
         },
       });

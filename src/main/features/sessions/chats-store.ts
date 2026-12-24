@@ -158,8 +158,14 @@ function change(id: string, apply: (conversation: ChatSession) => void): ChatSes
   return conversation;
 }
 
+export function assertWorkspaceOwnerRegistration(owner?: WorkspaceBindingOwner):void {
+  if(owner && !owner.isLive())throw new Error("WORKSPACE_OWNER_FROZEN");
+  if(ready && owner!==processWorkspace)throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
+}
+
 export function initialize(owner?: WorkspaceBindingOwner): void {
-  if (ready) { if(owner!==processWorkspace) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED"); return; }
+  assertWorkspaceOwnerRegistration(owner);
+  if(ready)return;
   if(owner && !owner.attach(storeInstance,notifyWorkspaceBindingChanged))throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
   processWorkspace=owner;
   directory = fireflyDataDirectory(app.getPath("userData"), "chats");

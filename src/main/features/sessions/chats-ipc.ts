@@ -261,6 +261,7 @@ function publicSession<T extends object>(value: T | null): T | null {
 }
 
 export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions = {}): void {
+  chatsStore.assertWorkspaceOwnerRegistration(options.workspaceBindingOwner);
   const ipc = ipcOption ?? createIpcScope();
   // A final message recovered at startup may land long after the page stopped polling; tell it.
   unwatchRecoveredRuns?.();
