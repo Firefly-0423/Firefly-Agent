@@ -362,7 +362,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
 vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn(), broadcastChatsChanged: vi.fn() }));
-vi.mock("../features/sessions/chats-store", () => ({ getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
+vi.mock("../features/sessions/chats-store", () => ({ initialize: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
@@ -971,5 +971,32 @@ describe("background phase", () => {
     expect(m.proactive.initializeProactiveTrigger).toHaveBeenCalled();
     proactive.dispose();
     expect(m.proactive.close).toHaveBeenCalled();
+  });
+});
+
+
+// Real composition root (business store boundary mocked only; actual Owner instance).
+describe("default nonpersistent workspace Owner startup and confirmed terminal wiring",()=>{
+  it("primary persistence installs one live Owner before shell and passes identical instance to core; earliest quiesce closes it",async()=>{
+    const f=await preparedTranscriptStartup();
+    try{
+      const {initialize}=await import("../features/sessions/chats-store");
+      const {registerChatsIpc}=await import("../features/sessions/chats-ipc");
+      f.deps.startPersistence?.();
+      const first=vi.mocked(initialize).mock.calls.at(-1)?.[0];
+      const wasInstalled=!!first,wasLive=first?.isLive()===true;
+      await f.deps.startShell();await f.deps.startCore(m.shellResult);
+      m.coreDeps.registerCoreIpc({ipc:m.ipcScope,runtime:m.agentRuntime,services:m.coreResult.services});
+      const opts=vi.mocked(registerChatsIpc).mock.calls.at(-1)?.[1];
+      const registrations=Array.from(m.resources.values()) as {id:string;phase:string;dispose:()=>unknown}[];
+      const quiesce=registrations.filter(x=>x.phase==="quiesce");
+      const authority=quiesce.find(x=>x.id==="workspace-binding-owner");
+      const prior=first?.isLive();
+      if(authority)await authority.dispose();
+      const evidence={installed:wasInstalled,liveBeforeShell:wasLive,sameOwner:!!first&&opts?.workspaceBindingOwner===first,
+        hasRealContentsCallback:typeof opts?.getChatContents==="function",firstQuiesce:quiesce[0]?.id,liveBeforeDispose:prior===true,terminal:first?.isLive()===false};
+      console.log("B3_RESELECT_DEFAULT_EVIDENCE "+JSON.stringify(evidence));
+      expect(evidence).toEqual({installed:true,liveBeforeShell:true,sameOwner:true,hasRealContentsCallback:true,firstQuiesce:"workspace-binding-owner",liveBeforeDispose:true,terminal:true});
+    }finally{f.close();}
   });
 });

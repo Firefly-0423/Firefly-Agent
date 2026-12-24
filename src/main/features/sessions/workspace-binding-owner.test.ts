@@ -764,3 +764,80 @@ describe("R2-B terminal remaining actual reentrant sinks",()=>{
     }finally{release();await Promise.resolve(pending).catch(()=>{});off();}
   });
 });
+
+
+// Restart-reselect contract: new store/Owner over the same isolated profile.
+// This exercises real IPC/store after module restart, not a real OS/Electron reboot.
+async function reopenSameSyntheticProfile(previous:Awaited<ReturnType<typeof setup>>) {
+  previous.owner.dispose();vi.resetModules();edge.handles.clear();edge.dialog.mockReset();
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  const profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+path.join(edge.base,"profile")],env:{},isPackaged:false,productionAppData:path.join(edge.base,"production-fixture")})).dataRoot;
+  expect(profile).toBe(edge.profile);
+  return setup();
+}
+describe("R2-B reselect cutover existing session after process-owner restart",()=>{
+  it.each(["work","code"] as const)("old %s history and backup cannot grant; actual fresh holder can reselect",async(mode)=>{
+    const old=await setup(),id=old.create(mode);await old.bind(id,mode);
+    old.store.appendMessage(id,{id:"history-for-restart",role:"user",content:"synthetic retained history",at:11});
+    const prior=old.store.getWorkspaceBinding(id)!;
+    const priorChoice=await old.pick(id,mode);const file=path.join(old.store.getRootDir(),"sessions",id+".json");
+    const index=path.join(old.store.getRootDir(),"index.json");const oldBody=fs.readFileSync(file),oldIndex=fs.readFileSync(index);
+    const oldScope=old.owner.scope(id)!;const h=await reopenSameSyntheticProfile(old);h.active(id,mode);
+    const retained=h.store.getSession(id);
+    const initial={history:retained?.messages.some(x=>x.id==="history-for-restart"),mode:retained?.mode,oldCurrent:oldScope.current(),
+      noBinding:h.store.getWorkspaceBinding(id)===undefined,accessDenied:h.store.captureWorkspaceBindingForAccess(id)===null,
+      noDisplay:h.store.listSessions().find(x=>x.id===id)?.workspaceRoot===undefined};
+    fs.writeFileSync(file,oldBody);fs.writeFileSync(index,oldIndex); // actual app-only prior projection bytes
+    const replay=await h.set(id,priorChoice);
+    const direct=await h.invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:prior.workspaceRoot});
+    const restored={oldRefDenied:replay.ok===false,directDenied:direct.ok===false,noBinding:h.store.getWorkspaceBinding(id)===undefined,scopeBeforePick:h.owner.scope(id)!==undefined};
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const picked=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode});
+    const beforeCommit=h.store.getWorkspaceBinding(id);
+    const committed=picked.ok?await h.set(id,picked):null;
+    const now=h.store.getWorkspaceBinding(id);
+    const fresh={dialogCalls:edge.dialog.mock.calls.length,picked:!!picked.ok,ref:typeof picked.selectionRef==="string",noGrantBeforeSet:beforeCommit===undefined,
+      committed:committed?.ok===true,newRoot:now?.workspaceRoot===fs.realpathSync(edge.folder),newId:!!now?.bindingId&&now.bindingId!==prior.bindingId,
+      oldStillRetired:!oldScope.current(),historyStillPresent:h.store.getSession(id)?.messages.some(x=>x.id==="history-for-restart")};
+    const evidence={initial,restored,fresh};console.log("B3_RESELECT_EVIDENCE "+JSON.stringify({mode,...evidence}));
+    expect(evidence).toMatchObject({initial:{history:true,mode,oldCurrent:false,noBinding:true,accessDenied:true,noDisplay:true},
+      restored:{oldRefDenied:true,directDenied:true,noBinding:true},fresh:{dialogCalls:1,picked:true,ref:true,noGrantBeforeSet:true,committed:true,newRoot:true,newId:true,oldStillRetired:true,historyStillPresent:true}});
+  });
+  it.each(["duplicate","mode","id","temporary","purpose","missing","unreadable"] as const)("invalid old session identity %s never opens picker or enrolls grant",async(kind)=>{
+    const old=await setup(),id=old.create();await old.bind(id);
+    const file=path.join(old.store.getRootDir(),"sessions",id+".json"),index=path.join(old.store.getRootDir(),"index.json");
+    const raw=JSON.parse(fs.readFileSync(file,"utf8"));const rows=JSON.parse(fs.readFileSync(index,"utf8"));
+    if(kind==="duplicate"){rows.push({...rows.find((x:{id:string})=>x.id===id)});fs.writeFileSync(index,JSON.stringify(rows));}
+    else if(kind==="missing")fs.unlinkSync(file);
+    else if(kind==="unreadable")fs.writeFileSync(file,"not-json");
+    else {if(kind==="mode")raw.mode="code";if(kind==="id")raw.id=(await import("node:crypto")).randomUUID();if(kind==="temporary")raw.temporary=true;if(kind==="purpose")raw.purpose="proactive-chat";fs.writeFileSync(file,JSON.stringify(raw));}
+    const h=await reopenSameSyntheticProfile(old);h.active(id);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const picked=await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode:"work"});
+    expect({ok:picked.ok,dialogs:edge.dialog.mock.calls.length,scope:!!h.owner.scope(id),grant:!!h.store.getWorkspaceBinding(id)}).toEqual({ok:false,dialogs:0,scope:false,grant:false});
+  });
+  it.each(["mode","id","temporary","purpose","missing","unreadable"] as const)("body identity changed after real picker %s cannot authorize SET",async(kind)=>{
+    const h=await setup(),id=h.create();const picked=await h.pick(id);
+    const file=path.join(h.store.getRootDir(),"sessions",id+".json"),index=path.join(h.store.getRootDir(),"index.json");
+    const raw=JSON.parse(fs.readFileSync(file,"utf8"));let wrongId:string|undefined;
+    if(kind==="missing")fs.unlinkSync(file);
+    else if(kind==="unreadable")fs.writeFileSync(file,"not-json");
+    else{if(kind==="mode")raw.mode="code";if(kind==="id"){wrongId=(await import("node:crypto")).randomUUID();raw.id=wrongId;}if(kind==="temporary")raw.temporary=true;if(kind==="purpose")raw.purpose="proactive-chat";fs.writeFileSync(file,JSON.stringify(raw));}
+    const before=fs.existsSync(file)?fs.readFileSync(file):undefined,catalog=fs.readFileSync(index);
+    const result=await h.set(id,picked);
+    const evidence={kind,rejected:result.ok===false,noGrant:h.store.getWorkspaceBinding(id)===undefined,
+      bodySame:before===undefined?!fs.existsSync(file):fs.existsSync(file)&&fs.readFileSync(file).equals(before),
+      indexSame:fs.readFileSync(index).equals(catalog),noWrongFile:wrongId===undefined||!fs.existsSync(path.join(h.store.getRootDir(),"sessions",wrongId+".json"))};
+    console.log("B3_RESELECT_BODY_EVIDENCE "+JSON.stringify(evidence));
+    expect(evidence).toEqual({kind,rejected:true,noGrant:true,bodySame:true,indexSame:true,noWrongFile:true});
+  });
+  it("cancelled reselect preserves actual current grant and chat history remains non-workspace",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);const before=h.store.getWorkspaceBinding(id)!;
+    edge.dialog.mockResolvedValueOnce({canceled:true,filePaths:[]});
+    expect(await h.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode:"work"})).toMatchObject({ok:false,canceled:true});
+    expect(h.store.getWorkspaceBinding(id)).toEqual(before);
+    const chat=h.invoke(IPC.CHATS_CREATE,{mode:"chat"}).id as string;expect(h.store.getSession(chat)?.mode).toBe("chat");
+    expect(h.owner.scope(chat)).toBeUndefined();expect(h.store.captureWorkspaceBindingForAccess(chat)).toBeNull();
+  });
+});
