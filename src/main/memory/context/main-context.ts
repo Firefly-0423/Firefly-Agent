@@ -1,6 +1,6 @@
 import { protectedToolUnitIds } from "../../model/context/working-context";
 import {assertContextSecretFree,maskContextSecrets} from "../core/source-secret-screen";
-import {readHistoryEvidence,validateHistoryEvidence,claimHistoryResponseEvidence,type HistoryResponseBinding,type HistoryResponseEvidence} from "../history/main-history";
+import {checkHistoryEvidence,readHistoryEvidence,validateHistoryEvidence,claimHistoryResponseEvidence,type HistoryResponseBinding,type HistoryResponseEvidence} from "../history/main-history";
 import {createHash,randomUUID} from "node:crypto";
 import {canonicalJson} from "../core/repository-types";
 import type {BoundSourceRef,FactView} from "../../../shared/memory-contracts";
@@ -450,6 +450,10 @@ export function createMainContext(options:ContextOptions){
   await options.actorAuthority.coordinate(()=>{if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");return command(state.actor,"permit",{snapshotId:state.snapshot.snapshotId,permitId:id,requestDigest:result.requestDigest},randomUUID())});
   const permit=Object.freeze({});permits.set(permit,{snapshot:state,id,used:false});return permit;
  }
+ function checkSelectedHistory(token:object,state:SnapshotState):void {
+  if(state.historyResponse)continuation(token,state.historyResponse.cap);
+  else for(const cap of state.historyTokens)checkHistoryEvidence(options.actorAuthority,token,cap);
+ }
  async function validateResponse(token:object,value:object,signal?:AbortSignal):Promise<void>{
   const state=snapshotState(token,value);if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
   if(configuration()!==state.configuration)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
@@ -466,7 +470,7 @@ export function createMainContext(options:ContextOptions){
   return options.actorAuthority.coordinate(async()=>{
    await command(state.actor,"validateResponse",responseBody(state));
    if(configuration()!==state.configuration||requestDigest(freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts))))!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-   state.responseProgress!.check();check();if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
+   state.responseProgress!.check();check();checkSelectedHistory(token,state);if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
    // Linearization is append dispatch: no await between final guards and file append.
    const c=state.historyResponse;
    if(c){continuation(token,c.cap);if(!c.ticket||!c.observed||c.phase>1)contextFail('MEMORY_CONTEXT_HISTORY_RESPONSE_DENIED');c.phase++;c.ticket=undefined;c.observed=false;try{const result=await write();if(entry){const affiliation=options.historyAffiliation?.(entry);await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry,...(affiliation?{affiliation}:{})},randomUUID())};return result}catch(error){endHistoryResponse(token,c.cap);throw error}}
@@ -489,7 +493,7 @@ export function createMainContext(options:ContextOptions){
    await command(state.actor,"validateResponse",responseBody(state));
    const section=()=>{
     if(configuration()!==state.configuration||requestDigest(freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts))))!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-    check();if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
+    check();checkSelectedHistory(token,state);if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
     const pending=Promise.resolve(send());void pending.catch(()=>{});return {pending};
    };
    return atFinal?atFinal(section):section();

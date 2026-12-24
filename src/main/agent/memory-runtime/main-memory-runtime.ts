@@ -488,7 +488,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (sent.status !== "sent") {
             if (isTaskModelBudgetError(providerFailure)) throw providerFailure;
             if (providerFailure instanceof ContextError && isOllamaContextLimitCode(providerFailure.code)) throw providerFailure;
-            if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(providerFailure.message)) contextFail(providerFailure.message);
+            if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED", "MEMORY_HISTORY_STALE"].includes(providerFailure.message)) contextFail(providerFailure.message);
             // Timeout identifies why the result is unknown; it never authorizes replay.
             if (providerFailure instanceof AgentRuntimeError && (providerFailure.code === "E_MODEL_REQUEST_TIMEOUT" || providerFailure.code === "E_MODEL_CONNECTION_LOST")) contextFail(providerFailure.code);
             contextFail("MEMORY_CONTEXT_SEND_UNKNOWN");

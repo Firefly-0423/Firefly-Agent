@@ -35,8 +35,12 @@ export function createMainHistoryProvider(authority:MainActorAuthority,actorToke
  authority.requireActor(actorToken);if(typeof options.withLease!=='function')fail('MEMORY_HISTORY_PROVIDER_DENIED');const cap=Object.freeze({});providers.set(cap,{actorToken,authority,withLease:options.withLease.bind(options),check:options.check,checkEvidence:options.checkEvidence,onInvalidated:options.onInvalidated,onCaptured:options.onCaptured,transcriptProgress:options.transcriptProgress,responseFactory:options.responseFactory});return cap;
 }
 /** Opaque evidence only; a copied token or renderer DTO cannot supply dependencies or prompt text. */
+/** Final synchronous authority check without cloning selected prompt evidence. */
+export function checkHistoryEvidence(authority:MainActorAuthority,actorToken:object,value:object):void {
+ authority.requireActor(actorToken);const state=evidence.get(value);if(!state||state.authority!==authority||state.actorToken!==actorToken)fail('MEMORY_HISTORY_EVIDENCE_DENIED');state.check();
+}
 export function readHistoryEvidence(authority:MainActorAuthority,actorToken:object,value:object):{unit:ContextUnit;dependencies:HistoryDependency[]}{
- authority.requireActor(actorToken);const state=evidence.get(value);if(!state||state.authority!==authority||state.actorToken!==actorToken)fail('MEMORY_HISTORY_EVIDENCE_DENIED');state.check();return structuredClone({unit:state.unit,dependencies:state.dependencies});
+ checkHistoryEvidence(authority,actorToken,value);const state=evidence.get(value)!;return structuredClone({unit:state.unit,dependencies:state.dependencies});
 }
 export async function validateHistoryEvidence(authority:MainActorAuthority,actorToken:object,value:object):Promise<void>{
  readHistoryEvidence(authority,actorToken,value);await evidence.get(value)!.validate();

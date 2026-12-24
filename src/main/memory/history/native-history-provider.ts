@@ -144,11 +144,11 @@ export function createNativeHistoryProvider(options:Options){
   authorize();const requester=options.actorAuthority.requireActor(input.actorToken);
   if(input.bootId!==options.actorAuthority.bootId||requester.actorKey!==actor.actorKey||requester.scopeKey!==actor.scopeKey||requester.sessionId!==input.sessionId||requester.providerId!==input.providerId||!selected.length)fail('MEMORY_HISTORY_PROVIDER_DENIED');
   const existing=responseClaims.get(input);if(existing){existing.witness.check();existing.add(selected);return existing.witness}
-  const binding=Object.freeze({...input}),selection=structuredClone(selected),own=binding.sessionId===actor.sessionId&&binding.providerId===actor.providerId;
+  const binding=Object.freeze({...input}),selection=structuredClone(selected),own=binding.sessionId===actor.sessionId&&binding.providerId===actor.providerId,originalAffiliation=affiliation;
   for(const item of selection){const capture=captures.get(item.locator);if(!capture||canonicalJson(capture.ref)!==canonicalJson(item.ref))fail('MEMORY_HISTORY_STALE')}
   let active=true,witnessEpoch=epoch,phase=0,validatedTicket:object|undefined,validated=false;
   let metadata:{length:number;digest:string;snapshotDigest:string;identities:SourceIdentity[]}|undefined,tailLength=0,tailDigest=bytesHash(new Uint8Array());
-  function check(){authorize();options.actorAuthority.requireActor(binding.actorToken);if(!active||witnessEpoch!==epoch)fail('MEMORY_HISTORY_STALE')}
+  function check(){authorize();options.actorAuthority.requireActor(binding.actorToken);if(!active||witnessEpoch!==epoch||options.requireAffiliation&&(!originalAffiliation||affiliation!==originalAffiliation||!originalAffiliation.check()))fail('MEMORY_HISTORY_STALE')}
   const witness:HistoryResponseWitness=Object.freeze({providerId:actor.providerId,sessionId:actor.sessionId,get refs(){return own?selection.map(item=>structuredClone(item.ref)):[]},check,
    async validate(ticket?:object,signal?:AbortSignal){
     check();if(!own&&ticket){if(!validated)fail('MEMORY_HISTORY_STALE');return}
