@@ -312,3 +312,20 @@ describe("binding-owner lifecycle in the isolated host composition",()=>{
     finally{await svc.dispose();}
   });
 });
+
+describe("B2 admitted window and physical root controls",()=>{
+  it("a foreign subframe of the real chat window cannot open an approved directory",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);h.active(id);edge.shellOpen.mockResolvedValue("");
+    expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:true});
+    const result=await edge.handles.get(IPC.CHATS_OPEN_WORKSPACE)!({sender:h.event.sender,senderFrame:{}},edge.folder);
+    expect(result.ok).toBe(false);expect(edge.shellOpen).toHaveBeenCalledTimes(1);
+  });
+  it("open rejects a replaced selected directory until a new genuine selection has admitted its identity",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);h.active(id);edge.shellOpen.mockResolvedValue("");
+    expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:true});
+    const old=fs.statSync(edge.folder,{bigint:true});fs.renameSync(edge.folder,path.join(edge.base,"moved-open-project"));fs.mkdirSync(edge.folder);
+    const now=fs.statSync(edge.folder,{bigint:true});expect(now.ino!==old.ino||now.dev!==old.dev).toBe(true);
+    expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:false});expect(edge.shellOpen).toHaveBeenCalledTimes(1);
+    await h.bind(id);expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:true});expect(edge.shellOpen).toHaveBeenCalledTimes(2);
+  });
+});
