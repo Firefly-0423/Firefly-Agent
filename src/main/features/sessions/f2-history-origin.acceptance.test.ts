@@ -321,6 +321,14 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const independent=phase.create("work");await phase.bind(independent,"work");const independentSeed=await phase.turn(independent,"work","topaz F2_INDEPENDENT_TOPAZ_8254");expect.soft(independentSeed).not.toContain(derivedMarker);expect.soft(independentSeed).not.toContain(ancestorMarker);
   const independentTarget=phase.create("code");await phase.bind(independentTarget,"code");
   const independentWire=await phase.turn(independentTarget,"code","topaz");expect(independentWire).toContain("F2_INDEPENDENT_TOPAZ_8254");expect.soft(independentWire).not.toContain(derivedMarker);expect.soft(independentWire).not.toContain(ancestorMarker);
+  // The current receiver itself was a project ancestor of this derivative.
+  // Keep its original F0 but do not recall the cross-session echo back into it.
+  const cycleA=phase.create("work"),cycleMarker="F2_OWN_ONYX_8254",cycleEcho="F2_ECHO_ONYX_8254";
+  await phase.bind(cycleA,"work");await phase.turn(cycleA,"work","onyx "+cycleMarker);
+  const cycleB=phase.create("code");await phase.bind(cycleB,"code");
+  const cycleBefore=await phase.turn(cycleB,"code","onyx",undefined,undefined,false,undefined,{source:cycleMarker,derived:cycleEcho});expect(cycleBefore).toContain(cycleMarker);
+  const cycleAfter=await phase.turn(cycleA,"work","onyx");
+  expect(cycleAfter).toContain(cycleMarker);expect(cycleAfter).not.toContain(cycleEcho);expect(cycleAfter).not.toContain(cycleB);
   const toolSource=phase.create("work");await phase.bind(toolSource,"work");await phase.turn(toolSource,"work","Read sapphire.md for sapphire",undefined,undefined,true);
   const toolTarget=phase.create("code");await phase.bind(toolTarget,"code");
   const toolPositive=await phase.turn(toolTarget,"code","sapphire");

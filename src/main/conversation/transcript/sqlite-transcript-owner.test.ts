@@ -138,6 +138,31 @@ async function backupPair() {
   const two=f.start();await two.store.append("s",user("newer"));
   return {...f,...two,saved};
 }
+it("retires an original SQLite history lifecycle before append, rewind, delete and observer release",async()=>{
+  const f=fixture(),{store,owner}=f.start();await store.append("s",user("original"));
+  let observed:(()=>boolean)|undefined;
+  const release=store.observeMutations("s",async()=>{expect(observed?.()).toBe(false);});
+  let witness=store.captureHistoryOriginLifecycle("s")!;expect(witness.current()).toBe(true);
+  await store.read("s");await store.checkpoint("s");expect(witness.current()).toBe(true);
+  observed=witness.current;await store.append("s",user("another"));expect(witness.current()).toBe(false);
+  witness=store.captureHistoryOriginLifecycle("s")!;expect(witness.current()).toBe(true);
+  const edited={store,session:{id:"s",messages:[{id:"original",at:12,role:"user" as const,content:"edited"},{id:"assistant",at:13,role:"model",content:"",answersUserMessageId:"original"}]} as never,assistantTurnId:"assistant",userTurnId:"original",runId:"run",rewind:{disposition:"replace_user" as const,anchorUserTurnId:"original"}};
+  observed=witness.current;await prepareTranscriptDispatch(edited);expect(witness.current()).toBe(false);
+  witness=store.captureHistoryOriginLifecycle("s")!;expect(witness.current()).toBe(true);observed=witness.current;
+  await store.deleteConversation("s");expect(witness.current()).toBe(false);release();
+  await store.append("s",user("fresh"));const releaseAgain=store.observeMutations("s",async()=>{});
+  const fresh=store.captureHistoryOriginLifecycle("s")!;expect(fresh.current()).toBe(true);releaseAgain();expect(fresh.current()).toBe(false);
+  const releaseThird=store.observeMutations("s",async()=>{}),beforeClose=store.captureHistoryOriginLifecycle("s")!;
+  expect(beforeClose.current()).toBe(true);owner.close();expect(beforeClose.current()).toBe(false);releaseThird();
+});
+it("retires all original SQLite history lifecycle witnesses on actual staged restore",async()=>{
+  const f=await backupPair();const release=f.store.observeMutations("s",async()=>{});
+  const old=f.store.captureHistoryOriginLifecycle("s")!;expect(old.current()).toBe(true);
+  f.owner.stageRestore(f.saved);expect(old.current()).toBe(false);expect(f.store.captureHistoryOriginLifecycle("s")).toBeUndefined();
+  f.owner.close();release();const next=f.start(),newRelease=next.store.observeMutations("s",async()=>{});
+  const restored=next.store.captureHistoryOriginLifecycle("s")!;expect(restored.current()).toBe(true);expect(restored.incarnation).not.toBe(old.incarnation);expect(old.current()).toBe(false);
+  next.owner.close();expect(restored.current()).toBe(false);newRelease();
+});
 it("stages a validated database but only replaces after a cold primary startup",async()=>{
   const f=await backupPair();
   expect(()=>f.owner.stageRestore(Buffer.from("broken"))).toThrow(exactly("TRANSCRIPT_RESTORE_INVALID"));
