@@ -333,3 +333,102 @@ describe("B2 admitted window and physical root controls",()=>{
     await h.bind(id);expect(await h.invoke(IPC.CHATS_OPEN_WORKSPACE,edge.folder)).toMatchObject({ok:true});expect(edge.shellOpen).toHaveBeenCalledTimes(2);
   });
 });
+
+// B2 consumer-specific first access. Every scope is produced by the actual registered
+// PICK/SET handlers. Neither OPEN nor inheritance is used to force retirement first.
+function exchangeBoundDirectory() {
+  const original=fs.statSync(edge.folder,{bigint:true});
+  const moved=path.join(edge.base,"original-root"),replacement=path.join(edge.base,"replacement-root");
+  fs.renameSync(edge.folder,moved);fs.mkdirSync(edge.folder);
+  const current=fs.statSync(edge.folder,{bigint:true});expect([current.dev,current.ino]).not.toEqual([original.dev,original.ino]);
+  return ()=>{fs.renameSync(edge.folder,replacement);fs.renameSync(moved,edge.folder);expect(fs.statSync(edge.folder,{bigint:true}).ino).toBe(original.ino);};
+}
+function consumerSettings() {
+  const profile={id:"b2",provider:"OpenRouter",model:"offline-b2",baseUrl:"https://b2.fixture.invalid/v1",apiKey:"synthetic-only",explicitTransport:"openai" as const,contextWindowTokens:128000};
+  return {...profile,modelProfiles:[profile],defaultModelProfileId:profile.id,chatRequestTimeoutSec:5} as import("../../model/config/model-settings").ModelSettings;
+}
+describe("B2 actual first consumer authority after physical exchange",()=>{
+  it("real Git status admits the selected object, refuses a replaced directory before reopening anything, and needs a fresh choice",async()=>{
+    const h=await setup(),id=h.create("code");await h.bind(id,"code");
+    const {execFileSync}=await import("node:child_process");const template=path.join(edge.base,"git-empty");fs.mkdirSync(template);
+    const init=()=>execFileSync("git",["init","--initial-branch=main",`--template=${template}`],{cwd:edge.folder,windowsHide:true,env:{...process.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"NUL"}});
+    init();const {createGitService}=await import("../../platform/git/git-service");
+    const svc=createGitService({getSession:h.store.getSession,resolveExecutable:async()=>({command:"git",source:"system",version:"isolated-fixture"})});
+    try {
+      expect((await svc.getStatusForSession(id)).state).toBe("ready");const old=h.owner.scope(id)!;const restore=exchangeBoundDirectory();init();
+      const replaced=(await svc.getStatusForSession(id)).state;restore();const returned=(await svc.getStatusForSession(id)).state;
+      const retired=!old.current();await h.bind(id,"code");expect((await svc.getStatusForSession(id)).state).toBe("ready");
+      expect({replaced,returned,retired}).toEqual({replaced:"no_workspace",returned:"no_workspace",retired:true});
+    }finally{await svc.dispose();}
+  });
+  it("real runtime preparation cannot recapture a replaced root; an observed old run never revives",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);fs.writeFileSync(path.join(edge.folder,"book.md"),"cobalt original fixture");
+    const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");const {toolRegistry}=await import("../../tooling/registry/tool-registry");
+    const {registerSearchTextTool}=await import("../../agent/tools/search-code-tools");if(!toolRegistry.getById("search_text"))registerSearchTextTool({native:"off"});
+    const settings=consumerSettings();const runtime=createAgentRuntime({chatsStore:h.store,toolRegistry,loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
+      skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
+      getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",
+      defaultMemory:{openRun:()=>{throw Error("no model run in B2 fixture");}}} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
+    const open=async()=>{const built=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"b2-user",messages:[{role:"user",content:"Find cobalt"}]});expect(built.options.localRetrieval).toBeDefined();return built.options.localRetrieval!;};
+    const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");const {ExecutionLedger}=await import("../../agent/loop/execution-ledger");
+    const query=async(lease:Awaited<ReturnType<typeof open>>)=>dispatchToolCall({id:"b2-search",name:"search_text",arguments:JSON.stringify({query:"cobalt",response_format:"concise"})},{
+      tools:[toolRegistry.getById("search_text")!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),toolContext:{mode:"work",userQuery:"Find cobalt",conversationId:id,runId:"b2-run",resolvedWorkspaceRoot:edge.folder,localRetrieval:lease}});
+    const previous=await open();const before=await query(previous);expect(before.outcome).toBe("success");expect(before.output).toContain("book.md");
+    const oldScope=h.owner.scope(id)!;const restore=exchangeBoundDirectory();fs.writeFileSync(path.join(edge.folder,"replacement.md"),"cobalt replacement fixture");
+    const observedOld=previous.workspaceRoot("search_text");const newlyPrepared=await open();const replacementRead=await query(newlyPrepared);
+    restore();const restoredOld=previous.workspaceRoot("search_text"),retired=!oldScope.current();
+    await h.bind(id);const next=await query(await open());expect(next.outcome).toBe("success");expect(next.output).toContain("book.md");
+    expect(observedOld).toBeUndefined();expect({success:replacementRead.outcome==="success",exposed:replacementRead.output?.includes("replacement.md")??false,restoredOld,retired}).toEqual({success:false,exposed:false,restoredOld:undefined,retired:true});
+  });
+  it("the actual configured plugin workspace RPC observes the current grant, not the old path after replacement",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);const root=path.join(edge.base,"plugin-state");fs.mkdirSync(root);const pluginId="dev.fixture.b2authority";
+    const {createPluginV2HostController}=await import("../plugins/host/plugin-v2-services");const {createRpcEndpoint}=await import("../../../shared/plugin-rpc");const {PLUGIN_TO_HOST_METHODS:P}=await import("../../../shared/plugin-protocol");
+    const controller=createPluginV2HostController({dataRoot:root,stateFile:path.join(root,"plugins.json"),scheduleStateFile:path.join(root,"schedules.json"),
+      schedulerStore:{list:()=>[],get:()=>undefined,add:vi.fn(),update:vi.fn(),remove:vi.fn(),listHistory:()=>[]} as never,llmClient:{chatNonStream:vi.fn()},
+      buildRunOptions:async()=>{throw Error("no plugin model request");},loadModelSettings:consumerSettings,loadGeneralSettings:()=>({}),
+      listSessions:h.store.listSessions,getSession:h.store.getSession,getActiveChatTarget:()=>({sessionId:id,mode:"work"}),onWorkspaceBindingChanged:h.store.onWorkspaceBindingChanged,
+      confirmFirstUse:async()=>true,createHostManager:()=>({start:vi.fn(),stop:vi.fn(),status:()=>"stopped",call:vi.fn(),onStatusChange:()=>()=>{}}) as never});
+    controller.installPlugin({schemaVersion:1,id:pluginId,name:"B2 fixture",version:"1.0.0",main:"index.js",permissions:["workspace.read"]});controller.stateStore.enable(pluginId,{grantedPermissions:["workspace.read"]});
+    let hostReceive=(_v:unknown)=>{},peerReceive=(_v:unknown)=>{};const host=createRpcEndpoint({post:v=>peerReceive(v),onFrame:f=>{hostReceive=f;return()=>{};}});const peer=createRpcEndpoint({post:v=>hostReceive(v),onFrame:f=>{peerReceive=f;return()=>{};}});const unbind=controller.hostServices.configureRpc(pluginId,host);
+    const info=async()=>peer.call(P.workspaceInfo,{sessionId:id}) as Promise<{root:string|null}|null>;
+    try{expect((await info())?.root).toBe(fs.realpathSync(edge.folder));const old=h.owner.scope(id)!;const restore=exchangeBoundDirectory();
+      const replaced=await info();restore();const returned=await info(),retired=!old.current();await h.bind(id);expect((await info())?.root).toBe(fs.realpathSync(edge.folder));
+      expect({replaced:replaced?.root??null,returned:returned?.root??null,retired}).toEqual({replaced:null,returned:null,retired:true});}
+    finally{unbind();host.close();peer.close();controller.dispose();}
+  });
+  it("actual project-lesson grant cannot mint a current scope from a replacement directory at the old address",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);const settings=consumerSettings();h.store.setSessionModelProfile(id,"b2");
+    const {createMainDefaultMemory}=await import("../../agent/memory-runtime/main-default-memory");const {ConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+    const {openMemoryRepository}=await import("../../memory/database/repository");const {randomBytes}=await import("node:crypto");const {activeChatTargetRegistry}=await import("../../platform/interaction/active-chat-target");
+    const repo=openMemoryRepository({databasePath:path.join(edge.base,"memory.sqlite"),key:randomBytes(32),clock:Date.now});
+    const memory=createMainDefaultMemory({getChatWindow:()=>({webContents:h.event.sender,isDestroyed:()=>false}) as never,targets:activeChatTargetRegistry,getSession:h.store.getSession,getSessionKind:h.store.getSessionKind,
+      getSessionModelSelectionRevision:()=>0,listSessionIds:()=>h.store.listSessions().map(x=>x.id),store:new ConversationTranscriptStore(edge.profile),settings:()=>settings,
+      openBackend:async()=>({transport:{sourceCommand:async(c:unknown)=>repo.sourceCommand(c),contextCommand:async(c:unknown)=>repo.contextCommand(c),policyCommand:async(c:unknown)=>repo.policyCommand(c),recallCommand:async(c:unknown)=>repo.recallCommand(c),historyCommand:async(c:unknown)=>repo.historyCommand(c)} as never,
+        close:async()=>{},endpointFactory:async()=>{throw Error("no native transcript requested for project-grant fixture");}})});
+    const read=()=>memory.projectLessonGrant(h.event as never,id);
+    // A legitimate call must actually succeed; unrelated errors never become a green denial.
+    const observe=async()=>{try{return (await read()).target.bindingId;}catch(e){if(String(e).includes("MEMORY_PROJECT_STALE"))return null;throw e;}};
+    try{const granted=await read();expect(granted.target.bindingId).toBe(h.store.getWorkspaceBinding(id)?.bindingId);const old=h.owner.scope(id)!;const restore=exchangeBoundDirectory();
+      const replaced=await observe();restore();const returned=await observe(),retired=!old.current();await h.bind(id);expect((await read()).target.bindingId).toBe(h.store.getWorkspaceBinding(id)?.bindingId);
+      expect({replaced,returned,retired}).toEqual({replaced:null,returned:null,retired:true});}
+    finally{await memory.close();repo.close();}
+  });
+});
+
+describe("B2 physical retirement propagates to actual workspace epochs",()=>{
+  it("a first observed old-root retirement rotates the actual reader epoch without invalidating another genuine grant to the new directory",async()=>{
+    const h=await setup(),oldId=h.create();await h.bind(oldId);const oldScope=h.owner.scope(oldId)!;const oldReader=await reader(h,oldId);
+    const {workspaceBindingEpochReader}=await import("../../agent/runtime/run-local-retrieval");const epoch=workspaceBindingEpochReader(h.store)!;
+    const oldEpoch=epoch(oldId);const changes:string[]=[];const stop=h.store.onWorkspaceBindingChanged(id=>changes.push(id));
+    try{
+      expect(oldReader.workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));const restore=exchangeBoundDirectory();
+      const sibling=h.create();await h.bind(sibling);const siblingEpoch=epoch(sibling);const siblingReader=await reader(h,sibling);changes.length=0;
+      // Real per-consumer reader observes the changed physical identity before any OPEN/CREATE inheritance.
+      expect(oldReader.workspaceRoot("search_text")).toBeUndefined();
+      const changed=epoch(oldId)!==oldEpoch,retired=!oldScope.current(),events=[...changes];
+      expect(siblingReader.workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));expect(epoch(sibling)).toBe(siblingEpoch);
+      restore();const restored=oldReader.workspaceRoot("search_text");await h.bind(oldId);expect((await reader(h,oldId)).workspaceRoot("search_text")).toBe(fs.realpathSync(edge.folder));
+      expect({changed,retired,events,restored}).toEqual({changed:true,retired:true,events:[oldId],restored:undefined});
+    }finally{stop();}
+  });
+});
