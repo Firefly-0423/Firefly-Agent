@@ -937,3 +937,80 @@ it("does not send revoked Ollama evidence or probe a local model for an already 
  await expect(dispatchPreparedModelCall({prepared,config,timeoutMs:1_000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");
  expect(fetch).not.toHaveBeenCalled();
 });
+
+// B-lane: the only revised contract is one adjacent invoke check, not a cache.
+// Actual SDK serialization/dispatch and the existing send/settlement callbacks are exercised.
+describe("single first-invoke check (B lane)", () => {
+  it("keeps capture, dispatch, guarded section, one invoke check, start and attempt checks, delivery and once", async () => {
+    const f=fixture("openai"), order:string[]=[], bodies:string[]=[];
+    vi.stubGlobal("fetch",vi.fn(async (request:Request)=>{order.push("fetch");bodies.push(await request.text());return sse("openai");}));
+    const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{validateCurrent:()=>{order.push("check");}});
+    expect(order).toEqual(["check"]); // capture, not a dispatch check
+    const input={prepared,config:f.config,timeoutMs:1000,allowRetries:false,
+      guardSend:async(send:()=>Promise<Response>,attempt:number)=>{order.push("gate:"+attempt);return send();},
+      onModelExecution:(phase:"start"|"end",terminal?:"completed"|"failed"|"cancelled")=>{order.push(terminal?phase+":"+terminal:phase);},
+      beforeActualDelivery:()=>{order.push("delivery");}};
+    await dispatchPreparedModelCall(input);
+    expect(bodies).toEqual([prepared.serializedBody]);
+    // Existing first-invoke #2 produces one extra adjacent check between gate and start, the intended RED.
+    expect(order).toEqual(["check","check","check","gate:0","check","start","check","delivery","fetch","end:completed"]);
+    await expect(dispatchPreparedModelCall(input)).rejects.toThrow("MEMORY_CONTEXT_REQUEST_CHANGED");
+    expect(bodies).toHaveLength(1);expect(order.filter(x=>x==="delivery")).toHaveLength(1);
+  });
+  it.each(["guard","invoke","start"] as const)("denies cancellation at the retained %s boundary",async where=>{
+    const f=fixture("openai"), controller=new AbortController();let inGate=false,started=false,delivery=0;
+    const fetch=vi.fn(async()=>sse("openai"));vi.stubGlobal("fetch",fetch);
+    const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{validateCurrent:()=>{
+      if(where==="invoke"&&inGate&&!started)controller.abort();
+    }});
+    await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,signal:controller.signal,allowRetries:false,
+      guardSend:async send=>{inGate=true;if(where==="guard")controller.abort();return send();},
+      onModelExecution:phase=>{if(phase==="start"){started=true;if(where==="start")controller.abort();}},
+      beforeActualDelivery:()=>{delivery++;},
+    })).rejects.toMatchObject({name:"AbortError"});
+    expect(fetch).not.toHaveBeenCalled();expect(delivery).toBe(0);expect(started).toBe(where==="start");
+  });
+  it.each(["gate","start"] as const)("rejects changed configuration at %s before delivery",async where=>{
+    const f=fixture("openai"),fetch=vi.fn(async()=>sse("openai"));vi.stubGlobal("fetch",fetch);let delivery=0;
+    const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity);
+    await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,allowRetries:false,
+      guardSend:async send=>{if(where==="gate")f.config.model="changed-model";return send();},
+      onModelExecution:phase=>{if(phase==="start"&&where==="start")f.config.model="changed-model";},
+      beforeActualDelivery:()=>{delivery++;},
+    })).rejects.toThrow("MEMORY_CONTEXT_REQUEST_CHANGED");
+    expect(fetch).not.toHaveBeenCalled();expect(delivery).toBe(0);
+  });
+  it("retains actual post-start evidence retirement and permits a newly issued source",async()=>{
+    const f=fixture("openai"),{createEvidenceProjector}=await import("../../../shared/evidence/untrusted-memory");let generation=1,active=true,delivery=0;
+    const audience={accountKey:"owner",actorKey:"actor",sessionKey:"work-1",projectKey:null};
+    const ref={v:1 as const,source:"attachment" as const,sourceId:"b-lane-attachment",revision:"1",sourceGeneration:1,grantEpoch:1,scope:{...audience,kind:"session" as const}};
+    const projector=createEvidenceProjector({audience:()=>audience,readCurrent:r=>({ref:r,text:"B-lane evidence"}),isCurrent:r=>active&&r.grantEpoch===generation});
+    const permit=await projector.projectUntrustedMemory(ref),bodies:string[]=[];
+    vi.stubGlobal("fetch",vi.fn(async(request:Request)=>{bodies.push(await request.text());return sse("openai");}));
+    const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[permit]});
+    expect(prepared.serializedBody).toContain("B-lane evidence");
+    await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,allowRetries:false,
+      onModelExecution:phase=>{if(phase==="start"){active=false;generation++;active=true;}},
+      beforeActualDelivery:()=>{delivery++;},
+    })).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");
+    expect(bodies).toEqual([]);expect(delivery).toBe(0);expect(permit.atSend()).toBeNull();
+    // Observed invalidation remains sticky even if the fixture owner later restores old values.
+    generation=1;expect(permit.atSend()).toBeNull();generation=2;
+    const freshPermit=await projector.projectUntrustedMemory({...ref,grantEpoch:generation});
+    const fresh=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[freshPermit]});
+    expect(fresh.serializedBody).toContain("B-lane evidence");
+    await dispatchPreparedModelCall({prepared:fresh,config:f.config,timeoutMs:1000,allowRetries:false,beforeActualDelivery:()=>{delivery++;}});
+    expect(bodies).toEqual([fresh.serializedBody]);expect(delivery).toBe(1);
+  });
+  it("retains retry checks and sends the exact unchanged body only through the actual retry gate",async()=>{
+    const f=fixture("openai"),order:string[]=[],bodies:string[]=[];
+    vi.stubGlobal("fetch",vi.fn(async(request:Request)=>{order.push("fetch");bodies.push(await request.text());return bodies.length===1?new Response("{}",{status:503,headers:{"Retry-After":"0"}}):sse("openai");}));
+    const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{validateCurrent:()=>{order.push("check");}});
+    await dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,
+      guardSend:async(send,attempt)=>{order.push("gate:"+attempt);return send();},
+      onModelExecution:phase=>{order.push(phase);},beforeActualDelivery:()=>{order.push("delivery");},
+    });
+    expect(bodies).toEqual([prepared.serializedBody,prepared.serializedBody]);
+    expect(order).toEqual(["check","check","check","gate:0","check","start","check","delivery","fetch","check","gate:1","check","delivery","fetch","end"]);
+  });
+});
