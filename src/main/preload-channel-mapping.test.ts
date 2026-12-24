@@ -412,7 +412,7 @@ describe("preload IPC channel and argument mapping", () => {
     expect(mapped).toHaveLength(256); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(300);
+    expect(allExposedFunctions).toHaveLength(301);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),
