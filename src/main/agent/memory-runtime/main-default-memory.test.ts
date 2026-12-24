@@ -99,12 +99,14 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   const trustedIds=new Set<string>();
   let trustedHistoryOrder:string[]|undefined;
   const originalUserData=isolatedAgentApp.userData;
+  const homeEnvironment=process.platform==="win32"?"USERPROFILE":"HOME",originalHome=process.env[homeEnvironment];
   if(trustedStore){
     sessions.clear();
     fs.mkdirSync(storage.dataRoot,{recursive:true});
     isolatedAgentApp.userData=storage.dataRoot;
     isolatedAgentApp.f2Home=path.join(root,"isolated-home");
     for(const key of ["desktop","documents","downloads"])fs.mkdirSync(path.join(isolatedAgentApp.f2Home,key),{recursive:true});
+    process.env[homeEnvironment]=isolatedAgentApp.f2Home;
     isolatedAgentApp.f2Contents=sender;
     isolatedAgentApp.f2Window={webContents:sender,isDestroyed:()=>false};
     trustedHistoryOwner??=(await import("../../features/sessions/workspace-binding-owner")).createWorkspaceBindingOwner();
@@ -239,8 +241,8 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     expect(trustedStore.captureWorkspaceBindingForRun(id,mode)?.directoryCurrent()).toBe(true);
   };
   cleanups.push(async () => { try { await memory.close(); } finally {
-    if(trustedStore){ipcScope?.dispose();for(const id of trustedIds){await store.deleteConversation(id);trustedStore.deleteSession(id);}isolatedAgentApp.userData=originalUserData;isolatedAgentApp.f2Home="";isolatedAgentApp.f2Contents=undefined;isolatedAgentApp.f2Window=undefined;}
-    sqlite?.close();repo.close(); if(!paired)fs.rmSync(root, { recursive: true, force: true });
+    try{if(trustedStore){try{ipcScope?.dispose();for(const id of trustedIds){await store.deleteConversation(id);trustedStore.deleteSession(id);}}finally{isolatedAgentApp.userData=originalUserData;isolatedAgentApp.f2Home="";isolatedAgentApp.f2Contents=undefined;isolatedAgentApp.f2Window=undefined;if(originalHome===undefined)delete process.env[homeEnvironment];else process.env[homeEnvironment]=originalHome;}}}
+    finally{sqlite?.close();repo.close(); if(!paired)fs.rmSync(root, { recursive: true, force: true });}
   } });
   await registerTrusted();
   async function user(id = "session-a", content = "I prefer PowerShell", messageId = "u1", at = 1000) {
@@ -1178,9 +1180,9 @@ async function backgroundIngress(entry:'scheduler'|'proactive'|'child',sessionId
  const ingress=issuer.capture({source,sessionId,sourceKey:'source-'+sessionId,instructionText,signal:controller.signal});
  return {ingress,instructionText,sessionId,controller,retire(){current=false}};
 }
-async function preparedBackground(f:Awaited<ReturnType<typeof fixture>>,event:Awaited<ReturnType<typeof backgroundIngress>>,suffix='background-run',readParentGrant?:import('./main-memory-runtime').MainMemoryRun){
+async function preparedBackground(f:Awaited<ReturnType<typeof fixture>>,event:Awaited<ReturnType<typeof backgroundIngress>>,suffix='background-run',readParentGrant?:import('./main-memory-runtime').MainMemoryRun,inputId?:string){
  const prepared=await f.memory.prepareBackgroundRun({ingress:event.ingress,instructionText:event.instructionText,modelProfileId:'luna',runId:suffix,userTurnId:'user-'+suffix,assistantTurnId:'assistant-'+suffix,...(readParentGrant?{readParentGrant}:{})});
- const input={...f.input(),conversationId:prepared.sessionId,runId:suffix,transcriptSink:prepared.transcriptSink,signal:prepared.signal};
+ const input={...f.input(inputId),conversationId:prepared.sessionId,runId:suffix,transcriptSink:prepared.transcriptSink,signal:prepared.signal};
  const run=await prepared.openMemoryRun(input);return {prepared,input,run,sink:run.bindSink(prepared.transcriptSink)};
 }
 it.each(['scheduler','proactive','child'] as const)('background %s uses the shared backend and system/model provenance without minting user memory',async entry=>{
@@ -1201,20 +1203,20 @@ it('background source proofs and exact instruction text are required before any 
  expect(f.opened).toBe(0);expect((await f.store.read(event.sessionId)).entries).toEqual([]);
 });
 it('a child can inherit only a genuine live parent run capability, and parent cancellation revokes the child',async()=>{
- const f=await fixture();await f.user('session-a','parent authorized historical note');await f.store.checkpoint('session-a');await primeHistory(f);f.memory.authorizeRun(f.event,'session-a');
- const parent=await f.memory.openRun(f.input()),event=await backgroundIngress('child','scoped-child','Read the authorized parent context');
- await expect(preparedBackground(f,event,'forged-child',{...parent})).rejects.toThrow(exactly("MEMORY_RUN_READ_DENIED"));
- const child=await preparedBackground(f,event,'real-child',parent);await child.run.call(f.call());
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);await f.user(a,'parent authorized historical note');await f.store.checkpoint(a);await primeHistory(f,a);f.memory.authorizeRun(f.event,a);
+ const parent=await f.memory.openRun(f.input(a)),event=await backgroundIngress('child','scoped-child','Read the authorized parent context');
+ await expect(preparedBackground(f,event,'forged-child',{...parent},a)).rejects.toThrow(exactly("MEMORY_RUN_READ_DENIED"));
+ const child=await preparedBackground(f,event,'real-child',parent,a);await child.run.call(f.call());
  expect(f.sent[0]).toContain('parent authorized historical note');expect(f.sent[0]).toContain(event.instructionText);
  await parent.close();expect(child.prepared.signal.aborted).toBe(true);
  await expect(child.run.call(f.call())).rejects.toThrow(exactly("MEMORY_CONTEXT_CANCELLED"));
  expect(f.sent).toHaveLength(1);await child.prepared.close();
 });
 it('children of one parent share one history capture, so siblings running together both read the parent context',async()=>{
- const f=await fixture();await f.user('session-a','parent authorized historical note');await f.store.checkpoint('session-a');await primeHistory(f);f.memory.authorizeRun(f.event,'session-a');
- const parent=await f.memory.openRun(f.input());
- const one=await preparedBackground(f,await backgroundIngress('child','child-one','Read the parent context'),'child-one',parent);
- const two=await preparedBackground(f,await backgroundIngress('child','child-two','Read the parent context'),'child-two',parent);
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);await f.user(a,'parent authorized historical note');await f.store.checkpoint(a);await primeHistory(f,a);f.memory.authorizeRun(f.event,a);
+ const parent=await f.memory.openRun(f.input(a));
+ const one=await preparedBackground(f,await backgroundIngress('child','child-one','Read the parent context'),'child-one',parent,a);
+ const two=await preparedBackground(f,await backgroundIngress('child','child-two','Read the parent context'),'child-two',parent,a);
  await Promise.all([one.run.call(f.call()),two.run.call(f.call())]);
  expect(f.sent.filter(sent=>sent.includes('parent authorized historical note'))).toHaveLength(2);
  await one.prepared.close();await two.prepared.close();await parent.close();
@@ -1710,9 +1712,13 @@ it("ordinary sessions keep their persistent memory behaviour next to a temporary
 
 // ── One continuous user story: remember → recall in another session → correct → forget → keep chatting ──
 it("remember, recall in a new session, correct, forget, and keep chatting without resurrecting the forgotten text", async () => {
-  const f = await fixture("chat");
+  const f = await fixture("chat",{trustedHistory:true});
   // History is read from checkpointed transcripts, so every story turn is checkpointed once it ends.
-  const turn = async (id: string, text: string) => { const request = await turnIn(f, id, "chat", null, text); await f.store.checkpoint(id); return request; };
+  const turn = async (label: string, text: string) => {
+    const id=f.createTrusted("chat");f.select(id);await f.user(id,text,"u-"+label);
+    const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"run-"+label));
+    try{await run.call(f.call());return f.sent.at(-1)!;}finally{await run.close();admission.release();await f.store.checkpoint(id);}
+  };
   await turn('safe-before-a','harbor sapphire independent note');
   await turn('safe-before-b','harbor emerald independent note');
   await turn("story-1", "请叫我小林");
@@ -1732,7 +1738,7 @@ it("remember, recall in a new session, correct, forget, and keep chatting withou
   expect(afterCorrect).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN"); expect(afterCorrect).not.toContain(stated.assertion);
 
   expect(await f.memory.settingsHost.applyAction(f.settingsEvent, { kind: "forget", id: stated.factId, expectedRevision: corrected.factRevision! })).toMatchObject({ status: "forgotten" });
-  await turn('safe-new','harbor amber new history');await f.restart();
+  await turn('safe-new','harbor amber new history');await f.reopenPhysicalOwners();
   const restarted=await turn('safe-restart-query','harbor sapphire emerald amber');
   expect(restarted).toContain('harbor sapphire independent note');expect(restarted).toContain('harbor emerald independent note');expect(restarted).toContain('harbor amber new history');expect(restarted).not.toContain(stated.assertion);
   // The next turns must not fail, must not carry the fact, and must not bring the forgotten wording back through raw history.
@@ -1843,25 +1849,30 @@ it("rebinding a session to another workspace changes which project facts it sees
 });
 
 // ── Project isolation also bounds which other sessions' raw history a turn may read ──
-async function historyTurn(f: Awaited<ReturnType<typeof fixture>>, id: string, mode: "chat" | "code", workspace: string | null, text: string) {
-  f.sessions.set(id, { id, mode, messages: [], modelProfileId: "luna", ...(workspace ? { workspaceBinding: binding(workspace) } : {}) });
-  f.select(id); await f.user(id, text, "u-" + id); await f.store.checkpoint(id);
+async function historyTurn(f: Awaited<ReturnType<typeof fixture>>, label: string, mode: "chat" | "code", workspace: string | null, text: string) {
+  const id=f.createTrusted(mode);if(workspace&&mode==="code")await f.bindTrusted(id,mode,path.join(f.root,workspace));
+  f.select(id); await f.user(id, text, "u-" + label); await f.store.checkpoint(id);
   await primeHistory(f,id);
 }
+async function trustedHistoryQuestion(f:Awaited<ReturnType<typeof fixture>>,mode:"chat"|"code",workspace:string|null,text:string){
+  const id=f.createTrusted(mode);if(workspace&&mode==="code")await f.bindTrusted(id,mode,path.join(f.root,workspace));
+  f.select(id);await f.user(id,text,"question-"+id);const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"run-"+id));
+  try{await run.call(f.call());return f.sent.at(-1)!;}finally{await run.close();admission.release();}
+}
 it("a project session reads history from its own project and from unbound chats, never from another project", async () => {
-  const f = await fixture("code");
+  const f = await fixture("code",{trustedHistory:true});
   await historyTurn(f, "h-alpha", "code", "alpha", "zephyr alphamark");
   await historyTurn(f, "h-beta", "code", "beta", "zephyr betamark");
   await historyTurn(f, "h-chat", "chat", null, "zephyr chatmark");
-  const request = await turnIn(f, "ask-alpha", "code", "alpha", "zephyr");
+  const request = await trustedHistoryQuestion(f, "code", "alpha", "zephyr");
   expect(request).toContain("alphamark"); expect(request).toContain("chatmark"); expect(request).not.toContain("betamark");
 });
 
 it("an unbound session never reads project history", async () => {
-  const f = await fixture("code");
+  const f = await fixture("code",{trustedHistory:true});
   await historyTurn(f, "h-alpha", "code", "alpha", "zephyr alphamark");
   await historyTurn(f, "h-chat", "chat", null, "zephyr chatmark");
-  const request = await turnIn(f, "ask-chat", "chat", null, "zephyr");
+  const request = await trustedHistoryQuestion(f, "chat", null, "zephyr");
   expect(request).toContain("chatmark"); expect(request).not.toContain("alphamark");
 });
 
@@ -2930,7 +2941,7 @@ it("includes one current same-tier Effort and Plan fact after JSON recovery on t
 
 
 it("routes four local Researcher windows through desktop Code and one SMH budget without sharing sibling results", async () => {
-  const f = await fixture("code");
+  const f = await fixture("code",{trustedHistory:true});
   isolatedAgentApp.userData = f.root;
   const modelSettings = await import("../../model/config/model-settings");
   const { toolRegistry } = await import("../../tooling/registry/tool-registry");
@@ -2942,19 +2953,17 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
   // ask Electron's real credential store to persist any key in this fixture.
   const saved = vi.spyOn(modelSettings, "loadModelSettings").mockReturnValue(f.settings);
   cleanups.push(async () => { saved.mockRestore(); isolatedAgentApp.userData = ""; });
-  const id = "session-a", runId = "parallel-calendar-research";
+  const id = f.createTrusted("code"), runId = "parallel-calendar-research";
   const current = "Compare the four local calendar draft notes before reporting their differences.";
-  const ref = "session-calendar-reference";
-  f.sessions.set(ref, { id: ref, mode: "work", messages: [], modelProfileId: "luna" });
+  const ref = f.createTrusted("work"), workspace = path.join(f.root, "workspace");
+  await f.bindTrusted(ref,"work",workspace);
   f.select(ref);
   await f.user(ref, "Calendar project earlier record: use the COMET_WORKWEEK timetable.", "calendar-prior");
   await f.store.checkpoint(ref);
   await primeHistory(f, ref);
-  f.select(id);
+  await f.bindTrusted(id,"code",workspace);f.select(id);
   await f.user(id, current, "calendar-question", 2000);
   await f.store.checkpoint(id);
-  const workspace = path.join(f.root, "workspace");
-  fs.mkdirSync(workspace);
   const routes = [1, 2, 3, 4].map(index => ({
     id: "calendar-review-" + index, objective: "Read calendar draft " + index + " in the calendar project.",
     path: "draft-" + index + ".md", evidence: "CALENDAR_DRAFT_VALUE_" + index,
