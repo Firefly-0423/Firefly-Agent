@@ -234,9 +234,10 @@ export class ObsidianWorkspaceService {
     requireCurrentWrite(current);
     // Resolve once at original note admission, before requireHash or any other await.
     const root=fsSync.realpathSync(this.root()),parent=path.dirname(absolute);
-    const canonical=fsSync.realpathSync(parent),relative=path.relative(root,canonical);
     const proof=physicalDirectory(parent);
-    if(!proof||relative===".."||relative.startsWith(".."+path.sep)||path.isAbsolute(relative))
+    if(!proof)throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+    const relative=path.relative(root,JSON.parse(proof)[0]);
+    if(relative===".."||relative.startsWith(".."+path.sep)||path.isAbsolute(relative))
       throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
     return proof;
   }
