@@ -43,6 +43,7 @@ import type {
   ChatMessage,
   ChatSession,
   ChatSessionMeta,
+  ConversationWorkspaceBinding,
   ConversationMode,
   PendingChatMessage,
 } from "../../../../../shared/chat-types";
@@ -55,6 +56,7 @@ import { shouldListenForDeferredPlanEvents } from "./conversation-run-policy";
 import {
   aguiApi,
   chatStore,
+  readWorkspaceAuthorityMode,
   choiceApi,
   settingsApprovalApi,
   sidebarApi,
@@ -95,7 +97,7 @@ import { interactionOwner } from "./interaction-owner";
 import { resolveInteraction } from "./interaction-resolution";
 import { updateModeBusy } from "./mode-busy";
 import { useLastTurnActions } from "./use-last-turn-actions";
-import { inheritedTaskWorkspace, withoutKey } from "./new-task-state";
+import { inheritedTaskWorkspace, withoutKey, type TaskWorkspace, type ProjectTaskIntent } from "./new-task-state";
 import { restoreSessionTodos } from "./session-snapshot";
 import { createQueueEntry } from "./queue-entry";
 import { sessionActions } from "./session-actions";
@@ -129,8 +131,8 @@ const EMPTY_SESSIONS: ChatSessionMeta[] = [];
 
 /** 导航动作函数的最小签名（供 navActionsRef 转发，见组件内注释） */
 interface NavActions {
-  createNewTask: (workspace?: { path: string; displayName?: string }) => Promise<void>;
-  createProjectTask: (workspace: { path: string; displayName?: string }) => Promise<void>;
+  createNewTask: (workspace?: TaskWorkspace) => Promise<boolean>;
+  createProjectTask: (workspace: TaskWorkspace, intent?:ProjectTaskIntent) => Promise<void>;
   startTemporaryChat: () => Promise<void>;
   selectSession: (sessionId: string, targetMode?: ConversationMode) => Promise<SessionSelectionResult>;
   handleRenameSession: (sessionId: string, newTitle: string) => Promise<void>;
@@ -230,9 +232,15 @@ export function ChatPage() {
     publishPendingTemporary(value);
   }, []);
   const [pendingWorkspaceByMode, setPendingWorkspaceByMode] = useState<
-    Partial<Record<ConversationMode, { path: string; displayName?: string }>>
+    Partial<Record<ConversationMode, TaskWorkspace>>
   >({});
   // 欢迎页（无会话）暂存的模型选择：ensureSession 建会话后落地（与 pendingWorkspaceByMode 同构）。
+  const pendingWorkspaceRef=useRef<Partial<Record<ConversationMode,TaskWorkspace>>>({});
+  const workspaceTransferRef=useRef<{sessionId:string;pending:TaskWorkspace}|undefined>(undefined);
+  function publishPendingWorkspace(targetMode:ConversationMode,workspace?:TaskWorkspace){
+    const next=workspace?{...pendingWorkspaceRef.current,[targetMode]:workspace}:withoutKey(pendingWorkspaceRef.current,targetMode);
+    pendingWorkspaceRef.current=next;setPendingWorkspaceByMode(next);
+  }
   const [pendingModelProfileByMode, setPendingModelProfileByMode] = useState<
     Partial<Record<ConversationMode, string>>
   >({});
@@ -529,7 +537,7 @@ export function ChatPage() {
 
     const unsubscribe = store.onReactSwitchSession((sessionId) => {
       if (!sessionId) return;
-      const generation = ++sessionSelectionGeneration.current;
+      const generation = ++sessionSelectionGeneration.current;workspaceSelectionRequest.current++;publishPendingWorkspace(activeModeRef.current);
       reactSessionSwitchChainRef.current = reactSessionSwitchChainRef.current
         .then(async () => {
           const opened = await openSessionById(sessionId, generation);
@@ -733,6 +741,8 @@ export function ChatPage() {
     }
     const generation = expectedGeneration ?? ++sessionSelectionGeneration.current;
     if (generation !== sessionSelectionGeneration.current) return "stale";
+    const pending=pendingWorkspaceRef.current[targetMode],transfer=workspaceTransferRef.current;
+    if(pending&&activeSessionIdsRef.current[targetMode]!==sessionId&&!(transfer?.sessionId===sessionId&&transfer.pending===pending))publishPendingWorkspace(targetMode);
     const store = chatStore();
     if (!store) return "unavailable";
     const session = await store.get(sessionId);
@@ -823,11 +833,10 @@ export function ChatPage() {
       if (!best || current[sessionId]?.updatedAt === best.updatedAt) return current;
       return { ...current, [sessionId]: best };
     });
-    setActiveSessionIds((current) => {
-      const next = { ...current, [targetMode]: sessionId };
-      activeSessionIdsRef.current = next;
-      return next;
-    });
+    // The host handoff may continue before React commits the render. Publish the
+    // selected id to the existing scope ref synchronously, never to a different session.
+    const nextIds={...activeSessionIdsRef.current,[targetMode]:sessionId};
+    activeSessionIdsRef.current=nextIds;setActiveSessionIds(nextIds);
     if (session.messages.findLast(message => message.runSnapshot)?.runSnapshot?.todos) {
       setTodoStateBySession(current => restoreSessionTodos(current, sessionId, session,
         hasActiveRunForSession(activeRunsBySession.current, sessionId)));
@@ -1030,34 +1039,36 @@ export function ChatPage() {
     store: chatStore, publish: replaceSessionMessages, start: input => { void runModel(input); },
   });
 
-  async function ensureSession(targetMode: ConversationMode): Promise<string> {
-    const temporary = targetMode === "chat" && pendingTemporaryRef.current;
-    const existing = activeSessionIdsRef.current[targetMode];
-    if (existing && !temporary) return existing;
-    const store = chatStore();
-    if (!store) throw new Error(t("chatPage.errorChatStoreUnavailable"));
-    const hasPendingWorkspace = !!pendingWorkspaceByMode[targetMode];
-    let session: ChatSession;
+  async function ensureSession(targetMode:ConversationMode,pending:TaskWorkspace|undefined,authority:"legacy"|"isolated"|undefined) {
+    const temporary=targetMode==="chat"&&pendingTemporaryRef.current;
+    const existing=activeSessionIdsRef.current[targetMode];
+    if(existing&&!temporary)return {id:existing};
+    const store=chatStore();
+    if(!store)throw new Error(t("chatPage.errorChatStoreUnavailable"));
+    const generation=sessionSelectionGeneration.current,request=workspaceSelectionRequest.current;
+    const current=()=>generation===sessionSelectionGeneration.current&&request===workspaceSelectionRequest.current&&targetMode===activeModeRef.current&&pendingWorkspaceRef.current[targetMode]===pending;
+    let session:ChatSession;
     try {
-      session = await store.create({
-        identityId: null,
-        mode: targetMode,
-        title:
-          targetMode === "work" || targetMode === "code" || hasPendingWorkspace
-            ? t("chatPage.newTaskTitle")
-            : t("chatPage.newChatTitle"),
-        ...(temporary ? { temporary: true } : {}),
+      session=await store.create({
+        identityId:null,mode:targetMode,
+        title:targetMode==="work"||targetMode==="code"||pending?t("chatPage.newTaskTitle"):t("chatPage.newChatTitle"),
+        ...(temporary?{temporary:true}:{}),
+        ...(authority==="isolated"&&pending?.selectionRef?{workspaceSelectionRef:pending.selectionRef}
+          :authority==="isolated"&&pending?.inheritWorkspaceFrom?{inheritWorkspaceFrom:pending.inheritWorkspaceFrom}:{}),
       });
-    } catch (error) {
-      // 受控记忆模式不托管临时会话：不要悄悄退化成会落盘的普通聊天。
-      if (temporary) throw new Error(t("chatPage.temporaryUnavailable"));
-      throw error;
-    }
-    await applyPendingModelProfile(store, session.id, targetMode);
-    await refreshSessions(targetMode, false);
-    const selected = await selectSession(session.id, targetMode);
-    if (temporary && selected === "selected") setPendingTemporary(false);
-    return session.id;
+    }catch(error){if(temporary)throw new Error(t("chatPage.temporaryUnavailable"));throw error;}
+    if(!current())return undefined;
+    await applyPendingModelProfile(store,session.id,targetMode);
+    await refreshSessions(targetMode,false);
+    if(!current())return undefined;
+    const transfer=pending?{sessionId:session.id,pending}:undefined;
+    workspaceTransferRef.current=transfer;
+    try{
+      const selected=await selectSession(session.id,targetMode);
+      if(temporary&&selected==="selected")setPendingTemporary(false);
+      if(selected!=="selected"||request!==workspaceSelectionRequest.current||pendingWorkspaceRef.current[targetMode]!==pending)return undefined;
+      return {id:session.id,binding:session.workspaceBinding};
+    }finally{if(workspaceTransferRef.current===transfer)workspaceTransferRef.current=undefined;}
   }
 
   /** 欢迎页暂存的模型选择在新会话落地后清除（问题 2：无会话时选择器曾被静默丢弃）。 */
@@ -1072,126 +1083,108 @@ export function ChatPage() {
     });
   }
 
+  async function workspaceFailure(error?:string){
+    await feedback.alert({tone:"error",title:t("chatPage.setWorkspaceFailedTitle"),message:t("chatPage.setWorkspaceFailed",{error:error??t("chatPage.unknownError")})});
+  }
+
   async function chooseWorkspace() {
-    const targetMode = mode;
-    if (targetMode === "chat") return;
-    const store = chatStore();
-    if (!store) return;
-    const picked = await store.pickWorkspaceFolder();
-    if (!picked.ok || !picked.path) return;
-
-    await applyWorkspace(targetMode, { path: picked.path, displayName: picked.displayName ?? t("chatPage.defaultWorkspaceName") });
+    const targetMode=mode;if(targetMode==="chat")return;
+    const store=chatStore();if(!store)return;
+    const activeId=activeSessionIdsRef.current[targetMode],page=sessionSelectionGeneration.current,request=++workspaceSelectionRequest.current;
+    const current=()=>workspaceSelectionRequest.current===request&&sessionSelectionGeneration.current===page
+      &&activeModeRef.current===targetMode&&activeSessionIdsRef.current[targetMode]===activeId;
+    try{
+      const authority=await readWorkspaceAuthorityMode(store);if(!current())return;
+      if(!authority){await workspaceFailure();return;}
+      const picked=authority==="isolated"?await store.pickWorkspaceFolder(activeId?{purpose:"bind-session",mode:targetMode,sessionId:activeId}:{purpose:"new-task",mode:targetMode}):await store.pickWorkspaceFolder();
+      if(!current()||!picked.ok||!picked.path)return;
+      if(authority==="isolated"&&!picked.selectionRef){await workspaceFailure();return;}
+      const workspace:TaskWorkspace={path:picked.path,displayName:picked.displayName??t("chatPage.defaultWorkspaceName"),...(authority==="isolated"?{selectionRef:picked.selectionRef}:{})};
+      if(!activeId){
+        publishPendingWorkspace(targetMode,workspace);setWorkspaceNames(names=>({...names,[targetMode]:workspace.displayName}));return;
+      }
+      setPendingWorkspaceTarget({sessionId:activeId,request});
+      const result=authority==="isolated"?await store.setWorkspace(activeId,workspace.path,workspace.selectionRef):await store.setWorkspace(activeId,workspace.path);
+      if(!current())return;
+      if(!result.ok||(authority==="isolated"&&!result.binding?.bindingId)){await workspaceFailure(result.error);return;}
+      const binding=authority==="isolated"?result.binding:(await store.get(activeId).catch(()=>null))?.workspaceBinding;
+      if(current()&&binding){
+        setActiveSession(session=>current()&&session?.id===activeId?{...session,workspaceBinding:binding}:session);
+        setWorkspaceNames(names=>current()?{...names,[targetMode]:binding.displayName}:names);
+      }
+      if(current())await refreshSessions(targetMode,false);
+    }catch(error){if(current())await workspaceFailure(String(error));}
+    finally{setPendingWorkspaceTarget(previous=>previous?.request===request?undefined:previous);}
   }
 
-  /** Puts the current (or the next new) task of this mode into a workspace folder. */
-  async function applyWorkspace(targetMode: ConversationMode, workspace: { path: string; displayName: string }) {
-    const store = chatStore();
-    if (!store) return;
-    setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
-
-    const activeId = activeSessionIdsRef.current[targetMode];
-    if (activeId) {
-      const request = ++workspaceSelectionRequest.current, page = sessionSelectionGeneration.current;
-      setPendingWorkspaceTarget({ sessionId: activeId, request });
-      try {
-        const result = await store.setWorkspace(activeId, workspace.path);
-        if (!result.ok) {
-          // 长操作失败：错误详情需阅读，用单按钮错误弹窗
-          await feedback.alert({
-            tone: "error",
-            title: t("chatPage.setWorkspaceFailedTitle"),
-            message: t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
-          });
-          return;
-        }
-        // The folder picker reply is not a binding proof; use the persisted
-        // Main session (which has the authoritative binding generation).
-        const confirmed = await store.get(activeId).catch(() => null);
-        const isCurrent = () => workspaceSelectionRequest.current === request && sessionSelectionGeneration.current === page
-          && activeModeRef.current === targetMode && activeSessionIdsRef.current[targetMode] === activeId;
-        if (confirmed?.id === activeId && confirmed.workspaceBinding && isCurrent()) {
-          setActiveSession(current => isCurrent() && current?.id === activeId
-            ? { ...current, workspaceBinding: confirmed.workspaceBinding } : current);
-        }
-        await refreshSessions(targetMode, false);
-      } finally {
-        setPendingWorkspaceTarget(current => current?.request === request ? undefined : current);
-      }
-    } else {
-      // 还没有发送第一条消息、未创建 session，先暂存工作区，发消息时一起绑定。
-      setPendingWorkspaceByMode((current) => ({ ...current, [targetMode]: workspace }));
-    }
-  }
-
-  async function createNewTask(workspace?: { path: string; displayName?: string }, temporary = false) {
-    const targetMode = mode;
-    const store = chatStore();
-    if (!store) return;
-
-    if (temporary) sessionSelectionGeneration.current++;
-    setPendingTemporary(temporary);
-    // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
-    // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
-    // 否则沿用之前通过 chooseWorkspace 选好的待绑定目录。
-    const activeId = activeSessionIdsRef.current[targetMode];
-    const activeSession = activeId && !temporary ? await store.get(activeId) : null;
-    const inheritedWorkspace = inheritedTaskWorkspace(workspace, activeSession?.workspaceBinding, pendingWorkspaceByMode[targetMode]);
-
-    setActiveSessionIds((current) => {
-      const next = withoutKey(current, targetMode);
-      activeSessionIdsRef.current = next;
-      return next;
-    });
-    setDrafts(current => withoutKey(current, `mode:${targetMode}`));
-    deleteScopeAttachments(`mode:${targetMode}`);
-    setPendingWorkspaceByMode((current) => {
-      return inheritedWorkspace ? { ...current, [targetMode]: inheritedWorkspace } : withoutKey(current, targetMode);
-    });
-    setWorkspaceNames((current) => {
-      const next = { ...current };
-      if (!inheritedWorkspace) {
-        delete next[targetMode];
-      } else if (workspace) {
-        // A project from the create dialog has no session yet; the composer unlocks on this name.
-        next[targetMode] = workspace.displayName ?? t("chatPage.defaultWorkspaceName");
-      }
-      return next;
-    });
+  async function createNewTask(workspace?:TaskWorkspace,temporary=false,chosenAuthority?:"legacy"|"isolated") {
+    const targetMode=mode,store=chatStore();if(!store)return false;
+    const activeId=activeSessionIdsRef.current[targetMode];
+    const generation=++sessionSelectionGeneration.current,request=++workspaceSelectionRequest.current;
+    const current=()=>sessionSelectionGeneration.current===generation&&workspaceSelectionRequest.current===request&&activeModeRef.current===targetMode&&activeSessionIdsRef.current[targetMode]===activeId;
+    const authority=targetMode==="chat"?undefined:chosenAuthority??await readWorkspaceAuthorityMode(store);
+    if(!current())return false;
+    if(targetMode!=="chat"&&!authority){await workspaceFailure();return false;}
+    let activeSession:ChatSession|null;
+    try{activeSession=activeId&&!temporary&&!workspace?await store.get(activeId):null;}catch(error){if(current())await workspaceFailure(String(error));return false;}
+    if(!current())return false;
+    const source=activeSession?.workspaceBinding;
+    const sourceBinding=source&&(authority!=="isolated"||source.bindingId)?{...source,...(authority==="isolated"?{sessionId:activeSession!.id}:{})}:undefined;
+    const inherited=inheritedTaskWorkspace(workspace,sourceBinding,authority==="isolated"?undefined:pendingWorkspaceRef.current[targetMode]);
+    const inheritedWorkspace=inherited?{...inherited}:undefined;
+    setPendingTemporary(temporary);setBrowserOwner(undefined);
+    const next=withoutKey(activeSessionIdsRef.current,targetMode);activeSessionIdsRef.current=next;setActiveSessionIds(next);
+    setDrafts(state=>withoutKey(state,`mode:${targetMode}`));deleteScopeAttachments(`mode:${targetMode}`);
+    publishPendingWorkspace(targetMode,inheritedWorkspace);
+    setWorkspaceNames(names=>({...names,[targetMode]:inheritedWorkspace?.displayName}));
     setActivePanel(null);
+    // Main's new-task intent permits this explicit transition into the welcome page.
+    await store.setActiveSession(null,targetMode).catch(()=>undefined);
+    return sessionSelectionGeneration.current===generation&&workspaceSelectionRequest.current===request&&activeModeRef.current===targetMode&&!activeSessionIdsRef.current[targetMode];
   }
 
-  /** 新建项目：立即开出绑定该目录的任务，侧栏和环境卡片马上可见；失败时仍按待绑定目录在首条消息时绑定。 */
-  async function createProjectTask(workspace: { path: string; displayName?: string }) {
-    const targetMode = mode;
-    await createNewTask(workspace);
-    const store = chatStore();
-    if (!store) return;
-    let session: ChatSession;
+  async function createProjectTask(workspace:TaskWorkspace,intent?:ProjectTaskIntent) {
+    const targetMode=mode,store=chatStore();if(!store||targetMode==="chat")return;
+    const generation=sessionSelectionGeneration.current,request=++workspaceSelectionRequest.current;
+    const current=()=>generation===sessionSelectionGeneration.current&&request===workspaceSelectionRequest.current&&targetMode===activeModeRef.current;
+    let pending:TaskWorkspace|undefined,createdId:string|undefined,phasePage=generation,phaseRequest=request;
+    const samePage=()=>activeModeRef.current===targetMode&&sessionSelectionGeneration.current===phasePage&&workspaceSelectionRequest.current===phaseRequest
+      &&(createdId===undefined||activeSessionIdsRef.current[targetMode]===createdId);
+    const stillCurrent=()=>samePage()&&(pending===undefined||pendingWorkspaceRef.current[targetMode]===pending);
     try {
-      session = await store.create({ identityId: null, mode: targetMode, title: t("chatPage.newTaskTitle") });
-    } catch {
-      return;
-    }
-    const result = await store.setWorkspace(session.id, workspace.path);
-    if (!result.ok) {
-      await feedback.alert({
-        tone: "error",
-        title: t("chatPage.setWorkspaceFailedTitle"),
-        message: t("chatPage.setWorkspaceFailed", { error: result.error ?? t("chatPage.unknownError") }),
-      });
-      return;
-    }
-    setPendingWorkspaceByMode((current) => {
-      const next = { ...current };
-      delete next[targetMode];
-      return next;
-    });
-    await applyPendingModelProfile(store, session.id, targetMode);
-    await refreshSessions(targetMode, false);
-    await selectSession(session.id, targetMode);
+      const authority=await readWorkspaceAuthorityMode(store);if(!current())return;
+      if(!authority){await workspaceFailure();return;}
+      if(authority==="isolated"){
+        if(intent&&"selectionRef" in intent&&intent.selectionRef)workspace={...workspace,selectionRef:intent.selectionRef};
+        else if(intent&&"sourceSessionId" in intent){
+          const source=await store.get(intent.sourceSessionId);if(!current())return;
+          if(source?.mode!==targetMode||!source?.workspaceBinding?.bindingId||source.workspaceBinding.workspaceRoot!==workspace.path){await workspaceFailure();return;}
+          workspace={path:source.workspaceBinding.workspaceRoot,displayName:workspace.displayName,inheritWorkspaceFrom:{sessionId:source.id,bindingId:source.workspaceBinding.bindingId}};
+        }else{await workspaceFailure();return;}
+      }
+      if(!await createNewTask(workspace,false,authority))return;
+      pending=pendingWorkspaceRef.current[targetMode];if(!pending)return;
+      phasePage=sessionSelectionGeneration.current;phaseRequest=workspaceSelectionRequest.current;
+      const created=await ensureSession(targetMode,pending,authority);if(!created)return;
+      createdId=created.id;phasePage=sessionSelectionGeneration.current;
+      if(!stillCurrent())return;
+      let resultBinding:ConversationWorkspaceBinding|undefined=created.binding;
+      if(authority==="legacy"||pending.selectionRef){
+        const result=authority==="isolated"?await store.setWorkspace(created.id,pending.path,pending.selectionRef):await store.setWorkspace(created.id,pending.path);
+        if(!result.ok||(authority==="isolated"&&!result.binding?.bindingId)){if(stillCurrent())await workspaceFailure(result.error);return;}
+        resultBinding=authority==="isolated"?result.binding:(await store.get(created.id))?.workspaceBinding;
+      }
+      if(authority==="isolated"&&!resultBinding?.bindingId){if(stillCurrent())await workspaceFailure();return;}
+      if(stillCurrent()){
+        const binding=resultBinding;
+        if(binding)setActiveSession(session=>samePage()&&session?.id===created.id?{...session,workspaceBinding:binding}:session);
+        setWorkspaceNames(names=>samePage()?{...names,[targetMode]:binding?.displayName??pending?.displayName}:names);
+        await refreshSessions(targetMode,false);
+      }
+    }catch(error){if(stillCurrent())await workspaceFailure(String(error));}
+    finally{if(pending&&stillCurrent())publishPendingWorkspace(targetMode);}
   }
 
-  /** 回到欢迎页，下一条消息开出一个不落盘、不进记忆的临时会话（仅 Chat 模式）。 */
   async function startTemporaryChat() {
     if (mode !== "chat") return;
     await createNewTask(undefined, true);
@@ -1214,22 +1207,44 @@ export function ChatPage() {
       ? interruptedRun.runId : undefined;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
       (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? desktopContinuation);
-    const sessionId = await ensureSession(targetMode);
-
-    // 如果新建任务时已选好工作区但尚未创建 session，在这里一并绑定。
-    const pendingWorkspace = pendingWorkspaceByMode[targetMode];
-    if (pendingWorkspace) {
-      await bindPendingWorkspace(sessionId, pendingWorkspace, {
-        store: chatStore,
-        bound: name => setWorkspaceNames(current => bindWorkspaceName(current, targetMode, name ?? t("chatPage.defaultWorkspaceName"))),
-        clear: () => setPendingWorkspaceByMode(current => withoutKey(current, targetMode)),
-      });
+    const pendingWorkspace=pendingWorkspaceRef.current[targetMode];
+    const generation=sessionSelectionGeneration.current;
+    const authority=targetMode==="chat"||!pendingWorkspace?undefined:await readWorkspaceAuthorityMode(chatStore());
+    if(activeModeRef.current!==targetMode||generation!==sessionSelectionGeneration.current||pendingWorkspaceRef.current[targetMode]!==pendingWorkspace)return;
+    if(targetMode!=="chat"&&pendingWorkspace&&!authority){await workspaceFailure();return;}
+    if(authority==="isolated"&&pendingWorkspace&&!pendingWorkspace.selectionRef&&!pendingWorkspace.inheritWorkspaceFrom){await workspaceFailure();return;}
+    let created:Awaited<ReturnType<typeof ensureSession>>;
+    try{created=await ensureSession(targetMode,pendingWorkspace,authority);}catch(error){
+      if(generation===sessionSelectionGeneration.current&&pendingWorkspaceRef.current[targetMode]===pendingWorkspace){await workspaceFailure(String(error));if(pendingWorkspace&&pendingWorkspaceRef.current[targetMode]===pendingWorkspace)publishPendingWorkspace(targetMode);}return;
+    }
+    if(!created)return;
+    const sessionId=created.id,page=sessionSelectionGeneration.current;
+    if(pendingWorkspace){
+      const request=workspaceSelectionRequest.current;
+      const samePage=()=>workspaceSelectionRequest.current===request&&activeModeRef.current===targetMode
+        &&activeSessionIdsRef.current[targetMode]===sessionId&&sessionSelectionGeneration.current===page;
+      const current=()=>samePage()&&pendingWorkspaceRef.current[targetMode]===pendingWorkspace;
+      let committed=created.binding;
+      try {
+        if(authority==="isolated"&&pendingWorkspace.inheritWorkspaceFrom&&!pendingWorkspace.selectionRef){
+          if(!committed?.bindingId){if(current())await workspaceFailure();return;}
+        }else{
+          const result=await bindPendingWorkspace(sessionId,pendingWorkspace,{store:chatStore,bound:()=>{},clear:()=>{}});
+          if(!result?.ok||(authority==="isolated"&&!result.binding?.bindingId)){
+            if(current())await workspaceFailure(result?.error);
+            if(authority==="isolated")return;
+          }
+          if(result?.ok)committed=authority==="isolated"?result.binding:(await chatStore()?.get(sessionId))?.workspaceBinding;
+        }
+        if(current()&&(authority==="legacy"||committed?.bindingId)){
+          const binding=committed;
+          if(binding)setActiveSession(session=>samePage()&&session?.id===sessionId?{...session,workspaceBinding:binding}:session);
+          setWorkspaceNames(names=>samePage()?bindWorkspaceName(names,targetMode,binding?.displayName??pendingWorkspace.displayName??t("chatPage.defaultWorkspaceName")):names);
+        }
+      }catch(error){if(current())await workspaceFailure(String(error));return;}
+      finally{if(current())publishPendingWorkspace(targetMode);}
     }
 
-    // 统一走主进程权威队列：只有入队确认成功后才清草稿和附件（失败保留并提示）。
-    // 会话忙时留在队列等 run 结束消费；空闲时立即认领派发——
-    // 发送瞬间的并发由主进程 claim 原子性与 SESSION_RUN_ACTIVE 守卫兜底。
-    // 入队失败/异常时流程内部复用原稳定标识，重试靠主进程幂等去重不产生重复消息。
     const enqueued = await queueFlow.enqueue(sessionId, targetMode, entry);
     if (!enqueued) { onEnqueueFailed?.(); return; }
     // 请求期间用户继续输入时不清掉新内容：仅当草稿仍是发送时的文本才清空；
@@ -1548,7 +1563,7 @@ export function ChatPage() {
   // 属"需读最新状态且引用不能变"的场景：用 ref 转发当次渲染的最新实现，
   // 外层回调引用恒定，配合 React.memo 让导航/侧栏子树在流式期间保持命中。
   const navActionsRef = useRef<NavActions>({
-    createNewTask: () => Promise.resolve(),
+    createNewTask: () => Promise.resolve(false),
     createProjectTask: () => Promise.resolve(),
     startTemporaryChat: () => Promise.resolve(),
     selectSession: () => Promise.resolve("unavailable"),
@@ -1580,8 +1595,8 @@ export function ChatPage() {
   const navToggleCollapsed = useCallback(() => setCollapsed((value) => !value), []);
   const navModeChange = useCallback((nextMode: string) => {
     if (isConversationMode(nextMode)) {
-      sessionSelectionGeneration.current++;
-      if (nextMode !== activeModeRef.current) setBrowserOwner(undefined);
+      sessionSelectionGeneration.current++;workspaceSelectionRequest.current++;
+      if (nextMode !== activeModeRef.current) { publishPendingWorkspace(activeModeRef.current);setBrowserOwner(undefined); }
       setPendingTemporary(false);
       setMode(nextMode);
     }
@@ -1589,8 +1604,8 @@ export function ChatPage() {
   const navNewTask = useCallback(() => {
     void navActionsRef.current.createNewTask();
   }, []);
-  const navNewProjectTask = useCallback((path: string, displayName?: string) => {
-    void navActionsRef.current.createProjectTask({ path, displayName });
+  const navNewProjectTask = useCallback((path: string, displayName?: string, intent?:ProjectTaskIntent) => {
+    void navActionsRef.current.createProjectTask({ path, displayName },intent);
   }, []);
   const navNewTemporaryChat = useCallback(() => {
     void navActionsRef.current.startTemporaryChat();
@@ -1599,6 +1614,7 @@ export function ChatPage() {
     setActivePanel((current) => current === panel ? null : panel);
   }, []);
   const navSelectSession = useCallback((sessionId: string) => {
+    workspaceSelectionRequest.current++;publishPendingWorkspace(activeModeRef.current);
     setActivePanel(null);
     setPendingTemporary(false);
     void navActionsRef.current.selectSession(sessionId);

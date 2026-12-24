@@ -7,7 +7,7 @@ type Host = {
 };
 
 /** A failed binding leaves the name alone but still consumes the pending choice. */
-export async function bindPendingWorkspace(sessionId: string, workspace: TaskWorkspace | undefined, host: Host): Promise<void> {
+export async function bindPendingWorkspace(sessionId: string, workspace: TaskWorkspace | undefined, host: Host): Promise<WorkspaceSetResult | undefined> {
   if (!workspace) return;
   try {
     // Inherited grants are admitted by Main at create, not re-signed from a display path.
@@ -17,6 +17,7 @@ export async function bindPendingWorkspace(sessionId: string, workspace: TaskWor
       ? await store?.setWorkspace(sessionId, workspace.path)
       : await store?.setWorkspace(sessionId, workspace.path, workspace.selectionRef);
     if (result?.ok && (workspace.selectionRef === undefined || result.binding?.bindingId)) host.bound(workspace.displayName);
+    return result;
   } finally {
     host.clear();
   }

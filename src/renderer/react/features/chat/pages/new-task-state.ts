@@ -1,4 +1,5 @@
 import type { WorkspaceInheritanceRef } from "../../../../../shared/chat-types";
+export type ProjectTaskIntent = { selectionRef: string } | { sourceSessionId: string };
 export type TaskWorkspace = { path: string; displayName?: string; selectionRef?: string; inheritWorkspaceFrom?: WorkspaceInheritanceRef };
 type Binding = { workspaceRoot: string; displayName?: string; sessionId?: string; bindingId?: string };
 

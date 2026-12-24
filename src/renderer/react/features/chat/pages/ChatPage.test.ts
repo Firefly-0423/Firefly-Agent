@@ -83,6 +83,7 @@ async function page(mode: "chat" | "work" | "code" = "chat", override?: ChatStor
     setActiveSession: vi.fn(async () => {}), pendingList: vi.fn(async () => []), pendingClaim: vi.fn(async () => ({ ok: true, claimed: false })),
     onChanged: () => () => {}, onReactSwitchSession: () => () => {}, notifyReactReady() {}, getRendererTargetId: () => "page-contracts",
     exportWorkMarkdown: vi.fn(async () => ({ ok: false, canceled: false })),
+    workspaceAuthorityMode: vi.fn(async () => "legacy" as const),
     pickWorkspaceFolder: vi.fn(async () => ({ ok: true, path: "C:/project", displayName: "Project" })),
     setWorkspace: vi.fn(async () => ({ ok: false, error: "fixture workspace failure" })),
   };
@@ -350,4 +351,44 @@ test("actual ChatPage sidebar existing project inherits a non-active live source
     grant:{workspaceRoot:source.workspaceRoot,bindingId:expect.any(String)},create:[IPC.CHATS_CREATE,expect.objectContaining({inheritWorkspaceFrom:{sessionId:other.id,bindingId:source.bindingId}})],set:undefined,
   });
   expect(grant?.bindingId).not.toBe(source.bindingId);
+});
+test("a genuine old SET whose transport reply throws cannot clear or relabel a newer welcome choice",async()=>{
+  const f=await actualWorkspacePage(false,true);
+  expect(await f.bridge.workspaceAuthorityMode()).toBe("legacy");
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  let release!:()=>void;const held=new Promise<void>(done=>{release=done;});let reached!:()=>void;const committed=new Promise<void>(done=>{reached=done;});
+  let first=true;f.transport.after=async(channel,result)=>{
+    if(first&&channel===IPC.CHATS_SET_WORKSPACE){first=false;expect(result).toMatchObject({ok:true});reached();await held;throw Error("controlled late transport failure after host commit");}
+    return result;
+  };
+  try{
+    await act(async()=>{surface.composer!.onSubmit("first synthetic task");await committed;});
+    const previous=f.host.listSessions({mode:"work"})[0];expect(f.host.getWorkspaceBinding(previous.id)?.workspaceRoot).toBe(fs.realpathSync(f.folder));
+    await act(async()=>surface.navigation!.onNewTask());
+    await vi.waitFor(async()=>{await act(async()=>{});expect(surface.composer?.conversationId).toBeUndefined();});
+    nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.secondFolder]});
+    await act(async()=>surface.composer!.onChooseWorkspace());expect(surface.composer?.workspaceName).toBe(path.basename(f.secondFolder));
+    await act(async()=>release());expect(surface.composer?.workspaceName).toBe(path.basename(f.secondFolder));
+    f.invoke.mockClear();await act(async()=>surface.composer!.onSubmit("second synthetic task"));
+    await vi.waitFor(async()=>{await act(async()=>{});expect(f.host.listSessions({mode:"work"})).toHaveLength(2);expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(true);});
+    const next=f.host.listSessions({mode:"work"}).find(row=>row.id!==previous.id)!;
+    expect(f.host.getWorkspaceBinding(next.id)?.workspaceRoot).toBe(fs.realpathSync(f.secondFolder));
+  }finally{release();}
+});
+test("actual composition capability rejects unavailable/failed transport without falling back to pathname PICK or SET",async()=>{
+  const f=await actualWorkspacePage(true),id=f.source!.id,binding=f.host.getWorkspaceBinding(id)!;
+  expect(await f.bridge.workspaceAuthorityMode()).toBe("isolated");
+  expect(await nativeEdge.handlers.get(IPC.CHATS_WORKSPACE_AUTHORITY_MODE)!({sender:nativeEdge.contents,senderFrame:{}})).toBe("unavailable");
+  for(const fault of ["unknown","throw"]){
+    f.transport.after=async(channel,value)=>{
+      if(channel===IPC.CHATS_WORKSPACE_AUTHORITY_MODE){if(fault==="throw")throw Error("controlled authority reply loss");return "unknown";}
+      return value;
+    };
+    f.invoke.mockClear();await act(async()=>surface.composer!.onChooseWorkspace());
+    expect(f.invoke.mock.calls.map(([ch])=>ch)).toContain(IPC.CHATS_WORKSPACE_AUTHORITY_MODE);
+    expect(f.invoke.mock.calls.map(([ch])=>ch)).not.toContain(IPC.CHATS_PICK_WORKSPACE_FOLDER);
+    expect(f.invoke.mock.calls.map(([ch])=>ch)).not.toContain(IPC.CHATS_SET_WORKSPACE);
+    expect(f.host.getWorkspaceBinding(id)).toEqual(binding);
+  }
 });
