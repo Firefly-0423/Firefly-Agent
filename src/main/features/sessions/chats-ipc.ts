@@ -756,7 +756,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     const reviews = getRunReviewTracker(app.getPath("userData"));
     if(choices){
       if(!choices.trusted(event)||!/^[a-zA-Z0-9_-]{1,128}$/.test(runId))return null;
-      const run=getAgentRunStore(app.getPath("userData")).get(runId),active=activeChatTargetRegistry.getActive();
+      const run=getAgentRunStore(getStorageContext().dataRoot).get(runId),active=activeChatTargetRegistry.getActive();
       if(!run||active?.sessionId!==run.conversationId||active.webContentsId!==event.sender.id||
         (active.mode!=="code"&&active.mode!=="work")||chatsStore.getSessionKind(run.conversationId)?.mode!==active.mode)return null;
       const saved=reviews.loadReview(runId);if(saved)return saved;
@@ -784,7 +784,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     try {
       if(choices){
         if(!choices.trusted(event)||!/^[a-zA-Z0-9_-]{1,128}$/.test(runId)||getCurrentLevel()==="read-only")return nothingRestored("REVIEW_WORKSPACE_DENIED");
-        const run=getAgentRunStore(app.getPath("userData")).get(runId),active=activeChatTargetRegistry.getActive();
+        const run=getAgentRunStore(getStorageContext().dataRoot).get(runId),active=activeChatTargetRegistry.getActive();
         const isActive=()=>{const now=activeChatTargetRegistry.getActive();return choices.trusted(event)&&now?.sessionId===run?.conversationId&&now?.webContentsId===event.sender.id&&now?.mode===active?.mode&&chatsStore.getSessionKind(run!.conversationId)?.mode===now?.mode;};
         if(!run||run.status==="running"||!active||!isActive()||(active.mode!=="code"&&active.mode!=="work"))return nothingRestored("REVIEW_WORKSPACE_DENIED");
         const captured=chatsStore.captureWorkspaceBindingForAccess(run.conversationId),root=captured?.binding.workspaceRoot;
