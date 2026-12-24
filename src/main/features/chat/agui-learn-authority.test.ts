@@ -378,18 +378,18 @@ describe("the original Main scope is required for editing, review and actual scr
     expect(f.store.getRunStatus(f.id,answer)).toMatchObject({phase:"finished",runId:ack.runId});
     return ack;
   }
-  async function settleTurn(f:Awaited<ReturnType<typeof setup>>){
+  async function settleTurn(f:Awaited<ReturnType<typeof setup>>,status:"success"|"runtime_error"="success"){
     const reply="Synthetic answer with canonical evidence.";
     // Foreground network is controlled; the actual supplied Main transcript sink writes the real event.
     await edge.runOptions.transcriptSink.appendAssistant({message:{role:"assistant",content:reply}});
     edge.subscriber.next({type:"TEXT_MESSAGE_START",messageId:"synthetic-message",role:"assistant"});
     edge.subscriber.next({type:"TEXT_MESSAGE_CONTENT",delta:reply});
     edge.subscriber.next({type:"TEXT_MESSAGE_END"});
-    edge.subscriber.next({type:"RUN_FINISHED",runId:edge.runOptions.runId,result:{status:"success",externalEffectsMayContinue:false}});
+    edge.subscriber.next({type:"RUN_FINISHED",runId:edge.runOptions.runId,result:{status,externalEffectsMayContinue:false}});
     edge.subscriber.complete();await f.waitHook();
   }
-  it("a completed ordinary Code run on the same actual binding can still edit its last turn",async()=>{
-    const f=await setup("code");const binding=f.store.getWorkspaceBinding(f.id)!;
+  it.each(["work","code"] as const)("a completed ordinary %s run on the same actual binding can still edit its last turn",async mode=>{
+    const f=await setup(mode);edge.permission="read-only";const binding=f.store.getWorkspaceBinding(f.id)!;
     await completedTurn(f,"first-user","first-answer");
     const ack=await f.begin(taskInput(binding,"first-user","first-answer","edited-answer"));
     expect(ack.success).toBe(true);await settleTurn(f);
@@ -415,6 +415,42 @@ describe("the original Main scope is required for editing, review and actual scr
       expect(edited.success).toBe(true);await settleTurn(f);
       expect(stale).toEqual({invoked:false,unchanged:true,user:"Original synthetic question"});
       expect("error" in old||("ack" in old&&!old.ack.success)).toBe(true);
+    }finally{clock.mockRestore();}
+  });
+
+  it("a committed canonical answer whose actual Main run failed cannot gain edit proof by changing displayed terminal status",async()=>{
+    const f=await setup("code");
+    const binding=f.store.getWorkspaceBinding(f.id)!;
+    f.store.upsertMessage(f.id,{id:"failed-user",role:"user",content:"Original synthetic question",at:Date.now()});
+    f.store.upsertMessage(f.id,{id:"failed-answer",role:"model",content:"",at:Date.now(),answersUserMessageId:"failed-user"});
+    const ack=await f.begin({userTurnId:"failed-user",assistantTurnId:"failed-answer"});expect(ack.success).toBe(true);
+    await settleTurn(f,"runtime_error");
+    const filename=path.join(f.store.getRootDir(),"sessions",f.id+".json"),body=JSON.parse(fs.readFileSync(filename,"utf8"));
+    expect(body.messages.at(-1).runSnapshot.terminalStatus).toBe("runtime_error");
+    body.messages.at(-1).runSnapshot.terminalStatus="success";
+    body.messages.at(-1).content="Synthetic answer with canonical evidence.";
+    fs.writeFileSync(filename,JSON.stringify(body));
+    expect(f.store.getRunStatus(f.id,"failed-answer")).toMatchObject({phase:"finished",message:{runSnapshot:{terminalStatus:"success"}}});
+    const {getConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+    const transcript=getConversationTranscriptStore(edge.profile),before=(await transcript.read(f.id)).entries;
+    edge.subscriber=undefined;
+    await expect(f.begin(taskInput(binding,"failed-user","failed-answer","forged-edit"))).rejects.toThrow("WORK_CODE_TURN_EDIT_NO_PROOF");
+    expect(edge.subscriber).toBeUndefined();expect((await transcript.read(f.id)).entries).toEqual(before);
+  });
+  it("a late successful terminal after same-ms regrant cannot publish edit proof into the new cell",async()=>{
+    const f=await setup("code"),clock=vi.spyOn(Date,"now").mockReturnValue(1900000000000);
+    try{
+      const old=await f.bind();
+      f.store.upsertMessage(f.id,{id:"late-user",role:"user",content:"Original synthetic question",at:Date.now()});
+      f.store.upsertMessage(f.id,{id:"late-answer",role:"model",content:"",at:Date.now(),answersUserMessageId:"late-user"});
+      const ack=await f.begin({userTurnId:"late-user",assistantTurnId:"late-answer"});expect(ack.success).toBe(true);
+      const fresh=await f.bind();expect(fresh.boundAt).toBe(old.boundAt);expect(fresh.bindingId).not.toBe(old.bindingId);
+      await settleTurn(f);
+      expect(f.store.getRunStatus(f.id,"late-answer")).toMatchObject({phase:"finished",message:{runSnapshot:{terminalStatus:"success"}}});
+      const {getConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+      const transcript=getConversationTranscriptStore(edge.profile),before=(await transcript.read(f.id)).entries;edge.subscriber=undefined;
+      await expect(f.begin(taskInput(fresh,"late-user","late-answer","late-edit"))).rejects.toThrow("WORK_CODE_TURN_EDIT_NO_PROOF");
+      expect(edge.subscriber).toBeUndefined();expect((await transcript.read(f.id)).entries).toEqual(before);
     }finally{clock.mockRestore();}
   });
   it("a local review opened by the actual AGUI parent cannot consume its preview after same-ms regrant",async()=>{
