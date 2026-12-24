@@ -84,6 +84,7 @@ export const IPC = {
   CHATS_PENDING_ENQUEUE: "chats:pending-enqueue",
   CHATS_PENDING_LIST: "chats:pending-list",
   CHATS_PENDING_REMOVE: "chats:pending-remove",
+  CHATS_WORKSPACE_AUTHORITY_MODE: "chats:workspace-authority-mode",
   CHATS_PICK_WORKSPACE_FOLDER: "chats:pick-workspace-folder",
   CHATS_REACT_READY: "chats:react-ready",
   CHATS_REACT_SWITCH_SESSION: "chats:react-switch-session",

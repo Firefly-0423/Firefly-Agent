@@ -726,6 +726,8 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     }
   });
 
+  // Composition capability is descriptive, never a workspace grant.
+  ipc.handle(IPC.CHATS_WORKSPACE_AUTHORITY_MODE, event => choices ? (choices.trusted(event) ? "isolated" : "unavailable") : "legacy");
   ipc.handle(IPC.CHATS_PICK_WORKSPACE_FOLDER, async (event, request?: Parameters<ReturnType<typeof createWorkspaceFolderChoices>["start"]>[1]) => {
     const attempt=choices?.start(event,request);
     if(choices && !attempt)return {ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};

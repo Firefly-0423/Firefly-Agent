@@ -1,7 +1,7 @@
 import type { WorkCodeTurnEdit } from "../shared/work-code-turn-edit";
 import type { RunStatusItem, RunStatusRequest } from "../shared/run-status";
 import type {} from "electron";
-import type { ConversationMode, WorkspaceCreateRefs, WorkspaceSelectionIntent, WorkspacePickerResult, WorkspaceSetResult } from "../shared/chat-types";
+import type { ConversationMode, WorkspaceAuthorityMode, WorkspaceCreateRefs, WorkspaceSelectionIntent, WorkspacePickerResult, WorkspaceSetResult } from "../shared/chat-types";
 import { IPC } from "../shared/ipc-channels";
 import { unwrapIpcErrorCode } from "../shared/ipc-error-code";
 import type { AguiRunAck } from "../shared/run-terminal";
@@ -198,6 +198,7 @@ export function createChatStoreApi(ipcRenderer: AguiIpcRenderer, pageTargetKey: 
         setWorkspace: (conversationKey: string, workspaceRoot: string, selectionRef?: string): Promise<WorkspaceSetResult> => {
             return ipcRenderer.invoke(IPC.CHATS_SET_WORKSPACE, { sessionId: conversationKey, workspaceRoot, ...(selectionRef !== undefined ? { selectionRef } : {}) });
         },
+        workspaceAuthorityMode: (): Promise<WorkspaceAuthorityMode> => ipcRenderer.invoke(IPC.CHATS_WORKSPACE_AUTHORITY_MODE),
         pickWorkspaceFolder: (intent?: WorkspaceSelectionIntent): Promise<WorkspacePickerResult> => {
             return intent === undefined ? ipcRenderer.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER) : ipcRenderer.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER, intent);
         },

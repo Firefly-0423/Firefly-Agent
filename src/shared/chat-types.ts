@@ -193,6 +193,7 @@ export type ConversationWorkspaceBinding = {
     workspaceRoot: string;
 };
 /** Opaque Main-issued workspace intent. Client transport is never the grant authority. */
+export type WorkspaceAuthorityMode = "legacy" | "isolated" | "unavailable";
 export type WorkspaceSelectionIntent =
     | { purpose: "bind-session"; sessionId: string; mode: "work" | "code" }
     | { purpose: "new-task"; mode: "work" | "code" };
