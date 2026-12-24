@@ -65,3 +65,4 @@
 - P2-1 双 Code 任务试点：[施工计划](../../../docs/superpowers/plans/p2-1-code-write-pilot.md)。
 
 - P2-1 三月七独立桌面上下文：[施工计划](../../../docs/superpowers/plans/p2-1-desktop-operator-window.md)。
+- P3-1 A： [exact attachment version pair](../../../docs/superpowers/plans/2026-12-24-p31-exact-attachment-version-pair.md)。
