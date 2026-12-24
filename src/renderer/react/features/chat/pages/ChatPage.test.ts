@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
 import React, { act, createElement as element, useRef, type ComponentProps } from "react";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import { IPC } from "../../../../../shared/ipc-channels";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ChatMessage, ChatSession } from "../../../../../shared/chat-types";
@@ -11,6 +16,13 @@ import type { ChatPageNavigation } from "../components/ChatPageNavigation";
 import { shouldListenForDeferredPlanEvents } from "./conversation-run-policy";
 import { t } from "../../../i18n";
 
+const nativeEdge=vi.hoisted(()=>({profile:"",win:undefined as any,contents:undefined as any,handlers:new Map<string,(event:any,payload?:any)=>any>(),listeners:new Map<string,(event:any,payload?:any)=>any>(),pick:vi.fn()}));
+vi.mock("electron",()=>({
+  app:{getPath:()=>nativeEdge.profile},
+  ipcMain:{handle:(key:string,fn:(event:any,payload?:any)=>any)=>nativeEdge.handlers.set(key,fn),on:(key:string,fn:(event:any,payload?:any)=>any)=>nativeEdge.listeners.set(key,fn),removeHandler:(key:string)=>nativeEdge.handlers.delete(key),removeListener:(key:string)=>nativeEdge.listeners.delete(key)},
+  BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===nativeEdge.contents?nativeEdge.win:null},
+  screen:{},dialog:{showOpenDialog:nativeEdge.pick},shell:{openPath:vi.fn()},
+}));
 const surface = vi.hoisted(() => ({
   list: undefined as ComponentProps<typeof ChatMessageList> | undefined,
   composer: undefined as ComponentProps<typeof ChatComposer> | undefined,
@@ -45,7 +57,7 @@ import { ChatPage } from "./ChatPage";
 
 let dispose: (() => Promise<void>) | undefined;
 afterEach(async () => { await dispose?.(); dispose = undefined; vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
-async function page(mode: "chat" | "work" | "code" = "chat") {
+async function page(mode: "chat" | "work" | "code" = "chat", override?: ChatStoreApi, welcome=false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addListener() {}, removeListener() {} })));
@@ -74,11 +86,11 @@ async function page(mode: "chat" | "work" | "code" = "chat") {
     pickWorkspaceFolder: vi.fn(async () => ({ ok: true, path: "C:/project", displayName: "Project" })),
     setWorkspace: vi.fn(async () => ({ ok: false, error: "fixture workspace failure" })),
   };
-  vi.stubGlobal("chatStore", store as unknown as ChatStoreApi);
+  vi.stubGlobal("chatStore", override ?? store as unknown as ChatStoreApi);
   const container = document.body.appendChild(document.createElement("article")); const renderer = createRoot(container);
   dispose = async () => { await act(async () => renderer.unmount()); container.remove(); };
   await act(async () => renderer.render(element(ChatPage)));
-  expect(container.querySelector("header h1")?.textContent).toBe("Revision example");
+  if(!welcome)expect(container.querySelector("header h1")?.textContent).toBe("Revision example");
   return { container, store, replace, openSettings, browserAlert, browserConfirm };
 }
 
@@ -156,4 +168,186 @@ test.each(["work", "code"] as const)("uses the original %s workspace and leaves 
   })]);
   expect(surface.runs[0].resumeFromRunId).toBeUndefined();
   expect(surface.runs[0].takeoverFromRunId).toBeUndefined();
+});
+
+// Actual ChatPage mounted with existing controlled component rendering, actual preload
+// IPC client and actual Main registrations/storage. Native chooser and Electron window
+// transport only are controlled boundaries; not a desktop GUI/OS picker attestation.
+async function actualWorkspacePage(isolated:boolean,welcome=false){
+  vi.resetModules();nativeEdge.handlers.clear();nativeEdge.listeners.clear();nativeEdge.pick.mockReset();
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-react-owner-")),folder=path.join(base,"project"),secondFolder=path.join(base,"second");
+  fs.mkdirSync(folder);fs.mkdirSync(secondFolder);
+  const testDir=path.join(base,"profile"),production=path.join(base,"unused-production");fs.mkdirSync(testDir);fs.mkdirSync(production);
+  const {resolveRuntimeProfile}=await import("../../../../../main/base/identity/runtime-profile");
+  const {initializeStorageContext}=await import("../../../../../main/base/storage/storage-context");
+  nativeEdge.profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+testDir],env:{},isPackaged:false,productionAppData:production})).dataRoot;
+  const contents=Object.assign(new EventEmitter(),{id:83,mainFrame:{},isDestroyed:()=>false,send:vi.fn()});
+  const win={webContents:contents,isDestroyed:()=>false};nativeEdge.contents=contents;nativeEdge.win=win;
+  const event={sender:contents,senderFrame:contents.mainFrame};
+  const host=await import("../../../../../main/features/sessions/chats-store");
+  const {registerChatsIpc}=await import("../../../../../main/features/sessions/chats-ipc");
+  const {registerChatUiIpc}=await import("../../../../../main/features/sessions/chat-ui-ipc");
+  const {setReactChatWindow}=await import("../../../../../main/platform/windows/window-state");
+  const {activeChatTargetRegistry:targets}=await import("../../../../../main/platform/interaction/active-chat-target");
+  const {createWorkspaceBindingOwner}=await import("../../../../../main/features/sessions/workspace-binding-owner");
+  const owner=isolated?createWorkspaceBindingOwner():undefined;
+  setReactChatWindow(win as never);registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as never,isPrimaryModelBusy:()=>false});
+  registerChatUiIpc({windowManager:null,live2dWindowLifecycle:{getDiagnostics:()=>({})}});
+  const transport:{before?:(channel:string,args:unknown[])=>unknown[];after?:(channel:string,value:any)=>Promise<any>}={};
+  const invoke=vi.fn(async(channel:string,...args:unknown[])=>{
+    const handler=nativeEdge.handlers.get(channel);if(!handler)throw Error("unexpected IPC "+channel);
+    const passed=transport.before?.(channel,args)??args;
+    const value=await handler(event,passed[0]);return transport.after?transport.after(channel,value):value;
+  });
+  const {createChatStoreApi}=await import("../../../../../preload/agui");
+  const bridge=createChatStoreApi({invoke,send:(channel,...args)=>nativeEdge.listeners.get(channel)?.(event,args[0]),on:vi.fn(),removeListener:vi.fn()},"react-owner-fixture");
+  let source:ChatSession|undefined;
+  if(!welcome){
+    source=await bridge.create({mode:"work",title:"Revision example"});await bridge.setActiveSession(source!.id,"work");
+    nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[folder]});
+    const selected=await bridge.pickWorkspaceFolder(isolated?{purpose:"bind-session",mode:"work",sessionId:source!.id}:undefined);
+    expect(selected.ok).toBe(true);
+    expect(await bridge.setWorkspace(source!.id,selected.path!,selected.selectionRef)).toMatchObject({ok:true});
+  }
+  window.history.replaceState(null,"",window.location.pathname);
+  const view=await page("work",bridge as unknown as ChatStoreApi,true);
+  const unmount=dispose;dispose=async()=>{
+    await unmount?.();targets.dispose();owner?.dispose();setReactChatWindow(null);
+    fs.rmSync(base,{recursive:true,force:true});
+  };
+  if(source){
+    await act(async()=>surface.navigation!.onSelectSession(source!.id));
+    await vi.waitFor(async()=>{await act(async()=>{});expect(surface.composer?.conversationId).toBe(source!.id);});
+  }
+  return {view,bridge,invoke,host,source,folder,secondFolder,targets,owner,transport};
+}
+test("actual isolated ChatPage active picker sends live intent and adopts Main committed id, cancel preserves grant",async()=>{
+  const f=await actualWorkspacePage(true),id=f.source!.id;const old=f.host.getWorkspaceBinding(id)!;
+  expect(surface.composer?.conversationId).toBe(id);expect(surface.composer?.workspaceBindingKey).toBe(old.bindingId);
+  nativeEdge.pick.mockClear().mockResolvedValueOnce({canceled:true,filePaths:[]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  expect(f.host.getWorkspaceBinding(id)).toEqual(old);const canceledDialogCalled=nativeEdge.pick.mock.calls.length;
+  nativeEdge.pick.mockReset().mockResolvedValueOnce({canceled:false,filePaths:[f.secondFolder]});f.invoke.mockClear();
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  const binding=f.host.getWorkspaceBinding(id);
+  expect({canceledDialogCalled,pick:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_PICK_WORKSPACE_FOLDER),root:binding?.workspaceRoot,newId:binding?.bindingId,uiKey:surface.composer?.workspaceBindingKey}).toMatchObject({
+    canceledDialogCalled:1,pick:[IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode:"work"}],root:fs.realpathSync(f.secondFolder),newId:expect.any(String),uiKey:binding?.bindingId,
+  });
+  expect(binding?.bindingId).not.toBe(old.bindingId);
+});
+test("actual isolated welcome pick reserves and consumes its real reference at first send, not an ordinary pathname",async()=>{
+  const f=await actualWorkspacePage(true,true);
+  expect(surface.composer?.conversationId).toBeUndefined();
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  await act(async()=>surface.composer!.onSubmit("synthetic welcome task"));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(f.host.listSessions({mode:"work"})).toHaveLength(1);expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(true);});
+  const [fresh]=f.host.listSessions({mode:"work"});const actual=f.host.getWorkspaceBinding(fresh.id);
+  expect({pick:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_PICK_WORKSPACE_FOLDER),actual,create:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_CREATE),set:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_SET_WORKSPACE)}).toMatchObject({
+    pick:[IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"new-task",mode:"work"}],actual:{bindingId:expect.any(String),workspaceRoot:fs.realpathSync(f.folder)},
+    create:[IPC.CHATS_CREATE,expect.objectContaining({workspaceSelectionRef:expect.any(String)})],set:[IPC.CHATS_SET_WORKSPACE,expect.objectContaining({sessionId:fresh.id,selectionRef:expect.any(String)})],
+  });
+});
+test.each([true,false])("actual ChatPage new task inherits real source on isolated=%s and legacy preserves normal behavior",async isolated=>{
+  const f=await actualWorkspacePage(isolated),source=f.source!.id,previous=f.host.getWorkspaceBinding(source)!;f.invoke.mockClear();
+  await act(async()=>surface.navigation!.onNewTask());
+  await vi.waitFor(async()=>{await act(async()=>{});expect(surface.composer?.conversationId).toBeUndefined();});
+  await act(async()=>surface.composer!.onSubmit("synthetic inherited task"));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(f.host.listSessions({mode:"work"})).toHaveLength(2);expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(true);});
+  const fresh=f.host.listSessions({mode:"work"}).find(x=>x.id!==source)!;
+  const grant=f.host.getWorkspaceBinding(fresh.id);
+  const create=f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_CREATE),set=f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_SET_WORKSPACE);
+  expect({grant,create,set}).toMatchObject(isolated?{
+    grant:{workspaceRoot:previous.workspaceRoot,bindingId:expect.any(String)},create:[IPC.CHATS_CREATE,expect.objectContaining({inheritWorkspaceFrom:{sessionId:source,bindingId:previous.bindingId}})],set:undefined,
+  }:{grant:{workspaceRoot:previous.workspaceRoot,bindingId:expect.any(String)},create:[IPC.CHATS_CREATE,expect.objectContaining({mode:"work"})],set:[IPC.CHATS_SET_WORKSPACE,{sessionId:fresh.id,workspaceRoot:previous.workspaceRoot}]});
+  expect(grant?.bindingId).not.toBe(previous.bindingId);
+});
+test.each(["session","mode"] as const)("an actual delayed valid picker reply cannot target another %s in ChatPage",async kind=>{
+  const f=await actualWorkspacePage(true),id=f.source!.id;
+  // A separate genuine session exists before the action. Its grant must stay unchanged.
+  const other=await f.bridge.create({mode:kind==="mode"?"code":"work",title:"Other fixture"});
+  await f.bridge.setActiveSession(other.id,other.mode);
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  const otherChoice=await f.bridge.pickWorkspaceFolder({purpose:"bind-session",mode:other.mode as "work"|"code",sessionId:other.id});
+  expect(await f.bridge.setWorkspace(other.id,otherChoice.path!,otherChoice.selectionRef)).toMatchObject({ok:true});
+  const otherGrant=f.host.getWorkspaceBinding(other.id)!;
+  await act(async()=>surface.navigation!.onSelectSession(id));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(f.targets.getActive()?.sessionId).toBe(id);});
+  let release!:()=>void;const held=new Promise<void>(done=>{release=done;});let received!:()=>void;const signed=new Promise<void>(done=>{received=done;});
+  // Isolate target-switch behavior from the separately red missing-intent defect. Only
+  // old preload's missing parameter is supplied; the ticket is genuine Main-issued.
+  f.transport.before=(channel,args)=>channel===IPC.CHATS_PICK_WORKSPACE_FOLDER&&args.length===0?[{purpose:"bind-session",mode:"work",sessionId:id}]:args;
+  f.transport.after=async(channel,value)=>{if(channel===IPC.CHATS_PICK_WORKSPACE_FOLDER){expect(value).toMatchObject({ok:true,selectionRef:expect.any(String)});received();await held;}return value;};
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.secondFolder]});f.invoke.mockClear();
+  try{
+    await act(async()=>{surface.composer!.onChooseWorkspace();await signed;});
+    if(kind==="mode"){await act(async()=>surface.navigation!.onModeChange("code"));}
+    await act(async()=>surface.navigation!.onSelectSession(other.id));
+    await vi.waitFor(async()=>{await act(async()=>{});expect(f.targets.getActive()?.sessionId).toBe(other.id);});
+    await act(async()=>release());
+    expect(f.host.getWorkspaceBinding(other.id)).toEqual(otherGrant);
+    expect({set:f.invoke.mock.calls.filter(([ch])=>ch===IPC.CHATS_SET_WORKSPACE),label:surface.composer?.workspaceName}).toEqual({set:[],label:otherGrant.displayName});
+  }finally{release();}
+});
+test("an old welcome SET completion must not clear a newer welcome folder, even in the actual legacy composition",async()=>{
+  const f=await actualWorkspacePage(false,true);
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  expect(surface.composer?.workspaceName).toBe(path.basename(f.folder));
+  let release!:()=>void;const held=new Promise<void>(done=>{release=done;});let reached!:()=>void;const committed=new Promise<void>(done=>{reached=done;});
+  let first=true;f.transport.after=async(channel,result)=>{
+    if(first&&channel===IPC.CHATS_SET_WORKSPACE){first=false;expect(result).toMatchObject({ok:true});reached();await held;}
+    return result;
+  };
+  try{
+    await act(async()=>{surface.composer!.onSubmit("first synthetic task");await committed;});
+    const previous=f.host.listSessions({mode:"work"})[0];expect(f.host.getWorkspaceBinding(previous.id)?.workspaceRoot).toBe(fs.realpathSync(f.folder));
+    await act(async()=>surface.navigation!.onNewTask());
+    await vi.waitFor(async()=>{await act(async()=>{});expect(surface.composer?.conversationId).toBeUndefined();});
+    nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.secondFolder]});
+    await act(async()=>surface.composer!.onChooseWorkspace());
+    expect(surface.composer?.workspaceName).toBe(path.basename(f.secondFolder));
+    await act(async()=>release());
+    await vi.waitFor(async()=>{await act(async()=>{});expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(true);});
+    const currentName=surface.composer?.workspaceName;
+    f.invoke.mockClear();await act(async()=>surface.composer!.onSubmit("second synthetic task"));
+    await vi.waitFor(async()=>{await act(async()=>{});expect(f.host.listSessions({mode:"work"})).toHaveLength(2);expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(true);});
+    const next=f.host.listSessions({mode:"work"}).find(row=>row.id!==previous.id)!;
+    expect({currentName,root:f.host.getWorkspaceBinding(next.id)?.workspaceRoot}).toEqual({currentName:path.basename(f.secondFolder),root:fs.realpathSync(f.secondFolder)});
+  }finally{release();}
+});
+test("actual ChatPage sidebar explicit project creation consumes the genuine new-task selection after selecting the destination",async()=>{
+  const f=await actualWorkspacePage(true),source=f.source!.id;const old=f.host.getWorkspaceBinding(source)!;
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.secondFolder]});
+  const choice=await f.bridge.pickWorkspaceFolder({purpose:"new-task",mode:"work"});
+  expect(choice).toMatchObject({ok:true,selectionRef:expect.any(String)});
+  f.invoke.mockClear();
+  const createProject=surface.navigation!.onNewProjectTask as (root:string,display:string,intent:{selectionRef:string})=>void;
+  await act(async()=>createProject(choice.path!,"Chosen project",{selectionRef:choice.selectionRef!}));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(f.host.listSessions({mode:"work"})).toHaveLength(2);expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_SET_WORKSPACE)).toBe(true);});
+  const next=f.host.listSessions({mode:"work"}).find(row=>row.id!==source)!;
+  const grant=f.host.getWorkspaceBinding(next.id);
+  expect({grant,create:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_CREATE),set:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_SET_WORKSPACE)}).toMatchObject({
+    grant:{workspaceRoot:choice.path,bindingId:expect.any(String)},create:[IPC.CHATS_CREATE,expect.objectContaining({workspaceSelectionRef:choice.selectionRef})],
+    set:[IPC.CHATS_SET_WORKSPACE,{sessionId:next.id,workspaceRoot:choice.path,selectionRef:choice.selectionRef}],
+  });
+  expect(f.host.getWorkspaceBinding(source)).toEqual(old);
+});
+test("actual ChatPage sidebar existing project inherits a non-active live source instead of granting its displayed path",async()=>{
+  const f=await actualWorkspacePage(true),active=f.source!.id;
+  const other=await f.bridge.create({mode:"work",title:"Other actual project"});await f.bridge.setActiveSession(other.id,"work");
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.secondFolder]});
+  const selected=await f.bridge.pickWorkspaceFolder({purpose:"bind-session",sessionId:other.id,mode:"work"});
+  expect(await f.bridge.setWorkspace(other.id,selected.path!,selected.selectionRef)).toMatchObject({ok:true});
+  const source=f.host.getWorkspaceBinding(other.id)!;
+  await f.bridge.setActiveSession(active,"work");f.invoke.mockClear();
+  const action=surface.navigation!.onNewProjectTask as (root:string,name:string,intent:{sourceSessionId:string})=>void;
+  await act(async()=>action(source.workspaceRoot,"Existing project",{sourceSessionId:other.id}));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(f.host.listSessions({mode:"work"})).toHaveLength(3);});
+  const next=f.host.listSessions({mode:"work"}).find(row=>row.id!==active&&row.id!==other.id)!;
+  const grant=f.host.getWorkspaceBinding(next.id);
+  expect({grant,create:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_CREATE),set:f.invoke.mock.calls.find(([ch])=>ch===IPC.CHATS_SET_WORKSPACE)}).toMatchObject({
+    grant:{workspaceRoot:source.workspaceRoot,bindingId:expect.any(String)},create:[IPC.CHATS_CREATE,expect.objectContaining({inheritWorkspaceFrom:{sessionId:other.id,bindingId:source.bindingId}})],set:undefined,
+  });
+  expect(grant?.bindingId).not.toBe(source.bindingId);
 });
