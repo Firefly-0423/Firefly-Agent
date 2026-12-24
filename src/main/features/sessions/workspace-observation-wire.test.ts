@@ -215,7 +215,9 @@ async function exercise(kind:Scenario){
     const frame=realFrame(logical),atFinal=frame.atFinal;
     frame.atFinal=boundary=>atFinal(()=>{
       const budget=frame.budget!;
-      let steps=0,bytes=0,failure:string|undefined;
+      let steps=0,bytes=0;
+      const sample={steps:0,bytes:0,exhausted:false,elapsedMs:0,failure:undefined as string|undefined};
+      const failed=(error:unknown)=>{sample.failure=error instanceof Error?error.message:String(error);};
       const started=performance.now(),debit=budget.debit.bind(budget);
       budget.debit=(units=1,amount=0)=>{steps+=units;bytes+=amount;return debit(units,amount);};
       try{
@@ -224,9 +226,16 @@ async function exercise(kind:Scenario){
           if(kind==="late-clear")expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
           if(kind==="late-protected")fs.mkdirSync(protectedRoot);
         }
-        return boundary();
-      }catch(error){failure=error instanceof Error?error.message:String(error);throw error;}
-      finally{finalSamples.push({steps,bytes,exhausted:budget.exhausted,elapsedMs:performance.now()-started,failure});}
+        const result=boundary();
+        // Persistent Main returns {pending} rather than throwing synchronously
+        // when the actual SDK callback rejects. Observe the original promise;
+        // keep the returned handle and its settlement entirely unchanged.
+        if(result&&typeof result==="object"&&"pending" in result&&result.pending instanceof Promise){
+          void result.pending.catch(failed);
+        }else if(result instanceof Promise){void result.catch(failed);}
+        return result;
+      }catch(error){failed(error);throw error;}
+      finally{Object.assign(sample,{steps,bytes,exhausted:budget.exhausted,elapsedMs:performance.now()-started});finalSamples.push(sample);}
     });
     return frame;
   });
