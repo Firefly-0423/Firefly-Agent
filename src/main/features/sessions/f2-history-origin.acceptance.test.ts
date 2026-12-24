@@ -34,7 +34,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
  vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
  const evidence=path.join(base,"wire-evidence");fs.mkdirSync(evidence);
  const preserve=process.env.FIREFLY_F2_VERIFY_ARCHIVE==="1"; const projectB=path.join(base,"project-b");fs.mkdirSync(projectB);
- const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);let nextTool:{callId:string;file:string}|undefined;let nextEcho:{source:string;derived:string}|undefined;const toolMarker="F2_REAL_FILE_SAPPHIRE_8254",toolFile=path.join(project,"sapphire.md");fs.writeFileSync(toolFile,"sapphire "+toolMarker);
+ const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);let nextTool:{callId:string;args:Record<string,unknown>}|undefined;let nextEcho:{source:string;derived:string}|undefined;const toolMarker="F2_REAL_FILE_SAPPHIRE_8254",toolFile=path.join(project,"sapphire.md");fs.writeFileSync(toolFile,"sapphire "+toolMarker);
  const real=globalThis.fetch;
  const server=http.createServer((req,res)=>{
   const chunks:Buffer[]=[];req.on("data",x=>chunks.push(Buffer.from(x)));req.on("end",()=>{
@@ -49,14 +49,14 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
     if(status===200&&JSON.parse(raw.toString("utf8")).stream===true){
      const call=nextTool;nextTool=undefined;
      if(call&&!JSON.parse(raw.toString("utf8")).tools?.some((t:any)=>t.function?.name==="read_file"))throw Error("actual read_file must be disclosed");
-     respond(res,"openai",call?{id:call.callId,name:"read_file",arguments:JSON.stringify({path:call.file})}:undefined,status);
+     respond(res,"openai",call?{id:call.callId,name:"read_file",arguments:JSON.stringify(call.args)}:undefined,status);
      return;
     }
     res.writeHead(status,{"content-type":"application/json"});
     if(status===200){
      const call=nextTool;nextTool=undefined;
      if(call){const body=JSON.parse(raw.toString("utf8"));if(!body.tools?.some((t:any)=>t.function?.name==="read_file"))throw Error("actual read_file must be disclosed");}
-     res.end(JSON.stringify({id:"synthetic-f2",object:"chat.completion",created:1,model:"offline-fixture",choices:[call?{message:{role:"assistant",content:null,tool_calls:[{id:call.callId,type:"function",function:{name:"read_file",arguments:JSON.stringify({path:call.file})}}]},finish_reason:"tool_calls"}:{message:{role:"assistant",content:nextEcho&&raw.toString("utf8").includes(nextEcho.source)?nextEcho.derived+" "+nextEcho.source:"Synthetic F2 completed."},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}));
+     res.end(JSON.stringify({id:"synthetic-f2",object:"chat.completion",created:1,model:"offline-fixture",choices:[call?{message:{role:"assistant",content:null,tool_calls:[{id:call.callId,type:"function",function:{name:"read_file",arguments:JSON.stringify(call.args)}}]},finish_reason:"tool_calls"}:{message:{role:"assistant",content:nextEcho&&raw.toString("utf8").includes(nextEcho.source)?nextEcho.derived+" "+nextEcho.source:"Synthetic F2 completed."},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}));
     }else res.end();
    }catch(e){errors.push(String(e));res.writeHead(400);res.end();}
   });
@@ -100,7 +100,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const runStore=new AgentRunStore(edge.profile);
   const {createTranscriptSink}=await import("../../agent/loop/transcript-sink");
   const {getAdapterForConfig}=await import("../../model/providers");
-  const commands:string[]=[];
+  const commands:string[]=[];const provenanceObservations:any[]=[];
   // Derive the exact real Worker boundary from the checked-out implementation,
   // not an arbitrary ordinal from an incidental additional validation.
   const contextSource=fs.readFileSync(path.join(process.cwd(),"src/main/memory/context/main-context.ts"),"utf8");
@@ -117,7 +117,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    store:transcript,runReader:{get:id=>runStore.evidence(id),session:id=>runStore.session(id)},settings:()=>settings,
    openBackend:async()=>({transport:{
     sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>{
-     const command=c as any;commands.push(String(command.kind));
+     const command=c as any;commands.push(String(command.kind));if(command.kind==="transcriptPublish"&&Array.isArray(command.body.provenance))provenanceObservations.push(...command.body.provenance.filter((p:any)=>p.role==="tool").map((p:any)=>({...p,sessionId:command.body.sessionId})));
      const stack=new Error().stack??"";
      if(missingOrigin&&command.kind==="historyUserOrigin"){missingOrigin=false;originFaults.push({sessionId:command.body.sessionId,entryId:command.body.entry.id});throw Error("MEMORY_HISTORY_ORIGIN_FIXTURE_INTERRUPTED")}
      const result=repo.contextCommand(c);
@@ -142,11 +142,12 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
    return authority!;
   }
-  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false,sharedSource?:string,echo?:{source:string;derived:string}){
-   active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
+  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false,sharedSource?:string,echo?:{source:string;derived:string},readCase?:{file:string;marker:string;args?:Record<string,unknown>;attachment?:"whole"|"line";expectedOrigin:boolean;masked?:string}){
+   active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const attached=readCase?.attachment?[{kind:"document" as const,filePath:readCase.file,name:path.basename(readCase.file),...(readCase.attachment==="line"?{readScope:{path:readCase.file,name:path.basename(readCase.file),endLine:1,totalLines:2,partialAccepted:true,sha256:sha(fs.readFileSync(readCase.file))}}:{})}]:undefined;
+   const message={id:turnId,role:"user",content:text,...(attached?{attachments:attached}:{})};
    if(originTest!=="reuse")expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
-   if(originTest!=="reuse")await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});else expect((await transcript.read(id)).entries).toMatchObject([{kind:"user",payload:{text}}]);
-   const admission=memory.authorizeRun(event as never,id);
+   if(originTest!=="reuse")await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text,...(attached?{attachments:attached}:{})}});else expect((await transcript.read(id)).entries).toMatchObject([{kind:"user",payload:{text}}]);
+   const admission=memory.authorizeRun(event as never,id);const selectedGrant=attached?await memory.prepareAttachmentGrant(event as never,id,{userTurnId:turnId,authorization:admission}):undefined;
    const sink=createTranscriptSink({store:transcript,conversationId:id,runId,assistantTurnId:"assistant-"+runId});
    const input={settings:{...config,contextWindowTokens:128000},conversationId:id,conversationMode:mode,workspaceAuthority,runId,transcriptSink:sink,messages:[{role:"user",content:text}],timeoutMs:10000,toolSystemContent:"",soulSystemBaseContent:""} as FireflyRunOptions;
    const run=await memory.openRun(input);
@@ -160,20 +161,26 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
      try{
       const hostSettings=await import("../../platform/settings/settings-facade");
       const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:hostSettings.loadGeneralSettings,loadModelSettings:()=>settings,loadUserProfile:()=>({}),skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:memory} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
-      const built=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:turnId,messages:[{role:"user",content:text}]},{workspaceAuthority:workspaceAuthority!});
+      const built=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:turnId,messages:[{role:"user",content:text}],...(attached?{attachments:attached}:{})},{workspaceAuthority:workspaceAuthority!,...(selectedGrant?{attachmentGrant:selectedGrant}:{})});
       expect(built.options.localRetrieval?.workspaceRoot("read_file")).toBe(fs.realpathSync(project));
       const read=toolRegistry.getById("read_file");expect(read?.id).toBe("read_file");
-      const callId="read-"+randomUUID();nextTool={callId,file:toolFile};
-      const result=await runAgentLoop({conversationMode:"work",vendorConfig:config,runId,systemPrompt:"synthetic F2 read",messages:[{role:"user",content:text}],tools:[read!],config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),toolContext:{mode:"work",conversationId:id,runId,userQuery:text,resolvedWorkspaceRoot:project,localRetrieval:built.options.localRetrieval,fileAccessLevel:"read-only"},signal:new AbortController().signal,checkPermission:async(tool:string)=>tool==="read_file",memoryRun:run,transcriptSink:sink});
+      const callId="read-"+randomUUID(),file=readCase?.file??toolFile,args={path:file,...(readCase?.args??{})},expectedMarker=readCase?.marker??toolMarker;nextTool={callId,args};
+      const result=await runAgentLoop({conversationMode:"work",vendorConfig:config,runId,systemPrompt:"synthetic F2 read",messages:[{role:"user",content:text}],tools:[read!],config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),toolContext:{mode:"work",conversationId:id,runId,userQuery:text,resolvedWorkspaceRoot:project,localRetrieval:built.options.localRetrieval,workReadScopes:built.options.workReadScopes,fileAccessLevel:"read-only"},signal:new AbortController().signal,checkPermission:async(tool:string)=>tool==="read_file",memoryRun:run,transcriptSink:sink});
       const entries=(await transcript.read(id)).entries,actual=entries.filter(e=>e.kind==="tool_result"&&e.payload.toolCallId===callId);
       fs.writeFileSync(path.join(evidence,"tool-"+id+".json"),JSON.stringify({result,entries},null,2),{flag:"wx"});
       expect(result.failure).toBeUndefined();expect(actual).toHaveLength(1);
       const receipt=actual[0];if(receipt.kind!=="tool_result")throw Error("actual tool receipt missing");
       const parent=entries.find(e=>e.id===receipt.payload.assistantEntryId);
       if(parent?.kind!=="assistant")throw Error("actual assistant declaration missing");
-      expect(receipt.runId).toBe(runId);expect(receipt.payload.outcome).toBe("success");expect(receipt.payload.message.content).toContain(toolMarker);
-      expect(parent.payload.toolCalls).toContainEqual({id:callId,name:"read_file",arguments:JSON.stringify({path:toolFile})});expect(parent.seq).toBeLessThan(receipt.seq);
-      const current=wire.filter(w=>w.status===200).slice(prior);expect(current).toHaveLength(2);expect(current[0].raw.toString("utf8")).not.toContain(toolMarker);expect(current[1].raw.toString("utf8")).toContain(toolMarker);
+      expect(receipt.runId).toBe(runId);expect(receipt.payload.outcome).toBe("success");expect(receipt.payload.message.content).toContain(expectedMarker);
+      expect(parent.payload.toolCalls).toContainEqual({id:callId,name:"read_file",arguments:JSON.stringify(args)});expect(parent.seq).toBeLessThan(receipt.seq);
+      const current=wire.filter(w=>w.status===200).slice(prior);expect(current).toHaveLength(2);expect(current[0].raw.toString("utf8")).not.toContain(expectedMarker);expect(current[1].raw.toString("utf8")).toContain(expectedMarker);
+      if(readCase?.masked)expect(current[1].raw.toString("utf8")).not.toContain(readCase.masked);
+      const proofs=provenanceObservations.filter(p=>p.sessionId===id&&p.entryId===receipt.id);expect(proofs.length).toBeGreaterThan(0);
+      const expectedDigest=sha(Buffer.from((await import("../../memory/core/repository-types")).canonicalJson(receipt)));
+      if(readCase?.expectedOrigin!==false)expect.soft(proofs.some(p=>p.originDigest===expectedDigest)).toBe(true);
+      else expect(proofs.every(p=>p.originDigest===undefined)).toBe(true);
+      fs.writeFileSync(path.join(evidence,"tool-origin-proof-"+id+".json"),JSON.stringify({expected:readCase?.expectedOrigin!==false,physicalDigest:expectedDigest,provenance:proofs},null,2),{flag:"wx"});
       expect(commands).toContain("historyResponseOrigin");
       return current[1].raw.toString("utf8");
      }finally{nextTool=undefined;level.mockRestore();}
@@ -332,7 +339,19 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const toolSource=phase.create("work");await phase.bind(toolSource,"work");await phase.turn(toolSource,"work","Read sapphire.md for sapphire",undefined,undefined,true);
   const toolTarget=phase.create("code");await phase.bind(toolTarget,"code");
   const toolPositive=await phase.turn(toolTarget,"code","sapphire");
-  expect(toolPositive).toContain(toolMarker);expect(toolPositive).toContain(toolSource);
+  expect.soft(toolPositive).toContain(toolMarker);expect.soft(toolPositive).toContain(toolSource);
+  const variants=[
+   {name:"partial",file:path.join(project,"partial.md"),marker:"F2_PARTIAL_GARNET_8254",args:{maxLines:1},expectedOrigin:false},
+   {name:"line",file:path.join(project,"line.md"),marker:"F2_SELECTED_LINE_GARNET_8254",attachment:"line" as const,expectedOrigin:false},
+   {name:"same-selected",file:path.join(project,"same-selected.md"),marker:"F2_SELECTED_GARNET_8254",attachment:"whole" as const,expectedOrigin:false},
+   {name:"outside-selected",file:path.join(base,"outside-selected.md"),marker:"F2_OUTSIDE_GARNET_8254",attachment:"whole" as const,expectedOrigin:false},
+   {name:"masked",file:path.join(project,"masked.md"),marker:"F2_MASKED_GARNET_8254",masked:"sk-fixture-abcdefghijklmnop1234",expectedOrigin:false},
+  ];
+  for(const variant of variants){
+   fs.writeFileSync(variant.file,"garnet "+variant.marker+(variant.name==="partial"||variant.name==="line"?"\nSECOND_UNAUTHORISED_LINE":variant.masked?" "+variant.masked:""));
+   const subject=phase.create("work");await phase.bind(subject,"work");
+   await phase.turn(subject,"work","Read "+path.basename(variant.file)+" for garnet",undefined,undefined,true,undefined,undefined,variant);
+  }
   const global=phase.create("chat");await phase.turn(global,"chat","quartz global "+globalMarker);
   const oldDisplay=phase.store.getSession(work)?.workspaceBinding;expect(oldDisplay?.bindingId).toBeTypeOf("string");
   await phase.close();phase=undefined;
