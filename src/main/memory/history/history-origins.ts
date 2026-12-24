@@ -8,6 +8,7 @@ import {Suppression} from '../core/suppression';
 import {FactRepository} from '../core/fact-repository';
 import {FactSupports} from '../policy/fact-supports';
 import {objectFields,parseInternalId,parseSourceRef,positiveRevision} from '../core/command-validation';
+import type {StoredHistory} from "./history-contracts";
 import type {TranscriptEntry} from '../../conversation/transcript/conversation-transcript-types';
 
 /** Only the identity of a replaced source is compared. */
@@ -15,7 +16,7 @@ type ObsoleteRoot={sourceId:string;revision:number};
 export interface HistoryOriginOwner {actorKey:string;providerId:string;sessionId:string}
 export interface HistoryOriginEvent {originalId:string;seq:number;turnId:string|null;revision:number|null;originalRole:'user'|'assistant'|'tool';digest:string}
 export interface HistoryOriginDependency extends HistoryOriginOwner {event:HistoryOriginEvent}
-export interface HistoryOriginClosure {sources:BoundSourceRef[];events:HistoryOriginDependency[];documents?:Array<HistoryOriginOwner&{recordId:string;incarnation:string}>;complete:boolean}
+export interface HistoryOriginClosure {sources:BoundSourceRef[];events:HistoryOriginDependency[];documents?:Array<HistoryOriginOwner&{recordId:string;incarnation:string;selection?:{start:number;end:number;total:number;events:HistoryOriginEvent[]}}>;complete:boolean}
 export function historyDocumentKey(key:Uint8Array,scope:string,owner:HistoryOriginOwner,documentId:string){return 'history-'+createHmac('sha256',key).update('FireflyHistoryDocument-v1').update(canonicalJson({scope,actorKey:owner.actorKey,providerId:owner.providerId,sessionId:owner.sessionId,documentId})).digest('hex')}
 export type HistoryAffiliation = {kind:"global";mode:"chat";incarnation:string}|{kind:"project";mode:"work"|"code";incarnation:string;projectKey:string;directoryKey:string};
 export type HistoryAudience = {kind:"global"}|{kind:"project";projectKey:string;directoryKey:string};
@@ -159,6 +160,31 @@ export class HistoryOrigins {
   function allowedAncestor(parent:HistoryAffiliation,child:HistoryAffiliation){
    return audienceAllows(parent.kind==="global"?{kind:"global"}:{kind:"project",projectKey:parent.projectKey,directoryKey:parent.directoryKey},child);
   }
+  // Same synchronous Worker transaction; never reuse metadata across requests.
+  const documents=new Map<string,StoredHistory>();
+  const exactDocument=(receipt:Receipt,dep:NonNullable<HistoryOriginClosure["documents"]>[number]):boolean=>{
+   if(dep.actorKey!==owner.actorKey||!dep.selection||--remaining<0)return false;
+   try{
+    const selection=objectFields(dep.selection,["start","end","total","events"]),{start,end,total}=selection;
+    if(typeof start!=="number"||typeof end!=="number"||typeof total!=="number"||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||!Number.isSafeInteger(total)||start<0||end<=start||end>total||!Array.isArray(selection.events)||selection.events.length!==end-start||selection.events.length>1000)return false;
+    remaining-=selection.events.length;if(remaining<0)return false;
+    let doc=documents.get(dep.recordId);
+    if(!doc){
+     const row=this.db.prepare("SELECT payload FROM history_records WHERE scope_key=? AND id=? AND kind='document'").get(scope,dep.recordId);
+     if(!row)return false;
+     doc=this.codec.open<StoredHistory>("history-document",scope,dep.recordId,row.payload);documents.set(dep.recordId,doc);
+    }
+    if(doc.state!=="live"||doc.origin!=="canonical"||doc.classification!=="raw-history"||doc.actorKey!==dep.actorKey||doc.providerId!==dep.providerId||doc.sessionId!==dep.sessionId||doc.incarnation!==dep.incarnation||historyDocumentKey(this.key,scope,dep,doc.id)!==dep.recordId||!doc.provenance||doc.provenance.length<total)return false;
+    for(let i=start;i<end;i++){
+     const p=doc.provenance[i],event=parseHistoryOriginEvent(selection.events[i-start]);
+     if(!p||!p.active||p.format!=="transcript-v1"||p.providerId!==dep.providerId||p.sessionId!==dep.sessionId||p.incarnation!==dep.incarnation||canonicalJson(event)!==canonicalJson({originalId:p.originalId,seq:p.seq,turnId:p.turnId,revision:p.revision,originalRole:p.originalRole,digest:p.digest}))return false;
+     const selected=receipt.closure.events.find(e=>e.actorKey===dep.actorKey&&e.providerId===dep.providerId&&e.sessionId===dep.sessionId&&canonicalJson(e.event)===canonicalJson(event));
+     const child=selected&&all.get(exact(selected,event));
+     if(!child?.affiliation||!allowedAncestor(receipt.affiliation!,child.affiliation)||dep.incarnation!=="native-"+hash({source:"sqlite-events-v1",session:child.affiliation.incarnation}))return false;
+    }
+    return true;
+   }catch{return false;}
+  };
   const visit=(receipt:Receipt,depth:number):boolean=>{
    const identity={actorKey:receipt.actorKey,providerId:receipt.providerId,sessionId:receipt.sessionId},id=exact(identity,receipt.event);
    if(depth>64||visiting.has(id))return false;
@@ -168,7 +194,7 @@ export class HistoryOrigins {
    // A stored history document cannot establish authority merely by being live.
    // Its exact selected source events are already bound in the existing closure.
    for(const doc of receipt.closure.documents??[]){
-    if(doc.actorKey!==owner.actorKey||!receipt.closure.events.some(dep=>dep.actorKey===doc.actorKey&&dep.providerId===doc.providerId&&dep.sessionId===doc.sessionId))return false;
+    if(!exactDocument(receipt,doc))return false;
    }
    visiting.delete(id);all.set(id,receipt);return true;
   };

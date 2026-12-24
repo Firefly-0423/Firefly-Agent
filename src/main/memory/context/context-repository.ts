@@ -177,11 +177,12 @@ export class ContextRepository {
   for(const id of snapshot.requiredSummaries){const summary=this.read<StoredSummary>(scope,id,'summary',owner,false);for(const segment of summary.segments){const dep=summary.sourceDeps.find(d=>canonicalJson(d.sourceRef)===canonicalJson(segment.sourceRef));if(dep)addSource(dep,summary.sourceDeps);else closure.complete=false}for(const ref of summary.transcriptSegments??[])addTranscript(ref,summary.sourceDeps)}
   const history=new HistoryRepository(this.db,this.key),documents=progress?history.validateResponseWithinTransaction(scope,owner.actorKey,snapshot.historyDeps??[],owner,progress.operationId):history.validateWithinTransaction(scope,owner.actorKey,snapshot.historyDeps??[]);
   for(const [i,doc] of documents.entries()){
-   (closure.documents??=[]).push({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId,recordId:historyDocumentKey(this.key,scope,doc,doc.id),incarnation:doc.incarnation});
    const excerpt=snapshot.historyDeps![i].excerpt,messages=excerpt?doc.messages.slice(excerpt.start,excerpt.end):doc.messages,provenance=excerpt?doc.provenance?.slice(excerpt.start,excerpt.end):doc.provenance;
+   const selected:HistoryOriginEvent[]=[];
    for(const message of messages){if(message.sourceRef){const dep=doc.sourceDeps.find(d=>canonicalJson(d.sourceRef)===canonicalJson(message.sourceRef));if(dep)addSource(dep,doc.sourceDeps);else closure.complete=false}else if(!provenance?.length)closure.complete=false}
-   if(provenance?.length){for(const p of provenance){if(p.seq===null||!['user','assistant','tool'].includes(p.originalRole)){closure.complete=false;continue}addEvent({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId},{originalId:p.originalId,seq:p.seq,turnId:p.turnId,revision:p.revision,originalRole:p.originalRole as HistoryOriginEvent['originalRole'],digest:p.digest})}}
-   else if(!doc.sourceDeps.length)closure.complete=false;
+   if(provenance?.length){for(const p of provenance){if(p.seq===null||!['user','assistant','tool'].includes(p.originalRole)){closure.complete=false;continue}const event={originalId:p.originalId,seq:p.seq,turnId:p.turnId,revision:p.revision,originalRole:p.originalRole as HistoryOriginEvent['originalRole'],digest:p.digest};selected.push(event);addEvent({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId},event)}}
+   (closure.documents??=[]).push({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId,recordId:historyDocumentKey(this.key,scope,doc,doc.id),incarnation:doc.incarnation,...(selected.length===messages.length&&selected.length?{selection:{start:excerpt?.start??0,end:excerpt?.end??messages.length,total:excerpt?.total??messages.length,events:selected}}:{})});
+   if(!provenance?.length&&!doc.sourceDeps.length)closure.complete=false;
   }
   closure.sources=[...new Map(closure.sources.map(ref=>[canonicalJson(ref),ref])).values()];closure.events=[...new Map(closure.events.map(event=>[canonicalJson(event),event])).values()];
   if(closure.sources.length>1000){closure.complete=false;closure.sources=[]}return closure;
