@@ -392,9 +392,9 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
     mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation), workspace:binding,
     liveWorkspace:()=>bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined,
     ...(workspaceAuthority?{workspaceAuthority}:{}),
-    // Initial W1 support: precisely the original trusted Main Work admission,
+    // Initial W1 support: precisely the original trusted Main Work/Code admission,
     // no explicit selections or other entry/continuation sources.
-    ...(original && mode==="work" && execution==="work" && bindingId===conversation &&
+    ...(original && (mode==="work"||mode==="code") && execution===mode && bindingId===conversation &&
       contextSourceKind==="user" && !input.resumeFromRunId && !input.takeoverFromRunId &&
       !input.transcriptRewind && !grant && !input.attachments?.length && !input.imageAttachments?.length && !input.workDocuments?.length
       ?{ordinaryWorkspace:true}:{}),

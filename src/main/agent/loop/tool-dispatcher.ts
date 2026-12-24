@@ -271,9 +271,9 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   // current risk policy is the frozen policyForTool allow intersection. Do
   // not repeat fileTargets/approval consumption to disclose a prior read.
   const registered=toolRegistry.getById(definition.id),execute=definition.execute,callContext=ctx.toolContext;
-  const ordinaryPermission=localOwner&&definition.id==="search_text"&&registered&&registered.execute===execute&&!registered.isAvailable&&
+  const ordinaryPermission=localOwner&&(definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
     definition.risk==="safe"&&!definition.risks?.length&&definition.effectKind==="read"&&
-    callContext?.mode==="work"&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
+    (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
     !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&!callContext.workReadScopes?.length&&
     parsed.paths===undefined&&!!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow
     ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk==="safe"&&

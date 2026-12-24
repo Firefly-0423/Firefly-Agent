@@ -25,7 +25,7 @@ interface Inputs {
  mode:ConversationMode; session:string; currentMode(): ConversationMode | undefined;
  workspace?: BoundWorkspace; liveWorkspace():BoundWorkspace|undefined; workspaceCurrent?:()=>boolean;
  workspaceAuthority?:WorkspaceRunAuthority;
- /** Only true for the original admitted ordinary desktop Work input, not a recovered or selected-file source. */
+ /** Only true for the original admitted ordinary desktop Work/Code input, not a recovered or selected-file source. */
  ordinaryWorkspace?:boolean;
  documents(): readonly PendingChatAttachment[];
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
@@ -102,7 +102,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
   // The explicit Main-only admission marker is set only from the original
   // scope in build-options, not from a reconstructed stored binding.
   const original=input.workspaceAuthority;
-  if(id!=="search_text"||mode!=="work"||!input.ordinaryWorkspace||!initiallyUnselected||!root||!original?.binding.bindingId)return undefined;
+  if((id!=="search_text"&&!(id==="search_code"&&mode==="code"))||(mode!=="work"&&mode!=="code")||!input.ordinaryWorkspace||!initiallyUnselected||!root||!original?.binding.bindingId)return undefined;
   try{
     const selections=input.documents();
     if(!Array.isArray(selections)||selections.length!==0||!valid(id)||!original.directoryCurrent())return undefined;
