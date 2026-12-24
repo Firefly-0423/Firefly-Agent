@@ -229,6 +229,22 @@ export class ObsidianWorkspaceService {
     return { path: input.path, headingPath: input.headingPath, headingDepth: target?.depth ?? input.headingPath.length,
       content: section as string, contentHash: contentHash(section as string) };
   }
+  private authorizedNoteParent(absolute:string,current?:()=>boolean):string|undefined {
+    if(!current)return undefined;
+    requireCurrentWrite(current);
+    // Resolve once at original note admission, before requireHash or any other await.
+    const root=fsSync.realpathSync(this.root()),parent=path.dirname(absolute);
+    const canonical=fsSync.realpathSync(parent),relative=path.relative(root,canonical);
+    const proof=physicalDirectory(parent);
+    if(!proof||relative===".."||relative.startsWith(".."+path.sep)||path.isAbsolute(relative))
+      throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+    return proof;
+  }
+  private requireNoteParent(absolute:string,proof:string|undefined,current?:()=>boolean):void {
+    requireCurrentWrite(current);
+    if(current&&(!proof||physicalDirectory(path.dirname(absolute))!==proof))
+      throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+  }
   async edit(input: ObsidianEditRequest,current?:()=>boolean): Promise<ObsidianWriteResult> {
     requireCurrentWrite(current);
     if (input.operation !== "create" && !input.expectedContentHash) {
@@ -238,19 +254,21 @@ export class ObsidianWorkspaceService {
     switch (input.operation) {
       case "create": {
         const absolute = this.notePath(input.path);
+        const parentProof=this.authorizedNoteParent(absolute,current);
         if (fsSync.existsSync(absolute)) {
           throw new ObsidianError("PATH_ALREADY_EXISTS", `文件已存在，create 不覆盖: ${input.path}。如需修改请先 read_file 再用对应编辑操作。`);
         }
-        await this.replaceContents(absolute, input.content,current);
+        await this.replaceContents(absolute, input.content,current,parentProof);
         return writtenResult(input.path, "create", input.content);
       }
       case "replace_file": case "append": case "replace_section": case "append_to_section": {
         const absolute = this.notePath(input.path);
+        const parentProof=this.authorizedNoteParent(absolute,current);
         await this.requireHash(absolute, input.expectedContentHash, input.path);
-        requireCurrentWrite(current);
+        this.requireNoteParent(absolute,parentProof,current);
         const next = await this.editedContents(absolute, input);
-        requireCurrentWrite(current);
-        await this.replaceContents(absolute, next,current);
+        this.requireNoteParent(absolute,parentProof,current);
+        await this.replaceContents(absolute, next,current,parentProof);
         return writtenResult(input.path, input.operation, next);
       }
     }
@@ -267,7 +285,7 @@ export class ObsidianWorkspaceService {
     }
     return section as string;
   }
-  private async replaceContents(destination: string, contents: string,current?:()=>boolean): Promise<void> {
+  private async replaceContents(destination: string, contents: string,current?:()=>boolean,parentProof?:string): Promise<void> {
     const scratch = destination + ".firefly-tmp-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
     if(!current){
       // Existing ordinary tool writes keep their original contract.
@@ -282,15 +300,11 @@ export class ObsidianWorkspaceService {
       return;
     }
     const parent=path.dirname(destination);
-    let parentProof:string|undefined,scratchProof:string|undefined;
+    let scratchProof:string|undefined;
     let handle:Awaited<ReturnType<typeof fs.open>>|undefined;
     try {
-      requireCurrentWrite(current);
-      await fs.mkdir(parent,{recursive:true});
-      requireCurrentWrite(current);
-      parentProof=physicalDirectory(parent);
-      if(!parentProof)throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
-      requireCurrentWrite(current);
+      // Guarded Learn updates an existing progress note; never create a replacement parent.
+      this.requireNoteParent(destination,parentProof,current);
       // Capture the actual exclusively-created file object, not the path after an await.
       handle=await fs.open(scratch,"wx");
       scratchProof=regularFileIdentity(await handle.stat({bigint:true}));
@@ -302,7 +316,8 @@ export class ObsidianWorkspaceService {
       if(!scratchProof||physicalDirectory(parent)!==parentProof||scratchIdentity(scratch)!==scratchProof)
         throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
       requireCurrentWrite(current);
-      await fs.rename(scratch,destination);
+      // Final permission check and synchronous commit dispatch share one Main JS turn.
+      fsSync.renameSync(scratch,destination);
     }catch(cause){
       if(handle){try{await handle.close();}catch{/* Best effort close. */}}
       // Cleanup is limited to this operation's identified scratch at its original physical parent.
