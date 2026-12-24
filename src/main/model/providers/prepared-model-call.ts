@@ -411,7 +411,6 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
         if(started)changed();
         check(call,input.config,input.signal);
         if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
-        check(call,input.config,input.signal);
         if(outgoing.signal.aborted)throw cancelled(outgoing.signal);
         return attemptOnce(outgoing);
       };
