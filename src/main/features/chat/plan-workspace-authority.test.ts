@@ -63,7 +63,7 @@ async function setup(){
   const dependencies={
     getWorkspaceBinding:store.getWorkspaceBinding,getCurrentSessionMode:(id:string)=>store.getSessionKind(id)?.mode,
     getWorkspaceBindingEpoch:workspaceBindingEpochReader(store),captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,
-    loadModelSettings:()=>({provider:"OpenAI",model:"offline-fixture",baseUrl:"http://127.0.0.1:1/v1",explicitTransport:"openai",apiKey:"synthetic-only",contextWindowTokens:128000}),
+    loadModelSettings:()=>({provider:"OpenAI",model:"offline-fixture",baseUrl:"https://unused-fixture.invalid/v1",explicitTransport:"openai",apiKey:"synthetic-only",contextWindowTokens:128000}),
     chatRequestTimeoutMs:2000,normalizeChatMessages:(messages:unknown[])=>messages,
     toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},
     loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"",buildModePrompt:()=>"",
@@ -154,7 +154,7 @@ describe("registered AGUI plan review uses the original plan grant",()=>{
   async function openReview(f:Awaited<ReturnType<typeof setup>>){
     const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
     const {toolRegistry}=await import("../../tooling/registry/tool-registry");
-    const profile={id:"plan-fixture",provider:"OpenAI",model:"offline-fixture",baseUrl:"http://127.0.0.1:1/v1",apiKey:"synthetic-only",explicitTransport:"openai",contextWindowTokens:128000};
+    const profile={id:"plan-fixture",provider:"OpenAI",model:"offline-fixture",baseUrl:"https://unused-fixture.invalid/v1",apiKey:"synthetic-only",explicitTransport:"openai",contextWindowTokens:128000};
     const settings={...profile,modelProfiles:[profile],defaultModelProfileId:profile.id,chatRequestTimeoutSec:5};
     const runtime=createAgentRuntime({chatsStore:f.store,toolRegistry,loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
       skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
