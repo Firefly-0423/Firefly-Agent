@@ -16,6 +16,7 @@ type ObsoleteRoot={sourceId:string;revision:number};
 export interface HistoryOriginOwner {actorKey:string;providerId:string;sessionId:string}
 export interface HistoryOriginEvent {originalId:string;seq:number;turnId:string|null;revision:number|null;originalRole:'user'|'assistant'|'tool';digest:string}
 export interface HistoryOriginDependency extends HistoryOriginOwner {event:HistoryOriginEvent}
+export interface HistoryProjectAncestor extends HistoryOriginOwner {incarnation:string}
 export interface HistoryOriginClosure {sources:BoundSourceRef[];events:HistoryOriginDependency[];documents?:Array<HistoryOriginOwner&{recordId:string;incarnation:string;selection?:{start:number;end:number;total:number;events:HistoryOriginEvent[]}}>;complete:boolean}
 export function historyDocumentKey(key:Uint8Array,scope:string,owner:HistoryOriginOwner,documentId:string){return 'history-'+createHmac('sha256',key).update('FireflyHistoryDocument-v1').update(canonicalJson({scope,actorKey:owner.actorKey,providerId:owner.providerId,sessionId:owner.sessionId,documentId})).digest('hex')}
 export type HistoryAffiliation = {kind:"global";mode:"chat";incarnation:string}|{kind:"project";mode:"work"|"code";incarnation:string;projectKey:string;directoryKey:string};
@@ -145,7 +146,7 @@ export class HistoryOrigins {
  /** Exact physical content event set from a bounded, Main-owned SQLite lease.
   * Every original receipt and its closure must establish compatible affiliation;
   * a later caller cannot upgrade earlier, unclassified receipts. */
- sessionAffiliation(scope:string,owner:HistoryOriginOwner,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience):boolean {
+ sessionAffiliation(scope:string,owner:HistoryOriginOwner,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience,projectAncestors?:HistoryProjectAncestor[]):boolean {
   if(!events.length||events.length>10000||!/^[a-f0-9]{64}$/.test(incarnation))return false;
   const roots:Receipt[]=[],all=new Map<string,Receipt>(),visiting=new Set<string>();let remaining=1000;
   const exact=(identity:HistoryOriginOwner,event:HistoryOriginEvent)=>this.id(scope,identity,event);
@@ -202,6 +203,15 @@ export class HistoryOrigins {
   const direct=[...all.values()].filter(r=>r.event.originalRole==="user");
   for(const receipt of all.values())for(const ref of receipt.closure.sources){
    if(!direct.some(user=>allowedAncestor(receipt.affiliation!,user.affiliation!)&&user.closure.sources.some(source=>canonicalJson(source)===canonicalJson(ref))))return false;
+  }
+  if(projectAncestors){
+   const distinct=new Map<string,HistoryProjectAncestor>();
+   for(const receipt of all.values())if(receipt.affiliation?.kind==="project"){
+    if(receipt.providerId===owner.providerId&&receipt.sessionId===owner.sessionId){if(receipt.affiliation.incarnation!==incarnation)return false;continue;}
+    const ancestor={actorKey:receipt.actorKey,providerId:receipt.providerId,sessionId:receipt.sessionId,incarnation:receipt.affiliation.incarnation};distinct.set(canonicalJson(ancestor),ancestor);
+   }
+   // Same existing bounded traversal; only metadata, never source plaintext.
+   projectAncestors.push(...distinct.values());
   }
   return true;
  }

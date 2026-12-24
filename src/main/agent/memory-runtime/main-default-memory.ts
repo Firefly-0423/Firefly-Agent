@@ -8,7 +8,7 @@ import { HISTORY_PARTITION_SIZE, TITLE_CANDIDATE_LIMIT } from "../../memory/cont
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import {historyOriginEvent,type HistoryAffiliation,type HistoryAudience} from "../../memory/history/history-origins";
+import {historyOriginEvent,type HistoryAffiliation,type HistoryAudience,type HistoryProjectAncestor} from "../../memory/history/history-origins";
 import type {HistoryCaptureAuthority} from "../../memory/history/native-history-provider";
 import type {WorkspaceRunAuthority} from "../../tooling/registry/tool-context";
 import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from "../../../shared/memory-panel-contracts";
@@ -756,12 +756,28 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const project = projectOf(id);
       const others = [...new Set(options.listSessionIds())].filter(other => other !== id && owned(other) && !isTemporary(other)
         && [undefined, project].includes(projectOf(other)) && options.getSession(other)?.messages.some(message => message.role === "user"));
-      const historicalScopes=new Map<string,HistoryCaptureAuthority>();
+      const claims=new Map<string,OriginClaim>();
       for(const other of others){
         const origin=currentHistoryClaim(other);
         if(!origin?.check())continue;
         if(origin.audience.kind==="project"&&(!receiver||receiver.audience.kind!=="project"||canonicalJson(receiver.audience)!==canonicalJson(origin.audience)))continue;
-        historicalScopes.set(other,{audience:origin.audience,check:()=>origin.check()&&(!receiver||receiver.check())});
+        claims.set(other,origin);
+      }
+      const historicalScopes=new Map<string,HistoryCaptureAuthority&{incarnation:string}>();
+      const actorKey=core.actorAuthority.requireActor(state.actor).actorKey;
+      const checkProjectAncestors=(ancestors:readonly HistoryProjectAncestor[])=>ancestors.every(ancestor=>{
+        // A current S receiver is not an independent historical source. Do
+        // not feed a cross-session echo of its own project history back into it.
+        if(ancestor.actorKey!==actorKey||ancestor.providerId!==PROVIDER||ancestor.sessionId===id)return false;
+        const original=historicalScopes.get(ancestor.sessionId);
+        return original?.audience.kind==="project"&&original.incarnation===ancestor.incarnation&&original.check();
+      });
+      const readActorTokens: object[] = [core.settingsActor];
+      for(const other of others){
+        const historical=await record(other);readActorTokens.push(historical.actor);
+        const origin=claims.get(other),lifecycle=origin&&options.store.captureHistoryOriginLifecycle(other);
+        if(!origin?.check()||!lifecycle?.current())continue;
+        historicalScopes.set(other,{audience:origin.audience,incarnation:lifecycle.incarnation,check:()=>lifecycle.current()&&origin.check()&&(!receiver||receiver.check()),checkProjectAncestors});
       }
       // Bind the original APPEND to the actual complete canonical event of this
       // admitted run; neither a display row nor the current root can re-sign old history.
@@ -778,7 +794,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             if(entry.kind==="user"||entry.kind==="assistant"||entry.kind==="tool_result"||entry.kind==="turn_rewind"&&entry.payload.disposition==="replace_user")prior.push(historyOriginEvent(entry));
           }
           if(!prior.length){if(freshMode!==receiver.mode)return undefined;}
-          else if(!await core.history.sessionAffiliation(state.actor,prior,incarnation,receiver.audience))return undefined;
+          else {const proof=await core.history.proveSessionAffiliation(state.actor,prior,incarnation,receiver.audience);if(!proof.allowed||!checkProjectAncestors(proof.projectAncestors))return undefined;}
           return historyOriginEvent(last);
         });}catch{originalEvent=undefined;}
       }
@@ -800,8 +816,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         while(learningRoutes.size>32) learningRoutes.delete(learningRoutes.keys().next().value!);
         requireAdmission(id);
       }
-      const readActorTokens: object[] = [core.settingsActor];
-      for (const other of others) readActorTokens.push((await record(other)).actor);
+
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens, signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);historyRunScopes.set(run,historicalScopes);

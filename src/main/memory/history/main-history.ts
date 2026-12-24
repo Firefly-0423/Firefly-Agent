@@ -14,7 +14,7 @@ import {extractMaintenance} from '../policy/maintenance-extractor';
 import {claimSubjectKeys} from '../policy/policy-repository';
 import {resolveProject} from '../policy/project-scope';
 import {historyTranscriptDigest} from './history-transcript-digest';
-import type {HistoryOriginEvent,HistoryAudience} from './history-origins';
+import type {HistoryOriginEvent,HistoryAudience,HistoryProjectAncestor} from './history-origins';
 import {parseHistoryDocument} from './history-repository';
 import {verifyExcerptSlice} from './history-excerpts';
 import {normalizeVector} from './history-ranking';
@@ -216,7 +216,18 @@ export function createMainHistory(options:Options){
  /** After a forget the raw transcripts of this actor stay unreadable (anti-resurrection). That is a policy outcome, not an integrity failure, so it has its own code. */
  async function assertUnboundCaptureAllowed(token:object){const a=actor(token),baseline=await command<{generation:number;unboundDisabled?:boolean}>(a,'baseline',{});if(baseline.generation>0)fail('MEMORY_HISTORY_DISABLED_BY_FORGET');if(baseline.unboundDisabled)fail('MEMORY_HISTORY_DISABLED_BY_RETRACTION')}
  async function sessionAffiliation(token:object,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience):Promise<boolean>{const a=actor(token);return (await command<{allowed:boolean}>(a,'sessionAffiliation',{events,incarnation,audience})).allowed===true}
+ async function proveSessionAffiliation(token:object,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience):Promise<{allowed:boolean;projectAncestors:HistoryProjectAncestor[]}>{
+  const a=actor(token),raw=objectFields(await command(a,'sessionAffiliation',{events,incarnation,audience,includeAncestors:true}),['allowed','projectAncestors']);
+  if(typeof raw.allowed!=='boolean'||!Array.isArray(raw.projectAncestors)||raw.projectAncestors.length>1000||!raw.allowed&&raw.projectAncestors.length)fail('MEMORY_HISTORY_ORIGIN_INVALID');
+  const projectAncestors=raw.projectAncestors.map(value=>{
+   const p=objectFields(value,['actorKey','providerId','sessionId','incarnation']);
+   if(p.actorKey!==a.actorKey||typeof p.incarnation!=='string'||! /^[a-f0-9]{64}$/.test(p.incarnation))fail('MEMORY_HISTORY_ORIGIN_INVALID');
+   return {actorKey:a.actorKey,providerId:parseInternalId(p.providerId),sessionId:parseInternalId(p.sessionId),incarnation:p.incarnation};
+  });
+  if(new Set(projectAncestors.map(p=>canonicalJson(p))).size!==projectAncestors.length)fail('MEMORY_HISTORY_ORIGIN_INVALID');
+  return {allowed:raw.allowed,projectAncestors};
+ }
  async function projectNative(token:object,document:HistoryDocument):Promise<{documents:HistoryDocument[];partial:boolean}>{const a=actor(token);return command(a,'projectNative',{document})}
  async function retireOrigins(token:object,mutation:'append'|'delete'|'repair',entry?:unknown){const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,'retireOrigins',{mutation,...(entry?{entry}:{})},randomUUID()))}
- return {retireOrigins,sessionAffiliation,projectNative,captureSource,captureTranscript,prepareTranscriptChange,retireResponseTranscript,assertUnboundCaptureAllowed,grantSessions,query,remove};
+ return {retireOrigins,sessionAffiliation,proveSessionAffiliation,projectNative,captureSource,captureTranscript,prepareTranscriptChange,retireResponseTranscript,assertUnboundCaptureAllowed,grantSessions,query,remove};
 }

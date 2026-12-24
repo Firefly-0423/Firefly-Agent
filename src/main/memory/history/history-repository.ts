@@ -1,4 +1,4 @@
-import {HistoryOrigins,historyDocumentKey,parseHistoryOriginEvent,parseHistoryAudience,type HistoryOriginEvent} from './history-origins';
+import {HistoryOrigins,historyDocumentKey,parseHistoryOriginEvent,parseHistoryAudience,type HistoryOriginEvent,type HistoryProjectAncestor} from './history-origins';
 import {historyTranscriptDigest} from './history-transcript-digest';
 import {historyMessageChars} from './history-message';
 import {countHistoryBudgetDrop,emptyHistoryBudgetStats} from './history-budget-stats';
@@ -196,17 +196,17 @@ export class HistoryRepository {
  }
  validateWithinTransaction(scope:string,actorKey:string,value:unknown):StoredHistory[]{return this.validateDocuments(scope,actorKey,value)}
  execute(value:unknown):unknown {
-  const c=objectFields(value,['kind','scopeKey','body'],['commandId']),scope=parseInternalId(c.scopeKey),b=objectFields(c.body,['actorKey','providerId','sessionId'],['sessions','query','settings','vector','customWords','document','generation','documentId','revision','dependencies','documents','digest','transcriptHeads','temporal','semanticPool','event','mutation','entry','events','incarnation','audience']);
+  const c=objectFields(value,['kind','scopeKey','body'],['commandId']),scope=parseInternalId(c.scopeKey),b=objectFields(c.body,['actorKey','providerId','sessionId'],['sessions','query','settings','vector','customWords','document','generation','documentId','revision','dependencies','documents','digest','transcriptHeads','temporal','semanticPool','event','mutation','entry','events','incarnation','audience','includeAncestors']);
   const owner={actorKey:parseInternalId(b.actorKey),providerId:parseInternalId(b.providerId),sessionId:parseInternalId(b.sessionId)},identity=['actorKey','providerId','sessionId'];
   const apply=()=>{
    if(c.kind==='retireOrigins'){objectFields(b,[...identity,'mutation'],['entry']);if(!['append','delete','repair'].includes(b.mutation as string))fail();new HistoryOrigins(this.db,this.key).retire(scope,owner,b.mutation as 'append'|'delete'|'repair',b.entry as {kind:string});return {retired:true}}
    if(c.kind==='originStatus'){objectFields(b,[...identity,'event']);return {valid:new HistoryOrigins(this.db,this.key).valid(scope,owner,parseHistoryOriginEvent(b.event))}}
    if(c.kind==='sessionAffiliation'){
-    objectFields(b,[...identity,'events','incarnation','audience']);
+    objectFields(b,[...identity,'events','incarnation','audience'],['includeAncestors']);if(b.includeAncestors!==undefined&&b.includeAncestors!==true)fail();
     if(!Array.isArray(b.events)||b.events.length>10000||typeof b.incarnation!=='string')fail();
     const events=b.events.map(parseHistoryOriginEvent);
     if(events.some((event,i)=>i>0&&event.seq<=events[i-1].seq))fail();
-    return {allowed:new HistoryOrigins(this.db,this.key,{snapshot:true}).sessionAffiliation(scope,owner,events,b.incarnation,parseHistoryAudience(b.audience))};
+    const ancestors:HistoryProjectAncestor[]|undefined=b.includeAncestors===true?[]:undefined,allowed=new HistoryOrigins(this.db,this.key,{snapshot:true}).sessionAffiliation(scope,owner,events,b.incarnation,parseHistoryAudience(b.audience),ancestors);return {allowed,...(ancestors?{projectAncestors:allowed?ancestors:[]}: {})};
    }
    if(c.kind==='projectNative'){
     objectFields(b,[...identity,'document']);const doc=parseHistoryDocument(b.document,{allowUnboundTranscript:true}),d={...doc,...owner,generation:this.generation(scope,owner.actorKey),digest:'',state:'live' as const};
