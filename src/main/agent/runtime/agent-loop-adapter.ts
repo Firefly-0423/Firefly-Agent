@@ -170,6 +170,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     requestUserClarification: !march7 && !strict && options.requestUserClarification ? (card) => options.requestUserClarification!(card as never, runtime.signal) : undefined,
     includeInteractiveTools: march7 || strict || pilot ? false : options.interactiveTools,
     planState: plan,
+    approvedPlan:preparation.approvedPlan,
     toolContext: context,
     ...(!march7 ? { toolOutputStore: outputStore, executionLedger: options.executionLedger } : {}),
     checkPermission: permission,
@@ -203,6 +204,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       if (preparation.queuedApprovedPlan) {
         const admitted = await admitQueuedPlanAtDispatch(options, preparation, runtime.signal);
         plan = invocation.planState = admitted.planState;
+        invocation.approvedPlan=admitted.approvedPlan;
         invocation.messages = admitted.runMessages;
         invocation.tools = admitted.tools;
         if (plan !== "EXECUTING" && invocation.delegationRouting) {
@@ -294,6 +296,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   } catch (failure) { console.error("[AgentLoopAdapter] finalizeReview failed:", failure); }
   // This run must not complete a different plan approval that arrived while it was queued.
   const completedPlan = march7 || (pilot && !enteredLoop)
+    || (invocation.approvedPlan && getApprovedPlan(thread) !== invocation.approvedPlan)
     || (preparation.queuedApprovedPlan && getApprovedPlan(thread) !== preparation.queuedApprovedPlan) ? undefined : plan;
   if (!march7)
     completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: completedPlan, authority:options.workspaceAuthority, signal, send: sendBaseEvent });

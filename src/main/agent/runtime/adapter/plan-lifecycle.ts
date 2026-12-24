@@ -11,6 +11,7 @@ export async function preparePlanRunContext(request: {
   mode?: ConversationMode;
   authority?: import("../../../tooling/registry/tool-context").WorkspaceRunAuthority|null;
 }): Promise<{
+  approvedPlan?: NonNullable<ReturnType<typeof getApprovedPlan>>;
   planFact?: string;
   planContextBlock?: string;
   planState: ReturnType<typeof getPlanState> | undefined;
@@ -35,7 +36,7 @@ export async function preparePlanRunContext(request: {
     if (getApprovedPlan(request.threadId) !== approved) continue;
     if (approved && currentContent === approved.content) {
       const planContextBlock = "[PLAN_CONTEXT]\n用户已批准以下实施计划。请严格按计划清单顺序执行，用 update_todo 维护任务进度：\n\n" + approved.content.trim();
-      return { planState: snapshot, planContextBlock,
+      return { planState: snapshot, approvedPlan:approved,planContextBlock,
         planFact: "[PLAN_STATE]\nEXECUTING\n按已批准计划推进，原有文件权限和逐项审批仍然生效。\n" + planContextBlock };
     }
     changed = reopenChangedPlan(request.threadId, approved, currentContent);

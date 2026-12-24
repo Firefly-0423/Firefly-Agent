@@ -265,7 +265,10 @@ function handlePlanSetMode(event:IpcMainInvokeEvent,payload: PlanSetModePayload)
   const current = getPlanState(conversationId);
   if (target === "on") {
     // 已经处于计划模式时不做任何事
-    if (current !== "NORMAL") return { ok: true, state: current };
+    if (current !== "NORMAL") {
+      if(authority!==undefined){try{assertPlanForRun(conversationId,authority);}catch{return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT",state:current};}}
+      return { ok: true, state: current };
+    }
     const entered = enterPlanDiscussing(conversationId,authority===undefined?payload.workspaceRoot:authority?.binding.workspaceRoot,authority);
     return entered.ok
       ? { ok: true, state: getPlanState(conversationId) }

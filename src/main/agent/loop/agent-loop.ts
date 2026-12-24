@@ -1,4 +1,4 @@
-import { assertPlanForRun, getPlanState } from "../tools/plan-mode";
+import { assertPlanForRun, getApprovedPlan,getPlanState } from "../tools/plan-mode";
 import {mergeInboundTaint} from "../governance/inbound-injection-probe";
 import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
@@ -553,6 +553,7 @@ function planSendAuthority(run:AgentLoopRun):(()=>void)|undefined{
   return ()=>{
     if(!original?.directoryCurrent()||getPlanState(id)==="NORMAL")throw Error("PLAN_WORKSPACE_NOT_CURRENT");
     assertPlanForRun(id,original);
+    if(run.input.approvedPlan&&getApprovedPlan(id)!==run.input.approvedPlan)throw Error("PLAN_APPROVAL_NOT_CURRENT");
   };
 }
 async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, roundId: string, view: ChatMessage[]): Promise<ChatResponse> {
