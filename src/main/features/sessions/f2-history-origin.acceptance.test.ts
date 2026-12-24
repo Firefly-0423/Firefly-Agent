@@ -90,7 +90,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const finalCommand=contextSource.indexOf('await command(state.actor,"validateResponse",responseBody(state));',finalBlock);
   expect(invocation).toBeGreaterThan(0);expect(finalBlock).toBeGreaterThan(invocation);expect(finalCommand).toBeGreaterThan(finalBlock);
   const finalLine=1+contextSource.slice(0,finalCommand).split("\n").length-1;
-  let finalHook:(()=>Promise<void>)|undefined;const finalHits:{sessionId:string;stack:string}[]=[];
+  let finalHook:(()=>Promise<void>)|undefined;const finalHits:{sessionId:string;stack:string}[]=[];let missingOrigin=false;const originFaults:{sessionId:string;entryId:string}[]=[];
   const memory=createMainDefaultMemory({
    getChatWindow:()=>edge.window,targets,getSession:store.getSession,getSessionKind:store.getSessionKind,
    getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,getSessionModelSelectionRevision:store.getSessionModelSelectionRevision,
@@ -99,7 +99,9 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    openBackend:async()=>({transport:{
     sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>{
      const command=c as any;commands.push(String(command.kind));
-     const stack=new Error().stack??"",result=repo.contextCommand(c);
+     const stack=new Error().stack??"";
+     if(missingOrigin&&command.kind==="historyUserOrigin"){missingOrigin=false;originFaults.push({sessionId:command.body.sessionId,entryId:command.body.entry.id});throw Error("MEMORY_HISTORY_ORIGIN_FIXTURE_INTERRUPTED")}
+     const result=repo.contextCommand(c);
      if(finalHook&&command.kind==="validateResponse"&&stack.includes("main-context.ts:"+finalLine+":")){
       finalHits.push({sessionId:command.body.sessionId,stack});const hook=finalHook;finalHook=undefined;await hook();
      }
@@ -121,25 +123,32 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
    return authority!;
   }
-  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>){
+  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse"){
    active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
-   expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
-   await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});
+   if(originTest!=="reuse")expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
+   if(originTest!=="reuse")await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});else expect((await transcript.read(id)).entries).toMatchObject([{kind:"user",payload:{text}}]);
    const admission=memory.authorizeRun(event as never,id);
    const sink=createTranscriptSink({store:transcript,conversationId:id,runId,assistantTurnId:"assistant-"+runId});
    const input={settings:{...config,contextWindowTokens:128000},conversationId:id,conversationMode:mode,workspaceAuthority,runId,transcriptSink:sink,messages:[{role:"user",content:text}],timeoutMs:10000,toolSystemContent:"",soulSystemBaseContent:""} as FireflyRunOptions;
    const run=await memory.openRun(input);
    const prior=wire.filter(w=>w.status===200).length;
    try{
-    const finalBefore=finalHits.length;finalHook=late;
+    const finalBefore=finalHits.length;finalHook=late;missingOrigin=originTest==="drop";
     const call=run.call({adapter:getAdapterForConfig(config),config,request:{model:config.model,stream:false,messages:[{role:"user",content:text}]},timeoutMs:10000});
+    if(originTest==="drop"){
+     await expect(call).rejects.toThrow();
+     expect(originFaults.at(-1)).toEqual({sessionId:id,entryId:turnId});
+     expect(wire.filter(w=>w.status===200)).toHaveLength(prior);
+     fs.writeFileSync(path.join(evidence,"missing-origin-"+id+".json"),JSON.stringify(originFaults,null,2),{flag:"wx"});
+     return "";
+    }
     if(late){
      const result=await call.then(value=>({value}),e=>({error:String(e)}));
      expect(finalHits.slice(finalBefore).map(x=>x.sessionId)).toEqual([id]);
      fs.writeFileSync(path.join(evidence,"final-boundary-"+id+".json"),JSON.stringify({hits:finalHits.slice(finalBefore),result},null,2),{flag:"wx"});
      const current=wire.filter(w=>w.status===200).slice(prior);
      expect.soft(current).toHaveLength(0);
-     if(!current.length)expect(result).toMatchObject({error:expect.stringMatching(/MEMORY_CONTEXT_SEND_UNKNOWN|MEMORY_.*REVOKED|MEMORY_.*DENIED/)});
+     if(!current.length)expect(result).toMatchObject({error:expect.stringMatching(/MEMORY_CONTEXT_SEND_UNKNOWN|MEMORY_HISTORY_STALE|MEMORY_.*REVOKED|MEMORY_.*DENIED/)});
      return current.map(w=>w.raw.toString("utf8")).join("\n");
     }
     await expect(call).resolves.toMatchObject({text:"Synthetic F2 completed."});
@@ -207,6 +216,16 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const foreign=phase.create("code");await phase.bind(foreign,"code",projectB);
   const foreignWire=await phase.turn(foreign,"code","quartz");
   expect(foreignWire).not.toContain(marker);expect(foreignWire).toContain(globalMarker);
+  // A real canonical APPEND whose original authority was consumed during a
+  // failed Worker receipt cannot later acquire trusted origin on a rerun.
+  const lostMarker="F2_MISSING_ORIGIN_BERYL_8254",lost=phase.create("chat");
+  await phase.turn(lost,"chat","beryl "+lostMarker,undefined,"drop");
+  await phase.turn(lost,"chat","beryl "+lostMarker,undefined,"reuse");
+  const newGlobal=phase.create("chat"),newMarker="F2_NEW_ORIGIN_BERYL_8254";
+  await phase.turn(newGlobal,"chat","beryl "+newMarker);
+  const audit=phase.create("chat"),auditWire=await phase.turn(audit,"chat","beryl");
+  expect.soft(auditWire).not.toContain(lostMarker);expect.soft(auditWire).not.toContain(lost);
+  expect(auditWire).toContain(newMarker);
  }finally{
   await phase?.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));
   vi.unstubAllGlobals();vi.unstubAllEnvs();
