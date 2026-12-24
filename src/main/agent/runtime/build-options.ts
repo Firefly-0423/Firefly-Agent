@@ -267,6 +267,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
         ...(attachment.readScope ? { requiredEndLine: attachment.readScope.endLine, totalLines: attachment.readScope.totalLines, partialAccepted: attachment.readScope.partialAccepted } : {}) })) : undefined,
     };
   }
+  const original=deps.originalWorkspaceAuthority;
+  if(original!==undefined&&(!original||!original.directoryCurrent()))throw Error("WORKSPACE_AUTHORITY_REVOKED");
   const model = deps.loadModelSettings(input.modelProfileId);
   if (deps.codeWritePilot && !isCodePilotLocalModel(model)) throw Error("CODE_WRITE_PILOT_LOCAL_MODEL_REQUIRED");
   const style = deps.loadGeneralSettings();
@@ -291,7 +293,6 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const conversation = input.sessionId || "default";
   const bindingId = input.workspaceBindingSessionId === null ? undefined : (input.workspaceBindingSessionId ?? conversation);
   const observedWorkspaceEpoch=bindingId?deps.getWorkspaceBindingEpoch?.(bindingId):undefined;
-  const original=deps.originalWorkspaceAuthority;
   if(original!==undefined&&(!original||!original.directoryCurrent()))throw Error("WORKSPACE_AUTHORITY_REVOKED");
   const workspaceAuthority=original!==undefined?original:bindingId ? deps.captureWorkspaceBindingForRun?.(bindingId,input.mode ?? (chatting ? "chat" : "work")) : undefined;
   const binding = workspaceAuthority!==undefined ? workspaceAuthority?.binding : bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined;
