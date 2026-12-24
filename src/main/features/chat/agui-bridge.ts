@@ -881,7 +881,7 @@ export function registerAgUiIpc(
 
     let explicitSuccessfulTerminal=false,ordinaryCompleted=false;
     async function publishCurrentTurnProof():Promise<void>{
-      if(!turnAttempt?.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult
+      if(!conversationId||!storedSession||!turnAttempt?.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult
         ||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId
         ||!identity||!request.userTurnId||!request.assistantTurnId||!canonicalUserEntryId||!canonicalAssistantEntryId||!runOptions.transcriptSink
         ||request.resumeFromRunId||request.takeoverFromRunId||request.workspaceBindingSessionId!==undefined||request.channel||request.promptSource||request.promptChannel
