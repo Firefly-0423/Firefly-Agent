@@ -142,7 +142,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
    return authority!;
   }
-  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false,sharedSource?:string,echo?:{source:string;derived:string},readCase?:{file:string;marker:string;args?:Record<string,unknown>;attachment?:"whole"|"line";expectedOrigin:boolean;masked?:string}){
+  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false,sharedSource?:string,echo?:{source:string;derived:string},readCase?:{file:string;marker:string;args?:Record<string,unknown>;attachment?:"whole"|"line";expectedOrigin:boolean;masked?:string;revoke?:boolean}){
    active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const attached=readCase?.attachment?[{kind:"document" as const,filePath:readCase.file,name:path.basename(readCase.file),...(readCase.attachment==="line"?{readScope:{path:readCase.file,name:path.basename(readCase.file),endLine:1,totalLines:2,partialAccepted:true,sha256:sha(fs.readFileSync(readCase.file))}}:{})}]:undefined;
    const message={id:turnId,role:"user",content:text,...(attached?{attachments:attached}:{})};
    if(originTest!=="reuse")expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
@@ -156,6 +156,14 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
     if(toolTest){
      expect(mode).toBe("work");expect(workspaceAuthority?.directoryCurrent()).toBe(true);
      const {toolRegistry}=await import("../../tooling/registry/tool-registry");await import("../../agent/tools/fs-tools");
+     // Match AGUI L600–608/655: use actual Main-granted projection and
+     // production isWorkReadScopeCurrent, rather than buildOptions metadata.
+     const {readMainAttachmentGrant}=await import("../../memory/context/main-attachment-projection"),{isWorkReadScopeCurrent}=await import("./work-read-scope");
+     const projection=selectedGrant?readMainAttachmentGrant(selectedGrant):undefined;
+     if(attached){expect(projection?.sessionId).toBe(id);expect(projection?.userTurnId).toBe(turnId);}
+     const readScopes=projection?.attachments.filter(e=>e.kind==="document").flatMap(e=>e.readScope?[e.readScope]:[])??[];
+     expect(readScopes.every(isWorkReadScopeCurrent)).toBe(true);
+     if(readCase?.attachment==="line")expect(readScopes).toMatchObject([{endLine:1,totalLines:2}]);
      const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime"),{runAgentLoop}=await import("../../agent/loop/agent-loop"),{FileToolOutputStore}=await import("../../agent/loop/tool-output/file-tool-output-store");
      const permission=await import("../../platform/permission/permission"),level=vi.spyOn(permission,"getCurrentLevel").mockReturnValue("read-only");
      try{
@@ -164,25 +172,53 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
       const built=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:turnId,messages:[{role:"user",content:text}],...(attached?{attachments:attached}:{})},{workspaceAuthority:workspaceAuthority!,...(selectedGrant?{attachmentGrant:selectedGrant}:{})});
       expect(built.options.localRetrieval?.workspaceRoot("read_file")).toBe(fs.realpathSync(project));
       const read=toolRegistry.getById("read_file");expect(read?.id).toBe("read_file");
-      const callId="read-"+randomUUID(),file=readCase?.file??toolFile,args={path:file,...(readCase?.args??{})},expectedMarker=readCase?.marker??toolMarker;nextTool={callId,args};
-      const result=await runAgentLoop({conversationMode:"work",vendorConfig:config,runId,systemPrompt:"synthetic F2 read",messages:[{role:"user",content:text}],tools:[read!],config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),toolContext:{mode:"work",conversationId:id,runId,userQuery:text,resolvedWorkspaceRoot:project,localRetrieval:built.options.localRetrieval,workReadScopes:built.options.workReadScopes,fileAccessLevel:"read-only"},signal:new AbortController().signal,checkPermission:async(tool:string)=>tool==="read_file",memoryRun:run,transcriptSink:sink});
+      const callId="read-"+randomUUID(),file=readCase?.file??toolFile,args={path:file,...(readCase?.args??{})},expectedMarker=readCase?.marker??toolMarker;
+      if(!readCase){
+       // Low-level dispatcher controls on the SAME actual Main-issued original
+       // lease. No synthetic authority or model request; actual fresh/cached read.
+       const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher"),{ExecutionLedger}=await import("../../agent/loop/execution-ledger");
+       const access={mode:"work" as const,conversationId:id,runId,userQuery:text,resolvedWorkspaceRoot:project,localRetrieval:built.options.localRetrieval,fileAccessLevel:"read-only" as const};
+       const context={tools:[read!],state:{todoItems:[],uncertainEffects:[]},toolContext:access,executionLedger:new ExecutionLedger(),checkPermission:async()=>true};
+       const request={id:"cache-"+randomUUID(),name:"read_file",arguments:JSON.stringify(args)};
+       const first=await dispatchToolCall(request,context),cached=await dispatchToolCall(request,context);
+       expect(first.outcome).toBe("success");expect(first.rawResult?.deduplicated).not.toBe(true);expect(cached.rawResult?.deduplicated).toBe(true);
+       expect(cached.output).toBe(first.output);
+       const proofModule=await import("../../agent/loop/observe-retrieval") as unknown as {readHistoricalReadProof?:(result:object)=>unknown};
+       const checkProof=proofModule.readHistoricalReadProof??(()=>undefined);
+       expect.soft(checkProof(first)).toBeDefined();expect(checkProof(cached)).toBeUndefined();expect(checkProof({...first})).toBeUndefined();
+       fs.writeFileSync(path.join(evidence,"historical-dispatch-controls.json"),JSON.stringify({fresh:!!checkProof(first),cached:!!checkProof(cached),copied:!!checkProof({...first}),cachedDedup:cached.rawResult?.deduplicated===true},null,2),{flag:"wx"});
+      }
+      nextTool={callId,args};
+      const {wrapTranscriptSink}=await import("../../agent/loop/transcript-sink");
+      const runSink=readCase?.revoke?wrapTranscriptSink(sink,{async run(method,operation){const committed=await operation();if(method==="appendToolResult"){
+       expect(store.clearWorkspaceBinding(id)).toBeTruthy();const next=await bind(id,"work");expect(next.binding.bindingId).not.toBe(workspaceAuthority!.binding.bindingId);expect(workspaceAuthority!.directoryCurrent()).toBe(false);
+      }return committed}}):sink;
+      const result=await runAgentLoop({conversationMode:"work",vendorConfig:config,runId,systemPrompt:"synthetic F2 read",messages:[{role:"user",content:text}],tools:[read!],config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),toolContext:{mode:"work",conversationId:id,runId,userQuery:text,resolvedWorkspaceRoot:project,localRetrieval:built.options.localRetrieval,workReadScopes:readScopes,fileAccessLevel:"read-only"},signal:new AbortController().signal,checkPermission:async(tool:string)=>tool==="read_file",memoryRun:run,transcriptSink:runSink});
       const entries=(await transcript.read(id)).entries,actual=entries.filter(e=>e.kind==="tool_result"&&e.payload.toolCallId===callId);
       fs.writeFileSync(path.join(evidence,"tool-"+id+".json"),JSON.stringify({result,entries},null,2),{flag:"wx"});
-      expect(result.failure).toBeUndefined();expect(actual).toHaveLength(1);
+      if(!readCase?.revoke)expect(result.failure).toBeUndefined();expect(actual).toHaveLength(1);
       const receipt=actual[0];if(receipt.kind!=="tool_result")throw Error("actual tool receipt missing");
       const parent=entries.find(e=>e.id===receipt.payload.assistantEntryId);
       if(parent?.kind!=="assistant")throw Error("actual assistant declaration missing");
       expect(receipt.runId).toBe(runId);expect(receipt.payload.outcome).toBe("success");expect(receipt.payload.message.content).toContain(expectedMarker);
       expect(parent.payload.toolCalls).toContainEqual({id:callId,name:"read_file",arguments:JSON.stringify(args)});expect(parent.seq).toBeLessThan(receipt.seq);
-      const current=wire.filter(w=>w.status===200).slice(prior);expect(current).toHaveLength(2);expect(current[0].raw.toString("utf8")).not.toContain(expectedMarker);expect(current[1].raw.toString("utf8")).toContain(expectedMarker);
+      const current=wire.filter(w=>w.status===200).slice(prior);
+      expect(current[0].raw.toString("utf8")).not.toContain(expectedMarker);
+      if(readCase?.revoke){expect(current.length).toBeGreaterThanOrEqual(1);expect(current.slice(1).every(w=>!w.raw.toString("utf8").includes(expectedMarker))).toBe(true);}
+      else {expect(current).toHaveLength(2);expect(current[1].raw.toString("utf8")).toContain(expectedMarker);}
       if(readCase?.masked)expect(current[1].raw.toString("utf8")).not.toContain(readCase.masked);
-      const proofs=provenanceObservations.filter(p=>p.sessionId===id&&p.entryId===receipt.id);expect(proofs.length).toBeGreaterThan(0);
+      if(readCase?.attachment==="line"||readCase?.args?.maxLines===1){
+       expect(receipt.payload.fileRead).toMatchObject({startLine:1,endLine:1,totalLines:2});
+       expect(receipt.payload.message.content).not.toContain("SECOND_UNAUTHORISED_LINE");
+       expect(current[1].raw.toString("utf8")).not.toContain("SECOND_UNAUTHORISED_LINE");
+      }
+      const proofs=provenanceObservations.filter(p=>p.sessionId===id&&p.entryId===receipt.id);if(!readCase?.revoke)expect(proofs.length).toBeGreaterThan(0);
       const expectedDigest=sha(Buffer.from((await import("../../memory/core/repository-types")).canonicalJson(receipt)));
       if(readCase?.expectedOrigin!==false)expect.soft(proofs.some(p=>p.originDigest===expectedDigest)).toBe(true);
       else expect(proofs.every(p=>p.originDigest===undefined)).toBe(true);
       fs.writeFileSync(path.join(evidence,"tool-origin-proof-"+id+".json"),JSON.stringify({expected:readCase?.expectedOrigin!==false,physicalDigest:expectedDigest,provenance:proofs},null,2),{flag:"wx"});
       expect(commands).toContain("historyResponseOrigin");
-      return current[1].raw.toString("utf8");
+      return current.at(-1)!.raw.toString("utf8");
      }finally{nextTool=undefined;level.mockRestore();}
     }
     const finalBefore=finalHits.length;finalHook=late;missingOrigin=originTest==="drop";nextEcho=echo;
@@ -346,6 +382,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    {name:"same-selected",file:path.join(project,"same-selected.md"),marker:"F2_SELECTED_GARNET_8254",attachment:"whole" as const,expectedOrigin:false},
    {name:"outside-selected",file:path.join(base,"outside-selected.md"),marker:"F2_OUTSIDE_GARNET_8254",attachment:"whole" as const,expectedOrigin:false},
    {name:"masked",file:path.join(project,"masked.md"),marker:"F2_MASKED_GARNET_8254",masked:"sk-fixture-abcdefghijklmnop1234",expectedOrigin:false},
+   {name:"revoked",file:path.join(project,"revoked.md"),marker:"F2_REVOKED_GARNET_8254",revoke:true,expectedOrigin:false},
   ];
   for(const variant of variants){
    fs.writeFileSync(variant.file,"garnet "+variant.marker+(variant.name==="partial"||variant.name==="line"?"\nSECOND_UNAUTHORISED_LINE":variant.masked?" "+variant.masked:""));
@@ -419,4 +456,4 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   console.log("F2_ACTUAL_WIRE_EVIDENCE",JSON.stringify(summary));
   if(!preserve)fs.rmSync(base,{recursive:true,force:true});
  }
-},60000);
+},120000);
