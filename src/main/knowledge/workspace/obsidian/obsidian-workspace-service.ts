@@ -309,7 +309,8 @@ export class ObsidianWorkspaceService {
       // Capture the actual exclusively-created file object, not the path after an await.
       handle=await fs.open(scratch,"wx");
       scratchProof=regularFileIdentity(await handle.stat({bigint:true}));
-      if(!scratchProof||physicalDirectory(parent)!==parentProof)throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
+      if(!scratchProof||physicalDirectory(parent)!==parentProof||scratchIdentity(scratch)!==scratchProof)
+        throw new ObsidianError("WRITE_FAILED","WORKSPACE_AUTHORITY_REVOKED");
       requireCurrentWrite(current);
       await handle.writeFile(contents,"utf8");
       requireCurrentWrite(current);
