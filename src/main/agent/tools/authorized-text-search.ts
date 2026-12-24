@@ -12,7 +12,7 @@ import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./t
 
 interface LocalPort {
   captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -81,6 +81,8 @@ interface Doc {
   label: string;
   text: string;
   scope: string | null;
+  /** Set only after the selected line scope has passed its actual path/hash/range checks. */
+  exactReadScope: boolean;
   version: string;
   contentDigest: string;
 }
@@ -578,7 +580,7 @@ export async function authorizedSearch(
         limited = true;
         break;
       }
-    loadedDocs.push({ ordinal, doc: { source, file: p, label: rel, text, scope: originalScope, version: loaded.version, contentDigest: loaded.digest } });
+    loadedDocs.push({ ordinal, doc: { source, file: p, label: rel, text, scope: originalScope, exactReadScope: !!scope && originalScope !== null, version: loaded.version, contentDigest: loaded.digest } });
   }
   try {
     check();
@@ -715,7 +717,16 @@ export async function authorizedSearch(
       const rules = needsCoverage ? Array.from(ruleFacts.values()) : [...proofDirs.keys()].map(k=>ruleFacts.get(k)!);
       const sources = contributing.map(({file,scope})=>({file,scope}));
       const fence=(facts:typeof rules,inputs:typeof sources)=>searchPolicyFence(owner,id,facts,inputs,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal);
-      const first=all.length?docs[all[0][0]]:undefined, row=matches[0];
+      // Only complete, implicit-root results with two actually returned source kinds
+      // select the mixed excerpt route. Mere selection presence is not a match;
+      // an unscoped whole-file selection is not a verified exact line scope.
+      const mixed=!!root&&!paths&&!needsCoverage&&hits.length<=maximum&&
+        all.some(([i])=>docs[i].source==="workspace"&&docs[i].scope===null)&&
+        all.some(([i])=>docs[i].exactReadScope);
+      // Fix the original first exact row before any projection or send. A
+      // missing proof for it is unavailable, never a second row or whole body.
+      const rowIndex=mixed?all.findIndex(([i])=>docs[i].exactReadScope):0;
+      const first=all.length&&rowIndex>=0?docs[all[rowIndex][0]]:undefined, row=matches[rowIndex];
       let excerpt:SearchHitExcerpt|undefined;
       if(first && row){
         const applicable:RuleFact[]=[];
@@ -738,7 +749,7 @@ export async function authorizedSearch(
       // independently proved; no discarding rows to qualify a result.
       const pure=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum&&
         docs.every(d=>d.source==="workspace"&&d.scope===null);
-      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),pure?ordinary:undefined);
+      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),pure?ordinary:undefined,mixed?"mixed-excerpt":undefined);
     }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);

@@ -29,13 +29,13 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
       if(tool!==id||issued||signal?.aborted||!ordinaryPermission?.())return undefined;
       return issued=captureIssuedWorkspaceReadAuthority(lease,tool);
     },
-    recordSearchObservation(at,policy,part,fullRuleBytes=0,ordinary){
+    recordSearchObservation(at,policy,part,fullRuleBytes=0,ordinary,projection){
       if(!searchTool(id))return;
       // The producer returns the exact authority captured from this invocation
       // only after proving the full read-time body. No JSON tags/locators can
       // authorize it. Once selected, loss of this proof means unavailable;
       // never fall back to a row or the old strict policy.
-      if(ordinary&&ordinary===issued&&ordinary.root===originalRoot){
+      if(projection!=="mixed-excerpt"&&ordinary&&ordinary===issued&&ordinary.root===originalRoot){
         let retired=revoked||!!signal?.aborted||!ordinaryPermission?.()||!ordinary.current()||ordinary.policyCurrent()!=="allowed";
         const currentWorkspace=(b?:SearchDisclosureBudget)=>{
           if(retired||signal?.aborted||!ordinaryPermission?.()){retired=true;return false;}
@@ -48,7 +48,7 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
       }
       // Fixed pre-projection work class, not a query limit or an authority. Never try an
       // excerpt because a complete proof has failed. No second redemption is created.
-      if(files.size<=16 && fullRuleBytes<=SEARCH_DISCLOSURE_RULE_BYTES){recordSearchSource(current,at,policy);return;}
+      if(projection!=="mixed-excerpt" && files.size<=16 && fullRuleBytes<=SEARCH_DISCLOSURE_RULE_BYTES){recordSearchSource(current,at,policy);return;}
       if(part){
         const evidence=new Map<string,string>();
         for(const p of part.witnessPaths){

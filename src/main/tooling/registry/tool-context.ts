@@ -65,7 +65,7 @@ export interface WorkspaceReadAuthority {
 export interface LocalRetrievalAccess {
   captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
   /** Only the governed host reader supplies this; never taken from a tool result string. */
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority): void;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
   current(id:string):boolean;
   workspaceRoot(id:string):string|undefined;
   assertCandidate(id:string,file:string):boolean;
