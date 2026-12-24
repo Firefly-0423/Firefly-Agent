@@ -225,6 +225,20 @@ describe("actual OPEN_IN host authority, controlled external launch edges",()=>{
       if(fs.existsSync(displaced)){if(fs.existsSync(target)&&fs.statSync(target).isFile())fs.unlinkSync(target);fs.renameSync(displaced,target);}
     }
   });
+  it("a controlled unknown lookup error refuses the action without pretending to prove a physical replacement",async()=>{
+    const h=await setup(),id=h.create(),binding=await h.bind(id);const old=h.owner!.scope(id)!;
+    edge.beforeRealpath=()=>{edge.beforeRealpath=undefined;throw Object.assign(Error("controlled lookup failure"),{code:"EIO"});};
+    expect(await h.open(id)).toMatchObject({ok:false});expect(edge.shell).not.toHaveBeenCalled();
+    expect(old.current()).toBe(true);expect(h.store.getWorkspaceBinding(id)).toEqual(binding);
+    expect(await h.open(id)).toMatchObject({ok:true});
+  });
+  it("legacy actual missing root lookup retains its original path behavior after restoration",async()=>{
+    const h=await setup(false),id=h.create(),binding=await h.bind(id);const moved=path.join(edge.base,"legacy-moved");
+    edge.beforeRealpath=input=>{if(input===binding.workspaceRoot){edge.beforeRealpath=undefined;fs.renameSync(edge.folder,moved);}};
+    edge.afterRealpathError=()=>{edge.afterRealpathError=undefined;fs.renameSync(moved,edge.folder);};
+    expect(await h.open(id)).toMatchObject({ok:false,code:"WORKSPACE_MISSING"});expect(edge.shell).not.toHaveBeenCalled();
+    expect(h.store.getWorkspaceBinding(id)).toEqual(binding);expect(await h.open(id)).toMatchObject({ok:true});
+  });
   it.each(["render-process-gone","destroyed"] as const)("sticky %s invalidates the pending request and removes its listeners",async signal=>{
     const h=await setup(),id=h.create(),binding=await h.bind(id),g=pauseRoot(binding.workspaceRoot);
     const listeners=()=>["did-start-navigation","render-process-gone","destroyed"].map(name=>h.contents.listenerCount(name));

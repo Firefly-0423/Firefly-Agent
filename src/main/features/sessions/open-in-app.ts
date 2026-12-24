@@ -340,6 +340,7 @@ type OpenAuthority = {
   root:string;
   current():boolean;
   acceptsCanonical(root:string):boolean;
+  observeMissingRoot():boolean;
   close():void;
 };
 type OpenInAppOptions = {getChatContents:()=>WebContents|null|undefined};
@@ -353,7 +354,7 @@ function beginWorkspace(event:IpcMainInvokeEvent,id:string,options?:OpenInAppOpt
   const captured=chatsStore.captureWorkspaceBindingForAccess(id,trusted);
   if(captured===undefined){
     const binding=chatsStore.getWorkspaceBinding(id);
-    return binding?{root:binding.workspaceRoot,current:()=>true,acceptsCanonical:()=>true,close:()=>{}}:undefined;
+    return binding?{root:binding.workspaceRoot,current:()=>true,acceptsCanonical:()=>true,observeMissingRoot:()=>false,close:()=>{}}:undefined;
   }
   if(!captured||!owner||!trusted())return undefined;
   let live=true;
@@ -374,6 +375,7 @@ function beginWorkspace(event:IpcMainInvokeEvent,id:string,options?:OpenInAppOpt
       }
       return current();
     },
+    observeMissingRoot(){captured.observedDirectoryKey(undefined);return true;},
     close(){
       owner.removeListener("did-start-navigation",navigation);owner.removeListener("destroyed",invalidate);owner.removeListener("render-process-gone",invalidate);
     },
@@ -383,7 +385,11 @@ async function workspaceFor(authority:OpenAuthority):Promise<{root:string}|{code
   try{
     const canonical=await realpath(authority.root);
     return authority.acceptsCanonical(canonical)?{root:canonical}:{code:"NO_WORKSPACE"};
-  }catch{
+  }catch(error){
+    const code=(error as NodeJS.ErrnoException)?.code;
+    // A real missing/non-directory observation belongs to this original cell,
+    // even if the filesystem address has already been restored during the await.
+    if((code==="ENOENT"||code==="ENOTDIR")&&authority.observeMissingRoot())return {code:"NO_WORKSPACE"};
     return {code:authority.current()?"WORKSPACE_MISSING":"NO_WORKSPACE"};
   }
 }
