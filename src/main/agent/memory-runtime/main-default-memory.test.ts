@@ -100,6 +100,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   const originalUserData=isolatedAgentApp.userData;
   if(trustedStore){
     sessions.clear();
+    fs.mkdirSync(storage.dataRoot,{recursive:true});
     isolatedAgentApp.userData=storage.dataRoot;
     isolatedAgentApp.f2Home=path.join(root,"isolated-home");
     for(const key of ["desktop","documents","downloads"])fs.mkdirSync(path.join(isolatedAgentApp.f2Home,key),{recursive:true});
