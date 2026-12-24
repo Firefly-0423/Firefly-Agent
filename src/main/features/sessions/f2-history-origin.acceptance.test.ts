@@ -34,7 +34,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
  vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
  const evidence=path.join(base,"wire-evidence");fs.mkdirSync(evidence);
  const preserve=process.env.FIREFLY_F2_VERIFY_ARCHIVE==="1"; const projectB=path.join(base,"project-b");fs.mkdirSync(projectB);
- const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);let nextTool:{callId:string;file:string}|undefined;const toolMarker="F2_REAL_FILE_SAPPHIRE_8254",toolFile=path.join(project,"sapphire.md");fs.writeFileSync(toolFile,"sapphire "+toolMarker);
+ const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);let nextTool:{callId:string;file:string}|undefined;let nextEcho:{source:string;derived:string}|undefined;const toolMarker="F2_REAL_FILE_SAPPHIRE_8254",toolFile=path.join(project,"sapphire.md");fs.writeFileSync(toolFile,"sapphire "+toolMarker);
  const real=globalThis.fetch;
  const server=http.createServer((req,res)=>{
   const chunks:Buffer[]=[];req.on("data",x=>chunks.push(Buffer.from(x)));req.on("end",()=>{
@@ -56,7 +56,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
     if(status===200){
      const call=nextTool;nextTool=undefined;
      if(call){const body=JSON.parse(raw.toString("utf8"));if(!body.tools?.some((t:any)=>t.function?.name==="read_file"))throw Error("actual read_file must be disclosed");}
-     res.end(JSON.stringify({id:"synthetic-f2",object:"chat.completion",created:1,model:"offline-fixture",choices:[call?{message:{role:"assistant",content:null,tool_calls:[{id:call.callId,type:"function",function:{name:"read_file",arguments:JSON.stringify({path:call.file})}}]},finish_reason:"tool_calls"}:{message:{role:"assistant",content:"Synthetic F2 completed."},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}));
+     res.end(JSON.stringify({id:"synthetic-f2",object:"chat.completion",created:1,model:"offline-fixture",choices:[call?{message:{role:"assistant",content:null,tool_calls:[{id:call.callId,type:"function",function:{name:"read_file",arguments:JSON.stringify({path:call.file})}}]},finish_reason:"tool_calls"}:{message:{role:"assistant",content:nextEcho&&raw.toString("utf8").includes(nextEcho.source)?nextEcho.derived+" "+nextEcho.source:"Synthetic F2 completed."},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}));
     }else res.end();
    }catch(e){errors.push(String(e));res.writeHead(400);res.end();}
   });
@@ -142,7 +142,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
    return authority!;
   }
-  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false,sharedSource?:string){
+  async function turn(id:string,mode:Mode,text:string,late?:()=>Promise<void>,originTest?:"drop"|"reuse",toolTest=false,sharedSource?:string,echo?:{source:string;derived:string}){
    active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
    if(originTest!=="reuse")expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
    if(originTest!=="reuse")await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});else expect((await transcript.read(id)).entries).toMatchObject([{kind:"user",payload:{text}}]);
@@ -178,7 +178,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
       return current[1].raw.toString("utf8");
      }finally{nextTool=undefined;level.mockRestore();}
     }
-    const finalBefore=finalHits.length;finalHook=late;missingOrigin=originTest==="drop";
+    const finalBefore=finalHits.length;finalHook=late;missingOrigin=originTest==="drop";nextEcho=echo;
     const call=run.call({adapter:getAdapterForConfig(config),config,request:{model:config.model,stream:false,messages:[{role:"user",content:text}]},timeoutMs:10000});
     if(originTest==="drop"){
      await expect(call).rejects.toThrow();
@@ -196,7 +196,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
      if(!current.length)expect(result).toMatchObject({error:expect.stringMatching(/MEMORY_CONTEXT_SEND_UNKNOWN|MEMORY_HISTORY_STALE|MEMORY_.*REVOKED|MEMORY_.*DENIED/)});
      return current.map(w=>w.raw.toString("utf8")).join("\n");
     }
-    await expect(call).resolves.toMatchObject({text:"Synthetic F2 completed."});
+    const answer=echo?echo.derived+" "+echo.source:"Synthetic F2 completed.";await expect(call).resolves.toMatchObject({text:answer});
     if(sharedSource){
      const native=nativeCaptures.get(sharedSource)!;expect(native?.origin?.check()).toBe(true);
      const {readHistoryEvidence}=await import("../../memory/history/main-history");
@@ -237,10 +237,10 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
      const stale=await native.provider.captureShared(undefined,original);expect(stale).toMatchObject({status:"coverage-insufficient"});active(id,mode);
      const actual=wire.filter(w=>w.status===200);expect(actual.length-prior).toBe(1);return actual.at(-1)!.raw.toString("utf8");
     }
-    await run.bindSink(sink).appendAssistant({message:{role:"assistant",content:"Synthetic F2 completed."}});
+    await run.bindSink(sink).appendAssistant({message:{role:"assistant",content:answer}});
     const current=wire.filter(w=>w.status===200);expect(current.length-prior).toBe(1);
     return current.at(-1)!.raw.toString("utf8");
-   }finally{finalHook=undefined;await run.close();admission.release();}
+   }finally{finalHook=undefined;nextEcho=undefined;await run.close();admission.release();}
   }
   return {store,repo,memory,transcript,owner,commands,create,bind,turn,active,close:async()=>{await memory.close();providerSpy.mockRestore();owner.dispose();transcriptOwner.close();repo.close()}};
  }
@@ -294,6 +294,23 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   }
   const shareReceiver=phase.create("code");await phase.bind(shareReceiver,"code");
   const sharedWire=await phase.turn(shareReceiver,"code","quartz",undefined,undefined,false,work);expect(sharedWire).toContain(marker);
+  const ancestorSource=phase.create("work"),ancestorMarker="F2_ANCESTOR_TOPAZ_8254",derivedMarker="F2_DERIVED_TOPAZ_8254";
+  await phase.bind(ancestorSource,"work");await phase.turn(ancestorSource,"work","topaz "+ancestorMarker);
+  const derivative=phase.create("code");await phase.bind(derivative,"code");
+  const derivedWire=await phase.turn(derivative,"code","topaz",undefined,undefined,false,undefined,{source:ancestorMarker,derived:derivedMarker});
+  expect(derivedWire).toContain(ancestorMarker);expect(derivedWire).not.toContain(derivedMarker);
+  expect((await phase.transcript.read(derivative)).entries.some(e=>e.kind==="assistant"&&e.payload.content===derivedMarker+" "+ancestorMarker)).toBe(true);
+  const beforeRevocation=phase.create("code");await phase.bind(beforeRevocation,"code");
+  const beforeAncestorWire=await phase.turn(beforeRevocation,"code","topaz");expect(beforeAncestorWire).toContain(derivedMarker);
+  const ancestorOld=phase.store.captureWorkspaceBindingForRun(ancestorSource,"work")!;
+  expect(phase.store.clearWorkspaceBinding(ancestorSource)).toBeTruthy();expect(ancestorOld.directoryCurrent()).toBe(false);
+  const afterRevocation=phase.create("work");await phase.bind(afterRevocation,"work");
+  const afterAncestorWire=await phase.turn(afterRevocation,"work","topaz");
+  expect.soft(afterAncestorWire).not.toContain(derivedMarker);expect.soft(afterAncestorWire).not.toContain(ancestorMarker);
+  // Fresh ordinary original evidence from the same root still works.
+  const independent=phase.create("work");await phase.bind(independent,"work");await phase.turn(independent,"work","topaz F2_INDEPENDENT_TOPAZ_8254");
+  const independentTarget=phase.create("code");await phase.bind(independentTarget,"code");
+  const independentWire=await phase.turn(independentTarget,"code","topaz");expect(independentWire).toContain("F2_INDEPENDENT_TOPAZ_8254");
   const toolSource=phase.create("work");await phase.bind(toolSource,"work");await phase.turn(toolSource,"work","Read sapphire.md for sapphire",undefined,undefined,true);
   const toolTarget=phase.create("code");await phase.bind(toolTarget,"code");
   const toolPositive=await phase.turn(toolTarget,"code","sapphire");
