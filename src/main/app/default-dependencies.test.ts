@@ -267,7 +267,7 @@ vi.mock("../knowledge/skills/external-install", () => ({ recoverExternalSkills: 
 vi.mock("../knowledge/skills/external-state", () => ({ ExternalSkillStateStore: class {} }));
 vi.mock("../knowledge/skills/external-reviews", () => ({ EXTERNAL_SKILL_REVIEWS: [] }));
 vi.mock("../platform/interaction/active-chat-target", () => ({ activeChatTargetRegistry: {
-  onSessionDeleted: vi.fn(() => vi.fn()), onInvalidated: vi.fn(() => vi.fn()),
+  onSessionDeleted: vi.fn(() => vi.fn()), onInvalidated: vi.fn(() => vi.fn()), getActive: vi.fn(()=>null), captureActiveSignal: vi.fn(()=>undefined),
 } }));
 vi.mock("../agent/runtime/lifecycle-publisher", () => ({
   createLifecyclePublisher: vi.fn((options: unknown) => {
@@ -362,7 +362,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
 vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn(), broadcastChatsChanged: vi.fn() }));
-vi.mock("../features/sessions/chats-store", () => ({ initialize: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
+vi.mock("../features/sessions/chats-store", () => ({ initialize: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), captureWorkspaceBindingForAccess: vi.fn(), getWorkspaceBinding: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
@@ -1029,5 +1029,67 @@ describe("default nonpersistent workspace Owner startup and confirmed terminal w
       console.log("B3_RESELECT_DEFAULT_EVIDENCE "+JSON.stringify(evidence));
       expect(evidence).toEqual({installed:true,liveBeforeShell:true,sameOwner:true,hasRealContentsCallback:true,firstQuiesce:"workspace-binding-owner",liveBeforeDispose:true,terminal:true});
     }finally{f.close();}
+  });
+});
+
+describe("actual registered PLAN_SET_MODE IPC",()=>{
+  it("requires the trusted active Code frame and its real host grant, never the renderer workspace spelling",async()=>{
+    const {IPC}=await import("../../shared/ipc-channels");
+    const {EventEmitter}=await import("node:events");
+    const {createWorkspaceBindingOwner,directoryKey}=await import("../features/sessions/workspace-binding-owner");
+    const actualStore=await vi.importActual<typeof import("../features/sessions/chats-store")>("../features/sessions/chats-store");
+    const store=await import("../features/sessions/chats-store");
+    const actualPlan=await vi.importActual<typeof import("../agent/tools/plan-mode")>("../agent/tools/plan-mode");
+    const plans=await import("../agent/tools/plan-mode");
+    const active=await vi.importActual<typeof import("../platform/interaction/active-chat-target")>("../platform/interaction/active-chat-target");
+    const registry=active.createActiveChatTargetRegistry();
+    const {activeChatTargetRegistry}=await import("../platform/interaction/active-chat-target");
+    const root=mkdtempSync(path.join(tmpdir(),"firefly-plan-host-")),selected=path.join(root,"selected"),outside=path.join(root,"outside"),profile=path.join(root,"profile");
+    mkdirSync(selected);mkdirSync(outside);mkdirSync(profile);
+    const {realpathSync}=await import("node:fs");
+    const canonical=realpathSync(selected);
+    const owner=createWorkspaceBindingOwner();
+    m.app.getPath.mockImplementation((name:string)=>name==="userData"?profile:path.join(root,name));
+    const contents=Object.assign(new EventEmitter(),{id:719,mainFrame:{},isDestroyed:()=>false,send:vi.fn()});
+    m.chatWindow={...device(),webContents:contents,isVisible:()=>true};
+    actualStore.initialize(owner);
+    const session=actualStore.createSession({mode:"code"},owner);
+    actualStore.setWorkspaceBinding(session.id,{workspaceRoot:canonical,boundAt:Date.now(),displayName:"selected"},{root:canonical,key:directoryKey(canonical)!});
+    const binding=actualStore.getWorkspaceBinding(session.id);expect(binding?.bindingId).toBeTypeOf("string");
+    registry.setActive({sender:contents as never,mode:"code",sessionId:session.id,rendererTargetId:"plan-active"});
+    vi.mocked(store.captureWorkspaceBindingForAccess).mockImplementation(actualStore.captureWorkspaceBindingForAccess);
+    vi.mocked(store.captureWorkspaceBindingForRun).mockImplementation(actualStore.captureWorkspaceBindingForRun);
+    vi.mocked(store.getSessionForWorkspaceAccess).mockImplementation(actualStore.getSessionForWorkspaceAccess);
+    vi.mocked(store.getSession).mockImplementation(actualStore.getSession);
+    vi.mocked(store.getWorkspaceBinding).mockImplementation(actualStore.getWorkspaceBinding);
+    vi.mocked(store.getSessionKind).mockImplementation(actualStore.getSessionKind);
+    vi.mocked(activeChatTargetRegistry.getActive).mockImplementation(registry.getActive);
+    vi.mocked(activeChatTargetRegistry.captureActiveSignal).mockImplementation(registry.captureActiveSignal);
+    vi.mocked(plans.getPlanState).mockImplementation(actualPlan.getPlanState);
+    vi.mocked(plans.enterPlanDiscussing).mockImplementation(actualPlan.enterPlanDiscussing);
+    vi.mocked(plans.exitPlanMode).mockImplementation(actualPlan.exitPlanMode);
+    try{
+      const deps=createDeps();await deps.prepare();await deps.startShell();await deps.startCore(m.shellResult);
+      m.coreDeps.registerCoreIpc({ipc:m.ipcScope,runtime:m.agentRuntime,services:m.coreResult.services});
+      const registered=m.ipcScope.handle.mock.calls.find(([channel]:[string])=>channel===IPC.PLAN_SET_MODE);
+      expect(registered).toBeDefined();
+      const invoke=registered[1] as (event:unknown,payload:unknown)=>{ok:boolean};
+      const event={sender:contents,senderFrame:contents.mainFrame};
+      const foreign=await invoke({...event,senderFrame:{}},{conversationId:session.id,target:"on",workspaceRoot:canonical});
+      actualPlan.exitPlanMode(session.id);
+      const wrong=await invoke(event,{conversationId:session.id,target:"on",workspaceRoot:outside});
+      const wrongPath=actualPlan.getPlanState(session.id)==="NORMAL"?null:path.resolve(actualPlan.getPlanPath(session.id));
+      actualPlan.exitPlanMode(session.id);
+      const legal=await invoke(event,{conversationId:session.id,target:"on",workspaceRoot:canonical});
+      expect(legal.ok).toBe(true);expect(path.relative(canonical,path.resolve(actualPlan.getPlanPath(session.id))).startsWith("..")).toBe(false);
+      expect({foreign:foreign.ok,wrong:wrong.ok,wrongPath}).toEqual({foreign:false,wrong:false,wrongPath:null});
+    }finally{
+      actualPlan.exitPlanMode(session.id);owner.dispose();registry.dispose();
+      for(const mock of [store.captureWorkspaceBindingForAccess,store.captureWorkspaceBindingForRun,store.getSessionForWorkspaceAccess,store.getSession,store.getWorkspaceBinding,activeChatTargetRegistry.getActive,activeChatTargetRegistry.captureActiveSignal,plans.enterPlanDiscussing,plans.exitPlanMode])vi.mocked(mock).mockReset();
+      vi.mocked(store.getSessionKind).mockReset().mockReturnValue(null);
+      vi.mocked(plans.getPlanState).mockReset().mockReturnValue("NORMAL");
+      m.app.getPath.mockImplementation((name:string)=>"C:/app/"+name);
+      rmSync(root,{recursive:true,force:true});
+    }
   });
 });
