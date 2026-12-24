@@ -215,6 +215,21 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     expect([...ids].sort()).toEqual(trustedStore.listSessions().map(x=>x.id).sort());
     trustedHistoryOrder=[...ids];
   };
+  // Inject only after the actual owned SQLite read succeeds. No authority,
+  // receipt, or successful transcript is fabricated by this fault seam.
+  const faultOwnedHistoryRead=(id:string,initial:"missing"|"no-owner"|Error)=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    const original=store.readOwnedSqliteHistory.bind(store);
+    let fault=initial,calls=0;
+    vi.spyOn(store,"readOwnedSqliteHistory").mockImplementation((session,root,limit)=>{
+      const actual=original(session,root,limit);
+      if(session!==id)return actual;
+      expect(actual?.status).toBe("read");calls++;
+      if(fault instanceof Error)throw fault;
+      return fault==="missing"?{status:"missing"}:undefined;
+    });
+    return {get calls(){return calls;},set(next:typeof fault){fault=next;}};
+  };
   const bindTrusted=async(id:string,mode:"work"|"code",directory:string)=>{
     if(!trustedStore)throw Error("trusted history fixture required");
     fs.mkdirSync(directory,{recursive:true});select(id);isolatedAgentApp.f2Dialog.mockResolvedValueOnce({canceled:false,filePaths:[directory]});
@@ -248,7 +263,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
     memory=makeMemory();await registerTrusted();
   }
-  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,createUnprovenHistory,orderTrustedHistory,
+  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
@@ -424,7 +439,7 @@ it("shares one backend between sessions and queries only other authorized histor
   expect(f.memory.getHistoryCoverage(b)).toMatchObject({ status: "complete", selected: 1, covered: 1 });
 });
 
-it.each(["snapshot", "helper"])("reports missing %s with a counted coverage notice without repair or legacy fallback", async missing => {
+it.each(["snapshot", "helper"])("excludes unproved legacy history before reaching missing %s without repair or legacy fallback", async missing => {
   const f = await fixture(); await f.user("session-a", "harbor prior discussion");
   if (missing === "helper") { await f.store.checkpoint("session-a"); f.unavailable(); }
   const prior = fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"));
@@ -432,9 +447,9 @@ it.each(["snapshot", "helper"])("reports missing %s with a counted coverage noti
   await f.user("session-b", "harbor question"); f.memory.authorizeRun(f.event, "session-b");
   const run = await f.memory.openRun(f.input("session-b", "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.sent[0]).toContain(missing === "snapshot" ? "MEMORY_HISTORY_COVERAGE_INSUFFICIENT" : "MEMORY_HISTORY_NATIVE_UNAVAILABLE");
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "insufficient", selected: 1, covered: 0 });
-  expect(f.sent).toHaveLength(1); expect(f.sent[0]).toContain("没有可检索的历史会话"); expect(f.sent[0]).not.toContain("harbor prior discussion"); expect(f.sent[0]).toContain("不能据此断言历史不存在"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
+  expect(f.nativeStarts).toBe(0); expect(f.historyCommands.some(command=>command.kind==="put")).toBe(false);
+  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ selected: 0, covered: 0 });
+  expect(f.sent).toHaveLength(1); expect(f.sent[0]).not.toContain("harbor prior discussion"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
   if (missing === "snapshot") expect(fs.existsSync(path.join(storage.dataRoot, "transcripts", "session-a", "snapshot.json"))).toBe(false);
 });
 
@@ -604,16 +619,21 @@ it("keeps complete coverage and sends no incomplete-result notice when the histo
 });
 
 it("refreshes coverage diagnostics when a retry fails for a different verified reason", async () => {
-  const f = await fixture(); await f.user("session-a", "harbor prior discussion");
-  f.sessions.set("session-b", { id: "session-b", mode: "work", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "harbor question"); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b"));
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor prior discussion");await primeHistory(f,a);
+  const b=f.createTrusted("work");f.select(b);
+  await f.user(b, "harbor question"); f.memory.authorizeRun(f.event, b);
+  const fault=f.faultOwnedHistoryRead(a,"no-owner");
+  const run = await f.memory.openRun(f.input(b, "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).toContain("MEMORY_HISTORY_SNAPSHOT_MISSING");
-  await f.store.checkpoint("session-a"); f.unavailable();
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({status:"insufficient",selected:1,covered:0});
+  expect(f.memory.getHistoryCoverage(b).diagnostics).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN");
+  expect(fault.calls).toBeGreaterThan(0);const prior=fault.calls;fault.set("missing");
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).toContain("MEMORY_HISTORY_NATIVE_UNAVAILABLE");
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).not.toContain("MEMORY_HISTORY_SNAPSHOT_MISSING");
+  expect(f.memory.getHistoryCoverage(b).diagnostics).toContain("MEMORY_HISTORY_COVERAGE_INSUFFICIENT");
+  expect(f.memory.getHistoryCoverage(b).diagnostics).not.toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN");
+  expect(fault.calls).toBeGreaterThan(prior);expect(f.sent).toHaveLength(2);expect(f.sent.every(raw=>!raw.includes("harbor prior discussion"))).toBe(true);
+  expect(f.nativeStarts).toBe(0);
 });
 
 it.each(['false','throw'])('retries a definitely uncommitted synchronous append after %s without minting provenance',async outcome=>{
@@ -927,9 +947,11 @@ it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in
  await expect(run.call(f.call())).resolves.toMatchObject({text:'synthetic answer'});
  const request=f.sent.at(-1)!;
  expect(request).toContain('Which language do I prefer?');expect(request).toContain('I prefer English');
- expect(request).not.toContain('I prefer PowerShell');if(id==='session-b')expect(request).toContain('MEMORY_HISTORY_ORIGIN_UNPROVEN');
+ expect(request).not.toContain('I prefer PowerShell');
  expect(f.nativeStarts).toBeGreaterThanOrEqual(reads);expect(f.historyCommands.filter(command=>command.kind==='put')).toHaveLength(puts);
- if(id==='session-b')expect(f.memory.getHistoryCoverage(id)).toMatchObject({status:'insufficient',selected:1,covered:0});
+ // This fixture has legacy, non-SQLite source history: it is excluded before
+ // F2 acquisition, not a partial result from an admitted historical source.
+ if(id==='session-b'){expect(f.memory.getHistoryCoverage(id)).toMatchObject({selected:0,covered:0});expect(f.nativeStarts).toBe(reads);}
  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts.map(fact=>fact.assertion)).toEqual(['I prefer English']);
  await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:'assistant',content:'new permitted answer'}});await run.close();
  await f.user(id,'Continue our new conversation','next-user');
@@ -952,12 +974,11 @@ it('does not retain a failed settings submission or its correction text as a per
  await expect(f.memory.settingsHost.applyAction(f.settingsEvent,action)).resolves.toMatchObject({status:'active'});
 });
 
-it.each(['MEMORY_ACTOR_DENIED','MEMORY_HISTORY_STALE','synthetic private native error'])('never downgrades %s into partial coverage or sends an unverified request',async error=>{
- const f=await fixture();await f.user('session-a','harbor prior discussion');await f.store.checkpoint('session-a');f.nativeFailure(error);
- f.sessions.set('session-b',{id:'session-b',mode:'work',messages:[],modelProfileId:'luna'});f.select('session-b');
- await f.user('session-b','harbor question');f.memory.authorizeRun(f.event,'session-b');
- const run=await f.memory.openRun(f.input('session-b','run-b'));
- await expect(run.call(f.call())).rejects.toThrow(/MEMORY_/);expect(f.sent).toHaveLength(0);
+it.each(['MEMORY_ACTOR_DENIED','MEMORY_HISTORY_STALE','synthetic private owned read error'])('never downgrades %s into partial coverage or sends an unverified request',async error=>{
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);await f.user(a,'harbor prior discussion');await primeHistory(f,a);
+ const b=f.createTrusted("work");f.select(b);await f.user(b,'harbor question');f.memory.authorizeRun(f.event,b);
+ const fault=f.faultOwnedHistoryRead(a,new Error(error));const run=await f.memory.openRun(f.input(b,'run-b'));
+ await expect(run.call(f.call())).rejects.toThrow(/MEMORY_/);expect(fault.calls).toBeGreaterThan(0);expect(f.sent).toHaveLength(0);expect(f.nativeStarts).toBe(0);
 });
 it('rejects above the actual saved hard budget instead of discarding conversation history without a bound summary',async()=>{
  const f=await fixture();f.settings.contextWindowTokens=16000;
