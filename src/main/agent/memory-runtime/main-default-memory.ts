@@ -7,6 +7,10 @@ import { AutoCompactionFuse } from "../../model/context/working-context";
 import { HISTORY_PARTITION_SIZE, TITLE_CANDIDATE_LIMIT } from "../../memory/context/history-session-selection";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import {historyOriginEvent,type HistoryAffiliation,type HistoryAudience} from "../../memory/history/history-origins";
+import type {HistoryCaptureAuthority} from "../../memory/history/native-history-provider";
+import type {WorkspaceRunAuthority} from "../../tooling/registry/tool-context";
 import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from "../../../shared/memory-panel-contracts";
 import type { MemorySettingsHost } from "../../memory/policy/memory-settings-ipc";
 import { parseMemoryAutomationConfigure, type MemoryAutomationSettingsHost } from "../../memory/policy/memory-automation-settings-ipc";
@@ -106,6 +110,7 @@ export interface MainDefaultMemoryOptions extends Pick<AuthorityOptions, "getCha
   getSettingsWindow?(): Pick<BrowserWindow, "webContents" | "isDestroyed"> | null;
   getSession(id: string): ChatSession | undefined | null;
   getSessionForWorkspaceAccess?(id:string):ChatSession|undefined|null;
+  captureWorkspaceBindingForRun?(id:string,mode:ChatSession["mode"]):WorkspaceRunAuthority|null|undefined;
   /** Main session store's in-process choice revision, independent of model settings and the wall clock. */
   getSessionModelSelectionRevision?(id: string): number;
   /** Mode and temporariness without reading the session file; owned() runs on every read check. */
@@ -252,6 +257,30 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const root = workspaceSession(id)?.workspaceBinding?.workspaceRoot;
     return root ? projectKeyForWorkspaceRoot(root) : undefined;
   }
+  type OriginClaim={mode:ChatSession["mode"];audience:HistoryAudience;bindingId?:string;check:()=>boolean};
+  const freshHistoryModes=new Map<string,ChatSession["mode"]>();
+  const originalHistoryUsers=new Map<string,{turnId:string;origin:OriginClaim}>();
+  const historyRunScopes=new WeakMap<object,Map<string,HistoryCaptureAuthority>>();
+  function historyClaim(id:string,mode:ChatSession["mode"],original:WorkspaceRunAuthority|null|undefined):OriginClaim|undefined {
+    let valid=true;
+    const current=()=>valid&&(valid=owned(id)&&!isTemporary(id)&&(options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode)===mode);
+    if(mode==="chat")return {mode,audience:{kind:"global"},check:current};
+    if(!original?.binding.bindingId||!original.directoryCurrent())return undefined;
+    try{
+      const stat=fs.statSync(original.binding.workspaceRoot,{bigint:true}),key=[stat.dev,stat.ino].join(":");
+      if(!stat.isDirectory()||!original.observedDirectoryKey(key))return undefined;
+      const audience={kind:"project" as const,projectKey:projectKeyForWorkspaceRoot(original.binding.workspaceRoot),directoryKey:createHash("sha256").update(key).digest("hex")};
+      return {mode,audience,bindingId:original.binding.bindingId,check:()=>current()&&(valid=original.directoryCurrent())};
+    }catch{return undefined;}
+  }
+  function currentHistoryClaim(id:string):OriginClaim|undefined {
+    const mode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
+    if(!mode)return undefined;
+    return historyClaim(id,mode,mode==="chat"?undefined:options.captureWorkspaceBindingForRun?.(id,mode));
+  }
+  function sameHistoryClaim(a:OriginClaim,b:OriginClaim):boolean{
+    return a.mode===b.mode&&a.bindingId===b.bindingId&&canonicalJson(a.audience)===canonicalJson(b.audience);
+  }
   function selectedProfile(id: string): string {
     const session = options.getSession(id);
     if (!session || !owned(id)) return fail();
@@ -271,7 +300,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if (admission) authority.releaseRun(admission.grant);
     admission?.controller.abort(Error("MEMORY_RUN_REVOKED"));
   }
-  const releaseDeleted = options.targets.onSessionDeleted(id => { compaction.forget(id); deletedSessions.add(id); revokeAdmission(id); attachments.revokeSession(id); forgetAttachmentProofs(id); sessionModes.remove(id); temporaryRecords.delete(id); });
+  const releaseDeleted = options.targets.onSessionDeleted(id => { compaction.forget(id); deletedSessions.add(id); freshHistoryModes.delete(id); originalHistoryUsers.delete(id); revokeAdmission(id); attachments.revokeSession(id); forgetAttachmentProofs(id); sessionModes.remove(id); temporaryRecords.delete(id); });
   function bind(event: Event, id: string) {
     if (closing || !owned(id)) return fail();
     const grant = authority.bind(event, id); source.attachSession(grant, id); return grant;
@@ -510,7 +539,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                   // ASR/quotes cannot impersonate a fresh direct user source for M selection.
                   return { tokens: [], ...(!useFacts ? { notice: "MEMORY_CHANNEL_SOURCE_LIMITED: 当前输入包含转写、引用或附件；本轮仅使用本会话上下文，不读取或维护长期记忆。" } : {}) };
                 }
-                const actors = run.readActorTokens.filter(token => actorAuthority.requireActor(token).sessionId !== SETTINGS_SESSION);
+                const scoped=historyRunScopes.get(run)??(backgroundEntry?.parentGrant?historyRunScopes.get(runAuthority.require(backgroundEntry.parentGrant)):undefined);
+                const actors = run.readActorTokens.filter(token => scoped?.has(actorAuthority.requireActor(token).sessionId));
                 status(id, { status: "not-checked", selected: actors.length, covered: 0, diagnostics: [] });
                 // Only the verified current user question can carry a time intent; history text never does.
                 const timeIntent = parseHistoryTimeIntent(current.userText, clock(), options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -527,7 +557,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                     if (!historical || historical.actor !== token || other.sessionId === id) return fail("MEMORY_ACTOR_DENIED");
                     // A delegated child shares what its family already acquired, so it does not revoke the parent's or a
                     // sibling's evidence (docs/superpowers/specs/delegated-history-sharing.md).
-                    return backgroundEntry?.parentGrant ? historical.native.captureShared(signal) : historical.native.capture(signal);
+                    const original=scoped?.get(other.sessionId);if(!original?.check())return Promise.resolve({status:"coverage-insufficient" as const,diagnostics:["MEMORY_HISTORY_ORIGIN_UNPROVEN"]});
+                    return backgroundEntry?.parentGrant ? historical.native.captureShared(signal,original) : historical.native.capture(signal,original);
                   },
                   query: async covered => {
                     const partition = history.grantSessions(state.actor, covered, { includeCurrent: false });
@@ -623,7 +654,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       core.router.register({ scopeKey: SCOPE, anchorIdentity: { providerId: PROVIDER, sessionId: id, messageId: "main-actor-binding" }, sourceToken: source.token });
       // The workspace binding can change during a session, so the project is looked up at each use.
       const actor = core.actorAuthority.bindActor(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: "main-actor-binding" }, { project: () => projectOf(id) });
-      const native = createNativeHistoryProvider({ actorAuthority: core.actorAuthority, actorToken: actor, store: options.store, history: core.history,
+      const native = createNativeHistoryProvider({ requireAffiliation:true, actorAuthority: core.actorAuthority, actorToken: actor, store: options.store, history: core.history,
         endpointFactory: core.backend.endpointFactory, deadlineMs: 30000 });
       state = { actor, access: core.access, entry: "desktop", native, eventEpochs: new Map(), active: false }; records.set(id, state); nativeObserver(id, state);
     }
@@ -703,6 +734,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   async function open(input: FireflyRunOptions): Promise<MainMemoryRun> {
     const id = input.conversationId; if (!id) return fail();
     const admission = requireAdmission(id);
+    const runMode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
+    const receiver=runMode?historyClaim(id,runMode,input.workspaceAuthority):undefined,originalUser=originalHistoryUsers.get(id);
     if (!input.runId || !input.transcriptSink) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
     const target = readTranscriptSinkBinding(input.transcriptSink, options.store);
     if (target.conversationId !== id || target.runId !== input.runId) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
@@ -719,6 +752,38 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const project = projectOf(id);
       const others = [...new Set(options.listSessionIds())].filter(other => other !== id && owned(other) && !isTemporary(other)
         && [undefined, project].includes(projectOf(other)) && options.getSession(other)?.messages.some(message => message.role === "user"));
+      const historicalScopes=new Map<string,HistoryCaptureAuthority>();
+      for(const other of others){
+        const origin=currentHistoryClaim(other);
+        if(!origin?.check())continue;
+        if(origin.audience.kind==="project"&&(!receiver||receiver.audience.kind!=="project"||canonicalJson(receiver.audience)!==canonicalJson(origin.audience)))continue;
+        historicalScopes.set(other,{audience:origin.audience,check:()=>origin.check()&&(!receiver||receiver.check())});
+      }
+      // Only the current actually committed user event can get a new affiliation.
+      // A cold older session may continue only after its prior complete original receipt set proves the same origin.
+      const incarnation=options.store.historyOriginIncarnation(id);
+      let stampAllowed=false;
+      if(incarnation&&receiver?.check()&&originalUser?.origin.check()&&sameHistoryClaim(receiver,originalUser.origin)){
+        if(freshHistoryModes.get(id)===receiver.mode)stampAllowed=true;
+        else{
+          try{stampAllowed=await options.store.withDurableBatchReadLease(id,async(snapshot,originalIncarnation)=>{
+            if(originalIncarnation!==incarnation||snapshot.entries.length>10000)return false;
+            const last=snapshot.entries.at(-1);
+            if(last?.kind!=="user"||last.turnId!==originalUser.turnId||!state.eventEpochs.has(last.id))return false;
+            const prior:ReturnType<typeof historyOriginEvent>[]=[];
+            let bytes=0;for(const entry of snapshot.entries.slice(0,-1)){
+              bytes+=Buffer.byteLength(JSON.stringify(entry));if(bytes>4*1024*1024||entry.kind==="backfill_boundary")return false;
+              if(entry.kind==="user"||entry.kind==="assistant"||entry.kind==="tool_result"||entry.kind==="turn_rewind"&&entry.payload.disposition==="replace_user")prior.push(historyOriginEvent(entry));
+            }
+            return core.history.sessionAffiliation(state.actor,prior,incarnation,receiver.audience);
+          });}catch{stampAllowed=false;}
+        }
+      }
+      const historyAffiliation=(entry:TranscriptEntry):HistoryAffiliation|undefined=>{
+        if(!stampAllowed||!receiver?.check()||!originalUser?.origin.check()||!incarnation||options.store.historyOriginIncarnation(id)!==incarnation||!state.eventEpochs.has(entry.id)||admissions.get(id)!==admission||admission.signal.aborted)return undefined;
+        if(entry.kind==="user"&&entry.turnId!==originalUser.turnId||entry.kind==="turn_rewind")return undefined;
+        return receiver.audience.kind==="global"?{kind:"global",mode:"chat",incarnation}:{...receiver.audience,mode:receiver.mode as "work"|"code",incarnation};
+      };
       if (core.batchIntake && options.getSession(id)?.mode==="chat" && project===undefined) {
         const key=naturalKey(id,input.runId);
         const actor=core.actorAuthority.requireActor(state.actor);
@@ -733,8 +798,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       for (const other of others) readActorTokens.push((await record(other)).actor);
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId, modelProfileId: profileId, sessionMode: sessionModes.require(id) },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens, signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
-      run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
-      const memoryRun = await core.runtime.openRun(grant, { evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence),localRunWindow: input.settings.contextWindowTokens,
+      run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);historyRunScopes.set(run,historicalScopes);
+      const memoryRun = await core.runtime.openRun(grant, { historyAffiliation,evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence),localRunWindow: input.settings.contextWindowTokens,
         ollamaRunCapacity: input.settings.ollamaRunCapacity, lifecycleHooks: input.lifecycleHooks, compactTarget: {
           mode: options.getSession(id)?.mode, runOverrideTokens: input.targetCompactWindowTokens,
           sessionTargetCompactTokens: options.getSession(id)?.targetCompactWindowTokens,
@@ -1335,6 +1400,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       }
     },
     getHistoryCoverage(id: string): DefaultMemoryHistoryCoverage { return coverage.get(id) ?? Object.freeze({ status: "not-checked", selected: 0, covered: 0, diagnostics: Object.freeze([]) }); },
+    noteFreshHistorySession(id:string,mode:ChatSession["mode"]){if(!closing&&owned(id)&&!isTemporary(id)&&options.getSession(id)?.messages.length===0)freshHistoryModes.set(id,mode);},
     authorizeRun(event: Event, id: string) {
       const page = bind(event, id);
       compaction.cancel(id);
@@ -1380,6 +1446,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     appendUser<T>(event: Event, id: string, message: ChatMessage, commit: () => T): Promise<T> {
       // Prove the sender before cancelling. Input takes precedence before any queued work.
       try { authority.bind(event, id); } catch (error) { return Promise.reject(error); }
+      const originalHistory=currentHistoryClaim(id);
       compaction.cancel(id);
       pendingUserWrites.set(id, (pendingUserWrites.get(id) ?? 0) + 1);
       return serialized(async () => {
@@ -1416,7 +1483,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           }
           return value;
         });
-        if (result !== false) await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });
+        if (result !== false) {await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,origin:originalHistory});else originalHistoryUsers.delete(id);}
         return result;
       }).finally(() => {
         const remaining = (pendingUserWrites.get(id) ?? 1) - 1;

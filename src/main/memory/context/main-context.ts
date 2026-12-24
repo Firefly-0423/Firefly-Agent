@@ -18,6 +18,8 @@ import type {TranscriptEntry} from "../../conversation/transcript/conversation-t
 import type {ContextFact} from "../../model/context/context-contracts";
 
 interface ContextOptions {
+ /** Optional private original Main affiliation, rechecked at the canonical receipt edge. */
+ historyAffiliation?:(entry:TranscriptEntry)=>import("../history/history-origins").HistoryAffiliation|undefined;
  /** Only called with Main's inspected worker facts and verified historical groups. Not model data. */
  onInspectedRecall?:(selection:{generation:number;facts:ContextFact[];history:ContextUnit[]})=>Promise<void>;
  /** Main run grant must authorize each source before source-provider I/O. */
@@ -467,8 +469,8 @@ export function createMainContext(options:ContextOptions){
    state.responseProgress!.check();check();if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
    // Linearization is append dispatch: no await between final guards and file append.
    const c=state.historyResponse;
-   if(c){continuation(token,c.cap);if(!c.ticket||!c.observed||c.phase>1)contextFail('MEMORY_CONTEXT_HISTORY_RESPONSE_DENIED');c.phase++;c.ticket=undefined;c.observed=false;try{const result=await write();if(entry)await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry},randomUUID());return result}catch(error){endHistoryResponse(token,c.cap);throw error}}
-   const result=await write();if(entry)await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry},randomUUID());return result;
+   if(c){continuation(token,c.cap);if(!c.ticket||!c.observed||c.phase>1)contextFail('MEMORY_CONTEXT_HISTORY_RESPONSE_DENIED');c.phase++;c.ticket=undefined;c.observed=false;try{const result=await write();if(entry){const affiliation=options.historyAffiliation?.(entry);await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry,...(affiliation?{affiliation}:{})},randomUUID())};return result}catch(error){endHistoryResponse(token,c.cap);throw error}}
+   const result=await write();if(entry){const affiliation=options.historyAffiliation?.(entry);await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry,...(affiliation?{affiliation}:{})},randomUUID())};return result;
   });
  }
  const networkAttempts=new WeakSet<object>();
@@ -523,7 +525,7 @@ export function createMainContext(options:ContextOptions){
  }
  // Trusted producer already read the committed source before taking its canonical store lease.
  // Never re-enter provider I/O here: channel providers share that non-reentrant store lease.
- async function recordHistoryUser(token:object,sourceRef:BoundSourceRef,entry:TranscriptEntry){const a=actor(token);checkedRef(a,sourceRef);return options.actorAuthority.coordinate(()=>command(a,'historyUserOrigin',{sourceRef,entry},randomUUID()))}
+ async function recordHistoryUser(token:object,sourceRef:BoundSourceRef,entry:TranscriptEntry){const a=actor(token);checkedRef(a,sourceRef);return options.actorAuthority.coordinate(()=>{const affiliation=options.historyAffiliation?.(entry);return command(a,'historyUserOrigin',{sourceRef,entry,...(affiliation?{affiliation}:{})},randomUUID())})}
  /** Metadata about the selected frame, not about which evidence influenced the model. */
  function describeMemoryUse(token:object,snapshot:object) {
   const state=snapshotState(token,snapshot);

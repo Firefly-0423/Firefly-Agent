@@ -84,7 +84,7 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
   const commands:string[]=[];
   const memory=createMainDefaultMemory({
    getChatWindow:()=>edge.window,targets,getSession:store.getSession,getSessionKind:store.getSessionKind,
-   getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,getSessionModelSelectionRevision:store.getSessionModelSelectionRevision,
+   getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,getSessionModelSelectionRevision:store.getSessionModelSelectionRevision,
    listSessionIds:()=>store.listSessions().map(x=>x.id),lookupSessionTitles:store.lookupSessionTitles,
    store:transcript,runReader:{get:id=>runStore.evidence(id),session:id=>runStore.session(id)},settings:()=>settings,
    openBackend:async()=>({transport:{
@@ -106,12 +106,12 @@ it("F2 original Work origin must not become global after real SQLite cold owner 
    return authority!;
   }
   async function turn(id:string,mode:Mode,text:string){
-   active(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
+   active(id,mode);const workspaceAuthority=mode==="chat"?undefined:store.captureWorkspaceBindingForRun(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
    expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
    await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});
    const admission=memory.authorizeRun(event as never,id);
    const sink=createTranscriptSink({store:transcript,conversationId:id,runId,assistantTurnId:"assistant-"+runId});
-   const input={settings:{...config,contextWindowTokens:128000},conversationId:id,conversationMode:mode,runId,transcriptSink:sink,messages:[{role:"user",content:text}],timeoutMs:10000,toolSystemContent:"",soulSystemBaseContent:""} as FireflyRunOptions;
+   const input={settings:{...config,contextWindowTokens:128000},conversationId:id,conversationMode:mode,workspaceAuthority,runId,transcriptSink:sink,messages:[{role:"user",content:text}],timeoutMs:10000,toolSystemContent:"",soulSystemBaseContent:""} as FireflyRunOptions;
    const run=await memory.openRun(input);
    const prior=wire.filter(w=>w.status===200).length;
    try{

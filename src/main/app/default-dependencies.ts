@@ -861,6 +861,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         getSession: chatsStore.getSession,
         getSessionModelSelectionRevision: chatsStore.getSessionModelSelectionRevision,
         getSessionForWorkspaceAccess: chatsStore.getSessionForWorkspaceAccess,
+        captureWorkspaceBindingForRun: chatsStore.captureWorkspaceBindingForRun,
         getSessionKind: chatsStore.getSessionKind,
         lookupSessionTitles: chatsStore.lookupSessionTitles,
         listSessionIds: () => chatsStore.listSessions().map((session) => session.id),

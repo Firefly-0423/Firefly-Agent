@@ -420,6 +420,11 @@ export class ConversationTranscriptStore {
     });
   }
 
+  /** Main-only physical identity of a committed canonical session. Never a workspace grant. */
+  historyOriginIncarnation(conversationId:string):string|undefined {
+    if(this.memoryOf(conversationId)||!this.sqlite)return undefined;
+    try{return this.sqlite.incarnation(conversationId);}catch{return undefined;}
+  }
   /** A durable cursor cannot use the live adapter's process-local incarnation UUID. */
   withDurableBatchReadLease<T>(
     conversationId: string,

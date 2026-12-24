@@ -188,16 +188,16 @@ export class ContextRepository {
  }
  execute(value:unknown):unknown {
   const command=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(command.scopeKey);
-  const body=objectFields(command.body,["actorKey","providerId","sessionId","bootId"],["sourceRefs","sourceDeps","factRefs","generation","snapshotId","permitId","requestDigest","promptTokens","inputLimit","requiredSources","transcriptRefs","requiredTranscripts","headId","operationId","expectedRef","incarnation","contentRevision","throughSeq","digest","counterIdentity","requiredSummaries","leaseId","leaseMs","inputRefs","summaryId","intent","segments","beforeTokens","afterTokens","summaryLimit","recallDeps","useTicketId","processBootId","invokedAt","attemptAt","historyDeps","guardRefs","provenance","inputTranscriptRefs","transcriptSegments","expectedRefs","responseProgress","factSupportRefs","admissionMode","estimates","reservationId","costNanodollars","includeCounting","factQuery","sourceRef","entry"]),owner=this.owner(body);
+  const body=objectFields(command.body,["actorKey","providerId","sessionId","bootId"],["sourceRefs","sourceDeps","factRefs","generation","snapshotId","permitId","requestDigest","promptTokens","inputLimit","requiredSources","transcriptRefs","requiredTranscripts","headId","operationId","expectedRef","incarnation","contentRevision","throughSeq","digest","counterIdentity","requiredSummaries","leaseId","leaseMs","inputRefs","summaryId","intent","segments","beforeTokens","afterTokens","summaryLimit","recallDeps","useTicketId","processBootId","invokedAt","attemptAt","historyDeps","guardRefs","provenance","inputTranscriptRefs","transcriptSegments","expectedRefs","responseProgress","factSupportRefs","admissionMode","estimates","reservationId","costNanodollars","includeCounting","factQuery","sourceRef","entry","affiliation"]),owner=this.owner(body);
   if(scope===OPENROUTER_EXPENSE_SCOPE&&!["expenseReserve","expenseSettle","expenseRelease"].includes(command.kind as string))contextFail("MEMORY_CONTEXT_COST_DENIED");
   const identity=["actorKey","providerId","sessionId","bootId"];
   const apply=()=>{
-   if(command.kind==="historyUserOrigin"){objectFields(body,[...identity,"sourceRef","entry"]);new HistoryOrigins(this.db,this.key).recordUser(scope,owner,body.sourceRef,body.entry as TranscriptEntry);return {recorded:true}}
+   if(command.kind==="historyUserOrigin"){objectFields(body,[...identity,"sourceRef","entry"],["affiliation"]);new HistoryOrigins(this.db,this.key).recordUser(scope,owner,body.sourceRef,body.entry as TranscriptEntry,body.affiliation);return {recorded:true}}
    if(command.kind==="historyResponseOrigin"){
-    objectFields(body,[...identity,'snapshotId','entry'],['responseProgress']);
+    objectFields(body,[...identity,'snapshotId','entry'],['responseProgress','affiliation']);
     const snapshot=this.read<StoredSnapshot>(scope,parseInternalId(body.snapshotId),'snapshot',owner);if(snapshot.state!=='claimed')contextFail('MEMORY_CONTEXT_RESPONSE_UNSENT');
     const raw=body.responseProgress===undefined?undefined:objectFields(body.responseProgress,['operationId','expectedRefs']),progress=raw?{operationId:parseInternalId(raw.operationId),expectedRefs:transcripts(raw.expectedRefs)}:undefined;
-    this.checkSnapshot(scope,owner,snapshot,progress);new HistoryOrigins(this.db,this.key).recordResponse(scope,owner,historyOriginEvent(body.entry as TranscriptEntry),snapshot.id,this.historyClosure(scope,owner,snapshot,progress));return {recorded:true};
+    this.checkSnapshot(scope,owner,snapshot,progress);new HistoryOrigins(this.db,this.key).recordResponse(scope,owner,historyOriginEvent(body.entry as TranscriptEntry),snapshot.id,this.historyClosure(scope,owner,snapshot,progress),body.affiliation);return {recorded:true};
    }
    if(["expenseReserve","expenseSettle","expenseRelease"].includes(command.kind as string)){const result=applyOpenRouterExpense(this.db,this.key,scope,owner,command.kind as string,body);this.fault?.("after-record");return result}
    if(command.kind==="summaryGet"){

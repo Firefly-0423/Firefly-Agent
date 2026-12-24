@@ -14,6 +14,7 @@ import {extractMaintenance} from '../policy/maintenance-extractor';
 import {claimSubjectKeys} from '../policy/policy-repository';
 import {resolveProject} from '../policy/project-scope';
 import {historyTranscriptDigest} from './history-transcript-digest';
+import type {HistoryOriginEvent,HistoryAudience} from './history-origins';
 import {parseHistoryDocument} from './history-repository';
 import {verifyExcerptSlice} from './history-excerpts';
 import {normalizeVector} from './history-ranking';
@@ -210,7 +211,8 @@ export function createMainHistory(options:Options){
  function retireResponseTranscript(token:object,value:object,ref:TranscriptDependency){actor(token);const state=transcriptCaps.get(value);if(!state||state.actorToken!==token||canonicalJson(state.ref)!==canonicalJson(ref))fail('MEMORY_HISTORY_PROVIDER_DENIED');state.active=false;state.invalidation=Promise.resolve()}
  /** After a forget the raw transcripts of this actor stay unreadable (anti-resurrection). That is a policy outcome, not an integrity failure, so it has its own code. */
  async function assertUnboundCaptureAllowed(token:object){const a=actor(token),baseline=await command<{generation:number;unboundDisabled?:boolean}>(a,'baseline',{});if(baseline.generation>0)fail('MEMORY_HISTORY_DISABLED_BY_FORGET');if(baseline.unboundDisabled)fail('MEMORY_HISTORY_DISABLED_BY_RETRACTION')}
+ async function sessionAffiliation(token:object,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience):Promise<boolean>{const a=actor(token);return (await command<{allowed:boolean}>(a,'sessionAffiliation',{events,incarnation,audience})).allowed===true}
  async function projectNative(token:object,document:HistoryDocument):Promise<{documents:HistoryDocument[];partial:boolean}>{const a=actor(token);return command(a,'projectNative',{document})}
  async function retireOrigins(token:object,mutation:'append'|'delete'|'repair',entry?:unknown){const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,'retireOrigins',{mutation,...(entry?{entry}:{})},randomUUID()))}
- return {retireOrigins,projectNative,captureSource,captureTranscript,prepareTranscriptChange,retireResponseTranscript,assertUnboundCaptureAllowed,grantSessions,query,remove};
+ return {retireOrigins,sessionAffiliation,projectNative,captureSource,captureTranscript,prepareTranscriptChange,retireResponseTranscript,assertUnboundCaptureAllowed,grantSessions,query,remove};
 }

@@ -1,4 +1,4 @@
-import {HistoryOrigins,historyDocumentKey,parseHistoryOriginEvent,type HistoryOriginEvent} from './history-origins';
+import {HistoryOrigins,historyDocumentKey,parseHistoryOriginEvent,parseHistoryAudience,type HistoryOriginEvent} from './history-origins';
 import {historyTranscriptDigest} from './history-transcript-digest';
 import {historyMessageChars} from './history-message';
 import {countHistoryBudgetDrop,emptyHistoryBudgetStats} from './history-budget-stats';
@@ -196,11 +196,18 @@ export class HistoryRepository {
  }
  validateWithinTransaction(scope:string,actorKey:string,value:unknown):StoredHistory[]{return this.validateDocuments(scope,actorKey,value)}
  execute(value:unknown):unknown {
-  const c=objectFields(value,['kind','scopeKey','body'],['commandId']),scope=parseInternalId(c.scopeKey),b=objectFields(c.body,['actorKey','providerId','sessionId'],['sessions','query','settings','vector','customWords','document','generation','documentId','revision','dependencies','documents','digest','transcriptHeads','temporal','semanticPool','event','mutation','entry']);
+  const c=objectFields(value,['kind','scopeKey','body'],['commandId']),scope=parseInternalId(c.scopeKey),b=objectFields(c.body,['actorKey','providerId','sessionId'],['sessions','query','settings','vector','customWords','document','generation','documentId','revision','dependencies','documents','digest','transcriptHeads','temporal','semanticPool','event','mutation','entry','events','incarnation','audience']);
   const owner={actorKey:parseInternalId(b.actorKey),providerId:parseInternalId(b.providerId),sessionId:parseInternalId(b.sessionId)},identity=['actorKey','providerId','sessionId'];
   const apply=()=>{
    if(c.kind==='retireOrigins'){objectFields(b,[...identity,'mutation'],['entry']);if(!['append','delete','repair'].includes(b.mutation as string))fail();new HistoryOrigins(this.db,this.key).retire(scope,owner,b.mutation as 'append'|'delete'|'repair',b.entry as {kind:string});return {retired:true}}
    if(c.kind==='originStatus'){objectFields(b,[...identity,'event']);return {valid:new HistoryOrigins(this.db,this.key).valid(scope,owner,parseHistoryOriginEvent(b.event))}}
+   if(c.kind==='sessionAffiliation'){
+    objectFields(b,[...identity,'events','incarnation','audience']);
+    if(!Array.isArray(b.events)||b.events.length>10000||typeof b.incarnation!=='string')fail();
+    const events=b.events.map(parseHistoryOriginEvent);
+    if(events.some((event,i)=>i>0&&event.seq<=events[i-1].seq))fail();
+    return {allowed:new HistoryOrigins(this.db,this.key,{snapshot:true}).sessionAffiliation(scope,owner,events,b.incarnation,parseHistoryAudience(b.audience))};
+   }
    if(c.kind==='projectNative'){
     objectFields(b,[...identity,'document']);const doc=parseHistoryDocument(b.document,{allowUnboundTranscript:true}),d={...doc,...owner,generation:this.generation(scope,owner.actorKey),digest:'',state:'live' as const};
     // Every message of the growing transcript is checked on each projection; they share one origin snapshot.
@@ -262,7 +269,7 @@ export class HistoryRepository {
     }finally{this.readSnapshot=undefined}
    }fail();
   };
-  if(['query','baseline','validate','migrationPreview','originStatus','projectNative'].includes(c.kind as string)){if(c.commandId!==undefined)fail();this.db.exec('BEGIN IMMEDIATE');try{return withTransactionClock(this.db,this.clock,()=>{const r=apply();this.db.exec('COMMIT');return r})}catch(e){this.db.exec('ROLLBACK');throw e}}
+  if(['query','baseline','validate','migrationPreview','originStatus','projectNative','sessionAffiliation'].includes(c.kind as string)){if(c.commandId!==undefined)fail();this.db.exec('BEGIN IMMEDIATE');try{return withTransactionClock(this.db,this.clock,()=>{const r=apply();this.db.exec('COMMIT');return r})}catch(e){this.db.exec('ROLLBACK');throw e}}
   return executeTransaction({db:this.db,key:this.key,scope,commandId:parseInternalId(c.commandId),request:value,fault:this.fault,clock:this.clock,apply});
  }
 }

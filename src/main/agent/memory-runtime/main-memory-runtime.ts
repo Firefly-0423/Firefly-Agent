@@ -92,6 +92,7 @@ export interface MainMemoryRuntimeOptions {
 }
 /** Trusted Main observer allocation. No IDs or callbacks are accepted from model/IPC call DTOs. */
 export interface MainMemoryRunOptions {
+  historyAffiliation?:(entry:import("../../conversation/transcript/conversation-transcript-types").TranscriptEntry)=>import("../../memory/history/history-origins").HistoryAffiliation|undefined;
   evidenceEpoch?:import("./desktop-evidence-epoch").DesktopEvidenceEpoch;
   prepareRunEvidence?:import("./run-evidence-source").PrepareRunEvidence;
   /** Resolved by Main, never accepted from IPC/model calls. */
@@ -278,7 +279,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       });
       if (!allowed) contextFail("MEMORY_RUN_READ_DENIED");
     }
-    const contextOptions = { onInspectedRecall:async (selection:RecallSelection)=>{
+    const contextOptions = { historyAffiliation:runOptions.historyAffiliation, onInspectedRecall:async (selection:RecallSelection)=>{
       const frame=active;if(!frame)throw Error("MEMORY_CONTEXT_RUNTIME_INACTIVE");
       const guard=frame.validateCurrent??assertCurrent;
       const audience=()=>{guard();const actual=options.actorAuthority.requireActor(run.actorToken);return {accountKey:run.accountKey??actual.scopeKey,actorKey:actual.actorKey,sessionKey:run.identity.sessionId,projectKey:actual.project?.()??null};};

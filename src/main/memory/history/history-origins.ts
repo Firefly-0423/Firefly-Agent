@@ -17,7 +17,9 @@ export interface HistoryOriginEvent {originalId:string;seq:number;turnId:string|
 export interface HistoryOriginDependency extends HistoryOriginOwner {event:HistoryOriginEvent}
 export interface HistoryOriginClosure {sources:BoundSourceRef[];events:HistoryOriginDependency[];documents?:Array<HistoryOriginOwner&{recordId:string;incarnation:string}>;complete:boolean}
 export function historyDocumentKey(key:Uint8Array,scope:string,owner:HistoryOriginOwner,documentId:string){return 'history-'+createHmac('sha256',key).update('FireflyHistoryDocument-v1').update(canonicalJson({scope,actorKey:owner.actorKey,providerId:owner.providerId,sessionId:owner.sessionId,documentId})).digest('hex')}
-interface Receipt extends HistoryOriginOwner {event:HistoryOriginEvent;closure:HistoryOriginClosure;snapshotId?:string;revoked?:boolean}
+export type HistoryAffiliation = {kind:"global";mode:"chat";incarnation:string}|{kind:"project";mode:"work"|"code";incarnation:string;projectKey:string;directoryKey:string};
+export type HistoryAudience = {kind:"global"}|{kind:"project";projectKey:string;directoryKey:string};
+interface Receipt extends HistoryOriginOwner {event:HistoryOriginEvent;closure:HistoryOriginClosure;snapshotId?:string;revoked?:boolean;affiliation?:HistoryAffiliation}
 const hash=(v:unknown)=>createHash('sha256').update(canonicalJson(v)).digest('hex');
 function fail():never{throw Error('MEMORY_HISTORY_ORIGIN_INVALID')}
 function eventId(v:unknown):string{if(typeof v!=='string'||!v||v.length>1024||/[\u0000-\u001f\u007f]/.test(v))fail();return v}
@@ -25,6 +27,23 @@ export function parseHistoryOriginEvent(value:unknown):HistoryOriginEvent {
  const e=objectFields(value,['originalId','seq','turnId','revision','originalRole','digest']);
  if(!['user','assistant','tool'].includes(e.originalRole as string)||typeof e.digest!=='string'||!/^[a-f0-9]{64}$/.test(e.digest))fail();
  return {originalId:eventId(e.originalId),seq:positiveRevision(e.seq),turnId:e.turnId===null?null:eventId(e.turnId),revision:e.revision===null?null:positiveRevision(e.revision),originalRole:e.originalRole as HistoryOriginEvent['originalRole'],digest:e.digest};
+}
+export function parseHistoryAffiliation(value:unknown):HistoryAffiliation {
+ const a=objectFields(value,["kind","mode","incarnation"],["projectKey","directoryKey"]);
+ const digest=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+ if(!digest(a.incarnation))return fail();
+ if(a.kind==="global"&&a.mode==="chat"&&a.projectKey===undefined&&a.directoryKey===undefined)return {kind:"global",mode:"chat",incarnation:a.incarnation};
+ if(a.kind==="project"&&(a.mode==="work"||a.mode==="code")&&typeof a.projectKey==="string"&&/^project-[a-f0-9]{64}$/.test(a.projectKey)&&digest(a.directoryKey))return {kind:"project",mode:a.mode,incarnation:a.incarnation,projectKey:a.projectKey,directoryKey:a.directoryKey};
+ return fail();
+}
+export function parseHistoryAudience(value:unknown):HistoryAudience {
+ const a=objectFields(value,["kind"],["projectKey","directoryKey"]);
+ if(a.kind==="global"&&a.projectKey===undefined&&a.directoryKey===undefined)return {kind:"global"};
+ if(a.kind==="project"&&typeof a.projectKey==="string"&&/^project-[a-f0-9]{64}$/.test(a.projectKey)&&typeof a.directoryKey==="string"&&/^[a-f0-9]{64}$/.test(a.directoryKey))return {kind:"project",projectKey:a.projectKey,directoryKey:a.directoryKey};
+ return fail();
+}
+function audienceAllows(a:HistoryAudience,b:HistoryAffiliation):boolean {
+ return b.kind==="global"||a.kind==="project"&&b.kind==="project"&&a.projectKey===b.projectKey&&a.directoryKey===b.directoryKey;
 }
 /** Called only on the canonical entry supplied by the guarded Main store. */
 export function historyOriginEvent(entry:TranscriptEntry):HistoryOriginEvent {
@@ -58,26 +77,26 @@ export class HistoryOrigins {
  private read(scope:string,owner:HistoryOriginOwner,event:HistoryOriginEvent):Receipt|null {
   const id=this.id(scope,owner,event),row=this.db.prepare('SELECT payload FROM history_origins WHERE scope_key=? AND id=?').get(scope,id);
   if(!row)return null;const receipt=this.codec.open<Receipt>('history-origin',scope,id,row.payload);
-  if(this.id(scope,receipt,receipt.event)!==id)fail();return receipt;
+  if(this.id(scope,receipt,receipt.event)!==id)fail();if(receipt.affiliation!==undefined)parseHistoryAffiliation(receipt.affiliation);return receipt;
  }
  private save(scope:string,receipt:Receipt):void {
   if(!this.db.isTransaction)throw Error('MEMORY_TRANSACTION_REQUIRED');
   const owner={actorKey:receipt.actorKey,providerId:receipt.providerId,sessionId:receipt.sessionId};
   const id=this.id(scope,owner,receipt.event),previous=this.read(scope,owner,receipt.event);
   // Immutable proof: later observations cannot upgrade an incomplete historical closure.
-  if(previous){const {revoked:_revoked,...proof}=previous;if(canonicalJson(proof)!==canonicalJson(receipt))fail();return}
+  if(previous){const {revoked:_revoked,affiliation:old,...proof}=previous;const {affiliation:next,...incoming}=receipt;if(canonicalJson(proof)!==canonicalJson(incoming))fail();if(old&&next&&canonicalJson(old)!==canonicalJson(next))fail();return}
   this.db.prepare('INSERT INTO history_origins(id,scope_key,payload) VALUES(?,?,?)').run(id,scope,this.codec.seal('history-origin',scope,id,receipt));
  }
- recordUser(scope:string,owner:HistoryOriginOwner,refValue:unknown,entry:TranscriptEntry):void {
+ recordUser(scope:string,owner:HistoryOriginOwner,refValue:unknown,entry:TranscriptEntry,affiliation?:unknown):void {
   const ref=parseSourceRef(refValue);if(!ref.binding||ref.span)fail();const event=historyOriginEvent(entry);
   const head=new SourceLedger(this.db,this.key).assertCurrent(scope,ref),observation=head?.published;
   if(event.originalRole!=='user'||!event.turnId||ref.binding.providerId!==owner.providerId||ref.binding.sessionId!==owner.sessionId||ref.binding.messageId!==event.turnId||ref.binding.contentRevision!==event.revision||!observation||observation.role!=='user'||observation.trust!=='direct-user-event')fail();
   const payload=entry.kind==='user'?entry.payload:entry.kind==='turn_rewind'?entry.payload.replacementUser:undefined;
   if(!payload||typeof payload.text!=='string'||payload.attachments?.length||observation.fingerprint!==hash({text:payload.text,state:observation.state,role:observation.role,trust:observation.trust}))fail();
-  this.save(scope,{actorKey:owner.actorKey,providerId:owner.providerId,sessionId:owner.sessionId,event,closure:{sources:[ref as BoundSourceRef],events:[],complete:true}});
+  this.save(scope,{actorKey:owner.actorKey,providerId:owner.providerId,sessionId:owner.sessionId,event,closure:{sources:[ref as BoundSourceRef],events:[],complete:true},...(affiliation===undefined?{}:{affiliation:parseHistoryAffiliation(affiliation)})});
  }
- recordResponse(scope:string,owner:HistoryOriginOwner,event:HistoryOriginEvent,snapshotId:string,closure:HistoryOriginClosure):void {
-  if(event.originalRole==='user')fail();parseInternalId(snapshotId);this.save(scope,{actorKey:owner.actorKey,providerId:owner.providerId,sessionId:owner.sessionId,event,snapshotId,closure});
+ recordResponse(scope:string,owner:HistoryOriginOwner,event:HistoryOriginEvent,snapshotId:string,closure:HistoryOriginClosure,affiliation?:unknown):void {
+  if(event.originalRole==='user')fail();parseInternalId(snapshotId);this.save(scope,{actorKey:owner.actorKey,providerId:owner.providerId,sessionId:owner.sessionId,event,snapshotId,closure,...(affiliation===undefined?{}:{affiliation:parseHistoryAffiliation(affiliation)})});
  }
  /** Precise retraction roots: revision advancement means correction; independent temporal facts retain their own identity. */
  sourceAllowed(scope:string,actorKey:string,ref:BoundSourceRef):boolean {
@@ -121,6 +140,44 @@ export class HistoryOrigins {
     if(dep.actorKey!==owner.actorKey)return false;const result=visit(dep,dep.event,depth+1);limited||=result.limited;return result.valid});
    visiting.delete(id);return remember(key,valid,limited);
   };return visit(owner,parseHistoryOriginEvent(value),0).valid;
+ }
+ /** Exact physical content event set from a bounded, Main-owned SQLite lease.
+  * Every original receipt and its closure must establish compatible affiliation;
+  * a later caller cannot upgrade earlier, unclassified receipts. */
+ sessionAffiliation(scope:string,owner:HistoryOriginOwner,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience):boolean {
+  if(!events.length||events.length>10000||!/^[a-f0-9]{64}$/.test(incarnation))return false;
+  const roots:Receipt[]=[],all=new Map<string,Receipt>(),visiting=new Set<string>();let remaining=1000;
+  const exact=(identity:HistoryOriginOwner,event:HistoryOriginEvent)=>this.id(scope,identity,event);
+  const read=(identity:HistoryOriginOwner,event:HistoryOriginEvent):Receipt|null=>{
+   if(identity.actorKey!==owner.actorKey||--remaining<0)return null;
+   const receipt=this.read(scope,identity,event);if(!receipt?.affiliation||receipt.revoked||!receipt.closure.complete||!audienceAllows(audience,receipt.affiliation)||!this.valid(scope,identity,event))return null;
+   return receipt;
+  };
+  for(const event of events){const receipt=read(owner,event);if(!receipt||receipt.affiliation!.incarnation!==incarnation)return false;roots.push(receipt);}
+  const primary=roots[0].affiliation!;if(primary.kind!==audience.kind)return false;
+  if(!roots.every(r=>canonicalJson(r.affiliation)===canonicalJson(primary)))return false;
+  function allowedAncestor(parent:HistoryAffiliation,child:HistoryAffiliation){
+   return audienceAllows(parent.kind==="global"?{kind:"global"}:{kind:"project",projectKey:parent.projectKey,directoryKey:parent.directoryKey},child);
+  }
+  const visit=(receipt:Receipt,depth:number):boolean=>{
+   const identity={actorKey:receipt.actorKey,providerId:receipt.providerId,sessionId:receipt.sessionId},id=exact(identity,receipt.event);
+   if(depth>64||visiting.has(id))return false;
+   if(all.has(id))return true;
+   visiting.add(id);
+   for(const dep of receipt.closure.events){const child=read(dep,dep.event);if(!child||!allowedAncestor(receipt.affiliation!,child.affiliation!)||!visit(child,depth+1))return false;}
+   // A stored history document cannot establish authority merely by being live.
+   // Its exact selected source events are already bound in the existing closure.
+   for(const doc of receipt.closure.documents??[]){
+    if(doc.actorKey!==owner.actorKey||!receipt.closure.events.some(dep=>dep.actorKey===doc.actorKey&&dep.providerId===doc.providerId&&dep.sessionId===doc.sessionId))return false;
+   }
+   visiting.delete(id);all.set(id,receipt);return true;
+  };
+  for(const receipt of roots)if(!visit(receipt,0))return false;
+  const direct=[...all.values()].filter(r=>r.event.originalRole==="user");
+  for(const receipt of all.values())for(const ref of receipt.closure.sources){
+   if(!direct.some(user=>allowedAncestor(receipt.affiliation!,user.affiliation!)&&user.closure.sources.some(source=>canonicalJson(source)===canonicalJson(ref))))return false;
+  }
+  return true;
  }
  known(scope:string,owner:HistoryOriginOwner,event:HistoryOriginEvent):boolean{return this.read(scope,owner,parseHistoryOriginEvent(event))!==null}
  revokeEvents(scope:string,owner:HistoryOriginOwner,events:HistoryOriginEvent[]):void {

@@ -134,6 +134,7 @@ type ChatsIpcOptions = {
   isPrimaryModelBusy?: () => boolean;
   memory?: Pick<MainDesktopMemory, "appendUser" | "mutate" | "ownsSession"> & {
     readonly usesCanonicalUserContent?: boolean;
+    noteFreshHistorySession?(id:string,mode:ConversationMode):void;
     /** Only a memory owner that honours the session's temporary mode may host a temporary chat. */
     readonly supportsTemporarySessions?: boolean;
     compactConversation?(event: Pick<import("electron").IpcMainInvokeEvent,"sender" | "senderFrame">,
@@ -353,6 +354,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
         ...(temporary ? { temporary: true } : {}),
       },choices?.trusted(event) ? options.workspaceBindingOwner : undefined);
       if(choices && !temporary && choices.trusted(event)){
+        memory?.noteFreshHistorySession?.(created.id,created.mode);
         if(payload?.workspaceSelectionRef)choices.reserveNew(event,payload.workspaceSelectionRef,created.id,created.mode);
         else if(source?.current() && source.binding && source.directory && source.directoryCurrent()){
           const committed=chatsStore.setWorkspaceBinding(created.id,{...source.binding,boundAt:Date.now()},source.directory);
