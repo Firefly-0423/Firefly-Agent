@@ -1,6 +1,6 @@
 import type { WorkCodeTurnEdit } from "../../../../../shared/work-code-turn-edit";
 import type { SidebarLayoutApi } from "../../../../../shared/sidebar-layout";
-import type { ChatMessage, ChatSession, ChatSessionMeta, ConversationMode, PendingChatMessage, RunInsertionChanged } from "../../../../../shared/chat-types";
+import type { ChatMessage, ChatSession, ChatSessionMeta, ConversationMode, PendingChatMessage, RunInsertionChanged, WorkspaceCreateRefs, WorkspaceSelectionIntent, WorkspacePickerResult, WorkspaceSetResult } from "../../../../../shared/chat-types";
 import type { PopQuizCard, PopQuizResolveResponse, PopQuizSettledPayload, PopQuizSubmission } from "../../../../../shared/pop-quiz";
 import type { ApprovalRequest as PermissionApprovalRequest, ApprovalSettledPayload as PermissionApprovalSettled } from "../../../../../shared/permission-approval";
 
@@ -23,8 +23,8 @@ export type ChatStoreApi = {
   onChanged: (callback: (notice?: RunInsertionChanged) => void) => () => void;
   setActiveSession: (sessionId: string | null, mode?: ConversationMode) => Promise<unknown>;
   openWorkspace: (workspaceRoot: string) => Promise<{ ok: boolean; error?: string }>;
-  setWorkspace: (sessionId: string, workspaceRoot: string) => Promise<{ ok: boolean; error?: string }>;
-  pickWorkspaceFolder: () => Promise<{ ok: boolean; path?: string; displayName?: string; error?: string }>;
+  setWorkspace: (sessionId: string, workspaceRoot: string, selectionRef?: string) => Promise<WorkspaceSetResult>;
+  pickWorkspaceFolder: (intent?: WorkspaceSelectionIntent) => Promise<WorkspacePickerResult>;
   setHarnessTier?: (id:string,tier:import("../../../../../shared/harness-tier").HarnessTier | "auto") => Promise<boolean>;
   setModelProfile: (id: string, modelProfileId?: string) => Promise<ChatSession | null>;
   setPinned: (id: string, pinned: boolean) => Promise<ChatSession | null>;
@@ -43,7 +43,7 @@ export type ChatStoreApi = {
   replaceTail: (id: string, startIndex: number, messages: ChatMessage[]) => Promise<ChatSession | null>;
   upsert: (id: string, message: ChatMessage) => Promise<ChatSession | null>;
   append: (id: string, message: ChatMessage) => Promise<ChatSession | null>;
-  create: (input: { identityId: null; mode: ConversationMode; title?: string; temporary?: boolean }) => Promise<ChatSession>;
+  create: (input: WorkspaceCreateRefs & { identityId: null; mode: ConversationMode; title?: string; temporary?: boolean }) => Promise<ChatSession>;
   exportWorkMarkdown: (id: string) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
   get: (id: string) => Promise<ChatSession | null>;
   list: (options?: { mode?: ConversationMode }) => Promise<ChatSessionMeta[]>;

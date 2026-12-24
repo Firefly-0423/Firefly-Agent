@@ -604,6 +604,21 @@ describe("B2 real preload and renderer workspace intent handoff",()=>{
     expect({pending,actual}).toMatchObject({pending:{path:binding.workspaceRoot,inheritWorkspaceFrom:{sessionId:source,bindingId:binding.bindingId}},actual:{workspaceRoot:binding.workspaceRoot,bindingId:expect.any(String)}});
     expect(actual?.bindingId).not.toBe(binding.bindingId);
   });
+  it("the real preload and pending helper together carry one genuine welcome selection through create and commit",async()=>{
+    const {h,bridge}=await clientFixture();const {bindPendingWorkspace}=await import("../../../renderer/react/features/chat/pages/pending-workspace");
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[edge.folder]});
+    const choice=await bridge.pickWorkspaceFolder({purpose:"new-task",mode:"work"});
+    expect(choice).toMatchObject({ok:true,selectionRef:expect.any(String),path:fs.realpathSync(edge.folder)});
+    const created=await bridge.create({mode:"work",workspaceSelectionRef:choice.selectionRef});
+    h.active(created.id);
+    const bound=vi.fn(),clear=vi.fn();
+    await bindPendingWorkspace(created.id,{path:choice.path!,selectionRef:choice.selectionRef,displayName:choice.displayName},{store:()=>bridge,bound,clear});
+    const committed=h.store.getWorkspaceBinding(created.id);
+    expect(committed).toMatchObject({bindingId:expect.any(String),workspaceRoot:choice.path});
+    expect(bound).toHaveBeenCalledWith(choice.displayName);expect(clear).toHaveBeenCalledOnce();
+    const replay=await bridge.setWorkspace(created.id,choice.path!,choice.selectionRef);
+    expect(replay.ok).toBe(false);expect(h.store.getWorkspaceBinding(created.id)).toEqual(committed);
+  });
   it("client path alone, wrong reference and a cancelled native picker do not grant or revoke a valid existing scope",async()=>{
     const {h,bridge}=await clientFixture();const id=h.create();await h.bind(id);const old=h.store.getWorkspaceBinding(id)!;
     const other=h.create();h.active(other);expect(await bridge.setWorkspace(other,old.workspaceRoot)).toMatchObject({ok:false});
