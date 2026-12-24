@@ -305,26 +305,49 @@ export class RunReviewTracker {
   }
   /** One local confirmation transaction: all journal endpoints and baseline bytes are bound before any write. */
   prepareRestore(runId:string,root:string,current:()=>boolean):{targets:readonly string[];commit:()=>Omit<ReviewRestoreOutcome,"ok">}{
+    type Operation={file:string;label:string;kind:"unlink"|"skip"|"write";bytes?:Buffer};
+    if(!/^[a-zA-Z0-9_-]{1,128}$/.test(runId))throw Error("REVIEW_JOURNAL_INVALID");
+    const localIdentity=(file:string,directory:boolean)=>{
+      const stat=fs.lstatSync(file,{bigint:true});
+      if(stat.isSymbolicLink()||stat.ino===0n||path.resolve(fs.realpathSync(file))!==path.resolve(file)||
+        (directory?!stat.isDirectory():!stat.isFile()||stat.nlink!==1n))throw Error("REVIEW_JOURNAL_INVALID");
+      return [String(stat.dev),String(stat.ino)];
+    };
     const inspect=()=>{
       if(!current())throw Error("REVIEW_WORKSPACE_CHANGED");
-      const raw=fs.readFileSync(this.getJournalPath(runId),"utf8");
+      const runDir=this.getRunDir(runId),beforeDir=path.join(runDir,"before"),journalPath=this.getJournalPath(runId);
+      const journalIdentity=[localIdentity(path.dirname(this.root),true),localIdentity(this.root,true),localIdentity(runDir,true),localIdentity(journalPath,false)];
+      if(fs.lstatSync(journalPath).size>4*1024*1024)throw Error("REVIEW_JOURNAL_INVALID");
+      const raw=fs.readFileSync(journalPath,"utf8");
       const events=raw.split("\n").filter(row=>row.trim()).map(row=>JSON.parse(row) as JournalEvent);
-      const targets=new Set<string>(),baseline:string[]=[];
+      const targets=new Set<string>(),baseline:unknown[]=[],captures=new Map<string,Operation>(),renames:Operation[]=[];
       for(const event of events){
         if(event.type==="capture"){
-          if(typeof event.absPath!=="string"||event.hash!==sha256(event.absPath))throw Error("REVIEW_JOURNAL_INVALID");
+          if(typeof event.absPath!=="string"||event.hash!==sha256(event.absPath)||typeof event.exists!=="boolean")throw Error("REVIEW_JOURNAL_INVALID");
           targets.add(event.absPath);
           const filename=this.getBeforePath(runId,event.hash);
           const present=[filename,filename+".absent",filename+".binary"].filter(file=>fs.existsSync(file));
           if(present.length!==1)throw Error("REVIEW_JOURNAL_INVALID");
-          const stat=fs.lstatSync(present[0]);
-          if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>5*1024*1024)throw Error("REVIEW_JOURNAL_INVALID");
+          const identity=[localIdentity(beforeDir,true),localIdentity(present[0],false)];
+          if(fs.lstatSync(present[0]).size>5*1024*1024)throw Error("REVIEW_JOURNAL_INVALID");
           const bytes=fs.readFileSync(present[0]);
-          if(present[0]===filename&&sha256(bytes)!==event.contentHash)throw Error("REVIEW_JOURNAL_INVALID");
-          baseline.push(event.hash+":"+path.basename(present[0])+":"+sha256(bytes));
+          const operation={file:event.absPath,label:event.displayPath};
+          if(present[0]===filename){
+            if(!event.exists||(event.fileKind!=="text"&&event.fileKind!=="large-text")||sha256(bytes)!==event.contentHash||bytes.length!==event.size)throw Error("REVIEW_JOURNAL_INVALID");
+            captures.set(event.hash,{...operation,kind:"write",bytes});
+          }else if(present[0]===filename+".absent"){
+            if(event.exists||event.fileKind!=="text"||bytes.length!==0)throw Error("REVIEW_JOURNAL_INVALID");
+            captures.set(event.hash,{...operation,kind:"unlink"});
+          }else{
+            const marker=JSON.parse(bytes.toString("utf8")) as {size:number;hash:string};
+            if(!event.exists||event.fileKind!=="binary"||marker.size!==event.size||marker.hash!==event.contentHash)throw Error("REVIEW_JOURNAL_INVALID");
+            captures.set(event.hash,{...operation,kind:"skip"});
+          }
+          baseline.push([event.hash,path.basename(present[0]),identity,sha256(bytes)]);
         }else if(event.type==="rename"){
           if(typeof event.fromAbsPath!=="string"||typeof event.toAbsPath!=="string")throw Error("REVIEW_JOURNAL_INVALID");
           targets.add(event.fromAbsPath);targets.add(event.toAbsPath);
+          renames.push({file:event.toAbsPath,label:event.toDisplayPath,kind:"unlink"});
         }else if(event.type==="handle-after"){
           if(typeof event.absPath!=="string")throw Error("REVIEW_JOURNAL_INVALID");targets.add(event.absPath);
         }else if(event.type==="handle-alias"){
@@ -335,13 +358,30 @@ export class RunReviewTracker {
       if(!targets.size||targets.size>200)throw Error("REVIEW_JOURNAL_INVALID");
       const paths=[...targets].sort(),versions=paths.map(file=>reviewTargetVersion(root,file,true));
       if(!current())throw Error("REVIEW_WORKSPACE_CHANGED");
-      return {paths,digest:sha256(JSON.stringify([raw,baseline,versions]))};
+      return {paths,versions,operations:[...captures.values(),...renames],digest:sha256(JSON.stringify([raw,journalIdentity,baseline,versions]))};
     };
-    const expected=inspect();
-    return Object.freeze({targets:Object.freeze(expected.paths),commit:()=>{
-      if(inspect().digest!==expected.digest||!current())throw Error("REVIEW_TARGET_CHANGED");
-      // Synchronous local mutation. No JavaScript await separates final preflight and dispatch.
-      return this.restoreRun(runId);
+    const {paths,digest}=inspect();
+    return Object.freeze({targets:Object.freeze(paths),commit:()=>{
+      const confirmed=inspect();
+      if(confirmed.digest!==digest||!current())throw Error("REVIEW_TARGET_CHANGED");
+      const versions=new Map(confirmed.paths.map((file,index)=>[file,confirmed.versions[index]]));
+      const outcome:RestoreAccounting={restored:0,skipped:[],failed:[]};
+      // Use only the exact operations and bytes read in the final matching
+      // inspection. No subsequent journal/baseline read can alter this batch.
+      for(const operation of confirmed.operations){
+        try{
+          if(!current()||reviewTargetVersion(root,operation.file,true)!==versions.get(operation.file))throw Error("REVIEW_TARGET_CHANGED");
+          if(operation.kind==="skip"){outcome.skipped.push({path:operation.label,reason:"Binary baseline cannot be restored"});continue;}
+          if(operation.kind==="unlink"){
+            if(fs.existsSync(operation.file)){fs.unlinkSync(operation.file);outcome.restored++;}
+          }else{fs.writeFileSync(operation.file,operation.bytes!);outcome.restored++;}
+          // Only the same target's own synchronous operation may update the
+          // expected version; later operations on other targets retain their
+          // original exact pre-confirmation versions.
+          versions.set(operation.file,reviewTargetVersion(root,operation.file,true));
+        }catch(failure){outcome.failed.push({path:operation.label,reason:errorMessage(failure)});}
+      }
+      return outcome;
     }});
   }
   restoreRun(runId: string): Omit<ReviewRestoreOutcome, "ok"> {
