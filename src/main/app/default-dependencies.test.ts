@@ -979,6 +979,8 @@ describe("background phase", () => {
 describe("default nonpersistent workspace Owner startup and confirmed terminal wiring",()=>{
   it("primary persistence installs one live Owner before shell and passes identical instance to core; earliest quiesce closes it",async()=>{
     const f=await preparedTranscriptStartup();
+    // Production creates the canonical root before startup; the current controlled prepare mock does not.
+    mkdirSync(f.dataRoot,{recursive:true});
     try{
       const {initialize}=await import("../features/sessions/chats-store");
       const {registerChatsIpc}=await import("../features/sessions/chats-ipc");
@@ -994,7 +996,7 @@ describe("default nonpersistent workspace Owner startup and confirmed terminal w
       const prior=first?.isLive();
       if(authority)await authority.dispose();
       const evidence={installed:wasInstalled,liveBeforeShell:wasLive,sameOwner:!!first&&opts?.workspaceBindingOwner===first,
-        hasRealContentsCallback:typeof opts?.getChatContents==="function",firstQuiesce:quiesce[0]?.id,liveBeforeDispose:prior===true,terminal:first?.isLive()===false};
+        hasRealContentsCallback:typeof opts?.getChatContents==="function"&&opts.getChatContents()===m.chatWindow.webContents,firstQuiesce:quiesce[0]?.id,liveBeforeDispose:prior===true,terminal:first?.isLive()===false};
       console.log("B3_RESELECT_DEFAULT_EVIDENCE "+JSON.stringify(evidence));
       expect(evidence).toEqual({installed:true,liveBeforeShell:true,sameOwner:true,hasRealContentsCallback:true,firstQuiesce:"workspace-binding-owner",liveBeforeDispose:true,terminal:true});
     }finally{f.close();}
