@@ -54,7 +54,7 @@ function collectProtectedRoots(roots:readonly string[],observe=false,budget?:Sea
     const normalized=policyName(lexical);
     names.add(normalized);
     // Duplicated environment aliases do not buy extra work or change the domain.
-    const exact=windows?lexical.toLowerCase():lexical;
+    const exact=lexical; // Case variants must resolve independently before comparing normalized facts.
     if(observe&&seen.has(exact)&&path.isAbsolute(root))continue;
     if(observe)seen.add(exact);
     const resolved=existingPrefix(lexical,budget);
