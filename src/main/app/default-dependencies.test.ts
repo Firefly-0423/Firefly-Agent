@@ -990,14 +990,15 @@ describe("background phase", () => {
       // Use the exact production preflight closure and registered Owner disposer, not a fabricated close.
       const coordinator=createShutdownCoordinator({readiness:createStartupReadiness(),beforeShutdown:m.shutdownOptions.beforeShutdown});
       coordinator.register(m.resources.get("workspace-binding-owner"));
-      const later=vi.fn(()=>{expect(owner?.isLive()).toBe(false);});
+      const observedLive:boolean[]=[];
+      const later=vi.fn(()=>{observedLive.push(owner?.isLive()===true);});
       coordinator.register({id:"later-controlled-quiesce",phase:"quiesce",dispose:later});
-      const finalAction=vi.fn(()=>{expect(owner?.isLive()).toBe(false);});
+      const finalAction=vi.fn(()=>{observedLive.push(owner?.isLive()===true);});
       m.workspaceFiles.confirmBeforeShutdown.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
       expect(await coordinator.requestControlledShutdown({reason:"editor-veto",finalAction})).toBe(false);
-      expect(owner?.isLive()).toBe(true);expect(later).not.toHaveBeenCalled();expect(finalAction).not.toHaveBeenCalled();
+      expect(owner?.isLive()).toBe(true);expect(later).not.toHaveBeenCalled();expect(finalAction).not.toHaveBeenCalled();expect(observedLive).toEqual([]);
       expect(await coordinator.requestControlledShutdown({reason:"editor-confirmed",finalAction})).toBe(true);
-      expect(owner?.isLive()).toBe(false);expect(later).toHaveBeenCalledTimes(1);expect(finalAction).toHaveBeenCalledTimes(1);
+      expect(owner?.isLive()).toBe(false);expect(later).toHaveBeenCalledTimes(1);expect(finalAction).toHaveBeenCalledTimes(1);expect(observedLive).toEqual([false,false]);
     }finally{f.close();}
   });
 });
