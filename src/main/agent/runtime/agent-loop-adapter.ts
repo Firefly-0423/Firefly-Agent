@@ -296,7 +296,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const completedPlan = march7 || (pilot && !enteredLoop)
     || (preparation.queuedApprovedPlan && getApprovedPlan(thread) !== preparation.queuedApprovedPlan) ? undefined : plan;
   if (!march7)
-    completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: completedPlan, signal, send: sendBaseEvent });
+    completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: completedPlan, authority:options.workspaceAuthority, signal, send: sendBaseEvent });
   const toolResults: ToolCallResult[] = [];
   logger.info(LogTag.Runtime, `harness run complete, rounds=${completed.rounds} terminated=${completed.terminated} terminal=${terminal.status}`);
   const canPublishDesktopResult = () => !runtime.signal.aborted || (reportDesktopFailure && desktopTargetCurrent());

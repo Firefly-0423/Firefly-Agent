@@ -1,3 +1,4 @@
+import { assertPlanForRun, getPlanState } from "../tools/plan-mode";
 import {mergeInboundTaint} from "../governance/inbound-injection-probe";
 import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
@@ -471,7 +472,8 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   const messageCount=run.messages.length;
   const signal=limits.modelRequestTimeoutMs>0?AbortSignal.any([...(host.signal?[host.signal]:[]),AbortSignal.timeout(limits.modelRequestTimeoutMs)]):host.signal;
   let failed=false;
-  const start=()=>{onSend();host.onCompactionLifecycle?.({status:"started",messageCountBefore:messageCount});};
+  const validatePlanSend=planSendAuthority(run);
+  const start=()=>{validatePlanSend?.();onSend();host.onCompactionLifecycle?.({status:"started",messageCountBefore:messageCount});};
   const guard=async(send:()=>Promise<Response>)=>{signal?.throwIfAborted(); start();return send();};
   const compactTelemetry = {
     sessionId: host.toolContext?.conversationId ?? null,
@@ -543,6 +545,16 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   checkpoint(run);
   return {after,failed:false};
 }
+function planSendAuthority(run:AgentLoopRun):(()=>void)|undefined{
+  const context=run.input.toolContext,original=context?.workspaceAuthority,id=context?.conversationId;
+  if(run.input.conversationMode!=="code"||!id||original===undefined)return undefined;
+  const previouslyPlanned=Boolean(run.input.planState&&run.input.planState!=="NORMAL");
+  if(!previouslyPlanned&&getPlanState(id)==="NORMAL")return undefined;
+  return ()=>{
+    if(!original?.directoryCurrent()||getPlanState(id)==="NORMAL")throw Error("PLAN_WORKSPACE_NOT_CURRENT");
+    assertPlanForRun(id,original);
+  };
+}
 async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, roundId: string, view: ChatMessage[]): Promise<ChatResponse> {
   const reasoningId = `reasoning-${run.rounds}`;
   let thinking = false;
@@ -574,7 +586,7 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
         runId: runId ?? null,
         round: run.rounds,
         ...(run.input.meterRates ? { rates: run.input.meterRates } : {}),
-      },frame);
+      },frame,planSendAuthority(run));
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });

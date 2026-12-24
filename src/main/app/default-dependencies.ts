@@ -91,7 +91,7 @@ import { setLive2dWorkSignalSender } from "../agent/runtime/live2d-work-signal";
 import { registerAllTools } from "../agent/tools/tool-registration";
 import { LspManager } from "../platform/lsp/manager";
 import { initSandbox } from "../agent/sandbox/sandbox-exec";
-import { enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, } from "../agent/tools/plan-mode";
+import { assertPlanForRun, enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, } from "../agent/tools/plan-mode";
 import { initMcpManager, pruneMcpServersByIds } from "../agent/mcp/mcp-manager";
 import { syncPlaywrightMcp, REMOVED_BUILTIN_MCP_IDS } from "../agent/mcp/sync-mcp-builtin";
 import { registerAppUpdateIpc } from "../platform/updater/app-update-ipc";
@@ -272,6 +272,13 @@ function handlePlanSetMode(event:IpcMainInvokeEvent,payload: PlanSetModePayload)
       : { ok: false, reason: entered.reason, state: current };
   }
 
+  if(authority!==undefined&&current!=="NORMAL"){
+    try{assertPlanForRun(conversationId,authority);}catch{
+      // Explicit user off after a new authorized selection is recovery, not
+      // an automatic downgrade of the stale execution into unrestricted tools.
+      exitPlanMode(conversationId);return {ok:true,state:getPlanState(conversationId)};
+    }
+  }
   if (current === "EXECUTING") {
     return { ok: false, reason: "计划执行中，不可手动退出", state: current };
   }

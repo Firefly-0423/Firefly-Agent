@@ -41,7 +41,8 @@ function resolveRequestMaxTokens(vendorConfig: VendorConfig): number | undefined
 export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLayers,
   messages: ChatMessage[], tools: ToolSpec[], config: AgentLoopConfig, signal?: AbortSignal,
   onReasoningDelta?: (delta: string) => void, onTextDelta?: (delta: string) => void,
-  memoryRun?: MainMemoryRun, transientArtifact = false, validateRetrieval?: () => void, telemetry?: CallLLMTelemetryContext, searchFrame?: SearchSendFrame): Promise<ChatResponse> {
+  memoryRun?: MainMemoryRun, transientArtifact = false, validateRetrieval?: () => void, telemetry?: CallLLMTelemetryContext, searchFrame?: SearchSendFrame, validatePlanSend?:()=>void): Promise<ChatResponse> {
+  validatePlanSend?.();
   const adapter = getAdapterForConfig(vendorConfig);
   const cacheAccounting = cacheAccountingFor(adapter?.transport);
   const hasNativeWindow = hasResponsesCompaction(messages);
@@ -87,7 +88,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   let wireAttempt = {}, observedDelivery=false;
   const guardedCall: typeof streamChatWithSdk = input => {
     const identity={providerId:requestProviderIdentity(vendorConfig.baseUrl),model:vendorConfig.model,transport:adapter.transport,framingVersion:"scoped-retrieval-v1"};
-    const prepared=prepareModelCall(adapter,input.request,vendorConfig,identity,{validateCurrent:validateRetrieval,persistDiagnostics:false});
+    const prepared=prepareModelCall(adapter,input.request,vendorConfig,identity,{validateCurrent:()=>{validatePlanSend?.();validateRetrieval?.();},persistDiagnostics:false});
     const release=searchFrame?.release(input.request.messages);
     return dispatchPreparedModelCall({
       prepared,
@@ -123,7 +124,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
     });
   };
   try {
-    const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(input) : validateRetrieval?guardedCall:streamChatWithSdk;
+    const dispatch = memoryRun ? (input: Parameters<MainMemoryRun["call"]>[0]) => memoryRun.call(validatePlanSend?{...input,validatePlanSend}:input) : (validateRetrieval||validatePlanSend)?guardedCall:streamChatWithSdk;
     return account(await dispatch({ ...(observation || hasNativeWindow || transientArtifact ? { persistDiagnostics: false } : {}), adapter, request: outgoing, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,
       onDelta: (patch) => {
         if (patch.type !== "usage" && (!("delta" in patch) || patch.delta.length > 0)) {
@@ -150,13 +151,13 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   const retry: ChatRequest = { ...outgoing, stream: false };
   if (memoryRun) {
     try {
-      return account(await memoryRun.call({ adapter, request: retry, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
+      return account(await memoryRun.call({ adapter, request: retry, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal,...(validatePlanSend?{validatePlanSend}:{}) }));
     } catch (cause) {
       recordFailure(cause, signal);
       throw cause;
     }
   }
-  if (validateRetrieval) {
+  if (validateRetrieval||validatePlanSend) {
     try {
       return account(await guardedCall({ adapter, request: retry, wireAttempt, config: vendorConfig, timeoutMs: config.modelRequestTimeoutMs, signal }));
     } catch (cause) {

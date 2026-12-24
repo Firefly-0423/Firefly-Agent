@@ -298,7 +298,8 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const probed=new WeakMap<PreparedModelCall,InboundProbeResult>();
     let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
     let explicitGoogleCacheAttempted = false;
-    function call(input: SdkStreamRunInput): Promise<ChatResponse> {
+    function call(input: SdkStreamRunInput & {validatePlanSend?:()=>void}): Promise<ChatResponse> {
+      const validatePlanSend=input.validatePlanSend;
       let desktop: ReturnType<typeof liveDesktopObservation>;
       let artifacts: ReturnType<typeof artifactObservationsForRun>;
       let stableCacheProof: ReturnType<typeof captureStableSystemCacheProof>;
@@ -333,7 +334,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       } catch (error) { return Promise.reject(error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error : new Error("MEMORY_CONTEXT_INPUT_INVALID")); }
       const callSignal = AbortSignal.any([signal, ...(inputSignal ? [inputSignal] : [])]);
       const result = tail.then(async () => {
-        assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+        assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
         responsePreparation = undefined; memoryUse = undefined;
         active = { request, signal: callSignal, desktop, artifacts, trustedPromptContext, cache: new Map(), calls: new Map() };
         const meterStarted = meter ? performance.now() : 0;
@@ -379,7 +380,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             try { captured = await (capture as MainMemoryTemporaryCapture).captureTemporary(request, callSignal,Object.freeze({})); }
             catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_FAILED", callSignal); }
             if (!captured || !Array.isArray(captured.units) || !captured.units.length || typeof captured.assertCurrent !== "function") contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
-            const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
+            const validate = () => { assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
             validate(); active.validateCurrent = validate;active.searchFrame=captured.searchFrame;
             await readExtra(validate);
             const units = maskContextSecrets(copyResponseJson(captured.units, true));
@@ -406,7 +407,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           let sources: MainMemoryCapturedContext;
           try { sources = await (capture as MainMemoryCapture).capture(request, callSignal,Object.freeze({})); }
           catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_FAILED", callSignal); }
-          assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+          assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           if (sources.contextNotice !== undefined && typeof sources.contextNotice !== "string") contextFail("MEMORY_CONTEXT_INPUT_INVALID");
           active.contextNotice = sources.contextNotice;
@@ -414,7 +415,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson({
             id: sources.summaryProjection.id, messages: sources.summaryProjection.messages,
           }, true));
-          const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
+          const validate = () => { assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
           validate(); active.validateCurrent = validate;
           await readExtra(validate);
           // History capabilities are genuine Main objects, but their selected sessions still need this run's scope.
@@ -479,7 +480,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           }
           const permit = await context!.validateForDispatch(run.actorToken, snapshot, callSignal);
           const sent = await context!.dispatch(run.actorToken, permit, approved => {
-            assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+            assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
             if (requestDigest(approved) !== snapshot.requestDigest || JSON.stringify(approved.body) !== prepared.serializedBody) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
             return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0,observationGates.has(prepared)?active?.searchFrame?.atFinal:undefined));
           }, callSignal);
@@ -491,10 +492,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             if (providerFailure instanceof AgentRuntimeError && (providerFailure.code === "E_MODEL_REQUEST_TIMEOUT" || providerFailure.code === "E_MODEL_CONNECTION_LOST")) contextFail(providerFailure.code);
             contextFail("MEMORY_CONTEXT_SEND_UNKNOWN");
           }
-          assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+          assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           try { await track(() => Promise.resolve((capture as MainMemoryCapture).onResponse?.({ snapshot, signal: callSignal }))); }
           catch (error) { return safeFailure(error, "MEMORY_CONTEXT_RESPONSE_FAILED", callSignal); }
-          assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+          assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           responsePreparation = active;
           if (described) {
             const coverage = described.historyMatches < availableHistoryMatches ? "partial" : historyCoverage;

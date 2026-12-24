@@ -50,7 +50,7 @@ import {
 import { cancelPendingApprovalsForRun, getCurrentLevel } from "../../platform/permission/permission";
 import { policyFor } from "../../platform/permission/permission-policy";
 import { cancelPendingQuizzesForRun, takeQuizEvidenceForRun } from "../../agent/runtime/pop-quiz";
-import { assertPlanTarget, approvePlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
+import { assertPlanForRun, assertPlanTarget, approvePlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
 import { buildPlanReviewCard, buildPlanSupplementCard } from "../../agent/loop/plan-tools";
 import type { AskUserAnswer } from "../../../shared/ask-clarification";
 import type { PluginPromptMode, PluginTurnCompletedEvent } from "../../../shared/plugin-host-events";
@@ -178,6 +178,7 @@ function startPlanReviewFlow(params: {
   sessionId: string;
   threadId: string;
   runId: string;
+  authority?:import("../../tooling/registry/tool-context").WorkspaceRunAuthority|null;
   send: (event: unknown) => void;
 }): void {
   const conversation = params.sessionId;
@@ -199,6 +200,7 @@ function startPlanReviewFlow(params: {
   };
 
   // 审批在终态之后独立运行，卡片仍沿用该轮身份；每个卡片只批准它已展示的版本。
+  try{assertPlanForRun(conversation,params.authority);}catch{return;}
   if (!moveToReview(conversation)) return;
   const review = getPlanReview(conversation);
   if (!review) return;
@@ -1221,7 +1223,7 @@ export function registerAgUiIpc(
           deferredTerminal = null;
         }
         if (conversationMode === "code" && succeeded) {
-          startPlanReviewFlow({ sessionId: conversationId, threadId: threadKey, runId: executionId, send: emit });
+          startPlanReviewFlow({ sessionId: conversationId, threadId: threadKey, runId: executionId, authority:originScope,send: emit });
         }
         persistMainTerminal();
         telemetry.dump();

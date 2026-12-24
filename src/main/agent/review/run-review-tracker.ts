@@ -247,11 +247,8 @@ export class RunReviewTracker {
     const observe=(file:string):FileObservation|undefined=>{
       if(capturedAfter)return this.readHandleAfter(runId,file);
       if(allowLiveRead&&!allowLiveRead(file))return undefined;
-      const observation=this.readFileSafe(file);
-      if(allowLiveRead&&observation.exists){
-        if(!allowLiveRead(file))return undefined;
-        observation.meta=this.computeFileMeta(file);
-      }
+      const observation=this.readFileSafe(file,Boolean(allowLiveRead));
+      if(allowLiveRead&&!allowLiveRead(file))return undefined;
       return observation;
     };
     for (const [identity, capture] of captures) if (this.aliasTarget(runId, capture.absPath) !== capture.absPath) captures.delete(identity);
@@ -413,8 +410,11 @@ export class RunReviewTracker {
     walk(dirPath);
     return bytes;
   }
-  private readFileSafe(absPath: string): FileObservation {
-    try { const text = fs.readFileSync(absPath, "utf8"); return { exists: true, content: text }; }
+  private readFileSafe(absPath: string,governed=false): FileObservation {
+    try {
+      if(governed){const bytes=fs.readFileSync(absPath);return {exists:true,content:bytes.toString("utf8"),meta:{size:bytes.length,hash:sha256(bytes)}};}
+      const text = fs.readFileSync(absPath, "utf8"); return { exists: true, content: text };
+    }
     catch { return { exists: false, content: null }; }
   }
   private buildFileChange(cap: JournalCaptureEvent | null, beforeContent: string | null, after: FileObservation,
