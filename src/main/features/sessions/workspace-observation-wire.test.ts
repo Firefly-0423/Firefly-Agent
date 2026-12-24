@@ -7,6 +7,7 @@ import {EventEmitter} from "node:events";
 import {randomUUID,createHash} from "node:crypto";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import type {WebContents} from "electron";
+import type {TranscriptEntry} from "../../conversation/transcript/conversation-transcript-types";
 import {IPC} from "../../../shared/ipc-channels";
 
 const edge=vi.hoisted(()=>({profile:"",contents:undefined as any,window:undefined as any,
@@ -22,7 +23,13 @@ vi.mock("../../base/storage/token-usage-store",()=>({recordModelCall:()=>undefin
 type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected";
 type Wire={messages:Array<{role:string;content:string;tool_call_id?:string}>;stream?:boolean};
 const before="FIRST-COBALT pigment",after="FRESH-COBALT pigment",other="SECOND-COBALT pigment";
-const toolArgs=JSON.stringify({query:"pigment",response_format:"concise"});
+const toolArgs=JSON.stringify({query:"pigment",response_format:"concise",maxMatches:50});
+type ExpectedHit={path:string;line:number;column:number;preview:string};
+const hit=(path:string,preview:string):ExpectedHit=>({path,line:1,column:preview.indexOf("pigment")+1,preview});
+const firstRows=[hit("old.md",before),hit("other.md",other)];
+// This is a 21-file behavior witness, NOT the later frozen 238-file benchmark.
+// All 19 child directories contribute distinct returned rows and their rules.
+const wideRows=Array.from({length:19},(_,i)=>hit("folder-"+i+"/nested-"+i+".md","NESTED-COBALT-"+i+" pigment"));
 const overrideDate=1700000000123;
 let home="",root="",base="",protectedRoot="";
 let server:http.Server|undefined;
@@ -182,8 +189,9 @@ async function setup(){
 
 async function exercise(kind:Scenario){
   scenario=kind;
-  if(kind==="broad")for(let i=0;i<19;i++){
-    const leaf=path.join(root,"folder-"+i);fs.mkdirSync(leaf);fs.writeFileSync(path.join(leaf,"other.md"),"unrelated synthetic sentence");
+  if(kind==="broad")for(const row of wideRows){
+    const file=path.join(root,...row.path.split("/"));
+    fs.mkdirSync(path.dirname(file));fs.writeFileSync(file,row.preview);
   }
   if(kind==="exact-selected")fs.writeFileSync(path.join(root,"old.md"),before+"\nOUTSIDE-EXACT-LINE pigment");
   const f=await setup();
@@ -194,6 +202,8 @@ async function exercise(kind:Scenario){
   let committed=0;
   const sink=wrapTranscriptSink(original,{run:async(method,operation)=>{
     const result=await operation();
+    // Actual SQLite append has completed. The caller's tool-round.ts binds the
+    // receipt *after* this wrapped append returns; this is not a post-bind or final-send interposition.
     if(method==="appendToolResult"&&++committed===1){
       if(kind==="changed-content"||kind==="exact-selected")fs.writeFileSync(path.join(root,"old.md"),after);
       if(kind==="changed-ignore")fs.writeFileSync(path.join(root,".gitignore"),"old.md\n");
@@ -233,16 +243,54 @@ async function exercise(kind:Scenario){
     toolContext:{mode:"work",conversationId:f.id,runId:f.runId,userQuery:"Find pigment.",resolvedWorkspaceRoot:root,localRetrieval:f.lease,fileAccessLevel:"per-action"},
     signal:f.signal.signal,checkPermission:async tool=>tool==="search_text"});
   const entries=(await f.transcript.read(f.id)).entries;
-  const receipt=entries.find(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId==="search-first");
+  expect(wire.length).toBeGreaterThanOrEqual(1);
   expect(committed).toBeGreaterThanOrEqual(1);
-  if(receipt?.kind!=="tool_result")throw Error("no actual canonical SQLite paired receipt");
-  expect(receipt.payload.outcome).toBe("success");
-  const raw=String(receipt.payload.message.content);
+  const expected=kind==="broad"?[...firstRows,...wideRows]:firstRows;
+  const raw=pairedReceipt(entries,f.runId,"search-first",expected);
   expect(raw).toContain(before);
   const messages=wire.map(body=>(JSON.parse(body) as Wire).messages);
-  for(const frame of messages)expect(JSON.stringify(frame.filter(item=>item.role==="system"))).not.toContain(before);
+  expect(JSON.stringify(messages[0])).toContain("Find pigment.");
+  for(const frame of messages)for(const row of expected)expect(JSON.stringify(frame.filter(item=>item.role==="system"))).not.toContain(row.preview);
   const at=(index:number,call="search-first")=>messages[index]?.find(item=>item.role==="tool"&&item.tool_call_id===call)?.content??"";
-  return {result,raw,messages,at,entries,committed};
+  return {result,raw,messages,at,entries,committed,runId:f.runId,expected};
+}
+function pairedReceipt(entries:readonly TranscriptEntry[],runId:string,callId:string,expected:readonly ExpectedHit[]){
+  const receipts=entries.filter(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId===callId);
+  expect(receipts).toHaveLength(1);
+  const receipt=receipts[0];
+  if(receipt?.kind!=="tool_result")throw Error("no actual canonical SQLite paired receipt");
+  expect(receipt.runId).toBe(runId);expect(receipt.payload.outcome).toBe("success");
+  expect(receipt.payload.message.role).toBe("tool");
+  expect(receipt.payload.message.toolCallId).toBe(callId);expect(receipt.payload.message.name).toBe("search_text");
+  const parents=entries.filter(entry=>entry.id===receipt.payload.assistantEntryId);
+  expect(parents).toHaveLength(1);
+  const parent=parents[0];
+  if(parent?.kind!=="assistant")throw Error("actual canonical declaration missing");
+  expect(parent.runId).toBe(runId);expect(parent.seq).toBeLessThan(receipt.seq);
+  const declarations=parent.payload.toolCalls?.filter(call=>call.id===callId)??[];
+  expect(declarations).toEqual([{id:callId,name:"search_text",arguments:toolArgs}]);
+  expect(entries.filter(entry=>entry.kind==="assistant"&&entry.payload.toolCalls?.some(call=>call.id===callId))).toHaveLength(1);
+  const raw=String(receipt.payload.message.content);
+  const outer=JSON.parse(raw);
+  expect(outer).toMatchObject({outcome:"success",tool:"search_text"});
+  const result=JSON.parse(outer.output);
+  expect(result).toMatchObject({totalMatches:expected.length,returnedMatches:expected.length,truncated:false,searchType:"content"});
+  expect(result.scanLimited).toBeUndefined();expect(result.rejectedPaths).toBeUndefined();expect(result.skippedDirs).toBeUndefined();
+  const sort=(a:ExpectedHit,b:ExpectedHit)=>a.path.localeCompare(b.path)||a.line-b.line||a.column-b.column;
+  expect([...result.matches].sort(sort)).toEqual([...expected].sort(sort));
+  return raw;
+}
+function assertNoOldEvidence(frame:Wire["messages"],expected:readonly ExpectedHit[]){
+  const body=JSON.stringify(frame);
+  for(const row of expected){expect(body).not.toContain(row.preview);expect(body).not.toContain(row.path);}
+  // No metadata-only surrogate disclosure of a denied result (e.g. count,
+  // paths or an excerpt without a preview). Tool declaration/query is not evidence.
+  for(const field of ["matches","totalMatches","returnedMatches","truncated","scanLimited","searchType","preview","column","rejectedPaths","skippedDirs"]){
+    expect(body).not.toContain('"'+field+'"');
+    expect(body).not.toContain('\\"'+field+'\\"');
+  }
+  expect(body).not.toContain("Observed during this search");
+  expect(body).not.toContain("本次核实命中节选");
 }
 function assertWholeObservation(text:string,raw:string){
   expect(text).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\n/);
@@ -260,19 +308,21 @@ it("W1 real Owner: ordinary ignore changes only the next search; no old result r
   expect(r.result.failure).toBeUndefined();expect(r.messages).toHaveLength(3);
   assertWholeObservation(r.at(1),r.raw);
   expect(r.at(2)).not.toContain(before);
-  const next=r.entries.find(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId==="search-next");
-  if(next?.kind!=="tool_result")throw Error("fresh actual search receipt missing");
-  const raw=String(next.payload.message.content);expect(raw).not.toContain(before);expect(raw).toContain(other);
+  expect(r.at(2)).toBe("[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]");
+  const raw=pairedReceipt(r.entries,r.runId,"search-next",[hit("other.md",other)]);
+  expect(raw).not.toContain(before);expect(raw).toContain(other);
   assertWholeObservation(r.at(2,"search-next"),raw);
 },30000);
 it.each(["same-ms-rebind","clear","disable-enable","protected-observed","exact-selected"] as const)("W1 real Owner: no old material after invalidity (%s)",async kind=>{
   const r=await exercise(kind);
   // A denied prepared send may never reach the endpoint, or a neutralized
   // receipt may reach it. Neither grants the old material, including metadata.
+  if(r.messages.length===1)expect(r.result.failure).toBeDefined();
   for(const frame of r.messages.slice(1)){
-    const old=frame.find(item=>item.role==="tool"&&item.tool_call_id==="search-first");
-    if(old)expect(old.content).toBe("[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]");
-    expect(JSON.stringify(frame)).not.toContain(before);
+    const old=frame.filter(item=>item.role==="tool"&&item.tool_call_id==="search-first");
+    expect(old).toHaveLength(1);
+    expect(old[0].content).toBe("[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]");
+    assertNoOldEvidence(frame,r.expected);
   }
   if(kind==="exact-selected")expect(r.raw).not.toContain("OUTSIDE-EXACT-LINE");
 },30000);
