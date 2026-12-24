@@ -237,18 +237,18 @@ describe("ordinary adapter terminal and queued synthetic provider wire",()=>{
     try{
       expect(await Promise.race([g.arrived.then(()=>true),run.then(()=>false)])).toBe(true);
       const fresh=await f.bind(edge.a);expect(fresh.bindingId).not.toBe(original.bindingId);
-      const read=vi.spyOn(fs,"readFileSync"),observed=vi.spyOn(tracker as any,"readFileSafe"),meta=vi.spyOn(tracker as any,"computeFileMeta");
+      const read=vi.spyOn(fs,"readFileSync"),liveRead=vi.spyOn(tracker as any,"readFileSafe"),meta=vi.spyOn(tracker as any,"computeFileMeta");
       g.release();
       try{
         const outcome=await run;expect(outcome.terminal?.status).toBe("success");
         const reads=read.mock.calls.filter(([file])=>typeof file==="string"&&path.resolve(file)===path.resolve(note)).length;
         const review=tracker.loadReview(runId);
-        expect(reads).toBe(0);expect(observed).not.toHaveBeenCalled();expect(meta).not.toHaveBeenCalled();
+        expect(reads).toBe(0);expect(liveRead).not.toHaveBeenCalled();expect(meta).not.toHaveBeenCalled();
         if(captured){expect(review?.files).toHaveLength(1);expect(JSON.stringify(review)).toContain(observed.trim());}
         else expect(review).toBeNull();
         expect(JSON.stringify(review)).not.toContain("Unrelated live current-only");
         expect(wire).toHaveLength(1);
-      }finally{read.mockRestore();observed.mockRestore();meta.mockRestore();}
+      }finally{read.mockRestore();liveRead.mockRestore();meta.mockRestore();}
     }finally{g.release();await run.catch(()=>undefined);}
   });
   it.each([false,true])("actual queued adapter only sends approved plan under original cell; regrant=%s",async regrant=>{
