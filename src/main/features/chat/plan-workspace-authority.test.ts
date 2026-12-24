@@ -270,3 +270,23 @@ describe("ordinary adapter terminal and queued synthetic provider wire",()=>{
     }finally{g.release();await run.catch(()=>undefined);watch.mockRestore();}
   });
 });
+
+it("actual adapter cannot send an old approved plan after same-cell replacement during final context assembly",async()=>{
+  const f=await setup();const original=await f.bind(edge.a),file=await draft(f);approve(f,file);
+  const approved=f.plan.getApprovedPlan(f.id);expect(approved).toBeDefined();
+  const config=await f.build(),g=pause(),wire=installSyntheticWire();
+  const {runAgentLoopWithAdapter}=await import("../../agent/runtime/agent-loop-adapter");
+  const pending=runAgentLoopWithAdapter({...config,collectTurnPluginContext:async()=>{await g.wait();return "";}},new AbortController().signal,()=>{});
+  try{
+    expect(await Promise.race([g.arrived.then(()=>true),pending.then(()=>false)])).toBe(true);
+    const updated="# Synthetic replacement\n- [ ] PLAN_NEW";
+    fs.writeFileSync(file,updated);
+    expect(f.plan.reopenChangedPlan(f.id,approved,updated)).toBe(true);
+    approve(f,file);
+    expect(f.plan.getApprovedPlan(f.id)).not.toBe(approved);
+    expect(f.store.getWorkspaceBinding(f.id)?.bindingId).toBe(original.bindingId);
+    g.release();const result=await pending;
+    expect(wire).toEqual([]);expect(result.terminal?.status).not.toBe("success");
+    expect(f.plan.getPlanState(f.id)).toBe("EXECUTING");
+  }finally{g.release();await pending.catch(()=>undefined);}
+});
