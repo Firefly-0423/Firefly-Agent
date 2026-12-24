@@ -1,0 +1,278 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import https from "node:https";
+import {EventEmitter} from "node:events";
+import {randomUUID,createHash} from "node:crypto";
+import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import type {WebContents} from "electron";
+import {IPC} from "../../../shared/ipc-channels";
+
+const edge=vi.hoisted(()=>({profile:"",contents:undefined as any,window:undefined as any,
+  handlers:new Map<string,(event:any,payload?:any)=>any>(),dialog:vi.fn()}));
+vi.mock("electron",()=>({
+  app:{getPath:(key:string)=>{if(key==="userData")return edge.profile;throw Error("W1_PRODUCT_DATA_FORBIDDEN");}},
+  BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===edge.contents?edge.window:null},
+  dialog:{showOpenDialog:edge.dialog},shell:{openPath:vi.fn()},
+  ipcMain:{handle:(key:string,fn:(event:any,value?:any)=>any)=>edge.handlers.set(key,fn),on:vi.fn(),removeHandler:(key:string)=>edge.handlers.delete(key),removeListener:vi.fn()},
+}));
+vi.mock("../../base/storage/token-usage-store",()=>({recordModelCall:()=>undefined,recordToolCall:()=>undefined,recordUsage:vi.fn(),recordRequest:vi.fn()}));
+
+type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected";
+type Wire={messages:Array<{role:string;content:string;tool_call_id?:string}>;stream?:boolean};
+const before="FIRST-COBALT pigment",after="FRESH-COBALT pigment",other="SECOND-COBALT pigment";
+const toolArgs=JSON.stringify({query:"pigment",response_format:"concise"});
+const overrideDate=1700000000123;
+let home="",root="",base="",protectedRoot="";
+let server:http.Server|undefined;
+let baseUrl="",wire:string[],blocked:string[],serverFailures:string[];
+let scenario:Scenario="stable";
+const cleanup:Array<()=>void|Promise<void>>=[];
+beforeEach(async()=>{
+  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();
+  base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-w1-real-owner-"));
+  home=path.join(base,"test-home");root=path.join(base,"workspace");
+  const isolate=path.join(base,"profile"),production=path.join(base,"unused-production");
+  for(const directory of [home,root,isolate,production])fs.mkdirSync(directory);
+  vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
+  vi.stubEnv("FIREFLY_PROMPT_DUMP","0");
+  expect(os.homedir()).toBe(home);protectedRoot=path.join(home,".ssh");
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  edge.profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+isolate],env:{},isPackaged:false,productionAppData:production})).dataRoot;
+  fs.writeFileSync(path.join(root,"old.md"),before);
+  fs.writeFileSync(path.join(root,"other.md"),other);
+  fs.writeFileSync(path.join(root,".gitignore"),"# original ordinary rule\n");
+  wire=[];blocked=[];serverFailures=[];
+  // Real HTTP request bodies from the production SDK, not a replacement model
+  // adapter or request serializer. The endpoint replies solely with scripted synthetic text.
+  server=http.createServer((req,res)=>{
+    let body="";req.on("data",chunk=>{body+=chunk.toString();});req.on("end",()=>{
+      if(req.method!=="POST"||!req.url?.endsWith("/chat/completions")){
+        res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify({data:[]}));return;
+      }
+      try{
+        const request=JSON.parse(body) as Wire;
+        if(!Array.isArray(request.messages))throw Error("missing actual wire messages");
+        const index=wire.push(body)-1;
+        if(index>2)throw Error("unexpected request; no retries authorized by fixture");
+        const id=index===0?"search-first":"search-next";
+        const search=index===0||(index===1&&scenario==="changed-ignore");
+        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:"search_text",arguments:toolArgs}}]}:{role:"assistant",content:"synthetic W1 complete"};
+        const finish=search?"tool_calls":"stop";
+        res.writeHead(200,{"content-type":request.stream?"text/event-stream":"application/json"});
+        if(!request.stream){res.end(JSON.stringify({id:"fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{index:0,message,finish_reason:finish}]}));return;}
+        res.end([{choices:[{index:0,delta:message,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:finish}]}].map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n");
+      }catch(error){serverFailures.push(String(error));res.writeHead(400);res.end("fixture refuses unexpected request");}
+    });
+  });
+  await new Promise<void>((resolve,reject)=>{server!.once("error",reject);server!.listen(0,"127.0.0.1",resolve);});
+  const address=server.address();if(!address||typeof address==="string")throw Error("fixture address missing");
+  baseUrl="http://127.0.0.1:"+address.port+"/v1";
+  const deny=(host:string):never=>{blocked.push(host);throw Error("W1 blocks non-loopback transport");};
+  const request=http.request;
+  vi.spyOn(http,"request").mockImplementation(((...args:any[])=>{
+    const first=args[0],host=typeof first==="string"||first instanceof URL?new URL(first).hostname:String(first?.hostname??first?.host??"");
+    if(host!=="127.0.0.1")deny(host);return Reflect.apply(request,http,args);
+  }) as never);
+  vi.spyOn(https,"request").mockImplementation((()=>deny("https")) as never);
+  const realFetch=globalThis.fetch;
+  vi.spyOn(globalThis,"fetch").mockImplementation((input,init)=>{
+    const host=new URL(input instanceof Request?input.url:String(input)).hostname;
+    if(host!=="127.0.0.1")deny(host);return realFetch(input,init);
+  });
+});
+afterEach(async()=>{
+  try{for(const action of cleanup.splice(0).reverse())await action();}
+  finally{
+    server?.closeAllConnections();await new Promise<void>(resolve=>server?.close(()=>resolve())??resolve());
+    vi.restoreAllMocks();vi.unstubAllEnvs();
+    if(path.dirname(base)!==path.resolve(os.tmpdir())||!path.basename(base).startsWith("ff-w1-real-owner-"))throw Error("not a fixture root");
+    fs.rmSync(base,{recursive:true,force:true});
+  }
+  expect(blocked).toEqual([]);expect(serverFailures).toEqual([]);
+});
+
+async function setup(){
+  const contents=Object.assign(new EventEmitter(),{id:37,mainFrame:{},isDestroyed:()=>false,send:vi.fn()});
+  edge.contents=contents;edge.window={webContents:contents,isDestroyed:()=>false};
+  const event={sender:contents,senderFrame:contents.mainFrame};
+  const {getConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+  const transcript=getConversationTranscriptStore(edge.profile);
+  const transcriptOwner=transcript.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:edge.profile});
+  cleanup.push(()=>transcriptOwner.close());
+  const store=await import("./chats-store");
+  const {registerChatsIpc}=await import("./chats-ipc");
+  const {createWorkspaceBindingOwner}=await import("./workspace-binding-owner");
+  const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
+  const owner=createWorkspaceBindingOwner();cleanup.push(()=>owner.dispose());
+  registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as unknown as WebContents,isPrimaryModelBusy:()=>false});
+  const invoke=(channel:string,input?:unknown)=>edge.handlers.get(channel)!(event,input);
+  const id=invoke(IPC.CHATS_CREATE,{mode:"work"}).id as string;
+  const select=async()=>{
+    targets.setActive({sender:contents as unknown as WebContents,mode:"work",sessionId:id,rendererTargetId:"w1-real-fixture"});
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[root]});
+    const picked=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:id});
+    expect(picked).toMatchObject({ok:true,selectionRef:expect.any(String)});
+    const time=vi.spyOn(Date,"now").mockReturnValue(overrideDate);
+    try{expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef})).toMatchObject({ok:true});}
+    finally{time.mockRestore();}
+    return store.getWorkspaceBinding(id)!;
+  };
+  const firstBinding=await select();
+  const {toolRegistry}=await import("../../tooling/registry/tool-registry");
+  const {registerSearchTextTool}=await import("../../agent/tools/search-code-tools");
+  registerSearchTextTool({native:"off"});
+  const permission=await import("../../platform/permission/permission");
+  vi.spyOn(permission,"getCurrentLevel").mockReturnValue("per-action");
+  const settings=await import("../../platform/settings/settings-facade");
+  const profile={id:"w1-offline",provider:"Offline Work receipt fixture",model:"offline-fixture",baseUrl,apiKey:"synthetic-only",explicitTransport:"openai" as const,contextWindowTokens:128000};
+  const modelSettings={...profile,modelProfiles:[profile],defaultModelProfileId:profile.id,chatRequestTimeoutSec:5};
+  const {createSmhFixture}=await import("../../memory/context/smh-fixture.test-support");
+  // The actor/SMH fixture uses the *actual* UUID returned by Main CREATE. No UUID
+  // mocking or fake workspace grant is needed to get a genuine synthetic actor.
+  const memory=createSmhFixture(path.join(base,"memory-fixture"),{sessionIds:[id,randomUUID()]});
+  cleanup.push(()=>memory.close());
+  const {createMemorySessionModes}=await import("../../memory/context/memory-session-modes");
+  const {createMemoryRunAuthority}=await import("../../memory/context/main-memory-contracts");
+  const {getAdapterForConfig}=await import("../../model/providers");
+  const {resolveMemoryCounter}=await import("../../agent/memory-runtime/model-counting");
+  const {createDefaultRunCapture}=await import("../../agent/memory-runtime/default-run-capture");
+  const {createMainMemoryRuntime}=await import("../../agent/memory-runtime/main-memory-runtime");
+  const modes=createMemorySessionModes();modes.bind(id,"persistent");
+  const authority=createMemoryRunAuthority({actors:memory.actorAuthority,sessionModes:modes,resolveProfile:key=>key===profile.id?{id:key,revision:1}:null,resolveEntry:()=>({revision:1}),canRead:(a,b)=>a.actorKey===b.actorKey});
+  const binding={profileId:profile.id,revision:1,config:profile,adapter:getAdapterForConfig(profile),counter:resolveMemoryCounter(profile,1),
+    budget:{admissionMode:"bounded" as const,maxContextTokens:100000,reservedOutputTokens:8192,safetyMarginTokens:512,maxSTokens:30000,minRecentCompleteTurns:1},
+    assertCurrent:()=>{}};
+  const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");
+  const attachmentOwner=createMainAttachmentProjectionAuthority();cleanup.push(()=>attachmentOwner.close());
+  const memoryRuntime=createMainMemoryRuntime({actorAuthority:memory.actorAuthority,registry:memory.registry,transport:memory.transport,runAuthority:authority,
+    clock:()=>1700000000000,resolveModel:()=>binding,createCapture:({context,run})=>createDefaultRunCapture({context,actorAuthority:memory.actorAuthority,actorToken:run.actorToken,registry:memory.registry,store:transcript,
+      conversationId:run.identity.sessionId,runId:run.identity.runId,assistantTurnId:"assistant-w1",scopedRetrieval:true,attachmentProjection:attachmentOwner.token})});
+  cleanup.push(()=>memoryRuntime.close());
+  const signal=new AbortController(),runId=randomUUID();
+
+
+  const attachments=scenario==="exact-selected"?[{kind:"document" as const,filePath:path.join(root,"old.md"),name:"old.md",readScope:{
+    path:path.join(root,"old.md"),name:"old.md",endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(fs.readFileSync(path.join(root,"old.md"))).digest("hex")
+  }}]:[];
+  const attachmentGrant=attachments.length?attachmentOwner.issue({sessionId:id,userTurnId:"user-w1",userRevision:1,userText:"Find pigment.",
+    attachments,assertCurrent(){if(store.getSessionKind(id)?.mode!=="work")throw Error("scope closed");}}):undefined;
+  await transcript.append(id,{id:"user-w1",at:1000,kind:"user",turnId:"user-w1",revision:1,payload:{text:"Find pigment.",...(attachments.length?{attachments}: {})}});
+  const memoryRun=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:profile.id,sessionMode:"persistent"},
+    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:"work"}});
+  cleanup.push(()=>memoryRun.close());
+  const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
+  const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:settings.loadGeneralSettings,
+    loadModelSettings:()=>modelSettings,loadUserProfile:()=>({}),skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},
+    socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,
+    publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:{openRun:async()=>memoryRun}
+  } as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
+  const build=async()=>{
+    const original=store.captureWorkspaceBindingForRun(id,"work");if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
+    const {options}=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"user-w1",messages:[{role:"user",content:"Find pigment."}]},
+      {workspaceAuthority:original,...(attachmentGrant?{attachmentGrant}:{})});
+    expect(options.localRetrieval).toBeDefined();return options.localRetrieval!;
+  };
+  const lease=await build();
+  expect(lease.workspaceRoot("search_text")).toBe(fs.realpathSync(root));
+  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings};
+}
+
+async function exercise(kind:Scenario){
+  scenario=kind;
+  if(kind==="broad")for(let i=0;i<19;i++){
+    const leaf=path.join(root,"folder-"+i);fs.mkdirSync(leaf);fs.writeFileSync(path.join(leaf,"other.md"),"unrelated synthetic sentence");
+  }
+  if(kind==="exact-selected")fs.writeFileSync(path.join(root,"old.md"),before+"\nOUTSIDE-EXACT-LINE pigment");
+  const f=await setup();
+  const {createTranscriptSink,wrapTranscriptSink}=await import("../../agent/loop/transcript-sink");
+  const {runAgentLoop}=await import("../../agent/loop/agent-loop");
+  const {FileToolOutputStore}=await import("../../agent/loop/tool-output/file-tool-output-store");
+  const original=createTranscriptSink({store:f.transcript,conversationId:f.id,runId:f.runId,assistantTurnId:"assistant-w1"});
+  let committed=0;
+  const sink=wrapTranscriptSink(original,{run:async(method,operation)=>{
+    const result=await operation();
+    if(method==="appendToolResult"&&++committed===1){
+      if(kind==="changed-content"||kind==="exact-selected")fs.writeFileSync(path.join(root,"old.md"),after);
+      if(kind==="changed-ignore")fs.writeFileSync(path.join(root,".gitignore"),"old.md\n");
+      if(kind==="same-ms-rebind"){
+        const next=await f.select();
+        expect(next.boundAt).toBe(f.firstBinding.boundAt);expect(next.bindingId).not.toBe(f.firstBinding.bindingId);
+        expect(f.lease.workspaceRoot("search_text")).toBeUndefined();
+      }
+      if(kind==="clear")expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
+      if(kind==="disable-enable"){
+        const originalOverrides=f.settings.loadGeneralSettings().toolModeOverrides??{};
+        f.settings.saveGeneralSettings({toolModeOverrides:{...originalOverrides,search_text:{...originalOverrides.search_text,work:false}}});
+        expect(f.lease.current("search_text")).toBe(false);f.settings.saveGeneralSettings({toolModeOverrides:originalOverrides});
+        expect(f.lease.current("search_text")).toBe(false);
+      }
+      if(kind==="protected-observed"||kind==="protected-unobserved"){
+        fs.mkdirSync(protectedRoot);
+        if(kind==="protected-observed"){
+          // A second *real* runtime admission and dispatcher operation sees
+          // the present protection mapping; there is no test-set policy epoch.
+          const next=await f.build();
+          const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");
+          const {ExecutionLedger}=await import("../../agent/loop/execution-ledger");
+          const observed=await dispatchToolCall({id:"protected-observer",name:"search_text",arguments:toolArgs},{
+            tools:[f.toolRegistry.getById("search_text")!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
+            toolContext:{mode:"work",userQuery:"Find pigment.",resolvedWorkspaceRoot:root,conversationId:f.id,runId:"observer",localRetrieval:next,fileAccessLevel:"per-action"}});
+          expect(observed.outcome).toBe("success");
+        }
+        fs.rmdirSync(protectedRoot);
+      }
+    }
+    return result;
+  }});
+  const result=await runAgentLoop({conversationMode:"work",vendorConfig:f.profile,memoryRun:f.memoryRun,transcriptSink:sink,runId:f.runId,
+    systemPrompt:"W1 synthetic offline retrieval",messages:[{role:"user",content:"Find pigment."}],tools:[f.toolRegistry.getById("search_text")!],
+    config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),
+    toolContext:{mode:"work",conversationId:f.id,runId:f.runId,userQuery:"Find pigment.",resolvedWorkspaceRoot:root,localRetrieval:f.lease,fileAccessLevel:"per-action"},
+    signal:f.signal.signal,checkPermission:async tool=>tool==="search_text"});
+  const entries=(await f.transcript.read(f.id)).entries;
+  const receipt=entries.find(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId==="search-first");
+  expect(committed).toBeGreaterThanOrEqual(1);
+  if(receipt?.kind!=="tool_result")throw Error("no actual canonical SQLite paired receipt");
+  expect(receipt.payload.outcome).toBe("success");
+  const raw=String(receipt.payload.message.content);
+  expect(raw).toContain(before);
+  const messages=wire.map(body=>(JSON.parse(body) as Wire).messages);
+  for(const frame of messages)expect(JSON.stringify(frame.filter(item=>item.role==="system"))).not.toContain(before);
+  const at=(index:number,call="search-first")=>messages[index]?.find(item=>item.role==="tool"&&item.tool_call_id===call)?.content??"";
+  return {result,raw,messages,at,entries,committed};
+}
+function assertWholeObservation(text:string,raw:string){
+  expect(text).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\n/);
+  // Exact whole-body equality, not a single surviving marker or a fabricated aggregate.
+  expect(JSON.parse(text.slice(text.indexOf("\n")+1))).toEqual(JSON.parse(raw));
+}
+
+it.each(["stable","changed-content","broad","protected-unobserved"] as const)("W1 real Owner and SQLite/SDK wire: legal first whole observation (%s)",async kind=>{
+  const r=await exercise(kind);
+  expect(r.result.failure).toBeUndefined();expect(r.messages).toHaveLength(2);
+  assertWholeObservation(r.at(1),r.raw);expect(r.at(1)).toContain(before);expect(r.at(1)).not.toContain(after);
+},30000);
+it("W1 real Owner: ordinary ignore changes only the next search; no old result replay",async()=>{
+  const r=await exercise("changed-ignore");
+  expect(r.result.failure).toBeUndefined();expect(r.messages).toHaveLength(3);
+  assertWholeObservation(r.at(1),r.raw);
+  expect(r.at(2)).not.toContain(before);
+  const next=r.entries.find(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId==="search-next");
+  if(next?.kind!=="tool_result")throw Error("fresh actual search receipt missing");
+  const raw=String(next.payload.message.content);expect(raw).not.toContain(before);expect(raw).toContain(other);
+  assertWholeObservation(r.at(2,"search-next"),raw);
+},30000);
+it.each(["same-ms-rebind","clear","disable-enable","protected-observed","exact-selected"] as const)("W1 real Owner: no old material after invalidity (%s)",async kind=>{
+  const r=await exercise(kind);
+  // A denied prepared send may never reach the endpoint, or a neutralized
+  // receipt may reach it. Neither grants the old material, including metadata.
+  for(const frame of r.messages.slice(1)){
+    const old=frame.find(item=>item.role==="tool"&&item.tool_call_id==="search-first");
+    if(old)expect(old.content).toBe("[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]");
+    expect(JSON.stringify(frame)).not.toContain(before);
+  }
+  if(kind==="exact-selected")expect(r.raw).not.toContain("OUTSIDE-EXACT-LINE");
+},30000);
