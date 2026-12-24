@@ -20,7 +20,7 @@ vi.mock("electron",()=>({
 }));
 vi.mock("../../base/storage/token-usage-store",()=>({recordModelCall:()=>undefined,recordToolCall:()=>undefined,recordUsage:vi.fn(),recordRequest:vi.fn()}));
 
-type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected"|"late-clear"|"late-protected";
+type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected"|"late-clear"|"late-protected"|"protected-siblings"|"code-stable"|"code-rebind"|"code-alias-stable"|"code-alias-rebind";
 type Wire={messages:Array<{role:string;content:string;tool_call_id?:string}>;stream?:boolean};
 const before="FIRST-COBALT pigment",after="FRESH-COBALT pigment",other="SECOND-COBALT pigment";
 const toolArgs=JSON.stringify({query:"pigment",response_format:"concise",maxMatches:50});
@@ -35,9 +35,10 @@ let home="",root="",base="",protectedRoot="";
 let server:http.Server|undefined;
 let baseUrl="",wire:string[],blocked:string[],serverFailures:string[];
 let scenario:Scenario="stable";
+let activeMode:"work"|"code"="work",activeTool:"search_text"|"search_code"="search_text";
 const cleanup:Array<()=>void|Promise<void>>=[];
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();
+  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();activeMode="work";activeTool="search_text";
   base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-w1-real-owner-"));
   home=path.join(base,"test-home");root=path.join(base,"workspace");
   const isolate=path.join(base,"profile"),production=path.join(base,"unused-production");
@@ -72,7 +73,7 @@ beforeEach(async()=>{
         if(index>2)throw Error("unexpected request; no retries authorized by fixture");
         const id=index===0?"search-first":"search-next";
         const search=index===0||(index===1&&scenario==="changed-ignore");
-        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:"search_text",arguments:toolArgs}}]}:{role:"assistant",content:"synthetic W1 complete"};
+        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:activeTool,arguments:toolArgs}},...(index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
         const finish=search?"tool_calls":"stop";
         res.writeHead(200,{"content-type":request.stream?"text/event-stream":"application/json"});
         if(!request.stream){res.end(JSON.stringify({id:"fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{index:0,message,finish_reason:finish}]}));return;}
@@ -122,11 +123,11 @@ async function setup(){
   const owner=createWorkspaceBindingOwner();cleanup.push(()=>owner.dispose());
   registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as unknown as WebContents,isPrimaryModelBusy:()=>false});
   const invoke=(channel:string,input?:unknown)=>edge.handlers.get(channel)!(event,input);
-  const id=invoke(IPC.CHATS_CREATE,{mode:"work"}).id as string;
+  const id=invoke(IPC.CHATS_CREATE,{mode:activeMode}).id as string;
   const select=async()=>{
-    targets.setActive({sender:contents as unknown as WebContents,mode:"work",sessionId:id,rendererTargetId:"w1-real-fixture"});
+    targets.setActive({sender:contents as unknown as WebContents,mode:activeMode,sessionId:id,rendererTargetId:"w1-real-fixture"});
     edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[root]});
-    const picked=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:id});
+    const picked=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:activeMode,sessionId:id});
     expect(picked).toMatchObject({ok:true,selectionRef:expect.any(String)});
     const time=vi.spyOn(Date,"now").mockReturnValue(overrideDate);
     try{expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef})).toMatchObject({ok:true});}
@@ -135,8 +136,8 @@ async function setup(){
   };
   const firstBinding=await select();
   const {toolRegistry}=await import("../../tooling/registry/tool-registry");
-  const {registerSearchTextTool}=await import("../../agent/tools/search-code-tools");
-  registerSearchTextTool({native:"off"});
+  const {registerSearchTextTool,registerSearchCodeTool}=await import("../../agent/tools/search-code-tools");
+  registerSearchTextTool({native:"off"});registerSearchCodeTool({native:"off"});
   const permission=await import("../../platform/permission/permission");
   vi.spyOn(permission,"getCurrentLevel").mockReturnValue("per-action");
   const settings=await import("../../platform/settings/settings-facade");
@@ -171,10 +172,10 @@ async function setup(){
     path:path.join(root,"old.md"),name:"old.md",endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(fs.readFileSync(path.join(root,"old.md"))).digest("hex")
   }}]:[];
   const attachmentGrant=attachments.length?attachmentOwner.issue({sessionId:id,userTurnId:"user-w1",userRevision:1,userText:"Find pigment.",
-    attachments,assertCurrent(){if(store.getSessionKind(id)?.mode!=="work")throw Error("scope closed");}}):undefined;
+    attachments,assertCurrent(){if(store.getSessionKind(id)?.mode!==activeMode)throw Error("scope closed");}}):undefined;
   await transcript.append(id,{id:"user-w1",at:1000,kind:"user",turnId:"user-w1",revision:1,payload:{text:"Find pigment.",...(attachments.length?{attachments}: {})}});
   const memoryRun=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:profile.id,sessionMode:"persistent"},
-    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:"work"}});
+    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode}});
   cleanup.push(()=>memoryRun.close());
   const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:settings.loadGeneralSettings,
@@ -183,18 +184,20 @@ async function setup(){
     publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:{openRun:async()=>memoryRun}
   } as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
   const build=async()=>{
-    const original=store.captureWorkspaceBindingForRun(id,"work");if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
-    const {options}=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"user-w1",messages:[{role:"user",content:"Find pigment."}]},
+    const original=store.captureWorkspaceBindingForRun(id,activeMode);if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
+    const {options}=await runtime.buildOptions({sessionId:id,mode:activeMode,executionMode:activeMode,userTurnId:"user-w1",messages:[{role:"user",content:"Find pigment."}]},
       {workspaceAuthority:original,...(attachmentGrant?{attachmentGrant}:{})});
     expect(options.localRetrieval).toBeDefined();return options.localRetrieval!;
   };
   const lease=await build();
-  expect(lease.workspaceRoot("search_text")).toBe(fs.realpathSync(root));
+  expect(lease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
   return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings};
 }
 
 async function exercise(kind:Scenario){
   scenario=kind;
+  activeMode=kind.startsWith("code-")?"code":"work";
+  activeTool=kind.startsWith("code-alias-")?"search_code":"search_text";
   if(kind==="broad")for(const row of wideRows){
     const file=path.join(root,...row.path.split("/"));
     fs.mkdirSync(path.dirname(file));fs.writeFileSync(file,row.preview);
@@ -243,33 +246,33 @@ async function exercise(kind:Scenario){
     const result=await operation();
     // Actual SQLite append has completed. The caller's tool-round.ts binds the
     // receipt *after* this wrapped append returns; this is not a post-bind or final-send interposition.
-    if(method==="appendToolResult"&&++committed===1){
+    if(method==="appendToolResult"&&++committed===(kind==="protected-siblings"?2:1)){
       if(kind==="late-clear"||kind==="late-protected")lateArmed=true;
-      if(kind==="changed-content"||kind==="exact-selected")fs.writeFileSync(path.join(root,"old.md"),after);
+      if(kind==="changed-content"||kind==="exact-selected"||kind==="code-stable"||kind==="code-alias-stable")fs.writeFileSync(path.join(root,"old.md"),after);
       if(kind==="changed-ignore")fs.writeFileSync(path.join(root,".gitignore"),"old.md\n");
-      if(kind==="same-ms-rebind"){
+      if(kind==="same-ms-rebind"||kind==="code-rebind"||kind==="code-alias-rebind"){
         const next=await f.select();
         expect(next.boundAt).toBe(f.firstBinding.boundAt);expect(next.bindingId).not.toBe(f.firstBinding.bindingId);
-        expect(f.lease.workspaceRoot("search_text")).toBeUndefined();
+        expect(f.lease.workspaceRoot(activeTool)).toBeUndefined();
       }
       if(kind==="clear")expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
       if(kind==="disable-enable"){
         const originalOverrides=f.settings.loadGeneralSettings().toolModeOverrides??{};
         f.settings.saveGeneralSettings({toolModeOverrides:{...originalOverrides,search_text:{...originalOverrides.search_text,work:false}}});
-        expect(f.lease.current("search_text")).toBe(false);f.settings.saveGeneralSettings({toolModeOverrides:originalOverrides});
-        expect(f.lease.current("search_text")).toBe(false);
+        expect(f.lease.current(activeTool)).toBe(false);f.settings.saveGeneralSettings({toolModeOverrides:originalOverrides});
+        expect(f.lease.current(activeTool)).toBe(false);
       }
-      if(kind==="protected-observed"||kind==="protected-unobserved"){
+      if(kind==="protected-observed"||kind==="protected-unobserved"||kind==="protected-siblings"){
         fs.mkdirSync(protectedRoot);
-        if(kind==="protected-observed"){
+        if(kind==="protected-observed"||kind==="protected-siblings"){
           // A second *real* runtime admission and dispatcher operation sees
           // the present protection mapping; there is no test-set policy epoch.
           const next=await f.build();
           const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");
           const {ExecutionLedger}=await import("../../agent/loop/execution-ledger");
-          const observed=await dispatchToolCall({id:"protected-observer",name:"search_text",arguments:toolArgs},{
-            tools:[f.toolRegistry.getById("search_text")!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
-            toolContext:{mode:"work",userQuery:"Find pigment.",resolvedWorkspaceRoot:root,conversationId:f.id,runId:"observer",localRetrieval:next,fileAccessLevel:"per-action"}});
+          const observed=await dispatchToolCall({id:"protected-observer",name:activeTool,arguments:toolArgs},{
+            tools:[f.toolRegistry.getById(activeTool)!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
+            toolContext:{mode:activeMode,userQuery:"Find pigment.",resolvedWorkspaceRoot:root,conversationId:f.id,runId:"observer",localRetrieval:next,fileAccessLevel:"per-action"}});
           expect(observed.outcome).toBe("success");
         }
         fs.rmdirSync(protectedRoot);
@@ -277,16 +280,17 @@ async function exercise(kind:Scenario){
     }
     return result;
   }});
-  const result=await runAgentLoop({conversationMode:"work",vendorConfig:f.profile,memoryRun:f.memoryRun,transcriptSink:sink,runId:f.runId,
-    systemPrompt:"W1 synthetic offline retrieval",messages:[{role:"user",content:"Find pigment."}],tools:[f.toolRegistry.getById("search_text")!],
+  const result=await runAgentLoop({conversationMode:activeMode,vendorConfig:f.profile,memoryRun:f.memoryRun,transcriptSink:sink,runId:f.runId,
+    systemPrompt:"W1 synthetic offline retrieval",messages:[{role:"user",content:"Find pigment."}],tools:[f.toolRegistry.getById(activeTool)!],
     config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),
-    toolContext:{mode:"work",conversationId:f.id,runId:f.runId,userQuery:"Find pigment.",resolvedWorkspaceRoot:root,localRetrieval:f.lease,fileAccessLevel:"per-action"},
-    signal:f.signal.signal,checkPermission:async tool=>tool==="search_text"});
+    toolContext:{mode:activeMode,conversationId:f.id,runId:f.runId,userQuery:"Find pigment.",resolvedWorkspaceRoot:root,localRetrieval:f.lease,fileAccessLevel:"per-action"},
+    signal:f.signal.signal,checkPermission:async tool=>tool===activeTool});
   const entries=(await f.transcript.read(f.id)).entries;
   expect(wire.length).toBeGreaterThanOrEqual(1);
   expect(committed).toBeGreaterThanOrEqual(1);
   const expected=kind==="broad"?[...firstRows,...wideRows]:firstRows;
   const raw=pairedReceipt(entries,f.runId,"search-first",expected);
+  const siblingRaw=kind==="protected-siblings"?pairedReceipt(entries,f.runId,"search-sibling",expected):undefined;
   expect(raw).toContain(before);
   const messages=wire.map(body=>(JSON.parse(body) as Wire).messages);
   expect(JSON.stringify(messages[0])).toContain("Find pigment.");
@@ -295,10 +299,10 @@ async function exercise(kind:Scenario){
   // Preserve only synthetic tool rows/result bodies and exact wire SHA/length,
   // not full system/profile/HTTP headers. These are actual gate samples, not p95
   // or a statement about full application performance.
-  console.info("W1_ACTUAL_WIRE_EVIDENCE "+JSON.stringify({kind,committed,lateHits,raw,finalSamples,
+  console.info("W1_ACTUAL_WIRE_EVIDENCE "+JSON.stringify({kind,committed,lateHits,raw,siblingRaw,finalSamples,
     failure:result.failure??null,wire:wire.map((body,index)=>({index,bytes:Buffer.byteLength(body),sha256:createHash("sha256").update(body).digest("hex"),
       tools:messages[index].filter(item=>item.role==="tool").map(item=>({call:item.tool_call_id,content:item.content}))}))}));
-  return {result,raw,messages,at,entries,committed,runId:f.runId,expected,lateHits,finalSamples};
+  return {result,raw,siblingRaw,messages,at,entries,committed,runId:f.runId,expected,lateHits,finalSamples};
 }
 function pairedReceipt(entries:readonly TranscriptEntry[],runId:string,callId:string,expected:readonly ExpectedHit[]){
   const receipts=entries.filter(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId===callId);
@@ -307,18 +311,18 @@ function pairedReceipt(entries:readonly TranscriptEntry[],runId:string,callId:st
   if(receipt?.kind!=="tool_result")throw Error("no actual canonical SQLite paired receipt");
   expect(receipt.runId).toBe(runId);expect(receipt.payload.outcome).toBe("success");
   expect(receipt.payload.message.role).toBe("tool");
-  expect(receipt.payload.message.toolCallId).toBe(callId);expect(receipt.payload.message.name).toBe("search_text");
+  expect(receipt.payload.message.toolCallId).toBe(callId);expect(receipt.payload.message.name).toBe(activeTool);
   const parents=entries.filter(entry=>entry.id===receipt.payload.assistantEntryId);
   expect(parents).toHaveLength(1);
   const parent=parents[0];
   if(parent?.kind!=="assistant")throw Error("actual canonical declaration missing");
   expect(parent.runId).toBe(runId);expect(parent.seq).toBeLessThan(receipt.seq);
   const declarations=parent.payload.toolCalls?.filter(call=>call.id===callId)??[];
-  expect(declarations).toEqual([{id:callId,name:"search_text",arguments:toolArgs}]);
+  expect(declarations).toEqual([{id:callId,name:activeTool,arguments:toolArgs}]);
   expect(entries.filter(entry=>entry.kind==="assistant"&&entry.payload.toolCalls?.some(call=>call.id===callId))).toHaveLength(1);
   const raw=String(receipt.payload.message.content);
   const outer=JSON.parse(raw);
-  expect(outer).toMatchObject({outcome:"success",tool:"search_text"});
+  expect(outer).toMatchObject({outcome:"success",tool:activeTool});
   const result=JSON.parse(outer.output);
   expect(result).toMatchObject({totalMatches:expected.length,returnedMatches:expected.length,truncated:false,searchType:"content"});
   expect(result.scanLimited).toBeUndefined();expect(result.rejectedPaths).toBeUndefined();expect(result.skippedDirs).toBeUndefined();
@@ -383,3 +387,41 @@ it.each(["late-clear","late-protected"] as const)("W1 actual final gate: observe
   // occurred after the final gate observed loss of authority.
   assertNoOldEvidence(r.messages[0],r.expected);
 },30000);
+
+it.each(["code-stable","code-alias-stable"] as const)("W1 actual Code ordinary read survives content edit (%s)",async kind=>{
+  const r=await exercise(kind);
+  expect(r.result.failure).toBeUndefined();expect(r.messages).toHaveLength(2);
+  assertWholeObservation(r.at(1),r.raw);expect(r.at(1)).toContain(before);expect(r.at(1)).not.toContain(after);
+},30000);
+it.each(["code-rebind","code-alias-rebind"] as const)("W1 actual Code old Owner cannot survive real rebind (%s)",async kind=>{
+  const r=await exercise(kind);
+  if(r.messages.length===1)expect(r.result.failure).toBeDefined();
+  for(const frame of r.messages.slice(1))assertNoOldEvidence(frame,r.expected);
+},30000);
+it("W1 actual two pending siblings retire on observed protected-root change and restore",async()=>{
+  const r=await exercise("protected-siblings");
+  expect(r.committed).toBe(2);expect(r.siblingRaw).toContain(before);
+  if(r.messages.length===1)expect(r.result.failure).toBeDefined();
+  for(const frame of r.messages.slice(1)){
+    for(const call of ["search-first","search-sibling"]){
+      expect(frame.filter(item=>item.role==="tool"&&item.tool_call_id===call).map(item=>item.content)).toEqual(["[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]"]);
+    }
+    assertNoOldEvidence(frame,r.expected);
+  }
+},30000);
+
+it("finite protected root resolver rejects conflicting case-folded mappings without changing OS case settings",async()=>{
+  if(process.platform!=="win32")return; // This is a controlled Windows resolver conflict, not a claim of physical case-sensitive NTFS.
+  const a=path.join(base,"CaseAlias"),b=path.join(base,"casealias"),first=path.join(base,"physical-a"),second=path.join(base,"physical-b");
+  fs.mkdirSync(first);fs.mkdirSync(second);
+  vi.stubEnv("SystemRoot",a);vi.stubEnv("windir",b);
+  const native=fs.realpathSync.native;
+  vi.spyOn(fs.realpathSync,"native").mockImplementation(((value:fs.PathLike,...args:any[])=>{
+    if(value===a)return first;if(value===b)return second;
+    return Reflect.apply(native,fs.realpathSync,[value,...args]);
+  }) as typeof native);
+  const {captureProtectedRootObservation,protectedFilePolicy}=await import("../../agent/tools/protected-file-targets");
+  const proof=captureProtectedRootObservation();
+  expect(proof()).toBe("invalid");
+  const policy=protectedFilePolicy();expect(policy(first)).toBe(true);expect(policy(second)).toBe(true);
+});
