@@ -12,6 +12,7 @@ const edge=vi.hoisted(()=>({
   dialog:vi.fn(),shell:vi.fn(),spawn:vi.fn(),registry:vi.fn(),pauseRealpath:undefined as undefined|((root:string)=>Promise<void>),
   pauseRegistry:undefined as undefined|(()=>Promise<void>),
   beforeRealpath:undefined as undefined|((root:string)=>void),
+  afterRealpathError:undefined as undefined|((error:unknown)=>void),
 }));
 vi.mock("electron",()=>({
   app:{getPath:()=>edge.profile,getFileIcon:async()=>({isEmpty:()=>true})},
@@ -23,7 +24,8 @@ vi.mock("node:fs/promises",async original=>{
   const std=await original<typeof import("node:fs/promises")>();
   return {...std,realpath:async(input:string)=>{
     edge.beforeRealpath?.(input);
-    const actual=await std.realpath(input);
+    let actual:string;
+    try{actual=await std.realpath(input);}catch(error){edge.afterRealpathError?.(error);throw error;}
     // Only suspend the real resolved path's continuation, not the filesystem read.
     await edge.pauseRealpath?.(actual);
     return actual;
@@ -48,7 +50,7 @@ vi.mock("node:child_process",async original=>{
   }};
 });
 beforeEach(async()=>{
-  vi.resetModules();edge.handles.clear();edge.dialog.mockReset();edge.shell.mockReset().mockResolvedValue("");edge.spawn.mockReset();edge.registry.mockReset();edge.pauseRealpath=undefined;edge.pauseRegistry=undefined;edge.beforeRealpath=undefined;
+  vi.resetModules();edge.handles.clear();edge.dialog.mockReset();edge.shell.mockReset().mockResolvedValue("");edge.spawn.mockReset();edge.registry.mockReset();edge.pauseRealpath=undefined;edge.pauseRegistry=undefined;edge.beforeRealpath=undefined;edge.afterRealpathError=undefined;
   edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-open-authority-"));
   edge.folder=path.join(edge.base,"selected-root");fs.mkdirSync(edge.folder);
   edge.editor=path.join(edge.base,"Code.exe");fs.writeFileSync(edge.editor,"not an executable; controlled launch boundary");
@@ -184,6 +186,43 @@ describe("actual OPEN_IN host authority, controlled external launch edges",()=>{
       edge.beforeRealpath=undefined;edge.pauseRealpath=undefined;
       // Restore only these verified temporary fixture names if a controlled assertion failed.
       if(fs.existsSync(moved)){if(fs.lstatSync(edge.folder).isSymbolicLink())fs.unlinkSync(edge.folder);fs.renameSync(moved,edge.folder);}
+    }
+  });
+  it.each(["missing-root","parent-not-directory"] as const)("real rejected async realpath (%s) permanently retires only the observed cell even after restoration before catch",async how=>{
+    const h=await setup(),id=h.create(),sibling=h.create();
+    const parent=path.join(edge.base,"root-parent"),root=path.join(parent,"project");
+    fs.mkdirSync(root,{recursive:true});
+    const prior=await h.bind(id,root),other=await h.bind(sibling,root),oldScope=h.owner!.scope(id)!;
+    expect(prior.bindingId).not.toBe(other.bindingId);
+    const rootIdentity=fs.statSync(root,{bigint:true});
+    const displaced=path.join(edge.base,"displaced"),target=how==="missing-root"?root:parent;
+    const notices:string[]=[];const off=h.store.onWorkspaceBindingChanged(changed=>notices.push(changed));
+    let errorCode:string|undefined,restored=false;
+    edge.beforeRealpath=input=>{
+      if(input!==prior.workspaceRoot)return;
+      edge.beforeRealpath=undefined;fs.renameSync(target,displaced);
+      if(how==="parent-not-directory")fs.writeFileSync(parent,"synthetic non-directory parent");
+    };
+    edge.afterRealpathError=error=>{
+      edge.afterRealpathError=undefined;errorCode=(error as NodeJS.ErrnoException).code;
+      if(how==="parent-not-directory")fs.unlinkSync(parent);
+      fs.renameSync(displaced,target);restored=true;
+    };
+    try{
+      const first=await h.open(id);
+      console.info("[fixture actual realpath rejection]",how,errorCode,"restored before handler:",restored);
+      expect(["ENOENT","ENOTDIR"]).toContain(errorCode);expect(restored).toBe(true);
+      expect(fs.statSync(root,{bigint:true}).ino).toBe(rootIdentity.ino);
+      expect(first.ok).toBe(false);expect(edge.shell).not.toHaveBeenCalled();
+      const retired=!oldScope.current(),observed=[...notices];
+      const replay=await h.open(id);
+      expect(h.store.getWorkspaceBinding(sibling)).toEqual(other);
+      expect(await h.open(sibling)).toMatchObject({ok:true});
+      await h.bind(id,root);expect(await h.open(id)).toMatchObject({ok:true});
+      expect({retired,observed,replay:replay.ok}).toEqual({retired:true,observed:[id],replay:false});
+    }finally{
+      off();edge.beforeRealpath=undefined;edge.afterRealpathError=undefined;
+      if(fs.existsSync(displaced)){if(fs.existsSync(target)&&fs.statSync(target).isFile())fs.unlinkSync(target);fs.renameSync(displaced,target);}
     }
   });
   it.each(["render-process-gone","destroyed"] as const)("sticky %s invalidates the pending request and removes its listeners",async signal=>{
