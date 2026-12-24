@@ -97,6 +97,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   const targets = options.trustedHistory ? (await import("../../platform/interaction/active-chat-target")).activeChatTargetRegistry : createActiveChatTargetRegistry();
   const sessions = new Map<string, any>([["session-a", { id: "session-a", mode, messages: [], modelProfileId: "luna" }]]);
   const trustedIds=new Set<string>();
+  let trustedHistoryOrder:string[]|undefined;
   const originalUserData=isolatedAgentApp.userData;
   if(trustedStore){
     sessions.clear();
@@ -148,7 +149,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
       clock:options.clock,lifecycleHooks:options.lifecycleHooks,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}) as any,
     getSettingsWindow: () => settingsWindow as any, targets, getSession, getSessionModelSelectionRevision: id => trustedStore?.getSessionModelSelectionRevision(id)??modelSelectionRevision,
     ...(trustedStore?{getSessionKind:trustedStore.getSessionKind,getSessionForWorkspaceAccess:trustedStore.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:trustedStore.captureWorkspaceBindingForRun}:{}),
-    lookupSessionTitles: ids => trustedStore?.lookupSessionTitles(ids)??new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => trustedStore?.listSessions().map(x=>x.id)??[...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
+    lookupSessionTitles: ids => trustedStore?.lookupSessionTitles(ids)??new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => trustedHistoryOrder??trustedStore?.listSessions().map(x=>x.id)??[...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand:async (command:unknown)=>{
         if((command as {kind?:string}).kind==="projectRead"&&beforeProjectRead){
@@ -199,6 +200,21 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     const created=invoke(IPC.CHATS_CREATE,{mode,title});trustedIds.add(created.id);
     trustedStore.setSessionModelProfile(created.id,"luna");return created.id as string;
   };
+  // A real persisted legacy row, not a registered fresh APPEND: it must not
+  // receive an origin receipt. Used solely to test unknown ranked candidates.
+  const createUnprovenHistory=async(title:string,text:string)=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    const message={id:"legacy-"+crypto.randomUUID(),role:"user" as const,content:text};
+    const created=trustedStore.createSession({mode:"chat",title,modelProfileId:"luna",initialMessages:[message]});
+    trustedIds.add(created.id);
+    await store.append(created.id,{id:message.id,kind:"user",turnId:message.id,revision:1,payload:{text}});
+    return created.id;
+  };
+  const orderTrustedHistory=(ids:string[])=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    expect([...ids].sort()).toEqual(trustedStore.listSessions().map(x=>x.id).sort());
+    trustedHistoryOrder=[...ids];
+  };
   const bindTrusted=async(id:string,mode:"work"|"code",directory:string)=>{
     if(!trustedStore)throw Error("trusted history fixture required");
     fs.mkdirSync(directory,{recursive:true});select(id);isolatedAgentApp.f2Dialog.mockResolvedValueOnce({canceled:false,filePaths:[directory]});
@@ -232,7 +248,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
     memory=makeMemory();await registerTrusted();
   }
-  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,
+  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,createUnprovenHistory,orderTrustedHistory,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
@@ -491,25 +507,28 @@ it("waits for the actual pending provider settlement before closing the backend"
 });
 
 it("reports an exhausted history excerpt budget as an incomplete result, not as complete coverage", async () => {
-  const f = await fixture(); await f.user("session-a", "harbor " + "x".repeat(7000)); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "harbor current question"); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b"));
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor " + "x".repeat(7000)); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, "harbor current question"); f.memory.authorizeRun(f.event, b);
+  const run = await f.memory.openRun(f.input(b, "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "insufficient", selected: 1, covered: 1, retrieval: "excerpt-budget-exhausted" });
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).toContain("MEMORY_HISTORY_EXCERPT_BUDGET_EXHAUSTED");
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({ status: "insufficient", selected: 1, covered: 1, retrieval: "excerpt-budget-exhausted" });
+  expect(f.memory.getHistoryCoverage(b).diagnostics).toContain("MEMORY_HISTORY_EXCERPT_BUDGET_EXHAUSTED");
   expect(f.sent[0]).toContain("历史检索结果不完整"); expect(f.sent[0]).toContain("MEMORY_HISTORY_EXCERPT_BUDGET_EXHAUSTED"); expect(f.sent[0]).toContain("不能据此断言历史不存在");
   await run.close();
 });
 
 it("returns a labelled excerpt of an oversized earlier conversation instead of dropping it, and tells the model it is partial", async () => {
-  const f = await fixture(); await f.user("session-a", "start of an old discussion", "ua");
-  for (let i = 1; i < 20; i++) { const admission=f.memory.authorizeRun(f.event,"session-a"),input=f.input("session-a","old-run-"+i),run=await f.memory.openRun(input); await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:"assistant",content:(i===9?"zebra passport ":"filler "+i+" ")+"y".repeat(700)}}); await run.close();admission.release(); } f.sent.length=0;
-  await f.store.checkpoint("session-a");
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "zebra passport question", "ub"); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b"));
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  // Each response now has a distinct actual user APPEND; replaying the same
+  // user's original claim across 19 runs would correctly leave unknown origin.
+  for (let i = 1; i < 20; i++) { await f.user(a,i===1?"start of an old discussion":"continue the discussion "+i,"ua-"+i); const admission=f.memory.authorizeRun(f.event,a),input=f.input(a,"old-run-"+i),run=await f.memory.openRun(input); await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:"assistant",content:(i===9?"zebra passport ":"filler "+i+" ")+"y".repeat(700)}}); await run.close();admission.release(); } f.sent.length=0;
+  await f.store.checkpoint(a);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, "zebra passport question", "ub"); f.memory.authorizeRun(f.event, b);
+  const run = await f.memory.openRun(f.input(b, "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
   const request = f.sent[0];
   expect(request).toContain("zebra passport");
@@ -517,55 +536,58 @@ it("returns a labelled excerpt of an oversized earlier conversation instead of d
   expect(request).not.toContain("filler 2 "); expect(request).not.toContain("filler 17 ");
   expect(request).toContain("并非完整会话"); expect(request).toContain("不能据此断言片段之外没有相关内容");
   expect(request).not.toContain("历史检索结果不完整");
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete", excerpted: 1 });
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete", excerpted: 1 });
   expect(run.getMemoryUse?.()).toEqual({ facts: 0, historyMatches: 1, historyCoverage: "complete", historyExcerpted: true });
   await run.close();
 });
 
 async function twoDatedSessions(f: Awaited<ReturnType<typeof fixture>>, question: string) {
   const day = 86_400_000, now = Date.now();
-  await f.user("session-a", "harbor recent plan", "ua", now - day); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  f.sessions.set("session-c", { id: "session-c", mode: "chat", messages: [], modelProfileId: "luna" }); f.select("session-c");
-  await f.user("session-c", "harbor old plan", "uc", now - 10 * day); await f.store.checkpoint("session-c");
-  await primeHistory(f,'session-c');
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", question, "ub", now); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b")); await run.call(f.call()); await run.close();
-  return f.sent[0];
+  const a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor recent plan", "ua", now - day); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const c=f.createTrusted("chat");f.select(c);
+  await f.user(c, "harbor old plan", "uc", now - 10 * day); await f.store.checkpoint(c);
+  await primeHistory(f,c);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, question, "ub", now); f.memory.authorizeRun(f.event, b);
+  const run = await f.memory.openRun(f.input(b, "run-b")); await run.call(f.call()); await run.close();
+  return {request:f.sent[0],id:b};
 }
 
 it("limits history retrieval to the time window the user asked for and says so", async () => {
-  const f = await fixture(), request = await twoDatedSessions(f, "最近3天 harbor current question");
+  const f = await fixture("chat",{trustedHistory:true}), {request,id} = await twoDatedSessions(f, "最近3天 harbor current question");
   expect(request).toContain("harbor recent plan"); expect(request).not.toContain("harbor old plan");
   expect(request).toContain("已按时间限定检索历史"); expect(request).toContain("过去 3 天");
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", temporal: "applied" });
+  expect(f.memory.getHistoryCoverage(id)).toMatchObject({ status: "complete", temporal: "applied" });
 });
 
 it("retrieves across all time and sends no time notice when the question has no time intent", async () => {
-  const f = await fixture(), request = await twoDatedSessions(f, "harbor current question");
+  const f = await fixture("chat",{trustedHistory:true}), {request,id} = await twoDatedSessions(f, "harbor current question");
   expect(request).toContain("harbor recent plan"); expect(request).toContain("harbor old plan");
   expect(request).not.toContain("已按时间限定检索历史");
-  expect(f.memory.getHistoryCoverage("session-b").temporal).toBeUndefined();
+  expect(f.memory.getHistoryCoverage(id).temporal).toBeUndefined();
 });
 
 it("does not guess when the question names two different time windows", async () => {
-  const f = await fixture(), request = await twoDatedSessions(f, "昨天和上周 harbor current question");
+  const f = await fixture("chat",{trustedHistory:true}), {request} = await twoDatedSessions(f, "昨天和上周 harbor current question");
   expect(request).toContain("harbor old plan"); expect(request).not.toContain("已按时间限定检索历史");
 });
 
 it("finds the authorized named history at position 32 with no transcript authority from its title", async () => {
-  const f=await fixture(); await f.user("session-a","Orion rendezvous marker aubergine"); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  const target=f.sessions.get("session-a"); f.sessions.delete("session-a");
-  for(let i=0;i<31;i++){const id="older-"+i;f.sessions.set(id,{id,mode:"chat",messages:[{id:"placeholder",role:"user",content:"not verified"}],title:"unrelated",modelProfileId:"luna"});}
-  f.sessions.set("session-a",{...target,title:"Orion"});
-  f.sessions.set("session-b",{id:"session-b",mode:"code",messages:[],modelProfileId:"luna"});f.select("session-b");
-  await f.user("session-b","Orion previous conversation");f.memory.authorizeRun(f.event,"session-b");
-  const run=await f.memory.openRun(f.input("session-b","run-ranked"));
+  const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat","Orion");f.select(a);
+  await f.user(a,"Orion rendezvous marker aubergine"); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const old:string[]=[];for(let i=0;i<31;i++)old.push(await f.createUnprovenHistory("unrelated","not verified"));
+  const b=f.createTrusted("code");f.select(b);
+  // Catalog order is a controlled fixture, never authority: all 31 old
+  // records are actual canonical unknowns, and target stays exactly 32nd.
+  f.orderTrustedHistory([...old,a,b]);
+  await f.user(b,"Orion previous conversation");f.memory.authorizeRun(f.event,b);
+  const run=await f.memory.openRun(f.input(b,"run-ranked"));
   try {await run.call(f.call()); expect(f.sent[0]).toContain("aubergine"); expect(f.sent[0]).not.toContain("not verified");
     expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"partial"});
-    expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({selected:32,status:"insufficient"});
+    expect(f.memory.getHistoryCoverage(b)).toMatchObject({selected:32,status:"insufficient"});
   } finally {await run.close();}
 });
 
