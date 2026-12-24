@@ -20,7 +20,7 @@ vi.mock("electron",()=>({
 }));
 vi.mock("../../base/storage/token-usage-store",()=>({recordModelCall:()=>undefined,recordToolCall:()=>undefined,recordUsage:vi.fn(),recordRequest:vi.fn()}));
 
-type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected";
+type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected"|"late-clear"|"late-protected";
 type Wire={messages:Array<{role:string;content:string;tool_call_id?:string}>;stream?:boolean};
 const before="FIRST-COBALT pigment",after="FRESH-COBALT pigment",other="SECOND-COBALT pigment";
 const toolArgs=JSON.stringify({query:"pigment",response_format:"concise",maxMatches:50});
@@ -205,12 +205,37 @@ async function exercise(kind:Scenario){
   const {runAgentLoop}=await import("../../agent/loop/agent-loop");
   const {FileToolOutputStore}=await import("../../agent/loop/tool-output/file-tool-output-store");
   const original=createTranscriptSink({store:f.transcript,conversationId:f.id,runId:f.runId,assistantTurnId:"assistant-w1"});
-  let committed=0;
+  let committed=0,lateArmed=false,lateHits=0;
+  const finalSamples:Array<{steps:number;bytes:number;exhausted:boolean;elapsedMs:number;failure:string|undefined}>=[];
+  const observation=await import("../../agent/loop/search-observation"),realFrame=observation.createSearchSendFrame;
+  // Observe the real SDK's final gate. The wrapper delegates every budget check
+  // to the original and injects only controlled fixture changes *after* the
+  // caller's actual witness binding, immediately before the actual boundary.
+  vi.spyOn(observation,"createSearchSendFrame").mockImplementation(logical=>{
+    const frame=realFrame(logical),atFinal=frame.atFinal;
+    frame.atFinal=boundary=>atFinal(()=>{
+      const budget=frame.budget!;
+      let steps=0,bytes=0,failure:string|undefined;
+      const started=performance.now(),debit=budget.debit.bind(budget);
+      budget.debit=(units=1,amount=0)=>{steps+=units;bytes+=amount;return debit(units,amount);};
+      try{
+        if(lateArmed){
+          lateArmed=false;lateHits++;
+          if(kind==="late-clear")expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
+          if(kind==="late-protected")fs.mkdirSync(protectedRoot);
+        }
+        return boundary();
+      }catch(error){failure=error instanceof Error?error.message:String(error);throw error;}
+      finally{finalSamples.push({steps,bytes,exhausted:budget.exhausted,elapsedMs:performance.now()-started,failure});}
+    });
+    return frame;
+  });
   const sink=wrapTranscriptSink(original,{run:async(method,operation)=>{
     const result=await operation();
     // Actual SQLite append has completed. The caller's tool-round.ts binds the
     // receipt *after* this wrapped append returns; this is not a post-bind or final-send interposition.
     if(method==="appendToolResult"&&++committed===1){
+      if(kind==="late-clear"||kind==="late-protected")lateArmed=true;
       if(kind==="changed-content"||kind==="exact-selected")fs.writeFileSync(path.join(root,"old.md"),after);
       if(kind==="changed-ignore")fs.writeFileSync(path.join(root,".gitignore"),"old.md\n");
       if(kind==="same-ms-rebind"){
@@ -258,7 +283,13 @@ async function exercise(kind:Scenario){
   expect(JSON.stringify(messages[0])).toContain("Find pigment.");
   for(const frame of messages)for(const row of expected)expect(JSON.stringify(frame.filter(item=>item.role==="system"))).not.toContain(row.preview);
   const at=(index:number,call="search-first")=>messages[index]?.find(item=>item.role==="tool"&&item.tool_call_id===call)?.content??"";
-  return {result,raw,messages,at,entries,committed,runId:f.runId,expected};
+  // Preserve only synthetic tool rows/result bodies and exact wire SHA/length,
+  // not full system/profile/HTTP headers. These are actual gate samples, not p95
+  // or a statement about full application performance.
+  console.info("W1_ACTUAL_WIRE_EVIDENCE "+JSON.stringify({kind,committed,lateHits,raw,finalSamples,
+    failure:result.failure??null,wire:wire.map((body,index)=>({index,bytes:Buffer.byteLength(body),sha256:createHash("sha256").update(body).digest("hex"),
+      tools:messages[index].filter(item=>item.role==="tool").map(item=>({call:item.tool_call_id,content:item.content}))}))}));
+  return {result,raw,messages,at,entries,committed,runId:f.runId,expected,lateHits,finalSamples};
 }
 function pairedReceipt(entries:readonly TranscriptEntry[],runId:string,callId:string,expected:readonly ExpectedHit[]){
   const receipts=entries.filter(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId===callId);
@@ -331,4 +362,15 @@ it.each(["same-ms-rebind","clear","disable-enable","protected-observed","exact-s
     assertNoOldEvidence(frame,r.expected);
   }
   if(kind==="exact-selected")expect(r.raw).not.toContain("OUTSIDE-EXACT-LINE");
+},30000);
+
+it.each(["late-clear","late-protected"] as const)("W1 actual final gate: observed change after receipt binding is not sent (%s)",async kind=>{
+  const r=await exercise(kind);
+  expect(r.lateHits).toBe(1);
+  expect(r.messages).toHaveLength(1);
+  expect(r.result.failure).toBeDefined();
+  expect(r.finalSamples.some(sample=>sample.failure!==undefined)).toBe(true);
+  // First request never carried evidence; no following physical SDK request
+  // occurred after the final gate observed loss of authority.
+  assertNoOldEvidence(r.messages[0],r.expected);
 },30000);
