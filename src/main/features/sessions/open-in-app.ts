@@ -1,7 +1,7 @@
 // 应用定位方案参考 deepseek-harness 的 catalog/resolver。
 // 来源许可：MIT License, Copyright (c) 2026 DeepSeek。
-import { app, shell } from "electron";
-import { join } from "node:path";
+import { app, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { join, resolve } from "node:path";
 import { homedir, platform as osPlatform } from "node:os";
 import { access, constants as fsConstants, realpath, stat } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
@@ -336,49 +336,105 @@ export function launchDetachedApp(command: string, args: readonly string[], watc
   });
 }
 
-async function workspaceFor(id: string): Promise<{ root: string } | { code: string }> {
-  const binding = chatsStore.getWorkspaceBinding(id);
-  if (!binding) return { code: "NO_WORKSPACE" };
-  try {
-    const canonical = await realpath(binding.workspaceRoot);
-    return { root: canonical };
-  } catch { return { code: "WORKSPACE_MISSING" }; }
+type OpenAuthority = {
+  root:string;
+  current():boolean;
+  acceptsCanonical(root:string):boolean;
+  close():void;
+};
+type OpenInAppOptions = {getChatContents:()=>WebContents|null|undefined};
+
+/** Legacy remains its existing path contract. Isolated mode captures only the
+ * original, already admitted cell and the actual Main-owned window/frame. */
+function beginWorkspace(event:IpcMainInvokeEvent,id:string,options?:OpenInAppOptions):OpenAuthority|undefined{
+  const owner=options?.getChatContents(),frame=event.senderFrame;
+  const trusted=()=>Boolean(owner&&!owner.isDestroyed()&&options?.getChatContents()===owner
+    &&event.sender===owner&&frame&&event.senderFrame===frame&&owner.mainFrame===frame);
+  const captured=chatsStore.captureWorkspaceBindingForAccess(id,trusted);
+  if(captured===undefined){
+    const binding=chatsStore.getWorkspaceBinding(id);
+    return binding?{root:binding.workspaceRoot,current:()=>true,acceptsCanonical:()=>true,close:()=>{}}:undefined;
+  }
+  if(!captured||!owner||!trusted())return undefined;
+  let live=true;
+  const invalidate=()=>{live=false;};
+  const navigation=(details:{isMainFrame?:boolean;isSameDocument?:boolean},_url?:string,inPlace?:boolean,main?:boolean)=>{
+    if((details.isMainFrame??main)===true&&(details.isSameDocument??inPlace)!==true)invalidate();
+  };
+  owner.on("did-start-navigation",navigation);owner.on("destroyed",invalidate);owner.on("render-process-gone",invalidate);
+  const current=()=>live&&trusted()&&captured.directoryCurrent();
+  return {
+    root:captured.binding.workspaceRoot,
+    current,
+    acceptsCanonical(canonical){
+      // A known different mapping is already evidence against this cell, even if
+      // the address was restored before the next check. Never sign the new mapping.
+      if(resolve(canonical)!==captured.binding.workspaceRoot){
+        captured.observedDirectoryKey(undefined);return false;
+      }
+      return current();
+    },
+    close(){
+      owner.removeListener("did-start-navigation",navigation);owner.removeListener("destroyed",invalidate);owner.removeListener("render-process-gone",invalidate);
+    },
+  };
+}
+async function workspaceFor(authority:OpenAuthority):Promise<{root:string}|{code:"NO_WORKSPACE"|"WORKSPACE_MISSING"}>{
+  try{
+    const canonical=await realpath(authority.root);
+    return authority.acceptsCanonical(canonical)?{root:canonical}:{code:"NO_WORKSPACE"};
+  }catch{
+    return {code:authority.current()?"WORKSPACE_MISSING":"NO_WORKSPACE"};
+  }
 }
 
-export function registerOpenInAppIpc(ipcOption?: IpcScope): void {
+export function registerOpenInAppIpc(ipcOption?: IpcScope,options?:OpenInAppOptions): void {
   const scope = ipcOption ?? createIpcScope();
-  scope.handle(IPC.WORKSPACE_OPEN_IN_LIST_APPS, async (_event, payload: { sessionId?: string }) => {
+  scope.handle(IPC.WORKSPACE_OPEN_IN_LIST_APPS, async (event:IpcMainInvokeEvent, payload: { sessionId?: string }) => {
     if (!payload?.sessionId) return { ok: false as const, code: "NO_WORKSPACE" as const };
-    const workspace = await workspaceFor(payload.sessionId);
-    if ("code" in workspace) return { ok: false as const, code: workspace.code as "NO_WORKSPACE" };
-    const found = await detectedApps();
-    const explorer = await systemExplorerIcon();
-    const menu: OpenInAppEntry[] = [{ id: "explorer", name: "资源管理器", icon: explorer }];
-    for (const launch of found.values()) {
-      menu.push({ id: launch.id, name: launch.name, icon: await launcherIcon(launch.command) });
-    }
-    return { ok: true as const, apps: menu, preferred: lastOpened ?? "explorer" };
+    const authority=beginWorkspace(event,payload.sessionId,options);
+    if(!authority)return {ok:false as const,code:"NO_WORKSPACE" as const};
+    try{
+      const workspace=await workspaceFor(authority);
+      if("code" in workspace)return {ok:false as const,code:workspace.code as "NO_WORKSPACE"};
+      if(!authority.current())return {ok:false as const,code:"NO_WORKSPACE" as const};
+      const found=await detectedApps();
+      if(!authority.current())return {ok:false as const,code:"NO_WORKSPACE" as const};
+      const explorer=await systemExplorerIcon();
+      const menu:OpenInAppEntry[]=[{id:"explorer",name:"资源管理器",icon:explorer}];
+      for(const launch of found.values())menu.push({id:launch.id,name:launch.name,icon:await launcherIcon(launch.command)});
+      // This is just a display menu, never a reusable launch permission.
+      if(!authority.current())return {ok:false as const,code:"NO_WORKSPACE" as const};
+      return {ok:true as const,apps:menu,preferred:lastOpened??"explorer"};
+    }finally{authority.close();}
   });
-  scope.handle(IPC.WORKSPACE_OPEN_IN, async (_event, payload: { sessionId?: string; appId?: string }) => {
-    if (!payload?.sessionId || !payload?.appId) return { ok: false as const, code: "WORKSPACE_MISSING" as const };
-    const workspace = await workspaceFor(payload.sessionId);
-    if ("code" in workspace) return { ok: false as const, code: workspace.code as "NO_WORKSPACE" };
-    if (payload.appId === "explorer") {
-      const failure = await shell.openPath(workspace.root);
-      if (failure) return { ok: false as const, code: "LAUNCH_FAILED" as const, error: failure };
-      lastOpened = "explorer";
-      return { ok: true as const };
-    }
-    const found = await detectedApps();
-    const launch = found.get(payload.appId);
-    if (!launch) return { ok: false as const, code: "APP_NOT_FOUND" as const };
-    try {
-      await launchDetachedApp(launch.command, [...launch.args, workspace.root]);
-      lastOpened = payload.appId;
-      return { ok: true as const };
-    } catch (failure) {
-      detection = null;
-      return { ok: false as const, code: "LAUNCH_FAILED" as const, error: failure instanceof Error ? failure.message : String(failure) };
-    }
+  scope.handle(IPC.WORKSPACE_OPEN_IN, async (event:IpcMainInvokeEvent, payload: { sessionId?: string; appId?: string }) => {
+    if(!payload?.sessionId||!payload?.appId)return {ok:false as const,code:"WORKSPACE_MISSING" as const};
+    const authority=beginWorkspace(event,payload.sessionId,options);
+    if(!authority)return {ok:false as const,code:"NO_WORKSPACE" as const};
+    try{
+      const workspace=await workspaceFor(authority);
+      if("code" in workspace)return {ok:false as const,code:workspace.code};
+      if(payload.appId==="explorer"){
+        if(!authority.current())return {ok:false as const,code:"NO_WORKSPACE" as const};
+        const failure=await shell.openPath(workspace.root);
+        if(failure)return {ok:false as const,code:"LAUNCH_FAILED" as const,error:failure};
+        lastOpened="explorer";return {ok:true as const};
+      }
+      if(!authority.current())return {ok:false as const,code:"NO_WORKSPACE" as const};
+      const found=await detectedApps();
+      const launch=found.get(payload.appId);
+      if(!authority.current())return {ok:false as const,code:"NO_WORKSPACE" as const};
+      if(!launch)return {ok:false as const,code:"APP_NOT_FOUND" as const};
+      try{
+        // The spawn is synchronous inside launchDetachedApp; no await separates
+        // the original cell/frame check from initiating the external action.
+        await launchDetachedApp(launch.command,[...launch.args,workspace.root]);
+        lastOpened=payload.appId;return {ok:true as const};
+      }catch(failure){
+        detection=null;
+        return {ok:false as const,code:"LAUNCH_FAILED" as const,error:failure instanceof Error?failure.message:String(failure)};
+      }
+    }finally{authority.close();}
   });
 }

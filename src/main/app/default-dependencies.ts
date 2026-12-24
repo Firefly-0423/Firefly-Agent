@@ -1270,7 +1270,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     // 会话工作区的只读文件（右侧文件树与预览）
     workspaceFiles = registerWorkspaceFilesIpc(ipc, { getChatContents: () => reactChatWindow?.webContents,projectGrant:defaultMemory?.projectLessonGrant });
     // 工作区右上角“打开”菜单：探测本机应用并执行打开
-    registerOpenInAppIpc(ipc);
+    registerOpenInAppIpc(ipc,{getChatContents:()=>reactChatWindow?.webContents});
 
     // AG-UI 事件桥：渲染端 invoke(AGUI_RUN) 后由 FireflyAgent 跑 Agent 循环并透传事件
     registerAgUiIpc(

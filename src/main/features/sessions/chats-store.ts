@@ -476,10 +476,11 @@ export function captureWorkspaceBindingForRun(sessionId:string,mode:Conversation
 }
 /** A consumer captures the actual live cell once, never a replacement grant at the same path.
  * undefined preserves the legacy composition; null is an isolated owner denial. */
-export function captureWorkspaceBindingForAccess(sessionId:string) {
+export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>boolean) {
   if(!processWorkspace)return undefined;
+  if(admitted&&!admitted())return null; // Reject a foreign isolated caller before any directory probe.
   const scope=processWorkspace.scope(sessionId);
-  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent}) : null;
+  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey}) : null;
 }
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
   if(!processWorkspace)return read(sessionId)?.workspaceBinding;

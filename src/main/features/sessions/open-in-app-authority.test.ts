@@ -11,6 +11,7 @@ const edge=vi.hoisted(()=>({
   handles:new Map<string,(event:any,input?:any)=>any>(),
   dialog:vi.fn(),shell:vi.fn(),spawn:vi.fn(),registry:vi.fn(),pauseRealpath:undefined as undefined|((root:string)=>Promise<void>),
   pauseRegistry:undefined as undefined|(()=>Promise<void>),
+  beforeRealpath:undefined as undefined|((root:string)=>void),
 }));
 vi.mock("electron",()=>({
   app:{getPath:()=>edge.profile,getFileIcon:async()=>({isEmpty:()=>true})},
@@ -21,6 +22,7 @@ vi.mock("electron",()=>({
 vi.mock("node:fs/promises",async original=>{
   const std=await original<typeof import("node:fs/promises")>();
   return {...std,realpath:async(input:string)=>{
+    edge.beforeRealpath?.(input);
     const actual=await std.realpath(input);
     // Only suspend the real resolved path's continuation, not the filesystem read.
     await edge.pauseRealpath?.(actual);
@@ -46,7 +48,7 @@ vi.mock("node:child_process",async original=>{
   }};
 });
 beforeEach(async()=>{
-  vi.resetModules();edge.handles.clear();edge.dialog.mockReset();edge.shell.mockReset().mockResolvedValue("");edge.spawn.mockReset();edge.registry.mockReset();edge.pauseRealpath=undefined;edge.pauseRegistry=undefined;
+  vi.resetModules();edge.handles.clear();edge.dialog.mockReset();edge.shell.mockReset().mockResolvedValue("");edge.spawn.mockReset();edge.registry.mockReset();edge.pauseRealpath=undefined;edge.pauseRegistry=undefined;edge.beforeRealpath=undefined;
   edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-open-authority-"));
   edge.folder=path.join(edge.base,"selected-root");fs.mkdirSync(edge.folder);
   edge.editor=path.join(edge.base,"Code.exe");fs.writeFileSync(edge.editor,"not an executable; controlled launch boundary");
@@ -63,9 +65,8 @@ async function setup(isolated=true){
   const {createWorkspaceBindingOwner}=await import("./workspace-binding-owner");const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
   const owner=isolated?createWorkspaceBindingOwner():undefined;
   registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as unknown as WebContents,isPrimaryModelBusy:()=>false});
-  // Supply the same host window edge to the actual consumer. The current registration
-  // ignores this argument; its missing trust wiring is intentionally under test.
-  (registerOpenInAppIpc as (scope:undefined,options:{getChatContents:()=>WebContents})=>void)(undefined,{getChatContents:()=>contents as unknown as WebContents});
+  // Supply the actual same Main-owned window edge to the real consumer.
+  registerOpenInAppIpc(undefined,{getChatContents:()=>contents as unknown as WebContents});
   const invoke=(channel:string,input?:any,from=event)=>edge.handles.get(channel)!(from,input);
   const create=()=>invoke(IPC.CHATS_CREATE,{mode:"work"}).id as string;
   const bind=async(id:string,root=edge.folder)=>{
@@ -94,10 +95,14 @@ describe("actual OPEN_IN host authority, controlled external launch edges",()=>{
     const wrongFrame={sender:h.contents,senderFrame:{}};
     const wrongWindow=Object.assign(new EventEmitter(),{id:98,mainFrame:{},isDestroyed:()=>false});
     let foreignRootProbes=0;edge.pauseRealpath=async()=>{foreignRootProbes++;};
+    const syncProbe=vi.spyOn(fs,"realpathSync");
     const staleFrame=await h.open(id,"explorer",wrongFrame);
     const staleWindow=await h.open(id,"explorer",{sender:wrongWindow,senderFrame:wrongWindow.mainFrame});
+    expect(await h.invoke(IPC.WORKSPACE_OPEN_IN_LIST_APPS,{sessionId:id},wrongFrame)).toMatchObject({ok:false});
+    expect(edge.registry).not.toHaveBeenCalled();
+    const foreignSyncProbes=syncProbe.mock.calls.length;syncProbe.mockRestore();
     expect(h.store.getWorkspaceBinding(id)).toEqual(b);
-    expect({wrongFrame:staleFrame.ok,wrongWindow:staleWindow.ok,shellCalls:edge.shell.mock.calls.length,foreignRootProbes}).toEqual({wrongFrame:false,wrongWindow:false,shellCalls:1,foreignRootProbes:0});
+    expect({wrongFrame:staleFrame.ok,wrongWindow:staleWindow.ok,shellCalls:edge.shell.mock.calls.length,foreignRootProbes,foreignSyncProbes}).toEqual({wrongFrame:false,wrongWindow:false,shellCalls:1,foreignRootProbes:0,foreignSyncProbes:0});
   });
   it("installed-app menu is not a launch grant; actual independent sibling scope still works",async()=>{
     const h=await setup(),first=h.create(),second=h.create();const old=await h.bind(first);const sibling=await h.bind(second);
@@ -137,10 +142,11 @@ describe("actual OPEN_IN host authority, controlled external launch edges",()=>{
       const pending=h.open(id);await g.reached;fs.renameSync(edge.folder,moved);fs.mkdirSync(edge.folder);
       const exchanged=fs.statSync(edge.folder,{bigint:true});expect([exchanged.dev,exchanged.ino]).not.toEqual([original.dev,original.ino]);
       const sibling=h.create(),newBinding=await h.bind(sibling);expect(newBinding.bindingId).not.toBe(old.bindingId);
-      g.release();const oldResult=await pending,oldCalls=edge.shell.mock.calls.length,retired=!scope.current();
+      const changes:string[]=[];const stop=h.store.onWorkspaceBindingChanged(changed=>changes.push(changed));
+      g.release();const oldResult=await pending,oldCalls=edge.shell.mock.calls.length,retired=!scope.current();stop();
       expect(await h.open(sibling)).toMatchObject({ok:true});fs.renameSync(edge.folder,replacement);fs.renameSync(moved,edge.folder);
       const restored=await h.open(id);await h.bind(id);expect(await h.open(id)).toMatchObject({ok:true});
-      expect({oldLaunch:oldResult.ok,oldCalls,retired,restored:restored.ok}).toEqual({oldLaunch:false,oldCalls:0,retired:true,restored:false});
+      expect({oldLaunch:oldResult.ok,oldCalls,retired,restored:restored.ok,changes}).toEqual({oldLaunch:false,oldCalls:0,retired:true,restored:false,changes:[id]});
     }finally{g.release();}
   });
   it.each(["details","legacy-args"] as const)("main-frame navigation during a real lookup (%s event) invalidates the old launch without revoking an independent valid root",async shape=>{
@@ -153,6 +159,45 @@ describe("actual OPEN_IN host authority, controlled external launch edges",()=>{
       expect(h.store.getWorkspaceBinding(id)).toEqual(binding);
       expect(await h.open(id)).toMatchObject({ok:true});
       expect({oldLaunch:result.ok,oldCalls}).toEqual({oldLaunch:false,oldCalls:0});
+    }finally{g.release();}
+  });
+  it("an observed different canonical target permanently retires the captured cell even after its original mapping is restored",async()=>{
+    const h=await setup(),id=h.create(),binding=await h.bind(id),scope=h.owner!.scope(id)!;
+    const original=fs.statSync(edge.folder,{bigint:true}),moved=path.join(edge.base,"original-mapping"),different=path.join(edge.base,"different-target");
+    fs.mkdirSync(different);
+    edge.beforeRealpath=input=>{
+      if(input!==binding.workspaceRoot)return;
+      edge.beforeRealpath=undefined;fs.renameSync(edge.folder,moved);fs.symlinkSync(different,edge.folder,"junction");
+    };
+    let observed:string|undefined;
+    edge.pauseRealpath=async actual=>{
+      edge.pauseRealpath=undefined;observed=actual;
+      fs.unlinkSync(edge.folder);fs.renameSync(moved,edge.folder);
+    };
+    try{
+      const result=await h.open(id);
+      expect(observed).toBe(fs.realpathSync(different));
+      expect(fs.statSync(edge.folder,{bigint:true}).ino).toBe(original.ino);
+      expect(result.ok).toBe(false);expect(edge.shell).not.toHaveBeenCalled();expect(scope.current()).toBe(false);
+      expect(await h.open(id)).toMatchObject({ok:false});await h.bind(id);expect(await h.open(id)).toMatchObject({ok:true});
+    }finally{
+      edge.beforeRealpath=undefined;edge.pauseRealpath=undefined;
+      // Restore only these verified temporary fixture names if a controlled assertion failed.
+      if(fs.existsSync(moved)){if(fs.lstatSync(edge.folder).isSymbolicLink())fs.unlinkSync(edge.folder);fs.renameSync(moved,edge.folder);}
+    }
+  });
+  it.each(["render-process-gone","destroyed"] as const)("sticky %s invalidates the pending request and removes its listeners",async signal=>{
+    const h=await setup(),id=h.create(),binding=await h.bind(id),g=pauseRoot(binding.workspaceRoot);
+    const listeners=()=>["did-start-navigation","render-process-gone","destroyed"].map(name=>h.contents.listenerCount(name));
+    const baseline=listeners();
+    try{
+      const pending=h.open(id);await g.reached;
+      expect(listeners().every((count,i)=>count===baseline[i]+1)).toBe(true);
+      h.contents.emit(signal,{});g.release();
+      expect(await pending).toMatchObject({ok:false});expect(edge.shell).not.toHaveBeenCalled();
+      expect(listeners().every((count,i)=>count<=baseline[i])).toBe(true);
+      // Simulated lifetime notification only; no real window/process destroyed.
+      expect(h.store.getWorkspaceBinding(id)).toEqual(binding);
     }finally{g.release();}
   });
   it("an actual app-detector await cannot start an editor after its originating grant is revoked",async()=>{
