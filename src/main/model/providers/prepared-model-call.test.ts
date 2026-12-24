@@ -945,7 +945,7 @@ describe("single first-invoke check (B lane)", () => {
     const f=fixture("openai"), order:string[]=[], bodies:string[]=[];
     vi.stubGlobal("fetch",vi.fn(async (request:Request)=>{order.push("fetch");bodies.push(await request.text());return sse("openai");}));
     const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{validateCurrent:()=>{order.push("check");}});
-    expect(order).toEqual(["check"]); // capture, not a dispatch check
+    expect(order).toEqual(["check","check"]); // capture and prepared private check, not dispatch
     const input={prepared,config:f.config,timeoutMs:1000,allowRetries:false,
       guardSend:async(send:()=>Promise<Response>,attempt:number)=>{order.push("gate:"+attempt);return send();},
       onModelExecution:(phase:"start"|"end",terminal?:"completed"|"failed"|"cancelled")=>{order.push(terminal?phase+":"+terminal:phase);},
@@ -953,7 +953,7 @@ describe("single first-invoke check (B lane)", () => {
     await dispatchPreparedModelCall(input);
     expect(bodies).toEqual([prepared.serializedBody]);
     // Existing first-invoke #2 produces one extra adjacent check between gate and start, the intended RED.
-    expect(order).toEqual(["check","check","check","gate:0","check","start","check","delivery","fetch","end:completed"]);
+    expect(order).toEqual(["check","check","check","check","gate:0","check","start","check","delivery","fetch","end:completed"]);
     await expect(dispatchPreparedModelCall(input)).rejects.toThrow("MEMORY_CONTEXT_REQUEST_CHANGED");
     expect(bodies).toHaveLength(1);expect(order.filter(x=>x==="delivery")).toHaveLength(1);
   });
@@ -1011,6 +1011,6 @@ describe("single first-invoke check (B lane)", () => {
       onModelExecution:phase=>{order.push(phase);},beforeActualDelivery:()=>{order.push("delivery");},
     });
     expect(bodies).toEqual([prepared.serializedBody,prepared.serializedBody]);
-    expect(order).toEqual(["check","check","check","gate:0","check","start","check","delivery","fetch","check","gate:1","check","delivery","fetch","end"]);
+    expect(order).toEqual(["check","check","check","check","gate:0","check","start","check","delivery","fetch","check","gate:1","check","delivery","fetch","end"]);
   });
 });
