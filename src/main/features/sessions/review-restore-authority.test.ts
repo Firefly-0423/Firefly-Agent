@@ -61,9 +61,7 @@ async function setup(){
   }
   return {id,store,owner,invoke,active,bind,tracker,runs,event,historical,capture};
 }
-const changed=(name="note.txt")=>({file:path.join(edge.root,name),before:"Original synthetic bytes
-",after:"Changed synthetic bytes
-"});
+const changed=(name="note.txt")=>({file:path.join(edge.root,name),before:"Original synthetic bytes\n",after:"Changed synthetic bytes\n"});
 function gate(){let release!:()=>void,reached!:()=>void;const waiting=new Promise<void>(resolve=>{release=resolve;}),arrived=new Promise<void>(resolve=>{reached=resolve;});return {release,arrived,wait:()=>{reached();return waiting;}};}
 
 describe("registered historical review IPC consumes only a fresh explicit workspace operation",()=>{

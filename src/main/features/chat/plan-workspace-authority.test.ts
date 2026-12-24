@@ -86,8 +86,7 @@ async function setup(){
   };
   return {id,owner,store,bind,build,open,plan,prepareAgentLoopRun,admitQueuedPlanAtDispatch,invoke,contents};
 }
-const payload="# Synthetic proposed work
-- [ ] PLAN_SECRET_FROM_A";
+const payload="# Synthetic proposed work\n- [ ] PLAN_SECRET_FROM_A";
 async function draft(f:Awaited<ReturnType<typeof setup>>){
   const run=await f.open();try{
     expect((await run.dispatch("enter_plan_mode")).outcome).toBe("success");
@@ -142,9 +141,7 @@ describe("actual ordinary Code plan dispatcher and both runtime preparation path
   });
   it("a plan-write exception under read-only does not grant arbitrary .gitignore modification",async()=>{
     const f=await setup();await f.bind(edge.a);edge.level="read-only";
-    const ignored=path.join(edge.a,".gitignore"),before="# User-authored ignore
-private.txt
-";fs.writeFileSync(ignored,before);
+    const ignored=path.join(edge.a,".gitignore"),before="# User-authored ignore\nprivate.txt\n";fs.writeFileSync(ignored,before);
     const run=await f.open();try{
       expect((await run.dispatch("enter_plan_mode")).outcome).toBe("success");
       await run.dispatch("write_plan",{content:payload});
