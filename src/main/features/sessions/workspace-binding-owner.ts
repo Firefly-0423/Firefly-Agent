@@ -98,13 +98,14 @@ export function createWorkspaceBindingOwner() {
       if (!old) return undefined;
       // Retire all previous captures before attempting either projection write.
       const pending=Object.freeze({mode:old.mode}); slots.set(id,pending);
+      const current=()=>live && slots.get(id)===pending;
       return Object.freeze({
+        current,
         newBinding(input:ConversationWorkspaceBinding):Readonly<ConversationWorkspaceBinding>{
-          if(!live)throw new Error("WORKSPACE_OWNER_FROZEN");
+          if(!current())throw new Error("WORKSPACE_OWNER_FROZEN");
           return Object.freeze({workspaceRoot:input.workspaceRoot,displayName:input.displayName,boundAt:input.boundAt,bindingId:randomUUID()});
         },
         publish(binding:Readonly<ConversationWorkspaceBinding>,directory:WorkspaceDirectoryProof){
-          const current=()=>live && slots.get(id)===pending;
           if(!current() || binding.workspaceRoot!==directory.root || !matchesWorkspaceDirectory(directory) || !current())return false;
           slots.set(id,Object.freeze({mode:pending.mode,binding,directory:Object.freeze({...directory}),turn:{}}));return true;
         },

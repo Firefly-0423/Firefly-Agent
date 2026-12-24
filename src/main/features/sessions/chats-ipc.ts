@@ -292,7 +292,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     memory ? memory.mutate(event, id, ids, commit) : commit();
 
   chatsStore.initialize(options.workspaceBindingOwner);
-  const choices=options.workspaceBindingOwner ? createWorkspaceFolderChoices(options.workspaceBindingOwner,()=>options.getChatContents?.(),activeChatTargetRegistry,validateAndNormalizeWorkspace) : undefined;
+  const choices=options.workspaceBindingOwner ? createWorkspaceFolderChoices(options.workspaceBindingOwner,()=>options.getChatContents?.(),activeChatTargetRegistry,validateAndNormalizeWorkspace,(id,mode)=>chatsStore.workspaceScopeForSelection(options.workspaceBindingOwner!,id,mode)) : undefined;
   // 进程刚启动时没有任何存活的运行，磁盘上遗留的插话标记都已过期，清回普通队列
   chatsStore.clearStalePendingAdjustMarks();
 

@@ -13,7 +13,7 @@ type Choice = {
 const mode=(v:unknown):v is Mode=>v==="work"||v==="code";
 export function createWorkspaceFolderChoices(
   owner:WorkspaceBindingOwner, getChat:()=>WebContents|undefined, active:ActiveChatTargetRegistry,
-  normalize:(p:string)=>string,
+  normalize:(p:string)=>string, scopeForSelection:(id:string,mode:Mode)=>WorkspaceScope|undefined,
 ) {
   // One outstanding choice per store, no collection of claims and no durable grants here.
   let current:Choice|undefined;
@@ -24,9 +24,12 @@ export function createWorkspaceFolderChoices(
     && performance.now()<c.expires && (!c.scope||c.scope.current()) && owner.isLive() && current===c;
   function start(e:Event,d:Destination|undefined){
     if(!owner.isLive()||!trusted(e)||!d||!mode(d.mode)||(d.purpose!=="new-task"&&d.purpose!=="bind-session"))return undefined;
-    const target=active.getActive(), scope=d.purpose==="bind-session"?owner.scope(d.sessionId):undefined;
-    if(d.purpose==="bind-session" && (!scope||scope.mode!==d.mode||target?.sessionId!==d.sessionId||
-      target.mode!==d.mode||target.webContentsId!==e.sender.id))return undefined;
+    const target=active.getActive();
+    let scope:WorkspaceScope|undefined;
+    if(d.purpose==="bind-session"){
+      if(target?.sessionId!==d.sessionId||target.mode!==d.mode||target.webContentsId!==e.sender.id)return undefined;
+      scope=scopeForSelection(d.sessionId,d.mode);if(!scope||scope.mode!==d.mode||!scope.current())return undefined;
+    }
     if(d.purpose==="new-task" && target && (target.mode!==d.mode||target.webContentsId!==e.sender.id))return undefined;
     drop();
     if(!owner.isLive())return undefined;

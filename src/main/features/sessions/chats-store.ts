@@ -15,7 +15,7 @@ import {
 import type { ContextUsageSnapshot } from "../../../shared/context-usage";
 
 let ready = false;
-// Explicit store construction only; absent in the shipped desktop composition until durable migration.
+// A primary process installs one fresh Owner. Durable chat data is display/history only.
 let processWorkspace: WorkspaceBindingOwner | undefined;
 const storeInstance=Object.freeze({});
 let unreadable = false;
@@ -201,6 +201,40 @@ export function getCachedSessionIdsForCoverage(): CachedCoverageSessions {
 
 export function getRootDir(): string { return directory; }
 export function getSession(id: string): ChatSession | null { return read(id); }
+// Explicit selection only, not a hot read/recall path. No old projection becomes authority.
+function workspaceSessionIdentity(id:string,mode:ConversationMode) {
+  if(!ready || unreadable || !processWorkspace?.isLive() || (mode!=="work" && mode!=="code") ||
+    typeof id!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
+    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i.test(id) || volatile.has(id))return undefined;
+  const row=catalog.filter(entry=>entry.id===id);
+  if(row.length!==1 || row[0].mode!==mode || row[0].purpose!==undefined)return undefined;
+  const filename=filenameFor(id);
+  // Inspect only the expected regular body; do not reuse a previous parse after a reentrant write.
+  const version=()=>{
+    const stat=fs.lstatSync(filename,{bigint:true});
+    return stat.isFile() && stat.ino!==0n && stat.nlink===1n
+      ? [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs,stat.birthtimeNs].join(":") : undefined;
+  };
+  try {
+    const before=version();if(!before)return undefined;
+    const session=read(id);
+    const current=()=>processWorkspace?.isLive()===true && !unreadable && !volatile.has(id) &&
+      catalog.filter(entry=>entry.id===id).length===1 && catalog.includes(row[0]) &&
+      version()===before;
+    if(!session || session.id!==id || session.mode!==mode || session.purpose!==undefined ||
+      (session.temporary!==undefined && session.temporary!==false) || !current())return undefined;
+    return {session,current:()=>{try{return current();}catch{return false;}}};
+  }catch{return undefined;}
+}
+
+/** Only the trusted, active Main picker may request an empty cell for existing history. */
+export function workspaceScopeForSelection(owner:WorkspaceBindingOwner,id:string,mode:ConversationMode) {
+  if(processWorkspace!==owner || !workspaceSessionIdentity(id,mode))return undefined;
+  const previous=owner.scope(id);
+  if(previous)return previous.mode===mode?previous:undefined;
+  owner.created(id,mode,false);
+  return owner.scope(id);
+}
 /** A session's mode and whether it is temporary, from the index or memory; never reads the session file. */
 export function getSessionKind(id: string): { mode: ConversationMode; temporary: boolean } | null {
   const scope=processWorkspace?.scope(id);if(scope)return {mode:scope.mode,temporary:false};
@@ -458,12 +492,17 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
 export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding, directory?:WorkspaceDirectoryProof): ChatSession | null {
   if(processWorkspace){
     if(!processWorkspace.isLive() || !directory || directory.root!==binding.workspaceRoot || !matchesWorkspaceDirectory(directory))return null;
+    const scope=processWorkspace.scope(sessionId);
+    const identity=scope && workspaceSessionIdentity(sessionId,scope.mode);
+    if(!scope || !identity || !scope.current())return null;
     const changeOwner=processWorkspace.begin(sessionId);if(!changeOwner)return null;
     notifyWorkspaceBindingChanged(sessionId);
-    if(!processWorkspace.isLive())return null;
+    if(!changeOwner.current() || !identity.current() || !matchesWorkspaceDirectory(directory))return null;
     const next=changeOwner.newBinding(binding);
-    const saved=change(sessionId,session=>{session.workspaceBinding=next;session.updatedAt=Date.now();});
-    return saved && changeOwner.publish(next,directory) ? saved : null;
+    const saved=identity.session;
+    saved.workspaceBinding=next;saved.updatedAt=Date.now();
+    save(saved);
+    return changeOwner.publish(next,directory) ? saved : null;
   }
   const updated = change(sessionId, (conversation) => {
     // The store is the writer. Neither timestamps nor caller-supplied identities can revive an old binding.
