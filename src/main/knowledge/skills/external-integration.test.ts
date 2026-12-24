@@ -230,17 +230,17 @@ async function fixture(sourceId: ExternalSkillSourceId = "anthropic", options: {
   m.app.getPath.mockImplementation((name: string) => name === "exe" ? path.join(isolated.root, "app.exe") : isolated.storage.profile[name as "userData"]);
   applyElectronPaths(m.app as any, isolated.storage.profile);
   const deps = createDefaultApplicationDependencies(); const admission=deps.prepare(); expect(admission.isPrimaryProcess).toBe(true);
+  let owner:Parameters<typeof initializeChatsStore>[0]=undefined;
   cleanup.push(async()=>{
-    const installed=vi.mocked(initializeChatsStore).mock.calls.at(-1)?.[0];
     await m.resources.get("workspace-binding-owner")?.dispose();
-    if(installed)expect(installed.isLive()).toBe(false);
+    if(owner)expect(owner.isLive()).toBe(false);
     await m.resources.get("transcript-owner")?.dispose();
     await m.resources.get("telemetry")?.dispose();
   });
   const initialized=vi.mocked(initializeChatsStore).mock.calls.length;
   deps.startPersistence!();
   expect(vi.mocked(initializeChatsStore).mock.calls.length).toBe(initialized+1);
-  const owner=vi.mocked(initializeChatsStore).mock.calls.at(-1)?.[0];expect(owner?.isLive()).toBe(true);
+  owner=vi.mocked(initializeChatsStore).mock.calls.at(-1)?.[0];expect(owner?.isLive()).toBe(true);
   expect(m.resources.get("transcript-owner")?.phase).toBe("flushPersistence");
   await deps.startShell(); m.shell!.createWindowManager();
   const chat = contents(); m.chat = { webContents: chat, isDestroyed: () => false }; m.event = { sender: chat, senderFrame: chat.mainFrame };

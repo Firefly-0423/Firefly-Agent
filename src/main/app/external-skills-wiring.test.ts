@@ -162,9 +162,8 @@ async function wiring(primary = true, prepare = true) {
   let owner:Parameters<typeof initializeChatsStore>[0]=undefined;
   if(admission?.isPrimaryProcess){
     cleanup.push(async()=>{
-    const installed=vi.mocked(initializeChatsStore).mock.calls.at(-1)?.[0];
     await m.resources.get("workspace-binding-owner")?.dispose();
-    if(installed)expect(installed.isLive()).toBe(false);
+    if(owner)expect(owner.isLive()).toBe(false);
     await m.resources.get("transcript-owner")?.dispose();
     await m.resources.get("telemetry")?.dispose();
   });
