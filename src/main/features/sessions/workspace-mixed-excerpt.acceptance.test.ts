@@ -266,20 +266,71 @@ function saveEvidence(tag:string,record:unknown){
   const dir=process.env.FIREFLY_TEST_REPORT_ROOT;if(!dir)throw Error("isolated report root required");
   fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,"mixed-"+tag+".json"),JSON.stringify(record),{flag:"wx"});
 }
-async function exercise(kind:Case){
+type RetainedStage="section"|"invoke"|"start"|"release";
+async function exercise(kind:Case,stage?:RetainedStage){
   lane="openai";adapterCase="rebind";scenario=kind==="inside"?"mixed-inside":kind==="unscoped"?"mixed-unscoped":kind==="reissue"||kind==="replace-other"?"mixed-two":"mixed-selected";
   const f=await setup(),{createTranscriptSink,wrapTranscriptSink}=await import("../../agent/loop/transcript-sink"),{runAgentLoop}=await import("../../agent/loop/agent-loop"),{FileToolOutputStore}=await import("../../agent/loop/tool-output/file-tool-output-store");
   const {readMainAttachmentGrant}=await import("../../memory/context/main-attachment-projection");
   const projected:Array<string|undefined>=[];
+  let commits=0,reissued:typeof f.attachmentGrant,restored:typeof f.attachmentGrant;
+  // Mutate only the real synthetic Main grant; the original gate still decides.
+  const stageWitness:{hits:number;error?:string;reissued?:typeof f.attachmentGrant;budget?:import("../../tooling/registry/tool-context").SearchDisclosureBudget;denials:string[]}={hits:0,denials:[]};
+  let activeBudget:typeof stageWitness.budget;
+  const trigger=(at:RetainedStage)=>{
+    if(stage!==at||commits!==1||wire.length!==1||stageWitness.hits)return;
+    if(!projected.some(value=>value?.startsWith(prefix)&&value.includes("EXTERNAL-COBALT pigment")))return;
+    if(at!=="section"&&!activeBudget)return; // must be inside the genuine retained final window
+    stageWitness.hits++;
+    if(activeBudget)stageWitness.budget=activeBudget;
+    try{
+      f.attachmentOwner.revokeTurn(f.id,"user-w1");
+      stageWitness.reissued=f.issueAttachment(); // identical values, distinct owner record; old grant stays retired.
+    }catch(error){stageWitness.error=String(error);}
+  };
+  const note=(error:unknown)=>{if(stageWitness.hits)stageWitness.denials.push(error instanceof Error?error.message:String(error));};
   // Observe production's original projection return before transport. No source/policy/budget changes.
   const searchModule=await import("../../agent/loop/search-observation"),original=searchModule.createSearchSendFrame;
   vi.spyOn(searchModule,"createSearchSendFrame").mockImplementation(logical=>{
     const frame=original(logical),project=frame.project;
-    frame.project=(...args)=>{const body=project(...args);projected.push(body);return body;};return frame;
+    frame.project=(...args)=>{const body=project(...args);projected.push(body);return body;};
+    if(stage){
+      const atFinal=frame.atFinal,release=frame.release;
+      frame.atFinal=<T>(boundary:()=>T):T=>{
+        trigger("section");
+        try{return atFinal(()=>{
+          const previous=activeBudget;
+          if(commits===1&&wire.length===1){
+            activeBudget=frame.budget;
+            if(stage==="section"&&stageWitness.hits)stageWitness.budget=activeBudget;
+          }
+          try{return boundary();}finally{activeBudget=previous;}
+        });}catch(error){note(error);throw error;}
+      };
+      frame.release=(messages)=>{
+        const action=release(messages);
+        if(!action)return action;
+        return ()=>{trigger("release");try{return action();}catch(error){note(error);throw error;}};
+      };
+    }
+    return frame;
   });
   const selected=f.attachments.map(d=>d.filePath);
   expect(f.lease.listDocuments(activeTool).map(d=>d.filePath)).toEqual(selected);
-  let commits=0,reissued:typeof f.attachmentGrant,restored:typeof f.attachmentGrant;
+  if(stage){
+    const provider=await import("../../model/providers/prepared-model-call"),dispatch=provider.dispatchPreparedModelCall;
+    vi.spyOn(provider,"dispatchPreparedModelCall").mockImplementation(input=>{
+      const {guardSend,onModelExecution}=input;
+      return dispatch({...input,
+        ...(guardSend?{guardSend:(send:()=>Promise<Response>,attempt:number)=>guardSend(()=>{
+          if(attempt===0)trigger("invoke");return send();
+        },attempt)}:{}),
+        onModelExecution:(phase,terminal)=>{
+          const result=onModelExecution?.(phase,terminal);
+          if(phase==="start")trigger("start");return result;
+        }
+      }).catch(error=>{note(error);throw error;});
+    });
+  }
   const sink=wrapTranscriptSink(createTranscriptSink({store:f.transcript,conversationId:f.id,runId:f.runId,assistantTurnId:"assistant-w1"}),{run:async(method,operation)=>{
     const out=await operation();if(method!=="appendToolResult"||++commits!==1)return out;
     if(kind==="ordinary-edit")fs.writeFileSync(path.join(root,"old.md"),after);
@@ -299,13 +350,27 @@ async function exercise(kind:Case){
   const input={conversationMode:"work" as const,vendorConfig:f.profile,runId:f.runId,systemPrompt:"W1 synthetic mixed excerpt",messages:[{role:"user" as const,content:"Find pigment."}],tools:[f.toolRegistry.getById(activeTool)!],config:{maxRounds:4,maxParallelToolCalls:1},toolOutputStore:new FileToolOutputStore(path.join(edge.profile,"tool-outputs")),toolContext:{mode:"work" as const,conversationId:f.id,runId:f.runId,userQuery:"Find pigment.",resolvedWorkspaceRoot:root,localRetrieval:f.lease,fileAccessLevel:"per-action" as const},signal:f.signal.signal,checkPermission:async(tool:string)=>tool===activeTool};
   const result=await runAgentLoop({...input,memoryRun:f.memoryRun,transcriptSink:sink});
   const entries=(await f.transcript.read(f.id)).entries;
-  saveEvidence(kind,{kind,commits,entries:entries.filter(e=>e.kind==="assistant"||e.kind==="tool_result"),wire,edgeRecords,metadataRecords,projected,failure:result.failure??null});
+  const tag=stage?"retained-"+stage:kind;
+  saveEvidence(tag,{kind,commits,entries:entries.filter(e=>e.kind==="assistant"||e.kind==="tool_result"),wire,edgeRecords,metadataRecords,projected,failure:result.failure??null,
+    ...(stage?{stageWitness:{stage,hits:stageWitness.hits,error:stageWitness.error??null,reissued:!!stageWitness.reissued,budgetObserved:!!stageWitness.budget,budgetExhausted:stageWitness.budget?.exhausted??null,denials:stageWitness.denials},blocked,serverFailures}:{})});
   const chosen=hit(path.basename(f.external),"EXTERNAL-COBALT pigment");
   const expected=[...firstRows,chosen,...((kind==="reissue"||kind==="replace-other")?[hit("second-selected.md","SECOND-EXTERNAL pigment")]:[])];
   expect(commits).toBe(1);const raw=exactReceipt(entries,f.runId,"search-first",expected);noForbiddenLine(raw);
   for(const body of wire)noForbiddenLine(body);assertLocalTransport();
   const deny=kind==="chosen-edit"||kind==="root-clear"||kind==="tool-disable-enable"||kind==="reissue"||kind==="replace-other";
-  if(deny){
+  if(stage){
+    expect(stageWitness.hits).toBe(1);expect(stageWitness.error).toBeUndefined();
+    expect(stageWitness.reissued).toBeDefined();expect(stageWitness.budget).toBeDefined();
+    expect(stageWitness.budget?.exhausted).toBe(false);
+    expect(()=>readMainAttachmentGrant(f.attachmentGrant!)).toThrow("MEMORY_ATTACHMENT_DENIED");
+    expect(readMainAttachmentGrant(stageWitness.reissued!).attachments).toEqual(f.attachments);
+    const projectedText=projected.find((p):p is string=>typeof p==="string"&&p.startsWith(prefix));
+    expect(projectedText).toBeDefined();exactExcerpt(projectedText!,chosen);
+    expect(result.failure).toBeDefined();expect(wire).toHaveLength(1);
+    expect(stageWitness.denials.length).toBeGreaterThan(0);
+    expect(stageWitness.denials.every(reason=>/^(MEMORY_CONTEXT_(TRANSCRIPT_STALE|SOURCE_UNAVAILABLE|REQUEST_CHANGED)|RETRIEVAL_EVIDENCE_REVOKED)$/.test(reason))).toBe(true);
+    expect(f.lease.listDocuments(activeTool)).toEqual([]); // old lease cannot revive after same-value reissue
+  }else if(deny){
     expect(wire.length).toBeGreaterThanOrEqual(1);expect(wire.length).toBeLessThanOrEqual(2);
     if(wire.length===1)expect(result.failure).toBeDefined();else{
       expect(extractRows(lane,wire[1]).filter(row=>row.id==="search-first").map(row=>row.text)).toEqual([neutral]);noOld(wire[1],expected);
@@ -351,3 +416,4 @@ async function exercise(kind:Case){
   }
 }
 it.each(["external","inside","unscoped","ordinary-edit","chosen-edit","root-clear","tool-disable-enable","reissue","replace-other"] as const)("actual mixed selection contract (%s)",async kind=>exercise(kind),30000);
+it.each(["section","invoke","start","release"] as const)("actual retained strict Main boundary (%s)",async stage=>exercise("external",stage),30000);
