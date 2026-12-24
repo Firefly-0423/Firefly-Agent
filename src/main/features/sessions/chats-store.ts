@@ -160,7 +160,7 @@ function change(id: string, apply: (conversation: ChatSession) => void): ChatSes
 
 export function initialize(owner?: WorkspaceBindingOwner): void {
   if (ready) { if(owner!==processWorkspace) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED"); return; }
-  if(owner && !owner.attach(storeInstance))throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
+  if(owner && !owner.attach(storeInstance,notifyWorkspaceBindingChanged))throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
   processWorkspace=owner;
   directory = fireflyDataDirectory(app.getPath("userData"), "chats");
   sessionsDirectory = path.join(directory, "sessions");
@@ -197,6 +197,7 @@ export function getRootDir(): string { return directory; }
 export function getSession(id: string): ChatSession | null { return read(id); }
 /** A session's mode and whether it is temporary, from the index or memory; never reads the session file. */
 export function getSessionKind(id: string): { mode: ConversationMode; temporary: boolean } | null {
+  const scope=processWorkspace?.scope(id);if(scope)return {mode:scope.mode,temporary:false};
   const memoryCopy = volatile.get(id);
   if (memoryCopy) return { mode: memoryCopy.mode, temporary: memoryCopy.temporary === true };
   const row = catalog.find((entry) => entry.id === id);
@@ -457,8 +458,25 @@ export function setWorkspaceBinding(sessionId: string, binding: ConversationWork
   if (updated) notifyWorkspaceBindingChanged(sessionId);
   return updated;
 }
+/** Access, not display: verify the single live root grant before disclosing/using it. */
+export function getSessionForWorkspaceAccess(sessionId:string):ChatSession|null {
+  const session=read(sessionId);
+  if(session && processWorkspace){
+    const scope=processWorkspace.scope(sessionId);
+    // Body/catalog metadata is a projection, not a new mode or a new workspace grant.
+    session.workspaceBinding=scope && session.id===sessionId && session.mode===scope.mode && !session.temporary && scope.directoryCurrent()?scope.binding:undefined;
+  }
+  return session;
+}
+/** undefined = legacy store, null = isolated owner denies. No disk-derived replacement scope. */
+export function captureWorkspaceBindingForRun(sessionId:string,mode:ConversationMode) {
+  if(!processWorkspace)return undefined;
+  const scope=processWorkspace.scope(sessionId);
+  return scope?.binding && scope.mode===mode && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,observedDirectoryKey:scope.observedDirectoryKey,directoryCurrent:scope.directoryCurrent}) : null;
+}
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
-  return processWorkspace ? processWorkspace.peek(sessionId) : read(sessionId)?.workspaceBinding;
+  if(!processWorkspace)return read(sessionId)?.workspaceBinding;
+  const scope=processWorkspace.scope(sessionId);return scope?.binding && scope.directoryCurrent()?scope.binding:undefined;
 }
 export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
   if(processWorkspace){

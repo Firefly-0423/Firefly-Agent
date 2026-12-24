@@ -19,6 +19,8 @@ export interface WorkspaceScope {
   readonly current: () => boolean;
   readonly directory?: WorkspaceDirectoryProof;
   readonly directoryCurrent: () => boolean;
+  /** Internal run gate: consumes the existing root stat observation, never signs it. */
+  readonly observedDirectoryKey: (key:string|undefined) => boolean;
 }
 /** Single-process owner. The constructing chatsStore owns this instance for its lifetime;
  * neither an old session JSON nor a backup can populate it. No filename/file-read grants. */
@@ -26,18 +28,28 @@ export function createWorkspaceBindingOwner() {
   const slots = new Map<string, Cell>();
   let live = true;
   let attached: object | undefined;
+  let onRetired: ((id:string)=>void)|undefined;
+  const retire=(id:string,cell:Cell):false=>{
+    if(live && slots.get(id)===cell){
+      // Retire before notifying; a listener cannot re-admit this cell.
+      slots.set(id,Object.freeze({mode:cell.mode}));onRetired?.(id);
+    }
+    return false;
+  };
   const directoryCurrent=(id:string,cell:Cell):boolean=>{
     if(!live || slots.get(id)!==cell || !cell.directory || !cell.binding)return false;
-    if(matchesWorkspaceDirectory(cell.directory))return true;
-    // An observed replacement cannot revive this incarnation, even if the path is restored.
-    slots.set(id,Object.freeze({mode:cell.mode}));return false;
+    return matchesWorkspaceDirectory(cell.directory) || retire(id,cell);
+  };
+  const observedDirectoryKey=(id:string,cell:Cell,key:string|undefined):boolean=>{
+    if(!live || slots.get(id)!==cell || !cell.directory || !cell.binding)return false;
+    return (key!==undefined && key===cell.directory.key) || retire(id,cell);
   };
   const scope = (id: string): WorkspaceScope | undefined => {
     const cell = slots.get(id);
-    return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,directory:cell.directory,current:()=>live && slots.get(id) === cell,directoryCurrent:()=>directoryCurrent(id,cell)}) : undefined;
+    return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,directory:cell.directory,current:()=>live && slots.get(id) === cell,directoryCurrent:()=>directoryCurrent(id,cell),observedDirectoryKey:(key:string|undefined)=>observedDirectoryKey(id,cell,key)}) : undefined;
   };
   return Object.freeze({
-    attach(store:object){if(!live || (attached && attached!==store))return false;attached=store;return true;},
+    attach(store:object,retired:(id:string)=>void){if(!live || (attached && attached!==store))return false;attached=store;onRetired=retired;return true;},
     created(id:string, mode:ConversationMode, temporary:boolean) {
       slots.delete(id);
       if (live && !temporary && (mode==="work" || mode==="code")) slots.set(id,Object.freeze({mode}));

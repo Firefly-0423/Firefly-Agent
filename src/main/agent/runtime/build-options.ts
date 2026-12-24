@@ -55,6 +55,7 @@ export type BuildOptionsDeps = {
   getCurrentSessionMode?: (sessionId:string)=>ConversationMode|undefined;
   getWorkspaceBinding?: (conversationId: string) => (BoundWorkspace & { displayName:string }) | undefined;
   getWorkspaceBindingEpoch?: (conversationId:string)=>object;
+  captureWorkspaceBindingForRun?: (conversationId:string,mode:ConversationMode)=>import("./run-local-retrieval").WorkspaceRunAuthority|null|undefined;
   buildChatSocialContext?: (input: { conversationId: string; query: string; }) => Promise<{ contextBlock: string; retrievedAtoms: SocialAtom[]; }>;
   captionImageForFallback?: (filePath: string) => Promise<{ ok: boolean; caption?: string; error?: string }>;
   chatRequestTimeoutMs: number;
@@ -289,7 +290,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const conversation = input.sessionId || "default";
   const bindingId = input.workspaceBindingSessionId === null ? undefined : (input.workspaceBindingSessionId ?? conversation);
   const observedWorkspaceEpoch=bindingId?deps.getWorkspaceBindingEpoch?.(bindingId):undefined;
-  const binding = bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined;
+  const workspaceAuthority=bindingId ? deps.captureWorkspaceBindingForRun?.(bindingId,input.mode ?? (chatting ? "chat" : "work")) : undefined;
+  const binding = workspaceAuthority!==undefined ? workspaceAuthority?.binding : bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined;
   const workspace = binding?.workspaceRoot;
   const metadata = workspace ? readWorkspaceMeta(workspace) : undefined;
   if (workspace) logger.info(LogTag.Runtime, "workspace binding loaded:", "conversationId=" + conversation.slice(0, 8) + "...", "workspace=" + basename(workspace));
@@ -384,6 +386,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const localRetrieval = input.sessionId && deps.getCurrentSessionMode ? createRunLocalRetrieval({
     mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation), workspace:binding,
     liveWorkspace:()=>bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined,
+    ...(workspaceAuthority?{workspaceAuthority}:{}),
     ...(bindingId&&observedWorkspaceEpoch?{workspaceCurrent:()=>deps.getWorkspaceBindingEpoch?.(bindingId)===observedWorkspaceEpoch}:{}),
     documents:()=>grant ? readMainAttachmentGrant(grant).attachments : [],
     materialize:deps.materializeAttachmentDocument,

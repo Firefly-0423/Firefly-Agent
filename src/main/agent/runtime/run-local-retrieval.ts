@@ -8,6 +8,7 @@ import { toolModeRevocation } from "../../platform/settings/tool-mode-revocation
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
 export interface BoundWorkspace {workspaceRoot:string; boundAt:number; bindingId?:string}
+export type WorkspaceRunAuthority = Readonly<{binding:BoundWorkspace & {displayName:string}; observedDirectoryKey:(key:string|undefined)=>boolean;directoryCurrent:()=>boolean}>;
 type WorkspaceBindingEventOwner={onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void};
 const workspaceEpochReaders=new WeakMap<WorkspaceBindingEventOwner,(sessionId:string)=>object>();
 /** The desktop store emits this on successful bind/clear; it is not a wall-clock or a renderer claim. */
@@ -23,6 +24,7 @@ export function workspaceBindingEpochReader(owner?:WorkspaceBindingEventOwner):(
 interface Inputs {
  mode:ConversationMode; session:string; currentMode(): ConversationMode | undefined;
  workspace?: BoundWorkspace; liveWorkspace():BoundWorkspace|undefined; workspaceCurrent?:()=>boolean;
+ workspaceAuthority?:WorkspaceRunAuthority;
  documents(): readonly PendingChatAttachment[];
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
@@ -40,11 +42,17 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    const g=generations.get(id as typeof governedIds[number]);return g===toolModeRevocation(mode,id,mode==="chat");
   }catch{return false}
  };
- const workspace=()=>{if(input.workspaceCurrent?.()===false)return undefined;const now=input.liveWorkspace();return root&&originalRootKey&&fileKey(root)===originalRootKey&&now?.workspaceRoot===root&&now.boundAt===at&&now.bindingId===input.workspace?.bindingId?root:undefined;};
+ const workspace=()=>{
+  if(input.workspaceCurrent?.()===false||!root)return undefined;
+  // Isolated owner already validated the original grant. Reuse this existing per-candidate root
+  // stat, never read the live display projection or capture its current filesystem identity anew.
+  if(input.workspaceAuthority)return input.workspaceAuthority.observedDirectoryKey(fileKey(root))?root:undefined;
+  const now=input.liveWorkspace();return originalRootKey&&fileKey(root)===originalRootKey&&now?.workspaceRoot===root&&now.boundAt===at&&now.bindingId===input.workspace?.bindingId?root:undefined;
+ };
  const ownedDocuments=()=>input.documents().filter(d=>d.kind==="document");
  const protectedPath=protectedFilePolicy();
- const fileKey=(value:string)=>{try{const stat=fs.statSync(value,{bigint:true});return [stat.dev,stat.ino].join(":");}catch{return undefined}};
- const originalRootKey=root?fileKey(root):undefined;
+ const fileKey=(value:string)=>{try{const stat=input.workspaceAuthority?fs.lstatSync(value,{bigint:true}):fs.statSync(value,{bigint:true});if(input.workspaceAuthority&&(!stat.isDirectory()||stat.ino===0n))return undefined;return [stat.dev,stat.ino].join(":");}catch{return undefined}};
+ const originalRootKey=root&&!input.workspaceAuthority?fileKey(root):undefined;
  const docKey=(d:PendingChatAttachment)=>JSON.stringify([d.filePath,d.name,d.readScope??null]);
  const docVersion=(d:PendingChatAttachment)=>{const a=retrievalFileVersion(d.filePath,protectedPath),b=d.readScope?retrievalFileVersion(d.readScope.path,protectedPath):a;return a&&b?a+"|"+b:undefined;};
  // A run's exact selection is a narrower source than its workspace. These
@@ -61,7 +69,12 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  const assertCandidate=(id:string,filename:string):boolean=>{try{
    if(!valid(id)||!path.isAbsolute(filename)||/^(?:\\\\|\/\/)/.test(filename)||protectedPath(filename))return false;
    const actual=fs.realpathSync.native(filename);
-   if(path.relative(actual,path.resolve(filename))!=="")return false;
+   if(path.relative(actual,path.resolve(filename))!==""){
+      // A candidate alias remains denied. If it also exposes a changed root mapping, retire
+      // the original grant; ordinary files cannot manufacture a new root proof.
+      if(root&&nested(root,path.resolve(filename)))input.workspaceAuthority?.directoryCurrent();
+      return false;
+   }
    const selected=(id==="read_file"||id==="search_text"||id==="imported_docs")?selectedFile(filename):undefined;
    if(id==="search_text"||id==="search_code"){
     const key=searchPathKey(filename);
