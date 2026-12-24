@@ -323,6 +323,7 @@ vi.mock("../agent/runtime/live2d-work-signal", () => ({ setLive2dWorkSignalSende
 vi.mock("../platform/lsp/manager", () => ({ LspManager: class {} }));
 vi.mock("../agent/sandbox/sandbox-exec", () => ({ initSandbox: vi.fn() }));
 vi.mock("../agent/tools/plan-mode", () => ({
+  assertPlanForRun:vi.fn(),
   enterPlanDiscussing: vi.fn(),
   exitPlanMode: vi.fn(),
   getPlanState: vi.fn(() => "NORMAL"),
@@ -1065,6 +1066,7 @@ describe("actual registered PLAN_SET_MODE IPC",()=>{
     vi.mocked(store.getSessionKind).mockImplementation(actualStore.getSessionKind);
     vi.mocked(activeChatTargetRegistry.getActive).mockImplementation(registry.getActive);
     vi.mocked(activeChatTargetRegistry.captureActiveSignal).mockImplementation(registry.captureActiveSignal);
+    vi.mocked(plans.assertPlanForRun).mockImplementation(actualPlan.assertPlanForRun);
     vi.mocked(plans.getPlanState).mockImplementation(actualPlan.getPlanState);
     vi.mocked(plans.enterPlanDiscussing).mockImplementation(actualPlan.enterPlanDiscussing);
     vi.mocked(plans.exitPlanMode).mockImplementation(actualPlan.exitPlanMode);
@@ -1085,7 +1087,7 @@ describe("actual registered PLAN_SET_MODE IPC",()=>{
       expect({foreign:foreign.ok,wrong:wrong.ok,wrongPath}).toEqual({foreign:false,wrong:false,wrongPath:null});
     }finally{
       actualPlan.exitPlanMode(session.id);owner.dispose();registry.dispose();
-      for(const mock of [store.captureWorkspaceBindingForAccess,store.captureWorkspaceBindingForRun,store.getSessionForWorkspaceAccess,store.getSession,store.getWorkspaceBinding,activeChatTargetRegistry.getActive,activeChatTargetRegistry.captureActiveSignal,plans.enterPlanDiscussing,plans.exitPlanMode])vi.mocked(mock).mockReset();
+      for(const mock of [store.captureWorkspaceBindingForAccess,store.captureWorkspaceBindingForRun,store.getSessionForWorkspaceAccess,store.getSession,store.getWorkspaceBinding,activeChatTargetRegistry.getActive,activeChatTargetRegistry.captureActiveSignal,plans.enterPlanDiscussing,plans.exitPlanMode,plans.assertPlanForRun])vi.mocked(mock).mockReset();
       vi.mocked(store.getSessionKind).mockReset().mockReturnValue(null);
       vi.mocked(plans.getPlanState).mockReset().mockReturnValue("NORMAL");
       m.app.getPath.mockImplementation((name:string)=>"C:/app/"+name);

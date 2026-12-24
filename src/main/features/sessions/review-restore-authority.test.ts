@@ -107,12 +107,12 @@ describe("registered historical review IPC consumes only a fresh explicit worksp
     expect(edge.confirm).not.toHaveBeenCalled();
   });
   it("a real confirmation paused across same-root new selection does not commit the old operation",async()=>{
-    const f=await setup(),note=changed();vi.spyOn(Date,"now").mockReturnValue(123456789);f.historical("late-review",[note]);const g=gate(),original=f.store.getWorkspaceBinding(f.id)!;
+    vi.spyOn(Date,"now").mockReturnValue(1900000000000);const f=await setup(),note=changed();f.historical("late-review",[note]);const g=gate(),original=f.store.getWorkspaceBinding(f.id)!;
     edge.confirm.mockImplementationOnce(async()=>{await g.wait();return {response:1};});
     try{
       const pending=Promise.resolve(f.invoke(IPC.REVIEW_RESTORE,"late-review"));
       const paused=await Promise.race([g.arrived.then(()=>true),pending.then(()=>false)]);
-      if(paused){const newer=await f.bind();expect(newer.bindingId).not.toBe(original.bindingId);g.release();}
+      if(paused){const newer=await f.bind();expect(newer.boundAt).toBe(original.boundAt);expect(newer.bindingId).not.toBe(original.bindingId);g.release();}
       const result=await pending;
       expect({paused,ok:result.ok,bytes:fs.readFileSync(note.file,"utf8")}).toEqual({paused:true,ok:false,bytes:note.after});
       expect(edge.confirm).toHaveBeenCalledTimes(1);
@@ -153,12 +153,12 @@ describe("review target and native confirmation boundaries",()=>{
     f.historical("saved-foreign",[note]);
     f.historical("lazy-foreign",[note],false);
     const foreign={...f.event,senderFrame:{}};
-    const read=vi.spyOn(fs,"readFileSync");
+    const read=vi.spyOn(fs,"readFileSync"),observed=vi.spyOn(f.tracker as any,"readFileSafe"),meta=vi.spyOn(f.tracker as any,"computeFileMeta");
     try{
       const saved=await f.invoke(IPC.REVIEW_GET,"saved-foreign",foreign);
       const lazy=await f.invoke(IPC.REVIEW_GET,"lazy-foreign",foreign);
       const reads=read.mock.calls.filter(([file])=>typeof file==="string"&&path.resolve(file)===path.resolve(note.file)).length;
-      expect({saved,lazy,reads}).toEqual({saved:null,lazy:null,reads:0});
-    }finally{read.mockRestore();}
+      expect({saved,lazy,reads,observed:observed.mock.calls.length,meta:meta.mock.calls.length}).toEqual({saved:null,lazy:null,reads:0,observed:0,meta:0});
+    }finally{read.mockRestore();observed.mockRestore();meta.mockRestore();}
   });
 });
