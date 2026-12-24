@@ -107,7 +107,7 @@ describe("registered historical review IPC consumes only a fresh explicit worksp
     expect(edge.confirm).not.toHaveBeenCalled();
   });
   it("a real confirmation paused across same-root new selection does not commit the old operation",async()=>{
-    const f=await setup(),note=changed();f.historical("late-review",[note]);const g=gate(),original=f.store.getWorkspaceBinding(f.id)!;
+    const f=await setup(),note=changed();vi.spyOn(Date,"now").mockReturnValue(123456789);f.historical("late-review",[note]);const g=gate(),original=f.store.getWorkspaceBinding(f.id)!;
     edge.confirm.mockImplementationOnce(async()=>{await g.wait();return {response:1};});
     try{
       const pending=Promise.resolve(f.invoke(IPC.REVIEW_RESTORE,"late-review"));
@@ -117,5 +117,48 @@ describe("registered historical review IPC consumes only a fresh explicit worksp
       expect({paused,ok:result.ok,bytes:fs.readFileSync(note.file,"utf8")}).toEqual({paused:true,ok:false,bytes:note.after});
       expect(edge.confirm).toHaveBeenCalledTimes(1);
     }finally{g.release();}
+  });
+});
+
+describe("review target and native confirmation boundaries",()=>{
+  it.each(["content","parent"] as const)("rejects a changed %s after the native confirmation begins",async change=>{
+    const f=await setup(),parent=path.join(edge.root,"notes");fs.mkdirSync(parent);
+    const note={...changed(),file:path.join(parent,"note.txt")};
+    f.historical("changed-during-confirm",[note]);const g=gate();
+    edge.confirm.mockImplementationOnce(async()=>{await g.wait();return {response:1};});
+    try{
+      const pending=Promise.resolve(f.invoke(IPC.REVIEW_RESTORE,"changed-during-confirm"));
+      const paused=await Promise.race([g.arrived.then(()=>true),pending.then(()=>false)]);
+      if(paused){
+        if(change==="parent"){fs.renameSync(parent,parent+"-original");fs.mkdirSync(parent);}
+        fs.writeFileSync(note.file,"New synthetic user content");
+        g.release();
+      }
+      const result=await pending;
+      expect({paused,ok:result.ok,bytes:fs.readFileSync(note.file,"utf8")}).toEqual({paused:true,ok:false,bytes:"New synthetic user content"});
+      expect(edge.confirm).toHaveBeenCalledTimes(1);
+    }finally{g.release();}
+  });
+  it("preflights real journal rename endpoints before touching the valid source",async()=>{
+    const f=await setup(),source=changed(),outside=path.join(edge.base,"moved-outside.txt");
+    f.historical("outside-rename",[source],false);
+    fs.renameSync(source.file,outside);
+    f.tracker.recordRename("outside-rename",source.file,outside);
+    const result=await f.invoke(IPC.REVIEW_RESTORE,"outside-rename");
+    expect({ok:result.ok,sourceExists:fs.existsSync(source.file),outsideExists:fs.existsSync(outside),outside:fs.existsSync(outside)?fs.readFileSync(outside,"utf8"):null}).toEqual({ok:false,sourceExists:false,outsideExists:true,outside:source.after});
+    expect(edge.confirm).not.toHaveBeenCalled();
+  });
+  it("foreign frame cannot get saved snapshot or trigger a live lazy file read",async()=>{
+    const f=await setup(),note=changed();
+    f.historical("saved-foreign",[note]);
+    f.historical("lazy-foreign",[note],false);
+    const foreign={...f.event,senderFrame:{}};
+    const read=vi.spyOn(fs,"readFileSync");
+    try{
+      const saved=await f.invoke(IPC.REVIEW_GET,"saved-foreign",foreign);
+      const lazy=await f.invoke(IPC.REVIEW_GET,"lazy-foreign",foreign);
+      const reads=read.mock.calls.filter(([file])=>typeof file==="string"&&path.resolve(file)===path.resolve(note.file)).length;
+      expect({saved,lazy,reads}).toEqual({saved:null,lazy:null,reads:0});
+    }finally{read.mockRestore();}
   });
 });
