@@ -9,7 +9,7 @@ import { IPC } from "../../../shared/ipc-channels";
 const edge = vi.hoisted(() => ({
   base: "", profile: "", folder: "", owner: undefined as unknown, ownerWindow: undefined as unknown,
   handles: new Map<string,(event:unknown,payload?:unknown)=>any>(),
-  dialog: vi.fn(), shellOpen: vi.fn(), storeReads: [] as string[], faultIndex: "", faultCount: 0,
+  dialog: vi.fn(), confirmSave: vi.fn(), shellOpen: vi.fn(), storeReads: [] as string[], faultIndex: "", faultCount: 0,
 }));
 // Only instrument the named "fs" imports the production store actually uses. Every normal call delegates to Node.
 vi.mock("fs", async()=>{
@@ -26,10 +26,10 @@ vi.mock("electron", () => ({
   app: {getPath:()=>edge.profile},
   ipcMain: {handle:(key:string, fn:(event:unknown,payload?:unknown)=>any)=>edge.handles.set(key,fn)},
   BrowserWindow: {getAllWindows:()=>[],fromWebContents:(w:unknown)=>w===edge.owner?edge.ownerWindow:null},
-  dialog: {showOpenDialog:edge.dialog}, shell:{openPath:edge.shellOpen},
+  dialog: {showOpenDialog:edge.dialog,showMessageBox:edge.confirmSave}, shell:{openPath:edge.shellOpen},
 }));
 beforeEach(async () => {
-  vi.resetModules(); edge.storeReads.length=0;edge.faultIndex="";edge.faultCount=0;edge.handles.clear(); edge.dialog.mockReset(); edge.shellOpen.mockReset();
+  vi.resetModules(); edge.storeReads.length=0;edge.faultIndex="";edge.faultCount=0;edge.handles.clear(); edge.dialog.mockReset(); edge.confirmSave.mockReset(); edge.shellOpen.mockReset();
   edge.base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-binding-"));
   edge.folder=path.join(edge.base,"chosen-project"); fs.mkdirSync(edge.folder);
   const isolate=path.join(edge.base,"profile"), standard=path.join(edge.base,"production-fixture");
@@ -43,7 +43,7 @@ afterEach(()=>{vi.restoreAllMocks();fs.rmSync(edge.base,{recursive:true,force:tr
 async function setup() {
   // Electron window, IPC transport and dialog are controlled boundaries, not an OS picker attestation.
   const win=Object.assign(new EventEmitter(),{id:71,isDestroyed:()=>false,mainFrame:{}});
-  const event={sender:win,senderFrame:win.mainFrame}; edge.owner=win; edge.ownerWindow={webContents:win};
+  const event={sender:win,senderFrame:win.mainFrame}; edge.owner=win; edge.ownerWindow={webContents:win,isDestroyed:()=>false};
   const store=await import("./chats-store");
   const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
   const {registerChatsIpc}=await import("./chats-ipc");
@@ -452,4 +452,63 @@ it("a Work owner is not converted to Code authority by changing a history mode f
   // A raw display mode cannot authorize Code Git, nor revoke the real Work grant.
   expect(access?.mode==="code" && !!access.workspaceBinding).toBe(false);expect(before.current()).toBe(true);
   raw.mode="work";fs.writeFileSync(file,JSON.stringify(raw));expect(h.store.getSessionForWorkspaceAccess(id)?.workspaceBinding?.bindingId).toBe(before.binding?.bindingId);
+});
+
+describe("B2 actual workspace file IPC authority",()=>{
+  async function filesFixture(){
+    const h=await setup();
+    const {registerWorkspaceFilesIpc}=await import("./workspace-files-ipc");
+    registerWorkspaceFilesIpc(undefined,{getChatContents:()=>h.event.sender as unknown as WebContents});
+    const id=h.create();await h.bind(id);
+    const file=path.join(edge.folder,"manual.md");fs.writeFileSync(file,"original manual fixture");
+    const read=()=>h.invoke(IPC.WORKSPACE_FILES_READ,{sessionId:id,relPath:"manual.md"});
+    const list=()=>h.invoke(IPC.WORKSPACE_FILES_LIST,{sessionId:id,relPath:""});
+    return {h,id,file,read,list};
+  }
+  it("real list/read reject first observed physical root replacement, stale raw projection, and foreign main frame; fresh genuine selection restores",async()=>{
+    const {h,id,read,list}=await filesFixture();
+    expect(await read()).toMatchObject({ok:true,content:"original manual fixture"});
+    expect(await list()).toMatchObject({ok:true,entries:[expect.objectContaining({name:"manual.md"})]});
+    const old=h.owner.scope(id)!;const restore=exchangeBoundDirectory();
+    fs.writeFileSync(path.join(edge.folder,"manual.md"),"replacement manual fixture");
+    expect(await read()).toMatchObject({ok:false,code:"NO_WORKSPACE"});
+    expect(await list()).toMatchObject({ok:false,code:"NO_WORKSPACE"});expect(old.current()).toBe(false);
+    restore();
+    expect(await read()).toMatchObject({ok:false,code:"NO_WORKSPACE"});
+    const foreign={sender:h.event.sender,senderFrame:{}};
+    expect(await edge.handles.get(IPC.WORKSPACE_FILES_READ)!(foreign,{sessionId:id,relPath:"manual.md"})).toMatchObject({ok:false,code:"FORBIDDEN"});
+    await h.bind(id);expect(await read()).toMatchObject({ok:true,content:"original manual fixture"});
+    // History path data must not expand a genuine root.
+    const fake=path.join(edge.base,"forged");fs.mkdirSync(fake);fs.writeFileSync(path.join(fake,"manual.md"),"not selected");
+    const body=path.join(h.store.getRootDir(),"sessions",id+".json"),raw=JSON.parse(fs.readFileSync(body,"utf8"));raw.workspaceBinding.workspaceRoot=fake;fs.writeFileSync(body,JSON.stringify(raw));
+    expect(await read()).toMatchObject({ok:true,content:"original manual fixture"});
+  });
+  it.each(["read","list"] as const)("an already started %s cannot return an old grant after host revocation",async(op)=>{
+    const {h,id,read,list}=await filesFixture();const call=op==="read"?read:list;
+    expect(await call()).toMatchObject({ok:true});
+    // Actual async list/read yields at fs.promises.realpath; revoke synchronously before its continuation.
+    const old=h.owner.scope(id)!;const pending=call();expect(pending).toBeInstanceOf(Promise);
+    expect(h.store.clearWorkspaceBinding(id)).toBeTruthy();expect(old.current()).toBe(false);
+    const stale=await pending;expect(await call()).toMatchObject({ok:false,code:"NO_WORKSPACE"});
+    await h.bind(id);expect(await call()).toMatchObject({ok:true});
+    expect({ok:stale.ok,content:stale.content??null,entries:stale.entries??null}).toEqual({ok:false,content:null,entries:null});
+  });
+  it("a native save approval cannot cross into a different genuine same-root same-millisecond binding",async()=>{
+    const {h,id,file,read}=await filesFixture();
+    const fixed=vi.spyOn(Date,"now").mockReturnValue(1890000000000);
+    try{
+      await h.bind(id);const old=h.store.getWorkspaceBinding(id)!;
+      const snapshot=await read();expect(snapshot).toMatchObject({ok:true,editVersion:expect.stringMatching(/^[a-f0-9]{64}$/)});
+      let reply!:(answer:{response:number})=>void;
+      edge.confirmSave.mockImplementationOnce(()=>new Promise(resolve=>{reply=resolve;}));
+      const save=(content:string,editVersion:string)=>h.invoke(IPC.WORKSPACE_FILES_SAVE,{sessionId:id,relPath:"manual.md",content,editVersion});
+      const pending=save("stale manual write",snapshot.editVersion);expect(edge.confirmSave).toHaveBeenCalledTimes(1);expect(reply).toBeTypeOf("function");
+      await h.bind(id);const fresh=h.store.getWorkspaceBinding(id)!;expect(fresh.bindingId).not.toBe(old.bindingId);expect(fresh.boundAt).toBe(old.boundAt);
+      reply({response:1});const stale=await pending;const bytes=fs.readFileSync(file,"utf8");
+      // Ordinary save under the new generation still needs and receives its own native confirmation.
+      const next=await read();edge.confirmSave.mockResolvedValueOnce({response:1});expect(await save("fresh manual write",next.editVersion)).toMatchObject({ok:true});
+      expect(fs.readFileSync(file,"utf8")).toBe("fresh manual write");expect(edge.confirmSave).toHaveBeenCalledTimes(2);
+      expect({stale,bytes}).toEqual({stale:{ok:false,code:"WORKSPACE_CHANGED"},bytes:"original manual fixture"});
+    }finally{fixed.mockRestore();}
+  });
 });
