@@ -40,7 +40,7 @@ beforeEach(async () => {
 });
 afterEach(()=>{vi.restoreAllMocks();fs.rmSync(edge.base,{recursive:true,force:true});});
 
-async function setup() {
+async function setup(memory?: Pick<import("../../agent/memory-runtime/main-desktop-memory").MainDesktopMemory,"appendUser"|"mutate"|"ownsSession">) {
   // Electron window, IPC transport and dialog are controlled boundaries, not an OS picker attestation.
   const win=Object.assign(new EventEmitter(),{id:71,isDestroyed:()=>false,mainFrame:{}});
   const event={sender:win,senderFrame:win.mainFrame}; edge.owner=win; edge.ownerWindow={webContents:win,isDestroyed:()=>false};
@@ -49,7 +49,7 @@ async function setup() {
   const {registerChatsIpc}=await import("./chats-ipc");
   const {createWorkspaceBindingOwner}=await import("./workspace-binding-owner");
   // Opt-in store composition; the shipped desktop retains its existing durable contract.
-  const options={workspaceBindingOwner:createWorkspaceBindingOwner(),isPrimaryModelBusy:()=>false,getChatContents:()=>win as unknown as WebContents};
+  const options={workspaceBindingOwner:createWorkspaceBindingOwner(),isPrimaryModelBusy:()=>false,getChatContents:()=>win as unknown as WebContents,...(memory?{memory}:{})};
   registerChatsIpc(undefined,options);
   const invoke=(channel:string, input?:unknown)=>edge.handles.get(channel)!(event,input);
   const create=(mode:"work"|"code"="work")=>invoke(IPC.CHATS_CREATE,{mode}).id as string;
@@ -693,5 +693,74 @@ describe("R2-B existing terminal dispose actual sink behavior",()=>{
       if(!released)release({canceled:true,filePaths:[]});
       await Promise.resolve(pending).catch(()=>{});off();
     }
+  });
+});
+
+
+// R2-B terminal-only contract; normal restart reselects, no cold snapshot or seal.
+describe("R2-B terminal remaining actual reentrant sinks",()=>{
+  it.each(["set","clear","delete"] as const)("terminal observer prevents later %s projection write",async(operation)=>{
+    const h=await setup(),id=h.create(),other=h.create();await h.bind(id);await h.bind(other);
+    const old=h.owner.scope(id)!,sibling=h.owner.scope(other)!;
+    const choice=operation==="set"?await h.pick(id):undefined;
+    const file=path.join(h.store.getRootDir(),"sessions",id+".json"),index=path.join(h.store.getRootDir(),"index.json");
+    const body=fs.readFileSync(file),catalog=fs.readFileSync(index),beforeCount=h.store.listSessions().length;
+    let entered=0;let oldCurrentAtNotice:boolean|undefined;
+    const off=h.store.onWorkspaceBindingChanged(changed=>{
+      if(changed!==id)return;
+      entered++;oldCurrentAtNotice=old.current();h.owner.dispose();
+    });
+    let result:unknown;
+    try{
+      if(operation==="set")result=await h.set(id,choice!);
+      if(operation==="clear")result=h.store.clearWorkspaceBinding(id);
+      if(operation==="delete")result=h.store.deleteSession(id);
+    }finally{off();}
+    const evidence={entered,oldCurrentAtNotice,terminal:!h.owner.isLive(),siblingRetired:!sibling.current(),
+      rejected:operation==="set"?(result as {ok:boolean}).ok===false:operation==="clear"?result===null:result===false,
+      fileExists:fs.existsSync(file),bodySame:fs.existsSync(file)&&fs.readFileSync(file).equals(body),
+      catalogSame:fs.readFileSync(index).equals(catalog),sessionDelta:h.store.listSessions().length-beforeCount};
+    console.log("B3_R2B_REENTRANT_EVIDENCE "+JSON.stringify({operation,...evidence}));
+    expect(evidence).toEqual({entered:1,oldCurrentAtNotice:false,terminal:true,siblingRetired:true,rejected:true,fileExists:true,bodySame:true,catalogSame:true,sessionDelta:0});
+  });
+  it("pending begin cannot issue or publish after terminal; reinit, reattach and same-owner registration deny",async()=>{
+    const h=await setup(),id=h.create();await h.bind(id);
+    const scope=h.owner.scope(id)!,pending=h.owner.begin(id)!;
+    const admitted=pending.newBinding(scope.binding!);expect(admitted.bindingId).toEqual(expect.any(String));
+    const file=path.join(h.store.getRootDir(),"sessions",id+".json"),index=path.join(h.store.getRootDir(),"index.json");
+    const body=fs.readFileSync(file),catalog=fs.readFileSync(index),beforeCount=h.store.listSessions().length;
+    h.owner.dispose();
+    const evidence={scopeCurrent:scope.current(),directoryCurrent:scope.directoryCurrent(),
+      observed:scope.observedDirectoryKey(scope.directory!.key),publish:pending.publish(admitted,scope.directory!),
+      newBindingRejected:false,reattachRejected:false,reinitRejected:false,reRegisterRejected:false,
+      directCreateRejected:false,bodySame:false,catalogSame:false,sessionDelta:0};
+    const closed=(e:unknown)=>/WORKSPACE_OWNER_(FROZEN|CLOSED|ALREADY_SELECTED)/.test(String(e));
+    try{pending.newBinding(scope.binding!);}catch(e){evidence.newBindingRejected=closed(e);}
+    evidence.reattachRejected=!h.owner.attach({},()=>{});
+    try{h.store.initialize(h.owner);}catch(e){evidence.reinitRejected=closed(e);}
+    const {registerChatsIpc}=await import("./chats-ipc");
+    try{registerChatsIpc(undefined,{workspaceBindingOwner:h.owner,getChatContents:()=>h.event.sender as unknown as WebContents});}
+    catch(e){evidence.reRegisterRejected=closed(e);}
+    try{h.store.createSession({mode:"work"});}catch(e){evidence.directCreateRejected=closed(e);}
+    evidence.bodySame=fs.readFileSync(file).equals(body);evidence.catalogSame=fs.readFileSync(index).equals(catalog);evidence.sessionDelta=h.store.listSessions().length-beforeCount;
+    console.log("B3_R2B_PENDING_EVIDENCE "+JSON.stringify(evidence));
+    expect(evidence).toEqual({scopeCurrent:false,directoryCurrent:false,observed:false,publish:false,newBindingRejected:true,reattachRejected:true,reinitRejected:true,reRegisterRejected:true,directCreateRejected:true,bodySame:true,catalogSame:true,sessionDelta:0});
+  });
+  it("real IPC memory delete entered before terminal and released afterward cannot write or notify",async()=>{
+    type Memory=Pick<import("../../agent/memory-runtime/main-desktop-memory").MainDesktopMemory,"appendUser"|"mutate"|"ownsSession">;
+    let release!:()=>void,entered!:()=>void;const started=new Promise<void>(r=>{entered=r;}),gate=new Promise<void>(r=>{release=r;});
+    let callbacks=0;const memory:Memory={ownsSession:()=>true,appendUser:async(_e,_i,_m,commit)=>commit(),mutate:async(_e,_i,_u,commit)=>{callbacks++;entered();await gate;return commit();}};
+    const h=await setup(memory),id=h.create();await h.bind(id);
+    const file=path.join(h.store.getRootDir(),"sessions",id+".json"),index=path.join(h.store.getRootDir(),"index.json");
+    const body=fs.readFileSync(file),catalog=fs.readFileSync(index),scope=h.owner.scope(id)!;
+    let notifications=0;const off=h.store.onWorkspaceBindingChanged(()=>{notifications++;});
+    const pending=h.invoke(IPC.CHATS_DELETE,id);
+    try{
+      await started;const liveBefore=scope.current();h.owner.dispose();release();
+      const result=await pending;
+      const evidence={callbacks,liveBefore,terminal:!h.owner.isLive(),scopeCurrent:scope.current(),rejected:result===false,notifications,fileExists:fs.existsSync(file),bodySame:fs.existsSync(file)&&fs.readFileSync(file).equals(body),catalogSame:fs.readFileSync(index).equals(catalog)};
+      console.log("B3_R2B_LATE_MEMORY_EVIDENCE "+JSON.stringify(evidence));
+      expect(evidence).toEqual({callbacks:1,liveBefore:true,terminal:true,scopeCurrent:false,rejected:true,notifications:0,fileExists:true,bodySame:true,catalogSame:true});
+    }finally{release();await Promise.resolve(pending).catch(()=>{});off();}
   });
 });
