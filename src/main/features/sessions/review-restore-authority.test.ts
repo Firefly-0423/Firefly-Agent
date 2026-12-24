@@ -162,3 +162,29 @@ describe("review target and native confirmation boundaries",()=>{
     }finally{read.mockRestore();observed.mockRestore();meta.mockRestore();}
   });
 });
+
+it("a journal and baseline changed after final matching inspection cannot redirect confirmed restore",async()=>{
+  const f=await setup(),note=changed(),other=path.join(edge.root,"unconfirmed.txt");
+  fs.writeFileSync(other,"Unconfirmed synthetic file");
+  f.historical("frozen-operations",[note]);
+  const {createHash}=await import("node:crypto"),digest=createHash("sha256").update(note.file).digest("hex");
+  const before=path.join(edge.profile,"firefly-runs","reviews","frozen-operations","before",digest);
+  const nativePrepare=f.tracker.prepareRestore.bind(f.tracker);
+  let reached=false,calls=0;
+  const hook=vi.spyOn(f.tracker,"prepareRestore").mockImplementation((runId,root,current)=>nativePrepare(runId,root,()=>{
+    const valid=current();
+    if(valid&&++calls===4){
+      reached=true;
+      f.tracker.recordRename(runId,note.file,other);
+      fs.writeFileSync(before,"Unconfirmed modified journal baseline");
+    }
+    return valid;
+  }));
+  try{
+    const result=await f.invoke(IPC.REVIEW_RESTORE,"frozen-operations");
+    expect(reached).toBe(true);expect(edge.confirm).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(other,"utf8")).toBe("Unconfirmed synthetic file");
+    expect(fs.readFileSync(note.file,"utf8")).toBe(note.before);
+    expect(result.ok).toBe(true);
+  }finally{hook.mockRestore();}
+});
