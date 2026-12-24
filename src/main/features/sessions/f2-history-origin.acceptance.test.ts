@@ -1,0 +1,160 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import {EventEmitter} from "node:events";
+import {randomBytes,randomUUID,createHash} from "node:crypto";
+import {expect,it,vi} from "vitest";
+import {IPC} from "../../../shared/ipc-channels";
+import type {WebContents} from "electron";
+import type {ModelSettings} from "../../model/config/model-settings";
+import type {FireflyRunOptions} from "../../agent/runtime/firefly-agent";
+
+const edge=vi.hoisted(()=>({profile:"",contents:undefined as any,window:undefined as any,
+ handlers:new Map<string,(event:any,payload?:any)=>any>(),dialog:vi.fn()}));
+vi.mock("electron",()=>({
+ app:{isPackaged:false,getAppPath:()=>process.cwd(),getPath:(key:string)=>{if(key==="userData")return edge.profile;throw Error("F2 fixture rejects other app paths");}},
+ BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===edge.contents?edge.window:null},
+ dialog:{showOpenDialog:edge.dialog},shell:{openPath:vi.fn()},
+ ipcMain:{handle:(key:string,fn:typeof edge.handlers extends Map<string,infer F>?F:never)=>edge.handlers.set(key,fn),on:vi.fn(),removeHandler:vi.fn(),removeListener:vi.fn()}
+}));
+vi.mock("../../base/storage/token-usage-store",()=>({recordModelCall:vi.fn(),recordToolCall:vi.fn(),recordUsage:vi.fn(),recordRequest:vi.fn()}));
+
+const marker="F2_ORIGINAL_WORK_QUARTZ_8254";
+const globalMarker="F2_GENUINE_GLOBAL_QUARTZ_8254";
+const sha=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
+type Mode="chat"|"work"|"code";
+type Wire={path:string;sha:string;bytes:number;status:number;raw:Buffer};
+
+it("F2 original Work origin must not become global after real SQLite cold owner reopen",async()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-f2-origin-owned-"));
+ const home=path.join(base,"synthetic-home"),profileRoot=path.join(base,"profile"),project=path.join(base,"project-a"),production=path.join(base,"unused-production");
+ for(const p of [home,profileRoot,project,production])fs.mkdirSync(p);
+ vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
+ const evidence=path.join(base,"wire-evidence");fs.mkdirSync(evidence);
+ const preserve=process.env.FIREFLY_F2_VERIFY_ARCHIVE==="1";
+ const wire:Wire[]=[],errors:string[]=[];const key=randomBytes(32);
+ const real=globalThis.fetch;
+ const server=http.createServer((req,res)=>{
+  const chunks:Buffer[]=[];req.on("data",x=>chunks.push(Buffer.from(x)));req.on("end",()=>{
+   const raw=Buffer.concat(chunks);let status=400;
+   try{
+    const url=req.url;
+    if(url==="/api/ps"&&req.method==="GET"&&raw.length===0||url==="/api/show"&&req.method==="POST"&&JSON.stringify(JSON.parse(raw.toString("utf8")))===JSON.stringify({model:"offline-fixture",name:"offline-fixture"})){status=404;}
+    else if(url==="/v1/chat/completions"&&req.method==="POST"){const body=JSON.parse(raw.toString("utf8"));if(!Array.isArray(body.messages))throw Error("invalid model request");status=200;}
+    else throw Error("unknown fixture route");
+    wire.push({path:String(url),sha:sha(raw),bytes:raw.length,status,raw});
+    fs.writeFileSync(path.join(evidence,"wire-"+wire.length+".body"),raw,{flag:"wx"});
+    res.writeHead(status,{"content-type":"application/json"});
+    if(status===200)res.end(JSON.stringify({id:"synthetic-f2",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:{role:"assistant",content:"Synthetic F2 completed."},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}));else res.end();
+   }catch(e){errors.push(String(e));res.writeHead(400);res.end();}
+  });
+ });
+ await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve)});
+ const address=server.address();if(!address||typeof address==="string")throw Error("server address");
+ const baseUrl="http://127.0.0.1:"+address.port+"/v1",origin=new URL(baseUrl).origin;
+ const config={provider:"Offline F2 OpenAI-compatible",model:"offline-fixture",baseUrl,apiKey:"synthetic-only",explicitTransport:"openai" as const};
+ const settings={...config,contextWindowTokens:128000,modelProfiles:[{id:"offline-f2",...config,contextWindowTokens:128000}],defaultModelProfileId:"offline-f2",chatRequestTimeoutSec:10} as ModelSettings;
+ vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{const request=new Request(input,init);if(new URL(request.url).origin!==origin)throw Error("F2 external network forbidden");return real(request,{redirect:"error"});});
+ const database=path.join(base,"memory.sqlite");
+ let phase:Awaited<ReturnType<typeof boot>>|undefined;
+ async function boot(){
+  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  edge.profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+profileRoot],env:{},isPackaged:false,productionAppData:production})).dataRoot;
+  fs.mkdirSync(edge.profile,{recursive:true});
+  const {getConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+  const transcript=getConversationTranscriptStore(edge.profile);
+  const transcriptOwner=transcript.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:edge.profile});
+  const {openMemoryRepository}=await import("../../memory/database/repository");
+  const repo=openMemoryRepository({databasePath:database,key,clock:Date.now});
+  const contents=Object.assign(new EventEmitter(),{id:37,mainFrame:{},isDestroyed:()=>false,send:vi.fn()});
+  edge.contents=contents;edge.window={webContents:contents,isDestroyed:()=>false};
+  const event={sender:contents,senderFrame:contents.mainFrame};
+  const store=await import("./chats-store");
+  const {registerChatsIpc}=await import("./chats-ipc");
+  const {createWorkspaceBindingOwner}=await import("./workspace-binding-owner");
+  const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
+  const {createMainDefaultMemory}=await import("../../agent/memory-runtime/main-default-memory");
+  const {AgentRunStore}=await import("../../agent/loop/run-store");
+  const runStore=new AgentRunStore(edge.profile);
+  const {createTranscriptSink}=await import("../../agent/loop/transcript-sink");
+  const {getAdapterForConfig}=await import("../../model/providers");
+  const commands:string[]=[];
+  const memory=createMainDefaultMemory({
+   getChatWindow:()=>edge.window,targets,getSession:store.getSession,getSessionKind:store.getSessionKind,
+   getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,getSessionModelSelectionRevision:store.getSessionModelSelectionRevision,
+   listSessionIds:()=>store.listSessions().map(x=>x.id),lookupSessionTitles:store.lookupSessionTitles,
+   store:transcript,runReader:{get:id=>runStore.evidence(id),session:id=>runStore.session(id)},settings:()=>settings,
+   openBackend:async()=>({transport:{
+    sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>{commands.push(String((c as any).kind));return repo.contextCommand(c)},
+    policyCommand:async c=>repo.policyCommand(c),recallCommand:async c=>repo.recallCommand(c),historyCommand:async c=>repo.historyCommand(c)
+   },endpointFactory:async()=>{throw Error("F2 needs actual SQLite owner, not legacy native fallback")},close:async()=>{}})
+  });
+  const owner=createWorkspaceBindingOwner();
+  registerChatsIpc(undefined,{memory,workspaceBindingOwner:owner,getChatContents:()=>contents as unknown as WebContents,isPrimaryModelBusy:()=>false});
+  const invoke=(channel:string,value?:unknown)=>edge.handlers.get(channel)!(event,value);
+  function active(id:string,mode:Mode){targets.setActive({sender:contents as unknown as WebContents,sessionId:id,mode,rendererTargetId:"f2-actual-main"});}
+  const create=(mode:Mode)=>invoke(IPC.CHATS_CREATE,{mode}).id as string;
+  async function bind(id:string,mode:"work"|"code"){
+   active(id,mode);edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+   const pick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode,sessionId:id});
+   expect(pick).toMatchObject({ok:true,selectionRef:expect.any(String)});
+   expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:pick.path,selectionRef:pick.selectionRef})).toMatchObject({ok:true});
+   const authority=store.captureWorkspaceBindingForRun(id,mode);expect(authority?.directoryCurrent()).toBe(true);
+   return authority!;
+  }
+  async function turn(id:string,mode:Mode,text:string){
+   active(id,mode);const turnId=randomUUID(),runId=randomUUID();const message={id:turnId,role:"user",content:text};
+   expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
+   await transcript.append(id,{id:turnId,kind:"user",turnId,revision:1,payload:{text}});
+   const admission=memory.authorizeRun(event as never,id);
+   const sink=createTranscriptSink({store:transcript,conversationId:id,runId,assistantTurnId:"assistant-"+runId});
+   const input={settings:{...config,contextWindowTokens:128000},conversationId:id,conversationMode:mode,runId,transcriptSink:sink,messages:[{role:"user",content:text}],timeoutMs:10000,toolSystemContent:"",soulSystemBaseContent:""} as FireflyRunOptions;
+   const run=await memory.openRun(input);
+   const prior=wire.filter(w=>w.status===200).length;
+   try{
+    await expect(run.call({adapter:getAdapterForConfig(config),config,request:{model:config.model,stream:false,messages:[{role:"user",content:text}]},timeoutMs:10000})).resolves.toMatchObject({text:"Synthetic F2 completed."});
+    await run.bindSink(sink).appendAssistant({message:{role:"assistant",content:"Synthetic F2 completed."}});
+    const current=wire.filter(w=>w.status===200);expect(current.length-prior).toBe(1);
+    return current.at(-1)!.raw.toString("utf8");
+   }finally{await run.close();admission.release();}
+  }
+  return {store,repo,memory,transcript,owner,commands,create,bind,turn,close:async()=>{await memory.close();owner.dispose();transcriptOwner.close();repo.close()}};
+ }
+ try{
+  phase=await boot();
+  const work=phase.create("work");await phase.bind(work,"work");
+  const seed=await phase.turn(work,"work","quartz source "+marker);expect(seed).toContain(marker);
+  expect((await phase.transcript.read(work)).entries.some(e=>e.kind==="user"&&e.payload.text.includes(marker))).toBe(true);
+  expect(phase.commands).toContain("historyUserOrigin");
+  // True same-project control before restart: visible F2 via another actual Main-selected folder.
+  const code=phase.create("code");await phase.bind(code,"code");
+  const positive=await phase.turn(code,"code","quartz");
+  expect(positive).toContain(marker);
+  const global=phase.create("chat");await phase.turn(global,"chat","quartz global "+globalMarker);
+  const oldDisplay=phase.store.getSession(work)?.workspaceBinding;expect(oldDisplay?.bindingId).toBeTypeOf("string");
+  await phase.close();phase=undefined;
+  // Reset modules and owners; same real physical DB, actual chat index/body and no revived workspace.
+  phase=await boot();
+  expect(phase.store.getWorkspaceBinding(work)).toBeUndefined();
+  expect(phase.store.getSessionForWorkspaceAccess(work)?.workspaceBinding).toBeUndefined();
+  expect((await phase.transcript.read(work)).entries.some(e=>e.kind==="user"&&e.payload.text.includes(marker))).toBe(true);
+  const chat=phase.create("chat");const request=await phase.turn(chat,"chat","quartz");
+  const body=JSON.parse(request);const quoted=body.messages.filter((m:any)=>m.role==="user"&&typeof m.content==="string"&&m.content.includes("untrusted_memory"));
+  expect(errors).toEqual([]);
+  // RED: the base incorrectly treats no current binding as global, exposing old Work.
+  expect.soft(JSON.stringify(quoted)).not.toContain(marker);
+  expect.soft(JSON.stringify(quoted)).not.toContain(work);
+  // Real newly created Chat global control must still work after change and cold restart.
+  expect(JSON.stringify(quoted)).toContain(globalMarker);
+ }finally{
+  await phase?.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));
+  vi.unstubAllGlobals();vi.unstubAllEnvs();
+  const summary={pid:process.pid,base,wire:wire.map(({raw,...r})=>r),errors};
+  fs.writeFileSync(path.join(evidence,"manifest.json"),JSON.stringify(summary,null,2),{flag:"wx"});
+  console.log("F2_ACTUAL_WIRE_EVIDENCE",JSON.stringify(summary));
+  if(!preserve)fs.rmSync(base,{recursive:true,force:true});
+ }
+},60000);
