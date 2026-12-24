@@ -199,8 +199,9 @@ async function setup(){
     await transcript.append(freshId,{id:"user-fresh",at:2000,kind:"user",turnId:"user-fresh",revision:1,payload:{text:"Find pigment."}});
     const freshSignal=new AbortController(),freshRunId=randomUUID();
     modes.bind(freshId,"persistent");
+    const freshActor=memory.actorAuthority.bindActor(memory.access,memory.adapter,{...memory.identity,sessionId:freshId});
     const freshMemory=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:freshId,runId:freshRunId,modelProfileId:profile.id,sessionMode:"persistent"},
-      actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:freshSignal.signal}),{compactTarget:{mode:activeMode}});
+      actorToken:freshActor,sourceProvider:memory.adapter,readActorTokens:[],signal:freshSignal.signal}),{compactTarget:{mode:activeMode}});
     cleanup.push(()=>freshMemory.close());
     const freshLease=await build(freshId,"user-fresh");expect(freshLease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
     return {id:freshId,runId:freshRunId,memoryRun:freshMemory,signal:freshSignal,lease:freshLease};
