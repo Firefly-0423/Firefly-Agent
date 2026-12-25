@@ -501,17 +501,17 @@ body {
   padding: 0 var(--ff-nav-item-pad-x, 12px);
   border: 0;
   border-radius: var(--ff-nav-item-radius, 10px);
-  background: color-mix(in srgb, var(--ff-text) 6.5%, transparent);
+  background: transparent;
   color: var(--ff-text);
   box-shadow: none;
   transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 .ff-page-newtask > .ff-side-action:hover {
-  background: color-mix(in srgb, var(--ff-text) 10%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 5.5%, transparent);
   color: var(--ff-text);
 }
 .ff-page-newtask > .ff-side-action:active {
-  background: color-mix(in srgb, var(--ff-text) 13%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 9%, transparent);
 }
 .ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; color: var(--ff-text); opacity: 0.82; }
 .ff-page-newtask .ff-side-action-label { font: 500 var(--ff-nav-item-font-size, var(--ff-fs-ui))/1 var(--rb-font-sans, sans-serif); }
