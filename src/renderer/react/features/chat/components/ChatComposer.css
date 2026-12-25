@@ -743,6 +743,8 @@
 
 /* ===== Sculpted seamless command dock (HeroUI Pro prompt-input + Claude Desktop) ===== */
 .ff-composer-shell {
+  container-type: inline-size;
+  container-name: composer;
   border-radius: 22px;
   border: 1px solid color-mix(in srgb, var(--ff-text) 10%, transparent);
   background: var(--ff-layer-raised, var(--ff-surface));
@@ -919,15 +921,38 @@
 
 /* The workspace chip (Work and Code) sits in the card's bottom row next to the add button; a long folder name
    truncates instead of pushing the model picker and send button out. */
-.ff-composer .ant-sender-prefix { flex: 1 1 0; min-width: 0; }
-.ff-composer .ant-sender-actions-list { flex: 0 0 auto; }
+.ff-composer .ant-sender-prefix { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.ff-composer .ant-sender-actions-list { flex: 0 1 auto; min-width: 0; }
+.ff-composer__prefix-actions { min-width: 0; overflow: hidden; }
 .ff-composer__prefix-actions > * { flex: 0 0 auto; }
-.ff-composer__prefix-actions > .ff-composer__workspace { flex: 0 1 auto; min-width: 56px; max-width: min(220px, 32vw); }
+.ff-composer__prefix-actions > .ff-composer__workspace { flex: 0 1 auto; min-width: 40px; max-width: min(220px, 32vw); }
 .ff-composer__workspace > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-composer__workspace svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .ff-composer__workspace .ff-composer__code-folder-icon,
 .ff-composer__workspace .ff-composer__terminal-folder-icon { stroke-width: 3.4; }
 .ff-composer__workspace > svg:last-child { width: 12px; height: 12px; color: var(--ff-text-muted); }
+.ff-composer__suffix { min-width: 0; }
+.ff-composer__suffix .ff-model-effort { min-width: 0; flex: 0 1 auto; }
+
+/* Progressive compacting when side panels narrow the chat column — prevents prefix/suffix collisions. */
+@container composer (max-width: 520px) {
+  .ff-composer .ant-sender-content { padding: 13px 12px 9px; }
+  .ff-composer__prefix-actions,
+  .ff-composer__suffix { gap: 3px; }
+  .ff-composer__prefix-actions .ff-composer__footer-button,
+  .ff-composer__prefix-actions .ff-composer__agent-button,
+  .ff-composer__suffix .ff-composer__agent-button { padding: 0 7px; }
+  .ff-composer__prefix-actions > .ff-composer__workspace { min-width: 0; padding: 0 6px; gap: 3px; }
+  .ff-composer__workspace > span { display: none; }
+}
+@container composer (max-width: 440px) {
+  .ff-composer .ff-permission-control { padding: 0 6px; gap: 3px; }
+  .ff-composer .ff-permission-control > span { display: none; }
+  .ff-composer .ff-model-effort__effort { display: none; }
+}
+@container composer (max-width: 340px) {
+  .ff-composer .ff-model-effort__model { display: none; }
+}
 
 /* Stop button icon (ComposerStopIcon): cleanly inset inside the 32px circular button with uniform breathing room. */
 .ff-composer__stop-icon {

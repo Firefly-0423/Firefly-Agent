@@ -933,14 +933,83 @@
   max-width: 100%;
 }
 
+/* Unified code block surface (inspired by HeroUI Pro code-block): one soft-tinted card, transparent integrated header,
+   crisp 1.625 line-height (overrides AntD CodeHighlighter's grey header strip and double-spaced line-height: 2). */
+.ff-message-markdown .ant-codeHighlighter {
+  margin: 10px 0;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--ff-border) 88%, transparent);
+  background: var(--ff-layer-side, #eff1f6);
+  overflow: clip;
+}
+:root[data-ui-theme="firefly-dark"] .ff-message-markdown .ant-codeHighlighter {
+  background: var(--ff-layer-side, #16181d);
+  border-color: color-mix(in srgb, var(--ff-border) 92%, transparent);
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px 14px;
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header-title {
+  color: var(--ff-text-muted);
+  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif);
+  letter-spacing: 0.01em;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header .ant-actions-item,
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--ff-text-muted);
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header .ant-actions-item:hover,
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header button:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+:root:not([data-ui-theme="firefly-dark"]):not([data-code-light-surface]) .ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code,
+:root[data-ui-theme="firefly-dark"]:not([data-code-dark-surface]) .ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code {
+  background: transparent !important;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code {
+  border: 0 !important;
+  border-radius: 0 !important;
+  overflow-x: auto;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code pre,
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code code {
+  line-height: 1.625 !important;
+  font-family: var(--rb-font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code pre {
+  margin: 0 !important;
+  padding: 6px 14px 12px !important;
+  background: transparent !important;
+}
+
 .ff-message-markdown pre.ff-code-plain {
   font-family: var(--rb-font-mono);
-  background: var(--ff-surface);
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
+  background: var(--ff-layer-side, #eff1f6);
+  border: 1px solid color-mix(in srgb, var(--ff-border) 88%, transparent);
+  border-radius: 14px;
   padding: 12px 14px;
-  margin: 12px 0;
+  margin: 10px 0;
+  line-height: 1.625;
   white-space: pre;
+}
+:root[data-ui-theme="firefly-dark"] .ff-message-markdown pre.ff-code-plain {
+  background: var(--ff-layer-side, #16181d);
 }
 
 /* 代码块字号来自外观设置；highlighter 会给 pre/code 写行内 font-size，所以这里需要 !important 才能覆盖。 */
