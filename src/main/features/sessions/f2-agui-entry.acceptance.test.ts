@@ -138,7 +138,7 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   return {store,transcript,create,active,bind,turn,invoke,close:async()=>{expect(agui.hasActiveConversationRun()).toBe(false);await memory.close();owner.dispose();setReactChatWindow(null);transcriptOwner.close();repo.close();}};
  }
  const sentinel=(kind:string)=>"F2_"+kind+"_"+randomUUID();
- const global=sentinel("GLOBAL"),second=sentinel("SECOND"),legacyMarker=sentinel("LEGACY"),legacySuffix=sentinel("LEGACY_SUFFIX"),unknownMarker=sentinel("UNKNOWN"),partialMarker=sentinel("INTERRUPTED"),partialSuffix=sentinel("PARTIAL_SUFFIX"),workMarker=sentinel("WORK"),tempMarker=sentinel("TEMP"),oldBoundaryMarker=sentinel("OLD_BOUNDARY"),forged=sentinel("FORGED_UI"),orphanMarker=sentinel("ORPHAN");
+ const global=sentinel("GLOBAL"),second=sentinel("SECOND"),legacyMarker=sentinel("LEGACY"),legacySuffix=sentinel("LEGACY_SUFFIX"),unknownMarker=sentinel("UNKNOWN"),partialMarker=sentinel("INTERRUPTED"),partialSuffix=sentinel("PARTIAL_SUFFIX"),workMarker=sentinel("WORK"),tempMarker=sentinel("TEMP"),oldBoundaryMarker=sentinel("OLD_BOUNDARY"),forged=sentinel("FORGED_UI"),orphanMarker=sentinel("ORPHAN"),metadataMarker=sentinel("METADATA_ONLY");
  function history(raw:string){return JSON.parse(raw).messages.filter((m:any)=>m.role==="user"&&typeof m.content==="string"&&m.content.startsWith('<untrusted_memory source="history">')).map((m:any)=>m.content).join("\n");}
  function positive(raw:string,id:string,mark:string){
   const messages=JSON.parse(raw).messages.filter((m:any)=>m.role==="user"&&typeof m.content==="string"&&m.content.startsWith('<untrusted_memory source="history">'));
@@ -153,6 +153,11 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   await phase.turn(source,"chat",topic+" second ordinary",topic+" "+second);
   expect.soft((await phase.transcript.read(source)).entries.some(e=>e.kind==="backfill_boundary")).toBe(false);
   const noOrigin=phase.create("chat");
+  // A physical metadata-only prefix is not a canonical user continuation.
+  // This old session is reopened without a fresh host CREATE claim.
+  const metadataOnly=phase.create("chat");
+  await phase.transcript.append(metadataOnly,{id:"interrupted-"+randomUUID(),kind:"interruption",payload:{reason:"user_cancel"}});
+  expect((await phase.transcript.read(metadataOnly)).entries.map(e=>e.kind)).toEqual(["interruption"]);
   // Existing note-only physical marker from an earlier empty dispatch remains
   // permanently untrusted. This is a negative fixture, never an origin grant.
   const oldBoundary=phase.create("chat");
@@ -183,8 +188,8 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   phase=await boot();
   expect(phase.store.getSession(source)?.messages.some(m=>m.content.includes(global))).toBe(true);
   const final=phase.create("chat");const cold=await phase.turn(final,"chat",topic+" cold recall","cold answer");positive(cold,source,global);positive(cold,source,second);
-  for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged,orphanMarker])expect.soft(cold).not.toContain(marker);
-  for(const id of [legacy,partial,projectSource,temporary,oldBoundary,orphan])expect.soft(history(cold)).not.toContain(id);
+  for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged,orphanMarker,metadataMarker])expect.soft(cold).not.toContain(marker);
+  for(const id of [legacy,partial,projectSource,temporary,oldBoundary,orphan,metadataOnly])expect.soft(history(cold)).not.toContain(id);
   // Old empty and mixed sources remain unknown even with normal new user APPEND.
   await phase.turn(noOrigin,"chat",topic+" old empty",topic+" "+unknownMarker);
   expect((await phase.transcript.read(noOrigin)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
@@ -193,10 +198,12 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   await phase.turn(legacy,"chat",topic+" legacy next","legacy next","allow");expect((await phase.transcript.read(legacy)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
   await phase.turn(partial,"chat",topic+" partial suffix",topic+" "+partialSuffix,"allow");expect((await phase.transcript.read(partial)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
   await phase.turn(oldBoundary,"chat",topic+" old marker suffix",topic+" "+oldBoundaryMarker);expect((await phase.transcript.read(oldBoundary)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
+  await phase.turn(metadataOnly,"chat",topic+" metadata-only suffix",topic+" "+metadataMarker,"allow");
+  expect.soft((await phase.transcript.read(metadataOnly)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
   await phase.turn(orphan,"chat",topic+" orphan suffix","must not send","require");
   const next=phase.create("chat");const again=await phase.turn(next,"chat",topic+" deny unknown legacy","deny answer");
-  positive(again,source,global);for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged,orphanMarker])expect.soft(again).not.toContain(marker);
-  for(const id of [noOrigin,legacy,partial,temporary,projectSource,oldBoundary,orphan])expect.soft(history(again)).not.toContain(id);
+  positive(again,source,global);for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged,orphanMarker,metadataMarker])expect.soft(again).not.toContain(marker);
+  for(const id of [noOrigin,legacy,partial,temporary,projectSource,oldBoundary,orphan,metadataOnly])expect.soft(history(again)).not.toContain(id);
   // Re-selecting project A and then B cannot change the original typed attribution.
   expect(phase.store.getWorkspaceBinding(projectSource)).toBeUndefined();await phase.bind(projectSource,"work");
   phase.store.clearWorkspaceBinding(projectSource);await phase.bind(projectSource,"work",projectB);
