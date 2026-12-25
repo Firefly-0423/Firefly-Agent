@@ -16,7 +16,10 @@
   opacity: 0;
   cursor: default;
   touch-action: none;
-  transition: opacity 180ms ease, width 120ms ease, background-color 120ms ease;
+  transition:
+    opacity var(--ff-dur-base, 200ms) var(--ff-ease-out, ease),
+    width var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease);
 }
 
 .ff-scroll-pill.is-active { opacity: 1; }

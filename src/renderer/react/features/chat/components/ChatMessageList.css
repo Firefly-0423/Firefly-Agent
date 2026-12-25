@@ -4,7 +4,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 28px;
+  padding: 20px 28px 28px;
 }
 
 .ff-message-list .ant-bubble-list {
@@ -69,7 +69,7 @@
 
 /* Avatars mark turn starts; repeating the class outranks the library's bubble spacing. */
 .ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message {
-  padding-block: 4px;
+  padding-block: 6px;
 }
 
 .ff-message .ant-bubble-avatar {
@@ -127,7 +127,8 @@
   box-shadow: none;
   color: var(--ff-user-bubble-fg);
   background: var(--ff-user-bubble-bg);
-  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ff-user-bubble-fg) 8%, transparent);
+  border-radius: 16px;
 }
 
 /* Everything inside the bubble takes the bubble's text colour, so the pair stays readable in both themes. */
@@ -351,24 +352,28 @@
   color: var(--ff-text);
   background: transparent;
   border: 0;
-  padding: 3px 2px;
+  border-radius: 8px;
+  padding: 4px 8px;
+  margin-inline: -8px;
   gap: 12px;
   justify-content: space-between;
   align-items: center;
-  min-height: 28px;
-  width: 100%;
+  min-height: 30px;
+  width: calc(100% + 16px);
   display: flex;
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease), color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease);
 }
 
 /* 完成后收成一行淡色摘要，回答本身才是主角 */
 .ff-run-activity.is-complete .ff-run-activity__header {
   font-weight: 500;
   color: var(--ff-text-muted);
-  min-height: 28px;
+  min-height: 30px;
 }
 
 .ff-run-activity__header:hover {
-  color: var(--ff-accent, var(--ff-accent));
+  background: color-mix(in srgb, var(--ff-bg-hover) 70%, transparent);
+  color: var(--ff-text);
 }
 
 .ff-run-activity__header:focus-visible {
@@ -416,8 +421,8 @@
 }
 
 .ff-run-activity__chevron {
-  transition: transform 180ms ease;
-  color: var(--ff-accent);
+  transition: transform var(--ff-dur-base, 200ms) var(--ff-ease-snap, ease);
+  color: var(--ff-text-muted);
   flex: 0 0 18px;
   height: 18px;
   width: 18px;
@@ -1295,36 +1300,68 @@
 }
 
 .ff-copy-button {
-  transition: opacity 0.2s ease;
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 7px;
+  color: var(--ff-text-muted);
   opacity: 0;
+  scale: 0.94;
   margin-top: 2px;
+  transition:
+    opacity var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    scale var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+}
+
+.ff-copy-button:hover:not(:disabled) {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+
+.ff-copy-button:active:not(:disabled) {
+  transform: scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
 .ff-message-actions {
-  gap: 8px;
+  gap: 4px;
   align-items: center;
   display: flex;
 }
 
 .ff-last-turn-action {
-  transition: color 0.2s ease, opacity 0.2s ease, transform 0.2s ease;
+  transition:
+    opacity var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    scale var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
   opacity: 0;
+  scale: 0.94;
   cursor: pointer;
   color: var(--ff-text-muted);
   background: transparent;
   border: 0;
+  border-radius: 7px;
   padding: 0;
   justify-content: center;
   align-items: center;
-  margin-top: 6px;
-  height: 16px;
-  width: 16px;
+  margin-top: 2px;
+  height: 26px;
+  width: 26px;
   display: inline-flex;
 }
 
 .ff-last-turn-action:hover {
   background: var(--ff-bg-hover);
   color: var(--ff-text);
+}
+
+.ff-last-turn-action:active:not(:disabled) {
+  transform: scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
 .ff-last-turn-action:disabled {
@@ -1426,6 +1463,13 @@
 .ff-message:focus-within .ff-copy-button,
 .ff-message:focus-within .ff-last-turn-action {
   opacity: 1;
+  scale: 1;
+  transition:
+    opacity var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease) 100ms,
+    scale var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease) 100ms,
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
 
 @media (prefers-reduced-motion: reduce) {

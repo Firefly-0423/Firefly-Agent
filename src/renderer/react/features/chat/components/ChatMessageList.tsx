@@ -474,7 +474,7 @@ export function RunActivityContent(props: ActivityContentProps) {
         {avatarUrl ? <span className="ff-run-activity__art" aria-hidden="true">
           <img className="ff-run-activity__art-img" src={avatarUrl} alt="" aria-hidden="true" draggable={false} />
         </span> : processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}
-        <span>{caption}</span>{props.stage && (processing || UNSUCCESSFUL_STAGES.has(props.stage.kind)) && <RunStageIndicator stage={props.stage} dot={false} />}
+        <span className={processing ? "ff-shimmer-text" : undefined}>{caption}</span>{props.stage && (processing || UNSUCCESSFUL_STAGES.has(props.stage.kind)) && <RunStageIndicator stage={props.stage} dot={false} />}
       </span>
       <button type="button" className="ff-run-activity__toggle" onClick={() => props.onExpand(!props.expanded)}
         aria-expanded={props.expanded} aria-controls={`${props.activityId}-details`}
