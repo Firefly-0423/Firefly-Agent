@@ -37,19 +37,18 @@
 .ff-session-overview[data-fade-bottom] { --fade-bottom: 28px; }
 .ff-session-overview[data-dragging] { cursor: grabbing; user-select: none; }
 
-/* Each card stands on its own: a hairline ring that lifts a little on hover. */
+/* Each card stands on its own: calm raised surface on the 5-tier ladder with a quiet hairline border. */
 .ff-overview-card {
   position: relative;
   flex: 0 0 auto;
   min-width: 0;
-  border: 1px solid var(--ff-border, var(--ff-slate-200));
+  border: 1px solid color-mix(in srgb, var(--ff-border) 88%, transparent);
   border-radius: 12px;
   background: var(--ff-layer-raised, var(--ff-surface));
-  /* A soft resting shadow lifts the card off the page it floats over. */
-  box-shadow: 0 1px 2px var(--ff-black-alpha-4), 0 8px 24px -12px var(--ff-black-alpha-12);
-  transition: box-shadow 200ms cubic-bezier(.165, .84, .44, 1), border-color 200ms cubic-bezier(.165, .84, .44, 1), transform 200ms cubic-bezier(.32, .72, 0, 1), opacity 120ms ease;
+  box-shadow: 0 1px 2px var(--ff-black-alpha-4);
+  transition: box-shadow 180ms ease, border-color 180ms ease, transform 200ms cubic-bezier(.32, .72, 0, 1), opacity 120ms ease;
 }
-.ff-overview-card:hover { border-color: color-mix(in srgb, var(--ff-text-muted) 40%, var(--ff-border)); box-shadow: 0 4px 16px -2px var(--ff-black-alpha-7); }
+.ff-overview-card:hover { border-color: color-mix(in srgb, var(--ff-text-muted) 28%, var(--ff-border)); box-shadow: 0 2px 10px -2px var(--ff-black-alpha-7); }
 /* Resting cards slide aside to make room; the dragged card follows the pointer, tilts slightly and floats above them. */
 .ff-overview-card { transform: translateY(var(--ff-shift-y, 0px)); }
 .ff-overview-card[data-dragging] { z-index: 2; opacity: 0.96; transform: translateY(var(--ff-drag-y, 0px)) rotate(-1.5deg) scale(1.01); box-shadow: 0 12px 32px var(--ff-black-alpha-14); transition: box-shadow 200ms ease; will-change: transform; }
@@ -120,7 +119,7 @@
 }
 .ff-overview-card[data-open="true"] .ff-overview-card__fold { grid-template-rows: 1fr; }
 .ff-overview-card__fold > .ff-overview-card__body { min-height: 0; overflow: hidden; }
-.ff-overview-card__title { flex: 0 0 auto; font-weight: 600; }
+.ff-overview-card__title { flex: 0 0 auto; font-weight: 500; color: var(--ff-text); }
 .ff-overview-card__summary {
   min-width: 0;
   margin-left: auto;
@@ -180,6 +179,7 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 .ff-overview-list__row:hover:enabled { background: var(--ff-bg-hover); }
 .ff-overview-list__row:disabled { cursor: default; }

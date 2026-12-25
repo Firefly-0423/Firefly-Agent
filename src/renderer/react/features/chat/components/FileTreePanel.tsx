@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Tree } from "antd";
 import type { DataNode, EventDataNode } from "antd/es/tree";
-import { FileText, FolderOpen, RefreshCw } from "lucide-react";
+import { FileText, Folder, FolderOpen, RefreshCw } from "lucide-react";
 import { createHighlighter, type BundledLanguage, type Highlighter, type ThemedToken } from "shiki";
 import { useTranslation } from "../../../i18n";
 import { uiColorContrast, uiColorTokens } from "../../../../../shared/ui-colors";
@@ -106,10 +106,12 @@ type TreeItem = DataNode & {
   children?: TreeItem[];
 };
 
-/** 目录图标：展开时显示 📁，收起时显示 📂。 */
+/** 目录图标：线性 SVG 文件夹，对齐工作区图标体系。 */
 const folderGlyph = (props: { expanded?: boolean }) => (
   <span className="ff-file-tree__folder-icon" aria-hidden="true">
-    {props.expanded ? "📁" : "📂"}
+    {props.expanded
+      ? <FolderOpen size={14} strokeWidth={1.75} />
+      : <Folder size={14} strokeWidth={1.75} />}
   </span>
 );
 
