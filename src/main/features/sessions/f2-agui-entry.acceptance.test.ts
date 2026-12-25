@@ -19,7 +19,7 @@ vi.mock("electron",()=>({
  dialog:{showOpenDialog:edge.dialog},shell:{openPath:vi.fn()},
  ipcMain:{handle:(key:string,fn:typeof edge.handlers extends Map<string,infer F>?F:never)=>edge.handlers.set(key,fn),on:vi.fn(),removeHandler:vi.fn(),removeListener:vi.fn()}
 }));
-vi.mock("../../base/storage/token-usage-store",()=>({recordModelCall:vi.fn(),recordToolCall:vi.fn(),recordUsage:vi.fn(),recordRequest:vi.fn()}));
+// Real token usage store is confined to the synthetic profile; no missing mocks.
 
 
 const sha=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
@@ -131,9 +131,13 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   return {store,transcript,create,active,bind,turn,invoke,close:async()=>{expect(agui.hasActiveConversationRun()).toBe(false);await memory.close();owner.dispose();setReactChatWindow(null);transcriptOwner.close();repo.close();}};
  }
  const sentinel=(kind:string)=>"F2_"+kind+"_"+randomUUID();
- const global=sentinel("GLOBAL"),second=sentinel("SECOND"),legacyMarker=sentinel("LEGACY"),unknownMarker=sentinel("UNKNOWN"),partialMarker=sentinel("INTERRUPTED"),workMarker=sentinel("WORK"),tempMarker=sentinel("TEMP");
+ const global=sentinel("GLOBAL"),second=sentinel("SECOND"),legacyMarker=sentinel("LEGACY"),legacySuffix=sentinel("LEGACY_SUFFIX"),unknownMarker=sentinel("UNKNOWN"),partialMarker=sentinel("INTERRUPTED"),partialSuffix=sentinel("PARTIAL_SUFFIX"),workMarker=sentinel("WORK"),tempMarker=sentinel("TEMP"),oldBoundaryMarker=sentinel("OLD_BOUNDARY"),forged=sentinel("FORGED_UI");
  function history(raw:string){return JSON.parse(raw).messages.filter((m:any)=>m.role==="user"&&typeof m.content==="string"&&m.content.startsWith('<untrusted_memory source="history">')).map((m:any)=>m.content).join("\n");}
- function positive(raw:string,id:string,mark:string){const h=history(raw);expect.soft(h).toContain(id);expect.soft(h).toContain(mark);}
+ function positive(raw:string,id:string,mark:string){
+  const messages=JSON.parse(raw).messages.filter((m:any)=>m.role==="user"&&typeof m.content==="string"&&m.content.startsWith('<untrusted_memory source="history">'));
+  const rows=messages.flatMap((m:any)=>JSON.parse(m.content.slice(m.content.indexOf("\n")+1,m.content.lastIndexOf("</untrusted_memory>")).trim().replaceAll("&quot;",'"').replaceAll("&apos;","'").replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&")));
+  expect.soft(rows.some((r:any)=>r.sourceSession===id&&r.classification==="raw-history"&&r.messages?.some((m:any)=>m.originalRole==="assistant"&&m.text.includes(mark))&&r.provenance?.some((p:any)=>p.active&&p.sessionId===id&&p.originalRole==="assistant"))).toBe(true);
+ }
  try{
   phase=await boot();
   const source=phase.create("chat");
@@ -142,6 +146,14 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   await phase.turn(source,"chat",topic+" second ordinary",topic+" "+second);
   expect.soft((await phase.transcript.read(source)).entries.some(e=>e.kind==="backfill_boundary")).toBe(false);
   const noOrigin=phase.create("chat");
+  // Existing note-only physical marker from an earlier empty dispatch remains
+  // permanently untrusted. This is a negative fixture, never an origin grant.
+  const oldBoundary=phase.create("chat");
+  await phase.transcript.append(oldBoundary,{id:"backfill:v1:"+oldBoundary,kind:"backfill_boundary",payload:{note:"UI 会话历史确定性回填边界"}});
+  // Renderer projection of a valid old answer can change; the physical answer
+  // and typed origin must be used, never the forged display content.
+  const oldDisplay=phase.store.getSession(source)?.messages.at(-1);expect(oldDisplay?.role).toBe("model");await phase.active(source,"chat");
+  await phase.invoke(IPC.CHATS_UPSERT,{id:source,message:{...oldDisplay,content:topic+" "+forged}});
   const legacy=phase.create("chat");await phase.active(legacy,"chat");
   // Genuine previous display data without canonical source proof. No direct
   // origin rows or trusted application side channels are fabricated.
@@ -154,22 +166,23 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   phase=await boot();
   expect(phase.store.getSession(source)?.messages.some(m=>m.content.includes(global))).toBe(true);
   const final=phase.create("chat");const cold=await phase.turn(final,"chat",topic+" cold recall","cold answer");positive(cold,source,global);positive(cold,source,second);
-  for(const marker of [legacyMarker,unknownMarker,partialMarker,workMarker,tempMarker])expect.soft(cold).not.toContain(marker);
-  for(const id of [legacy,partial,projectSource,temporary])expect.soft(history(cold)).not.toContain(id);
+  for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged])expect.soft(cold).not.toContain(marker);
+  for(const id of [legacy,partial,projectSource,temporary,oldBoundary])expect.soft(history(cold)).not.toContain(id);
   // Old empty and mixed sources remain unknown even with normal new user APPEND.
   await phase.turn(noOrigin,"chat",topic+" old empty",topic+" "+unknownMarker);
   expect((await phase.transcript.read(noOrigin)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
-  await phase.turn(legacy,"chat",topic+" legacy suffix","legacy suffix");
+  await phase.turn(legacy,"chat",topic+" legacy suffix",topic+" "+legacySuffix);
   const mixed=(await phase.transcript.read(legacy)).entries;expect(mixed.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);expect(mixed.some(e=>e.id.startsWith("backfill:v1:")&&e.kind==="assistant")).toBe(true);
   await phase.turn(legacy,"chat",topic+" legacy next","legacy next");expect((await phase.transcript.read(legacy)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
-  await phase.turn(partial,"chat",topic+" partial suffix","partial suffix");expect((await phase.transcript.read(partial)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
+  await phase.turn(partial,"chat",topic+" partial suffix",topic+" "+partialSuffix);expect((await phase.transcript.read(partial)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
+  await phase.turn(oldBoundary,"chat",topic+" old marker suffix",topic+" "+oldBoundaryMarker);expect((await phase.transcript.read(oldBoundary)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
   const next=phase.create("chat");const again=await phase.turn(next,"chat",topic+" deny unknown legacy","deny answer");
-  positive(again,source,global);for(const marker of [legacyMarker,unknownMarker,partialMarker,workMarker,tempMarker])expect.soft(again).not.toContain(marker);
-  expect.soft(history(again)).not.toContain(noOrigin);
+  positive(again,source,global);for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged])expect.soft(again).not.toContain(marker);
+  for(const id of [noOrigin,legacy,partial,temporary,projectSource,oldBoundary])expect.soft(history(again)).not.toContain(id);
   // Re-selecting project A and then B cannot change the original typed attribution.
   expect(phase.store.getWorkspaceBinding(projectSource)).toBeUndefined();await phase.bind(projectSource,"work");
   phase.store.clearWorkspaceBinding(projectSource);await phase.bind(projectSource,"work",projectB);
-  const foreign=phase.create("code");await phase.bind(foreign,"code",projectB);const other=await phase.turn(foreign,"code",topic+" other project","foreign answer");expect.soft(other).not.toContain(workMarker);expect.soft(history(other)).not.toContain(projectSource);
+  const foreign=phase.create("code");await phase.bind(foreign,"code",projectB);const other=await phase.turn(foreign,"code",topic+" other project","foreign answer");positive(other,source,global);expect.soft(other).not.toContain(workMarker);expect.soft(history(other)).not.toContain(projectSource);
   expect(errors).toEqual([]);
  }finally{
   await phase?.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));vi.unstubAllGlobals();vi.unstubAllEnvs();
