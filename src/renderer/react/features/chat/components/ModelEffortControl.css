@@ -48,10 +48,10 @@
 
 /* Motion, after open-claude-ui's model switcher: the panel fades and scales up from the trigger (150 ms), moving
    between the effort and model panels slides sideways, the chevron turns while open, and a newly chosen model name fades in. */
-.ff-model-popover .ant-popover-inner { transform-origin: bottom right; animation: ff-model-pop-in 150ms cubic-bezier(.2, .8, .2, 1); }
+.ff-model-popover .ant-popover-inner { transform-origin: bottom right; animation: ff-model-pop-in var(--ff-dur-snap, 120ms) var(--ff-ease-snap, cubic-bezier(.2, .8, .2, 1)); }
 @keyframes ff-model-pop-in { from { opacity: 0; transform: scale(.95) translateY(4px); } to { opacity: 1; transform: none; } }
-.ff-model-panel--forward { animation: ff-model-panel-forward 180ms cubic-bezier(.2, .8, .2, 1); }
-.ff-model-panel--back { animation: ff-model-panel-back 180ms cubic-bezier(.2, .8, .2, 1); }
+.ff-model-panel--forward { animation: ff-model-panel-forward var(--ff-dur-base, 200ms) var(--ff-ease-snap, cubic-bezier(.2, .8, .2, 1)); }
+.ff-model-panel--back { animation: ff-model-panel-back var(--ff-dur-base, 200ms) var(--ff-ease-snap, cubic-bezier(.2, .8, .2, 1)); }
 @keyframes ff-model-panel-forward { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
 @keyframes ff-model-panel-back { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
 .ff-model-effort > svg:last-child { transition: transform 200ms ease; }
@@ -72,9 +72,10 @@
   min-height: var(--ff-ctl-h-md); padding: 4px 8px; border: 0; border-radius: var(--ff-ctl-radius-sm);
   background: var(--rb-hover-light); color: var(--ff-text);
   font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif); text-align: left; cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease), transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
 .ff-effort__model:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-effort__model:active { transform: scale(var(--ff-press-scale, 0.975)); transition: transform var(--ff-dur-fast, 60ms) ease-out; }
 .ff-effort__model:focus-visible { outline: 2px solid var(--ff-ctl-focus-border); outline-offset: 1px; }
 .ff-effort__model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .ff-effort__model-action { display: inline-flex; align-items: center; gap: 2px; flex: none; color: var(--ff-text-muted); font-size: var(--ff-fs-caption); font-weight: 400; }

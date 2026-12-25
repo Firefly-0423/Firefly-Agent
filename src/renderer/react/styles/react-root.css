@@ -542,40 +542,59 @@ body {
   width: 100%;
   box-sizing: border-box;
   justify-content: center;
-  padding: 22px 28px;
+  padding: 16px 28px 20px;
   flex-shrink: 0;
-  transition: padding 240ms ease;
+  transition: padding 240ms var(--ff-ease-out, ease);
+}
+
+/* Soft 40px top dissolve above the docked composer so scrolling messages never hit a hard horizontal seam. */
+.ff-workspace.has-messages .ff-workspace-composer::before {
+  content: "";
+  position: absolute;
+  inset: -40px 0 auto 0;
+  height: 40px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--ff-bg-workspace));
+  z-index: 2;
 }
 
 .ff-workspace-composer__scroll-to-bottom {
   position: absolute;
   z-index: 10;
-  top: -50px;
+  top: -46px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   justify-content: center;
   align-items: center;
-  width: 40px;
-  height: 40px;
-  border: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--ff-border);
   border-radius: 50%;
   padding: 0;
-  background: var(--ff-surface, var(--ff-white-alpha-92));
-  color: var(--ff-text-primary, var(--ff-ink-plum));
-  box-shadow: 0 4px 14px var(--ff-ink-plum-18);
+  background: var(--ff-popover);
+  color: var(--ff-text-secondary);
+  box-shadow: var(--ff-shadow-popover);
   cursor: pointer;
-  transition: transform 0.2s ease, opacity 0.2s ease;
-  backdrop-filter: blur(6px);
+  transition:
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease),
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    opacity var(--ff-dur-base, 200ms) var(--ff-ease-out, ease);
+  backdrop-filter: blur(8px);
 }
 
 .ff-workspace-composer__scroll-to-bottom:hover {
   background: var(--ff-bg-hover);
+  color: var(--ff-text);
+  border-color: color-mix(in srgb, var(--ff-text-muted) 40%, var(--ff-border));
   opacity: 1;
 }
 
 .ff-workspace-composer__scroll-to-bottom:active {
-  transform: translate(-50%, 0);
+  transform: translate(-50%, 0) scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
 .ff-workspace-composer__scroll-to-bottom .anticon {
@@ -589,7 +608,7 @@ body {
 }
 
 .ff-workspace.has-messages .ff-workspace-composer {
-  padding: 22px 24px;
+  padding: 12px 24px 20px;
 }
 
 /* Empty conversation: the greeting is centred in the free space above the docked composer. */

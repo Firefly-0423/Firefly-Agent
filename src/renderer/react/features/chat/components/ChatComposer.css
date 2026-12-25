@@ -103,15 +103,16 @@
   position: relative;
   z-index: 0;
   box-sizing: border-box;
-  width: calc(100% - 28px);
-  margin: 0 auto -5px;
-  padding: 3px 6px 8px;
+  width: calc(100% - 24px);
+  margin: 0 auto -10px;
+  padding: 5px 8px 14px;
   overflow: hidden;
   border: 1px solid var(--ff-border);
   border-bottom: 0;
-  border-radius: 12px;
-  background: var(--ff-bg-hover);
+  border-radius: 16px 16px 0 0;
+  background: var(--ff-layer-side, var(--ff-bg-hover));
   color: var(--ff-text);
+  transition: border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease), background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease);
 }
 
 .ff-queue-dock__header,
@@ -524,14 +525,28 @@
 .ff-composer-stack.is-centered,
 .ff-composer-stack.is-centered .ff-composer-shell { transform: none; }
 .ff-composer-shell {
-  transition: border-color 160ms ease, box-shadow 160ms ease;
-  box-shadow: 0 2px 16px var(--ff-palette-1f2330-6);
-  background: var(--ff-surface, var(--ff-surface));
-  border-radius: 22px;
+  transition:
+    border-color var(--ff-dur-base, 200ms) var(--ff-ease-out, ease),
+    box-shadow var(--ff-dur-base, 200ms) var(--ff-ease-out, ease);
+  box-shadow: 0 2px 12px rgba(24, 28, 42, 0.045), 0 1px 2px rgba(24, 28, 42, 0.03);
+  background: var(--ff-layer-raised, var(--ff-surface));
+  border-radius: 20px;
   border: 1px solid var(--ff-border, var(--ff-palette-1f2330-9));
 }
-.ff-composer-shell:hover { border-color: var(--ff-text-muted); }
-.ff-composer-shell:focus-within { border-color: var(--ff-text-secondary); box-shadow: 0 6px 26px var(--ff-palette-1f2330-10); }
+.ff-composer-shell:hover {
+  border-color: color-mix(in srgb, var(--ff-text-muted) 42%, var(--ff-border));
+}
+.ff-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ff-accent) 46%, var(--ff-border));
+  box-shadow: 0 8px 28px rgba(24, 28, 42, 0.08), 0 0 0 3px color-mix(in srgb, var(--ff-accent) 9%, transparent);
+}
+:root[data-ui-theme="firefly-dark"] .ff-composer-shell {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+:root[data-ui-theme="firefly-dark"] .ff-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ff-accent) 52%, var(--ff-border));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), 0 0 0 3px color-mix(in srgb, var(--ff-accent) 14%, transparent);
+}
 .ff-composer.ant-sender,
 .ff-composer.ant-sender:hover,
 .ff-composer.ant-sender:focus-within { border: 0; border-radius: 22px 22px 0 0; background: transparent; box-shadow: none; }
@@ -624,7 +639,10 @@
 .ff-composer__prefix-actions .ff-composer__footer-button,
 .ff-composer__prefix-actions .ff-composer__agent-button,
 .ff-composer__suffix .ff-composer__agent-button {
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
   font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
   color: var(--ff-text-secondary);
   background: transparent;
@@ -637,13 +655,33 @@
 .ff-composer__prefix-actions .ff-composer__footer-button:hover:not(:disabled),
 .ff-composer__prefix-actions .ff-composer__agent-button:hover,
 .ff-composer__suffix .ff-composer__agent-button:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-composer__prefix-actions .ff-composer__footer-button:active:not(:disabled),
+.ff-composer__prefix-actions .ff-composer__agent-button:active,
+.ff-composer__suffix .ff-composer__agent-button:active,
+.ff-composer__add-button:active:not(:disabled),
+.ff-composer__mic:active:not(:disabled) {
+  transform: scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+}
 /* Full access: no warm block or ring, just the label; the shield icon alone keeps the warm hint. */
 .ff-composer .ff-permission-control.is-full { background: transparent; color: var(--ff-text-secondary); box-shadow: none; }
 .ff-composer .ff-permission-control.is-full:hover:not(:disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
 .ff-composer .ff-permission-control.is-full > svg:first-child { color: var(--ff-caution); }
 /* The model button: plain text like the rest, the effort a shade lighter. */
 .ff-composer__suffix .ff-model-effort { border: 0; background: transparent; }
-.ff-composer .ant-sender-actions-btn { width: 32px; height: 32px; border-radius: 50%; }
+.ff-composer .ant-sender-actions-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  transition:
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+}
+.ff-composer .ant-sender-actions-btn:active:not(:disabled) {
+  transform: scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+}
 
 /* The permission chip's dropdown arrow: small and muted like the model button's, not a bold dark caret. */
 .ff-composer .ff-permission-control > svg:last-child:not(:first-child) { width: 12px; height: 12px; color: var(--ff-text-muted); stroke-width: 2; }
