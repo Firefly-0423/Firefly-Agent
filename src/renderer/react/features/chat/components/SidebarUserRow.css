@@ -3,7 +3,7 @@
   flex: none;
   align-items: center;
   padding: 8px 10px 10px;
-  border-top: 1px solid color-mix(in srgb, var(--ff-border) 80%, transparent);
+  border-top: 1px solid var(--ff-border);
   app-region: no-drag;
 }
 
@@ -11,31 +11,27 @@
   display: flex;
   min-width: 0;
   flex: 1;
-  height: 38px;
+  height: 36px;
   align-items: center;
   gap: 10px;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: var(--ff-text-secondary);
+  color: var(--ff-text);
   cursor: pointer;
   font: 500 var(--ff-fs-ui)/1.2 var(--rb-font-sans, sans-serif);
   text-align: left;
-  transition:
-    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
 .ff-sidebar-user__who:hover {
-  background: color-mix(in srgb, var(--ff-text) 5%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 5.5%, transparent);
   color: var(--ff-text);
 }
 
 .ff-sidebar-user__who:active {
-  transform: scale(var(--ff-press-scale, 0.975));
-  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+  background: color-mix(in srgb, var(--ff-text) 9%, transparent);
 }
 
 .ff-sidebar-user__who:focus-visible {

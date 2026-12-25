@@ -50,38 +50,30 @@
 
 .ff-conversation-list { margin: 0; padding: 2px 10px 10px; }
 
-/* Rows: crisp matte hover and elevated pure-white active card pill (Claude / Linear style). */
+/* Rows: crisp dark ink labels and flat borderless neutral hover/active fill (Claude Desktop style). */
 .ff-conversation-list .ant-conversations-item {
   display: flex;
   height: var(--ff-nav-item-height);
   min-height: 0;
   align-items: center;
   gap: var(--ff-nav-item-gap);
-  margin-block: 2px;
+  margin-block: 1px;
   padding: 0 var(--ff-nav-item-pad-x);
   border-radius: var(--ff-nav-item-radius);
-  color: var(--ff-text-secondary);
+  color: var(--ff-text);
   font: 400 var(--ff-nav-item-font-size)/1.35 var(--rb-font-sans, sans-serif);
-  transition:
-    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    box-shadow var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease);
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 .ff-conversation-list .ant-conversations-item:hover {
-  background: color-mix(in srgb, var(--ff-text) 5%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 5.5%, transparent);
   color: var(--ff-text);
 }
 .ff-conversation-list .ant-conversations-item-active,
 .ff-conversation-list .ant-conversations-item-active:hover {
-  background: var(--ff-surface);
+  background: color-mix(in srgb, var(--ff-text) 8.5%, transparent);
   color: var(--ff-text);
-  box-shadow: 0 1px 3px rgba(24, 28, 42, 0.07), 0 0 0 1px color-mix(in srgb, var(--ff-border) 92%, transparent);
-  font-weight: 600;
-}
-:root[data-ui-theme="firefly-dark"] .ff-conversation-list .ant-conversations-item-active,
-:root[data-ui-theme="firefly-dark"] .ff-conversation-list .ant-conversations-item-active:hover {
-  background: var(--ff-layer-raised);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  box-shadow: none;
+  font-weight: 500;
 }
 
 /* Group headers (a project, "已置顶", "最近"): the chevron sits on the right and only shows on hover. */

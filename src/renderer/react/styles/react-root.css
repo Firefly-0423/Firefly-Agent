@@ -485,72 +485,64 @@ body {
   background: var(--ff-accent);
 }
 
-/* "新建" action row: quiet unified row on the sidebar surface (no glaring white box). */
+/* Claude Desktop style "+ 新建" primary pill: soft flat neutral fill (no white box, no border, no bounce). */
 .ff-page-newtask {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 0 2px;
+  padding: 0 0 4px;
   flex-shrink: 0;
 }
 .ff-page-newtask > .ff-side-action {
   flex: 1 1 auto;
   min-width: 0;
-  height: var(--ff-nav-item-height, 32px);
-  gap: var(--ff-nav-item-gap, 10px);
-  padding: 0 var(--ff-nav-item-pad-x, 10px);
+  height: var(--ff-nav-item-height, 36px);
+  gap: var(--ff-nav-item-gap, 11px);
+  padding: 0 var(--ff-nav-item-pad-x, 12px);
   border: 0;
-  border-radius: var(--ff-nav-item-radius, 8px);
-  background: transparent;
+  border-radius: var(--ff-nav-item-radius, 10px);
+  background: color-mix(in srgb, var(--ff-text) 6.5%, transparent);
   color: var(--ff-text);
   box-shadow: none;
-  transition:
-    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 .ff-page-newtask > .ff-side-action:hover {
-  background: color-mix(in srgb, var(--ff-text) 5.5%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 10%, transparent);
   color: var(--ff-text);
 }
 .ff-page-newtask > .ff-side-action:active {
-  transform: scale(var(--ff-press-scale, 0.975));
-  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+  background: color-mix(in srgb, var(--ff-text) 13%, transparent);
 }
-.ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; color: var(--ff-text-secondary); }
-.ff-page-newtask > .ff-side-action:hover .ff-side-action-icon { color: var(--ff-text); }
+.ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; color: var(--ff-text); opacity: 0.82; }
 .ff-page-newtask .ff-side-action-label { font: 500 var(--ff-nav-item-font-size, var(--ff-fs-ui))/1 var(--rb-font-sans, sans-serif); }
 /* Temporary chat: quiet matching icon button at the right end of the "新对话" row. */
 .ff-page-newtask__temporary {
-  display: grid; flex: none; width: var(--ff-nav-item-height, 32px); height: var(--ff-nav-item-height, 32px); margin-left: 0; place-items: center; padding: 0;
-  border: 0; border-radius: var(--ff-nav-item-radius, 8px); background: transparent; color: var(--ff-text-muted); cursor: pointer;
-  transition:
-    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+  display: grid; flex: none; width: var(--ff-nav-item-height, 36px); height: var(--ff-nav-item-height, 36px); margin-left: 0; place-items: center; padding: 0;
+  border: 0; border-radius: var(--ff-nav-item-radius, 10px); background: transparent; color: var(--ff-text-secondary); cursor: pointer;
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease), color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
-.ff-page-newtask__temporary:hover { background: color-mix(in srgb, var(--ff-text) 5.5%, transparent); color: var(--ff-text); }
-.ff-page-newtask__temporary:active { transform: scale(var(--ff-press-scale-sm, 0.96)); transition: transform var(--ff-dur-fast, 60ms) ease-out; }
+.ff-page-newtask__temporary:hover { background: color-mix(in srgb, var(--ff-text) 6.5%, transparent); color: var(--ff-text); }
+.ff-page-newtask__temporary:active { background: color-mix(in srgb, var(--ff-text) 10%, transparent); }
 .ff-page-newtask__temporary:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 
 .ff-page-conversations {
   flex: 1;
   min-height: 0;
-  margin-top: 4px;
+  margin-top: 8px;
   overflow: hidden;
   app-region: no-drag;
 }
 
-/* Main workspace rises as a crisp sheet tucked inside the L-frame (top-left curve + hairline border). */
+/* Main workspace sits seamlessly beside the sidebar with a clean 1px vertical & top hairline (Claude Desktop split). */
 .ff-workspace {
   width: 100%;
   height: 100%;
   background: var(--ff-bg-workspace);
-  border-radius: 14px 0 0 0;
+  border-radius: 0;
   border: 0;
   border-top: 1px solid var(--ff-layer-line);
   border-left: 1px solid var(--ff-layer-line);
-  box-shadow: -2px 0 12px rgba(24, 28, 42, 0.025);
+  box-shadow: none;
   position: relative;
   display: flex;
   min-height: 0;
@@ -560,9 +552,6 @@ body {
 .ff-page.is-collapsed .ff-workspace {
   border-left: 0;
   border-radius: 0;
-  box-shadow: none;
-}
-:root[data-ui-theme="firefly-dark"] .ff-workspace {
   box-shadow: none;
 }
 

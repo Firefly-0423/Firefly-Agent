@@ -680,7 +680,7 @@
 .ff-composer__prefix-actions,
 .ff-composer__suffix { gap: 4px; }
 
-/* Seamless ghost-pill controls inside the dock (no inner square boxes breaking unity). */
+/* Seamless ghost-pill controls inside the dock: crisp steady hover/active with zero wobble on popover open. */
 .ff-composer__add-button {
   width: 30px;
   height: 30px;
@@ -689,9 +689,8 @@
   background: transparent;
   color: var(--ff-text-secondary);
   transition:
-    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 .ff-composer__add-button:hover:not(:disabled) {
   background: var(--ff-bg-hover);
@@ -703,9 +702,8 @@
 .ff-composer__prefix-actions .ff-composer__agent-button,
 .ff-composer__suffix .ff-composer__agent-button {
   transition:
-    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
   font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
   color: var(--ff-text-secondary);
   background: transparent;
@@ -726,8 +724,7 @@
 .ff-composer__suffix .ff-composer__agent-button:active,
 .ff-composer__add-button:active:not(:disabled),
 .ff-composer__mic:active:not(:disabled) {
-  transform: scale(var(--ff-press-scale-sm, 0.96));
-  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+  background: var(--ff-bg-active);
 }
 /* Full access permission chip keeps a restrained warm amber tint so elevated privilege stays clear. */
 .ff-composer .ff-permission-control.is-full {
@@ -745,17 +742,17 @@
 .ff-composer__suffix .ff-model-effort { border: 0; background: transparent; }
 .ff-composer__suffix .ff-model-effort:hover { background: var(--ff-bg-hover); }
 
-/* Squircle send button: override AntD's .ant-btn-circle 50% radius cleanly. */
+/* Squircle send button: override AntD's .ant-btn-circle 50% radius cleanly, critically damped press (zero wobble). */
 .ff-composer .ant-btn.ant-sender-actions-btn {
   width: 32px;
   height: 32px;
   border-radius: 10px;
   transition:
-    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    filter var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    box-shadow var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    filter var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    box-shadow var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    transform 120ms var(--ff-ease-out, ease);
 }
 .ff-composer .ant-btn.ant-sender-actions-btn:not(:disabled) {
   box-shadow: 0 2px 8px color-mix(in srgb, var(--ff-action) 26%, transparent);
@@ -769,7 +766,7 @@
   box-shadow: none;
 }
 .ff-composer .ant-btn.ant-sender-actions-btn:active:not(:disabled) {
-  transform: scale(var(--ff-press-scale-sm, 0.96));
+  transform: scale(0.97);
   transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
