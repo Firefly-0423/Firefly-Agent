@@ -332,7 +332,7 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  height: 54px;
+  height: 56px;
   max-width: 248px;
   min-width: 148px;
   padding: 0 8px 0 10px;
@@ -415,11 +415,11 @@
   color: var(--ff-danger);
 }
 
-/* Media cards (images & stickers): clean 64x64 rounded tile with hover caption + frosted remove pill. */
+/* Media cards (images & stickers): 56x56 rounded tile matching file card height for flush alignment. */
 .ff-composer__attachment.is-image,
 .ff-composer__attachment--sticker {
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   padding: 0;
   overflow: hidden;
   display: block;
@@ -481,10 +481,19 @@
   border-radius: 50%;
   background: transparent;
   color: var(--ff-text-muted);
-  font: 500 var(--ff-fs-body)/1 var(--rb-font-sans, sans-serif);
   cursor: pointer;
   flex: none;
   transition: background-color var(--ff-dur-snap, 120ms) ease, color var(--ff-dur-snap, 120ms) ease, opacity var(--ff-dur-snap, 120ms) ease;
+}
+
+.ff-composer__attachment-remove svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .ff-composer__attachment-remove:hover {

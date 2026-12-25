@@ -272,6 +272,14 @@ function classifyAttachment(attachment: ComposerAttachment): { kind: AttachmentV
   return { kind: "file", badge: ext ? ext.toUpperCase() : "FILE" };
 }
 
+function CloseGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
 function AttachmentKindIcon({ kind }: { kind: AttachmentVisualKind }) {
   if (kind === "code") {
     return (
@@ -495,7 +503,7 @@ export function ChatComposer(props: ChatComposerProps) {
                     >
                       <img src={attachment.previewUrl} alt={attachment.name} draggable={false} />
                       <span className="ff-composer__attachment-overlay" title={attachment.name}>{attachment.name}</span>
-                      <button type="button" className="ff-composer__attachment-remove" aria-label={t("composer.removeAttachment", { name: attachment.name })} onClick={() => onRemoveAttachment(index)}>×</button>
+                      <button type="button" className="ff-composer__attachment-remove" aria-label={t("composer.removeAttachment", { name: attachment.name })} onClick={() => onRemoveAttachment(index)}><CloseGlyph /></button>
                     </div>
                   );
                 }
@@ -519,14 +527,14 @@ export function ChatComposer(props: ChatComposerProps) {
                       <span className="ff-composer__attachment-name" title={attachment.name}>{attachment.name}</span>
                       <span className="ff-composer__attachment-meta">{subtitle}</span>
                     </span>
-                    <button type="button" className="ff-composer__attachment-remove" aria-label={t("composer.removeAttachment", { name: attachment.name })} onClick={() => onRemoveAttachment(index)}>×</button>
+                    <button type="button" className="ff-composer__attachment-remove" aria-label={t("composer.removeAttachment", { name: attachment.name })} onClick={() => onRemoveAttachment(index)}><CloseGlyph /></button>
                   </div>
                 );
               })}
               {selectedStickers.map(({ id, occurrence, sticker }) => (
                 <div className="ff-composer__attachment ff-composer__attachment--sticker" data-variant="media" key={`${id}-${occurrence}`}>
                   <img src={stickerUrl(sticker.src)} draggable={false} alt={sticker.description ?? t("composer.stickerSelected")} />
-                  <button className="ff-composer__attachment-remove" onClick={() => removeSelectedSticker(id, occurrence)} type="button" aria-label={t("composer.removeSticker")}>×</button>
+                  <button className="ff-composer__attachment-remove" onClick={() => removeSelectedSticker(id, occurrence)} type="button" aria-label={t("composer.removeSticker")}><CloseGlyph /></button>
                 </div>
               ))}
             </div>

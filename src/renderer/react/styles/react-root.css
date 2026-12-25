@@ -579,7 +579,7 @@ body {
 .ff-workspace-composer__scroll-to-bottom {
   position: absolute;
   z-index: 10;
-  top: -48px;
+  top: -54px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
