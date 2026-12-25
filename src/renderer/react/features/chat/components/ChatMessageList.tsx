@@ -469,21 +469,24 @@ export function RunActivityContent(props: ActivityContentProps) {
   const caption = props.runStatusNotice ?? (state.processing ? t("messageList.activityProcessingTitle", { elapsed: formatElapsed(state.processingMs) })
     : [t("messageList.activityProcessedTitle", { elapsed: formatElapsed(state.processingMs) }), ...finishedRunFacts(props.tools)].join(" · "));
   return <section className={`ff-run-activity${processing ? " is-processing" : " is-complete"}`}>
-    <div className="ff-run-activity__header">
-      <span className="ff-run-activity__title" onClick={() => props.onExpand(!props.expanded)}>
+    <button
+      type="button"
+      className="ff-run-activity__header ff-run-activity__toggle"
+      onClick={() => props.onExpand(!props.expanded)}
+      aria-expanded={props.expanded}
+      aria-controls={`${props.activityId}-details`}
+      aria-label={t(props.expanded ? "messageList.activityCollapse" : "messageList.activityExpand")}
+    >
+      <span className="ff-run-activity__title">
         {avatarUrl ? <span className="ff-run-activity__art" aria-hidden="true">
           <img className="ff-run-activity__art-img" src={avatarUrl} alt="" aria-hidden="true" draggable={false} />
         </span> : processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}
         <span className={processing ? "ff-shimmer-text" : undefined}>{caption}</span>{props.stage && (processing || UNSUCCESSFUL_STAGES.has(props.stage.kind)) && <RunStageIndicator stage={props.stage} dot={false} />}
       </span>
-      <button type="button" className="ff-run-activity__toggle" onClick={() => props.onExpand(!props.expanded)}
-        aria-expanded={props.expanded} aria-controls={`${props.activityId}-details`}
-        aria-label={t(props.expanded ? "messageList.activityCollapse" : "messageList.activityExpand")}>
-        <svg className={`ff-run-activity__chevron${props.expanded ? " is-expanded" : ""}`} viewBox="0 0 16 16" aria-hidden="true">
-          <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
-        </svg>
-      </button>
-    </div>
+      <svg className={`ff-run-activity__chevron${props.expanded ? " is-expanded" : ""}`} viewBox="0 0 16 16" aria-hidden="true">
+        <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
+      </svg>
+    </button>
     {props.expanded && <div className="ff-run-activity__expanded" id={`${props.activityId}-details`}>
       {/* The header's hairline already separates it from the steps; a divider only sets a plan apart from them. */}
       {props.taskPlan && <><TaskPlanCard plan={props.taskPlan} /><div className="ff-run-activity__divider" /></>}

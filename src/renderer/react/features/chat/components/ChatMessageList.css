@@ -350,38 +350,42 @@
   cursor: pointer;
   text-align: start;
   font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
-  color: var(--ff-text-secondary);
+  color: var(--ff-text-muted);
   background: transparent;
   border: 0;
-  border-radius: 8px;
-  padding: 3px 8px;
-  margin: 0 0 4px -8px;
+  border-radius: 6px;
+  padding: 2px 0;
+  margin: 0 0 6px 0;
   gap: 6px;
   justify-content: flex-start;
   align-items: center;
-  min-height: 28px;
+  min-height: 26px;
   width: fit-content;
-  max-width: calc(100% + 16px);
+  max-width: 100%;
   display: inline-flex;
-  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease), color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
+  transition: color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
-/* 完成后收成一行安静的内联摘要，紧贴箭头，不把箭头甩到最右边 */
+/* 完成后保持安静的灰字内联触发器（对齐 Claude Desktop / HeroUI chain-of-thought），hover 仅文字提亮 */
 .ff-run-activity.is-complete .ff-run-activity__header {
   font-weight: 500;
   color: var(--ff-text-muted);
-  min-height: 28px;
+  min-height: 26px;
+}
+
+.ff-run-activity.is-processing .ff-run-activity__header {
+  color: var(--ff-text);
 }
 
 .ff-run-activity__header:hover {
-  background: color-mix(in srgb, var(--ff-text) 5%, transparent);
+  background: transparent;
   color: var(--ff-text);
 }
 
 .ff-run-activity__header:focus-visible {
-  outline: 2px solid var(--ff-palette-2d7a5f-55);
+  outline: var(--ff-focus-ring);
   outline-offset: 2px;
-  border-radius: 8px;
+  border-radius: 6px;
 }
 
 .ff-run-activity__title {
@@ -434,8 +438,14 @@
   transform: rotate(180deg);
 }
 
+.ff-run-activity__expanded {
+  margin: 2px 0 10px 8px;
+  padding-left: 12px;
+  border-left: 1px solid color-mix(in srgb, var(--ff-border) 85%, transparent);
+}
+
 .ff-run-activity__detail {
-  padding: 4px 0;
+  padding: 2px 0;
   gap: 2px;
   display: grid;
 }
@@ -886,15 +896,15 @@
   min-width: 0;
 }
 
-/* 正式回答采用克制清爽的 Claude 级阅读节奏，标题不压正文、段距均衡。 */
+/* 正式回答采用主流 Agent Harness（Claude / HeroUI）无下划线排版，避免大标题叠出多余水平线。 */
 .ff-message--assistant .ff-message-markdown {
   line-height: 1.74;
 }
 
 .ff-message--assistant .ff-message-markdown h1 {
-  margin: 20px 0 10px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 85%, transparent);
+  margin: 20px 0 8px;
+  padding-bottom: 0;
+  border-bottom: 0;
   font-size: var(--ff-fs-display);
   font-weight: 600;
   line-height: 1.32;
@@ -1290,7 +1300,7 @@
   margin: 16px 0;
   border: 0;
   border-top: 0;
-  background-color: color-mix(in srgb, var(--ff-border) 85%, transparent);
+  background-color: color-mix(in srgb, var(--ff-border) 55%, transparent);
   background-image: none;
 }
 

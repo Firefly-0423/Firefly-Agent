@@ -304,106 +304,214 @@
   stroke-linecap: round;
 }
 
+/* ===== Uploaded attachment cards inside composer (HeroUI Pro chat-attachment grammar) ===== */
 .ff-composer__attachments {
-  padding: 10px 12px 0;
+  padding: 12px 14px 2px;
   gap: 8px;
   flex-wrap: wrap;
   display: flex;
+  align-items: center;
 }
 
 .ff-composer__attachment {
-  font: 500 var(--ff-fs-caption)/1.2 var(--rb-font-sans, sans-serif);
-  color: var(--ff-text);
-  background: var(--ff-bg-subtle);
+  position: relative;
+  box-sizing: border-box;
   border-radius: 12px;
   border: 1px solid var(--ff-border);
-  padding: 5px 8px;
-  gap: 7px;
-  align-items: center;
-  max-width: 240px;
-  min-width: 0;
-  display: inline-flex;
+  background: var(--ff-bg-workspace);
+  color: var(--ff-text);
+  flex-shrink: 0;
+  transition: border-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease), background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
-.ff-composer__attachment img {
-  object-fit: cover;
-  border-radius: 12px;
+.ff-composer__attachment:hover {
+  border-color: color-mix(in srgb, var(--ff-text-muted) 38%, var(--ff-border));
+}
+
+.ff-composer__attachment.is-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  max-width: 248px;
+  min-width: 148px;
+  padding: 0 8px 0 10px;
+}
+
+.ff-composer__attachment.is-file.is-error {
+  border-color: color-mix(in srgb, var(--ff-danger) 45%, var(--ff-border));
+}
+
+.ff-composer__attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   flex: none;
-  height: 30px;
-  width: 36px;
+  background: color-mix(in srgb, var(--ff-text) 6%, transparent);
+  color: var(--ff-text-secondary);
+}
+
+.ff-composer__attachment-icon svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ff-composer__attachment[data-file-kind="pdf"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-danger) 12%, transparent);
+  color: var(--ff-danger);
+}
+.ff-composer__attachment[data-file-kind="doc"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-file-type-code, #3b82c4) 13%, transparent);
+  color: var(--ff-file-type-code, #3b82c4);
+}
+.ff-composer__attachment[data-file-kind="sheet"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-file-type-text, #2f9e6a) 13%, transparent);
+  color: var(--ff-file-type-text, #2f9e6a);
+}
+.ff-composer__attachment[data-file-kind="code"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-file-type-data, #d98a2b) 14%, transparent);
+  color: var(--ff-file-type-data, #d98a2b);
+}
+.ff-composer__attachment[data-file-kind="text"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-accent) 11%, transparent);
+  color: var(--ff-accent);
+}
+
+.ff-composer__attachment-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ff-composer__attachment-name {
+  font: 500 var(--ff-fs-ui)/1.25 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ff-composer__attachment-meta {
+  font: 400 var(--ff-fs-caption)/1.2 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ff-composer__attachment.is-error .ff-composer__attachment-meta {
+  color: var(--ff-danger);
+}
+
+/* Media cards (images & stickers): clean 64x64 rounded tile with hover caption + frosted remove pill. */
+.ff-composer__attachment.is-image,
+.ff-composer__attachment--sticker {
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  overflow: hidden;
+  display: block;
 }
 
 .ff-composer__attachment.is-image {
   background: var(--ff-bg-hover);
-  overflow: hidden;
-  padding: 0;
-  height: 58px;
-  width: 76px;
-  display: block;
-  position: relative;
 }
 
 .ff-composer__attachment--sticker {
   background: var(--ff-bg-page);
-  overflow: hidden;
-  padding: 0;
-  height: 58px;
-  width: 62px;
+  padding: 4px;
+}
+
+.ff-composer__attachment.is-image img {
+  object-fit: cover;
+  border-radius: 0;
+  height: 100%;
+  width: 100%;
   display: block;
-  position: relative;
 }
 
 .ff-composer__attachment--sticker img {
   object-fit: contain;
-  border-radius: 12px;
+  border-radius: 8px;
   height: 100%;
   width: 100%;
+  display: block;
 }
 
-.ff-composer__attachment--sticker button {
-  color: var(--ff-white);
-  background: var(--ff-black-alpha-52);
-  border-radius: 50%;
-  right: 3px;
-  top: 3px;
+.ff-composer__attachment-overlay {
   position: absolute;
-}
-
-.ff-composer__attachment.is-image img {
-  border-radius: 12px;
-  height: 100%;
-  width: 100%;
-}
-
-.ff-composer__attachment.is-image button {
-  color: var(--ff-white);
-  background: var(--ff-black-alpha-52);
-  border-radius: 50%;
-  right: 3px;
-  top: 3px;
-  position: absolute;
-}
-
-.ff-composer__attachment span {
+  inset-inline: 0;
+  bottom: 0;
+  padding: 14px 6px 4px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.72), transparent);
+  color: #ffffff;
+  font: 500 var(--ff-fs-caption)/1.15 var(--rb-font-sans, sans-serif);
   white-space: nowrap;
-  text-overflow: ellipsis;
   overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
-.ff-composer__attachment button {
-  cursor: pointer;
-  font: 500 var(--ff-fs-title)/1.1 var(--rb-font-sans);
-  color: var(--ff-text-muted);
-  background: transparent;
-  border: 0;
+.ff-composer__attachment.is-image:hover .ff-composer__attachment-overlay,
+.ff-composer__attachment.is-image:focus-within .ff-composer__attachment-overlay {
+  opacity: 1;
+}
+
+.ff-composer__attachment-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ff-text-muted);
+  font: 500 var(--ff-fs-body)/1 var(--rb-font-sans, sans-serif);
+  cursor: pointer;
   flex: none;
-  height: 18px;
-  width: 18px;
+  transition: background-color var(--ff-dur-snap, 120ms) ease, color var(--ff-dur-snap, 120ms) ease, opacity var(--ff-dur-snap, 120ms) ease;
 }
 
-.ff-composer__attachment button:hover {
-  color: var(--ff-accent);
+.ff-composer__attachment-remove:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+
+.ff-composer__attachment[data-variant="media"] .ff-composer__attachment-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  background: rgba(18, 20, 28, 0.62);
+  color: #ffffff;
+  backdrop-filter: blur(6px);
+  opacity: 0.78;
+}
+
+.ff-composer__attachment[data-variant="media"]:hover .ff-composer__attachment-remove,
+.ff-composer__attachment[data-variant="media"]:focus-within .ff-composer__attachment-remove {
+  opacity: 1;
+}
+
+.ff-composer__attachment[data-variant="media"] .ff-composer__attachment-remove:hover {
+  background: rgba(18, 20, 28, 0.85);
+  color: #ffffff;
 }
 
 .ff-sticker-picker {

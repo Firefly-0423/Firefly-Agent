@@ -127,8 +127,6 @@ test.each([true, false])("renders Markdown for streaming=%s without live-tail de
 
 test("keeps heading spacing and underline independent from following paragraphs", () => {
   const first = style(".ff-message--assistant .ff-message-markdown h1");
-  expect(first.getPropertyValue("padding-bottom")).toMatch(/^\d+px$/);
-  expect(first.getPropertyValue("border-bottom")).toMatch(/^1px solid/);
   expect(first.getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
   expect(style(".ff-message--assistant .ff-message-markdown h2").getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
   expect(style(".ff-message--assistant .ff-message-markdown h3").getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);

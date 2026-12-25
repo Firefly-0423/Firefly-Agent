@@ -258,6 +258,44 @@ function ChevronIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>;
 }
 
+type AttachmentVisualKind = "pdf" | "doc" | "sheet" | "code" | "text" | "file";
+
+function classifyAttachment(attachment: ComposerAttachment): { kind: AttachmentVisualKind; badge: string } {
+  const ext = (attachment.name.match(/\.([a-z0-9]+)$/i)?.[1] ?? "").toLowerCase();
+  if (ext === "pdf") return { kind: "pdf", badge: "PDF" };
+  if (["doc", "docx", "rtf", "odt"].includes(ext)) return { kind: "doc", badge: ext.toUpperCase() };
+  if (["xls", "xlsx", "csv", "tsv"].includes(ext)) return { kind: "sheet", badge: ext.toUpperCase() };
+  if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "rs", "java", "c", "cpp", "h", "css", "html", "json", "yaml", "yml", "sql", "sh"].includes(ext)) {
+    return { kind: "code", badge: ext.toUpperCase() };
+  }
+  if (["md", "txt", "log", "ppt", "pptx"].includes(ext)) return { kind: "text", badge: ext.toUpperCase() };
+  return { kind: "file", badge: ext ? ext.toUpperCase() : "FILE" };
+}
+
+function AttachmentKindIcon({ kind }: { kind: AttachmentVisualKind }) {
+  if (kind === "code") {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m8 9-3 3 3 3M16 9l3 3-3 3M13.5 7l-3 10" />
+      </svg>
+    );
+  }
+  if (kind === "sheet") {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="4" y="4" width="16" height="16" rx="2.5" />
+        <path d="M4 10h16M10 4v16" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 3v5h5M9 13h6M9 17h4" />
+    </svg>
+  );
+}
+
 export function ChatComposer(props: ChatComposerProps) {
   const {
     value, mode, docked, onNewTask, onNotice, conversationId, workspaceName, workspaceRoot, workspaceBindingKey,
@@ -447,18 +485,48 @@ export function ChatComposer(props: ChatComposerProps) {
           header={hasComposerHeader ? (
             <div className="ff-composer__attachments" aria-label={t("composer.attachmentsLabel")}>
               {attachments.map((attachment, index) => {
-                const isImage = attachment.kind === "image" && attachment.previewUrl;
+                const isImage = attachment.kind === "image" && Boolean(attachment.previewUrl);
+                if (isImage) {
+                  return (
+                    <div
+                      className="ff-composer__attachment is-image"
+                      data-variant="media"
+                      key={`${attachment.filePath ?? attachment.name}-${index}`}
+                    >
+                      <img src={attachment.previewUrl} alt={attachment.name} draggable={false} />
+                      <span className="ff-composer__attachment-overlay" title={attachment.name}>{attachment.name}</span>
+                      <button type="button" className="ff-composer__attachment-remove" aria-label={t("composer.removeAttachment", { name: attachment.name })} onClick={() => onRemoveAttachment(index)}>×</button>
+                    </div>
+                  );
+                }
+                const meta = classifyAttachment(attachment);
+                const subtitle = attachment.status === "error"
+                  ? (attachment.reason ?? meta.badge)
+                  : attachment.status === "processing"
+                    ? `${meta.badge} · …`
+                    : meta.badge;
                 return (
-                  <div className={`ff-composer__attachment ${isImage ? "is-image" : ""}`} key={`${attachment.filePath ?? attachment.name}-${index}`}>
-                    {isImage ? <img src={attachment.previewUrl} alt="" draggable={false} /> : <span title={attachment.name}>{attachment.name}</span>}
-                    <button type="button" aria-label={t("composer.removeAttachment", { name: attachment.name })} onClick={() => onRemoveAttachment(index)}>×</button>
+                  <div
+                    className={`ff-composer__attachment is-file${attachment.status === "error" ? " is-error" : ""}`}
+                    data-variant="file"
+                    data-file-kind={meta.kind}
+                    key={`${attachment.filePath ?? attachment.name}-${index}`}
+                  >
+                    <span className="ff-composer__attachment-icon" aria-hidden="true">
+                      <AttachmentKindIcon kind={meta.kind} />
+                    </span>
+                    <span className="ff-composer__attachment-info">
+                      <span className="ff-composer__attachment-name" title={attachment.name}>{attachment.name}</span>
+                      <span className="ff-composer__attachment-meta">{subtitle}</span>
+                    </span>
+                    <button type="button" className="ff-composer__attachment-remove" aria-label={t("composer.removeAttachment", { name: attachment.name })} onClick={() => onRemoveAttachment(index)}>×</button>
                   </div>
                 );
               })}
               {selectedStickers.map(({ id, occurrence, sticker }) => (
-                <div className="ff-composer__attachment ff-composer__attachment--sticker" key={`${id}-${occurrence}`}>
+                <div className="ff-composer__attachment ff-composer__attachment--sticker" data-variant="media" key={`${id}-${occurrence}`}>
                   <img src={stickerUrl(sticker.src)} draggable={false} alt={sticker.description ?? t("composer.stickerSelected")} />
-                  <button onClick={() => removeSelectedSticker(id, occurrence)} type="button" aria-label={t("composer.removeSticker")}>×</button>
+                  <button className="ff-composer__attachment-remove" onClick={() => removeSelectedSticker(id, occurrence)} type="button" aria-label={t("composer.removeSticker")}>×</button>
                 </div>
               ))}
             </div>
