@@ -4,7 +4,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 28px 28px;
+  padding: 20px 28px 48px;
 }
 
 .ff-message-list .ant-bubble-list {
@@ -349,49 +349,50 @@
 .ff-run-activity__header {
   cursor: pointer;
   text-align: start;
-  font: 600 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
-  color: var(--ff-text);
+  font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text-secondary);
   background: transparent;
   border: 0;
   border-radius: 8px;
-  padding: 4px 8px;
-  margin-inline: -8px;
-  gap: 12px;
-  justify-content: space-between;
+  padding: 3px 8px;
+  margin: 0 0 4px -8px;
+  gap: 6px;
+  justify-content: flex-start;
   align-items: center;
-  min-height: 30px;
-  width: calc(100% + 16px);
-  display: flex;
-  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease), color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease);
+  min-height: 28px;
+  width: fit-content;
+  max-width: calc(100% + 16px);
+  display: inline-flex;
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease), color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
-/* 完成后收成一行淡色摘要，回答本身才是主角 */
+/* 完成后收成一行安静的内联摘要，紧贴箭头，不把箭头甩到最右边 */
 .ff-run-activity.is-complete .ff-run-activity__header {
   font-weight: 500;
   color: var(--ff-text-muted);
-  min-height: 30px;
+  min-height: 28px;
 }
 
 .ff-run-activity__header:hover {
-  background: color-mix(in srgb, var(--ff-bg-hover) 70%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 5%, transparent);
   color: var(--ff-text);
 }
 
 .ff-run-activity__header:focus-visible {
   outline: 2px solid var(--ff-palette-2d7a5f-55);
-  outline-offset: 3px;
-  border-radius: 12px;
+  outline-offset: 2px;
+  border-radius: 8px;
 }
 
 .ff-run-activity__title {
-  gap: 9px;
+  gap: 7px;
   align-items: center;
   min-width: 0;
-  display: flex;
+  display: inline-flex;
 }
 
 .ff-run-activity__art {
-  --ff-run-avatar-size: clamp(24px, calc(var(--ff-ui-font-size, 16px) * 1.75), 36px);
+  --ff-run-avatar-size: 18px;
   justify-content: center;
   align-items: center;
   flex: 0 0 var(--ff-run-avatar-size);
@@ -422,11 +423,11 @@
 }
 
 .ff-run-activity__chevron {
-  transition: transform var(--ff-dur-base, 200ms) var(--ff-ease-snap, ease);
+  transition: transform var(--ff-dur-base, 200ms) var(--ff-ease-out, ease);
   color: var(--ff-text-muted);
-  flex: 0 0 18px;
-  height: 18px;
-  width: 18px;
+  flex: 0 0 14px;
+  height: 14px;
+  width: 14px;
 }
 
 .ff-run-activity__chevron.is-expanded {
@@ -885,32 +886,32 @@
   min-width: 0;
 }
 
-/* 正式回答采用较紧凑的阅读节奏，避免 Markdown 默认标题压过正文。 */
+/* 正式回答采用克制清爽的 Claude 级阅读节奏，标题不压正文、段距均衡。 */
 .ff-message--assistant .ff-message-markdown {
-  line-height: 1.68;
+  line-height: 1.74;
 }
 
 .ff-message--assistant .ff-message-markdown h1 {
-  margin: 26px 0 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
-  font-size: var(--ff-fs-hero);
+  margin: 20px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 85%, transparent);
+  font-size: var(--ff-fs-display);
   font-weight: 600;
-  line-height: 1.28;
+  line-height: 1.32;
 }
 
 .ff-message--assistant .ff-message-markdown h2 {
-  line-height: 1.35;
+  line-height: 1.38;
   font-weight: 600;
-  font-size: var(--ff-fs-display);
-  margin: 24px 0 10px;
+  font-size: var(--ff-fs-heading);
+  margin: 18px 0 8px;
 }
 
 .ff-message--assistant .ff-message-markdown h3 {
-  line-height: 1.4;
+  line-height: 1.42;
   font-weight: 600;
-  font-size: var(--ff-fs-heading);
-  margin: 20px 0 8px;
+  font-size: var(--ff-fs-title);
+  margin: 14px 0 6px;
 }
 
 .ff-message--assistant .ff-message-markdown > :is(h1, h2, h3):first-child {
@@ -1286,18 +1287,11 @@
 
 .ff-message-markdown hr[data-streamdown="horizontal-rule"] {
   height: 1px;
-  margin: 20px 0;
+  margin: 16px 0;
   border: 0;
   border-top: 0;
-  background-color: transparent;
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--ff-palette-2d7a5f-22) 16%,
-    var(--ff-palette-2d7a5f-44) 50%,
-    var(--ff-palette-2d7a5f-22) 84%,
-    transparent 100%
-  );
+  background-color: color-mix(in srgb, var(--ff-border) 85%, transparent);
+  background-image: none;
 }
 
 .ff-copy-button {

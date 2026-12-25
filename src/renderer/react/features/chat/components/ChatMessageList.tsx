@@ -470,7 +470,7 @@ export function RunActivityContent(props: ActivityContentProps) {
     : [t("messageList.activityProcessedTitle", { elapsed: formatElapsed(state.processingMs) }), ...finishedRunFacts(props.tools)].join(" · "));
   return <section className={`ff-run-activity${processing ? " is-processing" : " is-complete"}`}>
     <div className="ff-run-activity__header">
-      <span className="ff-run-activity__title">
+      <span className="ff-run-activity__title" onClick={() => props.onExpand(!props.expanded)}>
         {avatarUrl ? <span className="ff-run-activity__art" aria-hidden="true">
           <img className="ff-run-activity__art-img" src={avatarUrl} alt="" aria-hidden="true" draggable={false} />
         </span> : processing && <span className="ff-run-activity__art" aria-hidden="true"><DotSpinner /></span>}

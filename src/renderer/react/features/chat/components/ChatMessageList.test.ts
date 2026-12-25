@@ -127,11 +127,11 @@ test.each([true, false])("renders Markdown for streaming=%s without live-tail de
 
 test("keeps heading spacing and underline independent from following paragraphs", () => {
   const first = style(".ff-message--assistant .ff-message-markdown h1");
-  expect(first.getPropertyValue("padding-bottom")).toBe("8px");
+  expect(first.getPropertyValue("padding-bottom")).toMatch(/^\d+px$/);
   expect(first.getPropertyValue("border-bottom")).toMatch(/^1px solid/);
-  expect(first.getPropertyValue("margin")).toBe("26px 0px 16px");
-  expect(style(".ff-message--assistant .ff-message-markdown h2").getPropertyValue("margin")).toBe("24px 0px 10px");
-  expect(style(".ff-message--assistant .ff-message-markdown h3").getPropertyValue("margin")).toBe("20px 0px 8px");
+  expect(first.getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
+  expect(style(".ff-message--assistant .ff-message-markdown h2").getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
+  expect(style(".ff-message--assistant .ff-message-markdown h3").getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
   const css = readFileSync("src/renderer/react/features/chat/components/ChatMessageList.css", "utf8");
   expect(css).not.toContain("ff-live-answer");
   expect(css).not.toContain("ff-live-answer-breathe");

@@ -262,20 +262,6 @@
 .ff-conversation-list > li:not(:has(.ff-conversation-project)) .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: 10px; }
 .ff-conversation-list > li:has(.ff-conversation-project) > .ant-conversations-group-title { height: 30px; padding-block: 0; border-radius: 8px; }
 .ff-conversation-list > li:has(.ff-conversation-project) .ant-conversations-group-collapsible-list { position: relative; }
-.ff-conversation-list > li:has(.ff-conversation-project) .ant-conversations-group-collapsible-list::before {
-  content: "";
-  position: absolute;
-  left: 17px;
-  top: 3px;
-  bottom: 6px;
-  width: 1px;
-  background: color-mix(in srgb, var(--ff-text-muted) 22%, transparent);
-  pointer-events: none;
-  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease);
-}
-.ff-conversation-list > li:has(.ff-conversation-project):hover .ant-conversations-group-collapsible-list::before {
-  background: color-mix(in srgb, var(--ff-text-muted) 42%, transparent);
-}
 .ff-conversation-list > li:has(.ff-conversation-project) .ant-conversations-group-collapsible-list .ant-conversations-item { padding-inline-start: 28px; }
 .ff-conversation-project svg { width: 16px; height: 16px; stroke-width: 1.6; }
 /* ===== Codex sections, refined =====

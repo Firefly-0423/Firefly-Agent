@@ -104,32 +104,16 @@
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-chat-cards .ff-overview-card { background: var(--ff-dark-card-bg); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-chat-cards .ff-overview-card:hover { border-color: var(--ff-dark-card-border); }
 
-/* "流萤已处理 N 秒": a hairline under the run header separates the run from the reply below it, in both themes. */
-.ff-run-activity__header { position: relative; }
-.ff-run-activity__header::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -6px;
-  height: 1px;
-  background: linear-gradient(90deg, var(--ff-border), color-mix(in srgb, var(--ff-border) 40%, transparent));
-  pointer-events: none;
-}
-
-/* Run header: the row is plain; the chevron is the toggle. Dark gets a stronger hairline. */
-.ff-run-activity__header { cursor: default; }
+/* Run header: compact inline disclosure pill right above the reply (no stray divider bar cutting across text). */
+.ff-run-activity__header { position: relative; cursor: pointer; }
 .ff-run-activity__header:hover { color: var(--ff-text); }
 .ff-run-activity__toggle {
-  display: grid; flex: none; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 8px;
-  background: transparent; color: var(--ff-text-muted); cursor: pointer; transition: background-color 150ms ease, color 150ms ease;
+  display: inline-grid; flex: none; width: 20px; height: 20px; place-items: center; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ff-text-muted); cursor: pointer; transition: background-color var(--ff-dur-snap, 120ms) ease, color var(--ff-dur-snap, 120ms) ease;
 }
-.ff-run-activity__toggle:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-run-activity__toggle:hover { background: transparent; color: var(--ff-text); }
 .ff-run-activity__toggle:focus-visible { outline: 2px solid var(--ff-glow, var(--ff-accent)); outline-offset: 1px; }
 .ff-run-activity__toggle .ff-run-activity__chevron { color: inherit; }
-:root[data-ui-theme="firefly-dark"] .ff-run-activity__header::after {
-  background: linear-gradient(90deg, var(--ff-border), color-mix(in srgb, var(--ff-border) 25%, transparent));
-}
 
 /* Dark pop-ups and composer: one step above the conversation panel, set apart by a hairline rather than a green frame. */
 :root[data-ui-theme="firefly-dark"] { --ff-popover: var(--ff-dark-main-bg); }
