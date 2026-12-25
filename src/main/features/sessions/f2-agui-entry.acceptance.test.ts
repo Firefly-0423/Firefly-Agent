@@ -153,12 +153,20 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   // Renderer projection of a valid old answer can change; the physical answer
   // and typed origin must be used, never the forged display content.
   const oldDisplay=phase.store.getSession(source)?.messages.at(-1);expect(oldDisplay?.role).toBe("model");await phase.active(source,"chat");
-  await phase.invoke(IPC.CHATS_UPSERT,{id:source,message:{...oldDisplay,content:topic+" "+forged}});
+  expect(await phase.invoke(IPC.CHATS_UPSERT,{id:source,message:{...oldDisplay,content:topic+" "+forged}})).toMatchObject({id:source});
+  expect(phase.store.getSession(source)?.messages.at(-1)?.content).toBe(topic+" "+forged);
+  expect((await phase.transcript.read(source)).entries.some(e=>e.kind==="assistant"&&e.payload.content===topic+" "+second)).toBe(true);
   const legacy=phase.create("chat");await phase.active(legacy,"chat");
   // Genuine previous display data without canonical source proof. No direct
   // origin rows or trusted application side channels are fabricated.
-  await phase.invoke(IPC.CHATS_APPEND,{id:legacy,message:{id:randomUUID(),role:"model",content:topic+" "+legacyMarker,at:Date.now()}});
-  const partial=phase.create("chat");const oldTurn=randomUUID();await phase.transcript.append(partial,{id:"backfill:v1:"+oldTurn,kind:"assistant",payload:{role:"assistant",content:topic+" "+partialMarker}});
+  const legacyUser=randomUUID(),legacyAnswer=randomUUID(),legacyAt=Date.now();
+  expect(await phase.invoke(IPC.CHATS_APPEND,{id:legacy,message:{id:legacyUser,role:"user",content:topic+" legacy old user",at:legacyAt}})).toMatchObject({id:legacy});
+  expect(await phase.invoke(IPC.CHATS_APPEND,{id:legacy,message:{id:legacyAnswer,role:"model",content:topic+" "+legacyMarker,answersUserMessageId:legacyUser,at:legacyAt+1}})).toMatchObject({id:legacy});
+  const partial=phase.create("chat");const oldTurn=randomUUID(),oldAnswer=randomUUID();
+  // Simulate a genuine interrupted historical backfill (two complete rows but
+  // no closing marker). This is physical negative fixture only; no origin.
+  await phase.transcript.append(partial,{id:"backfill:v1:"+oldTurn,kind:"user",turnId:oldTurn,revision:1,payload:{text:topic+" partial old user"}});
+  await phase.transcript.append(partial,{id:"backfill:v1:"+oldAnswer,kind:"assistant",payload:{role:"assistant",content:topic+" "+partialMarker}});
   const projectSource=phase.create("work");await phase.bind(projectSource,"work");await phase.turn(projectSource,"work",topic+" project source",topic+" "+workMarker);
   const same=phase.create("code");await phase.bind(same,"code");const sameWire=await phase.turn(same,"code",topic+" same project","same answer");positive(sameWire,projectSource,workMarker);
   const temporary=phase.create("chat",true);await phase.turn(temporary,"chat",topic+" temporary",topic+" "+tempMarker);
