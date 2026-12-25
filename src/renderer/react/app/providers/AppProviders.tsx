@@ -23,7 +23,7 @@ const ANTD_SHARED_TOKEN = {
   controlHeightSM: 28,
   controlHeight: 32,
   controlHeightLG: 36,
-  fontFamily: "inherit",
+  fontFamily: "var(--rb-font-sans)",
 } as const;
 
 /** antd sizes its own controls; keep them on the type scale (tokens.css): body 13, small 12, large 14 at 16px, never under 12. */

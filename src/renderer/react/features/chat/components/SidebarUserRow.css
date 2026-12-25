@@ -20,7 +20,7 @@
   background: transparent;
   color: var(--ff-text);
   cursor: pointer;
-  font: 500 var(--ff-fs-ui)/1.2 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-nav-item-font-size, var(--ff-fs-ui))/1.35 var(--rb-font-sans, sans-serif);
   text-align: left;
   transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
