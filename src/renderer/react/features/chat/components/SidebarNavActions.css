@@ -1,7 +1,8 @@
 /* Unified sidebar action list: full-width rounded rows matching settings-nav density and token colours. */
 .ff-sidebar-nav {
   flex: none;
-  padding: 2px 8px 6px;
+  padding: 6px 10px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 80%, transparent);
   app-region: no-drag;
 }
 
@@ -26,18 +27,32 @@
   font: 500 var(--ff-nav-item-font-size)/1.35 var(--rb-font-sans, sans-serif);
   text-align: left;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    box-shadow var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
 
 .ff-sidebar-nav__row:hover {
-  background: var(--ff-bg-hover);
+  background: color-mix(in srgb, var(--ff-text) 5%, transparent);
   color: var(--ff-text);
 }
 
+.ff-sidebar-nav__row:active {
+  transform: scale(var(--ff-press-scale, 0.975));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+}
+
 .ff-sidebar-nav__row[aria-current="page"] {
-  background: var(--ff-bg-active);
+  background: var(--ff-surface);
   color: var(--ff-text);
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(24, 28, 42, 0.06), 0 0 0 1px color-mix(in srgb, var(--ff-border) 90%, transparent);
+}
+:root[data-ui-theme="firefly-dark"] .ff-sidebar-nav__row[aria-current="page"] {
+  background: var(--ff-layer-raised);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .ff-sidebar-nav__row:focus-visible {
