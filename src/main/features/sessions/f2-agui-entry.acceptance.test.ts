@@ -102,7 +102,7 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   // is not wired in this fixture; no model request for it is claimed/tested.
   const {onTurnSucceeded:_unrelatedPostTurn,...foreground}=memory;
   agui.registerAgUiIpc(runtime.buildOptions,()=>{},()=>edge.window,undefined,undefined,undefined,foreground);
-  async function turn(id:string,mode:Mode,query:string,answer:string){
+  async function turn(id:string,mode:Mode,query:string,answer:string,legacyRefusal?:"allow"|"require"){
    await active(id,mode);
    const before=wires.filter(w=>w.status===200).length,at=Date.now(),user=randomUUID(),assistant=randomUUID();
    expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:user,role:"user",content:query,at}})).toMatchObject({id});
@@ -113,9 +113,16 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
     expect(ack).toMatchObject({success:true,runId:expect.any(String)});
     let terminal:any;const deadline=Date.now()+25000;
     while(Date.now()<deadline){terminal=events.find(e=>e.runId===ack.runId&&["RUN_FINISHED","RUN_ERROR"].includes(e.type));if(terminal&&!agui.hasActiveConversationRun())break;await new Promise(resolve=>setTimeout(resolve,25));}
-    expect(terminal).toMatchObject({type:"RUN_FINISHED",result:{status:"success"}});
     expect(agui.hasActiveConversationRun()).toBe(false);
     const entries=(await transcript.read(id)).entries;
+    if(legacyRefusal&&terminal?.type==="RUN_ERROR"){
+     expect(terminal).toMatchObject({type:"RUN_ERROR",code:"MEMORY_CONTEXT_RECENT_INCOMPLETE",errorSource:"context"});
+     expect(wires.filter(w=>w.status===200)).toHaveLength(before);
+     expect(entries.some(e=>e.kind==="backfill_boundary")).toBe(true);
+     proofs.push({id,mode,query,runId:ack.runId,entries,terminal,modelWireCount:0});return "";
+    }
+    expect(legacyRefusal).not.toBe("require");
+    expect(terminal).toMatchObject({type:"RUN_FINISHED",result:{status:"success"}});
     const committed=entries.find(e=>e.kind==="assistant"&&e.runId===ack.runId&&e.turnId===assistant);
     expect(committed).toMatchObject({kind:"assistant",payload:{content:answer}});
     // Normal renderer projection persists the actual transcript result through
@@ -131,7 +138,7 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   return {store,transcript,create,active,bind,turn,invoke,close:async()=>{expect(agui.hasActiveConversationRun()).toBe(false);await memory.close();owner.dispose();setReactChatWindow(null);transcriptOwner.close();repo.close();}};
  }
  const sentinel=(kind:string)=>"F2_"+kind+"_"+randomUUID();
- const global=sentinel("GLOBAL"),second=sentinel("SECOND"),legacyMarker=sentinel("LEGACY"),legacySuffix=sentinel("LEGACY_SUFFIX"),unknownMarker=sentinel("UNKNOWN"),partialMarker=sentinel("INTERRUPTED"),partialSuffix=sentinel("PARTIAL_SUFFIX"),workMarker=sentinel("WORK"),tempMarker=sentinel("TEMP"),oldBoundaryMarker=sentinel("OLD_BOUNDARY"),forged=sentinel("FORGED_UI");
+ const global=sentinel("GLOBAL"),second=sentinel("SECOND"),legacyMarker=sentinel("LEGACY"),legacySuffix=sentinel("LEGACY_SUFFIX"),unknownMarker=sentinel("UNKNOWN"),partialMarker=sentinel("INTERRUPTED"),partialSuffix=sentinel("PARTIAL_SUFFIX"),workMarker=sentinel("WORK"),tempMarker=sentinel("TEMP"),oldBoundaryMarker=sentinel("OLD_BOUNDARY"),forged=sentinel("FORGED_UI"),orphanMarker=sentinel("ORPHAN");
  function history(raw:string){return JSON.parse(raw).messages.filter((m:any)=>m.role==="user"&&typeof m.content==="string"&&m.content.startsWith('<untrusted_memory source="history">')).map((m:any)=>m.content).join("\n");}
  function positive(raw:string,id:string,mark:string){
   const messages=JSON.parse(raw).messages.filter((m:any)=>m.role==="user"&&typeof m.content==="string"&&m.content.startsWith('<untrusted_memory source="history">'));
@@ -162,6 +169,8 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   const legacyUser=randomUUID(),legacyAnswer=randomUUID(),legacyAt=Date.now();
   expect(await phase.invoke(IPC.CHATS_APPEND,{id:legacy,message:{id:legacyUser,role:"user",content:topic+" legacy old user",at:legacyAt}})).toMatchObject({id:legacy});
   expect(await phase.invoke(IPC.CHATS_APPEND,{id:legacy,message:{id:legacyAnswer,role:"model",content:topic+" "+legacyMarker,answersUserMessageId:legacyUser,at:legacyAt+1}})).toMatchObject({id:legacy});
+  const orphan=phase.create("chat");await phase.active(orphan,"chat");
+  expect(await phase.invoke(IPC.CHATS_APPEND,{id:orphan,message:{id:randomUUID(),role:"model",content:topic+" "+orphanMarker,at:Date.now()}})).toMatchObject({id:orphan});
   const partial=phase.create("chat");const oldTurn=randomUUID(),oldAnswer=randomUUID();
   // Simulate a genuine interrupted historical backfill (two complete rows but
   // no closing marker). This is physical negative fixture only; no origin.
@@ -174,19 +183,20 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   phase=await boot();
   expect(phase.store.getSession(source)?.messages.some(m=>m.content.includes(global))).toBe(true);
   const final=phase.create("chat");const cold=await phase.turn(final,"chat",topic+" cold recall","cold answer");positive(cold,source,global);positive(cold,source,second);
-  for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged])expect.soft(cold).not.toContain(marker);
-  for(const id of [legacy,partial,projectSource,temporary,oldBoundary])expect.soft(history(cold)).not.toContain(id);
+  for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged,orphanMarker])expect.soft(cold).not.toContain(marker);
+  for(const id of [legacy,partial,projectSource,temporary,oldBoundary,orphan])expect.soft(history(cold)).not.toContain(id);
   // Old empty and mixed sources remain unknown even with normal new user APPEND.
   await phase.turn(noOrigin,"chat",topic+" old empty",topic+" "+unknownMarker);
   expect((await phase.transcript.read(noOrigin)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
-  await phase.turn(legacy,"chat",topic+" legacy suffix",topic+" "+legacySuffix);
+  await phase.turn(legacy,"chat",topic+" legacy suffix",topic+" "+legacySuffix,"allow");
   const mixed=(await phase.transcript.read(legacy)).entries;expect(mixed.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);expect(mixed.some(e=>e.id.startsWith("backfill:v1:")&&e.kind==="assistant")).toBe(true);
-  await phase.turn(legacy,"chat",topic+" legacy next","legacy next");expect((await phase.transcript.read(legacy)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
-  await phase.turn(partial,"chat",topic+" partial suffix",topic+" "+partialSuffix);expect((await phase.transcript.read(partial)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
+  await phase.turn(legacy,"chat",topic+" legacy next","legacy next","allow");expect((await phase.transcript.read(legacy)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
+  await phase.turn(partial,"chat",topic+" partial suffix",topic+" "+partialSuffix,"allow");expect((await phase.transcript.read(partial)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
   await phase.turn(oldBoundary,"chat",topic+" old marker suffix",topic+" "+oldBoundaryMarker);expect((await phase.transcript.read(oldBoundary)).entries.filter(e=>e.kind==="backfill_boundary")).toHaveLength(1);
+  await phase.turn(orphan,"chat",topic+" orphan suffix","must not send","require");
   const next=phase.create("chat");const again=await phase.turn(next,"chat",topic+" deny unknown legacy","deny answer");
-  positive(again,source,global);for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged])expect.soft(again).not.toContain(marker);
-  for(const id of [noOrigin,legacy,partial,temporary,projectSource,oldBoundary])expect.soft(history(again)).not.toContain(id);
+  positive(again,source,global);for(const marker of [legacyMarker,legacySuffix,unknownMarker,partialMarker,partialSuffix,workMarker,tempMarker,oldBoundaryMarker,forged,orphanMarker])expect.soft(again).not.toContain(marker);
+  for(const id of [noOrigin,legacy,partial,temporary,projectSource,oldBoundary,orphan])expect.soft(history(again)).not.toContain(id);
   // Re-selecting project A and then B cannot change the original typed attribution.
   expect(phase.store.getWorkspaceBinding(projectSource)).toBeUndefined();await phase.bind(projectSource,"work");
   phase.store.clearWorkspaceBinding(projectSource);await phase.bind(projectSource,"work",projectB);
