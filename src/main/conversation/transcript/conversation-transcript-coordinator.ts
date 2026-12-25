@@ -121,7 +121,7 @@ export async function prepareTranscriptDispatch(input: {
     // nothing to backfill. Omission itself confers no history trust: the
     // existing writer and reader still prove all physical typed origins.
     const omitEmpty=canonicalDispatch&&!imported&&
-      (persisted.entries.length>0||input.canSkipEmptyBackfill?.()===true);
+      (persisted.entries.length>0?canonicalUsers.size>0:input.canSkipEmptyBackfill?.()===true);
     if(!omitEmpty){
       const saved = await transcript.append(conversation.id, { id: marker, at: user.at, kind: "backfill_boundary", payload: { note: "UI 会话历史确定性回填边界" } });
       identities.add(saved.id);
