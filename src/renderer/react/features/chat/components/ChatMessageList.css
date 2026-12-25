@@ -127,8 +127,9 @@
   box-shadow: none;
   color: var(--ff-user-bubble-fg);
   background: var(--ff-user-bubble-bg);
-  border: 1px solid color-mix(in srgb, var(--ff-user-bubble-fg) 8%, transparent);
-  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--ff-user-bubble-fg) 7%, transparent);
+  border-radius: 18px 18px 6px 18px;
+  padding: 10px 15px;
 }
 
 /* Everything inside the bubble takes the bubble's text colour, so the pair stays readable in both themes. */

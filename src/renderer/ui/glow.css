@@ -140,8 +140,7 @@
 }
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-arrow::before { background: var(--ff-dark-main-bg); }
 :root[data-ui-theme="firefly-dark"] .ant-popover { --ff-bg-hover: var(--ff-dark-main-hover); --ff-bg-active: var(--ff-dark-main-active); --ff-border: var(--ff-dark-popover-border); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-layer-raised); border-color: var(--ff-dark-popover-border); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell:hover { border-color: var(--ff-dark-popover-border-hover); }
+:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-layer-raised); }
 /* This antd version paints the popover on .ant-popover-container (not -inner): give it the same near-black and hairline. */
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-container {
   background: var(--ff-dark-main-bg);
@@ -202,7 +201,7 @@
    The user's own message is a solid emerald pill with the send button's near-black text (the same pair as --ff-user-bubble-* in this theme; the light theme uses a pale green card); file names and file links in
    messages and in the run panel are emerald text with an underline on hover. */
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message--user .ant-bubble-content,
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion { background: var(--ff-accent); color: var(--ff-on-accent); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion { background: var(--ff-user-bubble-bg); color: var(--ff-user-bubble-fg); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message--user:has(.ff-message__sticker:only-child) .ant-bubble-content { background: transparent; }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) :is(.ff-message-markdown, .ff-message-markdown :is(p, li, a, span, strong, em, .ff-file-link)) { color: inherit; }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) .ff-message-markdown blockquote { color: inherit; border-left-color: rgba(0, 0, 0, 0.32); }
