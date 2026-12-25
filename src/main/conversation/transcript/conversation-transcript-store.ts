@@ -1,3 +1,4 @@
+import {CodeCommitWitnesses,type CodeCommandMark} from "./observed-command-commit";
 import { openSqliteTranscriptOwner, type TranscriptOwner } from "./sqlite-transcript-owner";
 import type { ColdTranscriptOptions } from "./sqlite-transcript-restore";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -141,6 +142,11 @@ export class ConversationTranscriptStore {
     this.sqlite.stageRestore(bytes);this.historyOwnerRetiring=true;
   }
 
+  private readonly codeWitnesses=new CodeCommitWitnesses();
+  watchCodeCommandRun(session:string,run:string){return this.codeWitnesses.watch(session,run)}
+  readNewCodeCommandCommit(session:string,row:TranscriptEntry,expected:CodeCommandMark) {
+    return this.codeWitnesses.get(session,row,expected);
+  }
   append(conversationId: string, input: TranscriptAppendInput, guard?: TranscriptAppendGuard): Promise<TranscriptEntry> {
     // 入队前先做协议校验，非法草稿快速失败且不占队列
     assertValidTranscriptDraft(input);
@@ -218,6 +224,13 @@ export class ConversationTranscriptStore {
         if(guard&&held.pending.size)throw Error("TRANSCRIPT_HELD_READ_PENDING");
         if (this.sqlite && !memory) {
           this.sqlite.append(conversationId, entry, state.entries, consume);
+          if(this.codeWitnesses.watches(conversationId) && (entry.kind==="assistant" || entry.kind==="turn_rewind" || entry.kind==="tool_result" && entry.payload.codeCommand)) {
+            const owner=this.sqlite;
+            try {this.codeWitnesses.record(conversationId,entry,state.entries,()=>{
+              if(this.sqlite!==owner || ephemeralConversations.has(conversationId))throw Error("CODE_OBSERVATION_UNAVAILABLE");
+              return owner.currentCodeIncarnation(conversationId);
+            })} catch { /* Optional observation must not turn an actual committed operation into a failure. */ }
+          }
           return entry;
         }
         consume();

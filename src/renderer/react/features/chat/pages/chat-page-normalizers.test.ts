@@ -12,6 +12,19 @@ function history(message: Partial<ChatMessage>): ChatSession {
 }
 
 describe("Saved data projected into a chat view", () => {
+  it("cannot get a current status from an editable historical message, even with a matching finished run",()=>{
+    const session=history({role:"model",runSnapshot:{runId:"r",status:"terminal",terminalStatus:"success",updatedAt:70},
+      runActivity:{startedAt:40,completedAt:70,reasoningMs:0,observedCode:{work:"changed",verification:{test:"exited_zero"}}}});
+    session.mode="code";
+    const original=session.messages[0],status={phase:"finished" as const,sessionId:session.id,runId:"r",assistantTurnId:original.id,seq:5,message:original};
+    const read=(item?:typeof status)=>toUiMessages(session,item?[item]:undefined)[0].runActivity?.observedCode;
+    expect(read()).toBeUndefined();
+    for(const key of ["sessionId","runId","assistantTurnId"])expect(read({...status,[key]:"different"})).toBeUndefined();
+    expect(read({...status,message:{...original,id:"different"}})).toBeUndefined();
+    expect(read({...status,message:{...original,runActivity:{startedAt:40,reasoningMs:0}}})).toBeUndefined();
+    expect(read(status)).toEqual({work:"unknown",verification:"unavailable"});
+    for(const mode of ["work","chat"] as const){session.mode=mode;expect(read(status)).toBeUndefined();}
+  });
   it("adds defaults to Open-Meteo output and identifies executing tools", () => {
     const location = { city: "杭州", province: "浙江" };
     expect(normalizeWeatherData({ source: "open-meteo", location, weatherCode: 3, temp: 21,

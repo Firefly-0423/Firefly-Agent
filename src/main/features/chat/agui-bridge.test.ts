@@ -18,7 +18,7 @@ vi.mock("fs", async () => {
     return { ...actual, readFileSync: (...args: any[]) => { wire.reads.push(args[0]); return (actual.readFileSync as any)(...args); } };
 });
 vi.mock("electron", () => ({ app: { getPath: () => wire.root }, BrowserWindow: { getAllWindows: () => [] }, ipcMain: { handle: (channel: string, callback: any) => wire.handlers.set(channel, callback), on: (channel: string, callback: any) => wire.notifications.set(channel, callback), removeListener: vi.fn() } }));
-vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, protectedRunTurnIds: () => [], replaceMessagesTail: wire.replaceTail, getSession: (id: string) => wire.sessions.get(id) ?? null, captureWorkspaceBindingForAccess:()=>undefined, getPendingMessages: wire.pending,
+vi.mock("../sessions/chats-store", () => ({ RUN_PRESENTATION_PROFILE_ID: "desktop-local-profile-v1", getWorkspaceBinding:(id:string)=>wire.sessions.get(id)?.workspaceBinding, registerRun: wire.registerRun, writeRunCheckpoint: wire.writeCheckpoint, beginRunSettlement: wire.beginSettlement, retryRunTerminal: (identity:any,message:any,completed:any)=> {wire.terminalWrites(identity,message); if(wire.holdTerminal) wire.savedCallback=completed; else completed(true);}, getRunStatus: wire.getRunStatus, protectedRunTurnIds: () => [], replaceMessagesTail: wire.replaceTail, getSession: (id: string) => wire.sessions.get(id) ?? null, captureWorkspaceBindingForAccess:()=>undefined, getPendingMessages: wire.pending,
     listRunInsertions: () => [], commitPendingAdjust: wire.commitInsertion, markPendingAdjust: wire.mark, resetPendingAdjustByRun: wire.reset }));
 vi.mock("../../platform/interaction/user-choice", () => ({ requestUserClarification: wire.ask, cancelPendingChoicesForRun: vi.fn() }));
 vi.mock("../../platform/permission/permission", () => ({ cancelPendingApprovalsForRun: vi.fn(), checkPermission: vi.fn(), getCurrentLevel: () => "read-only" }));
@@ -1021,6 +1021,57 @@ describe("run lifetime is independent of the visible page",()=>{
 });
 
 
+describe("ordinary Code Main display admission",()=>{
+  it.each(["no_change","same_root_rebind","same_root_aba"] as const)("binds the original Main project identity before async build-options: %s",async variant=>{
+    const sessionRecord=session("conversation","code",[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);
+    sessionRecord.workspaceBinding={...sessionRecord.workspaceBinding,bindingId:"origin-a"};
+    const {observePermissionRegistration}=await import("../../base/status/observed-permission-generation");
+    const scope=observePermissionRegistration({handle:()=>{},removeHandler:()=>{},dispose:()=>{},on:()=>{}} as never,()=>"full");
+    scope.handle(IPC.PERMISSION_SET_LEVEL,()=>({ok:true,level:"full"}));
+    const {activateObservedCodeRuntime}=await import("../../agent/loop/observed-code-runtime");
+    const start=deferred(),resume=deferred(),f=await bridge({taskRevisionMode:"code",build:async()=>{start.resolve();await resume.promise;return built();}});
+    function freezePure(options:any){const input={...options,toolContext:{userQuery:"",runId:options.runId,conversationId:"conversation"}};
+      activateObservedCodeRuntime(input,options.signal,()=>true)?.end();}
+    wire.run.mockImplementationOnce(freezePure);
+    wire.terminal={status:"success",externalEffectsMayContinue:false};
+    try{
+      const running=f.run("conversation",{userTurnId:"input",assistantTurnId:"output"});
+      await start.promise;
+      if(variant!=="no_change")wire.sessions.set("conversation",{...sessionRecord,workspaceBinding:{...sessionRecord.workspaceBinding,bindingId:"replacement-b"}});
+      if(variant==="same_root_aba")wire.sessions.set("conversation",{...sessionRecord,workspaceBinding:{...sessionRecord.workspaceBinding,bindingId:"replacement-c"}});
+      resume.resolve();const ack=await running;await f.idle();
+      expect(ack.observedCodeTurn).toBe(true);
+      expect(terminals(f.sent).at(-1)?.observedCode?.observation).toEqual(variant==="no_change"?{work:"analysis",verification:{}}:{work:"unknown",verification:"unavailable"});
+      if(variant!=="no_change"){
+        wire.run.mockImplementationOnce(freezePure);
+        await f.run("conversation",{userTurnId:"input",assistantTurnId:"output"});await f.idle();
+        expect(terminals(f.sent).at(-1)?.observedCode?.observation).toEqual({work:"analysis",verification:{}});
+      }
+    }finally{resume.resolve();scope.dispose()}
+  });
+  it.each(["code","work"] as const)("only real registered foreground Code owns a neutral report and ignores provider/request values: %s",async mode=>{
+    session("conversation",mode,[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);running();
+    const f=await bridge({taskRevisionMode:mode});
+    const ack=await f.run("conversation",{userTurnId:"input",assistantTurnId:"output",observedCodeTurn:true});
+    expect(ack.observedCodeTurn).toBe(mode==="code"?true:undefined);
+    const subscriber=wire.subscriptions.at(-1);
+    subscriber.next({type:"RUN_FINISHED",threadId:"thread-supplier",runId:ack.runId,result:{status:"success",externalEffectsMayContinue:false},
+      observedCode:{observation:{work:"changed",verification:{test:"exited_zero"}}}});
+    subscriber.complete();await f.idle();
+    const end=terminals(f.sent).at(-1);expect(end.result.status).toBe("success");
+    if(mode==="code")expect(end.observedCode).toEqual({sessionId:"conversation",assistantTurnId:"output",runId:ack.runId,observation:{work:"unknown",verification:"unavailable"}});
+    else expect(end.observedCode).toBeUndefined();
+  });
+  it("completing a real admitted IPC subscription without the terminal packet stays neutral and does not commit the candidate as successful work", async()=>{
+    session("conversation","code",[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);running();
+    const f=await bridge({taskRevisionMode:"code"}), ack=await f.run("conversation",{userTurnId:"input",assistantTurnId:"output"});
+    expect(ack.observedCodeTurn).toBe(true);
+    const sub=wire.subscriptions.at(-1);
+    sub.next({type:"TEXT_MESSAGE_START",runId:ack.runId,messageId:"m"});sub.next({type:"TEXT_MESSAGE_CONTENT",runId:ack.runId,messageId:"m",delta:"draft"});sub.next({type:"TEXT_MESSAGE_END",runId:ack.runId,messageId:"m"});sub.complete();await f.idle();
+    expect(terminals(f.sent).at(-1)?.observedCode?.observation).toEqual({work:"unknown",verification:"unavailable"});
+    expect(wire.terminalWrites.mock.calls.at(-1)?.[1]).toMatchObject({content:"",runSnapshot:{terminalStatus:"success"},runActivity:{observedCode:{work:"unknown",verification:"unavailable"}}});
+  });
+});
 describe("local Code review run binding", () => {
   it("exposes only the active Code binding and retires the review without stopping the Code run", async () => {
     session("conversation", "code");

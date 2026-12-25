@@ -29,6 +29,20 @@ const reply = (patch: Partial<ChatMessageItem> = {}): ChatMessageItem =>
 const items = (message: ChatMessageItem) => createMessageItems([message], []);
 const roles = (message: ChatMessageItem) => items(message).map(item => item.role);
 const activity = { startedAt: 100, completedAt: 200, reasoningMs: 0 };
+test("the actual message list renders the neutral end row without START, text, tools or reasoning",()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const m=reply({content:"",runActivity:{...activity,observedCode:{work:"unknown",verification:"unavailable"}}});
+  const materialized=createMessageItems([m],[],"code");
+  expect(materialized.map(x=>x.role)).toEqual(["activity"]);
+  for(const mode of ["chat","work"] as const)expect(createMessageItems([reply({content:"",runActivity:activity})],[],mode).map(x=>x.role)).not.toContain("activity");
+  const host=document.body.appendChild(document.createElement("main")),root=createRoot(host);
+  try {
+    React.act(()=>root.render(React.createElement(RunActivityContent,{activityId:"no-start",activity:m.runActivity!,
+      reasoningBlocks:[],processMessages:[],agentRounds:[],taskDelegations:[],tools:[],expanded:false,onExpand:()=>{}})));
+    const caption=host.querySelector(".ff-run-activity__title")?.textContent;
+    expect(caption).toContain("本轮已结束");expect(caption).toContain("改动待核对");expect(caption).toContain("验证状态不可确认");
+  }finally{React.act(()=>root.unmount())}
+});
 const narration = [{ id: "inspection-note", content: "Inspecting the guide", afterToolCount: 0 }];
 const draw = (props: Partial<React.ComponentProps<typeof RunActivityDetail>> = {}) =>
   renderToStaticMarkup(React.createElement(RunActivityDetail, { tools: [], reasoningBlocks: [], processMessages: [], ...props }));

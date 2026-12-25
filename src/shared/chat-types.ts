@@ -52,6 +52,7 @@ export type ToolFileChange = {
     truncated?: boolean;
 };
 export type RunActivityRecord = {
+    observedCode?: import("./code-turn-observation").CodeTurnStatus;
     activeReasoningStartedAt?: number;
     completedAt?: number;
     keepExpanded?: boolean;

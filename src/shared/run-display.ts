@@ -3,6 +3,7 @@ import { publicRunFailure } from "./run-failure";
 import { normalizeToolTaskResult } from "./task-result-evidence";
 
 export type AguiEvent = {
+  observedCode?: unknown;
   taskResult?: import("./chat-types").ToolTaskResult;
   changes?: ToolFileChange[];
   status?: string;
