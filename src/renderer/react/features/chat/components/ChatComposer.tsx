@@ -6,7 +6,7 @@ import { useContext, useEffect, useRef, useState, type ClipboardEvent, type Keyb
 import { useTranslation } from "../../../i18n";
 import { resolveAsset } from "../../../../../shared/renderer-base";
 import { FIREFLY_AUTO_STICKERS } from "../../../../../shared/firefly-stickers";
-import { ContextUsageRing, cancelPendingCompaction } from "./ContextUsageRing";
+import { cancelPendingCompaction } from "./ContextUsageRing";
 import type { HarnessTier } from "../../../../../shared/harness-tier";
 import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
 import './ModelEffortControl.css';
@@ -266,7 +266,7 @@ export function ChatComposer(props: ChatComposerProps) {
     modelBusy = false, pendingQueue = [], onChange, onSubmit, onCancel, onQueueMessage,
     onRemoveQueuedMessage, onEditQueuedMessage, onAdjustQueuedMessage, onUnmarkQueuedMessage, onChooseWorkspace,
     onChooseFiles, onRemoveAttachment, onScreenshot, onPasteImage, onChooseSticker,
-    activeModelProfileId, onSelectModelProfile, contextUsage, stepProgress, harnessTier, onTierChange,
+    activeModelProfileId, onSelectModelProfile, stepProgress,
   } = props;
   const notifiedSession = useRef<string | undefined>(undefined);
   useEffect(() => { notifiedSession.current = undefined; },[conversationId]);
@@ -439,8 +439,6 @@ export function ChatComposer(props: ChatComposerProps) {
               <div className="ff-composer__suffix">
                 {floatingControls}
                 {modelControl}
-                <ContextUsageRing sessionId={conversationId} usage={contextUsage} busy={modelBusy}
-                  harnessTier={harnessTier} onTierChange={onTierChange} />
                 <DesktopAsrButton key={`${mode}:${conversationId ?? "new"}:${workspaceRoot ?? ""}`} onText={text => { notifyDraftStarted(); onChange(`${value}${value && !/\s$/.test(value) ? " " : ""}${text}`); }} />
                 {send}
               </div>

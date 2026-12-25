@@ -11,8 +11,8 @@ interface AppProvidersProps {
 
 /** antd draws its own surfaces (inputs, popovers, menus), so it needs to know which theme is active. */
 const ANTD_TOKENS = {
-  "firefly-white": { colorPrimary: "#2d7a5f", colorBgBase: "#ffffff", colorTextBase: "#1f2233", colorBgContainer: "#ffffff", colorBorder: "#e3e6ef", colorError: "#b42338" },
-  "firefly-dark": { colorPrimary: "#10b981", colorBgBase: "#1b1d22", colorTextBase: "#eef0f5", colorBgContainer: "#23262d", colorBorder: "rgba(255, 255, 255, 0.12)", colorError: "#f28b82" },
+  "firefly-white": { colorPrimary: "#2d7a5f", colorBgBase: "#f6f7fa", colorTextBase: "#1f2233", colorBgContainer: "#fcfdfe", colorBorder: "#dfe3ec", colorError: "#b42338" },
+  "firefly-dark": { colorPrimary: "#10b981", colorBgBase: "#1c1e24", colorTextBase: "#eef0f5", colorBgContainer: "#24272f", colorBorder: "rgba(255, 255, 255, 0.12)", colorError: "#f28b82" },
 } as const;
 
 /** The same height ladder and radius as the self-drawn controls (ui/controls.css), so antd controls line up with them; text size comes from antdFontTokens. */

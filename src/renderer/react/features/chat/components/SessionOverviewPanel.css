@@ -44,7 +44,7 @@
   min-width: 0;
   border: 1px solid var(--ff-border, var(--ff-slate-200));
   border-radius: 12px;
-  background: var(--ff-bg-workspace, var(--ff-surface));
+  background: var(--ff-layer-raised, var(--ff-surface));
   /* A soft resting shadow lifts the card off the page it floats over. */
   box-shadow: 0 1px 2px var(--ff-black-alpha-4), 0 8px 24px -12px var(--ff-black-alpha-12);
   transition: box-shadow 200ms cubic-bezier(.165, .84, .44, 1), border-color 200ms cubic-bezier(.165, .84, .44, 1), transform 200ms cubic-bezier(.32, .72, 0, 1), opacity 120ms ease;

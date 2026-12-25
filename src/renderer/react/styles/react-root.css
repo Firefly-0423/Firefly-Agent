@@ -9,22 +9,23 @@
   --ff-sidebar-head-h: 32px;
   --ff-sidebar-head-inset: 12px;
   /* 背景 */
-  /* Seamless Claude-style L-frame: matte cool-alabaster chrome (#f0f2f7) framing a pure crisp reading sheet (#ffffff). */
-  --ff-layer-frame: #f0f2f7;
-  --ff-layer-side: #f0f2f7;
-  --ff-layer-main: #ffffff;
-  --ff-layer-raised: #ffffff;
+  /* 5-tier cool-alabaster surface ladder (eye-friendly, never blinding pure white on the main canvas):
+     L1 frame (#ebedf3) < L2 side (#eff1f6) < L3 main (#f6f7fa) < L4 raised cards/composer (#fcfdfe) < L5 float popovers (#ffffff). */
+  --ff-layer-frame: #ebedf3;
+  --ff-layer-side: #eff1f6;
+  --ff-layer-main: #f6f7fa;
+  --ff-layer-raised: #fcfdfe;
   --ff-layer-float: #ffffff;
-  --ff-layer-line: #e3e6ef;
-  --ff-bg-page: #f0f2f7;
-  --ff-bg-workspace: #ffffff;
-  --ff-bg-hover: #e5e8f1;
-  --ff-bg-active: #dce0ec;
-  --ff-surface: #ffffff;
+  --ff-layer-line: #dfe3ec;
+  --ff-bg-page: #ebedf3;
+  --ff-bg-workspace: #f6f7fa;
+  --ff-bg-hover: #e5e9f2;
+  --ff-bg-active: #dce1ec;
+  --ff-surface: #fcfdfe;
   --ff-popover: #ffffff;
 
   /* 边框 */
-  --ff-border: #e3e6ef;
+  --ff-border: #dfe3ec;
 
   /* 文字 */
   --ff-text: #1f2233;
@@ -39,8 +40,8 @@
   --ff-user-bubble-bg: #eef1f7;
   --ff-user-bubble-fg: #1f2233;
   /* Docking guide while a right-side panel is dragged: a light, clear blue on the pale ground, with a soft halo. */
-  --ff-drop-guide: #4688f5;
-  --ff-drop-guide-glow: rgba(70, 136, 245, 0.30);
+  --ff-drop-guide: #3474e6;
+  --ff-drop-guide-glow: rgba(52, 116, 230, 0.30);
   --ff-git-branch: #8b5cf6;
 
   /* Diagrams (Mermaid): ink text on a soft teal node tint, teal arrows, on the same card surface as tables. */
@@ -100,23 +101,24 @@
 :root[data-ui-theme="firefly-dark"] {
   color-scheme: dark;
   /* Frame (rail, sidebars) darkest, the conversation panel one step up, cards and inputs one more. */
-  --ff-layer-frame: #131418;
-  --ff-layer-side: #131418;
-  --ff-layer-main: #1b1d22;
-  --ff-layer-raised: #23262d;
-  --ff-layer-float: #2b2e37;
+  /* 5-tier neutral charcoal surface ladder: L1 frame (#111216) < L2 side (#16181d) < L3 main (#1c1e24) < L4 raised (#24272f) < L5 float (#2c303a). */
+  --ff-layer-frame: #111216;
+  --ff-layer-side: #16181d;
+  --ff-layer-main: #1c1e24;
+  --ff-layer-raised: #24272f;
+  --ff-layer-float: #2c303a;
   --ff-layer-line: rgba(255, 255, 255, 0.085);
   /* Same values as the layer names above, written out so contrast checks can read them. */
-  --ff-bg-page: #131418;
-  --ff-bg-workspace: #1b1d22;
-  --ff-bg-subtle: #212329;
-  --ff-rail: #131418;
+  --ff-bg-page: #111216;
+  --ff-bg-workspace: #1c1e24;
+  --ff-bg-subtle: #21242c;
+  --ff-rail: #111216;
   --ff-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.35);
   /* Hover and the current item are a faint white veil over whatever they sit on, not a tint of the accent. */
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-surface: #23262d;
-  --ff-popover: #2b2e37;
+  --ff-surface: #24272f;
+  --ff-popover: #2c303a;
   --ff-border: rgba(255, 255, 255, 0.085);
   /* Text a step below white: pure white on near-black read heavy and glared. */
   --ff-text: #eef0f5;
@@ -483,60 +485,51 @@ body {
   background: var(--ff-accent);
 }
 
-/* "新建" primary action button: crisp elevated pill card matching Claude Desktop's sidebar top CTA. */
+/* "新建" action row: quiet unified row on the sidebar surface (no glaring white box). */
 .ff-page-newtask {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 0 6px;
+  gap: 4px;
+  padding: 0 0 2px;
   flex-shrink: 0;
 }
 .ff-page-newtask > .ff-side-action {
   flex: 1 1 auto;
   min-width: 0;
-  height: 36px;
-  gap: 9px;
-  padding: 0 12px;
-  border: 1px solid var(--ff-border);
-  border-radius: 10px;
-  background: var(--ff-surface);
+  height: var(--ff-nav-item-height, 32px);
+  gap: var(--ff-nav-item-gap, 10px);
+  padding: 0 var(--ff-nav-item-pad-x, 10px);
+  border: 0;
+  border-radius: var(--ff-nav-item-radius, 8px);
+  background: transparent;
   color: var(--ff-text);
-  box-shadow: 0 1px 2px rgba(24, 28, 42, 0.045);
+  box-shadow: none;
   transition:
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    box-shadow var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
 .ff-page-newtask > .ff-side-action:hover {
-  background: var(--ff-surface);
-  border-color: color-mix(in srgb, var(--ff-accent) 34%, var(--ff-border));
-  box-shadow: 0 2px 8px rgba(24, 28, 42, 0.07);
+  background: color-mix(in srgb, var(--ff-text) 5.5%, transparent);
   color: var(--ff-text);
 }
 .ff-page-newtask > .ff-side-action:active {
   transform: scale(var(--ff-press-scale, 0.975));
   transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
-:root[data-ui-theme="firefly-dark"] .ff-page-newtask > .ff-side-action {
-  background: var(--ff-layer-raised);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-.ff-page-newtask .ff-side-action-icon { width: 17px; height: 17px; color: var(--ff-action); }
-.ff-page-newtask .ff-side-action-label { font: 600 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif); }
-/* Temporary chat: matching subtle bordered icon button beside "新对话". */
+.ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; color: var(--ff-text-secondary); }
+.ff-page-newtask > .ff-side-action:hover .ff-side-action-icon { color: var(--ff-text); }
+.ff-page-newtask .ff-side-action-label { font: 500 var(--ff-nav-item-font-size, var(--ff-fs-ui))/1 var(--rb-font-sans, sans-serif); }
+/* Temporary chat: quiet matching icon button at the right end of the "新对话" row. */
 .ff-page-newtask__temporary {
-  display: grid; flex: none; width: 36px; height: 36px; margin-left: 0; place-items: center; padding: 0;
-  border: 1px solid var(--ff-border); border-radius: 10px; background: var(--ff-surface); color: var(--ff-text-secondary); cursor: pointer;
-  box-shadow: 0 1px 2px rgba(24, 28, 42, 0.04);
+  display: grid; flex: none; width: var(--ff-nav-item-height, 32px); height: var(--ff-nav-item-height, 32px); margin-left: 0; place-items: center; padding: 0;
+  border: 0; border-radius: var(--ff-nav-item-radius, 8px); background: transparent; color: var(--ff-text-muted); cursor: pointer;
   transition:
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
-.ff-page-newtask__temporary:hover { background: var(--ff-surface); border-color: color-mix(in srgb, var(--ff-accent) 34%, var(--ff-border)); color: var(--ff-text); }
+.ff-page-newtask__temporary:hover { background: color-mix(in srgb, var(--ff-text) 5.5%, transparent); color: var(--ff-text); }
 .ff-page-newtask__temporary:active { transform: scale(var(--ff-press-scale-sm, 0.96)); transition: transform var(--ff-dur-fast, 60ms) ease-out; }
 .ff-page-newtask__temporary:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 

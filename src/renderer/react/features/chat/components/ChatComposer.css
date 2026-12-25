@@ -625,22 +625,22 @@
 .ff-composer .ant-sender-input { min-height: 40px; }
 .ff-composer__footer { padding: 0 12px 8px; }
 
-/* ===== Sculpted floating command dock (Claude Desktop + HeroUI Pro prompt-input grammar) ===== */
+/* ===== Sculpted seamless command dock (HeroUI Pro prompt-input + Claude Desktop) ===== */
 .ff-composer-shell {
   border-radius: 22px;
-  border: 1px solid color-mix(in srgb, var(--ff-text) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ff-text) 10%, transparent);
   background: var(--ff-layer-raised, var(--ff-surface));
-  box-shadow: 0 4px 20px rgba(20, 24, 38, 0.06), 0 1px 3px rgba(20, 24, 38, 0.04);
+  box-shadow: 0 3px 16px rgba(20, 24, 38, 0.05), 0 1px 2px rgba(20, 24, 38, 0.03);
 }
 .ff-composer-shell:hover {
-  border-color: color-mix(in srgb, var(--ff-text) 20%, transparent);
-  box-shadow: 0 6px 24px rgba(20, 24, 38, 0.075), 0 1px 3px rgba(20, 24, 38, 0.045);
+  border-color: color-mix(in srgb, var(--ff-text) 18%, transparent);
+  box-shadow: 0 5px 22px rgba(20, 24, 38, 0.065), 0 1px 3px rgba(20, 24, 38, 0.04);
 }
 .ff-composer-shell:focus-within {
-  border-color: color-mix(in srgb, var(--ff-action) 55%, var(--ff-border));
+  border-color: color-mix(in srgb, var(--ff-action) 52%, var(--ff-border));
   box-shadow:
-    0 12px 32px rgba(20, 24, 38, 0.095),
-    0 0 0 3px color-mix(in srgb, var(--ff-action) 13%, transparent);
+    0 10px 28px rgba(20, 24, 38, 0.085),
+    0 0 0 3px color-mix(in srgb, var(--ff-action) 12%, transparent);
 }
 :root[data-ui-theme="firefly-dark"] .ff-composer-shell {
   border-color: rgba(255, 255, 255, 0.11);
@@ -656,28 +656,45 @@
     0 0 0 3px color-mix(in srgb, var(--ff-action) 18%, transparent);
 }
 
-.ff-composer .ant-sender-content { min-height: 92px; padding: 16px 16px 10px; row-gap: 10px; }
-.ff-composer .ant-sender-input { min-height: 44px; font-size: var(--ff-fs-body); line-height: 1.6; }
+/* Strip AntD's inner .ant-input surface & radius completely so textarea and shell form one seamless piece. */
+.ff-composer.ant-sender,
+.ff-composer .ant-sender-content {
+  background: transparent;
+}
+.ff-composer .ant-sender-input,
+.ff-composer textarea.ant-input,
+.ff-composer textarea.ant-input:is(:hover, :focus, :focus-visible) {
+  min-height: 44px;
+  padding: 0;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  font-size: var(--ff-fs-body);
+  line-height: 1.6;
+}
+
+.ff-composer .ant-sender-content { min-height: 88px; padding: 15px 16px 10px; row-gap: 8px; }
 .ff-composer__footer { padding: 0 14px 10px; }
 .ff-composer__prefix-actions,
-.ff-composer__suffix { gap: 6px; }
+.ff-composer__suffix { gap: 4px; }
 
+/* Seamless ghost-pill controls inside the dock (no inner square boxes breaking unity). */
 .ff-composer__add-button {
   width: 30px;
   height: 30px;
   border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 95%, transparent);
-  background: var(--ff-bg-subtle);
+  border: 0;
+  background: transparent;
   color: var(--ff-text-secondary);
   transition:
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
 .ff-composer__add-button:hover:not(:disabled) {
   background: var(--ff-bg-hover);
-  border-color: color-mix(in srgb, var(--ff-text-muted) 35%, var(--ff-border));
   color: var(--ff-text);
 }
 .ff-composer__mic { width: 30px; height: 30px; border-radius: 9px; }
@@ -687,29 +704,21 @@
 .ff-composer__suffix .ff-composer__agent-button {
   transition:
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
-    border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
   font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
   color: var(--ff-text-secondary);
   background: transparent;
   border-radius: 9px;
-  border: 1px solid transparent;
+  border: 0;
   padding: 0 9px;
   height: 30px;
   min-height: 30px;
-}
-/* Quiet frosted pill treatment on workspace & permission chips so the bottom dock feels structured and scannable. */
-.ff-composer__prefix-actions .ff-composer__workspace,
-.ff-composer__prefix-actions .ff-permission-control {
-  background: color-mix(in srgb, var(--ff-text) 4.2%, transparent);
-  border-color: color-mix(in srgb, var(--ff-border) 82%, transparent);
 }
 .ff-composer__prefix-actions .ff-composer__footer-button:hover:not(:disabled),
 .ff-composer__prefix-actions .ff-composer__agent-button:hover,
 .ff-composer__suffix .ff-composer__agent-button:hover {
   background: var(--ff-bg-hover);
-  border-color: color-mix(in srgb, var(--ff-text-muted) 28%, var(--ff-border));
   color: var(--ff-text);
 }
 .ff-composer__prefix-actions .ff-composer__footer-button:active:not(:disabled),
@@ -720,32 +729,27 @@
   transform: scale(var(--ff-press-scale-sm, 0.96));
   transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
-/* Full access permission chip keeps a restrained warm amber tint so elevated privilege is clear at a glance. */
+/* Full access permission chip keeps a restrained warm amber tint so elevated privilege stays clear. */
 .ff-composer .ff-permission-control.is-full {
   background: var(--ff-caution-soft);
-  border-color: color-mix(in srgb, var(--ff-caution) 28%, transparent);
   color: var(--ff-text);
   box-shadow: none;
 }
 .ff-composer .ff-permission-control.is-full:hover:not(:disabled) {
   background: var(--ff-caution-soft-hover);
-  border-color: color-mix(in srgb, var(--ff-caution) 42%, transparent);
   color: var(--ff-text);
 }
 .ff-composer .ff-permission-control.is-full > svg:first-child { color: var(--ff-caution); }
 
-/* Model + effort chip: quiet right-side pill. */
-.ff-composer__suffix .ff-model-effort { border: 1px solid transparent; background: transparent; }
-.ff-composer__suffix .ff-model-effort:hover {
-  background: var(--ff-bg-hover);
-  border-color: color-mix(in srgb, var(--ff-border) 85%, transparent);
-}
+/* Model + effort chip: seamless quiet hover pill. */
+.ff-composer__suffix .ff-model-effort { border: 0; background: transparent; }
+.ff-composer__suffix .ff-model-effort:hover { background: var(--ff-bg-hover); }
 
-/* Modern squircle send button (HeroUI / Claude Desktop style). */
-.ff-composer .ant-sender-actions-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 11px;
+/* Squircle send button: override AntD's .ant-btn-circle 50% radius cleanly. */
+.ff-composer .ant-btn.ant-sender-actions-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
   transition:
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
@@ -753,18 +757,18 @@
     box-shadow var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
     transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
-.ff-composer .ant-sender-actions-btn:not(:disabled) {
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--ff-action) 28%, transparent);
+.ff-composer .ant-btn.ant-sender-actions-btn:not(:disabled) {
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--ff-action) 26%, transparent);
 }
-.ff-composer .ant-sender-actions-btn:hover:not(:disabled) {
+.ff-composer .ant-btn.ant-sender-actions-btn:hover:not(:disabled) {
   filter: brightness(1.06);
 }
-.ff-composer .ant-sender-actions-btn:disabled {
+.ff-composer .ant-btn.ant-sender-actions-btn:disabled {
   background: color-mix(in srgb, var(--ff-text) 7%, transparent);
   color: var(--ff-text-muted);
   box-shadow: none;
 }
-.ff-composer .ant-sender-actions-btn:active:not(:disabled) {
+.ff-composer .ant-btn.ant-sender-actions-btn:active:not(:disabled) {
   transform: scale(var(--ff-press-scale-sm, 0.96));
   transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
