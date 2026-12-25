@@ -794,13 +794,13 @@
 .ff-composer .ant-sender-content { min-height: 88px; padding: 15px 16px 10px; row-gap: 8px; }
 .ff-composer__footer { padding: 0 14px 10px; }
 .ff-composer__prefix-actions,
-.ff-composer__suffix { gap: 4px; }
+.ff-composer__suffix { gap: 6px; align-items: center; }
 
-/* Seamless ghost-pill controls inside the dock: crisp steady hover/active with zero wobble on popover open. */
+/* Seamless dock controls: unified 32px circular icon buttons matching the circular Send/Stop button, zero wobble. */
 .ff-composer__add-button {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
   border: 0;
   background: transparent;
   color: var(--ff-text-secondary);
@@ -808,11 +808,13 @@
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
+.ff-composer__add-button svg { width: 17px; height: 17px; }
 .ff-composer__add-button:hover:not(:disabled) {
   background: var(--ff-bg-hover);
   color: var(--ff-text);
 }
-.ff-composer__mic { width: 30px; height: 30px; border-radius: 9px; }
+.ff-composer__mic { width: 32px; height: 32px; border-radius: 50%; }
+.ff-composer__mic svg { width: 16px; height: 16px; }
 
 .ff-composer__prefix-actions .ff-composer__footer-button,
 .ff-composer__prefix-actions .ff-composer__agent-button,
@@ -823,11 +825,11 @@
   font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
   color: var(--ff-text-secondary);
   background: transparent;
-  border-radius: 9px;
+  border-radius: 10px;
   border: 0;
-  padding: 0 9px;
-  height: 30px;
-  min-height: 30px;
+  padding: 0 10px;
+  height: 32px;
+  min-height: 32px;
 }
 .ff-composer__prefix-actions .ff-composer__footer-button:hover:not(:disabled),
 .ff-composer__prefix-actions .ff-composer__agent-button:hover,
@@ -858,11 +860,15 @@
 .ff-composer__suffix .ff-model-effort { border: 0; background: transparent; }
 .ff-composer__suffix .ff-model-effort:hover { background: var(--ff-bg-hover); }
 
-/* Squircle send button: override AntD's .ant-btn-circle 50% radius cleanly, critically damped press (zero wobble). */
+/* Circular send / stop button: matches the circular running arc in ComposerStopIcon cleanly. */
 .ff-composer .ant-btn.ant-sender-actions-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 10px;
+  padding: 0;
+  border-radius: 50%;
   transition:
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
@@ -871,7 +877,7 @@
     transform 120ms var(--ff-ease-out, ease);
 }
 .ff-composer .ant-btn.ant-sender-actions-btn:not(:disabled) {
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--ff-action) 26%, transparent);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--ff-action) 24%, transparent);
 }
 .ff-composer .ant-btn.ant-sender-actions-btn:hover:not(:disabled) {
   filter: brightness(1.06);
@@ -920,11 +926,11 @@
 .ff-composer__workspace .ff-composer__terminal-folder-icon { stroke-width: 3.4; }
 .ff-composer__workspace > svg:last-child { width: 12px; height: 12px; color: var(--ff-text-muted); }
 
-/* Stop button icon (ComposerStopIcon): sized like antd X's loading icon; the arc turns on the compositor. */
+/* Stop button icon (ComposerStopIcon): cleanly inset inside the 32px circular button with uniform breathing room. */
 .ff-composer__stop-icon {
-  height: var(--ant-control-height, 32px);
-  width: var(--ant-control-height, 32px);
-  vertical-align: top;
+  display: block;
+  height: 22px;
+  width: 22px;
 }
 .ff-composer__stop-arc {
   transform-box: view-box;
