@@ -230,11 +230,11 @@ test("moves focus to the keyboard-selected reasoning option so Space does not re
       expect(found).toHaveLength(3);
       return found;
     });
-    const [automatic, off] = radios;
+    const [off, automatic] = radios;
     automatic.focus();
 
     await React.act(async () => {
-      automatic.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      automatic.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
     });
     expect(document.activeElement).toBe(off);
     expect(off.getAttribute("aria-checked")).toBe("true");

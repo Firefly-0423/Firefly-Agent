@@ -192,6 +192,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const items = view?.items ?? [];
   const activeKey = view ? preferenceKey(view.activePreference) : "";
   const activeIndex = Math.max(0, items.findIndex((item) => preferenceKey(item.preference) === activeKey));
+  const autoIndex = items.findIndex((item) => item.preference.mode === "auto");
   const adjustable = Boolean(view && !view.disabled && items.length > 1);
   const hasEffortLevels = items.some((item) => Boolean(item.preference.effort));
   const shownIndex = preview ?? activeIndex;
@@ -282,13 +283,13 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             {/* Keyed by the label, so each change replays a short crossfade instead of the text swapping in place. */}
             {shownLabel && <span key={shownLabel} className="ff-effort__value">{shownLabel}</span>}
           </div>
-          {adjustable && activeIndex !== 0 && (
+          {adjustable && autoIndex >= 0 && activeIndex !== autoIndex && (
             <button
               type="button"
               className="ff-effort__reset"
               aria-label={t("modelEffort.reset")}
               title={t("modelEffort.reset")}
-              onClick={() => void commit(0)}
+              onClick={() => void commit(autoIndex)}
             >
               <RotateCcw size={13} strokeWidth={1.7} aria-hidden="true" />
             </button>
@@ -300,13 +301,14 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             value={activeIndex}
             disabled={items.map((item) => Boolean(item.disabled))}
             labels={items.map((item) => shortEffortLabel(item.label))}
-            glowStops={items.map((item, idx) =>
+            gradientStops={items.map((item, idx) =>
               item.preference.mode === "on" && (
-                item.preference.effort === "high"
-                || item.preference.effort === "xhigh"
-                || item.preference.effort === "max"
-                || idx === items.length - 1
+                idx === items.length - 1
+                || (items.length >= 4 && idx === items.length - 2)
               )
+            )}
+            sparkleStops={items.map((item, idx) =>
+              item.preference.mode === "on" && idx === items.length - 1
             )}
             label={t("modelEffort.sliderLabel")}
             fasterLabel={t("modelEffort.fasterLabel")}

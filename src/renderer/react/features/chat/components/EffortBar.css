@@ -1,13 +1,13 @@
-/* Sleek 18px capsule effort slider:
-   - Vertical capsule thumb (10x14px stadium pill, NOT a circle) tucked inside the filled cap
-   - Crisp vertical micro-dash stop ticks (grey on rail, white on filled segment)
-   - Calm neutral silver-grey at rest on low/off stops; smoothly crossfades into Firefly's
-     3-color screen-control gradient (#ACFFBE -> #6AF1DA -> #65C9F6) + 4-point star sparkles
-     while dragging or on high-effort stops. */
+/* Sleek 18px capsule effort slider (3-tier progression aligned with Secondary preview):
+   - Vertical capsule thumb (10x14px stadium pill) + crisp vertical micro-dash ticks (2x5px)
+   - Tier 1 (off / auto / low / medium): calm neutral grey capsule, no glow, no particles
+   - Tier 2 (high / penultimate): Firefly 3-color gradient (#ACFFBE -> #6AF1DA -> #65C9F6), no outer glow
+   - Tier 3 (max / peak & active high drag): soft 3-color outer glow + upward-floating crisp star sparkles
+     rising ONLY above the top edge into the whitespace beneath the header (zero below-bar spill). */
 .ff-effort-scale {
   display: grid;
   gap: 7px;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .ff-effort-bar {
@@ -36,7 +36,7 @@
   box-shadow: var(--ff-ctl-focus-ring);
 }
 
-/* Filled capsule: calm neutral grey at rest on low/off stops, glowing Firefly 3-color when energized/dragging. */
+/* Filled capsule: calm neutral grey by default; smooth Firefly 3-color crossfade on colored stops. */
 .ff-effort-bar__fill {
   position: absolute;
   inset-block: 0;
@@ -46,12 +46,11 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ff-text) 10%, transparent);
   transition:
     width 200ms cubic-bezier(.22, 1, .36, 1),
-    box-shadow 200ms ease,
+    box-shadow 220ms ease,
     filter 180ms ease;
   overflow: hidden;
 }
 
-/* Smooth crossfade layer for Firefly 3-color gradient so neutral <-> tricolor transitions fluidly. */
 .ff-effort-bar__fill::after {
   content: "";
   position: absolute;
@@ -62,45 +61,47 @@
   transition: opacity 220ms ease;
 }
 
-.ff-effort-bar.is-energized .ff-effort-bar__fill {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    0 2px 10px -2px rgba(106, 241, 218, 0.42),
-    0 1px 4px -1px rgba(101, 201, 246, 0.34);
+.ff-effort-bar.is-colored .ff-effort-bar__fill {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
-.ff-effort-bar.is-energized .ff-effort-bar__fill::after {
+.ff-effort-bar.is-colored .ff-effort-bar__fill::after {
   opacity: 1;
 }
 
-.ff-effort-bar.is-dragging .ff-effort-bar__fill {
-  filter: saturate(1.1) brightness(1.03);
+/* Soft Firefly 3-color ambient outer glow appears only on the peak sparkling state. */
+.ff-effort-bar.is-sparkling .ff-effort-bar__fill {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    0 2px 14px -1px rgba(106, 241, 218, 0.58),
-    0 2px 8px -1px rgba(101, 201, 246, 0.46);
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 0 12px -1px rgba(106, 241, 218, 0.48),
+    0 2px 8px -2px rgba(101, 201, 246, 0.42);
 }
 
-/* Sparkle canvas extends 9px above & below the 18px capsule so 4-point stars shimmer softly around the bar. */
+.ff-effort-bar.is-dragging.is-colored .ff-effort-bar__fill {
+  filter: saturate(1.06) brightness(1.02);
+}
+
+/* Canvas sits flush with the bar bottom and extends 14px ABOVE the top edge so stars only rise upward. */
 .ff-effort-bar__sparks {
   position: absolute;
-  top: -9px;
+  top: -14px;
+  bottom: 0;
   left: 0;
   width: 100%;
-  height: calc(100% + 18px);
+  height: calc(100% + 14px);
   pointer-events: none;
   z-index: 2;
   opacity: 0;
   transition:
     clip-path 200ms cubic-bezier(.22, 1, .36, 1),
-    opacity 200ms ease;
+    opacity 220ms ease;
 }
 
-.ff-effort-bar.is-energized .ff-effort-bar__sparks {
+.ff-effort-bar.is-sparkling .ff-effort-bar__sparks {
   opacity: 1;
 }
 
-/* Vertical capsule thumb (10x14px stadium pill, taller than wide) tucked inside the filled cap. */
+/* Vertical capsule thumb (10x14px stadium pill) tucked cleanly inside the filled cap. */
 .ff-effort-bar__knob {
   position: absolute;
   top: 2px;
@@ -118,10 +119,16 @@
     box-shadow 180ms ease;
 }
 
-.ff-effort-bar.is-energized .ff-effort-bar__knob {
+.ff-effort-bar.is-colored .ff-effort-bar__knob {
   box-shadow:
     0 0 0 1.25px rgba(34, 134, 188, 0.48),
     0 1px 3px rgba(15, 23, 42, 0.22);
+}
+
+.ff-effort-bar.is-sparkling .ff-effort-bar__knob {
+  box-shadow:
+    0 0 0 1.5px rgba(34, 134, 188, 0.62),
+    0 1px 4px rgba(15, 23, 42, 0.24);
 }
 
 .ff-effort-bar:hover .ff-effort-bar__knob {
@@ -140,13 +147,16 @@
 
 .ff-effort-bar.is-dragging .ff-effort-bar__knob {
   transform: scale(1.08);
+}
+
+.ff-effort-bar.is-dragging.is-colored .ff-effort-bar__knob {
   box-shadow:
     0 0 0 1.5px rgba(34, 134, 188, 0.65),
     0 2px 6px rgba(15, 23, 42, 0.24),
-    0 0 0 4px rgba(var(--ff-effort-rgb), 0.24);
+    0 0 0 4px rgba(var(--ff-effort-rgb), 0.22);
 }
 
-/* Soft Firefly-tinted ripple on energized level commit. */
+/* Soft Firefly-tinted ripple on peak level commit. */
 .ff-effort-bar__ripple {
   position: absolute;
   inset: -3px;
@@ -161,7 +171,7 @@
   to { opacity: 0; transform: scale(2.1); }
 }
 
-/* Crisp vertical micro-dash ticks (2x5px): subtle grey on rail, crisp white on filled stops. */
+/* Crisp vertical micro-dash ticks (2x5px): subtle grey on rail, crisp white inside filled stops. */
 .ff-effort-bar__dot {
   position: absolute;
   top: 6.5px;
