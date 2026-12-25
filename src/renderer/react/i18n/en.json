@@ -785,6 +785,7 @@
     "userStickerAlt": "Your sticker"
   },
   "modelEffort": {
+    "fasterLabel": "Faster",
     "meaningAuto": "Let the model decide when and how deeply to think",
     "meaningHigh": "Deep thinking for complex reasoning and coding",
     "meaningLow": "Light thinking for faster responses",
@@ -796,6 +797,7 @@
     "meaningXhigh": "Extra-deep thinking for hard problems",
     "reset": "Back to automatic",
     "sliderLabel": "Thinking effort",
+    "smarterLabel": "Smarter",
     "triggerLabel": "Thinking: {{level}}",
     "triggerTitle": "Thinking effort: {{level}} (click to adjust)",
     "unsupported": "This model does not support adjusting thinking effort"

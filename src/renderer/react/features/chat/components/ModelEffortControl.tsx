@@ -2,6 +2,7 @@ import { Popover } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Brain, Cpu, Info, Plus, RotateCcw } from "lucide-react";
 import { EffortBar } from "./EffortBar";
+import { resolveProviderIcon, type ProviderIconSpec } from "./provider-icon";
 import { useTranslation } from "../../../i18n";
 import { computeReasoningDropdown, type ReasoningDropdownView } from "../../../../lib/reasoning-dropdown";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../../../shared/reasoning";
@@ -73,6 +74,29 @@ function ChevronIcon({ direction = "down" }: { direction?: "down" | "right" | "l
 
 function CheckIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>;
+}
+
+function ProviderBadge({ provider, model, size = 16 }: { provider?: string; model?: string; size?: number }) {
+  const spec: ProviderIconSpec | null = resolveProviderIcon(provider, model);
+  if (!spec) {
+    return (
+      <span className="ff-provider-icon ff-provider-icon--fallback" aria-hidden="true">
+        <Cpu size={size - 2} strokeWidth={1.7} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`ff-provider-icon${spec.monochrome ? " is-mono" : ""}`}
+      data-has-dark-icon={spec.darkUrl ? "true" : undefined}
+      aria-hidden="true"
+    >
+      <img className="ff-provider-icon__img ff-provider-icon__img--light" src={spec.url} alt="" draggable={false} width={size} height={size} />
+      {spec.darkUrl && (
+        <img className="ff-provider-icon__img ff-provider-icon__img--dark" src={spec.darkUrl} alt="" draggable={false} width={size} height={size} />
+      )}
+    </span>
+  );
 }
 
 function groupProfilesByProvider(profiles: readonly ModelProfile[]): Array<{ provider: string; items: ModelProfile[] }> {
@@ -234,9 +258,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
                       aria-pressed={selected}
                       onClick={() => chooseModel(profile.id)}
                     >
-                      <span className="ff-model-list__glyph" aria-hidden="true">
-                        <Cpu size={14} strokeWidth={1.7} />
-                      </span>
+                      <ProviderBadge provider={profile.provider} model={profile.model} size={16} />
                       <span className="ff-model-list__name">
                         <strong>{title}</strong>
                         {showSubModel && <small>{profile.model}</small>}
@@ -279,6 +301,8 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             disabled={items.map((item) => Boolean(item.disabled))}
             labels={items.map((item) => shortEffortLabel(item.label))}
             label={t("modelEffort.sliderLabel")}
+            fasterLabel={t("modelEffort.fasterLabel")}
+            smarterLabel={t("modelEffort.smarterLabel")}
             onPreview={setPreview}
             onCommit={(index) => void commit(index)}
           />
@@ -354,6 +378,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
       }}
     >
       <button type="button" className={`ff-composer__agent-button ff-model-effort${open ? " is-open" : ""}`} title={t("modelSelector.switchTitle")}>
+        {active && <ProviderBadge provider={active.provider} model={active.model} size={15} />}
         <span key={modelName} className="ff-model-effort__model">{modelName}</span>
         {/* The level is the thinking effort, not a second model: an icon and "思考：" keep it from reading as part of the model name. */}
         {triggerLevel && (

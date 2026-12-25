@@ -79,16 +79,44 @@
   background: color-mix(in srgb, var(--ff-text) 6%, transparent);
 }
 
-.ff-model-list__glyph {
+.ff-provider-icon {
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   flex: none;
   color: var(--ff-text-secondary);
 }
 
-.ff-model-list__item.is-active .ff-model-list__glyph {
+.ff-model-effort > .ff-provider-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.ff-provider-icon__img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.ff-provider-icon__img--dark {
+  display: none;
+}
+
+:root[data-ui-theme="firefly-dark"] .ff-provider-icon[data-has-dark-icon="true"] .ff-provider-icon__img--light {
+  display: none;
+}
+
+:root[data-ui-theme="firefly-dark"] .ff-provider-icon[data-has-dark-icon="true"] .ff-provider-icon__img--dark {
+  display: block;
+}
+
+:root[data-ui-theme="firefly-dark"] .ff-provider-icon.is-mono .ff-provider-icon__img {
+  filter: brightness(0) invert(1);
+}
+
+.ff-model-list__item.is-active .ff-provider-icon--fallback {
   color: var(--ff-text);
 }
 

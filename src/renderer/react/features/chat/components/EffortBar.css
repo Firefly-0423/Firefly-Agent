@@ -1,130 +1,198 @@
-/* Effort bar, fluid skin: a glowing capsule lit from the left up to the chosen level, a stream of sparks drifting
-   right inside the lit part (denser and faster the higher the level), a pearl knob, and the stop names below.
-   --ff-effort-level (0..1, set on the bar) turns the glow up with the level. */
-.ff-effort-scale { display: grid; gap: 8px; }
+/* Sleek 18px glowing capsule effort slider with Firefly 3-color screen-control gradient
+   (#ACFFBE 0% -> #6AF1DA 53% -> #65C9F6 100%), overflowing 4-point star sparkles,
+   tucked white capsule thumb, and Faster / Smarter endpoint captions below. */
+.ff-effort-scale {
+  display: grid;
+  gap: 7px;
+  padding-top: 2px;
+}
 
 .ff-effort-bar {
-  --ff-effort-spark: 255, 255, 255;
   --ff-effort-rgb: 106, 241, 218;
-  --ff-effort-gradient: linear-gradient(90deg, #5fd88b 0%, #2dd4be 53%, #43b5f0 100%);
+  --ff-effort-gradient: linear-gradient(90deg, #acffbe 0%, #6af1da 53%, #65c9f6 100%);
   position: relative;
-  height: 28px;
+  height: 18px;
   border-radius: 999px;
-  border: 1px solid var(--ff-border);
-  background: var(--rb-hover-light);
-  box-shadow: inset 0 1px 2px var(--ff-black-alpha-8);
+  background: color-mix(in srgb, var(--ff-text) 8%, transparent);
   cursor: pointer;
   touch-action: none;
   outline: none;
   user-select: none;
+  overflow: visible;
 }
-:root[data-ui-theme="firefly-dark"] .ff-effort-bar {
-  --ff-effort-gradient: linear-gradient(90deg, #acffbe 0%, #6af1da 53%, #65c9f6 100%);
-}
-.ff-effort-bar:focus-visible { box-shadow: var(--ff-ctl-focus-ring); border-color: var(--ff-ctl-focus-border); }
 
-/* The lit part: Firefly's signature 3-color gradient (#ACFFBE -> #6AF1DA -> #65C9F6) with subtle sheen. */
+:root[data-ui-theme="firefly-dark"] .ff-effort-bar {
+  background: color-mix(in srgb, var(--ff-white, #ffffff) 11%, transparent);
+}
+
+.ff-effort-bar:focus-visible {
+  box-shadow: var(--ff-ctl-focus-ring);
+}
+
+/* Lit capsule fill in Firefly's 3-color screen-control palette with luminous ambient glow. */
 .ff-effort-bar__fill {
   position: absolute;
   inset-block: 0;
   left: 0;
-  overflow: hidden;
   border-radius: 999px;
   background: var(--ff-effort-gradient);
-  transition: width 220ms cubic-bezier(.34, 1.2, .64, 1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 2px 10px -2px rgba(106, 241, 218, 0.42),
+    0 1px 4px -1px rgba(101, 201, 246, 0.34);
+  transition:
+    width 200ms cubic-bezier(.22, 1, .36, 1),
+    box-shadow 180ms ease,
+    filter 180ms ease;
 }
-@keyframes ff-effort-sheen { from { background-position: 120% 0, 0 0; } to { background-position: -120% 0, 0 0; } }
 
-/* Sparks: a canvas over the whole bar, clipped to the lit part with the same timing as the fill. */
+.ff-effort-bar.is-dragging .ff-effort-bar__fill {
+  filter: saturate(1.1) brightness(1.03);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 2px 14px -1px rgba(106, 241, 218, 0.58),
+    0 2px 8px -1px rgba(101, 201, 246, 0.46);
+}
+
+/* Sparkle canvas extends 9px above & below the 18px capsule so 4-point stars shimmer softly around the bar. */
 .ff-effort-bar__sparks {
   position: absolute;
-  inset: 0;
+  top: -9px;
+  left: 0;
   width: 100%;
-  height: 100%;
+  height: calc(100% + 18px);
   pointer-events: none;
-  transition: clip-path 320ms cubic-bezier(.34, 1.36, .64, 1);
+  z-index: 2;
+  transition: clip-path 200ms cubic-bezier(.22, 1, .36, 1);
 }
 
+/* Compact crisp white thumb nestled cleanly inside the right cap of the filled capsule. */
 .ff-effort-bar__knob {
   position: absolute;
-  top: 1px;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--ff-white, #ffffff);
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+  z-index: 3;
   box-shadow:
-    0 0 0 1px var(--ff-black-alpha-10),
-    0 1px 4px var(--ff-black-alpha-18);
-  transition: left 220ms cubic-bezier(.34, 1.2, .64, 1), transform 140ms ease, box-shadow 180ms ease;
-}
-.ff-effort-bar:hover .ff-effort-bar__knob { transform: scale(1.05); }
-.ff-effort-bar:active:not(.is-dragging) .ff-effort-bar__knob { transform: scale(.96); }
-.ff-effort-bar.is-dragging .ff-effort-bar__fill,
-.ff-effort-bar.is-dragging .ff-effort-bar__sparks,
-.ff-effort-bar.is-dragging .ff-effort-bar__knob { transition-duration: 90ms; }
-.ff-effort-bar.is-dragging .ff-effort-bar__knob {
-  transform: scale(1.12);
-  box-shadow: 0 0 0 1px var(--ff-white-alpha-80), 0 3px 10px var(--ff-black-alpha-22), 0 0 0 6px rgba(var(--ff-effort-rgb), .2);
+    0 0 0 1.5px rgba(34, 134, 188, 0.48),
+    0 1px 3px rgba(15, 23, 42, 0.22);
+  transition:
+    left 200ms cubic-bezier(.22, 1, .36, 1),
+    transform 140ms ease,
+    box-shadow 180ms ease;
 }
 
-/* A level change sends one ring of light out from the knob. */
+.ff-effort-bar:hover .ff-effort-bar__knob {
+  transform: scale(1.06);
+}
+
+.ff-effort-bar:active:not(.is-dragging) .ff-effort-bar__knob {
+  transform: scale(0.96);
+}
+
+.ff-effort-bar.is-dragging .ff-effort-bar__fill,
+.ff-effort-bar.is-dragging .ff-effort-bar__sparks,
+.ff-effort-bar.is-dragging .ff-effort-bar__knob {
+  transition-duration: 70ms;
+}
+
+.ff-effort-bar.is-dragging .ff-effort-bar__knob {
+  transform: scale(1.1);
+  box-shadow:
+    0 0 0 1.5px rgba(34, 134, 188, 0.65),
+    0 2px 6px rgba(15, 23, 42, 0.24),
+    0 0 0 5px rgba(var(--ff-effort-rgb), 0.24);
+}
+
+/* Soft Firefly-tinted ripple on level commit. */
 .ff-effort-bar__ripple {
   position: absolute;
   inset: -3px;
-  border: 2px solid rgba(var(--ff-effort-rgb), .75);
-  border-radius: 50%;
+  border: 1.5px solid rgba(var(--ff-effort-rgb), 0.85);
+  border-radius: 999px;
   pointer-events: none;
-  animation: ff-effort-ripple 650ms cubic-bezier(.2, .8, .2, 1) forwards;
+  animation: ff-effort-ripple 580ms cubic-bezier(.2, .8, .2, 1) forwards;
 }
-@keyframes ff-effort-ripple { from { opacity: .9; transform: scale(.7); } to { opacity: 0; transform: scale(2.1); } }
 
-/* Stops ahead of the fill keep a small dot; the ones it has passed melt into the light. */
+@keyframes ff-effort-ripple {
+  from { opacity: 0.9; transform: scale(0.75); }
+  to { opacity: 0; transform: scale(2.1); }
+}
+
+/* Subtle micro-dots on the unfilled rail mark each discrete snap stop. */
 .ff-effort-bar__dot {
   position: absolute;
-  top: 11.5px;
-  width: 5px;
-  height: 5px;
-  margin-left: -2.5px;
+  top: 7.5px;
+  width: 3px;
+  height: 3px;
+  margin-left: -1.5px;
   border-radius: 50%;
   background: var(--ff-text-muted);
-  opacity: .45;
+  opacity: 0.42;
   pointer-events: none;
-  transition: opacity 220ms ease, transform 220ms ease;
+  z-index: 1;
+  transition: opacity 180ms ease, transform 180ms ease;
 }
-.ff-effort-bar__dot.is-filled { opacity: 0; transform: scale(.4); }
-.ff-effort-bar__dot.is-disabled { opacity: .18; }
 
-/* Stop names under the bar; the chosen one lights up. */
-.ff-effort-scale__ticks { position: relative; height: 18px; }
-.ff-effort-scale__tick {
-  position: absolute;
-  top: 0;
-  padding: 0 2px;
+.ff-effort-bar__dot.is-filled {
+  opacity: 0;
+  transform: scale(0.4);
+}
+
+.ff-effort-bar__dot.is-disabled {
+  opacity: 0.16;
+}
+
+/* Endpoint captions directly below the capsule: Faster (left) ... Smarter (right). */
+.ff-effort-scale__ends {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ff-effort-scale__end {
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--ff-text-muted);
-  font: 500 var(--ff-fs-caption)/18px var(--rb-font-sans, sans-serif);
-  white-space: nowrap;
+  font: 400 var(--ff-fs-caption)/1.35 var(--rb-font-sans, sans-serif);
   cursor: pointer;
-  transform: translateX(-50%);
-  transition: color 200ms ease, text-shadow 200ms ease;
+  transition: color 140ms ease;
 }
-.ff-effort-scale__tick:first-child { transform: translateX(-30%); }
-.ff-effort-scale__tick:last-child { transform: translateX(-70%); }
-.ff-effort-scale .ff-effort-scale__tick:hover:not(:disabled):not(.is-active) { color: var(--ff-text); }
-.ff-effort-scale__tick:disabled { opacity: .45; cursor: default; }
-.ff-effort-scale .ff-effort-scale__tick.is-active { color: var(--ff-action); font-weight: 600; }
 
-/* Dark: deeper rail. */
-:root[data-ui-theme="firefly-dark"] .ff-effort-bar { background: var(--ff-bg-active); box-shadow: inset 0 1px 2px var(--ff-black-alpha-40); }
+.ff-effort-scale__end:hover:not(:disabled) {
+  color: var(--ff-text);
+}
 
-.ff-effort__value { display: inline-block; animation: ff-effort-label-in 220ms cubic-bezier(.2, .8, .2, 1); }
-@keyframes ff-effort-label-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.ff-effort-scale__end.is-active {
+  color: var(--ff-text-secondary, var(--ff-text));
+  font-weight: 500;
+}
+
+.ff-effort-scale__end:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ff-effort__value {
+  display: inline-block;
+  animation: ff-effort-label-in 180ms cubic-bezier(.2, .8, .2, 1);
+}
+
+@keyframes ff-effort-label-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .ff-effort-bar__fill, .ff-effort-bar__sparks, .ff-effort-bar__knob, .ff-effort-bar__dot, .ff-effort-scale__tick { transition: none; }
-  .ff-effort-bar__fill, .ff-effort-bar__ripple, .ff-effort__value { animation: none; }
+  .ff-effort-bar__fill, .ff-effort-bar__sparks, .ff-effort-bar__knob, .ff-effort-bar__dot, .ff-effort-scale__end { transition: none; }
+  .ff-effort-bar__ripple, .ff-effort__value { animation: none; }
 }
-:root[data-reduce-motion="on"] .ff-effort-bar__fill,
+
 :root[data-reduce-motion="on"] .ff-effort-bar__ripple,
-:root[data-reduce-motion="on"] .ff-effort__value { animation: none; }
+:root[data-reduce-motion="on"] .ff-effort__value {
+  animation: none;
+}

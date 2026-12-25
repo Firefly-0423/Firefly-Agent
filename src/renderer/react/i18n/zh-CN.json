@@ -785,6 +785,7 @@
     "userStickerAlt": "用户表情"
   },
   "modelEffort": {
+    "fasterLabel": "更快",
     "meaningAuto": "由模型自动决定是否思考及深度",
     "meaningHigh": "深度思考，适合复杂推理与编码",
     "meaningLow": "轻量思考，兼顾响应速度",
@@ -796,6 +797,7 @@
     "meaningXhigh": "超深思考，处理高难度问题",
     "reset": "恢复自动",
     "sliderLabel": "思考强度",
+    "smarterLabel": "更深",
     "triggerLabel": "思考：{{level}}",
     "triggerTitle": "思考强度：{{level}}（点击调整）",
     "unsupported": "当前模型不支持调节思考强度"

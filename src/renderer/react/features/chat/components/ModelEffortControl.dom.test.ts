@@ -185,6 +185,8 @@ test("unified panel shows models on top and effort controls below, and Escape cl
     const panel = document.querySelector<HTMLDivElement>(".ff-effort")!;
     expect(panel.firstElementChild?.classList.contains("ff-effort__models")).toBe(true);
     expect(panel.querySelector(".ff-model-list__item")?.textContent).toContain("gpt-5");
+    expect(panel.querySelector(".ff-model-list__item img")?.getAttribute("src")).toBe("../icons/providers/openai.svg");
+    expect(host.querySelector(".ff-model-effort img")?.getAttribute("src")).toBe("../icons/providers/openai.svg");
     expect(panel.querySelector(".ff-effort__meaning")?.textContent).toBe("由模型自动决定是否思考及深度");
     await React.act(async () => {
       panel.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
