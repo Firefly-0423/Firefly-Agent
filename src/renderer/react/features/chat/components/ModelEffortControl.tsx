@@ -300,6 +300,14 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             value={activeIndex}
             disabled={items.map((item) => Boolean(item.disabled))}
             labels={items.map((item) => shortEffortLabel(item.label))}
+            glowStops={items.map((item, idx) =>
+              item.preference.mode === "on" && (
+                item.preference.effort === "high"
+                || item.preference.effort === "xhigh"
+                || item.preference.effort === "max"
+                || idx === items.length - 1
+              )
+            )}
             label={t("modelEffort.sliderLabel")}
             fasterLabel={t("modelEffort.fasterLabel")}
             smarterLabel={t("modelEffort.smarterLabel")}

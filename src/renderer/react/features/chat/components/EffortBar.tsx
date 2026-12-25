@@ -1,13 +1,13 @@
-// 推理档位胶囊滑块：纤细 18px 发光胶囊轨，三色渐变填充（#ACFFBE -> #6AF1DA -> #65C9F6），
-// 精致白色胶囊把手嵌套在填充右端，4 角星光与微尘粒子在胶囊内外轻盈闪烁，拖动时三色粒子提亮加速。
+// 推理档位胶囊滑块：纤细 18px 圆角胶囊轨 + 10×14px 竖胶囊白色把手 + 竖短线档位刻度；
+// 低档/关闭态保持克制中性灰，拖动及高强度档位平滑点亮流萤三色渐变（#ACFFBE -> #6AF1DA -> #65C9F6）与四角星光粒子。
 // 键盘：← → / ↑ ↓ 逐档移动，Home / End 到两端，直接提交。
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { motionReduced } from "../../../../ui/appearance-prefs";
 import { stepSparks, type Spark } from "./effort-sparks";
 import "./EffortBar.css";
 
-/** Compact capsule thumb size and inner clearance inside the 18px track (KNOB + PAD * 2 = 18). */
-export const KNOB = 14;
+/** Vertical capsule thumb width (10x14px pill) and inner clearance inside the 18px track. */
+export const KNOB = 10;
 export const PAD = 2;
 /** How long the particles surge after a level change, and how much faster. */
 const BURST_MS = 650;
@@ -64,9 +64,9 @@ function drawFourPointStar(context: CanvasRenderingContext2D, cx: number, cy: nu
 }
 
 /** Draws twinkling 4-point star glints & Firefly 3-color stardust inside and gently outside the lit capsule. */
-function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, burstAt: number, dragging: boolean) {
-  const state = useRef({ level, burstAt, dragging });
-  state.current = { level, burstAt, dragging };
+function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, burstAt: number, dragging: boolean, active: boolean) {
+  const state = useRef({ level, burstAt, dragging, active });
+  state.current = { level, burstAt, dragging, active };
   useEffect(() => {
     const element = canvas.current;
     const context = element?.getContext?.("2d");
@@ -80,6 +80,7 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, b
     };
     const draw = () => {
       context.clearRect(0, 0, width, height);
+      if (!state.current.active) return;
       const span = Math.max(1, width);
       const activeDrag = state.current.dragging;
       const barTop = Math.max(0, (height - 18) / 2);
@@ -94,12 +95,10 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, b
 
         if (spark.star) {
           const r = spark.size * scale;
-          // Soft 3-color aura behind each 4-point star
           context.fillStyle = `rgba(${rgb}, ${Math.min(1, alpha * (insideBar ? 0.55 : 0.85))})`;
           context.beginPath();
           context.arc(spark.x, spark.y, r * 1.15, 0, Math.PI * 2);
           context.fill();
-          // Crisp 4-pointed star: bright white inside the capsule, saturated 3-color with white glint outside
           context.fillStyle = insideBar
             ? `rgba(255, 255, 255, ${Math.min(1, alpha + 0.15)})`
             : `rgba(${rgb}, ${Math.min(1, alpha + 0.1)})`;
@@ -112,12 +111,10 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, b
           }
         } else {
           const r = spark.size * scale;
-          // Subtle soft halo in Firefly 3-color gradient
           context.fillStyle = `rgba(${rgb}, ${Math.min(1, alpha * (insideBar ? 0.5 : 0.85))})`;
           context.beginPath();
           context.arc(spark.x, spark.y, r * 1.65, 0, Math.PI * 2);
           context.fill();
-          // Pinpoint stardust core
           context.fillStyle = insideBar
             ? `rgba(255, 255, 255, ${Math.min(1, alpha + 0.2)})`
             : `rgba(${rgb}, ${Math.min(1, alpha + 0.15)})`;
@@ -134,7 +131,12 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, b
     const tick = (now: number) => {
       const seconds = Math.min(0.05, (now - last) / 1000); last = now;
       const boost = now - state.current.burstAt < BURST_MS ? BURST : state.current.dragging ? 1.8 : 1;
-      if (!document.hidden) { sparks = stepSparks(sparks, seconds, width, height, state.current.level, boost); draw(); }
+      if (!document.hidden) {
+        if (state.current.active) {
+          sparks = stepSparks(sparks, seconds, width, height, Math.max(0.4, state.current.level), boost);
+        }
+        draw();
+      }
       frame = requestAnimationFrame(tick);
     };
     // Reduced motion shows one still frame; the loop follows the preference when it toggles while open.
@@ -152,12 +154,25 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, b
   }, [canvas]);
 }
 
-export function EffortBar({ count, value, disabled = [], labels, label, fasterLabel, smarterLabel, onPreview, onCommit }: {
+export function EffortBar({
+  count,
+  value,
+  disabled = [],
+  labels,
+  glowStops,
+  label,
+  fasterLabel,
+  smarterLabel,
+  onPreview,
+  onCommit,
+}: {
   count: number;
   value: number;
   disabled?: readonly boolean[];
   /** Human-readable name for each stop (used for aria-valuetext). */
   labels?: readonly string[];
+  /** Marks high-effort stops that glow in Firefly's 3-color gradient at rest (defaults to the highest stop). */
+  glowStops?: readonly boolean[];
   label: string;
   /** Left & right endpoint captions under the capsule (e.g. Faster / Smarter). */
   fasterLabel?: string;
@@ -171,6 +186,10 @@ export function EffortBar({ count, value, disabled = [], labels, label, fasterLa
   const [dragging, setDragging] = useState<number | null>(null);
   const [burst, setBurst] = useState({ at: -Infinity, key: 0 });
   const shown = dragging ?? value;
+  const isDragging = dragging !== null;
+  const isGlowStop = glowStops ? Boolean(glowStops[shown]) : (count > 1 && shown === count - 1);
+  // Energize in Firefly 3-color + star sparks while actively dragging or on high-effort stops.
+  const energized = isDragging || isGlowStop;
   const offset = `calc(${PAD}px + (100% - ${KNOB + PAD * 2}px) * ${stopFraction(shown, count)})`;
   const lit = `calc(${offset} + ${KNOB}px + ${PAD}px)`;
   const previous = useRef(value);
@@ -178,7 +197,7 @@ export function EffortBar({ count, value, disabled = [], labels, label, fasterLa
     if (previous.current !== value) setBurst((last) => ({ at: performance.now(), key: last.key + 1 }));
     previous.current = value;
   }, [value]);
-  useSparks(canvasRef, stopFraction(shown, count), burst.at, dragging !== null);
+  useSparks(canvasRef, stopFraction(shown, count), burst.at, isDragging, energized);
 
   const stopAt = (clientX: number) => {
     const box = barRef.current!.getBoundingClientRect();
@@ -226,7 +245,7 @@ export function EffortBar({ count, value, disabled = [], labels, label, fasterLa
     <div className="ff-effort-scale">
       <div
         ref={barRef}
-        className={`ff-effort-bar${dragging !== null ? " is-dragging" : ""}`}
+        className={`ff-effort-bar${isDragging ? " is-dragging" : ""}${energized ? " is-energized" : ""}`}
         style={{ "--ff-effort-level": stopFraction(shown, count) } as CSSProperties}
         role="slider"
         tabIndex={0}
@@ -251,12 +270,12 @@ export function EffortBar({ count, value, disabled = [], labels, label, fasterLa
         {Array.from({ length: count }, (_, index) => (
           <span
             key={index}
-            className={`ff-effort-bar__dot${index <= shown ? " is-filled" : ""}${disabled[index] ? " is-disabled" : ""}`}
+            className={`ff-effort-bar__dot${index < shown ? " is-passed" : ""}${index === shown ? " is-current" : ""}${disabled[index] ? " is-disabled" : ""}`}
             style={{ left: stopLeft(index, count) }}
           />
         ))}
         <span className="ff-effort-bar__knob" style={{ left: offset }}>
-          {burst.key > 0 && <span key={burst.key} className="ff-effort-bar__ripple" aria-hidden="true" />}
+          {burst.key > 0 && energized && <span key={burst.key} className="ff-effort-bar__ripple" aria-hidden="true" />}
         </span>
       </div>
       {(leftCaption || rightCaption) && (

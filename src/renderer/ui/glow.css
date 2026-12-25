@@ -46,7 +46,6 @@
 :root[data-ui-theme="firefly-white"] .nav-item.is-active { color: var(--rb-pink-700); box-shadow: inset 2px 0 var(--ff-glow); }
 :root[data-ui-theme="firefly-white"] .ff-permission-panel__option.is-active { border-color: rgba(var(--ff-glow-rgb), 0.4); background: rgba(var(--ff-glow-rgb), 0.07); }
 :root[data-ui-theme="firefly-white"] .ff-interaction-panel__options button.is-selected { border-color: rgba(var(--ff-glow-rgb), 0.5); }
-:root[data-ui-theme="firefly-white"] :is(.ff-model-list__item > svg, .ff-effort__value) { color: var(--ff-glow); }
 
 /* The send button takes the same action colour as every other primary button (--ff-action in controls.css). */
 .ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-action); color: var(--ff-action-fg); }

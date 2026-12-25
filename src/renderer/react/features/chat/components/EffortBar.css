@@ -1,6 +1,9 @@
-/* Sleek 18px glowing capsule effort slider with Firefly 3-color screen-control gradient
-   (#ACFFBE 0% -> #6AF1DA 53% -> #65C9F6 100%), overflowing 4-point star sparkles,
-   tucked white capsule thumb, and Faster / Smarter endpoint captions below. */
+/* Sleek 18px capsule effort slider:
+   - Vertical capsule thumb (10x14px stadium pill, NOT a circle) tucked inside the filled cap
+   - Crisp vertical micro-dash stop ticks (grey on rail, white on filled segment)
+   - Calm neutral silver-grey at rest on low/off stops; smoothly crossfades into Firefly's
+     3-color screen-control gradient (#ACFFBE -> #6AF1DA -> #65C9F6) + 4-point star sparkles
+     while dragging or on high-effort stops. */
 .ff-effort-scale {
   display: grid;
   gap: 7px;
@@ -10,10 +13,12 @@
 .ff-effort-bar {
   --ff-effort-rgb: 106, 241, 218;
   --ff-effort-gradient: linear-gradient(90deg, #acffbe 0%, #6af1da 53%, #65c9f6 100%);
+  --ff-effort-neutral-fill: #b8bcc4;
   position: relative;
   height: 18px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ff-text) 8%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ff-text) 9%, transparent);
   cursor: pointer;
   touch-action: none;
   outline: none;
@@ -22,28 +27,50 @@
 }
 
 :root[data-ui-theme="firefly-dark"] .ff-effort-bar {
-  background: color-mix(in srgb, var(--ff-white, #ffffff) 11%, transparent);
+  --ff-effort-neutral-fill: #515764;
+  background: color-mix(in srgb, var(--ff-white, #ffffff) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ff-white, #ffffff) 11%, transparent);
 }
 
 .ff-effort-bar:focus-visible {
   box-shadow: var(--ff-ctl-focus-ring);
 }
 
-/* Lit capsule fill in Firefly's 3-color screen-control palette with luminous ambient glow. */
+/* Filled capsule: calm neutral grey at rest on low/off stops, glowing Firefly 3-color when energized/dragging. */
 .ff-effort-bar__fill {
   position: absolute;
   inset-block: 0;
   left: 0;
   border-radius: 999px;
+  background: var(--ff-effort-neutral-fill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ff-text) 10%, transparent);
+  transition:
+    width 200ms cubic-bezier(.22, 1, .36, 1),
+    box-shadow 200ms ease,
+    filter 180ms ease;
+  overflow: hidden;
+}
+
+/* Smooth crossfade layer for Firefly 3-color gradient so neutral <-> tricolor transitions fluidly. */
+.ff-effort-bar__fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
   background: var(--ff-effort-gradient);
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+
+.ff-effort-bar.is-energized .ff-effort-bar__fill {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.45),
     0 2px 10px -2px rgba(106, 241, 218, 0.42),
     0 1px 4px -1px rgba(101, 201, 246, 0.34);
-  transition:
-    width 200ms cubic-bezier(.22, 1, .36, 1),
-    box-shadow 180ms ease,
-    filter 180ms ease;
+}
+
+.ff-effort-bar.is-energized .ff-effort-bar__fill::after {
+  opacity: 1;
 }
 
 .ff-effort-bar.is-dragging .ff-effort-bar__fill {
@@ -63,25 +90,38 @@
   height: calc(100% + 18px);
   pointer-events: none;
   z-index: 2;
-  transition: clip-path 200ms cubic-bezier(.22, 1, .36, 1);
+  opacity: 0;
+  transition:
+    clip-path 200ms cubic-bezier(.22, 1, .36, 1),
+    opacity 200ms ease;
 }
 
-/* Compact crisp white thumb nestled cleanly inside the right cap of the filled capsule. */
+.ff-effort-bar.is-energized .ff-effort-bar__sparks {
+  opacity: 1;
+}
+
+/* Vertical capsule thumb (10x14px stadium pill, taller than wide) tucked inside the filled cap. */
 .ff-effort-bar__knob {
   position: absolute;
   top: 2px;
-  width: 14px;
+  width: 10px;
   height: 14px;
   border-radius: 999px;
   background: #ffffff;
   z-index: 3;
   box-shadow:
-    0 0 0 1.5px rgba(34, 134, 188, 0.48),
-    0 1px 3px rgba(15, 23, 42, 0.22);
+    0 0 0 1px rgba(15, 23, 42, 0.16),
+    0 1px 2px rgba(15, 23, 42, 0.18);
   transition:
     left 200ms cubic-bezier(.22, 1, .36, 1),
     transform 140ms ease,
     box-shadow 180ms ease;
+}
+
+.ff-effort-bar.is-energized .ff-effort-bar__knob {
+  box-shadow:
+    0 0 0 1.25px rgba(34, 134, 188, 0.48),
+    0 1px 3px rgba(15, 23, 42, 0.22);
 }
 
 .ff-effort-bar:hover .ff-effort-bar__knob {
@@ -99,14 +139,14 @@
 }
 
 .ff-effort-bar.is-dragging .ff-effort-bar__knob {
-  transform: scale(1.1);
+  transform: scale(1.08);
   box-shadow:
     0 0 0 1.5px rgba(34, 134, 188, 0.65),
     0 2px 6px rgba(15, 23, 42, 0.24),
-    0 0 0 5px rgba(var(--ff-effort-rgb), 0.24);
+    0 0 0 4px rgba(var(--ff-effort-rgb), 0.24);
 }
 
-/* Soft Firefly-tinted ripple on level commit. */
+/* Soft Firefly-tinted ripple on energized level commit. */
 .ff-effort-bar__ripple {
   position: absolute;
   inset: -3px;
@@ -121,24 +161,26 @@
   to { opacity: 0; transform: scale(2.1); }
 }
 
-/* Subtle micro-dots on the unfilled rail mark each discrete snap stop. */
+/* Crisp vertical micro-dash ticks (2x5px): subtle grey on rail, crisp white on filled stops. */
 .ff-effort-bar__dot {
   position: absolute;
-  top: 7.5px;
-  width: 3px;
-  height: 3px;
-  margin-left: -1.5px;
-  border-radius: 50%;
-  background: var(--ff-text-muted);
-  opacity: 0.42;
+  top: 6.5px;
+  width: 2px;
+  height: 5px;
+  margin-left: -1px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ff-text) 28%, transparent);
   pointer-events: none;
   z-index: 1;
-  transition: opacity 180ms ease, transform 180ms ease;
+  transition: opacity 180ms ease, background-color 180ms ease;
 }
 
-.ff-effort-bar__dot.is-filled {
+.ff-effort-bar__dot.is-passed {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.ff-effort-bar__dot.is-current {
   opacity: 0;
-  transform: scale(0.4);
 }
 
 .ff-effort-bar__dot.is-disabled {
@@ -188,7 +230,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ff-effort-bar__fill, .ff-effort-bar__sparks, .ff-effort-bar__knob, .ff-effort-bar__dot, .ff-effort-scale__end { transition: none; }
+  .ff-effort-bar__fill, .ff-effort-bar__fill::after, .ff-effort-bar__sparks, .ff-effort-bar__knob, .ff-effort-bar__dot, .ff-effort-scale__end { transition: none; }
   .ff-effort-bar__ripple, .ff-effort__value { animation: none; }
 }
 
