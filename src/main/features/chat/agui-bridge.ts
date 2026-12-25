@@ -288,6 +288,7 @@ export function registerAgUiIpc(
   memory?:Pick<MainDesktopMemory,"authorizeRun"|"afterTranscript"> & {
     readonly usesCanonicalUserContent?:boolean;
     readonly retiresLegacyHistoryIndex?:boolean;
+    canSkipEmptyHistoryBackfill?(id:string,userTurnId:string,authorization?:object):boolean;
     // 成功后的记忆处理独立执行，不把失败带回聊天。
     onTurnSucceeded?:(input:{sessionId:string;runId:string})=>Promise<void>;
     prepareAttachmentGrant?:(event:Electron.IpcMainInvokeEvent,sessionId:string,input:{userTurnId:string;authorization?:object})=>Promise<MainAttachmentGrant|undefined>;
@@ -552,6 +553,7 @@ export function registerAgUiIpc(
     };
     const contextSource = resolveTranscriptContextSource();
     if (request.userTurnId) {
+      const canonicalUserTurnId=request.userTurnId;
       try {
         await optionBuilder.prepareTranscript?.({
           ...request, mode: conversationMode, executionMode: conversationMode, modelProfileId: storedSession.modelProfileId,
@@ -568,7 +570,12 @@ export function registerAgUiIpc(
             oldText: editProjection.oldText, oldModelText: editProjection.oldModelText, assertCurrent: assertCurrentEdit,
             ...(originalEditProof?{proof:originalEditProof}:{}),
           } } : {}),
-          ...(memory?.usesCanonicalUserContent === true ? { forceUserContent: true } : {}),
+          ...(memory?.usesCanonicalUserContent === true ? {
+            forceUserContent: true,
+            ...(memory.canSkipEmptyHistoryBackfill ? {
+              canSkipEmptyBackfill:()=>request.userTurnId===canonicalUserTurnId&&memory.canSkipEmptyHistoryBackfill?.(conversationId,canonicalUserTurnId,memoryAuthorization)===true,
+            } : {}),
+          } : {}),
         });
         canonicalUserEntryId=canonicalUser?.id;
         if (editProjection) {

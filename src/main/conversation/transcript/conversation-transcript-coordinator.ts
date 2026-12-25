@@ -42,6 +42,8 @@ function stableAttachments(message: UiChatMessage): PendingChatAttachment[] | un
 export async function prepareTranscriptDispatch(input: {
   store: ConversationTranscriptStore; session: ChatSession; userTurnId: string; assistantTurnId?: string; runId: string;
   rewind?: TranscriptRewindRequest; forceUserContent?: boolean;
+  /** Main-owned callback only; never supplied by the renderer. This is not an origin receipt. */
+  canSkipEmptyBackfill?: () => boolean;
   taskEdit?: { previousRunId: string; previousAssistantTurnId: string; oldText: string; oldModelText?: string; assertCurrent: () => void; proof?:CanonicalTurnProof };
 }): Promise<TranscriptEntry|undefined> {
   const { store: transcript, session: conversation, userTurnId: userId, runId: run, rewind: revisionRequest } = input;
@@ -86,22 +88,45 @@ export async function prepareTranscriptDispatch(input: {
   const marker = `backfill:v1:${conversation.id}`;
   if (!identities.has(marker)) {
     const history = input.assistantTurnId === undefined ? conversation.messages : conversation.messages.slice(0, position + (revisionRequest ? 1 : 0));
+    // A marker denotes actual (or unproven) legacy import, not an ordinary
+    // canonical dispatch. Incomplete earlier imports remain legacy even if
+    // all their display rows happen to be covered this time.
+    let imported=known.some(entry=>entry.kind==="backfill_boundary"||entry.id.startsWith("backfill:v1:"));
+    const canonicalUsers=new Set<string>(),canonicalAssistants=new Set<string>();
+    const indexCanonical=(entry:TranscriptEntry)=>{
+      if(!entry.turnId)return;
+      if(entry.kind==="user"||entry.kind==="turn_rewind"&&entry.payload.disposition==="replace_user")canonicalUsers.add(entry.turnId);
+      if(entry.kind==="assistant")canonicalAssistants.add(entry.turnId);
+    };
+    known.forEach(indexCanonical);
     for (const display of history) {
       if (!revisionRequest && display.id === userId) continue;
-      if (input.assistantTurnId !== undefined && known.some((entry) => entry.turnId === display.id
-        && (display.role === "user" ? entry.kind === "user" || entry.kind === "turn_rewind" && entry.payload.disposition === "replace_user" : entry.kind === "assistant"))) continue;
+      if (input.assistantTurnId !== undefined &&
+        (display.role==="user"?canonicalUsers:canonicalAssistants).has(display.id)) continue;
       const id = `backfill:v1:${display.id}`;
       if (identities.has(id)) continue;
       const draft: TranscriptAppendInput = display.role === "user"
         ? { id, at: display.at, kind: "user", ...(display.runInsertion ? { runId: display.runInsertion.runId } : {}), turnId: display.id, revision: 1, payload: { text: modelText(display, input.forceUserContent), attachments: stableAttachments(display) } }
         : { id, at: display.at, kind: "assistant", payload: { role: "assistant", content: modelText(display, input.forceUserContent) } };
       const saved = await transcript.append(conversation.id, draft);
+      imported=true;
+      identities.add(saved.id);
+      known.push(saved);
+      indexCanonical(saved);
+    }
+    const canonicalDispatch=input.forceUserContent===true&&input.assistantTurnId!==undefined&&
+      !revisionRequest&&typeof input.canSkipEmptyBackfill==="function";
+    // Empty first dispatch requires actual Main CREATE/APPEND proof. On a
+    // nonempty canonical continuation with no new import there is likewise
+    // nothing to backfill. Omission itself confers no history trust: the
+    // existing writer and reader still prove all physical typed origins.
+    const omitEmpty=canonicalDispatch&&!imported&&
+      (persisted.entries.length>0||input.canSkipEmptyBackfill?.()===true);
+    if(!omitEmpty){
+      const saved = await transcript.append(conversation.id, { id: marker, at: user.at, kind: "backfill_boundary", payload: { note: "UI 会话历史确定性回填边界" } });
       identities.add(saved.id);
       known.push(saved);
     }
-    const saved = await transcript.append(conversation.id, { id: marker, at: user.at, kind: "backfill_boundary", payload: { note: "UI 会话历史确定性回填边界" } });
-    identities.add(saved.id);
-    known.push(saved);
   }
   // #96：之前运行中插入的消息已进聊天历史、会话记录却没写成（运行失败、取消或应用退出），
   // 在本次运行写自己的用户消息之前按聊天历史顺序补上。只补缺失的，已有同一轮次的条目一律不动。

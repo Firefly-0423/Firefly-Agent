@@ -1449,6 +1449,22 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     },
     getHistoryCoverage(id: string): DefaultMemoryHistoryCoverage { return coverage.get(id) ?? Object.freeze({ status: "not-checked", selected: 0, covered: 0, diagnostics: Object.freeze([]) }); },
     noteFreshHistorySession(id:string,mode:ChatSession["mode"]){if(!closing&&owned(id)&&!isTemporary(id)&&options.getSession(id)?.messages.length===0)freshHistoryModes.set(id,mode);},
+    // This predicate only permits the coordinator not to write a fictitious
+    // empty backfill. It does not issue/consume a history origin or grant.
+    // open() still consumes the original CREATE/APPEND exactly once and proves
+    // the admitted canonical user against the complete physical incarnation.
+    canSkipEmptyHistoryBackfill(id:string,userTurnId:string,authorization?:object):boolean {
+      try{
+        if(!authorization||closing||!owned(id)||isTemporary(id))return false;
+        const admission=requireAdmission(id),original=originalHistoryUsers.get(id),session=options.getSession(id);
+        const mode=options.getSessionKind?.(id)?.mode??session?.mode;
+        if(runHandles.get(authorization)!==admission||!mode||freshHistoryModes.get(id)!==mode||!original||
+          original.turnId!==userTurnId||original.origin.mode!==mode||!original.origin.check())return false;
+        const rows=session?.messages.filter(m=>m.id===userTurnId&&m.role==="user");
+        return rows?.length===1&&!rows[0].attachments?.length&&
+          createHash("sha256").update(rows[0].content).digest("hex")===original.textDigest;
+      }catch{return false;}
+    },
     authorizeRun(event: Event, id: string) {
       const page = bind(event, id);
       compaction.cancel(id);
