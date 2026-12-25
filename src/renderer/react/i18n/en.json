@@ -785,6 +785,7 @@
     "userStickerAlt": "Your sticker"
   },
   "modelEffort": {
+    "autoButton": "Auto",
     "fasterLabel": "Faster",
     "meaningAuto": "Let the model decide when and how deeply to think",
     "meaningHigh": "Deep thinking for complex reasoning and coding",

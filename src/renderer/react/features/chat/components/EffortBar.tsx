@@ -1,8 +1,7 @@
 // 推理档位胶囊滑块：纤细 18px 圆角胶囊轨 + 10×14px 竖胶囊白色把手 + 竖短线档位刻度；
-// 三段视觉表现（对齐 Secondary 预览）：
-// 1. 关闭 / 自动 / 低中档：中性灰胶囊，无光晕无粒子；
-// 2. 次高档（如 high）：点亮流萤三色渐变（#ACFFBE -> #6AF1DA -> #65C9F6）与青蓝把手描边，无外光晕；
-// 3. 最高档（如 max）及高档拖动：叠加柔和三色外光晕 + 向上轻盈浮升闪烁的四角星光与微尘粒子（仅在胶囊内及上沿浮起，不落入下方文字区）。
+// - 最左端（关闭）：中性无填充、无粒子；
+// - 中低档：中性灰或流萤三色渐变 + 稀疏轻柔的上浮三色星光；
+// - 最高档（max）：流萤三色渐变（#ACFFBE -> #6AF1DA -> #65C9F6）+ 柔和外光晕 + 完整上浮闪烁四角星光。
 // 键盘：← → / ↑ ↓ 逐档移动，Home / End 到两端，直接提交。
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { motionReduced } from "../../../../ui/appearance-prefs";
@@ -34,7 +33,7 @@ export function nearestStop(x: number, width: number, count: number, disabled: r
 const stopLeft = (index: number, count: number) =>
   `calc(${PAD}px + ${KNOB / 2}px + (100% - ${KNOB + PAD * 2}px) * ${stopFraction(index, count)})`;
 
-/** Firefly screen-control 3-color stops (#ACFFBE 0%, #6AF1DA 53%, #65C9F6 100%) tuned slightly richer for crisp star tips on white. */
+/** Firefly screen-control 3-color stops (#ACFFBE 0%, #6AF1DA 53%, #65C9F6 100%) tuned crisp for star tips on white. */
 const FIREFLY_TRICOLOR_STAR: readonly [number, number, number][] = [
   [102, 226, 138], // crisp mint derived from #ACFFBE
   [54, 214, 190],  // crisp aqua derived from #6AF1DA
@@ -71,9 +70,9 @@ function lifeEnvelope(life: number): number {
 }
 
 /** Draws crisp upward-floating 4-point star glints & micro pinpricks inside the bar and above its top edge. */
-function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, active: boolean, dragging: boolean) {
-  const state = useRef({ level, active, dragging });
-  state.current = { level, active, dragging };
+function useSparks(canvas: RefObject<HTMLCanvasElement | null>, intensity: number, dragging: boolean) {
+  const state = useRef({ intensity, dragging });
+  state.current = { intensity, dragging };
   useEffect(() => {
     const element = canvas.current;
     const context = element?.getContext?.("2d");
@@ -87,34 +86,34 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, a
     };
     const draw = () => {
       context.clearRect(0, 0, width, height);
-      if (!state.current.active) return;
+      const strength = state.current.intensity;
+      if (strength <= 0.01) return;
       const span = Math.max(1, width);
       const barTop = Math.max(0, height - 18);
+      // Lower stops draw slightly gentler alpha so max feels unmistakably richest.
+      const alphaScale = 0.68 + 0.32 * strength;
       for (const spark of sparks) {
         const t = spark.x / span;
         const rgb = fireflySparkRgb(t);
         const insideBar = spark.y >= barTop + 1;
         const envelope = lifeEnvelope(spark.life);
         const twinkle = 0.62 + 0.38 * Math.sin(spark.phase);
-        const alpha = Math.min(1, spark.alpha * envelope * twinkle);
+        const alpha = Math.min(1, spark.alpha * envelope * twinkle * alphaScale);
         if (alpha <= 0.02) continue;
 
         if (spark.star) {
           const r = spark.size;
-          // Crisp 4-pointed star: pure bright white inside the capsule, vivid Firefly 3-color rising above the bar
           context.fillStyle = insideBar
             ? `rgba(255, 255, 255, ${Math.min(1, alpha * 0.95)})`
             : `rgba(${rgb}, ${Math.min(1, alpha * 0.92)})`;
           drawFourPointStar(context, spark.x, spark.y, r);
           context.fill();
-          // Tiny bright white center glint on rising stars
           if (!insideBar && r >= 2.5) {
             context.fillStyle = `rgba(255, 255, 255, ${Math.min(1, alpha * 0.85)})`;
             drawFourPointStar(context, spark.x, spark.y, r * 0.42);
             context.fill();
           }
         } else {
-          // Razor-sharp micro pinprick speck (no muddy blur blob)
           context.fillStyle = insideBar
             ? `rgba(255, 255, 255, ${Math.min(1, alpha * 0.9)})`
             : `rgba(${rgb}, ${Math.min(1, alpha * 0.88)})`;
@@ -125,15 +124,16 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, a
       }
     };
     resize();
-    sparks = stepSparks([], 0, width, height, Math.max(0.5, state.current.level));
+    sparks = stepSparks([], 0, width, height, Math.max(0, state.current.intensity));
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(resize) : undefined;
     observer?.observe(element);
     const tick = (now: number) => {
       const seconds = Math.min(0.05, (now - last) / 1000); last = now;
+      const strength = state.current.intensity;
       const boost = state.current.dragging ? 1.35 : 1;
       if (!document.hidden) {
-        if (state.current.active) {
-          sparks = stepSparks(sparks, seconds, width, height, Math.max(0.5, state.current.level), boost);
+        if (strength > 0.01) {
+          sparks = stepSparks(sparks, seconds, width, height, strength, boost);
         }
         draw();
       }
@@ -160,7 +160,9 @@ export function EffortBar({
   disabled = [],
   labels,
   gradientStops,
-  sparkleStops,
+  sparkleLevels,
+  peakStops,
+  autoActive = false,
   label,
   fasterLabel,
   smarterLabel,
@@ -168,14 +170,19 @@ export function EffortBar({
   onCommit,
 }: {
   count: number;
+  /** Selected stop index, or -1 when Auto mode is active outside the manual slider. */
   value: number;
   disabled?: readonly boolean[];
   /** Human-readable name for each stop (used for aria-valuetext). */
   labels?: readonly string[];
-  /** Marks stops that light up the Firefly 3-color gradient fill (e.g. high & max). */
+  /** Marks stops that light up the Firefly 3-color gradient fill. */
   gradientStops?: readonly boolean[];
-  /** Marks the peak stop(s) that show the soft outer glow and rising star sparkles (e.g. max/Ultra). */
-  sparkleStops?: readonly boolean[];
+  /** Per-stop sparkle intensity in [0, 1] (0 = off, ~0.25-0.55 = sparse lower/mid glints, 1 = full max starfield). */
+  sparkleLevels?: readonly number[];
+  /** Marks the peak stop(s) that also gain the soft 3-color ambient outer glow. */
+  peakStops?: readonly boolean[];
+  /** True when the separate Auto button is selected; dragging or clicking any stop exits Auto immediately. */
+  autoActive?: boolean;
   label: string;
   /** Left & right endpoint captions under the capsule (e.g. Faster / Smarter). */
   fasterLabel?: string;
@@ -188,20 +195,27 @@ export function EffortBar({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [dragging, setDragging] = useState<number | null>(null);
   const [burst, setBurst] = useState({ key: 0 });
-  const shown = dragging ?? value;
   const isDragging = dragging !== null;
-  const isColored = gradientStops ? Boolean(gradientStops[shown]) : (count > 1 && shown >= count - 2);
-  const isSparkling = sparkleStops
-    ? Boolean(sparkleStops[shown]) || (isDragging && isColored)
-    : (count > 1 && shown === count - 1) || (isDragging && isColored);
+  const safeValue = value >= 0 ? value : 0;
+  const shown = dragging ?? safeValue;
+  const isRestAuto = autoActive && !isDragging;
+  const isColored = !isRestAuto && (gradientStops ? Boolean(gradientStops[shown]) : (count > 1 && shown >= count - 2));
+  const baseSparkle = isRestAuto
+    ? 0
+    : sparkleLevels
+      ? (sparkleLevels[shown] ?? 0)
+      : (count > 1 && shown > 0 ? stopFraction(shown, count) : 0);
+  const sparkleIntensity = Math.min(1, baseSparkle > 0 && isDragging ? baseSparkle + 0.15 : baseSparkle);
+  const hasSparkles = sparkleIntensity > 0.01;
+  const isPeak = !isRestAuto && (peakStops ? Boolean(peakStops[shown]) : (count > 1 && shown === count - 1));
   const offset = `calc(${PAD}px + (100% - ${KNOB + PAD * 2}px) * ${stopFraction(shown, count)})`;
   const lit = `calc(${offset} + ${KNOB}px + ${PAD}px)`;
   const previous = useRef(value);
   useEffect(() => {
-    if (previous.current !== value) setBurst((last) => ({ key: last.key + 1 }));
+    if (previous.current !== value && value >= 0) setBurst((last) => ({ key: last.key + 1 }));
     previous.current = value;
   }, [value]);
-  useSparks(canvasRef, stopFraction(shown, count), isSparkling, isDragging);
+  useSparks(canvasRef, sparkleIntensity, isDragging);
 
   const stopAt = (clientX: number) => {
     const box = barRef.current!.getBoundingClientRect();
@@ -219,25 +233,26 @@ export function EffortBar({
     const index = stopAt(event.clientX);
     if (index !== dragging) { setDragging(index); onPreview?.(index); }
   };
-  /** Release commits the stop under the pointer; a cancelled drag puts everything back. */
+  /** Release commits the stop under the pointer (also exits Auto even when picking stop 0). */
   const finish = (commit: boolean) => {
     if (dragging === null) return;
     const index = dragging;
     setDragging(null);
     onPreview?.(null);
-    if (commit && index !== value) onCommit(index);
+    if (commit && (autoActive || index !== value)) onCommit(index);
   };
   const step = (from: number, direction: 1 | -1) => {
     for (let index = from + direction; index >= 0 && index < count; index += direction) if (!disabled[index]) return index;
-    return from;
+    return Math.max(0, from);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const next = event.key === "ArrowRight" || event.key === "ArrowUp" ? step(value, 1)
-      : event.key === "ArrowLeft" || event.key === "ArrowDown" ? step(value, -1)
+    const base = value >= 0 ? value : 0;
+    const next = event.key === "ArrowRight" || event.key === "ArrowUp" ? step(base, 1)
+      : event.key === "ArrowLeft" || event.key === "ArrowDown" ? step(base, -1)
         : event.key === "Home" ? step(-1, 1) : event.key === "End" ? step(count, -1) : null;
     if (next === null) return;
     event.preventDefault();
-    if (next !== value) onCommit(next);
+    if (autoActive || next !== value) onCommit(next);
   };
 
   const firstEnabled = step(-1, 1);
@@ -249,7 +264,7 @@ export function EffortBar({
     <div className="ff-effort-scale">
       <div
         ref={barRef}
-        className={`ff-effort-bar${isDragging ? " is-dragging" : ""}${isColored ? " is-colored" : ""}${isSparkling ? " is-sparkling" : ""}`}
+        className={`ff-effort-bar${isDragging ? " is-dragging" : ""}${isRestAuto ? " is-auto" : ""}${isColored ? " is-colored" : ""}${hasSparkles ? " is-sparkling" : ""}${isPeak ? " is-peak" : ""}`}
         style={{ "--ff-effort-level": stopFraction(shown, count) } as CSSProperties}
         role="slider"
         tabIndex={0}
@@ -257,14 +272,14 @@ export function EffortBar({
         aria-valuemin={0}
         aria-valuemax={count - 1}
         aria-valuenow={shown}
-        aria-valuetext={labels?.[shown]}
+        aria-valuetext={isRestAuto ? undefined : labels?.[shown]}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={() => finish(true)}
         onPointerCancel={() => finish(false)}
         onKeyDown={onKeyDown}
       >
-        <span className="ff-effort-bar__fill" style={{ width: lit }} />
+        <span className="ff-effort-bar__fill" style={{ width: isRestAuto ? "0px" : lit }} />
         <canvas
           ref={canvasRef}
           className="ff-effort-bar__sparks"
@@ -274,13 +289,15 @@ export function EffortBar({
         {Array.from({ length: count }, (_, index) => (
           <span
             key={index}
-            className={`ff-effort-bar__dot${index < shown ? " is-passed" : ""}${index === shown ? " is-current" : ""}${disabled[index] ? " is-disabled" : ""}`}
+            className={`ff-effort-bar__dot${!isRestAuto && index < shown ? " is-passed" : ""}${!isRestAuto && index === shown ? " is-current" : ""}${disabled[index] ? " is-disabled" : ""}`}
             style={{ left: stopLeft(index, count) }}
           />
         ))}
-        <span className="ff-effort-bar__knob" style={{ left: offset }}>
-          {burst.key > 0 && isSparkling && <span key={burst.key} className="ff-effort-bar__ripple" aria-hidden="true" />}
-        </span>
+        {!isRestAuto && (
+          <span className="ff-effort-bar__knob" style={{ left: offset }}>
+            {burst.key > 0 && isPeak && <span key={burst.key} className="ff-effort-bar__ripple" aria-hidden="true" />}
+          </span>
+        )}
       </div>
       {(leftCaption || rightCaption) && (
         <div className="ff-effort-scale__ends" aria-hidden="true">
@@ -288,8 +305,8 @@ export function EffortBar({
             type="button"
             tabIndex={-1}
             disabled={firstEnabled < 0 || Boolean(disabled[firstEnabled])}
-            className={`ff-effort-scale__end${shown === firstEnabled ? " is-active" : ""}`}
-            onClick={() => { if (firstEnabled >= 0 && firstEnabled !== value) onCommit(firstEnabled); }}
+            className={`ff-effort-scale__end${!isRestAuto && shown === firstEnabled ? " is-active" : ""}`}
+            onClick={() => { if (firstEnabled >= 0 && (autoActive || firstEnabled !== value)) onCommit(firstEnabled); }}
           >
             {leftCaption}
           </button>
@@ -297,8 +314,8 @@ export function EffortBar({
             type="button"
             tabIndex={-1}
             disabled={lastEnabled < 0 || Boolean(disabled[lastEnabled])}
-            className={`ff-effort-scale__end${shown === lastEnabled ? " is-active" : ""}`}
-            onClick={() => { if (lastEnabled >= 0 && lastEnabled !== value) onCommit(lastEnabled); }}
+            className={`ff-effort-scale__end${!isRestAuto && shown === lastEnabled ? " is-active" : ""}`}
+            onClick={() => { if (lastEnabled >= 0 && (autoActive || lastEnabled !== value)) onCommit(lastEnabled); }}
           >
             {rightCaption}
           </button>

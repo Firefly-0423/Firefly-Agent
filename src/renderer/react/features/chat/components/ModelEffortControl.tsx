@@ -1,6 +1,6 @@
 import { Popover } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Brain, Cpu, Info, Plus, RotateCcw } from "lucide-react";
+import { Brain, Cpu, Info, Plus } from "lucide-react";
 import { EffortBar } from "./EffortBar";
 import { resolveProviderIcon, type ProviderIconSpec } from "./provider-icon";
 import { useTranslation } from "../../../i18n";
@@ -195,20 +195,37 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const autoIndex = items.findIndex((item) => item.preference.mode === "auto");
   const adjustable = Boolean(view && !view.disabled && items.length > 1);
   const hasEffortLevels = items.some((item) => Boolean(item.preference.effort));
-  const shownIndex = preview ?? activeIndex;
-  const shownItem = adjustable ? items[shownIndex] : undefined;
+  // Keep Auto out of the linear Faster <-> Smarter slider when there are at least 2 concrete stops (e.g. off, high, max).
+  const manualStops = useMemo(() => {
+    if (!hasEffortLevels) return items;
+    const withoutAuto = items.filter((item) => item.preference.mode !== "auto");
+    return withoutAuto.length >= 2 ? withoutAuto : items;
+  }, [hasEffortLevels, items]);
+  const separateAuto = hasEffortLevels && autoIndex >= 0 && manualStops.length < items.length;
+  const isAutoSelected = separateAuto && view?.activePreference.mode === "auto";
+  const sliderActiveIndex = separateAuto
+    ? manualStops.findIndex((item) => preferenceKey(item.preference) === activeKey)
+    : activeIndex;
+  const shownItem = adjustable
+    ? (preview !== null
+      ? (separateAuto ? manualStops[preview] : items[preview])
+      : items[activeIndex])
+    : undefined;
   const shownLabel = adjustable ? shownItem?.label : view?.statusText;
   const triggerLevel = view ? (adjustable ? items[activeIndex]?.label : view.statusText) : undefined;
   const meaningText = shownItem?.hint ?? (adjustable ? t(effortMeaningKey(shownItem?.preference)) : view?.items[0]?.hint ?? t("modelEffort.unsupported"));
 
-  async function commit(index: number) {
+  async function commitPreference(item: typeof items[number] | undefined) {
     setPreview(null);
-    const item = items[index];
     const api = reasoningApi();
     if (!item || item.disabled || !api || !providerKey) return;
     const currentSelection = selection.current;
     await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference: item.preference });
     if (currentSelection === selection.current) await refreshReasoning();
+  }
+
+  async function commit(index: number) {
+    await commitPreference(items[index]);
   }
 
   function chooseModel(id: string) {
@@ -283,38 +300,45 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             {/* Keyed by the label, so each change replays a short crossfade instead of the text swapping in place. */}
             {shownLabel && <span key={shownLabel} className="ff-effort__value">{shownLabel}</span>}
           </div>
-          {adjustable && autoIndex >= 0 && activeIndex !== autoIndex && (
+          {adjustable && separateAuto && (
             <button
               type="button"
-              className="ff-effort__reset"
-              aria-label={t("modelEffort.reset")}
-              title={t("modelEffort.reset")}
-              onClick={() => void commit(autoIndex)}
+              className={`ff-effort__auto-btn${isAutoSelected && preview === null ? " is-active" : ""}`}
+              aria-pressed={isAutoSelected && preview === null}
+              title={t("modelEffort.meaningAuto")}
+              onClick={() => void commitPreference(items[autoIndex])}
             >
-              <RotateCcw size={13} strokeWidth={1.7} aria-hidden="true" />
+              {t("modelEffort.autoButton")}
             </button>
           )}
         </div>
         {adjustable && hasEffortLevels ? (
           <EffortBar
-            count={items.length}
-            value={activeIndex}
-            disabled={items.map((item) => Boolean(item.disabled))}
-            labels={items.map((item) => shortEffortLabel(item.label))}
-            gradientStops={items.map((item, idx) =>
+            count={manualStops.length}
+            value={sliderActiveIndex}
+            autoActive={isAutoSelected}
+            disabled={manualStops.map((item) => Boolean(item.disabled))}
+            labels={manualStops.map((item) => shortEffortLabel(item.label))}
+            gradientStops={manualStops.map((item, idx) =>
               item.preference.mode === "on" && (
-                idx === items.length - 1
-                || (items.length >= 4 && idx === items.length - 2)
+                idx === manualStops.length - 1
+                || (manualStops.length >= 3 && idx === manualStops.length - 2)
               )
             )}
-            sparkleStops={items.map((item, idx) =>
-              item.preference.mode === "on" && idx === items.length - 1
+            sparkleLevels={manualStops.map((item, idx) => {
+              if (item.preference.mode === "off") return 0;
+              if (idx === manualStops.length - 1) return 1;
+              if (manualStops.length >= 3 && idx === manualStops.length - 2) return 0.55;
+              return 0.25;
+            })}
+            peakStops={manualStops.map((item, idx) =>
+              item.preference.mode === "on" && idx === manualStops.length - 1
             )}
             label={t("modelEffort.sliderLabel")}
             fasterLabel={t("modelEffort.fasterLabel")}
             smarterLabel={t("modelEffort.smarterLabel")}
             onPreview={setPreview}
-            onCommit={(index) => void commit(index)}
+            onCommit={(index) => void commitPreference(manualStops[index])}
           />
         ) : adjustable ? (
           <div

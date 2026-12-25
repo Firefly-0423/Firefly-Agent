@@ -785,6 +785,7 @@
     "userStickerAlt": "用户表情"
   },
   "modelEffort": {
+    "autoButton": "自动",
     "fasterLabel": "更快",
     "meaningAuto": "由模型自动决定是否思考及深度",
     "meaningHigh": "深度思考，适合复杂推理与编码",

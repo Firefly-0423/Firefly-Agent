@@ -24,9 +24,9 @@ export interface Spark {
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
-/** Refined sparse-to-moderate particle count (~7..14 visible at once, matching the clean Secondary preview). */
+/** Scales from a few delicate glints (~3..6) on lower/mid stops to a crisp starfield (~14) at max. */
 export function sparkCount(level: number): number {
-  return Math.round(7 + 7 * clamp01(level));
+  return Math.round(3 + 11 * clamp01(level));
 }
 
 /** Upward rise multiplier (px/s base): calm gentle float. */
