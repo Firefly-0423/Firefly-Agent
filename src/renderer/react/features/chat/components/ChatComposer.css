@@ -860,15 +860,18 @@
 .ff-composer__suffix .ff-model-effort { border: 0; background: transparent; }
 .ff-composer__suffix .ff-model-effort:hover { background: var(--ff-bg-hover); }
 
-/* Circular send / stop button: matches the circular running arc in ComposerStopIcon cleanly. */
-.ff-composer .ant-btn.ant-sender-actions-btn {
+/* Circular send / stop button: force full circle over AntD LoadingButton's 10px default borderRadius. */
+.ff-composer .ant-btn.ant-sender-actions-btn,
+.ff-composer .ant-sender-actions-btn-loading-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
+  min-width: 32px;
   padding: 0;
-  border-radius: 50%;
+  border-radius: 999px !important;
+  overflow: hidden;
   transition:
     background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
     color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),

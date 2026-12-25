@@ -163,7 +163,7 @@ test("when profile has reasoning levels, renders slider; when all levels are unc
   }
 });
 
-test("model row sits on top of popover, switches to model list, and Escape closes popover", async () => {
+test("unified panel shows models on top and effort controls below, and Escape closes popover", async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -183,7 +183,8 @@ test("model row sits on top of popover, switches to model list, and Escape close
         React.createElement(ModelEffortControl, { activeProfileId: "p1" }))));
     await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
     const panel = document.querySelector<HTMLDivElement>(".ff-effort")!;
-    expect(panel.firstElementChild?.classList.contains("ff-effort__model")).toBe(true);
+    expect(panel.firstElementChild?.classList.contains("ff-effort__models")).toBe(true);
+    expect(panel.querySelector(".ff-model-list__item")?.textContent).toContain("gpt-5");
     expect(panel.querySelector(".ff-effort__meaning")?.textContent).toBe("由模型自动决定是否思考及深度");
     await React.act(async () => {
       panel.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));

@@ -34,10 +34,28 @@ export function nearestStop(x: number, width: number, count: number, disabled: r
 
 const stopLeft = (index: number, count: number) => `calc(${PAD}px + ${KNOB / 2}px + (100% - ${KNOB + PAD * 2}px) * ${stopFraction(index, count)})`;
 
-/** Draws the sparks on a canvas the size of the bar, clipped to the lit part, so they only show where the bar is filled. */
-function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, burstAt: number) {
-  const state = useRef({ level, burstAt });
-  state.current = { level, burstAt };
+/** Three Firefly screen-control palette stops (#ACFFBE 0%, #6AF1DA 53%, #65C9F6 100%) for smooth particle transitions. */
+const FIREFLY_TRICOLOR: readonly [number, number, number][] = [
+  [172, 255, 190], // #ACFFBE at 0%
+  [106, 241, 218], // #6AF1DA at 53%
+  [101, 201, 246], // #65C9F6 at 100%
+];
+
+function fireflySparkRgb(t: number): string {
+  const clamped = Math.min(1, Math.max(0, t));
+  const [a, b, local] = clamped <= 0.53
+    ? [FIREFLY_TRICOLOR[0], FIREFLY_TRICOLOR[1], clamped / 0.53]
+    : [FIREFLY_TRICOLOR[1], FIREFLY_TRICOLOR[2], (clamped - 0.53) / 0.47];
+  const r = Math.round(a[0] + (b[0] - a[0]) * local);
+  const g = Math.round(a[1] + (b[1] - a[1]) * local);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * local);
+  return `${r}, ${g}, ${bl}`;
+}
+
+/** Draws luminous 3-color Firefly sparks & star glints on a canvas clipped to the lit portion of the bar. */
+function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, burstAt: number, dragging: boolean) {
+  const state = useRef({ level, burstAt, dragging });
+  state.current = { level, burstAt, dragging };
   useEffect(() => {
     const element = canvas.current;
     const context = element?.getContext?.("2d");
@@ -49,20 +67,28 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, b
       element.width = Math.round(width * ratio); element.height = Math.round(height * ratio);
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
     };
-    const color = () => getComputedStyle(element).getPropertyValue("--ff-effort-spark").trim() || "255, 255, 255";
     const draw = () => {
       context.clearRect(0, 0, width, height);
-      const rgb = color();
+      const span = Math.max(1, width);
+      const activeDrag = state.current.dragging;
       for (const spark of sparks) {
+        const t = spark.x / span;
+        const rgb = fireflySparkRgb(t);
+        const alpha = Math.min(1, spark.alpha * (activeDrag ? 1.25 : 1));
         const tail = context.createLinearGradient(spark.x - spark.length, spark.y, spark.x, spark.y);
         tail.addColorStop(0, `rgba(${rgb}, 0)`);
-        tail.addColorStop(1, `rgba(${rgb}, ${spark.alpha})`);
+        tail.addColorStop(0.55, `rgba(${rgb}, ${alpha * 0.65})`);
+        tail.addColorStop(1, `rgba(255, 255, 255, ${alpha})`);
         context.strokeStyle = tail;
-        context.lineWidth = spark.size;
+        context.lineWidth = spark.size * (activeDrag ? 1.15 : 1);
         context.lineCap = "round";
         context.beginPath(); context.moveTo(spark.x - spark.length, spark.y); context.lineTo(spark.x, spark.y); context.stroke();
-        context.fillStyle = `rgba(${rgb}, ${Math.min(1, spark.alpha + 0.25)})`;
-        context.beginPath(); context.arc(spark.x, spark.y, spark.size * 0.9, 0, Math.PI * 2); context.fill();
+        // Soft 3-color halo around the particle head
+        context.fillStyle = `rgba(${rgb}, ${Math.min(1, alpha * 0.85)})`;
+        context.beginPath(); context.arc(spark.x, spark.y, spark.size * 1.45, 0, Math.PI * 2); context.fill();
+        // Crisp luminous white star core
+        context.fillStyle = `rgba(255, 255, 255, ${Math.min(1, alpha + 0.3)})`;
+        context.beginPath(); context.arc(spark.x, spark.y, spark.size * 0.72, 0, Math.PI * 2); context.fill();
       }
     };
     resize();
@@ -71,7 +97,7 @@ function useSparks(canvas: RefObject<HTMLCanvasElement | null>, level: number, b
     observer?.observe(element);
     const tick = (now: number) => {
       const seconds = Math.min(0.05, (now - last) / 1000); last = now;
-      const boost = now - state.current.burstAt < BURST_MS ? BURST : 1;
+      const boost = now - state.current.burstAt < BURST_MS ? BURST : state.current.dragging ? 1.65 : 1;
       if (!document.hidden) { sparks = stepSparks(sparks, seconds, width, height, state.current.level, boost); draw(); }
       frame = requestAnimationFrame(tick);
     };
@@ -114,7 +140,7 @@ export function EffortBar({ count, value, disabled = [], labels, label, onPrevie
     if (previous.current !== value) setBurst((last) => ({ at: performance.now(), key: last.key + 1 }));
     previous.current = value;
   }, [value]);
-  useSparks(canvasRef, stopFraction(shown, count), burst.at);
+  useSparks(canvasRef, stopFraction(shown, count), burst.at, dragging !== null);
 
   const stopAt = (clientX: number) => {
     const box = barRef.current!.getBoundingClientRect();

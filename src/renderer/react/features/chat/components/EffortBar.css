@@ -5,7 +5,8 @@
 
 .ff-effort-bar {
   --ff-effort-spark: 255, 255, 255;
-  --ff-effort-rgb: var(--ff-glow-rgb, var(--ff-accent-rgb, 59, 154, 118));
+  --ff-effort-rgb: 106, 241, 218;
+  --ff-effort-gradient: linear-gradient(90deg, #5fd88b 0%, #2dd4be 53%, #43b5f0 100%);
   position: relative;
   height: 28px;
   border-radius: 999px;
@@ -17,16 +18,19 @@
   outline: none;
   user-select: none;
 }
+:root[data-ui-theme="firefly-dark"] .ff-effort-bar {
+  --ff-effort-gradient: linear-gradient(90deg, #acffbe 0%, #6af1da 53%, #65c9f6 100%);
+}
 .ff-effort-bar:focus-visible { box-shadow: var(--ff-ctl-focus-ring); border-color: var(--ff-ctl-focus-border); }
 
-/* The lit part: clean action-coloured fill with subtle sheen. */
+/* The lit part: Firefly's signature 3-color gradient (#ACFFBE -> #6AF1DA -> #65C9F6) with subtle sheen. */
 .ff-effort-bar__fill {
   position: absolute;
   inset-block: 0;
   left: 0;
   overflow: hidden;
   border-radius: 999px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ff-action) 86%, var(--ff-black)), var(--ff-action));
+  background: var(--ff-effort-gradient);
   transition: width 220ms cubic-bezier(.34, 1.2, .64, 1);
 }
 @keyframes ff-effort-sheen { from { background-position: 120% 0, 0 0; } to { background-position: -120% 0, 0 0; } }
@@ -99,7 +103,7 @@
   border: 0;
   background: transparent;
   color: var(--ff-text-muted);
-  font: 500 var(--ff-fs-ui)/18px var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-fs-caption)/18px var(--rb-font-sans, sans-serif);
   white-space: nowrap;
   cursor: pointer;
   transform: translateX(-50%);
