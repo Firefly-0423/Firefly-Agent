@@ -30,7 +30,7 @@
 }
 
 .settings-shell,
-[data-ui-theme="pearl-white"] .settings-shell {
+[data-ui-theme="firefly-white"] .settings-shell {
   background: var(--rb-bg-1);
   border-color: var(--rb-border-soft);
 }
@@ -38,7 +38,7 @@
 .settings-shell::before { display: none; }
 
 .settings-nav,
-[data-ui-theme="pearl-white"] .settings-nav {
+[data-ui-theme="firefly-white"] .settings-nav {
   padding: 24px 14px 16px;
   background: var(--rb-bg-2);
   border-right: 1px solid var(--rb-border-soft);
@@ -49,7 +49,7 @@
 .settings-nav__list { gap: 3px; }
 
 .nav-item,
-[data-ui-theme="pearl-white"] .nav-item {
+[data-ui-theme="firefly-white"] .nav-item {
   min-height: var(--ff-nav-item-height);
   gap: var(--ff-nav-item-gap);
   padding: 0 var(--ff-nav-item-pad-x);
@@ -73,14 +73,14 @@
   height: var(--ff-nav-item-icon-size);
 }
 .nav-item:hover,
-[data-ui-theme="pearl-white"] .nav-item:hover {
+[data-ui-theme="firefly-white"] .nav-item:hover {
   transform: none;
   background: var(--ff-bg-hover, var(--rb-hover-light));
   color: var(--ff-text, var(--rb-text-strong));
   border-color: transparent;
 }
 .nav-item.is-active,
-[data-ui-theme="pearl-white"] .nav-item.is-active {
+[data-ui-theme="firefly-white"] .nav-item.is-active {
   background: var(--ff-bg-active, var(--rb-active-light));
   color: var(--ff-text, var(--rb-text-strong));
   border-color: transparent;
@@ -93,7 +93,7 @@
 }
 
 .settings-titlebar,
-[data-ui-theme="pearl-white"] .settings-titlebar {
+[data-ui-theme="firefly-white"] .settings-titlebar {
   min-height: 48px;
   padding: 0 18px 0 32px;
   background: transparent;
@@ -106,7 +106,7 @@
 
 .settings-content { padding: 32px 32px 48px; overflow-x: hidden; line-height: 1.6; scrollbar-gutter: stable; }
 .settings-panel,
-[data-ui-theme="pearl-white"] .settings-panel {
+[data-ui-theme="firefly-white"] .settings-panel {
   box-sizing: border-box;
   width: 100%;
   max-width: 840px;
@@ -124,7 +124,7 @@
 .panel-heading p { color: var(--rb-text-muted); font-size: var(--ff-fs-body); line-height: 1.7; margin-top: 10px; }
 .settings-list { gap: 0; margin: 0 0 24px; }
 .setting-row,
-[data-ui-theme="pearl-white"] .setting-row {
+[data-ui-theme="firefly-white"] .setting-row {
   min-width: 0;
   min-height: 72px;
   box-sizing: border-box;

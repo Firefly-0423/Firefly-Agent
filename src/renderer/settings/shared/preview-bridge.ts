@@ -63,7 +63,7 @@ export function installPreviewBridge(): void {
         ...DEFAULT_CHAT_APPEARANCE,
         sidebarVisible: true,
         language: "zh-CN",
-        uiTheme: "pearl-white",
+        uiTheme: "firefly-white",
         uiColors: { ...DEFAULT_UI_COLORS },
         uiFont: DEFAULT_UI_FONT,
         uiIcon: "firefly",

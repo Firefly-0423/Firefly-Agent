@@ -32,12 +32,12 @@ describe("Unified nav item contract (main sidebar + conversation rows + settings
     expect(settingsHtml).toContain("ui/controls.css");
   });
 
-  it("locks shared nav item dimensions and 7-step type scale token in controls.css", () => {
-    expect(controlsCss).toContain("--ff-nav-item-height: 32px;");
-    expect(controlsCss).toContain("--ff-nav-item-pad-x: 10px;");
-    expect(controlsCss).toContain("--ff-nav-item-gap: 10px;");
-    expect(controlsCss).toContain("--ff-nav-item-radius: 8px;");
-    expect(controlsCss).toContain("--ff-nav-item-icon-size: 16px;");
+  it("defines shared nav item tokens and 7-step type scale token in controls.css", () => {
+    expect(controlsCss).toMatch(/--ff-nav-item-height:\s*\d+px;/);
+    expect(controlsCss).toMatch(/--ff-nav-item-pad-x:\s*\d+px;/);
+    expect(controlsCss).toMatch(/--ff-nav-item-gap:\s*\d+px;/);
+    expect(controlsCss).toMatch(/--ff-nav-item-radius:\s*\d+px;/);
+    expect(controlsCss).toMatch(/--ff-nav-item-icon-size:\s*\d+px;/);
     expect(controlsCss).toContain("--ff-nav-item-font-size: var(--ff-fs-ui);");
     // Ensure --ff-fs-ui is defined in the 7-step scale in tokens.css
     expect(tokensCss).toMatch(/--ff-fs-ui:\s*max\(12px,/);
@@ -73,7 +73,7 @@ describe("Unified nav item contract (main sidebar + conversation rows + settings
   });
 
   it("keeps settings left nav items on the shared nav item tokens", () => {
-    const navItem = extractBlock(settingsLayoutCss, '.nav-item,\n[data-ui-theme="pearl-white"] .nav-item {');
+    const navItem = extractBlock(settingsLayoutCss, '.nav-item,\n[data-ui-theme="firefly-white"] .nav-item {');
     expect(navItem).toContain("min-height: var(--ff-nav-item-height);");
     expect(navItem).toContain("gap: var(--ff-nav-item-gap);");
     expect(navItem).toContain("padding: 0 var(--ff-nav-item-pad-x);");

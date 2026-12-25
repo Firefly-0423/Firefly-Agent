@@ -24,7 +24,7 @@ describe("settings appearance integration (T1)", () => {
   it("hydrates theme/icon/typography, skips redundant theme clicks, and persists theme & icon patches", async () => {
     const { settings } = await mountSettingsPage({
       general: {
-        uiTheme: "pearl-white",
+        uiTheme: "firefly-white",
         uiIcon: "firefly",
         uiFontSize: 15,
         chatFontSize: 16,
@@ -34,7 +34,7 @@ describe("settings appearance integration (T1)", () => {
       },
     });
 
-    const lightBtn = document.querySelector<HTMLButtonElement>('.appearance-theme-option[data-value="pearl-white"]')!;
+    const lightBtn = document.querySelector<HTMLButtonElement>('.appearance-theme-option[data-value="firefly-white"]')!;
     const darkBtn = document.querySelector<HTMLButtonElement>('.appearance-theme-option[data-value="firefly-dark"]')!;
     const iconBtn = document.querySelector<HTMLButtonElement>('.appearance-icon-option[data-icon="firefly"]')!;
     const status = byId<HTMLElement>("appearance-save-status");
@@ -77,11 +77,11 @@ describe("settings appearance integration (T1)", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const saveGeneral = vi.fn().mockRejectedValueOnce(new Error("disk write failed"));
     await mountSettingsPage({
-      general: { uiTheme: "pearl-white" },
+      general: { uiTheme: "firefly-white" },
       settings: { saveGeneral },
     });
 
-    const lightBtn = document.querySelector<HTMLButtonElement>('.appearance-theme-option[data-value="pearl-white"]')!;
+    const lightBtn = document.querySelector<HTMLButtonElement>('.appearance-theme-option[data-value="firefly-white"]')!;
     const darkBtn = document.querySelector<HTMLButtonElement>('.appearance-theme-option[data-value="firefly-dark"]')!;
     const iconBtn = document.querySelector<HTMLButtonElement>('.appearance-icon-option[data-icon="firefly"]')!;
     const status = byId<HTMLElement>("appearance-save-status");

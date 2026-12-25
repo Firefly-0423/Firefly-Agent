@@ -29,7 +29,7 @@ const THEME_PENDING_FALLBACK_MS = 250;
 function hasValidCachedTheme(): boolean {
   try {
     const raw = window.localStorage.getItem(THEME_CACHE_KEY);
-    return raw !== null && normalizeUiTheme(raw) === raw;
+    return raw !== null && (normalizeUiTheme(raw) === raw || raw === "firefly-white");
   } catch {
     return false;
   }

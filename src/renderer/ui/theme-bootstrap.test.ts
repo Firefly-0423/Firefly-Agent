@@ -22,7 +22,7 @@ describe("Initial window theme before JavaScript starts", () => {
   });
 
   for (const entry of ENTRIES) {
-    it(`starts pending without hardcoded pearl-white and loads the required stylesheet suffix in ${entry}`, () => {
+    it(`starts pending without hardcoded firefly-white and loads the required stylesheet suffix in ${entry}`, () => {
       const markup = readFileSync(new URL(`../${entry}`, import.meta.url), "utf8");
       const document = new JSDOM(markup).window.document;
       expect(document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(true);
@@ -74,7 +74,7 @@ describe("Initial window theme before JavaScript starts", () => {
     expect(dom.window.document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(true);
     vi.advanceTimersByTime(250);
     expect(dom.window.document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(false);
-    expect(dom.window.document.documentElement.dataset.uiTheme).toBe("pearl-white");
+    expect(dom.window.document.documentElement.dataset.uiTheme).toBe("firefly-white");
     dom.window.close();
   });
 });

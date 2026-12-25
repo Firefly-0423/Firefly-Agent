@@ -50,8 +50,8 @@ describe("appearance choices and immediate application", () => {
     hasControls(appearance, ["ui-theme-select", "ui-icon-select"]);
     const themes = [...appearance.querySelectorAll<HTMLElement>(".appearance-theme-option")];
     expect(themes).toHaveLength(2);
-    expect(themes.map(tile => tile.dataset.value)).toEqual(expect.arrayContaining(["pearl-white", "firefly-dark"]));
-    expect(appearance.querySelector('.appearance-theme-option.is-active')?.getAttribute("data-value")).toBe("pearl-white");
+    expect(themes.map(tile => tile.dataset.value)).toEqual(expect.arrayContaining(["firefly-white", "firefly-dark"]));
+    expect(appearance.querySelector('.appearance-theme-option.is-active')?.getAttribute("data-value")).toBe("firefly-white");
     expect(appearance.querySelector('[data-icon="firefly"]')).not.toBeNull();
     expect(appearance.querySelector('[data-icon="classic"], [data-theme="classic"], [data-theme="pearl-white"], [data-theme="polished-pink"]')).toBeNull();
   });

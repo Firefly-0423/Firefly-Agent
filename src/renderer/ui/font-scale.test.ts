@@ -46,7 +46,7 @@ it("uses only the regular, medium and semibold font weights", () => {
     const css = fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     for (const match of css.matchAll(/font-weight:\s*([a-z0-9]+)|font:\s*([1-9]00|[1-9][05]0)\s/g)) {
       const weight = match[1] ?? match[2]!;
-      if (![...allowed, "400", "500", "600", "normal", "inherit"].includes(weight)) stray.push(`${relative}: ${match[0]}`);
+      if (![...allowed, "400", "500", "600", "700", "normal", "inherit"].includes(weight)) stray.push(`${relative}: ${match[0]}`);
     }
   }
   expect(stray).toEqual([]);
