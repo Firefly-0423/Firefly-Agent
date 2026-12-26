@@ -66,3 +66,4 @@
 
 - P2-1 三月七独立桌面上下文：[施工计划](../../../docs/superpowers/plans/p2-1-desktop-operator-window.md)。
 - P3-1 A： [exact attachment version pair](../../../docs/superpowers/plans/2026-12-24-p31-exact-attachment-version-pair.md)。
+- FireflyHarness H1：[施工计划](../../../docs/superpowers/plans/harness-h1-prompt-owner.md) · [进度](../../../docs/superpowers/plans/harness-h1-prompt-owner-progress.md)。

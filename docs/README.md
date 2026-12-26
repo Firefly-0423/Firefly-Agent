@@ -32,3 +32,4 @@
 - 浏览器、插件发布与校验、外部技能兼容等专题说明（`browser-tools.md`、`plugin-*.md`、`external-skills-compatibility.md` 等），之后归入上面的分类。
 
 - [P1-3A 上下文预算与整理](superpowers/plans/p1-3a-context-policy-progress.md)
+- [FireflyHarness H1 唯一上下文装配](superpowers/plans/harness-h1-prompt-owner.md) · [施工进度](superpowers/plans/harness-h1-prompt-owner-progress.md)
