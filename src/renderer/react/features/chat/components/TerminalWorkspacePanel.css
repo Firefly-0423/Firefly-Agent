@@ -116,19 +116,51 @@
   font: 400 12px/1.55 var(--rb-font-sans, sans-serif);
 }
 
-/* Right sidebar: Terminal sessions & Background tasks */
+/* Right sidebar: Terminal sessions & Background tasks with smooth asymmetric collapse/expand transition. */
 .ff-terminal-workspace__side {
   display: flex;
   flex: 0 0 220px;
   width: 220px;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid color-mix(in srgb, var(--ff-layer-line) 85%, transparent);
+  background: color-mix(in srgb, var(--ff-layer-side) 46%, var(--ff-bg-workspace));
+  opacity: 1;
+  transition:
+    flex-basis 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out,
+    border-left-color 180ms ease-out;
+}
+.ff-terminal-workspace__side[data-open="false"] {
+  flex-basis: 0;
+  width: 0;
+  opacity: 0;
+  border-left-color: transparent;
+  pointer-events: none;
+  transition:
+    flex-basis 160ms cubic-bezier(0.4, 0, 1, 1),
+    width 160ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 120ms ease-in,
+    border-left-color 120ms ease-in;
+}
+.ff-terminal-workspace__side-inner {
+  display: flex;
+  flex: 0 0 220px;
+  width: 220px;
+  min-height: 0;
+  box-sizing: border-box;
   flex-direction: column;
   gap: 14px;
   padding: 12px 10px;
   overflow-y: auto;
-  border-left: 1px solid color-mix(in srgb, var(--ff-layer-line) 85%, transparent);
-  background: color-mix(in srgb, var(--ff-layer-side) 46%, var(--ff-bg-workspace));
+  transform: translateX(0);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ff-terminal-workspace__side[data-open="false"] .ff-terminal-workspace__side-inner {
+  transform: translateX(10px);
+  transition: transform 160ms cubic-bezier(0.4, 0, 1, 1);
 }
 @container (max-width: 480px) {
   .ff-terminal-workspace__side { display: none; }
@@ -201,5 +233,7 @@ button.ff-terminal-workspace__item:hover:enabled { background: var(--ff-bg-hover
 
 @media (prefers-reduced-motion: reduce) {
   .ff-terminal-workspace__toggle,
-  .ff-terminal-workspace__item { transition: none; }
+  .ff-terminal-workspace__item,
+  .ff-terminal-workspace__side,
+  .ff-terminal-workspace__side-inner { transition: none; }
 }

@@ -76,7 +76,7 @@ describe("terminal workspace real surface and job list",()=>{
     expect(host.textContent).not.toContain("terminalPanel.manualNotice");
     expect(emulator.construct).toHaveBeenCalledWith(expect.objectContaining({
       minimumContrastRatio:4.5,
-      theme:expect.objectContaining({brightYellow:"#a16207",white:"#3b4352",green:"#0c8570"}),
+      theme:expect.objectContaining({brightYellow:"#c85a17",white:"#334155",green:"#0c8570"}),
     }));
     expect(emulator.write).toHaveBeenCalledWith([228,184,173]);
   });
@@ -114,7 +114,9 @@ describe("terminal workspace real surface and job list",()=>{
     expect(emulator.write).toHaveBeenCalledWith([228,184,173]);
     await React.act(async()=>{emulator.input?.("中");await flush();});
     expect(api.write).toHaveBeenCalledWith({terminalId:id,dataBase64:"5Lit"});
+    expect(host.querySelector(".ff-terminal-workspace__side")?.getAttribute("data-open")).toBe("true");
     await React.act(async()=>{button("terminalPanel.toggleSidebar").click();await flush();});
+    expect(host.querySelector(".ff-terminal-workspace__side")?.getAttribute("data-open")).toBe("false");
     expect(api.close).not.toHaveBeenCalled();
   });
   it("on host revoke disposes the emulator, clears the old canvas, then uses the exact clear receipt",async()=>{

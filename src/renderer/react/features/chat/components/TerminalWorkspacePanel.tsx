@@ -166,36 +166,43 @@ export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode,claimOpen}:
           <div ref={viewport} className="ff-terminal-workspace__viewport" aria-label={t("terminalPanel.tab")}/>
         </div>
       </div>
-      {sidebarOpen&&<aside className="ff-terminal-workspace__side" aria-label={t("terminalPanel.sidebarAria")}>
-        <section className="ff-terminal-workspace__group">
-          <h3>{t("terminalPanel.tab")}</h3>
-          <ul className="ff-terminal-workspace__list"><li>
-            <div className={`ff-terminal-workspace__item${view.phase==="running"?" is-active":""}`}>
-              <SquareTerminal size={13} aria-hidden="true"/><span>PowerShell</span>
-              <span className={`ff-terminal-workspace__dot${view.phase==="running"?" is-live":""}`} aria-hidden="true"/>
+      <aside
+        className="ff-terminal-workspace__side"
+        data-open={sidebarOpen ? "true" : "false"}
+        aria-hidden={!sidebarOpen}
+        aria-label={t("terminalPanel.sidebarAria")}
+      >
+        <div className="ff-terminal-workspace__side-inner">
+          <section className="ff-terminal-workspace__group">
+            <h3>{t("terminalPanel.tab")}</h3>
+            <ul className="ff-terminal-workspace__list"><li>
+              <div className={`ff-terminal-workspace__item${view.phase==="running"?" is-active":""}`}>
+                <SquareTerminal size={13} aria-hidden="true"/><span>PowerShell</span>
+                <span className={`ff-terminal-workspace__dot${view.phase==="running"?" is-live":""}`} aria-hidden="true"/>
+              </div>
+            </li></ul>
+          </section>
+          <section className="ff-terminal-workspace__group">
+            <div className="ff-terminal-workspace__jobs-head">
+              <h3>{t("terminalPanel.backgroundTasks")}</h3>
+              <button type="button" className="ff-terminal-workspace__action" tabIndex={sidebarOpen ? 0 : -1} disabled={!bridge||!scoped||!sidebarOpen} onClick={()=>jobActions.current?.refresh()}>{t("terminalPanel.refreshJobs")}</button>
             </div>
-          </li></ul>
-        </section>
-        <section className="ff-terminal-workspace__group">
-          <div className="ff-terminal-workspace__jobs-head">
-            <h3>{t("terminalPanel.backgroundTasks")}</h3>
-            <button type="button" className="ff-terminal-workspace__action" disabled={!bridge||!scoped} onClick={()=>jobActions.current?.refresh()}>{t("terminalPanel.refreshJobs")}</button>
-          </div>
-          {!jobs.available?<p className="ff-terminal-workspace__empty">{t("terminalPanel.jobsUnavailable")}</p>
-            : !jobs.jobs.length?<p className="ff-terminal-workspace__empty">{t("sessionOverview.tasksEmpty")}</p>
-              :<ul className="ff-terminal-workspace__list">{jobs.jobs.map(job=><li key={job.jobToken} className="ff-terminal-workspace__job">
-                <div className="ff-terminal-workspace__item">
-                  {job.phase==="settled"&&job.status==="exited"?<CheckCircle2 size={13} aria-hidden="true"/>
-                    :job.phase==="unknown"||job.status==="failed"?<AlertCircle size={13} className="is-error" aria-hidden="true"/>
-                      :<SquareTerminal size={13} aria-hidden="true"/>}
-                  <span>{job.shell==="powershell"?"PowerShell":job.shell} · {t(jobPhaseKey(job))}</span>
-                </div>
-                {job.phase==="running"&&<button type="button" className="ff-terminal-workspace__action" aria-label={t("terminalPanel.stopJob")}
-                  disabled={!!stoppingJob} onClick={()=>jobActions.current?.stop(job.jobToken)}>{t("terminalPanel.stopJob")}</button>}
-              </li>)}</ul>}
-          {jobs.truncated&&<p className="ff-terminal-workspace__empty">{t("terminalPanel.jobsTruncated")}</p>}
-        </section>
-      </aside>}
+            {!jobs.available?<p className="ff-terminal-workspace__empty">{t("terminalPanel.jobsUnavailable")}</p>
+              : !jobs.jobs.length?<p className="ff-terminal-workspace__empty">{t("sessionOverview.tasksEmpty")}</p>
+                :<ul className="ff-terminal-workspace__list">{jobs.jobs.map(job=><li key={job.jobToken} className="ff-terminal-workspace__job">
+                  <div className="ff-terminal-workspace__item">
+                    {job.phase==="settled"&&job.status==="exited"?<CheckCircle2 size={13} aria-hidden="true"/>
+                      :job.phase==="unknown"||job.status==="failed"?<AlertCircle size={13} className="is-error" aria-hidden="true"/>
+                        :<SquareTerminal size={13} aria-hidden="true"/>}
+                    <span>{job.shell==="powershell"?"PowerShell":job.shell} · {t(jobPhaseKey(job))}</span>
+                  </div>
+                  {job.phase==="running"&&<button type="button" className="ff-terminal-workspace__action" tabIndex={sidebarOpen ? 0 : -1} aria-label={t("terminalPanel.stopJob")}
+                    disabled={!!stoppingJob||!sidebarOpen} onClick={()=>jobActions.current?.stop(job.jobToken)}>{t("terminalPanel.stopJob")}</button>}
+                </li>)}</ul>}
+            {jobs.truncated&&<p className="ff-terminal-workspace__empty">{t("terminalPanel.jobsTruncated")}</p>}
+          </section>
+        </div>
+      </aside>
     </div>
   );
 }

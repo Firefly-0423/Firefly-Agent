@@ -7,19 +7,19 @@ const FONT_SIZE=13;
 const LINE_HEIGHT=1.2;
 const SANS_FALLBACK='"Cascadia Mono", Consolas, monospace';
 const LIGHT_ANSI:ITheme={
-  black:"#1f2430",red:"#c9372c",green:"#0c8570",yellow:"#9a6700",
-  blue:"#1d5bbf",magenta:"#8250df",cyan:"#0e7490",white:"#3b4352",
-  brightBlack:"#646e82",brightRed:"#b42318",brightGreen:"#0a7360",brightYellow:"#a16207",
-  brightBlue:"#2563eb",brightMagenta:"#7c3aed",brightCyan:"#0891b2",brightWhite:"#1f2430",
-  selectionBackground:"rgba(12, 133, 112, 0.18)",selectionInactiveBackground:"rgba(12, 133, 112, 0.10)",
+  black:"#1e2430",red:"#cf222e",green:"#0c8570",yellow:"#c26d00",
+  blue:"#2563eb",magenta:"#7c3aed",cyan:"#0284c7",white:"#334155",
+  brightBlack:"#6c7689",brightRed:"#dc2626",brightGreen:"#0f967f",brightYellow:"#c85a17",
+  brightBlue:"#1d4ed8",brightMagenta:"#6d28d9",brightCyan:"#0369a1",brightWhite:"#0f172a",
+  selectionBackground:"rgba(12, 133, 112, 0.16)",selectionInactiveBackground:"rgba(12, 133, 112, 0.09)",
   cursorAccent:"#ffffff",
 };
 const DARK_ANSI:ITheme={
-  black:"#1c1e24",red:"#f87171",green:"#2eb89b",yellow:"#eab308",
-  blue:"#60a5fa",magenta:"#c084fc",cyan:"#22d3ee",white:"#d4d8e2",
-  brightBlack:"#6b7280",brightRed:"#fca5a5",brightGreen:"#63dfc5",brightYellow:"#facc15",
-  brightBlue:"#93c5fd",brightMagenta:"#d8b4fe",brightCyan:"#67e8f9",brightWhite:"#f3f5f8",
-  selectionBackground:"rgba(99, 223, 197, 0.24)",selectionInactiveBackground:"rgba(99, 223, 197, 0.12)",
+  black:"#232732",red:"#f87171",green:"#2eb89b",yellow:"#e5a93c",
+  blue:"#60a5fa",magenta:"#c084fc",cyan:"#38bdf8",white:"#cbd5e1",
+  brightBlack:"#768096",brightRed:"#fca5a5",brightGreen:"#63dfc5",brightYellow:"#f5c451",
+  brightBlue:"#93c5fd",brightMagenta:"#d8b4fe",brightCyan:"#7dd3fc",brightWhite:"#f8fafc",
+  selectionBackground:"rgba(99, 223, 197, 0.22)",selectionInactiveBackground:"rgba(99, 223, 197, 0.12)",
   cursorAccent:"#111216",
 };
 function isDarkTheme():boolean {
