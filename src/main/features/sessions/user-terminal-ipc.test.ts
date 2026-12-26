@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { findIpcChannelUses } from "../../app/ipc-contract-scanner.test-support";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
 import type { TerminalOwner, TerminalRequester } from "../../platform/user-terminal/terminal-owner";
@@ -30,6 +32,14 @@ function fixture() {
   return { calls, owner, jobs, captureRequester, output, invoke };
 }
 describe("Main-only user terminal IPC", () => {
+  it("exposes all seven exact registrations to the existing production IPC wiring scanner", () => {
+    const file="src/main/features/sessions/user-terminal-ipc.ts";
+    const source=readFileSync(new URL("./user-terminal-ipc.ts",import.meta.url),"utf8");
+    expect(findIpcChannelUses(file,source).filter(use=>use.kind==="handle").map(use=>use.channel).sort()).toEqual([
+      "USER_TERMINAL_CLOSE","USER_TERMINAL_LIST_JOBS","USER_TERMINAL_OPEN","USER_TERMINAL_READ",
+      "USER_TERMINAL_RESIZE","USER_TERMINAL_STOP_JOB","USER_TERMINAL_WRITE",
+    ]);
+  });
   it("registers the seven distinct narrow ports, never an inbound changed/raw-process channel", () => {
     const f = fixture();
     expect([...f.calls.keys()].sort()).toEqual([
