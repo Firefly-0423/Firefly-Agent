@@ -65,6 +65,33 @@ afterEach(async()=>{await React.act(async()=>root.unmount());host.remove();vi.re
 function button(text:string){return [...host.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent?.trim()===text||b.getAttribute("aria-label")===text)!;}
 async function mount(patch:Partial<React.ComponentProps<typeof TerminalWorkspacePanel>>={}){await React.act(async()=>{root.render(React.createElement(TerminalWorkspacePanel,{sessionId:"fixture",workspaceRoot:"D:\\fixture",mode:"code",...patch}));await flush();});}
 describe("terminal workspace real surface and job list",()=>{
+  it("opens a ready terminal once from one explicit tab-selection intent, including StrictMode replay",async()=>{
+    let taken=false;
+    const claimOpen=()=>{if(taken)return false;taken=true;return true;};
+    await React.act(async()=>{root.render(React.createElement(React.StrictMode,null,
+      React.createElement(TerminalWorkspacePanel,{sessionId:"fixture",workspaceRoot:"D:\\fixture",mode:"code",claimOpen})));await flush();});
+    expect(api.open).toHaveBeenCalledTimes(1);
+    expect(button("terminalPanel.start")).toBeUndefined();
+    expect(host.textContent).not.toContain("terminalPanel.manualNotice");
+    expect(emulator.write).toHaveBeenCalledWith([228,184,173]);
+  });
+  it("consumes an unavailable click without retrying on a later ready workspace",async()=>{
+    let taken=false;
+    const claimOpen=()=>{if(taken)return false;taken=true;return true;};
+    await mount({workspaceRoot:undefined,claimOpen});
+    expect(api.open).not.toHaveBeenCalled();
+    await mount({claimOpen});
+    expect(api.open).not.toHaveBeenCalled();
+  });
+  it("does not replay a consumed click after changing workspace, and requires a fresh explicit intent",async()=>{
+    let taken=false;
+    const claimOpen=()=>{if(taken)return false;taken=true;return true;};
+    await mount({claimOpen});
+    expect(api.open).toHaveBeenCalledTimes(1);
+    await mount({workspaceRoot:"D:\\other",claimOpen});
+    expect(api.open).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves header/sidebar, never creates a fake prompt or opens a shell until explicit Start",async()=>{
     await mount();
     expect(host.querySelector(".ff-terminal-workspace__head")).not.toBeNull();
@@ -151,7 +178,7 @@ describe("terminal startup hint uses only known readiness facts",()=>{
   });
   it("does not infer permission from a workspace path; displays denial only after the real bridge refuses",async()=>{
     await mount();
-    expect(host.textContent).toContain("terminalPanel.manualNotice");
+    expect(host.textContent).not.toContain("terminalPanel.manualNotice");
     expect(host.textContent).not.toContain("terminalPanel.denied");
     expect(button("terminalPanel.start").disabled).toBe(false);
     expect(api.open).not.toHaveBeenCalled();

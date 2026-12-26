@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useEffect } from "react";
+import { act, createElement, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -8,13 +8,22 @@ vi.mock("./SideChatPanel", () => ({ SideChatPanel: ({ sessionId, hasMainSession,
   useEffect(() => { lifecycle.sideMount(); return () => { lifecycle.sideDispose(); }; }, []);
   return createElement("output", { "data-side-host": sessionId ?? "none", "data-side-main-present": String(hasMainSession), "data-side-main-pending": String(mainSessionPending) });
 } }));
-vi.mock("./TerminalWorkspacePanel", () => ({ TerminalWorkspacePanel: ({ sessionId, workspaceRoot, mode }: {sessionId?:string;workspaceRoot?:string;mode?:string}) => {
+vi.mock("./TerminalWorkspacePanel", () => ({ TerminalWorkspacePanel: ({ sessionId, workspaceRoot, mode, claimOpen }: {sessionId?:string;workspaceRoot?:string;mode?:string;claimOpen?:()=>boolean}) => {
   useEffect(() => { lifecycle.terminalMount(); return () => { lifecycle.terminalDispose(); }; }, []);
-  return createElement("output", { "data-terminal-host": sessionId ?? "none", "data-terminal-root": workspaceRoot ?? "none", "data-terminal-mode": mode ?? "none" });
+  return createElement("output", { "data-terminal-host": sessionId ?? "none", "data-terminal-root": workspaceRoot ?? "none", "data-terminal-mode": mode ?? "none", "data-terminal-launch": String(!!claimOpen) });
 } }));
 vi.mock("./ChatMessageList", () => ({ MarkdownContent: () => null }));
 vi.mock("./ReviewInspector", () => ({ ReviewDiffContent: () => null }));
 vi.mock("./FileTreePanel", () => ({ FileTreePanel: () => null }));
+vi.mock("../workspace/BrowserWorkspaceTabs", async () => {
+  const { useContext, createElement } = await import("react");
+  const { BrowserNewTabToolsContext } = await import("../workspace/BrowserNewTab");
+  return { BrowserWorkspaceTabs: () => createElement("div", null,
+    useContext(BrowserNewTabToolsContext).map(tool => createElement("button", {
+      key: tool.id, "data-tool-selection": tool.id, onClick: tool.onSelect,
+    }, tool.id))) };
+});
+
 import { ChatPageInspector, type ChatPageInspectorProps } from "./ChatPageInspector";
 
 let root: ReturnType<typeof createRoot>, host: HTMLDivElement;
@@ -79,4 +88,37 @@ it("does not pass a projected or absent workspace to terminal while side remains
   expect(observed("data-side-host")).toBe("s");
   expect(observed("data-terminal-host")).toBe("none");
   expect(observed("data-terminal-root")).toBe("none");
+});
+
+it("the explicit browser new-tab terminal tool offers a launch only in the selected acknowledged binding", async()=>{
+  function Host({binding,ready}:{binding:string;ready:boolean}) {
+    const [open,setOpen]=useState(false);
+    return createElement(ChatPageInspector,{...props,browserTabOpen:true,terminalTabOpen:open,
+      browserOwnerStatus:ready?"ready":"pending",workspaceBindingKey:binding,activeTabId:open?"terminal":"browser",
+      onOpenTerminalTab:()=>setOpen(true)});
+  }
+  const display=(binding:string,ready:boolean)=>act(async()=>root.render(createElement(Host,{binding,ready})));
+  await display("binding-a",true);
+  expect(observed("data-terminal-launch")).toBeUndefined();
+  await act(async()=>{host.querySelector<HTMLButtonElement>("[data-tool-selection='terminal']")!.click();});
+  expect(observed("data-terminal-launch")).toBe("true");
+  await display("binding-b",true);
+  expect(observed("data-terminal-launch")).toBe("false");
+  await display("binding-a",true);
+  expect(observed("data-terminal-launch")).toBe("false");
+});
+
+it("opening the terminal tool before Main is ready does not request PTY later", async()=>{
+  function Host({ready}:{ready:boolean}) {
+    const [open,setOpen]=useState(false);
+    return createElement(ChatPageInspector,{...props,browserTabOpen:true,terminalTabOpen:open,
+      browserOwnerStatus:ready?"ready":"pending",activeTabId:open?"terminal":"browser",
+      onOpenTerminalTab:()=>setOpen(true)});
+  }
+  await act(async()=>root.render(createElement(Host,{ready:false})));
+  await act(async()=>{host.querySelector<HTMLButtonElement>("[data-tool-selection='terminal']")!.click();});
+  expect(observed("data-terminal-launch")).toBe("false");
+  await act(async()=>root.render(createElement(Host,{ready:true})));
+  expect(observed("data-terminal-host")).toBe("s");
+  expect(observed("data-terminal-launch")).toBe("false");
 });

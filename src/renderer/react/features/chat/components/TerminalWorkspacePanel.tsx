@@ -18,6 +18,8 @@ export interface TerminalWorkspacePanelProps {
   sessionId?: string;
   workspaceRoot?: string;
   mode?: "work" | "code";
+  /** One-use request from the explicit terminal tool selection, not from a restored pane. */
+  claimOpen?: () => boolean;
   /** Old shell layout inputs are intentionally ignored; jobs have real host receipts. */
   outputs?: readonly WorkspaceRunOutput[];
   onOpenTask?: (output:WorkspaceRunOutput,taskId:string)=>void;
@@ -35,7 +37,7 @@ const errorKey=(error:TerminalError)=>error==="queue_limit"?"terminalPanel.queue
 
 /** Preserve the user's original terminal canvas/sidebar layout. Everything in
  * the emulator comes from the actual host terminal, never a synthetic prompt. */
-export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode}:TerminalWorkspacePanelProps) {
+export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode,claimOpen}:TerminalWorkspacePanelProps) {
   const {t}=useTranslation();
   const [sidebarOpen,setSidebarOpen]=useState(true);
   const [view,setView]=useState<TerminalPanelView>(initialView);
@@ -52,7 +54,7 @@ export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode}:TerminalWo
     : mode!=="work"&&mode!=="code"?"terminalPanel.workCodeRequired"
     : !sessionId?"terminalPanel.sessionWorkspaceRequired"
     : !workspaceRoot?"terminalPanel.workspaceRequired"
-    : "terminalPanel.manualNotice";
+    : undefined;
 
   useEffect(()=>{
     setView(initialView);setError(undefined);
@@ -82,6 +84,21 @@ export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode}:TerminalWo
       owner.dispose();
     };
   },[bridge,scoped,sessionId,workspaceRoot,mode]);
+
+  useEffect(()=>{
+    if(!claimOpen)return;
+    const owner=controller.current;
+    let current=true;
+    // Discard a StrictMode setup/cleanup replay before consuming the one-use click.
+    queueMicrotask(()=>{
+      if(!current||!claimOpen())return;
+      const host=viewport.current;
+      if(!owner||owner!==controller.current||!host||!sessionId||!scoped)return;
+      setError(undefined);
+      void owner.start(sessionId,measureTerminalViewport(host)??{cols:80,rows:24});
+    });
+    return()=>{current=false;};
+  },[claimOpen,bridge,scoped,sessionId,workspaceRoot,mode]);
 
   useEffect(()=>{
     setJobs(unavailableJobs);setStoppingJob(undefined);
@@ -142,8 +159,8 @@ export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode}:TerminalWo
         </header>
         <div className="ff-terminal-workspace__canvas">
           {view.phase!=="running" && <div className="ff-terminal-workspace__standby" role="status">
-            <p className="ff-terminal-workspace__hint">{t(standbyHint)}</p>
-            {view.canStart ? <button type="button" className="ff-terminal-workspace__action is-start" disabled={!bridge||!scoped}
+            {standbyHint&&<p className="ff-terminal-workspace__hint">{t(standbyHint)}</p>}
+            {view.canStart ? (!claimOpen||error||view.phase==="closed")&&<button type="button" className="ff-terminal-workspace__action is-start" disabled={!bridge||!scoped}
               onClick={start}>{t("terminalPanel.start")}</button> : <span className="ff-terminal-workspace__hint">{t(`terminalPanel.${view.phase}`)}</span>}
           </div>}
           {error&&<p className="ff-terminal-workspace__notice" role="status">{t(errorKey(error))}</p>}

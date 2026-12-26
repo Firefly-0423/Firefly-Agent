@@ -194,12 +194,38 @@ export function ChatPageInspector({
     else onCloseTab("browser");
   }, [browserCloseRequest]); // eslint-disable-line react-hooks/exhaustive-deps
   const moving = useInspectorMotion(visible);
+  // Existing Main active-target acknowledgement is shared by the document-bound backends.
+  const hostedSessionId = browserOwnerStatus === "ready" ? sessionId : undefined;
+  const terminalMode = mode === "work" || mode === "code" ? mode : undefined;
+  const terminalSessionId = terminalMode && workspaceBindingKey ? hostedSessionId : undefined;
+  const terminalRoot = terminalSessionId ? workspaceRoot : undefined;
+  const terminalScope = terminalSessionId && terminalRoot
+    ? JSON.stringify([terminalSessionId, terminalMode, workspaceBindingKey, terminalRoot]) : undefined;
+  const [terminalIntent, setTerminalIntent] = useState<{ scope: string; claim: () => boolean }>();
+  useEffect(() => {
+    if (terminalIntent && (!terminalTabOpen || !visible || terminalIntent.scope !== terminalScope)) {
+      terminalIntent.claim();
+      setTerminalIntent(current => current === terminalIntent ? undefined : current);
+    }
+  }, [terminalIntent, terminalTabOpen, terminalScope, visible]);
   const newTabTools = useMemo<BrowserNewTabTool[]>(() => [
     ...(onOpenPageTab ? [{ id: "page", label: t("scratchPage.tab"), icon: <FileText size={16} strokeWidth={1.8} />, active: pageTabOpen, onSelect: onOpenPageTab }] : []),
     ...(onOpenSideChatTab ? [{ id: "sidechat", label: t("sideChat.tab"), icon: <MessageSquarePlus size={16} strokeWidth={1.8} />, active: sideChatTabOpen, onSelect: onOpenSideChatTab }] : []),
-    ...(onOpenTerminalTab ? [{ id: "terminal", label: t("terminalPanel.tab"), icon: <SquareTerminal size={16} strokeWidth={1.8} />, active: terminalTabOpen, onSelect: onOpenTerminalTab }] : []),
+    ...(onOpenTerminalTab ? [{ id: "terminal", label: t("terminalPanel.tab"), icon: <SquareTerminal size={16} strokeWidth={1.8} />, active: terminalTabOpen, onSelect: () => {
+      // Only this explicit selection can create a one-use open intent; restore, visibility
+      // changes and late workspace admission do not authorize a shell.
+      if (terminalScope && visible) {
+        let taken = false;
+        setTerminalIntent({ scope: terminalScope, claim: () => {
+          if (taken) return false;
+          taken = true;
+          return true;
+        } });
+      } else setTerminalIntent(undefined);
+      onOpenTerminalTab();
+    } }] : []),
     ...(onOpenFilesTab ? [{ id: "files", label: t("fileTree.title"), icon: <FolderTree size={16} strokeWidth={1.8} />, active: filesTabOpen, onSelect: onOpenFilesTab }] : []),
-  ], [filesTabOpen, onOpenFilesTab, onOpenPageTab, onOpenSideChatTab, onOpenTerminalTab, pageTabOpen, sideChatTabOpen, t, terminalTabOpen]);
+  ], [filesTabOpen, onOpenFilesTab, onOpenPageTab, onOpenSideChatTab, onOpenTerminalTab, pageTabOpen, sideChatTabOpen, t, terminalScope, terminalTabOpen, visible]);
 
   const newTabActivity = useMemo<BrowserNewTabActivity>(() => {
     const taskItems = workspaceOutputs.flatMap(output =>
@@ -235,11 +261,6 @@ export function ChatPageInspector({
     };
   }, [onOpenResultDiff, onOpenTask, onOpenTasksTab, workspaceOutputs]);
   const tabs: InspectorTab[] = [];
-  // Existing Main active-target acknowledgement is shared by the document-bound backends.
-  const hostedSessionId = browserOwnerStatus === "ready" ? sessionId : undefined;
-  const terminalMode = mode === "work" || mode === "code" ? mode : undefined;
-  const terminalSessionId = terminalMode && workspaceBindingKey ? hostedSessionId : undefined;
-  const terminalRoot = terminalSessionId ? workspaceRoot : undefined;
 
   if (pageTabOpen) {
     tabs.push({ id: "page", kind: "page", label: t("scratchPage.tab"), content: <ScratchPagePanel sessionId={sessionId} /> });
@@ -252,7 +273,8 @@ export function ChatPageInspector({
       id: "terminal",
       kind: "terminal",
       label: t("terminalPanel.tab"),
-      content: <TerminalWorkspacePanel key={JSON.stringify([sessionId, mode, workspaceBindingKey])} sessionId={terminalSessionId} workspaceRoot={terminalRoot} mode={terminalMode} />,
+      content: <TerminalWorkspacePanel key={JSON.stringify([sessionId, mode, workspaceBindingKey])} sessionId={terminalSessionId} workspaceRoot={terminalRoot} mode={terminalMode}
+        claimOpen={visible && terminalIntent?.scope === terminalScope ? terminalIntent?.claim : undefined} />,
     });
   }
 
