@@ -77,8 +77,8 @@
 .ff-browser-window__tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ff-browser-window__tab > button[role="tab"]:hover:enabled { background: var(--ff-bg-hover); color: var(--ff-text); }
 .ff-browser-window__tab > button[role="tab"][aria-selected="true"] {
-  border: 1px solid color-mix(in srgb, var(--ff-border) 75%, transparent);
-  background: var(--ff-layer-side, var(--ff-surface));
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--ff-layer-side) 80%, var(--ff-bg-workspace));
   color: var(--ff-text);
   box-shadow: none;
 }

@@ -1,98 +1,117 @@
-/* New-tab page: calm centered Firefly start canvas using theme surface tokens (no hardcoded hex). */
+/* New-tab page: seamless single-canvas Agent Harness start view (Arc / Dia / Claude style),
+   zero nested boxes, Firefly ambient glow, and Animate UI fade+blur staggered entrance (zero literal hex). */
 .ff-browser-newtab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   box-sizing: border-box;
   width: 100%;
   height: 100%;
-  padding: 24px 18px 24px;
+  padding: 28px 22px 44px;
   overflow-y: auto;
   background: var(--ff-bg-workspace, var(--ff-surface));
   color: var(--ff-text);
 }
+/* Subtle ambient Firefly radial wash high on the canvas — seamless, zero box edges. */
+.ff-browser-newtab::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 220px;
+  pointer-events: none;
+  background: radial-gradient(65% 85% at 50% 0%, color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 9%, transparent) 0%, transparent 100%);
+}
 .ff-browser-newtab[data-disabled] { opacity: .55; pointer-events: none; }
 
 .ff-browser-newtab__inner {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  width: 100%;
-  max-width: 440px;
-  margin: 0 auto;
-}
-
-/* Quiet Firefly start-page header with aurora hairline beam. */
-.ff-browser-newtab__hero {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 2px 10px;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 396px;
+  margin: auto;
 }
-.ff-browser-newtab__hero-badge {
+
+/* Animate UI inspired soft-blur + rise entrance, staggered cleanly across hero -> tools -> sites. */
+@keyframes ff-newtab-flow-in {
+  from { opacity: 0; transform: translateY(10px); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: blur(0px); }
+}
+
+.ff-browser-newtab__hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 4px;
+  text-align: center;
+  animation: ff-newtab-flow-in 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ff-browser-newtab__hero-emblem {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 14%, var(--ff-layer-side, var(--ff-surface)));
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 13%, var(--ff-layer-side, var(--ff-surface)));
   color: var(--ff-firefly-dot, var(--ff-accent));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 22%, transparent);
 }
 .ff-browser-newtab__hero-title {
   color: var(--ff-text);
-  font: 600 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
+  font: 600 var(--ff-fs-body)/1.3 var(--rb-font-sans, sans-serif);
   letter-spacing: var(--rb-letter-spacing, 0);
-}
-.ff-browser-newtab__hero-beam {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 45%, transparent) 0%, color-mix(in srgb, var(--ff-border) 70%, transparent) 45%, transparent 100%);
 }
 
 .ff-browser-newtab__section {
   min-width: 0;
+  animation: ff-newtab-flow-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+.ff-browser-newtab__section--tools { animation-delay: 45ms; }
+.ff-browser-newtab__section--sites { animation-delay: 90ms; }
+
 .ff-browser-newtab h3 {
-  margin: 0 0 8px;
-  padding: 0 2px;
+  margin: 0 0 10px;
+  padding: 0 4px;
   color: var(--ff-text-muted);
-  font: 600 12px/1.3 var(--rb-font-sans, sans-serif);
+  font: 500 11.5px/1.3 var(--rb-font-sans, sans-serif);
   letter-spacing: var(--rb-letter-spacing, 0);
+  text-align: center;
 }
 
-/* Quick workspace tools: compact horizontal grid of calm chips instead of heavy full-width bars. */
+/* Quick workspace tools: sleek borderless segmented pills integrated directly onto the canvas. */
 .ff-browser-newtab__tools {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
+.ff-browser-newtab__tools > li { flex: 0 1 auto; min-width: 0; }
 .ff-browser-newtab__tool {
-  display: flex;
-  width: 100%;
-  min-width: 0;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 11px;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 68%, transparent);
-  border-radius: 10px;
-  background: var(--ff-layer-side, var(--ff-surface));
-  color: var(--ff-text);
-  font: 500 var(--ff-fs-caption)/1.35 var(--rb-font-sans, sans-serif);
-  text-align: left;
+  gap: 7px;
+  height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ff-layer-side) 76%, var(--ff-bg-workspace));
+  color: var(--ff-text-secondary);
+  font: 500 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif);
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
 }
 .ff-browser-newtab__tool:hover {
-  background: var(--ff-layer-raised, var(--ff-bg-hover));
-  border-color: color-mix(in srgb, var(--ff-text-muted) 26%, var(--ff-border));
-  box-shadow: 0 1px 4px var(--ff-black-alpha-4);
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
 }
 .ff-browser-newtab__tool:hover .ff-browser-newtab__tool-icon { color: var(--ff-firefly-dot, var(--ff-text)); }
-.ff-browser-newtab__tool:active { background: var(--ff-bg-active); }
+.ff-browser-newtab__tool:active { background: var(--ff-bg-active); transform: scale(0.97); }
 .ff-browser-newtab__tool:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 2px; }
 .ff-browser-newtab__tool-icon {
   display: inline-flex;
@@ -102,19 +121,13 @@
 }
 .ff-browser-newtab__tool-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Speed-dial shelves match the overview card language: cool-alabaster container holding crisp raised icon tiles. */
-.ff-browser-newtab__card {
-  padding: 12px 12px 10px;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 62%, transparent);
-  border-radius: 14px;
-  background: var(--ff-layer-side, var(--ff-surface));
+/* Sites: completely borderless centered tile grid sitting cleanly on the unified canvas (no box wrapper). */
+.ff-browser-newtab__row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
-.ff-browser-newtab__card h3 {
-  margin-bottom: 10px;
-  padding: 0 4px;
-}
-
-.ff-browser-newtab__row { display: flex; flex-wrap: wrap; gap: 6px; }
 .ff-browser-newtab__tile {
   display: flex;
   flex: 0 0 84px;
@@ -140,24 +153,29 @@
   width: 44px;
   height: 44px;
   place-items: center;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 72%, transparent);
-  border-radius: 12px;
-  background: var(--ff-layer-raised, var(--ff-surface));
-  box-shadow: 0 1px 2px var(--ff-black-alpha-4);
+  border: 1px solid color-mix(in srgb, var(--ff-border) 50%, transparent);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--ff-layer-side) 70%, var(--ff-bg-workspace));
   color: var(--ff-text);
   font: 600 var(--ff-fs-heading)/1 var(--rb-font-sans, sans-serif);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .ff-browser-newtab__tile:hover .ff-browser-newtab__icon {
+  background: var(--ff-layer-raised, var(--ff-surface));
   border-color: color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 35%, var(--ff-border));
-  box-shadow: 0 2px 8px -2px var(--ff-black-alpha-8);
+  transform: translateY(-1px);
 }
 .ff-browser-newtab__name { max-width: 100%; overflow: hidden; color: var(--ff-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .ff-browser-newtab__tile:hover .ff-browser-newtab__name { color: var(--ff-text); }
-.ff-browser-newtab__icon[data-favicon] { background: var(--ff-layer-float, var(--ff-surface)); }
+.ff-browser-newtab__icon[data-favicon] { background: color-mix(in srgb, var(--ff-layer-raised, var(--ff-surface)) 86%, var(--ff-layer-side, var(--ff-surface))); }
 .ff-browser-newtab__icon img { width: 24px; height: 24px; object-fit: contain; }
+
 @media (prefers-reduced-motion: reduce) {
   .ff-browser-newtab__tile { transition: none; }
+  .ff-browser-newtab__hero,
+  .ff-browser-newtab__section { animation: none; }
   .ff-browser-newtab__tool, .ff-browser-newtab__tool-icon, .ff-browser-newtab__icon { transition: none; }
-  .ff-browser-newtab__tile:active { transform: none; }
+  .ff-browser-newtab__tile:active,
+  .ff-browser-newtab__tool:active,
+  .ff-browser-newtab__tile:hover .ff-browser-newtab__icon { transform: none; }
 }

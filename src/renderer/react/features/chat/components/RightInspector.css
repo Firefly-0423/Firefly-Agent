@@ -71,7 +71,7 @@
   background: var(--ff-layer-raised, var(--ff-surface));
   box-shadow: 0 1px 2px var(--ff-black-alpha-4);
 }
-/* Firefly tri-color signature hairline on the active tab. */
+/* Firefly tri-color signature hairline on the active tab with smooth entrance glide. */
 .ff-inspector-tab[data-active]::after {
   content: "";
   position: absolute;
@@ -82,6 +82,11 @@
   border-radius: 999px;
   background: var(--ff-firefly-accent-line, var(--ff-accent));
   pointer-events: none;
+  animation: ff-inspector-tab-indicator 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes ff-inspector-tab-indicator {
+  from { opacity: 0; transform: scaleX(0.35); }
+  to { opacity: 1; transform: scaleX(1); }
 }
 .ff-inspector-tab[data-split-slot]:not([data-active]) {
   border-color: color-mix(in srgb, var(--ff-border) 65%, transparent);
@@ -325,6 +330,23 @@
 }
 .ff-inspector-pane__body > * { flex: 1 1 auto; min-height: 0; }
 
+/* Animate UI inspired directional flow transition (soft blur + subtle slide) on non-browser tabs;
+   browser pane itself never translates so native WebContentsView bounds stay exact. */
+.ff-inspector-pane:not([data-inspector-kind="browser"])[data-nav-dir="forward"] > .ff-inspector-pane__body {
+  animation: ff-inspector-flow-forward 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ff-inspector-pane:not([data-inspector-kind="browser"])[data-nav-dir="back"] > .ff-inspector-pane__body {
+  animation: ff-inspector-flow-back 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes ff-inspector-flow-forward {
+  from { opacity: 0; transform: translateX(12px); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: blur(0px); }
+}
+@keyframes ff-inspector-flow-back {
+  from { opacity: 0; transform: translateX(-12px); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: blur(0px); }
+}
+
 /* 阶段色点 */
 .ff-right-inspector__dot {
   width: 7px;
@@ -370,6 +392,8 @@
 @media (prefers-reduced-motion: reduce) {
   .ff-right-inspector,
   .ff-inspector-pane,
+  .ff-inspector-pane__body,
+  .ff-inspector-tab[data-active]::after,
   .ff-right-inspector__dot.is-executing,
   .ff-inspector-drop-guide { animation: none; }
   .ff-inspector-tab,

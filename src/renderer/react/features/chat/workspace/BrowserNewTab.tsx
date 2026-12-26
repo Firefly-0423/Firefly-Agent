@@ -58,13 +58,12 @@ export function BrowserNewTab({ onOpen, available = true }: { onOpen(url: string
   return <div className="ff-browser-newtab" data-browser-newtab data-disabled={!available || undefined}>
     <div className="ff-browser-newtab__inner">
       <div className="ff-browser-newtab__hero" aria-hidden="true">
-        <span className="ff-browser-newtab__hero-badge">
-          <Sparkles size={13} strokeWidth={1.9} />
+        <span className="ff-browser-newtab__hero-emblem">
+          <Sparkles size={16} strokeWidth={1.85} />
         </span>
         <span className="ff-browser-newtab__hero-title">{t("browserWorkspace.title")}</span>
-        <span className="ff-browser-newtab__hero-beam" />
       </div>
-      {tools.length > 0 && <section className="ff-browser-newtab__section" aria-label={t("browserWorkspace.newTabTools")}>
+      {tools.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--tools" aria-label={t("browserWorkspace.newTabTools")}>
         <h3>{t("browserWorkspace.newTabTools")}</h3>
         <ul className="ff-browser-newtab__tools">{tools.map(tool => <li key={tool.id}>
           <button type="button" className="ff-browser-newtab__tool" data-browser-tool={tool.id} onClick={tool.onSelect}>
@@ -73,11 +72,11 @@ export function BrowserNewTab({ onOpen, available = true }: { onOpen(url: string
           </button>
         </li>)}</ul>
       </section>}
-      {recent.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__card" aria-label={t("browserWorkspace.newTabRecent")}>
+      {recent.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--sites" aria-label={t("browserWorkspace.newTabRecent")}>
         <h3>{t("browserWorkspace.newTabRecent")}</h3>
         <div className="ff-browser-newtab__row">{recent.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
       </section>}
-      <section className="ff-browser-newtab__section ff-browser-newtab__card" aria-label={t("browserWorkspace.newTabSites")}>
+      <section className="ff-browser-newtab__section ff-browser-newtab__section--sites" aria-label={t("browserWorkspace.newTabSites")}>
         <h3>{t("browserWorkspace.newTabSites")}</h3>
         <div className="ff-browser-newtab__row">{BROWSER_START_SITES.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
       </section>

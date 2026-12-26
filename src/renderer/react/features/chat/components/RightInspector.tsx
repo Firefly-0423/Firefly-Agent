@@ -89,6 +89,7 @@ export function RightInspector({
   const [split, setSplit] = useState<SplitState | null>(null);
   const [resizing, setResizing] = useState(false);
   const [tabDrag, setTabDrag] = useState<TabDragState | null>(null);
+  const [navDir, setNavDir] = useState<"forward" | "back">("forward");
 
   const asideRef = useRef<HTMLElement>(null);
   const tabbarRef = useRef<HTMLDivElement>(null);
@@ -111,10 +112,15 @@ export function RightInspector({
   useEffect(() => {
     if (!active) return;
     if (prevActiveRef.current && prevActiveRef.current !== active.id) {
+      const prevIdx = orderedIds.indexOf(prevActiveRef.current);
+      const nextIdx = orderedIds.indexOf(active.id);
+      if (prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx) {
+        setNavDir(nextIdx > prevIdx ? "forward" : "back");
+      }
       lastNonActiveRef.current = prevActiveRef.current;
     }
     prevActiveRef.current = active.id;
-  }, [active?.id]);
+  }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Resolve valid split state against current tabs and external activeTabId updates.
   const effectiveSplit: SplitState | null = (() => {
@@ -542,6 +548,7 @@ export function RightInspector({
               data-inspector-kind={tab.kind}
               data-split-slot={effectiveSplit && slot ? slot : undefined}
               data-active={isFocusedPane || undefined}
+              data-nav-dir={!effectiveSplit && isVisiblePane ? navDir : undefined}
               hidden={!isVisiblePane}
               aria-label={tab.title ?? tab.label}
               style={paneGridStyle}
