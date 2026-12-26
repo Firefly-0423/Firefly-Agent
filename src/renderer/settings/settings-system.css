@@ -902,7 +902,7 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
-.settings-shell { animation: st-shell-in 260ms cubic-bezier(.2, .8, .2, 1) both; }
+/* 窗口整体不再淡入：亚克力窗口在 opacity 0 时只剩透明底，会闪出一屏白。 */
 .settings-shell .settings-panel:not(.is-hidden),
 .settings-shell #disclaimer-panel:not(.is-hidden) { animation: st-panel-in 240ms cubic-bezier(.2, .8, .2, 1) both; }
 .settings-shell .nav-item { transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease; }
