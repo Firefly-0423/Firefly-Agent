@@ -16,9 +16,9 @@ const LIGHT_ANSI:ITheme={
 };
 const DARK_ANSI:ITheme={
   black:"#232732",red:"#f87171",green:"#2eb89b",yellow:"#e5a93c",
-  blue:"#60a5fa",magenta:"#c084fc",cyan:"#38bdf8",white:"#cbd5e1",
-  brightBlack:"#768096",brightRed:"#fca5a5",brightGreen:"#63dfc5",brightYellow:"#f5c451",
-  brightBlue:"#93c5fd",brightMagenta:"#d8b4fe",brightCyan:"#7dd3fc",brightWhite:"#f8fafc",
+  blue:"#60a5fa",magenta:"#c084fc",cyan:"#5eead4",white:"#cbd5e1",
+  brightBlack:"#768096",brightRed:"#fca5a5",brightGreen:"#63dfc5",brightYellow:"#6ea8fe",
+  brightBlue:"#93c5fd",brightMagenta:"#d8b4fe",brightCyan:"#99f6e4",brightWhite:"#f8fafc",
   selectionBackground:"rgba(99, 223, 197, 0.22)",selectionInactiveBackground:"rgba(99, 223, 197, 0.12)",
   cursorAccent:"#111216",
 };

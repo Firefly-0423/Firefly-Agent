@@ -80,6 +80,17 @@ describe("terminal workspace real surface and job list",()=>{
     }));
     expect(emulator.write).toHaveBeenCalledWith([228,184,173]);
   });
+  it("uses cobalt-blue command highlight in dark theme as well",async()=>{
+    document.documentElement.setAttribute("data-ui-theme","firefly-dark");
+    try {
+      let taken=false;
+      const claimOpen=()=>{if(taken)return false;taken=true;return true;};
+      await mount({claimOpen});
+      expect(emulator.construct).toHaveBeenCalledWith(expect.objectContaining({
+        theme:expect.objectContaining({brightYellow:"#6ea8fe",cyan:"#5eead4",green:"#2eb89b"}),
+      }));
+    } finally { document.documentElement.removeAttribute("data-ui-theme"); }
+  });
   it("consumes an unavailable click without retrying on a later ready workspace",async()=>{
     let taken=false;
     const claimOpen=()=>{if(taken)return false;taken=true;return true;};

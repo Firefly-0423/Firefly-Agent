@@ -243,8 +243,8 @@
   background: color-mix(in srgb, var(--ff-text-muted) 38%, transparent);
   transition: background 120ms ease, width 120ms ease, height 120ms ease, left 120ms ease, top 120ms ease;
 }
-.ff-inspector-resizer::before { top: calc(50% - 16px); left: -1px; width: 3px; height: 32px; }
-.ff-inspector-row-resizer::before { left: calc(50% - 16px); top: -1px; width: 32px; height: 3px; }
+.ff-inspector-resizer::before { top: calc(50% - 16px); left: -0.5px; width: 2px; height: 32px; }
+.ff-inspector-row-resizer::before { left: calc(50% - 16px); top: -0.5px; width: 32px; height: 2px; }
 .ff-inspector-resizer:hover::before,
 .ff-inspector-resizer:focus-visible::before,
 .ff-inspector-row-resizer:hover::before,
