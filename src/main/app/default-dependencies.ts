@@ -179,6 +179,7 @@ import { initializeScreenshotService } from "../platform/screenshot/screenshot-l
 import { bootstrapConfigGetters } from "./bootstrap-config";
 import { bootstrapPermission } from "../platform/permission/bootstrap";
 import { observePermissionRegistration } from "../base/status/observed-permission-generation";
+import { createInteractiveExecutionExclusion } from "../base/lifecycle/interactive-execution-exclusion";
 import { registerPopQuizIpc, registerPopQuizTool } from "../agent/runtime/pop-quiz";
 import { createIpcScope } from "../base/ipc/ipc-scope";
 import type { IpcScope } from "../base/ipc/ipc-scope";
@@ -473,6 +474,7 @@ function readSkillModeOverrides() {
 }
 
 export function createDefaultApplicationDependencies(): ApplicationDependencies {
+  const interactiveExecution = createInteractiveExecutionExclusion();
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
   let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
@@ -630,6 +632,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     };
     let foregroundSessionGeneration = 0;
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: () => interactiveExecution.tryAcquire("cua"),
       getGrant: () => desktopControl.getGrant(),
       getSelectedMode: () => desktopControl.selectedMode,
       async authorize(mode, access) {

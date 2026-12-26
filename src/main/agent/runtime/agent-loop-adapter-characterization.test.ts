@@ -1,3 +1,4 @@
+import { createInteractiveExecutionExclusion } from "../../base/lifecycle/interactive-execution-exclusion";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -86,6 +87,7 @@ describe("Adapter orchestration boundaries", () => {
 
   it("routes March 7 to bounded background despite Firefly foreground and a text-only model", async () => {
     const desktop = createDesktopControlTool(createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getSelectedMode: () => "foreground", getGrant: () => ({ mode: "readonly", grantedAt: 0, expiresAt: 0 }),
       grantSignal: () => new AbortController().signal, isGrantCurrent: () => false,
       pick: async () => null, executor: () => { throw Error("unexpected native work"); },
@@ -136,6 +138,7 @@ describe("Adapter orchestration boundaries", () => {
     const observe = vi.fn(async () => { throw Error("private native reply"); });
     const act = vi.fn(async () => ({ state: "confirmed" as const }));
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getSelectedMode: () => "background", getGrant: () => grant, grantSignal: () => targetSignal,
       isGrantCurrent: value => value === grant,
       authorize: async () => {
@@ -212,6 +215,7 @@ describe("Adapter orchestration boundaries", () => {
       .mockRejectedValueOnce(new Error("private observe failure"));
     const act = vi.fn(async () => ({ state: actionState }));
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getGrant: () => grant,
       getSelectedMode: () => "background",
       authorize: async () => grant,

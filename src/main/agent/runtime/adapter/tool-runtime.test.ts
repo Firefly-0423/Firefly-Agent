@@ -1,3 +1,4 @@
+import { createInteractiveExecutionExclusion } from "../../../base/lifecycle/interactive-execution-exclusion";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { getById, checkPermission, getCurrentLevel, createAgentExecutor, taskStore, toolOutputStore } = vi.hoisted(() => ({
@@ -146,6 +147,7 @@ describe("harness tool runtime", () => {
     const screenExecutor = vi.fn(() => { throw new Error("foreground capture must not start"); });
     const foregroundGrant = { mode: "foreground", surface: "display", grantedAt: Date.now(), expiresAt: Date.now() + 60_000 } as const;
     const desktop = createDesktopControlTool(createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getGrant: () => foregroundGrant,
       getSelectedMode: () => "foreground",
       isGrantCurrent: grant => grant === foregroundGrant,
